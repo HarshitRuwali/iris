@@ -10,3 +10,4 @@ __pycache__/
 .venv/
 .safelint_cache/
 .pre-commit-cache/
+.cargo-home/
