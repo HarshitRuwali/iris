@@ -8,3 +8,5 @@ target/
 __pycache__/
 *.pyc
 .venv/
+.safelint_cache/
+.pre-commit-cache/

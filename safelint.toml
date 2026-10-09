@@ -1,0 +1,4 @@
+# SafeLint (NASA/JPL Power of Ten style checks) for Python and Rust.
+# Defaults on; tune per rule here as the code grows. Cache dir is gitignored.
+[safelint]
+exclude = ["target", ".cargo-home", ".pre-commit-cache", "tests/fixtures"]

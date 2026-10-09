@@ -4,11 +4,12 @@
 # - every relative markdown link resolves
 # - every script under tests/ named in a doc exists and is executable
 set -u
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/.." || exit 1
 fail=0
 for f in README.md docs/*.md; do
   [ -f "$f" ] || continue
   # repo-relative paths in backticks: start with a known top-level dir and contain a slash or a dot
+  # shellcheck disable=SC2016  # the backticks are the search pattern, not expansion
   grep -oE '`(policy|docs|tests|hermes|deploy|crates|bins|python)/[A-Za-z0-9_./-]+`' "$f" | tr -d '`' | sort -u | while read -r p; do
     p="${p%/}"
     if [ ! -e "$p" ]; then echo "MISSING path in $f: $p"; exit 1; fi

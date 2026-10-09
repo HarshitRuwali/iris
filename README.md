@@ -30,5 +30,11 @@ Cargo workspace, `bins/` and `crates/` arrive in A4.
   `iris/` (for example `iris/feature-<topic>`).
 - Commits under Harshit's name and git config, no `Co-Authored-By`.
 - No secrets in this repo: tokens, keys, `.env` files, room ids with tokens.
-  `gitleaks` runs as a pre-commit hook and in CI.
+- Pre-commit hooks (`.pre-commit-config.yaml`): whitespace and YAML checks,
+  `gitleaks`, `safelint` (Python and Rust safety rules), `ruff` and
+  `ruff-format`, `shellcheck`, `yamllint`. CI runs the same hooks. Rust
+  `fmt`, `clippy`, `test` and `build` run in CI's `rust` job and locally
+  through the `rust:1-slim` container (no toolchain on the host). Run the
+  hooks without installing anything:
+  `docker run --rm -u "$(id -u):$(id -g)" -v "$PWD":/w -w /w -e HOME=/tmp -e PRE_COMMIT_HOME=/w/.pre-commit-cache python:3.12 bash -c 'pip install -q pre-commit && pre-commit run --all-files'`
 - Audio fixtures (`tests/fixtures/audio/*.wav`) are not committed.
