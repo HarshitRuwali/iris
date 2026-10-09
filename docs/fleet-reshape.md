@@ -42,3 +42,37 @@ so neither can start a turn in the other. UNVERIFIED whether Hermes can run
 a Matrix adapter purely for cron delivery without answering mentions from an
 allowed user; if not, the bot's allowed-user list is empty and Harshit's
 questions go to Iris only.
+
+## Executed 2026-10-10 (A2)
+
+The move above was carried out on 2026-10-09T22:36Z to 22:40Z, with Harshit
+offline and the box on its current Kali install (the Ubuntu rebuild, A1, is
+still pending; it restores Iris, not Argus). What was decided at run time:
+
+- The worker node is `atlas` (ubuntu-dev). The `@argus` account is its
+  delivery-only bot, display name "Atlas (delivery bot)". Matrix user ids
+  cannot be renamed, so the id stays `@argus`.
+- The bot runs with `MATRIX_ALLOWED_USERS` **empty**: the gateway's default
+  deny drops every inbound message, including Iris's, and cron delivery
+  still goes through the live adapter. Verified: a mention of the bot from
+  Iris in the dev room got no reply, and the hand-run `daily_memory_ingest`
+  was posted into the general room by `@argus`. The UNVERIFIED line above is
+  resolved: an adapter with an empty allowlist delivers and never answers.
+- `dev` and `jobs` rooms stay open; Iris answers them (they are in her
+  free-response rooms) and delegates over A2A. The paused scrape keeps
+  `deliver: origin`, which now posts as the bot.
+- `profile_routes` on the worker are disabled in place, not deleted
+  (deleting the list drags the following comment block out of the YAML).
+- Iris reaches the served profiles as peers of their own: `a2a_agents.infra`,
+  `dev`, `jobs` at `http://100.88.214.113:9900/<name>` with
+  `${A2A_TOKEN_ATLAS}` and a 600 s timeout, beside the root peer `atlas`
+  written by `hermes-fleet`.
+- Hermes CLI sessions have no A2A unless `a2a` is in `platform_toolsets.cli`;
+  the box now has `[hermes-cli, a2a]`. The same will be needed for the
+  `api_server` platform in B1.
+
+Rollback: `deploy/fleet/fleet_failover.sh` (installed on ubuntu-dev as
+`~/.hermes/scripts/fleet_failover.sh`) moves `@iris` between the hosts from
+snapshots in `~/.hermes/failover/{iris,worker}`; rehearsed both ways on
+2026-10-09 (`to-ubuntu-dev`, then `to-box`), each direction about 50 s.
+Evidence per test id is in the vault note `iris-build-and-tests.md`, phase A2.

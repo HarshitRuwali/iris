@@ -36,5 +36,5 @@ Cargo workspace, `bins/` and `crates/` arrive in A4.
   `fmt`, `clippy`, `test` and `build` run in CI's `rust` job and locally
   through the `rust:1-slim` container (no toolchain on the host). Run the
   hooks without installing anything:
-  `docker run --rm -u "$(id -u):$(id -g)" -v "$PWD":/w -w /w -e HOME=/tmp -e PRE_COMMIT_HOME=/w/.pre-commit-cache python:3.12 bash -c 'pip install -q pre-commit && pre-commit run --all-files'`
+  `docker run --rm -u "$(id -u):$(id -g)" -v "$PWD":/w -w /w -e HOME=/tmp -e PRE_COMMIT_HOME=/w/.pre-commit-cache python:3.12 bash -c 'pip install -q pre-commit && python -m pre_commit run --all-files'`
 - Audio fixtures (`tests/fixtures/audio/*.wav`) are not committed.
