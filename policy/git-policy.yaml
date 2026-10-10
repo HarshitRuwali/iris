@@ -1,0 +1,19 @@
+# Repos Iris may touch, and how. Default for any repo not listed: no access.
+# level: read   = clone and read, answer questions
+#        branch = plus commit and push to the branch pattern, open PRs
+# Adding a repo or raising a level is a tier 3 action (iris-plan.md section 11):
+# Harshit approves in Iris's Matrix room and adds the box's deploy key for the repo.
+# Project repos are added here at run time, on his approval, not up front.
+repos:
+  - repo: HarshitRuwali/iris
+    level: branch
+    branches: "iris/*"
+    approved_by: harshit
+    approved_at: 2026-10-09
+    note: her own code; changes arrive as PRs
+  - repo: HarshitRuwali/homelab-infra
+    level: branch            # Harshit ticked both read and branch; branch taken, to confirm
+    branches: "iris/*"
+    approved_by: harshit
+    approved_at: 2026-10-09
+    note: fix branches and PRs only; infra changes still run through the worker

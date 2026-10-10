@@ -1,0 +1,12 @@
+# secrets and local state
+.env
+*.env
+!config.example.yaml
+tests/fixtures/audio/*.wav
+# build
+target/
+__pycache__/
+*.pyc
+.venv/
+.safelint_cache/
+.pre-commit-cache/
