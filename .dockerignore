@@ -1,0 +1,13 @@
+.git
+.github
+.pre-commit-cache
+.cargo-home
+.safelint_cache
+.agent
+target
+docs
+tests
+policy
+hermes
+**/__pycache__
+*.env
