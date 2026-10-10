@@ -5,19 +5,19 @@ tiers:
   0:
     name: observe
     default: do
-    examples: [status, logs, metrics, search, read files, memory recall]
+    examples: [status, logs, metrics, search, read files, memory recall, weather, time and date, maths and unit conversion, what is playing, read lists and timers and alarms, news and quick facts]
   1:
     name: reversible
     default: do, report after
-    examples: [start a T3 task, create a branch or worktree, snapshot a VM, restart one container, set a timer]
+    examples: [start a T3 task, create a branch or worktree, snapshot a VM, restart one container, set a timer, set an alarm, start a stopwatch, set a reminder, edit a list or note, play or control music or radio, do not disturb, routine of tier 0 and 1 steps]
   2:
     name: impactful
     default: do with an undo armed, report after; by voice only once speaker ID passes B1-T6
-    examples: [reboot a guest, ansible apply after a clean check, change a service config, commit and push a branch in an allowlisted repo, open a PR, act on the desktop]
+    examples: [reboot a guest, ansible apply after a clean check, change a service config, commit and push a branch in an allowlisted repo, open a PR, act on the desktop, cancel or change another person's alarm or timer or reminder]
   3:
     name: irreversible or outward
     default: ask in the Matrix room; Harshit's reply is the approval; 10 minute timeout denies
-    examples: [delete VMs or data or branches with unmerged work, firewall or OPNsense or Tailscale ACL change, send anything to other people, spend money, merge to master, add a repo to git-policy.yaml or raise its level]
+    examples: [delete VMs or data or branches with unmerged work, firewall or OPNsense or Tailscale ACL change, send anything to other people, spend money, merge to master, add a repo to git-policy.yaml or raise its level, message or call another person, set a reminder or alarm that notifies another person]
 never:
   default: refuse and say why
   examples: [hypervisor reboot, push or merge to master, read secrets aloud or into a chat, disable monitoring or Wazuh]
