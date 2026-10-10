@@ -79,5 +79,7 @@ ubuntu-dev). What was decided at run time:
 Rollback: `deploy/fleet/fleet_failover.sh` (installed on ubuntu-dev as
 `~/.hermes/scripts/fleet_failover.sh`) moves `@iris` between the hosts from
 snapshots in `~/.hermes/failover/{iris,worker}`; rehearsed both ways on
-2026-10-09 (`to-ubuntu-dev`, then `to-box`), each direction about 50 s.
+2026-10-09 (`to-ubuntu-dev`, then `to-box`), each direction about 50 s. Since
+2026-10-10 Iris has Matrix E2EE on, and the Iris snapshot also carries her
+crypto store; see `deploy/fleet/README.md`. That rehearsal predates E2EE.
 Evidence per test id is in the vault note `iris-build-and-tests.md`, phase A2.
