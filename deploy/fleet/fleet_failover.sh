@@ -2,7 +2,7 @@
 # fleet_failover.sh: move Iris's Matrix connection between the desk box and ubuntu-dev.
 #
 # Runs ON ubuntu-dev (the worker). Since the 2026-10-10 cutover Iris lives on the box
-# and ubuntu-dev runs the worker (atlas) with the delivery-only bot. If the box is down,
+# and ubuntu-dev runs the worker (argus), which also posts as the delivery bot. If the box is down,
 # `to-ubuntu-dev` brings Iris up here from a snapshot of the pre-cutover layout;
 # `to-box` puts the worker back and restarts Iris on the box. One Matrix adapter for
 # @iris at a time, always: each direction stops the other side's gateway first.

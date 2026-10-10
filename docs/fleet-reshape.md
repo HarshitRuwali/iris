@@ -47,11 +47,15 @@ questions go to Iris only.
 
 The move above was carried out on 2026-10-09T22:36Z to 22:40Z, with Harshit
 offline and the box on its current Kali install (the Ubuntu rebuild, A1, is
-still pending; it restores Iris, not Argus). What was decided at run time:
+still pending; it restores Iris, not Argus, because Argus now lives on
+ubuntu-dev). What was decided at run time:
 
-- The worker node is `atlas` (ubuntu-dev). The `@argus` account is its
-  delivery-only bot, display name "Atlas (delivery bot)". Matrix user ids
-  cannot be renamed, so the id stays `@argus`.
+- Argus was not retired: he moved from the box to ubuntu-dev and became the
+  fleet's worker and delivery bot. The worker node is `argus` (ubuntu-dev),
+  and he keeps his `@argus` Matrix account as the delivery-only bot, display
+  name "Argus (worker)". The fleet node key is `argus` and
+  `A2A_AGENT_NAME=argus`. The node was briefly named `atlas` on 2026-10-10
+  before Harshit renamed it back; the cutover scripts still say `atlas`.
 - The bot runs with `MATRIX_ALLOWED_USERS` **empty**: the gateway's default
   deny drops every inbound message, including Iris's, and cron delivery
   still goes through the live adapter. Verified: a mention of the bot from
@@ -65,8 +69,9 @@ still pending; it restores Iris, not Argus). What was decided at run time:
   (deleting the list drags the following comment block out of the YAML).
 - Iris reaches the served profiles as peers of their own: `a2a_agents.infra`,
   `dev`, `jobs` at `http://100.88.214.113:9900/<name>` with
-  `${A2A_TOKEN_ATLAS}` and a 600 s timeout, beside the root peer `atlas`
-  written by `hermes-fleet`.
+  `${A2A_TOKEN_ARGUS}` and a 600 s timeout, beside the root peer `argus`
+  written by `hermes-fleet`. The served profiles are named "Argus infra",
+  "Argus dev" and "Argus jobs".
 - Hermes CLI sessions have no A2A unless `a2a` is in `platform_toolsets.cli`;
   the box now has `[hermes-cli, a2a]`. The same will be needed for the
   `api_server` platform in B1.

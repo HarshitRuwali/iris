@@ -1,7 +1,7 @@
 # deploy/fleet/
 
 Operational scripts for the Hermes fleet that Iris orchestrates. They run on
-**ubuntu-dev** (the worker, `atlas`), which can reach the Iris box over SSH.
+**ubuntu-dev** (the worker, `argus`), which can reach the Iris box over SSH.
 Install by copying into `~/.hermes/scripts/` on ubuntu-dev; this directory is
 the canonical copy.
 
@@ -38,3 +38,9 @@ record of what changed (they are not meant to be re-run on the live hosts):
 - `envread.py` and `envswap.py`: move selected `.env` values between hosts
   over a pipe, so secrets never appear in argv or output. These two are
   generic and will serve the A1 restore as well.
+
+These scripts predate the 2026-10-10 rename of the worker from `atlas` to
+`argus` and still reference the old `A2A_TOKEN_ATLAS` token name; they stay
+as the record of what ran. The rename scripts live in
+`deploy/fleet/cutover-2026-10-10/rename-argus/`; its `NOTES.md` lists what
+changed on each host and how to run the scripts.
