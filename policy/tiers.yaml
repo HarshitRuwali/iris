@@ -5,11 +5,11 @@ tiers:
   0:
     name: observe
     default: do
-    examples: [status, logs, metrics, search, read files, memory recall, weather, time and date, maths and unit conversion, what is playing, read lists and timers and alarms, news and quick facts]
+    examples: [status, logs, metrics, search, read files, memory recall, weather, time and date, maths and unit conversion, what is playing, pause or resume or skip music, volume and mute, read lists and timers and alarms, news and quick facts]
   1:
     name: reversible
     default: do, report after
-    examples: [start a T3 task, create a branch or worktree, snapshot a VM, restart one container, set a timer, set an alarm, start a stopwatch, set a reminder, edit a list or note, play or control music or radio, do not disturb, routine of tier 0 and 1 steps]
+    examples: [start a T3 task, create a branch or worktree, snapshot a VM, restart one container, set a timer, set an alarm, start a stopwatch, set a reminder, edit a list or note, start music or radio playback, switch the playback device, set a sleep timer, do not disturb, routine of tier 0 and 1 steps]
   2:
     name: impactful
     default: do with an undo armed, report after; by voice only once speaker ID passes B1-T6
