@@ -44,6 +44,10 @@ for c in $components; do
   grep -qE "^  $c:\$" "$compose" || { echo "MISSING compose service: $c"; fail=1; }
   grep -qF "deploy/images/$c/Containerfile" "$compose" || { echo "compose does not build $c from its Containerfile"; fail=1; }
   grep -E '^        bin: ' "$ci" | grep -qE "(\[| )${c}(,|\])" || { echo "MISSING from CI image matrix: $c"; fail=1; }
+  # Every bin gets the strict size/static check; only the python image may opt out.
+  if [ "$c" != speaker-id ] && grep -E 'python: true' "$ci" | grep -qF "bin: $c,"; then
+    echo "CI matrix marks $c python: true, which skips the strict image check"; fail=1
+  fi
 done
 
 # Every compose variable is documented in the env example and the deploy README.
@@ -58,4 +62,26 @@ bad_ports="$(awk '/^ +ports:/ {inp=1; next} inp && /^ +- / {print; next} {inp=0}
 if [ -n "$bad_ports" ]; then
   echo "compose publishes a port not bound to 127.0.0.1: $bad_ports"; fail=1
 fi
+
+# No host networking; flow-style ports lists must also bind loopback.
+if grep -qE '^\s*network_mode:\s*"?host' "$compose"; then
+  echo "compose uses network_mode: host"; fail=1
+fi
+bad_flow="$(grep -E '^\s+ports:\s*\[.+\]' "$compose" | grep -vE '127\.0\.0\.1:' || true)"
+if [ -n "$bad_flow" ]; then
+  echo "compose flow-style ports not bound to 127.0.0.1: $bad_flow"; fail=1
+fi
+
+# Defaults written in compose must match compose.env.example.
+# shellcheck disable=SC2016  # the pattern is literal
+for pair in $(grep -oE '\$\{[A-Z_]+:-[^}]*\}' "$compose" | tr -d '${}' | sed 's/:-/=/' | sort -u); do
+  grep -qxF "$pair" deploy/compose.env.example || { echo "compose default differs from compose.env.example: $pair"; fail=1; }
+done
+
+# Variables the irisd binary reads must be documented.
+mapfile -t irisd_vars < <(grep -ohE 'IRISD_[A-Z_]+' bins/irisd/src/main.rs | sort -u)
+for v in "${irisd_vars[@]}"; do
+  grep -qF "\`$v\`" deploy/README.md || { echo "MISSING from deploy/README.md: $v"; fail=1; }
+  grep -qF "$v" deploy/compose.env.example || { echo "MISSING from compose.env.example: $v"; fail=1; }
+done
 exit $fail

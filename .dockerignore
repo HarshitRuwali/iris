@@ -10,4 +10,4 @@ tests
 policy
 hermes
 **/__pycache__
-*.env
+**/*.env

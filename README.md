@@ -15,7 +15,8 @@ product code yet: the binaries are stubs.
 
 ```
 policy/      git-policy.yaml, tiers.yaml (B3)
-docs/        approval-bridge.md, fleet-reshape.md, tailscale-policy.md, ...
+docs/        approval-bridge.md, fleet-reshape.md, tailscale-policy.md,
+             feasibility-rust-audio.md, ...
 hermes/      SOUL.md, config templates, cron definitions (never secrets)
 bins/        irisd, iris-api, iris-bridge (stubs)
 crates/      iris-core, iris-audio, iris-hermes, iris-matrix, iris-gochi
