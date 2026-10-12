@@ -1,10 +1,12 @@
 # Releasing: versions, commits and the changelog
 
-The whole repo has one version. It is one product deployed together, so the
-Rust workspace, the images and the Python and Hermes parts all carry the same
-number. [release-please](https://github.com/googleapis/release-please) works
-the version out from the commit history, keeps `CHANGELOG.md` and tags
-`vX.Y.Z`. Nobody edits a version by hand. This page is the canonical
+The whole repo has one version, because it is one product deployed together.
+[release-please](https://github.com/googleapis/release-please) works the
+version out from the commit history. It is carried by the Rust workspace
+(`Cargo.toml` and `Cargo.lock`), the git tag `vX.Y.Z` and `CHANGELOG.md`, and
+nowhere else: images are tagged by commit SHA (the push step in
+`.github/workflows/ci.yml`), and nothing under `python/` or `hermes/` carries a
+version. Nobody edits a version by hand. This page is the canonical
 description; the README and the workflow comments point here.
 
 ## Versions
@@ -31,8 +33,11 @@ type(scope)!: description        a breaking change
 The scope is optional and lowercase, and the description follows the colon and
 one space. A breaking change is marked with `!` before the colon, or with a
 `BREAKING CHANGE:` footer in the body.
-GitHub's revert button writes `Revert "<original subject>"`, which is also
-accepted.
+
+GitHub's revert button writes `Revert "<original subject>"`. The title check
+accepts that, but release-please cannot parse it, so such a commit never reaches
+the changelog and never cuts a release. Retitle a revert PR
+`revert: <original subject>`.
 
 | Type | Changelog section | Version effect |
 |---|---|---|
@@ -47,8 +52,9 @@ accepted.
 A release PR is only opened when at least one commit since the last release
 shows up in the changelog. A history of only `chore`, `ci`, `test`, `build` and
 `style` commits does not cut a release. `docs` and `refactor` do appear, so
-they can cut a patch release on their own. A commit that does not follow the
-format never appears.
+they can cut a patch release on their own. A breaking change on a hidden type
+(`chore!: ...`) does cut a release: it is listed under BREAKING CHANGES. A
+commit that does not follow the format never appears.
 
 Suggested scopes, taken from the repo layout (not enforced beyond being
 lowercase): `fleet` (`deploy/fleet`), `images` (`deploy/images`), `compose`,
@@ -74,18 +80,32 @@ fails the PR otherwise. Check a title locally with `tests/conventional-commits.s
 tests/conventional-commits.sh --title "fix(fleet): handle a missing key"
 ```
 
-**Squash merge is recommended.** The PR becomes one commit on `master` whose
-subject is the PR title, so the changelog gets one line per PR and the title is
-the entry. Check the subject in GitHub's merge dialog: for a PR with a single
-commit GitHub may default to that commit's subject instead of the PR title.
-The repository setting for the squash default message (Settings > General >
-Pull Requests) can be set to the pull request title.
+**Merge with Squash and merge, and use the PR title as the commit subject.** The
+PR becomes one commit on `master` whose subject is the PR title, so the
+changelog gets one line per PR and the title is the entry.
 
-A plain merge commit also works, but then release-please reads every commit on
-the branch, so every one of them must be conventional. The merge commit itself
-is ignored. The `pr-title` workflow prints a warning for each commit in the PR
-that is not conventional (`tests/conventional-commits.sh --commits <base> <head>`);
-it never fails on them, because older PRs predate the convention.
+Other merge methods are not supported:
+
+- A plain merge commit can list a PR twice. release-please reads every commit on
+  the branch, and also splits the PR title that GitHub writes into the merge
+  commit body into a second entry, possibly under a different section and with
+  a bigger version bump.
+- release-please walks the history in `git log` order and stops at the last
+  release commit, so a branch commit dated before the last release but merged
+  after it can be missed.
+- A rebase merge never uses the PR title.
+
+Recommended repository settings (Settings > General > Pull Requests): allow
+squash merging only, and set the squash default commit message to "Pull request
+title". The current default (`COMMIT_OR_PR_TITLE`) uses the commit subject for a
+PR with a single commit, so until the setting is changed, check the subject in
+the merge dialog.
+
+The `pr-title` workflow also prints a warning for each commit in the PR that is
+not conventional (`tests/conventional-commits.sh --commits <base> <head>`). That
+only matters if a non-squash merge is used; it never fails the PR on them,
+because older PRs predate the convention. It does fail when the commit range
+cannot be read, so a check that did not run never looks like a pass.
 
 ## The release flow
 
@@ -120,7 +140,9 @@ merge dialog), not only in a commit on the branch. The commit may have any type.
 
 Settings > Actions > General > "Allow GitHub Actions to create and approve pull
 requests" must be on. Until it is, the `release` run fails with "GitHub Actions
-is not permitted to create or approve pull requests".
+is not permitted to create or approve pull requests". After turning it on,
+re-run the `release` workflow from the Actions tab (it also has a manual
+trigger: Run workflow, on `master`).
 
 ## Why the release PR shows no CI
 
