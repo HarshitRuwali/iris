@@ -1,0 +1,11 @@
+[Unit]
+Description=Nightly Hermes update on the worker (03:00 IST)
+
+[Timer]
+OnCalendar=*-*-* 03:00:00 Asia/Kolkata
+RandomizedDelaySec=300
+Persistent=true
+Unit=hermes-autoupdate@worker.service
+
+[Install]
+WantedBy=timers.target
