@@ -1,0 +1,26 @@
+# PR titles must follow Conventional Commits: with squash merge the title is the
+# commit subject, and release-please builds the changelog and the version bump
+# from it. The commit check only warns. See docs/releasing.md.
+name: pr-title
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+permissions:
+  contents: read
+jobs:
+  title:
+    name: conventional title
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check the PR title
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: tests/conventional-commits.sh --title "$PR_TITLE"
+      - name: Warn about commits that are not conventional
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: tests/conventional-commits.sh --commits "$BASE_SHA" "$HEAD_SHA"
