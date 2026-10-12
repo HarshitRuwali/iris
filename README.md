@@ -8,19 +8,27 @@ This repo holds what is Iris: policy files, the voice edge and API (Rust),
 speaker-ID training (Python), Hermes skills and persona, deploy files, tests.
 Reusable infrastructure lives in the public `homelab-infra` repo instead.
 
-Status: Part A, phase A0 (groundwork). No product code yet.
+Status: Part A, phase A4 in progress (workspace skeleton and images). No
+product code yet: the binaries are stubs.
 
 ## Layout
 
 ```
 policy/      git-policy.yaml, tiers.yaml (B3)
-docs/        approval-bridge.md, fleet-reshape.md, tailscale-policy.md, ...
+docs/        approval-bridge.md, fleet-reshape.md, tailscale-policy.md,
+             feasibility-rust-audio.md, ...
 hermes/      SOUL.md, config templates, cron definitions (never secrets)
-deploy/      compose.yaml, Containerfiles, systemd units (A4)
+bins/        irisd, iris-api, iris-bridge (stubs)
+crates/      iris-core, iris-audio, iris-hermes, iris-matrix, iris-gochi
+python/      speaker-id/ (training), hermes-skills/
+deploy/      compose.yaml, images/<name>/Containerfile, fleet/ (see deploy/README.md)
 tests/       foundation/ (Part A checks), fixtures/, later b1..b7/ and e2e/
 ```
 
-Cargo workspace, `bins/` and `crates/` arrive in A4.
+Cargo workspace: `bins/` and `crates/`. Container images, the compose file and
+how CI builds them are in `deploy/README.md`. Shared code belongs in a crate; CI
+runs `tests/duplicate-code-test.sh` over `bins/` and `crates/` and fails on
+duplicates.
 
 ## Working rules
 
@@ -37,4 +45,6 @@ Cargo workspace, `bins/` and `crates/` arrive in A4.
   through the `rust:1-slim` container (no toolchain on the host). Run the
   hooks without installing anything:
   `docker run --rm -u "$(id -u):$(id -g)" -v "$PWD":/w -w /w -e HOME=/tmp -e PRE_COMMIT_HOME=/w/.pre-commit-cache python:3.12 bash -c 'pip install -q pre-commit && python -m pre_commit run --all-files'`
+  `pre-commit run --all-files` only checks git-tracked files, so `git add` new files
+  before running it, or untracked files pass locally and fail in CI.
 - Audio fixtures (`tests/fixtures/audio/*.wav`) are not committed.

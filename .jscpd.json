@@ -1,0 +1,10 @@
+{
+  "path": ["bins", "crates"],
+  "format": ["rust"],
+  "minTokens": 40,
+  "minLines": 6,
+  "threshold": 0,
+  "reporters": ["console"],
+  "ignore": ["**/target/**"],
+  "gitignore": true
+}

@@ -1,0 +1,53 @@
+# Iris stub services (A4-S3). Run from the repo root:
+#   docker compose -f deploy/compose.yaml --env-file deploy/compose.env.example config
+# Images are pulled from ${IRIS_REGISTRY}; `build:` lets `compose build` make
+# them locally. Every published port must bind 127.0.0.1 (the stubs listen on
+# none yet). See deploy/README.md.
+name: iris
+
+x-iris-service: &iris-service
+  restart: unless-stopped
+  read_only: true
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+
+services:
+  irisd:
+    <<: *iris-service
+    image: ${IRIS_REGISTRY:-localhost}/iris/irisd:${IRIS_TAG:-dev}
+    build:
+      context: ..
+      dockerfile: deploy/images/irisd/Containerfile
+    devices:
+      - ${IRIS_AUDIO_DEVICE:-/dev/snd}:/dev/snd
+      - ${IRIS_SERIAL_DEVICE:-/dev/ttyACM0}:/dev/ttyACM0
+    group_add:
+      - ${IRIS_AUDIO_GID:-29}
+      - ${IRIS_SERIAL_GID:-20}
+
+  iris-api:
+    <<: *iris-service
+    image: ${IRIS_REGISTRY:-localhost}/iris/iris-api:${IRIS_TAG:-dev}
+    build:
+      context: ..
+      dockerfile: deploy/images/iris-api/Containerfile
+
+  iris-bridge:
+    <<: *iris-service
+    image: ${IRIS_REGISTRY:-localhost}/iris/iris-bridge:${IRIS_TAG:-dev}
+    build:
+      context: ..
+      dockerfile: deploy/images/iris-bridge/Containerfile
+
+  # Training only; not started by `compose up`. Run with:
+  #   docker compose -f deploy/compose.yaml --profile training run --rm speaker-id
+  speaker-id:
+    <<: *iris-service
+    restart: "no"
+    profiles: [training]
+    image: ${IRIS_REGISTRY:-localhost}/iris/speaker-id:${IRIS_TAG:-dev}
+    build:
+      context: ..
+      dockerfile: deploy/images/speaker-id/Containerfile
