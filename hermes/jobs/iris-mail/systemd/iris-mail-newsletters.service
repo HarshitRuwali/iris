@@ -1,0 +1,10 @@
+[Unit]
+Description=Iris mail: Gmail newsletter digest to Matrix
+Documentation=https://github.com/HarshitRuwali/iris/tree/master/hermes/jobs/iris-mail
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/home/sp00f/.hermes/tools/python-3.14.7+20260901-linux-x64/bin/python3 -I %h/Developer/iris/hermes/jobs/iris-mail/iris-mail digest newsletters --source gmail --since 1d --deliver matrix
+TimeoutStartSec=30min
+NoNewPrivileges=yes

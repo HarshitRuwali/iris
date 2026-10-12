@@ -1,0 +1,67 @@
+"""Deliver a finished message: print it, or hand it to `hermes send` for Matrix."""
+
+from __future__ import annotations
+
+import logging
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+from .common import IrisMailError, Settings
+
+log = logging.getLogger("iris_mail")
+
+MAX_MESSAGE_CHARS = 30000
+SEND_TIMEOUT_SECONDS = 90
+
+
+def resolve_hermes(name: str) -> str:
+    """Find the hermes executable on PATH, or in ~/.local/bin (units have a thin PATH)."""
+    found = shutil.which(name)
+    if found:
+        return found
+    fallback = Path.home() / ".local" / "bin" / name
+    if fallback.is_file():
+        return str(fallback)
+    raise IrisMailError(f"cannot find the {name!r} command; set IRIS_MAIL_HERMES_BIN")
+
+
+def matrix_argv(settings: Settings) -> list[str]:
+    """Argv for `hermes send`; the message itself goes on stdin, never in argv."""
+    return [
+        resolve_hermes(settings.hermes_bin),
+        "send",
+        "-t",
+        settings.matrix_target,
+        "-q",
+    ]
+
+
+def send_matrix(text: str, settings: Settings) -> None:
+    """Send `text` to Matrix through `hermes send` (no gateway change, no config edit)."""
+    if len(text) > MAX_MESSAGE_CHARS:
+        text = text[:MAX_MESSAGE_CHARS].rstrip() + "\n\n[message truncated]"
+    try:
+        result = subprocess.run(
+            matrix_argv(settings),
+            input=text,
+            text=True,
+            capture_output=True,
+            timeout=SEND_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise IrisMailError(f"hermes send failed to run: {exc}") from exc
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()[:300]
+        raise IrisMailError(f"hermes send exited {result.returncode}: {detail}")
+
+
+def deliver(text: str, mode: str, settings: Settings) -> None:
+    """Deliver `text` to stdout or Matrix. The text starts with its headline; nothing precedes it."""
+    if mode == "matrix":
+        send_matrix(text, settings)
+        return
+    sys.stdout.write(text.rstrip() + "\n")
+    sys.stdout.flush()

@@ -61,6 +61,11 @@ Cargo workspace: the crates under `services/` and `libs/`, listed in
 `tests/duplicate-code-test.sh` over `libs/` and `services/` and fails on
 duplicates.
 
+Read-only mail access for Iris (Gmail, Proton Mail Bridge, newsletter digest, to-do
+extraction) lives in `hermes/jobs/iris-mail/`; setup, credentials and tests are in its
+[README](hermes/jobs/iris-mail/README.md); the Hermes skill is `hermes/skills/iris-mail/`.
+Its tests run in CI's `iris-mail` job.
+
 ## Working rules
 
 - Branch from `master`, commit, push the branch, open a PR. Harshit merges.

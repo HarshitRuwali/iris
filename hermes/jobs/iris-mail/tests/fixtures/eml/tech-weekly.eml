@@ -1,0 +1,72 @@
+From: "The Systems Dispatch" <editor@systems-dispatch.example>
+To: harshit@example.net
+Subject: The Systems Dispatch #212: Postgres 19 lands, a quiet CVE in a popular proxy, and a layoffs tracker
+Date: Mon, 12 Oct 2026 02:30:00 +0000
+Message-ID: <212.20261012@systems-dispatch.example>
+List-Id: "The Systems Dispatch" <weekly.systems-dispatch.example>
+List-Unsubscribe: <https://systems-dispatch.example/unsubscribe?u=anon-1234>, <mailto:unsubscribe@systems-dispatch.example?subject=unsubscribe>
+Precedence: bulk
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="sd212-boundary"
+
+--sd212-boundary
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+View this email in your browser: https://systems-dispatch.example/issues/212
+
+--sd212-boundary
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>The Systems Dispatch #212</title>
+<style type="text/css">
+  body { margin: 0; font-family: Georgia, serif; }
+  .preheader { display: none; max-height: 0; overflow: hidden; }
+  td.card { padding: 12px; border: 1px solid #ddd; }
+</style>
+</head>
+<body>
+<div class="preheader">Postgres 19 is out, a reverse proxy ships a quiet security fix, and who is hiring.&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;</div>
+<table width="600" align="center">
+<tr><td><h1>The Systems Dispatch</h1><p>Issue #212 &middot; Monday 12 October 2026</p></td></tr>
+<tr><td class="card">
+<p><strong>Presented by CloudNimbus.</strong> Run your Kubernetes clusters at half the price. Try CloudNimbus free for 90 days, no card needed. <a href="https://cloudnimbus.example/promo?utm=sd212">Start your trial</a>.</p>
+</td></tr>
+<tr><td>
+<h2>1. Postgres 19 is generally available</h2>
+<p>The PostgreSQL project released version 19 on Thursday. The headline changes are native incremental view maintenance for materialized views, a rewritten vacuum that no longer takes a full table scan to freeze old rows, and logical replication of DDL statements.</p>
+<ul>
+<li>Upgrade path: <code>pg_upgrade</code> works from 14, 15, 16 and 17; the release notes warn that extensions built against the 17 ABI must be rebuilt.</li>
+<li>Version 14 reaches end of life on 12 November 2026, so anyone still on it has about a month to plan.</li>
+<li>Early benchmarks from the community show 20 to 35 percent faster bulk loads on NVMe storage.</li>
+</ul>
+<h2>2. A quiet security fix in a widely used reverse proxy</h2>
+<p>The maintainers of the Hexgate reverse proxy fixed CVE-2026-31877 in version 4.8.2. A crafted HTTP/2 request with a malformed priority frame can make a worker process spin at 100 percent CPU, which is a cheap denial of service. There is no remote code execution. Cloud providers have already patched their managed offerings; if you run Hexgate yourself and expose HTTP/2 to the internet, upgrade to 4.8.2 or set <code>http2_priority off</code> as a stopgap.</p>
+<h2>3. The cost of an idle GPU</h2>
+<p>A write-up from a mid-sized inference startup shows that 41 percent of its GPU hours were spent waiting for batches to fill. Their fix was a request scheduler that groups prompts by length, which raised utilisation from 52 to 78 percent without changing hardware. The post includes the scheduler code under an MIT licence.</p>
+<h2>4. Layoffs tracker: October</h2>
+<p>Three infrastructure vendors announced cuts this month, 1,150 roles in total. The tracker lists the affected teams so that hiring managers can reach out early.</p>
+</td></tr>
+<tr><td class="card">
+<h3>Quick links</h3>
+<p><a href="https://example.org/a">A short history of the write-ahead log</a> &bull; <a href="https://example.org/b">Why your cron job ran twice</a> &bull; <a href="https://example.org/c">Show: a terminal UI for tailing structured logs</a></p>
+</td></tr>
+<tr><td>
+<h2>Jobs board</h2>
+<p>Staff Site Reliability Engineer at Gridline (remote, Europe). Database Engineer at Corvus Data (Bengaluru). Platform Engineer at Lumen Freight (hybrid, London).</p>
+<p>Want to reach 90,000 infrastructure engineers? <a href="https://systems-dispatch.example/advertise">Sponsor the Dispatch</a>.</p>
+</td></tr>
+<tr><td>
+<p>You are receiving this because you subscribed at systems-dispatch.example. Forward this to a friend, follow us on social media, or <a href="https://systems-dispatch.example/unsubscribe?u=anon-1234">unsubscribe</a>. The Systems Dispatch, 1 Example Plaza, Dublin.</p>
+</td></tr>
+</table>
+<img src="https://track.systems-dispatch.example/open.gif?u=anon-1234" width="1" height="1" alt="">
+</body>
+</html>
+
+--sd212-boundary--

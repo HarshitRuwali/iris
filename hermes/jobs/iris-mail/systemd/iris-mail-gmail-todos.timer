@@ -1,0 +1,10 @@
+[Unit]
+Description=Iris mail: Gmail action items at 08:15 and 18:00 IST
+
+[Timer]
+OnCalendar=*-*-* 08:15:00 Asia/Kolkata
+OnCalendar=*-*-* 18:00:00 Asia/Kolkata
+Persistent=true
+
+[Install]
+WantedBy=timers.target
