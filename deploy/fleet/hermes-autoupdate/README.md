@@ -48,8 +48,8 @@ the installer there, then remove the copy.
    3 GB free on `/` (otherwise it skips the update, notifies and exits 3).
 4. Runs `hermes update --yes`, with `--backup` on the box only (a full backup
    does not fit on ubuntu-dev). The output goes to
-   `~/.hermes/logs/autoupdate/<UTC timestamp>.log`; logs older than 30 days are
-   pruned. It then reads `~/.hermes/logs/update_receipts/latest.json`: the
+   `~/.hermes/logs/autoupdate/<UTC timestamp>.log` (the journal gets its last
+   lines); logs older than 30 days are pruned. It then reads `~/.hermes/logs/update_receipts/latest.json`: the
    update counts only if `hermes update` exited 0 and a receipt written after
    the run started says `outcome: success`. If the update fails, no other
    check runs (the tree may be half updated).

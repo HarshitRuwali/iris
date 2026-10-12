@@ -238,6 +238,9 @@ assert_has "worker update: new version" "$STUB/sent.txt" "v2.0.0+1.gbbbbbbb"
 assert_has "worker update: model-queue restarted" "$STUB/systemctl.log" "restart hermes-model-queue.service"
 assert_eq "worker update: one log file" "$(find "$HOME/.hermes/logs/autoupdate" -name '*.log' | wc -l)" 1
 assert_eq "worker update: a2a ran once" "$(grep -c '^a2a$' "$STUB/chat.kinds")" 1
+LOG="$(find "$HOME/.hermes/logs/autoupdate" -name '*.log')"
+assert_has "worker update: full output kept in the log file" "$LOG" "fake hermes update output"
+assert_has "worker update: end of the output printed for the journal" "$OUT" "fake hermes update output"
 
 fresh box-ok
 available

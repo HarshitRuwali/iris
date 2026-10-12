@@ -192,11 +192,13 @@ unit_enter_epoch() {
 # ---------------------------------------------------------------- delivery
 
 deliver() {
-  local text=$1 out rc
+  local text=$1 out rc block
   if ((DRY_RUN)) || [[ $NOTIFY == none ]]; then
-    {
-      printf '%s\n' "---- report (not sent) ----" "$text" "---------------------------"
-    } | if [[ -n $LOGFILE ]]; then tee -a "$LOGFILE"; else cat; fi
+    # Printed by the shell itself: a short-lived child (tee, cat) writing to the
+    # journal loses its unit, so `journalctl -u` would not show the report.
+    block="$(printf '%s\n' "---- report (not sent) ----" "$text" "---------------------------")"
+    printf '%s\n' "$block"
+    if [[ -n $LOGFILE ]]; then printf '%s\n' "$block" >>"$LOGFILE"; fi
     return 0
   fi
   out="$(printf '%s\n' "$text" | timeout 120 hermes send -t matrix 2>&1)"
@@ -425,7 +427,7 @@ find_backup_zip() {
 
 do_update() {
   local -a args=(update --yes)
-  local rc line key value
+  local rc before key value
   local r_outcome="" r_started=0 r_problem="" r_post=""
   PHASE=update
   CUR=update
@@ -434,10 +436,13 @@ do_update() {
   # python-olm has no wheel for the managed Python and its CMake project predates CMake 4.
   export CMAKE_POLICY_VERSION_MINIMUM="${CMAKE_POLICY_VERSION_MINIMUM:-3.5}"
   UPDATE_STARTED_EPOCH="$(date +%s)"
-  log "running: hermes ${args[*]}"
-  timeout "$UPDATE_TIMEOUT_SECONDS" hermes "${args[@]}" </dev/null 9>&- 2>&1 | tee -a "$LOGFILE"
-  rc=${PIPESTATUS[0]}
-  log "hermes update exited $rc"
+  log "running: hermes ${args[*]} (full output in $LOGFILE)"
+  before="$(wc -l <"$LOGFILE")"
+  timeout "$UPDATE_TIMEOUT_SECONDS" hermes "${args[@]}" </dev/null 9>&- >>"$LOGFILE" 2>&1
+  rc=$?
+  log "hermes update exited $rc; the end of its output:"
+  # Straight to stdout (the log file already holds all of it), from the shell itself.
+  printf '%s\n' "$(tail -n +"$((before + 1))" "$LOGFILE" | tail -n 30 | sed 's/^/    | /')"
 
   while IFS='=' read -r key value; do
     case $key in
