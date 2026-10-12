@@ -1,0 +1,2 @@
+# pin to match training
+tensorflow==2.16.1
