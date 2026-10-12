@@ -1,0 +1,48 @@
+# Template of the approvals block on the box (~/.hermes/config.yaml), copied
+# from the live file on 2026-10-12. Paste it at the top level of config.yaml and
+# add `sudo-approval-gate` to `plugins.enabled`; see docs/approval-bridge.md.
+# Harshit 2026-10-12: "sudo commands are restricted if harmful; or lets ask for
+# approval by default." These globs refuse harmful root commands outright (even
+# under yolo). Every other sudo/pkexec/doas/su command goes to Harshit for
+# approval through the sudo-approval-gate plugin. Hermes's own hardline list
+# already blocks recursive deletes of system dirs, mkfs, raw disk writes and
+# shutdown or reboot.
+approvals:
+  deny:
+    - "*sudo*wipefs*"
+    - "*sudo*fdisk*"
+    - "*sudo*parted*"
+    - "*sudo*sgdisk*"
+    - "*sudo*cryptsetup*"
+    - "*sudo*visudo*"
+    - "*sudo*/etc/sudoers*"
+    - "*sudo*passwd*"
+    - "*sudo*useradd*"
+    - "*sudo*adduser*"
+    - "*sudo*usermod*"
+    - "*sudo*userdel*"
+    - "*sudo*deluser*"
+    - "*sudo*gpasswd*"
+    - "*sudo*ufw disable*"
+    - "*sudo*iptables -f*"
+    - "*sudo*iptables --flush*"
+    - "*sudo*nft flush*"
+    - "*sudo*tailscale down*"
+    - "*sudo*tailscale logout*"
+    - "*sudo*systemctl*stop*tailscale*"
+    - "*sudo*systemctl*disable*tailscale*"
+    - "*sudo*systemctl*mask*tailscale*"
+    - "*sudo*systemctl*stop*ssh*"
+    - "*sudo*systemctl*disable*ssh*"
+    - "*sudo*systemctl*mask*ssh*"
+    - "*sudo*systemctl*stop*wazuh*"
+    - "*sudo*systemctl*disable*wazuh*"
+    - "*sudo*systemctl*stop*alloy*"
+    - "*sudo*systemctl*disable*alloy*"
+    - "*sudo -i*"
+    - "*sudo su*"
+    - "*sudo bash*"
+    - "*sudo sh *"
+    - "*sudo zsh*"
+    - "*curl*|*sudo*"
+    - "*wget*|*sudo*"
