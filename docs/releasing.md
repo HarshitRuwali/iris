@@ -1,13 +1,14 @@
-# Releasing: versions, commits and the changelog
+# Releasing: versions, commits and release notes
 
 The whole repo has one version, because it is one product deployed together.
 [release-please](https://github.com/googleapis/release-please) works the
 version out from the commit history. It is carried by the Rust workspace
-(`Cargo.toml` and `Cargo.lock`), the git tag `vX.Y.Z` and `CHANGELOG.md`, and
-nowhere else: images are tagged by commit SHA (the push step in
-`.github/workflows/ci.yml`), and nothing under `python/` or `hermes/` carries a
-version. Nobody edits a version by hand. This page is the canonical
-description; the README and the workflow comments point here.
+(`Cargo.toml` and `Cargo.lock`) and the git tag `vX.Y.Z`, and nowhere else:
+images are tagged by commit SHA (the push step in `.github/workflows/ci.yml`),
+and nothing under `python/` or `hermes/` carries a version. Nobody edits a
+version by hand. There is no `CHANGELOG.md`: the release notes live on each
+GitHub release (`skip-changelog` in `release-please-config.json`). This page is
+the canonical description; the README and the workflow comments point here.
 
 ## Versions
 
@@ -37,10 +38,10 @@ one space. A breaking change is marked with `!` before the colon, or with a
 
 GitHub's revert button writes `Revert "<original subject>"`. The title check
 accepts that, but release-please cannot parse it, so such a commit never reaches
-the changelog and never cuts a release. Retitle a revert PR
+the release notes and never cuts a release. Retitle a revert PR
 `revert: <original subject>`.
 
-| Type | Changelog section | Version effect |
+| Type | Release notes section | Version effect |
 |---|---|---|
 | `feat` | Features | minor |
 | `fix` | Bug Fixes | patch |
@@ -51,11 +52,11 @@ the changelog and never cuts a release. Retitle a revert PR
 | `test`, `build`, `ci`, `chore`, `style` | hidden | none on their own |
 
 A release PR is only opened when at least one commit since the last release
-shows up in the changelog. A history of only `chore`, `ci`, `test`, `build` and
-`style` commits does not cut a release. `docs` and `refactor` do appear, so
-they can cut a patch release on their own. A breaking change on a hidden type
-(`chore!: ...`) does cut a release: it is listed under BREAKING CHANGES. A
-commit that does not follow the format never appears.
+shows up in the release notes. A history of only `chore`, `ci`, `test`,
+`build` and `style` commits does not cut a release. `docs` and `refactor` do
+appear, so they can cut a patch release on their own. A breaking change on a
+hidden type (`chore!: ...`) does cut a release: it is listed under BREAKING
+CHANGES. A commit that does not follow the format never appears.
 
 Suggested scopes, taken from the repo layout (not enforced beyond being
 lowercase): `fleet` (`deploy/fleet`), `images` (`deploy/images`), `compose`,
@@ -83,7 +84,7 @@ tests/conventional-commits.sh --title "fix(fleet): handle a missing key"
 
 **Merge with Squash and merge, and use the PR title as the commit subject.** The
 PR becomes one commit on `master` whose subject is the PR title, so the
-changelog gets one line per PR and the title is the entry.
+release notes get one line per PR and the title is the entry.
 
 Other merge methods are not supported:
 
@@ -115,13 +116,12 @@ cannot be read, so a check that did not run never looks like a pass.
    release-please. It opens the release PR `chore(master): release X.Y.Z`, or
    updates it if it is already open. The version is derived from the commits
    since the last tag.
-3. The release PR changes four files and nothing else: `CHANGELOG.md` (created
-   by the first release PR), `.release-please-manifest.json`, `Cargo.toml`
-   (`workspace.package.version`) and `Cargo.lock` (the version of each
-   workspace crate). Settings are in `release-please-config.json`.
+3. The release PR changes three files and nothing else:
+   `.release-please-manifest.json`, `Cargo.toml` (`workspace.package.version`)
+   and `Cargo.lock` (the version of each workspace crate). Its description
+   shows the release notes. Settings are in `release-please-config.json`.
 4. Harshit merges the release PR when he wants a release. Merging it creates
-   the tag `vX.Y.Z` and the GitHub release with the changelog entry as its
-   notes.
+   the tag `vX.Y.Z` and the GitHub release, with the same release notes.
 
 Further merges to `master` before step 4 update the same release PR.
 

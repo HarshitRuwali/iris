@@ -72,9 +72,10 @@ duplicates.
   `iris/` (for example `iris/feature-<topic>`).
 - Commits under Harshit's name and git config, no `Co-Authored-By`.
 - Commit subjects and PR titles follow Conventional Commits (`feat(fleet): ...`,
-  `fix: ...`). Versions, tags and `CHANGELOG.md` are produced by release-please
-  from them, never edited by hand. Merge PRs with Squash and merge, so the PR
-  title becomes the commit subject. Details in `docs/releasing.md`.
+  `fix: ...`). Versions, tags and the GitHub release notes are produced by
+  release-please from them, never edited by hand (there is no `CHANGELOG.md`).
+  Merge PRs with Squash and merge, so the PR title becomes the commit subject.
+  Details in `docs/releasing.md`.
 - No secrets in this repo: tokens, keys, `.env` files, room ids with tokens.
 - Pre-commit hooks (`.pre-commit-config.yaml`): whitespace and YAML checks,
   `gitleaks`, `safelint` (Python and Rust safety rules), `ruff` and

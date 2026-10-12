@@ -1,7 +1,7 @@
 # PR titles must follow Conventional Commits: with squash merge the title is the
-# commit subject, and release-please builds the changelog and the version bump
-# from it. The commit check only warns about non-conventional commits (and fails
-# if it cannot read the commit range). See docs/releasing.md.
+# commit subject, and release-please builds the release notes and the version
+# bump from it. The commit check only warns about non-conventional commits (and
+# fails if it cannot read the commit range). See docs/releasing.md.
 name: pr-title
 on:
   pull_request:

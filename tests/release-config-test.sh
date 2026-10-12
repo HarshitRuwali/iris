@@ -11,8 +11,9 @@
 #      and the manifest version (0.0.0 until the first release)
 #   e. extra-files carries the Cargo.toml and Cargo.lock entries with the
 #      jsonpaths release-please can evaluate
-#   f. release-type is simple, tags are vX.Y.Z (no component, with the v),
-#      initial-version is 0.1.0 until the manifest has a "." entry, and
+#   f. release-type is simple, skip-changelog is true (no CHANGELOG.md; the
+#      notes live on the GitHub release), tags are vX.Y.Z (no component, with
+#      the v), initial-version is 0.1.0 until the manifest has a "." entry, and
 #      bump-minor-pre-major is true (1.0.0 is the public release, so a breaking
 #      change below it bumps the minor and only Release-As reaches 1.0.0)
 # Needs python3 >= 3.11 (tomllib); nothing else.
@@ -131,7 +132,9 @@ def option(key):
 
 if config is not None:
     if option("release-type") != "simple":
-        fail("f", f"release-type must be \"simple\" (it only maintains the changelog and the files in extra-files), got {option('release-type')!r}")
+        fail("f", f"release-type must be \"simple\" (it only maintains the files in extra-files), got {option('release-type')!r}")
+    if option("skip-changelog") is not True:
+        fail("f", f"skip-changelog must be true: there is no CHANGELOG.md, the release notes live on the GitHub release, got {option('skip-changelog')!r}")
     if option("include-component-in-tag") is not False:
         fail("f", f"include-component-in-tag must be false so tags are vX.Y.Z, got {option('include-component-in-tag')!r}")
     if option("include-v-in-tag") is not True:

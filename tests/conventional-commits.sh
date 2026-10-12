@@ -57,7 +57,7 @@ check_commits() {
     if ! is_conventional "$subject"; then
       bad=$((bad + 1))
       # % must be escaped in a workflow command message.
-      echo "::warning title=Not a Conventional Commit::${sha:0:7} \"${subject//%/%25}\" will not appear in the changelog unless the PR is squash-merged with a conventional title"
+      echo "::warning title=Not a Conventional Commit::${sha:0:7} \"${subject//%/%25}\" will not appear in the release notes unless the PR is squash-merged with a conventional title"
     fi
   done <<<"$shas"
   echo "checked $checked commits in $(clean "$base..$head"), $bad not conventional"
