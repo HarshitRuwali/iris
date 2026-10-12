@@ -47,6 +47,22 @@ for t in "${bad[@]}"; do
   esac
 done
 
+# Control characters never reach the output: a carriage return could start a
+# second workflow command (::error::...) on the same output line.
+inj="$(printf 'feat: x\r::error::y')"
+"$script" --title "$inj" >/dev/null 2>&1
+check "title with a carriage return still passes (control characters are dropped)" 0 $?
+inj="$(printf 'bad title\r::error::y')"
+out="$("$script" --title "$inj" 2>&1)"
+check "bad title with a carriage return" 1 $?
+case "$out" in
+  *$'\r'*) echo "FAIL: the title was printed with its carriage return"; fail=1 ;;
+esac
+case "$out" in
+  "Not a Conventional Commit: \"bad title::error::y\""*) ;;
+  *) echo "FAIL: the cleaned title was not printed as expected: $out"; fail=1 ;;
+esac
+
 # Usage errors exit 2.
 "$script" >/dev/null 2>&1; check "no arguments" 2 $?
 "$script" --title >/dev/null 2>&1; check "--title without a value" 2 $?
@@ -54,6 +70,9 @@ done
 "$script" --nope >/dev/null 2>&1; check "unknown flag" 2 $?
 
 # --commits: warns about exactly the bad commit, ignores merges, exits 0.
+# The temp repo ignores the user's and the system's git config (hooks path,
+# signing, templates), so the test behaves the same on every machine.
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 git_t() { git -c user.name=t -c user.email=t@t -c commit.gpgsign=false "$@"; }
@@ -84,13 +103,32 @@ case "$out" in
     echo "FAIL: a good commit or the merge commit was flagged"; fail=1 ;;
 esac
 
-# An unresolvable range still exits 0 (advisory), with a warning.
-out="$(cd "$tmp" && "$script" --commits 0000000000000000000000000000000000000000 main)"
-check "--commits with a bad base exit status" 0 $?
+# A commit subject with a carriage return is warned about without the \r, and
+# nothing in the output starts a second workflow command.
+before="$(git -C "$tmp" rev-parse main)"
+git_t -C "$tmp" commit -q --allow-empty -m "$(printf 'junk\r::error::injected')"
+out="$(cd "$tmp" && "$script" --commits "$before" main)"
+check "--commits with a carriage return in a subject" 0 $?
 case "$out" in
-  ::warning::*) ;;
-  *) echo "FAIL: no warning for an unresolvable range"; fail=1 ;;
+  *$'\r'*) echo "FAIL: a subject was printed with its carriage return"; fail=1 ;;
 esac
+if grep -q '^::error' <<<"$out"; then
+  echo "FAIL: a subject started a workflow command"; fail=1
+fi
+case "$out" in
+  *'"junk::error::injected"'*) ;;
+  *) echo "FAIL: the cleaned subject was not named in the warning: $out"; fail=1 ;;
+esac
+
+# A range that cannot be read is an error, not a pass: exit 2 with a message.
+err="$(cd "$tmp" && "$script" --commits 0000000000000000000000000000000000000000 main 2>&1 >/dev/null)"
+check "--commits with an unreadable base" 2 $?
+case "$err" in
+  "cannot list commits in "*) ;;
+  *) echo "FAIL: no explanation for an unreadable range: $err"; fail=1 ;;
+esac
+(cd "$tmp" && "$script" --commits main 0000000000000000000000000000000000000000 >/dev/null 2>&1)
+check "--commits with an unreadable head" 2 $?
 
 [ "$fail" -eq 0 ] && echo "conventional-commits-test: ok"
 exit "$fail"

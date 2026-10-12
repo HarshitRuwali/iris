@@ -11,6 +11,8 @@
 #      and the manifest version (0.0.0 until the first release)
 #   e. extra-files carries the Cargo.toml and Cargo.lock entries with the
 #      jsonpaths release-please can evaluate
+#   f. release-type is simple, tags are vX.Y.Z (no component, with the v), and
+#      initial-version is 0.1.0 until the manifest has a "." entry
 # Needs python3 >= 3.11 (tomllib); nothing else.
 set -u
 cd "$(dirname "$0")/.." || exit 1
@@ -119,6 +121,21 @@ if config is not None:
         got = entries["Cargo.lock"]
         if got.get("type") != "toml" or lock_path != want_lock:
             fail("e", f"the Cargo.lock extra-file must be type toml with jsonpath {want_lock!r} (release-please parses TOML into objects, so the name is matched as @.name.value; @.name==... matches nothing), got {got}")
+
+# f. release type and tag shape. A package value overrides a top-level one.
+def option(key):
+    return pkg.get(key, config.get(key) if isinstance(config, dict) else None)
+
+
+if config is not None:
+    if option("release-type") != "simple":
+        fail("f", f"release-type must be \"simple\" (it only maintains the changelog and the files in extra-files), got {option('release-type')!r}")
+    if option("include-component-in-tag") is not False:
+        fail("f", f"include-component-in-tag must be false so tags are vX.Y.Z, got {option('include-component-in-tag')!r}")
+    if option("include-v-in-tag") is not True:
+        fail("f", f"include-v-in-tag must be true so tags are vX.Y.Z, got {option('include-v-in-tag')!r}")
+    if not (isinstance(manifest, dict) and "." in manifest) and option("initial-version") != "0.1.0":
+        fail("f", f"initial-version must be \"0.1.0\" until {MANIFEST} has a \".\" entry (the first release), got {option('initial-version')!r}")
 
 if failures:
     print("\n".join(failures))

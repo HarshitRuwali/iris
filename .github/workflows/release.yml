@@ -13,12 +13,16 @@
 # create and approve pull requests". Until it is on, the run fails with "GitHub
 # Actions is not permitted to create or approve pull requests".
 #
+# After turning it on, re-run the failed run, or start the workflow by hand
+# (workflow_dispatch, on master).
+#
 # PRs opened with GITHUB_TOKEN do not trigger other workflows, so the release PR
 # shows no CI checks. CI runs on master after it merges.
 name: release
 on:
   push:
     branches: [master]
+  workflow_dispatch:
 permissions:
   contents: write
   issues: write
