@@ -80,6 +80,20 @@ def _require_google_https(url: str, what: str) -> str:
     return url
 
 
+def require_setup() -> None:
+    """Say what is missing, in setup order, instead of a bare file-not-found."""
+    if not client_secret_path().exists():
+        raise IrisMailError(
+            f"Gmail is not configured: no OAuth client at {client_secret_path()}. "
+            "See the README, Credentials, Gmail."
+        )
+    if not token_path().exists():
+        raise IrisMailError(
+            "Gmail is not authorised yet: run `iris-mail gmail auth-url`, approve "
+            "read-only access, then `iris-mail gmail auth-code -`."
+        )
+
+
 def load_client_secret(path: Path | None = None) -> ClientSecret:
     """Read and validate gmail_client_secret.json (an installed-app client)."""
     path = path or client_secret_path()

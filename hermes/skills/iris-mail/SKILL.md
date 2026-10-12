@@ -32,22 +32,23 @@ mail (codes, bank, medical and similar) is never shown to you: you only learn th
 
 ## How to Run
 
-Use `terminal`. The launcher runs the tool under Hermes's own Python; always call it by its
-full path and give it the arguments below:
+Use `terminal`. `iris-mail` is installed in `~/.local/bin`, which is on your PATH; it finds
+and uses Hermes's own Python by itself. Give it the arguments below:
 
 ```
-~/Developer/iris/hermes/jobs/iris-mail/iris-mail-run fetch gmail --query "in:inbox newer_than:1d" --max 20
+iris-mail fetch gmail --query "in:inbox newer_than:1d" --max 20
 ```
+
+If the shell says `iris-mail: command not found`, tell Harshit the install step is missing;
+do not hunt for the package or run it with another Python.
 
 ## Quick Reference
 
-Each line below starts with the launcher path shown above.
-
 ```
-~/Developer/iris/hermes/jobs/iris-mail/iris-mail-run fetch gmail --query "from:citypower newer_than:30d" --max 5
-~/Developer/iris/hermes/jobs/iris-mail/iris-mail-run fetch gmail --query "in:inbox newer_than:1d" --format glance
-~/Developer/iris/hermes/jobs/iris-mail/iris-mail-run digest newsletters --since 1d --deliver stdout
-~/Developer/iris/hermes/jobs/iris-mail/iris-mail-run digest newsletters --since 1d --detail --deliver stdout
+iris-mail fetch gmail --query "from:citypower newer_than:30d" --max 5
+iris-mail fetch gmail --query "in:inbox newer_than:1d" --format glance
+iris-mail digest newsletters --since 1d --deliver stdout
+iris-mail digest newsletters --since 1d --detail --deliver stdout
 ```
 
 `fetch` prints one JSON object per line with `from`, `subject`, `date`, `snippet`, `labels`

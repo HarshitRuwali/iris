@@ -401,6 +401,31 @@ class QueueCliTests(IsolatedCase):
             build_parser().parse_args(["serve-queue", "--host", "0.0.0.0"])
 
 
+class UnconfiguredGmailTests(IsolatedCase):
+    """A fresh install, before any credentials: every Gmail command says what is missing."""
+
+    def test_nothing_configured(self) -> None:
+        for argv in (
+            ["gmail", "check"],
+            ["fetch", "gmail"],
+            ["digest", "newsletters"],
+            ["todos", "gmail"],
+        ):
+            with self.subTest(argv=argv):
+                code, out, err = run_cli(*argv)
+                self.assertEqual((code, out), (1, ""))
+                self.assertIn("Gmail is not configured", err)
+                self.assertIn("README", err)
+        self.assertFalse(self.state_dir.exists(), "failed runs leave no state behind")
+
+    def test_client_but_no_token(self) -> None:
+        self.write_config_file("gmail_client_secret.json", "{}")
+        code, _, err = run_cli("gmail", "check")
+        self.assertEqual(code, 1)
+        self.assertIn("not authorised yet", err)
+        self.assertIn("gmail auth-url", err)
+
+
 class FetchGlanceTests(IsolatedCase):
     def test_fetch_gmail_glance_is_headline_bullets_counts(self) -> None:
         mailbox = {

@@ -24,10 +24,13 @@ README = JOB_DIR / "README.md"
 SKILL = REPO / "hermes" / "skills" / "iris-mail" / "SKILL.md"
 UNITS = sorted((JOB_DIR / "systemd").glob("*"))
 LAUNCHER = JOB_DIR / "iris-mail-run"
-INTERPRETER = re.compile(r"/home/sp00f/\.hermes/tools/python-[^\s\"']+/bin/python3")
+INSTALLER = JOB_DIR / "install.sh"
+# A pinned managed-Python path: the launcher must find the interpreter at run time instead.
+PINNED_PYTHON = re.compile(r"python-\d+\.\d+\.\d+")
+INSTALLED_COMMAND = "%h/.local/bin/iris-mail"
 COMMAND = re.compile(
-    r"(?:~/Developer/iris/hermes/jobs/iris-mail/iris-mail-run|(?<![\w/-])iris-mail) "
-    r"((?:gmail|proton|fetch|digest|todos|drain-queue)\b[^`\n]*)"
+    r"(?<![\w/-])iris-mail "
+    r"((?:gmail|proton|fetch|digest|todos|drain-queue|serve-queue|queue)\b[^`\n]*)"
 )
 SKILL_SECTIONS = [
     "# Iris Mail Skill",
@@ -139,7 +142,7 @@ class UnitTests(unittest.TestCase):
     def unit(self, name: str) -> str:
         return (JOB_DIR / "systemd" / name).read_text(encoding="utf-8")
 
-    def test_services_run_the_hermes_interpreter_in_isolated_mode(self) -> None:
+    def test_services_call_the_installed_launcher_never_an_interpreter(self) -> None:
         for name in SERVICES:
             text = self.unit(name)
             with self.subTest(unit=name):
@@ -147,16 +150,20 @@ class UnitTests(unittest.TestCase):
                     "Type=simple" if "queue" in name else "Type=oneshot", text
                 )
                 exec_start = re.search(r"^ExecStart=(.+)$", text, re.MULTILINE).group(1)
-                interpreter, flag, script, *args = exec_start.split()
-                self.assertRegex(interpreter, INTERPRETER)
-                self.assertEqual(flag, "-I")
-                self.assertTrue(
-                    script.startswith("%h/Developer/iris/hermes/jobs/iris-mail/")
-                )
-                self.assertTrue(
-                    (REPO / script.removeprefix("%h/Developer/iris/")).is_file()
-                )
+                command, *args = exec_start.split()
+                self.assertEqual(command, INSTALLED_COMMAND)
+                self.assertNotRegex(exec_start, r"python|\s-I\b")
                 build_parser().parse_args(args)
+                self.assertIn("PATH=%h/.local/bin:", text)
+
+    def test_the_installer_creates_the_command_the_units_call(self) -> None:
+        installer = INSTALLER.read_text(encoding="utf-8")
+        self.assertEqual(
+            INSTALLED_COMMAND.replace("%h", "$HOME"), "$HOME/.local/bin/iris-mail"
+        )
+        self.assertIn('bindir="$HOME/.local/bin"', installer)
+        self.assertIn('link "$share/iris-mail-run" "$bindir/iris-mail"', installer)
+        self.assertTrue(os.access(INSTALLER, os.X_OK))
 
     def test_service_commands_are_the_documented_ones(self) -> None:
         news = self.unit("iris-mail-newsletters.service")
@@ -203,23 +210,41 @@ class UnitTests(unittest.TestCase):
             self.assertIn(f"{name}.timer", readme)
         self.assertIn("iris-mail-queue.service", readme)
 
-    def test_one_interpreter_path_everywhere(self) -> None:
-        paths = set()
-        for path in [*UNITS, LAUNCHER, README, SKILL]:
-            paths |= set(INTERPRETER.findall(path.read_text(encoding="utf-8")))
-        self.assertEqual(len(paths), 1, paths)
-        self.assertIn("python-3.14.7+20260901-linux-x64", paths.pop())
-
-    def test_the_readme_install_steps_match_the_unit_files(self) -> None:
-        readme = README.read_text(encoding="utf-8")
-        for path in UNITS:
-            self.assertTrue(path.suffix in {".service", ".timer"})
-        self.assertIn("systemd/*.service", readme)
-        self.assertIn("systemd/*.timer", readme)
-        self.assertIn(
-            "enable --now iris-mail-newsletters.timer iris-mail-gmail-todos.timer",
-            readme,
+    def test_no_interpreter_version_is_pinned_anywhere_that_ships(self) -> None:
+        shipped = [*UNITS, LAUNCHER, INSTALLER, README, SKILL, JOB_DIR / "iris-mail"]
+        pinned = [
+            p.name
+            for p in shipped
+            if PINNED_PYTHON.search(p.read_text(encoding="utf-8"))
+        ]
+        self.assertEqual(
+            pinned,
+            [],
+            "Hermes owns that directory and its auto-update can change the version",
         )
+
+    def test_the_readme_install_steps_match_the_installer(self) -> None:
+        readme = README.read_text(encoding="utf-8")
+        installer = INSTALLER.read_text(encoding="utf-8")
+        lines = [ln for ln in readme.splitlines() if "install.sh" in ln and "--" in ln]
+        self.assertTrue(lines, "the README shows the installer")
+        flags = {f for ln in lines for f in re.findall(r"--[a-z-]+", ln)}
+        self.assertTrue(
+            {"--host", "--dry-run", "--enable-timers", "--enable-queue"} <= flags
+        )
+        for flag in flags:
+            self.assertIn(
+                f"    {flag})" if flag != "--help" else "-h | --help)", installer, flag
+            )
+        for unit in (
+            "iris-mail-queue.service",
+            "iris-mail-newsletters.timer",
+            "iris-mail-gmail-todos.timer",
+        ):
+            self.assertIn(
+                unit, installer, "the installer enables the units the README names"
+            )
+        self.assertIn("hermes/jobs/iris-mail/install.sh", readme)
 
 
 class SkillTests(unittest.TestCase):
@@ -257,10 +282,12 @@ class SkillTests(unittest.TestCase):
         ):
             self.assertIn(phrase, self.text)
 
-    def test_the_launcher_path_it_names_exists(self) -> None:
-        launcher = "~/Developer/iris/hermes/jobs/iris-mail/iris-mail-run"
-        self.assertIn(launcher, self.text)
-        self.assertTrue((REPO / launcher.removeprefix("~/Developer/iris/")).is_file())
+    def test_it_uses_the_installed_command_and_no_checkout_path(self) -> None:
+        self.assertNotIn("Developer/iris", self.text)
+        self.assertNotIn("iris-mail-run", self.text)
+        self.assertIn("~/.local/bin", self.text)
+        self.assertEqual(documented_commands(SKILL)[0].split()[0], "fetch")
+        self.assertGreaterEqual(len(documented_commands(SKILL)), 4)
 
     def test_prose_does_not_name_wrapped_shell_utilities(self) -> None:
         prose = re.sub(r"```.*?```", "", self.text, flags=re.DOTALL)

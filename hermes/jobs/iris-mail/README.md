@@ -104,26 +104,65 @@ and `fetch` returns full records for Iris (`--format glance` gives the no-model 
 
 ```
 hermes/jobs/iris-mail/
-  iris-mail-run             launcher: Hermes's interpreter, isolated mode
+  install.sh                copies everything below to a host (see "Installing")
+  iris-mail-run             launcher: finds Hermes's Python, runs in isolated mode
   iris-mail                 entry script
   iris_mail/                the package (sensitive.py is the guard, glance.py the output shape)
-  systemd/                  user units and timers (shipped, not enabled)
+  systemd/                  user units and timers (installed, not enabled)
   tests/                    unittest suite, fixtures in tests/fixtures
 hermes/skills/iris-mail/SKILL.md   what Iris is told about it
 ```
 
+## Installing
+
+The box has no checkout of this repo (git there is Harshit's to set up), so iris-mail is
+installed by copying, the way the hermes-autoupdate installer does it. From a
+checkout on ubuntu-dev:
+
+```
+hermes/jobs/iris-mail/install.sh --host sp00f@100.71.146.71 --dry-run
+hermes/jobs/iris-mail/install.sh --host sp00f@100.71.146.71
+```
+
+`--host` copies a scratch copy over with `scp`, runs the installer there over `ssh` and
+removes the scratch copy. Without `--host` it installs on the machine it runs on, from the
+directory it sits in, for example on the box from a copied directory.
+
+It puts the entry script, the launcher and the `iris_mail` package in
+`~/.local/share/iris-mail/`, symlinks `~/.local/bin/iris-mail` to the launcher (the box's
+`~/.local/bin` is on the Hermes gateway's PATH, so Iris and the units call plain
+`iris-mail`), copies the units to `~/.config/systemd/user/`, checks them with
+`systemd-analyze --user verify` and runs `systemctl --user daemon-reload`.
+
+- **Nothing is enabled unless asked.** `--enable-queue` enables and starts
+  `iris-mail-queue.service` (it refuses until the queue token exists), `--enable-timers`
+  enables and starts the two timers (it warns until the Gmail token exists). Enabling is
+  idempotent and the installer never disables anything.
+- **It is safe to run again.** A file is rewritten only when its content or mode differs,
+  modules this version no longer ships are removed, and a second run reports
+  `0 changed`. `--dry-run` shows what would change and changes nothing.
+- A file that is not a symlink where `~/.local/bin/iris-mail` should be is never
+  overwritten.
+- User linger must be on (`loginctl enable-linger`) or the timers only fire while the user
+  is logged in; the installer warns when it is off.
+
 ## Running it
 
-On the box, use the launcher, which runs the entry script under the Hermes interpreter in
-isolated mode (`python3 -I`):
+After installing, `iris-mail` is a command:
 
 ```
-~/Developer/iris/hermes/jobs/iris-mail/iris-mail-run --help
+iris-mail --help
 ```
 
-The examples below write `iris-mail` for that whole command. Each command has `--help`.
-`IRIS_MAIL_PYTHON` overrides the interpreter, which is how the tests and development runs
-use another Python.
+The launcher (`iris-mail-run`) resolves Hermes's managed Python **at run time**, because
+Hermes owns that directory and its auto-update can replace the Python version, so no unit
+and no document pins an interpreter path. It takes the first of: `IRIS_MAIL_PYTHON` if
+set (development and tests), the newest `$HERMES_HOME/tools/python-*/bin/python3` by version
+(`HERMES_HOME` defaults to `~/.hermes`), or the interpreter named at the top of
+`$HERMES_HOME/hermes-agent/.hermes/bin/hermes`. With none of these it stops with a message
+saying where it looked. It then runs the entry script in isolated mode (`python3 -I`).
+
+Each command has `--help`.
 
 ## Credentials (Harshit)
 
@@ -207,8 +246,9 @@ Shortcut pulls it once a day. The box serves it over HTTP on `127.0.0.1` only, a
    line is the only place it appears. Move it to the phone through a password manager, not
    through chat. `iris-mail queue token-rotate` replaces it (a running server accepts the
    new one at once).
-2. Install and start the server unit (shipped, not enabled by the repo):
-   `systemctl --user enable --now iris-mail-queue.service`. It runs
+2. Install and start the server unit (installed but not enabled by default): run
+   `install.sh --enable-queue` (it refuses until step 1 has created the token), or
+   `systemctl --user enable --now iris-mail-queue.service` on the box. It runs
    `iris-mail serve-queue --port 8787`, which always binds `127.0.0.1`; there is no option to
    change that.
 3. Publish it to the tailnet only (run by you, never by the job):
@@ -347,22 +387,22 @@ not touch the gateway or `config.yaml`.
 
 ## Scheduling
 
-The units in `systemd/` are shipped, not enabled. They assume this repo is checked out at
-`~/Developer/iris` on the box and that the Hermes interpreter path exists (see the launcher).
-Nothing here is installed by the repo; after the credentials above work, as the box user:
+`install.sh` puts the units in `~/.config/systemd/user/` and enables none of them (see
+"Installing"). Once the credentials above work, as the box user or through the installer:
 
 ```
-mkdir -p ~/.config/systemd/user
-cp ~/Developer/iris/hermes/jobs/iris-mail/systemd/*.service ~/Developer/iris/hermes/jobs/iris-mail/systemd/*.timer ~/.config/systemd/user/
-systemctl --user daemon-reload
-systemctl --user enable --now iris-mail-newsletters.timer iris-mail-gmail-todos.timer
+hermes/jobs/iris-mail/install.sh --host sp00f@100.71.146.71 --enable-timers
+hermes/jobs/iris-mail/install.sh --host sp00f@100.71.146.71 --enable-queue
 ```
+
+The units run `%h/.local/bin/iris-mail`, the symlink to the launcher, and never an
+interpreter path.
 
 | Unit | Runs |
 | --- | --- |
 | `iris-mail-newsletters.timer` | 08:00 Asia/Kolkata, the Gmail newsletter digest to Matrix |
 | `iris-mail-gmail-todos.timer` | 08:15 and 18:00 Asia/Kolkata, Gmail action items to the queue and a Matrix summary |
-| `iris-mail-queue.service` | the queue pull server on `127.0.0.1:8787`, started separately as in the Shortcut section |
+| `iris-mail-queue.service` | the queue pull server on `127.0.0.1:8787`, enabled with `--enable-queue` as in the Shortcut section |
 
 Both timers are `Persistent=true`, so a missed run fires at the next boot. Logs:
 `journalctl --user -u iris-mail-newsletters.service`.

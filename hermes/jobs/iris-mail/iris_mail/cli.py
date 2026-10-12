@@ -26,6 +26,7 @@ from .gmail_auth import (
     DEFAULT_REDIRECT_URI,
     finish_auth,
     load_client_secret,
+    require_setup,
     start_auth,
     stored_scope_summary,
     valid_access_token,
@@ -73,6 +74,7 @@ def settings_from(args: argparse.Namespace) -> Settings:
 
 
 def gmail_client() -> GmailClient:
+    require_setup()
     client = load_client_secret()
     return GmailClient(lambda: valid_access_token(client))
 

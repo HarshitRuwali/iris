@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """iris-mail entry point.
 
-Run it with the Hermes interpreter in isolated mode, which does not put this
-directory on sys.path, so the package path is added here explicitly:
-
-    ~/.hermes/tools/python-3.14.7+20260901-linux-x64/bin/python3 -I iris-mail --help
+Run it through the launcher (iris-mail-run, installed as ~/.local/bin/iris-mail), which finds
+Hermes's managed Python and runs this file in isolated mode. That mode does not put this
+directory on sys.path, so the package path is added here explicitly.
 """
 
 import sys
