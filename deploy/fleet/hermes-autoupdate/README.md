@@ -139,12 +139,12 @@ checks can be broken on purpose.
 
 ## Update channel
 
-Both hosts ride Hermes's default channel, `stable`: `hermes update --check`
-answers "No newer release" while the checkout is ahead of the latest published
-release, so the nightly run applies new releases, not every commit on `main`.
-To follow every commit, run `hermes update --set-channel main` once per host (it
-writes `config.yaml`, which this setup does not touch), or set
-`HERMES_AUTOUPDATE_CHANNEL=main` for the nightly runs only.
+Both hosts follow `main`, so the nightly run applies every new commit
+(Harshit: "always up to date"). Hermes v0.21.7 made `stable` the default
+channel, which only moves on published releases; the hosts were switched back
+with `hermes update --set-channel main --check`, which records the channel in
+`config.yaml` without updating. `HERMES_AUTOUPDATE_CHANNEL` overrides the
+channel for the nightly runs only.
 
 Hermes's own lockfile (`pm/lock.json`) pins the managed tools (node, npm,
 python, uv, ripgrep, ffmpeg, cua-driver). `hermes update` installs those pins and
