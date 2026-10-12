@@ -11,8 +11,10 @@
 #      and the manifest version (0.0.0 until the first release)
 #   e. extra-files carries the Cargo.toml and Cargo.lock entries with the
 #      jsonpaths release-please can evaluate
-#   f. release-type is simple, tags are vX.Y.Z (no component, with the v), and
-#      initial-version is 0.1.0 until the manifest has a "." entry
+#   f. release-type is simple, tags are vX.Y.Z (no component, with the v),
+#      initial-version is 0.1.0 until the manifest has a "." entry, and
+#      bump-minor-pre-major is true (1.0.0 is the public release, so a breaking
+#      change below it bumps the minor and only Release-As reaches 1.0.0)
 # Needs python3 >= 3.11 (tomllib); nothing else.
 set -u
 cd "$(dirname "$0")/.." || exit 1
@@ -136,6 +138,8 @@ if config is not None:
         fail("f", f"include-v-in-tag must be true so tags are vX.Y.Z, got {option('include-v-in-tag')!r}")
     if not (isinstance(manifest, dict) and "." in manifest) and option("initial-version") != "0.1.0":
         fail("f", f"initial-version must be \"0.1.0\" until {MANIFEST} has a \".\" entry (the first release), got {option('initial-version')!r}")
+    if option("bump-minor-pre-major") is not True:
+        fail("f", f"bump-minor-pre-major must be true so a breaking change below 1.0.0 bumps the minor (1.0.0 is the public release, reached only with Release-As), got {option('bump-minor-pre-major')!r}")
 
 if failures:
     print("\n".join(failures))

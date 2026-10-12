@@ -17,8 +17,9 @@ Versions follow [SemVer](https://semver.org/): `MAJOR.MINOR.PATCH`.
 - Below `1.0.0` the API is allowed to move. A breaking change bumps the
   minor version, a `feat` bumps the minor version, everything else bumps the
   patch version. From `1.0.0` a breaking change bumps the major version.
-- Going to `1.0.0` is a decision, not a side effect. Force it with
-  `Release-As: 1.0.0` (see below).
+- `1.0.0` is the public release. It is a decision, not a side effect: Iris
+  stays on `0.x` until the owner forces it with `Release-As: 1.0.0` (see
+  below).
 
 ## Commit format
 
