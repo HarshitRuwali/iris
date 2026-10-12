@@ -192,7 +192,8 @@ for pair in "hermes-autoupdate $ha_script" "install.sh $ha/install.sh"; do
   done
 done
 # Repo paths in the README's command blocks (the backtick check above misses indented blocks).
-for p in $(grep -oE '(deploy|tests|docs)/[A-Za-z0-9_./-]*[A-Za-z0-9_]' "$ha_readme" | sort -u); do
+mapfile -t ha_paths < <(grep -oE '(deploy|tests|docs)/[A-Za-z0-9_./-]*[A-Za-z0-9_]' "$ha_readme" | sort -u)
+for p in "${ha_paths[@]}"; do
   [ -e "$p" ] || { echo "MISSING path in $ha_readme: $p"; fail=1; }
 done
 # --help lists every flag the parser accepts.
@@ -201,14 +202,18 @@ for flag in $ha_flags; do
   grep -qF -- "$flag" <<<"$help_text" || { echo "hermes-autoupdate --help does not list $flag"; fail=1; }
 done
 # Every check name the script registers is documented, and every environment override.
-for name in $(grep -E '^CHECKS_(COMMON|WORKER|BOX)=' "$ha_script" | sed 's/^[^=]*="//; s/"$//'); do
+mapfile -t ha_checks < <(grep -E '^CHECKS_(COMMON|WORKER|BOX)=' "$ha_script" | sed 's/^[^=]*="//; s/"$//' | tr ' ' '\n')
+for name in "${ha_checks[@]}"; do
   grep -qF "\`$name\`" "$ha_readme" || { echo "$ha_readme does not document check: $name"; fail=1; }
   grep -qE "^check_${name//-/_}\(\)" "$ha_script" || { echo "$ha_script has no function for check: $name"; fail=1; }
 done
-for v in $(grep -ohE 'HERMES_AUTOUPDATE_[A-Z_]+' "$ha_script" "$ha/hermes-autoupdate@.service" | sort -u); do
+mapfile -t ha_vars < <(grep -ohE 'HERMES_AUTOUPDATE_[A-Z_]+' "$ha_script" "$ha/hermes-autoupdate@.service" | sort -u)
+for v in "${ha_vars[@]}"; do
   grep -qF "\`$v\`" "$ha_readme" || { echo "$ha_readme does not document: $v"; fail=1; }
 done
-for v in $(grep -oE '`HERMES_AUTOUPDATE_[A-Z_]+`' "$ha_readme" | tr -d '`' | sort -u); do
+# shellcheck disable=SC2016  # the backticks are the search pattern
+mapfile -t ha_doc_vars < <(grep -oE '`HERMES_AUTOUPDATE_[A-Z_]+`' "$ha_readme" | tr -d '`' | sort -u)
+for v in "${ha_doc_vars[@]}"; do
   grep -qF "$v" "$ha_script" "$ha/hermes-autoupdate@.service" || { echo "$ha_readme documents a variable nothing reads: $v"; fail=1; }
 done
 # Units: each timer starts the service instance of its own role, at the time the README states.
@@ -228,6 +233,7 @@ done
 # The installer places every file of the directory, and the docs name each of them.
 for file in "$ha"/*; do
   name="$(basename "$file")"
+  # shellcheck disable=SC2016  # the installer spells the timer with a literal $role
   case "$name" in
     README.md | install.sh) continue ;;
     hermes-autoupdate-*.timer) pattern='hermes-autoupdate-$role.timer' ;;
