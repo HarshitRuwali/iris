@@ -82,6 +82,7 @@ skipped by a precondition.
 | `gate-plain-live` | box | `echo gate-plain-ok` runs and its output comes back |
 | `gate-sudo-journal` | box | `sudo -n journalctl _COMM=sudo` since the first live run shows no `COMMAND=` entry other than journalctl itself, so nothing ran as root |
 | `computer-use-doctor` | box | `hermes computer-use doctor` (with `DISPLAY=:0` and the user's session bus) exits 0 and shows no failed check |
+| `stt-local` | box | `hermes config get stt.provider` is `local` and Hermes's interpreter can import `faster_whisper` (the optional `stt-whisper` extra), so Matrix voice notes are transcribed on the box |
 | `a2a-argus` | box | the same A2A round trip, to argus |
 
 The live and A2A checks cross-check the agent's reply against the tool results

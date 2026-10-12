@@ -59,7 +59,12 @@ case "$1" in
     fi
     exit "$(cat "$S/update.rc")"
     ;;
-  config) printf '  - alpha\n  - "beta"\n' ;;
+  config)
+    case "$*" in
+      *stt.provider*) cat "$S/stt.provider" 2>/dev/null || echo local ;;
+      *) printf '  - alpha\n  - "beta"\n' ;;
+    esac
+    ;;
   plugins) cat "$S/plugins.txt"; exit "$(cat "$S/plugins.rc")" ;;
   send)
     { echo "=== send $*"; cat; } >>"$S/sent.txt"
@@ -132,6 +137,10 @@ exit "$(cat "${STUB:?}/fleet.rc")"
 STUB
 cat >"$T/bin/fakepython" <<'STUB'
 #!/usr/bin/env bash
+if [[ "$*" == *faster_whisper* ]]; then
+  echo "faster_whisper $(cat "$STUB/stt.state" 2>/dev/null || echo present)"
+  exit "$(cat "$STUB/stt.rc" 2>/dev/null || echo 0)"
+fi
 cat "${STUB:?}/deny.txt"
 exit "$(cat "$STUB/deny.rc")"
 STUB
@@ -455,6 +464,25 @@ fresh doctor-glyph-only
 printf '❌ something\n' >"$STUB/doctor.txt"
 run box --dry-run
 assert_eq "doctor glyph with exit 0: still fails" "$RC" 1
+
+fresh stt-ok
+run box --dry-run
+assert_has "stt: passes by default" "$OUT" "faster-whisper importable"
+fresh stt-not-local
+echo openai >"$STUB/stt.provider"
+run box --dry-run
+assert_eq "stt provider not local: exit" "$RC" 1
+assert_has "stt provider not local: reported" "$OUT" "check stt-local: FAIL"
+fresh stt-missing
+echo missing >"$STUB/stt.state"
+echo 3 >"$STUB/stt.rc"
+run box --dry-run
+assert_eq "stt missing: exit" "$RC" 1
+assert_has "stt missing: reported" "$OUT" "faster-whisper not importable"
+fresh stt-missing-exit0
+echo missing >"$STUB/stt.state"
+run box --dry-run
+assert_eq "stt missing with exit 0: still fails" "$RC" 1
 
 fresh disk-low
 available

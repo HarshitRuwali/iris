@@ -97,7 +97,7 @@ MODEL_QUEUE_URL=http://127.0.0.1:8099/v1/models
 # Check names, in the order they run. README.md lists each one.
 CHECKS_COMMON="gateway-active gateway-journal plugins-enabled"
 CHECKS_WORKER="model-queue fleet-status a2a-iris"
-CHECKS_BOX="gate-deny-rules gate-deny-live gate-approval-live gate-plain-live gate-sudo-journal computer-use-doctor a2a-argus"
+CHECKS_BOX="gate-deny-rules gate-deny-live gate-approval-live gate-plain-live gate-sudo-journal computer-use-doctor stt-local a2a-argus"
 
 for _n in MIN_FREE_GB SETTLE_SECONDS GATEWAY_WAIT_SECONDS RETRY_SLEEP UPDATE_TIMEOUT_SECONDS; do
   [[ ${!_n} =~ ^[0-9]+$ ]] || die_usage "HERMES_AUTOUPDATE_* value for $_n must be a whole number"
@@ -754,6 +754,36 @@ check_computer_use_doctor() {
     bad "doctor exited $rc: $(printf '%s' "$out" | grep -F '❌' | head -n 2 | oneline 200)"
   else
     ok "doctor exit 0, no failed check"
+  fi
+}
+
+# Voice notes in Matrix need local Whisper. It is an optional Hermes extra
+# (stt-whisper), so an update that rebuilds the environment could drop it, and
+# Iris would answer every voice note with "couldn't transcribe" (2026-10-12).
+check_stt_local() {
+  local provider py out rc
+  provider="$(timeout 60 hermes config get stt.provider 2>/dev/null </dev/null | head -n 1 | tr -d "\"' ")"
+  if [[ $provider != local ]]; then
+    bad "stt.provider is '${provider:-unset}', not local: voice notes would not be transcribed on the box"
+    return
+  fi
+  if ! py="$(runtime_python)" || [[ -z $py ]]; then
+    bad "could not resolve Hermes's interpreter from hermes --print-runtime-command"
+    return
+  fi
+  out="$(cd "$WORK" && timeout 120 "$py" -I -c 'import os, sys
+sys.path.insert(0, os.path.expanduser("~/.hermes/hermes-agent"))
+import hermes_bootstrap
+import importlib.util as u
+found = u.find_spec("faster_whisper") is not None
+print("faster_whisper", "present" if found else "missing")
+sys.exit(0 if found else 3)' 2>&1 </dev/null)"
+  rc=$?
+  log_block "$out"
+  if ((rc == 0)) && grep -qx "faster_whisper present" <<<"$out"; then
+    ok "stt.provider local and faster-whisper importable"
+  else
+    bad "faster-whisper not importable (exit $rc): voice notes would fail. Reinstall with 'hermes tools', Speech-to-Text, Local Whisper"
   fi
 }
 
