@@ -8,20 +8,24 @@ This repo holds what is Iris: policy files, the voice edge and API (Rust),
 speaker-ID training (Python), Hermes skills and persona, deploy files, tests.
 Reusable infrastructure lives in the public `homelab-infra` repo instead.
 
-Status: Part A, phase A4 in progress (workspace skeleton and images). No
-product code yet: the binaries are stubs.
+Status: Part A, phase A4 in progress (workspace skeleton and images). The
+binaries under `bins/` are still stubs. The one exception is the desk voice loop,
+which runs on the box today as `crates/iris-listen` plus `python/voice-relay`
+(see `docs/voice-loop.md`); `irisd` will replace it.
 
 ## Layout
 
 ```
 policy/      git-policy.yaml, tiers.yaml (B3)
 docs/        approval-bridge.md, fleet-reshape.md, tailscale-policy.md,
-             feasibility-rust-audio.md, ...
+             feasibility-rust-audio.md, voice-loop.md, ...
 hermes/      SOUL.md, config templates, cron definitions (never secrets)
 bins/        irisd, iris-api, iris-bridge (stubs)
-crates/      iris-core, iris-audio, iris-hermes, iris-matrix, iris-gochi
-python/      speaker-id/ (training), hermes-skills/
-deploy/      compose.yaml, images/<name>/Containerfile, fleet/ (see deploy/README.md)
+crates/      iris-core, iris-audio, iris-hermes, iris-matrix, iris-gochi,
+             iris-listen (the voice listener, runs on the box)
+python/      speaker-id/ (training), hermes-skills/, voice-relay/ (voice loop relay)
+deploy/      compose.yaml, images/<name>/Containerfile, fleet/ (see deploy/README.md),
+             voice/ (voice loop units and install scripts, see docs/voice-loop.md)
 tests/       foundation/ (Part A checks), fixtures/, later b1..b7/ and e2e/
 ```
 

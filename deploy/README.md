@@ -14,6 +14,7 @@ deploy/
   images/<name>/Containerfile   irisd, iris-api, iris-bridge, speaker-id
   images/check-image.sh     size, static-link and start check for a Rust image
   fleet/                    fleet cutover record and failover script
+  voice/                    desk voice loop: systemd units and install scripts (docs/voice-loop.md)
 ```
 
 Build context is always the repo root, because the Rust images need the whole

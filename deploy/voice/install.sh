@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# Install the Iris voice loop on the box from this checkout.
+#
+# Builds iris-listen, then copies the binary, the relay, the keywords file and the two
+# systemd user units into place and reloads systemd. It never starts or restarts a
+# service unless --restart is given. See docs/voice-loop.md for the full setup.
+set -euo pipefail
+
+usage() {
+  cat <<'USAGE'
+usage: deploy/voice/install.sh [--dry-run] [--restart] [--help]
+
+  --dry-run   print every command instead of running it
+  --restart   restart iris-listen and iris-voice-relay after installing
+  --help      show this text
+
+Installs, for the current user:
+  ~/.local/bin/iris-listen             (cargo build --release -p iris-listen)
+  ~/.local/bin/iris-voice-relay        (python/voice-relay/iris_voice_relay.py)
+  ~/.local/share/iris/keywords-iris.txt  (the data dir and voice-samples/ are created 0700)
+  ~/.config/systemd/user/iris-listen.service
+  ~/.config/systemd/user/iris-voice-relay.service
+USAGE
+}
+
+dry=0
+restart=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dry-run) dry=1 ;;
+    --restart) restart=1 ;;
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "unknown option: $1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+  shift
+done
+
+root="$(cd "$(dirname "$0")/../.." && pwd)"
+bin_dir="$HOME/.local/bin"
+data_dir="$HOME/.local/share/iris"
+unit_dir="$HOME/.config/systemd/user"
+target_dir="${CARGO_TARGET_DIR:-$root/target}"
+
+# Print the command in --dry-run, run it otherwise.
+run() {
+  if [ "$dry" -eq 1 ]; then
+    echo "+ $*"
+  else
+    "$@"
+  fi
+}
+
+need() {
+  if [ "$dry" -eq 0 ] && ! command -v "$1" >/dev/null 2>&1; then
+    echo "missing required command: $1" >&2
+    exit 1
+  fi
+}
+
+need cargo
+need systemctl
+need install
+
+cd "$root"
+run cargo build --release -p iris-listen
+run install -d "$bin_dir" "$unit_dir"
+# Recordings of his voice live under the data dir: private to this user.
+run install -d -m 0700 "$data_dir" "$data_dir/voice-samples"
+run install -m 0755 "$target_dir/release/iris-listen" "$bin_dir/iris-listen"
+run install -m 0755 python/voice-relay/iris_voice_relay.py "$bin_dir/iris-voice-relay"
+run install -m 0644 deploy/voice/keywords-iris.txt "$data_dir/keywords-iris.txt"
+run install -m 0644 deploy/voice/iris-listen.service "$unit_dir/iris-listen.service"
+run install -m 0644 deploy/voice/iris-voice-relay.service "$unit_dir/iris-voice-relay.service"
+# A power cut once truncated a freshly copied file: flush before anything starts using them.
+run sync
+run systemctl --user daemon-reload
+
+echo
+if [ "$restart" -eq 1 ]; then
+  run systemctl --user restart iris-listen.service iris-voice-relay.service
+fi
+if [ "$dry" -eq 1 ]; then
+  echo "Dry run: nothing was changed."
+elif [ "$restart" -eq 1 ]; then
+  echo "Installed and restarted iris-listen and iris-voice-relay."
+else
+  echo "Installed. Nothing was started or restarted (--restart does that)."
+fi
+
+cat <<NEXT
+Next steps (the same order as docs/voice-loop.md):
+  1. The speech models are read from ~/feasibility/models (Environment=M in
+     iris-listen.service); override with: systemctl --user edit iris-listen
+  2. Acknowledgement and "on it" clips in $data_dir/ack and $data_dir/working:
+       deploy/voice/make-clips.sh <tts-bin> <kokoro-model-dir>
+  3. The Matrix room id in $data_dir/voice-notes-room (one line, the room id):
+       deploy/voice/create-voice-notes-room.py --apply
+  4. Start both services (once; the EMEET firmware hangs on rapid stream open/close):
+       systemctl --user enable --now iris-listen iris-voice-relay
+  5. Check: systemctl --user status iris-listen iris-voice-relay
+
+Upgrading later: run this script again with --restart. It restarts both services
+once; never restart iris-listen twice in a row.
+NEXT

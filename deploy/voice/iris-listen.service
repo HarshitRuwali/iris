@@ -1,0 +1,23 @@
+[Unit]
+Description=Iris voice listener (EMEET mic, wake on transcript, keeps wake samples)
+After=pipewire.service wireplumber.service
+Wants=pipewire.service wireplumber.service
+
+[Service]
+# Installed by deploy/voice/install.sh from crates/iris-listen; see docs/voice-loop.md.
+# M is the speech model directory (kws and Parakeet); override it with: systemctl --user edit iris-listen
+Environment=WAKE_TEXT=1
+Environment=SAVE_DIR=%h/.local/share/iris/voice-samples
+Environment=SPOOL_DIR=%h/.local/share/iris/voice-spool
+Environment=ACK_WAV=%h/.local/share/iris/ack
+Environment=ACK_SINK=alsa_output.usb-EMEET_OfficeCore_M0_Plus_EMEET_OfficeCore_M0_Plus_EM140c8d78cae8a613-00.analog-stereo
+Environment=SRC=alsa_input.usb-EMEET_OfficeCore_M0_Plus_EMEET_OfficeCore_M0_Plus_EM140c8d78cae8a613-00.mono-fallback
+Environment=M=%h/feasibility/models
+ExecStart=/bin/bash -c 'set -o pipefail; pw-record --target "$SRC" --raw --rate 16000 --channels 1 --format s16 - | exec %h/.local/bin/iris-listen "$M/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01" %h/.local/share/iris/keywords-iris.txt "$M/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"'
+# slow restarts: the EMEET firmware hangs on rapid stream open/close
+Restart=on-failure
+RestartSec=30
+Nice=5
+
+[Install]
+WantedBy=default.target
