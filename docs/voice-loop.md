@@ -33,8 +33,11 @@ EMEET mic -> pw-record -> iris-listen -> voice-spool/<ms>.wav + <ms>.json
 1. `pw-record` pipes s16le mono 16 kHz PCM into `iris-listen`.
 2. With `WAKE_TEXT=1` (the production setting) every chunk louder than the noise floor
    plus 15 dB starts a capture, which is transcribed. If the transcript starts with a wake
-   phrase ("Iris", "Hey Iris" and the spellings Parakeet produces for Harshit's voice) a
-   session opens; anything else is dropped. The keyword spotter is not switched off: every
+   phrase ("Iris", "Hey Iris" and the spellings Parakeet produces for Harshit's voice), or
+   the word "Iris" appears anywhere in it, a session opens; anything else is dropped. As the
+   first word his "Iris" is often heard as a common phrase ("I see", "I miss"), mid-sentence
+   it comes through, so a sentence that only names her is sent whole and Hermes answers
+   `[IGNORE]` if he was talking about her rather than to her. The keyword spotter is not switched off: every
    chunk that does not start such a capture still feeds it, and a keyword hit starts a
    capture tagged `HEARD`, which is transcribed and routed the same way. A bare wake phrase
    plays a short acknowledgement clip and waits for the command.

@@ -153,6 +153,13 @@ pub fn wake_command(text: &str) -> Option<String> {
             return Some(orig.get(skip..).map(|r| r.join(" ")).unwrap_or_default());
         }
     }
+    // Her name anywhere in the sentence ("Okay, but Iris, what time is it?"): as the
+    // first word his "Iris" is often heard as a common phrase, mid-sentence it comes
+    // through. The whole sentence is the command; the relay's Hermes instructions answer
+    // [IGNORE] when he was talking about her rather than to her.
+    if words.iter().any(|w| *w == "iris" || *w == "iris's") {
+        return Some(text.trim().to_string());
+    }
     None
 }
 
@@ -241,6 +248,16 @@ mod wake_tests {
             wake_command("Okay Iris, set a timer for 10 minutes.").as_deref(),
             Some("set a timer for 10 minutes.")
         );
+    }
+    #[test]
+    fn name_mid_sentence_wakes_with_whole_sentence() {
+        for t in [
+            "Okay, but Iris, what time is it?",
+            "Well, Iris is kind of difficult for you to catch on.",
+            "Can you hear me, Iris?",
+        ] {
+            assert_eq!(wake_command(t).as_deref(), Some(t), "{t:?} should wake");
+        }
     }
     #[test]
     fn sentences_do_not_wake() {
