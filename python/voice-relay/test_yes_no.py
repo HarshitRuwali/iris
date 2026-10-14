@@ -70,7 +70,7 @@ def open_question(kind="approval"):
     r = relay.Relay()
     r.answers, r.started = [], []
     r.answer_approval = lambda rid, choice: r.answers.append((rid, choice))
-    r.start_run = lambda text, session=None, test=False: r.started.append(
+    r.start_run = lambda text, session=None, test=False, arms=True: r.started.append(
         (text, session)
     )
     r.yesno = relay.new_question(kind, "r7", "s7")

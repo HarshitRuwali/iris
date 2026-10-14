@@ -22,7 +22,8 @@ Hermes replies are spoken one at a time, in request order; a later reply waits f
 earlier request only while that request is younger than HOLD_S (20 s, counted from when it
 started). Local replies are spoken right away, never overlapping another reply.
 The relay arms the mic (touches SPOOL/.arm) so he can talk without the wake word: while Iris
-speaks and right after, and each time a run's event stream has been silent for a second.
+speaks and right after, and each time a run's event stream has been silent for a second
+(only for runs he started with the wake word or a follow-up, never for "armed" sessions).
 That silence also triggers the short "on it" clip, once per run, once the run is 6 s old. iris-listen
 keeps the mic armed for its ARM_S after each touch. His words are posted to the "Iris voice
 notes" room as they arrive, Iris's replies when they are ready.
@@ -520,12 +521,13 @@ def new_question(kind, run_id, session):
 class RunWatcher:
     """Follows one Hermes run to its end and hands the reply to the relay."""
 
-    def __init__(self, relay, rid, session, test, seq):
+    def __init__(self, relay, rid, session, test, seq, arms=True):
         self.relay = relay
         self.rid = rid
         self.session = session
         self.test = test
         self.seq = seq
+        self.arms = arms  # keep his answer window open while this run works
         self.events = queue.Queue()
         self.started = time.time()
         self.said_working = False
@@ -557,7 +559,8 @@ class RunWatcher:
 
     def idle(self):
         """Nothing arrived for a second: keep the mic open, and say "on it" once after 6 s."""
-        ARM.touch()  # busy: keep the mic open without the wake word
+        if self.arms:
+            ARM.touch()  # busy: keep the mic open without the wake word
         if self.test or self.said_working or time.time() - self.started <= 6:
             return
         self.said_working = True
@@ -1020,8 +1023,9 @@ class Relay:
             body["conversation_history"] = list(self.history[-HISTORY_MAX:])
         return body
 
-    def start_run(self, text, session=None, test=False):
-        """Start a Hermes run in a worker thread (caller holds the lock)."""
+    def start_run(self, text, session=None, test=False, arms=True):
+        """Start a Hermes run in a worker thread (caller holds the lock). arms=False: the
+        run never opens his answer window, for input that arrived without the wake word."""
         if not test and session is None and len(self.runs) >= MAX_PARALLEL:
             self.waiting.append(text)
             log(f"queued ({len(self.runs)} runs busy)")
@@ -1030,7 +1034,7 @@ class Relay:
         rid = api("POST", "/v1/runs", body)["run_id"]
         seq = 0 if test else self.register_run(rid, body["session_id"], text)
         log(f"run {rid} ({len(self.runs)} in parallel)")
-        watcher = RunWatcher(self, rid, body["session_id"], test, seq)
+        watcher = RunWatcher(self, rid, body["session_id"], test, seq, arms)
         threading.Thread(target=watcher.run, daemon=True).start()
 
     def register_run(self, rid, session, text):
@@ -1190,7 +1194,10 @@ class Relay:
         log(f"session ({len(text)} chars)")
         if self.try_local(text, origin=origin):
             return
-        self.start_run(text)  # its own run, in parallel with anything still going
+        # its own run, in parallel with anything still going. A session that came in only
+        # through the open answer window may be the TV: its run must not hold the window
+        # open, or each [IGNORE]d line of dialogue lets the next one in.
+        self.start_run(text, arms=origin != "armed")
 
     def handle_test(self, text, origin="wake"):
         """A test session: a plain command only logs, anything else is a silent test run."""

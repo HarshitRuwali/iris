@@ -269,7 +269,13 @@ def new_relay(fake):
         r.threads[-1].start(),
     )
     r.started = []
-    r.start_run = lambda text, session=None, test=False: r.started.append((text, test))
+    r.arms = []  # the arms= of each started run, in order
+
+    def start_run(text, session=None, test=False, arms=True):
+        r.started.append((text, test))
+        r.arms.append(arms)
+
+    r.start_run = start_run
     return r
 
 
@@ -753,6 +759,22 @@ def clip_phrases():
     return out
 
 
+def test_armed_runs_leave_the_answer_window_closed():
+    """TV dialogue that reached Hermes through the open answer window must not keep the
+    window open while its run works, or each ignored line lets the next one in."""
+    for origin, want in (("armed", False), ("follow", True), ("wake", True)):
+        r = new_relay(FakePlayerctl())
+        say_to(r, "What did Barker say about the box?", origin=origin)
+        check(r.arms == [want], f"{origin} session ran with arms={r.arms}, want {want}")
+    for arms, want in ((False, False), (True, True)):
+        m.ARM.unlink(missing_ok=True)
+        m.RunWatcher(None, "r1", "s1", True, 1, arms=arms).idle()
+        check(
+            m.ARM.exists() == want,
+            f"idle() with arms={arms} touched .arm: {m.ARM.exists()}",
+        )
+
+
 def test_iris_does_not_trigger_herself():
     clips = clip_phrases()
     check(len(clips) > 10, f"clip phrases not found in make-clips.sh: {clips}")
@@ -795,6 +817,7 @@ test_volume_step_announces_the_target()
 test_bare_play_needs_a_wake_phrase()
 test_armed_runs_only_read_only_intents()
 test_armed_stop_speech_still_works()
+test_armed_runs_leave_the_answer_window_closed()
 test_follow_runs_local_commands_but_not_bare_play()
 test_origin_comes_from_the_session_file()
 test_iris_does_not_trigger_herself()

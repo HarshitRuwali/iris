@@ -29,7 +29,7 @@ STARTED = []  # request ids the stub watcher was created for
 class StubWatcher:
     """Stands in for the watcher of a request started from the waiting queue."""
 
-    def __init__(self, relay, rid, session, test, seq):
+    def __init__(self, relay, rid, session, test, seq, arms=True):
         STARTED.append(rid)
 
     def run(self):
