@@ -117,6 +117,8 @@ Next steps (the same order as docs/voice-loop.md):
   4. Start both services (once; the EMEET firmware hangs on rapid stream open/close):
        systemctl --user enable --now iris-listen iris-voice-relay
   5. Check: systemctl --user status iris-listen iris-voice-relay
+     and the listener end to end (plays nothing, temporary spool only):
+       deploy/voice/smoke-test.sh <tts-bin> <kokoro-model-dir>
 
 Upgrading later: run this script again with --restart. It restarts both services
 once; never restart iris-listen twice in a row.

@@ -686,7 +686,11 @@ impl Listener {
                 talking,
             )
         });
-        let Some(sess) = self.session.take().filter(|_| due) else {
+        // check before taking: take() empties the slot, so a session not yet due must stay
+        if !due {
+            return;
+        }
+        let Some(sess) = self.session.take() else {
             return;
         };
         let text = sess.texts.join(" ");

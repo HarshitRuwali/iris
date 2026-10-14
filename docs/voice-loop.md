@@ -17,6 +17,7 @@ replace both programs later.
 | keywords | `deploy/voice/keywords-iris.txt` | Keyword spotter keywords. The listener builds the spotter at start and keeps feeding it (see data flow), so the file must exist. |
 | installer | `deploy/voice/install.sh` | Builds and installs everything above. |
 | clips | `deploy/voice/make-clips.sh` | Regenerates the acknowledgement and "on it" clips. |
+| smoke test | `deploy/voice/smoke-test.sh` | Runs rendered speech through the listener with the real models and checks what reaches a temporary spool (a wake is spooled once, a short pause does not split a request, noise is dropped). Plays nothing and never touches the live spool. |
 | room | `deploy/voice/create-voice-notes-room.py` | Creates the encrypted Matrix room once. |
 
 ## Data flow
@@ -289,6 +290,9 @@ On the box, from a checkout of this repo (needs a Rust toolchain on the box):
    command. To upgrade later, run `deploy/voice/install.sh --restart`, which restarts both
    services once. Never restart `iris-listen` twice in a row: the EMEET firmware hangs on
    rapid stream open/close.
+6. Check: `systemctl --user status iris-listen iris-voice-relay`, and
+   `deploy/voice/smoke-test.sh <tts-bin> <kokoro-model-dir>` after every listener change.
+   It covers the wiring in `main.rs` that the unit tests in `lib.rs` cannot reach.
 
 ## What is kept, and where
 
