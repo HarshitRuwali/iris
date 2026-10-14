@@ -17,6 +17,7 @@ usage: deploy/voice/install.sh [--dry-run] [--restart] [--help]
 Installs, for the current user:
   ~/.local/bin/iris-listen             (cargo build --release -p iris-listen)
   ~/.local/bin/iris-voice-relay        (python/voice-relay/iris_voice_relay.py)
+  ~/.local/bin/iris_intents.py         (python/voice-relay/iris_intents.py, the relay loads it from beside itself)
   ~/.local/share/iris/keywords-iris.txt  (the data dir and voice-samples/ are created 0700)
   ~/.config/systemd/user/iris-listen.service
   ~/.config/systemd/user/iris-voice-relay.service
@@ -68,6 +69,15 @@ need cargo
 need systemctl
 need install
 
+# The unit points VAD_MODEL at this file and the listener exits at start without it, so
+# say so before anything is installed or restarted.
+vad_model="$HOME/feasibility/models/silero_vad.onnx"
+if [ ! -f "$vad_model" ]; then
+  echo "warning: $vad_model is missing; iris-listen will not start without it."
+  echo "  curl -L -o $vad_model https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx"
+  echo
+fi
+
 cd "$root"
 run cargo build --release -p iris-listen
 run install -d "$bin_dir" "$unit_dir"
@@ -75,6 +85,7 @@ run install -d "$bin_dir" "$unit_dir"
 run install -d -m 0700 "$data_dir" "$data_dir/voice-samples"
 run install -m 0755 "$target_dir/release/iris-listen" "$bin_dir/iris-listen"
 run install -m 0755 python/voice-relay/iris_voice_relay.py "$bin_dir/iris-voice-relay"
+run install -m 0644 python/voice-relay/iris_intents.py "$bin_dir/iris_intents.py"
 run install -m 0644 deploy/voice/keywords-iris.txt "$data_dir/keywords-iris.txt"
 run install -m 0644 deploy/voice/iris-listen.service "$unit_dir/iris-listen.service"
 run install -m 0644 deploy/voice/iris-voice-relay.service "$unit_dir/iris-voice-relay.service"
@@ -97,7 +108,8 @@ fi
 cat <<NEXT
 Next steps (the same order as docs/voice-loop.md):
   1. The speech models are read from ~/feasibility/models (Environment=M in
-     iris-listen.service); override with: systemctl --user edit iris-listen
+     iris-listen.service), including silero_vad.onnx for VAD_MODEL; override with:
+     systemctl --user edit iris-listen
   2. Acknowledgement and "on it" clips in $data_dir/ack and $data_dir/working:
        deploy/voice/make-clips.sh <tts-bin> <kokoro-model-dir>
   3. The Matrix room id in $data_dir/voice-notes-room (one line, the room id):

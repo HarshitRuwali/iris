@@ -13,6 +13,8 @@ Environment=ACK_WAV=%h/.local/share/iris/ack
 Environment=ACK_SINK=alsa_output.usb-EMEET_OfficeCore_M0_Plus_EMEET_OfficeCore_M0_Plus_EM140c8d78cae8a613-00.analog-stereo
 Environment=SRC=alsa_input.usb-EMEET_OfficeCore_M0_Plus_EMEET_OfficeCore_M0_Plus_EM140c8d78cae8a613-00.mono-fallback
 Environment=M=%h/feasibility/models
+Environment=VAD_MODEL=%h/feasibility/models/silero_vad.onnx
+Environment=DISPATCH_S=1.5
 ExecStart=/bin/bash -c 'set -o pipefail; pw-record --target "$SRC" --raw --rate 16000 --channels 1 --format s16 - | exec %h/.local/bin/iris-listen "$M/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01" %h/.local/share/iris/keywords-iris.txt "$M/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"'
 # slow restarts: the EMEET firmware hangs on rapid stream open/close
 Restart=on-failure

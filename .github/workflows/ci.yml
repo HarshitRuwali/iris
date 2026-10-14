@@ -58,9 +58,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: pipx run ruff check python/
+      - run: pipx run --spec ruff==0.16.10 ruff check python/
       - run: python3 -I python/voice-relay/test_yes_no.py
       - run: python3 -I python/voice-relay/test_threads.py
+      - run: python3 -I python/voice-relay/test_intents.py
   duplicates:
     name: duplicate code
     runs-on: ubuntu-latest

@@ -11,8 +11,16 @@ iris-listen writes each finished voice session to SPOOL as <ms>.wav plus <ms>.js
   - while a yes/no question is open (a Hermes approval request, or Iris ending a reply
     with "Yes or no?"), only a plain "yes" or "no" answers it; anything else is handled
     as new input and the question stays open (reminded once, lapses as no after 2 min).
-Replies are spoken one at a time, in request order. A later reply waits for an earlier
-request only while that request is younger than HOLD_S (20 s, counted from when it started).
+    A "no" applies at once; a "yes" waits YES_GRACE_S for a "but don't ..." fragment.
+Plain commands (time, date, music transport and volume, "play some music", thanks, stop)
+never reach Hermes: iris_intents.match recognises them and the Local handlers answer in well
+under a second; a play request with nothing loaded to play goes to Hermes after all. A
+session the listener tagged origin "armed" (opened only by the answer window, maybe TV or
+lyrics) runs only time, date, what's playing and stop locally. Test sessions only log what
+would have run. iris_intents.py is installed beside this file.
+Hermes replies are spoken one at a time, in request order; a later reply waits for an
+earlier request only while that request is younger than HOLD_S (20 s, counted from when it
+started). Local replies are spoken right away, never overlapping another reply.
 The relay arms the mic (touches SPOOL/.arm) so he can talk without the wake word: while Iris
 speaks and right after, and each time a run's event stream has been silent for a second.
 That silence also triggers the short "on it" clip, once per run, once the run is 6 s old. iris-listen
@@ -35,11 +43,14 @@ printed. The Matrix room id is read from IRIS_DATA_DIR/voice-notes-room on first
 Temporary home until irisd lands in the iris repo.
 """
 
+import datetime
 import functools
+import importlib.util
 import json
 import os
 import pathlib
 import queue
+import random
 import re
 import subprocess
 import threading
@@ -47,6 +58,18 @@ import time
 import urllib.error
 import urllib.request
 
+
+def load_intents():
+    """The local fast path's matcher, iris_intents.py, installed next to this file. Loaded
+    by path so it works however the relay is started (script, test, symlink)."""
+    path = pathlib.Path(__file__).resolve().with_name("iris_intents.py")
+    spec = importlib.util.spec_from_file_location("iris_intents", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+iris_intents = load_intents()
 HOME = pathlib.Path.home()
 DATA = pathlib.Path(os.environ.get("IRIS_DATA_DIR", HOME / ".local/share/iris"))
 SPOOL = DATA / "voice-spool"
@@ -64,6 +87,10 @@ HERMES_BIN = os.environ.get("HERMES_BIN", str(HOME / ".local/bin/hermes"))
 API = os.environ.get("HERMES_API", "http://127.0.0.1:8642")
 SESSION = "iris-voice"
 YESNO_LAPSE_S = 120  # an unanswered yes/no question lapses as "no"
+YES_GRACE_S = (
+    2.0  # a "yes" is posted this late, so a following "but don't ..." can veto it
+)
+ORIGINS = ("wake", "follow", "armed")  # where a session came from, set by iris-listen
 TTS = [
     os.environ.get(
         "IRIS_TTS_BIN", str(HOME / "feasibility/target/release/iris-spike-tts")
@@ -272,8 +299,9 @@ def post_messages(text, media):
 
 
 class Voice:
-    """Everything that makes sound or writes to the room. Replies are spoken one at a time,
-    in request order; `active()` returns (seq, started) for runs still going."""
+    """Everything that makes sound or writes to the room. Hermes replies are spoken in
+    request order, local replies (seq 0) right away, and never two at once; `active()`
+    returns (seq, started) for runs still going."""
 
     def __init__(self, active):
         self.active = active
@@ -294,6 +322,11 @@ class Voice:
 
     def post(self, text, media=None):
         self._posts.put((text, media))
+
+    def stop(self):
+        """Cut off what is being said right now, the way a barge-in does."""
+        if SPEAKING.exists():
+            BARGE.touch()
 
     def _held_back(self, item, active):
         """True while an earlier request is still running and has not waited HOLD_S yet."""
@@ -460,6 +493,16 @@ def read_events(rid, events):
     events.put({"event": "relay.stream_closed"})
 
 
+def session_origin(value):
+    """The session's origin: "wake" (a wake phrase was in it), "follow" (follow-up window)
+    or "armed" (opened only by the relay's answer window, maybe background audio). Missing
+    means "wake" (an older listener, a hand-written test file); an unknown value is treated
+    as "armed", the most restricted."""
+    if value is None:
+        return "wake"
+    return value if value in ORIGINS else "armed"
+
+
 def new_question(kind, run_id, session):
     """An open yes/no question: kind is "approval" (Hermes asked) or "confirm" (Iris asked)."""
     return {
@@ -554,6 +597,243 @@ class RunWatcher:
         return LOST_REPLY
 
 
+# ---- local fast path ------------------------------------------------------------------------
+
+DECLINE = object()  # a handler could not do it locally: the request goes to Hermes
+SPOTIFY_PLAYERS = ("spotifyd", "spotify")  # preferred MPRIS players, in this order
+PLAYERCTL_S = 3  # timeout of one playerctl call
+VOLUME_STEP = 0.1  # "louder" and "quieter", as a fraction of full volume
+# Spoken replies must match no intent (iris_intents.match), or her own voice would trigger her.
+THANKS_REPLIES = ("Anytime.", "You're welcome.", "Happy to help.")
+
+
+class PlayerError(Exception):
+    """playerctl failed: no player, or the player refused."""
+
+
+def local_env():
+    """The environment for desktop commands. The relay is a systemd user service, so the
+    session bus and the display are not inherited and are set here when missing."""
+    uid = os.getuid()
+    env = dict(os.environ)
+    env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{uid}")
+    env.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path=/run/user/{uid}/bus")
+    env.setdefault("DISPLAY", ":0")
+    return env
+
+
+def preferred_player(names):
+    """The first of `names` starting with spotifyd, else with spotify, else None."""
+    for prefix in SPOTIFY_PLAYERS:
+        found = next((n for n in names if n.startswith(prefix)), None)
+        if found:
+            return found
+    return None
+
+
+def spawn_thread(fn):
+    t = threading.Thread(target=fn, daemon=True)
+    t.start()
+    return t
+
+
+def volume_reply(percent):
+    """ "Volume set to N." with N clamped to 0-100. Worded so that it matches no intent."""
+    return f"Volume set to {max(0, min(100, percent))}."
+
+
+def failure_reply(exc):
+    """What is said when a local handler raised."""
+    if isinstance(exc, FileNotFoundError):
+        return "playerctl isn't installed."
+    if isinstance(exc, subprocess.TimeoutExpired):
+        return "The player didn't answer."
+    if isinstance(exc, PlayerError):
+        return "No music player is running."
+    return "Sorry, that didn't work."
+
+
+class Local:
+    """Answers plain commands (iris_intents.match) without Hermes. Handlers are the
+    `do_<handler>` methods; each returns the short spoken reply, None for silence, or
+    DECLINE to hand the request to Hermes. They run in their own thread so a slow
+    playerctl never holds the relay lock or the spool loop. `runner` and `spawn` can be
+    replaced in tests."""
+
+    def __init__(self, relay, runner=subprocess.run):
+        self.relay = relay
+        self.runner = runner
+        self.spawn = spawn_thread
+        self.now = datetime.datetime.now
+        self.premute = None  # player volume before "mute", for "unmute"
+
+    def dispatch(self, intent, text, started):
+        self.spawn(lambda: self.run(intent, text, started))
+
+    def run(self, intent, text, started):
+        try:
+            reply = getattr(self, "do_" + intent.handler)(intent)
+        except Exception as e:  # noqa: BLE001  # a failed command is spoken, never fatal
+            log(f"local {intent.name} failed: {type(e).__name__}: {e}")
+            reply = failure_reply(e)
+        if reply is DECLINE:
+            log(f"local {intent.name} declined, sent to Hermes")
+            self.relay.hand_to_hermes(text)
+            return
+        self.finish(text, reply)
+        log(f"local {intent.name} ({(time.monotonic() - started) * 1000:.0f} ms)")
+
+    def finish(self, text, reply):
+        """Remember the exchange, post the reply and speak it. A local reply is spoken with
+        seq 0 ("say now"), not a request number: it must not wait HOLD_S behind a slow
+        Hermes run that started earlier, and the speaker still plays one item at a time, so
+        it never overlaps another reply, only goes ahead of ones that are held back."""
+        self.relay.record_local(text, reply or "(stopped talking)")
+        if reply:
+            self.relay.voice.post(f"Iris: {reply}")
+            self.relay.voice.say(reply)
+
+    def run_cmd(self, cmd):
+        return self.runner(
+            cmd,
+            env=local_env(),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=PLAYERCTL_S,
+            check=False,
+        )
+
+    def players(self):
+        """(names playerctl lists, the one to control or None for playerctl's default):
+        spotifyd first, then spotify."""
+        r = self.run_cmd(["playerctl", "-l"])
+        names = r.stdout.split() if r.returncode == 0 else []
+        return names, preferred_player(names)
+
+    def ctl(self, player, *args):
+        """Run `playerctl [-p player] args`; returns stdout, raises PlayerError on failure."""
+        cmd = ["playerctl"] + (["-p", player] if player else []) + list(args)
+        r = self.run_cmd(cmd)
+        if r.returncode:
+            raise PlayerError(r.stderr.strip() or f"playerctl exit {r.returncode}")
+        return r.stdout.strip()
+
+    def player(self):
+        """The player to control; raises PlayerError when none is running."""
+        names, chosen = self.players()
+        if not names:
+            raise PlayerError("no players")
+        return chosen
+
+    def do_time(self, intent):
+        now = self.now()
+        hour = now.hour % 12 or 12
+        if now.minute == 0:
+            return f"It's {hour} o'clock."
+        return f"It's {hour}:{now.minute:02d}."
+
+    def do_date(self, intent):
+        now = self.now()
+        return f"It's {now:%A}, {now:%B} {now.day}."
+
+    def do_pause(self, intent):
+        self.ctl(self.player(), "pause")
+        return "Paused."
+
+    def play_loaded(self, player):
+        """Play what `player` has loaded; nothing loaded, or a refusal, is DECLINE."""
+        try:
+            if not self.ctl(player, "metadata", "xesam:title"):
+                return DECLINE
+            self.ctl(player, "play")
+        except PlayerError:
+            return DECLINE
+        return "Playing."
+
+    def do_play(self, intent):
+        """Generic "play music": only a Spotify player with a track loaded plays locally.
+        Anything else is Hermes's job (its Spotify tools can pick something to play)."""
+        _, chosen = self.players()
+        return self.play_loaded(chosen) if chosen else DECLINE
+
+    def do_resume(self, intent):
+        """Resume whatever is loaded, in Spotify or playerctl's default player."""
+        names, chosen = self.players()
+        return self.play_loaded(chosen) if names else DECLINE
+
+    def do_next(self, intent):
+        self.ctl(self.player(), "next")
+        return "Skipped."
+
+    def do_previous(self, intent):
+        self.ctl(self.player(), "previous")
+        return "Going back."
+
+    def do_now_playing(self, intent):
+        p = self.player()
+        fmt = "{{status}}\t{{title}}\t{{artist}}"
+        status, title, artist = (
+            self.ctl(p, "metadata", "--format", fmt).split("\t") + ["", ""]
+        )[:3]
+        if not title:
+            return "Nothing is playing."
+        what = f"{title} by {artist}" if artist else title
+        return f"{'Playing' if status == 'Playing' else 'Paused on'} {what}."
+
+    def volume(self, player):
+        """The player's volume, 0 to 1."""
+        try:
+            return float(self.ctl(player, "volume"))
+        except ValueError:
+            return None
+
+    def step_volume(self, sign):
+        """Move the volume one step (`sign` is "+" or "-") and announce the target worked
+        out from the volume before the step: spotifyd updates MPRIS later than the command
+        returns, so reading it back would give the old value."""
+        p = self.player()
+        before = self.volume(p)
+        self.ctl(p, "volume", f"{VOLUME_STEP}{sign}")
+        if before is None:
+            return "Done."
+        delta = VOLUME_STEP if sign == "+" else -VOLUME_STEP
+        return volume_reply(round((before + delta) * 100))
+
+    def do_volume_up(self, intent):
+        return self.step_volume("+")
+
+    def do_volume_down(self, intent):
+        return self.step_volume("-")
+
+    def do_set_volume(self, intent):
+        n = int(intent.args["n"])
+        self.ctl(self.player(), "volume", f"{n / 100:.2f}")
+        return volume_reply(n)
+
+    def do_mute(self, intent):
+        p = self.player()
+        vol = self.volume(p)
+        if vol:  # already silent: keep the volume remembered by the first mute
+            self.premute = vol
+        self.ctl(p, "volume", "0")
+        return "Muted."
+
+    def do_unmute(self, intent):
+        self.ctl(self.player(), "volume", f"{self.premute or 0.5:.2f}")
+        self.premute = None
+        return "Unmuted."
+
+    def do_thanks(self, intent):
+        return random.choice(THANKS_REPLIES)
+
+    def do_goodbye(self, intent):
+        return "Sleep well." if "night" in intent.text else "Talk soon."
+
+    def do_stop_speech(self, intent):
+        self.relay.voice.stop()
+
+
 class Relay:
     """The relay's shared state (runs, queue, history, open question) behind `lock`."""
 
@@ -565,8 +845,12 @@ class Relay:
         self.skipped = set()  # spool files that could neither be handled nor moved
         self.history = []  # recent conversation, OpenAI message dicts, oldest first
         self.yesno = None  # the open question, see new_question()
+        self.pending_yes = (
+            None  # a "yes" in its grace window: {"q": question, "due": time}
+        )
         self.seq = 0  # request order, for speaking replies in order
         self.voice = Voice(self.active_runs)
+        self.local = Local(self)
 
     def active_runs(self):
         with self.lock:
@@ -673,15 +957,84 @@ class Relay:
         self.yesno = None
 
     def answer_question(self, ans):
-        """Apply "yes" or "no" to the open question (caller holds the lock)."""
+        """Apply "yes" or "no" to the open question (caller holds the lock). A "no" counts
+        at once; a "yes" only becomes pending, see flush_pending()."""
         q, self.yesno = self.yesno, None
+        if ans == "yes":
+            log(f"yes to {q['kind']}, waiting {YES_GRACE_S} s for a veto")
+            self.pending_yes = {"q": q, "due": time.time() + YES_GRACE_S}
+            return
+        self.apply_answer(q, ans)
+
+    def apply_answer(self, q, ans):
+        """Deliver the final "yes" or "no" for question `q` (caller holds the lock)."""
         log(f"answer {ans} to {q['kind']}")
         if q["kind"] == "approval":
             self.answer_approval(q["run_id"], "once" if ans == "yes" else "deny")
         else:  # back into the session that asked, which holds that context
             self.start_run("Yes." if ans == "yes" else "No.", session=q["session"])
 
-    def new_input(self, text, words):
+    def settle_pending(self, ans):
+        """Another session arrived while a "yes" waits (caller holds the lock). A "no" (or
+        any no-marker, which classify_yes_no maps to "no") turns the yes into a deny; any
+        other session lets the yes through now. True when the session was only the
+        question's answer ("yes" again, or a veto) and needs no further handling."""
+        q, self.pending_yes = self.pending_yes["q"], None
+        self.apply_answer(q, "no" if ans == "no" else "yes")
+        return ans in ("yes", "no")
+
+    def deliver_due_yes(self):
+        """Post the pending "yes" once its grace window is over (caller holds the lock)."""
+        p = self.pending_yes
+        if p and time.time() >= p["due"]:
+            self.pending_yes = None
+            self.apply_answer(p["q"], "yes")
+
+    def flush_pending(self):
+        """Deliver a pending "yes" whose grace window has passed. Called by the serve loop,
+        so nothing waits or sleeps for it. A failure is spoken, never fatal to the loop."""
+        try:
+            with self.lock:
+                self.deliver_due_yes()
+        except Exception as e:  # noqa: BLE001  # the serve loop must not die; say so out loud
+            log(f"error: {type(e).__name__}: {e}")
+            self.voice.say("Sorry, something went wrong reaching Hermes.")
+
+    def record_local(self, text, reply):
+        """A request handled locally goes into the history later Hermes runs get."""
+        with self.lock:
+            self.history.append({"role": "user", "content": text})
+            self.history.append({"role": "assistant", "content": reply})
+            del self.history[: -HISTORY_MAX * 2]
+
+    def hand_to_hermes(self, text):
+        """A local handler declined (called from its thread): start the Hermes run now."""
+        try:
+            with self.lock:
+                self.start_run(text)
+        except Exception as e:  # noqa: BLE001  # same as take_job: say so out loud
+            log(f"error: {type(e).__name__}: {e}")
+            self.voice.say("Sorry, something went wrong reaching Hermes.")
+
+    def try_local(self, text, test=False, origin="wake"):
+        """True when a plain command took the request (caller holds the lock). The handler
+        runs in its own thread. A test session only logs what would have run: it must never
+        touch the player. An "armed" session runs only the intents iris_intents.allowed lets
+        through; the rest go to Hermes."""
+        started = time.monotonic()
+        intent = iris_intents.match(text, origin)
+        if intent is None:
+            return False
+        if not iris_intents.allowed(intent, origin):
+            log(f"local {intent.name} not run for origin {origin}, sent to Hermes")
+            return False
+        if test:
+            log(f"test: local {intent.name} would run do_{intent.handler}, not run")
+        else:
+            self.local.dispatch(intent, text, started)
+        return True
+
+    def new_input(self, text, words, origin="wake"):
         """Anything that is not an answer: a request of its own (caller holds the lock)."""
         if not words or all(w in FILLER for w in words):
             log(f"session skipped (filler only, {len(words)} words)")
@@ -692,17 +1045,24 @@ class Relay:
             )
             self.voice.say("Sorry, was that a yes or a no, for my question?")
         log(f"session ({len(text)} chars)")
+        if self.try_local(text, origin=origin):
+            return
         self.start_run(text)  # its own run, in parallel with anything still going
 
-    def on_session(self, text, wav, test=False):
+    def handle_test(self, text, origin="wake"):
+        """A test session: a plain command only logs, anything else is a silent test run."""
+        log("test session")
+        with self.lock:
+            if not self.try_local(text, test=True, origin=origin):
+                self.start_run(text, test=True)
+
+    def on_session(self, text, wav, test=False, origin="wake"):
         """Called for every finished voice session, as soon as it arrives. Never blocks on him.
         test=True (a spool file with "test": true, written by a person testing the relay, never
         by iris-listen) runs in its own iris-voice-test-<ms> session and is never posted or
-        mixed into his."""
+        mixed into his. `origin` is the listener's tag, see session_origin()."""
         if test:
-            log("test session")
-            with self.lock:
-                self.start_run(text, test=True)
+            self.handle_test(text, origin)
             return
         words = re.sub(r"[^a-z ]", " ", text.lower()).split()
         self.voice.post(
@@ -712,10 +1072,12 @@ class Relay:
         with self.lock:
             self.expire_question()
             ans = classify_yes_no(text)
+            if self.pending_yes and self.settle_pending(ans):
+                return
             if self.yesno and ans:
                 self.answer_question(ans)
             else:
-                self.new_input(text, words)
+                self.new_input(text, words, origin)
 
     def take_job(self, j):
         """Move one spooled session to voice-notes and handle it; errors are spoken, not fatal."""
@@ -729,6 +1091,7 @@ class Relay:
                 data.get("text", "").strip(),
                 NOTES / wav.name,
                 test=bool(data.get("test")),
+                origin=session_origin(data.get("origin")),
             )
         except Exception as e:  # noqa: BLE001  # keep the relay alive; say so out loud
             log(f"error: {type(e).__name__}: {e}")
@@ -761,6 +1124,7 @@ class Relay:
                 self.take_job(jobs[0])
             else:
                 time.sleep(0.3)
+            self.flush_pending()
 
 
 def main():

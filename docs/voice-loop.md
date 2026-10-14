@@ -11,7 +11,8 @@ replace both programs later.
 | Piece | Path | Job |
 |---|---|---|
 | `iris-listen` | `crates/iris-listen` | Rust listener. Reads the mic stream, transcribes every utterance with Parakeet (sherpa-onnx), recognises the wake phrase, writes finished sessions to the spool directory, plays acknowledgement clips, detects barge-in. |
-| `iris-voice-relay` | `python/voice-relay/iris_voice_relay.py` | Python relay (stdlib only). Takes sessions from the spool, starts Hermes runs, speaks replies with Kokoro, posts to the Matrix room, handles yes/no questions. |
+| `iris-voice-relay` | `python/voice-relay/iris_voice_relay.py` | Python relay (stdlib only). Takes sessions from the spool, answers plain commands locally, starts Hermes runs for everything else, speaks replies with Kokoro, posts to the Matrix room, handles yes/no questions. |
+| `iris_intents` | `python/voice-relay/iris_intents.py` | The relay's local fast path: a pure phrase matcher (stdlib only). Installed beside the relay as `~/.local/bin/iris_intents.py`. |
 | units | `deploy/voice/iris-listen.service`, `deploy/voice/iris-voice-relay.service` | systemd user units as installed on the box. |
 | keywords | `deploy/voice/keywords-iris.txt` | Keyword spotter keywords. The listener builds the spotter at start and keeps feeding it (see data flow), so the file must exist. |
 | installer | `deploy/voice/install.sh` | Builds and installs everything above. |
@@ -41,20 +42,88 @@ EMEET mic -> pw-record -> iris-listen -> voice-spool/<ms>.wav + <ms>.json
    chunk that does not start such a capture still feeds it, and a keyword hit starts a
    capture tagged `HEARD`, which is transcribed and routed the same way. A bare wake phrase
    plays a short acknowledgement clip and waits for the command.
-3. Follow-up utterances join the session until `FOLLOW_S` of silence. Then the session
-   is written to the spool.
-4. The relay takes the session and starts a Hermes run at once (`POST /v1/runs`, its own
+3. An utterance ends when the Silero VAD (`VAD_MODEL`) hears no speech for `END_SILENCE_S`,
+   or, without a VAD model, when the level stays near the noise floor for that long; music
+   without a voice does not hold it open. A pause longer than `END_SILENCE_S` therefore
+   ends an utterance, but it does not send the session: while a capture that has heard
+   speech is open the session waits, and the next utterance joins it. The session is
+   written to the spool `DISPATCH_S` after the end of the last utterance, once he has
+   stopped talking (a long stretch of talking is cut at `MAX_UTTERANCE_S`). So "Yes. ...
+   but don't restart it" with a short pause in between goes out as one session, never as a
+   bare "Yes". With a VAD model, a capture in which the VAD never heard speech (music
+   without vocals) is dropped without running Parakeet (`ignored (no speech)`). For
+   `FOLLOW_S` after a command, speech needs no wake word: it joins the session if that is
+   still open, otherwise it starts a new session, which is dispatched on its own.
+4. The relay takes the session. A plain command is answered locally (see
+   [The local fast path](#the-local-fast-path)); anything else starts a Hermes run at once (`POST /v1/runs`, its own
    session `iris-voice-<ms>`), in parallel with runs still going (up to 4; more wait for
    a slot). Each run gets the recent conversation as `conversation_history` and the
    list of other requests in flight.
-5. Replies are spoken one at a time, in request order. A later reply waits for an earlier
-   request only while that request is younger than 20 s, counted from when it started;
-   after that it is spoken without waiting. Every reply is also posted to the room, with
-   his words and the recording.
+5. Replies are spoken one at a time, never overlapping. Hermes replies come in request
+   order: a later reply waits for an earlier request only while that request is younger
+   than 20 s, counted from when it started; after that it is spoken without waiting. A
+   local reply (see below) is spoken right away, ahead of Hermes replies that are held
+   back. Every reply is also posted to the room, with his words and the recording.
 6. The relay touches `.arm` while Iris speaks and right after, and each time a run's event
    stream has been silent for a second, so he can talk without the wake word for `ARM_S`
    after the last touch. That same one-second silence starts the "on it" clip, once per
    run, when the run is 6 s old.
+
+## The local fast path
+
+Not everything needs the brain. `iris_intents.match` (pure, no I/O) recognises a short list
+of plain commands, and the relay answers them itself in well under a second, with no
+Hermes run. It runs after the yes/no check, so "stop" or "cancel" still answers an open
+question first. Everything it does not recognise goes to Hermes as before.
+
+Handled locally, as the whole utterance (a leading "Iris", "okay", "can you", "please" and a
+trailing "please" or "for me" are ignored):
+
+- the time ("what time is it") and the date ("what day is it");
+- the music player, through `playerctl`: pause, resume, next, previous, what is playing,
+  volume up and down, "volume 40", mute and unmute. The player is the first one whose name
+  starts with `spotifyd`, then `spotify`, else playerctl's default. `playerctl` must be installed on the box; if it is not, Iris says so.
+  "Louder" and "quieter" move the volume by 10 points and announce the computed target
+  ("Volume set to 65."), clamped to 0-100, because spotifyd updates MPRIS after the
+  command returns;
+- "play music", "play some songs from Spotify" and "play": played locally only on a
+  `spotifyd*` or `spotify*` player that has a track loaded. With no player, another
+  player (a browser tab, say) or nothing loaded, the request goes to Hermes, whose Spotify
+  tools choose something to play. "Resume" is a transport command and may use
+  playerctl's default player when it has a track loaded;
+- "thanks" and "goodbye" get a short spoken reply, and "stop", "never mind", "cancel", "shut
+  up" and "be quiet" cut off what Iris is saying (the same flag as a barge-in) and say nothing.
+
+Matching is anchored and conservative: a request that names a song, artist or playlist, or
+that does anything extra ("pause the music and check the alerts", "why is the music so
+loud") is left to Hermes. A local reply is posted to the room like a Hermes reply, spoken
+at once (it does not wait behind a slow Hermes run, but never overlaps another reply), and
+added to the history later runs receive. The journal shows `local <intent> (<ms> ms)`. A
+test session (`"test": true`) only logs what would have run and never touches the player.
+
+Two rules keep ordinary talk and background audio away from the player:
+
+- **Player word.** The bare words "continue", "next", "skip" and "go back" never match
+  alone. They count only with a player word: "continue the music", "next song", "skip this
+  track", "go back a song". A bare "play" is a command only in a session whose origin is
+  `wake` (a wake phrase was in it); in a `follow` or `armed` session it goes to Hermes.
+  Bare "pause" and "stop the music" still match.
+- **Origin gating.** The listener tags each session with its `origin` (see the spool
+  table; a missing `origin` counts as `wake`, an unknown value as `armed`). A session
+  opened only by the answer window (`armed`) may be a TV or song lyrics, so locally it
+  runs only the read-only intents (time, date, what is playing) and "stop" while Iris is
+  speaking. Everything else, media, volume, mute, thanks and goodbye, goes to Hermes,
+  which is told to reply `[IGNORE]` to background audio.
+
+Iris must not trigger herself, so no local reply or clip phrase may match an intent
+(the volume reply is "Volume set to 40.", never "Volume at 40."; going back says "Going
+back."). `test_intents.py` runs every local reply and the phrases in
+`deploy/voice/make-clips.sh` through the matcher and fails if one matches.
+
+To add an intent, add one row to `INTENTS` in `iris_intents.py` (name, patterns, handler)
+and a `do_<handler>` method on `Local` in the relay; the method returns the spoken reply,
+`None` for silence, or `DECLINE` to hand the request to Hermes. Add phrases that must match
+and near misses that must not to `python/voice-relay/test_intents.py`.
 
 ## The spool directory
 
@@ -64,7 +133,7 @@ two programs.
 | File | Written by | Meaning |
 |---|---|---|
 | `<ms>.wav` | listener | The session's audio. Written first. |
-| `<ms>.json` | listener | `{"text": ..., "audio": "<ms>.wav"}`. Written via `.<ms>.json.tmp` and a rename, so the relay never sees a half-written session. A person testing the relay may add `"test": true`: that run is silent, uses its own session and is never posted. |
+| `<ms>.json` | listener | `{"text": ..., "audio": "<ms>.wav", "origin": "wake"}`. `origin` says how the session came to be: `wake` if any utterance in it held a wake phrase, `follow` if speech inside the `FOLLOW_S` window after a wake or follow session opened it, `armed` if it was opened only because the relay's `.arm` window (`ARM_S`) was open. A follow-up after an `armed` session stays `armed`. The relay uses it to refuse side-effecting local commands on `armed` sessions, which can be background audio such as song lyrics. Written via `.<ms>.json.tmp` and a rename, so the relay never sees a half-written session. A person testing the relay may add `"test": true`: that run is silent, uses its own session and is never posted. |
 | `.arm` | relay | "Take the next utterance without the wake word." The listener deletes it and opens the answer window (`ARM_S`). Polled twice a second. |
 | `.speaking` | relay | Exists while Iris talks. The listener then watches for barge-in. |
 | `.barge` | listener | Real words were heard while `.speaking` existed. The relay stops talking and deletes it. |
@@ -94,8 +163,11 @@ settings are environment variables; the production values are in
 | `ACK_SINK` | unset | PipeWire sink for the acknowledgement clip. |
 | `ACK_DEAF_S` | `0.4` | Seconds the mic ignores sound after the clip ends, so the clip is not taken as a command. |
 | `ARM_S` | `15.0` | Answer window, in seconds, after `.arm` is touched. |
-| `FOLLOW_S` | `8.0` | Seconds of silence after the last command that end a session. |
-| `MAX_UTTERANCE_S` | `30.0` | Longest single utterance. |
+| `DISPATCH_S` | `1.5` | Seconds after the end of a session's last utterance at which it is written to the spool, never while he is still talking. |
+| `FOLLOW_S` | `8.0` | Seconds after a command in which speech needs no wake word; speech there after a dispatch starts a new session. |
+| `VAD_MODEL` | unset | Path to `silero_vad.onnx`. When set, the VAD decides whether he is still speaking; otherwise a level 8 dB above the noise floor does. The listener exits at start if the file cannot be loaded. |
+| `END_SILENCE_S` | `0.6` with `VAD_MODEL`, else `0.8` | Seconds without speech that end an utterance. |
+| `MAX_UTTERANCE_S` | `20.0` | Longest single utterance. |
 | `KWS_THRESHOLD` | `0.25` | Keyword spotter threshold (sherpa-onnx default). |
 | `KWS_SCORE` | `1.0` | Keyword spotter boosting score (sherpa-onnx default). |
 
@@ -112,11 +184,12 @@ with `t=<seconds>`:
 | `LISTENING` | A capture ended; waiting for the next. |
 | `WAKE` | A wake phrase (with `command=...`, or `(waiting for command)` for a bare wake) or a spotter keyword hit (`keyword=...`). |
 | `COMMAND` | Speech inside an open session or answer window. |
-| `SESSION` | A session written to the spool, or `SESSION empty (wake only)`. |
+| `SESSION` | A session written to the spool, ending ` origin=wake`, ` origin=follow` or ` origin=armed`; or `SESSION empty (wake only)`. |
+| `VAD` | Once at start, when `VAD_MODEL` loaded. |
 | `ARMED` | The relay touched `.arm`; the next utterance needs no wake word. |
 | `BARGE-IN` | Real words heard while Iris was speaking. |
 | `NOTHING after wake` | A spotter capture heard no speech for 4 s. |
-| `ignored` | Speech without a wake phrase, dropped (`WAKE_DEBUG` adds the text). |
+| `ignored` | Speech without a wake phrase, dropped (`WAKE_DEBUG` adds the text); or, with `VAD_MODEL`, `ignored (no speech)`: a capture the VAD never heard speech in, dropped without a Parakeet decode. |
 | `HEARD`, `SPEECH` | An utterance and its text when `WAKE_TEXT` is unset (spotter capture, or `LISTEN_ALL` loud capture). |
 | `sound` | The per-second level line (`LEVELS`). |
 | `dbg` | Partial barge-in transcripts and spotter timestamps (`LISTEN_DEBUG`). |
@@ -154,10 +227,15 @@ cannot be read is moved to `voice-notes/` as `<name>.json.bad` and reported once
 - A natural yes or no counts, full sentences too ("Yes, you may reset the gateway"). Any
   negation wins over a yes: "Yes, but don't restart it" is a no. While a question is
   open only a clear yes or no answers it; anything else is handled as new input, she
-  reminds him once, and the question lapses as no after 2 minutes. Run
+  reminds him once, and the question lapses as no after 2 minutes. A "no" takes effect
+  at once. A "yes" is held for `YES_GRACE_S` (2 s) before the approval is posted, because
+  a long sentence can reach the relay in two sessions ("Yes." then "But don't restart
+  it."): a no-marker in a session that arrives inside that window turns the yes into a
+  deny, and a "yes" nobody contradicts goes through once, when the serve loop next ticks
+  after the window. Nothing waits or holds a lock during the window. Run
   `python3 -I python/voice-relay/test_yes_no.py` to check the classifier, and
   `python3 -I python/voice-relay/test_threads.py` to check that the background threads
-  survive failures.
+  survive failures, and `python3 -I python/voice-relay/test_intents.py` for the local fast path.
 - He can talk while she works or speaks. Talking over a reply stops it (barge-in): the
   listener transcribes the first seconds of speech while `.speaking` exists and touches
   `.barge` once there are real words, not filler. His words arrive as the next session.
@@ -192,8 +270,11 @@ On the box, from a checkout of this repo (needs a Rust toolchain on the box):
 2. The speech models: `~/feasibility/models` holds the sherpa-onnx keyword spotter
    (`sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01`), Parakeet
    (`sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8`) and Kokoro (`kokoro-multi-lang-v1_0`).
-   They came from the A4-S2 feasibility download; the Kokoro binary is
-   `~/feasibility/target/release/iris-spike-tts`. Point the units elsewhere with
+   They came from the A4-S2 feasibility download. The voice activity model is a separate
+   file (`VAD_MODEL` in the unit): `curl -L -o ~/feasibility/models/silero_vad.onnx
+   https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx`.
+   `install.sh` warns when it is missing, and `iris-listen` will not start without it.
+   The Kokoro binary is `~/feasibility/target/release/iris-spike-tts`. Point the units elsewhere with
    `systemctl --user edit` (`M` for the listener, `IRIS_TTS_BIN` and `IRIS_TTS_MODEL` for
    the relay).
 3. `deploy/voice/make-clips.sh <tts-bin> <kokoro-model-dir>` renders the acknowledgement

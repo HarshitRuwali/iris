@@ -25,13 +25,16 @@
 //! | `WAKE_DEBUG` | unset | Also print the transcript of utterances without a wake phrase. |
 //! | `EMPTY_DIR` | unset | Debug: keep utterances that transcribed to nothing in this directory. |
 //! | `SAVE_DIR` | unset | Keep audio and transcript of every utterance that woke Iris (and the command after a bare wake) for training a wake-word model. Utterances without a wake phrase are never saved. |
-//! | `SPOOL_DIR` | unset | Write each finished session here as `<ms>.wav` then `<ms>.json`; also holds the `.arm`, `.speaking` and `.barge` control files. |
+//! | `SPOOL_DIR` | unset | Write each finished session here as `<ms>.wav` then `<ms>.json` (`text`, `audio`, `origin`); also holds the `.arm`, `.speaking` and `.barge` control files. |
 //! | `ACK_WAV` | unset | A short clip, or a directory of clips, played after a bare wake phrase. Needs `ACK_SINK` too. |
 //! | `ACK_SINK` | unset | PipeWire sink the acknowledgement clip is played on. |
 //! | `ACK_DEAF_S` | `0.4` | Seconds the mic ignores sound after the acknowledgement clip ends. |
 //! | `ARM_S` | `15.0` | Answer window in seconds after the relay touches `.arm`, in which speech needs no wake word. |
-//! | `FOLLOW_S` | `8.0` | Seconds of silence after the last command that end a session. |
-//! | `MAX_UTTERANCE_S` | `30.0` | Longest single utterance in seconds. |
+//! | `DISPATCH_S` | `1.5` | Seconds after the end of a session's last utterance at which it is written to the spool, never while he is still talking. |
+//! | `FOLLOW_S` | `8.0` | Seconds after a command in which speech needs no wake word; speech in that window after a dispatch starts a new session. |
+//! | `VAD_MODEL` | unset | Path to `silero_vad.onnx`. When set, the Silero VAD decides whether he is still speaking; otherwise a dB threshold above the noise floor does. |
+//! | `END_SILENCE_S` | `0.6` with `VAD_MODEL`, else `0.8` | Seconds without speech that end an utterance. |
+//! | `MAX_UTTERANCE_S` | `20.0` | Longest single utterance in seconds. |
 //! | `KWS_THRESHOLD` | `0.25` (sherpa-onnx) | Keyword spotter trigger threshold. |
 //! | `KWS_SCORE` | `1.0` (sherpa-onnx) | Keyword spotter boosting score. |
 //!
@@ -39,19 +42,25 @@
 //! `READY` (once, with the spotter settings), `LISTENING` (after each capture), `EOF`,
 //! `WAKE` (a wake phrase, with or without a command, or a spotter keyword hit),
 //! `COMMAND` (speech inside an open session), `SESSION` (a session written to the spool,
-//! or `SESSION empty (wake only)`), `ARMED` (the relay opened the answer window),
-//! `BARGE-IN`, `NOTHING after wake`, `ignored` (no wake phrase), `HEARD` and `SPEECH`
-//! (an utterance when `WAKE_TEXT` is unset), `sound` (`LEVELS`), `dbg` (`LISTEN_DEBUG`).
+//! ending ` origin=wake|follow|armed`, or `SESSION empty (wake only)`), `ARMED` (the relay opened the answer window),
+//! `BARGE-IN`, `NOTHING after wake`, `ignored` (no wake phrase, or with `VAD_MODEL` no speech
+//! in the capture, which is not even transcribed), `HEARD` and `SPEECH`
+//! (an utterance when `WAKE_TEXT` is unset), `sound` (`LEVELS`), `dbg` (`LISTEN_DEBUG`),
+//! `VAD` (once at start when `VAD_MODEL` loaded).
 //!
 //! Control files in `SPOOL_DIR`: the relay creates `.arm` to open the answer window (this
 //! program deletes it), keeps `.speaking` while Iris talks, and this program creates
 //! `.barge` when real words are heard during that time so the relay stops talking.
 
 use anyhow::{anyhow, bail, Result};
-use iris_listen::{db, has_real_words, now_ms, pick_ack, wake_command, wav_bytes, SR};
+use iris_listen::{
+    db, has_real_words, now_ms, pick_ack, quiet_chunks, session_due, session_origin, skip_decode,
+    spool_body, wake_command, wav_bytes, Endpoint, Origin, SR,
+};
 use sherpa_onnx::{
     KeywordSpotter, KeywordSpotterConfig, OfflineRecognizer, OfflineRecognizerConfig,
-    OfflineTransducerModelConfig, OnlineStream,
+    OfflineTransducerModelConfig, OnlineStream, SileroVadModelConfig, VadModelConfig,
+    VoiceActivityDetector,
 };
 use std::collections::VecDeque;
 use std::io::{Read, Write};
@@ -81,14 +90,39 @@ struct Config {
     ack_deaf: f64,
     arm_s: f64,
     follow_s: f64,
+    dispatch_s: f64,
+    vad_model: Option<String>,
+    /// Quiet chunks that end an utterance.
+    end_quiet: usize,
     max_s: f32,
 }
 
-/// The commands and audio of the session that is open (from a wake until `FOLLOW_S` of silence).
+/// The commands and audio of the session that is open (from a wake until `DISPATCH_S`
+/// after its last utterance, held back while he is still talking).
 #[derive(Default)]
 struct Session {
     texts: Vec<String>,
     audio: Vec<f32>,
+    /// Audio time at which the last command ended.
+    last_end: f64,
+    /// Some utterance in the session held a wake phrase.
+    woke: bool,
+    /// Opened by speech in the follow window of an earlier wake or follow session.
+    opened_in_follow: bool,
+}
+
+impl Session {
+    /// Add a command and its audio; `now` is when the utterance ended.
+    fn push(&mut self, text: String, audio: &[f32], now: f64) {
+        self.texts.push(text);
+        self.audio.extend_from_slice(audio);
+        self.last_end = now;
+    }
+
+    /// True once the session holds a command (a bare wake or an answer window does not).
+    fn has_text(&self) -> bool {
+        self.texts.iter().any(|t| !t.trim().is_empty())
+    }
 }
 
 /// Accumulates one second of chunks for the `LEVELS` debug line.
@@ -130,6 +164,8 @@ fn load_config() -> Result<Config> {
     if let Some(d) = &save_dir {
         std::fs::create_dir_all(d)?;
     }
+    let vad_model = std::env::var("VAD_MODEL").ok();
+    let end_silence = env_num("END_SILENCE_S", if vad_model.is_some() { 0.6 } else { 0.8 });
     Ok(Config {
         wake_text,
         all: wake_text || std::env::var("LISTEN_ALL").is_ok(),
@@ -146,7 +182,10 @@ fn load_config() -> Result<Config> {
         ack_deaf: env_num("ACK_DEAF_S", 0.4),
         arm_s: env_num("ARM_S", 15.0),
         follow_s: env_num("FOLLOW_S", 8.0),
-        max_s: env_num("MAX_UTTERANCE_S", 30.0),
+        dispatch_s: env_num("DISPATCH_S", 1.5),
+        end_quiet: quiet_chunks(end_silence),
+        vad_model,
+        max_s: env_num("MAX_UTTERANCE_S", 20.0),
         save_dir,
         spool_dir,
     })
@@ -193,6 +232,29 @@ fn build_recognizer(dir: &str) -> Result<OfflineRecognizer> {
     OfflineRecognizer::create(&rc).ok_or_else(|| anyhow!("OfflineRecognizer::create failed"))
 }
 
+/// Build the Silero voice activity detector from `model`. It is only asked whether speech
+/// is going on right now, so the silence hold is short and the end-of-utterance wait is
+/// counted by the listener (`END_SILENCE_S`).
+fn build_vad(model: &str) -> Result<VoiceActivityDetector> {
+    let vc = VadModelConfig {
+        silero_vad: SileroVadModelConfig {
+            model: Some(model.to_string()),
+            threshold: 0.5,
+            min_silence_duration: 0.1,
+            min_speech_duration: 0.1,
+            window_size: 512,
+            max_speech_duration: 60.0,
+        },
+        sample_rate: SR,
+        num_threads: 1,
+        provider: Some("cpu".into()),
+        debug: false,
+        ..Default::default()
+    };
+    VoiceActivityDetector::create(&vc, 30.0)
+        .ok_or_else(|| anyhow!("VoiceActivityDetector::create failed for {model}"))
+}
+
 /// Transcribe a complete utterance.
 fn transcribe(rec: &OfflineRecognizer, audio: &[f32]) -> String {
     let st = rec.create_stream();
@@ -236,14 +298,15 @@ fn save_sample(dir: &str, kind: &str, text: &str, audio: &[f32]) {
     }
 }
 
-/// SPOOL_DIR: when a session ends (FOLLOW_S of silence after the last command), write
-/// `<ms>.wav` and then `<ms>.json` (`{"text": ...}`) for iris-voice-relay. The .json is
-/// written last, via rename, so the relay never sees a half-written session.
-fn write_spool(dir: &str, text: &str, audio: &[f32]) {
+/// SPOOL_DIR: when a session is dispatched (DISPATCH_S after its last command), write
+/// `<ms>.wav` and then `<ms>.json` (`{"text": ..., "audio": ..., "origin": ...}`) for
+/// iris-voice-relay. The .json is written last, via rename, so the relay never sees a
+/// half-written session.
+fn write_spool(dir: &str, text: &str, audio: &[f32], origin: Origin) {
     let ts = now_ms();
     let _ = std::fs::write(format!("{dir}/{ts}.wav"), wav_bytes(audio));
     let tmp = format!("{dir}/.{ts}.json.tmp");
-    let body = format!("{{\"text\":{text:?},\"audio\":\"{ts}.wav\"}}\n");
+    let body = spool_body(text, &format!("{ts}.wav"), origin);
     if std::fs::write(&tmp, body).is_ok() {
         let _ = std::fs::rename(&tmp, format!("{dir}/{ts}.json"));
     }
@@ -269,6 +332,7 @@ struct Listener {
     cfg: Config,
     rec: OfflineRecognizer,
     kws: KeywordSpotter,
+    vad: Option<VoiceActivityDetector>,
     stream: OnlineStream,
     t0: Instant,
     /// Samples read; the follow-up window runs on audio time.
@@ -278,14 +342,15 @@ struct Listener {
     meter: Meter,
     /// Audio of the utterance being captured, if one is open.
     capture: Option<Vec<f32>>,
-    spoke: bool,
-    quiet: usize,
+    end: Endpoint,
     /// Last `RING_S` seconds, for audio the spotter saw after the keyword.
     ring: VecDeque<f32>,
     /// Samples fed to the current spotter stream.
     fed: usize,
     session: Option<Session>,
     armed_until: f64,
+    /// The open window was opened by the relay's `.arm`, not by a wake or follow session.
+    window_armed: bool,
     deaf_until: f64,
     /// Partial decodes done for this utterance (at 1.2 s and 2.4 s).
     barge_checks: u8,
@@ -293,24 +358,30 @@ struct Listener {
 }
 
 impl Listener {
-    fn new(cfg: Config, rec: OfflineRecognizer, kws: KeywordSpotter) -> Self {
+    fn new(
+        cfg: Config,
+        rec: OfflineRecognizer,
+        kws: KeywordSpotter,
+        vad: Option<VoiceActivityDetector>,
+    ) -> Self {
         let stream = kws.create_stream();
         Listener {
             cfg,
             rec,
             kws,
+            vad,
             stream,
             t0: Instant::now(),
             audio_n: 0,
             floor_db: -60.0,
             meter: Meter::default(),
             capture: None,
-            spoke: false,
-            quiet: 0,
+            end: Endpoint::default(),
             ring: VecDeque::with_capacity(RING_S * SR as usize),
             fed: 0,
             session: None,
             armed_until: 0.0,
+            window_armed: false,
             deaf_until: 0.0,
             barge_checks: 0,
             tag: "HEARD",
@@ -339,12 +410,15 @@ impl Listener {
         let rms = rms_of(s);
         let rdb = db(rms);
         self.update_meter(s, rms);
+        // dispatch waits while he is speaking: a capture in progress joins the session
+        if self.capture.is_none() {
+            self.poll_arm_file();
+        }
+        self.close_idle_session();
         if self.capture.is_some() {
             self.continue_capture(s, rdb);
             return;
         }
-        self.poll_arm_file();
-        self.close_idle_session();
         if rdb < self.floor_db + 6.0 {
             self.floor_db = 0.95 * self.floor_db + 0.05 * rdb;
         }
@@ -376,23 +450,42 @@ impl Listener {
 
     /// Add a chunk to the open capture and end it when the speaker stops.
     fn continue_capture(&mut self, s: &[f32], rdb: f32) {
+        let speech = self.is_speech(s, rdb);
         let Some(c) = self.capture.as_mut() else {
             return;
         };
         c.extend_from_slice(s);
         let secs = c.len() as f32 / SR as f32;
-        if rdb > self.floor_db + 8.0 {
-            self.spoke = true;
-            self.quiet = 0;
-        } else {
-            self.quiet += 1;
-        }
+        self.end.push(speech);
         self.try_barge_in(secs);
-        let silent_end = self.spoke && self.quiet >= 8;
-        let nothing_said = !self.spoke && secs >= 4.0;
+        let silent_end = self.end.ended(self.cfg.end_quiet);
+        let nothing_said = !self.end.spoke() && secs >= 4.0;
         if silent_end || nothing_said || secs >= self.cfg.max_s {
             self.finish_capture(secs);
         }
+    }
+
+    /// Is he speaking in this chunk: the Silero VAD when there is one, else the level.
+    fn is_speech(&self, s: &[f32], rdb: f32) -> bool {
+        let Some(v) = &self.vad else {
+            return rdb > self.floor_db + 8.0;
+        };
+        v.accept_waveform(s);
+        // only the live state is used; finished segments would pile up in the queue
+        v.clear();
+        v.detected()
+    }
+
+    /// Start the VAD afresh on the audio a new capture begins with; true when it already
+    /// hears speech in that audio.
+    fn seed_vad(&self, c: &[f32]) -> bool {
+        let Some(v) = &self.vad else {
+            return false;
+        };
+        v.reset();
+        v.accept_waveform(c);
+        v.clear();
+        v.detected()
     }
 
     /// Barge-in: while Iris speaks (the relay keeps `.speaking`), once an utterance has a
@@ -427,13 +520,15 @@ impl Listener {
         let Some(c) = self.capture.take() else {
             return;
         };
-        if self.spoke {
-            self.handle_utterance(&c, secs);
-        } else {
+        if !self.end.spoke() {
             log_event(&format!(
                 "t={:.1} NOTHING after wake (4 s of quiet)",
                 self.t0.elapsed().as_secs_f64()
             ));
+        } else if skip_decode(self.vad.is_some(), self.end.heard()) {
+            log_event(&format!("t={:.1} ignored (no speech)", self.now_s()));
+        } else {
+            self.handle_utterance(&c, secs);
         }
         self.stream = self.kws.create_stream();
         self.fed = 0;
@@ -472,18 +567,28 @@ impl Listener {
         }
     }
 
-    /// The open session, created empty if there is none.
-    fn open_session(&mut self) -> &mut Session {
-        self.session.get_or_insert_with(Session::default)
+    /// The open session, created empty if there is none; `in_follow` says whether a new
+    /// one is opened by speech in a follow window.
+    fn open_session(&mut self, in_follow: bool) -> &mut Session {
+        self.session.get_or_insert_with(|| Session {
+            opened_in_follow: in_follow,
+            ..Session::default()
+        })
+    }
+
+    /// The open session, marked as holding a wake phrase.
+    fn wake_session(&mut self) -> &mut Session {
+        let ss = self.open_session(false);
+        ss.woke = true;
+        ss
     }
 
     /// A wake phrase followed by a command in the same utterance.
     fn on_wake_command(&mut self, text: &str, c: &[f32], now: f64, dec: &str, cmd: String) {
         self.save_wake("wake", text, c);
         self.armed_until = now + self.cfg.follow_s;
-        let ss = self.open_session();
-        ss.texts.push(cmd.clone());
-        ss.audio.extend_from_slice(c);
+        self.window_armed = false;
+        self.wake_session().push(cmd.clone(), c, now);
         log_event(&format!("t={now:.1} WAKE {dec} command={cmd:?}"));
     }
 
@@ -491,7 +596,8 @@ impl Listener {
     fn on_bare_wake(&mut self, text: &str, c: &[f32], now: f64, dec: &str) {
         self.save_wake("wake", text, c);
         self.armed_until = now + self.cfg.follow_s;
-        self.open_session().audio.extend_from_slice(c);
+        self.window_armed = false;
+        self.wake_session().audio.extend_from_slice(c);
         self.play_ack(now);
         log_event(&format!("t={now:.1} WAKE {dec} (waiting for command)"));
     }
@@ -519,9 +625,10 @@ impl Listener {
     fn on_follow_up(&mut self, text: &str, c: &[f32], now: f64, dec: &str) {
         self.save_wake("command", text, c);
         self.armed_until = now + self.cfg.follow_s;
-        let ss = self.open_session();
-        ss.texts.push(text.trim().to_string());
-        ss.audio.extend_from_slice(c);
+        // the window keeps its kind: a follow-up to an armed session is still armed-only
+        let in_follow = !self.window_armed;
+        self.open_session(in_follow)
+            .push(text.trim().to_string(), c, now);
         log_event(&format!(
             "t={now:.1} COMMAND {dec} command={:?}",
             text.trim()
@@ -552,7 +659,8 @@ impl Listener {
         };
         if self.audio_n % (SR as usize / 2) < CHUNK && std::fs::remove_file(a).is_ok() {
             self.armed_until = self.now_s() + self.cfg.arm_s;
-            self.open_session();
+            self.window_armed = true;
+            self.open_session(false);
             log_event(&format!(
                 "t={:.1} ARMED (answer without wake word)",
                 self.now_s()
@@ -560,27 +668,40 @@ impl Listener {
         }
     }
 
-    /// Once woken, keep taking follow-up utterances until FOLLOW_S of silence, so a long
-    /// instruction split by pauses or the length cap is not lost. Then spool the session.
+    /// Spool the open session DISPATCH_S after its last utterance, so a command goes out
+    /// at once, but never while a capture that has heard speech is open: he is still talking
+    /// and the utterance joins the session. Speech inside the FOLLOW_S window after the
+    /// dispatch starts a new session. A session with no command (a bare wake or an answer
+    /// window) closes when that window ends.
     fn close_idle_session(&mut self) {
-        if self.session.is_none() || self.now_s() <= self.armed_until {
-            return;
-        }
-        let Some(sess) = self.session.take() else {
+        let now = self.now_s();
+        let talking = self.capture.is_some() && self.end.heard();
+        let due = self.session.as_ref().is_some_and(|ss| {
+            session_due(
+                ss.has_text(),
+                now,
+                ss.last_end,
+                self.armed_until,
+                self.cfg.dispatch_s,
+                talking,
+            )
+        });
+        let Some(sess) = self.session.take().filter(|_| due) else {
             return;
         };
         let text = sess.texts.join(" ");
-        let now = self.now_s();
         if text.trim().is_empty() {
             log_event(&format!("t={now:.1} SESSION empty (wake only)"));
             return;
         }
+        let origin = session_origin(sess.woke, sess.opened_in_follow);
         if let Some(d) = &self.cfg.spool_dir {
-            write_spool(d, &text, &sess.audio);
+            write_spool(d, &text, &sess.audio, origin);
         }
         log_event(&format!(
-            "t={now:.1} SESSION audio_s={:.1} text={text:?}",
-            sess.audio.len() as f32 / SR as f32
+            "t={now:.1} SESSION audio_s={:.1} text={text:?} origin={}",
+            sess.audio.len() as f32 / SR as f32,
+            origin.as_str()
         ));
     }
 
@@ -594,9 +715,13 @@ impl Listener {
         let skip = self.ring.len().saturating_sub(SR as usize / 2);
         let mut c: Vec<f32> = self.ring.iter().skip(skip).copied().collect();
         c.extend_from_slice(s);
+        // without a VAD the level that started the capture is itself the speech evidence
+        let heard = self.seed_vad(&c) || self.vad.is_none();
         self.capture = Some(c);
-        self.spoke = true;
-        self.quiet = 0;
+        self.end = Endpoint::new(true);
+        if heard {
+            self.end.push(true);
+        }
         self.tag = "SPEECH";
         self.barge_checks = 0;
         true
@@ -648,10 +773,13 @@ impl Listener {
             .min(self.ring.len());
         let mut c = Vec::with_capacity(SR as usize * 10);
         c.extend(self.ring.iter().skip(self.ring.len() - tail));
+        let heard = self.seed_vad(&c);
         self.capture = Some(c);
         self.tag = "HEARD";
-        self.spoke = false;
-        self.quiet = 0;
+        self.end = Endpoint::new(false);
+        if heard {
+            self.end.push(true);
+        }
     }
 }
 
@@ -664,6 +792,10 @@ fn main() -> Result<()> {
     let rec = build_recognizer(&a[3])?;
     log_event(&ready);
     let cfg = load_config()?;
-    Listener::new(cfg, rec, kws).run();
+    let vad = cfg.vad_model.as_deref().map(build_vad).transpose()?;
+    if vad.is_some() {
+        log_event(&format!("VAD silero end_silence_chunks={}", cfg.end_quiet));
+    }
+    Listener::new(cfg, rec, kws, vad).run();
     Ok(())
 }

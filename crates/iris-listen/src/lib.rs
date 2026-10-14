@@ -1,5 +1,5 @@
-//! Pure logic for `iris-listen`: wake phrase matching, WAV encoding and the
-//! acknowledgement clip picker. Nothing here touches the audio stack, so it is unit
+//! Pure logic for `iris-listen`: wake phrase matching, WAV encoding, the
+//! acknowledgement clip picker and the end-of-utterance and dispatch decisions. Nothing here touches the audio stack, so it is unit
 //! tested; the audio pipeline lives in `main.rs`.
 
 /// Sample rate of the PCM stream and of every WAV written, in Hz.
@@ -199,6 +199,134 @@ pub fn db(x: f32) -> f32 {
     20.0 * x.max(1e-6).log10()
 }
 
+/// Seconds of audio in one chunk (100 ms), the unit the end-of-utterance count runs in.
+pub const CHUNK_S: f64 = 0.1;
+
+/// How many quiet chunks make `secs` of silence, at least one.
+pub fn quiet_chunks(secs: f64) -> usize {
+    ((secs / CHUNK_S).round() as usize).max(1)
+}
+
+/// Whether the open session is ready to leave the listener. While a capture that has heard
+/// speech is open (`capturing_speech`) nothing leaves, so a short pause inside one request
+/// ("Yes. ... but don't restart it") never splits it; that wait is bounded by the longest
+/// utterance. Otherwise a session with a command is dispatched `dispatch_s` after its last
+/// utterance ended, and one without (a bare wake or an opened answer window) is dropped once
+/// the window that waits for the command has passed.
+pub fn session_due(
+    has_text: bool,
+    now: f64,
+    last_end: f64,
+    window_end: f64,
+    dispatch_s: f64,
+    capturing_speech: bool,
+) -> bool {
+    if capturing_speech {
+        return false;
+    }
+    if has_text {
+        now >= last_end + dispatch_s
+    } else {
+        now > window_end
+    }
+}
+
+/// How a session came to be open; the relay refuses side-effecting local commands on
+/// `Armed` sessions, which can be nothing but background audio.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    /// An utterance in the session held a wake phrase.
+    Wake,
+    /// Opened by speech in the follow window that came after a wake or follow session.
+    Follow,
+    /// Opened only because the relay's answer window was open.
+    Armed,
+}
+
+impl Origin {
+    /// The word written to the spool JSON and the SESSION event line.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Origin::Wake => "wake",
+            Origin::Follow => "follow",
+            Origin::Armed => "armed",
+        }
+    }
+}
+
+/// The origin of a session: `woke` when any utterance had a wake phrase, else `follow`
+/// when it was opened by speech inside a follow window, else `armed`.
+pub fn session_origin(woke: bool, opened_in_follow: bool) -> Origin {
+    if woke {
+        Origin::Wake
+    } else if opened_in_follow {
+        Origin::Follow
+    } else {
+        Origin::Armed
+    }
+}
+
+/// The JSON body of a spooled session (one line, newline-terminated).
+pub fn spool_body(text: &str, audio: &str, origin: Origin) -> String {
+    format!(
+        "{{\"text\":{text:?},\"audio\":{audio:?},\"origin\":\"{}\"}}\n",
+        origin.as_str()
+    )
+}
+
+/// With a VAD model, a capture in which it never heard speech (music without vocals) is not
+/// worth a Parakeet decode. Without one the level cannot tell, so every capture is decoded.
+pub fn skip_decode(has_vad: bool, heard_speech: bool) -> bool {
+    has_vad && !heard_speech
+}
+
+/// Tracks whether the speaker has started and for how long they have been quiet since.
+/// Fed one flag per chunk, from the VAD or from the energy threshold.
+#[derive(Default)]
+pub struct Endpoint {
+    spoke: bool,
+    heard: bool,
+    quiet: usize,
+}
+
+impl Endpoint {
+    /// A new capture; `spoke` is true when something already triggered it.
+    pub fn new(spoke: bool) -> Self {
+        Endpoint {
+            spoke,
+            heard: false,
+            quiet: 0,
+        }
+    }
+
+    /// Record one chunk: speech resets the quiet count, anything else extends it.
+    pub fn push(&mut self, speech: bool) {
+        if speech {
+            self.spoke = true;
+            self.heard = true;
+            self.quiet = 0;
+        } else {
+            self.quiet += 1;
+        }
+    }
+
+    /// Whether any speech has been seen in this capture.
+    pub fn spoke(&self) -> bool {
+        self.spoke
+    }
+
+    /// Whether a chunk was flagged as speech in this capture. Unlike [`Endpoint::spoke`] this
+    /// is not set by whatever triggered the capture, only by the VAD or level feed.
+    pub fn heard(&self) -> bool {
+        self.heard
+    }
+
+    /// The utterance is over: speech was heard, then `quiet_needed` quiet chunks in a row.
+    pub fn ended(&self, quiet_needed: usize) -> bool {
+        self.spoke && self.quiet >= quiet_needed
+    }
+}
+
 #[cfg(test)]
 mod wake_tests {
     use super::wake_command;
@@ -276,6 +404,153 @@ mod wake_tests {
         ] {
             assert_eq!(wake_command(t), None, "{t:?} must not wake");
         }
+    }
+}
+
+#[cfg(test)]
+mod endpoint_tests {
+    use super::{quiet_chunks, session_due, Endpoint};
+
+    fn run(flags: &[bool], spoke: bool, needed: usize) -> bool {
+        let mut e = Endpoint::new(spoke);
+        flags.iter().for_each(|f| e.push(*f));
+        e.ended(needed)
+    }
+
+    #[test]
+    fn quiet_seconds_become_chunks() {
+        assert_eq!(quiet_chunks(0.6), 6);
+        assert_eq!(quiet_chunks(0.8), 8);
+        assert_eq!(quiet_chunks(0.0), 1);
+    }
+
+    #[test]
+    fn ends_after_enough_quiet_following_speech() {
+        let (t, f) = (true, false);
+        assert!(run(&[t, t, f, f, f], false, 3));
+        assert!(!run(&[t, t, f, f], false, 3));
+    }
+
+    #[test]
+    fn speech_resets_the_quiet_count() {
+        let (t, f) = (true, false);
+        assert!(!run(&[t, f, f, t, f, f], false, 3));
+        assert!(run(&[t, f, f, t, f, f, f], false, 3));
+    }
+
+    #[test]
+    fn no_speech_never_ends_the_utterance() {
+        assert!(!run(&[false; 50], false, 3));
+        assert!(run(&[false; 3], true, 3));
+    }
+
+    #[test]
+    fn reports_whether_speech_was_heard() {
+        let mut e = Endpoint::new(false);
+        assert!(!e.spoke());
+        e.push(true);
+        assert!(e.spoke());
+    }
+
+    #[test]
+    fn session_with_command_goes_after_dispatch_delay() {
+        assert!(!session_due(true, 11.4, 10.0, 18.0, 1.5, false));
+        assert!(session_due(true, 11.5, 10.0, 18.0, 1.5, false));
+    }
+
+    #[test]
+    fn heard_is_set_by_speech_chunks_only() {
+        let mut e = Endpoint::new(true);
+        assert!(e.spoke() && !e.heard());
+        e.push(false);
+        assert!(!e.heard());
+        e.push(true);
+        assert!(e.heard());
+    }
+
+    #[test]
+    fn nothing_leaves_while_speech_is_being_captured() {
+        // long after the dispatch delay, with or without a command in the session
+        assert!(!session_due(true, 20.0, 10.0, 18.0, 1.5, true));
+        assert!(!session_due(false, 30.0, 10.0, 18.0, 1.5, true));
+    }
+
+    #[test]
+    fn short_pause_does_not_split_a_request() {
+        // "Yes." ends at 10.0 (session last_end 10.6 after the 0.6 s of quiet); "but don't
+        // restart it" starts 0.8 s later and is still being captured at 12.2.
+        let (last_end, window_end, dispatch) = (10.6, 18.6, 1.5);
+        // the old rule would have sent "Yes." alone at 12.1, while the capture runs
+        assert!(!session_due(
+            true, 12.1, last_end, window_end, dispatch, true
+        ));
+        assert!(!session_due(
+            true, 12.2, last_end, window_end, dispatch, true
+        ));
+        // the capture ends at 13.4 and joins the session: last_end moves, the wait restarts
+        let last_end = 13.4;
+        assert!(!session_due(
+            true, 14.8, last_end, window_end, dispatch, false
+        ));
+        assert!(session_due(
+            true, 14.9, last_end, window_end, dispatch, false
+        ));
+    }
+
+    #[test]
+    fn dispatch_ignores_the_follow_window() {
+        assert!(session_due(true, 12.0, 10.0, 18.0, 1.5, false));
+    }
+
+    #[test]
+    fn session_without_command_waits_for_its_window() {
+        assert!(!session_due(false, 18.0, 10.0, 18.0, 1.5, false));
+        assert!(session_due(false, 18.1, 10.0, 18.0, 1.5, false));
+        assert!(!session_due(false, 12.0, 10.0, 18.0, 1.5, false));
+    }
+}
+
+#[cfg(test)]
+mod session_meta_tests {
+    use super::{session_origin, skip_decode, spool_body, Origin};
+
+    #[test]
+    fn a_wake_phrase_wins() {
+        assert_eq!(session_origin(true, false), Origin::Wake);
+        assert_eq!(session_origin(true, true), Origin::Wake);
+    }
+
+    #[test]
+    fn follow_needs_a_follow_window_and_no_wake() {
+        assert_eq!(session_origin(false, true), Origin::Follow);
+    }
+
+    #[test]
+    fn only_the_answer_window_gives_armed() {
+        assert_eq!(session_origin(false, false), Origin::Armed);
+    }
+
+    #[test]
+    fn origin_words_are_the_protocol() {
+        assert_eq!(Origin::Wake.as_str(), "wake");
+        assert_eq!(Origin::Follow.as_str(), "follow");
+        assert_eq!(Origin::Armed.as_str(), "armed");
+    }
+
+    #[test]
+    fn spool_json_keeps_the_old_fields_and_adds_origin() {
+        assert_eq!(
+            spool_body("play \"it\"", "17.wav", Origin::Armed),
+            "{\"text\":\"play \\\"it\\\"\",\"audio\":\"17.wav\",\"origin\":\"armed\"}\n"
+        );
+    }
+
+    #[test]
+    fn captures_without_speech_skip_the_decode_only_with_a_vad() {
+        assert!(skip_decode(true, false));
+        assert!(!skip_decode(true, true));
+        assert!(!skip_decode(false, false));
+        assert!(!skip_decode(false, true));
     }
 }
 
