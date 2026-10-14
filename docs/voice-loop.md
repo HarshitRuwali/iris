@@ -17,7 +17,7 @@ replace both programs later.
 | keywords | `deploy/voice/keywords-iris.txt` | Keyword spotter keywords. The listener builds the spotter at start and keeps feeding it (see data flow), so the file must exist. |
 | installer | `deploy/voice/install.sh` | Builds and installs everything above. |
 | clips | `deploy/voice/make-clips.sh` | Regenerates the acknowledgement and "on it" clips. |
-| music | `deploy/voice/spotifyd.conf`, `deploy/voice/spotifyd.service` | The spotifyd Spotify Connect speaker "Iris" on the EMEET (see [Music](#music)). |
+| music | `deploy/voice/soloist.service` | The Spotify Soloist Connect speaker "Iris" on the EMEET (see [Music](#music)). |
 | smoke test | `deploy/voice/smoke-test.sh` | Runs rendered speech through the listener with the real models and checks what reaches a temporary spool (a wake is spooled once, a short pause does not split a request, noise is dropped). Plays nothing and never touches the live spool. |
 | room | `deploy/voice/create-voice-notes-room.py` | Creates the encrypted Matrix room once. |
 
@@ -82,17 +82,23 @@ Handled locally, as the whole utterance (a leading "Iris", "okay", "can you", "p
 trailing "please" or "for me" are ignored):
 
 - the time ("what time is it") and the date ("what day is it");
-- the music player, through `playerctl`: pause, resume, next, previous, what is playing,
-  volume up and down, "volume 40", mute and unmute. The player is the first one whose name
-  starts with `spotifyd`, then `spotify`, else playerctl's default. `playerctl` must be installed on the box; if it is not, Iris says so.
-  "Louder" and "quieter" move the volume by 10 points and announce the computed target
-  ("Volume set to 65."), clamped to 0-100, because spotifyd updates MPRIS after the
-  command returns;
-- "play music", "play some songs from Spotify" and "play": played locally only on a
-  `spotifyd*` or `spotify*` player that has a track loaded. With no player, another
-  player (a browser tab, say) or nothing loaded, the request goes to Hermes, whose Spotify
-  tools choose something to play. "Resume" is a transport command and may use
-  playerctl's default player when it has a track loaded;
+- the music player: pause, resume, next, previous, what is playing, volume up and down,
+  "volume 40", mute and unmute. When Spotify Soloist is the active Spotify Connect device
+  (`soloist ctl status` prints `active device: yes`; the binary is `~/.local/bin/soloist`,
+  or `SOLOIST_BIN`), the relay drives it with `soloist ctl` (pause, play, next, prev,
+  volume, now). Otherwise it uses `playerctl`: the first player whose name starts with
+  `spotifyd`, then `spotify`, else playerctl's default. `playerctl` must be installed on
+  the box for that path; if it is not, Iris says so. "Louder" and "quieter" move the
+  volume by 10 points and announce the computed target ("Volume set to 60."), clamped to
+  0-100. Soloist's current volume is read from `soloist ctl now`; on the playerctl path
+  the target is computed because spotifyd updates MPRIS after the command returns. Mute
+  sets the volume to 0 and unmute restores the volume from before the mute (50 if none);
+- "play music", "play some songs from Spotify" and "play": played locally only when a
+  track is loaded, on Soloist (`soloist ctl now` shows one) or on a `spotifyd*` or
+  `spotify*` player. With no player, another player (a browser tab, say) or nothing
+  loaded, the request goes to Hermes, whose Spotify tools choose something to play.
+  "Resume" is a transport command and may use playerctl's default player when it has a
+  track loaded;
 - "thanks" and "goodbye" get a short spoken reply, and "stop", "never mind", "cancel", "shut
   up" and "be quiet" cut off what Iris is saying (the same flag as a barge-in) and say nothing.
 
@@ -297,32 +303,48 @@ On the box, from a checkout of this repo (needs a Rust toolchain on the box):
 
 ## Music
 
-Iris plays music on a headless Spotify Connect speaker called **Iris** (spotifyd,
-playing to the default sink, the EMEET, whose echo cancellation keeps the music out
-of the mic). Hermes picks and plays music through its official `spotify` plugin (the
-Spotify Web API; playback needs Premium), and the relay's local fast path pauses,
-skips and changes volume through playerctl. The desktop Spotify app is not used for
-this: the box logs in automatically, so the GNOME login keyring stays locked and the
-app waits on its password prompt.
+Iris plays music on a headless Spotify Connect speaker called **Iris**: Spotify Soloist,
+Spotify's official headless Connect client, playing to the default sink, the EMEET,
+whose echo cancellation keeps the music out of the mic. It runs as the user service
+`soloist.service` (`deploy/voice/soloist.service`). Hermes picks and plays music through
+its official `spotify` plugin (the Spotify Web API; playback needs Premium), and the
+relay's local fast path pauses, skips and changes volume through `soloist ctl`, the
+command line of the running Soloist daemon. Soloist has no MPRIS, so `playerctl` cannot
+see it; the relay checks `soloist ctl status` for `active device: yes` on each music
+command and falls back to the `playerctl` path otherwise (see
+[The local fast path](#the-local-fast-path)). The desktop Spotify app is not used for this: the box logs in
+automatically, so the GNOME login keyring stays locked and the app waits on its password
+prompt.
+
+spotifyd 0.4.2 was dropped: Spotify blocks the audio keys that librespot-based clients
+need, so playback fails with "Audio key response timeout" (librespot issue #1649).
 
 Once per machine:
 
-1. Install spotifyd 0.4.2 (the `full` build has MPRIS and PulseAudio), checking the
-   published checksum:
-   `curl -LO https://github.com/Spotifyd/spotifyd/releases/download/v0.4.2/spotifyd-linux-x86_64-full.tar.gz`
-   and the matching `.sha512`, compare with `sha512sum`, then
-   `tar xzf spotifyd-linux-x86_64-full.tar.gz && install -m 0755 spotifyd ~/.local/bin/spotifyd`.
-2. `deploy/voice/install.sh` writes `~/.config/spotifyd/spotifyd.conf` and the
-   `spotifyd.service` unit; it never enables the unit.
-3. `spotifyd authenticate`, then approve in a browser on the box (the callback is
-   `127.0.0.1:8000`). Credentials land in `~/.cache/spotifyd/oauth/credentials.json`.
-4. `systemctl --user enable --now spotifyd`.
-5. `hermes plugins install spotify --enable`, then `hermes tools enable spotify
+1. Install the binary. `soloist-update` (installed by `deploy/voice/install.sh`) does
+   this, or by hand:
+   `curl --fail --location -o soloist.tar.gz https://soloist-builds.spotifycdn.com/soloist_release_x86_64.tar.gz`,
+   `tar -xzf soloist.tar.gz`, `install -m 755 soloist ~/.local/bin/soloist`. A Soloist
+   build expires 90 days after its build date and then exits with code 10, so keep it
+   current: `soloist-update.timer` re-runs the update weekly, and `soloist.service`
+   does not restart on exit 10.
+2. `deploy/voice/install.sh` installs the units and helpers; it never enables them.
+3. Store the API key from the "Soloist API Key" page of the Spotify for Developers
+   dashboard in `~/.config/soloist/soloist.env` as `SOLOIST_API_KEY=...`, mode 0600.
+   The `soloist-set-key` helper writes it without showing the key, or create the file
+   by hand. The unit does not start without that file.
+4. `systemctl --user enable --now soloist soloist-update.timer`.
+5. Pair once: in a Spotify app on the same network, pick the device **Iris**.
+6. `hermes plugins install spotify --enable`, then `hermes tools enable spotify
    --platform api_server` (and `matrix`, `cli`).
-6. Create a Spotify developer app (Web API, redirect URI
+7. Create a Spotify developer app (Web API, redirect URI
    `http://127.0.0.1:43827/spotify/callback`) and run
    `hermes spotify login --client-id <id>`; approve in the browser on the box.
    `hermes spotify status` shows the login.
+
+Check the daemon with `soloist ctl status` (running, logged in, active device) and
+`soloist ctl now` (the track, its state and the volume). The relay uses these `soloist ctl`
+commands: `status`, `now`, `play`, `pause`, `next`, `prev` and `volume <0-100>`.
 
 The relay tells Hermes to play on the device named Iris unless he names another
 device or something is already playing elsewhere (`INSTRUCTIONS` in the relay).

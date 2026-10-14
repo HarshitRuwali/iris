@@ -1,0 +1,16 @@
+[Unit]
+Description=Spotify Soloist: Spotify Connect speaker "Iris" on the default sink (the EMEET)
+After=pipewire-pulse.service
+Wants=pipewire-pulse.service
+ConditionPathExists=%h/.config/soloist/soloist.env
+
+[Service]
+EnvironmentFile=%h/.config/soloist/soloist.env
+ExecStart=%h/.local/bin/soloist --device-name Iris --api-key ${SOLOIST_API_KEY} --initial-volume 60 --ws 127.0.0.1:0
+Restart=on-failure
+RestartSec=10
+# exit 10: the build expired (builds last 90 days); restarting will not help
+RestartPreventExitStatus=10
+
+[Install]
+WantedBy=default.target

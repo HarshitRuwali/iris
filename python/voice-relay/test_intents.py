@@ -3,7 +3,7 @@
 Checks the local fast path: iris_intents.match (pure matching) and how the relay uses it.
 A matched command never starts a Hermes run, a handler that cannot do it hands the request
 to Hermes, and a test session never runs a handler. Everything is stubbed: playerctl is a
-fake runner, and subprocess.run / Popen raise if anything real is reached.
+fake runner (and a fake `soloist ctl`), and subprocess.run / Popen raise if anything real is reached.
 """
 
 import datetime
@@ -196,6 +196,8 @@ class FakePlayerctl:
 
     def __call__(self, cmd, **kwargs):
         self.cmds.append(cmd)
+        if cmd[0] != "playerctl":  # soloist is not installed
+            raise FileNotFoundError(cmd[0])
         args = [a for a in cmd[1:] if a not in ("-p",)]
         if cmd[1] == "-l":
             out = "\n".join(self.players)
@@ -212,6 +214,41 @@ class FakePlayerctl:
             else ""
         )
         return subprocess.CompletedProcess(cmd, 0, out, "")
+
+
+SOLOIST = m.soloist_bin()
+SOLOIST_NOW = (
+    "Take Me To Church - Hozier\n"
+    "  playing | 3:09 / 4:01 | vol 50% | shuffle:on\n"
+    "  from: Crying Sad Mix\n"
+)
+
+
+class FakeSoloist:
+    """A fake `soloist ctl`: `active` is the status line, `now` what `ctl now` prints
+    (a volume change rewrites its "vol N%"). Every other command succeeds silently. A
+    playerctl call is recorded in `cmds` too and gets a "no players" answer."""
+
+    def __init__(self, active="yes", now=SOLOIST_NOW, missing=False):
+        self.active, self.now, self.missing = active, now, missing
+        self.cmds = []
+
+    def __call__(self, cmd, **kwargs):
+        self.cmds.append(cmd)
+        if cmd[0] == "playerctl":
+            return subprocess.CompletedProcess(cmd, 1, "", "No players found")
+        if self.missing:
+            raise FileNotFoundError(cmd[0])
+        verb = cmd[2]
+        out = {
+            "status": f"soloist: running (pid 1)\n  logged in: yes\n"
+            f"  active device: {self.active}\n",
+            "now": self.now,
+        }.get(verb, "")
+        return subprocess.CompletedProcess(cmd, 0, out, "")
+
+    def soloist_cmds(self):
+        return [c for c in self.cmds if c[0] == SOLOIST and c[2] != "status"]
 
 
 def sandbox():
@@ -325,15 +362,184 @@ def test_generic_play_only_on_spotify():
 
 def test_player_choice():
     fake = FakePlayerctl(players=("firefox.instance1", "spotify", "spotifyd.i9"))
-    _, chosen = new_relay(fake).local.players()
+    _, chosen = m.PlayerctlPlayer(new_relay(fake).local.run_cmd).players()
     check(chosen == "spotifyd.i9", f"spotifyd not preferred: {chosen}")
     fake = FakePlayerctl(players=("firefox.instance1", "spotify"))
-    check(new_relay(fake).local.players()[1] == "spotify", "spotify not preferred")
+    check(
+        m.PlayerctlPlayer(new_relay(fake).local.run_cmd).players()[1] == "spotify",
+        "spotify not preferred",
+    )
     fake = FakePlayerctl(players=("firefox.instance1",))
-    check(new_relay(fake).local.players()[1] is None, "default player not used")
+    check(
+        m.PlayerctlPlayer(new_relay(fake).local.run_cmd).players()[1] is None,
+        "default player not used",
+    )
     r = new_relay(FakePlayerctl(players=()))
     say_to(r, "pause")
     check(queued(r) == ["No music player is running."], f"{queued(r)}")
+
+
+def raised(exc_type, fn):
+    """The exc_type that fn() raised, or None."""
+    try:
+        fn()
+    except exc_type as e:
+        return e
+    return None
+
+
+def soloist_local(**kwargs):
+    fake = FakeSoloist(**kwargs)
+    return fake, new_relay(fake).local
+
+
+def test_soloist_chosen_when_active():
+    fake, local = soloist_local()
+    check(isinstance(local.backend(), m.SoloistPlayer), "active device yes: Soloist")
+    check(fake.cmds == [[SOLOIST, "ctl", "status"]], f"status only: {fake.cmds}")
+    for active in ("no", "maybe"):
+        _, local = soloist_local(active=active)
+        check(
+            isinstance(local.backend(), m.PlayerctlPlayer),
+            f"active {active}: playerctl",
+        )
+
+
+def test_playerctl_when_soloist_missing_or_down():
+    _, local = soloist_local(missing=True)
+    check(isinstance(local.backend(), m.PlayerctlPlayer), "missing binary")
+    r = new_relay(FakePlayerctl())  # the playerctl fake raises for the soloist binary
+    say_to(r, "pause the music")
+    check(queued(r) == ["Paused."], f"{queued(r)}")
+
+    def down(cmd, **kw):
+        return subprocess.CompletedProcess(cmd, 1, "", "not running")
+
+    check(isinstance(new_relay(down).local.backend(), m.PlayerctlPlayer), "daemon down")
+
+    def slow(cmd, **kw):
+        raise subprocess.TimeoutExpired(cmd, 3)
+
+    check(isinstance(new_relay(slow).local.backend(), m.PlayerctlPlayer), "timeout")
+    fake, local = soloist_local(active="no")
+    err = raised(m.PlayerError, lambda: local.do_pause(None))  # no MPRIS players
+    check(err is not None, "playerctl path not taken")
+    check(
+        fake.cmds[-1] == ["playerctl", "-l"],
+        f"playerctl path under Soloist off: {fake.cmds}",
+    )
+
+
+def test_soloist_commands_build_the_argv():
+    fake, local = soloist_local()
+    for handler, want in (
+        ("pause", [SOLOIST, "ctl", "pause"]),
+        ("next", [SOLOIST, "ctl", "next"]),
+        ("previous", [SOLOIST, "ctl", "prev"]),
+        ("play", [SOLOIST, "ctl", "play"]),
+        ("resume", [SOLOIST, "ctl", "play"]),
+    ):
+        fake.cmds.clear()
+        getattr(local, "do_" + handler)(None)
+        check(want in fake.cmds, f"{handler}: {fake.cmds}")
+        check(not any(c[0] == "playerctl" for c in fake.cmds), f"{handler} playerctl")
+    check(local.do_set_volume(intents.match("volume 40")) == "Volume set to 40.", "set")
+    check(fake.cmds[-1] == [SOLOIST, "ctl", "volume", "40"], f"{fake.cmds[-1]}")
+    check(local.do_mute(None) == "Muted.", "mute")
+    check(fake.cmds[-1] == [SOLOIST, "ctl", "volume", "0"], f"{fake.cmds[-1]}")
+    check(local.do_unmute(None) == "Unmuted.", "unmute")
+    check(
+        fake.cmds[-1] == [SOLOIST, "ctl", "volume", "50"], f"restored: {fake.cmds[-1]}"
+    )
+    local.do_set_volume(intents.match("volume 0"))
+    local.do_mute(None)  # already silent: keeps the volume remembered by the first mute
+    local.do_unmute(None)
+    check(fake.cmds[-1] == [SOLOIST, "ctl", "volume", "50"], f"{fake.cmds[-1]}")
+
+
+def test_soloist_binary_from_env():
+    saved = dict(m.os.environ)
+    try:
+        m.os.environ["SOLOIST_BIN"] = "/opt/s/soloist"
+        check(m.soloist_bin() == "/opt/s/soloist", m.soloist_bin())
+        m.os.environ["SOLOIST_BIN"] = "~/x/soloist"
+        check(m.soloist_bin() == str(pathlib.Path.home() / "x/soloist"), "expanduser")
+        del m.os.environ["SOLOIST_BIN"]
+        check(m.soloist_bin().endswith("/.local/bin/soloist"), m.soloist_bin())
+        check("~" not in m.soloist_bin(), "default not expanded")
+    finally:
+        m.os.environ.clear()
+        m.os.environ.update(saved)
+
+
+def test_soloist_now_playing():
+    _, local = soloist_local()
+    check(
+        local.do_now_playing(None) == "Playing Take Me To Church by Hozier.",
+        local.do_now_playing(None),
+    )
+    paused = SOLOIST_NOW.replace("playing |", "paused |")
+    check(
+        soloist_local(now=paused)[1].do_now_playing(None)
+        == "Paused on Take Me To Church by Hozier.",
+        "paused",
+    )
+    dashed = (
+        "Hey - Remastered - Pixies\n  playing | 0:01 / 3:00 | vol 5% | shuffle:off\n"
+    )
+    check(
+        soloist_local(now=dashed)[1].do_now_playing(None)
+        == "Playing Hey - Remastered by Pixies.",
+        "title with a dash",
+    )
+    check(
+        soloist_local(now="")[1].do_now_playing(None) == "Nothing is playing.",
+        "nothing loaded",
+    )
+
+
+def test_soloist_volume_steps():
+    for vol, up, down in ((50, 60, 40), (95, 100, 85), (5, 15, 0)):
+        now = SOLOIST_NOW.replace("vol 50%", f"vol {vol}%")
+        fake, local = soloist_local(now=now)
+        check(local.do_volume_up(None) == f"Volume set to {up}.", f"up from {vol}")
+        check(fake.cmds[-1] == [SOLOIST, "ctl", "volume", str(up)], f"{fake.cmds[-1]}")
+        check(local.do_volume_down(None) == f"Volume set to {down}.", f"down {vol}")
+        check(
+            fake.cmds[-1] == [SOLOIST, "ctl", "volume", str(down)], f"{fake.cmds[-1]}"
+        )
+    fake, local = soloist_local(now="")
+    err = raised(m.SoloistError, lambda: local.do_volume_up(None))
+    check(err is not None, "volume step with nothing loaded did not raise")
+    check(fake.soloist_cmds() == [[SOLOIST, "ctl", "now"]], f"{fake.soloist_cmds()}")
+
+
+def test_soloist_play_declines_when_nothing_loaded():
+    fake = FakeSoloist(now="")
+    r = new_relay(fake)
+    say_to(r, "play some music")
+    check(r.started == [("play some music", False)], f"{r.started}")
+    check(r.voice._q == [] and r.history == [], "declined request answered locally")
+    check(
+        [SOLOIST, "ctl", "play"] not in fake.cmds,
+        f"play ran with nothing loaded: {fake.cmds}",
+    )
+    fake = FakeSoloist()
+    r = new_relay(fake)
+    say_to(r, "play some music")
+    check(r.started == [] and queued(r) == ["Playing."], f"{r.started} {queued(r)}")
+    check([SOLOIST, "ctl", "play"] in fake.cmds, f"{fake.cmds}")
+
+
+def test_soloist_failure_is_spoken():
+    def failing(cmd, **kw):
+        if cmd[2] == "status":
+            return subprocess.CompletedProcess(cmd, 0, "  active device: yes\n", "")
+        return subprocess.CompletedProcess(cmd, 10, "", "build expired")
+
+    r = new_relay(failing)
+    say_to(r, "pause the music")
+    check(queued(r) == ["Spotify isn't responding."], f"{queued(r)}")
 
 
 def test_test_mode_runs_nothing():
@@ -514,12 +720,14 @@ def test_origin_comes_from_the_session_file():
 def local_replies():
     """Every string a local handler can speak, from the real handlers and tables."""
     replies = set(m.THANKS_REPLIES) | {m.LOST_REPLY, "Done."}
-    for exc in (OSError(), FileNotFoundError(), m.PlayerError()):
+    for exc in (OSError(), FileNotFoundError(), m.PlayerError(), m.SoloistError()):
         replies.add(m.failure_reply(exc))
     replies.add(m.failure_reply(subprocess.TimeoutExpired("x", 1)))
     for title, status in (("", "Playing"), ("Song", "Playing"), ("Song", "Paused")):
         local = new_relay(FakePlayerctl(title=title, status=status)).local
         replies.add(local.do_now_playing(None))
+    for now in (SOLOIST_NOW, SOLOIST_NOW.replace("playing |", "paused |"), ""):
+        replies.add(soloist_local(now=now)[1].do_now_playing(None))
     local = new_relay(FakePlayerctl()).local
     for name in ("pause", "play", "resume", "next", "previous", "mute", "unmute"):
         replies.add(getattr(local, "do_" + name)(None))
@@ -571,6 +779,14 @@ test_local_reply_not_held_behind_a_run()
 test_play_declines_to_hermes()
 test_generic_play_only_on_spotify()
 test_player_choice()
+test_soloist_chosen_when_active()
+test_playerctl_when_soloist_missing_or_down()
+test_soloist_commands_build_the_argv()
+test_soloist_binary_from_env()
+test_soloist_now_playing()
+test_soloist_volume_steps()
+test_soloist_play_declines_when_nothing_loaded()
+test_soloist_failure_is_spoken()
 test_test_mode_runs_nothing()
 test_yes_no_has_priority()
 test_stop_speech()

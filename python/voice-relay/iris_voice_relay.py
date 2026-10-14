@@ -43,6 +43,7 @@ printed. The Matrix room id is read from IRIS_DATA_DIR/voice-notes-room on first
 Temporary home until irisd lands in the iris repo.
 """
 
+import collections
 import datetime
 import functools
 import importlib.util
@@ -603,7 +604,8 @@ class RunWatcher:
 
 DECLINE = object()  # a handler could not do it locally: the request goes to Hermes
 SPOTIFY_PLAYERS = ("spotifyd", "spotify")  # preferred MPRIS players, in this order
-PLAYERCTL_S = 3  # timeout of one playerctl call
+PLAYER_CMD_S = 3  # timeout of one player command (playerctl or soloist ctl)
+SOLOIST_STEP = 10  # "louder" and "quieter" on Soloist, in volume percent
 VOLUME_STEP = 0.1  # "louder" and "quieter", as a fraction of full volume
 # Spoken replies must match no intent (iris_intents.match), or her own voice would trigger her.
 THANKS_REPLIES = ("Anytime.", "You're welcome.", "Happy to help.")
@@ -611,6 +613,15 @@ THANKS_REPLIES = ("Anytime.", "You're welcome.", "Happy to help.")
 
 class PlayerError(Exception):
     """playerctl failed: no player, or the player refused."""
+
+
+class SoloistError(PlayerError):
+    """`soloist ctl` failed, or had nothing to report (no track loaded)."""
+
+
+Now = collections.namedtuple(
+    "Now", "playing title artist volume"
+)  # volume: 0-1 or None
 
 
 def local_env():
@@ -650,16 +661,193 @@ def failure_reply(exc):
         return "playerctl isn't installed."
     if isinstance(exc, subprocess.TimeoutExpired):
         return "The player didn't answer."
+    if isinstance(exc, SoloistError):
+        return "Spotify isn't responding."
     if isinstance(exc, PlayerError):
         return "No music player is running."
     return "Sorry, that didn't work."
+
+
+def soloist_bin():
+    """The Soloist binary: env SOLOIST_BIN, default ~/.local/bin/soloist."""
+    return os.path.expanduser(os.environ.get("SOLOIST_BIN") or "~/.local/bin/soloist")
+
+
+def parse_soloist_now(text):
+    """A Now from the text of `soloist ctl now`, or None when no track is loaded. The text is
+    "Title - Artist", then "  playing | 3:09 / 4:01 | vol 50% | shuffle:on" (the state
+    first, the volume in percent); a missing second line means nothing is loaded."""
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    if len(lines) < 2 or "|" not in lines[1]:
+        return None
+    title, _, artist = lines[0].rpartition(" - ")
+    if not title:
+        title, artist = artist, ""
+    vol = re.search(r"\bvol\s+(\d+)\s*%", lines[1])
+    playing = lines[1].split("|")[0].strip().lower() == "playing"
+    return Now(playing, title, artist, int(vol.group(1)) / 100 if vol else None)
+
+
+class PlayerctlPlayer:
+    """The MPRIS path: `playerctl` on a spotifyd*, spotify* or the default player."""
+
+    def __init__(self, run):
+        self.run = run  # Local.run_cmd: argv -> CompletedProcess
+
+    def players(self):
+        """(names playerctl lists, the one to control or None for playerctl's default):
+        spotifyd first, then spotify."""
+        r = self.run(["playerctl", "-l"])
+        names = r.stdout.split() if r.returncode == 0 else []
+        return names, preferred_player(names)
+
+    def ctl(self, player, *args):
+        """Run `playerctl [-p player] args`; returns stdout, raises PlayerError on failure."""
+        cmd = ["playerctl"] + (["-p", player] if player else []) + list(args)
+        r = self.run(cmd)
+        if r.returncode:
+            raise PlayerError(r.stderr.strip() or f"playerctl exit {r.returncode}")
+        return r.stdout.strip()
+
+    @functools.cached_property
+    def target(self):
+        """The player to control (None: playerctl's default), listed once per command;
+        raises PlayerError when none is running."""
+        names, chosen = self.players()
+        if not names:
+            raise PlayerError("no players")
+        return chosen
+
+    def pause(self):
+        self.ctl(self.target, "pause")
+
+    def play_loaded(self, player):
+        """Play what `player` has loaded; False when nothing is loaded or it refused."""
+        try:
+            if not self.ctl(player, "metadata", "xesam:title"):
+                return False
+            self.ctl(player, "play")
+        except PlayerError:
+            return False
+        return True
+
+    def play(self):
+        """Generic "play music": only a Spotify player with a track loaded."""
+        _, chosen = self.players()
+        return bool(chosen) and self.play_loaded(chosen)
+
+    def resume(self):
+        """Resume whatever is loaded, in Spotify or playerctl's default player."""
+        names, chosen = self.players()
+        return bool(names) and self.play_loaded(chosen)
+
+    def next(self):
+        self.ctl(self.target, "next")
+
+    def previous(self):
+        self.ctl(self.target, "previous")
+
+    def now(self):
+        """A Now for the current track, or None when nothing is loaded."""
+        fmt = "{{status}}\t{{title}}\t{{artist}}"
+        status, title, artist = (
+            self.ctl(self.target, "metadata", "--format", fmt).split("\t") + ["", ""]
+        )[:3]
+        return Now(status == "Playing", title, artist, None) if title else None
+
+    def volume(self):
+        """The player's volume, 0 to 1, or None when unreadable."""
+        try:
+            return float(self.ctl(self.target, "volume"))
+        except ValueError:
+            return None
+
+    def set_volume(self, fraction):
+        self.ctl(self.target, "volume", f"{fraction:.2f}")
+
+    def step_volume(self, sign):
+        """Move the volume one step (`sign` is "+" or "-"); returns the target in percent
+        worked out from the volume before the step (spotifyd updates MPRIS later than the
+        command returns, so reading it back would give the old value), None if unreadable."""
+        before = self.volume()
+        self.ctl(self.target, "volume", f"{VOLUME_STEP}{sign}")
+        if before is None:
+            return None
+        delta = VOLUME_STEP if sign == "+" else -VOLUME_STEP
+        return round((before + delta) * 100)
+
+
+class SoloistPlayer:
+    """Spotify Soloist, which has no MPRIS: controlled through its own `soloist ctl`."""
+
+    def __init__(self, run):
+        self.run = run  # Local.run_cmd: argv -> CompletedProcess
+
+    def ctl(self, *args):
+        """Run `soloist ctl args`; returns stdout, raises SoloistError on a non-zero exit."""
+        r = self.run([soloist_bin(), "ctl", *args])
+        if r.returncode:
+            raise SoloistError(r.stderr.strip() or f"soloist exit {r.returncode}")
+        return r.stdout
+
+    def active(self):
+        """True when the daemon runs and is the active Spotify Connect device. A missing
+        binary, a timeout or a daemon that is down all mean no: playerctl takes over."""
+        try:
+            out = self.ctl("status")
+        except (OSError, subprocess.SubprocessError, PlayerError):
+            return False
+        return re.search(r"active device:\s*yes", out, re.IGNORECASE) is not None
+
+    def now(self):
+        """A Now for the loaded track, or None when nothing is loaded."""
+        return parse_soloist_now(self.ctl("now"))
+
+    def loaded(self):
+        return self.now() is not None
+
+    def pause(self):
+        self.ctl("pause")
+
+    def play(self):
+        """Resume the loaded track; False (Hermes picks something) when none is loaded."""
+        if not self.loaded():
+            return False
+        self.ctl("play")
+        return True
+
+    resume = play
+
+    def next(self):
+        self.ctl("next")
+
+    def previous(self):
+        self.ctl("prev")
+
+    def volume(self):
+        now = self.now()
+        return now.volume if now else None
+
+    def set_volume(self, fraction):
+        self.ctl("volume", str(max(0, min(100, round(fraction * 100)))))
+
+    def step_volume(self, sign):
+        """Move the volume one step; returns the target in percent. The current volume
+        comes from `ctl now`; with nothing loaded there is none, which raises SoloistError."""
+        before = self.volume()
+        if before is None:
+            raise SoloistError("volume unreadable")
+        delta = SOLOIST_STEP if sign == "+" else -SOLOIST_STEP
+        target = max(0, min(100, round(before * 100) + delta))
+        self.set_volume(target / 100)
+        return target
 
 
 class Local:
     """Answers plain commands (iris_intents.match) without Hermes. Handlers are the
     `do_<handler>` methods; each returns the short spoken reply, None for silence, or
     DECLINE to hand the request to Hermes. They run in their own thread so a slow
-    playerctl never holds the relay lock or the spool loop. `runner` and `spawn` can be
+    player command never holds the relay lock or the spool loop. `runner` and `spawn` can be
     replaced in tests."""
 
     def __init__(self, relay, runner=subprocess.run):
@@ -702,31 +890,14 @@ class Local:
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
-            timeout=PLAYERCTL_S,
+            timeout=PLAYER_CMD_S,
             check=False,
         )
 
-    def players(self):
-        """(names playerctl lists, the one to control or None for playerctl's default):
-        spotifyd first, then spotify."""
-        r = self.run_cmd(["playerctl", "-l"])
-        names = r.stdout.split() if r.returncode == 0 else []
-        return names, preferred_player(names)
-
-    def ctl(self, player, *args):
-        """Run `playerctl [-p player] args`; returns stdout, raises PlayerError on failure."""
-        cmd = ["playerctl"] + (["-p", player] if player else []) + list(args)
-        r = self.run_cmd(cmd)
-        if r.returncode:
-            raise PlayerError(r.stderr.strip() or f"playerctl exit {r.returncode}")
-        return r.stdout.strip()
-
-    def player(self):
-        """The player to control; raises PlayerError when none is running."""
-        names, chosen = self.players()
-        if not names:
-            raise PlayerError("no players")
-        return chosen
+    def backend(self):
+        """Soloist when it is the active Spotify Connect device, else playerctl."""
+        soloist = SoloistPlayer(self.run_cmd)
+        return soloist if soloist.active() else PlayerctlPlayer(self.run_cmd)
 
     def do_time(self, intent):
         now = self.now()
@@ -740,67 +911,37 @@ class Local:
         return f"It's {now:%A}, {now:%B} {now.day}."
 
     def do_pause(self, intent):
-        self.ctl(self.player(), "pause")
+        self.backend().pause()
         return "Paused."
-
-    def play_loaded(self, player):
-        """Play what `player` has loaded; nothing loaded, or a refusal, is DECLINE."""
-        try:
-            if not self.ctl(player, "metadata", "xesam:title"):
-                return DECLINE
-            self.ctl(player, "play")
-        except PlayerError:
-            return DECLINE
-        return "Playing."
 
     def do_play(self, intent):
         """Generic "play music": only a Spotify player with a track loaded plays locally.
         Anything else is Hermes's job (its Spotify tools can pick something to play)."""
-        _, chosen = self.players()
-        return self.play_loaded(chosen) if chosen else DECLINE
+        return "Playing." if self.backend().play() else DECLINE
 
     def do_resume(self, intent):
-        """Resume whatever is loaded, in Spotify or playerctl's default player."""
-        names, chosen = self.players()
-        return self.play_loaded(chosen) if names else DECLINE
+        """Resume whatever is loaded, in Soloist, Spotify or playerctl's default player."""
+        return "Playing." if self.backend().resume() else DECLINE
 
     def do_next(self, intent):
-        self.ctl(self.player(), "next")
+        self.backend().next()
         return "Skipped."
 
     def do_previous(self, intent):
-        self.ctl(self.player(), "previous")
+        self.backend().previous()
         return "Going back."
 
     def do_now_playing(self, intent):
-        p = self.player()
-        fmt = "{{status}}\t{{title}}\t{{artist}}"
-        status, title, artist = (
-            self.ctl(p, "metadata", "--format", fmt).split("\t") + ["", ""]
-        )[:3]
-        if not title:
+        now = self.backend().now()
+        if not now:
             return "Nothing is playing."
-        what = f"{title} by {artist}" if artist else title
-        return f"{'Playing' if status == 'Playing' else 'Paused on'} {what}."
-
-    def volume(self, player):
-        """The player's volume, 0 to 1."""
-        try:
-            return float(self.ctl(player, "volume"))
-        except ValueError:
-            return None
+        what = f"{now.title} by {now.artist}" if now.artist else now.title
+        return f"{'Playing' if now.playing else 'Paused on'} {what}."
 
     def step_volume(self, sign):
-        """Move the volume one step (`sign` is "+" or "-") and announce the target worked
-        out from the volume before the step: spotifyd updates MPRIS later than the command
-        returns, so reading it back would give the old value."""
-        p = self.player()
-        before = self.volume(p)
-        self.ctl(p, "volume", f"{VOLUME_STEP}{sign}")
-        if before is None:
-            return "Done."
-        delta = VOLUME_STEP if sign == "+" else -VOLUME_STEP
-        return volume_reply(round((before + delta) * 100))
+        """Move the volume one step and announce the target."""
+        target = self.backend().step_volume(sign)
+        return "Done." if target is None else volume_reply(target)
 
     def do_volume_up(self, intent):
         return self.step_volume("+")
@@ -810,19 +951,19 @@ class Local:
 
     def do_set_volume(self, intent):
         n = int(intent.args["n"])
-        self.ctl(self.player(), "volume", f"{n / 100:.2f}")
+        self.backend().set_volume(n / 100)
         return volume_reply(n)
 
     def do_mute(self, intent):
-        p = self.player()
-        vol = self.volume(p)
+        player = self.backend()
+        vol = player.volume()
         if vol:  # already silent: keep the volume remembered by the first mute
             self.premute = vol
-        self.ctl(p, "volume", "0")
+        player.set_volume(0)
         return "Muted."
 
     def do_unmute(self, intent):
-        self.ctl(self.player(), "volume", f"{self.premute or 0.5:.2f}")
+        self.backend().set_volume(self.premute or 0.5)
         self.premute = None
         return "Unmuted."
 

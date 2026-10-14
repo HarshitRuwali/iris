@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Install the Iris voice loop on the box from this checkout.
 #
-# Builds iris-listen, then copies the binary, the relay, the keywords file, the spotifyd
-# config and the systemd user units into place and reloads systemd. It never starts or restarts a
+# Builds iris-listen, then copies the binary, the relay, the keywords file, the Soloist
+# helpers and the systemd user units into place and reloads systemd. It never starts or restarts a
 # service unless --restart is given. See docs/voice-loop.md for the full setup.
 set -euo pipefail
 
@@ -21,8 +21,10 @@ Installs, for the current user:
   ~/.local/share/iris/keywords-iris.txt  (the data dir and voice-samples/ are created 0700)
   ~/.config/systemd/user/iris-listen.service
   ~/.config/systemd/user/iris-voice-relay.service
-  ~/.config/systemd/user/spotifyd.service  (installed, never enabled here)
-  ~/.config/spotifyd/spotifyd.conf     (deploy/voice/spotifyd.conf with @HOME@ filled in)
+  ~/.local/bin/soloist-set-key         (deploy/voice/soloist-set-key.sh)
+  ~/.local/bin/soloist-update          (deploy/voice/soloist-update.sh)
+  ~/.config/systemd/user/soloist.service, soloist-update.service, soloist-update.timer
+                                       (installed, never enabled here)
 USAGE
 }
 
@@ -91,14 +93,13 @@ run install -m 0644 python/voice-relay/iris_intents.py "$bin_dir/iris_intents.py
 run install -m 0644 deploy/voice/keywords-iris.txt "$data_dir/keywords-iris.txt"
 run install -m 0644 deploy/voice/iris-listen.service "$unit_dir/iris-listen.service"
 run install -m 0644 deploy/voice/iris-voice-relay.service "$unit_dir/iris-voice-relay.service"
-# Music: the spotifyd speaker. Installed, never enabled here; it needs a one-time login.
-run install -d "$HOME/.config/spotifyd"
-if [ "$dry" -eq 1 ]; then
-  echo "+ sed s#@HOME@#$HOME# deploy/voice/spotifyd.conf > $HOME/.config/spotifyd/spotifyd.conf"
-else
-  sed "s#@HOME@#$HOME#" deploy/voice/spotifyd.conf >"$HOME/.config/spotifyd/spotifyd.conf"
-fi
-run install -m 0644 deploy/voice/spotifyd.service "$unit_dir/spotifyd.service"
+# Music: the Spotify Soloist speaker, its key helper and weekly updater. Installed, never
+# enabled here; the speaker needs its API key and a one-time pairing first.
+run install -m 0755 deploy/voice/soloist-set-key.sh "$bin_dir/soloist-set-key"
+run install -m 0755 deploy/voice/soloist-update.sh "$bin_dir/soloist-update"
+run install -m 0644 deploy/voice/soloist.service "$unit_dir/soloist.service"
+run install -m 0644 deploy/voice/soloist-update.service "$unit_dir/soloist-update.service"
+run install -m 0644 deploy/voice/soloist-update.timer "$unit_dir/soloist-update.timer"
 # A power cut once truncated a freshly copied file: flush before anything starts using them.
 run sync
 run systemctl --user daemon-reload
@@ -130,10 +131,11 @@ Next steps (the same order as docs/voice-loop.md):
      and the listener end to end (plays nothing, temporary spool only):
        deploy/voice/smoke-test.sh <tts-bin> <kokoro-model-dir>
 
-Music (once; see "Music" in docs/voice-loop.md): install the spotifyd binary to
-$bin_dir/spotifyd, then
-       spotifyd authenticate        (approve in a browser on this machine)
-       systemctl --user enable --now spotifyd
+Music (once; see "Music" in docs/voice-loop.md):
+       soloist-update               (installs the Soloist binary to $bin_dir/soloist)
+       soloist-set-key              (paste the Soloist API key; nothing is shown)
+       systemctl --user enable --now soloist soloist-update.timer
+       then pick "Iris" once in a Spotify app on the same network
        hermes plugins install spotify --enable && hermes spotify login --client-id <id>
 
 Upgrading later: run this script again with --restart. It restarts both services
