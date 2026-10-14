@@ -17,6 +17,7 @@ replace both programs later.
 | keywords | `deploy/voice/keywords-iris.txt` | Keyword spotter keywords. The listener builds the spotter at start and keeps feeding it (see data flow), so the file must exist. |
 | installer | `deploy/voice/install.sh` | Builds and installs everything above. |
 | clips | `deploy/voice/make-clips.sh` | Regenerates the acknowledgement and "on it" clips. |
+| music | `deploy/voice/spotifyd.conf`, `deploy/voice/spotifyd.service` | The spotifyd Spotify Connect speaker "Iris" on the EMEET (see [Music](#music)). |
 | smoke test | `deploy/voice/smoke-test.sh` | Runs rendered speech through the listener with the real models and checks what reaches a temporary spool (a wake is spooled once, a short pause does not split a request, noise is dropped). Plays nothing and never touches the live spool. |
 | room | `deploy/voice/create-voice-notes-room.py` | Creates the encrypted Matrix room once. |
 
@@ -293,6 +294,38 @@ On the box, from a checkout of this repo (needs a Rust toolchain on the box):
 6. Check: `systemctl --user status iris-listen iris-voice-relay`, and
    `deploy/voice/smoke-test.sh <tts-bin> <kokoro-model-dir>` after every listener change.
    It covers the wiring in `main.rs` that the unit tests in `lib.rs` cannot reach.
+
+## Music
+
+Iris plays music on a headless Spotify Connect speaker called **Iris** (spotifyd,
+playing to the default sink, the EMEET, whose echo cancellation keeps the music out
+of the mic). Hermes picks and plays music through its official `spotify` plugin (the
+Spotify Web API; playback needs Premium), and the relay's local fast path pauses,
+skips and changes volume through playerctl. The desktop Spotify app is not used for
+this: the box logs in automatically, so the GNOME login keyring stays locked and the
+app waits on its password prompt.
+
+Once per machine:
+
+1. Install spotifyd 0.4.2 (the `full` build has MPRIS and PulseAudio), checking the
+   published checksum:
+   `curl -LO https://github.com/Spotifyd/spotifyd/releases/download/v0.4.2/spotifyd-linux-x86_64-full.tar.gz`
+   and the matching `.sha512`, compare with `sha512sum`, then
+   `tar xzf spotifyd-linux-x86_64-full.tar.gz && install -m 0755 spotifyd ~/.local/bin/spotifyd`.
+2. `deploy/voice/install.sh` writes `~/.config/spotifyd/spotifyd.conf` and the
+   `spotifyd.service` unit; it never enables the unit.
+3. `spotifyd authenticate`, then approve in a browser on the box (the callback is
+   `127.0.0.1:8000`). Credentials land in `~/.cache/spotifyd/oauth/credentials.json`.
+4. `systemctl --user enable --now spotifyd`.
+5. `hermes plugins install spotify --enable`, then `hermes tools enable spotify
+   --platform api_server` (and `matrix`, `cli`).
+6. Create a Spotify developer app (Web API, redirect URI
+   `http://127.0.0.1:43827/spotify/callback`) and run
+   `hermes spotify login --client-id <id>`; approve in the browser on the box.
+   `hermes spotify status` shows the login.
+
+The relay tells Hermes to play on the device named Iris unless he names another
+device or something is already playing elsewhere (`INSTRUCTIONS` in the relay).
 
 ## What is kept, and where
 

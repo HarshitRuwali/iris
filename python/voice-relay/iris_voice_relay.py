@@ -117,7 +117,9 @@ INSTRUCTIONS = (
     "a TV show, a video, music lyrics, or other people talking to each other. If it is clearly not "
     "addressed to you, do nothing and reply with exactly [IGNORE] and nothing else. "
     "He may give several requests at once; each one runs separately and in parallel, so handle only this one. "
-    "For long work, say you have started and that the result will be posted in the Iris voice notes room."
+    "For long work, say you have started and that the result will be posted in the Iris voice notes room. "
+    "For music use the Spotify tools, and play on the Spotify Connect device named Iris (the desk speaker) "
+    "unless he names another device or something is already playing elsewhere."
 )
 FILLER = {
     "okay",
