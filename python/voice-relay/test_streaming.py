@@ -863,6 +863,10 @@ def test_the_resident_synthesiser_is_used_when_it_is_there():
         check(played == ["Another sentence to say."], f"{EVENTS}")
     check(took >= 0, "no time reported")
     pathlib.Path(wav).unlink(missing_ok=True)
+    with TtsServer("ok") as server, Audio():  # a Path for the output works too
+        out = pathlib.Path(tempfile.mkdtemp()) / "path.wav"
+        check(m.tts_via_socket("A path object.", out), "a Path output was not sent")
+        check(server.requests[-1]["out"] == str(out), f"{server.requests[-1]}")
 
 
 def test_the_binary_is_spawned_when_the_socket_is_missing():

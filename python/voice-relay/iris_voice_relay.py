@@ -469,7 +469,7 @@ def tts_ask_socket(path, text, wav):
             conn.settimeout(TTS_SOCKET_TIMEOUT_S)
             # closed by the with block around it
             conn.connect(path)  # nosafe: SAFE401
-            conn.sendall(json.dumps({"text": text, "out": wav}).encode() + b"\n")
+            conn.sendall(json.dumps({"text": text, "out": str(wav)}).encode() + b"\n")
             reply = json.loads(read_line(conn))
     except (OSError, ValueError) as e:
         log(f"tts socket failed: {type(e).__name__}: {e}")
