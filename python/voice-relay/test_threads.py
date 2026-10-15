@@ -7,6 +7,7 @@ Everything is stubbed; no network, no audio, no files outside a temporary direct
 """
 
 import importlib.util
+import os
 import pathlib
 import subprocess
 import tempfile
@@ -50,6 +51,7 @@ def sandbox():
         (tmp / sub).mkdir()
     m.SPOOL, m.NOTES = tmp / "spool", tmp / "notes"
     m.ARM, m.SPEAKING, m.BARGE = (m.SPOOL / n for n in (".arm", ".speaking", ".barge"))
+    os.environ["IRIS_TTS_SOCKET"] = str(tmp / "no-tts.sock")  # never a real synthesiser
     return tmp
 
 

@@ -14,7 +14,7 @@ Environment=ACK_SINK=alsa_output.usb-EMEET_OfficeCore_M0_Plus_EMEET_OfficeCore_M
 Environment=SRC=alsa_input.usb-EMEET_OfficeCore_M0_Plus_EMEET_OfficeCore_M0_Plus_EM140c8d78cae8a613-00.mono-fallback
 Environment=M=%h/feasibility/models
 Environment=VAD_MODEL=%h/feasibility/models/silero_vad.onnx
-Environment=DISPATCH_S=1.5
+Environment=DISPATCH_S=1.0
 # A lone media command with no wake word ("stop the song"): at most this many words and seconds.
 Environment=HEARD_MAX_WORDS=6
 Environment=HEARD_MAX_S=4.0

@@ -44,11 +44,12 @@ jobs:
           components: rustfmt, clippy
       # sherpa-onnx-sys downloads a prebuilt static archive (about 157 MB) into
       # target/sherpa-onnx-prebuilt and skips the download when that directory exists.
-      # The version is pinned in crates/iris-listen/Cargo.toml, which keys the cache.
+      # The version is pinned in crates/iris-listen/Cargo.toml and crates/iris-tts/Cargo.toml,
+      # which key the cache.
       - uses: actions/cache@v4
         with:
           path: target/sherpa-onnx-prebuilt
-          key: sherpa-onnx-prebuilt-${{ hashFiles('crates/iris-listen/Cargo.toml') }}
+          key: sherpa-onnx-prebuilt-${{ hashFiles('crates/iris-listen/Cargo.toml', 'crates/iris-tts/Cargo.toml') }}
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
@@ -63,6 +64,7 @@ jobs:
       - run: python3 -I python/voice-relay/test_threads.py
       - run: python3 -I python/voice-relay/test_intents.py
       - run: python3 -I python/voice-relay/test_basic_mode.py
+      - run: python3 -I python/voice-relay/test_streaming.py
   duplicates:
     name: duplicate code
     runs-on: ubuntu-latest

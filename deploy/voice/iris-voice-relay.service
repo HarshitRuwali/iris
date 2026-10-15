@@ -7,8 +7,8 @@ Wants=hermes-gateway.service
 # Installed by deploy/voice/install.sh from python/voice-relay; see docs/voice-loop.md.
 # Paths, the Hermes API URL, the speech binary and the audio sink can be overridden with
 # Environment= lines (systemctl --user edit iris-voice-relay): IRIS_DATA_DIR, HERMES_API,
-# HERMES_ENV_FILE, HERMES_BIN, IRIS_TTS_BIN, IRIS_TTS_MODEL, IRIS_SINK, SOLOIST_BIN,
-# SOLOIST_DEVICE_ID_FILE.
+# HERMES_ENV_FILE, HERMES_BIN, IRIS_TTS_BIN, IRIS_TTS_MODEL, IRIS_TTS_SOCKET, IRIS_SINK,
+# SOLOIST_BIN, SOLOIST_DEVICE_ID_FILE.
 # Changing IRIS_DATA_DIR also needs SPOOL_DIR, SAVE_DIR, ACK_WAV and the keywords path in
 # iris-listen.service changed to match, or the two programs stop sharing a spool.
 ExecStart=/usr/bin/python3 -u %h/.local/bin/iris-voice-relay

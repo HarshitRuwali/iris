@@ -9,6 +9,7 @@ fake runner (and a fake `soloist ctl`), and subprocess.run / Popen raise if anyt
 import datetime
 import importlib.util
 import json
+import os
 import pathlib
 import re
 import subprocess
@@ -256,6 +257,7 @@ def sandbox():
     m.SPOOL = tmp / "spool"
     m.SPOOL.mkdir()
     m.ARM, m.SPEAKING, m.BARGE = (m.SPOOL / n for n in (".arm", ".speaking", ".barge"))
+    os.environ["IRIS_TTS_SOCKET"] = str(tmp / "no-tts.sock")  # never a real synthesiser
     return tmp
 
 

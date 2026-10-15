@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Install the Iris voice loop on the box from this checkout.
 #
-# Builds iris-listen, then copies the binary, the relay, the keywords file, the Soloist
-# helpers, the systemd user units and Iris's runbook (docs/voice-loop.md) into place and
-# reloads systemd. It never starts or restarts a service unless --restart is given. See
-# docs/voice-loop.md for the full setup.
+# Builds iris-listen and iris-tts, then copies the binaries, the relay, the keywords file,
+# the Soloist helpers, the systemd user units and Iris's runbook (docs/voice-loop.md) into
+# place and reloads systemd. It never starts or restarts a service unless --restart is given,
+# and never enables one. See docs/voice-loop.md for the full setup.
 set -euo pipefail
 
 usage() {
@@ -12,14 +12,16 @@ usage() {
 usage: deploy/voice/install.sh [--dry-run] [--restart] [--help]
 
   --dry-run   print every command instead of running it
-  --restart   restart iris-listen and iris-voice-relay after installing
+  --restart   restart iris-tts, iris-listen and iris-voice-relay after installing
   --help      show this text
 
 Installs, for the current user:
   ~/.local/bin/iris-listen             (cargo build --release -p iris-listen)
+  ~/.local/bin/iris-tts                (cargo build --release -p iris-tts, the Kokoro speech server)
   ~/.local/bin/iris-voice-relay        (python/voice-relay/iris_voice_relay.py)
   ~/.local/bin/iris_intents.py         (python/voice-relay/iris_intents.py, the relay loads it from beside itself)
   ~/.local/share/iris/keywords-iris.txt  (the data dir and voice-samples/ are created 0700)
+  ~/.config/systemd/user/iris-tts.service
   ~/.config/systemd/user/iris-listen.service
   ~/.config/systemd/user/iris-voice-relay.service
   ~/.local/bin/soloist-set-key         (deploy/voice/soloist-set-key.sh)
@@ -85,15 +87,27 @@ if [ ! -f "$vad_model" ]; then
   echo
 fi
 
+# The unit's Environment=IRIS_TTS_MODEL line is the one place the Kokoro model directory is
+# written; iris-tts exits at start without it and systemd keeps retrying, so say so before
+# anything is installed or restarted.
+tts_model="$(sed -n "s|^Environment=IRIS_TTS_MODEL=%h|$HOME|p" "$root/deploy/voice/iris-tts.service")"
+if [ -n "$tts_model" ] && [ ! -d "$tts_model" ]; then
+  echo "warning: $tts_model is missing; iris-tts will not start without the Kokoro model."
+  echo "  (or point the unit at another copy: systemctl --user edit iris-tts)"
+  echo
+fi
+
 cd "$root"
-run cargo build --release -p iris-listen
+run cargo build --release -p iris-listen -p iris-tts
 run install -d "$bin_dir" "$unit_dir"
 # Recordings of his voice live under the data dir: private to this user.
 run install -d -m 0700 "$data_dir" "$data_dir/voice-samples"
 run install -m 0755 "$target_dir/release/iris-listen" "$bin_dir/iris-listen"
+run install -m 0755 "$target_dir/release/iris-tts" "$bin_dir/iris-tts"
 run install -m 0755 python/voice-relay/iris_voice_relay.py "$bin_dir/iris-voice-relay"
 run install -m 0644 python/voice-relay/iris_intents.py "$bin_dir/iris_intents.py"
 run install -m 0644 deploy/voice/keywords-iris.txt "$data_dir/keywords-iris.txt"
+run install -m 0644 deploy/voice/iris-tts.service "$unit_dir/iris-tts.service"
 run install -m 0644 deploy/voice/iris-listen.service "$unit_dir/iris-listen.service"
 run install -m 0644 deploy/voice/iris-voice-relay.service "$unit_dir/iris-voice-relay.service"
 # Music: the Spotify Soloist speaker, its key helper and weekly updater. Installed, never
@@ -114,12 +128,12 @@ run systemctl --user daemon-reload
 
 echo
 if [ "$restart" -eq 1 ]; then
-  run systemctl --user restart iris-listen.service iris-voice-relay.service
+  run systemctl --user restart iris-tts.service iris-listen.service iris-voice-relay.service
 fi
 if [ "$dry" -eq 1 ]; then
   echo "Dry run: nothing was changed."
 elif [ "$restart" -eq 1 ]; then
-  echo "Installed and restarted iris-listen and iris-voice-relay."
+  echo "Installed and restarted iris-tts, iris-listen and iris-voice-relay."
 else
   echo "Installed. Nothing was started or restarted (--restart does that)."
 fi
@@ -130,13 +144,15 @@ Next steps (the same order as docs/voice-loop.md):
   1. The speech models are read from ~/feasibility/models (Environment=M in
      iris-listen.service), including silero_vad.onnx for VAD_MODEL; override with:
      systemctl --user edit iris-listen
+     iris-tts keeps the Kokoro model loaded (Environment=IRIS_TTS_MODEL in
+     iris-tts.service); override with: systemctl --user edit iris-tts
   2. Acknowledgement and "on it" clips in $data_dir/ack and $data_dir/working:
        deploy/voice/make-clips.sh <tts-bin> <kokoro-model-dir>
   3. The Matrix room id in $data_dir/voice-notes-room (one line, the room id):
        deploy/voice/create-voice-notes-room.py --apply
-  4. Start both services (once; the EMEET firmware hangs on rapid stream open/close):
-       systemctl --user enable --now iris-listen iris-voice-relay
-  5. Check: systemctl --user status iris-listen iris-voice-relay
+  4. Start the services (once; the EMEET firmware hangs on rapid stream open/close):
+       systemctl --user enable --now iris-tts iris-listen iris-voice-relay
+  5. Check: systemctl --user status iris-tts iris-listen iris-voice-relay
      and the listener end to end (plays nothing, temporary spool only):
        deploy/voice/smoke-test.sh <tts-bin> <kokoro-model-dir>
 
@@ -149,6 +165,6 @@ Music (once; see "Music" in docs/voice-loop.md):
        hermes tools enable spotify --platform api_server   (and matrix, cli)
        hermes spotify login --client-id <id>               (id of your Spotify developer app)
 
-Upgrading later: run this script again with --restart. It restarts both services
+Upgrading later: run this script again with --restart. It restarts the three services
 once; never restart iris-listen twice in a row.
 NEXT

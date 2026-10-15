@@ -10,8 +10,8 @@ Reusable infrastructure lives in the public `homelab-infra` repo instead.
 
 Status: Part A, phase A4 in progress (workspace skeleton and images). The
 binaries under `bins/` are still stubs. The one exception is the desk voice loop,
-which runs on the box today as `crates/iris-listen` plus `python/voice-relay`
-(see `docs/voice-loop.md`); `irisd` will replace it.
+which runs on the box today as `crates/iris-listen`, `crates/iris-tts` and
+`python/voice-relay` (see `docs/voice-loop.md`); `irisd` will replace it.
 
 ## Layout
 
@@ -22,7 +22,8 @@ docs/        approval-bridge.md, fleet-reshape.md, tailscale-policy.md,
 hermes/      SOUL.md, config templates, cron definitions (never secrets)
 bins/        irisd, iris-api, iris-bridge (stubs)
 crates/      iris-core, iris-audio, iris-hermes, iris-matrix, iris-gochi,
-             iris-listen (the voice listener, runs on the box)
+             iris-listen (the voice listener, runs on the box),
+             iris-tts (her speech, a resident Kokoro server on the box)
 python/      speaker-id/ (training), hermes-skills/, voice-relay/ (voice loop relay)
 deploy/      compose.yaml, images/<name>/Containerfile, fleet/ (see deploy/README.md),
              voice/ (voice loop units and install scripts, see docs/voice-loop.md)

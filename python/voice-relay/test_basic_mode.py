@@ -49,6 +49,7 @@ def sandbox():
     m.SPOOL, m.NOTES = tmp / "spool", tmp / "notes"
     m.ARM, m.SPEAKING, m.BARGE = (m.SPOOL / n for n in (".arm", ".speaking", ".barge"))
     os.environ["SOLOIST_DEVICE_ID_FILE"] = str(tmp / "device_id")
+    os.environ["IRIS_TTS_SOCKET"] = str(tmp / "no-tts.sock")  # never a real synthesiser
     return tmp
 
 
@@ -879,8 +880,10 @@ def test_old_pairs_are_not_sent():
     )
     for i in range(40):
         r.add_exchange(f"q{i}", f"a{i}")
-    check(len(r.recent_history()) == m.HISTORY_MAX, "history not capped in messages")
-    check(r.recent_history()[0]["content"] == "q28", "a pair was cut in half")
+        got = r.recent_history()
+        check(len(got) <= m.HISTORY_MAX, f"history not capped in messages: {len(got)}")
+        check(got[0]["role"] == "user", "a pair was cut in half")
+    check(got[-1]["content"] == "a39", "the newest exchange is missing")
 
 
 # ---- the room -------------------------------------------------------------------------------

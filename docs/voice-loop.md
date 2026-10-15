@@ -1,10 +1,10 @@
 # The voice loop
 
 Iris at the desk: Harshit speaks, Iris answers out loud and in a Matrix room. It runs
-on the box as two systemd user services and uses Hermes as the brain. This is the
-working loop that was set up on 2026-10-13/14; the code here is its home in the repo.
-`irisd` (the planned long-term voice edge, see `bins/irisd`) is still a stub and will
-replace both programs later.
+on the box as three systemd user services (the speech server, the listener and the relay)
+and uses Hermes as the brain. This is the working loop that was set up on 2026-10-13/14;
+the code here is its home in the repo. `irisd` (the planned long-term voice edge, see
+`bins/irisd`) is still a stub and will replace these programs later.
 
 ## Hybrid mode
 
@@ -97,9 +97,11 @@ with "Friday" as "On Friday" (`speech_text` in `iris_voice_relay.py`). The rule 
 | Piece | Path | Job |
 |---|---|---|
 | `iris-listen` | `crates/iris-listen` | Rust listener. Reads the mic stream, transcribes every utterance with Parakeet (sherpa-onnx), recognises the wake phrase ("Iris", or "Friday" at the start of an utterance) and short media commands that need none, writes finished sessions to the spool directory, plays acknowledgement clips, detects barge-in on her name or a stop word. |
-| `iris-voice-relay` | `python/voice-relay/iris_voice_relay.py` | Python relay (stdlib only). Takes sessions from the spool, answers plain commands locally, starts Hermes runs for requests, speaks replies with Kokoro, posts handled sessions to the Matrix room, handles yes/no questions, drops sessions that carry no wake phrase and are neither a media command nor an answer. |
+| `iris-voice-relay` | `python/voice-relay/iris_voice_relay.py` | Python relay (stdlib only). Takes sessions from the spool, answers plain commands locally, starts Hermes runs for requests, speaks replies sentence by sentence while Hermes is still writing them (through `iris-tts`, see steps 5 and 7 of [Data flow](#data-flow)), posts handled sessions to the Matrix room, handles yes/no questions, drops sessions that carry no wake phrase and are neither a media command nor an answer. |
 | `iris_intents` | `python/voice-relay/iris_intents.py` | The relay's local fast path: a pure phrase matcher (stdlib only). Installed beside the relay as `~/.local/bin/iris_intents.py`. |
-| units | `deploy/voice/iris-listen.service`, `deploy/voice/iris-voice-relay.service` | systemd user units as installed on the box. |
+| `iris-tts` | `crates/iris-tts` | Rust speech server: Kokoro through sherpa-onnx. `iris-tts --serve` keeps the model loaded and answers one JSON line per request on a private Unix socket, so a reply does not pay a model load. Without `--serve` it is the one-shot command line the old `iris-spike-tts` spike had, used by `make-clips.sh`, `smoke-test.sh` and as the relay's fallback. See [iris-tts](#iris-tts). |
+| `iris-tts.service` | `deploy/voice/iris-tts.service` | systemd user unit that runs `iris-tts --serve` on `%t/iris-tts.sock` (in the runtime directory) with the Kokoro model from `IRIS_TTS_MODEL`, speaker 21 and two threads. It starts before the relay. `install.sh` installs it but does not enable it (see [Install](#install)). |
+| units | `deploy/voice/iris-listen.service`, `deploy/voice/iris-voice-relay.service` | The listener's and the relay's systemd user units as installed on the box. |
 | keywords | `deploy/voice/keywords-iris.txt` | Keyword spotter keywords. The listener builds the spotter at start and keeps feeding it (see data flow), so the file must exist. |
 | installer | `deploy/voice/install.sh` | Builds and installs everything above. |
 | clips | `deploy/voice/make-clips.sh` | Regenerates the acknowledgement and "on it" clips. |
@@ -116,7 +118,7 @@ EMEET mic -> pw-record -> iris-listen -> voice-spool/<ms>.wav + <ms>.json
                               | ack clip (pw-play)   v
                               |             iris-voice-relay -> Hermes /v1/runs (one run per request)
                               |                      |
-                              |  .arm / .barge       +-> spoken reply (Kokoro -> pw-play, EMEET speaker)
+                              |  .arm / .barge       +-> spoken reply (iris-tts -> pw-play, EMEET speaker)
                               +<---------------------+-> Matrix room "Iris voice notes" (hermes send)
 ```
 
@@ -185,13 +187,31 @@ EMEET mic -> pw-record -> iris-listen -> voice-spool/<ms>.wav + <ms>.json
    itself refuses a request with no wake phrase (`heard`, `armed`, or an origin the relay
    does not know), whoever asks, so no code path can send one to Hermes (see
    [Origin gating](#the-local-fast-path) and [The rules Harshit set](#the-rules-harshit-set)).
-5. Replies are spoken one at a time, never overlapping. Hermes replies come in request
-   order: a later reply waits for an earlier request only while that request is younger
-   than 20 s, counted from when it started; after that it is spoken without waiting. A
-   local reply (see below) is spoken right away, ahead of Hermes replies that are held
-   back. Every handled session is also posted to the room: his words ("You:", with the
-   recording) and Iris's reply. A dropped session, and a run whose reply is `[IGNORE]`,
-   post nothing.
+   The conversation is append-only: each finished exchange is added at the end, so Hermes
+   gets the same start of it on every run and its prompt cache can match that start. When it
+   passes 24 messages it is cut back in one go to the newest 12 (whole exchanges), rather
+   than losing its oldest pair on every request.
+5. Replies are spoken one at a time, never overlapping. A Hermes reply is spoken while
+   Hermes is still writing it (streaming): the relay reads the run's `message.delta` text,
+   cuts it into sentences (a very long sentence is cut at a comma or semicolon) and hands
+   each one to the speaker as soon as it is complete. The next sentence is synthesised
+   while the one before it plays, so the gap between sentences stays short. When the run
+   ends, only the part not yet spoken is said, never a sentence twice. Some text waits for
+   the end of the run instead: a start that could be `[IGNORE]` (so the token is never
+   read out), and a closing "Yes or no?" (it goes out with the last piece, so the mic is
+   armed only after the question has been spoken). At most three sentences of a Hermes
+   reply are read out, then "The rest is in the voice notes room."; the room always gets
+   the whole reply. Talking over her drops the rest of that reply, queued or still
+   streaming in; a "Yes or no?" it ends with is still put. A reply that contains
+   `[IGNORE]` anywhere is background audio: nothing more is spoken, posted or remembered
+   (a sentence streamed before the token was seen has already been said). Hermes replies
+   come in request order: a later reply waits for an earlier request only while that
+   request is younger than 20 s, counted from when it started or last handed a sentence to
+   the speaker; after that it is spoken without waiting. A local reply (see below) is
+   spoken right away, ahead of Hermes replies that are held back, and is not cut at three
+   sentences. Every handled session is also posted to the room: his words ("You:", with the
+   recording) and Iris's reply. A dropped session, and a run whose reply contains
+   `[IGNORE]`, post nothing.
 6. The relay arms the mic only when it has put a yes/no question to him: it touches
    `.arm` once the question has been spoken (a reply ending "Yes or no?", a Hermes
    approval request, the next queued question) and again when the "was that a yes or a
@@ -200,8 +220,18 @@ EMEET mic -> pw-record -> iris-listen -> voice-spool/<ms>.wav + <ms>.json
    once per question, and only for one whose prompt has been spoken. A prompt whose
    question was answered or lapsed while it waited is skipped and arms nothing. An
    ordinary reply, playback or a busy run never arms it, and neither does a test session.
-   Separately, a run's event stream that has been silent for a second starts the "on it"
-   clip, once per run, when the run is 6 s old.
+7. A run that takes time gets two notices at most. Once it has been working for 3.5 s,
+   and she has not started speaking its reply, the short "on it" clip plays, once per run.
+   If the run has produced no text at all after 40 s, she says once "Hermes is slow right
+   now; I'll post the answer when it comes." The run is still watched (a run that waits
+   for his approval is not slow). Its reply is posted whenever it comes, and spoken only
+   if she has said nothing of it yet and it arrives within 120 s of the request; a later
+   one is only posted, and a "Yes or no?" at the end of it is not asked, since nobody
+   would hear it. For every answered request the relay logs one line, `latency:
+   first_text=... first_audio=... synth=... run=...`, and `latency: local first_audio=...`
+   for a local command: seconds from the session reaching the relay to the first text, the
+   first sound and the end of the run, and the time the first sentence took to synthesise
+   (`-` for a stage that did not happen). The lines carry no transcript text.
 
 ## The local fast path
 
@@ -241,7 +271,8 @@ Matching is anchored and conservative: a request that names a song, artist or pl
 that does anything extra ("pause the music and check the alerts", "why is the music so
 loud") is left to Hermes. A local reply is posted to the room like a Hermes reply, spoken
 at once (it does not wait behind a slow Hermes run, but never overlaps another reply), and
-added to the history later runs receive. The journal shows `local <intent> (<ms> ms)`. A
+added to the history later runs receive. The journal shows `local <intent> (<ms> ms)`, and
+`latency: local first_audio=...` once she starts speaking the reply. A
 test session (`"test": true`) only logs what would have run and never touches the player.
 
 Two rules keep ordinary talk and background audio away from the player:
@@ -332,7 +363,7 @@ settings are environment variables; the production values are in
 | `ACK_SINK` | unset | PipeWire sink for the acknowledgement clip. |
 | `ACK_DEAF_S` | `0.4` | Seconds the mic ignores sound after the clip ends, so the clip is not taken as a command. |
 | `ARM_S` | `15.0` | Answer window, in seconds, after `.arm` is touched, in which speech needs no wake word. A short media command in it is still spooled alone as `heard`. If his own wake or follow window is already open, `.arm` only lengthens it (to this many seconds from the touch, if later) and it stays a follow window, so his speech keeps the origin `follow`. |
-| `DISPATCH_S` | `1.5` | Seconds after the end of a session's last utterance at which it is written to the spool, never while he is still talking. Until then, speech without a wake phrase joins a wake or follow session even after its window has ended (see `SESSION_MAX_S`). |
+| `DISPATCH_S` | `1.0` | Seconds after the end of a session's last utterance at which it is written to the spool, never while he is still talking. Until then, speech without a wake phrase joins a wake or follow session even after its window has ended (see `SESSION_MAX_S`). |
 | `FOLLOW_S` | `8.0` | Seconds after a wake phrase (bare or with a command) in which speech needs no wake word; speech there after a dispatch starts a new session. Only a wake phrase or `.arm` opens or extends the window; a follow-up does not, so background speech cannot keep it open. Nothing is a follow-up before the first wake or arm. |
 | `SESSION_MAX_S` | `30.0` | Most seconds of audio a wake or follow session may hold and still take more speech without a wake phrase after its window has ended, so the end of a long request is not cut off while the session waits for `DISPATCH_S`. A session that holds this much stops joining (further speech is routed as if no session were open) and is written out as usual; a session opened only by the answer window never joins this way. `0` turns it off. |
 | `HEARD_MAX_WORDS` | `6` | Most words in a lone media command that needs no wake word (origin `heard`). |
@@ -376,19 +407,25 @@ with `t=<seconds>`:
 | `HERMES_API` | `http://127.0.0.1:8642` | Hermes API server base URL. |
 | `HERMES_ENV_FILE` | `~/.hermes/.env` | File holding `API_SERVER_KEY`. |
 | `HERMES_BIN` | `~/.local/bin/hermes` | The `hermes` CLI, used for `hermes send` to the room. |
-| `IRIS_TTS_BIN` | `~/feasibility/target/release/iris-spike-tts` | Kokoro text-to-speech binary. |
-| `IRIS_TTS_MODEL` | `~/feasibility/models/kokoro-multi-lang-v1_0` | Kokoro model directory. |
+| `IRIS_TTS_BIN` | `~/.local/bin/iris-tts` if it exists, else `~/feasibility/target/release/iris-spike-tts` (same command line) | Kokoro text-to-speech binary. The relay spawns it, once per piece of speech, only when the resident server on `IRIS_TTS_SOCKET` cannot be used. |
+| `IRIS_TTS_SOCKET` | `$XDG_RUNTIME_DIR/iris-tts.sock` (`/run/user/<uid>/iris-tts.sock` when that is unset) | Unix socket of the resident `iris-tts` server (see [iris-tts](#iris-tts)). The relay asks it first for every piece of speech. If the socket file is missing, the server fails, refuses the request or does not answer in time, the relay spawns `IRIS_TTS_BIN` for that piece instead. |
+| `IRIS_TTS_MODEL` | `~/feasibility/models/kokoro-multi-lang-v1_0` | Kokoro model directory handed to the spawned `IRIS_TTS_BIN`. The resident server takes its own from `iris-tts.service`. |
 | `IRIS_SINK` | the EMEET analog stereo sink | PipeWire sink replies are played on. |
 | `SOLOIST_BIN` | `~/.local/bin/soloist` | The `soloist` binary the local fast path drives with `soloist ctl`. |
 | `SOLOIST_DEVICE_ID_FILE` | `~/.local/share/soloist/.device_id` | File holding the Spotify Connect device id of the desk speaker. The relay reads it on every request, so an id that appears later is picked up, and puts it into the Hermes instructions; if the file is missing or holds anything but one plain token, the instructions name the device "Iris" instead. The id is never logged. |
 
 The API key and the room id are read on first use (at start, in `main`), never at import,
 and the key is never printed. Fixed in the code: at most 4 parallel runs, 24 messages of
-history per run (exchanges older than 15 minutes are not sent), a yes/no question lapses
+history per run, cut back to the newest 12 once it passes 24 (exchanges older than 15
+minutes are not sent), at most three sentences of a Hermes reply read out, the "on it"
+clip at 3.5 s of work, the "Hermes is slow" line after 40 s without text, a reply
+spoken only within 120 s of the request, a wait of 30 s for the `iris-tts` socket before
+the fallback is spawned, a yes/no question lapses
 as "no" 120 s after it was last spoken (a reminder says it again, which renews the time;
 a question whose prompt was never spoken lapses 120 s plus one 20 s hold after it was
 asked, and its queued prompt is then skipped), a later reply holds back for an earlier
-request only while that request is younger than 20 s, an `armed` session answers a
+request only while that request is younger than 20 s (counted from its start, or from the
+last sentence it handed to the speaker), an `armed` session answers a
 question of Iris's own only if it has at most 6 words and arrives within 20 s of the
 question being spoken, and never answers a Hermes approval.
 
@@ -396,6 +433,44 @@ The background threads survive failures: a failed Matrix post, text-to-speech or
 start is logged and the next one proceeds; a run watcher that errors still frees its slot
 (Iris says she lost track of the run) and starts any waiting request; a spool file that
 cannot be read is moved to `voice-notes/` as `<name>.json.bad` and reported once.
+
+### iris-tts
+
+The program reads no environment variables. `iris-tts --help` prints both command lines:
+
+- **Serve:** `iris-tts --serve <socket-path> <model-dir> [--speaker N] [--threads N]`
+  (defaults: speaker 21, 2 threads; `--threads` is 1 to 64). It loads the Kokoro model
+  once, warms it up, then listens on a Unix socket created with mode 0600. The socket
+  appears only when the model is loaded and warm, about two seconds after the start, so the
+  relay uses its fallback until then. A socket file left by a dead server is replaced; a
+  live socket, or a path that is not a socket, is never overwritten and the server exits.
+  It serves one connection at a time and drops a client that is silent for 10 s. This is
+  what `iris-tts.service` runs. The unit's `IRIS_TTS_MODEL` is a systemd variable that its
+  `ExecStart` expands; override it with `systemctl --user edit iris-tts`.
+- **One shot:** `iris-tts <model-dir> <out.wav> <speaker-id> <threads> <text...>` loads the
+  model, speaks the words of `<text>` (joined with spaces) once and writes the WAV. It is
+  the interface of the old `iris-spike-tts` spike, which generated twice to time a warm
+  model; this one generates once. `make-clips.sh`, `smoke-test.sh` and the relay's fallback
+  call it.
+
+The protocol is one connection, one JSON request line, one JSON reply line, then the
+connection closes. A request is at most 64 KiB, including the newline.
+
+| Request field | Required | Rule |
+|---|---|---|
+| `text` | yes | A string that is not blank, has no NUL character and is at most 4000 characters. |
+| `out` | yes | An absolute path to a file whose directory exists. The WAV is written to a hidden temporary file beside it and renamed, so a reader never sees half of it. |
+| `speaker` | no | A whole number from 0 to the model's speaker count minus 1. Default: the server's `--speaker`. |
+| `speed` | no | A number from 0.5 to 2.0. Default: 1.0. |
+
+`null` counts as absent for the optional fields, and unknown fields are ignored. The reply
+is `{"ok":true,"audio_s":2.10,"synth_s":0.41}` (length of the WAV and time spent making it,
+in seconds) or `{"ok":false,"error":"..."}`. Error messages are fixed strings that never
+repeat the request. The server's journal (`journalctl --user -u iris-tts`) has one line per
+request with the length of the text and the timings, never the text. The protocol and the
+socket handler are unit tested against a fake engine by `cargo test -p iris-tts`; the
+end-to-end test in `crates/iris-tts/tests/serve.rs` runs only when `IRIS_TTS_TEST_MODEL`
+names a Kokoro model directory, and says so when it skips.
 
 ## The rules Harshit set
 
@@ -428,22 +503,29 @@ cannot be read is moved to `voice-notes/` as `<name>.json.bad` and reported once
   `python3 -I python/voice-relay/test_yes_no.py` to check the classifier, and
   `python3 -I python/voice-relay/test_threads.py` to check that the background threads
   survive failures, `python3 -I python/voice-relay/test_intents.py` for the local fast
-  path, and `python3 -I python/voice-relay/test_basic_mode.py` for the hybrid-mode rules
-  (origins, arming, the question queue, history, what reaches the room).
+  path, `python3 -I python/voice-relay/test_basic_mode.py` for the hybrid-mode rules
+  (origins, arming, the question queue, history, what reaches the room), and
+  `python3 -I python/voice-relay/test_streaming.py` for speaking a reply as it streams
+  in (sentence order, the sentence limit, `[IGNORE]`, the `iris-tts` socket and its
+  fallback, synthesising ahead, barge-in, the history cut, the slow-run notices and the
+  `latency:` lines). `test_streaming.py` stubs Hermes, the synthesiser and the player.
 - He can talk while she works or speaks. Saying her name (Iris), starting with "Friday"
   ("Friday, stop") or saying a stop word
   (stop, wait, quiet, enough, cancel, pause) over a reply stops it (barge-in): while
   `.speaking` exists the listener transcribes the first seconds of speech (at 1.2 s and
   again at 2.4 s) and touches `.barge` when the partial transcript holds one of those
-  words. Other speech, such as a TV, does not interrupt her. The utterance itself is then
-  routed like any other, so it still needs a wake phrase or an open window to become a
-  request.
+  words. The relay then drops the rest of that reply, the sentences already queued and
+  those still streaming in. Other speech, such as a TV, does not interrupt her. The
+  utterance itself is then routed like any other, so it still needs a wake phrase or an
+  open window to become a request.
 - The mic stays open, but only a wake phrase (or the window right after one) lets speech
   reach Hermes; a `heard` or `armed` session never does. Background audio can still get
   through right after a wake, so the Hermes instructions say that when the text is not a
-  clear request to her the reply is exactly `[IGNORE]`: nothing is spoken, nothing is
-  posted to the room, the exchange is not added to the history, and the recording is
-  deleted (its json stays, see What is kept).
+  clear request to her the reply is exactly `[IGNORE]`. The relay treats a reply that
+  contains the token anywhere that way, because a weaker model was seen putting a reason
+  in front of it: nothing more is spoken, nothing is posted to the room, the exchange is
+  not added to the history, and the recording is deleted (its json stays, see What is
+  kept).
 - Calls: he mutes the EMEET with its button; the mic then hears silence.
 - Never restart the Hermes gateway from a voice run (it kills the run). Ask Argus over A2A.
 
@@ -467,13 +549,15 @@ The relay talks to Hermes, so Hermes needs:
 On the box, from a checkout of this repo (needs a Rust toolchain on the box):
 
 1. `deploy/voice/install.sh` (`--dry-run` first to see the commands). It builds
-   `iris-listen`, installs it and the relay to `~/.local/bin/`, the keywords file to
-   `~/.local/share/iris/`, the units to `~/.config/systemd/user/` and this document to
+   `iris-listen` and `iris-tts`, installs them and the relay to `~/.local/bin/`, the
+   keywords file to `~/.local/share/iris/`, the units (including `iris-tts.service`) to
+   `~/.config/systemd/user/` and this document to
    `~/.hermes/docs/voice-loop.md` (Iris's runbook, written to a temporary file and moved
    into place, so a reader never sees half of it), runs `sync` (a power cut once
    truncated a freshly copied file) and `systemctl --user daemon-reload`. The
    data directory and `voice-samples/` are created private (mode 0700), because they hold
-   recordings. It starts nothing unless you pass `--restart`.
+   recordings. It never enables a unit, and starts or restarts nothing unless you pass
+   `--restart`.
 2. The speech models: `~/feasibility/models` holds the sherpa-onnx keyword spotter
    (`sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01`), Parakeet
    (`sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8`) and Kokoro (`kokoro-multi-lang-v1_0`).
@@ -481,23 +565,28 @@ On the box, from a checkout of this repo (needs a Rust toolchain on the box):
    file (`VAD_MODEL` in the unit): `curl -L -o ~/feasibility/models/silero_vad.onnx
    https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx`.
    `install.sh` warns when it is missing, and `iris-listen` will not start without it.
-   The Kokoro binary is `~/feasibility/target/release/iris-spike-tts`. Point the units elsewhere with
-   `systemctl --user edit` (`M` for the listener, `IRIS_TTS_BIN` and `IRIS_TTS_MODEL` for
-   the relay).
-3. `deploy/voice/make-clips.sh <tts-bin> <kokoro-model-dir>` renders the acknowledgement
+   The Kokoro binary is `~/.local/bin/iris-tts`, built from `crates/iris-tts` by
+   `install.sh`. `iris-tts.service` keeps the Kokoro model loaded (`IRIS_TTS_MODEL` in the
+   unit); `install.sh` warns when that directory is missing, because `iris-tts` exits at
+   start without it and systemd keeps retrying. Point the units elsewhere with
+   `systemctl --user edit` (`M` for the listener, `IRIS_TTS_MODEL` for `iris-tts`; the
+   relay's `IRIS_TTS_MODEL` and `IRIS_TTS_BIN` matter only for its fallback).
+3. `deploy/voice/make-clips.sh <tts-bin> <kokoro-model-dir>` (`<tts-bin>` is
+   `~/.local/bin/iris-tts`, in its one-shot form) renders the acknowledgement
    clips (`ack/`, played after a bare wake) and the "on it" clips (`working/`, played
-   when a run takes longer than 6 s). It replaces the old clips only if every clip
+   when a run is still working after 3.5 s). It replaces the old clips only if every clip
    rendered. Needs `ffmpeg`.
 4. `deploy/voice/create-voice-notes-room.py` is a dry run; add `--apply` to create the
    encrypted private room as @iris, invite the first `MATRIX_ALLOWED_USERS` entry (or
    `--invite`), and save the room id to `~/.local/share/iris/voice-notes-room`. Then add
    the id to Hermes as described above.
-5. `systemctl --user enable --now iris-listen iris-voice-relay` starts both services
-   (once). To upgrade later, run `deploy/voice/install.sh --restart`, which restarts both
-   services once. The Soloist units are enabled separately, see [Music](#music). Never
-   restart `iris-listen` twice in a row: the EMEET firmware hangs on rapid stream
-   open/close.
-6. Check: `systemctl --user status iris-listen iris-voice-relay`, and
+5. `systemctl --user enable --now iris-tts iris-listen iris-voice-relay` starts the three
+   services (once). `install.sh` installs `iris-tts.service` but never enables it, so this
+   is the step that does. To upgrade later, run `deploy/voice/install.sh --restart`, which
+   restarts the three services once. The Soloist units are enabled separately, see
+   [Music](#music). Never restart `iris-listen` twice in a row: the EMEET firmware hangs on
+   rapid stream open/close.
+6. Check: `systemctl --user status iris-tts iris-listen iris-voice-relay`, and
    `deploy/voice/smoke-test.sh <tts-bin> <kokoro-model-dir>` after every listener change.
    It covers the wiring in `main.rs` that the unit tests in `lib.rs` cannot reach.
 
@@ -551,8 +640,13 @@ another name for her (and that she never starts a reply with the word, so her ow
 cannot wake her), and to play on the Spotify Connect device of the desk speaker unless
 he names another device or something is already playing elsewhere. That device is given by its id from `SOLOIST_DEVICE_ID_FILE`
 (default `~/.local/share/soloist/.device_id`; the relay only reads the file), or by the
-name Iris when the file is missing or unreadable as one plain token. To play a specific
-song Hermes searches for it and starts that track by its URI; it never just resumes.
+name Iris when the file is missing or unreadable as one plain token. To play a named song
+the instructions give Hermes the exact `tool_call` path, so it does not search for tools
+or describe them: one call to `spotify_search` (the query, `types` of `track`, `limit` 1),
+then one to `spotify_playback` with `action` `play`, the first track's URI and the
+`device_id`. Music therefore takes two model calls. With no id file the instructions tell
+it to look the id of the device named Iris up with `spotify_devices` first. It never just
+resumes.
 
 ## What is kept, and where
 
@@ -584,13 +678,21 @@ command) is transcribed in memory and dropped, except for the `EMPTY_DIR` debug 
 which stays unset. Transcripts also reach the user journal: the listener's `SESSION` lines
 (and `HEARD` lines for a lone media command) carry the text, and `WAKE_DEBUG`, also unset,
 would add the text of everything dropped. The relay's own log carries lengths and
-intent names, not what he said. A handled session's text is sent to Hermes (which keeps its
+intent names and timings (the `latency:` lines), not what he said, and `iris-tts` logs
+only the length of the text it speaks. A handled session's text is sent to Hermes (which keeps its
 own session history, not covered here) and its audio and transcript go to the encrypted room.
 
 ## Troubleshooting
 
-- Status: `systemctl --user status iris-listen iris-voice-relay`. Logs:
-  `journalctl --user -u iris-listen -u iris-voice-relay`.
+- Status: `systemctl --user status iris-tts iris-listen iris-voice-relay`. Logs:
+  `journalctl --user -u iris-tts -u iris-listen -u iris-voice-relay`.
+- Speech starts late: read the relay's `latency:` lines (see step 7 of
+  [Data flow](#data-flow)) to see whether the time went to Hermes (`first_text`) or to
+  the synthesiser (`synth`). A `synth` of several seconds, or `tts socket failed` and
+  `tts socket refused` lines, mean the resident server was not used and the relay spawned
+  `IRIS_TTS_BIN`, which loads the model every time. When the socket file is simply missing
+  the relay falls back without a log line. Check `systemctl --user status iris-tts`: the
+  server is not enabled by `install.sh`, and exits at start without its model.
 - Mic silent: `wpctl get-volume @DEFAULT_AUDIO_SOURCE@` and look for `[MUTED]`.
 - The EMEET firmware hangs on rapid stream open/close. Press the power button on the
   device, then rebind xhci `0000:04:00.3`. Do not restart `iris-listen` in a loop (the
@@ -629,4 +731,8 @@ own session history, not covered here) and its audio and transcript go to the en
   "stop" or "wait" over her reply, or Parakeet hearing one of those words in noise, still
   stops her; talking over her without them does not.
 - `voice-notes/` and `voice-samples/` grow without limit.
-- The Kokoro binary and the models are still the feasibility build under `~/feasibility`.
+- A sentence streamed before an `[IGNORE]` token is seen has already been spoken: a
+  reply that puts a reason in front of the token is silenced from there on, not from its
+  first word.
+- The speech models (and the VAD model) are still the feasibility download under
+  `~/feasibility/models`; the Kokoro binary is now `iris-tts`, built from this repo.

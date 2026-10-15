@@ -49,15 +49,33 @@ fragment.
 
 Conversation history. A request and its reply are added to the history as one pair when
 the run finishes (a local command's pair when it ran); "[IGNORE]" replies and test runs add
-nothing, and pairs older than HISTORY_TTL_S are not sent to Hermes.
+nothing, and pairs older than HISTORY_TTL_S are not sent to Hermes. The history only grows
+at its end (Hermes's prompt cache needs the same prefix on the next run): when it passes
+HISTORY_MAX messages it is cut back at once to the newest HISTORY_KEEP, pairs kept together.
 
 Replies. Hermes replies are spoken one at a time, in request order; a later reply waits for
 an earlier request only while that request is younger than HOLD_S (20 s, counted from when
-it started). Local replies are spoken right away, never overlapping another reply. A run
-still working after 6 s gets the short "on it" clip, once. The "Iris voice notes" Matrix
-room only gets handled sessions: his words ("You:", with the recording) and Iris's reply
-together when a local command ran, a question was answered or a Hermes run finished with a
-reply; a run that replies "[IGNORE]" posts nothing and its recording is deleted.
+it started or last handed a sentence to the speaker). Local replies are spoken right away,
+never overlapping another reply.
+  - Streaming. A reply is spoken while Hermes still writes it: the run event stream's
+    message.delta text is cut into sentences (a run-on longer than CLAUSE_CHARS at a comma or
+    semicolon) and each is handed to the speaker as soon as it is complete. The speaker
+    synthesises the next one while the one before plays. When the run ends only the part not
+    spoken yet is said, never a sentence twice. Text that starts like "[IGNORE]", and a
+    trailing "Yes or no?", wait for the end of the run. At most MAX_SPOKEN_SENTENCES
+    sentences are read out, then "The rest is in the voice notes room."; the room always gets
+    the whole reply. Talking over her stops the rest of that reply.
+  - Slow runs. A run still working after WORKING_AFTER_S gets the short "on it" clip, once (not
+    when she is already talking). A run with no text after RUN_DEADLINE_S makes her say once
+    that Hermes is slow and keeps being watched; its reply is posted when it comes, and spoken
+    only if she has said nothing of it yet and it arrives within LATE_SPEAK_S of the request.
+  - Timing. Each answered request logs one line, "latency: first_text= first_audio= synth=
+    run=" (seconds since the session reached the relay; no transcript), and each local
+    command "latency: local first_audio=".
+The "Iris voice notes" Matrix room only gets handled sessions: his words ("You:", with the
+recording) and Iris's reply together when a local command ran, a question was answered or a
+Hermes run finished with a reply; a run that replies "[IGNORE]" posts nothing and its
+recording is deleted.
 
 Environment variables (all optional):
   IRIS_DATA_DIR    state directory, default ~/.local/share/iris. Changing it also needs
@@ -66,7 +84,13 @@ Environment variables (all optional):
   HERMES_API       Hermes API server base URL, default http://127.0.0.1:8642
   HERMES_ENV_FILE  file holding API_SERVER_KEY, default ~/.hermes/.env
   HERMES_BIN       the hermes CLI used to post to Matrix, default ~/.local/bin/hermes
-  IRIS_TTS_BIN     Kokoro text-to-speech binary, default ~/feasibility/target/release/iris-spike-tts
+  IRIS_TTS_BIN     Kokoro text-to-speech binary, spawned per reply when the resident
+                   synthesiser is not there; default ~/.local/bin/iris-tts when it exists,
+                   else ~/feasibility/target/release/iris-spike-tts (same command line)
+  IRIS_TTS_SOCKET  Unix socket of the resident synthesiser, default
+                   $XDG_RUNTIME_DIR/iris-tts.sock (/run/user/<uid>/iris-tts.sock when
+                   unset). One JSON line {"text", "out"} in, one {"ok", ...} line out; when
+                   the socket is missing or fails, IRIS_TTS_BIN is spawned instead
   IRIS_TTS_MODEL   Kokoro model directory, default ~/feasibility/models/kokoro-multi-lang-v1_0
   IRIS_SINK        PipeWire sink replies are played on, default the EMEET speaker
   SOLOIST_BIN      the `soloist` binary, default ~/.local/bin/soloist
@@ -84,12 +108,14 @@ import collections
 import datetime
 import functools
 import importlib.util
+import itertools
 import json
 import os
 import pathlib
 import queue
 import random
 import re
+import socket
 import subprocess
 import threading
 import time
@@ -138,14 +164,26 @@ LEAST_TRUSTED = "heard"  # what a missing or unknown origin counts as
 # Ends a spoken approval prompt. Never contains a wake word: if the echo canceller leaks
 # her own voice, "Iris ... yes" would wake her or count as an answer.
 APPROVE_HINT = "To approve, say my name, then yes."
+
+
+def default_tts_bin():
+    """The installed synthesiser when there is one, else the feasibility build (same
+    command line)."""
+    installed = HOME / ".local/bin/iris-tts"
+    if installed.exists():
+        return str(installed)
+    return str(HOME / "feasibility/target/release/iris-spike-tts")
+
+
 TTS = [
-    os.environ.get(
-        "IRIS_TTS_BIN", str(HOME / "feasibility/target/release/iris-spike-tts")
-    ),
+    os.environ.get("IRIS_TTS_BIN", default_tts_bin()),
     os.environ.get(
         "IRIS_TTS_MODEL", str(HOME / "feasibility/models/kokoro-multi-lang-v1_0")
     ),
 ]
+TTS_SOCKET_TIMEOUT_S = (
+    30  # the resident synthesiser answers within this, else it is spawned
+)
 SINK = os.environ.get(
     "IRIS_SINK",
     "alsa_output.usb-EMEET_OfficeCore_M0_Plus_EMEET_OfficeCore_M0_Plus_EM140c8d78cae8a613-00.analog-stereo",
@@ -171,8 +209,13 @@ INSTRUCTIONS = (
     "For long work, say you have started and that the result will be posted in the Iris voice notes room. "
     "For music use the Spotify tools and play on the Spotify Connect device {device} (the desk speaker) "
     "unless he names another device or something is already playing elsewhere. "
-    "To play a specific song, search for it and start that track's URI; "
-    "never just resume."
+    "To play a specific song, never search for tools or describe them: make these two tool_call "
+    "calls, one after the other, each with exactly one entry. First "
+    '{"calls":[{"name":"spotify_search","arguments":{"query":"<song and artist>","types":["track"],"limit":1}}]} '
+    "then, with the first track's URI from its result, "
+    '{"calls":[{"name":"spotify_playback","arguments":{"action":"play","uris":["<that URI>"],'
+    '"device_id":"{device_id}"}}]}. '
+    "Use only those argument names. Never just resume."
 )
 FILLER = {
     "okay",
@@ -191,7 +234,22 @@ FILLER = {
 HOLD_S = 20  # a later reply waits at most this long for an earlier request
 MAX_PARALLEL = 4
 HISTORY_MAX = 24  # messages of recent conversation handed to each new run
+HISTORY_KEEP = 12  # ... and past HISTORY_MAX the history is cut back to this many
 HISTORY_TTL_S = 900  # ... and only those from this recent
+WORKING_AFTER_S = 3.5  # a run still working this long gets the "on it" clip
+RUN_DEADLINE_S = 40  # a run with no text by now: say once that Hermes is slow
+SLOW_NOTICE = "Hermes is slow right now; I'll post the answer when it comes."
+# A reply that has said nothing yet this long after the request is only posted.
+LATE_SPEAK_S = 120
+IGNORE_TOKEN = "[IGNORE]"  # the reply Hermes gives to input not meant for her
+# Streamed text is held until this much is in (so "[IGNORE]" is never started).
+MIN_STREAM_CHARS = 12
+# A pending piece longer than this is cut at a comma or semicolon.
+CLAUSE_CHARS = 140
+MAX_SPOKEN_SENTENCES = 3  # at most this many sentences of a reply are read out
+REST_NOTICE = "The rest is in the voice notes room."
+# Hermes streams its own connection warnings after this mark: they are not spoken.
+WARNING_MARK = "\u26a0"
 QUIET_EVENTS = ("message.delta", "reasoning.available", "reasoning.delta")
 END_EVENTS = (
     "run.completed",
@@ -252,9 +310,18 @@ def spotify_device():
     return f"with id {dev}" if dev else f"named {DEVICE_NAME}"
 
 
+def spotify_device_arg():
+    """The device_id the music recipe in INSTRUCTIONS passes: the id itself, or how to
+    find it when the id file is missing."""
+    return (
+        device_id() or f"<id of the device named {DEVICE_NAME}, from spotify_devices>"
+    )
+
+
 def instructions():
     """The Hermes instructions for one request."""
-    return INSTRUCTIONS.replace("{device}", spotify_device())
+    text = INSTRUCTIONS.replace("{device}", spotify_device())
+    return text.replace("{device_id}", spotify_device_arg())
 
 
 def log(msg):
@@ -373,6 +440,72 @@ def speech_text(text):
     return text
 
 
+def tts_socket_path():
+    """The resident synthesiser's socket: env IRIS_TTS_SOCKET, default
+    $XDG_RUNTIME_DIR/iris-tts.sock, else /run/user/<uid>/iris-tts.sock. Read on each call."""
+    explicit = os.environ.get("IRIS_TTS_SOCKET")
+    if explicit:
+        return explicit
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    return os.path.join(runtime, "iris-tts.sock")
+
+
+def read_line(conn, limit=65536):
+    """Bytes from `conn` up to the first newline (or its end, or `limit` bytes)."""
+    data = b""
+    while b"\n" not in data and len(data) < limit:
+        chunk = conn.recv(4096)
+        if not chunk:
+            break
+        data += chunk
+    return data.split(b"\n", 1)[0]
+
+
+def tts_ask_socket(path, text, wav):
+    """One request to the resident synthesiser: the reply dict, or None when the socket
+    cannot be reached, answers too slowly or sends something that is no JSON object."""
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+            conn.settimeout(TTS_SOCKET_TIMEOUT_S)
+            # closed by the with block around it
+            conn.connect(path)  # nosafe: SAFE401
+            conn.sendall(json.dumps({"text": text, "out": wav}).encode() + b"\n")
+            reply = json.loads(read_line(conn))
+    except (OSError, ValueError) as e:
+        log(f"tts socket failed: {type(e).__name__}: {e}")
+        return None
+    return reply if isinstance(reply, dict) else None
+
+
+def tts_via_socket(text, wav):
+    """True when the resident synthesiser wrote `wav`. False when its socket is missing or
+    it failed (the reason is logged, never the text): the caller spawns IRIS_TTS_BIN."""
+    path = tts_socket_path()
+    if not os.path.exists(path):
+        return False
+    reply = tts_ask_socket(path, text, wav)
+    if reply is not None and reply.get("ok") is True:
+        return True
+    if reply is not None:
+        log(f"tts socket refused: {str(reply.get('error'))[:200]}")
+    return False
+
+
+def tts_via_spawn(text, wav):
+    """Synthesise by running IRIS_TTS_BIN once (it loads the model every time); True when
+    it exited cleanly."""
+    r = subprocess.run(
+        TTS + [wav, "21", "4", text],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        timeout=120,
+        check=False,
+    )
+    if r.returncode:
+        log(f"tts exited with {r.returncode}")
+    return r.returncode == 0
+
+
 def play_clip(wav):
     subprocess.run(
         ["pw-play", "--target", SINK, str(wav)],
@@ -399,28 +532,75 @@ def post_messages(text, media):
     return [text] + ([f"MEDIA:{media}"] if media else [])
 
 
+class Mark:
+    """What a spoken reply tells the speaker's owner: `on_audio(synth_s)` when its first
+    sound starts, `barged()` when he talks over it. `cut` is True once the rest of it must
+    not be said. The base class does nothing; a reply that wants to know subclasses it."""
+
+    cut = False
+
+    def on_audio(self, synth_s):
+        """Playback of this reply's speech has just started; synthesis took `synth_s`."""
+
+    def barged(self):
+        """He talked over this reply: the speaker dropped what was left of it."""
+
+
+class LocalMark(Mark):
+    """Times a local command from the moment it was recognised to its first sound."""
+
+    def __init__(self, started):
+        self.started = started  # time.monotonic() at the request
+
+    def on_audio(self, synth_s):
+        log(f"latency: local first_audio={time.monotonic() - self.started:.2f}")
+
+
+class Clip:
+    """The audio of one queued piece of speech, made ahead of its turn by the synthesis
+    thread (Voice.start): `wav` is the file once `ready` is set, None when it failed."""
+
+    def __init__(self):
+        self.wav = None
+        self.synth_s = 0.0
+        self.ready = threading.Event()
+
+
 class Voice:
     """Everything that makes sound or writes to the room. Hermes replies are spoken in
     request order, local replies (seq 0) right away, and never two at once; `active()`
     returns (seq, started) for runs still going. A reply that puts a yes/no question to
-    him carries it (`question`); once it is spoken the mic is armed for his answer."""
+    him carries it (`question`); once it is spoken the mic is armed for his answer. A
+    queued item is (seq, text, question, owner, clip): `owner` is the Mark told when it
+    plays and when he talks over it, `clip` the audio the synthesis thread is making
+    for it (None until start(): then the speaker makes it itself)."""
 
     def __init__(self, active):
         self.active = active
         # Process-lifetime locks owned by this object: nothing to close or release.
         self._speech = threading.Lock()  # nosafe: SAFE401
         self._cv = threading.Condition()
-        self._q = []  # (seq, text, question) waiting to be spoken; seq 0 = say now
+        self._q = []  # (seq, text, question, owner, clip) waiting; seq 0 = say now
         self._posts = queue.Queue()
+        self._ahead = queue.Queue()  # items whose audio the synthesis thread makes
+        self._pipelined = False  # True once start() runs the synthesis thread
+        self._wav_ids = itertools.count(1)
+        self._owner = None  # the Mark of the reply being played, for barge-in
 
     def start(self):
+        self._pipelined = True
         threading.Thread(target=self._poster, daemon=True).start()
+        threading.Thread(target=self._synth_thread, daemon=True).start()
         threading.Thread(target=self._speaker, daemon=True).start()
 
-    def say(self, text, seq=0, question=None):
+    def say(self, text, seq=0, question=None, owner=None):
+        clip = Clip() if self._pipelined else None
+        item = (seq, text, question, owner, clip)
         with self._cv:
-            self._q.append((seq, text, question))
+            self._q.append(item)
             self._cv.notify()
+        if clip is not None:
+            self._ahead.put(item)
 
     def post(self, text, media=None):
         self._posts.put((text, media))
@@ -459,42 +639,109 @@ class Voice:
         try:
             item = self._next_item()
             if item is not None:
-                self.speak(item[1], item[2])
+                self.speak(item[1], item[2], item[3], item[4])
         except Exception as e:  # noqa: BLE001  # the speaker thread must never die
             log(f"speaker error: {type(e).__name__}: {e}")
             time.sleep(0.3)  # no hot loop if the failure repeats
 
-    def speak(self, text, question=None):
-        text = speech_text(text)
-        if not text:
+    # ---- audio: made ahead of its turn, so sentence N+1 is ready when N ends ----
+
+    def _synth_thread(self):
+        """Makes the audio of queued items in the order they were said, while the speaker
+        plays the ones before them."""
+        while True:
+            self._render(self._ahead.get())
+
+    def _render(self, item):
+        """Make `item`'s audio into its clip. A failure is logged and leaves the clip
+        empty, so the speaker skips the item; the thread goes on."""
+        clip = item[4]
+        try:
+            self._make(item, clip)
+        except Exception as e:  # noqa: BLE001  # the synthesis thread must never die
+            log(f"synthesis error: {type(e).__name__}: {e}")
+        finally:
+            clip.ready.set()
+
+    def _make(self, item, clip):
+        text = speech_text(item[1])
+        if not text or self._skipped(item):
             return
+        clip.wav, clip.synth_s = self.synthesize(text)
+        if self._skipped(item):  # cut or closed while it was being made
+            self._discard(clip)
+
+    def _skipped(self, item):
+        """True when `item` must not be said: its question closed, or he cut its reply."""
+        question, owner = item[2], item[3]
+        return bool(question and question["closed"]) or (
+            owner is not None and owner.cut
+        )
+
+    def synthesize(self, text):
+        """Text to speech into a fresh file: (path, seconds), or (None, seconds) when the
+        synthesiser failed. The resident synthesiser answers on its socket; when that is
+        missing or fails, IRIS_TTS_BIN is spawned (and loads the model each time)."""
+        wav = f"/dev/shm/iris-say-{os.getpid()}-{next(self._wav_ids)}.wav"
+        started = time.monotonic()
+        ok = tts_via_socket(text, wav) or tts_via_spawn(text, wav)
+        return (wav if ok else None), time.monotonic() - started
+
+    def _audio(self, text, clip):
+        """The audio for an item about to be spoken: its clip once the synthesis thread
+        has made it, else made here (no thread yet, or it is stuck)."""
+        if clip is not None and clip.ready.wait(timeout=120):
+            return clip.wav, clip.synth_s
+        return self.synthesize(text)
+
+    @staticmethod
+    def _discard(clip):
+        """Delete the audio of an item that will not be played."""
+        if clip is not None and clip.wav:
+            pathlib.Path(clip.wav).unlink(missing_ok=True)
+
+    def speak(self, text, question=None, owner=None, clip=None):
+        """Say one queued item. The text goes through speech_text (markup, the "Friday"
+        guard), so each piece of a streamed reply gets it on its own. An item whose text is
+        empty or that he cut still puts its question, so the mic is armed for the answer."""
+        text = "" if owner is not None and owner.cut else speech_text(text)
         if question is not None and question["closed"]:
             log("prompt skipped (its question is no longer open)")
+            self._discard(clip)
             return
-        wav = f"/dev/shm/iris-say-{os.getpid()}-{threading.get_ident()}.wav"
+        if not text:
+            self._discard(clip)
+            if question is not None:
+                question_asked(question)
+            return
+        wav, synth_s = self._audio(text, clip)
+        if wav is None:
+            return
         try:
-            subprocess.run(
-                TTS + [wav, "21", "4", text],
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                timeout=120,
-                check=False,
-            )
-            self._play_interruptibly(wav)
+            self._play_interruptibly(wav, owner, synth_s)
         finally:
             pathlib.Path(wav).unlink(missing_ok=True)
         if question is not None:
             question_asked(question)
 
-    def _play_interruptibly(self, wav):
+    def _play_interruptibly(self, wav, owner=None, synth_s=0.0):
         with self._speech:
             BARGE.unlink(missing_ok=True)
             SPEAKING.touch()
+            self._owner = owner
             try:
+                self._announce(owner, synth_s)
                 self._run_player(wav)
             finally:
+                self._owner = None
                 SPEAKING.unlink(missing_ok=True)
                 BARGE.unlink(missing_ok=True)
+
+    @staticmethod
+    def _announce(owner, synth_s):
+        """Tell the reply that its speech starts now (the latency line)."""
+        if owner is not None:
+            owner.on_audio(synth_s)
 
     def _run_player(self, wav):
         p = subprocess.Popen(
@@ -517,9 +764,24 @@ class Voice:
                 p.terminate()
                 log("barge-in: stopped speaking")
                 self.post("Iris (interrupted)")
+                self._drop_rest(self._owner)
                 break
             time.sleep(0.1)
         p.wait(timeout=5)
+
+    def _drop_rest(self, owner):
+        """He talked over a reply: the rest of it (queued now or streamed later) is not
+        said. A question it carried is still put, as before: he heard enough to answer."""
+        if owner is None:
+            return
+        owner.barged()
+        with self._cv:
+            dropped = [it for it in self._q if it[3] is owner]
+            self._q[:] = [it for it in self._q if it[3] is not owner]
+        for it in dropped:
+            self._discard(it[4])
+            if it[2] is not None and not it[2]["closed"]:
+                question_asked(it[2])
 
     def play_working(self):
         """A short, varied "on it" clip while Hermes works (pre-rendered, so it is instant)."""
@@ -616,6 +878,7 @@ class Utterance(NamedTuple):
     origin: str = "wake"
     wav: pathlib.Path | None = None
     note: pathlib.Path | None = None
+    at: float = 0.0  # time.time() when the session reached the relay; 0 when unknown
 
     def post_you(self, voice):
         """Post his words with the recording; `voice` is the Voice that posts."""
@@ -633,8 +896,10 @@ class Utterance(NamedTuple):
 
 
 def is_ignore(reply):
-    """True when Hermes found the input was not meant for her."""
-    return reply.strip().strip(".").upper() == "[IGNORE]"
+    """True when Hermes found the input was not meant for her: the reply holds [IGNORE]
+    anywhere. Sonnet answers with the bare token; a weaker model was seen adding a reason
+    in front of it, which must not be spoken or posted either."""
+    return IGNORE_TOKEN in reply.upper()
 
 
 def new_question(kind, run_id, session, prompt=""):
@@ -655,8 +920,253 @@ def new_question(kind, run_id, session, prompt=""):
     }
 
 
+# ---- speaking a reply while it streams in --------------------------------------------------
+
+SENTENCE_END = re.compile(
+    r"[.!?][\"')\]]*(?=\s)|\n"
+)  # a full stop needs the space after it
+CLAUSE_END = re.compile(r"[,;](?=\s)")
+ABBREVIATION = re.compile(r"\b(?:mr|mrs|ms|dr|st|vs|e\.g|i\.e)\.$", re.IGNORECASE)
+LATENCY_FIELDS = ("first_text", "first_audio", "synth", "run")
+
+
+def squash(text):
+    """`text` with every run of whitespace as one space."""
+    return " ".join(text.split())
+
+
+def split_sentences(text):
+    """The sentences of `text`: cut after . ! ? and at a line break."""
+    return [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n+", text) if s.strip()]
+
+
+def sentence_end(text):
+    """Index just past the first complete sentence in `text`, or None. A full stop counts
+    only with a space after it ("3.5" and "p.m.x" do not end a sentence, nor "Dr.")."""
+    for m in SENTENCE_END.finditer(text):
+        if not ABBREVIATION.search(text[: m.end()]):
+            return m.end()
+    return None
+
+
+def clause_end(text):
+    """Index just past the comma or semicolon to cut a long run-on at: the last one within
+    CLAUSE_CHARS, else the first one after it, else None."""
+    ends = [m.end() for m in CLAUSE_END.finditer(text)]
+    near = [e for e in ends if e <= CLAUSE_CHARS]
+    if near:
+        return near[-1]
+    return ends[0] if ends else None
+
+
+def cut_point(text, final=False):
+    """Where to cut the first piece off the pending `text`: (end index, whole sentence),
+    or None while it is not complete yet. A sentence ends at . ! ? or a line break; a
+    run-on longer than CLAUSE_CHARS is cut at a comma or semicolon. With `final`, whatever
+    is pending is a piece."""
+    sentence = sentence_end(text)
+    if sentence is not None and sentence <= CLAUSE_CHARS:
+        return sentence, True
+    clause = clause_end(text) if len(text) > CLAUSE_CHARS else None
+    if clause is not None and (sentence is None or clause < sentence):
+        return clause, False
+    if sentence is not None:
+        return sentence, True
+    return (len(text), True) if final else None
+
+
+def unspoken(reply, said):
+    """The part of the final `reply` that `said` (the pieces already spoken, in order) has
+    not covered. When the reply starts with everything said, what follows it. Otherwise
+    (text before a tool call that the final reply does not repeat, or an edit) the
+    reply's own sentences minus those already spoken: no sentence is ever said twice."""
+    reply = reply.strip()
+    if not said:
+        return reply
+    done, flat = squash(" ".join(said)), squash(reply)
+    if flat.startswith(done):
+        return flat[len(done) :].strip()
+    heard = {squash(s) for s in split_sentences(done)}
+    return " ".join(s for s in split_sentences(reply) if squash(s) not in heard)
+
+
+class Latency:
+    """Seconds from the request to each stage of one answered request, logged as one line
+    (never any transcript text): first_text, first_audio, synth (the first sentence's
+    synthesis) and run (the whole run). A stage that did not happen shows as "-"."""
+
+    def __init__(self, t0):
+        self.t0 = t0
+        self.marks = {}
+        self.done = False
+        # Process-lifetime lock owned by this object: nothing to close or release.
+        self._lock = threading.Lock()  # nosafe: SAFE401
+
+    def mark(self, name, value=None):
+        """Note stage `name` once: `value` seconds, else the seconds since the request."""
+        self.marks.setdefault(name, time.time() - self.t0 if value is None else value)
+
+    def emit(self):
+        """Log the line, once."""
+        with self._lock:
+            if self.done:
+                return
+            self.done = True
+        fields = (
+            f"{k}={self.marks[k]:.2f}" if k in self.marks else f"{k}=-"
+            for k in LATENCY_FIELDS
+        )
+        log("latency: " + " ".join(fields))
+
+
+class ReplyStream(Mark):
+    """One Hermes reply, spoken while it streams in. `feed` takes the run's message.delta
+    text and hands each complete sentence to the speaker at once (a run-on longer than
+    CLAUSE_CHARS at a comma or semicolon); `finish` says what is left when the run ends,
+    never a sentence twice. Held back until the run ends: text that starts like [IGNORE],
+    a trailing "Yes or no?" (the question rides on the last item), and anything before
+    MIN_STREAM_CHARS are in. Past MAX_SPOKEN_SENTENCES it says "The rest is in the voice
+    notes room." once and stays silent. A reply that has said nothing yet when
+    LATE_SPEAK_S has passed since the request is not spoken at all. Talking over it ends
+    it (`cut`)."""
+
+    def __init__(self, relay, rid, seq, t0=None):
+        self.relay = relay
+        self.rid = rid
+        self.seq = seq
+        self.timing = Latency(t0 or time.time())
+        self.buf = ""  # text received and not handed over yet
+        self.said = []  # the pieces handed to the speaker
+        self.sentences = 0  # whole sentences among them
+        self.handed = 0  # items sent to the speaker for this reply
+        self.capped = False
+        self.cut = False
+
+    def late(self):
+        """True when nothing has been said and the request is too old to start speaking."""
+        return not self.said and time.time() - self.timing.t0 > LATE_SPEAK_S
+
+    def feed(self, delta):
+        """Streamed text of the reply: speak the sentences it completes."""
+        if not isinstance(delta, str) or not delta:
+            return
+        self.timing.mark("first_text")
+        self.buf += delta
+        self.flush()
+
+    def boundary(self):
+        """A tool call starts: the text before it is complete, say it now."""
+        self.flush(final=True)
+
+    def flush(self, final=False):
+        """Hand over every piece the pending text holds."""
+        while not self.cut:
+            piece = self.next_piece(final)
+            if piece is None:
+                return
+            self.emit(*piece)
+
+    def holding(self, text, final):
+        """True while the pending `text` must wait: empty, still short (not on a tool
+        boundary), or possibly the start of [IGNORE] (before anything was said)."""
+        head = text.strip().upper()
+        if not head:
+            return True
+        if not self.said and (
+            "[IGNORE]".startswith(head) or head.startswith("[IGNORE")
+        ):
+            return True
+        return len(head) < MIN_STREAM_CHARS and not final
+
+    def next_piece(self, final):
+        """Cut the next piece off the pending text: (text, whole sentence) or None."""
+        text = self.buf.lstrip()
+        if self.holding(text, final):
+            return None
+        cut = cut_point(text, final)
+        if cut is None or QUESTION_TAIL.search(text[: cut[0]]):
+            return None
+        self.buf = text[cut[0] :]
+        return text[: cut[0]].strip(), cut[1]
+
+    def emit(self, piece, whole):
+        """Speak one piece, within the limits: not punctuation alone or a Hermes warning,
+        not when too late, and at most MAX_SPOKEN_SENTENCES sentences."""
+        if self.capped or self.late() or piece.startswith(WARNING_MARK):
+            return
+        if "[IGNORE" in piece.upper():  # not for her after all: say nothing more
+            self.barged()
+            return
+        if not any(ch.isalnum() for ch in piece):
+            return
+        if self.sentences >= MAX_SPOKEN_SENTENCES:
+            self.capped = True
+            self.hand(REST_NOTICE)
+            return
+        self.said.append(piece)
+        self.sentences += int(whole)
+        self.hand(piece)
+
+    def hand(self, text, question=None):
+        """Give the speaker an item of this reply; the run counts as busy from now (HOLD_S)."""
+        self.handed += 1
+        self.relay.touch_run(self.rid)
+        self.relay.voice.say(text, self.seq, question, self)
+
+    def within_budget(self, body):
+        """`body` cut to the sentences still allowed, with the notice after them."""
+        sentences = split_sentences(body)
+        room = MAX_SPOKEN_SENTENCES - self.sentences
+        if len(sentences) <= room:
+            return body
+        return f"{' '.join(sentences[: max(room, 0)])} {REST_NOTICE}".strip()
+
+    def rest(self, reply):
+        """What of the final `reply` is still to be said now: nothing when he cut it or it
+        is too late; else the part not spoken, within the sentence limit, and a trailing
+        "Yes or no?" always (it is the question)."""
+        if self.cut or self.late():
+            return ""
+        text = unspoken(reply, self.said)
+        body = QUESTION_TAIL.sub("", text)
+        tail = text[len(body) :].strip()
+        body = "" if self.capped else self.within_budget(body)
+        return f"{body} {tail}".strip()
+
+    def finish(self, reply, question):
+        """The run ended with `reply`: say the rest of it, then log the latency. `question`
+        is the yes/no question the reply puts (or None); it is attached to the last item
+        only when it is to be asked now ("announced"), else the reply loses its tail."""
+        self.timing.mark("first_text")
+        text = self.rest(reply)
+        if question is not None and not question["announced"]:
+            text, question = QUESTION_TAIL.sub("", text), None
+        if text or question is not None:
+            self.hand(text, question)
+        self.timing.mark("run")
+        self.report()
+
+    def on_audio(self, synth_s):
+        self.timing.mark("first_audio")
+        self.timing.mark("synth", synth_s)
+        self.report()
+
+    def barged(self):
+        self.cut = True
+        self.buf = ""
+
+    def report(self):
+        """Log the latency line once the run is over and its first sound has played (or
+        nothing was ever handed to the speaker)."""
+        marks = self.timing.marks
+        if "run" in marks and ("first_audio" in marks or not self.handed):
+            self.timing.emit()
+
+
 class RunWatcher:
-    """Follows one Hermes run to its end and hands the reply to the relay."""
+    """Follows one Hermes run to its end and hands the reply to the relay. Its
+    message.delta text is spoken sentence by sentence as it arrives (ReplyStream); a test
+    run has no stream and is never spoken."""
 
     def __init__(self, relay, rid, session, test, seq):
         self.relay = relay
@@ -667,6 +1177,9 @@ class RunWatcher:
         self.events = queue.Queue()
         self.started = time.time()
         self.said_working = False
+        self.said_slow = False
+        t0 = relay.runs.get(rid, {}).get("t0")
+        self.stream = None if test else ReplyStream(relay, rid, seq, t0)
 
     def run(self):
         threading.Thread(
@@ -677,11 +1190,14 @@ class RunWatcher:
             reply = self.wait_for_reply()
         except Exception as e:  # noqa: BLE001  # the run must still leave `runs` and free its slot
             log(f"run {self.rid} watcher error: {type(e).__name__}: {e}")
-        self.relay.finish_run(self.rid, self.session, reply, self.test, self.seq)
+        self.relay.finish_run(
+            self.rid, self.session, reply, self.test, self.seq, self.stream
+        )
 
     def wait_for_reply(self):
         while True:
             ev = self.next_event()
+            self.idle()  # on every pass: a busy event stream must not hide the timers
             reply = None if ev is None else self.handle(ev)
             if reply is not None:
                 return reply
@@ -690,25 +1206,39 @@ class RunWatcher:
         try:
             return self.events.get(timeout=1)
         except queue.Empty:
-            self.idle()
             return None
 
     def idle(self):
-        """Nothing arrived for a second: say "on it" once the run is 6 s old."""
-        if self.test or self.said_working or time.time() - self.started <= 6:
+        """The run's timers. After WORKING_AFTER_S, and only if she has not started
+        talking yet, the short "on it" clip, once. After RUN_DEADLINE_S with no text at
+        all, she says once that Hermes is slow; the run is still watched, and its reply,
+        when it comes, is posted (and spoken only if it is not too late, see ReplyStream)."""
+        if self.test:
             return
-        self.said_working = True
-        threading.Thread(target=self.relay.voice.play_working, daemon=True).start()
+        age = time.time() - self.started
+        if not self.said_working and age > WORKING_AFTER_S and not self.stream.handed:
+            self.said_working = True
+            threading.Thread(target=self.relay.voice.play_working, daemon=True).start()
+        no_text = "first_text" not in self.stream.timing.marks
+        if not self.said_slow and age > RUN_DEADLINE_S and no_text:
+            self.said_slow = True
+            log(f"run {self.rid}: no text after {RUN_DEADLINE_S} s")
+            self.relay.voice.say(SLOW_NOTICE)
 
     def handle(self, ev):
-        """React to one event; returns the final reply text when the run has ended."""
+        """React to one event; returns the final reply text when the run has ended. The
+        events used: message.delta (the reply's text, field "delta"), tool.started (the
+        text so far is complete), approval.request and the END_EVENTS."""
         name = ev.get("event", "")
         if name not in QUIET_EVENTS:
             log(f"event {name}")
-        if name == "approval.request":
+        if name == "message.delta" and self.stream:
+            self.stream.feed(ev.get("delta", ev.get("text")))
+        elif name == "tool.started" and self.stream:
+            self.stream.boundary()
+        elif name == "approval.request":
             self.ask_approval(ev)
-            return None
-        if name in END_EVENTS:
+        elif name in END_EVENTS:
             return self.final_reply(name, ev)
         return None
 
@@ -716,6 +1246,7 @@ class RunWatcher:
         what = ev.get("description") or ev.get("command") or "a protected action"
         if self.test:
             return
+        self.said_slow = True  # the run waits for him, it is not slow
         self.relay.ask(
             new_question(
                 "approval",
@@ -1008,20 +1539,22 @@ class Local:
             log(f"local {intent.name} declined")
             self.relay.hand_to_hermes(req)
             return
-        self.finish(req, reply)
+        self.finish(req, reply, started)
         log(f"local {intent.name} ({(time.monotonic() - started) * 1000:.0f} ms)")
 
-    def finish(self, req, reply):
+    def finish(self, req, reply, started=None):
         """The command ran: remember the exchange, post his words and the reply, and speak
         the reply. A local reply is spoken with seq 0 ("say now"), not a request number: it
         must not wait HOLD_S behind a slow Hermes run that started earlier, and the speaker
         still plays one item at a time, so it never overlaps another reply, only goes ahead
-        of ones that are held back."""
+        of ones that are held back. `started` (time.monotonic() at the request) makes the
+        "latency: local" line."""
         self.relay.record_local(req.text, reply or "(stopped talking)")
         req.post_you(self.relay.voice)
         if reply:
             self.relay.voice.post(f"Iris: {reply}")
-            self.relay.voice.say(reply)
+            mark = LocalMark(started) if started is not None else None
+            self.relay.voice.say(reply, 0, None, mark)
 
     def run_cmd(self, cmd):
         return self.runner(
@@ -1152,8 +1685,9 @@ class Relay:
     def __init__(self):
         # Process-lifetime lock owned by this object: nothing to close or release.
         self.lock = threading.Lock()  # nosafe: SAFE401
-        # run_id -> {"session", "text", "seq", "started", "you"} for runs in progress;
-        # "you" is the Utterance to post as "You:" when the run finishes, None if already posted
+        # run_id -> {"session", "text", "seq", "started", "t0", "you"} (and "spoke") for runs in
+        # progress; "you" is the Utterance to post as "You:" when the run finishes, None if
+        # already posted
         self.runs = {}
         self.waiting = []  # Sessions waiting for a free slot, each with its origin
         self.skipped = set()  # spool files that could neither be handled nor moved
@@ -1180,8 +1714,18 @@ class Relay:
         return q if q and q["spoken_at"] is not None else None
 
     def active_runs(self):
+        """(seq, when it started or last handed speech over) of every run in progress."""
         with self.lock:
-            return [(r["seq"], r["started"]) for r in self.runs.values()]
+            return [
+                (r["seq"], r.get("spoke") or r["started"]) for r in self.runs.values()
+            ]
+
+    def touch_run(self, rid):
+        """A run just handed a sentence to the speaker: for HOLD_S it counts as busy again,
+        so a later reply does not cut into the middle of this one."""
+        with self.lock:
+            if rid in self.runs:
+                self.runs[rid]["spoke"] = time.time()
 
     def recent_history(self):
         """The conversation handed to a new run: OpenAI message dicts, oldest first, from
@@ -1196,9 +1740,13 @@ class Relay:
         return messages[-HISTORY_MAX:]
 
     def add_exchange(self, said, reply):
-        """Remember one finished exchange (caller holds the lock)."""
+        """Remember one finished exchange (caller holds the lock). The history only grows
+        at its end, so the conversation Hermes gets is the same prefix run after run (its
+        prompt cache matches it); past HISTORY_MAX messages it is cut back to the newest
+        HISTORY_KEEP in one go, pairs kept together."""
         self.history.append((time.time(), said, reply))
-        del self.history[: -(HISTORY_MAX // 2)]
+        if 2 * len(self.history) > HISTORY_MAX:
+            del self.history[: -(HISTORY_KEEP // 2)]
 
     def request_body(self, text, session, test):
         """The /v1/runs body. A new request gets a fresh session plus the recent
@@ -1253,45 +1801,52 @@ class Relay:
             "text": req.text,
             "seq": self.seq,
             "started": time.time(),
+            "t0": req.at
+            or time.time(),  # when his session arrived, for the latency line
             "you": req if post_you else None,
         }
         return self.seq
 
-    def finish_run(self, rid, session, reply, test, seq):
-        """A run ended with `reply`: free its slot, then post and speak the reply. His
+    def finish_run(self, rid, session, reply, test, seq, stream=None):
+        """A run ended with `reply`: free its slot, then post the reply and speak what
+        `stream` (the ReplyStream that spoke it while it arrived) has not said yet. His
         words ("You:", with the recording) are posted now, just before it, and only for a
-        reply that is not "[IGNORE]"; that one posts nothing and its recording goes."""
+        reply that is not "[IGNORE]"; that one posts nothing and its recording goes. A
+        reply too late to be spoken (see ReplyStream.late) is posted and puts no
+        question: nobody would hear it."""
         with self.lock:
-            run, question = self.record_reply(rid, session, reply, test)
+            stream = stream or ReplyStream(
+                self, rid, seq, self.runs.get(rid, {}).get("t0")
+            )
+            run, question = self.record_reply(
+                rid, session, reply, test, ask=not stream.late()
+            )
         if test:  # test runs are silent: never spoken, never posted
             log(f"test reply: {reply[:200]}")
             return
         req = run.get("you")
         if is_ignore(reply):  # background audio, not meant for her
             log("ignored as background audio")
+            stream.barged()  # nothing more of it is said
             if req:
                 req.discard(audio_only=True)
             return
         if req:
             req.post_you(self.voice)
         self.voice.post(f"Iris: {reply}")
-        if question is None:
-            self.voice.say(reply, seq)
-        elif question["announced"]:
-            self.voice.say(reply, seq, question)
-        else:  # another question is open: hers waits for its turn, see announce_head()
-            self.voice.say(QUESTION_TAIL.sub("", reply), seq)
+        # another question open: hers waits for its turn (announce_head), without its tail
+        stream.finish(reply, question)
 
-    def record_reply(self, rid, session, reply, test):
+    def record_reply(self, rid, session, reply, test, ask=True):
         """Caller holds the lock. Frees the run's slot and, for a real reply, adds the
-        exchange to the history and queues the question the reply may end with. Returns
-        the run's entry and that question (or None)."""
+        exchange to the history and queues the question the reply may end with (unless
+        `ask` is False). Returns the run's entry and that question (or None)."""
         run = self.runs.pop(rid, {})
         question = None
         if not test and not is_ignore(reply):
             if run.get("text") is not None:
                 self.add_exchange(run["text"], reply)
-            if reply.rstrip().lower().endswith("yes or no?"):
+            if ask and reply.rstrip().lower().endswith("yes or no?"):
                 question = new_question("confirm", rid, session, reply)
                 self.add_question(question)
         self.drain_waiting()
@@ -1539,7 +2094,7 @@ class Relay:
         mixed into his. `origin` is the listener's tag, see session_origin(); `wav` and
         `note` are the session's recording and json in voice-notes. His words are posted to
         the room only once the session is handled, see Utterance.post_you()."""
-        req = Utterance(text, origin, wav, note)
+        req = Utterance(text, origin, wav, note, time.time())
         if test:
             self.handle_test(req)
             return

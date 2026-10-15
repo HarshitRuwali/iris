@@ -59,7 +59,7 @@ listen_to() {
   local name=$1
   shift
   mkdir -p "$work/$name"
-  env WAKE_TEXT=1 VAD_MODEL="$M/silero_vad.onnx" DISPATCH_S=1.5 HEARD_MAX_WORDS=6 HEARD_MAX_S=4.0 \
+  env WAKE_TEXT=1 VAD_MODEL="$M/silero_vad.onnx" DISPATCH_S=1.0 HEARD_MAX_WORDS=6 HEARD_MAX_S=4.0 \
     SPOOL_DIR="$work/$name" "$@" \
     "$listen" "$M/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01" "$keywords" \
     "$M/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8" <"$work/$name.in" >"$work/$name.log" 2>/dev/null
@@ -145,7 +145,7 @@ check friday_mid "nothing spooled" test "$(sessions friday_mid)" -eq 0
 # opens it, "And the fan too." 5 s later is a follow session, and the TV-like sentence
 # 4 s after that is more than 8 s after the wake, so it is dropped. With the window chained
 # on follow-ups it would be spooled as a second follow session. The follow session is
-# written out 1.5 s after "And the fan too." ends, well before the TV sentence starts, so
+# written out 1.0 s after "And the fan too." ends, well before the TV sentence starts, so
 # the TV sentence has no open session to join either.
 { silence 1; cat "$work/wake.raw"; silence 5; cat "$work/second.raw"; silence 4; cat "$work/tv.raw"; silence 4; } >"$work/chain.in"
 listen_to chain
