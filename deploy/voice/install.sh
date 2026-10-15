@@ -2,8 +2,9 @@
 # Install the Iris voice loop on the box from this checkout.
 #
 # Builds iris-listen, then copies the binary, the relay, the keywords file, the Soloist
-# helpers and the systemd user units into place and reloads systemd. It never starts or restarts a
-# service unless --restart is given. See docs/voice-loop.md for the full setup.
+# helpers, the systemd user units and Iris's runbook (docs/voice-loop.md) into place and
+# reloads systemd. It never starts or restarts a service unless --restart is given. See
+# docs/voice-loop.md for the full setup.
 set -euo pipefail
 
 usage() {
@@ -25,6 +26,7 @@ Installs, for the current user:
   ~/.local/bin/soloist-update          (deploy/voice/soloist-update.sh)
   ~/.config/systemd/user/soloist.service, soloist-update.service, soloist-update.timer
                                        (installed, never enabled here)
+  ~/.hermes/docs/voice-loop.md         (docs/voice-loop.md, Iris's runbook)
 USAGE
 }
 
@@ -51,6 +53,7 @@ root="$(cd "$(dirname "$0")/../.." && pwd)"
 bin_dir="$HOME/.local/bin"
 data_dir="$HOME/.local/share/iris"
 unit_dir="$HOME/.config/systemd/user"
+docs_dir="$HOME/.hermes/docs"
 target_dir="${CARGO_TARGET_DIR:-$root/target}"
 
 # Print the command in --dry-run, run it otherwise.
@@ -100,6 +103,11 @@ run install -m 0755 deploy/voice/soloist-update.sh "$bin_dir/soloist-update"
 run install -m 0644 deploy/voice/soloist.service "$unit_dir/soloist.service"
 run install -m 0644 deploy/voice/soloist-update.service "$unit_dir/soloist-update.service"
 run install -m 0644 deploy/voice/soloist-update.timer "$unit_dir/soloist-update.timer"
+# Iris's runbook on the box is this checkout's doc, never a hand copy that goes stale. It is
+# written beside the target and moved into place, so a reader never sees half of it.
+run install -d "$docs_dir"
+run install -m 0644 docs/voice-loop.md "$docs_dir/.voice-loop.md.tmp"
+run mv -f "$docs_dir/.voice-loop.md.tmp" "$docs_dir/voice-loop.md"
 # A power cut once truncated a freshly copied file: flush before anything starts using them.
 run sync
 run systemctl --user daemon-reload
@@ -115,6 +123,7 @@ elif [ "$restart" -eq 1 ]; then
 else
   echo "Installed. Nothing was started or restarted (--restart does that)."
 fi
+echo "Runbook for Iris (a copy of docs/voice-loop.md): $docs_dir/voice-loop.md"
 
 cat <<NEXT
 Next steps (the same order as docs/voice-loop.md):
@@ -136,7 +145,9 @@ Music (once; see "Music" in docs/voice-loop.md):
        soloist-set-key              (paste the Soloist API key; nothing is shown)
        systemctl --user enable --now soloist soloist-update.timer
        then pick "Iris" once in a Spotify app on the same network
-       hermes plugins install spotify --enable && hermes spotify login --client-id <id>
+       hermes plugins install spotify --enable
+       hermes tools enable spotify --platform api_server   (and matrix, cli)
+       hermes spotify login --client-id <id>               (id of your Spotify developer app)
 
 Upgrading later: run this script again with --restart. It restarts both services
 once; never restart iris-listen twice in a row.

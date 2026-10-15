@@ -1,12 +1,15 @@
-//! Pure logic for `iris-listen`: wake phrase matching, WAV encoding, the
-//! acknowledgement clip picker and the end-of-utterance and dispatch decisions. Nothing here touches the audio stack, so it is unit
-//! tested; the audio pipeline lives in `main.rs`.
+//! Pure logic for `iris-listen`: wake phrase matching, the routing of a transcribed
+//! utterance (wake, follow-up, lone media command, ignored), the follow and answer window,
+//! barge-in words, WAV encoding, the acknowledgement clip picker and the end-of-utterance
+//! and dispatch decisions. Nothing here touches the audio stack, so it is unit tested; the
+//! audio pipeline lives in `main.rs`.
 
 /// Sample rate of the PCM stream and of every WAV written, in Hz.
 pub const SR: i32 = 16000;
 
 /// Wake phrases as Parakeet writes them for Harshit's voice ("Hey Iris" often comes out
-/// as "here it is" or "uh it is"). Leading fillers are skipped first.
+/// as "here it is" or "uh it is"). Leading fillers are skipped first. "Jarvis" is a second
+/// name for the same assistant.
 pub const WAKE: &[&str] = &[
     "hey iris",
     "hi iris",
@@ -26,14 +29,30 @@ pub const WAKE: &[&str] = &[
     "hey it is",
     "uh it is",
     "a iris",
+    "jarvis",
+    "hey jarvis",
+    "hi jarvis",
+    "ok jarvis",
+    "okay jarvis",
 ];
 
-/// Words skipped in front of a wake phrase, and never counted as real words when
-/// deciding whether Harshit is talking over Iris.
-pub const FILLER: &[&str] = &["okay", "ok", "so", "um", "hmm", "and"];
+/// Her names as single words. Said anywhere in a sentence they wake her, and in a partial
+/// transcript while she speaks they interrupt her.
+pub const NAMES: &[&str] = &["iris", "iris's", "jarvis", "jarvis's"];
 
-/// Extra sounds that are not words worth interrupting Iris for (barge-in check).
-pub const BARGE_FILLER: &[&str] = &["uh", "mm", "yeah", "ah", "oh", "right"];
+/// Words that make a lone utterance with no wake phrase a media command worth acting on
+/// (see [`heard_command`]). The same set as `MEDIA_WORDS` in the relay's `iris_intents.py`,
+/// so a command the relay would accept is never dropped here first.
+pub const MEDIA_WORDS: &[&str] = &[
+    "song", "songs", "music", "track", "spotify", "player", "playback", "volume", "louder",
+    "quieter", "softer",
+];
+
+/// Words that interrupt Iris while she speaks, even without her name (see [`barge_words`]).
+pub const STOP_WORDS: &[&str] = &["stop", "wait", "quiet", "enough", "cancel", "pause"];
+
+/// Words skipped in front of a wake phrase.
+pub const FILLER: &[&str] = &["okay", "ok", "so", "um", "hmm", "and"];
 
 /// Milliseconds since the Unix epoch (0 if the clock is before it).
 pub fn now_ms() -> u128 {
@@ -74,6 +93,10 @@ pub fn pick_ack(path: &str) -> Option<(String, f64)> {
     Some((f, secs))
 }
 
+/// Edit distance within which a short utterance still counts as "jarvis" (see
+/// [`loose_bare_wake`]).
+const JARVIS_EDITS: usize = 1;
+
 /// Levenshtein edit distance between two strings, in characters.
 pub fn lev(a: &str, b: &str) -> usize {
     let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
@@ -90,9 +113,26 @@ pub fn lev(a: &str, b: &str) -> usize {
     prev[b.len()]
 }
 
+/// Lowercase `text` with everything but letters, digits and apostrophes turned into a space,
+/// so it splits into words on whitespace.
+fn normalize(text: &str) -> String {
+    text.to_lowercase()
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == '\'' {
+                c
+            } else {
+                ' '
+            }
+        })
+        .collect()
+}
+
 /// A short utterance (the name said on its own, then a pause) that is spelled close to
 /// "iris", "hey iris" or "hi iris" counts as a bare wake. Only for 1 to 3 words, so a
-/// normal sentence never wakes by loose spelling; a false hit costs one "Yes?".
+/// normal sentence never wakes by loose spelling; a false hit costs one "Yes?". "Jarvis" and
+/// "hey jarvis" get one edit instead of two: "davis", "marvin" and "travis" are ordinary TV
+/// words and sit two or three edits away.
 pub fn loose_bare_wake(words: &[&str]) -> bool {
     if words.is_empty() || words.len() > 3 {
         return false;
@@ -105,9 +145,14 @@ pub fn loose_bare_wake(words: &[&str]) -> bool {
     if joined.len() < 3 {
         return false;
     }
-    [("iris", 2), ("heyiris", 2), ("hiiris", 2)]
-        .iter()
-        .any(|(t, max)| lev(&joined, t) <= *max)
+    const TARGETS: [(&str, usize); 5] = [
+        ("iris", 2),
+        ("heyiris", 2),
+        ("hiiris", 2),
+        ("jarvis", JARVIS_EDITS),
+        ("heyjarvis", JARVIS_EDITS),
+    ];
+    TARGETS.iter().any(|(t, max)| lev(&joined, t) <= *max)
 }
 
 /// Match a transcript against the wake phrases. `None` when it does not start with one;
@@ -125,17 +170,7 @@ pub fn wake_command(text: &str) -> Option<String> {
     if let Some(rest) = tl.strip_prefix("it is,") {
         return Some(t[t.len() - rest.len()..].trim().to_string());
     }
-    let norm: String = text
-        .to_lowercase()
-        .chars()
-        .map(|c| {
-            if c.is_alphanumeric() || c == '\'' {
-                c
-            } else {
-                ' '
-            }
-        })
-        .collect();
+    let norm = normalize(text);
     let mut words: Vec<&str> = norm.split_whitespace().collect();
     while words.first().is_some_and(|w| FILLER.contains(w)) {
         words.remove(0);
@@ -156,20 +191,37 @@ pub fn wake_command(text: &str) -> Option<String> {
     // Her name anywhere in the sentence ("Okay, but Iris, what time is it?"): as the
     // first word his "Iris" is often heard as a common phrase, mid-sentence it comes
     // through. The whole sentence is the command; the relay's Hermes instructions answer
-    // [IGNORE] when he was talking about her rather than to her.
-    if words.iter().any(|w| *w == "iris" || *w == "iris's") {
+    // [IGNORE] when he was talking about her rather than to her. "Jarvis" works the same.
+    if words.iter().any(|w| NAMES.contains(w)) {
         return Some(text.trim().to_string());
     }
     None
 }
 
-/// True when a partial transcript holds at least one word that is not filler, i.e. he is
-/// really talking and not just coughing or saying "uh".
-pub fn has_real_words(partial: &str) -> bool {
-    partial
-        .split(|ch: char| !ch.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .any(|w| !FILLER.contains(&w) && !BARGE_FILLER.contains(&w))
+/// Whether a partial transcript, heard while Iris is speaking, is worth cutting her off for:
+/// it holds one of her [`NAMES`] or a [`STOP_WORDS`] word, as whole words. Other speech, such
+/// as a TV in the room, does not interrupt her.
+pub fn barge_words(partial: &str) -> bool {
+    let norm = normalize(partial);
+    let words: Vec<&str> = norm.split_whitespace().collect();
+    // Only her real names: the WAKE sound-alikes ("here it is", "irish") are everyday TV
+    // speech, and a barge-in cuts her off mid-reply.
+    words
+        .iter()
+        .any(|w| NAMES.contains(w) || STOP_WORDS.contains(w))
+}
+
+/// A lone utterance with no wake phrase that is nevertheless a media command: not empty, at
+/// most `max_words` words, at most `max_s` seconds of audio, and at least one of
+/// [`MEDIA_WORDS`] ("stop the song", "volume down"). Long sentences that merely mention music
+/// are TV or talk, not a command.
+pub fn heard_command(text: &str, audio_s: f64, max_words: usize, max_s: f64) -> bool {
+    let norm = normalize(text);
+    let words: Vec<&str> = norm.split_whitespace().collect();
+    !words.is_empty()
+        && words.len() <= max_words
+        && audio_s <= max_s
+        && words.iter().any(|w| MEDIA_WORDS.contains(w))
 }
 
 /// Encode mono float samples (-1.0 to 1.0) as a 16-bit PCM WAV at [`SR`].
@@ -231,8 +283,8 @@ pub fn session_due(
     }
 }
 
-/// How a session came to be open; the relay refuses side-effecting local commands on
-/// `Armed` sessions, which can be nothing but background audio.
+/// How a spooled session came about. `Armed` and `Heard` sessions can be nothing but
+/// background audio (a TV), so the relay trusts them less than `Wake` and `Follow`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Origin {
     /// An utterance in the session held a wake phrase.
@@ -241,6 +293,10 @@ pub enum Origin {
     Follow,
     /// Opened only because the relay's answer window was open.
     Armed,
+    /// One lone utterance with no wake phrase, outside any wake or follow window, that is a
+    /// short media command (see [`heard_command`]). Spooled at once as its own session; it
+    /// never joins another session and never opens, extends or closes a window.
+    Heard,
 }
 
 impl Origin {
@@ -250,12 +306,14 @@ impl Origin {
             Origin::Wake => "wake",
             Origin::Follow => "follow",
             Origin::Armed => "armed",
+            Origin::Heard => "heard",
         }
     }
 }
 
-/// The origin of a session: `woke` when any utterance had a wake phrase, else `follow`
-/// when it was opened by speech inside a follow window, else `armed`.
+/// The origin of a session built in the session slot: `woke` when any utterance had a wake
+/// phrase, else `follow` when it was opened by speech inside a follow window, else `armed`.
+/// Never `Heard`: those utterances skip the session slot ([`Route::Heard`]).
 pub fn session_origin(woke: bool, opened_in_follow: bool) -> Origin {
     if woke {
         Origin::Wake
@@ -272,6 +330,176 @@ pub fn spool_body(text: &str, audio: &str, origin: Origin) -> String {
         "{{\"text\":{text:?},\"audio\":{audio:?},\"origin\":\"{}\"}}\n",
         origin.as_str()
     )
+}
+
+/// The window in which speech needs no wake word: a follow window opened by a wake phrase,
+/// or an answer window opened by the relay. Only those two open or extend it; a follow-up
+/// does not, or background speech would keep it open forever. The relay's `.arm` never turns
+/// a window that is already open into an answer window ([`Window::arm`]). It starts closed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Window {
+    end: f64,
+    armed: bool,
+}
+
+impl Window {
+    /// No window: nothing is a follow-up until a wake phrase or the relay opens one.
+    pub const fn closed() -> Self {
+        Window {
+            end: f64::NEG_INFINITY,
+            armed: false,
+        }
+    }
+
+    /// A wake phrase (bare or with a command) ending at `now` opens a follow window of
+    /// `follow_s` seconds.
+    pub fn wake(&mut self, now: f64, follow_s: f64) {
+        self.end = now + follow_s;
+        self.armed = false;
+    }
+
+    /// The relay's `.arm` file, seen at `now`, opens an answer window of `arm_s` seconds.
+    /// While his own wake or follow window is still open at `now` it only lengthens that
+    /// window (to `now + arm_s` if that is later) and leaves it a follow window: what he
+    /// says in it is his conversation, not an answer the relay may mistake for background
+    /// speech. An answer window that is already open is renewed.
+    pub fn arm(&mut self, now: f64, arm_s: f64) {
+        let until = now + arm_s;
+        if self.covers(now) && !self.armed {
+            self.end = self.end.max(until);
+        } else {
+            self.end = until;
+            self.armed = true;
+        }
+    }
+
+    /// Update the window after an utterance was routed at `now`. Only a wake extends it;
+    /// a follow-up, a lone media command and ignored speech leave it as it is.
+    pub fn after(&mut self, route: &Route, now: f64, follow_s: f64) {
+        if matches!(route, Route::WakeCommand(_) | Route::BareWake) {
+            self.wake(now, follow_s);
+        }
+    }
+
+    /// Audio time at which the window ends (negative infinity while it is closed).
+    pub fn end(&self) -> f64 {
+        self.end
+    }
+
+    /// True when the window was opened by the relay, not by a wake phrase.
+    pub fn armed(&self) -> bool {
+        self.armed
+    }
+
+    /// Whether an utterance that began at `started_at` began inside the window.
+    pub fn covers(&self, started_at: f64) -> bool {
+        started_at <= self.end
+    }
+}
+
+/// What to do with a transcribed utterance.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Route {
+    /// A wake phrase followed by this command.
+    WakeCommand(String),
+    /// A wake phrase on its own.
+    BareWake,
+    /// Speech without a wake phrase inside the window, or the next phrase of a wake or follow
+    /// session that is still open; joins or opens a session.
+    FollowUp,
+    /// A lone media command; spooled at once as its own session ([`Origin::Heard`]).
+    Heard,
+    /// Anything else without a wake phrase: dropped.
+    Ignored,
+}
+
+/// The open session, as far as routing is concerned (the session itself lives in `main.rs`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OpenSession {
+    /// Some utterance in it held a wake phrase.
+    pub woke: bool,
+    /// It was opened by speech in a follow window.
+    pub opened_in_follow: bool,
+    /// Seconds of audio it holds so far.
+    pub audio_s: f64,
+}
+
+impl OpenSession {
+    /// Whether it is his own wake or follow conversation: a wake phrase is in it, or speech
+    /// in a follow window opened it. False for a session only the relay's answer window
+    /// opened, which may hold nothing but background speech.
+    pub fn is_conversation(&self) -> bool {
+        self.woke || self.opened_in_follow
+    }
+}
+
+/// The limits on how an utterance with no wake phrase is routed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RouteLimits {
+    /// Most words in a lone media command ([`heard_command`]).
+    pub heard_max_words: usize,
+    /// Longest audio in seconds of a lone media command.
+    pub heard_max_s: f64,
+    /// Most seconds of audio an open wake or follow session may hold and still take more
+    /// speech after its window has ended ([`joins_open_session`]).
+    pub session_max_s: f64,
+}
+
+/// Whether an utterance with no wake phrase joins the session that is open, whatever the
+/// window says. A session that holds a wake phrase, or was opened in a follow window, is his
+/// own conversation: its next phrase belongs to it even when a long request has outlasted the
+/// window, because the session is only written out `DISPATCH_S` after its last utterance.
+/// A session opened only by the relay's answer window never takes it (that could be the TV),
+/// and neither does one that already holds `session_max_s` seconds of audio, so background
+/// speech with short gaps cannot hold a session open forever: it is then dispatched as usual.
+pub fn joins_open_session(open: Option<OpenSession>, session_max_s: f64) -> bool {
+    open.is_some_and(|s| s.is_conversation() && s.audio_s < session_max_s)
+}
+
+/// Decide what a transcribed utterance is. A wake phrase wins. Without one, speech inside a
+/// wake/follow window, or the next phrase of a wake or follow session that is still `open`
+/// ([`joins_open_session`]), is a follow-up, even if it is a media command (inside his own
+/// conversation it stays a follow-up). Otherwise a short media command ([`heard_command`])
+/// with no window, or with only the relay's answer window open, is `Heard`; any other speech
+/// in the answer window is a follow-up (the answer to the relay's question). Empty text is
+/// never a follow-up. `started_at` is the audio time at which the utterance began.
+pub fn route_utterance(
+    text: &str,
+    audio_s: f64,
+    started_at: f64,
+    window: &Window,
+    open: Option<OpenSession>,
+    limits: &RouteLimits,
+) -> Route {
+    match wake_command(text) {
+        Some(cmd) if !cmd.is_empty() => Route::WakeCommand(cmd),
+        Some(_) => Route::BareWake,
+        None => route_without_wake(text, audio_s, started_at, window, open, limits),
+    }
+}
+
+/// [`route_utterance`] for an utterance with no wake phrase.
+fn route_without_wake(
+    text: &str,
+    audio_s: f64,
+    started_at: f64,
+    window: &Window,
+    open: Option<OpenSession>,
+    limits: &RouteLimits,
+) -> Route {
+    let said = !text.trim().is_empty();
+    let in_window = said && window.covers(started_at);
+    let own = said && joins_open_session(open, limits.session_max_s);
+    if (in_window && !window.armed()) || own {
+        return Route::FollowUp;
+    }
+    if heard_command(text, audio_s, limits.heard_max_words, limits.heard_max_s) {
+        return Route::Heard;
+    }
+    if in_window {
+        return Route::FollowUp;
+    }
+    Route::Ignored
 }
 
 /// With a VAD model, a capture in which it never heard speech (music without vocals) is not
@@ -385,6 +613,58 @@ mod wake_tests {
             "Can you hear me, Iris?",
         ] {
             assert_eq!(wake_command(t).as_deref(), Some(t), "{t:?} should wake");
+        }
+    }
+    #[test]
+    fn jarvis_is_a_second_name() {
+        for t in [
+            "Jarvis.",
+            "Jarvis?",
+            "Hey Jarvis",
+            "Hey, Jarvis.",
+            "Hi Jarvis",
+            "Okay Jarvis.",
+            "Ok, Jarvis",
+            "Jarvi",
+            "Jarvise",
+            "Hey Jarvi",
+        ] {
+            assert_eq!(
+                wake_command(t),
+                Some(String::new()),
+                "{t:?} should be a bare wake"
+            );
+        }
+        assert_eq!(
+            wake_command("Jarvis, what time is it?").as_deref(),
+            Some("what time is it?")
+        );
+        assert_eq!(
+            wake_command("Hey Jarvis, stop the song.").as_deref(),
+            Some("stop the song.")
+        );
+        for t in [
+            "okay but jarvis what's the weather",
+            "That is Jarvis's problem, not mine.",
+        ] {
+            assert_eq!(wake_command(t).as_deref(), Some(t), "{t:?} should wake");
+        }
+    }
+    #[test]
+    fn travis_and_friends_do_not_wake() {
+        // "travis" is three edits from "jarvis", "davis" and "marvin" are two: the loose
+        // wake allows one, so ordinary names on TV stay asleep
+        for t in [
+            "Travis",
+            "Travis.",
+            "Hey Travis",
+            "Davis",
+            "Marvin?",
+            "Harvest",
+            "Travis Scott is on tour",
+            "Marvin said it was fine",
+        ] {
+            assert_eq!(wake_command(t), None, "{t:?} must not wake");
         }
     }
     #[test]
@@ -535,6 +815,14 @@ mod session_meta_tests {
         assert_eq!(Origin::Wake.as_str(), "wake");
         assert_eq!(Origin::Follow.as_str(), "follow");
         assert_eq!(Origin::Armed.as_str(), "armed");
+        assert_eq!(Origin::Heard.as_str(), "heard");
+    }
+
+    #[test]
+    fn a_session_is_never_heard() {
+        for (woke, follow) in [(true, true), (true, false), (false, true), (false, false)] {
+            assert_ne!(session_origin(woke, follow), Origin::Heard);
+        }
     }
 
     #[test]
@@ -542,6 +830,10 @@ mod session_meta_tests {
         assert_eq!(
             spool_body("play \"it\"", "17.wav", Origin::Armed),
             "{\"text\":\"play \\\"it\\\"\",\"audio\":\"17.wav\",\"origin\":\"armed\"}\n"
+        );
+        assert_eq!(
+            spool_body("stop the song", "18.wav", Origin::Heard),
+            "{\"text\":\"stop the song\",\"audio\":\"18.wav\",\"origin\":\"heard\"}\n"
         );
     }
 
@@ -556,7 +848,7 @@ mod session_meta_tests {
 
 #[cfg(test)]
 mod helper_tests {
-    use super::{db, has_real_words, lev, loose_bare_wake, pick_ack, wav_bytes, SR};
+    use super::{db, lev, loose_bare_wake, pick_ack, wav_bytes, SR};
 
     #[test]
     fn edit_distance() {
@@ -573,11 +865,14 @@ mod helper_tests {
     }
 
     #[test]
-    fn filler_is_not_real_speech() {
-        assert!(!has_real_words("uh yeah"));
-        assert!(!has_real_words("okay so"));
-        assert!(!has_real_words(""));
-        assert!(has_real_words("stop the music"));
+    fn loose_jarvis_allows_one_edit_only() {
+        assert!(loose_bare_wake(&["jarvis"]));
+        assert!(loose_bare_wake(&["jarvi"]));
+        assert!(loose_bare_wake(&["hey", "jarvi"]));
+        assert!(!loose_bare_wake(&["travis"])); // 3 edits
+        assert!(!loose_bare_wake(&["davis"])); // 2 edits
+        assert!(!loose_bare_wake(&["marvin"])); // 2 edits
+        assert!(!loose_bare_wake(&["jarvis", "is", "on", "tv"]));
     }
 
     #[test]
@@ -608,5 +903,472 @@ mod helper_tests {
         assert!(file.ends_with("one.wav"));
         assert!((secs - 1.0).abs() < 0.001);
         assert!(pick_ack("/nonexistent/iris-listen/none.wav").is_none());
+    }
+}
+
+#[cfg(test)]
+mod heard_tests {
+    use super::{heard_command, MEDIA_WORDS};
+
+    const WORDS: usize = 6;
+    const SECS: f64 = 4.0;
+
+    fn heard(text: &str, audio_s: f64) -> bool {
+        heard_command(text, audio_s, WORDS, SECS)
+    }
+
+    #[test]
+    fn short_media_commands_are_heard() {
+        for t in [
+            "Stop the song.",
+            "Next song please",
+            "volume down",
+            "Pause the music.",
+            "Turn the volume up a bit",
+            "Louder.",
+            "Play it on Spotify",
+            "skip this track",
+            "Pause the player.",
+            "Resume playback",
+            "stop the player",
+        ] {
+            assert!(heard(t, 1.8), "{t:?} should be heard");
+        }
+    }
+
+    #[test]
+    fn no_media_word_is_not_heard() {
+        assert!(!heard("Stop.", 0.9));
+        assert!(!heard("Turn off the lights", 1.5));
+        // whole words only
+        assert!(!heard("a musical about songbirds", 1.5));
+        assert!(!heard("a playful playlist or two", 1.5));
+    }
+
+    #[test]
+    fn long_sentences_are_not_heard() {
+        let tv = "She was supposed to talk about the music festival we went to";
+        assert!(!heard(tv, 3.0));
+    }
+
+    #[test]
+    fn long_audio_is_not_heard() {
+        assert!(!heard("Stop the song.", 5.0));
+        assert!(!heard("Stop the song.", f64::NAN));
+    }
+
+    #[test]
+    fn empty_is_not_heard() {
+        assert!(!heard("", 1.0));
+        assert!(!heard("  ... ", 1.0));
+    }
+
+    #[test]
+    fn limits_are_inclusive_and_configurable() {
+        // exactly six words and exactly 4.0 s
+        assert!(heard("turn the music down a bit", 4.0));
+        assert!(!heard("turn the music down a little bit", 4.0));
+        assert!(!heard("turn the music down a bit", 4.1));
+        assert!(!heard_command("stop the song", 1.0, 2, SECS));
+        assert!(heard_command("stop the song", 1.0, 3, SECS));
+        assert!(!heard_command("stop the song", 1.0, 0, SECS));
+    }
+
+    #[test]
+    fn the_media_word_list_is_the_contract() {
+        assert_eq!(
+            MEDIA_WORDS,
+            [
+                "song", "songs", "music", "track", "spotify", "player", "playback", "volume",
+                "louder", "quieter", "softer"
+            ]
+        );
+    }
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::{joins_open_session, route_utterance, OpenSession, Route, RouteLimits, Window};
+
+    const LIMITS: RouteLimits = RouteLimits {
+        heard_max_words: 6,
+        heard_max_s: 4.0,
+        session_max_s: 30.0,
+    };
+
+    fn route(text: &str, started_at: f64, w: &Window) -> Route {
+        route_in(text, started_at, w, None)
+    }
+
+    fn route_in(text: &str, started_at: f64, w: &Window, open: Option<OpenSession>) -> Route {
+        route_utterance(text, 2.0, started_at, w, open, &LIMITS)
+    }
+
+    /// A session with a wake phrase in it that holds `audio_s` seconds so far.
+    fn wake_session(audio_s: f64) -> Option<OpenSession> {
+        Some(OpenSession {
+            woke: true,
+            opened_in_follow: false,
+            audio_s,
+        })
+    }
+
+    fn follow_window(now: f64) -> Window {
+        let mut w = Window::closed();
+        w.wake(now, 8.0);
+        w
+    }
+
+    fn armed_window(now: f64) -> Window {
+        let mut w = Window::closed();
+        w.arm(now, 15.0);
+        w
+    }
+
+    #[test]
+    fn nothing_is_a_follow_up_before_a_wake_or_an_arm() {
+        let w = Window::closed();
+        // the old start value of 0.0 made the first seconds a follow window
+        assert!(!w.covers(0.0));
+        assert!(!w.covers(0.5));
+        assert!(!w.covers(-1.0));
+        assert_eq!(route("and then she left", 0.5, &w), Route::Ignored);
+        assert_eq!(w.end(), f64::NEG_INFINITY);
+    }
+
+    #[test]
+    fn a_wake_opens_a_follow_window() {
+        let w = follow_window(10.0);
+        assert_eq!(w.end(), 18.0);
+        assert!(!w.armed());
+        assert_eq!(route("and the fan too", 12.0, &w), Route::FollowUp);
+        assert_eq!(route("and the fan too", 18.0, &w), Route::FollowUp);
+        assert_eq!(route("and the fan too", 18.1, &w), Route::Ignored);
+    }
+
+    #[test]
+    fn inside_a_wake_window_a_media_command_stays_a_follow_up() {
+        let w = follow_window(10.0);
+        assert_eq!(route("stop the song", 12.0, &w), Route::FollowUp);
+    }
+
+    #[test]
+    fn outside_any_window_a_media_command_is_heard() {
+        let w = Window::closed();
+        assert_eq!(route("stop the song", 12.0, &w), Route::Heard);
+        // a window that has run out is no window
+        assert_eq!(
+            route("stop the song", 19.0, &follow_window(10.0)),
+            Route::Heard
+        );
+        assert_eq!(route("the weather is nice", 19.0, &w), Route::Ignored);
+    }
+
+    #[test]
+    fn in_the_answer_window_a_media_command_is_heard_and_the_rest_is_a_follow_up() {
+        let w = armed_window(10.0);
+        assert!(w.armed());
+        assert_eq!(route("stop the song", 12.0, &w), Route::Heard);
+        assert_eq!(route("yes", 12.0, &w), Route::FollowUp);
+        assert_eq!(
+            route("she was supposed to talk about her own box", 12.0, &w),
+            Route::FollowUp
+        );
+        assert_eq!(route("yes", 26.0, &w), Route::Ignored);
+    }
+
+    #[test]
+    fn a_wake_wins_in_every_window() {
+        for w in [Window::closed(), follow_window(10.0), armed_window(10.0)] {
+            assert_eq!(
+                route("Iris, stop the song", 12.0, &w),
+                Route::WakeCommand("stop the song".into())
+            );
+            assert_eq!(route("Hey Iris", 12.0, &w), Route::BareWake);
+        }
+    }
+
+    #[test]
+    fn empty_text_is_never_a_follow_up() {
+        assert_eq!(route("", 12.0, &follow_window(10.0)), Route::Ignored);
+        assert_eq!(route("  ", 12.0, &armed_window(10.0)), Route::Ignored);
+    }
+
+    #[test]
+    fn a_wake_after_an_arm_makes_it_a_follow_window() {
+        let mut w = armed_window(10.0);
+        w.after(&Route::BareWake, 12.0, 8.0);
+        assert!(!w.armed());
+        assert_eq!(w.end(), 20.0);
+    }
+
+    #[test]
+    fn only_a_wake_opens_or_extends_the_window() {
+        let base = follow_window(10.0);
+        for r in [Route::FollowUp, Route::Heard, Route::Ignored] {
+            let mut w = base;
+            w.after(&r, 17.0, 8.0);
+            assert_eq!(w, base, "{r:?} must leave the window alone");
+        }
+        for r in [Route::WakeCommand("x".into()), Route::BareWake] {
+            let mut w = base;
+            w.after(&r, 17.0, 8.0);
+            assert_eq!(w.end(), 25.0, "{r:?} must extend the window");
+        }
+    }
+
+    #[test]
+    fn follow_ups_cannot_chain_the_window() {
+        // wake ends at 3.0, window until 11.0; speech keeps coming every few seconds
+        let mut w = follow_window(3.0);
+        for started_at in [5.0, 8.0, 10.5] {
+            let r = route("and then she said no", started_at, &w);
+            assert_eq!(r, Route::FollowUp);
+            w.after(&r, started_at + 2.0, 8.0);
+        }
+        // the old rule would have pushed the window to 20.5 by now
+        assert_eq!(w.end(), 11.0);
+        assert_eq!(route("and then she said no", 13.0, &w), Route::Ignored);
+    }
+
+    #[test]
+    fn an_arm_with_no_window_open_makes_an_answer_window() {
+        let mut w = Window::closed();
+        w.arm(10.0, 15.0);
+        assert!(w.armed());
+        assert_eq!(w.end(), 25.0);
+        // a follow window that has run out is no window either
+        let mut w = follow_window(10.0);
+        w.arm(19.0, 15.0);
+        assert!(w.armed());
+        assert_eq!(w.end(), 34.0);
+        assert_eq!(route("yes", 20.0, &w), Route::FollowUp);
+        // an answer window that is open is renewed
+        let mut w = armed_window(10.0);
+        w.arm(20.0, 15.0);
+        assert!(w.armed());
+        assert_eq!(w.end(), 35.0);
+    }
+
+    #[test]
+    fn an_arm_never_turns_his_own_follow_window_into_an_answer_window() {
+        // "Iris, what's on my calendar" ends at 10.0: follow window until 18.0. The relay
+        // puts another run's question and touches .arm at 12.0; "and tomorrow?" follows.
+        let mut w = follow_window(10.0);
+        w.arm(12.0, 15.0);
+        assert!(!w.armed(), "his follow window must stay a follow window");
+        assert_eq!(w.end(), 27.0, "the window is lengthened to now + ARM_S");
+        assert_eq!(route("and tomorrow", 13.0, &w), Route::FollowUp);
+        // not armed: a lone media command in it is an ordinary follow-up, not heard
+        assert_eq!(route("stop the song", 13.0, &w), Route::FollowUp);
+    }
+
+    #[test]
+    fn an_arm_never_shortens_his_follow_window() {
+        let mut w = follow_window(10.0);
+        w.arm(11.0, 2.0);
+        assert!(!w.armed());
+        assert_eq!(w.end(), 18.0);
+        // exactly at the end the window is still open
+        let mut w = follow_window(10.0);
+        w.arm(18.0, 15.0);
+        assert!(!w.armed());
+        assert_eq!(w.end(), 33.0);
+    }
+
+    #[test]
+    fn a_wake_session_takes_the_next_phrase_after_the_window_ended() {
+        // wake ended at 10.0, window until 18.0, a long request still open at 19.0
+        let w = follow_window(10.0);
+        assert_eq!(route("and that the budget sheet", 19.0, &w), Route::Ignored);
+        assert_eq!(
+            route_in("and that the budget sheet", 19.0, &w, wake_session(12.0)),
+            Route::FollowUp
+        );
+        // no window at all (closed) is the same
+        assert_eq!(
+            route_in(
+                "and that the budget sheet",
+                19.0,
+                &Window::closed(),
+                wake_session(12.0)
+            ),
+            Route::FollowUp
+        );
+    }
+
+    #[test]
+    fn a_media_command_said_inside_a_wake_session_joins_it() {
+        let w = follow_window(10.0);
+        assert_eq!(route("stop the song", 19.0, &w), Route::Heard);
+        assert_eq!(
+            route_in("stop the song", 19.0, &w, wake_session(12.0)),
+            Route::FollowUp
+        );
+        // also in an answer window: his own session still wins over `heard`
+        let a = armed_window(10.0);
+        assert_eq!(route("stop the song", 12.0, &a), Route::Heard);
+        assert_eq!(
+            route_in("stop the song", 12.0, &a, wake_session(12.0)),
+            Route::FollowUp
+        );
+    }
+
+    #[test]
+    fn empty_text_does_not_join_a_session() {
+        assert_eq!(
+            route_in("", 19.0, &Window::closed(), wake_session(12.0)),
+            Route::Ignored
+        );
+        assert_eq!(
+            route_in("  ", 19.0, &Window::closed(), wake_session(12.0)),
+            Route::Ignored
+        );
+    }
+
+    #[test]
+    fn a_session_opened_in_a_follow_window_joins_too() {
+        let open = Some(OpenSession {
+            woke: false,
+            opened_in_follow: true,
+            audio_s: 5.0,
+        });
+        assert!(joins_open_session(open, 30.0));
+        assert_eq!(
+            route_in("and the fan too", 30.0, &Window::closed(), open),
+            Route::FollowUp
+        );
+    }
+
+    #[test]
+    fn an_answer_window_only_session_never_joins() {
+        let armed_only = Some(OpenSession {
+            woke: false,
+            opened_in_follow: false,
+            audio_s: 1.0,
+        });
+        assert!(!joins_open_session(armed_only, 30.0));
+        // the window ended: background speech is ignored, a media command is heard
+        let a = armed_window(10.0);
+        assert_eq!(
+            route_in("she left the box", 26.0, &a, armed_only),
+            Route::Ignored
+        );
+        assert_eq!(
+            route_in("stop the song", 26.0, &a, armed_only),
+            Route::Heard
+        );
+        // inside the answer window it is the answer, as before
+        assert_eq!(route_in("yes", 12.0, &a, armed_only), Route::FollowUp);
+    }
+
+    #[test]
+    fn only_a_wake_or_follow_session_is_a_conversation() {
+        let session = |woke, opened_in_follow| OpenSession {
+            woke,
+            opened_in_follow,
+            audio_s: 1.0,
+        };
+        assert!(session(true, false).is_conversation());
+        assert!(session(false, true).is_conversation());
+        assert!(session(true, true).is_conversation());
+        // opened by the answer window alone: it may be the TV, so it is never kept for training
+        assert!(!session(false, false).is_conversation());
+    }
+
+    #[test]
+    fn no_open_session_does_not_join() {
+        assert!(!joins_open_session(None, 30.0));
+    }
+
+    #[test]
+    fn a_session_past_the_audio_cap_does_not_join() {
+        // below the cap it joins, at and past it the utterance is routed as if no session
+        // were open: a TV with short gaps cannot hold the session open forever
+        assert!(joins_open_session(wake_session(29.9), 30.0));
+        assert!(!joins_open_session(wake_session(30.0), 30.0));
+        assert!(!joins_open_session(wake_session(45.0), 30.0));
+        let closed = Window::closed();
+        assert_eq!(
+            route_in("and then she said no", 60.0, &closed, wake_session(29.9)),
+            Route::FollowUp
+        );
+        assert_eq!(
+            route_in("and then she said no", 60.0, &closed, wake_session(30.0)),
+            Route::Ignored
+        );
+        assert_eq!(
+            route_in("stop the song", 60.0, &closed, wake_session(30.0)),
+            Route::Heard
+        );
+        // a cap of 0 turns joining off
+        assert!(!joins_open_session(wake_session(0.0), 0.0));
+    }
+
+    #[test]
+    fn past_the_cap_the_window_still_decides() {
+        // inside the follow window a follow-up is a follow-up whatever the session holds
+        let w = follow_window(10.0);
+        assert_eq!(
+            route_in("and the fan too", 12.0, &w, wake_session(45.0)),
+            Route::FollowUp
+        );
+        assert_eq!(
+            route_in("and the fan too", 19.0, &w, wake_session(45.0)),
+            Route::Ignored
+        );
+    }
+
+    #[test]
+    fn a_wake_wins_over_an_open_session() {
+        assert_eq!(
+            route_in(
+                "Iris, stop the song",
+                19.0,
+                &Window::closed(),
+                wake_session(5.0)
+            ),
+            Route::WakeCommand("stop the song".into())
+        );
+    }
+}
+
+#[cfg(test)]
+mod barge_tests {
+    use super::barge_words;
+
+    #[test]
+    fn her_name_or_a_stop_word_interrupts() {
+        for t in [
+            "iris stop",
+            "Iris",
+            "wait wait",
+            "jarvis",
+            "Hey Jarvis, stop",
+            "stop",
+            "hold on, cancel that",
+            "that is enough",
+            "pause",
+            "quiet please",
+            "Iris's turn",
+        ] {
+            assert!(barge_words(t), "{t:?} should interrupt");
+        }
+    }
+
+    #[test]
+    fn other_speech_does_not() {
+        for t in [
+            "and then she said the box was",
+            "uh yeah",
+            "okay so",
+            "",
+            "the quietest room in the stopwatch",
+            "waiting for the bus",
+            "here it is", // a WAKE sound-alike, but everyday TV speech
+            "the irish pub on the corner",
+        ] {
+            assert!(!barge_words(t), "{t:?} must not interrupt");
+        }
     }
 }

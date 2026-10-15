@@ -62,6 +62,7 @@ jobs:
       - run: python3 -I python/voice-relay/test_yes_no.py
       - run: python3 -I python/voice-relay/test_threads.py
       - run: python3 -I python/voice-relay/test_intents.py
+      - run: python3 -I python/voice-relay/test_basic_mode.py
   duplicates:
     name: duplicate code
     runs-on: ubuntu-latest

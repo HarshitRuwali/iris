@@ -4,8 +4,10 @@
 # (transcript wake, Silero VAD, DISPATCH_S), and checks what reaches the spool.
 #
 # The unit tests cover the pure decisions in lib.rs; this covers the wiring in main.rs
-# (a session that is heard but never spooled, a pause that splits a request). It writes
-# only to a temporary directory, never to the live spool, and plays nothing.
+# (a session that is heard but never spooled, a pause that splits a request, the end of a long
+# request after its follow window ran out, a media command with no wake word, background
+# speech that must not wake or chain the follow window). It writes only to a temporary
+# directory, never to the live spool, and plays nothing.
 set -euo pipefail
 
 usage() {
@@ -50,12 +52,17 @@ say() {
 # silence <seconds>: that much digital silence on stdout
 silence() { head -c $(($1 * 32000)) /dev/zero; }
 
-# listen_to <case>: run the listener on $work/<case>.in; events in <case>.log, spool in <case>/
+# listen_to <case> [VAR=value...]: run the listener on $work/<case>.in; events in <case>.log,
+# spool in <case>/. The settings are those of iris-listen.service; a VAR=value argument
+# overrides one of them for that case only.
 listen_to() {
-  mkdir -p "$work/$1"
-  WAKE_TEXT=1 VAD_MODEL="$M/silero_vad.onnx" DISPATCH_S=1.5 SPOOL_DIR="$work/$1" \
+  local name=$1
+  shift
+  mkdir -p "$work/$name"
+  env WAKE_TEXT=1 VAD_MODEL="$M/silero_vad.onnx" DISPATCH_S=1.5 HEARD_MAX_WORDS=6 HEARD_MAX_S=4.0 \
+    SPOOL_DIR="$work/$name" "$@" \
     "$listen" "$M/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01" "$keywords" \
-    "$M/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8" <"$work/$1.in" >"$work/$1.log" 2>/dev/null
+    "$M/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8" <"$work/$name.in" >"$work/$name.log" 2>/dev/null
 }
 
 # check <case> <description> <command...>: report one result
@@ -79,6 +86,11 @@ sessions() { find "$work/$1" -name '*.json' | wc -l; }
 say wake "Iris, what time is it?"
 say first "Iris, turn off the desk lamp."
 say second "And the fan too."
+say stop "Stop the song."
+say tv "She was supposed to talk about her own picking box at the meeting."
+say jarvis "Jarvis, what time is it?"
+say long1 "Iris, send Barker a note that the meeting moved"
+say long2 "and that the budget sheet is ready."
 
 # 1. a wake with a command is spooled once, as origin wake, after he stops talking
 { silence 1; cat "$work/wake.raw"; silence 4; } >"$work/wake.in"
@@ -101,6 +113,57 @@ ffmpeg -nostdin -loglevel error -f lavfi -i "anoisesrc=color=pink:amplitude=0.3:
 listen_to noise
 check noise "dropped as no speech" grep -q "ignored (no speech)" "$work/noise.log"
 check noise "nothing spooled" test -z "$(spooled noise)"
+
+# 4. a short media command needs no wake word: spooled at once, alone, as origin heard
+{ silence 1; cat "$work/stop.raw"; silence 4; } >"$work/heard.in"
+listen_to heard
+check heard "one session spooled" \
+  test "$(sessions heard)" -eq 1
+check heard "the session origin is heard" grep -q '"origin":"heard"' <(spooled heard)
+check heard "the session text holds the command" grep -qi "song" <(spooled heard)
+check heard "the HEARD event is logged" grep -q 'HEARD .*origin=heard' "$work/heard.log"
+
+# 5. TV-like speech with no wake word and no media command is dropped
+{ silence 1; cat "$work/tv.raw"; silence 4; } >"$work/tv.in"
+listen_to tv
+check tv "nothing spooled" test "$(sessions tv)" -eq 0
+
+# 6. Jarvis wakes her like Iris
+{ silence 1; cat "$work/jarvis.raw"; silence 4; } >"$work/jarvis.in"
+listen_to jarvis
+check jarvis "one session spooled" test "$(sessions jarvis)" -eq 1
+check jarvis "the session origin is wake" grep -q '"origin":"wake"' <(spooled jarvis)
+check jarvis "the session text holds the command" grep -qi "time" <(spooled jarvis)
+
+# 7. a follow-up does not extend the follow window (FOLLOW_S 8 s from the wake): the wake
+# opens it, "And the fan too." 5 s later is a follow session, and the TV-like sentence
+# 4 s after that is more than 8 s after the wake, so it is dropped. With the window chained
+# on follow-ups it would be spooled as a second follow session. The follow session is
+# written out 1.5 s after "And the fan too." ends, well before the TV sentence starts, so
+# the TV sentence has no open session to join either.
+{ silence 1; cat "$work/wake.raw"; silence 5; cat "$work/second.raw"; silence 4; cat "$work/tv.raw"; silence 4; } >"$work/chain.in"
+listen_to chain
+check chain "two sessions: the wake and its follow-up" test "$(sessions chain)" -eq 2
+check chain "the follow-up is spooled as follow" grep -q '"origin":"follow"' <(spooled chain)
+check chain "the late background speech is not spooled" test -z "$(spooled chain | grep -i picking)"
+
+# 8. a long request in two phrases with a short pause is one session, origin wake
+{ silence 1; cat "$work/long1.raw"; silence 1; cat "$work/long2.raw"; silence 4; } >"$work/long.in"
+listen_to long
+check long "one session for both phrases" test "$(sessions long)" -eq 1
+check long "the session origin is wake" grep -q '"origin":"wake"' <(spooled long)
+check long "the session holds the last phrase" grep -qi "budget" <(spooled long)
+
+# 9. the same request when the second phrase starts after the follow window has ended: the
+# wake session is still open (DISPATCH_S not yet over), so the phrase still joins it. FOLLOW_S
+# 0.5 s and DISPATCH_S 4 s make the order certain: the first phrase ends, 3 s of silence
+# follow (the second phrase starts about 2.4 s after the first ended, 1.9 s after the window
+# ended, 1.6 s before the dispatch), then 6 s of silence let the session leave.
+{ silence 1; cat "$work/long1.raw"; silence 3; cat "$work/long2.raw"; silence 6; } >"$work/late.in"
+listen_to late FOLLOW_S=0.5 DISPATCH_S=4.0
+check late "one session for both phrases" test "$(sessions late)" -eq 1
+check late "the session origin is wake" grep -q '"origin":"wake"' <(spooled late)
+check late "the session holds the last phrase" grep -qi "budget" <(spooled late)
 
 if [ "$fails" -eq 0 ]; then
   echo "smoke test passed"

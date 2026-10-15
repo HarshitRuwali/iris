@@ -33,6 +33,31 @@ for f in README.md deploy/README.md docs/*.md; do
   done || fail=1
 done
 
+# The voice-loop doc names every environment variable the listener and the relay document
+# in their own source, and the runbook path that deploy/voice/install.sh writes. The install
+# step is checked by what `install.sh --dry-run` would run (it needs no cargo or systemctl),
+# not by a grep that its usage text alone would satisfy.
+voice_doc=docs/voice-loop.md
+# shellcheck disable=SC2016  # the backticks are the search pattern, not expansion
+listen_vars="$(grep -oE '^//! \| `[A-Z_]+`' crates/iris-listen/src/main.rs | grep -oE '[A-Z_]+')"
+relay_vars="$(sed -n '/^Environment variables/,/^Secrets/p' python/voice-relay/iris_voice_relay.py | grep -oE '^  [A-Z][A-Z_]+' | tr -d ' ')"
+for v in $listen_vars $relay_vars; do
+  grep -qF "\`$v\`" "$voice_doc" || { echo "MISSING from $voice_doc: $v"; fail=1; }
+done
+[ -n "$listen_vars" ] && [ -n "$relay_vars" ] || { echo "voice-loop check found no environment variables to compare"; fail=1; }
+grep -qF '.hermes/docs/voice-loop.md' "$voice_doc" || { echo "MISSING runbook path .hermes/docs/voice-loop.md in $voice_doc"; fail=1; }
+install_home="$(mktemp -d)"
+install_plan="$(HOME="$install_home" bash deploy/voice/install.sh --dry-run 2>&1)" || { echo "deploy/voice/install.sh --dry-run failed"; fail=1; }
+runbook_target="$install_home/.hermes/docs/voice-loop.md"
+rm -rf "$install_home"
+# The plan must copy docs/voice-loop.md, and the file it writes (or the mv that follows it)
+# must end up at ~/.hermes/docs/voice-loop.md.
+printf '%s\n' "$install_plan" | awk -v target="$runbook_target" '
+  /^\+ install / && index($0, " docs/voice-loop.md ") { dest = $NF }
+  /^\+ mv / { moved[$(NF - 1)] = $NF }
+  END { exit !(dest != "" && (dest == target || moved[dest] == target)) }
+' || { echo "deploy/voice/install.sh does not install docs/voice-loop.md to ~/.hermes/docs/voice-loop.md"; fail=1; }
+
 # Images: one Containerfile, compose service and CI matrix entry per runtime component.
 compose=deploy/compose.yaml
 ci=.github/workflows/ci.yml

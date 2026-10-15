@@ -1,6 +1,6 @@
 //! iris-listen: the voice edge of the desk assistant. Reads the microphone stream,
-//! transcribes each utterance, wakes on "Iris" and writes finished voice sessions to a
-//! spool directory for `iris-voice-relay`.
+//! transcribes each utterance, wakes on "Iris" (or "Jarvis") and writes finished voice
+//! sessions to a spool directory for `iris-voice-relay`.
 //!
 //! Usage:
 //! `pw-record --raw --rate 16000 --channels 1 --format s16 - | iris-listen <kws-dir> <keywords.txt> <parakeet-dir>`
@@ -11,51 +11,76 @@
 //! always built and fed every chunk that does not start a loud capture; a keyword hit
 //! starts a capture tagged `HEARD`. With `WAKE_TEXT` (the production setting, which
 //! implies `LISTEN_ALL`) a chunk louder than the noise floor + 15 dB starts a capture
-//! instead and is not fed to the spotter. Either way the capture is transcribed and the
-//! transcript decides: a wake phrase opens a session, anything else is dropped.
+//! instead and is not fed to the spotter. Either way the capture is transcribed; without
+//! `WAKE_TEXT` that only logs the transcript (a debug mode), with it the transcript decides:
+//! a wake phrase opens a session; speech without one is a follow-up when it comes inside
+//! the window a wake (or the relay's `.arm`) opened, or is the next phrase of a wake or
+//! follow session that has not been written out yet; a short media command with no wake
+//! phrase and no such session ("stop the song") is spooled alone as `heard`; anything else
+//! is dropped.
 //!
 //! Environment variables (all optional; "set" means present with any value):
 //!
 //! | Variable | Default | Meaning |
 //! |---|---|---|
-//! | `WAKE_TEXT` | unset | Wake on the transcript instead of the keyword spotter. Utterances without a wake phrase are dropped. Implies `LISTEN_ALL`. |
+//! | `WAKE_TEXT` | unset | Wake on the transcript instead of the keyword spotter. An utterance without a wake phrase is dropped, unless it is a follow-up (inside an open window, or the next phrase of a wake or follow session still open) or a lone media command (`heard`, below). Implies `LISTEN_ALL`. |
 //! | `LISTEN_ALL` | unset | Debug: also transcribe any loud sound, no wake word needed. |
 //! | `LEVELS` | unset | Print a per-second sound level line when it is above the noise floor. |
 //! | `LISTEN_DEBUG` | unset | Print partial barge-in transcripts and spotter timestamps. |
 //! | `WAKE_DEBUG` | unset | Also print the transcript of utterances without a wake phrase. |
 //! | `EMPTY_DIR` | unset | Debug: keep utterances that transcribed to nothing in this directory. |
-//! | `SAVE_DIR` | unset | Keep audio and transcript of every utterance that woke Iris (and the command after a bare wake) for training a wake-word model. Utterances without a wake phrase are never saved. |
-//! | `SPOOL_DIR` | unset | Write each finished session here as `<ms>.wav` then `<ms>.json` (`text`, `audio`, `origin`); also holds the `.arm`, `.speaking` and `.barge` control files. |
+//! | `SAVE_DIR` | unset | Keep audio and transcript of every utterance that woke Iris and of the follow-ups in his own wake or follow conversation (the command after a bare wake, the rest of a long request), for training a wake-word model. Speech heard only in the relay's answer window, lone media commands (`heard`) and everything dropped are never saved. |
+//! | `SPOOL_DIR` | unset | Write each finished session here as `<ms>.wav` then `<ms>.json` (`text`, `audio`, `origin`: `wake`, `follow`, `armed` or `heard`); also holds the `.arm`, `.speaking` and `.barge` control files. |
 //! | `ACK_WAV` | unset | A short clip, or a directory of clips, played after a bare wake phrase. Needs `ACK_SINK` too. |
 //! | `ACK_SINK` | unset | PipeWire sink the acknowledgement clip is played on. |
 //! | `ACK_DEAF_S` | `0.4` | Seconds the mic ignores sound after the acknowledgement clip ends. |
-//! | `ARM_S` | `15.0` | Answer window in seconds after the relay touches `.arm`, in which speech needs no wake word. |
-//! | `DISPATCH_S` | `1.5` | Seconds after the end of a session's last utterance at which it is written to the spool, never while he is still talking. |
-//! | `FOLLOW_S` | `8.0` | Seconds after a command in which speech needs no wake word; speech in that window after a dispatch starts a new session. |
+//! | `ARM_S` | `15.0` | Answer window in seconds after the relay touches `.arm`, in which speech needs no wake word. A short media command in it is still spooled alone as `heard`. If his own wake or follow window is already open, `.arm` only lengthens it (to this many seconds from the touch, if later) and it stays a follow window, so his follow-up keeps its `follow` origin. |
+//! | `DISPATCH_S` | `1.5` | Seconds after the end of a session's last utterance at which it is written to the spool, never while he is still talking. Until then, speech without a wake phrase joins a wake or follow session even after its window has ended (see `SESSION_MAX_S`). |
+//! | `FOLLOW_S` | `8.0` | Seconds after a wake phrase (bare or with a command) in which speech needs no wake word; speech in that window after a dispatch starts a new session. Only a wake phrase or `.arm` opens or extends the window; a follow-up does not, so background speech cannot keep it open. Nothing is a follow-up before the first wake or arm. |
+//! | `SESSION_MAX_S` | `30.0` | Most seconds of audio a wake or follow session may hold and still take more speech without a wake phrase after its window has ended, so the end of a long request is not cut off while the session waits for `DISPATCH_S`. A session that holds this much stops joining (further speech is routed as if no session were open) and is written out as usual; a session opened only by the answer window never joins this way. `0` turns it off. |
+//! | `HEARD_MAX_WORDS` | `6` | Most words in a lone media command that needs no wake word (see `heard` below). |
+//! | `HEARD_MAX_S` | `4.0` | Longest audio in seconds of such a media command. |
 //! | `VAD_MODEL` | unset | Path to `silero_vad.onnx`. When set, the Silero VAD decides whether he is still speaking; otherwise a dB threshold above the noise floor does. |
 //! | `END_SILENCE_S` | `0.6` with `VAD_MODEL`, else `0.8` | Seconds without speech that end an utterance. |
 //! | `MAX_UTTERANCE_S` | `20.0` | Longest single utterance in seconds. |
 //! | `KWS_THRESHOLD` | `0.25` (sherpa-onnx) | Keyword spotter trigger threshold. |
 //! | `KWS_SCORE` | `1.0` (sherpa-onnx) | Keyword spotter boosting score. |
 //!
-//! Event lines on stdout (all but the first three start with `t=<seconds>`):
-//! `READY` (once, with the spotter settings), `LISTENING` (after each capture), `EOF`,
-//! `WAKE` (a wake phrase, with or without a command, or a spotter keyword hit),
-//! `COMMAND` (speech inside an open session), `SESSION` (a session written to the spool,
-//! ending ` origin=wake|follow|armed`, or `SESSION empty (wake only)`), `ARMED` (the relay opened the answer window),
-//! `BARGE-IN`, `NOTHING after wake`, `ignored` (no wake phrase, or with `VAD_MODEL` no speech
-//! in the capture, which is not even transcribed), `HEARD` and `SPEECH`
-//! (an utterance when `WAKE_TEXT` is unset), `sound` (`LEVELS`), `dbg` (`LISTEN_DEBUG`),
-//! `VAD` (once at start when `VAD_MODEL` loaded).
+//! Event lines on stdout (all start with `t=<seconds>` except `READY`, `VAD`, `LISTENING`,
+//! `EOF` and `dbg`): `READY` (once, with the spotter settings), `LISTENING` (after each
+//! capture), `EOF`, `WAKE` (a wake phrase, with or without a command, or a spotter keyword
+//! hit), `COMMAND` (speech without a wake phrase that joined or opened a session), `SESSION`
+//! (a session written to the spool, ending ` origin=wake|follow|armed`, or `SESSION empty
+//! (wake only)` for a bare wake or an answer window nobody spoke in), `ARMED` (the relay
+//! touched `.arm`; `ARMED (answer without wake word)` when that opened the answer window,
+//! `ARMED (follow window kept ...)` when his own wake or follow window was open and only got
+//! longer), `BARGE-IN`, `NOTHING after wake`, `ignored` (no wake phrase, no window or session
+//! for it, and not a media command; or with `VAD_MODEL` no speech in the capture, which is not
+//! even transcribed), `sound` (`LEVELS`), `dbg` (`LISTEN_DEBUG`), `VAD` (once at start when
+//! `VAD_MODEL` loaded).
+//! `HEARD` has two shapes. With `WAKE_TEXT` it is a lone media command with no wake phrase,
+//! written to the spool at once as its own session and logged like a `SESSION` line, ending
+//! ` origin=heard`; it plays no ack and does not touch any window. With `WAKE_TEXT` unset,
+//! `HEARD` and `SPEECH` are the utterances (after a keyword hit and after a loud sound).
+//!
+//! A lone media command (`heard`): an utterance with no wake phrase, outside any wake or
+//! follow window and with no wake or follow session open (or inside only the relay's answer
+//! window), of at most `HEARD_MAX_WORDS` words and `HEARD_MAX_S` seconds that holds one of
+//! `song songs music track spotify player playback volume louder quieter softer`. Inside a
+//! wake or follow window, or while a wake or follow session is open, the same words are an
+//! ordinary follow-up.
 //!
 //! Control files in `SPOOL_DIR`: the relay creates `.arm` to open the answer window (this
 //! program deletes it), keeps `.speaking` while Iris talks, and this program creates
-//! `.barge` when real words are heard during that time so the relay stops talking.
+//! `.barge` when her name (`iris`, `jarvis`) or a stop word (`stop wait quiet enough cancel
+//! pause`) is heard during that time so the relay stops talking. Other speech, including the
+//! looser wake sound-alikes and a TV, does not interrupt her.
 
 use anyhow::{anyhow, bail, Result};
 use iris_listen::{
-    db, has_real_words, now_ms, pick_ack, quiet_chunks, session_due, session_origin, skip_decode,
-    spool_body, wake_command, wav_bytes, Endpoint, Origin, SR,
+    barge_words, db, now_ms, pick_ack, quiet_chunks, route_utterance, session_due, session_origin,
+    skip_decode, spool_body, wav_bytes, Endpoint, OpenSession, Origin, Route, RouteLimits, Window,
+    SR,
 };
 use sherpa_onnx::{
     KeywordSpotter, KeywordSpotterConfig, OfflineRecognizer, OfflineRecognizerConfig,
@@ -91,14 +116,17 @@ struct Config {
     arm_s: f64,
     follow_s: f64,
     dispatch_s: f64,
+    /// How speech without a wake phrase is routed: the `heard` limits and `SESSION_MAX_S`.
+    limits: RouteLimits,
     vad_model: Option<String>,
     /// Quiet chunks that end an utterance.
     end_quiet: usize,
     max_s: f32,
 }
 
-/// The commands and audio of the session that is open (from a wake until `DISPATCH_S`
-/// after its last utterance, held back while he is still talking).
+/// The commands and audio of the session that is open: opened by a wake phrase, by speech
+/// in a follow or answer window, or by the relay's `.arm`, and written out `DISPATCH_S` after
+/// its last utterance (held back while he is still talking).
 #[derive(Default)]
 struct Session {
     texts: Vec<String>,
@@ -122,6 +150,15 @@ impl Session {
     /// True once the session holds a command (a bare wake or an answer window does not).
     fn has_text(&self) -> bool {
         self.texts.iter().any(|t| !t.trim().is_empty())
+    }
+
+    /// What the router needs to know about this session.
+    fn view(&self) -> OpenSession {
+        OpenSession {
+            woke: self.woke,
+            opened_in_follow: self.opened_in_follow,
+            audio_s: self.audio.len() as f64 / SR as f64,
+        }
     }
 }
 
@@ -183,6 +220,11 @@ fn load_config() -> Result<Config> {
         arm_s: env_num("ARM_S", 15.0),
         follow_s: env_num("FOLLOW_S", 8.0),
         dispatch_s: env_num("DISPATCH_S", 1.5),
+        limits: RouteLimits {
+            heard_max_words: env_num("HEARD_MAX_WORDS", 6),
+            heard_max_s: env_num("HEARD_MAX_S", 4.0),
+            session_max_s: env_num("SESSION_MAX_S", 30.0),
+        },
         end_quiet: quiet_chunks(end_silence),
         vad_model,
         max_s: env_num("MAX_UTTERANCE_S", 20.0),
@@ -278,9 +320,10 @@ fn rms_of(s: &[f32]) -> f32 {
     (s.iter().map(|x| x * x).sum::<f32>() / s.len() as f32).sqrt()
 }
 
-/// SAVE_DIR: keep the audio and transcript of every utterance that woke Iris (and the
-/// command after a bare wake phrase), for training a wake-word model on his voice later.
-/// Utterances without a wake phrase are never saved.
+/// SAVE_DIR: keep the audio and transcript of every utterance that woke Iris and of the
+/// follow-ups in his own wake or follow conversation (the command after a bare wake phrase,
+/// the rest of a long request), for training a wake-word model on his voice later. Speech
+/// heard only in the relay's answer window and lone media commands are never saved.
 fn save_sample(dir: &str, kind: &str, text: &str, audio: &[f32]) {
     let name = format!("{}-{kind}.wav", now_ms());
     if std::fs::write(format!("{dir}/{name}"), wav_bytes(audio)).is_err() {
@@ -301,9 +344,16 @@ fn save_sample(dir: &str, kind: &str, text: &str, audio: &[f32]) {
 /// SPOOL_DIR: when a session is dispatched (DISPATCH_S after its last command), write
 /// `<ms>.wav` and then `<ms>.json` (`{"text": ..., "audio": ..., "origin": ...}`) for
 /// iris-voice-relay. The .json is written last, via rename, so the relay never sees a
-/// half-written session.
+/// half-written session. A lone `heard` command can be written in the same millisecond as a
+/// session, so the name is bumped until neither file exists.
 fn write_spool(dir: &str, text: &str, audio: &[f32], origin: Origin) {
-    let ts = now_ms();
+    let mut ts = now_ms();
+    while ["wav", "json"]
+        .iter()
+        .any(|ext| Path::new(&format!("{dir}/{ts}.{ext}")).exists())
+    {
+        ts += 1;
+    }
     let _ = std::fs::write(format!("{dir}/{ts}.wav"), wav_bytes(audio));
     let tmp = format!("{dir}/.{ts}.json.tmp");
     let body = spool_body(text, &format!("{ts}.wav"), origin);
@@ -348,9 +398,9 @@ struct Listener {
     /// Samples fed to the current spotter stream.
     fed: usize,
     session: Option<Session>,
-    armed_until: f64,
-    /// The open window was opened by the relay's `.arm`, not by a wake or follow session.
-    window_armed: bool,
+    /// Where speech needs no wake word: opened by a wake phrase or the relay's `.arm` (which
+    /// only lengthens a wake or follow window that is already open).
+    window: Window,
     deaf_until: f64,
     /// Partial decodes done for this utterance (at 1.2 s and 2.4 s).
     barge_checks: u8,
@@ -380,8 +430,7 @@ impl Listener {
             ring: VecDeque::with_capacity(RING_S * SR as usize),
             fed: 0,
             session: None,
-            armed_until: 0.0,
-            window_armed: false,
+            window: Window::closed(),
             deaf_until: 0.0,
             barge_checks: 0,
             tag: "HEARD",
@@ -488,8 +537,9 @@ impl Listener {
         v.detected()
     }
 
-    /// Barge-in: while Iris speaks (the relay keeps `.speaking`), once an utterance has a
-    /// second of real words (not filler), touch `.barge` so the relay stops talking.
+    /// Barge-in: while Iris speaks (the relay keeps `.speaking`), once a partial transcript
+    /// of the utterance holds her name (Iris or Jarvis) or a stop word, touch `.barge` so the
+    /// relay stops talking. Other speech (a TV) does not interrupt her.
     fn try_barge_in(&mut self, secs: f32) {
         if self.barge_checks >= 2 || secs < 1.2 * (self.barge_checks + 1) as f32 {
             return;
@@ -508,14 +558,15 @@ impl Listener {
         if self.cfg.debug {
             log_event(&format!("dbg partial={partial:?}"));
         }
-        if has_real_words(&partial) {
+        if barge_words(&partial) {
             self.barge_checks = 2;
             let _ = std::fs::write(bf, b"");
             log_event(&format!("t={:.1} BARGE-IN", self.now_s()));
         }
     }
 
-    /// Close the capture: transcribe it, then restart the spotter stream.
+    /// Close the capture: transcribe it (unless it held no speech), then restart the spotter
+    /// stream.
     fn finish_capture(&mut self, secs: f32) {
         let Some(c) = self.capture.take() else {
             return;
@@ -551,17 +602,28 @@ impl Listener {
             return;
         }
         let dec = format!("audio_s={secs:.1} decode_s={decode_s:.2}");
-        let follow_up = now - secs as f64 <= self.armed_until && !text.trim().is_empty();
-        match wake_command(&text) {
-            Some(cmd) if !cmd.is_empty() => self.on_wake_command(&text, c, now, &dec, cmd),
-            Some(_) => self.on_bare_wake(&text, c, now, &dec),
-            None if follow_up => self.on_follow_up(&text, c, now, &dec),
-            None => self.on_ignored(&text, c, now, &dec),
+        let route = route_utterance(
+            &text,
+            secs as f64,
+            now - secs as f64,
+            &self.window,
+            self.session.as_ref().map(Session::view),
+            &self.cfg.limits,
+        );
+        // the only place a wake phrase opens or extends the follow window
+        self.window.after(&route, now, self.cfg.follow_s);
+        match route {
+            Route::WakeCommand(cmd) => self.on_wake_command(&text, c, now, &dec, cmd),
+            Route::BareWake => self.on_bare_wake(&text, c, now, &dec),
+            Route::FollowUp => self.on_follow_up(&text, c, now, &dec),
+            Route::Heard => self.on_heard(&text, c, now),
+            Route::Ignored => self.on_ignored(&text, c, now, &dec),
         }
     }
 
-    /// Keep a wake utterance for training when SAVE_DIR is set.
-    fn save_wake(&self, kind: &str, text: &str, c: &[f32]) {
+    /// Keep an utterance of his own wake or follow conversation for training when SAVE_DIR
+    /// is set. `kind` is `wake` for the wake phrase's utterance and `command` for a follow-up.
+    fn save_conversation(&self, kind: &str, text: &str, c: &[f32]) {
         if let Some(d) = &self.cfg.save_dir {
             save_sample(d, kind, text.trim(), c);
         }
@@ -585,18 +647,14 @@ impl Listener {
 
     /// A wake phrase followed by a command in the same utterance.
     fn on_wake_command(&mut self, text: &str, c: &[f32], now: f64, dec: &str, cmd: String) {
-        self.save_wake("wake", text, c);
-        self.armed_until = now + self.cfg.follow_s;
-        self.window_armed = false;
+        self.save_conversation("wake", text, c);
         self.wake_session().push(cmd.clone(), c, now);
         log_event(&format!("t={now:.1} WAKE {dec} command={cmd:?}"));
     }
 
     /// A wake phrase alone: acknowledge and wait for the command.
     fn on_bare_wake(&mut self, text: &str, c: &[f32], now: f64, dec: &str) {
-        self.save_wake("wake", text, c);
-        self.armed_until = now + self.cfg.follow_s;
-        self.window_armed = false;
+        self.save_conversation("wake", text, c);
         self.wake_session().audio.extend_from_slice(c);
         self.play_ack(now);
         log_event(&format!("t={now:.1} WAKE {dec} (waiting for command)"));
@@ -621,21 +679,44 @@ impl Listener {
         self.deaf_until = now + ack_len + self.cfg.ack_deaf;
     }
 
-    /// Speech without a wake phrase, inside the follow-up window of an open session.
+    /// Speech without a wake phrase: inside the window a wake or the relay opened, or the
+    /// next phrase of a wake or follow session still open. It joins the open session (or
+    /// starts one) but leaves the window as it is. It is saved for training only when the
+    /// session is his own wake or follow conversation; speech in an answer window that no
+    /// wake or follow session backs may be the TV and is never kept.
     fn on_follow_up(&mut self, text: &str, c: &[f32], now: f64, dec: &str) {
-        self.save_wake("command", text, c);
-        self.armed_until = now + self.cfg.follow_s;
         // the window keeps its kind: a follow-up to an armed session is still armed-only
-        let in_follow = !self.window_armed;
-        self.open_session(in_follow)
-            .push(text.trim().to_string(), c, now);
+        let in_follow = !self.window.armed();
+        let ss = self.open_session(in_follow);
+        ss.push(text.trim().to_string(), c, now);
+        let conversation = ss.view().is_conversation();
+        if conversation {
+            self.save_conversation("command", text, c);
+        }
         log_event(&format!(
             "t={now:.1} COMMAND {dec} command={:?}",
             text.trim()
         ));
     }
 
-    /// Speech without a wake phrase and outside any window: dropped.
+    /// A short media command with no wake phrase ("stop the song"), outside any wake or
+    /// follow window and with no wake or follow session open: spooled at once as its own
+    /// session. It never joins the open session, plays no ack, is not saved for training and
+    /// does not touch the window.
+    fn on_heard(&self, text: &str, c: &[f32], now: f64) {
+        let text = text.trim();
+        if let Some(d) = &self.cfg.spool_dir {
+            write_spool(d, text, c, Origin::Heard);
+        }
+        log_event(&format!(
+            "t={now:.1} HEARD audio_s={:.1} text={text:?} origin={}",
+            c.len() as f32 / SR as f32,
+            Origin::Heard.as_str()
+        ));
+    }
+
+    /// Speech without a wake phrase that is in no window, joins no session and is not a
+    /// media command: dropped.
     fn on_ignored(&self, text: &str, c: &[f32], now: f64, dec: &str) {
         // EMPTY_DIR (debug only): keep utterances that transcribed to nothing
         if text.trim().is_empty() {
@@ -651,28 +732,35 @@ impl Listener {
         }
     }
 
-    /// The relay touches `.arm` when it asks a yes/no question or is busy: take the next
-    /// utterance without the wake word. Polled twice a second.
+    /// The relay touches `.arm` when it puts a yes/no question to him: take the next
+    /// utterance without the wake word. Polled twice a second. When his own wake or follow
+    /// window is open it only gets longer and stays a follow window (no answer window and no
+    /// armed session), so what he says in it is not taken for background speech.
     fn poll_arm_file(&mut self) {
         let Some(a) = &self.cfg.arm_file else {
             return;
         };
         if self.audio_n % (SR as usize / 2) < CHUNK && std::fs::remove_file(a).is_ok() {
-            self.armed_until = self.now_s() + self.cfg.arm_s;
-            self.window_armed = true;
-            self.open_session(false);
-            log_event(&format!(
-                "t={:.1} ARMED (answer without wake word)",
-                self.now_s()
-            ));
+            let now = self.now_s();
+            self.window.arm(now, self.cfg.arm_s);
+            if self.window.armed() {
+                self.open_session(false);
+                log_event(&format!("t={now:.1} ARMED (answer without wake word)"));
+            } else {
+                log_event(&format!(
+                    "t={now:.1} ARMED (follow window kept, now ends t={:.1})",
+                    self.window.end()
+                ));
+            }
         }
     }
 
     /// Spool the open session DISPATCH_S after its last utterance, so a command goes out
     /// at once, but never while a capture that has heard speech is open: he is still talking
-    /// and the utterance joins the session. Speech inside the FOLLOW_S window after the
-    /// dispatch starts a new session. A session with no command (a bare wake or an answer
-    /// window) closes when that window ends.
+    /// and the utterance joins the session. Until the dispatch, speech without a wake phrase
+    /// joins a wake or follow session even after its window ended (SESSION_MAX_S bounds
+    /// that); speech inside the FOLLOW_S window after the dispatch starts a new session. A
+    /// session with no command (a bare wake or an answer window) closes when that window ends.
     fn close_idle_session(&mut self) {
         let now = self.now_s();
         let talking = self.capture.is_some() && self.end.heard();
@@ -681,7 +769,7 @@ impl Listener {
                 ss.has_text(),
                 now,
                 ss.last_end,
-                self.armed_until,
+                self.window.end(),
                 self.cfg.dispatch_s,
                 talking,
             )

@@ -29,7 +29,7 @@ STARTED = []  # request ids the stub watcher was created for
 class StubWatcher:
     """Stands in for the watcher of a request started from the waiting queue."""
 
-    def __init__(self, relay, rid, session, test, seq, arms=True):
+    def __init__(self, relay, rid, session, test, seq):
         STARTED.append(rid)
 
     def run(self):
@@ -63,7 +63,7 @@ def relay_with_run(waiting):
     m.RunWatcher = StubWatcher
     r = m.Relay()
     r.runs["r1"] = {"session": "s1", "text": "first", "seq": 1, "started": time.time()}
-    r.waiting.extend(waiting)
+    r.waiting.extend(m.Utterance(text) for text in waiting)
     return r
 
 

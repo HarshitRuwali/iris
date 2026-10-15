@@ -148,7 +148,7 @@ def test_bare_play_needs_a_wake_phrase():
             intents.match("Play.") if origin is None else intents.match("Play.", origin)
         )
         check(want is not None and want.name == "play_music", f"Play. for {origin}")
-    for origin in ("follow", "armed"):
+    for origin in ("follow", "armed", "heard"):
         check(
             intents.match("Play.", origin) is None, f"bare Play. matched for {origin}"
         )
@@ -185,7 +185,7 @@ class FakePlayerctl:
 
     def __init__(
         self,
-        players=("spotifyd.instance42",),
+        players=("spotify",),
         title="Song",
         volume="0.5",
         status="Playing",
@@ -269,11 +269,9 @@ def new_relay(fake):
         r.threads[-1].start(),
     )
     r.started = []
-    r.arms = []  # the arms= of each started run, in order
 
-    def start_run(text, session=None, test=False, arms=True):
-        r.started.append((text, test))
-        r.arms.append(arms)
+    def start_run(req, session=None, test=False):
+        r.started.append((req.text, test))
 
     r.start_run = start_run
     return r
@@ -286,7 +284,7 @@ def say_to(r, text, test=False, origin="wake"):
 
 
 def queued(r):
-    return [text for _, text in r.voice._q]
+    return [item[1] for item in r.voice._q]
 
 
 def test_local_reply_skips_hermes():
@@ -295,14 +293,15 @@ def test_local_reply_skips_hermes():
     say_to(r, "Iris, pause the music.")
     check(r.started == [], f"matched intent started a run: {r.started}")
     check(
-        ["playerctl", "-p", "spotifyd.instance42", "pause"] in fake.cmds,
+        ["playerctl", "-p", "spotify", "pause"] in fake.cmds,
         f"cmds {fake.cmds}",
     )
-    check(r.voice._q == [(0, "Paused.")], f"spoken {r.voice._q}")
+    check(queued(r) == ["Paused."], f"spoken {r.voice._q}")
     posts = [r.voice._posts.get_nowait()[0] for _ in range(2)]
     check(posts == ["You: Iris, pause the music.", "Iris: Paused."], f"posts {posts}")
     check(
-        [h["content"] for h in r.history] == ["Iris, pause the music.", "Paused."],
+        [h["content"] for h in r.recent_history()]
+        == ["Iris, pause the music.", "Paused."],
         f"history {r.history}",
     )
 
@@ -321,9 +320,11 @@ def test_local_reply_not_held_behind_a_run():
     r = new_relay(FakePlayerctl())
     r.runs["r1"] = {"session": "s", "text": "slow", "seq": 1, "started": time.time()}
     r.voice.say("hermes reply", 2)
-    r.local.finish("pause", "Paused.")  # the real path: Local.finish picks the seq
+    # the real path: Local.finish picks the seq
+    r.local.finish(m.Utterance("pause"), "Paused.")
+    item = r.voice._next_item()
     check(
-        r.voice._next_item() == (0, "Paused."),
+        item is not None and item[:2] == (0, "Paused."),
         "local reply was held behind a running request",
     )
 
@@ -342,12 +343,8 @@ def test_play_declines_to_hermes():
     fake = FakePlayerctl()
     r = new_relay(fake)
     say_to(r, "play some music")
-    check(
-        r.started == [] and r.voice._q == [(0, "Playing.")], f"{r.started} {r.voice._q}"
-    )
-    check(
-        ["playerctl", "-p", "spotifyd.instance42", "play"] in fake.cmds, f"{fake.cmds}"
-    )
+    check(r.started == [] and queued(r) == ["Playing."], f"{r.started} {r.voice._q}")
+    check(["playerctl", "-p", "spotify", "play"] in fake.cmds, f"{fake.cmds}")
 
 
 def test_generic_play_only_on_spotify():
@@ -367,14 +364,9 @@ def test_generic_play_only_on_spotify():
 
 
 def test_player_choice():
-    fake = FakePlayerctl(players=("firefox.instance1", "spotify", "spotifyd.i9"))
-    _, chosen = m.PlayerctlPlayer(new_relay(fake).local.run_cmd).players()
-    check(chosen == "spotifyd.i9", f"spotifyd not preferred: {chosen}")
     fake = FakePlayerctl(players=("firefox.instance1", "spotify"))
-    check(
-        m.PlayerctlPlayer(new_relay(fake).local.run_cmd).players()[1] == "spotify",
-        "spotify not preferred",
-    )
+    _, chosen = m.PlayerctlPlayer(new_relay(fake).local.run_cmd).players()
+    check(chosen == "spotify", f"spotify not preferred: {chosen}")
     fake = FakePlayerctl(players=("firefox.instance1",))
     check(
         m.PlayerctlPlayer(new_relay(fake).local.run_cmd).players()[1] is None,
@@ -573,7 +565,9 @@ def test_yes_no_has_priority():
     r = new_relay(fake)
     answers = []
     r.answer_approval = lambda rid, choice: answers.append((rid, choice))
-    r.yesno = m.new_question("approval", "r7", "s7")
+    q = m.new_question("approval", "r7", "s7", "Restart it? Yes or no?")
+    r.add_question(q)
+    q["spoken_at"] = time.time() - 1  # its prompt has been said
     say_to(r, "stop")  # "stop" answers the open question as no, it does not stop speech
     check(answers == [("r7", "deny")], f"{answers}")
     check(
@@ -589,7 +583,7 @@ def test_stop_speech():
     say_to(r, "shut up")
     check(m.BARGE.exists(), "stop while speaking did not raise the barge flag")
     check(r.voice._q == [] and r.voice._posts.qsize() == 2, "stop should say nothing")
-    check(r.history[-1]["content"] == "(stopped talking)", f"{r.history}")
+    check(r.history[-1][2] == "(stopped talking)", f"{r.history}")
 
 
 def test_replies():
@@ -607,8 +601,7 @@ def test_replies():
     check(local.do_date(None) == "It's Wednesday, October 14.", local.do_date(None))
     check(local.do_set_volume(intents.match("volume 40")) == "Volume set to 40.", "set")
     check(
-        ["playerctl", "-p", "spotifyd.instance42", "volume", "0.40"]
-        in local.runner.cmds,
+        ["playerctl", "-p", "spotify", "volume", "0.40"] in local.runner.cmds,
         "set cmd",
     )
     local.do_mute(None)
@@ -629,32 +622,43 @@ def test_volume_step_announces_the_target():
         reads = [c for c in local.runner.cmds if c[-1] == "volume"]
         check(len(reads) == 2, f"volume re-read after the step: {local.runner.cmds}")
         check(
-            ["playerctl", "-p", "spotifyd.instance42", "volume", "0.1+"]
-            in local.runner.cmds,
+            ["playerctl", "-p", "spotify", "volume", "0.1+"] in local.runner.cmds,
             "step command",
         )
     local = new_relay(FakePlayerctl(volume="loud")).local
     check(local.do_volume_up(None) == "Done.", "unreadable volume")
 
 
-ARMED_LOCAL = [  # side-effect-free: still answered locally for an armed session
-    "What time is it?",
-    "What's the date?",
-    "What's playing?",
-]
-ARMED_TO_HERMES = [  # everything with a side effect or a reply of its own
-    "pause the music",
-    "stop the music",
+HEARD_RUNS = [  # a media command with a media word: runs for heard and armed
+    "stop the song",
     "next song",
-    "go back a song",
-    "resume",
-    "play some music",
-    "volume up",
+    "previous track",
+    "louder",
+    "volume down",
     "volume 40",
+    "pause the music",
+    "resume the music",
+    "mute the music",
+    "unmute the music",
+    "what song is this",
+]
+HEARD_DROPPED = [  # no media word, or an intent heard sessions never run
+    "pause",
+    "next",
     "mute",
     "unmute",
+    "resume",
+    "turn it up",
+    "what is playing",
+    "stop",
+    "stop playing",
+    "play",
+    "play some music",
     "thanks",
     "good night",
+    "what time is it",
+    "what is the date",
+    "She was supposed to talk about the box",
 ]
 
 
@@ -663,64 +667,89 @@ def armed_relay():
     return new_relay(fake), fake
 
 
-def test_armed_runs_only_read_only_intents():
-    for text in ARMED_TO_HERMES:
-        r, fake = armed_relay()
-        say_to(r, text, origin="armed")
-        check(
-            r.started == [(text, False)],
-            f"armed {text!r} not sent to Hermes: {r.started}",
-        )
-        check(fake.cmds == [] and r.voice._q == [], f"armed {text!r} ran locally")
-        r, fake = armed_relay()  # the same phrase from a wake session stays local
-        say_to(r, text, origin="wake")
-        check(r.started == [], f"wake {text!r} should be local: {r.started}")
-    for text in ARMED_LOCAL:
-        r = new_relay(FakePlayerctl(title="Spotify Song"))
-        say_to(r, text, origin="armed")
-        check(r.started == [], f"armed {text!r} should stay local: {r.started}")
-        check(len(r.voice._q) == 1, f"armed {text!r} not answered: {r.voice._q}")
+def test_heard_command_rule():
+    for text in HEARD_RUNS:
+        check(intents.heard_command(text) is not None, f"{text!r} should run")
+    for text in HEARD_DROPPED:
+        check(intents.heard_command(text) is None, f"{text!r} must be dropped")
+    for name in ("time", "date", "play_music", "thanks", "goodbye", "stop_speech"):
+        intent = intents.Intent(name, name, {}, "music")
+        check(not intents.allowed(intent, "heard"), f"{name} allowed for heard")
+        check(not intents.allowed(intent, "armed"), f"{name} allowed for armed")
+        check(intents.allowed(intent, "wake"), f"{name} not allowed for wake")
+    check(
+        intents.allowed(intents.Intent("pause", "pause", {}, "pause"), "heard"),
+        "pause not in the heard set",
+    )
+    for name in sorted(intents.HEARD_OK):  # every heard intent is a real row
+        check(any(row[0] == name for row in intents.INTENTS), f"unknown intent {name}")
 
 
-def test_armed_stop_speech_still_works():
-    r, _ = armed_relay()
-    m.SPEAKING.touch()
-    try:
-        say_to(r, "be quiet", origin="armed")
-        check(m.BARGE.exists() and r.started == [], "armed stop did not cut speech")
-    finally:
-        m.SPEAKING.unlink(missing_ok=True)
-        m.BARGE.unlink(missing_ok=True)
+def test_jarvis_is_a_wake_word():
+    for text, want in (
+        ("Jarvis, pause the music", "pause"),
+        ("Hey Jarvis, pause the music.", "pause"),
+        ("Hi Jarvis what time is it", "time"),
+        ("Okay Jarvis, next song", "next"),
+        ("Pause the music, Jarvis", "pause"),
+        ("jarvis can you turn it up", "volume_up"),
+        ("Hey Iris, Jarvis, mute", "mute"),
+    ):
+        got = intents.match(text)
+        check(got is not None and got.name == want, f"{text!r}: want {want}, got {got}")
+    check(intents.match("Jarvis") is None, "a bare name is not a command")
+    check(intents.match("Jarvis, why is the music so loud") is None, "compound")
 
 
 def test_follow_runs_local_commands_but_not_bare_play():
     r, _ = armed_relay()
     say_to(r, "pause the music", origin="follow")
-    check(
-        r.started == [] and r.voice._q == [(0, "Paused.")], f"{r.started} {r.voice._q}"
-    )
+    check(r.started == [] and queued(r) == ["Paused."], f"{r.started} {r.voice._q}")
     say_to(r, "Play.", origin="follow")
     check(r.started == [("Play.", False)], f"bare play on follow: {r.started}")
 
 
 def test_origin_comes_from_the_session_file():
-    check(m.session_origin(None) == "wake", "missing origin is wake")
+    check(m.session_origin(None) == "heard", "missing origin must be the least trusted")
+    check(m.session_origin(None, test=True) == "wake", "test file without origin")
     for o in m.ORIGINS:
         check(m.session_origin(o) == o, f"origin {o}")
-    check(m.session_origin("weird") == "armed", "unknown origin is the most restricted")
+        check(m.session_origin(o, test=True) == o, f"test file, origin {o}")
+    for weird in ("weird", "", "WAKE", 5):
+        check(m.session_origin(weird) == "heard", f"{weird!r}: not the most restricted")
+        check(m.session_origin(weird, test=True) == "heard", f"test {weird!r}")
     r, _ = armed_relay()
     notes = m.NOTES = m.SPOOL.parent / "notes"
     notes.mkdir(exist_ok=True)
-    for i, (extra, text) in enumerate(
-        (({}, "pause"), ({"origin": "wake"}, "mute"), ({"origin": "armed"}, "unmute"))
-    ):
+    sessions = (  # (extra json fields, text)
+        ({}, "what time is it"),  # no origin: heard, which may not ask the time
+        ({"origin": None}, "what time is it"),  # null: the same
+        ({"origin": "wake"}, "mute"),
+        ({"origin": "armed"}, "unmute"),  # no media word: dropped
+        ({"origin": "heard"}, "unmute the music"),
+        ({"origin": "weird"}, "Next"),  # unknown counts as heard: dropped
+    )
+    for i, (extra, text) in enumerate(sessions):
         job = m.SPOOL / f"{i}.json"
         job.write_text(json.dumps({"text": text, "audio": f"{i}.wav", **extra}))
+        (m.SPOOL / f"{i}.wav").write_bytes(b"RIFF")
         r.take_job(job)
         for t in r.threads:
             t.join(5)
-    check(r.started == [("unmute", False)], f"origin lost in take_job: {r.started}")
-    check(queued(r) == ["Paused.", "Muted."], f"{queued(r)}")
+    check(r.started == [], f"a no-wake session reached Hermes: {r.started}")
+    check(
+        queued(r) == ["Muted.", "Unmuted."],
+        f"origin lost in take_job: {queued(r)}",
+    )
+    kept = sorted(f.name for f in notes.iterdir())
+    check(kept == ["2.json", "2.wav", "4.json", "4.wav"], f"{kept}")
+    # a test file written by a person may leave the origin out: that is a wake session
+    job = m.SPOOL / "6.json"
+    job.write_text(
+        json.dumps({"text": "check the alerts", "audio": "6.wav", "test": 1})
+    )
+    r.take_job(job)
+    check(r.started == [("check the alerts", True)], f"test file: {r.started}")
 
 
 def local_replies():
@@ -759,22 +788,6 @@ def clip_phrases():
     return out
 
 
-def test_armed_runs_leave_the_answer_window_closed():
-    """TV dialogue that reached Hermes through the open answer window must not keep the
-    window open while its run works, or each ignored line lets the next one in."""
-    for origin, want in (("armed", False), ("follow", True), ("wake", True)):
-        r = new_relay(FakePlayerctl())
-        say_to(r, "What did Barker say about the box?", origin=origin)
-        check(r.arms == [want], f"{origin} session ran with arms={r.arms}, want {want}")
-    for arms, want in ((False, False), (True, True)):
-        m.ARM.unlink(missing_ok=True)
-        m.RunWatcher(None, "r1", "s1", True, 1, arms=arms).idle()
-        check(
-            m.ARM.exists() == want,
-            f"idle() with arms={arms} touched .arm: {m.ARM.exists()}",
-        )
-
-
 def test_iris_does_not_trigger_herself():
     clips = clip_phrases()
     check(len(clips) > 10, f"clip phrases not found in make-clips.sh: {clips}")
@@ -782,6 +795,8 @@ def test_iris_does_not_trigger_herself():
         for origin in m.ORIGINS:
             got = intents.match(phrase, origin)
             check(got is None, f"her own words {phrase!r} match {got}")
+        got = intents.heard_command(phrase)
+        check(got is None, f"her own words {phrase!r} match as heard: {got}")
 
 
 def test_env():
@@ -815,9 +830,8 @@ test_stop_speech()
 test_replies()
 test_volume_step_announces_the_target()
 test_bare_play_needs_a_wake_phrase()
-test_armed_runs_only_read_only_intents()
-test_armed_stop_speech_still_works()
-test_armed_runs_leave_the_answer_window_closed()
+test_heard_command_rule()
+test_jarvis_is_a_wake_word()
 test_follow_runs_local_commands_but_not_bare_play()
 test_origin_comes_from_the_session_file()
 test_iris_does_not_trigger_herself()

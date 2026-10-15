@@ -9,10 +9,17 @@ check alerts", "play bohemian rhapsody", "why is the music so loud") is left alo
 false local match is worse than a slow Hermes answer. Bare conversational words ("next",
 "skip", "continue", "go back") need a player word (music, song, track, spotify, it) to
 count; a bare "play" counts only when the session had a wake phrase (origin "wake").
+"Iris" and "Jarvis" (both names for her) are wake words and are stripped like fillers.
 
-`allowed(intent, origin)` is the second gate: a session opened only because the mic was
-armed (origin "armed", possibly TV or lyrics) may run read-only intents and stop-talking,
-nothing else.
+Basic mode: only sessions that carried a wake phrase ("wake", or "follow", the speech right
+after one) are conversation. The two origins without a wake phrase may be the TV:
+  - "heard": one short utterance with a media word, said outside any conversation window;
+  - "armed": speech in the short answer window the relay opens after it asks a yes/no
+    question (the relay itself decides whether it answers that question).
+Both may run only the music and volume commands in HEARD_OK, and only when the text also
+holds a media word (MEDIA_WORDS), so a bare "pause" or "next" never runs. `allowed(intent,
+origin)` is that set check and `heard_command(text)` the whole rule. Nothing else from
+these origins is acted on.
 
 To add an intent, add one row to INTENTS (name, patterns, handler) and a `do_<handler>`
 method on `Local` in iris_voice_relay.py. Patterns run against the normalised text: lower
@@ -27,11 +34,15 @@ LEAD = (
     "hey iris",
     "hi iris",
     "okay iris",
+    "hey jarvis",
+    "hi jarvis",
+    "okay jarvis",
     "can you",
     "could you",
     "would you",
     "will you",
     "iris",
+    "jarvis",
     "hey",
     "okay",
     "ok",
@@ -41,15 +52,45 @@ LEAD = (
     "uh",
     "so",
 )
-TRAIL = ("for me", "please", "iris")
+TRAIL = ("for me", "please", "iris", "jarvis")
 
 PCT = r"(?P<n>100|[1-9]?\d)"  # 0 to 100 only: "volume 150" is a mishear, not a command
 PLAYER = r"(?: music| song| track| playback| spotify| player)"
 TRACK = r"(?:song|track)"
 # What a bare "play" needs: a wake phrase in the session.
 WAKE_ONLY = frozenset({"play"})
-# Intents an "armed" session (no wake phrase, maybe background audio) may still run.
-ARMED_OK = frozenset({"time", "date", "now_playing", "stop_speech"})
+# Origins that carry no wake phrase and may be the TV: "heard" and "armed".
+NO_WAKE_ORIGINS = frozenset({"heard", "armed"})
+# The only intents such a session may run, and only with a media word in the text.
+HEARD_OK = frozenset(
+    {
+        "pause",
+        "resume",
+        "next",
+        "previous",
+        "now_playing",
+        "volume_up",
+        "volume_down",
+        "set_volume",
+        "mute",
+        "unmute",
+    }
+)
+MEDIA_WORDS = frozenset(
+    {
+        "music",
+        "song",
+        "songs",
+        "track",
+        "spotify",
+        "player",
+        "playback",
+        "volume",
+        "louder",
+        "quieter",
+        "softer",
+    }
+)
 
 
 class Intent(NamedTuple):
@@ -243,10 +284,15 @@ def first_match(core, patterns):
 
 
 def allowed(intent, origin):
-    """Whether a session of this `origin` may run `intent` locally. Only an "armed"
-    session is restricted: it may be background audio, so it never runs a command with a
-    side effect (player, volume, replies); those go to Hermes, which can say [IGNORE]."""
-    return origin != "armed" or intent.name in ARMED_OK
+    """Whether a session of this `origin` may run `intent` locally. A session without a
+    wake phrase ("heard", "armed"; maybe the TV) runs only the music and volume intents in
+    HEARD_OK; the other origins run any intent."""
+    return origin not in NO_WAKE_ORIGINS or intent.name in HEARD_OK
+
+
+def has_media_word(core):
+    """True when the normalised text holds a player or volume word (MEDIA_WORDS)."""
+    return any(w in MEDIA_WORDS for w in core.split())
 
 
 def match(text, origin="wake"):
@@ -259,4 +305,13 @@ def match(text, origin="wake"):
         m = first_match(core, patterns)
         if m:
             return Intent(name, handler, m.groupdict(), core)
+    return None
+
+
+def heard_command(text):
+    """The Intent a session without a wake phrase ("heard", "armed") may run, or None
+    (drop it): a HEARD_OK intent whose text also holds a media word."""
+    intent = match(text, "heard")
+    if intent and allowed(intent, "heard") and has_media_word(intent.text):
+        return intent
     return None

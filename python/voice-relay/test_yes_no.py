@@ -3,7 +3,8 @@
 Checks classify_yes_no from iris_voice_relay.py, and the grace window a "yes" waits out
 before it is posted (a following "but don't ..." turns it into a deny). The module is
 loaded by path (the -I flag keeps this directory off sys.path) and importing it touches
-no files; the relay objects below are stubbed and start no run.
+no files; the relay objects below are stubbed and start no run. The question queue, the
+answer window and the arming rules are in test_basic_mode.py.
 """
 
 import importlib.util
@@ -70,10 +71,12 @@ def open_question(kind="approval"):
     r = relay.Relay()
     r.answers, r.started = [], []
     r.answer_approval = lambda rid, choice: r.answers.append((rid, choice))
-    r.start_run = lambda text, session=None, test=False, arms=True: r.started.append(
-        (text, session)
+    r.start_run = lambda req, session=None, test=False: r.started.append(
+        (req.text, session)
     )
-    r.yesno = relay.new_question(kind, "r7", "s7")
+    q = relay.new_question(kind, "r7", "s7", "Restart it? Yes or no?")
+    r.add_question(q)
+    q["spoken_at"] = time.time() - 1  # its prompt has been said: it can be answered
     return r
 
 
