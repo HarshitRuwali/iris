@@ -12,7 +12,8 @@ The mic is always open, but it is not an open conversation: a TV, a video or oth
 must not move the player or reach Hermes. So what a spoken sentence does depends on how it
 started (the relay's source calls the same rules "basic mode"):
 
-- **With "Iris" or "Jarvis"** (first word, or anywhere in the sentence) it is a request,
+- **With "Iris"** (first word, or anywhere in the sentence), **or "Friday" at the very start
+  of the utterance** (see [The Friday rule](#the-friday-rule)), it is a request,
   and everything works: the local commands, music, anything for Hermes. For `FOLLOW_S`
   after that wake, speech needs no wake word again. Only a new wake restarts that window;
   a follow-up does not extend it. A request with pauses in it stays one session: speech
@@ -50,13 +51,52 @@ started (the relay's source calls the same rules "basic mode"):
     runs. Ordinary replies never open the window: after one he says "Iris" again, or
     speaks inside the `FOLLOW_S` window of his own wake.
 
-Barge-in is just as narrow: only her name or a stop word said over a reply stops her.
+Barge-in is just as narrow: only her name, a "Friday" wake or a stop word said over a reply
+stops her.
+
+### The Friday rule
+
+"Friday" is a second name for her (she is still Iris). Unlike "Iris" it is an everyday word
+("see you Friday", "Friday is the deadline"), and a TV says it all the time. So it wakes her
+only at the very start of what he says, never in the middle of a sentence. The listener
+reads the original transcript, punctuation included, and skips any leading address words
+("hey", "hi", "ok", "okay") and hesitations ("um", "uh", "hmm", "so"). If the next word is
+"Friday" (not "Fridays" or "Friday's"), it wakes her when one of these holds:
+
+- an address word came before it ("Hey Friday pause the music", "Okay Friday what time is
+  it?");
+- it is the last word ("Friday", "Um, Friday");
+- a comma, full stop, exclamation mark or question mark follows it at once ("Friday,
+  pause the music.", "Friday.");
+- the words after it open a request: a question word (what, when, where, who, how, why,
+  which), a command verb (play, pause, stop, resume, skip, turn, set, tell, remind, add,
+  send, give, find, search, put, mute, unmute, volume, please), or "can", "could", "would"
+  or "will" followed by "you" ("Friday what time is it?", "Friday can you pause the
+  music"). Parakeet drops the comma after a leading "Friday", even when he pauses, so this
+  is the case that matters in practice. The list is `REQUEST_STARTS` in `lib.rs`.
+
+The command is the text after it, with the leading punctuation removed ("pause the
+music."); a bare "Friday" is a bare wake.
+
+It does not wake her when "Friday" comes later in the sentence, or when it is the first
+word but what follows is not punctuation, not a request and not preceded by an address
+word: "Friday is the deadline for the report.", "See you Friday.", "So Friday night we
+went out.", "And Friday we'll go.", "Friday will be busy.", "Friday next week we fly.",
+"The meeting moved to Friday, I think.", "Fridays are busy." A misspelling of "Friday" never counts either (loose spelling is for "Iris" only).
+The same rule decides barge-in: a partial transcript that starts with a "Friday" wake
+("Friday, stop") interrupts her, a TV line "see you Friday" does not.
+
+The relay accepts a leading "Friday" in a local command ("Friday, pause the music") but
+not a trailing one. Her own voice must never wake her: Hermes is told not to start a reply
+with the word, and the relay enforces it when speaking, reading any sentence that starts
+with "Friday" as "On Friday" (`speech_text` in `iris_voice_relay.py`). The rule is
+`friday_wake` in `crates/iris-listen/src/lib.rs`.
 
 ## Pieces
 
 | Piece | Path | Job |
 |---|---|---|
-| `iris-listen` | `crates/iris-listen` | Rust listener. Reads the mic stream, transcribes every utterance with Parakeet (sherpa-onnx), recognises the wake phrase ("Iris" or "Jarvis") and short media commands that need none, writes finished sessions to the spool directory, plays acknowledgement clips, detects barge-in on her name or a stop word. |
+| `iris-listen` | `crates/iris-listen` | Rust listener. Reads the mic stream, transcribes every utterance with Parakeet (sherpa-onnx), recognises the wake phrase ("Iris", or "Friday" at the start of an utterance) and short media commands that need none, writes finished sessions to the spool directory, plays acknowledgement clips, detects barge-in on her name or a stop word. |
 | `iris-voice-relay` | `python/voice-relay/iris_voice_relay.py` | Python relay (stdlib only). Takes sessions from the spool, answers plain commands locally, starts Hermes runs for requests, speaks replies with Kokoro, posts handled sessions to the Matrix room, handles yes/no questions, drops sessions that carry no wake phrase and are neither a media command nor an answer. |
 | `iris_intents` | `python/voice-relay/iris_intents.py` | The relay's local fast path: a pure phrase matcher (stdlib only). Installed beside the relay as `~/.local/bin/iris_intents.py`. |
 | units | `deploy/voice/iris-listen.service`, `deploy/voice/iris-voice-relay.service` | systemd user units as installed on the box. |
@@ -64,7 +104,7 @@ Barge-in is just as narrow: only her name or a stop word said over a reply stops
 | installer | `deploy/voice/install.sh` | Builds and installs everything above. |
 | clips | `deploy/voice/make-clips.sh` | Regenerates the acknowledgement and "on it" clips. |
 | music | `deploy/voice/soloist.service` | The Spotify Soloist Connect speaker "Iris" on the EMEET (see [Music](#music)). |
-| smoke test | `deploy/voice/smoke-test.sh` | Runs rendered speech through the listener with the real models and checks what reaches a temporary spool (a wake, "Iris" or "Jarvis", is spooled once, a short pause does not split a request, noise is dropped, a short media command is spooled alone as `heard`, background speech is dropped and does not chain the follow window). Plays nothing and never touches the live spool. |
+| smoke test | `deploy/voice/smoke-test.sh` | Runs rendered speech through the listener with the real models and checks what reaches a temporary spool (a wake, "Iris" or a leading "Friday", is spooled once, "Friday" inside a sentence is not a wake, a short pause does not split a request, noise is dropped, a short media command is spooled alone as `heard`, background speech is dropped and does not chain the follow window). Plays nothing and never touches the live spool. |
 | room | `deploy/voice/create-voice-notes-room.py` | Creates the encrypted Matrix room once. |
 | runbook | `docs/voice-loop.md` | This document. `install.sh` copies it to `~/.hermes/docs/voice-loop.md`, Iris's runbook on the box, so edit it here and re-run the installer, never the copy. |
 
@@ -83,18 +123,18 @@ EMEET mic -> pw-record -> iris-listen -> voice-spool/<ms>.wav + <ms>.json
 1. `pw-record` pipes s16le mono 16 kHz PCM into `iris-listen`.
 2. With `WAKE_TEXT=1` (the production setting) every chunk louder than the noise floor
    plus 15 dB starts a capture, which is transcribed, and the transcript decides:
-   - **Wake.** The transcript starts with a wake phrase ("Iris", "Hey Iris", "Jarvis",
-     "Hey Jarvis" and the spellings Parakeet produces for Harshit's voice), or the word
-     "Iris" or "Jarvis" appears anywhere in it: a session opens, origin `wake`. As the
+   - **Wake.** The transcript starts with a wake phrase ("Iris", "Hey Iris" and the
+     spellings Parakeet produces for Harshit's voice), or the word "Iris" appears anywhere
+     in it, or it starts with "Friday" under the start-only rule below
+     ([The Friday rule](#the-friday-rule)): a session opens, origin `wake`. As the
      first word his "Iris" is often heard as a common phrase ("I see", "I miss"),
      mid-sentence it comes through, so a sentence that only names her is sent whole and
      Hermes answers `[IGNORE]` if he was talking about her rather than to her. A short
      utterance of one to three words spelled close to a bare name also counts as a bare
-     wake (within two edits of "iris", "hey iris" or "hi iris", one edit of "jarvis" or
-     "hey jarvis", so "Travis" and "Davis" stay asleep); a false hit costs one
-     acknowledgement. A bare wake phrase plays a short acknowledgement clip and waits for
-     the command. "Jarvis" is matched on the transcript only: the keyword spotter has no
-     Jarvis entry.
+     wake (within two edits of "iris", "hey iris" or "hi iris"); a false hit costs one
+     acknowledgement. "Friday" is never matched by spelling. A bare wake phrase plays a
+     short acknowledgement clip and waits for the command. "Friday" is matched on the
+     transcript only: the keyword spotter has no Friday entry.
    - **Follow-up.** No wake phrase, but the speech began inside the window a wake phrase
      opened (`FOLLOW_S`; origin `follow`) or the answer window the relay's `.arm` opened
      (`ARM_S`; origin `armed`), or it is the next phrase of a wake or follow session that
@@ -172,8 +212,9 @@ question first, unless the whole utterance is a music command ("stop the song"):
 and the question stays open. Everything it does not recognise goes to Hermes as before (from a `wake`
 or `follow` session; a `heard` or `armed` one is dropped instead, see Origin gating below).
 
-Handled locally, as the whole utterance (a leading "Iris", "Jarvis", "okay", "can you",
-"please" and a trailing "please" or "for me" are ignored):
+Handled locally, as the whole utterance (a leading "Iris", "Friday", "okay", "can you",
+"please" and a trailing "please", "for me" or "Iris" are ignored; a trailing "Friday" is
+not, because it is an everyday word):
 
 - the time ("what time is it") and the date ("what day is it");
 - the music player: pause, resume, next, previous, what is playing, volume up and down,
@@ -247,11 +288,11 @@ two programs.
 | `<ms>.json` | listener | `{"text": ..., "audio": "<ms>.wav", "origin": "wake"}`. `origin` says how the session came to be, see the list below. Written via `.<ms>.json.tmp` and a rename, so the relay never sees a half-written session; the name is bumped by a millisecond if a session of the same millisecond exists. A person testing the relay may add `"test": true`: that run is silent, uses its own session and is never posted, and such a file may leave `origin` out (that counts as `wake`). |
 | `.arm` | relay | "A yes/no question was just put to him: take the next utterance without the wake word." The listener deletes it and opens the answer window (`ARM_S`); if his own wake or follow window is open it only lengthens that window. Polled twice a second. |
 | `.speaking` | relay | Exists while Iris talks. The listener then watches for barge-in. |
-| `.barge` | listener | Her name (Iris or Jarvis) or a stop word was heard while `.speaking` existed. The relay stops talking and deletes it. |
+| `.barge` | listener | Her name (Iris), a "Friday" wake at the start of the utterance or a stop word was heard while `.speaking` existed. The relay stops talking and deletes it. |
 
 The `origin` values:
 
-- `wake`: any utterance in the session held a wake phrase ("Iris" or "Jarvis").
+- `wake`: any utterance in the session held a wake phrase ("Iris", or "Friday" at the start of an utterance).
 - `follow`: speech inside the `FOLLOW_S` window after a wake opened it.
 - `armed`: opened only because the relay's `.arm` window (`ARM_S`) was open. A follow-up
   after an `armed` session stays `armed`.
@@ -318,7 +359,7 @@ with `t=<seconds>`:
 | `SESSION` | A session written to the spool, with its transcript (`text=...`), ending ` origin=wake`, ` origin=follow` or ` origin=armed`; or `SESSION empty (wake only)`. |
 | `VAD` | Once at start, when `VAD_MODEL` loaded. |
 | `ARMED` | The relay touched `.arm` (it just asked a yes/no question). `ARMED (answer without wake word)`: the answer window is open and the next utterance needs no wake word. `ARMED (follow window kept ...)`: his own wake or follow window was open and only got longer. |
-| `BARGE-IN` | Her name (Iris or Jarvis) or a stop word heard while Iris was speaking. |
+| `BARGE-IN` | Her name (Iris), a "Friday" wake at the start of the utterance or a stop word heard while Iris was speaking. |
 | `NOTHING after wake` | A spotter capture heard no speech for 4 s. |
 | `ignored` | Speech without a wake phrase that is neither a follow-up nor a media command, dropped (`WAKE_DEBUG` adds the text); or, with `VAD_MODEL`, `ignored (no speech)`: a capture the VAD never heard speech in, dropped without a Parakeet decode. |
 | `HEARD` | With `WAKE_TEXT`: a lone media command with no wake phrase, spooled at once as its own session (`audio_s`, `text=...`, ` origin=heard`). With `WAKE_TEXT` unset: an utterance and its text after a spotter keyword hit. |
@@ -389,7 +430,8 @@ cannot be read is moved to `voice-notes/` as `<name>.json.bad` and reported once
   survive failures, `python3 -I python/voice-relay/test_intents.py` for the local fast
   path, and `python3 -I python/voice-relay/test_basic_mode.py` for the hybrid-mode rules
   (origins, arming, the question queue, history, what reaches the room).
-- He can talk while she works or speaks. Saying her name (Iris or Jarvis) or a stop word
+- He can talk while she works or speaks. Saying her name (Iris), starting with "Friday"
+  ("Friday, stop") or saying a stop word
   (stop, wait, quiet, enough, cancel, pause) over a reply stops it (barge-in): while
   `.speaking` exists the listener transcribes the first seconds of speech (at 1.2 s and
   again at 2.4 s) and touches `.barge` when the partial transcript holds one of those
@@ -504,8 +546,9 @@ Check the daemon with `soloist ctl status` (running, logged in, active device) a
 `soloist ctl now` (the track, its state and the volume). The relay uses these `soloist ctl`
 commands: `status`, `now`, `play`, `pause`, `next`, `prev` and `volume <0-100>`.
 
-The relay tells Hermes (`INSTRUCTIONS` in the relay) that a TV may be on, that "Jarvis" is
-another name for her, and to play on the Spotify Connect device of the desk speaker unless
+The relay tells Hermes (`INSTRUCTIONS` in the relay) that a TV may be on, that "Friday" is
+another name for her (and that she never starts a reply with the word, so her own voice
+cannot wake her), and to play on the Spotify Connect device of the desk speaker unless
 he names another device or something is already playing elsewhere. That device is given by its id from `SOLOIST_DEVICE_ID_FILE`
 (default `~/.local/share/soloist/.device_id`; the relay only reads the file), or by the
 name Iris when the file is missing or unreadable as one plain token. To play a specific
@@ -575,8 +618,8 @@ own session history, not covered here) and its audio and transcript go to the en
 ## Known limits
 
 - TV or other speech can still wake her: the transcript has to start with a wake phrase
-  or hold her name (Iris, Jarvis) anywhere, and a loose spelling of a bare name counts; a
-  false hit costs one acknowledgement. Background audio inside the window after a wake
+  or hold her name (Iris) anywhere, or start with "Friday" under the start-only rule, and
+  a loose spelling of a bare "Iris" counts; a false hit costs one acknowledgement. Background audio inside the window after a wake
   reaches Hermes, which then has to answer `[IGNORE]`. Without a wake word, a short TV
   line that holds a media word ("turn the music up") can still move the player, and a
   short "yes" or "no" from the TV in the 20 s after one of her own questions can answer

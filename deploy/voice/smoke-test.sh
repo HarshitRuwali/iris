@@ -88,7 +88,8 @@ say first "Iris, turn off the desk lamp."
 say second "And the fan too."
 say stop "Stop the song."
 say tv "She was supposed to talk about her own picking box at the meeting."
-say jarvis "Jarvis, what time is it?"
+say friday "Friday, what time is it?"
+say friday_mid "See you Friday, the report is due then."
 say long1 "Iris, send Barker a note that the meeting moved"
 say long2 "and that the budget sheet is ready."
 
@@ -128,12 +129,17 @@ check heard "the HEARD event is logged" grep -q 'HEARD .*origin=heard' "$work/he
 listen_to tv
 check tv "nothing spooled" test "$(sessions tv)" -eq 0
 
-# 6. Jarvis wakes her like Iris
-{ silence 1; cat "$work/jarvis.raw"; silence 4; } >"$work/jarvis.in"
-listen_to jarvis
-check jarvis "one session spooled" test "$(sessions jarvis)" -eq 1
-check jarvis "the session origin is wake" grep -q '"origin":"wake"' <(spooled jarvis)
-check jarvis "the session text holds the command" grep -qi "time" <(spooled jarvis)
+# 6. Friday wakes her like Iris, but only at the start of what he says
+{ silence 1; cat "$work/friday.raw"; silence 4; } >"$work/friday.in"
+listen_to friday
+check friday "one session spooled" test "$(sessions friday)" -eq 1
+check friday "the session origin is wake" grep -q '"origin":"wake"' <(spooled friday)
+check friday "the session text holds the command" grep -qi "time" <(spooled friday)
+
+# 6b. "Friday" inside a sentence is an everyday word: no wake, and not a media command
+{ silence 1; cat "$work/friday_mid.raw"; silence 4; } >"$work/friday_mid.in"
+listen_to friday_mid
+check friday_mid "nothing spooled" test "$(sessions friday_mid)" -eq 0
 
 # 7. a follow-up does not extend the follow window (FOLLOW_S 8 s from the wake): the wake
 # opens it, "And the fan too." 5 s later is a follow session, and the TV-like sentence

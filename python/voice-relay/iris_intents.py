@@ -9,7 +9,9 @@ check alerts", "play bohemian rhapsody", "why is the music so loud") is left alo
 false local match is worse than a slow Hermes answer. Bare conversational words ("next",
 "skip", "continue", "go back") need a player word (music, song, track, spotify, it) to
 count; a bare "play" counts only when the session had a wake phrase (origin "wake").
-"Iris" and "Jarvis" (both names for her) are wake words and are stripped like fillers.
+"Iris" and "Friday" (both names for her) are wake words and are stripped like fillers. "Friday"
+is stripped only at the start ("Friday, pause the music", "hey friday ..."): at the end it is
+an everyday word ("pause the music on Friday"), so it stays and the sentence goes to Hermes.
 
 Basic mode: only sessions that carried a wake phrase ("wake", or "follow", the speech right
 after one) are conversation. The two origins without a wake phrase may be the TV:
@@ -34,15 +36,16 @@ LEAD = (
     "hey iris",
     "hi iris",
     "okay iris",
-    "hey jarvis",
-    "hi jarvis",
-    "okay jarvis",
+    "hey friday",
+    "hi friday",
+    "okay friday",
+    "ok friday",
     "can you",
     "could you",
     "would you",
     "will you",
     "iris",
-    "jarvis",
+    "friday",
     "hey",
     "okay",
     "ok",
@@ -52,7 +55,8 @@ LEAD = (
     "uh",
     "so",
 )
-TRAIL = ("for me", "please", "iris", "jarvis")
+# "friday" is deliberately not here: a trailing "Friday" is not a wake.
+TRAIL = ("for me", "please", "iris")
 
 PCT = r"(?P<n>100|[1-9]?\d)"  # 0 to 100 only: "volume 150" is a mishear, not a command
 PLAYER = r"(?: music| song| track| playback| spotify| player)"

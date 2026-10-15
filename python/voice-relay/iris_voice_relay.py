@@ -10,7 +10,7 @@ conversation as conversation_history and the list of other requests in flight, s
 the music" does not wait behind "check the Matrix rooms".
 
 Basic mode. The microphone is not an open conversation: the listener tags every session
-with where it came from, and only a wake phrase ("Iris" or "Jarvis") makes it a request.
+with where it came from, and only a wake phrase ("Iris" or "Friday") makes it a request.
   - "wake" (a wake phrase) and "follow" (speech in the window right after one): the
     request. Plain commands (time, date, music transport and volume, "play some music",
     thanks, stop) never reach Hermes: iris_intents.match recognises them and the Local
@@ -158,7 +158,8 @@ INSTRUCTIONS = (
     "The input is a voice transcript from a desk microphone in a room where a TV may be on, so "
     "background speech can be merged into his words. Unless the text holds a clear request addressed "
     "to Iris, or answers a question you just asked, reply with exactly [IGNORE] and nothing else; "
-    "if it does, act only on the part addressed to her. Iris is your name; he also calls you Jarvis. "
+    "if it does, act only on the part addressed to her. Iris is your name. Friday is another name he uses to call you, "
+    "but you are still Iris, and you must never start a reply with the word Friday (your own voice could wake you). "
     "Just do routine things without asking: music and volume, timers, lookups, reading and checking "
     "(alerts, rooms, mail, calendar, logs, status), notes and drafts, opening apps, anything easy to undo. "
     "Ask first only for critical actions: deleting or overwriting data, anything hard or impossible to undo, "
@@ -359,8 +360,11 @@ def classify_yes_no(text):
 
 
 def speech_text(text):
-    """What is read aloud: markup stripped and long replies cut to three sentences."""
+    """What is read aloud: markup stripped, no sentence starting with the wake word "Friday"
+    (if the echo canceller leaks her voice, "Friday, ..." would wake or interrupt her; it
+    is read as "On Friday, ..."), and long replies cut to three sentences."""
     text = re.sub(r"[*_`#>\[\]]", "", text).strip()
+    text = re.sub(r"(^|[.!?]\s+)(friday)\b", r"\1On \2", text, flags=re.IGNORECASE)
     if len(text) > 600:  # keep it short out loud; the full reply is in the room
         text = (
             " ".join(re.split(r"(?<=[.!?])\s+", text)[:3])

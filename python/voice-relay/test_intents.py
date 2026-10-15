@@ -685,20 +685,32 @@ def test_heard_command_rule():
         check(any(row[0] == name for row in intents.INTENTS), f"unknown intent {name}")
 
 
-def test_jarvis_is_a_wake_word():
+def test_friday_is_a_wake_word_at_the_start():
     for text, want in (
-        ("Jarvis, pause the music", "pause"),
-        ("Hey Jarvis, pause the music.", "pause"),
-        ("Hi Jarvis what time is it", "time"),
-        ("Okay Jarvis, next song", "next"),
-        ("Pause the music, Jarvis", "pause"),
-        ("jarvis can you turn it up", "volume_up"),
-        ("Hey Iris, Jarvis, mute", "mute"),
+        ("Friday, pause the music", "pause"),
+        ("Hey Friday, pause the music.", "pause"),
+        ("Hi Friday what time is it", "time"),
+        ("Okay Friday, next song", "next"),
+        ("OK Friday, next song", "next"),
+        ("Pause the music, Iris", "pause"),
+        ("friday can you turn it up", "volume_up"),
+        ("Hey Iris, Friday, mute", "mute"),
     ):
         got = intents.match(text)
         check(got is not None and got.name == want, f"{text!r}: want {want}, got {got}")
-    check(intents.match("Jarvis") is None, "a bare name is not a command")
-    check(intents.match("Jarvis, why is the music so loud") is None, "compound")
+    check(intents.match("Friday") is None, "a bare name is not a command")
+    check(intents.match("Friday, why is the music so loud") is None, "compound")
+    # a trailing "Friday" is an everyday word, not a wake: it is not stripped, so the
+    # sentence is no longer a whole-utterance command
+    for text in (
+        "Pause the music, Friday",
+        "Pause the music on Friday",
+        "Next song Friday",
+        "What time is it Friday",
+    ):
+        check(intents.match(text) is None, f"{text!r} matched locally")
+    check("friday" not in intents.TRAIL, "friday must not be a trailing wake word")
+    check("friday" in intents.LEAD, "friday must be a leading wake word")
 
 
 def test_follow_runs_local_commands_but_not_bare_play():
@@ -831,7 +843,7 @@ test_replies()
 test_volume_step_announces_the_target()
 test_bare_play_needs_a_wake_phrase()
 test_heard_command_rule()
-test_jarvis_is_a_wake_word()
+test_friday_is_a_wake_word_at_the_start()
 test_follow_runs_local_commands_but_not_bare_play()
 test_origin_comes_from_the_session_file()
 test_iris_does_not_trigger_herself()

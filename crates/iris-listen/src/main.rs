@@ -1,6 +1,6 @@
 //! iris-listen: the voice edge of the desk assistant. Reads the microphone stream,
-//! transcribes each utterance, wakes on "Iris" (or "Jarvis") and writes finished voice
-//! sessions to a spool directory for `iris-voice-relay`.
+//! transcribes each utterance, wakes on "Iris" (or "Friday", only at the start of an
+//! utterance) and writes finished voice sessions to a spool directory for `iris-voice-relay`.
 //!
 //! Usage:
 //! `pw-record --raw --rate 16000 --channels 1 --format s16 - | iris-listen <kws-dir> <keywords.txt> <parakeet-dir>`
@@ -72,9 +72,10 @@
 //!
 //! Control files in `SPOOL_DIR`: the relay creates `.arm` to open the answer window (this
 //! program deletes it), keeps `.speaking` while Iris talks, and this program creates
-//! `.barge` when her name (`iris`, `jarvis`) or a stop word (`stop wait quiet enough cancel
-//! pause`) is heard during that time so the relay stops talking. Other speech, including the
-//! looser wake sound-alikes and a TV, does not interrupt her.
+//! `.barge` when her name (`iris` anywhere, or `friday` as a wake at the start of the utterance
+//! as in "Friday, stop") or a stop word (`stop wait quiet enough cancel pause`) is heard during
+//! that time so the relay stops talking. Other speech, including the looser wake sound-alikes
+//! and a TV ("see you Friday"), does not interrupt her.
 
 use anyhow::{anyhow, bail, Result};
 use iris_listen::{
@@ -538,8 +539,9 @@ impl Listener {
     }
 
     /// Barge-in: while Iris speaks (the relay keeps `.speaking`), once a partial transcript
-    /// of the utterance holds her name (Iris or Jarvis) or a stop word, touch `.barge` so the
-    /// relay stops talking. Other speech (a TV) does not interrupt her.
+    /// of the utterance holds her name (Iris), starts with a "Friday" wake or holds a stop
+    /// word, touch `.barge` so the relay stops talking. Other speech (a TV) does not interrupt
+    /// her.
     fn try_barge_in(&mut self, secs: f32) {
         if self.barge_checks >= 2 || secs < 1.2 * (self.barge_checks + 1) as f32 {
             return;

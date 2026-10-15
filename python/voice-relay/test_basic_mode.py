@@ -339,10 +339,12 @@ def test_approval_prompt_says_how_to_approve():
     )
     check(m.APPROVE_HINT == "To approve, say my name, then yes.", "hint changed")
     # her own prompts must never hold a wake word: a leaky echo canceller would let
-    # "Iris ... yes" in her voice wake her or answer the approval
+    # "Iris ... yes" in her voice wake her or answer the approval. "Iris" counts anywhere;
+    # "Friday" only wakes at the start, so a prompt must not start with it.
     for said in (m.APPROVE_HINT, m.REMINDER):
         words = re.sub(r"[^a-z ]", " ", said.lower()).split()
-        check(not {"iris", "jarvis"} & set(words), f"wake word in her prompt: {said!r}")
+        check("iris" not in words, f"her name in her prompt: {said!r}")
+        check(words[:1] != ["friday"], f"a prompt that starts with Friday: {said!r}")
     check(chr(0x2014) not in prompt, "an em dash in the prompt")
     say_all(r)
     check(TTS_CALLS[-1].endswith(m.APPROVE_HINT), f"not spoken: {TTS_CALLS[-1]!r}")
@@ -1009,6 +1011,23 @@ def test_a_declined_local_command_from_a_no_wake_session_is_dropped():
 # ---- instructions ---------------------------------------------------------------------------
 
 
+def test_spoken_sentences_never_start_with_friday():
+    """If the echo canceller leaks her voice, a sentence starting "Friday" would wake or
+    interrupt her; mid-sentence it is harmless."""
+    for reply in ("Friday, 3 PM works.", "Sure. Friday works! friday it is", "FRIDAY."):
+        said = m.speech_text(reply)
+        starts = [
+            s
+            for s in re.split(r"(?<=[.!?])\s+", said)
+            if s.lower().startswith("friday")
+        ]
+        check(not starts, f"a spoken sentence starts with Friday: {said!r}")
+    check(
+        m.speech_text("The deadline is Friday.") == "The deadline is Friday.",
+        "mid-sentence changed",
+    )
+
+
 def test_instructions_name_the_device():
     id_file = pathlib.Path(os.environ["SOLOIST_DEVICE_ID_FILE"])
     id_file.unlink(missing_ok=True)
@@ -1032,8 +1051,12 @@ def test_instructions_name_the_device():
         )
     finally:
         os.environ["SOLOIST_DEVICE_ID_FILE"] = saved
-    for word in ("[IGNORE]", "Jarvis", "TV", "URI", "Yes or no?", "Spotify Connect"):
+    for word in ("[IGNORE]", "Friday", "TV", "URI", "Yes or no?", "Spotify Connect"):
         check(word in text, f"instructions lost {word!r}")
+    check(
+        "never start a reply with the word Friday" in text,
+        "instructions lost the rule that a reply never starts with Friday",
+    )
     check(
         "(the desk speaker) unless he names another device or something is already "
         "playing elsewhere." in text,
@@ -1086,6 +1109,7 @@ test_queued_request_keeps_its_origin()
 test_no_wake_origin_never_starts_a_run()
 test_a_declined_local_command_from_a_no_wake_session_is_dropped()
 test_instructions_name_the_device()
+test_spoken_sentences_never_start_with_friday()
 print(
     "ok: basic mode (heard, armed, arming, questions, history, room, queue, instructions)"
 )
