@@ -4,7 +4,7 @@ After=pipewire.service wireplumber.service
 Wants=pipewire.service wireplumber.service
 
 [Service]
-# Installed by deploy/voice/install.sh from crates/iris-listen; see docs/voice-loop.md.
+# Installed by deploy/voice/install.sh from services/iris-listen; see docs/voice-loop.md.
 # M is the speech model directory (keyword spotter, Parakeet and the VAD); override it with:
 # systemctl --user edit iris-listen
 # HOTWORDS_FILE and BPE_VOCAB turn on hotword boosting for "Iris" in Parakeet (HOTWORDS_SCORE

@@ -18,16 +18,16 @@ usage: deploy/voice/install.sh [--dry-run] [--restart] [--help]
 Installs, for the current user:
   ~/.local/bin/iris-listen             (cargo build --release -p iris-listen)
   ~/.local/bin/iris-tts                (cargo build --release -p iris-tts, the Kokoro speech server)
-  ~/.local/bin/iris-voice-relay        (python/voice-relay/iris_voice_relay.py)
-  ~/.local/bin/iris_intents.py         (python/voice-relay/iris_intents.py, the relay loads it from beside itself)
+  ~/.local/bin/iris-voice-relay        (services/iris-voice-relay/iris_voice_relay.py)
+  ~/.local/bin/iris_intents.py         (services/iris-voice-relay/iris_intents.py, the relay loads it from beside itself)
   ~/.local/share/iris/keywords-iris.txt  (the data dir and voice-samples/ are created 0700)
-  ~/.local/share/iris/hotwords-iris.txt  (hotword for Parakeet, deploy/voice/hotwords-iris.txt)
+  ~/.local/share/iris/hotwords-iris.txt  (hotword for Parakeet, services/iris-listen/data/hotwords-iris.txt)
   ~/.local/share/iris/parakeet-tdt-0.6b-v3.bpe.vocab  (BPE vocabulary the hotwords are encoded with)
   ~/.config/systemd/user/iris-tts.service
   ~/.config/systemd/user/iris-listen.service
   ~/.config/systemd/user/iris-voice-relay.service
-  ~/.local/bin/soloist-set-key         (deploy/voice/soloist-set-key.sh)
-  ~/.local/bin/soloist-update          (deploy/voice/soloist-update.sh)
+  ~/.local/bin/soloist-set-key         (deploy/voice/soloist/soloist-set-key.sh)
+  ~/.local/bin/soloist-update          (deploy/voice/soloist/soloist-update.sh)
   ~/.config/systemd/user/soloist.service, soloist-update.service, soloist-update.timer
                                        (installed, never enabled here)
   ~/.hermes/docs/voice-loop.md         (docs/voice-loop.md, Iris's runbook)
@@ -120,21 +120,21 @@ run install -d "$bin_dir" "$unit_dir"
 run install -d -m 0700 "$data_dir" "$data_dir/voice-samples"
 run install -m 0755 "$target_dir/release/iris-listen" "$bin_dir/iris-listen"
 run install -m 0755 "$target_dir/release/iris-tts" "$bin_dir/iris-tts"
-run install -m 0755 python/voice-relay/iris_voice_relay.py "$bin_dir/iris-voice-relay"
-run install -m 0644 python/voice-relay/iris_intents.py "$bin_dir/iris_intents.py"
-run install -m 0644 deploy/voice/keywords-iris.txt "$data_dir/keywords-iris.txt"
-run install -m 0644 deploy/voice/hotwords-iris.txt "$data_dir/hotwords-iris.txt"
-run install -m 0644 deploy/voice/parakeet-tdt-0.6b-v3.bpe.vocab "$data_dir/parakeet-tdt-0.6b-v3.bpe.vocab"
+run install -m 0755 services/iris-voice-relay/iris_voice_relay.py "$bin_dir/iris-voice-relay"
+run install -m 0644 services/iris-voice-relay/iris_intents.py "$bin_dir/iris_intents.py"
+run install -m 0644 services/iris-listen/data/keywords-iris.txt "$data_dir/keywords-iris.txt"
+run install -m 0644 services/iris-listen/data/hotwords-iris.txt "$data_dir/hotwords-iris.txt"
+run install -m 0644 services/iris-listen/data/parakeet-tdt-0.6b-v3.bpe.vocab "$data_dir/parakeet-tdt-0.6b-v3.bpe.vocab"
 run install -m 0644 deploy/voice/iris-tts.service "$unit_dir/iris-tts.service"
 run install -m 0644 deploy/voice/iris-listen.service "$unit_dir/iris-listen.service"
 run install -m 0644 deploy/voice/iris-voice-relay.service "$unit_dir/iris-voice-relay.service"
 # Music: the Spotify Soloist speaker, its key helper and weekly updater. Installed, never
 # enabled here; the speaker needs its API key and a one-time pairing first.
-run install -m 0755 deploy/voice/soloist-set-key.sh "$bin_dir/soloist-set-key"
-run install -m 0755 deploy/voice/soloist-update.sh "$bin_dir/soloist-update"
-run install -m 0644 deploy/voice/soloist.service "$unit_dir/soloist.service"
-run install -m 0644 deploy/voice/soloist-update.service "$unit_dir/soloist-update.service"
-run install -m 0644 deploy/voice/soloist-update.timer "$unit_dir/soloist-update.timer"
+run install -m 0755 deploy/voice/soloist/soloist-set-key.sh "$bin_dir/soloist-set-key"
+run install -m 0755 deploy/voice/soloist/soloist-update.sh "$bin_dir/soloist-update"
+run install -m 0644 deploy/voice/soloist/soloist.service "$unit_dir/soloist.service"
+run install -m 0644 deploy/voice/soloist/soloist-update.service "$unit_dir/soloist-update.service"
+run install -m 0644 deploy/voice/soloist/soloist-update.timer "$unit_dir/soloist-update.timer"
 # Iris's runbook on the box is this checkout's doc, never a hand copy that goes stale. It is
 # written beside the target and moved into place, so a reader never sees half of it.
 run install -d "$docs_dir"

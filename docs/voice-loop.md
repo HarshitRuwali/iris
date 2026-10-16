@@ -4,7 +4,7 @@ Iris at the desk: Harshit speaks, Iris answers out loud and in a Matrix room. It
 on the box as three systemd user services (the speech server, the listener and the relay)
 and uses Hermes as the brain. This is the working loop that was set up on 2026-10-13/14;
 the code here is its home in the repo. `irisd` (the planned long-term voice edge, see
-`bins/irisd`) is still a stub and will replace these programs later.
+`services/irisd`) is still a stub and will replace these programs later.
 
 ## Hybrid mode
 
@@ -92,7 +92,7 @@ The relay accepts a leading "Friday" in a local command ("Friday, pause the musi
 not a trailing one. Her own voice must never wake her: Hermes is told not to start a reply
 with the word, and the relay enforces it when speaking, reading any sentence that starts
 with "Friday" as "On Friday" (`speech_text` in `iris_voice_relay.py`). The rule is
-`friday_wake` in `crates/iris-listen/src/lib.rs`.
+`friday_wake` in `services/iris-listen/src/lib.rs`.
 
 ## Wake detection
 
@@ -106,10 +106,10 @@ Parakeet decodes with `modified_beam_search` and the hotword "Iris", so the name
 spelled "Iris" more often than a greedy decode manages for his voice. Three settings turn it
 on (`iris-listen.service` sets the two files):
 
-- `HOTWORDS_FILE`: `deploy/voice/hotwords-iris.txt`, one line, `Iris`. The casing matters:
+- `HOTWORDS_FILE`: `services/iris-listen/data/hotwords-iris.txt`, one line, `Iris`. The casing matters:
   "IRIS" is encoded as `▁I R I S` and boosts the very common token `▁I` at every frame,
   which breaks ordinary transcripts.
-- `BPE_VOCAB`: `deploy/voice/parakeet-tdt-0.6b-v3.bpe.vocab`, the BPE vocabulary sherpa-onnx
+- `BPE_VOCAB`: `services/iris-listen/data/parakeet-tdt-0.6b-v3.bpe.vocab`, the BPE vocabulary sherpa-onnx
   needs to encode the hotword (see below).
 - `HOTWORDS_SCORE`: the boost, default `2.5`. The sherpa-onnx Rust binding defaults to 0,
   which boosts nothing, so the listener always sets one (a zero or negative value stops the
@@ -127,16 +127,16 @@ of 342 commands changed, no false wake in 1.12 hours of other audio, decode time
 percent longer. The evaluation ran on a different CPU than the box, so the box's counts will
 differ a little.
 
-**The vocabulary.** `deploy/voice/parakeet-tdt-0.6b-v3.bpe.vocab` has 8,192 lines
+**The vocabulary.** `services/iris-listen/data/parakeet-tdt-0.6b-v3.bpe.vocab` has 8,192 lines
 (`<piece>`, a tab, `<score>`). It was generated from the SentencePiece tokenizer of NVIDIA's
 Parakeet TDT 0.6B v3 (`nvidia/parakeet-tdt-0.6b-v3`, licence CC-BY-4.0) with
 `generate_bpe_vocab_from_tokenizer()` from sherpa-onnx's `scripts/nemo/generate_bpe_vocab.py`
-at tag v1.13.8, the version `crates/iris-listen/Cargo.toml` pins. To regenerate it, run that
+at tag v1.13.8, the version `services/iris-listen/Cargo.toml` pins. To regenerate it, run that
 script (`python generate_bpe_vocab.py --model nvidia/parakeet-tdt-0.6b-v3 --output
 parakeet-tdt-0.6b-v3.bpe.vocab`; it needs NeMo, so use a container), or load the model's
 `tokenizer.model` (the SentencePiece file inside the `.nemo` archive) and call the function
 on it, which is what produced the committed file. Piece `i` must equal the entry with id `i`
-in the int8 model's `tokens.txt`; `crates/iris-listen/tests/bpe_vocab.rs` checks that when
+in the int8 model's `tokens.txt`; `services/iris-listen/tests/bpe_vocab.rs` checks that when
 `IRIS_TEST_PARAKEET_DIR` names the model directory (it always checks the line count), and
 `cargo test` runs it.
 
@@ -156,7 +156,7 @@ tar -xjf /tmp/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20.tar.bz2 -C ~/feasibi
 
 The keywords file lists tokens that are in the model's `tokens.txt`: for this model CMU
 phones with a stress digit, one keyword per line, each with its own boost (`:1.0`),
-threshold (`#0.1`) and label (`@...`). `deploy/voice/keywords-iris.txt` has five lines for
+threshold (`#0.1`) and label (`@...`). `services/iris-listen/data/keywords-iris.txt` has five lines for
 "Iris": the dictionary pronunciation (`AY1 R AH0 S`, label `IRIS`), the usual vowel
 (`AY1 R IH0 S`), `EH1 R IH0 S` for "eris"/"aires" spellings, and two with a `D` for the
 flapped "r" the model heard in his voice. The variants were picked from the same recordings
@@ -176,7 +176,7 @@ percent of one core, and a hit 0.4 to 0.8 s after the word.
 
 ### Name and weak wakes
 
-The wake matcher (`wake_command` in `crates/iris-listen/src/lib.rs`) is unchanged. Each wake
+The wake matcher (`wake_command` in `services/iris-listen/src/lib.rs`) is unchanged. Each wake
 it finds is classified:
 
 | Strength | When | Examples |
@@ -229,17 +229,17 @@ as a held-out set) should come before trusting them or switching to `enforce`.
 
 | Piece | Path | Job |
 |---|---|---|
-| `iris-listen` | `crates/iris-listen` | Rust listener. Reads the mic stream, transcribes every utterance with Parakeet (sherpa-onnx), recognises the wake phrase ("Iris", or "Friday" at the start of an utterance) and short media commands that need none, writes finished sessions to the spool directory, plays acknowledgement clips, detects barge-in on her name or a stop word. |
-| `iris-voice-relay` | `python/voice-relay/iris_voice_relay.py` | Python relay (stdlib only). Takes sessions from the spool, answers plain commands locally, starts Hermes runs for requests, speaks replies sentence by sentence while Hermes is still writing them (through `iris-tts`, see steps 5 and 7 of [Data flow](#data-flow)), posts handled sessions to the Matrix room, handles yes/no questions, drops sessions that carry no wake phrase and are neither a media command nor an answer. |
-| `iris_intents` | `python/voice-relay/iris_intents.py` | The relay's local fast path: a pure phrase matcher (stdlib only). Installed beside the relay as `~/.local/bin/iris_intents.py`. |
-| `iris-tts` | `crates/iris-tts` | Rust speech server: Kokoro through sherpa-onnx. `iris-tts --serve` keeps the model loaded and answers one JSON line per request on a private Unix socket, so a reply does not pay a model load. Without `--serve` it is the one-shot command line the old `iris-spike-tts` spike had, used by `make-clips.sh`, `smoke-test.sh` and as the relay's fallback. See [iris-tts](#iris-tts). |
+| `iris-listen` | `services/iris-listen` | Rust listener. Reads the mic stream, transcribes every utterance with Parakeet (sherpa-onnx), recognises the wake phrase ("Iris", or "Friday" at the start of an utterance) and short media commands that need none, writes finished sessions to the spool directory, plays acknowledgement clips, detects barge-in on her name or a stop word. |
+| `iris-voice-relay` | `services/iris-voice-relay/iris_voice_relay.py` | Python relay (stdlib only). Takes sessions from the spool, answers plain commands locally, starts Hermes runs for requests, speaks replies sentence by sentence while Hermes is still writing them (through `iris-tts`, see steps 5 and 7 of [Data flow](#data-flow)), posts handled sessions to the Matrix room, handles yes/no questions, drops sessions that carry no wake phrase and are neither a media command nor an answer. |
+| `iris_intents` | `services/iris-voice-relay/iris_intents.py` | The relay's local fast path: a pure phrase matcher (stdlib only). Installed beside the relay as `~/.local/bin/iris_intents.py`. |
+| `iris-tts` | `services/iris-tts` | Rust speech server: Kokoro through sherpa-onnx. `iris-tts --serve` keeps the model loaded and answers one JSON line per request on a private Unix socket, so a reply does not pay a model load. Without `--serve` it is the one-shot command line the old `iris-spike-tts` spike had, used by `make-clips.sh`, `smoke-test.sh` and as the relay's fallback. See [iris-tts](#iris-tts). |
 | `iris-tts.service` | `deploy/voice/iris-tts.service` | systemd user unit that runs `iris-tts --serve` on `%t/iris-tts.sock` (in the runtime directory) with the Kokoro model from `IRIS_TTS_MODEL`, speaker 21 and two threads. It starts before the relay. `install.sh` installs it but does not enable it (see [Install](#install)). |
 | units | `deploy/voice/iris-listen.service`, `deploy/voice/iris-voice-relay.service` | The listener's and the relay's systemd user units as installed on the box. |
-| keywords | `deploy/voice/keywords-iris.txt` | Keyword spotter keywords (phones, five lines for "Iris"). The listener builds the spotter at start and feeds it every chunk (see [Wake detection](#wake-detection)), so the file and the spotter model must exist. |
-| hotwords | `deploy/voice/hotwords-iris.txt`, `deploy/voice/parakeet-tdt-0.6b-v3.bpe.vocab` | The hotword for Parakeet (`Iris`) and the BPE vocabulary it is encoded with. `install.sh` copies both to `~/.local/share/iris/` and the unit points `HOTWORDS_FILE` and `BPE_VOCAB` at them. |
+| keywords | `services/iris-listen/data/keywords-iris.txt` | Keyword spotter keywords (phones, five lines for "Iris"). The listener builds the spotter at start and feeds it every chunk (see [Wake detection](#wake-detection)), so the file and the spotter model must exist. |
+| hotwords | `services/iris-listen/data/hotwords-iris.txt`, `services/iris-listen/data/parakeet-tdt-0.6b-v3.bpe.vocab` | The hotword for Parakeet (`Iris`) and the BPE vocabulary it is encoded with. `install.sh` copies both to `~/.local/share/iris/` and the unit points `HOTWORDS_FILE` and `BPE_VOCAB` at them. |
 | installer | `deploy/voice/install.sh` | Builds and installs everything above. |
-| clips | `deploy/voice/make-clips.sh` | Regenerates the acknowledgement and "on it" clips. |
-| music | `deploy/voice/soloist.service` | The Spotify Soloist Connect speaker "Iris" on the EMEET (see [Music](#music)). |
+| clips | `deploy/voice/make-clips.sh` | Regenerates the acknowledgement and "on it" clips from the phrases in `services/iris-voice-relay/phrases/ack.txt` and `services/iris-voice-relay/phrases/working.txt` (one per line; the relay owns them). |
+| music | `deploy/voice/soloist/soloist.service` | The Spotify Soloist Connect speaker "Iris" on the EMEET (see [Music](#music)). |
 | smoke test | `deploy/voice/smoke-test.sh` | Runs rendered speech through the listener with the real models and checks what reaches a temporary spool (a wake, "Iris" or a leading "Friday", is spooled once, "Friday" inside a sentence is not a wake, a short pause does not split a request, noise is dropped, a short media command is spooled alone as `heard`, background speech is dropped and does not chain the follow window, hotword boosting is on, the spotter logs a `KWS` hit for the spoken name, and a name wake survives `KWS_MODE=enforce`). Plays nothing and never touches the live spool. |
 | room | `deploy/voice/create-voice-notes-room.py` | Creates the encrypted Matrix room once. |
 | runbook | `docs/voice-loop.md` | This document. `install.sh` copies it to `~/.hermes/docs/voice-loop.md`, Iris's runbook on the box, so edit it here and re-run the installer, never the copy. |
@@ -439,12 +439,12 @@ Two rules keep ordinary talk and background audio away from the player:
 Iris must not trigger herself, so no local reply or clip phrase may match an intent
 (the volume reply is "Volume set to 40.", never "Volume at 40."; going back says "Going
 back."). `test_intents.py` runs every local reply and the phrases in
-`deploy/voice/make-clips.sh` through the matcher and fails if one matches.
+`services/iris-voice-relay/phrases/` through the matcher and fails if one matches.
 
 To add an intent, add one row to `INTENTS` in `iris_intents.py` (name, patterns, handler)
 and a `do_<handler>` method on `Local` in the relay; the method returns the spoken reply,
 `None` for silence, or `DECLINE` to hand the request to Hermes. Add phrases that must match
-and near misses that must not to `python/voice-relay/test_intents.py`.
+and near misses that must not to `services/iris-voice-relay/tests/test_intents.py`.
 
 ## The spool directory
 
@@ -616,7 +616,7 @@ in seconds) or `{"ok":false,"error":"..."}`. Error messages are fixed strings th
 repeat the request. The server's journal (`journalctl --user -u iris-tts`) has one line per
 request with the length of the text and the timings, never the text. The protocol and the
 socket handler are unit tested against a fake engine by `cargo test -p iris-tts`; the
-end-to-end test in `crates/iris-tts/tests/serve.rs` runs only when `IRIS_TTS_TEST_MODEL`
+end-to-end test in `services/iris-tts/tests/serve.rs` runs only when `IRIS_TTS_TEST_MODEL`
 names a Kokoro model directory, and says so when it skips.
 
 ## The rules Harshit set
@@ -647,12 +647,12 @@ names a Kokoro model directory, and says so when it skips.
   it."): a no-marker in a session that arrives inside that window turns the yes into a
   deny, and a "yes" nobody contradicts goes through once, when the serve loop next ticks
   after the window. Nothing waits or holds a lock during the window. Run
-  `python3 -I python/voice-relay/test_yes_no.py` to check the classifier, and
-  `python3 -I python/voice-relay/test_threads.py` to check that the background threads
-  survive failures, `python3 -I python/voice-relay/test_intents.py` for the local fast
-  path, `python3 -I python/voice-relay/test_basic_mode.py` for the hybrid-mode rules
+  `python3 -I services/iris-voice-relay/tests/test_yes_no.py` to check the classifier, and
+  `python3 -I services/iris-voice-relay/tests/test_threads.py` to check that the background threads
+  survive failures, `python3 -I services/iris-voice-relay/tests/test_intents.py` for the local fast
+  path, `python3 -I services/iris-voice-relay/tests/test_basic_mode.py` for the hybrid-mode rules
   (origins, arming, the question queue, history, what reaches the room), and
-  `python3 -I python/voice-relay/test_streaming.py` for speaking a reply as it streams
+  `python3 -I services/iris-voice-relay/tests/test_streaming.py` for speaking a reply as it streams
   in (sentence order, the sentence limit, `[IGNORE]`, the `iris-tts` socket and its
   fallback, synthesising ahead, barge-in, the history cut, the slow-run notices and the
   `latency:` lines). `test_streaming.py` stubs Hermes, the synthesiser and the player.
@@ -716,7 +716,7 @@ On the box, from a checkout of this repo (needs a Rust toolchain on the box):
    file (`VAD_MODEL` in the unit): `curl -L -o ~/feasibility/models/silero_vad.onnx
    https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx`.
    `install.sh` warns when it is missing, and `iris-listen` will not start without it.
-   The Kokoro binary is `~/.local/bin/iris-tts`, built from `crates/iris-tts` by
+   The Kokoro binary is `~/.local/bin/iris-tts`, built from `services/iris-tts` by
    `install.sh`. `iris-tts.service` keeps the Kokoro model loaded (`IRIS_TTS_MODEL` in the
    unit); `install.sh` warns when that directory is missing, because `iris-tts` exits at
    start without it and systemd keeps retrying. Point the units elsewhere with
@@ -746,7 +746,7 @@ On the box, from a checkout of this repo (needs a Rust toolchain on the box):
 Iris plays music on a headless Spotify Connect speaker called **Iris**: Spotify Soloist,
 Spotify's official headless Connect client, playing to the default sink, the EMEET,
 whose echo cancellation keeps the music out of the mic. It runs as the user service
-`soloist.service` (`deploy/voice/soloist.service`). Hermes picks and plays music through
+`soloist.service` (`deploy/voice/soloist/soloist.service`). Hermes picks and plays music through
 its official `spotify` plugin (the Spotify Web API; playback needs Premium), and the
 relay's local fast path pauses, skips and changes volume through `soloist ctl`, the
 command line of the running Soloist daemon. Soloist has no MPRIS, so `playerctl` cannot
@@ -808,7 +808,7 @@ Under `~/.local/share/iris/`:
 | `voice-samples/` | `<ms>-wake.wav` / `<ms>-command.wav` and `index.jsonl` (`file`, `kind`, `text`) for each utterance that woke Iris and each follow-up in his own wake or follow conversation (`command`). Speech heard only in the answer window and a lone `heard` command are not saved. | Harshit asked to keep them, to train a wake-word model on his voice later. |
 | `voice-notes/` | every session the relay handled: `<ms>.wav` and `<ms>.json` (with the transcript) | The recording posted to the room. No retention timer yet: nothing prunes it. A session the relay drops is deleted (both files), and the recording of an `[IGNORE]` run is deleted but its json stays. An unreadable spool file is kept as `<name>.json.bad`. |
 | `voice-spool/` | sessions waiting for the relay, and the control files | Transient. |
-| `ack/`, `working/` | the generated clips | Regenerate with `make-clips.sh`. |
+| `ack/`, `working/` | the generated clips | Regenerate with `make-clips.sh`; the texts are in `services/iris-voice-relay/phrases/`. |
 | `voice-notes-room` | the room id | Read by the relay. |
 
 Privacy: speech is transcribed on the box. On the box, audio is kept in three places
@@ -863,7 +863,7 @@ own session history, not covered here) and its audio and transcript go to the en
   it as below. A `WAKE` with `SHADOW ... kws=no`: the spotter missed it, which only matters
   for weak wakes under `enforce`.
 - No `WAKE` lines for a spoken "Iris": set `WAKE_DEBUG=1` to see the transcript Parakeet
-  produced, and add the spelling to `WAKE` in `crates/iris-listen/src/lib.rs` (with a
+  produced, and add the spelling to `WAKE` in `services/iris-listen/src/lib.rs` (with a
   test). Unset it afterwards: it writes whatever the TV said into the journal.
 - A short music command with no wake word does nothing: the listener needs a media word
   (song, songs, music, track, spotify, player, playback, volume, louder, quieter, softer),
@@ -889,7 +889,7 @@ own session history, not covered here) and its audio and transcript go to the en
   line that holds a media word ("turn the music up") can still move the player, and a
   short "yes" or "no" from the TV in the 20 s after one of her own questions can answer
   it (a Hermes approval needs "Iris, yes" and cannot be answered that way). Speaker
-  identification, to accept only Harshit's voice, is pending (`python/speaker-id`).
+  identification, to accept only Harshit's voice, is pending (`training/speaker-id`).
 - A barge-in needs her name or a stop word in the partial transcript, so a TV that says
   "stop" or "wait" over her reply, or Parakeet hearing one of those words in noise, still
   stops her; talking over her without them does not.

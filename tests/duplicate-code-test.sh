@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # A4-T8: shared-code rule. Fails when jscpd finds duplicated Rust code across
-# bins/ and crates/. Thresholds live in .jscpd.json (any clone of 6+ lines and
-# 40+ tokens fails; threshold 0 percent). Move shared code into a crate instead.
+# libs/ and services/. Thresholds live in .jscpd.json (any clone of 6+ lines and
+# 40+ tokens fails; threshold 0 percent). Move shared code into libs/ instead.
 # Without npx on PATH the check re-runs itself inside node:lts-slim, so the
 # host needs only docker. CI runs it inside that image directly.
 set -euo pipefail

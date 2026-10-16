@@ -32,8 +32,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: tests/docs-consistency-test.sh
+      - run: tests/layout-test.sh
       - name: Validate compose files
-        run: docker compose -f deploy/compose.yaml -f deploy/compose.no-devices.yaml --env-file deploy/compose.env.example config -q
+        run: docker compose -f deploy/containers/compose.yaml -f deploy/containers/compose.no-devices.yaml --env-file deploy/containers/compose.env.example config -q
   rust:
     name: rust
     runs-on: ubuntu-latest
@@ -44,12 +45,12 @@ jobs:
           components: rustfmt, clippy
       # sherpa-onnx-sys downloads a prebuilt static archive (about 157 MB) into
       # target/sherpa-onnx-prebuilt and skips the download when that directory exists.
-      # The version is pinned in crates/iris-listen/Cargo.toml and crates/iris-tts/Cargo.toml,
+      # The version is pinned in services/iris-listen/Cargo.toml and services/iris-tts/Cargo.toml,
       # which key the cache.
       - uses: actions/cache@v4
         with:
           path: target/sherpa-onnx-prebuilt
-          key: sherpa-onnx-prebuilt-${{ hashFiles('crates/iris-listen/Cargo.toml', 'crates/iris-tts/Cargo.toml') }}
+          key: sherpa-onnx-prebuilt-${{ hashFiles('services/iris-listen/Cargo.toml', 'services/iris-tts/Cargo.toml') }}
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
@@ -59,12 +60,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: pipx run --spec ruff==0.16.10 ruff check python/
-      - run: python3 -I python/voice-relay/test_yes_no.py
-      - run: python3 -I python/voice-relay/test_threads.py
-      - run: python3 -I python/voice-relay/test_intents.py
-      - run: python3 -I python/voice-relay/test_basic_mode.py
-      - run: python3 -I python/voice-relay/test_streaming.py
+      - run: pipx run --spec ruff==0.16.10 ruff check .
+      - name: Relay tests
+        run: |
+          for t in services/iris-voice-relay/tests/test_*.py; do
+            python3 -I "$t" || exit 1
+          done
   duplicates:
     name: duplicate code
     runs-on: ubuntu-latest
@@ -89,7 +90,7 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
-          file: deploy/images/${{ matrix.bin }}/Containerfile
+          file: deploy/containers/images/${{ matrix.bin }}/Containerfile
           load: true
           push: false
           tags: iris/${{ matrix.bin }}:ci
@@ -97,7 +98,7 @@ jobs:
           cache-to: type=gha,scope=${{ matrix.bin }},mode=${{ matrix.python && 'min' || 'max' }}
       - name: Size, static link and start check (Rust images)
         if: ${{ !matrix.python }}
-        run: deploy/images/check-image.sh iris/${{ matrix.bin }}:ci ${{ matrix.bin }}
+        run: deploy/containers/images/check-image.sh iris/${{ matrix.bin }}:ci ${{ matrix.bin }}
       - name: Start check (speaker-id)
         if: matrix.python
         run: docker run --rm iris/${{ matrix.bin }}:ci

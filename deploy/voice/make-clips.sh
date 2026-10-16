@@ -16,6 +16,7 @@ usage: deploy/voice/make-clips.sh [--dry-run] <tts-bin> <kokoro-model-dir>
   <kokoro-model-dir>  Kokoro model directory (for example ~/feasibility/models/kokoro-multi-lang-v1_0)
   --dry-run           print the plan and every command, render nothing
 
+The phrases are the lines of services/iris-voice-relay/phrases/ack.txt and working.txt.
 Writes ack/*.wav and working/*.wav under $IRIS_DATA_DIR (default ~/.local/share/iris).
 Needs ffmpeg on PATH.
 USAGE
@@ -46,8 +47,30 @@ tts="${args[0]}"
 model="${args[1]}"
 data="${IRIS_DATA_DIR:-$HOME/.local/share/iris}"
 
-ack_texts=("Yeah?" "Sup?" "Here." "Yep?" "What's up?" "Mm-hm?" "Hmm?" "Yo." "I'm here." "Go ahead.")
-working_texts=("On it." "Give me a sec." "Working on it." "Let me check." "One moment." "Sure, on it." "Checking now.")
+# The phrases belong to the relay (one per line): services/iris-voice-relay/phrases/.
+phrases="$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)/services/iris-voice-relay/phrases"
+# Blank and whitespace-only lines are skipped and a trailing CR is dropped; the relay test
+# reads the phrase files by the same rule.
+read_phrases() {
+  local kind="$1" line
+  texts=()
+  [ -s "$phrases/$kind.txt" ] || {
+    echo "missing or empty phrase file: $phrases/$kind.txt" >&2
+    exit 1
+  }
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
+    [[ "$line" =~ [^[:space:]] ]] && texts+=("$line")
+  done <"$phrases/$kind.txt"
+  [ "${#texts[@]}" -gt 0 ] || {
+    echo "missing or empty phrase file: $phrases/$kind.txt" >&2
+    exit 1
+  }
+}
+read_phrases ack
+ack_texts=("${texts[@]}")
+read_phrases working
+working_texts=("${texts[@]}")
 trim="silenceremove=start_periods=1:start_threshold=-45dB,areverse,silenceremove=start_periods=1:start_threshold=-45dB,areverse"
 
 # Print the command in --dry-run, run it otherwise.

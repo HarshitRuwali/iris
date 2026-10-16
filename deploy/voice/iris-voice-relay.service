@@ -4,7 +4,7 @@ After=hermes-gateway.service iris-listen.service
 Wants=hermes-gateway.service
 
 [Service]
-# Installed by deploy/voice/install.sh from python/voice-relay; see docs/voice-loop.md.
+# Installed by deploy/voice/install.sh from services/iris-voice-relay; see docs/voice-loop.md.
 # Paths, the Hermes API URL, the speech binary and the audio sink can be overridden with
 # Environment= lines (systemctl --user edit iris-voice-relay): IRIS_DATA_DIR, HERMES_API,
 # HERMES_ENV_FILE, HERMES_BIN, IRIS_TTS_BIN, IRIS_TTS_MODEL, IRIS_TTS_SOCKET, IRIS_SINK,

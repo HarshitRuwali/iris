@@ -21,9 +21,9 @@ usage: deploy/voice/smoke-test.sh <tts-bin> <kokoro-model-dir> [<iris-listen-bin
   <iris-listen-bin>   listener to test (default ~/.local/bin/iris-listen)
 
 Reads the speech models from $M (default ~/feasibility/models), including silero_vad.onnx and
-Parakeet, with the hotwords and BPE vocabulary committed next to this script (the unit's
-settings). The keyword spotter is $KWS_DIR (default $M/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20)
-with the keywords in $KEYWORDS (default keywords-iris.txt next to this script). To test the old
+Parakeet, with the hotwords and BPE vocabulary committed in services/iris-listen/data/ (the
+unit's settings). The keyword spotter is $KWS_DIR (default $M/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20)
+with the keywords in $KEYWORDS (default keywords-iris.txt in services/iris-listen/data/). To test the old
 gigaspeech spotter, whose keywords are BPE pieces, set all three: KWS_DIR to its directory,
 KWS_STEM=epoch-12-avg-2-chunk-16-left-64 and KEYWORDS to a BPE keywords file.
 Needs ffmpeg on PATH. Exits 0 when every case passes, 1 otherwise.
@@ -44,9 +44,9 @@ tts=$1
 kokoro=$2
 listen=${3:-$HOME/.local/bin/iris-listen}
 M=${M:-$HOME/feasibility/models}
-deploy=$(dirname "$0")
+data=$(cd "$(dirname "$0")/../.." && pwd)/services/iris-listen/data
 kws_dir=${KWS_DIR:-$M/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20}
-keywords=${KEYWORDS:-$deploy/keywords-iris.txt}
+keywords=${KEYWORDS:-$data/keywords-iris.txt}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 fails=0
@@ -73,7 +73,7 @@ listen_to() {
   shift
   mkdir -p "$work/$name"
   env WAKE_TEXT=1 VAD_MODEL="$M/silero_vad.onnx" DISPATCH_S=1.0 HEARD_MAX_WORDS=6 HEARD_MAX_S=4.0 \
-    HOTWORDS_FILE="$deploy/hotwords-iris.txt" BPE_VOCAB="$deploy/parakeet-tdt-0.6b-v3.bpe.vocab" \
+    HOTWORDS_FILE="$data/hotwords-iris.txt" BPE_VOCAB="$data/parakeet-tdt-0.6b-v3.bpe.vocab" \
     KWS_MODE=shadow SPOOL_DIR="$work/$name" "$@" \
     "$listen" "$kws_dir" "$keywords" \
     "$M/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8" <"$work/$name.in" >"$work/$name.log" 2>/dev/null
