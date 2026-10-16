@@ -11,11 +11,13 @@
 #      and the manifest version (0.0.0 until the first release)
 #   e. extra-files carries the Cargo.toml and Cargo.lock entries with the
 #      jsonpaths release-please can evaluate
-#   f. release-type is simple, skip-changelog is true (no CHANGELOG.md; the
-#      notes live on the GitHub release), tags are vX.Y.Z (no component, with
+#   f. release-type is simple, skip-changelog is false (the release PR edits
+#      CHANGELOG.md), tags are vX.Y.Z (no component, with
 #      the v), initial-version is 0.1.0 until the manifest has a "." entry, and
 #      bump-minor-pre-major is true (1.0.0 is the public release, so a breaking
 #      change below it bumps the minor and only Release-As reaches 1.0.0)
+#   g. every tests/*.sh is run by a workflow step, and the flags the
+#      docs show for versioning-impact.sh exist
 # Needs python3 >= 3.11 (tomllib); nothing else.
 set -u
 cd "$(dirname "$0")/.." || exit 1
@@ -133,8 +135,8 @@ def option(key):
 if config is not None:
     if option("release-type") != "simple":
         fail("f", f"release-type must be \"simple\" (it only maintains the files in extra-files), got {option('release-type')!r}")
-    if option("skip-changelog") is not True:
-        fail("f", f"skip-changelog must be true: there is no CHANGELOG.md, the release notes live on the GitHub release, got {option('skip-changelog')!r}")
+    if option("skip-changelog") is not False:
+        fail("f", f"skip-changelog must be false: the release PR edits CHANGELOG.md, got {option('skip-changelog')!r}")
     if option("include-component-in-tag") is not False:
         fail("f", f"include-component-in-tag must be false so tags are vX.Y.Z, got {option('include-component-in-tag')!r}")
     if option("include-v-in-tag") is not True:
@@ -143,6 +145,21 @@ if config is not None:
         fail("f", f"initial-version must be \"0.1.0\" until {MANIFEST} has a \".\" entry (the first release), got {option('initial-version')!r}")
     if option("bump-minor-pre-major") is not True:
         fail("f", f"bump-minor-pre-major must be true so a breaking change below 1.0.0 bumps the minor (1.0.0 is the public release, reached only with Release-As), got {option('bump-minor-pre-major')!r}")
+
+# g. every tests/*.sh is run by a workflow step. Only the first word of
+# a single-line `run:` counts, so a comment that names a script does not.
+runs = set()
+for workflow in sorted(Path(".github/workflows").glob("*.yml")):
+    runs |= set(re.findall(r"^\s*(?:-\s*)?run:\s*(\S+)", workflow.read_text(), re.M))
+for script in sorted(Path("tests").glob("*.sh")):
+    if script.as_posix() not in runs:
+        fail("g", f"{script} is not run by any workflow step in .github/workflows/")
+impact = Path("tests/versioning-impact.sh").read_text() if Path("tests/versioning-impact.sh").is_file() else ""
+for doc in ("README.md", "docs/releasing.md"):
+    text = Path(doc).read_text()
+    for flag in sorted(set(re.findall(r"versioning-impact\.sh (--[a-z-]+)", text))):
+        if f'"{flag}"' not in impact:
+            fail("g", f"{doc} shows versioning-impact.sh {flag}, which the script does not accept")
 
 if failures:
     print("\n".join(failures))

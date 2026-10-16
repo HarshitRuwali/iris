@@ -41,7 +41,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: tests/release-config-test.sh
+      - run: tests/release-config-gate-test.sh
       - run: tests/conventional-commits-test.sh
+      - run: tests/versioning-impact-test.sh
   rust:
     name: rust
     runs-on: ubuntu-latest

@@ -8,8 +8,8 @@
       "include-v-in-tag": true,
       "bump-minor-pre-major": true,
       "bump-patch-for-minor-pre-major": false,
-      "skip-changelog": true,
-      "pull-request-header": "Release PR opened by release-please. Merging it tags the release and publishes the GitHub release; see docs/releasing.md.",
+      "skip-changelog": false,
+      "pull-request-header": "Release PR opened by release-please. Merging it updates CHANGELOG.md, tags the release and publishes the GitHub release; see docs/releasing.md.",
       "changelog-sections": [
         {"type": "feat", "section": "Features"},
         {"type": "fix", "section": "Bug Fixes"},

@@ -1,8 +1,8 @@
 # Versioning and releases. On every push to master, release-please reads the
 # Conventional Commit history since the last release and opens or updates one
 # release PR (`chore(master): release X.Y.Z`). That PR bumps the versions and
-# carries the release notes (no CHANGELOG.md is written). Merging it creates the
-# tag vX.Y.Z and the GitHub release.
+# carries the release notes and edits CHANGELOG.md with them. Merging it creates
+# the tag vX.Y.Z and the GitHub release.
 # Config: release-please-config.json and .release-please-manifest.json.
 # The full flow is in docs/releasing.md.
 #

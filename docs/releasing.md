@@ -6,8 +6,8 @@ version out from the commit history. It is carried by the Rust workspace
 (`Cargo.toml` and `Cargo.lock`) and the git tag `vX.Y.Z`, and nowhere else:
 images are tagged by commit SHA (the push step in `.github/workflows/ci.yml`),
 and nothing under `python/` or `hermes/` carries a version. Nobody edits a
-version by hand. There is no `CHANGELOG.md`: the release notes live on each
-GitHub release (`skip-changelog` in `release-please-config.json`). This page is
+version by hand. The release notes go on each GitHub release and into
+`CHANGELOG.md` at the repository root, which the release PR edits. This page is
 the canonical description; the README and the workflow comments point here.
 
 ## Versions
@@ -21,6 +21,9 @@ Versions follow [SemVer](https://semver.org/): `MAJOR.MINOR.PATCH`.
 - `1.0.0` is the public release. It is a decision, not a side effect: Iris
   stays on `0.x` until the owner forces it with `Release-As: 1.0.0` (see
   below).
+- There is one version, so every change counts toward it, whichever file it
+  touches: a `docs:` change to the README releases a patch as readily as a
+  `fix:` in a crate. Only the hidden types release nothing.
 
 ## Commit format
 
@@ -40,6 +43,11 @@ GitHub's revert button writes `Revert "<original subject>"`. The title check
 accepts that, but release-please cannot parse it, so such a commit never reaches
 the release notes and never cuts a release. Retitle a revert PR
 `revert: <original subject>`.
+
+The PR title becomes the changelog entry, so write it for someone reading the
+changelog: what changed, in plain words, not how or why. The text of a
+`BREAKING CHANGE:` footer is what the changelog shows under its breaking changes
+heading, so say there what to do about it.
 
 | Type | Release notes section | Version effect |
 |---|---|---|
@@ -82,9 +90,10 @@ fails the PR otherwise. Check a title locally with `tests/conventional-commits.s
 tests/conventional-commits.sh --title "fix(fleet): handle a missing key"
 ```
 
-**Merge with Squash and merge, and use the PR title as the commit subject.** The
-PR becomes one commit on `master` whose subject is the PR title, so the
-release notes get one line per PR and the title is the entry.
+**Merge with Squash and merge, with the PR title as the commit subject and the PR
+description as the commit body.** The PR becomes one commit on `master` whose
+subject is the PR title, so the release notes get one line per PR and the title
+is the entry. `git log` and `git blame` carry the reasoning from the description.
 
 Other merge methods are not supported:
 
@@ -99,9 +108,34 @@ Other merge methods are not supported:
 
 Recommended repository settings (Settings > General > Pull Requests): allow
 squash merging only, and set the squash default commit message to "Pull request
-title". The current default (`COMMIT_OR_PR_TITLE`) uses the commit subject for a
-PR with a single commit, so until the setting is changed, check the subject in
-the merge dialog.
+title and description". Otherwise GitHub proposes the commit subject, not the
+checked PR title, for a single-commit PR, so check the subject in the merge dialog.
+
+release-please reads the whole squash commit message, not only its subject. A
+`BREAKING CHANGE:` or `Release-As:` footer takes effect, and so does any paragraph,
+after a blank line and wherever it sits in the body, that starts with one of the
+types in the table above and `(scope): `: it becomes an extra release-note entry
+(release-please README, "What if my PR contains multiple fixes or features?"). A
+`BEGIN_COMMIT_OVERRIDE` ... `END_COMMIT_OVERRIDE` block in the PR description
+replaces the whole message, and release-please reads the description when the
+release PR is built, so editing the description after the merge also changes the
+notes (README, "How can I fix release notes?"). Keep all of these out of a PR
+description unless they are meant to take effect. The body box in the merge
+dialog starts as the description: remove anything that is not part of it, such as
+a bot summary or a template comment, before merging.
+
+The `pr-title` workflow also reports what the PR does to the version: a table in
+the job summary with the bump the title causes, and a warning when the type is
+hidden (so nothing is released), the title is not a conventional commit, or it is
+a bare `Revert "..."`. It reports what the title alone causes, so nothing in the
+squash commit body or the PR description is visible to it, and a title it calls
+harmless can still release. It fails only when it cannot run (bad arguments, an
+unreadable range, a malformed `release-please-config.json`). See it for your branch with
+`tests/versioning-impact.sh --title "feat(api): x" origin/master HEAD`.
+
+An open PR is only checked when it gets an event (a push or a title edit). A
+branch cut before this setup landed does not contain `release-please-config.json`,
+so merge `master` into it, then push.
 
 The `pr-title` workflow also prints a warning for each commit in the PR that is
 not conventional (`tests/conventional-commits.sh --commits <base> <head>`). That
@@ -116,10 +150,11 @@ cannot be read, so a check that did not run never looks like a pass.
    release-please. It opens the release PR `chore(master): release X.Y.Z`, or
    updates it if it is already open. The version is derived from the commits
    since the last tag.
-3. The release PR changes three files and nothing else:
-   `.release-please-manifest.json`, `Cargo.toml` (`workspace.package.version`)
-   and `Cargo.lock` (the version of each workspace crate). Its description
-   shows the release notes. Settings are in `release-please-config.json`.
+3. The release PR changes four files and nothing else:
+   `.release-please-manifest.json`, `Cargo.toml` (`workspace.package.version`),
+   `Cargo.lock` (the version of each workspace crate) and `CHANGELOG.md`, which
+   the first release PR creates. Its description shows the release notes.
+   Settings are in `release-please-config.json`.
 4. Harshit merges the release PR when he wants a release. Merging it creates
    the tag `vX.Y.Z` and the GitHub release, with the same release notes.
 
@@ -134,8 +169,10 @@ git commit --allow-empty -m "chore: release 1.0.0" -m "Release-As: 1.0.0"
 ```
 
 The footer goes in the last paragraph of the message, after a blank line. With
-squash merge the footer has to be in the squash commit message (edit it in the
-merge dialog), not only in a commit on the branch. The commit may have any type.
+squash merge the footer has to be in the squash commit message: add it as the
+last paragraph of the body box in the merge dialog, which starts as the PR
+description. A footer in a commit on the branch alone is not enough. The commit
+may have any type.
 
 ## One-time repository setting
 
@@ -156,6 +193,11 @@ has no checks. Two things cover that:
   version, or when `Cargo.toml`, `Cargo.lock` and the manifest disagree. A
   release that bumped `Cargo.toml` but not `Cargo.lock` would break every image
   build, because the Containerfiles use `cargo build --locked`.
+  `tests/release-config-gate-test.sh` proves those rules: it changes a copy of
+  the repository the way a PR would (a new crate that is unregistered, half
+  registered or not inheriting the version, a bump of `Cargo.toml` alone, the
+  changelog switched off, a test script no workflow runs) and requires the config
+  test to reject each, and to accept a fully registered crate.
 - CI runs on `master` after the release PR merges, including the image builds.
   If that fails, the tag already exists; fix forward with a `fix:` PR and ship
   the fix in the next release.
@@ -179,5 +221,7 @@ git worktree add ../iris-vX.Y.Z vX.Y.Z      # or a separate checkout
 | Check | Where it runs | What it covers |
 |---|---|---|
 | `tests/conventional-commits-test.sh` | CI `release config` job | the title and commit check script against good and bad subjects and a throwaway git repo |
-| `tests/release-config-test.sh` | CI `release config` job | the release-please files against the Cargo workspace |
-| `pr-title` | every PR | the PR title (fails), the commits in the PR (warns) |
+| `tests/release-config-test.sh` | CI `release config` job | the release-please files against the Cargo workspace, and that every `tests/*.sh` is run by a workflow |
+| `tests/release-config-gate-test.sh` | CI `release config` job | that the config test rejects each wrong way of adding a crate or changing the release setup |
+| `tests/versioning-impact-test.sh` | CI `release config` job | the versioning report against a throwaway git repo, malformed configs and hostile text |
+| `pr-title` | every PR | the PR title (fails), the commits in the PR (warns), the versioning report (fails only when it cannot run) |
