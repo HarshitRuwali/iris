@@ -19,6 +19,8 @@ started (the relay's source calls the same rules "basic mode"):
   a follow-up does not extend it. A request with pauses in it stays one session: speech
   with no wake word still joins a wake or follow session that has not been written out
   yet, even after its window has ended, up to `SESSION_MAX_S` of audio in the session.
+  A sound-alike of her name ("here it is", "alice") is only a weak wake; what the keyword
+  spotter adds to it is in [Wake detection](#wake-detection).
 - **Without a wake word, a short music command still works**: "stop the song", "next
   song", "volume down", "louder", "pause the music". It must be one utterance of at most
   `HEARD_MAX_WORDS` words and `HEARD_MAX_S` seconds, hold a media word (song, songs,
@@ -92,6 +94,137 @@ with the word, and the relay enforces it when speaking, reading any sentence tha
 with "Friday" as "On Friday" (`speech_text` in `iris_voice_relay.py`). The rule is
 `friday_wake` in `crates/iris-listen/src/lib.rs`.
 
+## Wake detection
+
+Three things decide whether an utterance wakes her: Parakeet's transcript (with the name
+boosted), the wake matcher on that transcript, and a keyword spotter that listens to the
+audio itself.
+
+### Hotword boosting in Parakeet
+
+Parakeet decodes with `modified_beam_search` and the hotword "Iris", so the name comes out
+spelled "Iris" more often than a greedy decode manages for his voice. Three settings turn it
+on (`iris-listen.service` sets the two files):
+
+- `HOTWORDS_FILE`: `deploy/voice/hotwords-iris.txt`, one line, `Iris`. The casing matters:
+  "IRIS" is encoded as `▁I R I S` and boosts the very common token `▁I` at every frame,
+  which breaks ordinary transcripts.
+- `BPE_VOCAB`: `deploy/voice/parakeet-tdt-0.6b-v3.bpe.vocab`, the BPE vocabulary sherpa-onnx
+  needs to encode the hotword (see below).
+- `HOTWORDS_SCORE`: the boost, default `2.5`. The sherpa-onnx Rust binding defaults to 0,
+  which boosts nothing, so the listener always sets one (a zero or negative value stops the
+  listener at start). Around 6 other words start coming out as "Iris"; 2.5 leaves a margin.
+
+With both files present the recognizer also sets `max_active_paths` to 1. sherpa-onnx's own
+default of 4 drops words with this model (in the evaluation 216 of 342 recorded commands
+changed and many came back empty); with 1 the words are those of the greedy decode plus the
+boost. When either file is unset or missing the listener keeps greedy decoding and logs one
+line, `HOTWORDS off (<reason>), greedy decoding`; with boosting on it logs `HOTWORDS on ...`.
+
+Evaluation on 29 recorded calls of the name (counts only; the recordings stay private):
+29 of 29 woke with the wake matcher below, against 25 of 29 greedy on the same host; none
+of 342 commands changed, no false wake in 1.12 hours of other audio, decode time about 5
+percent longer. The evaluation ran on a different CPU than the box, so the box's counts will
+differ a little.
+
+**The vocabulary.** `deploy/voice/parakeet-tdt-0.6b-v3.bpe.vocab` has 8,192 lines
+(`<piece>`, a tab, `<score>`). It was generated from the SentencePiece tokenizer of NVIDIA's
+Parakeet TDT 0.6B v3 (`nvidia/parakeet-tdt-0.6b-v3`, licence CC-BY-4.0) with
+`generate_bpe_vocab_from_tokenizer()` from sherpa-onnx's `scripts/nemo/generate_bpe_vocab.py`
+at tag v1.13.8, the version `crates/iris-listen/Cargo.toml` pins. To regenerate it, run that
+script (`python generate_bpe_vocab.py --model nvidia/parakeet-tdt-0.6b-v3 --output
+parakeet-tdt-0.6b-v3.bpe.vocab`; it needs NeMo, so use a container), or load the model's
+`tokenizer.model` (the SentencePiece file inside the `.nemo` archive) and call the function
+on it, which is what produced the committed file. Piece `i` must equal the entry with id `i`
+in the int8 model's `tokens.txt`; `crates/iris-listen/tests/bpe_vocab.rs` checks that when
+`IRIS_TEST_PARAKEET_DIR` names the model directory (it always checks the line count), and
+`cargo test` runs it.
+
+### The keyword spotter
+
+`iris-listen` also runs the sherpa-onnx keyword spotter on the audio. The model is
+`sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20`, the chunk-8 fp32 files (`KWS_STEM`, default
+`epoch-13-avg-2-chunk-8-left-64`: `encoder-<stem>.onnx`, `decoder-<stem>.onnx`,
+`joiner-<stem>.onnx`, and `tokens.txt`). Download it from the official release, check the
+checksum and unpack it into the model directory (`$M`, `~/feasibility/models`):
+
+```
+curl -L -o /tmp/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20.tar.bz2
+echo "68447f4fbc67e70eee3a93961f36e81e98f47aef73ce7e7ca00885c6cd3616a6  /tmp/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20.tar.bz2" | sha256sum -c -
+tar -xjf /tmp/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20.tar.bz2 -C ~/feasibility/models
+```
+
+The keywords file lists tokens that are in the model's `tokens.txt`: for this model CMU
+phones with a stress digit, one keyword per line, each with its own boost (`:1.0`),
+threshold (`#0.1`) and label (`@...`). `deploy/voice/keywords-iris.txt` has five lines for
+"Iris": the dictionary pronunciation (`AY1 R AH0 S`, label `IRIS`), the usual vowel
+(`AY1 R IH0 S`), `EH1 R IH0 S` for "eris"/"aires" spellings, and two with a `D` for the
+flapped "r" the model heard in his voice. The variants were picked from the same recordings
+the numbers below come from. The spotter needs no lexicon or BPE model: the Rust
+`KeywordSpotterConfig` has no such fields, and a line with a token that is not in
+`tokens.txt` stops the listener at start. To turn a new word into phones, use sherpa-onnx's
+`text2token` with `--tokens-type phone+ppinyin` and the model's `en.phone` lexicon, or write
+them by hand. The per-line boost and threshold override `KWS_SCORE` and `KWS_THRESHOLD`.
+The old gigaspeech spotter still loads with `KWS_STEM=epoch-12-avg-2-chunk-16-left-64` and
+a keywords file of BPE pieces.
+
+The spotter hears every chunk, captures included. A hit is logged as `KWS keyword=<label>`
+at the audio time of the chunk that completed it and remembered; it starts no capture and
+wakes nothing by itself. Measured on the 29 recorded calls: 24 of 29 heard, none of the 10
+sound-alike false wakes, no false alarm on empty or TV captures, 2 on 342 commands, about 6
+percent of one core, and a hit 0.4 to 0.8 s after the word.
+
+### Name and weak wakes
+
+The wake matcher (`wake_command` in `crates/iris-listen/src/lib.rs`) is unchanged. Each wake
+it finds is classified:
+
+| Strength | When | Examples |
+|---|---|---|
+| name | the word "iris" or "iris's" anywhere in the transcript, or the Friday start rule | "Iris, what time is it?", "Okay, but Iris, ...", "Friday, pause the music." |
+| weak | every other wake: a sound-alike from the `WAKE` list, the loose spelling of a short utterance, the bare "It is" | "Here it is.", "Alice, play some music.", "Eris.", "Irus.", "It is." |
+
+A name wake never needs the spotter. A weak wake is the kind that a TV or a stray phrase can
+produce (5 of the 10 recorded sound-alike false wakes still woke with boosting on), so it is
+the one the spotter can confirm.
+
+### KWS_MODE and the rollout plan
+
+`KWS_MODE` says what the spotter does with a weak wake:
+
+- `off` (the program's default): the spotter is not consulted; every wake behaves as before.
+- `shadow` (what `iris-listen.service` sets): behaviour as in `off`, and for every wake the
+  listener logs `SHADOW weak wake kws=yes|no` or `SHADOW name wake kws=yes|no`, with the
+  audio time and no transcript.
+- `enforce`: a weak wake without a keyword hit is not a wake. The utterance is routed as if
+  it held no wake phrase (a follow-up inside a window or open session, a lone media command,
+  or ignored), and the listener logs `ENFORCE weak wake dropped kws=no`. Name wakes are
+  unchanged.
+
+Any other value stops the listener at start. An utterance has a keyword hit when a hit falls
+between 0.3 s before the start of its audio and 0.8 s after its end (`KWS_LEAD_S` and
+`KWS_TAIL_S` in `lib.rs`). The 0.8 s is the longest delay measured between a word and its
+hit, and it is why, at the end of every capture, the listener feeds the spotter 0.8 s of
+silence before the transcript is routed: a word at the very end of an utterance is still
+detected. Each hit counts for one utterance only.
+
+Plan: run `shadow` for a few days, then compare the lines in the journal:
+
+```
+journalctl --user -u iris-listen | grep -c 'SHADOW weak wake kws=yes'
+journalctl --user -u iris-listen | grep -c 'SHADOW weak wake kws=no'
+journalctl --user -u iris-listen | grep -c 'SHADOW name wake kws=yes'
+journalctl --user -u iris-listen | grep -c 'SHADOW name wake kws=no'
+```
+
+A weak wake with `kws=no` is what `enforce` would drop: if those are mostly real calls,
+keep `shadow`; if they are TV or noise, switch with `systemctl --user edit iris-listen`
+(`KWS_MODE=enforce`) and watch for missed calls. A name wake with `kws=no` is a call the
+spotter misses (the recorded recall is 24 of 29, which is why a name never depends on it).
+The numbers behind this come from 29 automatically labelled clips; a guided recording
+session (100 or more calls at several distances, with and without a TV, and a second session
+as a held-out set) should come before trusting them or switching to `enforce`.
+
 ## Pieces
 
 | Piece | Path | Job |
@@ -102,11 +235,12 @@ with "Friday" as "On Friday" (`speech_text` in `iris_voice_relay.py`). The rule 
 | `iris-tts` | `crates/iris-tts` | Rust speech server: Kokoro through sherpa-onnx. `iris-tts --serve` keeps the model loaded and answers one JSON line per request on a private Unix socket, so a reply does not pay a model load. Without `--serve` it is the one-shot command line the old `iris-spike-tts` spike had, used by `make-clips.sh`, `smoke-test.sh` and as the relay's fallback. See [iris-tts](#iris-tts). |
 | `iris-tts.service` | `deploy/voice/iris-tts.service` | systemd user unit that runs `iris-tts --serve` on `%t/iris-tts.sock` (in the runtime directory) with the Kokoro model from `IRIS_TTS_MODEL`, speaker 21 and two threads. It starts before the relay. `install.sh` installs it but does not enable it (see [Install](#install)). |
 | units | `deploy/voice/iris-listen.service`, `deploy/voice/iris-voice-relay.service` | The listener's and the relay's systemd user units as installed on the box. |
-| keywords | `deploy/voice/keywords-iris.txt` | Keyword spotter keywords. The listener builds the spotter at start and keeps feeding it (see data flow), so the file must exist. |
+| keywords | `deploy/voice/keywords-iris.txt` | Keyword spotter keywords (phones, five lines for "Iris"). The listener builds the spotter at start and feeds it every chunk (see [Wake detection](#wake-detection)), so the file and the spotter model must exist. |
+| hotwords | `deploy/voice/hotwords-iris.txt`, `deploy/voice/parakeet-tdt-0.6b-v3.bpe.vocab` | The hotword for Parakeet (`Iris`) and the BPE vocabulary it is encoded with. `install.sh` copies both to `~/.local/share/iris/` and the unit points `HOTWORDS_FILE` and `BPE_VOCAB` at them. |
 | installer | `deploy/voice/install.sh` | Builds and installs everything above. |
 | clips | `deploy/voice/make-clips.sh` | Regenerates the acknowledgement and "on it" clips. |
 | music | `deploy/voice/soloist.service` | The Spotify Soloist Connect speaker "Iris" on the EMEET (see [Music](#music)). |
-| smoke test | `deploy/voice/smoke-test.sh` | Runs rendered speech through the listener with the real models and checks what reaches a temporary spool (a wake, "Iris" or a leading "Friday", is spooled once, "Friday" inside a sentence is not a wake, a short pause does not split a request, noise is dropped, a short media command is spooled alone as `heard`, background speech is dropped and does not chain the follow window). Plays nothing and never touches the live spool. |
+| smoke test | `deploy/voice/smoke-test.sh` | Runs rendered speech through the listener with the real models and checks what reaches a temporary spool (a wake, "Iris" or a leading "Friday", is spooled once, "Friday" inside a sentence is not a wake, a short pause does not split a request, noise is dropped, a short media command is spooled alone as `heard`, background speech is dropped and does not chain the follow window, hotword boosting is on, the spotter logs a `KWS` hit for the spoken name, and a name wake survives `KWS_MODE=enforce`). Plays nothing and never touches the live spool. |
 | room | `deploy/voice/create-voice-notes-room.py` | Creates the encrypted Matrix room once. |
 | runbook | `docs/voice-loop.md` | This document. `install.sh` copies it to `~/.hermes/docs/voice-loop.md`, Iris's runbook on the box, so edit it here and re-run the installer, never the copy. |
 
@@ -124,7 +258,9 @@ EMEET mic -> pw-record -> iris-listen -> voice-spool/<ms>.wav + <ms>.json
 
 1. `pw-record` pipes s16le mono 16 kHz PCM into `iris-listen`.
 2. With `WAKE_TEXT=1` (the production setting) every chunk louder than the noise floor
-   plus 15 dB starts a capture, which is transcribed, and the transcript decides:
+   plus 15 dB starts a capture (with the half second of audio before it as lead-in, kept
+   for every chunk so a capture right after another one gets the real preceding audio),
+   which is transcribed, and the transcript decides:
    - **Wake.** The transcript starts with a wake phrase ("Iris", "Hey Iris" and the
      spellings Parakeet produces for Harshit's voice), or the word "Iris" appears anywhere
      in it, or it starts with "Friday" under the start-only rule below
@@ -136,7 +272,9 @@ EMEET mic -> pw-record -> iris-listen -> voice-spool/<ms>.wav + <ms>.json
      wake (within two edits of "iris", "hey iris" or "hi iris"); a false hit costs one
      acknowledgement. "Friday" is never matched by spelling. A bare wake phrase plays a
      short acknowledgement clip and waits for the command. "Friday" is matched on the
-     transcript only: the keyword spotter has no Friday entry.
+     transcript only: the keyword spotter has no Friday entry. Each wake is a name wake
+     or a weak one, and `KWS_MODE` decides whether the spotter has a say in a weak one
+     (see [Wake detection](#wake-detection)).
    - **Follow-up.** No wake phrase, but the speech began inside the window a wake phrase
      opened (`FOLLOW_S`; origin `follow`) or the answer window the relay's `.arm` opened
      (`ARM_S`; origin `armed`), or it is the next phrase of a wake or follow session that
@@ -152,9 +290,9 @@ EMEET mic -> pw-record -> iris-listen -> voice-spool/<ms>.wav + <ms>.json
      touch either window.
    - Anything else is dropped (`ignored`).
 
-   The keyword spotter is not switched off: every chunk that does not start such a
-   capture still feeds it, and a keyword hit starts a capture too, transcribed and routed
-   the same way.
+   The keyword spotter hears every chunk, captures included. A hit is logged and
+   remembered with its audio time; it starts no capture. What it does to a weak wake is
+   `KWS_MODE`; see [Wake detection](#wake-detection).
 3. An utterance ends when the Silero VAD (`VAD_MODEL`) hears no speech for `END_SILENCE_S`,
    or, without a VAD model, when the level stays near the noise floor for that long; music
    without a voice does not hold it open. A pause longer than `END_SILENCE_S` therefore
@@ -351,7 +489,7 @@ settings are environment variables; the production values are in
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `WAKE_TEXT` | unset | Wake on the transcript instead of the keyword spotter. An utterance without a wake phrase is dropped, unless it is a follow-up (inside an open window, or the next phrase of a wake or follow session still open) or a lone short media command (`heard`). Implies `LISTEN_ALL`. |
+| `WAKE_TEXT` | unset | Wake on the transcript. An utterance without a wake phrase is dropped, unless it is a follow-up (inside an open window, or the next phrase of a wake or follow session still open) or a lone short media command (`heard`). Implies `LISTEN_ALL`. Unset, nothing is spooled (debug): with `LISTEN_ALL` it logs transcripts as `SPEECH`, without it only `KWS` hits. |
 | `LISTEN_ALL` | unset | Debug: also transcribe any loud sound, no wake word needed. |
 | `LEVELS` | unset | Print a per-second sound level line when above the noise floor. |
 | `LISTEN_DEBUG` | unset | Print partial barge-in transcripts and spotter timestamps. |
@@ -371,39 +509,48 @@ settings are environment variables; the production values are in
 | `VAD_MODEL` | unset | Path to `silero_vad.onnx`. When set, the VAD decides whether he is still speaking; otherwise a level 8 dB above the noise floor does. The listener exits at start if the file cannot be loaded. |
 | `END_SILENCE_S` | `0.6` with `VAD_MODEL`, else `0.8` | Seconds without speech that end an utterance. |
 | `MAX_UTTERANCE_S` | `20.0` | Longest single utterance. |
-| `KWS_THRESHOLD` | `0.25` | Keyword spotter threshold (sherpa-onnx default). |
-| `KWS_SCORE` | `1.0` | Keyword spotter boosting score (sherpa-onnx default). |
+| `KWS_THRESHOLD` | `0.25` | Keyword spotter threshold (sherpa-onnx default) for a keywords line without its own `#threshold`. The shipped file sets one on every line. |
+| `KWS_SCORE` | `1.0` | Keyword spotter boosting score (sherpa-onnx default) for a keywords line without its own `:score`. The shipped file sets one on every line. |
+| `KWS_STEM` | `epoch-13-avg-2-chunk-8-left-64` | The spotter model files are `encoder-<stem>.onnx`, `decoder-<stem>.onnx` and `joiner-<stem>.onnx` in `<kws-dir>`. The old gigaspeech model is `epoch-12-avg-2-chunk-16-left-64`. |
+| `KWS_MODE` | `off` (the unit sets `shadow`) | What the spotter does with a weak wake: `off` nothing, `shadow` log it, `enforce` a weak wake needs a keyword hit. See [Wake detection](#wake-detection). Any other value stops the listener at start. |
+| `HOTWORDS_FILE` | unset | Hotwords file for Parakeet, one phrase per line (the shipped one holds `Iris`). Needs `BPE_VOCAB` too. |
+| `BPE_VOCAB` | unset | `bpe.vocab` of the Parakeet model. With both files present Parakeet decodes with `modified_beam_search`, `max_active_paths` 1 and `HOTWORDS_SCORE`; otherwise it decodes greedy. |
+| `HOTWORDS_SCORE` | `2.5` | Boost for the hotwords. Must be above 0. |
 
 The unit also sets two shell variables that are not read by the program: `SRC` (the
 PipeWire source `pw-record` captures) and `M` (the model directory, `~/feasibility/models`
 today). Override either with `systemctl --user edit iris-listen`.
 
-Event lines (journal). `READY`, `LISTENING` and `EOF` have no timestamp; all others start
-with `t=<seconds>`:
+Event lines (journal). `READY`, `HOTWORDS`, `LISTENING` and `EOF` have no timestamp; all
+others start with `t=<seconds>`, which is audio time (seconds of PCM read), so a `KWS` line
+lines up with the `SHADOW` and `WAKE` lines:
 
 | Line | Meaning |
 |---|---|
-| `READY` | Models loaded, with the spotter threshold and score. |
+| `READY` | Models loaded, with the spotter threshold, score and model stem, and `KWS_MODE`. |
+| `HOTWORDS` | Once at start: `HOTWORDS on ...` (the files, score and `max_active_paths`) or `HOTWORDS off (<reason>), greedy decoding`. |
 | `LISTENING` | A capture ended; waiting for the next. |
-| `WAKE` | A wake phrase (with `command=...`, or `(waiting for command)` for a bare wake) or a spotter keyword hit (`keyword=...`). |
+| `KWS` | The spotter fired: `KWS keyword=<label>`, at the audio time of the chunk that completed the hit (for the last word of a capture, up to 0.8 s after its end). Starts no capture. |
+| `WAKE` | A wake phrase, with `command=...`, or `(waiting for command)` for a bare wake. |
+| `SHADOW` | `KWS_MODE=shadow`: `SHADOW name wake kws=yes\|no` or `SHADOW weak wake kws=yes\|no`, one per wake, before its `WAKE` line. No transcript. |
+| `ENFORCE` | `KWS_MODE=enforce`: `ENFORCE weak wake dropped kws=no`, a weak wake with no keyword hit that was not taken as a wake. |
 | `COMMAND` | A follow-up: speech without a wake phrase that joined or opened a session (inside the follow or answer window, or the next phrase of a wake or follow session still open). |
 | `SESSION` | A session written to the spool, with its transcript (`text=...`), ending ` origin=wake`, ` origin=follow` or ` origin=armed`; or `SESSION empty (wake only)`. |
 | `VAD` | Once at start, when `VAD_MODEL` loaded. |
 | `ARMED` | The relay touched `.arm` (it just asked a yes/no question). `ARMED (answer without wake word)`: the answer window is open and the next utterance needs no wake word. `ARMED (follow window kept ...)`: his own wake or follow window was open and only got longer. |
 | `BARGE-IN` | Her name (Iris), a "Friday" wake at the start of the utterance or a stop word heard while Iris was speaking. |
-| `NOTHING after wake` | A spotter capture heard no speech for 4 s. |
 | `ignored` | Speech without a wake phrase that is neither a follow-up nor a media command, dropped (`WAKE_DEBUG` adds the text); or, with `VAD_MODEL`, `ignored (no speech)`: a capture the VAD never heard speech in, dropped without a Parakeet decode. |
-| `HEARD` | With `WAKE_TEXT`: a lone media command with no wake phrase, spooled at once as its own session (`audio_s`, `text=...`, ` origin=heard`). With `WAKE_TEXT` unset: an utterance and its text after a spotter keyword hit. |
+| `HEARD` | A lone media command with no wake phrase, spooled at once as its own session (`audio_s`, `text=...`, ` origin=heard`). |
 | `SPEECH` | An utterance and its text when `WAKE_TEXT` is unset (a `LISTEN_ALL` loud capture). |
 | `sound` | The per-second level line (`LEVELS`). |
-| `dbg` | Partial barge-in transcripts and spotter timestamps (`LISTEN_DEBUG`). |
+| `dbg` | Partial barge-in transcripts and the spotter's token timestamps (`LISTEN_DEBUG`). |
 | `EOF` | stdin closed. |
 
 ### iris-voice-relay
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `IRIS_DATA_DIR` | `~/.local/share/iris` | State directory: `voice-spool/`, `voice-notes/`, `working/`, `voice-notes-room`. Overriding it also means changing `SPOOL_DIR`, `SAVE_DIR`, `ACK_WAV` and the keywords path in `iris-listen.service` to match, or listener and relay no longer share a spool. |
+| `IRIS_DATA_DIR` | `~/.local/share/iris` | State directory: `voice-spool/`, `voice-notes/`, `working/`, `voice-notes-room`. Overriding it also means changing `SPOOL_DIR`, `SAVE_DIR`, `ACK_WAV`, `HOTWORDS_FILE`, `BPE_VOCAB` and the keywords path in `iris-listen.service` to match, or listener and relay no longer share a spool. |
 | `HERMES_API` | `http://127.0.0.1:8642` | Hermes API server base URL. |
 | `HERMES_ENV_FILE` | `~/.hermes/.env` | File holding `API_SERVER_KEY`. |
 | `HERMES_BIN` | `~/.local/bin/hermes` | The `hermes` CLI, used for `hermes send` to the room. |
@@ -550,7 +697,7 @@ On the box, from a checkout of this repo (needs a Rust toolchain on the box):
 
 1. `deploy/voice/install.sh` (`--dry-run` first to see the commands). It builds
    `iris-listen` and `iris-tts`, installs them and the relay to `~/.local/bin/`, the
-   keywords file to `~/.local/share/iris/`, the units (including `iris-tts.service`) to
+   keywords, hotwords and BPE vocabulary files to `~/.local/share/iris/`, the units (including `iris-tts.service`) to
    `~/.config/systemd/user/` and this document to
    `~/.hermes/docs/voice-loop.md` (Iris's runbook, written to a temporary file and moved
    into place, so a reader never sees half of it), runs `sync` (a power cut once
@@ -558,10 +705,14 @@ On the box, from a checkout of this repo (needs a Rust toolchain on the box):
    data directory and `voice-samples/` are created private (mode 0700), because they hold
    recordings. It never enables a unit, and starts or restarts nothing unless you pass
    `--restart`.
-2. The speech models: `~/feasibility/models` holds the sherpa-onnx keyword spotter
-   (`sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01`), Parakeet
-   (`sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8`) and Kokoro (`kokoro-multi-lang-v1_0`).
-   They came from the A4-S2 feasibility download. The voice activity model is a separate
+2. The speech models: `~/feasibility/models` holds Parakeet
+   (`sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8`) and Kokoro (`kokoro-multi-lang-v1_0`),
+   which came from the A4-S2 feasibility download, and the keyword spotter
+   `sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20`, which is a separate download from the
+   official sherpa-onnx release (commands and sha256 under
+   [The keyword spotter](#the-keyword-spotter); `install.sh` warns when the directory is
+   missing and prints the same commands, and `iris-listen` will not start without it). The
+   old `sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01` is no longer used. The voice activity model is a separate
    file (`VAD_MODEL` in the unit): `curl -L -o ~/feasibility/models/silero_vad.onnx
    https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx`.
    `install.sh` warns when it is missing, and `iris-listen` will not start without it.
@@ -701,6 +852,16 @@ own session history, not covered here) and its audio and transcript go to the en
   start.
 - A session that is not spoken or answered: look in `voice-notes/` for `<ms>.json.bad`, a
   spool file the relay could not read; the journal has the reason.
+- `HOTWORDS off (...)` at start: hotword boosting is not on and Parakeet decodes greedy. The
+  reason names the unset variable or the missing file; `install.sh` copies both files to
+  `~/.local/share/iris/` and the unit points at them.
+- The listener dies at start with a sherpa-onnx error about tokens or model files: a line in
+  the keywords file holds a token that is not in the spotter's `tokens.txt` (the old BPE
+  keywords do not fit the phone model), or `KWS_STEM` does not match the files in the spotter
+  directory.
+- A spoken "Iris" that logs a `KWS` line but no `WAKE`: the transcript decides, so look at
+  it as below. A `WAKE` with `SHADOW ... kws=no`: the spotter missed it, which only matters
+  for weak wakes under `enforce`.
 - No `WAKE` lines for a spoken "Iris": set `WAKE_DEBUG=1` to see the transcript Parakeet
   produced, and add the spelling to `WAKE` in `crates/iris-listen/src/lib.rs` (with a
   test). Unset it afterwards: it writes whatever the TV said into the journal.
@@ -721,7 +882,9 @@ own session history, not covered here) and its audio and transcript go to the en
 
 - TV or other speech can still wake her: the transcript has to start with a wake phrase
   or hold her name (Iris) anywhere, or start with "Friday" under the start-only rule, and
-  a loose spelling of a bare "Iris" counts; a false hit costs one acknowledgement. Background audio inside the window after a wake
+  a loose spelling of a bare "Iris" counts; a false hit costs one acknowledgement. The
+  sound-alike (weak) wakes need the spotter only under `KWS_MODE=enforce`; the unit runs
+  `shadow`, so they still wake her. Background audio inside the window after a wake
   reaches Hermes, which then has to answer `[IGNORE]`. Without a wake word, a short TV
   line that holds a media word ("turn the music up") can still move the player, and a
   short "yes" or "no" from the TV in the 20 s after one of her own questions can answer
@@ -730,6 +893,10 @@ own session history, not covered here) and its audio and transcript go to the en
 - A barge-in needs her name or a stop word in the partial transcript, so a TV that says
   "stop" or "wait" over her reply, or Parakeet hearing one of those words in noise, still
   stops her; talking over her without them does not.
+- The wake numbers (hotword boosting, the spotter's recall, the five pronunciation lines)
+  come from 29 automatically labelled calls of one speaker on another CPU; the spotter's
+  variants were chosen from those same clips. Nothing here is validated on the box until a
+  guided recording session has been run.
 - `voice-notes/` and `voice-samples/` grow without limit.
 - A sentence streamed before an `[IGNORE]` token is seen has already been spoken: a
   reply that puts a reason in front of the token is silenced from there on, not from its

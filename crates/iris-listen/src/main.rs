@@ -8,22 +8,30 @@
 //! stdin is s16le mono 16 kHz. Prints one line per event on stdout.
 //!
 //! Two detectors run side by side. The keyword spotter (`<kws-dir>`, `<keywords.txt>`) is
-//! always built and fed every chunk that does not start a loud capture; a keyword hit
-//! starts a capture tagged `HEARD`. With `WAKE_TEXT` (the production setting, which
-//! implies `LISTEN_ALL`) a chunk louder than the noise floor + 15 dB starts a capture
-//! instead and is not fed to the spotter. Either way the capture is transcribed; without
-//! `WAKE_TEXT` that only logs the transcript (a debug mode), with it the transcript decides:
+//! always built and fed every chunk, during captures too; a hit logs a `KWS` line and is
+//! remembered with its audio time, but never starts a capture. With `WAKE_TEXT` (the
+//! production setting, which implies `LISTEN_ALL`) a chunk louder than the noise floor + 15 dB
+//! starts a capture, which is transcribed (Parakeet, with hotword boosting for "Iris" when
+//! `HOTWORDS_FILE` and `BPE_VOCAB` are set). Without `WAKE_TEXT` that only logs the transcript
+//! (a debug mode, loud sounds only with `LISTEN_ALL`), with it the transcript decides:
 //! a wake phrase opens a session; speech without one is a follow-up when it comes inside
-//! the window a wake (or the relay's `.arm`) opened, or is the next phrase of a wake or
-//! follow session that has not been written out yet; a short media command with no wake
-//! phrase and no such session ("stop the song") is spooled alone as `heard`; anything else
-//! is dropped.
+//! the window a wake (or the relay's `.arm`) opened, or is the next phrase of a wake or follow
+//! session that has not been written out yet; a short media command with no wake phrase and no
+//! such session ("stop the song") is spooled alone as `heard`; anything else is dropped.
+//!
+//! A wake is `name` (the word "iris" anywhere, or "Friday" at the start) or `weak` (a
+//! sound-alike such as "here it is" or "alice", the loose spelling of a short utterance, the
+//! bare "it is"). `KWS_MODE` says what the spotter does with a weak wake: nothing (`off`), log
+//! whether it heard the keyword (`shadow`), or require a keyword hit (`enforce`). A hit
+//! belongs to an utterance when it falls from 0.3 s before the capture to 0.8 s after it
+//! (`KWS_LEAD_S`, `KWS_TAIL_S` in `lib.rs`); at the end of every capture the spotter is fed
+//! 0.8 s of silence so a hit for the last word is collected before the transcript is routed.
 //!
 //! Environment variables (all optional; "set" means present with any value):
 //!
 //! | Variable | Default | Meaning |
 //! |---|---|---|
-//! | `WAKE_TEXT` | unset | Wake on the transcript instead of the keyword spotter. An utterance without a wake phrase is dropped, unless it is a follow-up (inside an open window, or the next phrase of a wake or follow session still open) or a lone media command (`heard`, below). Implies `LISTEN_ALL`. |
+//! | `WAKE_TEXT` | unset | Wake on the transcript. An utterance without a wake phrase is dropped, unless it is a follow-up (inside an open window, or the next phrase of a wake or follow session still open) or a lone media command (`heard`, below). Implies `LISTEN_ALL`. Unset, nothing is spooled (debug): with `LISTEN_ALL` it logs transcripts as `SPEECH`, without it only `KWS` hits. |
 //! | `LISTEN_ALL` | unset | Debug: also transcribe any loud sound, no wake word needed. |
 //! | `LEVELS` | unset | Print a per-second sound level line when it is above the noise floor. |
 //! | `LISTEN_DEBUG` | unset | Print partial barge-in transcripts and spotter timestamps. |
@@ -43,25 +51,34 @@
 //! | `VAD_MODEL` | unset | Path to `silero_vad.onnx`. When set, the Silero VAD decides whether he is still speaking; otherwise a dB threshold above the noise floor does. |
 //! | `END_SILENCE_S` | `0.6` with `VAD_MODEL`, else `0.8` | Seconds without speech that end an utterance. |
 //! | `MAX_UTTERANCE_S` | `20.0` | Longest single utterance in seconds. |
-//! | `KWS_THRESHOLD` | `0.25` (sherpa-onnx) | Keyword spotter trigger threshold. |
-//! | `KWS_SCORE` | `1.0` (sherpa-onnx) | Keyword spotter boosting score. |
+//! | `KWS_THRESHOLD` | `0.25` (sherpa-onnx) | Keyword spotter trigger threshold for a keywords line without its own `#threshold`. |
+//! | `KWS_SCORE` | `1.0` (sherpa-onnx) | Keyword spotter boosting score for a keywords line without its own `:score`. |
+//! | `KWS_STEM` | `epoch-13-avg-2-chunk-8-left-64` | The spotter model files are `encoder-<stem>.onnx`, `decoder-<stem>.onnx` and `joiner-<stem>.onnx` in `<kws-dir>`. The old gigaspeech model is `epoch-12-avg-2-chunk-16-left-64`. |
+//! | `KWS_MODE` | `off` (the unit sets `shadow`) | What the spotter does with a weak wake: `off` nothing, `shadow` log `SHADOW <name\|weak> wake kws=yes\|no` for every wake and change nothing, `enforce` a weak wake without a keyword hit is not a wake (the utterance is routed as if it had no wake phrase). A name wake is never affected. Any other value stops the listener at start. |
+//! | `HOTWORDS_FILE` | unset | Hotwords file for Parakeet (one phrase per line; the shipped file holds `Iris`, casing matters). Needs `BPE_VOCAB` too. |
+//! | `BPE_VOCAB` | unset | `bpe.vocab` of the Parakeet model, for encoding the hotwords. With both files present the recognizer uses `modified_beam_search`, `max_active_paths` 1 and `HOTWORDS_SCORE`; if either is unset or missing it decodes greedy and logs one `HOTWORDS off` line. |
+//! | `HOTWORDS_SCORE` | `2.5` | Boost for the hotwords. Must be above 0 (the sherpa-onnx Rust default of 0 boosts nothing); 6 and above start turning other words into "Iris". |
 //!
-//! Event lines on stdout (all start with `t=<seconds>` except `READY`, `VAD`, `LISTENING`,
-//! `EOF` and `dbg`): `READY` (once, with the spotter settings), `LISTENING` (after each
-//! capture), `EOF`, `WAKE` (a wake phrase, with or without a command, or a spotter keyword
-//! hit), `COMMAND` (speech without a wake phrase that joined or opened a session), `SESSION`
-//! (a session written to the spool, ending ` origin=wake|follow|armed`, or `SESSION empty
-//! (wake only)` for a bare wake or an answer window nobody spoke in), `ARMED` (the relay
-//! touched `.arm`; `ARMED (answer without wake word)` when that opened the answer window,
-//! `ARMED (follow window kept ...)` when his own wake or follow window was open and only got
-//! longer), `BARGE-IN`, `NOTHING after wake`, `ignored` (no wake phrase, no window or session
-//! for it, and not a media command; or with `VAD_MODEL` no speech in the capture, which is not
-//! even transcribed), `sound` (`LEVELS`), `dbg` (`LISTEN_DEBUG`), `VAD` (once at start when
-//! `VAD_MODEL` loaded).
-//! `HEARD` has two shapes. With `WAKE_TEXT` it is a lone media command with no wake phrase,
-//! written to the spool at once as its own session and logged like a `SESSION` line, ending
-//! ` origin=heard`; it plays no ack and does not touch any window. With `WAKE_TEXT` unset,
-//! `HEARD` and `SPEECH` are the utterances (after a keyword hit and after a loud sound).
+//! Event lines on stdout (all start with `t=<seconds>` except `READY`, `HOTWORDS`, `VAD`,
+//! `LISTENING`, `EOF` and `dbg`): `READY` (once, with the spotter settings and `KWS_MODE`),
+//! `HOTWORDS` (once: `on` or `off (reason)`), `LISTENING` (after each capture), `EOF`, `KWS` (the
+//! spotter fired: `keyword=<label>`, at the audio time of the chunk that completed it), `WAKE`
+//! (a wake phrase, with or without a command), `SHADOW` (`KWS_MODE=shadow`: the strength of a
+//! wake and whether a hit fell in its window), `ENFORCE` (`KWS_MODE=enforce`: a weak wake with
+//! no hit was set aside), `COMMAND` (speech without a wake phrase that joined or opened a
+//! session), `SESSION` (a session written to the spool, ending ` origin=wake|follow|armed`, or
+//! `SESSION empty (wake only)` for a bare wake or an answer window nobody spoke in), `ARMED`
+//! (the relay touched `.arm`; `ARMED (answer without wake word)` when that opened the answer
+//! window, `ARMED (follow window kept ...)` when his own wake or follow window was open and
+//! only got longer), `BARGE-IN`, `ignored` (no wake phrase, no window or session for it, and
+//! not a media command; or with `VAD_MODEL` no speech in the capture, which is not even
+//! transcribed), `sound` (`LEVELS`), `dbg` (`LISTEN_DEBUG`), `VAD` (once at start when
+//! `VAD_MODEL` loaded). The `t=` of every event is audio time (seconds of PCM read), so a
+//! `KWS` line lines up with the `WAKE` and `SHADOW` lines.
+//! `HEARD` with `WAKE_TEXT` is a lone media command with no wake phrase, written to the spool
+//! at once as its own session and logged like a `SESSION` line, ending ` origin=heard`; it
+//! plays no ack and does not touch any window. With `WAKE_TEXT` unset, `SPEECH` is an
+//! utterance and its text (after a `LISTEN_ALL` loud capture).
 //!
 //! A lone media command (`heard`): an utterance with no wake phrase, outside any wake or
 //! follow window and with no wake or follow session open (or inside only the relay's answer
@@ -79,14 +96,15 @@
 
 use anyhow::{anyhow, bail, Result};
 use iris_listen::{
-    barge_words, db, now_ms, pick_ack, quiet_chunks, route_utterance, session_due, session_origin,
-    skip_decode, spool_body, wav_bytes, Endpoint, OpenSession, Origin, Route, RouteLimits, Window,
-    SR,
+    barge_words, db, hotwords_score, now_ms, pick_ack, plan_hotwords, quiet_chunks,
+    route_utterance_kws, session_due, session_origin, skip_decode, spool_body, wav_bytes, Decision,
+    Endpoint, Hotwords, KwsGate, KwsHits, KwsMode, OpenSession, Origin, Route, RouteLimits, Window,
+    CHUNK_S, HOTWORDS_PATHS, KWS_STEM, KWS_TAIL_S, SR,
 };
 use sherpa_onnx::{
-    KeywordSpotter, KeywordSpotterConfig, OfflineRecognizer, OfflineRecognizerConfig,
-    OfflineTransducerModelConfig, OnlineStream, SileroVadModelConfig, VadModelConfig,
-    VoiceActivityDetector,
+    KeywordResult, KeywordSpotter, KeywordSpotterConfig, OfflineRecognizer,
+    OfflineRecognizerConfig, OfflineTransducerModelConfig, OnlineStream, SileroVadModelConfig,
+    VadModelConfig, VoiceActivityDetector,
 };
 use std::collections::VecDeque;
 use std::io::{Read, Write};
@@ -96,7 +114,7 @@ use std::time::Instant;
 
 /// Samples per read: 100 ms of audio.
 const CHUNK: usize = 1600;
-/// Seconds of audio kept in the ring buffer for the spotter's tail and the capture lead-in.
+/// Seconds of audio kept in the ring buffer for the capture lead-in.
 const RING_S: usize = 2;
 
 /// Settings read once from the environment at start.
@@ -123,6 +141,8 @@ struct Config {
     /// Quiet chunks that end an utterance.
     end_quiet: usize,
     max_s: f32,
+    /// What the keyword spotter does with a weak wake (`KWS_MODE`).
+    kws_mode: KwsMode,
 }
 
 /// The commands and audio of the session that is open: opened by a wake phrase, by speech
@@ -191,6 +211,16 @@ fn spool_file(spool_dir: &Option<String>, name: &str) -> Option<String> {
     spool_dir.as_ref().map(|d| format!("{d}/{name}"))
 }
 
+/// `KWS_MODE`: `off` (the default), `shadow` or `enforce`; anything else is an error, so a
+/// typo cannot leave the gate off without notice.
+fn kws_mode_from_env() -> Result<KwsMode> {
+    match std::env::var("KWS_MODE") {
+        Err(_) => Ok(KwsMode::Off),
+        Ok(v) => KwsMode::parse(&v)
+            .ok_or_else(|| anyhow!("KWS_MODE must be off, shadow or enforce, got {v:?}")),
+    }
+}
+
 /// Read every setting from the environment and create the output directories.
 fn load_config() -> Result<Config> {
     let wake_text = std::env::var("WAKE_TEXT").is_ok();
@@ -229,15 +259,19 @@ fn load_config() -> Result<Config> {
         end_quiet: quiet_chunks(end_silence),
         vad_model,
         max_s: env_num("MAX_UTTERANCE_S", 20.0),
+        kws_mode: kws_mode_from_env()?,
         save_dir,
         spool_dir,
     })
 }
 
-/// Build the keyword spotter and the `READY` line that reports its settings.
-fn build_spotter(dir: &str, keywords: &str) -> Result<(KeywordSpotter, String)> {
+/// The keyword spotter config: the `encoder-`, `decoder-` and `joiner-` files for `stem` and
+/// `tokens.txt` in `dir`, one thread on the CPU, and the keywords in `keywords`. The keywords
+/// file lists tokens that are in the model's `tokens.txt` (phones for the zh-en model, BPE
+/// pieces for the old gigaspeech one), so the spotter needs no lexicon or BPE model of its own.
+fn spotter_config(dir: &str, keywords: &str, stem: &str) -> KeywordSpotterConfig {
     let mut kc = KeywordSpotterConfig::default();
-    let model = |name: &str| Some(format!("{dir}/{name}-epoch-12-avg-2-chunk-16-left-64.onnx"));
+    let model = |name: &str| Some(format!("{dir}/{name}-{stem}.onnx"));
     kc.model_config.transducer.encoder = model("encoder");
     kc.model_config.transducer.decoder = model("decoder");
     kc.model_config.transducer.joiner = model("joiner");
@@ -245,6 +279,13 @@ fn build_spotter(dir: &str, keywords: &str) -> Result<(KeywordSpotter, String)> 
     kc.model_config.num_threads = 1;
     kc.model_config.provider = Some("cpu".into());
     kc.keywords_file = Some(keywords.to_string());
+    kc
+}
+
+/// Build the keyword spotter and the `READY` line that reports its settings.
+fn build_spotter(dir: &str, keywords: &str, mode: KwsMode) -> Result<(KeywordSpotter, String)> {
+    let stem = std::env::var("KWS_STEM").unwrap_or_else(|_| KWS_STEM.to_string());
+    let mut kc = spotter_config(dir, keywords, &stem);
     if let Ok(v) = std::env::var("KWS_THRESHOLD") {
         kc.keywords_threshold = v.parse()?;
     }
@@ -252,16 +293,21 @@ fn build_spotter(dir: &str, keywords: &str) -> Result<(KeywordSpotter, String)> 
         kc.keywords_score = v.parse()?;
     }
     let ready = format!(
-        "READY threshold={} score={}",
-        kc.keywords_threshold, kc.keywords_score
+        "READY threshold={} score={} stem={stem} kws_mode={}",
+        kc.keywords_threshold,
+        kc.keywords_score,
+        mode.as_str()
     );
     let kws =
         KeywordSpotter::create(&kc).ok_or_else(|| anyhow!("KeywordSpotter::create failed"))?;
     Ok((kws, ready))
 }
 
-/// Build the offline Parakeet recognizer from the int8 model files in `dir`.
-fn build_recognizer(dir: &str) -> Result<OfflineRecognizer> {
+/// The Parakeet recognizer config for the int8 model files in `dir`. With [`Hotwords::On`] it
+/// decodes with `modified_beam_search` and `max_active_paths` 1 (4 drops words), the hotwords
+/// file, the boost (the Rust default of 0.0 would boost nothing) and the BPE vocabulary; with
+/// [`Hotwords::Off`] it keeps greedy decoding.
+fn recognizer_config(dir: &str, hotwords: &Hotwords) -> OfflineRecognizerConfig {
     let mut rc = OfflineRecognizerConfig::default();
     rc.model_config.num_threads = 4;
     rc.model_config.provider = Some("cpu".into());
@@ -272,7 +318,37 @@ fn build_recognizer(dir: &str) -> Result<OfflineRecognizer> {
     };
     rc.model_config.tokens = Some(format!("{dir}/tokens.txt"));
     rc.model_config.model_type = Some("nemo_transducer".into());
-    OfflineRecognizer::create(&rc).ok_or_else(|| anyhow!("OfflineRecognizer::create failed"))
+    if let Hotwords::On { file, vocab, score } = hotwords {
+        rc.decoding_method = Some("modified_beam_search".into());
+        rc.max_active_paths = HOTWORDS_PATHS;
+        rc.hotwords_file = Some(file.clone());
+        rc.hotwords_score = *score;
+        rc.model_config.modeling_unit = Some("bpe".into());
+        rc.model_config.bpe_vocab = Some(vocab.clone());
+    }
+    rc
+}
+
+/// The hotword plan from `HOTWORDS_FILE`, `BPE_VOCAB` and `HOTWORDS_SCORE`.
+fn hotwords_from_env() -> Result<Hotwords> {
+    let score =
+        hotwords_score(std::env::var("HOTWORDS_SCORE").ok().as_deref()).map_err(|e| anyhow!(e))?;
+    let (file, vocab) = (
+        std::env::var("HOTWORDS_FILE").ok(),
+        std::env::var("BPE_VOCAB").ok(),
+    );
+    Ok(plan_hotwords(
+        file.as_deref(),
+        vocab.as_deref(),
+        score,
+        |p| Path::new(p).is_file(),
+    ))
+}
+
+/// Build the offline Parakeet recognizer from the int8 model files in `dir`.
+fn build_recognizer(dir: &str, hotwords: &Hotwords) -> Result<OfflineRecognizer> {
+    OfflineRecognizer::create(&recognizer_config(dir, hotwords))
+        .ok_or_else(|| anyhow!("OfflineRecognizer::create failed"))
 }
 
 /// Build the Silero voice activity detector from `model`. It is only asked whether speech
@@ -385,7 +461,6 @@ struct Listener {
     kws: KeywordSpotter,
     vad: Option<VoiceActivityDetector>,
     stream: OnlineStream,
-    t0: Instant,
     /// Samples read; the follow-up window runs on audio time.
     audio_n: usize,
     /// Running noise floor in dBFS.
@@ -394,10 +469,10 @@ struct Listener {
     /// Audio of the utterance being captured, if one is open.
     capture: Option<Vec<f32>>,
     end: Endpoint,
-    /// Last `RING_S` seconds, for audio the spotter saw after the keyword.
+    /// Last `RING_S` seconds, for the lead-in of a new capture.
     ring: VecDeque<f32>,
-    /// Samples fed to the current spotter stream.
-    fed: usize,
+    /// Audio times at which the spotter fired and no utterance has claimed yet.
+    hits: KwsHits,
     session: Option<Session>,
     /// Where speech needs no wake word: opened by a wake phrase or the relay's `.arm` (which
     /// only lengthens a wake or follow window that is already open).
@@ -405,7 +480,6 @@ struct Listener {
     deaf_until: f64,
     /// Partial decodes done for this utterance (at 1.2 s and 2.4 s).
     barge_checks: u8,
-    tag: &'static str,
 }
 
 impl Listener {
@@ -422,19 +496,17 @@ impl Listener {
             kws,
             vad,
             stream,
-            t0: Instant::now(),
             audio_n: 0,
             floor_db: -60.0,
             meter: Meter::default(),
             capture: None,
             end: Endpoint::default(),
             ring: VecDeque::with_capacity(RING_S * SR as usize),
-            fed: 0,
+            hits: KwsHits::default(),
             session: None,
             window: Window::closed(),
             deaf_until: 0.0,
             barge_checks: 0,
-            tag: "HEARD",
         }
     }
 
@@ -455,7 +527,8 @@ impl Listener {
         log_event("EOF");
     }
 
-    /// Handle one 100 ms chunk.
+    /// Handle one 100 ms chunk. The spotter hears every chunk first, so a keyword hit for this
+    /// chunk is known before a capture that ends in it is routed.
     fn step(&mut self, s: &[f32]) {
         let rms = rms_of(s);
         let rdb = db(rms);
@@ -465,17 +538,34 @@ impl Listener {
             self.poll_arm_file();
         }
         self.close_idle_session();
+        self.feed_spotter(s);
         if self.capture.is_some() {
             self.continue_capture(s, rdb);
-            return;
+        } else {
+            self.listen_for_sound(s, rdb);
         }
+        // Every chunk, during captures too, so the half-second lead-in of a capture that
+        // starts right after another one is the audio that really came before it (it used
+        // to be stale: the ring was only filled between captures).
+        self.remember(s);
+    }
+
+    /// No capture is open: follow the noise floor and start a capture on a loud sound.
+    fn listen_for_sound(&mut self, s: &[f32], rdb: f32) {
         if rdb < self.floor_db + 6.0 {
             self.floor_db = 0.95 * self.floor_db + 0.05 * rdb;
         }
-        if self.begin_loud_capture(s, rdb) {
-            return;
+        self.begin_loud_capture(s, rdb);
+    }
+
+    /// Keep a chunk in the ring buffer, from which a later capture takes its lead-in.
+    fn remember(&mut self, s: &[f32]) {
+        for x in s {
+            if self.ring.len() == RING_S * SR as usize {
+                self.ring.pop_front();
+            }
+            self.ring.push_back(*x);
         }
-        self.feed_spotter(s, rdb);
     }
 
     /// Add a chunk to the one-second level meter and print it when the second is full.
@@ -490,7 +580,7 @@ impl Listener {
         if self.cfg.levels && r > self.floor_db + 10.0 {
             log_event(&format!(
                 "t={:.0} sound rms={r:.0}dBFS peak={:.0}dBFS floor={:.0}",
-                self.t0.elapsed().as_secs_f64(),
+                self.now_s(),
                 db(self.meter.peak),
                 self.floor_db
             ));
@@ -508,9 +598,7 @@ impl Listener {
         let secs = c.len() as f32 / SR as f32;
         self.end.push(speech);
         self.try_barge_in(secs);
-        let silent_end = self.end.ended(self.cfg.end_quiet);
-        let nothing_said = !self.end.spoke() && secs >= 4.0;
-        if silent_end || nothing_said || secs >= self.cfg.max_s {
+        if self.end.ended(self.cfg.end_quiet) || secs >= self.cfg.max_s {
             self.finish_capture(secs);
         }
     }
@@ -567,59 +655,83 @@ impl Listener {
         }
     }
 
-    /// Close the capture: transcribe it (unless it held no speech), then restart the spotter
-    /// stream.
+    /// Close the capture: collect the spotter's last hits, transcribe it (unless it held no
+    /// speech), then restart the spotter stream.
     fn finish_capture(&mut self, secs: f32) {
         let Some(c) = self.capture.take() else {
             return;
         };
-        if !self.end.spoke() {
-            log_event(&format!(
-                "t={:.1} NOTHING after wake (4 s of quiet)",
-                self.t0.elapsed().as_secs_f64()
-            ));
-        } else if skip_decode(self.vad.is_some(), self.end.heard()) {
-            log_event(&format!("t={:.1} ignored (no speech)", self.now_s()));
+        // Safety margin, not covered by a test: on the 29 real calls every hit arrived before
+        // the capture closed, so the flush has not yet been seen to add one.
+        self.flush_spotter();
+        let now = self.now_s();
+        let hit = self.hits.take(now - secs as f64, now);
+        if skip_decode(self.vad.is_some(), self.end.heard()) {
+            log_event(&format!("t={now:.1} ignored (no speech)"));
         } else {
-            self.handle_utterance(&c, secs);
+            self.handle_utterance(&c, secs, hit);
         }
         self.stream = self.kws.create_stream();
-        self.fed = 0;
         log_event("LISTENING");
     }
 
-    /// Transcribe a finished utterance and route it by what it says.
-    fn handle_utterance(&mut self, c: &[f32], secs: f32) {
+    /// Transcribe a finished utterance and route it by what it says. `hit` says whether the
+    /// spotter fired inside the utterance's window.
+    fn handle_utterance(&mut self, c: &[f32], secs: f32, hit: bool) {
         let t1 = Instant::now();
         let text = transcribe(&self.rec, c);
         let now = self.now_s();
         let decode_s = t1.elapsed().as_secs_f64();
         if !self.cfg.wake_text {
             log_event(&format!(
-                "t={:.1} {} audio_s={secs:.1} decode_s={decode_s:.2} text={:?}",
-                self.t0.elapsed().as_secs_f64(),
-                self.tag,
+                "t={now:.1} SPEECH audio_s={secs:.1} decode_s={decode_s:.2} text={:?}",
                 text.trim()
             ));
             return;
         }
         let dec = format!("audio_s={secs:.1} decode_s={decode_s:.2}");
-        let route = route_utterance(
+        let decision = route_utterance_kws(
             &text,
             secs as f64,
             now - secs as f64,
             &self.window,
             self.session.as_ref().map(Session::view),
             &self.cfg.limits,
+            KwsGate {
+                mode: self.cfg.kws_mode,
+                hit,
+            },
         );
+        self.log_gate(&decision, hit, now);
         // the only place a wake phrase opens or extends the follow window
-        self.window.after(&route, now, self.cfg.follow_s);
-        match route {
+        self.window.after(&decision.route, now, self.cfg.follow_s);
+        match decision.route {
             Route::WakeCommand(cmd) => self.on_wake_command(&text, c, now, &dec, cmd),
             Route::BareWake => self.on_bare_wake(&text, c, now, &dec),
             Route::FollowUp => self.on_follow_up(&text, c, now, &dec),
             Route::Heard => self.on_heard(&text, c, now),
             Route::Ignored => self.on_ignored(&text, c, now, &dec),
+        }
+    }
+
+    /// `KWS_MODE=shadow`: one line per wake with its strength and whether the spotter heard it,
+    /// so recall and false wakes can be compared with and without the gate. `enforce`: one line
+    /// per weak wake it set aside. No transcript in either.
+    fn log_gate(&self, d: &Decision, hit: bool, now: f64) {
+        let Some(strength) = d.strength else {
+            return;
+        };
+        let kws = if hit { "yes" } else { "no" };
+        match self.cfg.kws_mode {
+            KwsMode::Shadow => log_event(&format!(
+                "t={now:.1} SHADOW {} wake kws={kws}",
+                strength.as_str()
+            )),
+            KwsMode::Enforce if d.dropped => log_event(&format!(
+                "t={now:.1} ENFORCE {} wake dropped kws={kws}",
+                strength.as_str()
+            )),
+            _ => {}
         }
     }
 
@@ -816,63 +928,51 @@ impl Listener {
         if heard {
             self.end.push(true);
         }
-        self.tag = "SPEECH";
         self.barge_checks = 0;
         true
     }
 
-    /// Feed the keyword spotter and the ring buffer; a keyword hit starts a capture.
-    fn feed_spotter(&mut self, s: &[f32], rdb: f32) {
+    /// Feed one chunk to the keyword spotter, during a capture too.
+    fn feed_spotter(&mut self, s: &[f32]) {
         self.stream.accept_waveform(SR, s);
-        self.fed += s.len();
-        for x in s {
-            if self.ring.len() == RING_S * SR as usize {
-                self.ring.pop_front();
-            }
-            self.ring.push_back(*x);
+        self.drain_spotter(self.now_s());
+    }
+
+    /// At the end of a capture, give the spotter the silence it needs to finish a word said
+    /// just before it: `KWS_TAIL_S` of zeros, stamped after the end of the capture as the
+    /// evaluation did, then end the stream. The stream is replaced right after, so the zeros
+    /// never mix with live audio.
+    fn flush_spotter(&mut self) {
+        let silence = vec![0.0f32; CHUNK];
+        let end = self.now_s();
+        for i in 1..=quiet_chunks(KWS_TAIL_S) {
+            self.stream.accept_waveform(SR, &silence);
+            self.drain_spotter(end + i as f64 * CHUNK_S);
         }
+        self.stream.input_finished();
+        self.drain_spotter(end + KWS_TAIL_S);
+    }
+
+    /// Decode what the spotter can and take its hits, stamping them with audio time `t`.
+    fn drain_spotter(&mut self, t: f64) {
         while self.kws.is_ready(&self.stream) {
             self.kws.decode(&self.stream);
             let Some(r) = self.kws.get_result(&self.stream) else {
                 continue;
             };
-            if r.keyword.is_empty() {
-                continue;
+            if !r.keyword.is_empty() {
+                self.on_keyword(t, &r);
             }
-            log_event(&format!(
-                "t={:.1} WAKE keyword={} level={rdb:.0}dBFS",
-                self.t0.elapsed().as_secs_f64(),
-                r.keyword
-            ));
-            self.kws.reset(&self.stream);
-            // the spotter fires a few hundred ms late; keep what was said after the keyword
-            let end_s = r.start_time + r.timestamps.last().copied().unwrap_or(0.0);
-            if self.cfg.debug {
-                log_event(&format!(
-                    "dbg start={} ts={:?} fed_s={:.2}",
-                    r.start_time,
-                    r.timestamps,
-                    self.fed as f32 / SR as f32
-                ));
-            }
-            self.start_tail_capture(end_s);
         }
     }
 
-    /// Start a capture from the part of the ring that came after the keyword ended.
-    fn start_tail_capture(&mut self, end_s: f32) {
-        let tail = self
-            .fed
-            .saturating_sub((end_s * SR as f32) as usize)
-            .min(self.ring.len());
-        let mut c = Vec::with_capacity(SR as usize * 10);
-        c.extend(self.ring.iter().skip(self.ring.len() - tail));
-        let heard = self.seed_vad(&c);
-        self.capture = Some(c);
-        self.tag = "HEARD";
-        self.end = Endpoint::new(false);
-        if heard {
-            self.end.push(true);
+    /// The spotter fired: remember the audio time and restart its search.
+    fn on_keyword(&mut self, t: f64, r: &KeywordResult) {
+        self.kws.reset(&self.stream);
+        self.hits.record(t);
+        log_event(&format!("t={t:.1} KWS keyword={}", r.keyword));
+        if self.cfg.debug {
+            log_event(&format!("dbg start={} ts={:?}", r.start_time, r.timestamps));
         }
     }
 }
@@ -882,14 +982,246 @@ fn main() -> Result<()> {
     if a.len() != 4 {
         bail!("usage: {} <kws-dir> <keywords.txt> <parakeet-dir>", a[0]);
     }
-    let (kws, ready) = build_spotter(&a[1], &a[2])?;
-    let rec = build_recognizer(&a[3])?;
-    log_event(&ready);
     let cfg = load_config()?;
+    let (kws, ready) = build_spotter(&a[1], &a[2], cfg.kws_mode)?;
+    let hotwords = hotwords_from_env()?;
+    let rec = build_recognizer(&a[3], &hotwords)?;
+    log_event(&ready);
+    log_event(&hotwords.log_line());
     let vad = cfg.vad_model.as_deref().map(build_vad).transpose()?;
     if vad.is_some() {
         log_event(&format!("VAD silero end_silence_chunks={}", cfg.end_quiet));
     }
     Listener::new(cfg, rec, kws, vad).run();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn on() -> Hotwords {
+        Hotwords::On {
+            file: "/d/hotwords-iris.txt".into(),
+            vocab: "/d/bpe.vocab".into(),
+            score: hotwords_score(None).unwrap(),
+        }
+    }
+
+    #[test]
+    fn hotwords_on_sets_every_field_the_boost_needs() {
+        let rc = recognizer_config("/m", &on());
+        assert_eq!(rc.decoding_method.as_deref(), Some("modified_beam_search"));
+        assert_eq!(rc.max_active_paths, 1, "the default of 4 drops words");
+        assert_eq!(rc.hotwords_file.as_deref(), Some("/d/hotwords-iris.txt"));
+        assert_eq!(
+            rc.hotwords_score, 2.5,
+            "the Rust default of 0.0 boosts nothing"
+        );
+        assert_eq!(rc.model_config.modeling_unit.as_deref(), Some("bpe"));
+        assert_eq!(rc.model_config.bpe_vocab.as_deref(), Some("/d/bpe.vocab"));
+    }
+
+    #[test]
+    fn the_model_files_are_the_same_with_and_without_hotwords() {
+        let (a, b) = (
+            recognizer_config("/m", &on()),
+            recognizer_config("/m", &Hotwords::Off("test".into())),
+        );
+        assert_eq!(a.model_config.tokens.as_deref(), Some("/m/tokens.txt"));
+        assert_eq!(a.model_config.tokens, b.model_config.tokens);
+        assert_eq!(
+            a.model_config.model_type.as_deref(),
+            Some("nemo_transducer")
+        );
+        assert_eq!(
+            a.model_config.transducer.encoder.as_deref(),
+            Some("/m/encoder.int8.onnx")
+        );
+    }
+
+    #[test]
+    fn without_hotwords_the_decoding_stays_greedy() {
+        let rc = recognizer_config("/m", &Hotwords::Off("test".into()));
+        assert_eq!(rc.decoding_method, None);
+        assert_eq!(rc.hotwords_file, None);
+        assert_eq!(rc.model_config.modeling_unit, None);
+        assert_eq!(rc.model_config.bpe_vocab, None);
+    }
+
+    #[test]
+    fn the_spotter_files_are_named_by_the_stem() {
+        let kc = spotter_config("/k", "/kw.txt", KWS_STEM);
+        let t = &kc.model_config.transducer;
+        assert_eq!(
+            t.encoder.as_deref(),
+            Some("/k/encoder-epoch-13-avg-2-chunk-8-left-64.onnx")
+        );
+        assert_eq!(
+            t.decoder.as_deref(),
+            Some("/k/decoder-epoch-13-avg-2-chunk-8-left-64.onnx")
+        );
+        assert_eq!(
+            t.joiner.as_deref(),
+            Some("/k/joiner-epoch-13-avg-2-chunk-8-left-64.onnx")
+        );
+        assert_eq!(kc.model_config.tokens.as_deref(), Some("/k/tokens.txt"));
+        assert_eq!(kc.keywords_file.as_deref(), Some("/kw.txt"));
+        let old = spotter_config("/k", "/kw.txt", "epoch-12-avg-2-chunk-16-left-64");
+        assert_eq!(
+            old.model_config.transducer.encoder.as_deref(),
+            Some("/k/encoder-epoch-12-avg-2-chunk-16-left-64.onnx")
+        );
+    }
+
+    /// Loading the real models (`cargo test -- --ignored`). Each test reads the directory named
+    /// by an environment variable and says so when it is unset: `IRIS_TEST_KWS_DIR`
+    /// (`sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20`, whose `test_wavs/` are used) and
+    /// `IRIS_TEST_PARAKEET_DIR` (`sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8`).
+    fn model_dir(var: &str) -> Option<String> {
+        let dir = std::env::var(var).ok().filter(|d| Path::new(d).is_dir());
+        if dir.is_none() {
+            eprintln!("skipped: {var} does not name a directory");
+        }
+        dir
+    }
+
+    fn deploy_file(name: &str) -> String {
+        format!("{}/../../deploy/voice/{name}", env!("CARGO_MANIFEST_DIR"))
+    }
+
+    fn wav(dir: &str, name: &str) -> Vec<f32> {
+        let w = sherpa_onnx::Wave::read(&format!("{dir}/test_wavs/{name}")).expect("test wav");
+        assert_eq!(w.sample_rate(), SR);
+        w.samples().to_vec()
+    }
+
+    /// A keyword hit: its label, the audio time of the chunk that completed it and the end of
+    /// the word as the model timed it.
+    type Hit = (String, f64, f64);
+
+    /// Take the hits `kws` has ready on `stream` at audio time `t`, restarting its search after each.
+    fn take_hits(kws: &KeywordSpotter, stream: &OnlineStream, t: f64, hits: &mut Vec<Hit>) {
+        while kws.is_ready(stream) {
+            kws.decode(stream);
+            let hit = kws.get_result(stream).filter(|r| !r.keyword.is_empty());
+            if let Some(r) = hit {
+                let end = r.start_time + r.timestamps.last().copied().unwrap_or(0.0);
+                hits.push((r.keyword, t, f64::from(end)));
+                kws.reset(stream);
+            }
+        }
+    }
+
+    /// Feed `audio` to a fresh stream in 100 ms chunks like the listener, then `tail_chunks`
+    /// chunks of silence (what it adds at the end of a capture), and return the hits.
+    fn spot_hits(kws: &KeywordSpotter, audio: &[f32], tail_chunks: usize) -> Vec<Hit> {
+        let stream = kws.create_stream();
+        let mut hits = Vec::new();
+        let silence = vec![0.0f32; CHUNK * tail_chunks];
+        let mut fed = 0;
+        for chunk in audio.chunks(CHUNK).chain(silence.chunks(CHUNK)) {
+            stream.accept_waveform(SR, chunk);
+            fed += chunk.len();
+            take_hits(kws, &stream, fed as f64 / f64::from(SR), &mut hits);
+        }
+        hits
+    }
+
+    /// The keyword labels that fire on `audio` followed by the listener's silence.
+    fn spot(kws: &KeywordSpotter, audio: &[f32]) -> Vec<String> {
+        let tail = quiet_chunks(KWS_TAIL_S);
+        spot_hits(kws, audio, tail)
+            .into_iter()
+            .map(|h| h.0)
+            .collect()
+    }
+
+    fn transcript(rec: &OfflineRecognizer, audio: &[f32]) -> String {
+        transcribe(rec, audio).trim().to_lowercase()
+    }
+
+    #[test]
+    #[ignore = "needs the zh-en keyword spotter model (IRIS_TEST_KWS_DIR)"]
+    fn the_zh_en_spotter_loads_the_iris_keywords_and_stays_quiet_on_other_speech() {
+        let Some(dir) = model_dir("IRIS_TEST_KWS_DIR") else {
+            return;
+        };
+        let cfg = spotter_config(&dir, &deploy_file("keywords-iris.txt"), KWS_STEM);
+        let kws = KeywordSpotter::create(&cfg).expect("the spotter loads the Iris keywords");
+        for name in ["en_0.wav", "en_1.wav"] {
+            assert_eq!(spot(&kws, &wav(&dir, name)), Vec::<String>::new(), "{name}");
+        }
+    }
+
+    #[test]
+    #[ignore = "needs the zh-en keyword spotter model (IRIS_TEST_KWS_DIR)"]
+    fn the_zh_en_spotter_fires_on_a_keyword_in_a_test_wav() {
+        let Some(dir) = model_dir("IRIS_TEST_KWS_DIR") else {
+            return;
+        };
+        // the model's own phone-format keywords file: "light up" is said in en_0.wav
+        let cfg = spotter_config(&dir, &format!("{dir}/test_wavs/keywords.txt"), KWS_STEM);
+        let kws = KeywordSpotter::create(&cfg).expect("the spotter loads its own keywords");
+        assert_eq!(
+            spot(&kws, &wav(&dir, "en_0.wav")),
+            vec!["LIGHT_UP".to_string()]
+        );
+        assert_eq!(
+            spot(&kws, &wav(&dir, "en_1.wav")),
+            vec!["LOVELY_CHILD".to_string()]
+        );
+    }
+
+    #[test]
+    #[ignore = "needs the zh-en keyword spotter model (IRIS_TEST_KWS_DIR)"]
+    fn a_word_at_the_very_end_fires_only_after_trailing_silence() {
+        let Some(dir) = model_dir("IRIS_TEST_KWS_DIR") else {
+            return;
+        };
+        let cfg = spotter_config(&dir, &format!("{dir}/test_wavs/keywords.txt"), KWS_STEM);
+        let kws = KeywordSpotter::create(&cfg).expect("the spotter loads");
+        // en_0.wav says "light up" mid-sentence; cut it where the model puts the word's end
+        let audio = wav(&dir, "en_0.wav");
+        let (_, at, word_end) = spot_hits(&kws, &audio, 8).remove(0);
+        eprintln!("hit at {at:.2} s, word ends at {word_end:.2} s (model timing)");
+        assert!(at > word_end, "the hit comes after the word");
+        let cut = &audio[..(word_end * f64::from(SR)) as usize];
+        assert!(
+            spot_hits(&kws, cut, 0).is_empty(),
+            "no hit without trailing audio"
+        );
+        let late = spot_hits(&kws, cut, quiet_chunks(KWS_TAIL_S));
+        assert_eq!(late.len(), 1, "the tail silence collects it");
+        assert!(
+            late[0].1 <= word_end + KWS_TAIL_S,
+            "within the tail: {late:?}"
+        );
+    }
+
+    #[test]
+    #[ignore = "needs the Parakeet model (IRIS_TEST_PARAKEET_DIR, IRIS_TEST_KWS_DIR for a wav)"]
+    fn parakeet_loads_with_the_hotwords_and_decodes_like_greedy() {
+        let (Some(pdir), Some(wdir)) = (
+            model_dir("IRIS_TEST_PARAKEET_DIR"),
+            model_dir("IRIS_TEST_KWS_DIR"),
+        ) else {
+            return;
+        };
+        let plan = plan_hotwords(
+            Some(&deploy_file("hotwords-iris.txt")),
+            Some(&deploy_file("parakeet-tdt-0.6b-v3.bpe.vocab")),
+            hotwords_score(None).unwrap(),
+            |p| Path::new(p).is_file(),
+        );
+        assert!(matches!(plan, Hotwords::On { .. }), "{plan:?}");
+        let boosted = build_recognizer(&pdir, &plan).expect("hotword recognizer loads");
+        let greedy = build_recognizer(&pdir, &Hotwords::Off("test".into())).expect("greedy loads");
+        for name in ["en_0.wav", "en_1.wav"] {
+            let audio = wav(&wdir, name);
+            let text = transcript(&boosted, &audio);
+            assert!(!text.is_empty(), "{name}");
+            assert_eq!(text, transcript(&greedy, &audio), "{name}");
+        }
+    }
 }

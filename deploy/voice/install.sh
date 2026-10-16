@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Install the Iris voice loop on the box from this checkout.
 #
-# Builds iris-listen and iris-tts, then copies the binaries, the relay, the keywords file,
-# the Soloist helpers, the systemd user units and Iris's runbook (docs/voice-loop.md) into
+# Builds iris-listen and iris-tts, then copies the binaries, the relay, the keywords, hotwords
+# and BPE vocabulary files, the Soloist helpers, the systemd user units and Iris's runbook (docs/voice-loop.md) into
 # place and reloads systemd. It never starts or restarts a service unless --restart is given,
 # and never enables one. See docs/voice-loop.md for the full setup.
 set -euo pipefail
@@ -21,6 +21,8 @@ Installs, for the current user:
   ~/.local/bin/iris-voice-relay        (python/voice-relay/iris_voice_relay.py)
   ~/.local/bin/iris_intents.py         (python/voice-relay/iris_intents.py, the relay loads it from beside itself)
   ~/.local/share/iris/keywords-iris.txt  (the data dir and voice-samples/ are created 0700)
+  ~/.local/share/iris/hotwords-iris.txt  (hotword for Parakeet, deploy/voice/hotwords-iris.txt)
+  ~/.local/share/iris/parakeet-tdt-0.6b-v3.bpe.vocab  (BPE vocabulary the hotwords are encoded with)
   ~/.config/systemd/user/iris-tts.service
   ~/.config/systemd/user/iris-listen.service
   ~/.config/systemd/user/iris-voice-relay.service
@@ -87,6 +89,20 @@ if [ ! -f "$vad_model" ]; then
   echo
 fi
 
+# The keyword spotter the unit points at is a separate download from the sherpa-onnx release.
+# The unit owns the model name and where models live (Environment=M); the sha256 is the one
+# GitHub lists for the tarball and is also written in docs/voice-loop.md (a test compares them).
+unit="$root/deploy/voice/iris-listen.service"
+models_dir="$(sed -n "s|^Environment=M=%h|$HOME|p" "$unit")"
+kws_name="$(grep -o 'sherpa-onnx-kws-[A-Za-z0-9._-]*' "$unit" | head -1)"
+kws_url="https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/$kws_name.tar.bz2"
+kws_sha256="68447f4fbc67e70eee3a93961f36e81e98f47aef73ce7e7ca00885c6cd3616a6"
+if [ -n "$models_dir" ] && [ -n "$kws_name" ] && [ ! -d "$models_dir/$kws_name" ]; then
+  echo "warning: $models_dir/$kws_name is missing; iris-listen will not start without it."
+  echo "  (download steps are under 'Next steps' below)"
+  echo
+fi
+
 # The unit's Environment=IRIS_TTS_MODEL line is the one place the Kokoro model directory is
 # written; iris-tts exits at start without it and systemd keeps retrying, so say so before
 # anything is installed or restarted.
@@ -107,6 +123,8 @@ run install -m 0755 "$target_dir/release/iris-tts" "$bin_dir/iris-tts"
 run install -m 0755 python/voice-relay/iris_voice_relay.py "$bin_dir/iris-voice-relay"
 run install -m 0644 python/voice-relay/iris_intents.py "$bin_dir/iris_intents.py"
 run install -m 0644 deploy/voice/keywords-iris.txt "$data_dir/keywords-iris.txt"
+run install -m 0644 deploy/voice/hotwords-iris.txt "$data_dir/hotwords-iris.txt"
+run install -m 0644 deploy/voice/parakeet-tdt-0.6b-v3.bpe.vocab "$data_dir/parakeet-tdt-0.6b-v3.bpe.vocab"
 run install -m 0644 deploy/voice/iris-tts.service "$unit_dir/iris-tts.service"
 run install -m 0644 deploy/voice/iris-listen.service "$unit_dir/iris-listen.service"
 run install -m 0644 deploy/voice/iris-voice-relay.service "$unit_dir/iris-voice-relay.service"
@@ -141,9 +159,16 @@ echo "Runbook for Iris (a copy of docs/voice-loop.md): $docs_dir/voice-loop.md"
 
 cat <<NEXT
 Next steps (the same order as docs/voice-loop.md):
-  1. The speech models are read from ~/feasibility/models (Environment=M in
-     iris-listen.service), including silero_vad.onnx for VAD_MODEL; override with:
+  1. The speech models are read from $models_dir (Environment=M in
+     iris-listen.service): Parakeet, silero_vad.onnx for VAD_MODEL and the keyword spotter
+     $kws_name. Override the directory with:
      systemctl --user edit iris-listen
+     The spotter, if it is not there yet (official sherpa-onnx release, checked against its sha256):
+       curl -L -o /tmp/$kws_name.tar.bz2 $kws_url
+       echo "$kws_sha256  /tmp/$kws_name.tar.bz2" | sha256sum -c -
+       tar -xjf /tmp/$kws_name.tar.bz2 -C $models_dir
+     Hotword boosting and KWS_MODE=shadow are on in the unit; see "Wake detection" in
+     docs/voice-loop.md for what to read in the journal and when to switch to enforce.
      iris-tts keeps the Kokoro model loaded (Environment=IRIS_TTS_MODEL in
      iris-tts.service); override with: systemctl --user edit iris-tts
   2. Acknowledgement and "on it" clips in $data_dir/ack and $data_dir/working:

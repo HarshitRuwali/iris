@@ -270,6 +270,60 @@ pub fn wake_command(text: &str) -> Option<String> {
     friday_wake(text)
 }
 
+/// How firm a wake match is. The name is a wake on its own; a sound-alike is only a hint
+/// that the keyword spotter can confirm (see [`KwsMode`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WakeStrength {
+    /// Her name "iris" or "iris's" as a word anywhere in the transcript, or a leading
+    /// "Friday" ([`friday_wake`]).
+    Name,
+    /// Every other wake: a sound-alike from [`WAKE`] ("here it is", "alice", "eris", "irish"),
+    /// a loose spelling of a short utterance ([`loose_bare_wake`]) or the special "It is".
+    Weak,
+}
+
+impl WakeStrength {
+    /// The word used in the `SHADOW` and `ENFORCE` event lines.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            WakeStrength::Name => "name",
+            WakeStrength::Weak => "weak",
+        }
+    }
+}
+
+/// The strength of the wake in `text`: [`WakeStrength::Name`] when the transcript holds her
+/// name as a word or [`friday_wake`] matches, else [`WakeStrength::Weak`]. Only meaningful
+/// when [`wake_command`] returns `Some` for `text`.
+pub fn wake_strength(text: &str) -> WakeStrength {
+    let norm = normalize(text);
+    let named = norm.split_whitespace().any(|w| NAMES.contains(&w));
+    if named || friday_wake(text).is_some() {
+        WakeStrength::Name
+    } else {
+        WakeStrength::Weak
+    }
+}
+
+/// A wake match: the command after the wake phrase ([`wake_command`]) and how firm the match is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WakeMatch {
+    /// The command after the wake phrase; empty for a bare wake.
+    pub command: String,
+    /// How firm the match is.
+    pub strength: WakeStrength,
+}
+
+/// [`wake_command`] together with the strength of the match; `None` exactly when
+/// [`wake_command`] is.
+pub fn wake_match(text: &str) -> Option<WakeMatch> {
+    let command = wake_command(text)?;
+    Some(WakeMatch {
+        command,
+        strength: wake_strength(text),
+    })
+}
+
 /// Whether a partial transcript, heard while Iris is speaking, is worth cutting her off for:
 /// it holds one of her [`NAMES`] or a [`STOP_WORDS`] word, as whole words, or it starts with
 /// a "Friday" wake ([`friday_wake`]: "Friday, stop" interrupts, a TV line "see you Friday"
@@ -536,7 +590,8 @@ pub fn joins_open_session(open: Option<OpenSession>, session_max_s: f64) -> bool
 /// conversation it stays a follow-up). Otherwise a short media command ([`heard_command`])
 /// with no window, or with only the relay's answer window open, is `Heard`; any other speech
 /// in the answer window is a follow-up (the answer to the relay's question). Empty text is
-/// never a follow-up. `started_at` is the audio time at which the utterance began.
+/// never a follow-up. `started_at` is the audio time at which the utterance began. The
+/// keyword spotter is not consulted; see [`route_utterance_kws`].
 pub fn route_utterance(
     text: &str,
     audio_s: f64,
@@ -545,10 +600,160 @@ pub fn route_utterance(
     open: Option<OpenSession>,
     limits: &RouteLimits,
 ) -> Route {
-    match wake_command(text) {
+    route_utterance_kws(
+        text,
+        audio_s,
+        started_at,
+        window,
+        open,
+        limits,
+        KwsGate::OFF,
+    )
+    .route
+}
+
+/// What the keyword spotter does to the wake decision (`KWS_MODE`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KwsMode {
+    /// The spotter is not consulted: every wake match wakes.
+    Off,
+    /// Every wake match wakes as in `Off`; the listener logs whether the spotter agreed.
+    Shadow,
+    /// A [`WakeStrength::Weak`] wake without a keyword hit is not a wake.
+    Enforce,
+}
+
+impl KwsMode {
+    /// The mode named by `s` (`off`, `shadow` or `enforce`, any case); `None` for anything else.
+    pub fn parse(s: &str) -> Option<KwsMode> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "off" => Some(KwsMode::Off),
+            "shadow" => Some(KwsMode::Shadow),
+            "enforce" => Some(KwsMode::Enforce),
+            _ => None,
+        }
+    }
+
+    /// The name `KWS_MODE` takes for this mode.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            KwsMode::Off => "off",
+            KwsMode::Shadow => "shadow",
+            KwsMode::Enforce => "enforce",
+        }
+    }
+}
+
+/// The mode and whether a keyword hit fell inside the utterance being routed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KwsGate {
+    /// What the spotter may decide.
+    pub mode: KwsMode,
+    /// A hit fell inside the utterance's window ([`hit_in_window`]).
+    pub hit: bool,
+}
+
+impl KwsGate {
+    /// The spotter is not consulted.
+    pub const OFF: KwsGate = KwsGate {
+        mode: KwsMode::Off,
+        hit: false,
+    };
+
+    /// Whether a wake of this strength stands: a name always does, a weak one unless the mode
+    /// is `enforce` and the spotter heard nothing.
+    pub fn lets_through(self, strength: WakeStrength) -> bool {
+        strength == WakeStrength::Name || self.mode != KwsMode::Enforce || self.hit
+    }
+}
+
+/// How an utterance was routed and what the keyword gate did to it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Decision {
+    /// What to do with the utterance.
+    pub route: Route,
+    /// The strength of the wake match in the transcript, `None` when it holds no wake phrase.
+    pub strength: Option<WakeStrength>,
+    /// A wake match was set aside by the gate (`enforce`, weak, no hit): `route` is then what
+    /// the utterance would be without a wake phrase.
+    pub dropped: bool,
+}
+
+/// [`route_utterance`] with the keyword gate: a wake match that `gate` does not let through
+/// is treated as if the transcript held no wake phrase (follow-up, heard or ignored).
+pub fn route_utterance_kws(
+    text: &str,
+    audio_s: f64,
+    started_at: f64,
+    window: &Window,
+    open: Option<OpenSession>,
+    limits: &RouteLimits,
+    gate: KwsGate,
+) -> Decision {
+    let found = wake_match(text);
+    let strength = found.as_ref().map(|w| w.strength);
+    let standing = found.filter(|w| gate.lets_through(w.strength));
+    let dropped = strength.is_some() && standing.is_none();
+    let route = match standing.map(|w| w.command) {
         Some(cmd) if !cmd.is_empty() => Route::WakeCommand(cmd),
         Some(_) => Route::BareWake,
         None => route_without_wake(text, audio_s, started_at, window, open, limits),
+    };
+    Decision {
+        route,
+        strength,
+        dropped,
+    }
+}
+
+/// Seconds before the start of an utterance's audio from which a keyword hit still counts.
+/// The spotter can only fire after a word has been said, and the capture already starts half
+/// a second before the sound that triggered it, so this is a small margin for the 100 ms
+/// chunk grid, kept short so that a hit from the sound before does not count.
+pub const KWS_LEAD_S: f64 = 0.3;
+
+/// Seconds after the end of an utterance's audio up to which a keyword hit still counts, and
+/// the seconds of silence the listener feeds the spotter at the end of a capture to collect
+/// it. The spotter fired 0.4 to 0.8 s after the word on the recorded calls; an utterance ends
+/// `END_SILENCE_S` (0.6 s with the VAD) after the last speech, so a hit for a word at the very
+/// end can still arrive up to about 0.2 s after the capture closed. 0.8 s is the longest
+/// observed delay, so it is also the longest tail.
+pub const KWS_TAIL_S: f64 = 0.8;
+
+/// Most keyword hits remembered; the oldest go first.
+const MAX_HITS: usize = 32;
+
+/// Whether any of `hits` (audio times at which the spotter fired) falls inside the window of an
+/// utterance whose audio ran from `start` to `end`: from [`KWS_LEAD_S`] before `start` to
+/// [`KWS_TAIL_S`] after `end`, both ends included.
+pub fn hit_in_window(hits: &[f64], start: f64, end: f64) -> bool {
+    hits.iter()
+        .any(|&t| t >= start - KWS_LEAD_S && t <= end + KWS_TAIL_S)
+}
+
+/// The audio times at which the keyword spotter fired and no utterance has claimed yet.
+#[derive(Debug, Default)]
+pub struct KwsHits {
+    times: Vec<f64>,
+}
+
+impl KwsHits {
+    /// Remember a hit at audio time `t`.
+    pub fn record(&mut self, t: f64) {
+        if self.times.len() == MAX_HITS {
+            self.times.remove(0);
+        }
+        self.times.push(t);
+    }
+
+    /// Whether a hit falls in the window of the utterance that ran from `start` to `end`
+    /// ([`hit_in_window`]). Every hit up to the end of that window is used up, whether it
+    /// counted or lay before the window, so no hit is claimed by two utterances.
+    pub fn take(&mut self, start: f64, end: f64) -> bool {
+        let hit = hit_in_window(&self.times, start, end);
+        let last = end + KWS_TAIL_S;
+        self.times.retain(|&t| t > last);
+        hit
     }
 }
 
@@ -626,6 +831,89 @@ impl Endpoint {
     /// The utterance is over: speech was heard, then `quiet_needed` quiet chunks in a row.
     pub fn ended(&self, quiet_needed: usize) -> bool {
         self.spoke && self.quiet >= quiet_needed
+    }
+}
+
+/// Boost `HOTWORDS_SCORE` gives the hotword when the variable is unset. sherpa-onnx's Rust
+/// binding defaults to 0.0, which silently turns the boost off; 2.5 won the evaluation (6.0
+/// starts turning ordinary words into "Iris").
+pub const HOTWORDS_SCORE: f32 = 2.5;
+
+/// `max_active_paths` for the hotword decoding. sherpa-onnx's default of 4 drops words for
+/// Parakeet TDT (216 of 342 recorded commands changed, many came back empty); 1 gives the
+/// greedy words plus the boost.
+pub const HOTWORDS_PATHS: i32 = 1;
+
+/// The keyword spotter files `KWS_STEM` names when it is unset: the `epoch-13` chunk-8 fp32
+/// files of `sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20`
+/// (`encoder-<stem>.onnx`, `decoder-<stem>.onnx`, `joiner-<stem>.onnx`).
+pub const KWS_STEM: &str = "epoch-13-avg-2-chunk-8-left-64";
+
+/// The value of `HOTWORDS_SCORE`: [`HOTWORDS_SCORE`] when `raw` is `None`, else `raw` when it
+/// is a finite number above zero. A zero or negative score would boost nothing, which is how
+/// the binding's own default fails, so it is an error rather than a silent no-op.
+pub fn hotwords_score(raw: Option<&str>) -> Result<f32, String> {
+    let Some(v) = raw else {
+        return Ok(HOTWORDS_SCORE);
+    };
+    match v.trim().parse::<f32>() {
+        Ok(x) if x.is_finite() && x > 0.0 => Ok(x),
+        _ => Err(format!(
+            "HOTWORDS_SCORE must be a number above 0, got {v:?}"
+        )),
+    }
+}
+
+/// Whether the Parakeet recognizer decodes with hotword boosting.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Hotwords {
+    /// `modified_beam_search` with the hotwords in `file`, the BPE vocabulary `vocab` and the
+    /// boost `score`.
+    On {
+        /// The hotwords file (one phrase per line).
+        file: String,
+        /// The `bpe.vocab` that matches the model's `tokens.txt`.
+        vocab: String,
+        /// The boost.
+        score: f32,
+    },
+    /// Greedy decoding, with the reason boosting is off.
+    Off(String),
+}
+
+impl Hotwords {
+    /// The event line that tells the journal which decoding is in use.
+    pub fn log_line(&self) -> String {
+        match self {
+            Hotwords::On { file, vocab, score } => format!(
+                "HOTWORDS on file={file} vocab={vocab} score={score} max_active_paths={HOTWORDS_PATHS}"
+            ),
+            Hotwords::Off(why) => format!("HOTWORDS off ({why}), greedy decoding"),
+        }
+    }
+}
+
+/// Decide the decoding from the `HOTWORDS_FILE` and `BPE_VOCAB` settings: boosting is on only
+/// when both are set and both files exist (`exists` says whether a path does), else greedy
+/// decoding with the reason.
+pub fn plan_hotwords(
+    file: Option<&str>,
+    vocab: Option<&str>,
+    score: f32,
+    exists: impl Fn(&str) -> bool,
+) -> Hotwords {
+    let (Some(file), Some(vocab)) = (file, vocab) else {
+        return Hotwords::Off("HOTWORDS_FILE and BPE_VOCAB are not both set".into());
+    };
+    for (name, path) in [("HOTWORDS_FILE", file), ("BPE_VOCAB", vocab)] {
+        if !exists(path) {
+            return Hotwords::Off(format!("{name} {path} is missing"));
+        }
+    }
+    Hotwords::On {
+        file: file.to_string(),
+        vocab: vocab.to_string(),
+        score,
     }
 }
 
@@ -1543,5 +1831,417 @@ mod barge_tests {
         ] {
             assert!(!barge_words(t), "{t:?} must not interrupt");
         }
+    }
+}
+
+#[cfg(test)]
+mod strength_tests {
+    use super::{wake_command, wake_match, wake_strength, WakeStrength};
+
+    /// Every transcript the wake tests above expect to wake, with the strength it should have.
+    const NAME: &[&str] = &[
+        "Iris.",
+        "Iris?",
+        "Hey Iris.",
+        "Hi Iris",
+        "Hey, Iris?",
+        "Okay, Iris.",
+        "Iris, play some music.",
+        "Okay Iris, set a timer for 10 minutes.",
+        "Okay, but Iris, what time is it?",
+        "Well, Iris is kind of difficult for you to catch on.",
+        "Can you hear me, Iris?",
+        "Iris's turn",
+        "See you Friday, Iris.",
+        "Iris, what is on for Friday?",
+        "Alice, ask Iris to play some music.",
+        "Here it is, Iris.",
+        "Friday, pause the music.",
+        "Hey Friday pause the music",
+        "Okay Friday what time is it?",
+        "Friday what time is it?",
+        "Friday.",
+        "Hey Friday",
+    ];
+
+    const WEAK: &[&str] = &[
+        "It is.",
+        "It is, what time is it?",
+        "Aires",
+        "Alice.",
+        "Alice, play some songs for a moment, will you?",
+        "Hey Alice, stop the music.",
+        "Ires.",
+        "Eris.",
+        "Iras",
+        "Here it is.",
+        "Hey it is.",
+        "Uh it is.",
+        "Irish.",
+        "Hey Irish, what time is it?",
+        "I ris",
+        "Eyeris",
+        "Irus.",
+        "Airis?",
+        "Hey Irus.",
+        "Iriss",
+        "Ayris",
+    ];
+
+    #[test]
+    fn her_name_and_the_friday_start_are_name_wakes() {
+        for t in NAME {
+            let m = wake_match(t).unwrap_or_else(|| panic!("{t:?} should wake"));
+            assert_eq!(m.strength, WakeStrength::Name, "{t:?}");
+            assert_eq!(wake_strength(t), WakeStrength::Name, "{t:?}");
+        }
+    }
+
+    #[test]
+    fn the_sound_alikes_the_loose_match_and_it_is_are_weak_wakes() {
+        for t in WEAK {
+            let m = wake_match(t).unwrap_or_else(|| panic!("{t:?} should wake"));
+            assert_eq!(m.strength, WakeStrength::Weak, "{t:?}");
+            assert_eq!(wake_strength(t), WakeStrength::Weak, "{t:?}");
+        }
+    }
+
+    #[test]
+    fn the_command_is_what_wake_command_returns() {
+        for t in NAME.iter().chain(WEAK) {
+            assert_eq!(wake_match(t).map(|m| m.command), wake_command(t), "{t:?}");
+        }
+    }
+
+    #[test]
+    fn what_does_not_wake_has_no_match() {
+        for t in [
+            "What time is it?",
+            "It is raining outside today.",
+            "See you Friday.",
+            "Friday is the deadline for the report.",
+            "Travis",
+            "Play some music.",
+            "",
+        ] {
+            assert_eq!(wake_match(t), None, "{t:?}");
+            assert_eq!(wake_command(t), None, "{t:?}");
+        }
+    }
+
+    #[test]
+    fn a_name_anywhere_outranks_a_sound_alike_at_the_start() {
+        // "Alice" would be weak on its own; the word "Iris" makes the utterance a name wake
+        let t = "Alice, tell Iris to stop the song.";
+        assert_eq!(wake_strength(t), WakeStrength::Name);
+        assert_eq!(
+            wake_strength("Alice, tell her to stop the song."),
+            WakeStrength::Weak
+        );
+    }
+
+    #[test]
+    fn the_words_are_labelled_for_the_event_lines() {
+        assert_eq!(WakeStrength::Name.as_str(), "name");
+        assert_eq!(WakeStrength::Weak.as_str(), "weak");
+    }
+}
+
+#[cfg(test)]
+mod kws_gate_tests {
+    use super::{
+        hit_in_window, route_utterance, route_utterance_kws, Decision, KwsGate, KwsHits, KwsMode,
+        OpenSession, Route, RouteLimits, WakeStrength, Window, KWS_LEAD_S, KWS_TAIL_S,
+    };
+
+    const LIMITS: RouteLimits = RouteLimits {
+        heard_max_words: 6,
+        heard_max_s: 4.0,
+        session_max_s: 30.0,
+    };
+
+    fn decide(
+        text: &str,
+        window: &Window,
+        open: Option<OpenSession>,
+        mode: KwsMode,
+        hit: bool,
+    ) -> Decision {
+        let gate = KwsGate { mode, hit };
+        route_utterance_kws(text, 2.0, 10.0, window, open, &LIMITS, gate)
+    }
+
+    fn plain(text: &str, mode: KwsMode, hit: bool) -> Decision {
+        decide(text, &Window::closed(), None, mode, hit)
+    }
+
+    #[test]
+    fn modes_parse_by_name() {
+        assert_eq!(KwsMode::parse("off"), Some(KwsMode::Off));
+        assert_eq!(KwsMode::parse("shadow"), Some(KwsMode::Shadow));
+        assert_eq!(KwsMode::parse(" Enforce\n"), Some(KwsMode::Enforce));
+        for bad in ["", "on", "enforced", "1", "true"] {
+            assert_eq!(KwsMode::parse(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn every_mode_parses_back_from_its_name() {
+        for m in [KwsMode::Off, KwsMode::Shadow, KwsMode::Enforce] {
+            assert_eq!(KwsMode::parse(m.as_str()), Some(m));
+        }
+    }
+
+    #[test]
+    fn enforce_drops_a_weak_wake_without_a_hit() {
+        let d = plain("Here it is.", KwsMode::Enforce, false);
+        assert_eq!(d.route, Route::Ignored);
+        assert_eq!(d.strength, Some(WakeStrength::Weak));
+        assert!(d.dropped);
+        let d = plain(
+            "Alice, play some songs for a moment, will you?",
+            KwsMode::Enforce,
+            false,
+        );
+        assert_eq!((d.route, d.dropped), (Route::Ignored, true));
+    }
+
+    #[test]
+    fn enforce_keeps_a_weak_wake_that_has_a_hit() {
+        let d = plain("Here it is.", KwsMode::Enforce, true);
+        assert_eq!(d.route, Route::BareWake);
+        assert!(!d.dropped);
+        let d = plain("Alice, what time is it?", KwsMode::Enforce, true);
+        assert_eq!(d.route, Route::WakeCommand("what time is it?".into()));
+    }
+
+    #[test]
+    fn enforce_never_drops_a_name_wake() {
+        for t in [
+            "Iris.",
+            "Hey Iris",
+            "Okay, but Iris, what time is it?",
+            "Friday, pause the music.",
+        ] {
+            let with = plain(t, KwsMode::Enforce, true);
+            let without = plain(t, KwsMode::Enforce, false);
+            assert_eq!(with, without, "{t:?}: a hit must not matter for a name");
+            assert!(!without.dropped, "{t:?}");
+            assert_eq!(without.strength, Some(WakeStrength::Name), "{t:?}");
+            assert!(
+                matches!(without.route, Route::BareWake | Route::WakeCommand(_)),
+                "{t:?}"
+            );
+        }
+    }
+
+    /// `text` routed with the gate in `mode` is routed exactly as without a gate.
+    fn assert_unchanged(text: &str, mode: KwsMode, hit: bool) {
+        let old = route_utterance(text, 2.0, 10.0, &Window::closed(), None, &LIMITS);
+        let d = plain(text, mode, hit);
+        assert_eq!(d.route, old, "{text:?} {mode:?} hit={hit}");
+        assert!(!d.dropped, "{text:?} {mode:?} hit={hit}");
+    }
+
+    #[test]
+    fn off_and_shadow_change_nothing() {
+        let settings = [
+            (KwsMode::Off, false),
+            (KwsMode::Off, true),
+            (KwsMode::Shadow, false),
+            (KwsMode::Shadow, true),
+        ];
+        for t in [
+            "Here it is.",
+            "Alice, what time is it?",
+            "It is.",
+            "Iris.",
+            "What time is it?",
+        ] {
+            for (mode, hit) in settings {
+                assert_unchanged(t, mode, hit);
+            }
+        }
+    }
+
+    #[test]
+    fn a_dropped_weak_wake_is_routed_as_if_it_had_no_wake_phrase() {
+        // a short media command is heard
+        let d = plain("Alice, stop the music.", KwsMode::Enforce, false);
+        assert_eq!((d.route, d.dropped), (Route::Heard, true));
+        // inside a follow window it is a follow-up and does not extend the window
+        let mut w = Window::closed();
+        w.wake(5.0, 8.0);
+        let d = decide("Here it is.", &w, None, KwsMode::Enforce, false);
+        assert_eq!((d.route.clone(), d.dropped), (Route::FollowUp, true));
+        let mut after = w;
+        after.after(&d.route, 10.0, 8.0);
+        assert_eq!(after, w);
+        // the next phrase of his own open wake session joins it
+        let open = Some(OpenSession {
+            woke: true,
+            opened_in_follow: false,
+            audio_s: 3.0,
+        });
+        let d = decide("Eris", &Window::closed(), open, KwsMode::Enforce, false);
+        assert_eq!((d.route, d.dropped), (Route::FollowUp, true));
+    }
+
+    #[test]
+    fn speech_without_a_wake_phrase_is_untouched_by_the_gate() {
+        for mode in [KwsMode::Off, KwsMode::Shadow, KwsMode::Enforce] {
+            let d = plain("and then she left", mode, true);
+            assert_eq!(
+                (d.route, d.strength, d.dropped),
+                (Route::Ignored, None, false)
+            );
+        }
+    }
+
+    #[test]
+    fn only_enforce_without_a_hit_blocks_a_weak_wake() {
+        for (mode, hit, passes) in [
+            (KwsMode::Off, false, true),
+            (KwsMode::Off, true, true),
+            (KwsMode::Shadow, false, true),
+            (KwsMode::Shadow, true, true),
+            (KwsMode::Enforce, false, false),
+            (KwsMode::Enforce, true, true),
+        ] {
+            let gate = KwsGate { mode, hit };
+            assert_eq!(
+                gate.lets_through(WakeStrength::Weak),
+                passes,
+                "{mode:?} hit={hit}"
+            );
+            assert!(gate.lets_through(WakeStrength::Name), "{mode:?} hit={hit}");
+        }
+    }
+
+    #[test]
+    fn the_window_runs_from_a_short_lead_before_the_audio_to_the_tail_after_it() {
+        assert_eq!(
+            KWS_TAIL_S, 0.8,
+            "the longest hit delay measured on the recorded calls"
+        );
+        let (start, end) = (100.0, 103.0);
+        let lo = start - KWS_LEAD_S;
+        let hi = end + KWS_TAIL_S;
+        assert!(hit_in_window(&[lo], start, end), "the lower bound counts");
+        assert!(hit_in_window(&[hi], start, end), "the upper bound counts");
+        assert!(hit_in_window(&[start], start, end));
+        assert!(hit_in_window(&[end], start, end));
+        assert!(!hit_in_window(&[lo - 0.01], start, end), "before the lead");
+        assert!(!hit_in_window(&[hi + 0.01], start, end), "after the tail");
+        assert!(!hit_in_window(&[], start, end));
+        assert!(
+            hit_in_window(&[1.0, 101.5, 500.0], start, end),
+            "one hit among others"
+        );
+        assert!(!hit_in_window(&[1.0, 500.0], start, end));
+    }
+
+    #[test]
+    fn a_late_hit_for_a_word_at_the_end_counts_for_that_utterance() {
+        // the capture closed at 103.0 and the spotter fired 0.6 s after: 103.6
+        assert!(hit_in_window(&[103.6], 100.0, 103.0));
+    }
+
+    #[test]
+    fn a_hit_is_claimed_by_one_utterance_only() {
+        let mut h = KwsHits::default();
+        h.record(5.0);
+        assert!(h.take(4.0, 6.0));
+        assert!(!h.take(4.0, 6.0), "already used");
+    }
+
+    #[test]
+    fn a_hit_before_the_window_is_discarded_and_one_after_it_is_kept() {
+        let mut h = KwsHits::default();
+        h.record(1.0);
+        h.record(50.0);
+        assert!(!h.take(10.0, 12.0));
+        assert_eq!(h.times, vec![50.0]);
+        assert!(h.take(49.0, 51.0));
+        assert!(h.times.is_empty());
+    }
+
+    #[test]
+    fn the_oldest_hits_go_first_when_too_many_pile_up() {
+        let mut h = KwsHits::default();
+        for i in 0..100 {
+            h.record(f64::from(i));
+        }
+        assert_eq!(h.times.len(), 32);
+        assert_eq!(h.times.first(), Some(&68.0));
+        assert_eq!(h.times.last(), Some(&99.0));
+    }
+}
+
+#[cfg(test)]
+mod hotwords_tests {
+    use super::{
+        hotwords_score, plan_hotwords, Hotwords, HOTWORDS_PATHS, HOTWORDS_SCORE, KWS_STEM,
+    };
+
+    #[test]
+    fn the_score_defaults_to_the_evaluated_one_and_is_never_zero() {
+        assert_eq!(HOTWORDS_SCORE, 2.5);
+        assert_eq!(HOTWORDS_PATHS, 1);
+        assert_eq!(hotwords_score(None), Ok(2.5));
+        assert_eq!(hotwords_score(Some("3")), Ok(3.0));
+        assert_eq!(hotwords_score(Some(" 1.5 ")), Ok(1.5));
+        for bad in ["", "0", "0.0", "-1", "abc", "nan", "inf"] {
+            assert!(hotwords_score(Some(bad)).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn hotwords_are_on_only_with_both_files_present() {
+        let both = |_: &str| true;
+        assert_eq!(
+            plan_hotwords(Some("/d/hw.txt"), Some("/d/bpe.vocab"), 2.5, both),
+            Hotwords::On {
+                file: "/d/hw.txt".into(),
+                vocab: "/d/bpe.vocab".into(),
+                score: 2.5
+            }
+        );
+        let only_vocab = |p: &str| p.ends_with(".vocab");
+        let only_file = |p: &str| p.ends_with(".txt");
+        for plan in [
+            plan_hotwords(None, Some("/d/bpe.vocab"), 2.5, both),
+            plan_hotwords(Some("/d/hw.txt"), None, 2.5, both),
+            plan_hotwords(None, None, 2.5, both),
+            plan_hotwords(Some("/d/hw.txt"), Some("/d/bpe.vocab"), 2.5, only_vocab),
+            plan_hotwords(Some("/d/hw.txt"), Some("/d/bpe.vocab"), 2.5, only_file),
+        ] {
+            assert!(matches!(plan, Hotwords::Off(_)), "{plan:?}");
+        }
+    }
+
+    #[test]
+    fn the_log_line_says_which_decoding_runs_and_why() {
+        let on = plan_hotwords(Some("/d/hw.txt"), Some("/d/bpe.vocab"), 2.5, |_| true).log_line();
+        assert!(on.starts_with("HOTWORDS on "), "{on}");
+        assert!(
+            on.contains("score=2.5") && on.contains("max_active_paths=1"),
+            "{on}"
+        );
+        let off = plan_hotwords(Some("/d/hw.txt"), Some("/d/bpe.vocab"), 2.5, |_| false).log_line();
+        assert_eq!(
+            off,
+            "HOTWORDS off (HOTWORDS_FILE /d/hw.txt is missing), greedy decoding"
+        );
+        let unset = plan_hotwords(None, None, 2.5, |_| true).log_line();
+        assert!(
+            unset.starts_with("HOTWORDS off (") && unset.ends_with("greedy decoding"),
+            "{unset}"
+        );
+    }
+
+    #[test]
+    fn the_default_spotter_files_are_the_chunk_8_fp32_set() {
+        assert_eq!(KWS_STEM, "epoch-13-avg-2-chunk-8-left-64");
     }
 }

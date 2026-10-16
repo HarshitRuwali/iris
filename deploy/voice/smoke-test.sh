@@ -6,8 +6,9 @@
 # The unit tests cover the pure decisions in lib.rs; this covers the wiring in main.rs
 # (a session that is heard but never spooled, a pause that splits a request, the end of a long
 # request after its follow window ran out, a media command with no wake word, background
-# speech that must not wake or chain the follow window). It writes only to a temporary
-# directory, never to the live spool, and plays nothing.
+# speech that must not wake or chain the follow window, hotword boosting loading, the keyword
+# spotter hearing the name, and a name wake surviving KWS_MODE=enforce). It writes only to a
+# temporary directory, never to the live spool, and plays nothing.
 set -euo pipefail
 
 usage() {
@@ -19,7 +20,12 @@ usage: deploy/voice/smoke-test.sh <tts-bin> <kokoro-model-dir> [<iris-listen-bin
   <kokoro-model-dir>  Kokoro model directory (for example ~/feasibility/models/kokoro-int8-multi-lang-v1_0)
   <iris-listen-bin>   listener to test (default ~/.local/bin/iris-listen)
 
-Reads the speech models from $M (default ~/feasibility/models), including silero_vad.onnx.
+Reads the speech models from $M (default ~/feasibility/models), including silero_vad.onnx and
+Parakeet, with the hotwords and BPE vocabulary committed next to this script (the unit's
+settings). The keyword spotter is $KWS_DIR (default $M/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20)
+with the keywords in $KEYWORDS (default keywords-iris.txt next to this script). To test the old
+gigaspeech spotter, whose keywords are BPE pieces, set all three: KWS_DIR to its directory,
+KWS_STEM=epoch-12-avg-2-chunk-16-left-64 and KEYWORDS to a BPE keywords file.
 Needs ffmpeg on PATH. Exits 0 when every case passes, 1 otherwise.
 USAGE
 }
@@ -38,7 +44,9 @@ tts=$1
 kokoro=$2
 listen=${3:-$HOME/.local/bin/iris-listen}
 M=${M:-$HOME/feasibility/models}
-keywords=$(dirname "$0")/keywords-iris.txt
+deploy=$(dirname "$0")
+kws_dir=${KWS_DIR:-$M/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20}
+keywords=${KEYWORDS:-$deploy/keywords-iris.txt}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 fails=0
@@ -52,6 +60,11 @@ say() {
 # silence <seconds>: that much digital silence on stdout
 silence() { head -c $(($1 * 32000)) /dev/zero; }
 
+# room.raw: one second of faint white noise (about -54 dBFS, far below the capture trigger),
+# the lead-in of the cases that need the keyword spotter to see a room, not digital silence
+ffmpeg -nostdin -loglevel error -f lavfi -i "anoisesrc=color=white:amplitude=0.002:duration=1:seed=7" \
+  -ar 16000 -ac 1 -f s16le "$work/room.raw"
+
 # listen_to <case> [VAR=value...]: run the listener on $work/<case>.in; events in <case>.log,
 # spool in <case>/. The settings are those of iris-listen.service; a VAR=value argument
 # overrides one of them for that case only.
@@ -60,8 +73,9 @@ listen_to() {
   shift
   mkdir -p "$work/$name"
   env WAKE_TEXT=1 VAD_MODEL="$M/silero_vad.onnx" DISPATCH_S=1.0 HEARD_MAX_WORDS=6 HEARD_MAX_S=4.0 \
-    SPOOL_DIR="$work/$name" "$@" \
-    "$listen" "$M/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01" "$keywords" \
+    HOTWORDS_FILE="$deploy/hotwords-iris.txt" BPE_VOCAB="$deploy/parakeet-tdt-0.6b-v3.bpe.vocab" \
+    KWS_MODE=shadow SPOOL_DIR="$work/$name" "$@" \
+    "$listen" "$kws_dir" "$keywords" \
     "$M/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8" <"$work/$name.in" >"$work/$name.log" 2>/dev/null
 }
 
@@ -84,6 +98,8 @@ spooled() { cat "$work/$1"/*.json 2>/dev/null; }
 sessions() { find "$work/$1" -name '*.json' | wc -l; }
 
 say wake "Iris, what time is it?"
+say kws "Iris. What time is it?"
+say alice "Alice, what time is it?"
 say first "Iris, turn off the desk lamp."
 say second "And the fan too."
 say stop "Stop the song."
@@ -100,6 +116,35 @@ check wake "one session spooled with the command" \
   test "$(sessions wake)" -eq 1
 check wake "the session text holds the command" grep -qi "time is it" <(spooled wake)
 check wake "the session origin is wake" grep -q '"origin":"wake"' <(spooled wake)
+# hotword boosting loaded (greedy decoding would log "HOTWORDS off")
+check wake "hotword boosting is on" grep -q '^HOTWORDS on ' "$work/wake.log"
+
+# 1b. KWS_MODE=enforce changes nothing for a name wake
+cp "$work/wake.in" "$work/wake_enforce.in"
+listen_to wake_enforce KWS_MODE=enforce
+check wake_enforce "the name wake still spools one session" test "$(sessions wake_enforce)" -eq 1
+check wake_enforce "the session origin is wake" grep -q '"origin":"wake"' <(spooled wake_enforce)
+check wake_enforce "no wake was set aside" test -z "$(grep ' ENFORCE ' "$work/wake_enforce.log")"
+
+# 1c. the keyword spotter hears the spoken name: a KWS hit is logged and shadow mode records
+# the name wake with kws=yes. The spotter is trained on real recordings and misses a word that
+# follows digital silence, so this case starts with a second of faint room noise, not zeros.
+{ cat "$work/room.raw"; cat "$work/kws.raw"; silence 4; } >"$work/kws.in"
+listen_to kws
+check kws "the keyword spotter logs a KWS hit" grep -q ' KWS keyword=' "$work/kws.log"
+check kws "shadow mode logs the name wake with a hit" grep -q 'SHADOW name wake kws=yes' "$work/kws.log"
+check kws "the name wake still spools one session" test "$(sessions kws)" -eq 1
+
+# 1d. a sound-alike ("Alice") is a weak wake and the spotter does not hear it: shadow mode
+# still wakes on it and says kws=no; enforce sets it aside and nothing is spooled
+{ cat "$work/room.raw"; cat "$work/alice.raw"; silence 4; } >"$work/alice.in"
+cp "$work/alice.in" "$work/alice_enforce.in"
+listen_to alice
+check alice "shadow mode still wakes on the sound-alike" test "$(sessions alice)" -eq 1
+check alice "shadow mode logs a weak wake with no hit" grep -q 'SHADOW weak wake kws=no' "$work/alice.log"
+listen_to alice_enforce KWS_MODE=enforce
+check alice_enforce "enforce spools nothing" test "$(sessions alice_enforce)" -eq 0
+check alice_enforce "enforce logs the weak wake it set aside" grep -q 'ENFORCE weak wake dropped kws=no' "$work/alice_enforce.log"
 
 # 2. a short pause inside a request does not split it into two sessions
 { silence 1; cat "$work/first.raw"; silence 1; cat "$work/second.raw"; silence 4; } >"$work/pause.in"
@@ -135,6 +180,12 @@ listen_to friday
 check friday "one session spooled" test "$(sessions friday)" -eq 1
 check friday "the session origin is wake" grep -q '"origin":"wake"' <(spooled friday)
 check friday "the session text holds the command" grep -qi "time" <(spooled friday)
+
+# 6a. the spotter has no Friday keyword, so this name wake has no hit: enforce must not mind
+cp "$work/friday.in" "$work/friday_enforce.in"
+listen_to friday_enforce KWS_MODE=enforce
+check friday_enforce "the Friday wake still spools one session" test "$(sessions friday_enforce)" -eq 1
+check friday_enforce "the session origin is wake" grep -q '"origin":"wake"' <(spooled friday_enforce)
 
 # 6b. "Friday" inside a sentence is an everyday word: no wake, and not a media command
 { silence 1; cat "$work/friday_mid.raw"; silence 4; } >"$work/friday_mid.in"

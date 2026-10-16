@@ -5,7 +5,12 @@ Wants=pipewire.service wireplumber.service
 
 [Service]
 # Installed by deploy/voice/install.sh from crates/iris-listen; see docs/voice-loop.md.
-# M is the speech model directory (kws and Parakeet); override it with: systemctl --user edit iris-listen
+# M is the speech model directory (keyword spotter, Parakeet and the VAD); override it with:
+# systemctl --user edit iris-listen
+# HOTWORDS_FILE and BPE_VOCAB turn on hotword boosting for "Iris" in Parakeet (HOTWORDS_SCORE
+# defaults to 2.5 in the program). KWS_MODE=shadow logs what the keyword spotter would decide
+# about a weak wake without changing it; "enforce" requires a spotter hit for those. See
+# docs/voice-loop.md, "Wake detection".
 Environment=WAKE_TEXT=1
 Environment=SAVE_DIR=%h/.local/share/iris/voice-samples
 Environment=SPOOL_DIR=%h/.local/share/iris/voice-spool
@@ -14,11 +19,14 @@ Environment=ACK_SINK=alsa_output.usb-EMEET_OfficeCore_M0_Plus_EMEET_OfficeCore_M
 Environment=SRC=alsa_input.usb-EMEET_OfficeCore_M0_Plus_EMEET_OfficeCore_M0_Plus_EM140c8d78cae8a613-00.mono-fallback
 Environment=M=%h/feasibility/models
 Environment=VAD_MODEL=%h/feasibility/models/silero_vad.onnx
+Environment=HOTWORDS_FILE=%h/.local/share/iris/hotwords-iris.txt
+Environment=BPE_VOCAB=%h/.local/share/iris/parakeet-tdt-0.6b-v3.bpe.vocab
+Environment=KWS_MODE=shadow
 Environment=DISPATCH_S=1.0
 # A lone media command with no wake word ("stop the song"): at most this many words and seconds.
 Environment=HEARD_MAX_WORDS=6
 Environment=HEARD_MAX_S=4.0
-ExecStart=/bin/bash -c 'set -o pipefail; pw-record --target "$SRC" --raw --rate 16000 --channels 1 --format s16 - | exec %h/.local/bin/iris-listen "$M/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01" %h/.local/share/iris/keywords-iris.txt "$M/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"'
+ExecStart=/bin/bash -c 'set -o pipefail; pw-record --target "$SRC" --raw --rate 16000 --channels 1 --format s16 - | exec %h/.local/bin/iris-listen "$M/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20" %h/.local/share/iris/keywords-iris.txt "$M/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"'
 # slow restarts: the EMEET firmware hangs on rapid stream open/close
 Restart=on-failure
 RestartSec=30
