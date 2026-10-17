@@ -174,4 +174,80 @@ for v in "${irisd_vars[@]}"; do
   grep -qF "\`$v\`" deploy/containers/README.md || { echo "MISSING from deploy/containers/README.md: $v"; fail=1; }
   grep -qF "$v" deploy/containers/compose.env.example || { echo "MISSING from compose.env.example: $v"; fail=1; }
 done
+
+# hermes-autoupdate: the README, the units, the installer and the script agree.
+ha=deploy/fleet/hermes-autoupdate
+ha_script=$ha/hermes-autoupdate
+ha_readme=$ha/README.md
+ha_flags="$(grep -E '^ +(-h \| )?--[a-z][a-z-]*' "$ha_script" | grep -oE '\-\-[a-z][a-z-]*' | sort -u)"
+# Flags shown with the command in the README are flags its parser accepts.
+for pair in "hermes-autoupdate $ha_script" "install.sh $ha/install.sh"; do
+  cmd="${pair%% *}"
+  src="${pair#* }"
+  src_flags="$(grep -oE '\-\-[a-z][a-z-]*' "$src" | sort -u)"
+  shown="$(grep -E "(^|[ /\`])$cmd( |$)" "$ha_readme" | grep -oE '\-\-[a-z][a-z-]*' | sort -u)"
+  [ -n "$shown" ] || { echo "$ha_readme shows no flags with $cmd, so the flag check covers nothing"; fail=1; }
+  for flag in $shown; do
+    if ! grep -qxF -- "$flag" <<<"$src_flags"; then echo "$ha_readme shows $cmd $flag, which $src does not accept"; fail=1; fi
+  done
+done
+# Repo paths in the README's command blocks (the backtick check above misses indented blocks).
+mapfile -t ha_paths < <(grep -oE '(deploy|tests|docs)/[A-Za-z0-9_./-]*[A-Za-z0-9_]' "$ha_readme" | sort -u)
+for p in "${ha_paths[@]}"; do
+  [ -e "$p" ] || { echo "MISSING path in $ha_readme: $p"; fail=1; }
+done
+# --help lists every flag the parser accepts.
+help_text="$("$ha_script" --help 2>&1)"
+for flag in $ha_flags; do
+  grep -qF -- "$flag" <<<"$help_text" || { echo "hermes-autoupdate --help does not list $flag"; fail=1; }
+done
+# Every check name the script registers is documented, and every environment override.
+mapfile -t ha_checks < <(grep -E '^CHECKS_(COMMON|WORKER|BOX)=' "$ha_script" | sed 's/^[^=]*="//; s/"$//' | tr ' ' '\n')
+for name in "${ha_checks[@]}"; do
+  grep -qF "\`$name\`" "$ha_readme" || { echo "$ha_readme does not document check: $name"; fail=1; }
+  grep -qE "^check_${name//-/_}\(\)" "$ha_script" || { echo "$ha_script has no function for check: $name"; fail=1; }
+done
+mapfile -t ha_vars < <(grep -ohE 'HERMES_AUTOUPDATE_[A-Z_]+' "$ha_script" "$ha/hermes-autoupdate@.service" | sort -u)
+for v in "${ha_vars[@]}"; do
+  grep -qF "\`$v\`" "$ha_readme" || { echo "$ha_readme does not document: $v"; fail=1; }
+done
+# shellcheck disable=SC2016  # the backticks are the search pattern
+mapfile -t ha_doc_vars < <(grep -oE '`HERMES_AUTOUPDATE_[A-Z_]+`' "$ha_readme" | tr -d '`' | sort -u)
+for v in "${ha_doc_vars[@]}"; do
+  grep -qF "$v" "$ha_script" "$ha/hermes-autoupdate@.service" || { echo "$ha_readme documents a variable nothing reads: $v"; fail=1; }
+done
+# Units: each timer starts the service instance of its own role, at the time the README states.
+for timer in "$ha"/hermes-autoupdate-*.timer; do
+  role="$(basename "$timer" .timer)"
+  role="${role#hermes-autoupdate-}"
+  grep -qxF "Unit=hermes-autoupdate@$role.service" "$timer" || { echo "$timer does not start hermes-autoupdate@$role.service"; fail=1; }
+  grep -qF -- "--role %i" "$ha/hermes-autoupdate@.service" || { echo "service template does not pass --role %i"; fail=1; }
+  grep -qE "^\| .* \| \`$role\` \| \`hermes-autoupdate-$role.timer\` \| " "$ha_readme" || { echo "$ha_readme has no table row for role $role and its timer"; fail=1; }
+  at="$(sed -nE 's/^OnCalendar=\*-\*-\* ([0-9]{2}:[0-9]{2}):00 Asia\/Kolkata$/\1/p' "$timer")"
+  [ -n "$at" ] || { echo "$timer: OnCalendar is not '*-*-* HH:MM:00 Asia/Kolkata'"; fail=1; continue; }
+  grep -qE "\`hermes-autoupdate-$role.timer\` \| $at IST" "$ha_readme" || { echo "$ha_readme does not state $at IST for $role"; fail=1; }
+  grep -qE '^Persistent=true$' "$timer" || { echo "$timer is not Persistent=true"; fail=1; }
+  grep -qE '^RandomizedDelaySec=' "$timer" || { echo "$timer has no RandomizedDelaySec"; fail=1; }
+  grep -E 'ROLE == ' "$ha_script" | grep -qF "== $role" || { echo "$ha_script does not accept role $role"; fail=1; }
+done
+# The installer places every file of the directory, and the docs name each of them.
+for file in "$ha"/*; do
+  name="$(basename "$file")"
+  # shellcheck disable=SC2016  # the installer spells the timer with a literal $role
+  case "$name" in
+    README.md | install.sh) continue ;;
+    hermes-autoupdate-*.timer) pattern='hermes-autoupdate-$role.timer' ;;
+    *) pattern="$name" ;;
+  esac
+  grep -qF -- "$pattern" "$ha/install.sh" || { echo "$ha/install.sh does not install $name"; fail=1; }
+  grep -qF -- "$name" "$ha_readme" || grep -qF -- "${name%%@*}" "$ha_readme" || { echo "$ha_readme does not mention $name"; fail=1; }
+done
+# The rollback commands printed in the failure report are the ones the README gives.
+for cmd in 'hermes pm install' 'hermes import --force' 'switch --detach' 'disable --now'; do
+  grep -qF -- "$cmd" "$ha_script" || { echo "$ha_script rollback text lacks: $cmd"; fail=1; }
+  grep -qF -- "$cmd" "$ha_readme" || { echo "$ha_readme rollback section lacks: $cmd"; fail=1; }
+done
+# The fleet README points at it.
+grep -qF 'hermes-autoupdate/README.md' deploy/fleet/README.md || { echo "deploy/fleet/README.md does not link hermes-autoupdate/README.md"; fail=1; }
+
 exit $fail
