@@ -37,6 +37,11 @@ libs/        shared Rust libraries
   iris-gochi/        the Gochi display line protocol
 training/    model training that never runs on the box's hot path
   speaker-id/        speaker-ID training (Python)
+hermes/      what runs inside Hermes or as its jobs on the box
+  plugins/           Hermes plugins (sudo-approval-gate)
+  config/            Hermes configuration fragments the plugins read
+  jobs/              scheduled jobs that run through Hermes (iris-mail)
+  skills/            Hermes skills (iris-mail)
 deploy/      how the programs are built, installed and run (see deploy/README.md)
   containers/        compose files and the image build files
   voice/             voice loop units and install scripts; soloist/ is the music speaker
