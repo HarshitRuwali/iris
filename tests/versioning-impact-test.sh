@@ -102,7 +102,7 @@ EOF
 repo=$tmp/below
 root_config | init_repo "$repo" '{ ".": "0.3.0" }'
 
-run_case feat 'feat: add a thing' crates/a.txt
+run_case feat 'feat: add a thing' libs/a.txt
 has feat "$sum" '| `repository` | minor |'
 has feat "$sum" '| Scope | Release from this PR |'
 # The report says what it cannot see.
@@ -113,7 +113,7 @@ lacks feat "$out" '::warning::'
 run_case fix 'fix(fleet): repair it' deploy/b.txt
 has fix "$sum" '| `repository` | patch |'
 
-run_case breaking 'feat(api)!: drop the route' crates/a.txt
+run_case breaking 'feat(api)!: drop the route' libs/a.txt
 has breaking "$sum" '| `repository` | minor (breaking, below 1.0.0) |'
 
 # The one version covers every file: a docs change at the root releases a patch.
@@ -124,24 +124,24 @@ run_case hidden 'ci: tweak' .github/x.yml
 has hidden "$sum" '| `repository` | none (type `ci` is hidden) |'
 has hidden "$out" "::warning::This PR uses the hidden type 'ci', so nothing is released"
 
-run_case hidden-but-breaking 'chore!: drop it' crates/a.txt
+run_case hidden-but-breaking 'chore!: drop it' libs/a.txt
 has hidden-but-breaking "$sum" '| `repository` | minor (breaking, below 1.0.0) |'
 lacks hidden-but-breaking "$out" '::warning::'
 
-run_case not-conventional 'Add stuff' crates/a.txt
+run_case not-conventional 'Add stuff' libs/a.txt
 has not-conventional "$sum" '| `repository` | none (the title is not a conventional commit) |'
 has not-conventional "$out" 'not a conventional commit'
 
 # A lower-case type nobody configured is not called "hidden".
-run_case unknown-type 'wip: x' crates/a.txt
+run_case unknown-type 'wip: x' libs/a.txt
 has unknown-type "$out" "The type 'wip' is not one of"
 lacks unknown-type "$out" 'hidden type'
 
-run_case bare-revert 'Revert "feat: x"' crates/a.txt
+run_case bare-revert 'Revert "feat: x"' libs/a.txt
 has bare-revert "$out" "Retitle it 'revert: <subject>'"
 
 # A scope is only compared with package names, and "." is not a scope.
-run_case free-scope 'feat(hermes): x' crates/a.txt
+run_case free-scope 'feat(hermes): x' libs/a.txt
 lacks free-scope "$out" '::warning::'
 
 # No commit at all: nothing to release.
@@ -156,22 +156,22 @@ has empty-commit "$sum" '| `repository` | minor |'
 
 # release-please reads a renamed file by its new path only; with one package
 # a rename still counts once.
-mkdir -p "$repo/crates" && seq 1 40 >"$repo/crates/big.txt"
+mkdir -p "$repo/libs" && seq 1 40 >"$repo/libs/big.txt"
 git -C "$repo" add -A && git -C "$repo" commit -q -m "add big" && git -C "$repo" branch -f main HEAD
 git -C "$repo" checkout -q -B pr main
-mkdir -p "$repo/deploy" && git -C "$repo" mv crates/big.txt deploy/big.txt && git -C "$repo" commit -q -m "case rename"
+mkdir -p "$repo/deploy" && git -C "$repo" mv libs/big.txt deploy/big.txt && git -C "$repo" commit -q -m "case rename"
 report rename 'fix: move the file'
 has rename "$sum" '| `repository` | patch |'
 
 # A file name that is not UTF-8 (skipped where the filesystem refuses it).
 if touch "$tmp/probe"$'\xff' 2>/dev/null; then
-  run_case non-utf8-name 'fix: x' crates/bad$'\xff'name
+  run_case non-utf8-name 'fix: x' libs/bad$'\xff'name
   has non-utf8-name "$sum" '| `repository` | patch |'
 fi
 
 # A title is text from whoever opened the PR: a second line must not become a
 # workflow command.
-run_case title-newline $'feat: x\n::error::boom' crates/a.txt
+run_case title-newline $'feat: x\n::error::boom' libs/a.txt
 lacks title-newline "$out" '::error::'
 lacks title-newline "$sum" '::error::'
 
@@ -197,13 +197,13 @@ expect_exit_2 'base that looks like a flag' --title 'feat: x' --stat pr
 # exclude-paths is not modelled: the report says so.
 repo=$tmp/excluding
 root_config '"exclude-paths": ["docs"]' | init_repo "$repo" '{ ".": "0.3.0" }'
-run_case exclude-paths 'feat: x' crates/a.txt
+run_case exclude-paths 'feat: x' libs/a.txt
 has exclude-paths "$out" 'set exclude-paths, which this report does not model'
 
 # ------------------------------------------------------- never released
 repo=$tmp/first
 root_config | init_repo "$repo" '{}'
-run_case first-release 'feat: start' crates/a.txt
+run_case first-release 'feat: start' libs/a.txt
 has first-release "$sum" '| `repository` | first release at 0.1.0 |'
 run_case first-release-hidden 'ci: start' .github/x.yml
 has first-release-hidden "$sum" '| `repository` | none (type `ci` is hidden) |'
@@ -211,20 +211,20 @@ has first-release-hidden "$sum" '| `repository` | none (type `ci` is hidden) |'
 # ------------------------------------------------------ above 1.0.0
 repo=$tmp/above
 root_config | init_repo "$repo" '{ ".": "1.2.0" }'
-run_case above-breaking 'feat(api)!: drop the route' crates/a.txt
+run_case above-breaking 'feat(api)!: drop the route' libs/a.txt
 has above-breaking "$sum" '| `repository` | major |'
-run_case above-feat 'feat: add a thing' crates/a.txt
+run_case above-feat 'feat: add a thing' libs/a.txt
 has above-feat "$sum" '| `repository` | minor |'
 
 # ------------------------------------------------- bump setting overrides
 repo=$tmp/patch-for-feat
 root_config '"bump-patch-for-minor-pre-major": true' | init_repo "$repo" '{ ".": "0.4.0" }'  # the later key wins
-run_case patch-for-feat 'feat: x' crates/a.txt
+run_case patch-for-feat 'feat: x' libs/a.txt
 has patch-for-feat "$sum" '| `repository` | patch (feat, below 1.0.0) |'
 
 repo=$tmp/major-pre-1
 root_config | sed 's/"bump-minor-pre-major": true/"bump-minor-pre-major": false/' | init_repo "$repo" '{ ".": "0.2.0" }'
-run_case major-pre-1 'feat!: x' crates/a.txt
+run_case major-pre-1 'feat!: x' libs/a.txt
 has major-pre-1 "$sum" '| `repository` | major |'
 
 # ------------------------- settings at the top level, none on the package
@@ -242,9 +242,9 @@ cat <<'EOF' | init_repo "$repo" '{ ".": "0.4.0" }'
   "packages": { ".": { "release-type": "simple" } }
 }
 EOF
-run_case toplevel-patch-for-feat 'feat: x' crates/a.txt
+run_case toplevel-patch-for-feat 'feat: x' libs/a.txt
 has toplevel-patch-for-feat "$sum" '| `repository` | patch (feat, below 1.0.0) |'
-run_case toplevel-hidden 'ci: x' crates/a.txt
+run_case toplevel-hidden 'ci: x' libs/a.txt
 has toplevel-hidden "$sum" '| `repository` | none (type `ci` is hidden) |'
 repo=$tmp/toplevel-first
 cat <<'EOF' | init_repo "$repo" '{}'
@@ -254,12 +254,12 @@ cat <<'EOF' | init_repo "$repo" '{}'
   "packages": { ".": { "release-type": "simple" } }
 }
 EOF
-run_case toplevel-first-release 'feat: x' crates/a.txt
+run_case toplevel-first-release 'feat: x' libs/a.txt
 has toplevel-first-release "$sum" '| `repository` | first release at 0.5.0 |'
 
 # -------------------------------------- a config that also names a package
 repo=$tmp/mixed
-mkdir -p "$repo/tools" "$repo/crates"
+mkdir -p "$repo/tools" "$repo/libs"
 seq 1 40 >"$repo/tools/big.txt"
 cat <<EOF | init_repo "$repo" '{ ".": "0.3.0", "tools": "0.1.0" }'
 {
@@ -274,20 +274,20 @@ EOF
 run_case mixed-named-only 'fix(tools): x' tools/t.txt
 has mixed-named-only "$sum" '| `tools` | patch |'
 has mixed-named-only "$sum" '| `repository` | patch |'
-run_case mixed-root-only 'fix: x' crates/a.txt
+run_case mixed-root-only 'fix: x' libs/a.txt
 has mixed-root-only "$sum" '| `repository` | patch |'
 lacks mixed-root-only "$sum" 'tools'
-run_case mixed-both 'feat: x' crates/a.txt tools/t.txt
+run_case mixed-both 'feat: x' libs/a.txt tools/t.txt
 has mixed-both "$sum" '| `tools` | minor |'
 has mixed-both "$sum" '| `repository` | minor |'
 # A rename counts for its new path only: moving a file out of tools/ does not
 # touch tools.
 git -C "$repo" checkout -q -B pr main
-mkdir -p "$repo/crates" && git -C "$repo" mv tools/big.txt crates/big.txt && git -C "$repo" commit -q -m "case rename"
+mkdir -p "$repo/libs" && git -C "$repo" mv tools/big.txt libs/big.txt && git -C "$repo" commit -q -m "case rename"
 report mixed-rename 'fix: move the file'
 has mixed-rename "$sum" '| `repository` | patch |'
 lacks mixed-rename "$sum" 'tools'
-run_case mixed-scope-mismatch 'feat(tools): x' crates/a.txt
+run_case mixed-scope-mismatch 'feat(tools): x' libs/a.txt
 has mixed-scope-mismatch "$out" "title scope 'tools' names a module this PR does not touch"
 
 # ------------------------------------------------- malformed config: exit 2
@@ -347,11 +347,11 @@ no_commands() { # <label>: only ::warning:: on stdout, no command in the summary
   lacks "$label" "$out" '::error::'
 }
 
-run_case hostile-hidden 'ci: x' crates/a.txt 'ev::error::boom/f.txt'
+run_case hostile-hidden 'ci: x' libs/a.txt 'ev::error::boom/f.txt'
 no_commands hostile-hidden
 has hostile-hidden "$out" '::warning::'
 
-run_case hostile-first-release 'feat: x' crates/a.txt
+run_case hostile-first-release 'feat: x' libs/a.txt
 no_commands hostile-first-release
 has hostile-first-release "$sum" 'first release at 9.9.9'
 
@@ -361,7 +361,7 @@ repo=$tmp/markup
 init_repo "$repo" '{}' <<'EOF'
 { "packages": { ".": { "initial-version": "9.9.9 | `x` <b>y</b> [l](http://u)", "changelog-sections": [{ "type": "feat" }] } } }
 EOF
-run_case markup 'feat: x' crates/a.txt
+run_case markup 'feat: x' libs/a.txt
 has markup "$sum" 'first release at 9.9.9'
 lacks markup "$sum" '<b>'
 lacks markup "$sum" '[l](http'

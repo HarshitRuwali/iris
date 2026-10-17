@@ -52,16 +52,28 @@ from pathlib import Path
 
 case, *steps = sys.argv[1:]
 root = Path(case)
+
+
+def add_member(member):
+    """List a crate in the workspace members of the copy's Cargo.toml."""
+    path = root / "Cargo.toml"
+    text = path.read_text(encoding="utf-8")
+    assert text.count("members = [\n") == 1, "workspace members list not found"
+    path.write_text(text.replace("members = [\n", f'members = [\n    "{member}",\n'), encoding="utf-8")
+
+
 for step in steps:
     kind, _, arg = step.partition("=")
-    if kind == "new-crate":  # crates/<arg>/Cargo.toml inheriting the workspace version
-        crate = root / "crates" / arg
+    if kind == "new-crate":  # libs/<arg>/Cargo.toml inheriting the workspace version
+        crate = root / "libs" / arg
         crate.mkdir(parents=True)
+        add_member(f"libs/{arg}")
         (crate / "Cargo.toml").write_text(
             f'[package]\nname = "{arg}"\nversion.workspace = true\nedition = "2021"\n', encoding="utf-8")
     elif kind == "new-crate-own-version":
-        crate = root / "crates" / arg
+        crate = root / "libs" / arg
         crate.mkdir(parents=True)
+        add_member(f"libs/{arg}")
         (crate / "Cargo.toml").write_text(
             f'[package]\nname = "{arg}"\nversion = "0.0.0"\nedition = "2021"\n', encoding="utf-8")
     elif kind == "lock-entry":  # a Cargo.lock package for <arg> at the workspace version

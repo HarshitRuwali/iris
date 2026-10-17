@@ -5,7 +5,8 @@ The whole repo has one version, because it is one product deployed together.
 version out from the commit history. It is carried by the Rust workspace
 (`Cargo.toml` and `Cargo.lock`) and the git tag `vX.Y.Z`, and nowhere else:
 images are tagged by commit SHA (the push step in `.github/workflows/ci.yml`),
-and nothing under `python/` or `hermes/` carries a version. Nobody edits a
+and nothing under `training/` or in the Python relay under
+`services/iris-voice-relay` carries a version. Nobody edits a
 version by hand. The release notes go on each GitHub release and into
 `CHANGELOG.md` at the repository root, which the release PR edits. This page is
 the canonical description; the README and the workflow comments point here.
@@ -67,10 +68,11 @@ hidden type (`chore!: ...`) does cut a release: it is listed under BREAKING
 CHANGES. A commit that does not follow the format never appears.
 
 Suggested scopes, taken from the repo layout (not enforced beyond being
-lowercase): `fleet` (`deploy/fleet`), `images` (`deploy/images`), `compose`,
-`irisd`, `api`, `bridge`, `core`, `audio`, `hermes` (the `iris-hermes` crate and
-`python/hermes-skills`), `matrix`, `gochi`, `speaker-id`, `policy`, `tests`,
-`ci`, `docs`. Drop the `iris-` prefix of a crate name. Examples:
+lowercase): `fleet` (`deploy/fleet`), `images` (`deploy/containers/images`),
+`compose`, `irisd`, `api`, `bridge`, `listen`, `tts`, `voice-relay`, `core`,
+`audio`, `hermes` (the `iris-hermes` crate), `matrix`, `gochi`, `speaker-id`,
+`policy`, `tests`, `ci`, `docs`. Drop the `iris-` prefix of a crate or service
+name. Examples:
 
 ```
 feat(hermes): parse approval.request events
@@ -202,9 +204,10 @@ has no checks. Two things cover that:
   If that fails, the tag already exists; fix forward with a `fix:` PR and ship
   the fix in the next release.
 
-When you add a crate under `crates/` or `bins/`, set `version.workspace = true`
-in its `Cargo.toml` and add its package name to the `Cargo.lock` jsonpath in
-`release-please-config.json`. The test tells you which of the two is missing.
+When you add a crate under `services/` or `libs/`, list it in `workspace.members`
+in the root `Cargo.toml`, set `version.workspace = true` in its own `Cargo.toml`
+and add its package name to the `Cargo.lock` jsonpath in
+`release-please-config.json`. The test tells you which of the last two is missing.
 
 ## Running a specific version
 
