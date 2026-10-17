@@ -37,6 +37,11 @@ libs/        shared Rust libraries
   iris-gochi/        the Gochi display line protocol
 training/    model training that never runs on the box's hot path
   speaker-id/        speaker-ID training (Python)
+hermes/      what runs inside Hermes or as its jobs on the box
+  plugins/           Hermes plugins (sudo-approval-gate)
+  config/            Hermes configuration fragments the plugins read
+  jobs/              scheduled jobs that run through Hermes (iris-mail)
+  skills/            Hermes skills (iris-mail)
 deploy/      how the programs are built, installed and run (see deploy/README.md)
   containers/        compose files and the image build files
   voice/             voice loop units and install scripts; soloist/ is the music speaker
@@ -49,7 +54,8 @@ Dependencies run one way. `libs/` depend on nothing in the repo but other
 `libs/`. `services/` and `training/` use `libs/` only, and a service never
 depends on another service. `deploy/` builds and installs `services/` and
 `training/`, and nothing reads `deploy/`. `tests/` and `.github/` may read
-anything, and nothing reads them. `docs/` and `policy/` are read, never depend
+anything, and nothing reads them. `hermes/` holds code that runs inside Hermes and
+reads nothing else in the repo. `docs/` and `policy/` are read, never depend
 on code. `tests/layout-test.sh` enforces the layout above and checks that code
 under `services/`, `libs/` and `training/` does not name `deploy/`, `.github/`,
 `tests/` or another service, and does not climb with a literal `../..` or
