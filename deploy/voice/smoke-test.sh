@@ -17,10 +17,10 @@ usage: deploy/voice/smoke-test.sh <tts-bin> <kokoro-model-dir> [<iris-listen-bin
        deploy/voice/smoke-test.sh --help
 
   <tts-bin>           Kokoro TTS binary, called as: <tts-bin> <model-dir> <out.wav> 21 2 "<text>"
-  <kokoro-model-dir>  Kokoro model directory (for example ~/feasibility/models/kokoro-int8-multi-lang-v1_0)
+  <kokoro-model-dir>  Kokoro model directory (for example ~/Developer/feasibility/models/kokoro-int8-multi-lang-v1_0)
   <iris-listen-bin>   listener to test (default ~/.local/bin/iris-listen)
 
-Reads the speech models from $M (default ~/feasibility/models), including silero_vad.onnx and
+Reads the speech models from $M (default ~/Developer/feasibility/models), including silero_vad.onnx and
 Parakeet, with the hotwords and BPE vocabulary committed in services/iris-listen/data/ (the
 unit's settings). The keyword spotter is $KWS_DIR (default $M/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20)
 with the keywords in $KEYWORDS (default keywords-iris.txt in services/iris-listen/data/). To test the old
@@ -43,7 +43,7 @@ fi
 tts=$1
 kokoro=$2
 listen=${3:-$HOME/.local/bin/iris-listen}
-M=${M:-$HOME/feasibility/models}
+M=${M:-$HOME/Developer/feasibility/models}
 data=$(cd "$(dirname "$0")/../.." && pwd)/services/iris-listen/data
 kws_dir=${KWS_DIR:-$M/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20}
 keywords=${KEYWORDS:-$data/keywords-iris.txt}

@@ -950,7 +950,7 @@ def test_default_paths():
     home = m.HOME
     m.HOME = TMP / "home"
     (m.HOME / ".local/bin").mkdir(parents=True)
-    old = str(m.HOME / "feasibility/target/release/iris-spike-tts")
+    old = str(m.HOME / "Developer/feasibility/target/release/iris-spike-tts")
     check(m.default_tts_bin() == old, f"without iris-tts: {m.default_tts_bin()}")
     (m.HOME / ".local/bin/iris-tts").write_bytes(b"")
     new = str(m.HOME / ".local/bin/iris-tts")

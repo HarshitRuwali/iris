@@ -87,12 +87,12 @@ Environment variables (all optional):
   HERMES_BIN       the hermes CLI used to post to Matrix, default ~/.local/bin/hermes
   IRIS_TTS_BIN     Kokoro text-to-speech binary, spawned per reply when the resident
                    synthesiser is not there; default ~/.local/bin/iris-tts when it exists,
-                   else ~/feasibility/target/release/iris-spike-tts (same command line)
+                   else ~/Developer/feasibility/target/release/iris-spike-tts (same command line)
   IRIS_TTS_SOCKET  Unix socket of the resident synthesiser, default
                    $XDG_RUNTIME_DIR/iris-tts.sock (/run/user/<uid>/iris-tts.sock when
                    unset). One JSON line {"text", "out"} in, one {"ok", ...} line out; when
                    the socket is missing or fails, IRIS_TTS_BIN is spawned instead
-  IRIS_TTS_MODEL   Kokoro model directory, default ~/feasibility/models/kokoro-multi-lang-v1_0
+  IRIS_TTS_MODEL   Kokoro model directory, default ~/Developer/feasibility/models/kokoro-multi-lang-v1_0
   IRIS_SINK        PipeWire sink replies are played on, default the EMEET speaker
   SOLOIST_BIN      the `soloist` binary, default ~/.local/bin/soloist
   HERMES_HOME      Hermes's home, default ~/.hermes: its installs/*/facts.json names the
@@ -192,13 +192,14 @@ def default_tts_bin():
     installed = HOME / ".local/bin/iris-tts"
     if installed.exists():
         return str(installed)
-    return str(HOME / "feasibility/target/release/iris-spike-tts")
+    return str(HOME / "Developer/feasibility/target/release/iris-spike-tts")
 
 
 TTS = [
     os.environ.get("IRIS_TTS_BIN", default_tts_bin()),
     os.environ.get(
-        "IRIS_TTS_MODEL", str(HOME / "feasibility/models/kokoro-multi-lang-v1_0")
+        "IRIS_TTS_MODEL",
+        str(HOME / "Developer/feasibility/models/kokoro-multi-lang-v1_0"),
     ),
 ]
 TTS_SOCKET_TIMEOUT_S = (

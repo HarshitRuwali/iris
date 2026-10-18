@@ -17,8 +17,8 @@ Environment=SPOOL_DIR=%h/.local/share/iris/voice-spool
 Environment=ACK_WAV=%h/.local/share/iris/ack
 Environment=ACK_SINK=alsa_output.usb-EMEET_OfficeCore_M0_Plus_EMEET_OfficeCore_M0_Plus_EM140c8d78cae8a613-00.analog-stereo
 Environment=SRC=alsa_input.usb-EMEET_OfficeCore_M0_Plus_EMEET_OfficeCore_M0_Plus_EM140c8d78cae8a613-00.mono-fallback
-Environment=M=%h/feasibility/models
-Environment=VAD_MODEL=%h/feasibility/models/silero_vad.onnx
+Environment=M=%h/Developer/feasibility/models
+Environment=VAD_MODEL=%h/Developer/feasibility/models/silero_vad.onnx
 Environment=HOTWORDS_FILE=%h/.local/share/iris/hotwords-iris.txt
 Environment=BPE_VOCAB=%h/.local/share/iris/parakeet-tdt-0.6b-v3.bpe.vocab
 Environment=KWS_MODE=shadow

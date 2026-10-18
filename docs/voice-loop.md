@@ -146,12 +146,12 @@ in the int8 model's `tokens.txt`; `services/iris-listen/tests/bpe_vocab.rs` chec
 `sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20`, the chunk-8 fp32 files (`KWS_STEM`, default
 `epoch-13-avg-2-chunk-8-left-64`: `encoder-<stem>.onnx`, `decoder-<stem>.onnx`,
 `joiner-<stem>.onnx`, and `tokens.txt`). Download it from the official release, check the
-checksum and unpack it into the model directory (`$M`, `~/feasibility/models`):
+checksum and unpack it into the model directory (`$M`, `~/Developer/feasibility/models`):
 
 ```
 curl -L -o /tmp/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20.tar.bz2
 echo "68447f4fbc67e70eee3a93961f36e81e98f47aef73ce7e7ca00885c6cd3616a6  /tmp/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20.tar.bz2" | sha256sum -c -
-tar -xjf /tmp/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20.tar.bz2 -C ~/feasibility/models
+tar -xjf /tmp/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20.tar.bz2 -C ~/Developer/feasibility/models
 ```
 
 The keywords file lists tokens that are in the model's `tokens.txt`: for this model CMU
@@ -603,7 +603,7 @@ settings are environment variables; the production values are in
 | `HOTWORDS_SCORE` | `2.5` | Boost for the hotwords. Must be above 0. |
 
 The unit also sets two shell variables that are not read by the program: `SRC` (the
-PipeWire source `pw-record` captures) and `M` (the model directory, `~/feasibility/models`
+PipeWire source `pw-record` captures) and `M` (the model directory, `~/Developer/feasibility/models`
 today). Override either with `systemctl --user edit iris-listen`.
 
 Event lines (journal). `READY`, `HOTWORDS`, `LISTENING` and `EOF` have no timestamp; all
@@ -639,9 +639,9 @@ lines up with the `SHADOW` and `WAKE` lines:
 | `HERMES_API` | `http://127.0.0.1:8642` | Hermes API server base URL. |
 | `HERMES_ENV_FILE` | `~/.hermes/.env` | File holding `API_SERVER_KEY`. |
 | `HERMES_BIN` | `~/.local/bin/hermes` | The `hermes` CLI, used for `hermes send` to the room. |
-| `IRIS_TTS_BIN` | `~/.local/bin/iris-tts` if it exists, else `~/feasibility/target/release/iris-spike-tts` (same command line) | Kokoro text-to-speech binary. The relay spawns it, once per piece of speech, only when the resident server on `IRIS_TTS_SOCKET` cannot be used. |
+| `IRIS_TTS_BIN` | `~/.local/bin/iris-tts` if it exists, else `~/Developer/feasibility/target/release/iris-spike-tts` (same command line) | Kokoro text-to-speech binary. The relay spawns it, once per piece of speech, only when the resident server on `IRIS_TTS_SOCKET` cannot be used. |
 | `IRIS_TTS_SOCKET` | `$XDG_RUNTIME_DIR/iris-tts.sock` (`/run/user/<uid>/iris-tts.sock` when that is unset) | Unix socket of the resident `iris-tts` server (see [iris-tts](#iris-tts)). The relay asks it first for every piece of speech. If the socket file is missing, the server fails, refuses the request or does not answer in time, the relay spawns `IRIS_TTS_BIN` for that piece instead. |
-| `IRIS_TTS_MODEL` | `~/feasibility/models/kokoro-multi-lang-v1_0` | Kokoro model directory handed to the spawned `IRIS_TTS_BIN`. The resident server takes its own from `iris-tts.service`. |
+| `IRIS_TTS_MODEL` | `~/Developer/feasibility/models/kokoro-multi-lang-v1_0` | Kokoro model directory handed to the spawned `IRIS_TTS_BIN`. The resident server takes its own from `iris-tts.service`. |
 | `IRIS_SINK` | the EMEET analog stereo sink | PipeWire sink replies are played on. |
 | `SOLOIST_BIN` | `~/.local/bin/soloist` | The `soloist` binary the local fast path drives with `soloist ctl`. |
 | `HERMES_HOME` | `~/.hermes` | Hermes's home: its `installs/*/facts.json` names the Python environment Hermes runs its plugins in, and the track search helper imports the `spotify` plugin from `plugins/` under it. |
@@ -801,7 +801,7 @@ On the box, from a checkout of this repo (needs a Rust toolchain on the box):
    data directory and `voice-samples/` are created private (mode 0700), because they hold
    recordings. It never enables a unit, and starts or restarts nothing unless you pass
    `--restart`.
-2. The speech models: `~/feasibility/models` holds Parakeet
+2. The speech models: `~/Developer/feasibility/models` holds Parakeet
    (`sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8`) and Kokoro (`kokoro-multi-lang-v1_0`),
    which came from the A4-S2 feasibility download, and the keyword spotter
    `sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20`, which is a separate download from the
@@ -809,7 +809,7 @@ On the box, from a checkout of this repo (needs a Rust toolchain on the box):
    [The keyword spotter](#the-keyword-spotter); `install.sh` warns when the directory is
    missing and prints the same commands, and `iris-listen` will not start without it). The
    old `sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01` is no longer used. The voice activity model is a separate
-   file (`VAD_MODEL` in the unit): `curl -L -o ~/feasibility/models/silero_vad.onnx
+   file (`VAD_MODEL` in the unit): `curl -L -o ~/Developer/feasibility/models/silero_vad.onnx
    https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx`.
    `install.sh` warns when it is missing, and `iris-listen` will not start without it.
    The Kokoro binary is `~/.local/bin/iris-tts`, built from `services/iris-tts` by
@@ -1013,4 +1013,4 @@ own session history, not covered here) and its audio and transcript go to the en
   reply that puts a reason in front of the token is silenced from there on, not from its
   first word.
 - The speech models (and the VAD model) are still the feasibility download under
-  `~/feasibility/models`; the Kokoro binary is now `iris-tts`, built from this repo.
+  `~/Developer/feasibility/models`; the Kokoro binary is now `iris-tts`, built from this repo.

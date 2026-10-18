@@ -82,7 +82,7 @@ need install
 
 # The unit points VAD_MODEL at this file and the listener exits at start without it, so
 # say so before anything is installed or restarted.
-vad_model="$HOME/feasibility/models/silero_vad.onnx"
+vad_model="$HOME/Developer/feasibility/models/silero_vad.onnx"
 if [ ! -f "$vad_model" ]; then
   echo "warning: $vad_model is missing; iris-listen will not start without it."
   echo "  curl -L -o $vad_model https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx"
