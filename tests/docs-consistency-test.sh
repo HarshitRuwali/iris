@@ -36,8 +36,19 @@ done
 for f in "${doc_files[@]}"; do
   [ -f "$f" ] || continue
   # shellcheck disable=SC2016
-  grep -oE '`(tests|deploy)/[A-Za-z0-9_./-]+\.sh`' "$f" | tr -d '`' | sort -u | while read -r p; do
+  grep -oE '`(tests|deploy)/[A-Za-z0-9_./-]+\.(sh|py)`' "$f" | tr -d '`' | sort -u | while read -r p; do
     if [ ! -x "$p" ]; then echo "NOT EXECUTABLE (named in $f): $p"; exit 1; fi
+  done || fail=1
+done
+
+# Every --flag written after a script's path (up to a backtick, # or |) is in that script.
+for f in "${doc_files[@]}"; do
+  [ -f "$f" ] || continue
+  grep -oE '(tests|deploy)/[A-Za-z0-9_./-]+\.(sh|py)[^`#|]*' "$f" | while read -r p rest; do
+    [ -f "$p" ] || continue
+    grep -oE '(^| )--[a-z][a-z0-9-]*' <<<"$rest" | while read -r flag; do
+      grep -qF -- "$flag" "$p" || { echo "UNKNOWN FLAG $flag for $p (named in $f)"; exit 1; }
+    done || exit 1
   done || fail=1
 done
 
