@@ -21,7 +21,7 @@ Every folder is named for what it holds.
 ```
 policy/      git-policy.yaml, tiers.yaml (B3)
 docs/        approval-bridge.md, fleet-reshape.md, tailscale-policy.md,
-             feasibility-rust-audio.md, voice-loop.md, ...
+             feasibility-rust-audio.md, voice-loop.md, releasing.md, ...
 services/    programs that run as services, one folder per program, named after it
   irisd/             the voice edge daemon (stub)
   iris-api/          the phone endpoint and callbacks (stub)
@@ -50,6 +50,9 @@ tests/       checks over the repo (see tests/README.md)
   hosts/             hand-run checks against real hosts (Part A)
 ```
 
+At the root: `release-please-config.json` and `.release-please-manifest.json`
+configure releases (see `docs/releasing.md`).
+
 Dependencies run one way. `libs/` depend on nothing in the repo but other
 `libs/`. `services/` and `training/` use `libs/` only, and a service never
 depends on another service. `deploy/` builds and installs `services/` and
@@ -74,6 +77,11 @@ duplicates.
   `docs/<topic>`. Iris's own branches follow the same scheme under
   `iris/` (for example `iris/feature-<topic>`).
 - Commits under Harshit's name and git config, no `Co-Authored-By`.
+- Commit subjects and PR titles follow Conventional Commits (`feat(fleet): ...`,
+  `fix: ...`). Versions, tags and the GitHub release notes are produced by
+  release-please from them, never edited by hand (the notes also go into `CHANGELOG.md`).
+  Merge PRs with Squash and merge, so the PR title becomes the commit subject.
+  Details in `docs/releasing.md`.
 - No secrets in this repo: tokens, keys, `.env` files, room ids with tokens.
 - Pre-commit hooks (`.pre-commit-config.yaml`): whitespace and YAML checks,
   `gitleaks`, `safelint` (Python and Rust safety rules), `ruff` and

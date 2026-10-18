@@ -37,6 +37,15 @@ jobs:
         run: tests/hermes-autoupdate-test.sh
       - name: Validate compose files
         run: docker compose -f deploy/containers/compose.yaml -f deploy/containers/compose.no-devices.yaml --env-file deploy/containers/compose.env.example config -q
+  release-config:
+    name: release config
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: tests/release-config-test.sh
+      - run: tests/release-config-gate-test.sh
+      - run: tests/conventional-commits-test.sh
+      - run: tests/versioning-impact-test.sh
   rust:
     name: rust
     runs-on: ubuntu-latest
