@@ -6,6 +6,11 @@ ConditionPathExists=%h/.config/soloist/soloist.env
 
 [Service]
 EnvironmentFile=%h/.config/soloist/soloist.env
+# At boot the user manager starts before the network is up; Soloist then fails to restore its
+# session and keeps running logged out, so Restart= never fires. Wait up to 120 s for Spotify's
+# name to resolve; past that, start anyway.
+ExecStartPre=/bin/sh -c 'for i in $$(seq 60); do getent hosts apresolve.spotify.com >/dev/null && exit 0; sleep 2; done; echo "soloist: network not up after 120 s, starting anyway"'
+TimeoutStartSec=180
 ExecStart=%h/.local/bin/soloist --device-name Iris --api-key ${SOLOIST_API_KEY} --initial-volume 60 --ws 127.0.0.1:0
 Restart=on-failure
 RestartSec=10
