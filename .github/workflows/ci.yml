@@ -79,6 +79,8 @@ jobs:
           done
       - name: Sudo approval gate test
         run: python3 -I hermes/plugins/sudo-approval-gate/test_gate.py
+      - name: A2A hand-off plugin test
+        run: python3 -I hermes/plugins/a2a-handoff/test_handoff.py
   duplicates:
     name: duplicate code
     runs-on: ubuntu-latest
