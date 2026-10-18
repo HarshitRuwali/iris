@@ -12,6 +12,7 @@ import json
 import os
 import pathlib
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -51,6 +52,10 @@ POSITIVE = {
         "stop the music",
         "Stop the song.",
         "Could you pause the music for me?",
+        "Sto the songs.",
+        "stop the songs",
+        "stop music",
+        "Pause the songs.",
     ],
     "resume": [
         "resume",
@@ -94,6 +99,29 @@ POSITIVE = {
         "volume 100",
         "volume 0",
     ],
+    "play_named": [
+        "Play Bohemian Rhapsody.",
+        "Iris, play Blinding Lights by The Weeknd.",
+        "play the song Love Story",
+        "Play Yellow by Coldplay on Spotify.",
+        "play me Hotel California please",
+        "Play Love Story on the desk speaker.",
+    ],
+    "timer_set": [
+        "Set a timer for 10 minutes.",
+        "Iris, timer for five minutes.",
+        "a 20 second timer",
+        "set a timer for an hour",
+        "Remind me in 15 minutes to check the oven.",
+        "remind me to call mom in half an hour",
+        "In 2 hours remind me to stretch.",
+    ],
+    "timer_cancel": ["cancel the timer", "Stop the timer.", "cancel my reminder"],
+    "timer_left": [
+        "how long is left on the timer",
+        "What's left on the timer?",
+        "how much time is left",
+    ],
     "mute": ["mute", "Mute the music."],
     "unmute": ["unmute", "Unmute the music."],
     "thanks": ["thanks", "Thank you.", "Cheers!", "Thanks, Iris."],
@@ -110,9 +138,18 @@ POSITIVE = {
 NEGATIVE = [
     "Pause the music and check the alerts.",
     "pause the music and check alerts",
-    "Play Bohemian Rhapsody.",
     "Play some music by Queen",
     "Play some songs from my workout playlist",
+    "Play my discover weekly",
+    "Play the chill playlist",
+    "Play something by Coldplay",
+    "Play songs by Queen",
+    "Play it again",
+    "set a timer",
+    "How long is the movie?",
+    "Remind me tomorrow to call mom.",
+    "Play that song again",
+    "Play the Coldplay album",
     "Why is the music so loud?",
     "What time is the meeting tomorrow?",
     "What time is it in Tokyo?",
@@ -169,6 +206,9 @@ def test_matching():
         )
     check(intents.match("Set volume to 40 percent").args == {"n": "40"}, "volume arg")
     check(intents.match("volume 40%").args == {"n": "40"}, "volume % arg")
+    got = intents.match("Iris, play Yellow by Coldplay on Spotify, please.")
+    check(got.args == {"q": "yellow by coldplay"}, f"name arg: {got}")
+    check(intents.match("play the next song").name == "next", "play the next song")
 
 
 # ---- relay level ---------------------------------------------------------------------------
@@ -251,7 +291,33 @@ class FakeSoloist:
         return [c for c in self.cmds if c[0] == SOLOIST and c[2] != "status"]
 
 
+TRACK_LINE = '{"uri": "spotify:track:4cOdK2wGLETKBW3PvgPWqT", "name": "Love Story", "artist": "Taylor Swift"}'
+
+
+class FakeSearch:
+    """Wraps a player fake: a run of the track search helper answers `answer` (stdout,
+    exit code) and is recorded in `searches` as (query, timeout); every other command
+    goes to the wrapped fake."""
+
+    def __init__(self, inner, answer=(TRACK_LINE, 0)):
+        self.inner, self.answer, self.searches = inner, answer, []
+
+    def __call__(self, cmd, **kwargs):
+        if cmd[1:2] == ["-I"] and cmd[2].endswith("iris_spotify_search.py"):
+            self.searches.append((cmd[3], kwargs.get("timeout")))
+            out, code = self.answer
+            return subprocess.CompletedProcess(
+                cmd, code, out, "no login" if code else ""
+            )
+        return self.inner(cmd, **kwargs)
+
+    @property
+    def cmds(self):
+        return self.inner.cmds
+
+
 def sandbox():
+    os.environ["IRIS_FAST"] = "0"  # the fast tier has its own tests (test_fast.py)
     tmp = pathlib.Path(tempfile.mkdtemp(prefix="iris-intents-test-"))
     m.SPOOL = tmp / "spool"
     m.SPOOL.mkdir()
@@ -271,7 +337,7 @@ def new_relay(fake):
     )
     r.started = []
 
-    def start_run(req, session=None, test=False):
+    def start_run(req, session=None, test=False, fast=True):
         r.started.append((req.text, test))
 
     r.start_run = start_run
@@ -297,7 +363,7 @@ def test_local_reply_skips_hermes():
         ["playerctl", "-p", "spotify", "pause"] in fake.cmds,
         f"cmds {fake.cmds}",
     )
-    check(queued(r) == ["Paused."], f"spoken {r.voice._q}")
+    check(queued(r) == [], f"a music command was spoken: {r.voice._q}")
     posts = [r.voice._posts.get_nowait()[0] for _ in range(2)]
     check(posts == ["You: Iris, pause the music.", "Iris: Paused."], f"posts {posts}")
     check(
@@ -305,6 +371,13 @@ def test_local_reply_skips_hermes():
         == ["Iris, pause the music.", "Paused."],
         f"history {r.history}",
     )
+
+
+def test_a_failed_music_command_is_spoken():
+    r = new_relay(FakePlayerctl(players=()))  # no player: pause raises PlayerError
+    say_to(r, "Iris, pause the music.")
+    check(len(queued(r)) == 1, f"the failure was not spoken: {queued(r)}")
+    check(queued(r)[0] not in ("Paused.", ""), f"{queued(r)}")
 
 
 def test_unmatched_goes_to_hermes():
@@ -344,7 +417,8 @@ def test_play_declines_to_hermes():
     fake = FakePlayerctl()
     r = new_relay(fake)
     say_to(r, "play some music")
-    check(r.started == [] and queued(r) == ["Playing."], f"{r.started} {r.voice._q}")
+    check(r.started == [] and queued(r) == [], f"{r.started} {r.voice._q}")
+    check(r.history[-1][2] == "Playing.", f"{r.history}")
     check(["playerctl", "-p", "spotify", "play"] in fake.cmds, f"{fake.cmds}")
 
 
@@ -358,10 +432,11 @@ def test_generic_play_only_on_spotify():
     )
     say_to(r, "resume")  # other media commands still use the default player
     check(["playerctl", "play"] in fake.cmds, f"{fake.cmds}")
-    check(queued(r) == ["Playing."], f"{queued(r)}")
+    check(queued(r) == [] and r.history[-1][2] == "Playing.", f"{queued(r)}")
     r = new_relay(FakePlayerctl(players=("spotify",)))
     say_to(r, "play music")
-    check(r.started == [] and queued(r) == ["Playing."], f"{r.started} {queued(r)}")
+    check(r.started == [] and queued(r) == [], f"{r.started} {queued(r)}")
+    check(r.history[-1][2] == "Playing.", f"{r.history}")
 
 
 def test_player_choice():
@@ -409,7 +484,7 @@ def test_playerctl_when_soloist_missing_or_down():
     check(isinstance(local.backend(), m.PlayerctlPlayer), "missing binary")
     r = new_relay(FakePlayerctl())  # the playerctl fake raises for the soloist binary
     say_to(r, "pause the music")
-    check(queued(r) == ["Paused."], f"{queued(r)}")
+    check(queued(r) == [] and r.history[-1][2] == "Paused.", f"{queued(r)}")
 
     def down(cmd, **kw):
         return subprocess.CompletedProcess(cmd, 1, "", "not running")
@@ -526,8 +601,172 @@ def test_soloist_play_declines_when_nothing_loaded():
     fake = FakeSoloist()
     r = new_relay(fake)
     say_to(r, "play some music")
-    check(r.started == [] and queued(r) == ["Playing."], f"{r.started} {queued(r)}")
+    check(r.started == [] and queued(r) == [], f"{r.started} {queued(r)}")
+    check(r.history[-1][2] == "Playing.", f"{r.history}")
     check([SOLOIST, "ctl", "play"] in fake.cmds, f"{fake.cmds}")
+
+
+def restore_env(saved):
+    """Put the environment variables in `saved` (name -> value or None) back."""
+    for k, v in saved.items():
+        if v is None:
+            os.environ.pop(k, None)
+        else:
+            os.environ[k] = v
+
+
+def test_play_named_finds_the_track_and_plays_it_on_soloist():
+    """ "Play <name>" searches once with Hermes's Python, plays the URI on Soloist, posts
+    the reply without speaking it, and declines to Hermes when it cannot."""
+    saved = {"HERMES_PYTHON": os.environ.get("HERMES_PYTHON")}
+    os.environ["HERMES_PYTHON"] = sys.executable
+    try:
+        fake = FakeSearch(FakeSoloist())
+        r = new_relay(fake)
+        say_to(r, "Iris, play Love Story by Taylor Swift.")
+        check(r.started == [], f"named play started a run: {r.started}")
+        check(
+            fake.searches == [("love story by taylor swift", m.SEARCH_CMD_S)],
+            f"{fake.searches}",
+        )
+        want = [SOLOIST, "ctl", "play", "spotify:track:4cOdK2wGLETKBW3PvgPWqT"]
+        check(want in fake.cmds, f"not played by URI: {fake.cmds}")
+        check(queued(r) == [], f"a working play was spoken: {queued(r)}")
+        check(r.history[-1][2] == "Playing Love Story by Taylor Swift.", f"{r.history}")
+        # Nothing found, a failed search, Soloist not active, no Hermes Python: Hermes's job.
+        cases = [
+            (FakeSearch(FakeSoloist(), ("{}", 0)), sys.executable, 1),
+            (FakeSearch(FakeSoloist(), ("", 1)), sys.executable, 1),
+            (FakeSearch(FakeSoloist(active="no")), sys.executable, 0),
+            (FakeSearch(FakeSoloist()), "/nonexistent/python", 0),
+        ]
+        for fake, python, searches in cases:
+            os.environ["HERMES_PYTHON"] = python
+            r = new_relay(fake)
+            say_to(r, "play Love Story")
+            check(r.started == [("play Love Story", False)], f"{r.started}")
+            check(len(fake.searches) == searches, f"searches: {fake.searches}")
+            check(
+                not any(c[2:3] == ["play"] for c in fake.cmds), f"played: {fake.cmds}"
+            )
+            check(
+                queued(r) == [] and r.history == [], "declined request answered locally"
+            )
+        # A test session searches nothing and plays nothing.
+        os.environ["HERMES_PYTHON"] = sys.executable
+        fake = FakeSearch(FakeSoloist())
+        r = new_relay(fake)
+        say_to(r, "Iris, play Yellow.", test=True)
+        check(fake.searches == [] and fake.cmds == [], f"test session ran: {fake.cmds}")
+    finally:
+        restore_env(saved)
+
+
+TIMERS_MADE = []  # every FakeTimer, in the order it was made
+
+
+class FakeTimer:
+    """A threading.Timer that fires only when the test says so (`fire()`)."""
+
+    def __init__(self, seconds, fn, args=()):
+        self.seconds, self.fn, self.args = seconds, fn, args
+        self.daemon = False
+        self.cancelled = False
+        TIMERS_MADE.append(self)
+
+    def start(self):
+        pass
+
+    def cancel(self):
+        self.cancelled = True
+
+    def fire(self):
+        self.fn(*self.args)
+
+
+def posts(r):
+    return [p[0] for p in list(r.voice._posts.queue)]
+
+
+def test_timers_and_reminders():
+    """Timers are local: set, cancelled and read without Hermes, and when one is due its
+    line is spoken and posted; a count the matcher does not know goes to Hermes."""
+    TIMERS_MADE.clear()
+    r = new_relay(forbidden)
+    r.timers.timer = FakeTimer
+    say_to(r, "Iris, set a timer for 10 minutes.")
+    check(
+        r.started == [] and queued(r) == ["Timer set for 10 minutes."], f"{queued(r)}"
+    )
+    check(
+        len(TIMERS_MADE) == 1 and TIMERS_MADE[0].seconds == 600,
+        f"{TIMERS_MADE}",
+    )
+    say_to(r, "Remind me in 90 seconds to check the oven.")
+    check(
+        queued(r)[-1] == "Reminder in 1 minute 30 seconds: check the oven.",
+        f"{queued(r)}",
+    )
+    say_to(r, "how long is left on the timer")
+    check(queued(r)[-1].endswith(" left on the timer."), f"{queued(r)}")
+    check(
+        queued(r)[-1].startswith("1 minute"), f"the soonest, not the first: {queued(r)}"
+    )
+    TIMERS_MADE[1].fire()  # the reminder is due
+    check(queued(r)[-1] == "Reminder: check the oven.", f"{queued(r)}")
+    check("Iris: Reminder: check the oven." in posts(r), f"{posts(r)}")
+    say_to(r, "cancel the timer")
+    check(
+        queued(r)[-1] == "Timer cancelled." and TIMERS_MADE[0].cancelled,
+        f"{queued(r)}",
+    )
+    TIMERS_MADE[0].fire()  # a cancelled timer that fires anyway says nothing
+    check(queued(r)[-1] == "Timer cancelled.", f"cancelled timer spoke: {queued(r)}")
+    say_to(r, "cancel the timer")
+    check(queued(r)[-1] == "No timer is running.", f"{queued(r)}")
+    say_to(r, "set a 5 minute timer")
+    TIMERS_MADE[-1].fire()
+    check(queued(r)[-1] == "Your 5 minute timer is done.", f"{queued(r)}")
+    check(r.started == [], f"a timer went to Hermes: {r.started}")
+    say_to(r, "set a timer for 999 hours")  # more than a day: Hermes's cron
+    check(r.started == [("set a timer for 999 hours", False)], f"{r.started}")
+    check(
+        m.duration_words(3600) == "1 hour"
+        and m.duration_words(5400) == "1 hour 30 minutes",
+        "words",
+    )
+    check(m.duration_words(600, plural=False) == "10 minute", "singular words")
+
+
+def test_hermes_python_from_facts():
+    """Without HERMES_PYTHON, the newest installs/*/facts.json names the environment."""
+    saved = {k: os.environ.get(k) for k in ("HERMES_PYTHON", "HERMES_HOME")}
+    home = pathlib.Path(tempfile.mkdtemp(prefix="iris-hermes-home-"))
+    try:
+        os.environ.pop("HERMES_PYTHON", None)
+        os.environ["HERMES_HOME"] = str(home)
+        check(m.hermes_python() is None, "no facts.json: expected None")
+        old = home / "installs/old"
+        new = home / "installs/new"
+        for d in (old, new):  # both runnable: only the newer facts.json may win
+            (d / "venv/bin").mkdir(parents=True)
+            (d / "venv/bin/python").write_text("")
+            (d / "venv/bin/python").chmod(0o755)
+            (d / "facts.json").write_text(
+                json.dumps({"packages": {"venv": {"environment": str(d / "venv")}}})
+            )
+        os.utime(old / "facts.json", (1, 1))
+        check(m.hermes_python() == str(new / "venv/bin/python"), f"{m.hermes_python()}")
+        (new / "venv/bin/python").unlink()  # the newest that cannot run is skipped
+        check(m.hermes_python() == str(old / "venv/bin/python"), f"{m.hermes_python()}")
+        (new / "facts.json").write_text("not json")  # unreadable: the next one is used
+        check(m.hermes_python() == str(old / "venv/bin/python"), f"{m.hermes_python()}")
+        (old / "venv/bin/python").unlink()
+        check(m.hermes_python() is None, "nothing runnable must give None")
+        os.environ["HERMES_PYTHON"] = "/nonexistent/python"
+        check(m.hermes_python() is None, "HERMES_PYTHON that cannot run must give None")
+    finally:
+        restore_env(saved)
 
 
 def test_soloist_failure_is_spoken():
@@ -632,6 +871,7 @@ def test_volume_step_announces_the_target():
 
 HEARD_RUNS = [  # a media command with a media word: runs for heard and armed
     "stop the song",
+    "stop the songs",
     "next song",
     "previous track",
     "louder",
@@ -717,7 +957,7 @@ def test_friday_is_a_wake_word_at_the_start():
 def test_follow_runs_local_commands_but_not_bare_play():
     r, _ = armed_relay()
     say_to(r, "pause the music", origin="follow")
-    check(r.started == [] and queued(r) == ["Paused."], f"{r.started} {r.voice._q}")
+    check(r.started == [] and r.history[-1][2] == "Paused.", f"{r.started} {r.history}")
     say_to(r, "Play.", origin="follow")
     check(r.started == [("Play.", False)], f"bare play on follow: {r.started}")
 
@@ -751,8 +991,8 @@ def test_origin_comes_from_the_session_file():
             t.join(5)
     check(r.started == [], f"a no-wake session reached Hermes: {r.started}")
     check(
-        queued(r) == ["Muted.", "Unmuted."],
-        f"origin lost in take_job: {queued(r)}",
+        [h[2] for h in r.history] == ["Muted.", "Unmuted."] and queued(r) == [],
+        f"origin lost in take_job: {r.history} {queued(r)}",
     )
     kept = sorted(f.name for f in notes.iterdir())
     check(kept == ["2.json", "2.wav", "4.json", "4.wav"], f"{kept}")
@@ -779,6 +1019,11 @@ def local_replies():
     local = new_relay(FakePlayerctl()).local
     for name in ("pause", "play", "resume", "next", "previous", "mute", "unmute"):
         replies.add(getattr(local, "do_" + name)(None))
+    os.environ["HERMES_PYTHON"] = sys.executable
+    fake, local = soloist_local()
+    local.runner = FakeSearch(fake)
+    replies.add(local.do_play_named(intents.match("play love story")))
+    os.environ.pop("HERMES_PYTHON")
     for vol in ("0.00", "0.55", "1.00"):
         local = new_relay(FakePlayerctl(volume=vol)).local
         replies |= {local.do_volume_up(None), local.do_volume_down(None)}
@@ -788,7 +1033,23 @@ def local_replies():
     replies |= {local.do_time(None), local.do_date(None)}
     for text in ("bye", "good night"):
         replies.add(local.do_goodbye(intents.match(text)))
-    return replies
+    return replies | timer_replies()
+
+
+def timer_replies():
+    """Every string the timer handlers and a due timer or reminder can say."""
+    r = new_relay(forbidden)
+    r.timers.timer = FakeTimer
+    replies = set()
+    for text in ("set a timer for 10 minutes", "remind me in an hour to call mom"):
+        replies.add(r.local.do_timer_set(intents.match(text)))
+    replies.add(r.local.do_timer_left(None))
+    for _ in range(3):
+        replies.add(r.local.do_timer_cancel(None))
+    for item in ({"what": "", "seconds": 600}, {"what": "call mom", "seconds": 60}):
+        r.timers.items.append(item)
+        r.timers.fire(item)
+    return replies | set(queued(r))
 
 
 def clip_phrases():
@@ -826,6 +1087,7 @@ def test_env():
 sandbox()
 test_matching()
 test_local_reply_skips_hermes()
+test_a_failed_music_command_is_spoken()
 test_unmatched_goes_to_hermes()
 test_local_reply_not_held_behind_a_run()
 test_play_declines_to_hermes()
@@ -838,6 +1100,9 @@ test_soloist_binary_from_env()
 test_soloist_now_playing()
 test_soloist_volume_steps()
 test_soloist_play_declines_when_nothing_loaded()
+test_play_named_finds_the_track_and_plays_it_on_soloist()
+test_timers_and_reminders()
+test_hermes_python_from_facts()
 test_soloist_failure_is_spoken()
 test_test_mode_runs_nothing()
 test_yes_no_has_priority()

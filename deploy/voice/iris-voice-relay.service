@@ -8,7 +8,9 @@ Wants=hermes-gateway.service
 # Paths, the Hermes API URL, the speech binary and the audio sink can be overridden with
 # Environment= lines (systemctl --user edit iris-voice-relay): IRIS_DATA_DIR, HERMES_API,
 # HERMES_ENV_FILE, HERMES_BIN, IRIS_TTS_BIN, IRIS_TTS_MODEL, IRIS_TTS_SOCKET, IRIS_SINK,
-# SOLOIST_BIN, SOLOIST_DEVICE_ID_FILE.
+# SOLOIST_BIN, SOLOIST_DEVICE_ID_FILE, HERMES_HOME, HERMES_PYTHON, IRIS_SPOTIFY_SEARCH,
+# IRIS_FAST, IRIS_FAST_URL, IRIS_FAST_MODEL, IRIS_WEATHER_LATLON (set it for weather
+# answers from the fast tier), IRIS_PLACE.
 # Changing IRIS_DATA_DIR also needs SPOOL_DIR, SAVE_DIR, ACK_WAV and the keywords path in
 # iris-listen.service changed to match, or the two programs stop sharing a spool.
 ExecStart=/usr/bin/python3 -u %h/.local/bin/iris-voice-relay

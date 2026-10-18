@@ -44,6 +44,7 @@ def check(ok, what):
 
 
 def sandbox():
+    os.environ["IRIS_FAST"] = "0"  # the fast tier has its own tests (test_fast.py)
     tmp = pathlib.Path(tempfile.mkdtemp(prefix="iris-basic-test-"))
     for sub in ("spool", "notes"):
         (tmp / sub).mkdir()
@@ -211,7 +212,7 @@ def test_heard_media_command_runs_locally():
     wav, note = hear(r, "Stop the song.", "heard")
     check(r.local.runner.pressed("pause"), f"pause not run: {r.local.runner.cmds}")
     check(r.started == [], f"a heard command started a run: {r.started}")
-    check(spoken(r) == ["Paused."], f"{spoken(r)}")
+    check(spoken(r) == [], f"a music command was spoken: {spoken(r)}")
     got = posts(r)
     check(got == [("You: Stop the song.", str(wav)), ("Iris: Paused.", None)], f"{got}")
     check(
@@ -221,7 +222,7 @@ def test_heard_media_command_runs_locally():
     check(wav.exists() and note.exists(), "a handled session loses its files")
     hear(r, "next song", "heard")
     check(r.local.runner.pressed("next"), "next not run")
-    check(spoken(r) == ["Paused.", "Skipped."], f"{spoken(r)}")
+    check(spoken(r) == [], f"{spoken(r)}")
 
 
 def test_heard_without_a_player_word_is_dropped():
@@ -418,7 +419,7 @@ def test_armed_media_command_runs_and_leaves_the_question_open():
         wav, _ = hear(r, "next song", "armed")
         check(r.local.runner.pressed("next"), "armed media command not run")
         check(r.yesno is q and r.answers == [], "the media command answered it")
-        check(spoken(r) == ["Skipped."], f"{spoken(r)}")
+        check(spoken(r) == [], f"{spoken(r)}")
         check(posts(r)[0] == ("You: next song", str(wav)), "not posted")
         hear(
             r, "stop the song", "armed"
@@ -511,7 +512,7 @@ def test_a_music_command_is_not_an_answer():
         check(r.local.runner.pressed("pause"), f"not paused: {r.local.runner.cmds}")
         check(r.yesno is q and r.pending_yes is None, "stop the song answered")
         check(r.answers == [] and r.started == [], f"{r.answers} {r.started}")
-        check("Paused." in spoken(r), f"{spoken(r)}")
+        check(("Iris: Paused.", None) in posts(r), f"{posts(r)}")
         hear(r, "pause the music", "follow")
         check(r.yesno is q, "a follow music command answered")
         hear(r, "Stop.", "wake")  # without a media word it still says no

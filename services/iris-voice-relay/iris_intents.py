@@ -59,8 +59,47 @@ LEAD = (
 TRAIL = ("for me", "please", "iris")
 
 PCT = r"(?P<n>100|[1-9]?\d)"  # 0 to 100 only: "volume 150" is a mishear, not a command
-PLAYER = r"(?: music| song| track| playback| spotify| player)"
+PLAYER = r"(?: music| songs?| tracks?| playback| spotify| player)"
 TRACK = r"(?:song|track)"
+# "play <name>": the name may not begin with a word that makes it another command or a
+# choice for Hermes ("play something", "play it again", "play my ..."), and a playlist,
+# album, show or artist request is Hermes's (its Spotify tools cover them).
+NOT_A_NAME = (
+    r"(?!(?:some|something|anything|more|again|it|this|that|my|the next|next"
+    r"|the previous|previous|the last|last|music|songs?|tracks?|tunes) )"
+)
+NOT_A_TRACK_REQUEST = (
+    r"(?!.*\b(?:playlist|album|podcast|radio|station|episode|audiobook|liked|artist)\b)"
+)
+# Timers: a count (digits or the words below) and a unit, or "half an hour".
+NUMBER_WORDS = {
+    "a": 1,
+    "an": 1,
+    "one": 1,
+    "two": 2,
+    "three": 3,
+    "four": 4,
+    "five": 5,
+    "six": 6,
+    "seven": 7,
+    "eight": 8,
+    "nine": 9,
+    "ten": 10,
+    "eleven": 11,
+    "twelve": 12,
+    "fifteen": 15,
+    "twenty": 20,
+    "twenty five": 25,
+    "thirty": 30,
+    "forty": 40,
+    "forty five": 45,
+    "fifty": 50,
+    "sixty": 60,
+    "ninety": 90,
+}
+NUM = r"(?P<n>\d{1,3}|" + "|".join(sorted(NUMBER_WORDS, key=len, reverse=True)) + ")"
+UNIT = r"(?P<u>seconds?|secs?|minutes?|mins?|hours?|hrs?)"
+DUR = rf"(?:{NUM} {UNIT}|(?P<half>half an hour))"
 # What a bare "play" needs: a wake phrase in the session.
 WAKE_ONLY = frozenset({"play"})
 # Origins that carry no wake phrase and may be the TV: "heard" and "armed".
@@ -133,8 +172,9 @@ INTENTS = [
         "pause",
         rows(
             rf"pause(?: the)?{PLAYER}?",
-            rf"stop(?: the){PLAYER}",
-            r"stop playing(?: the)?(?: music| songs?)?",
+            # "sto": the speech model drops the p of "stop" before "the" ("Sto the songs.")
+            rf"stop?(?: the)?{PLAYER}",
+            r"stop? playing(?: the)?(?: music| songs?)?",
         ),
         "pause",
     ),
@@ -221,6 +261,41 @@ INTENTS = [
     ("mute", rows(r"mute(?: the)?(?: music| player| spotify)?"), "mute"),
     ("unmute", rows(r"unmute(?: the)?(?: music| player| spotify)?"), "unmute"),
     (
+        "play_named",  # after every other play command, so "play the next song" is "next"
+        rows(
+            rf"play(?: me)?(?: the)?(?: {TRACK})? {NOT_A_NAME}{NOT_A_TRACK_REQUEST}(?P<q>.+?)"
+            r"(?: (?:on|from|in|with|using) (?:my )?spotify)?(?: on the(?: desk)? speaker)?"
+        ),
+        "play_named",
+    ),
+    (
+        "timer_set",
+        rows(
+            rf"(?:set |start |put on )?(?:a |an )?(?:timer|alarm) for {DUR}",
+            rf"(?:set |start |put on )?(?:a |an )?{DUR} timer",
+            rf"remind me in {DUR} to (?P<what>.+)",
+            rf"remind me to (?P<what>.+?) in {DUR}",
+            rf"in {DUR} remind me to (?P<what>.+)",
+        ),
+        "timer_set",
+    ),
+    (
+        "timer_cancel",
+        rows(
+            r"(?:cancel|stop|clear|delete) (?:the |my |that )?(?:timer|alarm|reminder)s?"
+        ),
+        "timer_cancel",
+    ),
+    (
+        "timer_left",
+        rows(
+            r"how (?:long|much time) (?:is )?(?:left|remaining)(?: on (?:the|my) timer)?",
+            r"(?:what is|how much|how long) left on (?:the|my) timer",
+            r"time left on (?:the|my) timer",
+        ),
+        "timer_left",
+    ),
+    (
         "thanks",
         rows(r"(?:thanks|thank you|cheers|many thanks)(?: a lot| so much| very much)?"),
         "thanks",
@@ -244,6 +319,19 @@ INTENTS = [
         "stop_speech",
     ),
 ]
+
+
+def duration_seconds(args):
+    """The seconds a timer intent asks for, from its groups (`n` and `u`, or `half`), or
+    None when the count is not one this knows."""
+    if args.get("half"):
+        return 1800
+    n, unit = args.get("n") or "", args.get("u") or ""
+    count = int(n) if n.isdigit() else NUMBER_WORDS.get(n)
+    if count is None:
+        return None
+    per_unit = 3600 if unit.startswith("h") else 60 if unit.startswith("m") else 1
+    return count * per_unit
 
 
 def strip_edge(s, words, at_start):

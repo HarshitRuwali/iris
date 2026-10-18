@@ -8,6 +8,7 @@ answer window and the arming rules are in test_basic_mode.py.
 """
 
 import importlib.util
+import os
 import pathlib
 import time
 
@@ -17,6 +18,7 @@ spec = importlib.util.spec_from_file_location(
 )
 relay = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(relay)
+os.environ["IRIS_FAST"] = "0"  # the fast tier has its own tests (test_fast.py)
 
 YES = [
     "Yes.",
@@ -72,7 +74,7 @@ def open_question(kind="approval"):
     r = relay.Relay()
     r.answers, r.started = [], []
     r.answer_approval = lambda rid, choice: r.answers.append((rid, choice))
-    r.start_run = lambda req, session=None, test=False: r.started.append(
+    r.start_run = lambda req, session=None, test=False, fast=True: r.started.append(
         (req.text, session)
     )
     q = relay.new_question(kind, "r7", "s7", "Restart it? Yes or no?")

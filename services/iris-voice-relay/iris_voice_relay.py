@@ -56,7 +56,8 @@ HISTORY_MAX messages it is cut back at once to the newest HISTORY_KEEP, pairs ke
 Replies. Hermes replies are spoken one at a time, in request order; a later reply waits for
 an earlier request only while that request is younger than HOLD_S (20 s, counted from when
 it started or last handed a sentence to the speaker). Local replies are spoken right away,
-never overlapping another reply.
+never overlapping another reply; music and volume commands (QUIET) and a Hermes reply of
+only "Done." are posted, not spoken.
   - Streaming. A reply is spoken while Hermes still writes it: the run event stream's
     message.delta text is cut into sentences (a run-on longer than CLAUSE_CHARS at a comma or
     semicolon) and each is handed to the speaker as soon as it is complete. The speaker
@@ -94,6 +95,23 @@ Environment variables (all optional):
   IRIS_TTS_MODEL   Kokoro model directory, default ~/feasibility/models/kokoro-multi-lang-v1_0
   IRIS_SINK        PipeWire sink replies are played on, default the EMEET speaker
   SOLOIST_BIN      the `soloist` binary, default ~/.local/bin/soloist
+  HERMES_HOME      Hermes's home, default ~/.hermes: its installs/*/facts.json names the
+                   Python that runs its plugins (see HERMES_PYTHON)
+  HERMES_PYTHON    the Python that runs the Spotify track search for "play <name>"; default
+                   the newest Hermes environment named in HERMES_HOME/installs/*/facts.json
+  IRIS_SPOTIFY_SEARCH
+                   the track search helper run with HERMES_PYTHON, default
+                   iris_spotify_search.py next to this file
+  IRIS_FAST        "0" turns the fast tier off: every request the local commands do not
+                   take goes straight to Hermes
+  IRIS_FAST_URL    the OpenAI-style chat completions endpoint of the fast tier's model,
+                   default http://100.88.214.113:8099/v1/chat/completions (the AI box
+                   through the model queue)
+  IRIS_FAST_MODEL  the fast tier's model, default qwen3.8-27b
+  IRIS_WEATHER_LATLON
+                   "latitude,longitude" of his place for the fast tier's weather report
+                   (Open-Meteo, no key); unset, a weather question goes to Hermes
+  IRIS_PLACE       the name of that place in the report, default "his place"
   SOLOIST_DEVICE_ID_FILE
                    file holding the Spotify Connect device id of the desk speaker, default
                    ~/.local/share/soloist/.device_id; its id goes into the Hermes
@@ -107,6 +125,7 @@ Temporary home until irisd lands in the iris repo.
 import collections
 import datetime
 import functools
+import http.client
 import importlib.util
 import itertools
 import json
@@ -120,6 +139,7 @@ import subprocess
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import NamedTuple
 
@@ -209,6 +229,9 @@ INSTRUCTIONS = (
     "For long work, say you have started and that the result will be posted in the Iris voice notes room. "
     "For music use the Spotify tools and play on the Spotify Connect device {device} (the desk speaker) "
     "unless he names another device or something is already playing elsewhere. "
+    "When a music or volume action worked, reply with exactly Done. and nothing else, no text "
+    "before or between the tool calls either: the music changing tells him, and Done. is not read "
+    "aloud. Say more only when it failed or he asked a question. "
     "To play a specific song, never search for tools or describe them: make these two tool_call "
     "calls, one after the other, each with exactly one entry. First "
     '{"calls":[{"name":"spotify_search","arguments":{"query":"<song and artist>","types":["track"],"limit":1}}]} '
@@ -242,6 +265,7 @@ SLOW_NOTICE = "Hermes is slow right now; I'll post the answer when it comes."
 # A reply that has said nothing yet this long after the request is only posted.
 LATE_SPEAK_S = 120
 IGNORE_TOKEN = "[IGNORE]"  # the reply Hermes gives to input not meant for her
+DONE_REPLY = re.compile(r"\s*done[.!]?\s*", re.IGNORECASE)  # posted, never spoken
 # Streamed text is held until this much is in (so "[IGNORE]" is never started).
 MIN_STREAM_CHARS = 12
 # A pending piece longer than this is cut at a comma or semicolon.
@@ -1122,10 +1146,11 @@ class ReplyStream(Mark):
         return f"{' '.join(sentences[: max(room, 0)])} {REST_NOTICE}".strip()
 
     def rest(self, reply):
-        """What of the final `reply` is still to be said now: nothing when he cut it or it
-        is too late; else the part not spoken, within the sentence limit, and a trailing
-        "Yes or no?" always (it is the question)."""
-        if self.cut or self.late():
+        """What of the final `reply` is still to be said now: nothing when he cut it, it
+        is too late or the reply is only "Done." (a music action worked); else the part not
+        spoken, within the sentence limit, and a trailing "Yes or no?" always (it is the
+        question)."""
+        if self.cut or self.late() or DONE_REPLY.fullmatch(reply):
             return ""
         text = unspoken(reply, self.said)
         body = QUESTION_TAIL.sub("", text)
@@ -1277,8 +1302,26 @@ class RunWatcher:
 DECLINE = object()  # a handler could not do it locally: the request goes to Hermes
 SPOTIFY_PLAYER = "spotify"  # the MPRIS player (by name prefix) playerctl prefers
 PLAYER_CMD_S = 3  # timeout of one player command (playerctl or soloist ctl)
+SEARCH_CMD_S = 8  # timeout of the Spotify track search for "play <name>"
+SPOOL_POLL_S = 0.1  # how long the serve loop waits when the spool is empty
 SOLOIST_STEP = 10  # "louder" and "quieter" on Soloist, in volume percent
 VOLUME_STEP = 0.1  # "louder" and "quieter", as a fraction of full volume
+# Handlers whose reply is posted, never spoken: the music changing is the answer.
+QUIET = frozenset(
+    {
+        "pause",
+        "play",
+        "play_named",
+        "resume",
+        "next",
+        "previous",
+        "volume_up",
+        "volume_down",
+        "set_volume",
+        "mute",
+        "unmute",
+    }
+)
 # Spoken replies must match no intent (iris_intents.match), or her own voice would trigger her.
 THANKS_REPLIES = ("Anytime.", "You're welcome.", "Happy to help.")
 
@@ -1305,6 +1348,42 @@ def local_env():
     env.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path=/run/user/{uid}/bus")
     env.setdefault("DISPLAY", ":0")
     return env
+
+
+def hermes_home():
+    """Hermes's home directory: env HERMES_HOME, default ~/.hermes. Read on each call."""
+    return pathlib.Path(os.environ.get("HERMES_HOME") or "~/.hermes").expanduser()
+
+
+def hermes_python():
+    """The Python that runs Hermes's plugins: env HERMES_PYTHON, else the venv named by
+    the newest HERMES_HOME/installs/*/facts.json (Hermes writes a new environment on each
+    update, so this is read on every call). None when there is none to run."""
+    explicit = os.environ.get("HERMES_PYTHON")
+    if explicit:
+        return explicit if os.access(explicit, os.X_OK) else None
+    facts = sorted(
+        hermes_home().glob("installs/*/facts.json"), key=lambda f: f.stat().st_mtime
+    )
+    for f in reversed(facts):
+        try:
+            venv = json.loads(f.read_text())["packages"]["venv"]["environment"]
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            log(f"skipping {f}: {type(e).__name__}")
+            continue
+        python = os.path.join(venv, "bin", "python")
+        if os.access(python, os.X_OK):
+            return python
+    return None
+
+
+def search_helper():
+    """The track search helper: env IRIS_SPOTIFY_SEARCH, default iris_spotify_search.py
+    next to this file (installed beside the relay)."""
+    explicit = os.environ.get("IRIS_SPOTIFY_SEARCH")
+    if explicit:
+        return pathlib.Path(explicit)
+    return pathlib.Path(__file__).resolve().with_name("iris_spotify_search.py")
 
 
 def preferred_player(names):
@@ -1514,8 +1593,10 @@ class SoloistPlayer:
 
 class Local:
     """Answers plain commands (iris_intents.match) without Hermes. Handlers are the
-    `do_<handler>` methods; each returns the short spoken reply, None for silence, or
-    DECLINE to hand the request to Hermes. They run in their own thread so a slow
+    `do_<handler>` methods; each returns the short reply, None for silence, or DECLINE to
+    hand the request to Hermes. The reply of a QUIET handler is posted but not spoken: the
+    music starting, stopping or skipping says it worked (a failure is still spoken). They
+    run in their own thread so a slow
     player command never holds the relay lock or the spool loop. `runner` and `spawn` can be
     replaced in tests."""
 
@@ -1530,42 +1611,64 @@ class Local:
         self.spawn(lambda: self.run(intent, req, started))
 
     def run(self, intent, req, started):
+        quiet = intent.handler in QUIET
         try:
             reply = getattr(self, "do_" + intent.handler)(intent)
         except Exception as e:  # noqa: BLE001  # a failed command is spoken, never fatal
             log(f"local {intent.name} failed: {type(e).__name__}: {e}")
-            reply = failure_reply(e)
+            reply, quiet = failure_reply(e), False
         if reply is DECLINE:
             log(f"local {intent.name} declined")
             self.relay.hand_to_hermes(req)
             return
-        self.finish(req, reply, started)
+        self.finish(req, reply, started, not quiet)
         log(f"local {intent.name} ({(time.monotonic() - started) * 1000:.0f} ms)")
 
-    def finish(self, req, reply, started=None):
+    def finish(self, req, reply, started=None, speak=True):
         """The command ran: remember the exchange, post his words and the reply, and speak
         the reply. A local reply is spoken with seq 0 ("say now"), not a request number: it
         must not wait HOLD_S behind a slow Hermes run that started earlier, and the speaker
         still plays one item at a time, so it never overlaps another reply, only goes ahead
         of ones that are held back. `started` (time.monotonic() at the request) makes the
-        "latency: local" line."""
+        "latency: local" line. `speak` False posts the reply without saying it."""
         self.relay.record_local(req.text, reply or "(stopped talking)")
         req.post_you(self.relay.voice)
         if reply:
             self.relay.voice.post(f"Iris: {reply}")
+        if reply and speak:
             mark = LocalMark(started) if started is not None else None
             self.relay.voice.say(reply, 0, None, mark)
 
-    def run_cmd(self, cmd):
+    def run_cmd(self, cmd, timeout=PLAYER_CMD_S):
         return self.runner(
             cmd,
             env=local_env(),
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
-            timeout=PLAYER_CMD_S,
+            timeout=timeout,
             check=False,
         )
+
+    def find_track(self, query):
+        """The best Spotify track for `query`, {"uri", "name", "artist"}, from the search
+        helper run with Hermes's Python; None when nothing matched or the search could not
+        run (no helper, no Hermes Python, a failure or a timeout), which is logged without
+        the query."""
+        python, helper = hermes_python(), search_helper()
+        if not python or not helper.is_file():
+            log("track search unavailable: no Hermes Python or no helper")
+            return None
+        try:
+            r = self.run_cmd([python, "-I", str(helper), query], timeout=SEARCH_CMD_S)
+            if r.returncode:
+                log(f"track search failed: {r.stderr.strip()[:200]}")
+                return None
+            found = json.loads(r.stdout)
+        except (OSError, subprocess.SubprocessError, ValueError) as e:
+            log(f"track search failed: {type(e).__name__}: {e}")
+            return None
+        return found if isinstance(found, dict) and found.get("uri") else None
 
     def backend(self):
         """Soloist when it is the active Spotify Connect device, else playerctl."""
@@ -1583,6 +1686,30 @@ class Local:
         now = self.now()
         return f"It's {now:%A}, {now:%B} {now.day}."
 
+    def do_timer_set(self, intent):
+        """A timer ("set a timer for 10 minutes") or a reminder ("remind me in an hour to
+        call mom"); a count this does not know, or more than a day, is Hermes's."""
+        seconds = iris_intents.duration_seconds(intent.args)
+        what = (intent.args.get("what") or "").strip()
+        if not seconds or seconds > TIMER_MAX_S:
+            return DECLINE
+        self.relay.timers.add(seconds, what)
+        span = duration_words(seconds)
+        return f"Reminder in {span}: {what}." if what else f"Timer set for {span}."
+
+    def do_timer_cancel(self, intent):
+        gone = self.relay.timers.cancel_latest()
+        if gone is None:
+            return "No timer is running."
+        return "Reminder cancelled." if gone["what"] else "Timer cancelled."
+
+    def do_timer_left(self, intent):
+        soon = self.relay.timers.soonest()
+        if soon is None:
+            return "No timer is running."
+        left = max(0, round(soon["due"] - time.time()))
+        return f"{duration_words(left)} left on the timer."
+
     def do_pause(self, intent):
         self.backend().pause()
         return "Paused."
@@ -1591,6 +1718,20 @@ class Local:
         """Generic "play music": only a Spotify player with a track loaded plays locally.
         Anything else is Hermes's job (its Spotify tools can pick something to play)."""
         return "Playing." if self.backend().play() else DECLINE
+
+    def do_play_named(self, intent):
+        """ "Play <name>": the best Spotify track for the name, started on Soloist with its
+        URI. Declined to Hermes when Soloist is not the active device, when nothing
+        matched or when the search could not run; Hermes has the same tools and more."""
+        soloist = SoloistPlayer(self.run_cmd)
+        if not soloist.active():
+            return DECLINE
+        track = self.find_track(intent.args["q"])
+        if track is None:
+            return DECLINE
+        soloist.ctl("play", track["uri"])
+        by = f" by {track['artist']}" if track.get("artist") else ""
+        return f"Playing {track.get('name') or 'it'}{by}."
 
     def do_resume(self, intent):
         """Resume whatever is loaded, in Soloist, Spotify or playerctl's default player."""
@@ -1679,6 +1820,394 @@ def spoken_answer(text):
     return classify_yes_no(text)
 
 
+# ---- timers --------------------------------------------------------------------------------
+
+TIMER_MAX_S = 24 * 3600  # longer than this is not a timer: Hermes's cron is
+
+
+def duration_words(seconds, plural=True):
+    """ "10 minutes", "1 hour 30 minutes", "90 seconds" (plural=False: "10 minute", for
+    "your 10 minute timer")."""
+    parts = []
+    for unit, size in (("hour", 3600), ("minute", 60), ("second", 1)):
+        count, seconds = divmod(seconds, size)
+        if count:
+            parts.append(f"{count} {unit}{'s' if plural and count != 1 else ''}")
+    return " ".join(parts) or "0 seconds"
+
+
+class Timers:
+    """His timers and reminders, in memory: a relay restart drops them. A due one is said
+    right away (seq 0, ahead of held-back replies) and posted to the room. `timer` makes
+    the threading timers (replaced in tests)."""
+
+    def __init__(self, voice, timer=threading.Timer):
+        self.voice = voice
+        self.timer = timer
+        self.items = []  # {"due", "seconds", "what", "timer"}, in the order they were set
+        # Process-lifetime lock owned by this object: nothing to close or release.
+        self.lock = threading.Lock()  # nosafe: SAFE401
+
+    def add(self, seconds, what=""):
+        """Start one: `what` is the reminder's text, empty for a plain timer."""
+        item = {"due": time.time() + seconds, "seconds": seconds, "what": what}
+        clock = self.timer(seconds, self.fire, args=(item,))
+        clock.daemon = True
+        item["timer"] = clock
+        with self.lock:
+            self.items.append(item)
+        clock.start()
+        return item
+
+    def fire(self, item):
+        """Its time came (timer thread): say so, unless it was cancelled meanwhile."""
+        with self.lock:
+            if item not in self.items:
+                return
+            self.items.remove(item)
+        if item["what"]:
+            text = f"Reminder: {item['what']}."
+        else:
+            text = (
+                f"Your {duration_words(item['seconds'], plural=False)} timer is done."
+            )
+        log("timer due")
+        self.voice.say(text)
+        self.voice.post(f"Iris: {text}")
+
+    def cancel_latest(self):
+        """Cancel the one set last; returns it, or None when none is running."""
+        with self.lock:
+            item = self.items.pop() if self.items else None
+        if item is not None:
+            item["timer"].cancel()
+        return item
+
+    def soonest(self):
+        """The one due next, or None."""
+        with self.lock:
+            return min(self.items, key=lambda i: i["due"], default=None)
+
+
+# ---- the fast tier -------------------------------------------------------------------------
+
+FAST_FIRST_S = 3.0  # no first token by then: Hermes takes the request
+FAST_TOTAL_S = 15.0  # a reply still streaming after this is cut short
+FAST_BREAK_S = 60.0  # after a failure the tier stays off this long
+FAST_MAX_TOKENS = 200
+ESCALATE = "ESCALATE"  # the model's whole reply when the request is Hermes's
+FAST_PROMPT = (
+    "You are Iris, Harshit's voice assistant at his desk. Now: {now}. Your reply is read "
+    "aloud by text to speech, so answer in one or two short plain sentences: no markdown, "
+    "lists, code, URLs or emoji. Answer only what general knowledge answers well: facts, "
+    "definitions, conversions, arithmetic, dates, small talk, jokes, and the weather when "
+    "a report is given below. Reply with exactly ESCALATE and nothing else when the "
+    "request needs anything more: his devices, services, files, mail, calendar, rooms, "
+    "alerts, logs, music, notes, reminders, memory of earlier conversations, the web, "
+    "news, prices, any action, anything about him you do not know, or when it is unclear "
+    "or not addressed to you. Friday is another name he calls you; never start a reply "
+    "with the word Friday."
+)
+NO_WEATHER = "No weather report is available: a weather question is ESCALATE."
+WEATHER_WORDS = re.compile(
+    r"\b(?:weather|rain\w*|temperature|forecast|umbrella|sunny|cloud\w*|wind\w*|humid\w*"
+    r"|snow\w*|hot|cold|warm|degrees)\b",
+    re.IGNORECASE,
+)
+WEATHER_URL = "https://api.open-meteo.com/v1/forecast"
+WEATHER_S = 3.0  # the report must be in by then, or the question goes without it
+WMO_WEATHER = (  # (highest code of the range, what it means) from the WMO code table
+    (0, "clear"),
+    (1, "mostly clear"),
+    (2, "partly cloudy"),
+    (3, "overcast"),
+    (49, "fog"),
+    (59, "drizzle"),
+    (69, "rain"),
+    (79, "snow"),
+    (82, "showers"),
+    (86, "snow showers"),
+    (99, "thunderstorms"),
+)
+
+
+def fast_url():
+    """The fast tier's endpoint, "" when IRIS_FAST=0 turns it off. Read on each call."""
+    if os.environ.get("IRIS_FAST") == "0":
+        return ""
+    return os.environ.get(
+        "IRIS_FAST_URL", "http://100.88.214.113:8099/v1/chat/completions"
+    )
+
+
+def fast_model():
+    return os.environ.get("IRIS_FAST_MODEL", "qwen3.8-27b")
+
+
+def weather_latlon():
+    """(latitude, longitude) from IRIS_WEATHER_LATLON, or None when unset or unreadable."""
+    raw = os.environ.get("IRIS_WEATHER_LATLON", "")
+    try:
+        lat, lon = (float(x) for x in raw.split(","))
+    except ValueError:
+        return None
+    return lat, lon
+
+
+def weather_desc(code):
+    """Words for a WMO weather code."""
+    return next((w for top, w in WMO_WEATHER if code <= top), "unknown")
+
+
+def degrees(x):
+    return f"{x:.0f}" if isinstance(x, (int, float)) else "unknown"
+
+
+def weather_report(fetch=urllib.request.urlopen):
+    """One line on the weather now, today and tomorrow at IRIS_WEATHER_LATLON, from
+    Open-Meteo (no key, WEATHER_S to answer); "" without a place or when it fails."""
+    latlon = weather_latlon()
+    if latlon is None:
+        return ""
+    query = urllib.parse.urlencode(
+        {
+            "latitude": latlon[0],
+            "longitude": latlon[1],
+            "current": "temperature_2m,weather_code",
+            "daily": "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max",
+            "timezone": "auto",
+            "forecast_days": 2,
+        }
+    )
+    try:
+        with fetch(f"{WEATHER_URL}?{query}", timeout=WEATHER_S) as r:
+            data = json.load(r)
+        now, day = data["current"], data["daily"]
+        parts = [
+            f"now {degrees(now['temperature_2m'])} degrees, {weather_desc(now['weather_code'])}"
+        ]
+        for i, name in enumerate(("today", "tomorrow")):
+            parts.append(
+                f"{name} {weather_desc(day['weather_code'][i])}, "
+                f"high {degrees(day['temperature_2m_max'][i])}, "
+                f"low {degrees(day['temperature_2m_min'][i])}, "
+                f"rain chance {degrees(day['precipitation_probability_max'][i])} percent"
+            )
+    except (OSError, ValueError, KeyError, IndexError, TypeError) as e:
+        log(f"weather unavailable: {type(e).__name__}")
+        return ""
+    return "; ".join(parts) + " (celsius)"
+
+
+def fast_prompt(weather):
+    """The system prompt: the template with the time now, then the weather report or the
+    line saying there is none."""
+    text = FAST_PROMPT.format(now=time.strftime("%A %d %B %Y, %H:%M %Z"))
+    place = os.environ.get("IRIS_PLACE", "his place")
+    report = f"Weather report for {place}: {weather}." if weather else NO_WEATHER
+    return text + "\n" + report
+
+
+def sse_delta(line):
+    """The text of one OpenAI-style event stream line ("data: {...}"), "" for the rest
+    (blank lines, comments, [DONE], a chunk without text)."""
+    text = line.decode(errors="replace") if isinstance(line, bytes) else line
+    text = text.strip()
+    if not text.startswith("data:") or text[5:].strip() == "[DONE]":
+        return ""
+    try:
+        event = json.loads(text[5:])
+    except ValueError:
+        return ""
+    choices = event.get("choices") if isinstance(event, dict) else None
+    if not choices:
+        return ""
+    return str((choices[0].get("delta") or {}).get("content") or "")
+
+
+def deltas(resp, deadline):
+    """The text deltas of a streamed answer, until it ends or `deadline` (monotonic)."""
+    while time.monotonic() < deadline:
+        line = resp.readline()
+        if not line:
+            return
+        delta = sse_delta(line)
+        if delta:
+            yield delta
+
+
+class FastResponse:
+    """A streamed answer from fast_post: `status`, `readline()`; closing it closes the
+    connection."""
+
+    def __init__(self, conn, resp):
+        self.conn = conn
+        self.resp = resp
+        self.status = resp.status
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.conn.close()
+
+    def readline(self):
+        return self.resp.readline()
+
+
+def fast_post(url, body, timeout):
+    """POST `body` (a dict) to `url`; returns the FastResponse. http.client with its own
+    headers: urllib adds "Connection: close", which the model queue forwards and LM Studio
+    then refuses every second request (measured 2026-10-17)."""
+    u = urllib.parse.urlsplit(url)
+    secure = u.scheme == "https"
+    make = http.client.HTTPSConnection if secure else http.client.HTTPConnection
+    conn = make(u.hostname, u.port, timeout=timeout)
+    conn.request(
+        "POST",
+        u.path or "/",
+        body=json.dumps(body).encode(),
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": "Bearer iris",  # the queue takes any token
+            "Accept": "text/event-stream",
+        },
+    )
+    return FastResponse(conn, conn.getresponse())
+
+
+# Answer.take outcomes (SPEAKING is the control file, so these carry their own prefix)
+TAKE_HOLD, TAKE_SPEAK, TAKE_ESCALATE = "hold", "speak", "escalate"
+
+
+class Answer:
+    """The fast tier's reply to one request as it streams in. Until the text can no longer
+    be the word ESCALATE it is held; then the request gets a run entry (register_fast) and
+    the text is spoken as it arrives, through a ReplyStream like a Hermes reply."""
+
+    def __init__(self, relay, req):
+        self.relay = relay
+        self.req = req
+        self.text = ""
+        self.stream = None
+        self.rid = self.session = None
+        self.seq = 0
+
+    def take(self, delta):
+        """One piece of text: TAKE_HOLD (could still be ESCALATE), TAKE_ESCALATE, or
+        TAKE_SPEAK."""
+        self.text += delta
+        if self.stream is not None:
+            self.stream.feed(delta)
+            return TAKE_SPEAK
+        probe = self.text.lstrip().upper()
+        if probe.startswith(ESCALATE):
+            return TAKE_ESCALATE
+        if ESCALATE.startswith(probe):
+            return TAKE_HOLD
+        self.rid, self.session, self.seq = self.relay.register_fast(self.req)
+        self.stream = ReplyStream(self.relay, self.rid, self.seq, self.req.at)
+        self.stream.feed(self.text)
+        return TAKE_SPEAK
+
+    def close(self):
+        """The stream ended: hand the reply over (posted, the unspoken rest said). False
+        when nothing was ever said: the request is Hermes's."""
+        if self.stream is None:
+            log("fast: no answer")
+            return False
+        log(f"fast: answered ({len(self.text)} chars)")
+        self.relay.finish_run(
+            self.rid, self.session, self.text.strip(), False, self.seq, self.stream
+        )
+        return True
+
+
+class FastTier:
+    """A small, fast model (the AI box through the model queue) answers plain questions
+    ahead of Hermes: facts, conversions, small talk, the weather (with a report fetched
+    first). It gets a short prompt and the recent conversation, and replies ESCALATE for
+    anything else, which then goes to Hermes as before (hand_to_hermes), as does a request
+    when the model is down, slow (FAST_FIRST_S) or answers nothing; after such a failure
+    the tier stays off for FAST_BREAK_S. `post`, `weather` and `spawn` are replaced in
+    tests."""
+
+    def __init__(self, relay):
+        self.relay = relay
+        self.post = fast_post
+        self.weather = weather_report
+        self.spawn = spawn_thread
+        self.off_until = 0.0
+
+    def available(self):
+        return bool(fast_url()) and time.time() >= self.off_until
+
+    def takes(self, req, session, test):
+        """Whether this tier takes `req` (caller holds the lock): a fresh request (not an
+        answer to her own question, not a test session) while the tier is available."""
+        if session is not None or test or not self.available():
+            return False
+        self.start(req)
+        return True
+
+    def trip(self, why):
+        log(f"fast: off for {FAST_BREAK_S:.0f} s: {why}")
+        self.off_until = time.time() + FAST_BREAK_S
+
+    def start(self, req):
+        """Answer `req` in a thread (caller holds the lock)."""
+        history = self.relay.recent_history()
+        self.spawn(lambda: self.answer(req, history))
+
+    def answer(self, req, history):
+        """Thread body: the answer, or the request handed to Hermes."""
+        answer = Answer(self.relay, req)
+        try:
+            handled = self.stream(req, history, answer)
+        except (OSError, ValueError, http.client.HTTPException) as e:
+            handled = self.failed(answer, e)
+        if not handled:
+            self.relay.hand_to_hermes(req)
+
+    def failed(self, answer, exc):
+        """The stream broke: a reply already being spoken ends with what came (True);
+        before that the tier trips and the request is Hermes's (False)."""
+        if answer.stream is not None:
+            log(f"fast: stream broke, reply cut: {type(exc).__name__}")
+            return answer.close()
+        self.trip(f"{type(exc).__name__}: {exc}")
+        return False
+
+    def body(self, req, history):
+        weather = self.weather() if WEATHER_WORDS.search(req.text) else ""
+        return {
+            "model": fast_model(),
+            "stream": True,
+            "max_tokens": FAST_MAX_TOKENS,
+            "reasoning_effort": "none",
+            "messages": [
+                {"role": "system", "content": fast_prompt(weather)},
+                *history,
+                {"role": "user", "content": req.text},
+            ],
+        }
+
+    def stream(self, req, history, answer):
+        """Stream the model's reply into `answer`; True when it answered."""
+        deadline = time.monotonic() + FAST_TOTAL_S
+        with self.post(fast_url(), self.body(req, history), FAST_FIRST_S) as resp:
+            if resp.status != 200:
+                raise OSError(f"HTTP {resp.status}")
+            return self.consume(resp, answer, deadline)
+
+    def consume(self, resp, answer, deadline):
+        for delta in deltas(resp, deadline):
+            if answer.take(delta) == TAKE_ESCALATE:
+                log("fast: escalated")
+                return False
+        return answer.close()
+
+
 class Relay:
     """The relay's shared state (runs, queue, history, open questions) behind `lock`."""
 
@@ -1699,6 +2228,8 @@ class Relay:
         self.seq = 0  # request order, for speaking replies in order
         self.voice = Voice(self.active_runs)
         self.local = Local(self)
+        self.fast = FastTier(self)
+        self.timers = Timers(self.voice)
 
     @property
     def yesno(self):
@@ -1769,15 +2300,18 @@ class Relay:
             body["conversation_history"] = self.recent_history()
         return body
 
-    def start_run(self, req, session=None, test=False):
+    def start_run(self, req, session=None, test=False, fast=True):
         """Start a Hermes run for the Utterance `req` in a worker thread (caller holds the
         lock). With `session` it answers her own question in the session that asked; his
         answer was posted when he gave it, so the run posts no "You:" of its own. A request
         with no wake phrase (heard, armed, unknown) never starts a run of its own: it may be
-        the TV, so it is dropped here, whoever called."""
+        the TV, so it is dropped here, whoever called. A fresh request is first offered to
+        the fast tier (`fast`, see FastTier), which hands it back here with fast=False."""
         if not test and session is None and req.origin not in WAKE_ORIGINS:
             self.drop(req, "no wake phrase, no run")
             return
+        if fast and self.fast.takes(req, session, test):
+            return  # the fast tier answers it, or hands it back here with fast=False
         if not test and session is None and len(self.runs) >= MAX_PARALLEL:
             self.waiting.append(req)
             log(f"queued ({len(self.runs)} runs busy, origin {req.origin})")
@@ -1792,6 +2326,14 @@ class Relay:
         log(f"run {rid} ({len(self.runs)} in parallel)")
         watcher = RunWatcher(self, rid, body["session_id"], test, seq)
         threading.Thread(target=watcher.run, daemon=True).start()
+
+    def register_fast(self, req):
+        """The fast tier is answering `req`: give it a run entry like a Hermes run's (its
+        order number, its "You:" post, its place in `runs`). Returns (rid, session, seq)."""
+        with self.lock:
+            rid = f"fast-{time.time_ns() // 1_000_000}"
+            session = f"{SESSION}-{rid}"
+            return rid, session, self.register_run(rid, session, req)
 
     def register_run(self, rid, session, req, post_you=True):
         """Record a started run and his request; returns its order number."""
@@ -1980,14 +2522,15 @@ class Relay:
             self.add_exchange(text, reply)
 
     def hand_to_hermes(self, req):
-        """A local handler declined (called from its thread): start the Hermes run now. A
-        session with no wake phrase may be the TV, so it is dropped instead."""
+        """A local handler declined, or the fast tier could not answer (called from its
+        thread): start the Hermes run now. A session with no wake phrase may be the TV, so
+        it is dropped instead."""
         if req.origin not in WAKE_ORIGINS:
             self.drop(req, "declined")
             return
         try:
             with self.lock:
-                self.start_run(req)
+                self.start_run(req, fast=False)
         except Exception as e:  # noqa: BLE001  # same as take_job: say so out loud
             log(f"error: {type(e).__name__}: {e}")
             self.voice.say("Sorry, something went wrong reaching Hermes.")
@@ -2127,7 +2670,7 @@ class Relay:
 
     def quarantine(self, j):
         """A spool file that failed before it was moved (malformed JSON, say) would be
-        retried every 0.3 s. Move it to voice-notes as <name>.bad, with its recording if
+        retried every SPOOL_POLL_S. Move it to voice-notes as <name>.bad, with its recording if
         it has one next to it, so it is reported once. If even that fails, skip it."""
         if not j.exists():
             return
@@ -2149,7 +2692,7 @@ class Relay:
         if jobs:
             self.take_job(jobs[0])
         else:
-            time.sleep(0.3)
+            time.sleep(SPOOL_POLL_S)
         self.flush_pending()
         self.lapse_questions()
 

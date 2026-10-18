@@ -46,6 +46,7 @@ def raising(exc):
 
 
 def sandbox():
+    os.environ["IRIS_FAST"] = "0"  # the fast tier has its own tests (test_fast.py)
     """Point the relay's control files at a fresh temporary directory."""
     tmp = pathlib.Path(tempfile.mkdtemp(prefix="iris-relay-test-"))
     for sub in ("spool", "notes"):

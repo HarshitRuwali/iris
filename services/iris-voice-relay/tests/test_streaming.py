@@ -52,6 +52,7 @@ def check(ok, what):
 
 
 def sandbox():
+    os.environ["IRIS_FAST"] = "0"  # the fast tier has its own tests (test_fast.py)
     for sub in ("spool", "notes"):
         (TMP / sub).mkdir()
     m.SPOOL, m.NOTES = TMP / "spool", TMP / "notes"
@@ -381,10 +382,34 @@ def test_ignore_streamed_in_pieces_is_never_spoken_or_posted():
     check(queued(r) == [], f"streamed text that starts with [IGNORE]: {queued(r)}")
     r = new_relay()  # a short reply is held until the run ends, then spoken whole
     w, _ = start(r, "r1")
-    delta(w, "Done. ")
+    delta(w, "It's nine. ")
     check(queued(r) == [], "spoke before 12 characters were in")
-    done(r, w, "Done.")
-    check(queued(r) == ["Done."], f"{queued(r)}")
+    done(r, w, "It's nine.")
+    check(queued(r) == ["It's nine."], f"{queued(r)}")
+
+
+def test_a_bare_done_is_posted_and_remembered_but_not_spoken():
+    """A music action Hermes ran itself ends with "Done.": the music changing is the answer."""
+    for pieces, reply in (
+        (["Done."], "Done."),
+        (["do", "ne"], "done"),
+        ([], " Done! "),
+    ):
+        r = new_relay()
+        w, wav = start(r, "r1", text="Iris, play Bohemian Rhapsody.")
+        tool(w)
+        for piece in pieces:
+            delta(w, piece)
+        done(r, w, reply)
+        check(queued(r) == [], f"{reply!r} was spoken: {queued(r)}")
+        got = posts(r)
+        check(("Iris: " + reply) in [p[0] for p in got], f"not posted: {got}")
+        check(wav.exists(), f"{reply!r}: the recording was deleted")
+        check(r.history != [], f"{reply!r} was not remembered")
+    r = new_relay()  # "Done" inside a longer reply is spoken as usual
+    w, _ = start(r, "r1")
+    done(r, w, "Done. It is playing on the kitchen speaker.")
+    check(queued(r) != [], "a reply that starts with Done. was not spoken")
 
 
 def test_ignore_after_a_reason_is_still_ignored():
@@ -1095,6 +1120,7 @@ sandbox()
 test_sentence_one_is_spoken_before_the_run_ends()
 test_the_speaker_gets_pieces_in_order_and_each_once()
 test_ignore_streamed_in_pieces_is_never_spoken_or_posted()
+test_a_bare_done_is_posted_and_remembered_but_not_spoken()
 test_text_before_a_tool_call_never_repeats_a_sentence()
 test_hermes_connection_warnings_are_not_spoken()
 test_two_parallel_runs_keep_request_order()

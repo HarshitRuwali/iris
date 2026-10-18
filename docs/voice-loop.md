@@ -225,6 +225,27 @@ The numbers behind this come from 29 automatically labelled clips; a guided reco
 session (100 or more calls at several distances, with and without a TV, and a second session
 as a held-out set) should come before trusting them or switching to `enforce`.
 
+### Recording a training session
+
+`deploy/voice/record-wake-session.py` records that guided session on the box. Iris speaks
+each instruction through the EMEET and beeps, and the clip after every beep is kept with
+its label: "Iris", "Hey Iris", "Okay Iris" and the name before a short request, at the
+desk, softly and from about three metres, then sound-alike words that must not wake her
+("it is", "Irish", "virus" and others). It stops `iris-listen` for the session and starts
+it again at the end, also on Ctrl-C. Each block plays as one file over one continuous mic
+recording, because the EMEET firmware hangs on rapid stream open and close.
+
+```
+deploy/voice/record-wake-session.py --dry-run          # the plan, nothing played
+deploy/voice/record-wake-session.py --quick            # two clips per block, a test run
+deploy/voice/record-wake-session.py --condition tv-on  # a full session, labelled
+```
+
+It needs `iris-tts --serve` running (for the spoken instructions). A session goes to
+`~/.local/share/iris/wake-sessions/<UTC stamp>/` (`--out` changes the parent): `session.wav`,
+`clips/*.wav` and `labels.csv` (`id,file,label,phrase,condition,start_s,end_s`). Run it
+twice on different days: one session to tune or train on, the other as the held-out test.
+
 ## Pieces
 
 | Piece | Path | Job |
@@ -232,8 +253,9 @@ as a held-out set) should come before trusting them or switching to `enforce`.
 | `iris-listen` | `services/iris-listen` | Rust listener. Reads the mic stream, transcribes every utterance with Parakeet (sherpa-onnx), recognises the wake phrase ("Iris", or "Friday" at the start of an utterance) and short media commands that need none, writes finished sessions to the spool directory, plays acknowledgement clips, detects barge-in on her name or a stop word. |
 | `iris-voice-relay` | `services/iris-voice-relay/iris_voice_relay.py` | Python relay (stdlib only). Takes sessions from the spool, answers plain commands locally, starts Hermes runs for requests, speaks replies sentence by sentence while Hermes is still writing them (through `iris-tts`, see steps 5 and 7 of [Data flow](#data-flow)), posts handled sessions to the Matrix room, handles yes/no questions, drops sessions that carry no wake phrase and are neither a media command nor an answer. |
 | `iris_intents` | `services/iris-voice-relay/iris_intents.py` | The relay's local fast path: a pure phrase matcher (stdlib only). Installed beside the relay as `~/.local/bin/iris_intents.py`. |
+| track search | `services/iris-voice-relay/iris_spotify_search.py` | Finds one Spotify track by name through Hermes's own `spotify` plugin, for the local "play <name>" (see [The local fast path](#the-local-fast-path)). The relay runs it with Hermes's Python (`HERMES_PYTHON`), so the plugin's login and token refresh are reused, never copied. Installed beside the relay as `~/.local/bin/iris_spotify_search.py`. |
 | `iris-tts` | `services/iris-tts` | Rust speech server: Kokoro through sherpa-onnx. `iris-tts --serve` keeps the model loaded and answers one JSON line per request on a private Unix socket, so a reply does not pay a model load. Without `--serve` it is the one-shot command line the old `iris-spike-tts` spike had, used by `make-clips.sh`, `smoke-test.sh` and as the relay's fallback. See [iris-tts](#iris-tts). |
-| `iris-tts.service` | `deploy/voice/iris-tts.service` | systemd user unit that runs `iris-tts --serve` on `%t/iris-tts.sock` (in the runtime directory) with the Kokoro model from `IRIS_TTS_MODEL`, speaker 21 and two threads. It starts before the relay. `install.sh` installs it but does not enable it (see [Install](#install)). |
+| `iris-tts.service` | `deploy/voice/iris-tts.service` | systemd user unit that runs `iris-tts --serve` on `%t/iris-tts.sock` (in the runtime directory) with the Kokoro model from `IRIS_TTS_MODEL`, speaker 21 and six threads (a sentence of a dozen words synthesises in about half a second on the box; two threads took twice that). It starts before the relay. `install.sh` installs it but does not enable it (see [Install](#install)). |
 | units | `deploy/voice/iris-listen.service`, `deploy/voice/iris-voice-relay.service` | The listener's and the relay's systemd user units as installed on the box. |
 | keywords | `services/iris-listen/data/keywords-iris.txt` | Keyword spotter keywords (phones, five lines for "Iris"). The listener builds the spotter at start and feeds it every chunk (see [Wake detection](#wake-detection)), so the file and the spotter model must exist. |
 | hotwords | `services/iris-listen/data/hotwords-iris.txt`, `services/iris-listen/data/parakeet-tdt-0.6b-v3.bpe.vocab` | The hotword for Parakeet (`Iris`) and the BPE vocabulary it is encoded with. `install.sh` copies both to `~/.local/share/iris/` and the unit points `HOTWORDS_FILE` and `BPE_VOCAB` at them. |
@@ -315,9 +337,10 @@ EMEET mic -> pw-record -> iris-listen -> voice-spool/<ms>.wav + <ms>.json
    ever. A session opened only by the answer window (`armed`) never takes speech this way.
 4. The relay takes the session and looks at its `origin`. A `wake` or `follow` session is
    a request: a plain command is answered locally (see
-   [The local fast path](#the-local-fast-path)); anything else starts a Hermes run at once (`POST /v1/runs`, its own
-   session `iris-voice-<ms>`), in parallel with runs still going (up to 4; more wait for
-   a slot). Each run gets the recent conversation (exchanges from the last 15 minutes) as
+   [The local fast path](#the-local-fast-path)); a plain question is answered by a small
+   local model (see [The fast tier](#the-fast-tier)); anything else starts a Hermes run at
+   once (`POST /v1/runs`, its own session `iris-voice-<ms>`), in parallel with runs still
+   going (up to 4; more wait for a slot). Each run gets the recent conversation (exchanges from the last 15 minutes) as
    `conversation_history` and the list of other requests in flight. A `heard` or `armed`
    session may be the TV, so it never starts a request of its own: an `armed` one can
    answer a question of Iris's own that has been spoken (which tells Hermes the answer),
@@ -392,7 +415,7 @@ not, because it is an everyday word):
   volume, now). Otherwise it falls back to `playerctl`: the first player whose name
   starts with `spotify`, else playerctl's default. `playerctl` must be installed on the
   box for that path; if it is not, Iris says so. "Louder" and "quieter" move the volume
-  by 10 points and announce the computed target ("Volume set to 60."), clamped to 0-100.
+  by 10 points and post the computed target ("Volume set to 60."), clamped to 0-100.
   Soloist's current volume is read from `soloist ctl now`; on the playerctl path the
   target is computed from the volume before the step, because a player can update MPRIS
   after the command returns. Mute sets the volume to 0 and unmute restores the volume
@@ -402,15 +425,41 @@ not, because it is an everyday word):
   With no player, another player (a browser tab, say) or nothing loaded, the request goes
   to Hermes, whose Spotify tools choose something to play. "Resume" is a transport
   command and may use playerctl's default player when it has a track loaded;
+- "play <name>" ("play Bohemian Rhapsody", "play Yellow by Coldplay on Spotify", "play the
+  song Love Story"): when Soloist is the active device, the relay looks the name up as a
+  track with `iris_spotify_search.py`, run with Hermes's Python so Hermes's `spotify` plugin
+  does the search with its own login, and starts the first match with `soloist ctl play
+  <uri>`, in about a second and a half instead of the two model calls a Hermes run needs.
+  The reply ("Playing Love Story by Taylor Swift.") is posted, not spoken. A name that
+  begins with a player word or a choice ("play some music by Queen", "play something",
+  "play it again", "play my ...") or that asks for a playlist, album, artist, podcast or
+  radio goes to Hermes, and so does a request when Soloist is not active, nothing matched,
+  the search failed or Hermes's Python cannot be found (`track search ...` in the journal,
+  never with the name);
+- timers and reminders: "set a timer for 10 minutes", "a 20 second timer", "timer for an
+  hour", "remind me in 15 minutes to check the oven", "remind me to call mom in half an
+  hour" (digits or number words up to sixty, then ninety; seconds, minutes or hours; at most
+  a day, longer ones are Hermes's). "Cancel the timer" cancels the one set last, "how long
+  is left" reads the one due next. Setting one is confirmed aloud ("Timer set for 10
+  minutes."); when it is due she says "Your 10 minute timer is done." or "Reminder: check
+  the oven." right away, ahead of held-back replies, and posts it. Timers live in the
+  relay's memory: a relay restart drops them;
 - "thanks" and "goodbye" get a short spoken reply, and "stop", "never mind", "cancel", "shut
   up" and "be quiet" cut off what Iris is saying (the same flag as a barge-in) and say nothing.
 
-Matching is anchored and conservative: a request that names a song, artist or playlist, or
+Matching is anchored and conservative: a request that names a playlist, album or artist, or
 that does anything extra ("pause the music and check the alerts", "why is the music so
-loud") is left to Hermes. A local reply is posted to the room like a Hermes reply, spoken
-at once (it does not wait behind a slow Hermes run, but never overlaps another reply), and
-added to the history later runs receive. The journal shows `local <intent> (<ms> ms)`, and
-`latency: local first_audio=...` once she starts speaking the reply. A
+loud") is left to Hermes. A local reply is posted to the room like a Hermes reply and
+added to the history later runs receive. Music and volume commands (the `QUIET` handlers in
+the relay: play, pause, resume, next, previous, volume, mute, unmute) are not spoken: the
+music changing says it worked, and only a failure is said aloud. Every other local reply is
+spoken at once (it does not wait behind a slow Hermes run, but never overlaps another
+reply). Hermes is told the same for music it handles itself (a playlist, or a named track the
+local path declined): when the action worked it replies exactly "Done.", which is posted
+and never spoken. The journal
+shows `local <intent> (<ms> ms)`, and `latency: local first_audio=...` once she starts
+speaking a spoken reply. "Stop", "pause" and "resume" accept a plural player word ("stop the
+songs") and "sto" for "stop", which the speech model writes when the p runs into "the". A
 test session (`"test": true`) only logs what would have run and never touches the player.
 
 Two rules keep ordinary talk and background audio away from the player:
@@ -442,9 +491,45 @@ back."). `test_intents.py` runs every local reply and the phrases in
 `services/iris-voice-relay/phrases/` through the matcher and fails if one matches.
 
 To add an intent, add one row to `INTENTS` in `iris_intents.py` (name, patterns, handler)
-and a `do_<handler>` method on `Local` in the relay; the method returns the spoken reply,
-`None` for silence, or `DECLINE` to hand the request to Hermes. Add phrases that must match
+and a `do_<handler>` method on `Local` in the relay; the method returns the reply,
+`None` for silence, or `DECLINE` to hand the request to Hermes. Add the handler to `QUIET`
+when its effect is audible and its reply should only be posted. Add phrases that must match
 and near misses that must not to `services/iris-voice-relay/tests/test_intents.py`.
+
+## The fast tier
+
+Between the local commands and Hermes sits a small model: `qwen3.8-27b` on the AI box,
+reached through the model queue on ubuntu-dev (`IRIS_FAST_URL`, default
+`http://100.88.214.113:8099/v1/chat/completions`, the OpenAI chat completions shape,
+streamed). Every fresh request the local commands do not take goes to it first (`FastTier`
+in the relay): it gets a short prompt (who she is, the time now, how to answer, the
+weather report when the request mentions the weather), the same recent conversation
+Hermes gets, and the request. It answers what general knowledge answers well (facts,
+definitions, conversions, arithmetic, dates, small talk, jokes, the weather) in one or two
+sentences, and replies with exactly `ESCALATE` for everything else: his devices, files,
+mail, calendar, rooms, alerts, music, notes, reminders, memory of earlier talks, the web,
+news, prices, any action, or anything unclear. An escalated request starts the Hermes run
+as before, about half a second later than it would have; nothing of it is spoken or posted.
+
+The first token decides: the reply is held until it can no longer be the word ESCALATE,
+then it is spoken sentence by sentence through the same path as a Hermes reply (posted,
+remembered in the history, the same three-sentence cap, the `latency:` line). Measured on
+the box on 2026-10-17: first token in 0.4 to 0.6 s, a one-sentence answer complete in
+under a second, against 1.4 s per model call for Hermes's 24k-token prompt. If the model
+does not answer (no connection, an HTTP error, no first token within 3 s, nothing said),
+the request goes to Hermes and the tier stays off for 60 s (`fast: off for 60 s: ...` in the
+journal); a reply that breaks off after she started speaking ends with what came. A test
+session never uses it, and `IRIS_FAST=0` turns it off.
+
+The weather comes from Open-Meteo (no key) for `IRIS_WEATHER_LATLON` ("latitude,longitude"
+of his place, named by `IRIS_PLACE`): the temperature and sky now, today's and tomorrow's
+high, low and rain chance, fetched (3 s) only when the request holds a weather word.
+Without the variable, or when the fetch fails, the prompt says there is no report and a
+weather question is escalated, so Hermes answers it from the web as before.
+
+The relay talks to the queue with `http.client` and its own headers: urllib adds
+`Connection: close`, which the queue forwards to LM Studio, and that made every second
+request fail with 400 (measured 2026-10-17).
 
 ## The spool directory
 
@@ -501,7 +586,7 @@ settings are environment variables; the production values are in
 | `ACK_SINK` | unset | PipeWire sink for the acknowledgement clip. |
 | `ACK_DEAF_S` | `0.4` | Seconds the mic ignores sound after the clip ends, so the clip is not taken as a command. |
 | `ARM_S` | `15.0` | Answer window, in seconds, after `.arm` is touched, in which speech needs no wake word. A short media command in it is still spooled alone as `heard`. If his own wake or follow window is already open, `.arm` only lengthens it (to this many seconds from the touch, if later) and it stays a follow window, so his speech keeps the origin `follow`. |
-| `DISPATCH_S` | `1.0` | Seconds after the end of a session's last utterance at which it is written to the spool, never while he is still talking. Until then, speech without a wake phrase joins a wake or follow session even after its window has ended (see `SESSION_MAX_S`). |
+| `DISPATCH_S` | `1.0` (the unit sets `0.6`) | Seconds after the end of a session's last utterance at which it is written to the spool, never while he is still talking. With `END_SILENCE_S` this is the silence a request costs before anything happens, so the unit keeps it short. Until then, speech without a wake phrase joins a wake or follow session even after its window has ended (see `SESSION_MAX_S`). |
 | `FOLLOW_S` | `8.0` | Seconds after a wake phrase (bare or with a command) in which speech needs no wake word; speech there after a dispatch starts a new session. Only a wake phrase or `.arm` opens or extends the window; a follow-up does not, so background speech cannot keep it open. Nothing is a follow-up before the first wake or arm. |
 | `SESSION_MAX_S` | `30.0` | Most seconds of audio a wake or follow session may hold and still take more speech without a wake phrase after its window has ended, so the end of a long request is not cut off while the session waits for `DISPATCH_S`. A session that holds this much stops joining (further speech is routed as if no session were open) and is written out as usual; a session opened only by the answer window never joins this way. `0` turns it off. |
 | `HEARD_MAX_WORDS` | `6` | Most words in a lone media command that needs no wake word (origin `heard`). |
@@ -559,6 +644,14 @@ lines up with the `SHADOW` and `WAKE` lines:
 | `IRIS_TTS_MODEL` | `~/feasibility/models/kokoro-multi-lang-v1_0` | Kokoro model directory handed to the spawned `IRIS_TTS_BIN`. The resident server takes its own from `iris-tts.service`. |
 | `IRIS_SINK` | the EMEET analog stereo sink | PipeWire sink replies are played on. |
 | `SOLOIST_BIN` | `~/.local/bin/soloist` | The `soloist` binary the local fast path drives with `soloist ctl`. |
+| `HERMES_HOME` | `~/.hermes` | Hermes's home: its `installs/*/facts.json` names the Python environment Hermes runs its plugins in, and the track search helper imports the `spotify` plugin from `plugins/` under it. |
+| `HERMES_PYTHON` | the newest environment named in `HERMES_HOME/installs/*/facts.json` | The Python that runs the track search for "play <name>". Read on every request, because a Hermes update writes a new environment. With none that can run, "play <name>" goes to Hermes. |
+| `IRIS_SPOTIFY_SEARCH` | `iris_spotify_search.py` next to the relay | The track search helper (one JSON line out: the track's `uri`, `name` and `artist`, or `{}`), given 8 s. |
+| `IRIS_FAST` | unset | `0` turns [the fast tier](#the-fast-tier) off: every request the local commands do not take goes straight to Hermes. |
+| `IRIS_FAST_URL` | `http://100.88.214.113:8099/v1/chat/completions` | The fast tier's model endpoint (OpenAI chat completions, streamed): the AI box through the model queue. |
+| `IRIS_FAST_MODEL` | `qwen3.8-27b` | The fast tier's model. |
+| `IRIS_WEATHER_LATLON` | unset | "latitude,longitude" of his place for the fast tier's weather report (Open-Meteo, no key). Unset, a weather question goes to Hermes. |
+| `IRIS_PLACE` | `his place` | The name of that place in the report. |
 | `SOLOIST_DEVICE_ID_FILE` | `~/.local/share/soloist/.device_id` | File holding the Spotify Connect device id of the desk speaker. The relay reads it on every request, so an id that appears later is picked up, and puts it into the Hermes instructions; if the file is missing or holds anything but one plain token, the instructions name the device "Iris" instead. The id is never logged. |
 
 The API key and the room id are read on first use (at start, in `main`), never at import,
@@ -652,6 +745,9 @@ names a Kokoro model directory, and says so when it skips.
   survive failures, `python3 -I services/iris-voice-relay/tests/test_intents.py` for the local fast
   path, `python3 -I services/iris-voice-relay/tests/test_basic_mode.py` for the hybrid-mode rules
   (origins, arming, the question queue, history, what reaches the room), and
+  `python3 -I services/iris-voice-relay/tests/test_fast.py` for the fast tier (answers, escalation,
+  failures and the breaker, the weather report, the off switch; the model and Hermes are
+  stubbed),
   `python3 -I services/iris-voice-relay/tests/test_streaming.py` for speaking a reply as it streams
   in (sentence order, the sentence limit, `[IGNORE]`, the `iris-tts` socket and its
   fallback, synthesising ahead, barge-in, the history cut, the slow-run notices and the
@@ -748,8 +844,10 @@ Spotify's official headless Connect client, playing to the default sink, the EME
 whose echo cancellation keeps the music out of the mic. It runs as the user service
 `soloist.service` (`deploy/voice/soloist/soloist.service`). Hermes picks and plays music through
 its official `spotify` plugin (the Spotify Web API; playback needs Premium), and the
-relay's local fast path pauses, skips and changes volume through `soloist ctl`, the
-command line of the running Soloist daemon. Soloist has no MPRIS, so `playerctl` cannot
+relay's local fast path pauses, skips, changes volume and starts a track by name through
+`soloist ctl`, the command line of the running Soloist daemon (the name is looked up by
+`iris_spotify_search.py`, which uses the same plugin and login, see
+[The local fast path](#the-local-fast-path)). Soloist has no MPRIS, so `playerctl` cannot
 see it; the relay checks `soloist ctl status` for `active device: yes` on each music
 command and falls back to the `playerctl` path otherwise (see
 [The local fast path](#the-local-fast-path)). The desktop Spotify app is not used for this: the box logs in
@@ -784,16 +882,20 @@ Once per machine:
 
 Check the daemon with `soloist ctl status` (running, logged in, active device) and
 `soloist ctl now` (the track, its state and the volume). The relay uses these `soloist ctl`
-commands: `status`, `now`, `play`, `pause`, `next`, `prev` and `volume <0-100>`.
+commands: `status`, `now`, `play`, `play <uri>`, `pause`, `next`, `prev` and `volume <0-100>`.
+Soloist restores its login once, at start, and stays running logged out when that fails,
+so `soloist.service` first waits (up to 120 s) for Spotify's name to resolve: without
+that wait, a reboot left it logged out and Hermes got "no active playback device". If
+`soloist ctl status` shows `logged in: no`, `systemctl --user restart soloist`.
 
 The relay tells Hermes (`INSTRUCTIONS` in the relay) that a TV may be on, that "Friday" is
 another name for her (and that she never starts a reply with the word, so her own voice
 cannot wake her), and to play on the Spotify Connect device of the desk speaker unless
 he names another device or something is already playing elsewhere. That device is given by its id from `SOLOIST_DEVICE_ID_FILE`
 (default `~/.local/share/soloist/.device_id`; the relay only reads the file), or by the
-name Iris when the file is missing or unreadable as one plain token. To play a named song
-the instructions give Hermes the exact `tool_call` path, so it does not search for tools
-or describe them: one call to `spotify_search` (the query, `types` of `track`, `limit` 1),
+name Iris when the file is missing or unreadable as one plain token. For a named song the
+local path declined (or a playlist, album or artist), the instructions give Hermes the
+exact `tool_call` path, so it does not search for tools or describe them: one call to `spotify_search` (the query, `types` of `track`, `limit` 1),
 then one to `spotify_playback` with `action` `play`, the first track's URI and the
 `device_id`. Music therefore takes two model calls. With no id file the instructions tell
 it to look the id of the device named Iris up with `spotify_devices` first. It never just
@@ -809,9 +911,10 @@ Under `~/.local/share/iris/`:
 | `voice-notes/` | every session the relay handled: `<ms>.wav` and `<ms>.json` (with the transcript) | The recording posted to the room. No retention timer yet: nothing prunes it. A session the relay drops is deleted (both files), and the recording of an `[IGNORE]` run is deleted but its json stays. An unreadable spool file is kept as `<name>.json.bad`. |
 | `voice-spool/` | sessions waiting for the relay, and the control files | Transient. |
 | `ack/`, `working/` | the generated clips | Regenerate with `make-clips.sh`; the texts are in `services/iris-voice-relay/phrases/`. |
+| `wake-sessions/` | guided recording sessions from `record-wake-session.py`: `session.wav`, `clips/`, `labels.csv` | Wake-word training and a held-out test on his voice. Mode 0700; never copied into a repo or the vault. |
 | `voice-notes-room` | the room id | Read by the relay. |
 
-Privacy: speech is transcribed on the box. On the box, audio is kept in three places
+Privacy: speech is transcribed on the box. On the box, audio is kept in four places
 only:
 
 - `voice-spool/`, briefly: a session waits there for the relay. A lone `heard` command and
@@ -823,6 +926,8 @@ only:
 - `voice-samples/`, for training: utterances that woke Iris and follow-ups in his own wake
   or follow conversation (`SAVE_DIR`). Speech heard only in the answer window is never
   saved there.
+- `wake-sessions/`, for training: the guided sessions he records on purpose with
+  `record-wake-session.py`.
 
 Everything else (speech without a wake phrase that is neither a follow-up nor a media
 command) is transcribed in memory and dropped, except for the `EMPTY_DIR` debug switch,
@@ -898,6 +1003,12 @@ own session history, not covered here) and its audio and transcript go to the en
   variants were chosen from those same clips. Nothing here is validated on the box until a
   guided recording session has been run.
 - `voice-notes/` and `voice-samples/` grow without limit.
+- Timers and reminders are kept in the relay's memory only: a relay restart drops them
+  without a word.
+- The fast tier's model decides on its own whether a request is a plain question; one it
+  wrongly keeps is answered from general knowledge, one it wrongly escalates costs half a
+  second. It never answers `[IGNORE]`: background speech it escalates reaches Hermes as
+  before.
 - A sentence streamed before an `[IGNORE]` token is seen has already been spoken: a
   reply that puts a reason in front of the token is silenced from there on, not from its
   first word.
