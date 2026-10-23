@@ -1,0 +1,58 @@
+#!/bin/sh
+# Launcher: run iris-mail under Hermes's managed Python in isolated mode (stdlib only,
+# nothing installed). The interpreter is resolved at run time, never pinned, because
+# Hermes owns that directory and its auto-update can replace the Python version:
+#
+#   1. $IRIS_MAIL_PYTHON, if set (development and tests)
+#   2. the newest $HERMES_HOME/tools/python-*/bin/python3 (version order; default
+#      HERMES_HOME is ~/.hermes)
+#   3. the interpreter named in the first lines of the hermes launcher,
+#      $HERMES_HOME/hermes-agent/.hermes/bin/hermes (a "#!" line or an "exec" line)
+#
+# With none of these it stops with a message instead of guessing.
+set -eu
+
+hermes_home="${HERMES_HOME:-$HOME/.hermes}"
+
+# The newest managed Python by version order, or nothing.
+newest_managed() {
+  for candidate in "$hermes_home"/tools/python-*/bin/python3; do
+    if [ -f "$candidate" ] && [ -x "$candidate" ]; then
+      printf '%s\n' "$candidate"
+    fi
+  done | LC_ALL=C sort -V | tail -n 1
+}
+
+# The interpreter the hermes launcher itself runs, or nothing.
+from_hermes_launcher() {
+  wrapper="$hermes_home/hermes-agent/.hermes/bin/hermes"
+  [ -r "$wrapper" ] || return 0
+  head -n 5 "$wrapper" |
+    sed -n -e 's|^#! *\(/[^ ]*python[^ ]*\).*|\1|p' -e 's|^exec \(/[^ ]*python[^ ]*\) .*|\1|p' |
+    head -n 1
+}
+
+resolve_python() {
+  if [ -n "${IRIS_MAIL_PYTHON:-}" ]; then
+    printf '%s\n' "$IRIS_MAIL_PYTHON"
+    return 0
+  fi
+  found="$(newest_managed)"
+  if [ -z "$found" ]; then
+    found="$(from_hermes_launcher)"
+  fi
+  if [ -z "$found" ] || [ ! -x "$found" ]; then
+    {
+      echo "iris-mail: cannot find Hermes's managed Python."
+      echo "  looked for $hermes_home/tools/python-*/bin/python3"
+      echo "  and for an interpreter in $hermes_home/hermes-agent/.hermes/bin/hermes"
+      echo "  set IRIS_MAIL_PYTHON to a Python 3.11+ to override"
+    } >&2
+    return 127
+  fi
+  printf '%s\n' "$found"
+}
+
+python="$(resolve_python)" || exit $?
+here="$(dirname "$(readlink -f "$0")")"
+exec "$python" -I "$here/iris-mail" "$@"

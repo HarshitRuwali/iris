@@ -1,0 +1,11 @@
+From: HDFC Bank <alerts@hdfcbank.example>
+To: harshit@example.net
+Subject: Transaction OTP ZQX-SENTINEL-OTP2
+Date: Mon, 12 Oct 2026 06:00:00 +0000
+Message-ID: <otp-bank@fixture.example>
+MIME-Version: 1.0
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+OTP for txn of Rs 2,500.00 at ACMESTORE is 774411. Valid for 10 minutes. Never share your OTP with anyone.
+ZQX-SENTINEL-OTP2B
