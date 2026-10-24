@@ -35,6 +35,10 @@ jobs:
       - run: tests/layout-test.sh
       - name: hermes-autoupdate against stub commands
         run: tests/hermes-autoupdate-test.sh
+      - name: soloist-update against stub commands
+        run: tests/soloist-update-test.sh
+      - name: hermes-t3-login against stub commands
+        run: tests/hermes-t3-login-test.sh
       - name: Validate compose files
         run: docker compose -f deploy/containers/compose.yaml -f deploy/containers/compose.no-devices.yaml --env-file deploy/containers/compose.env.example config -q
   release-config:
@@ -79,6 +83,8 @@ jobs:
           done
       - name: Sudo approval gate test
         run: python3 -I hermes/plugins/sudo-approval-gate/test_gate.py
+      - name: Background helper skill test
+        run: python3 -I hermes/skills/iris-background/test_bg_task.py
   duplicates:
     name: duplicate code
     runs-on: ubuntu-latest

@@ -1,8 +1,8 @@
 //! Pure logic for `iris-listen`: wake phrase matching, the routing of a transcribed
 //! utterance (wake, follow-up, lone media command, ignored), the follow and answer window,
-//! barge-in words, WAV encoding, the acknowledgement clip picker and the end-of-utterance
-//! and dispatch decisions. Nothing here touches the audio stack, so it is unit tested; the
-//! audio pipeline lives in `main.rs`.
+//! barge-in words, WAV encoding, the acknowledgement clip picker, the end-of-utterance
+//! and dispatch decisions, the running noise floor and the digital-silence watch. Nothing
+//! here touches the audio stack, so it is unit tested; the audio pipeline lives in `main.rs`.
 
 /// Sample rate of the PCM stream and of every WAV written, in Hz.
 pub const SR: i32 = 16000;
@@ -387,6 +387,159 @@ pub fn quiet_chunks(secs: f64) -> usize {
     ((secs / CHUNK_S).round() as usize).max(1)
 }
 
+/// Where the noise floor starts, in dBFS.
+pub const FLOOR_START_DB: f32 = -60.0;
+
+/// Lowest value the noise floor takes, in dBFS, so a capture needs a chunk louder than -60
+/// dBFS (this plus [`FLOOR_TRIGGER_DB`]). Digital silence from a muted source reads as -120
+/// dBFS ([`db`] floors there); without a minimum the floor sinks to it, and once the source
+/// returns even a quiet room (-85 to -88 dBFS on the EMEET) is more than 15 dB above it and
+/// starts a capture on every chunk. Real room noise on the EMEET sits below this minimum, so
+/// the floor rests on it there and the trigger stays at -60 dBFS, far under speech at the
+/// desk (-23 to -32 dBFS).
+pub const FLOOR_MIN_DB: f32 = -75.0;
+
+/// Highest value the noise floor takes, in dBFS, so the capture trigger never exceeds -35
+/// dBFS (this plus [`FLOOR_TRIGGER_DB`]) and speech at the desk (-23 to -32 dBFS) always
+/// starts a capture, even over loud background sound that the floor has followed up.
+pub const FLOOR_MAX_DB: f32 = -50.0;
+
+/// How far above the floor a chunk must be to start a capture, in dB.
+pub const FLOOR_TRIGGER_DB: f32 = 15.0;
+
+/// How far above the floor a chunk must be to count as sound and not noise, in dB: below it
+/// the floor follows the level down (and up) as noise, from it the floor only drifts up.
+pub const FLOOR_NOISE_DB: f32 = 6.0;
+
+/// How fast the floor drifts up while the level stays above it, in dB per second of audio
+/// (0.05 dB per [`CHUNK_S`] chunk). A source whose level moved up for good (unmuted, new gain)
+/// stops starting captures within about a minute (up to the level at which [`FLOOR_MAX_DB`]
+/// stops the floor), while a 2 s burst of sound moves the floor by 1 dB at most. That rate
+/// holds only if every chunk without speech feeds the floor, inside a capture too
+/// ([`NoiseFloor::update_in_capture`]): during a storm every chunk is in a capture.
+pub const FLOOR_RISE_DB_PER_S: f32 = 0.5;
+
+/// The running noise floor in dBFS: what a quiet room reads, so a capture can start on a
+/// chunk well above it. Fed the level of every 100 ms chunk that holds no speech: between
+/// captures by [`NoiseFloor::update`], inside one by [`NoiseFloor::update_in_capture`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NoiseFloor {
+    db: f32,
+}
+
+impl Default for NoiseFloor {
+    fn default() -> Self {
+        NoiseFloor::new()
+    }
+}
+
+impl NoiseFloor {
+    /// A floor at [`FLOOR_START_DB`].
+    pub fn new() -> Self {
+        NoiseFloor { db: FLOOR_START_DB }
+    }
+
+    /// The floor in dBFS.
+    pub fn db(&self) -> f32 {
+        self.db
+    }
+
+    /// Take in the level `rdb` (dBFS) of one chunk. Less than [`FLOOR_NOISE_DB`] above the
+    /// floor it is room noise and the floor follows it (`0.95 * floor + 0.05 * rdb`). Louder,
+    /// it drifts up by [`FLOOR_RISE_DB_PER_S`] per second of audio and never past
+    /// `rdb - FLOOR_NOISE_DB`, so a level that stays up becomes the new floor instead of a
+    /// capture on every chunk. Either way it stays between [`FLOOR_MIN_DB`] and
+    /// [`FLOOR_MAX_DB`].
+    pub fn update(&mut self, rdb: f32) {
+        if rdb < self.db + FLOOR_NOISE_DB {
+            self.db = (0.95 * self.db + 0.05 * rdb).clamp(FLOOR_MIN_DB, FLOOR_MAX_DB);
+        } else {
+            let step = FLOOR_RISE_DB_PER_S * CHUNK_S as f32;
+            self.db = (self.db + step).min(rdb - FLOOR_NOISE_DB).min(FLOOR_MAX_DB);
+        }
+    }
+
+    /// A chunk inside an open capture: it feeds the floor like [`NoiseFloor::update`] when the
+    /// speech detector heard no speech in it, and is left out when it did, so the speaker's
+    /// own voice never raises the floor. Without this a capture storm (a level above the
+    /// trigger that keeps opening captures of a few chunks each) would update the floor only
+    /// once per capture, several times slower than the audio runs.
+    pub fn update_in_capture(&mut self, speech: bool, rdb: f32) {
+        if !speech {
+            self.update(rdb);
+        }
+    }
+
+    /// Whether `rdb` is loud enough to start a capture: [`FLOOR_TRIGGER_DB`] above the floor.
+    pub fn triggers(&self, rdb: f32) -> bool {
+        rdb > self.db + FLOOR_TRIGGER_DB
+    }
+}
+
+/// What [`SilenceWatch::feed`] found in one chunk.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SilenceEvent {
+    /// Nothing to report.
+    None,
+    /// The run of all-zero chunks just reached the threshold: the source is muted or dead.
+    /// Returned once per silent episode; `secs` is the length of the run so far.
+    Silent { secs: f64 },
+    /// The first chunk with sound after a [`SilenceEvent::Silent`] was reported; `secs` is
+    /// how long the silence lasted, up to this chunk. Returned once per episode.
+    Recovered { secs: f64 },
+}
+
+/// Watches for digital silence: chunks whose every sample is exactly zero, which is what a
+/// muted or unplugged source delivers (a live microphone always has some noise). Fed one flag
+/// per chunk with the audio time, it reports a long enough run once and its end once.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SilenceWatch {
+    threshold_s: f64,
+    /// Time of the first chunk of the current run of all-zero chunks.
+    since: Option<f64>,
+    /// `Silent` was returned for the current run.
+    reported: bool,
+}
+
+impl SilenceWatch {
+    /// A watch that reports silence of `threshold_s` seconds. Zero (or below, or not a
+    /// number) turns it off: [`SilenceWatch::feed`] then always returns [`SilenceEvent::None`].
+    pub fn new(threshold_s: f64) -> Self {
+        SilenceWatch {
+            threshold_s,
+            since: None,
+            reported: false,
+        }
+    }
+
+    /// Record one chunk: `all_zero` when every sample in it is exactly 0.0, `now_s` the audio
+    /// time of the chunk. A run is measured from the first all-zero chunk to the current
+    /// one; a chunk with any sound ends it, so a run shorter than the threshold reports
+    /// nothing.
+    pub fn feed(&mut self, all_zero: bool, now_s: f64) -> SilenceEvent {
+        if self.threshold_s.is_nan() || self.threshold_s <= 0.0 {
+            return SilenceEvent::None;
+        }
+        if all_zero {
+            let since = *self.since.get_or_insert(now_s);
+            let secs = now_s - since;
+            if !self.reported && secs >= self.threshold_s {
+                self.reported = true;
+                return SilenceEvent::Silent { secs };
+            }
+            return SilenceEvent::None;
+        }
+        let event = match (self.since.take(), self.reported) {
+            (Some(since), true) => SilenceEvent::Recovered {
+                secs: now_s - since,
+            },
+            _ => SilenceEvent::None,
+        };
+        self.reported = false;
+        event
+    }
+}
+
 /// Whether the open session is ready to leave the listener. While a capture that has heard
 /// speech is open (`capturing_speech`) nothing leaves, so a short pause inside one request
 /// ("Yes. ... but don't restart it") never splits it; that wait is bounded by the longest
@@ -452,18 +605,34 @@ pub fn session_origin(woke: bool, opened_in_follow: bool) -> Origin {
     }
 }
 
-/// The JSON body of a spooled session (one line, newline-terminated).
-pub fn spool_body(text: &str, audio: &str, origin: Origin) -> String {
+/// Whether a bare wake phrase makes its session `bare`: only the name itself ([`WakeStrength::Name`];
+/// a sound-alike may be a TV, and the keyword spotter only watches those), and only when the
+/// acknowledgement clip really played (`acked`: it is skipped while she is speaking or when no
+/// clip is configured, and then he was never told she was listening). The relay answers an
+/// ignored `bare` session with "Sorry, I didn't catch that.", so it must not fire for either.
+pub fn bare_wake_counts(strength: Option<WakeStrength>, acked: bool) -> bool {
+    strength == Some(WakeStrength::Name) && acked
+}
+
+/// The JSON body of a spooled session (one line, newline-terminated). `bare` says the session
+/// was opened by a bare name wake that was acknowledged ("Iris", then the ack clip, then the
+/// command, see [`bare_wake_counts`]): it adds `"bare":true` after `origin`, so the relay can say it did not catch the
+/// command when nothing answers. False leaves the key out, and a reader takes a missing key
+/// as false.
+pub fn spool_body(text: &str, audio: &str, origin: Origin, bare: bool) -> String {
+    let bare = if bare { ",\"bare\":true" } else { "" };
     format!(
-        "{{\"text\":{text:?},\"audio\":{audio:?},\"origin\":\"{}\"}}\n",
+        "{{\"text\":{text:?},\"audio\":{audio:?},\"origin\":\"{}\"{bare}}}\n",
         origin.as_str()
     )
 }
 
-/// The window in which speech needs no wake word: a follow window opened by a wake phrase,
-/// or an answer window opened by the relay. Only those two open or extend it; a follow-up
-/// does not, or background speech would keep it open forever. The relay's `.arm` never turns
-/// a window that is already open into an answer window ([`Window::arm`]). It starts closed.
+/// The window in which speech needs no wake word: a follow window opened by a wake phrase
+/// or by the relay's `.follow` once a reply was spoken, or an answer window opened by the
+/// relay's `.arm`. Only those open or extend it; a follow-up does not, or background speech
+/// would keep it open forever. The relay's `.arm` never turns a window that is already open
+/// into an answer window ([`Window::arm`]), and `.follow` never touches an open answer window
+/// ([`Window::follow`]). It starts closed.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Window {
     end: f64,
@@ -499,6 +668,20 @@ impl Window {
             self.end = until;
             self.armed = true;
         }
+    }
+
+    /// The relay's `.follow` file, seen at `now`: a reply has just been spoken to the end,
+    /// so what he says next is his follow-up and needs no wake word for `follow_s` seconds,
+    /// as after a wake phrase. His own follow window that is still open only gets longer (to
+    /// `now + follow_s` if that is later). An answer window that is still open is left as it
+    /// is: his answer to the question is expected, and the relay judges it with its own
+    /// checks. An answer window that has run out is no window, so a follow window opens.
+    pub fn follow(&mut self, now: f64, follow_s: f64) {
+        if self.armed && self.covers(now) {
+            return;
+        }
+        self.end = self.end.max(now + follow_s);
+        self.armed = false;
     }
 
     /// Update the window after an utterance was routed at `now`. Only a wake extends it;
@@ -1227,7 +1410,19 @@ mod endpoint_tests {
 
 #[cfg(test)]
 mod session_meta_tests {
-    use super::{session_origin, skip_decode, spool_body, Origin};
+    use super::{bare_wake_counts, session_origin, skip_decode, spool_body, Origin, WakeStrength};
+
+    #[test]
+    fn only_an_acknowledged_name_wake_makes_a_session_bare() {
+        assert!(bare_wake_counts(Some(WakeStrength::Name), true));
+        // a sound-alike ("It is." from a TV), with or without the ack
+        assert!(!bare_wake_counts(Some(WakeStrength::Weak), true));
+        assert!(!bare_wake_counts(Some(WakeStrength::Weak), false));
+        // the name, but the ack clip did not play (she was speaking, or no clip is set)
+        assert!(!bare_wake_counts(Some(WakeStrength::Name), false));
+        // no wake at all
+        assert!(!bare_wake_counts(None, true));
+    }
 
     #[test]
     fn a_wake_phrase_wins() {
@@ -1263,13 +1458,26 @@ mod session_meta_tests {
     #[test]
     fn spool_json_keeps_the_old_fields_and_adds_origin() {
         assert_eq!(
-            spool_body("play \"it\"", "17.wav", Origin::Armed),
+            spool_body("play \"it\"", "17.wav", Origin::Armed, false),
             "{\"text\":\"play \\\"it\\\"\",\"audio\":\"17.wav\",\"origin\":\"armed\"}\n"
         );
         assert_eq!(
-            spool_body("stop the song", "18.wav", Origin::Heard),
+            spool_body("stop the song", "18.wav", Origin::Heard, false),
             "{\"text\":\"stop the song\",\"audio\":\"18.wav\",\"origin\":\"heard\"}\n"
         );
+    }
+
+    #[test]
+    fn the_bare_key_is_written_only_when_true_and_the_json_stays_one_line() {
+        let bare = spool_body("stop the songs", "19.wav", Origin::Wake, true);
+        assert_eq!(
+            bare,
+            "{\"text\":\"stop the songs\",\"audio\":\"19.wav\",\"origin\":\"wake\",\"bare\":true}\n"
+        );
+        assert_eq!(bare.matches('\n').count(), 1);
+        let plain = spool_body("stop the songs", "19.wav", Origin::Wake, false);
+        assert!(!plain.contains("bare"), "{plain}");
+        assert_eq!(plain.matches('\n').count(), 1);
     }
 
     #[test]
@@ -1627,6 +1835,45 @@ mod window_tests {
         w.arm(18.0, 15.0);
         assert!(!w.armed());
         assert_eq!(w.end(), 33.0);
+    }
+
+    #[test]
+    fn a_spoken_reply_opens_a_follow_window() {
+        // Iris finished answering at 10.0: "and tomorrow?" at 12.0 is a follow-up
+        let mut w = Window::closed();
+        w.follow(10.0, 8.0);
+        assert!(!w.armed());
+        assert_eq!(w.end(), 18.0);
+        assert_eq!(route("and tomorrow", 12.0, &w), Route::FollowUp);
+        // after it, nothing without a wake phrase
+        assert_eq!(route("and tomorrow", 18.1, &w), Route::Ignored);
+        // an answer window that has run out is no window: a follow window opens
+        let mut w = armed_window(10.0);
+        w.follow(30.0, 8.0);
+        assert!(!w.armed());
+        assert_eq!(w.end(), 38.0);
+    }
+
+    #[test]
+    fn a_spoken_reply_only_lengthens_his_open_follow_window() {
+        // "Iris, ..." ended at 10.0 (window until 18.0); a short local reply ends at 12.0
+        let mut w = follow_window(10.0);
+        w.follow(12.0, 8.0);
+        assert!(!w.armed());
+        assert_eq!(w.end(), 20.0);
+        // never shortens it
+        let mut w = follow_window(10.0);
+        w.follow(11.0, 2.0);
+        assert_eq!(w.end(), 18.0);
+    }
+
+    #[test]
+    fn a_spoken_reply_never_touches_an_open_answer_window() {
+        // the relay asked a yes/no question (.arm at 10.0, window until 25.0)
+        let mut w = armed_window(10.0);
+        w.follow(12.0, 8.0);
+        assert!(w.armed(), "the answer window stays an answer window");
+        assert_eq!(w.end(), 25.0, "and keeps its end");
     }
 
     #[test]
@@ -2243,5 +2490,269 @@ mod hotwords_tests {
     #[test]
     fn the_default_spotter_files_are_the_chunk_8_fp32_set() {
         assert_eq!(KWS_STEM, "epoch-13-avg-2-chunk-8-left-64");
+    }
+}
+
+#[cfg(test)]
+mod floor_tests {
+    use super::{
+        NoiseFloor, CHUNK_S, FLOOR_MAX_DB, FLOOR_MIN_DB, FLOOR_RISE_DB_PER_S, FLOOR_START_DB,
+        FLOOR_TRIGGER_DB,
+    };
+
+    /// `secs` of audio at a steady level, one update per 100 ms chunk.
+    fn feed(f: &mut NoiseFloor, rdb: f32, secs: f64) {
+        for _ in 0..(secs / CHUNK_S).round() as usize {
+            f.update(rdb);
+        }
+    }
+
+    #[test]
+    fn it_starts_at_minus_60() {
+        assert_eq!(NoiseFloor::new().db(), -60.0);
+        assert_eq!(FLOOR_START_DB, -60.0);
+        assert_eq!(NoiseFloor::default(), NoiseFloor::new());
+    }
+
+    #[test]
+    fn digital_silence_never_takes_the_floor_below_the_minimum() {
+        let mut f = NoiseFloor::new();
+        for i in 0..600 {
+            f.update(-120.0);
+            assert!(f.db() >= FLOOR_MIN_DB, "chunk {i}: floor {}", f.db());
+        }
+        assert_eq!(f.db(), FLOOR_MIN_DB);
+        // the trigger is then -60 dBFS: a faint sound is no capture, speech still is
+        assert!(!f.triggers(-85.0));
+        assert!(!f.triggers(-62.0));
+        assert!(f.triggers(-30.0));
+    }
+
+    #[test]
+    fn a_room_above_the_minimum_after_silence_does_not_start_a_capture_on_every_chunk() {
+        let mut f = NoiseFloor::new();
+        feed(&mut f, -120.0, 60.0);
+        // the EMEET after the unmute: processed room noise at -85 dBFS
+        let mut triggered = 0;
+        for _ in 0..600 {
+            if f.triggers(-85.0) {
+                triggered += 1;
+            }
+            f.update(-85.0);
+        }
+        assert_eq!(triggered, 0, "floor {}", f.db());
+        assert!(f.db() >= FLOOR_MIN_DB);
+    }
+
+    #[test]
+    fn a_level_that_moved_up_for_good_becomes_the_floor_within_a_minute() {
+        let mut f = NoiseFloor::new();
+        feed(&mut f, -120.0, 60.0);
+        // new gain: the room now reads -55 dBFS, which starts a capture at the minimum
+        assert!(f.triggers(-55.0));
+        for i in 0..600 {
+            f.update(-55.0);
+            assert!(
+                f.db() <= -55.0 - 6.0 + 1e-3,
+                "chunk {i}: floor {} is past the level - 6",
+                f.db()
+            );
+        }
+        assert!(f.db() >= -55.0 - 6.0 - 0.1, "floor {}", f.db());
+        assert!(!f.triggers(-55.0), "floor {}", f.db());
+        // speech 25 dB above the room still starts a capture
+        assert!(f.triggers(-30.0));
+    }
+
+    #[test]
+    fn a_two_second_burst_moves_the_floor_by_about_one_db() {
+        let mut f = NoiseFloor::new();
+        feed(&mut f, -85.0, 60.0);
+        let before = f.db();
+        feed(&mut f, -30.0, 2.0);
+        let rise = f.db() - before;
+        assert!(rise > 0.9, "rise {rise}");
+        assert!(rise < 1.5, "rise {rise}");
+        assert_eq!(FLOOR_RISE_DB_PER_S, 0.5);
+    }
+
+    #[test]
+    fn a_quieter_room_lowers_the_floor_at_the_old_rate() {
+        let mut f = NoiseFloor::new();
+        feed(&mut f, -70.0, 20.0);
+        let settled = f.db();
+        assert!(settled < -69.9 && settled > -70.1, "floor {settled}");
+        feed(&mut f, -74.0, 2.0);
+        // 0.95 per chunk toward the new level: 20 chunks take 64 % of the 4 dB gap
+        let want = -74.0 + (settled + 74.0) * 0.95f32.powi(20);
+        assert!((f.db() - want).abs() < 0.01, "floor {} want {want}", f.db());
+        assert!(f.db() < settled - 2.0, "floor {}", f.db());
+        // and a room below the minimum rests on the minimum
+        feed(&mut f, -95.0, 60.0);
+        assert_eq!(f.db(), FLOOR_MIN_DB);
+    }
+
+    #[test]
+    fn the_floor_never_rises_above_the_maximum_so_desk_speech_always_triggers() {
+        assert_eq!(FLOOR_MAX_DB, -50.0);
+        // loud background (music at -20 dBFS) for ten minutes: the drift stops at the maximum
+        let mut f = NoiseFloor::new();
+        for i in 0..6000 {
+            f.update(-20.0);
+            assert!(f.db() <= FLOOR_MAX_DB, "chunk {i}: floor {}", f.db());
+        }
+        assert_eq!(f.db(), FLOOR_MAX_DB);
+        assert_eq!(f.db() + FLOOR_TRIGGER_DB, -35.0);
+        // speech at the desk, -23 to -32 dBFS, still starts a capture
+        for speech in [-23.0, -28.0, -32.0] {
+            assert!(f.triggers(speech), "{speech}");
+        }
+        // a level just under floor + 6 follows the floor up as noise, but not past the maximum
+        for _ in 0..200 {
+            f.update(FLOOR_MAX_DB + 5.9);
+            assert!(f.db() <= FLOOR_MAX_DB, "floor {}", f.db());
+        }
+    }
+
+    #[test]
+    fn only_chunks_without_speech_feed_the_floor_inside_a_capture() {
+        let mut f = NoiseFloor::new();
+        for _ in 0..200 {
+            f.update_in_capture(true, -25.0);
+            f.update_in_capture(true, -120.0);
+        }
+        assert_eq!(
+            f.db(),
+            FLOOR_START_DB,
+            "speech chunks leave the floor alone"
+        );
+        f.update_in_capture(false, -70.0);
+        assert!(f.db() < FLOOR_START_DB, "floor {}", f.db());
+        let mut g = NoiseFloor::new();
+        g.update(-70.0);
+        assert_eq!(f, g, "a chunk without speech counts as in update()");
+    }
+
+    #[test]
+    fn a_capture_storm_at_minus_50_stops_within_a_minute_of_audio() {
+        // the muted-source failure: floor at the minimum, the room now at -50 dBFS, every
+        // chunk starts a capture of 7 chunks that the VAD finds no speech in
+        let mut f = NoiseFloor::new();
+        feed(&mut f, -120.0, 60.0);
+        let rdb = -50.0;
+        let (mut left, mut starts, mut last_start) = (0, 0, 0);
+        for chunk in 0..600 {
+            if left > 0 {
+                f.update_in_capture(false, rdb);
+                left -= 1;
+                continue;
+            }
+            f.update(rdb);
+            if f.triggers(rdb) {
+                starts += 1;
+                last_start = chunk;
+                left = 6;
+            }
+        }
+        assert!(starts > 5, "the storm did start: {starts} captures");
+        assert!(
+            last_start < 300,
+            "the last capture started at {:.0} s, floor {}",
+            last_start as f64 * CHUNK_S,
+            f.db()
+        );
+        assert!(!f.triggers(rdb), "floor {}", f.db());
+        // 25 dB from the minimum to -50 takes 50 s: a level up to -35 dBFS stops within a minute
+        let mut g = NoiseFloor::new();
+        feed(&mut g, -120.0, 60.0);
+        feed(&mut g, -35.0, 60.0);
+        assert!(!g.triggers(-35.0), "floor {}", g.db());
+    }
+}
+
+#[cfg(test)]
+mod silence_tests {
+    use super::{SilenceEvent, SilenceWatch, CHUNK_S};
+
+    /// Feed `n` chunks of one kind from audio time `t0`; return the events that were not
+    /// `None` and the time after the last chunk.
+    fn run(w: &mut SilenceWatch, all_zero: bool, n: usize, t0: f64) -> (Vec<SilenceEvent>, f64) {
+        let mut events = Vec::new();
+        let mut t = t0;
+        for _ in 0..n {
+            let e = w.feed(all_zero, t);
+            if e != SilenceEvent::None {
+                events.push(e);
+            }
+            t += CHUNK_S;
+        }
+        (events, t)
+    }
+
+    #[test]
+    fn it_fires_once_when_the_run_reaches_the_threshold() {
+        let mut w = SilenceWatch::new(10.0);
+        assert_eq!(w.feed(true, 0.0), SilenceEvent::None);
+        assert_eq!(w.feed(true, 9.9), SilenceEvent::None);
+        assert_eq!(w.feed(true, 10.0), SilenceEvent::Silent { secs: 10.0 });
+        // later silent chunks, minutes of them, report nothing more
+        assert_eq!(w.feed(true, 10.1), SilenceEvent::None);
+        assert_eq!(w.feed(true, 600.0), SilenceEvent::None);
+        assert_eq!(w.feed(true, 7200.0), SilenceEvent::None);
+    }
+
+    #[test]
+    fn chunks_with_sound_keep_a_short_run_from_reporting() {
+        let mut w = SilenceWatch::new(10.0);
+        let (e, t) = run(&mut w, true, 50, 0.0);
+        assert!(e.is_empty());
+        let (e, t) = run(&mut w, false, 1, t);
+        assert!(e.is_empty(), "a run that never reported has no recovery");
+        // the count starts again: 5 s more of zeros is still short
+        let (e, _) = run(&mut w, true, 50, t);
+        assert!(e.is_empty());
+    }
+
+    #[test]
+    fn it_reports_the_recovery_once() {
+        let mut w = SilenceWatch::new(10.0);
+        assert_eq!(w.feed(true, 100.0), SilenceEvent::None);
+        assert_eq!(w.feed(true, 110.0), SilenceEvent::Silent { secs: 10.0 });
+        assert_eq!(w.feed(true, 150.0), SilenceEvent::None);
+        assert_eq!(w.feed(false, 160.0), SilenceEvent::Recovered { secs: 60.0 });
+        assert_eq!(w.feed(false, 160.1), SilenceEvent::None);
+        assert_eq!(w.feed(false, 170.0), SilenceEvent::None);
+    }
+
+    #[test]
+    fn it_re_arms_so_a_second_episode_fires_again() {
+        let mut w = SilenceWatch::new(5.0);
+        let (e, t) = run(&mut w, true, 100, 0.0);
+        assert_eq!(e.len(), 1);
+        assert!(matches!(e[0], SilenceEvent::Silent { .. }));
+        let (e, t) = run(&mut w, false, 20, t);
+        assert_eq!(e.len(), 1);
+        assert!(matches!(e[0], SilenceEvent::Recovered { .. }));
+        let (e, t) = run(&mut w, true, 100, t);
+        assert_eq!(e.len(), 1, "{e:?}");
+        // the second run is timed from its own first chunk, not from the first episode
+        let SilenceEvent::Silent { secs } = e[0] else {
+            panic!("{e:?}");
+        };
+        assert!((5.0..5.2).contains(&secs), "{secs}");
+        let (e, _) = run(&mut w, false, 20, t);
+        assert_eq!(e.len(), 1);
+        assert!(matches!(e[0], SilenceEvent::Recovered { .. }));
+    }
+
+    #[test]
+    fn a_threshold_of_zero_turns_it_off() {
+        for threshold in [0.0, -1.0, f64::NAN] {
+            let mut w = SilenceWatch::new(threshold);
+            let (e, t) = run(&mut w, true, 1000, 0.0);
+            assert!(e.is_empty(), "{threshold}: {e:?}");
+            let (e, _) = run(&mut w, false, 10, t);
+            assert!(e.is_empty(), "{threshold}: {e:?}");
+        }
     }
 }

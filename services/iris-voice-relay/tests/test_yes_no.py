@@ -10,7 +10,14 @@ answer window and the arming rules are in test_basic_mode.py.
 import importlib.util
 import os
 import pathlib
+import sys
 import time
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from speaker_guard import guard_speaker
+
+guard_speaker()  # before the relay loads: no test may reach the desk speaker
+
 
 spec = importlib.util.spec_from_file_location(
     "iris_voice_relay",

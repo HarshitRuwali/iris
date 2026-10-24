@@ -10,8 +10,15 @@ import importlib.util
 import os
 import pathlib
 import subprocess
+import sys
 import tempfile
 import time
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from speaker_guard import guard_speaker, guarded, is_stub
+
+guard_speaker()  # before the relay loads: no test may reach the desk speaker
+
 
 spec = importlib.util.spec_from_file_location(
     "iris_voice_relay",
@@ -23,6 +30,7 @@ spec.loader.exec_module(m)
 REAL_RUN = subprocess.run
 REAL_POPEN = subprocess.Popen
 REAL_WATCHER = m.RunWatcher
+REAL_API = m.api
 
 
 STARTED = []  # request ids the stub watcher was created for
@@ -52,7 +60,10 @@ def sandbox():
     for sub in ("spool", "notes"):
         (tmp / sub).mkdir()
     m.SPOOL, m.NOTES = tmp / "spool", tmp / "notes"
-    m.ARM, m.SPEAKING, m.BARGE = (m.SPOOL / n for n in (".arm", ".speaking", ".barge"))
+    m.ARM, m.SPEAKING, m.BARGE, m.MIC_SILENT, m.FOLLOW = (
+        m.SPOOL / n for n in (".arm", ".speaking", ".barge", ".mic-silent", ".follow")
+    )
+    os.environ["IRIS_BG_DIR"] = str(tmp / "background")  # never the real one
     os.environ["IRIS_TTS_SOCKET"] = str(tmp / "no-tts.sock")  # never a real synthesiser
     return tmp
 
@@ -80,6 +91,26 @@ def run_watcher(relay, first_event):
 def check(ok, what):
     if not ok:
         raise SystemExit(f"FAIL {what}")
+
+
+def test_the_guard_leaves_nothing_real_in_reach():
+    """guard_speaker() ran before the relay loaded: the relay's own settings are the guard's,
+    a command a test forgot to fake runs a stub, and the real Hermes call fails at once."""
+    check(guarded(), "the speaker guard is not in place")
+    check(m.DATA.name.startswith("iris-test-data-"), f"IRIS_DATA_DIR is {m.DATA}")
+    check(m.API.startswith("http://127.0.0.1:9"), f"HERMES_API is {m.API}")
+    check(not m.ENV_FILE.exists(), f"HERMES_ENV_FILE is {m.ENV_FILE}")
+    for name in ("pw-play", "playerctl", "soloist", "hermes", "iris-tts"):
+        check(is_stub(name), f"{name} on PATH is not the guard's stub")
+    stubs = ([m.HERMES_BIN, "send"], [m.soloist_bin(), "ctl", "status"], [m.TTS[0]])
+    for argv in (["pw-play", "x.wav"], ["playerctl", "-l"], *stubs):
+        done = REAL_RUN(argv, capture_output=True, text=True)
+        check(done.returncode == 0 and done.stdout == "", f"{argv} is not a stub")
+    try:
+        REAL_API("GET", "/health")
+    except FileNotFoundError:
+        return
+    raise SystemExit("FAIL a real Hermes call got as far as the network or the key")
 
 
 def test_watcher_error_frees_slot(first_event, label):
@@ -152,9 +183,11 @@ def test_bad_spool_file_moved_aside():
 
 
 sandbox()
+test_the_guard_leaves_nothing_real_in_reach()
 test_watcher_error_frees_slot({"event": "run.completed"}, "api error")
 test_watcher_error_frees_slot(5, "non-dict event")
 test_poster_survives_timeout()
 test_speaker_survives_failures()
 test_bad_spool_file_moved_aside()
+check(guarded(), "the speaker guard is not in place: a command on PATH is real")
 print("ok: watcher, poster, speaker and spool recovery")

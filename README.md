@@ -21,7 +21,7 @@ Every folder is named for what it holds.
 ```
 policy/      git-policy.yaml, tiers.yaml (B3)
 docs/        approval-bridge.md, fleet-reshape.md, tailscale-policy.md,
-             feasibility-rust-audio.md, voice-loop.md, releasing.md, ...
+             feasibility-rust-audio.md, voice-loop.md, hermes-t3code.md, releasing.md, ...
 services/    programs that run as services, one folder per program, named after it
   irisd/             the voice edge daemon (stub)
   iris-api/          the phone endpoint and callbacks (stub)
@@ -40,11 +40,11 @@ training/    model training that never runs on the box's hot path
 hermes/      what runs inside Hermes or as its jobs on the box
   plugins/           Hermes plugins (sudo-approval-gate)
   config/            Hermes configuration fragments the plugins read
-  jobs/              scheduled jobs that run through Hermes (iris-mail)
-  skills/            Hermes skills (iris-mail)
+  skills/            Hermes skills (iris-background, t3-code)
 deploy/      how the programs are built, installed and run (see deploy/README.md)
   containers/        compose files and the image build files
   voice/             voice loop units and install scripts; soloist/ is the music speaker
+  hermes/            Hermes-side setup on the box (the T3 Code MCP sign-in)
   fleet/             fleet cutover record and failover script
 tests/       checks over the repo (see tests/README.md)
   hosts/             hand-run checks against real hosts (Part A)

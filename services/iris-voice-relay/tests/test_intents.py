@@ -11,11 +11,17 @@ import importlib.util
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from speaker_guard import guard_speaker
+
+guard_speaker()  # before the relay loads: no test may reach the desk speaker
 
 
 def load(name):
@@ -321,7 +327,10 @@ def sandbox():
     tmp = pathlib.Path(tempfile.mkdtemp(prefix="iris-intents-test-"))
     m.SPOOL = tmp / "spool"
     m.SPOOL.mkdir()
-    m.ARM, m.SPEAKING, m.BARGE = (m.SPOOL / n for n in (".arm", ".speaking", ".barge"))
+    m.ARM, m.SPEAKING, m.BARGE, m.MIC_SILENT, m.FOLLOW = (
+        m.SPOOL / n for n in (".arm", ".speaking", ".barge", ".mic-silent", ".follow")
+    )
+    os.environ["IRIS_BG_DIR"] = str(tmp / "background")  # never the real one
     os.environ["IRIS_TTS_SOCKET"] = str(tmp / "no-tts.sock")  # never a real synthesiser
     return tmp
 
@@ -1052,22 +1061,85 @@ def timer_replies():
     return replies | set(queued(r))
 
 
+PHRASES = pathlib.Path(__file__).resolve().parent.parent / "phrases"
+
+
+def phrase_lines(name):
+    """The lines of phrases/<name> by the rule make-clips.sh reads them with: a trailing
+    CR is dropped, blank and whitespace-only lines are skipped."""
+    lines = (line.rstrip("\r") for line in (PHRASES / name).read_text().splitlines())
+    return [line for line in lines if line.strip()]
+
+
+def progress_phrases():
+    """(kind, text) of every line of phrases/progress.txt, which holds kind|text."""
+    return [tuple(line.split("|", 1)) for line in phrase_lines("progress.txt")]
+
+
 def clip_phrases():
-    """The ack and working clip texts in phrases/ack.txt and phrases/working.txt."""
-    phrases = pathlib.Path(__file__).resolve().parent.parent / "phrases"
+    """The texts of the clips: phrases/ack.txt and working.txt (one phrase a line) and the
+    text part of phrases/progress.txt (kind|text)."""
     out = set()
     for name in ("ack.txt", "working.txt"):
-        lines = (
-            line.rstrip("\r") for line in (phrases / name).read_text().splitlines()
+        out |= set(phrase_lines(name))
+    return out | {text for _, text in progress_phrases()}
+
+
+def spoken_notices():
+    """Fixed sentences the relay says that no clip file holds. (The mic notices are only
+    posted to the room, never spoken, so they are not here.)"""
+    return {m.NOT_CAUGHT}
+
+
+def test_progress_phrases_are_well_formed_and_match_the_kinds():
+    lines = phrase_lines("progress.txt")
+    check(lines, "phrases/progress.txt is empty")
+    kinds = []
+    for line in lines:
+        check(line.count("|") == 1, f"want exactly one | in {line!r}")
+        kind, text = line.split("|")
+        check(re.fullmatch(r"[a-z_]+", kind) is not None, f"kind {kind!r} in {line!r}")
+        check(
+            text.strip() == text and text.endswith(".") and len(text) > 1,
+            f"text {text!r} must be non-empty, trimmed and end with a full stop",
         )
-        out |= {line for line in lines if line.strip()}
-    return out
+        check(chr(0x2014) not in text, f"an em dash in {line!r}")
+        kinds.append(kind)
+    check(len(kinds) == len(set(kinds)), f"a kind appears twice: {kinds}")
+    produced = {kind for _, kind in m.PROGRESS_KINDS}
+    check(
+        set(kinds) == produced,
+        f"progress.txt and PROGRESS_KINDS differ: only in the file "
+        f"{sorted(set(kinds) - produced)}, only in the relay {sorted(produced - set(kinds))}",
+    )
+    # every kind is reachable: a tool of that kind gets it from progress_kind
+    probes = {
+        "web": "web_search",
+        "mail": "gmail_search",
+        "calendar": "calendar_list",
+        "files": "read_file",
+        "music": "spotify_playback",
+        "memory": "session_search",
+        "terminal": "terminal",
+        "home": "homeassistant_call_service",
+        "schedule": "cronjob",
+    }
+    check(set(probes) == produced, f"probe table out of date: {sorted(produced)}")
+    for kind, tool in probes.items():
+        check(m.progress_kind(tool) == kind, f"{tool} is not {kind}")
 
 
 def test_iris_does_not_trigger_herself():
     clips = clip_phrases()
     check(len(clips) > 10, f"clip phrases not found in phrases/: {clips}")
-    for phrase in sorted(local_replies() | clips):
+    check(
+        {text for _, text in progress_phrases()} <= clips,
+        "the progress texts are not checked",
+    )
+    check(
+        not m.NOT_CAUGHT.lower().startswith("friday"), "NOT_CAUGHT starts with Friday"
+    )
+    for phrase in sorted(local_replies() | clips | spoken_notices()):
         for origin in m.ORIGINS:
             got = intents.match(phrase, origin)
             check(got is None, f"her own words {phrase!r} match {got}")
@@ -1114,6 +1186,7 @@ test_heard_command_rule()
 test_friday_is_a_wake_word_at_the_start()
 test_follow_runs_local_commands_but_not_bare_play()
 test_origin_comes_from_the_session_file()
+test_progress_phrases_are_well_formed_and_match_the_kinds()
 test_iris_does_not_trigger_herself()
 test_env()
 n = sum(len(v) for v in POSITIVE.values()) + len(NEGATIVE)

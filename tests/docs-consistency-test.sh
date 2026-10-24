@@ -64,6 +64,23 @@ for v in $listen_vars $relay_vars; do
   grep -qF "\`$v\`" "$voice_doc" || { echo "MISSING from $voice_doc: $v"; fail=1; }
 done
 [ -n "$listen_vars" ] && [ -n "$relay_vars" ] || { echo "voice-loop check found no environment variables to compare"; fail=1; }
+# The relay's unit lists the same variables in its comment (whole words: IRIS_FAST is not IRIS_FAST_URL).
+for v in $relay_vars; do
+  grep -qw -- "$v" deploy/voice/iris-voice-relay.service || { echo "MISSING from deploy/voice/iris-voice-relay.service: $v"; fail=1; }
+done
+# make-clips.sh plans one progress/<kind>.wav per line of progress.txt: the clip is named for the
+# kind (the relay looks for it by that name), not for the text. --dry-run renders nothing.
+clips_plan="$(IRIS_DATA_DIR=/nonexistent-iris-data bash deploy/voice/make-clips.sh --dry-run /bin/true /nonexistent 2>&1)" || { echo "deploy/voice/make-clips.sh --dry-run failed"; fail=1; }
+while IFS='|' read -r kind _; do
+  [ -n "$kind" ] || continue
+  grep -qF "/progress/$kind.wav" <<<"$clips_plan" || { echo "make-clips.sh --dry-run does not plan progress/$kind.wav"; fail=1; }
+done <services/iris-voice-relay/phrases/progress.txt
+# Every phrase file the relay owns is named by make-clips.sh --help and in the clips row of the doc.
+for phrase_file in services/iris-voice-relay/phrases/*.txt; do
+  name="$(basename "$phrase_file")"
+  bash deploy/voice/make-clips.sh --help | grep -qF -- "$name" || { echo "MISSING from deploy/voice/make-clips.sh --help: $name"; fail=1; }
+  grep -qF -- "phrases/$name" "$voice_doc" || { echo "MISSING from $voice_doc: phrases/$name"; fail=1; }
+done
 grep -qF '.hermes/docs/voice-loop.md' "$voice_doc" || { echo "MISSING runbook path .hermes/docs/voice-loop.md in $voice_doc"; fail=1; }
 install_home="$(mktemp -d)"
 install_plan="$(HOME="$install_home" bash deploy/voice/install.sh --dry-run 2>&1)" || { echo "deploy/voice/install.sh --dry-run failed"; fail=1; }
@@ -76,6 +93,16 @@ printf '%s\n' "$install_plan" | awk -v target="$runbook_target" '
   /^\+ mv / { moved[$(NF - 1)] = $NF }
   END { exit !(dest != "" && (dest == target || moved[dest] == target)) }
 ' || { echo "deploy/voice/install.sh does not install docs/voice-loop.md to ~/.hermes/docs/voice-loop.md"; fail=1; }
+# The Hermes skills: every file in every folder under hermes/skills/ except the tests is
+# installed to ~/.hermes/skills/<skill>/ (a skill or a file added later is covered by the glob).
+for f in hermes/skills/*/*; do
+  skill="${f#hermes/skills/}"
+  skill="${skill%%/*}"
+  name="${f##*/}"
+  case "$name" in test_*.py | __pycache__) continue ;; esac
+  printf '%s\n' "$install_plan" | grep -qF " $f $install_home/.hermes/skills/$skill/$name" \
+    || { echo "deploy/voice/install.sh does not install $f to ~/.hermes/skills/$skill/$name"; fail=1; }
+done
 
 # Wake detection: the spotter download, the data files the unit reads and the defaults the
 # runbook repeats are the ones in install.sh, the unit and lib.rs.

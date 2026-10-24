@@ -2,9 +2,10 @@
 # Install the Iris voice loop on the box from this checkout.
 #
 # Builds iris-listen and iris-tts, then copies the binaries, the relay, the keywords, hotwords
-# and BPE vocabulary files, the Soloist helpers, the systemd user units and Iris's runbook (docs/voice-loop.md) into
-# place and reloads systemd. It never starts or restarts a service unless --restart is given,
-# and never enables one. See docs/voice-loop.md for the full setup.
+# and BPE vocabulary files, the Soloist helpers, the systemd user units, the Hermes skills
+# (iris-background, t3-code) and Iris's runbook (docs/voice-loop.md) into place and reloads
+# systemd. It never starts or restarts a service unless --restart is given, and never enables
+# one. See docs/voice-loop.md for the full setup.
 set -euo pipefail
 
 usage() {
@@ -20,17 +21,24 @@ Installs, for the current user:
   ~/.local/bin/iris-tts                (cargo build --release -p iris-tts, the Kokoro speech server)
   ~/.local/bin/iris-voice-relay        (services/iris-voice-relay/iris_voice_relay.py)
   ~/.local/bin/iris_intents.py         (services/iris-voice-relay/iris_intents.py, the relay loads it from beside itself)
+  ~/.local/bin/iris_weather.py         (services/iris-voice-relay/iris_weather.py, the weather for the relay and the brief)
+  ~/.local/bin/iris-morning            (services/iris-voice-relay/iris_morning.py, the weekday morning brief)
   ~/.local/share/iris/keywords-iris.txt  (the data dir and voice-samples/ are created 0700)
   ~/.local/share/iris/hotwords-iris.txt  (hotword for Parakeet, services/iris-listen/data/hotwords-iris.txt)
   ~/.local/share/iris/parakeet-tdt-0.6b-v3.bpe.vocab  (BPE vocabulary the hotwords are encoded with)
   ~/.config/systemd/user/iris-tts.service
   ~/.config/systemd/user/iris-listen.service
   ~/.config/systemd/user/iris-voice-relay.service
+  ~/.config/systemd/user/iris-morning.service, iris-morning.timer  (installed, never enabled here)
   ~/.local/bin/soloist-set-key         (deploy/voice/soloist/soloist-set-key.sh)
   ~/.local/bin/soloist-update          (deploy/voice/soloist/soloist-update.sh)
   ~/.config/systemd/user/soloist.service, soloist-update.service, soloist-update.timer
                                        (installed, never enabled here)
   ~/.hermes/docs/voice-loop.md         (docs/voice-loop.md, Iris's runbook)
+  ~/.hermes/skills/iris-background/    (hermes/skills/iris-background/: bg_task.py, SKILL.md, NOTICE;
+                                       the Hermes skill for background helpers)
+  ~/.hermes/skills/t3-code/            (hermes/skills/t3-code/SKILL.md; the Hermes skill that sends
+                                       coding work to T3 Code, see docs/hermes-t3code.md)
 USAGE
 }
 
@@ -58,6 +66,8 @@ bin_dir="$HOME/.local/bin"
 data_dir="$HOME/.local/share/iris"
 unit_dir="$HOME/.config/systemd/user"
 docs_dir="$HOME/.hermes/docs"
+skill_dir="$HOME/.hermes/skills/iris-background"
+t3_skill_dir="$HOME/.hermes/skills/t3-code"
 target_dir="${CARGO_TARGET_DIR:-$root/target}"
 
 # Print the command in --dry-run, run it otherwise.
@@ -122,6 +132,8 @@ run install -m 0755 "$target_dir/release/iris-listen" "$bin_dir/iris-listen"
 run install -m 0755 "$target_dir/release/iris-tts" "$bin_dir/iris-tts"
 run install -m 0755 services/iris-voice-relay/iris_voice_relay.py "$bin_dir/iris-voice-relay"
 run install -m 0644 services/iris-voice-relay/iris_intents.py "$bin_dir/iris_intents.py"
+run install -m 0644 services/iris-voice-relay/iris_weather.py "$bin_dir/iris_weather.py"
+run install -m 0755 services/iris-voice-relay/iris_morning.py "$bin_dir/iris-morning"
 run install -m 0755 services/iris-voice-relay/iris_spotify_search.py "$bin_dir/iris_spotify_search.py"
 run install -m 0644 services/iris-listen/data/keywords-iris.txt "$data_dir/keywords-iris.txt"
 run install -m 0644 services/iris-listen/data/hotwords-iris.txt "$data_dir/hotwords-iris.txt"
@@ -129,7 +141,9 @@ run install -m 0644 services/iris-listen/data/parakeet-tdt-0.6b-v3.bpe.vocab "$d
 run install -m 0644 deploy/voice/iris-tts.service "$unit_dir/iris-tts.service"
 run install -m 0644 deploy/voice/iris-listen.service "$unit_dir/iris-listen.service"
 run install -m 0644 deploy/voice/iris-voice-relay.service "$unit_dir/iris-voice-relay.service"
-# Music: the Spotify Soloist speaker, its key helper and weekly updater. Installed, never
+run install -m 0644 deploy/voice/iris-morning.service "$unit_dir/iris-morning.service"
+run install -m 0644 deploy/voice/iris-morning.timer "$unit_dir/iris-morning.timer"
+# Music: the Spotify Soloist speaker, its key helper and daily updater (the restart waits while a track plays). Installed, never
 # enabled here; the speaker needs its API key and a one-time pairing first.
 run install -m 0755 deploy/voice/soloist/soloist-set-key.sh "$bin_dir/soloist-set-key"
 run install -m 0755 deploy/voice/soloist/soloist-update.sh "$bin_dir/soloist-update"
@@ -141,6 +155,16 @@ run install -m 0644 deploy/voice/soloist/soloist-update.timer "$unit_dir/soloist
 run install -d "$docs_dir"
 run install -m 0644 docs/voice-loop.md "$docs_dir/.voice-loop.md.tmp"
 run mv -f "$docs_dir/.voice-loop.md.tmp" "$docs_dir/voice-loop.md"
+# The background-helper skill: Hermes reads SKILL.md, and the model runs bg_task.py from this
+# directory. NOTICE carries the licence of the code bg_task.py is adapted from.
+run install -d "$skill_dir"
+run install -m 0755 hermes/skills/iris-background/bg_task.py "$skill_dir/bg_task.py"
+run install -m 0644 hermes/skills/iris-background/SKILL.md "$skill_dir/SKILL.md"
+run install -m 0644 hermes/skills/iris-background/NOTICE "$skill_dir/NOTICE"
+# The T3 Code skill: when and how Hermes starts and follows coding work in T3 Code
+# (docs/hermes-t3code.md explains the connection it uses).
+run install -d "$t3_skill_dir"
+run install -m 0644 hermes/skills/t3-code/SKILL.md "$t3_skill_dir/SKILL.md"
 # A power cut once truncated a freshly copied file: flush before anything starts using them.
 run sync
 run systemctl --user daemon-reload
@@ -172,7 +196,8 @@ Next steps (the same order as docs/voice-loop.md):
      docs/voice-loop.md for what to read in the journal and when to switch to enforce.
      iris-tts keeps the Kokoro model loaded (Environment=IRIS_TTS_MODEL in
      iris-tts.service); override with: systemctl --user edit iris-tts
-  2. Acknowledgement and "on it" clips in $data_dir/ack and $data_dir/working:
+  2. Acknowledgement, "on it" and per-tool clips in $data_dir/ack, $data_dir/working and
+     $data_dir/progress:
        deploy/voice/make-clips.sh <tts-bin> <kokoro-model-dir>
   3. The Matrix room id in $data_dir/voice-notes-room (one line, the room id):
        deploy/voice/create-voice-notes-room.py --apply
@@ -190,6 +215,12 @@ Music (once; see "Music" in docs/voice-loop.md):
        hermes plugins install spotify --enable
        hermes tools enable spotify --platform api_server   (and matrix, cli)
        hermes spotify login --client-id <id>               (id of your Spotify developer app)
+
+Morning brief (weekdays at 09:00; see "Morning brief" in docs/voice-loop.md):
+       install -d -m 0700 ~/.config/iris && cp deploy/voice/iris.env.example ~/.config/iris/env
+       (put your place in it; the relay reads the same file for its weather report)
+       systemctl --user enable --now iris-morning.timer
+       iris-morning --dry-run       (prints today's brief)
 
 Upgrading later: run this script again with --restart. It restarts the three services
 once; never restart iris-listen twice in a row.

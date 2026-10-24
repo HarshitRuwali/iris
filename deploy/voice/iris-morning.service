@@ -1,0 +1,8 @@
+[Unit]
+Description=Iris morning brief (the date, the weather, the calendar line; the relay speaks and posts it)
+After=iris-voice-relay.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=-%h/.config/iris/env
+ExecStart=/usr/bin/python3 -u %h/.local/bin/iris-morning

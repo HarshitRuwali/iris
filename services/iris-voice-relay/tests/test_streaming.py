@@ -23,9 +23,16 @@ import re
 import select
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from speaker_guard import guard_speaker
+
+guard_speaker()  # before the relay loads: no test may reach the desk speaker
+
 
 spec = importlib.util.spec_from_file_location(
     "iris_voice_relay",
@@ -56,7 +63,10 @@ def sandbox():
     for sub in ("spool", "notes"):
         (TMP / sub).mkdir()
     m.SPOOL, m.NOTES = TMP / "spool", TMP / "notes"
-    m.ARM, m.SPEAKING, m.BARGE = (m.SPOOL / n for n in (".arm", ".speaking", ".barge"))
+    m.ARM, m.SPEAKING, m.BARGE, m.MIC_SILENT, m.FOLLOW = (
+        m.SPOOL / n for n in (".arm", ".speaking", ".barge", ".mic-silent", ".follow")
+    )
+    os.environ["IRIS_BG_DIR"] = str(TMP / "background")  # never the real one
     os.environ["SOLOIST_DEVICE_ID_FILE"] = str(TMP / "device_id")
     os.environ["IRIS_TTS_SOCKET"] = NO_SOCKET
 
@@ -230,10 +240,11 @@ def files():
     return wav, note
 
 
-def start(r, rid, text="what is the weather", age=0.0, test=False):
-    """Register a request that came `age` seconds ago; returns its real watcher."""
+def start(r, rid, text="what is the weather", age=0.0, test=False, bare=False):
+    """Register a request that came `age` seconds ago (`bare`: it followed an acknowledged
+    bare wake phrase); returns its real watcher."""
     wav, note = files()
-    req = m.Utterance(text, "wake", wav, note, time.time() - age)
+    req = m.Utterance(text, "wake", wav, note, time.time() - age, bare)
     seq = 0 if test else r.register_run(rid, "s" + rid, req, True)
     return m.RunWatcher(r, rid, "s" + rid, test, seq), wav
 
@@ -249,7 +260,7 @@ def tool(w):
 
 def done(r, w, reply):
     """The run ended with `reply`: what the watcher does after run.completed."""
-    r.finish_run(w.rid, w.session, reply, w.test, w.seq, w.stream)
+    r.finish_run(w.rid, w.session, reply, w.test, w.seq, w.stream, spoke=w.said_working)
 
 
 def queued(r):
@@ -814,6 +825,393 @@ def test_the_working_clip_comes_at_three_and_a_half_seconds():
     check(3 in clips, "a busy event stream hid the working clip")
 
 
+def tool_event(w, tool, preview="", **extra):
+    """Hermes's tool.started event as the /v1/runs event stream sends it
+    (api_server_runs.py, _FIXED_EVENT_FIELDS): "tool" is the tool's name, with a "preview"
+    and the "tool_call_id"; there is no tool_name and no args."""
+    w.handle(
+        {
+            "event": "tool.started",
+            "run_id": w.rid,
+            "tool": tool,
+            "preview": preview,
+            "tool_call_id": "call_9f3a",
+            **extra,
+        }
+    )
+
+
+class ProgressClips:
+    """While in use: DATA is a temporary directory holding progress/<kind>.wav for each
+    kind given, and a relay's play_progress and play_working only record that they ran."""
+
+    def __init__(self, *kinds):
+        self.kinds = kinds
+        self.progress, self.working = [], []
+
+    def __enter__(self):
+        self.saved = m.DATA
+        m.DATA = pathlib.Path(tempfile.mkdtemp(prefix="iris-progress-test-"))
+        (m.DATA / "progress").mkdir()
+        for kind in self.kinds:
+            (m.DATA / "progress" / f"{kind}.wav").write_bytes(b"RIFF")
+        return self
+
+    def __exit__(self, *exc):
+        m.DATA = self.saved
+
+    def relay(self):
+        r = new_relay()
+        r.voice.play_progress = self.progress.append
+        r.voice.play_working = lambda: self.working.append(1)
+        return r
+
+
+def test_progress_kind_of_a_tool_call():
+    want = {
+        ("web_search", ""): "web",
+        ("web_extract", "https://example.org"): "web",
+        ("mcp_perplexity_ask", ""): "web",
+        ("search", "latest news about Pune"): "web",
+        ("gmail_search", "unread"): "mail",
+        ("send_email", ""): "mail",
+        ("calendar_list", ""): "calendar",
+        ("search", "next event"): "calendar",
+        ("cronjob", "create"): "schedule",
+        ("remind", ""): "schedule",
+        ("spotify_playback", "play"): "music",
+        ("set_volume", ""): "music",
+        ("read_file", "/etc/hosts"): "files",
+        ("patch", ""): "files",
+        ("memory", "read"): "memory",
+        ("session_search", ""): "memory",
+        ("homeassistant_call_service", ""): "home",
+        ("hass", "turn on the light"): "home",
+        ("terminal", "uptime"): "terminal",
+        ("execute_code", ""): "terminal",
+        ("WEB_SEARCH", ""): "web",  # case does not matter
+        (
+            "terminal",
+            "himalaya list inbox",
+        ): "mail",  # the preview counts, first match wins
+        ("send_mail_file", ""): "mail",  # mail comes before files in the table
+    }
+    for (name, preview), kind in want.items():
+        check(m.progress_kind(name, preview) == kind, f"{name} {preview}: {kind}")
+    # a tool that only looks another tool up has no kind yet, whatever the preview says
+    for name in ("tool_search", "tool_describe", "skill_view", "Tool_Search"):
+        check(m.progress_kind(name, "gmail inbox") is None, f"{name} got a kind")
+    # unknown, or not a string: no kind, and no crash
+    for name, preview in (
+        ("frobnicate", ""),
+        ("", ""),
+        (None, None),
+        (5, "web"),
+        ({}, []),
+    ):
+        check(m.progress_kind(name, preview) is None, f"{name!r}: {preview!r}")
+    check(m.progress_kind("web_search", None) == "web", "a missing preview")
+    check(
+        m.progress_kind("web_search", {"q": 1}) == "web", "a preview that is no string"
+    )
+    check(m.progress_kind("web_search") == "web", "no preview argument")
+
+
+def test_the_first_known_tool_plays_its_kind_clip_and_the_generic_one_stays_quiet():
+    with ProgressClips("mail", "web") as clips:
+        r = clips.relay()
+        w, _ = start(r, "r1")
+        del LOGS[:]
+        tool_event(w, "tool_search", "gmail")  # no kind yet: wait for the real tool
+        tool_event(w, "frobnicate")  # not a known kind either
+        time.sleep(0.1)
+        check(clips.progress == [] and not w.said_working, f"{clips.progress}")
+        tool_event(w, "gmail_search", "unread from Barker")
+        check(wait_for(lambda: clips.progress == ["mail"]), f"{clips.progress}")
+        check(w.said_working, "the generic clip was not marked as said")
+        tool_event(w, "web_search", "weather")  # once per run
+        time.sleep(0.2)
+        check(
+            clips.progress == ["mail"], f"a second clip for the run: {clips.progress}"
+        )
+        w.started = time.time() - 4
+        w.idle()
+        time.sleep(0.2)
+        check(clips.working == [], "the generic clip played after the kind clip")
+        logged = [x for x in LOGS if x.startswith("progress")]
+        check(logged == ["progress mail"], f"{logged}")
+        check(
+            not any("Barker" in x or "call_9f3a" in x for x in LOGS),
+            f"the preview or the call id were logged: {LOGS}",
+        )
+
+
+def test_the_tool_started_event_exactly_as_the_run_stream_sends_it_plays_the_clip():
+    """The live path: an SSE line from /v1/runs/<id>/events -> parse_sse -> the watcher. The
+    line is the shape api_server_runs.py builds for tool.started (tool, preview,
+    tool_call_id, with the event's run_id, timestamp and seq); it has no tool_name."""
+    line = (
+        b'data: {"event": "tool.started", "run_id": "r1", "timestamp": 1760000000.25, '
+        b'"seq": 4, "tool": "gmail_search", "preview": "unread from Barker", '
+        b'"tool_call_id": "call_9f3a"}\n'
+    )
+    event = m.parse_sse(line)
+    check(event is not m.NO_EVENT and "tool_name" not in event, f"{event}")
+    with ProgressClips("mail") as clips:
+        r = clips.relay()
+        w, _ = start(r, "r1")
+        w.handle(event)
+        check(wait_for(lambda: clips.progress == ["mail"]), f"{clips.progress}")
+        check(w.said_working, "the generic clip was not marked as said")
+        # the same call under the other field name still counts (an older or other server)
+        r = clips.relay()
+        w, _ = start(r, "r1")
+        w.handle({"event": "tool.started", "run_id": "r1", "tool_name": "gmail_search"})
+        check(wait_for(lambda: clips.progress == ["mail", "mail"]), f"{clips.progress}")
+        # neither field: no kind, no crash
+        r = clips.relay()
+        w, _ = start(r, "r1")
+        w.handle({"event": "tool.started", "run_id": "r1"})
+        w.handle({"event": "tool.started", "run_id": "r1", "tool": None, "preview": 5})
+        time.sleep(0.1)
+        check(
+            clips.progress == ["mail", "mail"] and not w.said_working,
+            f"{clips.progress}",
+        )
+
+
+def test_no_kind_clip_once_the_reply_has_started_or_without_a_clip():
+    with ProgressClips("mail") as clips:
+        # a reply is already being spoken: no clip over her
+        r = clips.relay()
+        w, _ = start(r, "r1")
+        delta(w, "Here is the first sentence. ")
+        check(w.stream.handed == 1, "the first sentence was not handed over")
+        tool_event(w, "gmail_search")
+        time.sleep(0.2)
+        check(clips.progress == [] and not w.said_working, f"{clips.progress}")
+        # the generic clip already played for this run
+        r = clips.relay()
+        w, _ = start(r, "r1")
+        w.started = time.time() - 4
+        w.idle()
+        time.sleep(0.2)
+        check(clips.working == [1], f"{clips.working}")
+        tool_event(w, "gmail_search")
+        time.sleep(0.2)
+        check(clips.progress == [], "a kind clip after the generic one")
+        # the text before the tool is spoken first (it is a boundary): then no clip either
+        r = clips.relay()
+        w, _ = start(r, "r1")
+        delta(w, "Let me check your mail for you.")
+        tool_event(w, "gmail_search")
+        time.sleep(0.2)
+        check(queued(r) == ["Let me check your mail for you."], f"{queued(r)}")
+        check(clips.progress == [], "a clip over a sentence that was just handed over")
+        # a kind with no rendered clip plays nothing, and the generic clip stays the fallback
+        r = clips.relay()
+        w, _ = start(r, "r1")
+        del LOGS[:]
+        tool_event(w, "homeassistant_call_service")
+        time.sleep(0.2)
+        check(clips.progress == [] and not w.said_working, f"{clips.progress}")
+        check(not any(x.startswith("progress") for x in LOGS), f"{LOGS}")
+        w.started = time.time() - 4
+        w.idle()
+        time.sleep(0.2)
+        check(
+            clips.working == [1, 1], f"the fallback clip did not play: {clips.working}"
+        )
+        # a test run has no stream and plays nothing
+        r = clips.relay()
+        w, _ = start(r, "r1", test=True)
+        tool_event(w, "gmail_search")
+        time.sleep(0.2)
+        check(clips.progress == [], "a test run played a clip")
+
+
+class PlayedClips:
+    """While in use: play_clip only records the file it was asked to play."""
+
+    def __enter__(self):
+        self.saved, self.played = m.play_clip, []
+        m.play_clip = self.played.append
+        return self.played
+
+    def __exit__(self, *exc):
+        m.play_clip = self.saved
+
+
+def test_the_progress_clip_is_played_from_the_progress_directory():
+    with ProgressClips("mail"), PlayedClips() as played:
+        v = m.Voice(list)
+        check(
+            v.progress_clip("mail") == m.DATA / "progress" / "mail.wav"
+            and v.progress_clip("web") is None
+            and v.progress_clip("../mail") is None
+            and v.progress_clip("Mail") is None,
+            "progress_clip",
+        )
+        (m.DATA / "secret.wav").write_bytes(b"RIFF")  # outside progress/
+        check(v.progress_clip("../secret") is None, "a path was taken for a kind")
+        v.play_progress("web")  # no clip: nothing plays
+        check(played == [], f"{played}")
+        v.play_progress("mail")
+        check(played == [m.DATA / "progress" / "mail.wav"], f"{played}")
+        v._speech.acquire()  # she is talking: the clip is skipped, not queued
+        try:
+            v.play_progress("mail")
+        finally:
+            v._speech.release()
+        check(len(played) == 1, f"a clip over her speech: {played}")
+        v.play_progress("mail")
+        check(len(played) == 2 and not v._speech.locked(), "the lock was kept")
+
+
+BARE_TEXT = "All the songs for me."  # what Parakeet made of "Stop the songs for me"
+
+
+def test_a_bare_wake_that_hermes_ignores_is_answered_not_dropped():
+    check(m.NOT_CAUGHT == "Sorry, I didn't catch that.", f"{m.NOT_CAUGHT}")
+    check(not m.NOT_CAUGHT.lower().startswith("friday"), "starts with Friday")
+    # [IGNORE] for a request that followed a bare wake: she says so once, the room gets it
+    for pieces in ([], ["[IGN", "ORE]"], ["[IGNORE]"]):
+        r = new_relay()
+        w, wav = start(r, "r1", BARE_TEXT, bare=True)
+        del LOGS[:]
+        for piece in pieces:
+            delta(w, piece)
+            check(queued(r) == [], f"{pieces}: spoke a piece of [IGNORE]: {queued(r)}")
+        done(r, w, "[IGNORE]")
+        check(queued(r) == [m.NOT_CAUGHT], f"{pieces}: {queued(r)}")
+        check(r.voice._q[0][0] == w.seq, f"seq {r.voice._q[0][0]} is not the run's")
+        check(
+            posts(r)
+            == [(f"You: {BARE_TEXT}", str(wav)), (f"Iris: {m.NOT_CAUGHT}", None)],
+            f"{pieces}: the room did not get his words and her line",
+        )
+        check(wav.exists(), f"{pieces}: the posted recording was deleted")
+        check(r.history == [] and r.runs == {} and r.questions == [], f"{pieces}: kept")
+        check(
+            "ignored after a bare wake: said not caught" in LOGS
+            and "ignored as background audio" not in LOGS,
+            f"{LOGS}",
+        )
+        check(not any(BARE_TEXT in x for x in LOGS), f"his words were logged: {LOGS}")
+        check(say_all(r) == [m.NOT_CAUGHT], "she did not say it once")
+
+
+def test_a_request_she_said_she_was_on_is_answered_when_hermes_ignores_it():
+    # "What is the six seven between one and": the "on it" clip played at WORKING_AFTER_S,
+    # then Hermes answered [IGNORE]; silence after "Checking now." left him waiting
+    text = "What is the six seven between one and"
+    r = new_relay()
+    w, wav = start(r, "r1", text)
+    played = []
+    r.voice.play_working = lambda: played.append("working")
+    w.started -= m.WORKING_AFTER_S + 1
+    w.idle()  # the timer plays the clip in a thread and marks it said
+    check(wait_for(lambda: played == ["working"]), f"{played}")
+    check(w.said_working, "the clip was not marked as said")
+    del LOGS[:]
+    done(r, w, "[IGNORE]")
+    check(queued(r) == [m.NOT_CAUGHT], f"{queued(r)}")
+    check(r.voice._q[0][0] == w.seq, f"seq {r.voice._q[0][0]} is not the run's")
+    check(
+        posts(r) == [(f"You: {text}", str(wav)), (f"Iris: {m.NOT_CAUGHT}", None)],
+        f"the room did not get his words and her line: {posts(r)}",
+    )
+    check(wav.exists(), "the posted recording was deleted")
+    check(r.history == [] and r.runs == {} and r.questions == [], "kept")
+    check(
+        "ignored after a clip: said not caught" in LOGS
+        and "ignored as background audio" not in LOGS,
+        f"{LOGS}",
+    )
+    check(not any(text in x for x in LOGS), f"his words were logged: {LOGS}")
+    check(say_all(r) == [m.NOT_CAUGHT], "she did not say it once")
+
+
+def test_a_progress_clip_counts_as_having_spoken_when_hermes_ignores_the_run():
+    with ProgressClips("mail") as clips:
+        r = clips.relay()
+        w, _ = start(r, "r1", "the six seven between one and")
+        tool_event(w, "gmail_search", "unread")
+        check(wait_for(lambda: clips.progress == ["mail"]), f"{clips.progress}")
+        del LOGS[:]
+        done(r, w, "[IGNORE]")
+        check(queued(r) == [m.NOT_CAUGHT], f"{queued(r)}")
+        check([x[0] for x in posts(r)][-1] == f"Iris: {m.NOT_CAUGHT}", f"{posts(r)}")
+        check("ignored after a clip: said not caught" in LOGS, f"{LOGS}")
+        # too late to matter: posted, not spoken, like after a bare wake
+        r = clips.relay()
+        w, _ = start(r, "r2", "the six seven", age=m.LATE_SPEAK_S + 1)
+        w.said_working = True
+        del LOGS[:]
+        done(r, w, "[IGNORE]")
+        check(queued(r) == [], f"a late 'not caught' was spoken: {queued(r)}")
+        check("ignored after a clip: too late to say so" in LOGS, f"{LOGS}")
+
+
+def test_an_ignored_request_she_said_nothing_for_stays_silent():
+    # the same reply for a request with no bare wake and no clip: as before, silence
+    r = new_relay()
+    w, wav = start(r, "r1", BARE_TEXT)
+    del LOGS[:]
+    done(r, w, "[IGNORE]")
+    check(
+        queued(r) == [] and posts(r) == [], "an ordinary ignored request was answered"
+    )
+    check(not wav.exists(), "an ordinary ignored request kept its recording")
+    check("ignored as background audio" in LOGS, f"{LOGS}")
+    # a bare request answered normally is spoken and posted as always
+    r = new_relay()
+    w, _ = start(r, "r1", BARE_TEXT, bare=True)
+    done(r, w, "Okay, I stopped the music.")
+    check(queued(r) == ["Okay, I stopped the music."], f"{queued(r)}")
+    got = [x[0] for x in posts(r)]
+    check(got == [f"You: {BARE_TEXT}", "Iris: Okay, I stopped the music."], f"{got}")
+    check(len(r.history) == 1, "a normal reply was not remembered")
+    # a test run stays silent, bare or not
+    r = new_relay()
+    w, _ = start(r, "r1", BARE_TEXT, test=True, bare=True)
+    done(r, w, "[IGNORE]")
+    check(queued(r) == [] and posts(r) == [], f"a test run spoke: {queued(r)}")
+    r = new_relay()  # even when its run was registered like a real one's
+    req = m.Utterance(BARE_TEXT, "wake", None, None, time.time(), True)
+    seq = r.register_run("r1", "s1", req, True)
+    r.finish_run("r1", "s1", "[IGNORE]", True, seq)
+    check(
+        queued(r) == [] and posts(r) == [], f"a registered test run spoke: {queued(r)}"
+    )
+    # an answer to her own question is no fresh request
+    r = new_relay()
+    req = m.Utterance("Yes.", "wake", None, None, time.time(), True)
+    seq = r.register_run("r1", "s1", req, False)
+    w = m.RunWatcher(r, "r1", "s1", False, seq)
+    done(r, w, "[IGNORE]")
+    check(queued(r) == [] and posts(r) == [], "an answer to her question was answered")
+
+
+def test_a_late_or_queued_not_caught_waits_its_turn_or_is_only_posted():
+    # too late to matter: the room gets it, nobody is spoken to
+    r = new_relay()
+    w, _ = start(r, "r1", BARE_TEXT, age=m.LATE_SPEAK_S + 1, bare=True)
+    del LOGS[:]
+    done(r, w, "[IGNORE]")
+    check(queued(r) == [], f"a late 'not caught' was spoken: {queued(r)}")
+    check([x[0] for x in posts(r)][-1] == f"Iris: {m.NOT_CAUGHT}", "not posted")
+    check("ignored after a bare wake: too late to say so" in LOGS, f"{LOGS}")
+    # she is not talking over herself: it waits its turn behind an earlier request
+    r = new_relay()
+    first, _ = start(r, "r1", "first")
+    second, _ = start(r, "r2", BARE_TEXT, bare=True)
+    done(r, second, "[IGNORE]")
+    check(r.voice._next_item() is None, "'not caught' was spoken ahead of request 1")
+    delta(first, "The first request answers. ")
+    check(r.voice._next_item()[1] == "The first request answers.", "order")
+
+
 def test_history_only_grows_at_its_end_until_it_is_cut_back():
     r = new_relay()
     seen = []
@@ -1017,6 +1415,81 @@ def test_talking_over_a_reply_stops_the_rest_of_it():
     )
 
 
+def test_a_spoken_reply_opens_the_follow_window():
+    """Once the last piece of a reply has been spoken the relay touches .follow, so
+    iris-listen takes his follow-up without the wake word; not before the end."""
+    # streamed in pieces and spoken before the run ends: the file appears when it ends
+    r = new_relay()
+    m.FOLLOW.unlink(missing_ok=True)
+    w, _ = start(r, "r1")
+    delta(w, "One sentence here. Another one here. ")
+    check(len(queued(r)) == 2, f"pieces handed over: {queued(r)}")
+    say_all(r)
+    check(not m.FOLLOW.exists(), "the follow window opened before the reply ended")
+    done(r, w, "One sentence here. Another one here.")
+    check(
+        m.FOLLOW.exists(), "a reply spoken before its run ended did not open the window"
+    )
+    # the run ends first and the rest is spoken later: the file appears after that
+    r = new_relay()
+    m.FOLLOW.unlink(missing_ok=True)
+    w, _ = start(r, "r1")
+    delta(w, "One sentence here. ")
+    say_all(r)
+    done(r, w, "One sentence here. And the end of it.")
+    check(not m.FOLLOW.exists(), "opened before the last piece was spoken")
+    say_all(r)
+    check(
+        m.FOLLOW.exists(),
+        "a reply whose end came after the run did not open the window",
+    )
+    # the not-caught line after a bare wake opens it: he can just say it again
+    r = new_relay()
+    m.FOLLOW.unlink(missing_ok=True)
+    w, _ = start(r, "r1", bare=True)
+    done(r, w, "[IGNORE]")
+    check(queued(r) == [m.NOT_CAUGHT], f"queued: {queued(r)}")
+    say_all(r)
+    check(m.FOLLOW.exists(), "the not-caught line did not open the window")
+
+
+def test_no_follow_window_after_a_cut_late_or_asking_reply_or_a_timer():
+    """A reply he cut, one that said nothing, one that asks a question (that arms instead)
+    and speech that is no reply to him (a timer) leave the follow window closed."""
+    # not for a reply he cut
+    r = new_relay()
+    m.FOLLOW.unlink(missing_ok=True)
+    w, _ = start(r, "r1")
+    delta(w, "One sentence here. ")
+    w.stream.barged()
+    done(r, w, "One sentence here. Another one.")
+    say_all(r)
+    check(not m.FOLLOW.exists(), "a cut reply opened the window")
+    # not for a reply that said nothing (too late: posted only)
+    r = new_relay()
+    m.FOLLOW.unlink(missing_ok=True)
+    w, _ = start(r, "r1", age=m.LATE_SPEAK_S + 1)
+    done(r, w, "Too late to say.")
+    check(queued(r) == [], f"a late reply was queued: {queued(r)}")
+    say_all(r)
+    check(not m.FOLLOW.exists(), "a reply that was only posted opened the window")
+    # not for a reply that asks: the answer window (.arm) is the relay's own
+    r = new_relay()
+    m.FOLLOW.unlink(missing_ok=True)
+    m.ARM.unlink(missing_ok=True)
+    w, _ = start(r, "r1")
+    done(r, w, "I will restart it now. Yes or no?")
+    say_all(r)
+    check(m.ARM.exists(), "the question did not arm")
+    check(not m.FOLLOW.exists(), "a question opened the follow window")
+    # not for speech that is no reply to him
+    r = new_relay()
+    m.FOLLOW.unlink(missing_ok=True)
+    r.voice.say("Reminder: the tea.")
+    say_all(r)
+    check(not m.FOLLOW.exists(), "a timer opened the window")
+
+
 def test_latency_lines():
     del LOGS[:]
     r = new_relay()
@@ -1096,9 +1569,10 @@ def test_the_music_recipe_in_the_instructions():
     )
     check("{device_id}" not in text and "{device}" not in text, "a placeholder is left")
     check(
-        "tool_call" in text and "never search for tools" in text,
+        "tool_call" in text and "never search for tools or describe them" in text,
         "the direct path is missing",
     )
+    check("exactly these two tool_call calls" in text, "the two calls are not named")
     id_file.unlink()
     text = m.instructions()
     check(
@@ -1111,7 +1585,14 @@ def test_the_music_recipe_in_the_instructions():
 
 def test_module_docstring_documents_the_socket():
     doc = m.__doc__
-    for word in ("IRIS_TTS_SOCKET", "IRIS_TTS_BIN", "iris-tts.sock", "RUN_DEADLINE_S"):
+    for word in (
+        "IRIS_TTS_SOCKET",
+        "IRIS_TTS_BIN",
+        "iris-tts.sock",
+        "RUN_DEADLINE_S",
+        "FAST_KEEPALIVE_S",
+        "IRIS_BG_DIR",
+    ):
         check(word in doc, f"the docstring lost {word}")
     check(chr(0x2014) not in doc, "an em dash in the docstring")
 
@@ -1133,6 +1614,16 @@ test_a_second_question_waits_and_loses_its_tail()
 test_test_runs_are_silent()
 test_the_deadline_notice_is_said_once_and_a_late_reply_is_posted()
 test_the_working_clip_comes_at_three_and_a_half_seconds()
+test_progress_kind_of_a_tool_call()
+test_the_first_known_tool_plays_its_kind_clip_and_the_generic_one_stays_quiet()
+test_the_tool_started_event_exactly_as_the_run_stream_sends_it_plays_the_clip()
+test_no_kind_clip_once_the_reply_has_started_or_without_a_clip()
+test_the_progress_clip_is_played_from_the_progress_directory()
+test_a_bare_wake_that_hermes_ignores_is_answered_not_dropped()
+test_a_request_she_said_she_was_on_is_answered_when_hermes_ignores_it()
+test_a_progress_clip_counts_as_having_spoken_when_hermes_ignores_the_run()
+test_an_ignored_request_she_said_nothing_for_stays_silent()
+test_a_late_or_queued_not_caught_waits_its_turn_or_is_only_posted()
 test_history_only_grows_at_its_end_until_it_is_cut_back()
 test_the_resident_synthesiser_is_used_when_it_is_there()
 test_the_binary_is_spawned_when_the_socket_is_missing()
@@ -1140,6 +1631,8 @@ test_the_binary_is_spawned_when_the_socket_fails()
 test_default_paths()
 test_the_next_sentence_is_made_while_the_last_one_plays()
 test_talking_over_a_reply_stops_the_rest_of_it()
+test_a_spoken_reply_opens_the_follow_window()
+test_no_follow_window_after_a_cut_late_or_asking_reply_or_a_timer()
 test_latency_lines()
 test_the_music_recipe_in_the_instructions()
 test_ignore_after_a_reason_is_still_ignored()

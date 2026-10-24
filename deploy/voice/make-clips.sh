@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Regenerate the spoken clips Iris plays: short acknowledgements after a bare wake
-# phrase (ack/) and "on it" clips while Hermes works (working/).
+# phrase (ack/), "on it" clips while Hermes works (working/) and one clip per kind of
+# work, played when a run starts a tool of that kind (progress/).
 #
 # Each clip is rendered with the Kokoro text-to-speech binary, trimmed of leading and
 # trailing silence with ffmpeg, and written to a temporary directory next to the target.
@@ -16,9 +17,11 @@ usage: deploy/voice/make-clips.sh [--dry-run] <tts-bin> <kokoro-model-dir>
   <kokoro-model-dir>  Kokoro model directory (for example ~/Developer/feasibility/models/kokoro-multi-lang-v1_0)
   --dry-run           print the plan and every command, render nothing
 
-The phrases are the lines of services/iris-voice-relay/phrases/ack.txt and working.txt.
-Writes ack/*.wav and working/*.wav under $IRIS_DATA_DIR (default ~/.local/share/iris).
-Needs ffmpeg on PATH.
+The phrases are the lines of services/iris-voice-relay/phrases/ack.txt, working.txt and
+progress.txt. ack.txt and working.txt hold one phrase per line; progress.txt holds one
+"kind|Spoken text." line per kind of work, and its clip is named for the kind.
+Writes ack/*.wav, working/*.wav and progress/<kind>.wav under $IRIS_DATA_DIR (default
+~/.local/share/iris). Needs ffmpeg on PATH.
 USAGE
 }
 
@@ -71,6 +74,21 @@ read_phrases ack
 ack_texts=("${texts[@]}")
 read_phrases working
 working_texts=("${texts[@]}")
+# progress.txt lines are kind|text: the kind (lowercase letters and underscores) names the
+# clip, the text is spoken. Same blank-line rule as above; anything else is an error.
+read_phrases progress
+progress_kinds=()
+progress_texts=()
+for line in "${texts[@]}"; do
+  kind="${line%%|*}"
+  text="${line#*|}"
+  [[ "$kind" =~ ^[a-z_]+$ && "$line" == *"|"* && "$text" != *"|"* && "$text" =~ [^[:space:]] ]] || {
+    echo "bad line in $phrases/progress.txt (want kind|Spoken text.): $line" >&2
+    exit 1
+  }
+  progress_kinds+=("$kind")
+  progress_texts+=("$text")
+done
 trim="silenceremove=start_periods=1:start_threshold=-45dB,areverse,silenceremove=start_periods=1:start_threshold=-45dB,areverse"
 
 # Print the command in --dry-run, run it otherwise.
@@ -87,10 +105,11 @@ slug() {
   printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | tr -d "'" | tr -cs 'a-z0-9' '-' | sed 's/^-//; s/-$//'
 }
 
-# render <kind> <text> <tmp-dir>: speak the text, then trim the silence around it.
+# render <dir> <text> <tmp-dir> [name]: speak the text, then trim the silence around it.
+# The clip is <tmp-dir>/<dir>/<name>.wav; the name defaults to the slug of the text.
 render() {
   local kind="$1" text="$2" tmp="$3" out raw
-  out="$tmp/$kind/$(slug "$text").wav"
+  out="$tmp/$kind/${4:-$(slug "$text")}.wav"
   raw="$tmp/raw.wav"
   run "$tts" "$model" "$raw" 21 4 "$text" || fail "$text"
   run ffmpeg -y -loglevel error -i "$raw" -af "$trim" -c:a pcm_s16le \
@@ -133,16 +152,20 @@ else
   tmp="$data/.clips.XXXXXX"
 fi
 
-run mkdir -p "$tmp/ack" "$tmp/working"
+run mkdir -p "$tmp/ack" "$tmp/working" "$tmp/progress"
 for text in "${ack_texts[@]}"; do
   render ack "$text" "$tmp"
 done
 for text in "${working_texts[@]}"; do
   render working "$text" "$tmp"
 done
+for i in "${!progress_kinds[@]}"; do
+  render progress "${progress_texts[$i]}" "$tmp" "${progress_kinds[$i]}"
+done
 
-# Every clip rendered (set -e stops the script otherwise): swap both sets in.
+# Every clip rendered (set -e stops the script otherwise): swap all three sets in.
 swap "$tmp/ack" "$data/ack"
 swap "$tmp/working" "$data/working"
+swap "$tmp/progress" "$data/progress"
 run sync
-echo "Clips written to $data/ack and $data/working."
+echo "Clips written to $data/ack, $data/working and $data/progress."

@@ -1,0 +1,9 @@
+[Unit]
+Description=Iris morning brief at 09:00 on weekdays
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 09:00:00
+Persistent=false
+
+[Install]
+WantedBy=timers.target

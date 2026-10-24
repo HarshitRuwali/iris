@@ -1,13 +1,23 @@
-"""The fast tier: a small local model answers plain questions ahead of Hermes, escalates
-the rest, and stays out of the way when it is down.
+"""The fast tier: a small local model routes each request (header line: answer, lookup,
+hermes, drop), answers plain questions ahead of Hermes, repairs the transcript it hands
+on, and stays out of the way when it is down.
 Run: python3 -I services/iris-voice-relay/tests/test_fast.py (from the repo root)."""
 
+import http.client
 import importlib.util
 import json
 import os
 import pathlib
+import sys
 import tempfile
 import threading
+import time
+from unittest import mock
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from speaker_guard import guard_speaker
+
+guard_speaker()  # before the relay loads: no test may reach the desk speaker
 
 
 def load(name):
@@ -23,12 +33,15 @@ m = load("iris_voice_relay")
 # The control files are module constants the sandboxes below reassign, so a new constant
 # that took one of their names (as a first version of the fast tier did with SPEAKING)
 # would crash only in production: check them before anything is reassigned.
-for control in ("ARM", "SPEAKING", "BARGE"):
+for control in ("ARM", "SPEAKING", "BARGE", "MIC_SILENT"):
     if not isinstance(getattr(m, control), pathlib.Path):
         raise SystemExit(f"FAIL {control} is no longer the control file path")
 LOGS = []
 m.log = LOGS.append
 API_CALLS = []  # (method, path, input text) of every Hermes API call
+API_BODIES = []  # the whole body of every POST /v1/runs
+API_FAILS = []  # exceptions fake_api raises, one per POST /v1/runs, oldest first
+RUN_RESULTS = {}  # GET path -> what Hermes answers about a run (status, output)
 
 
 def check(ok, what):
@@ -42,11 +55,20 @@ def sandbox():
     m.NOTES = tmp / "notes"
     m.SPOOL.mkdir()
     m.NOTES.mkdir()
-    m.ARM, m.SPEAKING, m.BARGE = (m.SPOOL / n for n in (".arm", ".speaking", ".barge"))
+    m.ARM, m.SPEAKING, m.BARGE, m.MIC_SILENT, m.FOLLOW = (
+        m.SPOOL / n for n in (".arm", ".speaking", ".barge", ".mic-silent", ".follow")
+    )
+    os.environ["IRIS_BG_DIR"] = str(tmp / "background")  # never the real one
     os.environ["IRIS_TTS_SOCKET"] = str(tmp / "no-tts.sock")
     os.environ["IRIS_FAST_URL"] = "http://fast.test/v1/chat/completions"
-    os.environ.pop("IRIS_FAST", None)
-    os.environ.pop("IRIS_WEATHER_LATLON", None)
+    for name in (
+        "IRIS_FAST",
+        "IRIS_WEATHER_LATLON",
+        "IRIS_ROUTE",
+        "IRIS_LOOKUP_MODEL",
+        "IRIS_LOOKUP_PROVIDER",
+    ):
+        os.environ.pop(name, None)
 
 
 def fake_api(method, path, body=None, timeout=30):
@@ -54,6 +76,12 @@ def fake_api(method, path, body=None, timeout=30):
     API_CALLS.append(
         (method, path, (body or {}).get("input"), (body or {}).get("session_id", ""))
     )
+    if method == "GET":
+        return RUN_RESULTS.get(path, {})
+    if path == "/v1/runs":
+        API_BODIES.append(dict(body or {}))
+        if API_FAILS:
+            raise API_FAILS.pop(0)
     return {"run_id": f"r{len(API_CALLS)}"}
 
 
@@ -65,6 +93,7 @@ class NoWatcher:
         pass
 
 
+REAL_WATCHER = m.RunWatcher  # end_run drives the real one
 m.api, m.RunWatcher = fake_api, NoWatcher
 
 
@@ -124,14 +153,58 @@ def new_relay(post, weather=""):
         r.threads[-1].start(),
     )
     r.local.runner = forbidden
-    del API_CALLS[:], LOGS[:]
+    del API_CALLS[:], API_BODIES[:], API_FAILS[:], LOGS[:]
+    RUN_RESULTS.clear()
     return r
 
 
-def say_to(r, text, test=False):
-    r.on_session(text, pathlib.Path("/nonexistent.wav"), test=test)
+def say_to(r, text, test=False, bare=False, wav=None, note=None, origin="wake"):
+    """A session from the listener. It strips the wake phrase before it spools one, so
+    `text` never starts with her name; `origin` is "wake" or "follow" (the window after
+    her reply, the only origin a drop can hit)."""
+    wav = wav or pathlib.Path("/nonexistent.wav")
+    r.on_session(text, wav, test=test, bare=bare, note=note, origin=origin)
     for t in r.threads:
         t.join(5)
+
+
+def end_run(r, rid, status, output="", said=""):
+    """Run `rid` ends as `status`: the real RunWatcher reads the end and finishes the
+    run as it does in production (`said` is text it had already streamed). Returns the
+    reply it read."""
+    run = r.runs[rid]
+    RUN_RESULTS[f"/v1/runs/{rid}"] = {"status": status, "output": output}
+    w = REAL_WATCHER(r, rid, run["session"], False, run["seq"])
+    if said:
+        w.stream.feed(said)
+    reply = w.handle({"event": f"run.{status}"})
+    w.finish(reply)
+    return reply
+
+
+FILES = iter(range(1, 1000))
+
+
+def session_files():
+    """A recording and its json in the sandbox's voice-notes, as the relay gets them."""
+    n = next(FILES)
+    wav, note = m.NOTES / f"{n}.wav", m.NOTES / f"{n}.json"
+    wav.write_bytes(b"RIFF")
+    note.write_text("{}")
+    return wav, note
+
+
+def not_logged(*words):
+    """No journal line holds any of `words` (his words, or the model's repair)."""
+    journal = "\n".join(LOGS).lower()
+    for word in words:
+        check(word.lower() not in journal, f"{word!r} was logged: {LOGS}")
+
+
+def silent(r, label):
+    """Nothing was spoken, posted or remembered, and the breaker is still closed."""
+    check(queued(r) == [] and posts(r) == [], f"{label}: {queued(r)} {posts(r)}")
+    check(r.history == [] and r.fast.available(), f"{label}: {r.history}")
 
 
 def queued(r):
@@ -144,6 +217,11 @@ def posts(r):
 
 def hermes_inputs():
     return [c[2] for c in API_CALLS if c[0] == "POST" and c[1] == "/v1/runs"]
+
+
+def short(bodies):
+    """(input, model, session) of each /v1/runs body: readable in a failure message."""
+    return [(b["input"], b.get("model"), b["session_id"]) for b in bodies]
 
 
 def test_a_plain_question_is_answered_without_hermes():
@@ -167,7 +245,7 @@ def test_a_plain_question_is_answered_without_hermes():
     )
     check(
         body["messages"][0]["role"] == "system"
-        and m.ESCALATE in body["messages"][0]["content"],
+        and "=> hermes" in body["messages"][0]["content"],
         "system prompt",
     )
     check(m.NO_WEATHER in body["messages"][0]["content"], "no weather line")
@@ -377,6 +455,831 @@ def test_off_switch_and_test_sessions_skip_the_fast_tier():
     check(API_CALLS and "-test-" in API_CALLS[0][3], f"{API_CALLS}")
 
 
+class StopLoop(Exception):
+    """Raised by a fake sleep to leave keepalive_loop."""
+
+
+def keepalive_relay(*streams, error=None):
+    """A relay whose fast tier posts to a FakePost and whose sleeping is recorded."""
+    post = FakePost(*streams, error=error)
+    r = new_relay(post)
+    r.slept = []
+    r.fast.sleep = r.slept.append
+    return r, post
+
+
+def test_a_keepalive_is_due_only_after_a_quiet_spell():
+    os.environ.pop("FAST_KEEPALIVE_S", None)
+    r, _ = keepalive_relay()
+    fast = r.fast
+    check(fast.last_request == 0.0 and fast.keepalive_due(1000.0), "due at relay start")
+    fast.last_request = 1000.0
+    check(m.FAST_KEEPALIVE_DEFAULT_S == 240, f"{m.FAST_KEEPALIVE_DEFAULT_S}")
+    check(not fast.keepalive_due(1000.0), "due right after a request")
+    check(not fast.keepalive_due(1239.0), "due before the interval")
+    check(fast.keepalive_due(1240.0) and fast.keepalive_due(5000.0), "not due after it")
+    fast.off_until = (
+        3000.0  # the breaker has the tier off: no keepalive into a dead model
+    )
+    check(not fast.keepalive_due(2000.0), "due while the tier is off")
+    check(fast.keepalive_due(3000.0), "not due when the tier is back")
+    fast.off_until = 0.0
+    os.environ["FAST_KEEPALIVE_S"] = "60"
+    check(not fast.keepalive_due(1059.0) and fast.keepalive_due(1060.0), "60 s setting")
+    for off in ("0", "-5"):
+        os.environ["FAST_KEEPALIVE_S"] = off
+        check(not fast.keepalive_due(1e9), f"due with FAST_KEEPALIVE_S={off}")
+    os.environ["FAST_KEEPALIVE_S"] = "soon"  # not a number: the default
+    check(m.fast_keepalive_s() == 240 and fast.keepalive_due(1240.0), "bad setting")
+    os.environ.pop("FAST_KEEPALIVE_S")
+    os.environ["IRIS_FAST"] = "0"
+    check(not fast.keepalive_due(1e9), "due with the fast tier switched off")
+    os.environ.pop("IRIS_FAST")
+    # a request sent to the model counts, an answer or an escalation alike
+    r, _ = keepalive_relay(FakeStream(["ESCALATE"]))
+    say_to(r, "Check the alerts in the homelab.")
+    now = time.time()
+    check(abs(r.fast.last_request - now) < 5, "start() did not note the request")
+    check(not r.fast.keepalive_due(now), "due right after a real request")
+    check(r.fast.keepalive_due(now + 241), "not due 241 s after a real request")
+
+
+def test_a_keepalive_posts_one_minimal_request():
+    r, post = keepalive_relay(FakeStream([]))
+    before = r.fast.last_request
+    check(r.fast.keepalive_once() is True, "the keepalive did not succeed")
+    check(len(post.calls) == 1, f"{len(post.calls)} posts")
+    url, body, timeout = post.calls[0]
+    check(url == "http://fast.test/v1/chat/completions", f"{url}")
+    check(timeout == 10 and timeout == m.KEEPALIVE_TIMEOUT_S, f"{timeout}")
+    want = {
+        "model": m.fast_model(),
+        "stream": False,
+        "max_tokens": 1,
+        "reasoning_effort": "none",
+        "messages": [{"role": "user", "content": "ping"}],
+    }
+    check(body == want, f"{body}")
+    check(r.fast.last_request > before, "a working keepalive did not note the request")
+    check(LOGS == [] and r.fast.off_until == 0.0, f"a working keepalive logged: {LOGS}")
+    check(
+        hermes_inputs() == [] and queued(r) == [] and posts(r) == [],
+        "it said something",
+    )
+
+
+def test_a_failing_keepalive_logs_the_name_and_never_trips_the_breaker():
+    cases = [
+        ("refused", FakePost(error=OSError("refused to talk to 10.1.2.3"))),
+        ("HTTP 502", FakePost(FakeStream(["x"], status=502))),
+        ("timeout", FakePost(error=TimeoutError("no answer"))),
+        ("bad json", FakePost(error=ValueError("bad"))),
+        ("hung up", FakePost(error=http.client.RemoteDisconnected("closed"))),
+    ]
+    for label, post in cases:
+        r = new_relay(post)
+        r.fast.off_until = 12345.0
+        r.fast.last_request = 77.0
+        check(r.fast.keepalive_once() is False, f"{label}: reported success")
+        check(r.fast.off_until == 12345.0, f"{label}: the breaker changed")
+        check(
+            r.fast.last_request == 77.0, f"{label}: a failed ping counted as a request"
+        )
+        failed = [x for x in LOGS if x.startswith("fast: keepalive failed:")]
+        check(len(failed) == 1 and len(LOGS) == 1, f"{label}: {LOGS}")
+        check(
+            "10.1.2.3" not in failed[0] and "closed" not in failed[0],
+            f"{label}: the message was logged: {failed}",
+        )
+    check(LOGS[-1] == "fast: keepalive failed: RemoteDisconnected", f"{LOGS}")
+    # a real request still gets the full treatment after a failed keepalive
+    r = new_relay(FakePost(error=OSError("down")))
+    r.fast.keepalive_once()
+    check(r.fast.available(), "a failed keepalive turned the tier off")
+
+
+def test_the_keepalive_loop_pings_when_due_and_sleeps_until_it_could_be_again():
+    os.environ.pop("FAST_KEEPALIVE_S", None)
+    r, post = keepalive_relay(FakeStream([]))
+    r.fast.keepalive_pass()  # nothing was ever sent: due at once
+    check(len(post.calls) == 1 and r.slept == [240], f"{len(post.calls)} {r.slept}")
+    r.fast.keepalive_pass()  # just pinged: not due, look again when it will be
+    check(len(post.calls) == 1, "pinged twice in a row")
+    check(239 <= r.slept[-1] <= 240, f"{r.slept}")
+    r.fast.last_request = time.time() - 200  # quiet for 200 s: due in 40 s
+    r.fast.keepalive_pass()
+    check(len(post.calls) == 1 and 39 <= r.slept[-1] <= 41, f"{r.slept}")
+    # a failure: one line, and a whole interval before the next try, not one per check
+    r, post = keepalive_relay(error=OSError("down"))
+    r.fast.keepalive_pass()
+    check(len(post.calls) == 1 and r.slept == [240], f"{r.slept}")
+    check(r.fast.last_request == 0.0 and r.fast.off_until == 0.0, "state changed")
+    check(len([x for x in LOGS if "keepalive" in x]) == 1, f"{LOGS}")
+    # the tier is off for 30 s: no ping, and the next look is when it comes back
+    r, post = keepalive_relay(FakeStream([]))
+    r.fast.off_until = time.time() + 30
+    r.fast.keepalive_pass()
+    check(post.calls == [] and 29 <= r.slept[-1] <= 31, f"{r.slept}")
+    # switched off by the setting: no ping, and it keeps looking in case that changes
+    os.environ["FAST_KEEPALIVE_S"] = "0"
+    r, post = keepalive_relay(FakeStream([]))
+    r.fast.keepalive_pass()
+    check(post.calls == [] and r.slept == [240], f"{r.slept}")
+    os.environ.pop("FAST_KEEPALIVE_S")
+    # the loop itself: pass after pass until the fake sleep stops it
+    r, post = keepalive_relay(FakeStream([]))
+
+    def stop_after_two(seconds):
+        r.slept.append(seconds)
+        if len(r.slept) == 2:
+            raise StopLoop
+
+    r.fast.sleep = stop_after_two
+    try:
+        r.fast.keepalive_loop()
+        raise SystemExit("FAIL the keepalive loop ended by itself")
+    except StopLoop as stop:
+        LOGS.append(f"loop stopped by the test: {type(stop).__name__}")
+    check(len(post.calls) == 1 and len(r.slept) == 2, f"{len(post.calls)} {r.slept}")
+    check(LOGS == ["loop stopped by the test: StopLoop"], f"{LOGS}")
+
+
+def test_the_keepalive_loop_starts_only_when_the_setting_is_positive():
+    for setting, started in ((None, 1), ("90", 1), ("0", 0), ("-1", 0)):
+        if setting is None:
+            os.environ.pop("FAST_KEEPALIVE_S", None)
+        else:
+            os.environ["FAST_KEEPALIVE_S"] = setting
+        r, _ = keepalive_relay()
+        spawned = []
+        r.fast.spawn = spawned.append
+        r.fast.start_keepalive()
+        check(len(spawned) == started, f"FAST_KEEPALIVE_S={setting}: {spawned}")
+        if started:
+            check(spawned[0] == r.fast.keepalive_loop, f"started {spawned[0]}")
+        # the relay starts it along with the speaker, and a test relay never does by itself
+        r, _ = keepalive_relay()
+        spawned = []
+        r.fast.spawn = spawned.append
+        r.voice.start = lambda into=spawned: into.append("voice")
+        r.start()
+        check(len(spawned) == 1 + started, f"Relay.start with {setting}: {spawned}")
+    os.environ.pop("FAST_KEEPALIVE_S", None)
+    r = m.Relay()  # building a relay starts no thread: tests would post for real
+    check(threading.active_count() == 1, f"{threading.enumerate()}")
+
+
+def test_an_escalated_request_that_hermes_ignores_is_answered_once_if_she_spoke():
+    text = "All the songs for me."  # what Parakeet made of "Stop the songs for me"
+    # (bare wake, a clip was played, what she says): after a bare wake or a clip she says
+    # NOT_CAUGHT once; with nothing said for the request, silence as before
+    cases = (
+        (True, False, [m.NOT_CAUGHT]),
+        (False, True, [m.NOT_CAUGHT]),
+        (False, False, []),
+    )
+    for bare, spoke, spoken in cases:
+        r = new_relay(FakePost(FakeStream(["ESCALATE"])))
+        say_to(r, text, bare=bare)
+        check(hermes_inputs() == [text], f"not handed to Hermes: {API_CALLS}")
+        check(any(l == "fast: escalated" for l in LOGS), f"{LOGS}")
+        check(queued(r) == [] and posts(r) == [], "the escalation said something")
+        ((rid, run),) = r.runs.items()
+        check(run["you"].bare is bare, f"bare was lost on the way to Hermes: {run}")
+        r.finish_run(rid, run["session"], "[IGNORE]", False, run["seq"], spoke=spoke)
+        check(queued(r) == spoken, f"bare={bare} spoke={spoke}: spoke {queued(r)}")
+        want = [f"You: {text}", f"Iris: {m.NOT_CAUGHT}"] if spoken else []
+        check(posts(r) == want, f"bare={bare} spoke={spoke}: posted {posts(r)}")
+        check(
+            r.history == [] and r.runs == {}, f"bare={bare} spoke={spoke}: remembered"
+        )
+        check(not any(text in l for l in LOGS), f"his words were logged: {LOGS}")
+    # the fast tier's own answer to a bare request is spoken like any other
+    r = new_relay(FakePost(FakeStream(["Lima is the capital."])))
+    say_to(r, "What's the capital of Peru?", bare=True)
+    check(queued(r) == ["Lima is the capital."], f"{queued(r)}")
+
+
+OCARINA = "how much is an okarina today"  # what the recogniser made of "ocarina"
+
+
+def test_an_answer_header_is_never_spoken_posted_or_remembered():
+    said = "What's the capital of France?"
+    cases = (
+        ["=> answer\n", "Paris is the capital. ", "It is big."],
+        ["=", "> ans", "wer\nParis", " is the capital. ", "It is big."],
+        ["  => ANSWER \n\n", "Paris is the capital. It is big."],
+        ["=> answer: Paris is the capital. It is big."],  # text after the colon
+    )
+    for chunks in cases:
+        r = new_relay(FakePost(FakeStream(chunks)))
+        say_to(r, said)
+        spoken = ["Paris is the capital.", "It is big."]
+        check(hermes_inputs() == [], f"{chunks}: Hermes was asked: {API_CALLS}")
+        check(queued(r) == spoken, f"{chunks}: spoken {queued(r)}")
+        check(
+            f"Iris: {' '.join(spoken)}" in posts(r) and f"You: {said}" in posts(r),
+            f"{chunks}: posted {posts(r)}",
+        )
+        check(
+            r.history[-1][1:] == (said, " ".join(spoken)) and len(r.history) == 1,
+            f"{chunks}: history {r.history}",
+        )
+        everything = queued(r) + posts(r) + [str(h) for h in r.history]
+        check(not any("=>" in t for t in everything), f"{chunks}: {everything}")
+        check("fast: route answer" in LOGS, f"{chunks}: {LOGS}")
+        check(any(l.startswith("fast: answered") for l in LOGS), f"{chunks}: {LOGS}")
+    # the next request gets the body alone as history, never the header
+    post = FakePost(FakeStream(["=> answer\nParis is the capital."]))
+    post.streams.append(FakeStream(["=> answer\nAbout two million."]))
+    r = new_relay(post)
+    say_to(r, said)
+    say_to(r, "How many people live there?")
+    msgs = post.calls[1][1]["messages"]
+    check(
+        msgs[1:3]
+        == [
+            {"role": "user", "content": said},
+            {"role": "assistant", "content": "Paris is the capital."},
+        ],
+        f"{msgs}",
+    )
+
+
+def test_a_reply_with_no_header_keeps_the_old_behaviour():
+    r = new_relay(FakePost(FakeStream(["Lima is the capital. ", "It lies inland."])))
+    say_to(r, "What's the capital of Peru?")
+    check(hermes_inputs() == [], f"{API_CALLS}")
+    check(queued(r) == ["Lima is the capital.", "It lies inland."], f"{queued(r)}")
+    check(not any(l.startswith("fast: route") for l in LOGS), f"{LOGS}")
+    for chunks in (["ESCALATE"], ["Esc", "alate\n"], ["  escalate."]):
+        r = new_relay(FakePost(FakeStream(chunks)))
+        say_to(r, "Check the alerts in the homelab.")
+        check(hermes_inputs() == ["Check the alerts in the homelab."], f"{chunks}")
+        check("fast: escalated" in LOGS and "model" not in API_BODIES[0], f"{LOGS}")
+        silent(r, str(chunks))
+
+
+def test_a_lookup_runs_on_the_lookup_model_with_the_repaired_request():
+    for chunks in (
+        ["=> lookup: How much is an ocarina today?\n"],
+        ["=> lookup: ", "How much is an ocarina", " today?"],  # no line break at all
+        ["=", "> LOOKUP:How much is an ocarina today?\n", "ignored"],
+    ):
+        r = new_relay(FakePost(FakeStream(chunks)))
+        say_to(r, OCARINA)
+        want = f"How much is an ocarina today? (heard as: {OCARINA})"
+        check(hermes_inputs() == [want], f"{chunks}: {API_CALLS}")
+        (body,) = API_BODIES
+        check(
+            body.get("model") == "claude-haiku-5-5"
+            and body.get("provider") == "anthropic",
+            f"{chunks}: {body}",
+        )
+        silent(r, str(chunks))
+        ((rid, run),) = r.runs.items()
+        check(run["text"] == OCARINA and run["you"].text == OCARINA, f"{chunks}: {run}")
+        check("fast: route lookup (repaired)" in LOGS, f"{chunks}: {LOGS}")
+        on = f"run {rid} (1 in parallel) on claude-haiku-5-5"
+        check(on in LOGS, f"{chunks}: {LOGS}")
+        # his words, not the repair, are what the room and the history get
+        r.finish_run(rid, run["session"], "About forty dollars.", False, run["seq"])
+        check(f"You: {OCARINA}" in posts(r), f"{chunks}: {posts(r)}")
+        check(r.history == [(r.history[0][0], OCARINA, "About forty dollars.")], "hist")
+        not_logged("okarina", "ocarina")
+    # a lookup with no repair needed carries his words unchanged, still on the model
+    r = new_relay(FakePost(FakeStream(["=> lookup: Who won the match?\n"])))
+    say_to(r, "who won the match")
+    check(hermes_inputs() == ["who won the match"], f"{API_CALLS}")
+    check(API_BODIES[0].get("model") == "claude-haiku-5-5", f"{API_BODIES}")
+    check("fast: route lookup" in LOGS, f"{LOGS}")
+
+
+def test_a_hermes_route_sends_the_repair_and_no_model():
+    said = "check the alerts in grafanna"
+    repaired = f"Check the alerts in Grafana (heard as: {said})"
+    cases = (  # (chunks, what Hermes is asked, the journal line)
+        (
+            ["=> hermes: Check the alerts in Grafana\n"],
+            repaired,
+            "route hermes (repaired)",
+        ),
+        (["=> hermes: check the alerts in grafanna.\n"], said, "route hermes"),
+        (["=> Hermes: CHECK  the alerts in  grafanna!"], said, "route hermes"),
+        (["=> hermes\n"], said, "route hermes"),
+        (["=> hermes:\n"], said, "route hermes"),
+        (["=> hermes"], said, "route hermes"),
+        (
+            ["=> banana: Check it\n", "more"],
+            said,
+            "route hermes (header not understood)",
+        ),
+        (["=>"], said, "route hermes (header not understood)"),
+        (["=> answer\n"], said, None),  # an answer header with no answer: no answer
+        (["=> answer"], said, None),
+        (["=> answer\n  \n"], said, None),
+    )
+    for chunks, asked, line in cases:
+        r = new_relay(FakePost(FakeStream(chunks)))
+        say_to(r, said)
+        check(hermes_inputs() == [asked], f"{chunks}: {API_CALLS}")
+        (body,) = API_BODIES
+        check("model" not in body and "provider" not in body, f"{chunks}: {body}")
+        (sent,) = hermes_inputs()
+        if asked == said:  # nothing repaired: exactly his words, no note on them
+            check(sent == said and "(heard as:" not in sent, f"{chunks}: {sent!r}")
+        else:  # repaired: the repair, then his raw words
+            check(sent == repaired, f"{chunks}: {sent!r}")
+        check(f"fast: {line}" in LOGS if line else "fast: no answer" in LOGS, f"{LOGS}")
+        silent(r, str(chunks))
+        ((_rid, run),) = r.runs.items()
+        check(run["text"] == said and run["you"].text == said, f"{chunks}: {run}")
+        not_logged("grafanna", "grafana")
+
+
+def test_a_drop_says_nothing_and_deletes_only_the_recording():
+    # a follow-up window session of five or more words, no name in it, as the listener
+    # delivers one: the only kind of session a drop can hit
+    said = "we should book the flight for tuesday"
+    for chunks in (["=> drop\n"], ["=> drop"], ["=", "> DROP", " \n", "stray text"]):
+        wav, note = session_files()
+        r = new_relay(FakePost(FakeStream(chunks)))
+        say_to(r, said, wav=wav, note=note, origin="follow")
+        check(hermes_inputs() == [] and r.runs == {}, f"{chunks}: {API_CALLS}")
+        silent(r, str(chunks))
+        files = (wav.exists(), note.exists())
+        check(files == (False, True), f"{chunks}: recording and json: {files}")
+        check(LOGS.count("fast: dropped") == 1, f"{chunks}: {LOGS}")
+        check(not any(l.startswith("fast: route") for l in LOGS), f"{LOGS}")
+        not_logged("flight", "tuesday")
+        check(r.fast.available() and r.waiting == [], f"{chunks}: tier or queue state")
+    # the shortest text a drop can hit is MIN_DROP_WORDS words
+    check(m.MIN_DROP_WORDS == 4, f"{m.MIN_DROP_WORDS}")
+    r = new_relay(FakePost(FakeStream(["=> drop\n"])))
+    say_to(r, "the boat is late", origin="follow")
+    check(hermes_inputs() == [] and "fast: dropped" in LOGS, f"{LOGS} {API_CALLS}")
+
+
+def refused(said, why, origin="wake", bare=False, reply="=> drop\n"):
+    """A drop of `said` is refused for `why`: Hermes gets his words (no model), the
+    journal names the reason without them, and the recording and json stay."""
+    wav, note = session_files()
+    r = new_relay(FakePost(FakeStream([reply])))
+    say_to(r, said, bare=bare, wav=wav, note=note, origin=origin)
+    label = f"{said!r} ({origin}, bare={bare})"
+    check(hermes_inputs() == [said], f"{label}: {API_CALLS}")
+    check(f"fast: drop refused ({why})" in LOGS, f"{label}: {LOGS}")
+    check(wav.exists() and note.exists(), f"{label}: files deleted")
+    check("model" not in API_BODIES[0], f"{label}: {API_BODIES}")
+    check("fast: dropped" not in LOGS, f"{label}: {LOGS}")
+    check(r.fast.available(), f"{label}: a refusal tripped the breaker")
+    not_logged(said, *(w for w in said.split() if len(w) > 5))
+    return r
+
+
+def test_a_drop_is_refused_unless_it_hits_a_long_follow_up_without_her_name():
+    said = "we should book the flight for tuesday"
+    # the listener strips the wake phrase, so a wake session has no name in its text:
+    # whatever the model thinks, it was addressed to her
+    refused(said, "wake session")
+    r = refused(said, "wake session")
+    ((_, run),) = r.runs.items()
+    check(run["text"] == said and run["you"].text == said, f"{run}")
+    # the command after an acknowledged bare wake, in either origin
+    refused(said, "bare wake", bare=True)
+    refused(said, "bare wake", bare=True, origin="follow")
+    # fewer than MIN_DROP_WORDS words: "All right", "Uh-huh" are his answers to her
+    for short in ("that sounds good", "All right", "Uh-huh", "the plane tickets"):
+        refused(short, "short", origin="follow")
+    # her names, anywhere in the text and as the recogniser spells them
+    for heard in (
+        "Irish, are the lights on in the garage",
+        "hey FRIDAY are the garage lights on",
+        "how much is an okarina Iras",
+        "could you hear that ires",
+        "what do you think of the heron Eris",
+        "the garage heron frady is back",
+        "fridays are quiet at the heron farm",
+        "so freddy, the lights",
+        "set it up for fried day",
+        "set it up for Fried  Day please",
+        "Iris.",
+    ):
+        refused(heard, "name heard", origin="follow")
+    # a word that only contains a name does not count
+    wav, note = session_files()
+    r = new_relay(FakePost(FakeStream(["=> drop\n"])))
+    say_to(
+        r, "the Irishman said Irises are pretty", wav=wav, note=note, origin="follow"
+    )
+    check(hermes_inputs() == [] and not wav.exists(), f"{API_CALLS}")
+    check("fast: dropped" in LOGS, f"{LOGS}")
+
+
+NOON = "Thursday 22 October 2026, 12:00 UTC"
+
+
+def test_the_route_flag_only_selects_the_prompt():
+    post = FakePost(FakeStream(["Lima."]), FakeStream(["Lima."]))
+    r = new_relay(post)
+    # the prompt holds the time to the minute: fix it, or two calls could straddle one
+    with mock.patch.object(time, "strftime", return_value=NOON):
+        say_to(r, "What's the capital of Peru?")
+        new_prompt = post.calls[0][1]["messages"][0]["content"]
+        check("=> lookup:" in new_prompt and "=> drop" in new_prompt, f"{new_prompt}")
+        check(f"Now: {NOON}." in new_prompt, f"{new_prompt}")
+        starts = "You are Iris, Harshit's voice assistant"
+        check(new_prompt.startswith(starts), "start")
+        check(m.NO_WEATHER in new_prompt and "{now}" not in new_prompt, new_prompt)
+        os.environ["IRIS_ROUTE"] = "1"  # only "0" turns it off
+        say_to(r, "What's the capital of Peru?")
+        check(post.calls[1][1]["messages"][0]["content"] == new_prompt, "IRIS_ROUTE=1")
+        os.environ["IRIS_ROUTE"] = "0"
+        try:
+            post = FakePost(FakeStream(["Lima."]))
+            r = new_relay(post, weather="")
+            say_to(r, "What's the capital of Peru?")
+            old = post.calls[0][1]["messages"][0]["content"]
+        finally:
+            os.environ.pop("IRIS_ROUTE")
+    want = m.ESCALATE_PROMPT.format(now=NOON)
+    check(old == want + "\n" + m.ESCALATE_NO_WEATHER, f"{old}")
+    check("ESCALATE" in old and "=>" not in old and old != new_prompt, f"{old}")
+    os.environ["IRIS_ROUTE"] = ""  # empty is not "0": the header protocol stays on
+    check(m.route_enabled(), "an empty IRIS_ROUTE turned the header off")
+    os.environ.pop("IRIS_ROUTE")
+
+
+def test_a_header_is_read_whatever_the_route_flag_says():
+    """IRIS_ROUTE=0 only picks the prompt: a header the model writes anyway still routes,
+    and is never spoken, posted or remembered."""
+    os.environ["IRIS_ROUTE"] = "0"
+    try:
+        # a drop of a five-word follow-up: nothing spoken, posted or remembered
+        wav, note = session_files()
+        r = new_relay(FakePost(FakeStream(["=> drop"])))
+        say_to(r, "we should book the flight", wav=wav, note=note, origin="follow")
+        check(queued(r) == [] and posts(r) == [], f"{queued(r)} {posts(r)}")
+        check(r.history == [] and hermes_inputs() == [], f"{r.history} {API_CALLS}")
+        check(not wav.exists() and note.exists(), "the recording stays, the json goes")
+        check("fast: dropped" in LOGS, f"{LOGS}")
+        silent(r, "IRIS_ROUTE=0 drop")
+        # a lookup still runs on the lookup model
+        r = new_relay(FakePost(FakeStream(["=> lookup: Who won the match?\n"])))
+        say_to(r, "who won the match")
+        check(API_BODIES[0].get("model") == "claude-haiku-5-5", f"{API_BODIES}")
+        silent(r, "IRIS_ROUTE=0 lookup")
+        # an answer header is read too, and ESCALATE hands over with his words
+        r = new_relay(FakePost(FakeStream(["=> answer\nParis is the capital."])))
+        say_to(r, "What's the capital of France?")
+        check(queued(r) == ["Paris is the capital."], f"{queued(r)}")
+        check(not any("=>" in x for x in queued(r) + posts(r)), f"{posts(r)}")
+        r = new_relay(FakePost(FakeStream(["ESCALATE"])))
+        say_to(r, "Check the alerts in the homelab.")
+        check(hermes_inputs() == ["Check the alerts in the homelab."], f"{API_CALLS}")
+        check("model" not in API_BODIES[0], f"{API_BODIES}")
+    finally:
+        os.environ.pop("IRIS_ROUTE")
+
+
+def test_a_header_line_is_never_spoken_posted_or_remembered_wherever_it_stands():
+    said = "What's the capital of France?"
+    both = ["Sure.", "Paris is the capital."]
+    cases = (  # (chunks, the pieces spoken)
+        (["Sure.\n=> answer\nParis is the capital."], both),  # after a first line
+        (["Sure.", "\n=>", " answer\n", "Paris is the capital."], both),
+        (["Paris is the capital.\n=> answer"], ["Paris is the capital."]),  # trailing
+        (['"=> answer"\nParis is the capital.'], ["Paris is the capital."]),  # quoted
+        (["`=> answer`\n", "Paris is the capital."], ["Paris is the capital."]),
+        (["'", "=> Answer'\nParis is the capital."], ["Paris is the capital."]),
+        (["=> answer\n=> answer\nParis is the capital."], ["Paris is the capital."]),
+    )
+    for chunks, spoken in cases:
+        r = new_relay(FakePost(FakeStream(chunks)))
+        say_to(r, said)
+        check(hermes_inputs() == [], f"{chunks}: Hermes was asked: {API_CALLS}")
+        check(queued(r) == spoken, f"{chunks}: spoken {queued(r)}")
+        reply = "\n".join(spoken)
+        check(f"Iris: {reply}" in posts(r), f"{chunks}: posted {posts(r)}")
+        check(r.history[-1][1:] == (said, reply), f"{chunks}: {r.history}")
+        everything = queued(r) + posts(r) + [str(h) for h in r.history]
+        check(not any("=>" in x for x in everything), f"{chunks}: {everything}")
+    # a quoted route header names its route like a bare one
+    for line, want in (
+        ('"=> hermes: Check it"', ("hermes", "Check it")),
+        ("`=> drop`", ("drop", "")),
+        ("'=> Lookup: Who won?'", ("lookup", "Who won?")),
+        ("  => hermes", ("hermes", "")),
+        ('=> hermes: say "hi"', ("hermes", 'say "hi"')),  # not wrapped: kept as it is
+        ('"=> banana"', ("unknown", "")),
+    ):
+        check(m.parse_header(line) == want, f"{line!r}: {m.parse_header(line)}")
+    # the backstop: a ReplyStream, Hermes's included, never speaks a header line
+    r = new_relay(FakePost())
+    stream = m.ReplyStream(r, "x", 1)
+    stream.feed("=> answer\nHello there, this is fine.\n`=> hermes: x`\nBye for now.")
+    stream.boundary()
+    check(queued(r) == ["Hello there, this is fine.", "Bye for now."], f"{queued(r)}")
+    # ... and neither does what is said when the run ends
+    stream = m.ReplyStream(r, "y", 2)
+    del r.voice._q[:]
+    stream.finish("Hello there.\n=> answer\nBye for now.\n=> drop", None)
+    check(queued(r) == ["Hello there.\nBye for now."], f"{queued(r)}")
+    check(m.without_headers('a\n=> x\n  "=> y"\nb\n') == "a\nb", "without_headers")
+
+
+def test_a_repair_that_rewrites_the_request_is_discarded():
+    cases = (  # (his words, the model's request, whether the repair stands)
+        ("sto the songs", "stop the music", True),  # 2 words changed (a local command)
+        (
+            "uh update my complete fleet and vote the instruments and display the result",
+            "update my complete fleet and reboot the instances and display the result",
+            True,  # 3 changed: uh dropped, vote, instruments
+        ),
+        (
+            "can you please update the rest of it",
+            "update the remaining home lab hosts ubuntu-ai matrix and ubuntu-dev",
+            False,
+        ),
+        ("one two three four five", "uno dos tres four five", True),  # 3 of 5
+        ("one two three four five", "uno dos tres cuatro five", False),  # 4 of 5
+        ("a b c d e f g h i j k l m n o", "A. B, C d e f g h i j k l m n o", True),
+        ("a b c d e f g h i j k l m n o", "p q r s t u v h i j k l m n o", False),  # 8
+    )
+    changes = [m.repair_changes(said, request) for said, request, _ in cases[:3]]
+    check(changes == [2, 3, 11], f"{changes}")  # the numbers voice-loop.md quotes
+    for said, request, stands in cases:
+        check(m.repair_ok(said, request) == stands, f"{said!r} -> {request!r}")
+        if m.iris_intents.match(said, "wake"):  # the local tier takes it, not the model
+            continue
+        r = new_relay(FakePost(FakeStream([f"=> hermes: {request}\n"])))
+        say_to(r, said)
+        want = f"{request} (heard as: {said})" if stands else said
+        check(hermes_inputs() == [want], f"{said!r}: {API_CALLS}")
+        check(("fast: repair discarded" in LOGS) == (not stands), f"{said!r}: {LOGS}")
+        check("fast: route hermes" in " ".join(LOGS), f"{said!r}: {LOGS}")
+        not_logged(said, *(w for w in request.split() if len(w) > 5))
+    # a lookup is held to the same rule
+    said = "can you please update the rest of it"
+    r = new_relay(FakePost(FakeStream(["=> lookup: Update every home lab host\n"])))
+    say_to(r, said)
+    check(hermes_inputs() == [said], f"{API_CALLS}")
+    check(API_BODIES[0].get("model") == "claude-haiku-5-5", f"{API_BODIES}")
+    check("fast: repair discarded" in LOGS, f"{LOGS}")
+
+
+def test_a_lookup_start_that_fails_is_retried_on_the_default_model():
+    said = "who won the match"
+    r = new_relay(FakePost(FakeStream(["=> lookup: Who won the match?\n"])))
+    API_FAILS.append(OSError("no route to the provider"))
+    say_to(r, said)
+    check(len(API_BODIES) == 2, f"{API_BODIES}")
+    first, second = API_BODIES
+    check(first.get("model") == "claude-haiku-5-5", f"{first}")
+    check(first.get("provider") == "anthropic", f"{first}")
+    check("model" not in second and "provider" not in second, f"{second}")
+    check(second["input"] == said, f"{short([second])}")
+    # a timeout may have come after Hermes made the first run: never the same session
+    check(second["session_id"] != first["session_id"], f"{short(API_BODIES)}")
+    check(second["session_id"].startswith(m.SESSION + "-"), f"{short([second])}")
+    ((_, run),) = r.runs.items()
+    check(run["session"] == second["session_id"] and run["model"] is None, f"{run}")
+    note = "lookup: start on claude-haiku-5-5 failed (OSError), default model"
+    check(note in LOGS and len(r.runs) == 1, f"{LOGS} {r.runs}")
+    check(any(l.startswith("run r2 (1 in parallel)") for l in LOGS), f"{LOGS}")
+    check(not any(" on claude" in l for l in LOGS if l.startswith("run ")), f"{LOGS}")
+    check(not any("no route" in l for l in LOGS), "the message was logged")
+    # a second failure is not retried again: it reaches the caller as it always did
+    r = new_relay(FakePost(FakeStream(["=> lookup: Who won the match?\n"])))
+    API_FAILS.extend([OSError("one"), TimeoutError("two")])
+    say_to(r, said)
+    check(len(API_BODIES) == 2 and r.runs == {}, f"{API_BODIES} {r.runs}")
+    check(any(l.startswith("error: TimeoutError") for l in LOGS), f"{LOGS}")
+    # without an override there is nothing to fall back to: one try
+    r = new_relay(FakePost(FakeStream(["=> hermes: Check the alerts\n"])))
+    API_FAILS.append(OSError("down"))
+    say_to(r, "check the alerts")
+    check(len(API_BODIES) == 1 and r.runs == {}, f"{API_BODIES} {r.runs}")
+    check(not any(l.startswith("lookup:") for l in LOGS), f"{LOGS}")
+    check(any(l.startswith("error: OSError") for l in LOGS), f"{LOGS}")
+
+
+FAILED = "The run ended as failed."
+RETRIED = "lookup: run on claude-haiku-5-5 failed, default model"
+
+
+def lookup_run(said="who won the match"):
+    """A relay with one lookup run in flight: (relay, run id, the run's entry)."""
+    r = new_relay(FakePost(FakeStream(["=> lookup: Who won the match?\n"])))
+    say_to(r, said)
+    ((rid, run),) = r.runs.items()
+    return r, rid, run
+
+
+def test_a_lookup_run_that_fails_later_is_retried_on_the_default_model():
+    said = "who won the match"
+    for output in ("", "401 unauthorized"):  # Hermes may or may not say why
+        want = output or FAILED  # what a failed run's reply reads as
+        r, rid, run = lookup_run()
+        check(run["model"] == "claude-haiku-5-5" and run["ask"] == said, f"{run}")
+        reply = end_run(r, rid, "failed", output)
+        check(reply == want, f"{reply!r}")
+        check(len(API_BODIES) == 2, f"no retry: {short(API_BODIES)}")
+        first, retry = API_BODIES
+        check("model" not in retry and "provider" not in retry, f"{short([retry])}")
+        check(retry["input"] == first["input"] == said, f"{short(API_BODIES)}")
+        check(retry["session_id"] != first["session_id"], f"{short(API_BODIES)}")
+        check(RETRIED in LOGS, f"{LOGS}")
+        # the failed run says nothing, posts nothing and is not remembered
+        check(queued(r) == [] and posts(r) == [], f"{queued(r)} {posts(r)}")
+        check(r.history == [] and rid not in r.runs, f"{r.history} {r.runs}")
+        check(not any("401" in x for x in LOGS), f"the failure text was logged: {LOGS}")
+        ((rid2, run2),) = r.runs.items()
+        check(run2["model"] is None and run2["you"].text == said, f"{run2}")
+        # the retried run behaves like any run: a failure of it is reported, not retried
+        end_run(r, rid2, "failed", output)
+        check(len(API_BODIES) == 2 and r.runs == {}, f"{short(API_BODIES)} {r.runs}")
+        check(queued(r) == [want], f"{queued(r)}")
+        check(f"You: {said}" in posts(r) and LOGS.count(RETRIED) == 1, f"{posts(r)}")
+
+
+def test_a_lookup_run_is_retried_only_when_it_failed_without_speaking():
+    for status, said_so_far in (
+        ("completed", ""),
+        ("failed", "Argentina won it. Yes."),
+    ):
+        r, rid, _ = lookup_run()
+        end_run(r, rid, status, "Argentina won.", said=said_so_far)
+        check(len(API_BODIES) == 1 and r.runs == {}, f"{status}: {short(API_BODIES)}")
+        check(any("Argentina won" in x for x in queued(r)), f"{status}: {queued(r)}")
+        check(not any(x.startswith("lookup:") for x in LOGS), f"{status}: {LOGS}")
+
+
+def test_a_failed_run_with_no_model_override_has_nothing_to_fall_back_to():
+    for reply in ("=> hermes: Check the alerts\n", "ESCALATE"):
+        r = new_relay(FakePost(FakeStream([reply])))
+        say_to(r, "check the alerts")
+        ((rid, _),) = r.runs.items()
+        end_run(r, rid, "failed")
+        check(len(API_BODIES) == 1 and r.runs == {}, f"{reply!r}: {API_BODIES}")
+        check(queued(r) == [FAILED], f"{reply!r}: {queued(r)}")
+    os.environ["IRIS_LOOKUP_MODEL"] = (
+        ""  # no lookup model: the lookup runs unoverridden
+    )
+    try:
+        r, rid, _ = lookup_run()
+        end_run(r, rid, "failed")
+    finally:
+        os.environ.pop("IRIS_LOOKUP_MODEL")
+    check(len(API_BODIES) == 1 and queued(r) == [FAILED], f"{LOGS}")
+
+
+def test_the_retry_reports_a_failed_start_and_takes_the_slot_of_the_failed_run():
+    r, rid, _ = lookup_run()
+    API_FAILS.append(OSError("down"))
+    end_run(r, rid, "failed")
+    check(len(API_BODIES) == 2 and r.runs == {}, f"{short(API_BODIES)} {r.runs}")
+    check(queued(r) == [FAILED], f"{queued(r)} {LOGS}")
+    check("lookup: default model run not started: OSError" in LOGS, f"{LOGS}")
+    # the retried run takes the freed slot ahead of a request that waits
+    saved = m.MAX_PARALLEL
+    m.MAX_PARALLEL = 1
+    try:
+        r, rid, _ = lookup_run()
+        r.waiting.append(m.Utterance("check the alerts", "wake"))
+        end_run(r, rid, "failed")
+    finally:
+        m.MAX_PARALLEL = saved
+    check(short(API_BODIES)[1][:2] == ("who won the match", None), f"{API_BODIES}")
+    check(len(API_BODIES) == 2 and len(r.waiting) == 1, f"{short(API_BODIES)}")
+
+
+def test_the_lookup_model_and_provider_come_from_the_environment():
+    reply = "=> lookup: Who won the match?\n"
+    cases = (  # (model, provider, the keys the body carries)
+        ("claude-sonnet-5-5", "anthropic", ("claude-sonnet-5-5", "anthropic")),
+        ("other-model", "other", ("other-model", "other")),
+        ("other-model", "", ("other-model", None)),
+        ("", "anthropic", (None, None)),  # empty model: no override at all
+        ("  ", "", (None, None)),
+    )
+    for model, provider, (want_model, want_provider) in cases:
+        os.environ["IRIS_LOOKUP_MODEL"] = model
+        os.environ["IRIS_LOOKUP_PROVIDER"] = provider
+        r = new_relay(FakePost(FakeStream([reply])))
+        say_to(r, "who won the match")
+        (body,) = API_BODIES
+        label = f"{model!r} {provider!r}: {body}"
+        check(body.get("model") == want_model, label)
+        check(body.get("provider") == want_provider, label)
+        check(("model" in body) == (want_model is not None), label)
+        check(body["input"] == "who won the match", label)
+        check(("on " + str(want_model) in " ".join(LOGS)) == bool(want_model), label)
+    os.environ.pop("IRIS_LOOKUP_MODEL")
+    os.environ.pop("IRIS_LOOKUP_PROVIDER")
+
+
+def test_a_queued_lookup_keeps_its_model_and_text_when_it_starts():
+    said = OCARINA
+    post = FakePost(FakeStream(["=> lookup: How much is an ocarina today?\n"]))
+    r = new_relay(post)
+    busy = {"session": "s0", "text": "first", "seq": 1, "started": time.time()}
+    r.runs["busy"] = dict(busy)
+    saved = m.MAX_PARALLEL
+    m.MAX_PARALLEL = 1
+    try:
+        say_to(r, said)
+        check(API_BODIES == [] and len(r.waiting) == 1, f"{API_BODIES} {r.waiting}")
+        queued_req = r.waiting[0]
+        check(queued_req.text == said and queued_req.origin == "wake", f"{queued_req}")
+        check(any(l.startswith("queued (1 runs busy") for l in LOGS), f"{LOGS}")
+        r.finish_run("busy", "s0", "Done.", False, 1)
+    finally:
+        m.MAX_PARALLEL = saved
+    want = f"How much is an ocarina today? (heard as: {said})"
+    check(hermes_inputs() == [want], f"{API_CALLS}")
+    (body,) = API_BODIES
+    check(body.get("model") == "claude-haiku-5-5", f"model: {body.get('model')}")
+    check(body.get("provider") == "anthropic", f"provider: {body.get('provider')}")
+    check(len(post.calls) == 1, f"the fast tier saw it again: {len(post.calls)}")
+    check(r.waiting == [] and len(r.runs) == 1, f"{r.waiting} {r.runs}")
+    ((rid, run),) = r.runs.items()
+    check(run["text"] == said and run["you"].text == said, f"{run}")
+    check(f"run {rid} (1 in parallel) on claude-haiku-5-5" in LOGS, f"{LOGS}")
+    not_logged("okarina", "ocarina")
+    # a request that carries no lane queues as it always did: his words, no model
+    post = FakePost(FakeStream(["=> hermes\n"]), FakeStream(["Not here."]))
+    r = new_relay(post)
+    r.runs["busy"] = dict(busy)
+    m.MAX_PARALLEL = 1
+    try:
+        say_to(r, "check the alerts")
+        check(API_BODIES == [] and len(r.waiting) == 1, f"{API_BODIES} {r.waiting}")
+        check(r.waiting[0].ask == "" and r.waiting[0].model == "", f"{r.waiting}")
+        r.finish_run("busy", "s0", "Done.", False, 1)  # the slot frees: it is drained
+        for th in r.threads:
+            th.join(5)
+    finally:
+        m.MAX_PARALLEL = saved
+    check(len(post.calls) == 1, f"the fast tier saw it again: {len(post.calls)}")
+    check(hermes_inputs() == ["check the alerts"], f"{API_CALLS}")
+    check("model" not in API_BODIES[0] and r.waiting == [], f"{API_BODIES}")
+
+
+def queue_then_drain(said, first, lookup=None):
+    """`said` queues behind a busy run after the model's `first` reply, then the slot frees
+    and it is drained. The model has a second reply that would drop it, if asked again.
+    Returns (relay, the fast tier's POSTs)."""
+    if lookup is not None:
+        os.environ["IRIS_LOOKUP_MODEL"] = lookup
+    post = FakePost(FakeStream([first]), FakeStream(["=> drop\n"]))
+    r = new_relay(post)
+    r.runs["busy"] = {"session": "s0", "text": "first", "seq": 1, "started": 1.0}
+    saved, m.MAX_PARALLEL = m.MAX_PARALLEL, 1
+    try:
+        say_to(r, said, origin="follow")
+        check(len(r.waiting) == 1 and API_BODIES == [], f"{first!r}: {r.waiting}")
+        r.finish_run("busy", "s0", "Done.", False, 1)  # the slot frees: drained
+        for th in r.threads:
+            th.join(5)
+    finally:
+        m.MAX_PARALLEL = saved
+        os.environ.pop("IRIS_LOOKUP_MODEL", None)
+    return r, post
+
+
+def test_a_queued_request_is_never_offered_to_the_fast_tier_again():
+    """Every queued request went through the fast tier already. Offered again it could
+    be dropped, answered, or routed anew on a second pass."""
+    said = "check the alerts"
+    cases = (  # (the model's first reply, the lookup model, what Hermes is asked)
+        ("=> hermes\n", None, said),
+        ("=> hermes: Check the alerts.\n", None, said),
+        ("ESCALATE", None, said),
+        ("=> lookup: check the alerts\n", "", said),  # no lookup model: no override
+        ("=> hermes: Check the alert\n", None, f"Check the alert (heard as: {said})"),
+    )
+    for first, lookup, asked in cases:
+        r, post = queue_then_drain(said, first, lookup)
+        check(
+            len(post.calls) == 1, f"{first!r}: the model was asked {len(post.calls)}x"
+        )
+        check(hermes_inputs() == [asked], f"{first!r}: {API_CALLS}")
+        check(r.waiting == [] and len(r.runs) == 1, f"{first!r}: {r.waiting} {r.runs}")
+        ((_, run),) = r.runs.items()
+        check(run["text"] == said and run["you"].text == said, f"{first!r}: {run}")
+        check("fast: dropped" not in LOGS, f"{first!r}: {LOGS}")
+
+
+def test_a_header_cut_off_by_a_broken_stream_hands_over_with_his_words():
+    r = new_relay(FakePost(FakeStream(["=> look", "up: Who won"], break_after=1)))
+    say_to(r, "who won the match")
+    check(hermes_inputs() == ["who won the match"], f"{API_CALLS}")
+    check("model" not in API_BODIES[0], f"{API_BODIES}")
+    check(queued(r) == [] and posts(r) == [] and not r.fast.available(), "state")
+    check(any(l.startswith("fast: off for") for l in LOGS), f"{LOGS}")
+
+
 def test_sse_lines():
     line = lambda c: (
         f"data: {json.dumps({'choices': [{'delta': {'content': c}}]})}".encode()
@@ -404,5 +1307,33 @@ test_a_stream_that_breaks_while_speaking_ends_with_what_came()
 test_weather_report_goes_into_the_prompt_only_for_weather_questions()
 test_weather_report_from_open_meteo()
 test_off_switch_and_test_sessions_skip_the_fast_tier()
+test_a_keepalive_is_due_only_after_a_quiet_spell()
+test_a_keepalive_posts_one_minimal_request()
+test_a_failing_keepalive_logs_the_name_and_never_trips_the_breaker()
+test_the_keepalive_loop_pings_when_due_and_sleeps_until_it_could_be_again()
+test_the_keepalive_loop_starts_only_when_the_setting_is_positive()
+test_an_escalated_request_that_hermes_ignores_is_answered_once_if_she_spoke()
 test_sse_lines()
-print("ok: the fast tier (answers, escalation, failures, weather, off switch)")
+test_an_answer_header_is_never_spoken_posted_or_remembered()
+test_a_reply_with_no_header_keeps_the_old_behaviour()
+test_a_lookup_runs_on_the_lookup_model_with_the_repaired_request()
+test_a_hermes_route_sends_the_repair_and_no_model()
+test_a_drop_says_nothing_and_deletes_only_the_recording()
+test_a_drop_is_refused_unless_it_hits_a_long_follow_up_without_her_name()
+test_a_header_is_read_whatever_the_route_flag_says()
+test_a_header_line_is_never_spoken_posted_or_remembered_wherever_it_stands()
+test_a_repair_that_rewrites_the_request_is_discarded()
+test_the_route_flag_only_selects_the_prompt()
+test_a_lookup_start_that_fails_is_retried_on_the_default_model()
+test_a_lookup_run_that_fails_later_is_retried_on_the_default_model()
+test_a_lookup_run_is_retried_only_when_it_failed_without_speaking()
+test_a_failed_run_with_no_model_override_has_nothing_to_fall_back_to()
+test_the_retry_reports_a_failed_start_and_takes_the_slot_of_the_failed_run()
+test_the_lookup_model_and_provider_come_from_the_environment()
+test_a_queued_lookup_keeps_its_model_and_text_when_it_starts()
+test_a_queued_request_is_never_offered_to_the_fast_tier_again()
+test_a_header_cut_off_by_a_broken_stream_hands_over_with_his_words()
+print(
+    "ok: the fast tier (answers, route header, lookup lane, escalation, failures, "
+    "weather, off switch, keepalive)"
+)

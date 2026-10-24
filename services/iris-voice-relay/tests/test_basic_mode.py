@@ -19,9 +19,16 @@ import os
 import pathlib
 import re
 import subprocess
+import sys
 import tempfile
 import threading
 import time
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from speaker_guard import guard_speaker
+
+guard_speaker()  # before the relay loads: no test may reach the desk speaker
+
 
 spec = importlib.util.spec_from_file_location(
     "iris_voice_relay",
@@ -49,7 +56,10 @@ def sandbox():
     for sub in ("spool", "notes"):
         (tmp / sub).mkdir()
     m.SPOOL, m.NOTES = tmp / "spool", tmp / "notes"
-    m.ARM, m.SPEAKING, m.BARGE = (m.SPOOL / n for n in (".arm", ".speaking", ".barge"))
+    m.ARM, m.SPEAKING, m.BARGE, m.MIC_SILENT, m.FOLLOW = (
+        m.SPOOL / n for n in (".arm", ".speaking", ".barge", ".mic-silent", ".follow")
+    )
+    os.environ["IRIS_BG_DIR"] = str(tmp / "background")  # never the real one
     os.environ["SOLOIST_DEVICE_ID_FILE"] = str(tmp / "device_id")
     os.environ["IRIS_TTS_SOCKET"] = str(tmp / "no-tts.sock")  # never a real synthesiser
     return tmp
@@ -562,16 +572,24 @@ def run_reply(r, reply, test=False, text="restart the gateway"):
 
 
 def test_ordinary_reply_does_not_arm():
+    """An ordinary reply opens his follow window (.follow) instead of arming the mic."""
     r = new_relay()
     m.ARM.unlink(missing_ok=True)
+    m.FOLLOW.unlink(missing_ok=True)
     run_reply(r, "It is five o'clock.")
     say_all(r, polls=15)  # a long reply: it used to re-arm every second
     check(not m.ARM.exists(), "an ordinary reply armed the mic")
-    hear(r, "pause the music")
+    check(m.FOLLOW.exists(), "an ordinary reply did not open the follow window")
+    m.FOLLOW.unlink()
+    hear(r, "what time is it")
+    check(spoken(r) != [], "the local reply was not queued")
     say_all(r)
     check(not m.ARM.exists(), "a local reply armed the mic")
+    check(m.FOLLOW.exists(), "a local reply did not open the follow window")
+    m.FOLLOW.unlink()
     m.RunWatcher(r, "r1", "s1", False, 1).idle()
     check(not m.ARM.exists(), "an idle run armed the mic")
+    check(not m.FOLLOW.exists(), "an idle run opened the follow window")
 
 
 def test_confirm_reply_arms_after_it_is_spoken():
@@ -1059,14 +1077,22 @@ def test_instructions_name_the_device():
     for word in ("[IGNORE]", "Friday", "TV", "URI", "Yes or no?", "Spotify Connect"):
         check(word in text, f"instructions lost {word!r}")
     check(
-        "never start a reply with the word Friday" in text,
+        "a reply must never start with the word Friday" in text,
         "instructions lost the rule that a reply never starts with Friday",
     )
     check(
-        "(the desk speaker) unless he names another device or something is already "
-        "playing elsewhere." in text,
+        "(the desk speaker) unless he names another or something is playing "
+        "elsewhere." in text,
         "instructions lost the 'unless ... playing elsewhere' clause",
     )
+    for phrase in (
+        "sending messages or mail to other people",
+        (
+            "end your reply with exactly: Yes or no? Then do nothing until he answers; "
+            "he answers yes or no, maybe in a full sentence."
+        ),
+    ):
+        check(phrase in text, f"instructions lost {phrase!r}")
     check(chr(0x2014) not in text, "an em dash in the instructions")
 
 
