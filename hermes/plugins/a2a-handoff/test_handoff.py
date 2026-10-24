@@ -59,6 +59,8 @@ def fill(con):
         ("thread", "matrix", ROOM, THREAD, FIRST),
         ("dm", "matrix", ROOM, None, "[harshit] free up the disk"),
         ("voice", "api_server", "iris-voice-session", None, "pause the music"),
+        ("voice2", "api_server", "iris-voice-later", None, "tell Argus to go ahead"),
+        ("helper", "cli", None, None, "wait for the fleet update"),
     ]
     for sid, src, chat, thread, first in rows:
         con.execute("insert into sessions values (?,?,?,?)", (sid, src, chat, thread))
@@ -233,6 +235,56 @@ def test_other_tools_sessions_and_failures():
     check(out is None, f"no state.db must mean no change: {out}")
 
 
+def test_desk_sessions_share_one_conversation_per_peer():
+    """A voice request runs in a fresh Hermes session every time, so the context a peer
+    replied with is kept per desk, not per session: the next voice request, or a background
+    helper (a CLI session), continues it. A Matrix thread keeps its own, and an error
+    forgets the desk's."""
+    home()
+    hooks, _ = new()
+    reply(hooks, "voice", "c-desk")
+    _, out = call(hooks, "voice2", "t1")
+    check(
+        out and out["args"] == {"context_id": "c-desk"},
+        f"the next voice session did not continue the desk's conversation: {out}",
+    )
+    _, out = call(hooks, "helper", "t1")
+    check(
+        out and out["args"] == {"context_id": "c-desk"},
+        f"a background helper did not continue the desk's conversation: {out}",
+    )
+    check(
+        h.context_scope("voice2", h.session_row("voice2")) == h.DESK_SCOPE
+        and h.context_scope("thread", h.session_row("thread")) == "thread"
+        and h.context_scope("unknown", {}) == "unknown",
+        "scopes",
+    )
+    # a Matrix thread has its own conversation: the desk's context is not its
+    _, out = call(hooks, "thread", "t1")
+    check(
+        out and "context_id" not in out["args"],
+        f"a Matrix thread picked up the desk's context: {out}",
+    )
+    reply(hooks, "thread", "c-thread")
+    _, out = call(hooks, "voice", "t2")
+    check(
+        out["args"] == {"context_id": "c-desk"}, f"the thread's context leaked: {out}"
+    )
+    # another peer on the desk has its own conversation
+    reply(hooks, "voice2", "c-dev", agent="dev")
+    _, out = call(hooks, "helper", "t2")
+    check(out["args"] == {"context_id": "c-desk"}, f"peers mixed: {out}")
+    # an error from the peer forgets the desk's conversation, for every desk session
+    hooks.post_tool_call(
+        tool_name="a2a_call",
+        args={"agent": "infra", "message": "x"},
+        result="Error: peer unreachable",
+        session_id="helper",
+    )
+    _, out = call(hooks, "voice", "t3")
+    check(out is None, f"a failed hand-off did not forget the desk's context: {out}")
+
+
 def test_labels_and_names():
     check(h.alert_labels("no thread here") == {}, "no section")
     check(
@@ -257,5 +309,6 @@ test_model_given_context_is_kept()
 test_context_retires_after_max_turns_and_on_errors()
 test_expired_context_is_ignored()
 test_other_tools_sessions_and_failures()
+test_desk_sessions_share_one_conversation_per_peer()
 test_labels_and_names()
 print("ok: a2a-handoff (context reuse, alert labels, thread ack, limits, failures)")
