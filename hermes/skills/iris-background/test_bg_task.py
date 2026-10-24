@@ -1,0 +1,2085 @@
+"""Run: python3 -I hermes/skills/iris-background/test_bg_task.py (from the repo root, or give the path).
+
+Standard library only. Everything runs under a temporary HOME, with a fake `hermes`
+executable that prints stream-json lines and a spool directory in a temp dir. No real
+Hermes run is started and nothing outside the temp dir is read or written.
+"""
+
+import contextlib
+import importlib.util
+import io
+import json
+import os
+import pathlib
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import traceback
+import types
+from datetime import datetime
+
+HERE = pathlib.Path(__file__).resolve().parent
+MODULE = HERE / "bg_task.py"
+TMP = pathlib.Path(tempfile.mkdtemp(prefix="bg-task-test-"))
+HOME = TMP / "home"
+BIN = TMP / "bin"  # the only PATH entry: a fake hermes, and no systemd-run
+SYSBIN = (
+    TMP / "sysbin"
+)  # fake systemd-run and systemctl, put in front of BIN for one test
+(HOME / ".hermes/logs").mkdir(parents=True)
+BIN.mkdir()
+SYSBIN.mkdir()
+
+os.environ["HOME"] = str(HOME)
+os.environ["PATH"] = str(BIN)
+for _key in [
+    k for k in os.environ if k.startswith(("IRIS_BG_", "FAKE_")) or k == "IRIS_DATA_DIR"
+]:
+    del os.environ[_key]
+
+spec = importlib.util.spec_from_file_location("bg_task", MODULE)
+bg = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(bg)
+
+FAKE_HERMES = r"""#!__PYTHON__
+import json, os, sys, time
+
+mode = os.environ.get("FAKE_HERMES_MODE", "ok")
+note = os.environ.get("FAKE_HERMES_LOG")
+if note:
+    with open(note, "w") as f:
+        json.dump({"argv": sys.argv[1:], "pid": os.getpid()}, f)
+
+
+def emit(**event):
+    print(json.dumps(event), flush=True)
+
+
+ANSWER = "Checked it.\nSPOKEN: The deployment is up."
+
+
+def init(session):
+    emit(type="system", subtype="init", model="fake", session_id=session)
+
+
+def work(session, wait=None):
+    init(session)
+    print("this line is not json", flush=True)
+    print("[1, 2]", flush=True)
+    emit(type="text", text="check")
+    emit(type="text", text="ing")
+    emit(type="tool_use", name="terminal", input={"command": "ls /srv"})
+    emit(type="tool_result", name="terminal", output="permission denied", is_error=True)
+    emit(type="tool_result", name="terminal", output="fine", is_error=False)
+    emit(type="text", text="all done")
+    if wait:
+        wait()
+    emit(type="result", session_id=session, exit_code=0, text=ANSWER)
+
+
+def wait_for_gate():
+    for _ in range(600):
+        if os.path.exists(os.environ["FAKE_HERMES_GATE"]):
+            return
+        time.sleep(0.05)
+
+
+if mode == "ok":
+    work("sess-ok")
+elif mode == "gate":
+    work("sess-gate", wait_for_gate)
+elif mode == "late":  # the init event comes before the session exists
+    init("")
+    emit(type="result", session_id="sess-late", exit_code=0, text="Did part of it.\nSPOKEN: The deployment is up.")
+elif mode == "slow":  # answers, but after the time budget
+    init("sess-slow")
+    time.sleep(float(os.environ["FAKE_HERMES_SLEEP"]))
+    emit(type="result", session_id="sess-slow", exit_code=0, text=ANSWER)
+elif mode == "slow-silent":
+    init("sess-slow")
+    time.sleep(float(os.environ["FAKE_HERMES_SLEEP"]))
+elif mode == "fail":
+    init("sess-fail")
+    print("session_id: sess-fail", file=sys.stderr)
+    print("Error: provider unreachable", file=sys.stderr)
+    sys.exit(1)
+elif mode == "maxiter-stderr":
+    init("sess-fail")
+    print("Reached maximum iterations (7).", file=sys.stderr)
+    sys.exit(1)
+elif mode == "errresult":
+    init("sess-err")
+    emit(type="result", session_id="sess-err", exit_code=1, text="", error="provider says\nno")
+    sys.exit(1)
+elif mode == "silent":
+    init("sess-silent")
+else:
+    sys.exit(3)
+"""
+
+FAKE_SYSTEMCTL = r"""#!__PYTHON__
+import os, sys
+if "stop" in sys.argv[1:]:
+    if os.environ.get("FAKE_SYSTEMCTL_LOG"):
+        with open(os.environ["FAKE_SYSTEMCTL_LOG"], "a") as f:
+            f.write(" ".join(sys.argv[1:]) + "\n")
+    sys.exit(int(os.environ.get("FAKE_SYSTEMCTL_STOP_RC", "0")))
+state = os.environ.get("FAKE_SYSTEMD_STATE", "running")
+print(state)
+sys.exit(0 if state == "running" else 1)
+"""
+
+FAKE_WORKER = r"""import subprocess, sys, time
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+print(child.pid, flush=True)
+time.sleep(60)
+"""
+
+FAKE_SYSTEMD_RUN = r"""#!__PYTHON__
+import os, sys
+with open(os.environ["FAKE_SYSTEMD_RUN_LOG"], "w") as f:
+    f.write("\n".join(sys.argv[1:]))
+rest = [a for a in sys.argv[1:] if not a.startswith("--")]
+os.execv(rest[0], rest)
+"""
+
+RECORD_SCHEMA = {
+    "id", "kind", "title", "goal", "status", "started", "started_ts", "pid", "steps",
+    "last_step", "last_step_ts", "answer", "spoken", "error", "seconds", "budget_s",
+    "model", "provider",
+}  # fmt: skip
+TITLE = "the TTS deployment"
+SPOKEN_OK = "The deployment is up."
+
+
+def write_executable(path, text):
+    path.write_text(text.replace("__PYTHON__", sys.executable))
+    path.chmod(0o755)
+
+
+write_executable(BIN / "hermes", FAKE_HERMES)
+write_executable(SYSBIN / "systemctl", FAKE_SYSTEMCTL)
+write_executable(SYSBIN / "systemd-run", FAKE_SYSTEMD_RUN)
+FAKE_WORKER_PATH = (
+    TMP / "fakeworker" / "bg_task.py"
+)  # a stand-in whose command line names bg_task.py
+FAKE_WORKER_PATH.parent.mkdir()
+FAKE_WORKER_PATH.write_text(FAKE_WORKER)
+
+
+class Tally:
+    """Counts the checks and prints each failed one."""
+
+    def __init__(self):
+        self.checks = 0
+        self.failures = 0
+
+    def record(self, ok, label, detail=""):
+        self.checks += 1
+        if not ok:
+            self.failures += 1
+            print(f"FAIL {label}" + (f": {detail}" if detail else ""))
+
+
+TALLY = Tally()
+check = TALLY.record
+PROCS = []  # processes started by the tests, killed at the end
+CHILD_PIDS = []  # their children
+
+
+def ns(**kw):
+    return types.SimpleNamespace(**kw)
+
+
+def start_args(title=TITLE, goal="deploy it", model=None, provider=None):
+    """What argparse hands to cmd_start."""
+    return ns(title=title, goal=goal, model=model, provider=provider)
+
+
+def capture(fn, *args):
+    """(stdout, stderr, exit code or None) of one call."""
+    out, err, code = io.StringIO(), io.StringIO(), None
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            fn(*args)
+        except SystemExit as exit_:
+            code = exit_.code
+    return out.getvalue(), err.getvalue(), code
+
+
+def wait_for(predicate, timeout=30.0):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        value = predicate()
+        if value:
+            return value
+        time.sleep(0.05)
+    return None
+
+
+def gone(pid):
+    """True when the process no longer exists or is only a zombie."""
+    try:
+        state = (
+            pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+        )
+    except OSError:
+        return True
+    return state == "Z"
+
+
+def reap(pid):
+    """Collect a finished child; False when it is not ours or already collected."""
+    try:
+        os.waitpid(pid, 0)
+    except ChildProcessError:
+        return False
+    return True
+
+
+def fresh(name, **env):
+    """A new jobs dir and data dir (with a voice-spool) for one test; returns (jobs, spool)."""
+    base = TMP / name
+    spool = base / "data" / "voice-spool"
+    spool.mkdir(parents=True)
+    for key in [k for k in os.environ if k.startswith(("IRIS_BG_", "FAKE_"))]:
+        del os.environ[key]
+    os.environ["IRIS_BG_DIR"] = str(base / "jobs")
+    os.environ["IRIS_DATA_DIR"] = str(base / "data")
+    os.environ["FAKE_HERMES_LOG"] = str(base / "hermes.json")
+    os.environ.update(env)
+    (HOME / ".hermes/logs/agent.log").write_text("")
+    return base / "jobs", spool
+
+
+def announcements(spool):
+    return [json.loads(p.read_text()) for p in sorted(spool.glob("[0-9]*.json"))]
+
+
+def read_record(jobs, job_id):
+    return json.loads((jobs / f"{job_id}.json").read_text())
+
+
+def make_job(jobs, job_id, **fields):
+    """A full record on disk, as the script writes one."""
+    job = {
+        "id": job_id, "kind": "helper", "title": "a title", "goal": "a goal",
+        "status": "running", "started": "2026-10-19T10:00:00+00:00",
+        "started_ts": time.time() - 30, "pid": os.getpid(), "steps": 0,
+        "last_step": "", "last_step_ts": time.time(), "answer": "", "spoken": "",
+        "error": "", "seconds": None, "model": "claude-haiku-5-5", "provider": "anthropic",
+    }  # fmt: skip
+    job.update(fields)
+    jobs.mkdir(parents=True, exist_ok=True)
+    (jobs / f"{job_id}.json").write_text(json.dumps(job))
+    return job
+
+
+@contextlib.contextmanager
+def systemctl_on_path():
+    """The fake systemctl and systemd-run in front of PATH."""
+    os.environ["PATH"] = f"{SYSBIN}{os.pathsep}{BIN}"
+    try:
+        yield
+    finally:
+        os.environ["PATH"] = str(BIN)
+
+
+def start_fake_worker(job_id, new_session=True):
+    """A stand-in worker with a child: its command line names bg_task.py and the job."""
+    command = [sys.executable, str(FAKE_WORKER_PATH), "_run", job_id]
+    proc = subprocess.Popen(
+        command, stdout=subprocess.PIPE, text=True, start_new_session=new_session
+    )
+    PROCS.append(proc)
+    child = int(proc.stdout.readline())
+    CHILD_PIDS.append(child)
+    return proc, child
+
+
+def kill_quietly(pid):
+    """SIGKILL, for cleanup; False when the process is already gone."""
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except OSError:
+        return False
+    return True
+
+
+def new_job_or_none(title):
+    """A new record, or None when the limit refuses it."""
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            return bg._new_job(title, "g")
+    except SystemExit:
+        return None
+
+
+def run_worker(title=TITLE, goal="deploy it"):
+    """Create a job and run its worker in this process (no detaching); returns its record."""
+    job = bg._new_job(title, goal)
+    bg.cmd_run(ns(job_id=job["id"]))
+    return read_record(pathlib.Path(os.environ["IRIS_BG_DIR"]), job["id"])
+
+
+def write_agent_log(*pairs):
+    lines = [
+        f"2026-10-19 10:00:00,000 INFO [{sid}] agent.conversation_loop: Turn ended: reason={reason} model=fake"
+        for sid, reason in pairs
+    ]
+    (HOME / ".hermes/logs/agent.log").write_text("\n".join(lines) + "\n")
+
+
+def start_detached():
+    """cmd_start with the real detach; returns (job id, record)."""
+    out, _, code = capture(bg.cmd_start, start_args())
+    found = re.match(r"started helper (\S+): ", out)
+    check(code is None and found, "start prints the job id", out)
+    job_id = found.group(1)
+    return job_id, read_record(pathlib.Path(os.environ["IRIS_BG_DIR"]), job_id)
+
+
+def finished(jobs, job_id):
+    def ended():
+        record = read_record(jobs, job_id)
+        return record if record["status"] != "running" else None
+
+    return wait_for(ended)
+
+
+def hermes_log():
+    return json.loads(pathlib.Path(os.environ["FAKE_HERMES_LOG"]).read_text())
+
+
+# --- tests -------------------------------------------------------------------------------
+
+
+def t_sentence():
+    cases = [
+        ("Did it.\nSPOKEN: The service is up.", "The service is up."),
+        ("Work done. SPOKEN: It is done.", "It is done."),  # not at a line start
+        ("SPOKEN: first\nmore text\nSPOKEN: second one", "second one"),  # the last one wins
+        ("Notes.\nAll set, the files are in place.", "All set, the files are in place."),
+        ("SPOKEN: **Done** with `x`, details at https://example.com/a", "Done with x, details at"),
+        ("SPOKEN: \U0001f642 All good", "All good"),  # leading emoji
+        ('<tool_call>{"name": "terminal"}</tool_call>', ""),
+        ('<tool_call>{"name": "terminal", "arguments": {"command": "ls"}}', ""),  # never closed
+        ('<tool_call>{"note": "SPOKEN: do not say this"}</tool_call>', ""),
+        ('Plan.\n{"name": "terminal", "arguments": {"command": "ls"}}', ""),  # last line is JSON
+        ("Reading <arg_key>command</arg_key> now", ""),
+        ("x" * 241, ""),  # too long to be a sentence
+        ("", ""),
+        (None, ""),
+    ]  # fmt: skip
+    for answer, want in cases:
+        got = bg._sentence(answer)
+        check(got == want, "_sentence", f"{answer!r}: want {want!r}, got {got!r}")
+
+
+def t_progress_steps():
+    jobs, _ = fresh("progress")
+    job = bg._new_job("t", "g")
+    progress = bg.Progress(job["id"])
+    progress.event({"type": "system", "session_id": "sess-a"})
+    check(progress.session_id == "sess-a", "system event gives the session id")
+    progress.event({"type": "text", "text": "Looking "})
+    progress.event({"type": "text", "text": "around"})
+    progress.event(
+        {"type": "tool_use", "name": "terminal", "input": {"command": "ls    /srv"}}
+    )
+    progress.event(
+        {"type": "tool_result", "name": "terminal", "output": "fine", "is_error": False}
+    )
+    progress.event(
+        {
+            "type": "tool_result",
+            "name": "terminal",
+            "output": "boom\nbad",
+            "is_error": True,
+        }
+    )
+    lines = (jobs / f"{job['id']}.progress").read_text().splitlines()
+    check(len(lines) == 3, "three steps logged (note, tool call, failed tool)", lines)
+    check(
+        lines[0].endswith(" note: Looking around"),
+        "text before a tool call is a note",
+        lines,
+    )
+    check(
+        lines[1].endswith(" terminal: ls /srv"),
+        "tool call shows its command, one line",
+        lines,
+    )
+    check(
+        lines[2].endswith(" terminal failed: boom bad"),
+        "only a failed tool is logged",
+        lines,
+    )
+    progress.save()  # the record is rewritten at most every 5 seconds while events arrive
+    record = read_record(jobs, job["id"])
+    check(record["steps"] == 3, "record keeps the step count", record)
+    check(
+        record["last_step"] == "terminal failed: boom bad",
+        "record keeps the latest step",
+        record,
+    )
+
+
+def t_progress_result():
+    fresh("progress-result")
+    progress = bg.Progress(bg._new_job("t", "g")["id"])
+    event = {
+        "type": "result",
+        "session_id": "sess-b",
+        "text": " the answer ",
+        "error": "bad\nthing",
+    }
+    answer = progress.event(event)
+    check(answer == " the answer ", "result event returns the text", answer)
+    check(
+        progress.session_id == "sess-b",
+        "result event names the session",
+        progress.session_id,
+    )
+    check(
+        progress.error == "bad thing",
+        "result error is kept on one line",
+        progress.error,
+    )
+    check(progress.event({"type": "weird"}) is None, "unknown event is ignored")
+    long = bg._preview({"command": "x " * 200}, 50)
+    check(len(long) == 50 and long.endswith("..."), "_preview cuts long text", long)
+    check(
+        bg._preview({"a": 1, "b": "second"}) == "second",
+        "_preview takes the first string value",
+    )
+
+
+def gated_run():
+    """Start a job whose hermes waits at a gate, look at it running, open the gate, wait for the end."""
+    gate = TMP / "life-gate"
+    jobs, spool = fresh("life", FAKE_HERMES_MODE="gate", FAKE_HERMES_GATE=str(gate))
+    check(
+        shutil.which("systemd-run") is None, "precondition: systemd-run is not on PATH"
+    )
+    out, _, _ = capture(bg.cmd_start, start_args(title="  the   TTS\ndeployment "))
+
+    job_id = out.split(":")[0].split()[-1]
+    run = ns(
+        jobs=jobs, spool=spool, out=out, job_id=job_id, new=read_record(jobs, job_id)
+    )
+    pid = run.new["pid"]
+    run.alive, run.pgid = bg._alive(pid), os.getpgid(pid)
+    run.hermes_up = wait_for(
+        lambda: pathlib.Path(os.environ["FAKE_HERMES_LOG"]).exists()
+    )
+    run.steps_seen = wait_for(lambda: read_record(jobs, job_id)["steps"] >= 1)
+    run.listing = capture(bg.cmd_list, None)[0]
+    run.early = announcements(spool)
+    gate.write_text("")
+    run.done = finished(jobs, job_id) or {}
+    reap(pid)
+    run.argv = hermes_log()["argv"]
+    return run
+
+
+def life_new_record(run):
+    new = run.new
+    check(
+        run.out == f"started helper {run.job_id}: {TITLE} (about 10 min)\n",
+        "start output",
+        run.out,
+    )
+    check(
+        set(new) == RECORD_SCHEMA,
+        "new record has the schema, without mentioned",
+        sorted(set(new) ^ RECORD_SCHEMA),
+    )
+    check(
+        re.fullmatch(r"\d{8}-\d{6}-[0-9a-f]{4}", run.job_id) is not None,
+        "id format",
+        run.job_id,
+    )
+    check(
+        new["kind"] == "helper" and new["status"] == "running",
+        "starts as a running helper",
+    )
+    check(
+        new["title"] == TITLE and new["goal"] == "deploy it",
+        "title and goal are tidied",
+        new,
+    )
+    check(
+        new["budget_s"] == 600 and "unit" not in new,
+        "budget_s is recorded, no unit without a scope",
+        new,
+    )
+    started = datetime.fromisoformat(new["started"])
+    check(
+        started.utcoffset() is not None,
+        "started is ISO 8601 with an offset",
+        new["started"],
+    )
+    check(
+        abs(started.timestamp() - new["started_ts"]) < 2, "started_ts matches started"
+    )
+
+
+def life_worker(run):
+    pid = run.new["pid"]
+    check(isinstance(pid, int) and run.alive, "record names a live worker pid", pid)
+    check(
+        run.pgid == pid, "worker runs in its own session (start_new_session)", run.pgid
+    )
+    check(run.hermes_up, "worker started hermes")
+    check(run.steps_seen, "running record shows steps")
+    line = next((x for x in run.listing.splitlines() if x.startswith(run.job_id)), "")
+    check(
+        " | running (for " in line and TITLE in line and "latest" in line,
+        "list shows it running",
+        run.listing,
+    )
+    check(run.early == [], "nothing is announced while it runs")
+
+
+def life_done(run):
+    done = run.done
+    spoken = f"Your helper finished {TITLE}: {SPOKEN_OK}"
+    check(done.get("status") == "done", "job ends done", done)
+    check(done.get("spoken") == spoken, "spoken wording", done.get("spoken"))
+    check(
+        done.get("answer") == f"Checked it.\nSPOKEN: {SPOKEN_OK}",
+        "answer is the result text",
+    )
+    check(
+        done.get("steps") == 5 and done.get("last_step") == "finished",
+        "steps include the final one",
+        done,
+    )
+    check(
+        isinstance(done.get("seconds"), int) and done["seconds"] >= 0,
+        "seconds is whole",
+        done.get("seconds"),
+    )
+    check(
+        done.get("mentioned") is False and done.get("error") == "",
+        "mentioned is false at the end",
+        done,
+    )
+    check(
+        done.get("last_step_ts", 0) >= done.get("started_ts", 1),
+        "last_step_ts is an epoch time",
+    )
+    check(
+        not list(run.jobs.glob("*.tmp")),
+        "no temporary record file is left",
+        list(run.jobs.iterdir()),
+    )
+
+
+def life_log(run):
+    lines = (run.jobs / f"{run.job_id}.progress").read_text().splitlines()
+    steps = [line.split(" ", 1)[1] for line in lines]
+    want = [
+        "started",
+        "note: checking",
+        "terminal: ls /srv",
+        "terminal failed: permission denied",
+        "finished",
+    ]
+    check(steps == want, "progress file", steps)
+    spoken = f"Your helper finished {TITLE}: {SPOKEN_OK}"
+    check(
+        announcements(run.spool) == [{"announce": spoken}],
+        "one announcement, exact shape",
+        announcements(run.spool),
+    )
+
+
+def life_hermes(run):
+    argv = run.argv
+    prompt = argv[argv.index("-q") + 1]
+    want = ["chat", "--oneshot", "--format", "stream-json", "--source", "background"]
+    want += ["--max-turns", "60", "--run-budget", "600", "-q"]
+    check(argv[:11] == want, "hermes flags", argv[:11])
+    check(
+        flag_values(argv, "-m") == ["claude-haiku-5-5"]
+        and flag_values(argv, "--provider") == ["anthropic"],
+        "the default model flags are passed",
+        argv,
+    )
+    check(
+        "about 10 minutes and 60 steps" in prompt,
+        "prompt states the limits",
+        prompt[:80],
+    )
+    check(
+        prompt.endswith("Job: deploy it") and "SPOKEN:" in prompt,
+        "prompt ends with the goal",
+        prompt[-60:],
+    )
+    check("Work rules:" in prompt, "prompt carries the work rules")
+
+
+def t_lifecycle():
+    """Detached start, the running record, then the finished one."""
+    run = gated_run()
+    life_new_record(run)
+    life_worker(run)
+    life_done(run)
+    life_log(run)
+    life_hermes(run)
+
+
+def t_hermes_flags():
+    fresh("flags", FAKE_HERMES_MODE="ok", IRIS_BG_MODEL="m-1", IRIS_BG_PROVIDER="p-1")
+    os.environ.update(IRIS_BG_STEPS="7", IRIS_BG_BUDGET_S="900")
+    run_worker()
+    seen = hermes_log()["argv"]
+    check(
+        seen[6:10] == ["--max-turns", "7", "--run-budget", "900"],
+        "limits come from the env",
+        seen,
+    )
+    check(
+        flag_values(seen, "-m") == ["m-1"]
+        and flag_values(seen, "--provider") == ["p-1"],
+        "the environment's model and provider win over the default",
+        seen,
+    )
+    check(
+        "about 15 minutes and 7 steps" in seen[seen.index("-q") + 1],
+        "prompt states the limits",
+    )
+
+
+def t_hermes_path():
+    saved = os.environ["PATH"]
+    os.environ["PATH"] = str(TMP / "nowhere")
+    try:
+        fallback = bg._hermes()
+    finally:
+        os.environ["PATH"] = saved
+    check(
+        fallback == str(HOME / ".local/bin/hermes"),
+        "falls back to ~/.local/bin/hermes",
+        fallback,
+    )
+    check(bg._hermes() == str(BIN / "hermes"), "hermes is found on PATH", bg._hermes())
+
+
+def t_announce_text():
+    _jobs, spool = fresh("announce")
+    bg._announce("x" * 400)
+    (file,) = spool.glob("*.json")
+    check(
+        json.loads(file.read_text()) == {"announce": "x" * 280},
+        "text is cut to 280 characters",
+    )
+    check(
+        abs(int(file.stem) - int(time.time() * 1000)) < 10_000,
+        "name is epoch milliseconds",
+        file.name,
+    )
+    check(
+        list(spool.glob(".*")) == [], "no temporary file is left", list(spool.iterdir())
+    )
+    file.unlink()
+    for text in ("y" * 280, "café is open"):
+        bg._announce(text)
+        (file,) = spool.glob("*.json")
+        check(
+            json.loads(file.read_text()) == {"announce": text},
+            "short text is kept whole",
+            text,
+        )
+        file.unlink()
+
+
+def t_announce_names():
+    _jobs, spool = fresh("announce-names")
+    real = bg._now_ms
+    bg._now_ms = lambda: 5000
+    try:
+        for n in range(3):
+            bg._announce(f"line {n}")
+    finally:
+        bg._now_ms = real
+    names = sorted(p.name for p in spool.iterdir())
+    check(
+        names == ["5000.json", "5001.json", "5002.json"],
+        "an existing name is bumped by one",
+        names,
+    )
+    texts = [json.loads((spool / n).read_text())["announce"] for n in names]
+    check(
+        texts == ["line 0", "line 1", "line 2"],
+        "bumped files keep their own text",
+        texts,
+    )
+
+
+def t_announce_missing_spool():
+    fresh("announce-missing")
+    other = TMP / "announce-no-spool"
+    other.mkdir()
+    os.environ["IRIS_DATA_DIR"] = str(other)
+    _, err, code = capture(bg._announce, "hello")
+    check(
+        code is None and "does not exist" in err and "voice-spool" in err,
+        "reported on stderr",
+        err,
+    )
+    check(list(other.iterdir()) == [], "the missing spool is not created")
+
+
+def t_stop_max_iterations():
+    _jobs, spool = fresh("stop-log", FAKE_HERMES_MODE="late", IRIS_BG_STEPS="7")
+    # The last line for the run's own session wins; other sessions are ignored.
+    write_agent_log(
+        ("sess-other", "text_response"),
+        ("sess-late", "text_response"),
+        ("sess-late", "max_iterations_reached"),
+    )
+    record = run_worker()
+    want = (
+        f"Your helper stopped before finishing {TITLE} (used all 7 steps): {SPOKEN_OK}"
+    )
+    check(
+        record["status"] == "stopped" and record["error"] == "used all 7 steps",
+        "reason from the log",
+        record,
+    )
+    check(record["spoken"] == want, "stopped wording", record["spoken"])
+    check(announcements(spool) == [{"announce": want}], "stopped is announced")
+    check(
+        record["mentioned"] is False and record["answer"].endswith(SPOKEN_OK),
+        "stopped keeps the answer",
+    )
+
+
+def t_stop_log_edges():
+    fresh("stop-other", FAKE_HERMES_MODE="late", IRIS_BG_STEPS="7")
+    write_agent_log(
+        ("sess-other", "max_iterations_reached"), ("sess-late", "text_response")
+    )
+    check(run_worker()["status"] == "done", "another session's stop reason is ignored")
+    fresh("stop-iter-budget", FAKE_HERMES_MODE="late", IRIS_BG_STEPS="1")
+    write_agent_log(("sess-late", "budget_exhausted"))
+    record = run_worker()
+    check(record["status"] == "stopped", "budget_exhausted is a step stop", record)
+    check(record["error"] == "used all 1 step", "one step is singular", record["error"])
+
+
+def t_stop_stderr_text():
+    _jobs, spool = fresh(
+        "stop-stderr", FAKE_HERMES_MODE="maxiter-stderr", IRIS_BG_STEPS="7"
+    )
+    record = run_worker()
+    want = f"Your helper could not finish {TITLE}: it used all 7 steps."
+    check(
+        record["status"] == "failed" and record["spoken"] == want,
+        "maximum iterations on stderr",
+        record,
+    )
+    check(announcements(spool) == [{"announce": want}], "failure announced")
+
+
+def t_stop_time_limit():
+    fresh(
+        "stop-time",
+        FAKE_HERMES_MODE="slow",
+        FAKE_HERMES_SLEEP="1.5",
+        IRIS_BG_BUDGET_S="1",
+    )
+    record = run_worker()
+    want = f"Your helper stopped before finishing {TITLE} (hit the 1-minute limit): {SPOKEN_OK}"
+    check(
+        record["status"] == "stopped" and record["spoken"] == want,
+        "time limit with an answer",
+        record,
+    )
+    check(record["seconds"] >= 1, "seconds covers the run", record["seconds"])
+    fresh(
+        "stop-time-silent",
+        FAKE_HERMES_MODE="slow-silent",
+        FAKE_HERMES_SLEEP="1.5",
+        IRIS_BG_BUDGET_S="1",
+    )
+    record = run_worker()
+    want = f"Your helper could not finish {TITLE}: it hit the 1-minute limit."
+    check(
+        record["status"] == "failed" and record["spoken"] == want,
+        "time limit without an answer",
+        record,
+    )
+    fresh("stop-fast", FAKE_HERMES_MODE="ok", IRIS_BG_BUDGET_S="600")
+    check(run_worker()["status"] == "done", "a quick run is not a time-limit stop")
+
+
+def t_fail_nonzero_exit():
+    _jobs, spool = fresh("stop-exit", FAKE_HERMES_MODE="fail")
+    record = run_worker()
+    want = f"Your helper could not finish {TITLE}."
+    check(record["status"] == "failed", "non-zero exit fails the job", record)
+    check(
+        record["error"] == "Error: provider unreachable",
+        "last stderr line is the reason",
+        record,
+    )
+    check(record["spoken"] == want, "the error text is not spoken", record["spoken"])
+    check(announcements(spool) == [{"announce": want}], "failure announced")
+    check(
+        record["answer"] == "" and record["mentioned"] is False,
+        "no answer, mentioned false",
+    )
+
+
+def t_fail_reasons():
+    fresh("stop-errresult", FAKE_HERMES_MODE="errresult")
+    record = run_worker()
+    check(
+        record["status"] == "failed" and record["error"] == "provider says no",
+        "error from the result event",
+        record,
+    )
+    fresh("stop-silent", FAKE_HERMES_MODE="silent")
+    record = run_worker()
+    check(
+        record["status"] == "failed" and record["error"] == "no answer",
+        "exit 0 without an answer",
+        record,
+    )
+    fresh("stop-code", FAKE_HERMES_MODE="exit-code")
+    check(
+        run_worker()["error"] == "exited with code 3",
+        "exit code is the last resort reason",
+    )
+
+
+def t_kill_timer():
+    """A run that ignores its time budget is killed once the grace period is over."""
+    fresh(
+        "kill",
+        FAKE_HERMES_MODE="slow-silent",
+        FAKE_HERMES_SLEEP="30",
+        IRIS_BG_BUDGET_S="1",
+    )
+    real = bg.KILL_GRACE_S
+    bg.KILL_GRACE_S = 0
+    started = time.monotonic()
+    try:
+        record = run_worker()
+    finally:
+        bg.KILL_GRACE_S = real
+    elapsed = time.monotonic() - started
+    check(elapsed < 15, "the run was killed instead of waited for", elapsed)
+    check(record["status"] == "failed", "a killed run fails", record)
+    check(
+        record["error"] == "hit the 1-minute limit",
+        "a killed run hit the limit",
+        record,
+    )
+
+
+def t_worker_crash():
+    _jobs, spool = fresh("crash")
+    real = bg._run_hermes
+
+    def boom(*args):
+        raise RuntimeError("kaput")
+
+    bg._run_hermes = boom
+    try:
+        job = bg._new_job("the backup", "g")
+        try:
+            bg.cmd_run(ns(job_id=job["id"]))
+            raised = False
+        except RuntimeError:
+            raised = True
+    finally:
+        bg._run_hermes = real
+    record = read_record(pathlib.Path(os.environ["IRIS_BG_DIR"]), job["id"])
+    want = "Your background job the backup failed."
+    check(raised, "a crash in the worker is re-raised")
+    check(
+        record["status"] == "failed" and record["error"] == "worker error: kaput",
+        "crash recorded",
+        record,
+    )
+    check(
+        record["spoken"] == want and record["mentioned"] is False,
+        "crash wording",
+        record,
+    )
+    check(announcements(spool) == [{"announce": want}], "crash announced")
+
+
+def t_cancelled_worker_stays_quiet():
+    jobs, spool = fresh("quiet")
+    real = bg._run_hermes
+
+    def cancelled_meanwhile(job_id, *args):
+        bg._update(job_id, status="cancelled", mentioned=True)
+        return {
+            "answer": "x\nSPOKEN: it finished anyway",
+            "rc": 0,
+            "seconds": 1.0,
+            "reason": "",
+        }
+
+    bg._run_hermes = cancelled_meanwhile
+    try:
+        job = bg._new_job("t", "g")
+        bg.cmd_run(ns(job_id=job["id"]))
+    finally:
+        bg._run_hermes = real
+    record = read_record(jobs, job["id"])
+    check(
+        record["status"] == "cancelled" and record["spoken"] == "",
+        "a cancelled job is not overwritten",
+        record,
+    )
+    check(announcements(spool) == [], "a cancelled job announces nothing")
+
+
+def t_limit_refuses_fourth():
+    jobs, _spool = fresh("limit", FAKE_HERMES_MODE="ok")
+    for n in range(3):
+        make_job(jobs, f"20261019-10000{n}-aaa{n}", title=f"job {n}")
+    before = sorted(p.name for p in jobs.iterdir())
+    out, _, code = capture(bg.cmd_start, start_args(title="fourth", goal="g"))
+    check(code == 1, "fourth start exits 1", (code, out))
+    check(
+        out.startswith("busy: 3 background jobs already running"), "busy message", out
+    )
+    check(
+        sorted(p.name for p in jobs.iterdir()) == before,
+        "a refused start leaves no record",
+    )
+    check(
+        not pathlib.Path(os.environ["FAKE_HERMES_LOG"]).exists(),
+        "a refused start runs nothing",
+    )
+
+
+def t_limit_settings():
+    fresh("limit-settings")
+    os.environ["IRIS_BG_MAX_RUNNING"] = "4"
+    check(bg._max_running() == 4, "limit comes from IRIS_BG_MAX_RUNNING")
+    jobs = pathlib.Path(os.environ["IRIS_BG_DIR"])
+    for n in range(3):
+        make_job(jobs, f"20261019-10000{n}-aaa{n}")
+    check(
+        new_job_or_none("fourth") is not None, "a fourth job fits under a limit of four"
+    )
+    os.environ["IRIS_BG_MAX_RUNNING"] = "0"
+    check(bg._max_running() == 3, "a limit of zero is replaced by the default")
+    os.environ["IRIS_BG_MAX_RUNNING"] = "many"
+    check(
+        bg._max_running() == 3,
+        "a limit that is not a number is replaced by the default",
+    )
+
+
+def t_limit_ended_jobs():
+    jobs, _spool = fresh("limit-ended", IRIS_BG_MAX_RUNNING="1")
+    for n, status in enumerate(("done", "failed", "stopped", "cancelled")):
+        make_job(jobs, f"20261019-10000{n}-bbb{n}", status=status)
+    check(
+        new_job_or_none("fits") is not None,
+        "finished jobs do not count against the limit",
+    )
+
+
+def t_limit_dead_worker():
+    jobs, spool = fresh("limit-dead", IRIS_BG_MAX_RUNNING="1")
+    dead = subprocess.Popen([sys.executable, "-c", "pass"])
+    dead.wait()
+    make_job(jobs, "20261019-100000-dead", pid=dead.pid)
+    job = new_job_or_none("fits")
+    record = read_record(jobs, "20261019-100000-dead")
+    spoken = "Your background job a title stopped without a result."
+    check(
+        job is not None and record["status"] == "failed",
+        "a dead worker is not counted",
+        record,
+    )
+    check(record["error"] == "worker exited unexpectedly", "dead worker error", record)
+    check(
+        record.get("mentioned") is False,
+        "dead worker record has mentioned false",
+        record,
+    )
+    check(record["spoken"] == spoken, "dead worker record has the spoken text", record)
+    check(
+        announcements(spool) == [{"announce": spoken}],
+        "a dead worker is announced",
+        announcements(spool),
+    )
+    bg._jobs()
+    check(
+        len(announcements(spool)) == 1,
+        "a dead worker is announced once",
+        announcements(spool),
+    )
+
+
+def t_dead_worker_claimed_elsewhere():
+    """Two processes can find the same dead worker; only the one that claims it announces."""
+    jobs, spool = fresh("dead-claimed")
+    dead = subprocess.Popen([sys.executable, "-c", "pass"])
+    dead.wait()
+    make_job(jobs, "20261019-100000-dead", pid=dead.pid)
+    (jobs / "20261019-100000-dead.dead").write_text("")
+    bg._jobs()
+    record = read_record(jobs, "20261019-100000-dead")
+    check(
+        record["status"] == "failed" and record.get("mentioned") is False,
+        "the record is still failed",
+        record,
+    )
+    check(announcements(spool) == [], "the second finder does not announce again")
+
+
+SLEEPER = "import time; time.sleep(60)"
+JOB = "20261019-100000-cccc"
+UNIT = f"iris-bg-{JOB}-1792390684.scope"
+
+
+def t_cancel_group():
+    """A worker leads its own session: the whole group gets SIGTERM, children included."""
+    jobs, _spool = fresh("cancel")
+    parent, child_pid = start_fake_worker(JOB)
+    make_job(jobs, JOB, title="the move", pid=parent.pid)
+    out, _, code = capture(bg.cmd_cancel, ns(job_id=JOB))
+    check(out == f"cancelled {JOB}: the move\n" and code is None, "cancel output", out)
+    record = read_record(jobs, JOB)
+    check(
+        record["status"] == "cancelled" and record["mentioned"] is True,
+        "cancel marks the record",
+        record,
+    )
+    check(
+        isinstance(record["seconds"], int) and record["seconds"] >= 29,
+        "cancel records seconds",
+        record["seconds"],
+    )
+    check(parent.wait(timeout=10) == -signal.SIGTERM, "the worker got SIGTERM")
+    check(
+        wait_for(lambda: gone(child_pid), 10),
+        "the worker's child in the same group is stopped too",
+    )
+
+
+def t_cancel_non_leader():
+    """A worker that is not a group leader is signalled alone; the caller's own group is never hit."""
+    jobs, _spool = fresh("cancel-plain")
+    plain, child_pid = start_fake_worker(JOB, new_session=False)
+    check(
+        os.getpgid(plain.pid) == os.getpgrp(),
+        "precondition: the worker shares this group",
+    )
+    make_job(jobs, JOB, pid=plain.pid)
+    capture(bg.cmd_cancel, ns(job_id=JOB))
+    check(plain.wait(timeout=10) == -signal.SIGTERM, "a non-leader gets SIGTERM alone")
+    check(not gone(child_pid), "the group was not signalled")
+
+
+def t_cancel_leaves_other_programs_alone():
+    """A pid that is not this job's worker (it may be reused) is never signalled."""
+    jobs, _spool = fresh("cancel-foreign")
+    other = subprocess.Popen([sys.executable, "-c", SLEEPER], start_new_session=True)
+    PROCS.append(other)
+    other_job, _child = start_fake_worker(
+        "20261019-999999-ffff"
+    )  # bg_task.py, but another job
+    make_job(jobs, JOB, pid=other.pid)
+    make_job(jobs, "20261019-100001-cccc", pid=other_job.pid)
+    for job_id in (JOB, "20261019-100001-cccc"):
+        out, _, _ = capture(bg.cmd_cancel, ns(job_id=job_id))
+        check(
+            "no running worker was found" in out, "cancel says nothing was stopped", out
+        )
+    time.sleep(0.3)
+    check(other.poll() is None, "a program that is not a worker is left alone")
+    check(other_job.poll() is None, "another job's worker is left alone")
+    check(
+        read_record(jobs, JOB)["status"] == "cancelled",
+        "the record is still marked cancelled",
+    )
+
+
+def cancel_with_unit(n, unit, on_path, **env):
+    """Cancel a job whose fake worker has `unit` in its record; (worker, systemctl log lines)."""
+    log = TMP / f"cancel-unit-{n}.log"
+    jobs, _spool = fresh(f"cancel-unit-{n}", FAKE_SYSTEMCTL_LOG=str(log), **env)
+    worker, _child = start_fake_worker(JOB)
+    make_job(jobs, JOB, pid=worker.pid, **({"unit": unit} if unit else {}))
+    if on_path:
+        with systemctl_on_path():
+            capture(bg.cmd_cancel, ns(job_id=JOB))
+    else:
+        capture(bg.cmd_cancel, ns(job_id=JOB))
+    return worker, (log.read_text().splitlines() if log.exists() else [])
+
+
+def t_cancel_stops_the_unit():
+    worker, calls = cancel_with_unit(0, UNIT, True)
+    check(
+        calls == [f"--user stop {UNIT}"],
+        "cancel runs systemctl --user stop <unit>",
+        calls,
+    )
+    time.sleep(0.3)
+    check(
+        worker.poll() is None,
+        "a successful stop replaces the signal (the fake systemctl kills nothing)",
+    )
+
+
+FALLBACKS = (
+    (
+        "systemctl stop fails",
+        UNIT,
+        True,
+        {"FAKE_SYSTEMCTL_STOP_RC": "1"},
+        [f"--user stop {UNIT}"],
+    ),
+    ("no systemctl", UNIT, False, {}, []),
+    ("unit name is not ours", "--help", True, {}, []),
+    ("no unit in the record", None, True, {}, []),
+)
+
+
+def t_cancel_falls_back_to_signal():
+    for n, (label, unit, on_path, env, want_calls) in enumerate(FALLBACKS, start=1):
+        worker, calls = cancel_with_unit(n, unit, on_path, **env)
+        check(
+            worker.wait(timeout=10) == -signal.SIGTERM,
+            f"{label}: the worker is signalled",
+        )
+        check(calls == want_calls, f"{label}: systemctl calls", calls)
+
+
+def t_cancel_refusals():
+    jobs, _spool = fresh("cancel-refusals")
+    make_job(jobs, "20261019-100002-cccc", status="done", pid=os.getpid())
+    out, _, code = capture(bg.cmd_cancel, ns(job_id="20261019-100002-cccc"))
+    check(
+        out == "20261019-100002-cccc is already done\n" and code is None,
+        "cancel of a finished job",
+        out,
+    )
+    check(
+        read_record(jobs, "20261019-100002-cccc")["status"] == "done",
+        "a finished job is left alone",
+    )
+    # A record outside the jobs directory must not be reachable through a crafted id.
+    make_job(jobs.parent, "outside", status="done", pid=None)
+    for bad in ("20261019-999999-ffff", "../../etc/passwd", "../outside", ""):
+        out, _, code = capture(bg.cmd_cancel, ns(job_id=bad))
+        check(
+            code == 1 and out == f"no such job: {bad}\n",
+            "cancel of an unknown id",
+            (bad, code, out),
+        )
+
+
+def t_cancel_live():
+    """The whole path: the detached worker and the hermes it started both stop."""
+    gate = TMP / "cancel-gate"
+    jobs, spool = fresh(
+        "cancel-live", FAKE_HERMES_MODE="gate", FAKE_HERMES_GATE=str(gate)
+    )
+    job_id, record = start_detached()
+    worker = record["pid"]
+    check(
+        wait_for(lambda: pathlib.Path(os.environ["FAKE_HERMES_LOG"]).exists()),
+        "hermes started",
+    )
+    hermes_pid = hermes_log()["pid"]
+    capture(bg.cmd_cancel, ns(job_id=job_id))
+    reap(worker)
+    check(
+        wait_for(lambda: gone(worker) and gone(hermes_pid), 10),
+        "worker and hermes both stop",
+    )
+    gate.write_text("")
+    time.sleep(0.3)
+    record = read_record(jobs, job_id)
+    check(record["status"] == "cancelled", "a cancelled job stays cancelled", record)
+    check(announcements(spool) == [], "a cancelled job stays silent")
+
+
+ENV_KEYS = (
+    "IRIS_BG_STEPS",
+    "IRIS_BG_MODEL",
+    "IRIS_BG_PROVIDER",
+    "IRIS_BG_TOOLSETS",
+    "IRIS_BG_DIR",
+    "BG_STEPS",
+)
+ENV_KEYS += ("HERMES_API_KEY", "IRIS_DATA_DIR", "NOT_A_BG_KEY")
+ENV_FILE = """# IRIS_BG_DIR=/commented/out
+IRIS_BG_STEPS=9
+export IRIS_BG_MODEL="quoted-model"
+IRIS_BG_PROVIDER=from-file
+IRIS_BG_TOOLSETS=terminal,t3code
+BG_STEPS=3
+HERMES_API_KEY=placeholder-value
+IRIS_DATA_DIR=/somewhere/else
+NOT_A_BG_KEY=1
+IRIS_BG_NO_EQUALS
+"""
+
+
+def t_env_file():
+    fresh("env")
+    for key in ENV_KEYS:
+        os.environ.pop(key, None)
+    os.environ["IRIS_BG_PROVIDER"] = "from-process"
+    env_file = HOME / ".hermes/.env"
+    env_file.write_text(ENV_FILE)
+    try:
+        bg._load_settings()
+        check(os.environ.get("IRIS_BG_STEPS") == "9", "IRIS_BG_STEPS is read from .env")
+        check(
+            os.environ.get("IRIS_BG_MODEL") == "quoted-model",
+            "export and quotes are handled",
+        )
+        check(
+            os.environ["IRIS_BG_PROVIDER"] == "from-process",
+            "a value already in the environment wins",
+        )
+        check(
+            os.environ.get("IRIS_BG_TOOLSETS") == "terminal,t3code",
+            "IRIS_BG_TOOLSETS is read from .env",
+        )
+        for other in (
+            "BG_STEPS",
+            "HERMES_API_KEY",
+            "IRIS_DATA_DIR",
+            "NOT_A_BG_KEY",
+            "IRIS_BG_DIR",
+        ):
+            check(other not in os.environ, f"{other} in .env is not read")
+        check(bg._steps_limit() == 9, "the value from .env is used")
+    finally:
+        env_file.unlink()
+        for key in ENV_KEYS:
+            os.environ.pop(key, None)
+    bg._load_settings()  # no file: nothing happens
+    check("IRIS_BG_STEPS" not in os.environ, "a missing .env is fine")
+
+
+def t_env_defaults():
+    fresh("env-defaults")
+    for key in ENV_KEYS:
+        os.environ.pop(key, None)
+    check(
+        bg._jobs_dir() == HOME / ".hermes/background",
+        "default records directory",
+        bg._jobs_dir(),
+    )
+    check(
+        bg._spool_dir() == HOME / ".local/share/iris/voice-spool",
+        "default spool directory",
+        bg._spool_dir(),
+    )
+    check(
+        (bg._max_running(), bg._budget_s(), bg._steps_limit()) == (3, 600, 60),
+        "defaults 3, 600, 60",
+    )
+    os.environ["IRIS_BG_STEPS"] = "-4"
+    os.environ["IRIS_BG_BUDGET_S"] = "soon"
+    check(
+        (bg._budget_s(), bg._steps_limit()) == (600, 60),
+        "bad numbers fall back to the defaults",
+    )
+    os.environ["IRIS_BG_DIR"] = "~/elsewhere"
+    check(bg._jobs_dir() == HOME / "elsewhere", "IRIS_BG_DIR expands ~", bg._jobs_dir())
+    os.environ["IRIS_DATA_DIR"] = "~/data"
+    check(
+        bg._spool_dir() == HOME / "data/voice-spool",
+        "IRIS_DATA_DIR sets the spool",
+        bg._spool_dir(),
+    )
+
+
+def flag_values(argv, flag):
+    """The values that follow `flag` in a command line (an empty list when it is absent)."""
+    return [argv[i + 1] for i, a in enumerate(argv[:-1]) if a == flag]
+
+
+def t_model_choice():
+    fresh("model-choice")
+    default = (bg.DEFAULT_MODEL, bg.DEFAULT_PROVIDER)
+    check(
+        default == ("claude-haiku-5-5", "anthropic"),
+        "the built-in default is Haiku on Anthropic",
+        default,
+    )
+    check(bg._model_choice() == default, "no flag, no environment: the default")
+    os.environ["IRIS_BG_MODEL"] = "env-model"
+    check(
+        bg._model_choice() == ("env-model", None),
+        "a model alone is passed as given, without the default provider",
+        bg._model_choice(),
+    )
+    os.environ["IRIS_BG_PROVIDER"] = "env-provider"
+    check(
+        bg._model_choice() == ("env-model", "env-provider"),
+        "the environment wins over the default",
+        bg._model_choice(),
+    )
+    check(
+        bg._model_choice("flag-model", "flag-provider")
+        == ("flag-model", "flag-provider"),
+        "the flags win over the environment",
+    )
+    check(
+        bg._model_choice("flag-model", None) == ("flag-model", None),
+        "a flag model alone does not borrow the environment's provider",
+        bg._model_choice("flag-model", None),
+    )
+    check(
+        bg._model_choice(None, "flag-provider") == (None, "flag-provider"),
+        "a flag provider alone does not borrow the environment's model",
+        bg._model_choice(None, "flag-provider"),
+    )
+    os.environ.pop("IRIS_BG_MODEL")
+    os.environ.pop("IRIS_BG_PROVIDER")
+    check(
+        bg._model_choice(None, "flag-provider") == (None, "flag-provider"),
+        "a flag provider alone does not borrow the default model",
+    )
+    os.environ["IRIS_BG_MODEL"] = ""
+    os.environ["IRIS_BG_PROVIDER"] = ""
+    check(bg._model_choice() == default, "empty environment values count as unset")
+    check(bg._model_choice("", "") == default, "empty flags count as not given")
+    for key in ("IRIS_BG_MODEL", "IRIS_BG_PROVIDER"):
+        os.environ.pop(key)
+
+
+def t_model_ignores_config():
+    fresh("model-config")
+    config = HOME / ".hermes/config.yaml"
+    config.write_text("delegation:\n  model: cfg-model\n  provider: cfg-provider\n")
+    try:
+        check(
+            bg._model_choice() == (bg.DEFAULT_MODEL, bg.DEFAULT_PROVIDER),
+            "delegation.model in config.yaml is no longer read",
+            bg._model_choice(),
+        )
+    finally:
+        config.unlink()
+
+
+def t_helper_defaults():
+    fresh("helper-defaults", FAKE_HERMES_MODE="ok")
+    record = run_worker()
+    argv = hermes_log()["argv"]
+    check(flag_values(argv, "-m") == ["claude-haiku-5-5"], "default model", argv)
+    check(flag_values(argv, "--provider") == ["anthropic"], "default provider", argv)
+    check(
+        flag_values(argv, "-t") == ["a2a,file,memory,skills,terminal,web,t3code"],
+        "default toolset list",
+        argv,
+    )
+    check(
+        (record["model"], record["provider"]) == ("claude-haiku-5-5", "anthropic"),
+        "the record holds the default model and provider",
+        record,
+    )
+
+
+def start_helper(*flags, goal="deploy it\n"):
+    """`start --goal -` as a program with extra flags; returns the finished record."""
+    jobs = pathlib.Path(os.environ["IRIS_BG_DIR"])
+    done = cli("start", "--title", TITLE, "--goal", "-", *flags, input=goal)
+    found = re.match(r"started helper (\S+): ", done.stdout)
+    check(done.returncode == 0 and found, "start with flags works", done)
+    return finished(jobs, found.group(1)) or {}
+
+
+def t_helper_flags():
+    fresh(
+        "helper-flags",
+        FAKE_HERMES_MODE="ok",
+        IRIS_BG_MODEL="env-model",
+        IRIS_BG_PROVIDER="env-provider",
+    )
+    record = start_helper("--model", "flag-model", "--provider", "flag-provider")
+    argv = hermes_log()["argv"]
+    check(flag_values(argv, "-m") == ["flag-model"], "--model beats the env", argv)
+    check(
+        flag_values(argv, "--provider") == ["flag-provider"],
+        "--provider beats the env",
+        argv,
+    )
+    check(
+        (record.get("model"), record.get("provider"))
+        == ("flag-model", "flag-provider"),
+        "the record holds the flags' model and provider",
+        record,
+    )
+    record = start_helper("--provider", "flag-provider")
+    argv = hermes_log()["argv"]
+    check(
+        "-m" not in argv and flag_values(argv, "--provider") == ["flag-provider"],
+        "a provider alone is passed as given: no model flag, no borrowed model",
+        argv,
+    )
+    check(
+        (record.get("model"), record.get("provider")) == (None, "flag-provider"),
+        "the record holds the half given pair",
+        record,
+    )
+    start_helper()
+    argv = hermes_log()["argv"]
+    check(
+        flag_values(argv, "-m") == ["env-model"]
+        and flag_values(argv, "--provider") == ["env-provider"],
+        "without flags the environment is used",
+        argv,
+    )
+
+
+def t_helper_toolsets():
+    fresh(
+        "helper-toolsets-1", FAKE_HERMES_MODE="ok", IRIS_BG_TOOLSETS="terminal,t3code"
+    )
+    run_worker()
+    argv = hermes_log()["argv"]
+    check(
+        flag_values(argv, "-t") == ["terminal,t3code"],
+        "a custom IRIS_BG_TOOLSETS is passed as given",
+        argv,
+    )
+    fresh("helper-toolsets-2", FAKE_HERMES_MODE="ok", IRIS_BG_TOOLSETS="")
+    run_worker()
+    argv = hermes_log()["argv"]
+    check(
+        "-t" not in argv and "--toolsets" not in argv,
+        "an empty IRIS_BG_TOOLSETS leaves out -t",
+        argv,
+    )
+    check(
+        flag_values(argv, "-m") == ["claude-haiku-5-5"]
+        and flag_values(argv, "--provider") == ["anthropic"],
+        "the model flags stay when -t is left out",
+        argv,
+    )
+    env_file = HOME / ".hermes/.env"
+    fresh("helper-toolsets-3", FAKE_HERMES_MODE="ok")
+    env_file.write_text("IRIS_BG_TOOLSETS=\n")
+    try:
+        bg._load_settings()
+        check(bg._toolsets() == "", "an empty IRIS_BG_TOOLSETS in .env means no -t")
+        os.environ.pop("IRIS_BG_TOOLSETS")
+        env_file.write_text('export IRIS_BG_TOOLSETS="file,t3code"\n')
+        bg._load_settings()
+        check(
+            bg._toolsets() == "file,t3code",
+            "IRIS_BG_TOOLSETS is read from .env",
+            bg._toolsets(),
+        )
+    finally:
+        env_file.unlink()
+        os.environ.pop("IRIS_BG_TOOLSETS", None)
+    check(bg._toolsets() == bg.DEFAULT_TOOLSETS, "unset: the default list")
+
+
+def t_worker_uses_record():
+    jobs, _spool = fresh(
+        "helper-record",
+        FAKE_HERMES_MODE="ok",
+        IRIS_BG_MODEL="env-model",
+        IRIS_BG_PROVIDER="env-provider",
+    )
+    job = bg._new_job(TITLE, "g")
+    other = bg._new_job(TITLE, "g", "flag-model", "flag-provider")
+    check(
+        (job["model"], job["provider"]) == ("env-model", "env-provider")
+        and read_record(jobs, job["id"])["model"] == "env-model",
+        "start stores the resolved model and provider in the record",
+        job,
+    )
+    check(
+        (other["model"], other["provider"]) == ("flag-model", "flag-provider"),
+        "start stores the flags' model and provider",
+        other,
+    )
+    os.environ["IRIS_BG_MODEL"] = "later-model"
+    os.environ["IRIS_BG_PROVIDER"] = "later-provider"
+    bg.cmd_run(ns(job_id=job["id"]))
+    argv = hermes_log()["argv"]
+    check(
+        flag_values(argv, "-m") == ["env-model"]
+        and flag_values(argv, "--provider") == ["env-provider"],
+        "the worker uses the record's model, not the environment at worker time",
+        argv,
+    )
+    make_job(jobs, "20261019-100000-aaaa", model="only-model", provider=None)
+    bg.cmd_run(ns(job_id="20261019-100000-aaaa"))
+    argv = hermes_log()["argv"]
+    check(
+        flag_values(argv, "-m") == ["only-model"] and "--provider" not in argv,
+        "a record with only a model runs with only -m",
+        argv,
+    )
+
+
+def t_launch_systemd():
+    jobs, _spool = fresh(
+        "sysd", FAKE_HERMES_MODE="ok", FAKE_SYSTEMD_RUN_LOG=str(TMP / "sysd-run.log")
+    )
+    with systemctl_on_path():
+        job_id, _ = start_detached()
+        record = finished(jobs, job_id)
+        reap(read_record(jobs, job_id)["pid"])
+    argv = pathlib.Path(os.environ["FAKE_SYSTEMD_RUN_LOG"]).read_text().splitlines()
+    check(
+        argv[:4] == ["--user", "--scope", "--quiet", "--collect"],
+        "systemd-run flags",
+        argv[:4],
+    )
+    check(
+        re.fullmatch(rf"--unit=iris-bg-{job_id}-\d{{10}}", argv[4]) is not None,
+        "unit name",
+        argv[4],
+    )
+    unit = argv[4].removeprefix("--unit=") + ".scope"
+    check(
+        record.get("unit") == unit,
+        "the record names the scope unit, with its suffix",
+        record,
+    )
+    check(
+        argv[5:] == [sys.executable, str(MODULE), "_run", job_id],
+        "worker command",
+        argv[5:],
+    )
+    check(
+        record is not None and record["status"] == "done",
+        "the worker ran inside the fake scope",
+        record,
+    )
+
+
+def t_launch_without_user_manager():
+    jobs, _spool = fresh(
+        "sysd-off", FAKE_HERMES_MODE="ok", FAKE_SYSTEMD_STATE="offline"
+    )
+    os.environ["FAKE_SYSTEMD_RUN_LOG"] = str(TMP / "sysd-off.log")
+    with systemctl_on_path():
+        job_id, _ = start_detached()
+        record = finished(jobs, job_id)
+        reap(read_record(jobs, job_id)["pid"])
+    check("unit" not in (record or {}), "no unit is recorded without a scope", record)
+    check(not (TMP / "sysd-off.log").exists(), "an offline user manager is not used")
+    check(
+        record is not None and record["status"] == "done", "the job still runs", record
+    )
+
+
+LIST_ROWS = (
+    ("20261019-100000-aaaa", "running", "running one"),
+    ("20261019-100001-bbbb", "done", "done one"),
+    ("20261019-100002-cccc", "stopped", "stopped one"),
+    ("20261019-100003-dddd", "failed", "failed one"),
+)
+
+
+def list_rows(jobs):
+    now = time.time()
+    make_job(
+        jobs,
+        LIST_ROWS[0][0],
+        title="running one",
+        steps=4,
+        last_step="terminal: ls /srv",
+        last_step_ts=now - 12,
+    )
+    make_job(
+        jobs,
+        LIST_ROWS[1][0],
+        title="done one",
+        status="done",
+        seconds=42,
+        mentioned=False,
+    )
+    make_job(
+        jobs,
+        LIST_ROWS[2][0],
+        title="stopped one",
+        status="stopped",
+        seconds=600,
+        error="used all 60 steps",
+    )
+    make_job(
+        jobs,
+        LIST_ROWS[3][0],
+        title="failed one",
+        status="failed",
+        seconds=200,
+        error="Error: nope",
+    )
+    (jobs / "notes.json").write_text("{broken")
+    out, _, _ = capture(bg.cmd_list, None)
+    return {line.split(" | ")[0]: line for line in out.splitlines()}
+
+
+def t_list_lines():
+    jobs, _spool = fresh("report")
+    check(capture(bg.cmd_list, None)[0] == "no background jobs\n", "list with no jobs")
+    rows = list_rows(jobs)
+    check(len(rows) == 4, "one line per job, a broken file is skipped", rows)
+    for job_id, status, title in LIST_ROWS:
+        parts = rows[job_id].split(" | ")
+        ok = (
+            parts[1] == "helper"
+            and parts[2].startswith(status)
+            and parts[3].startswith(title)
+        )
+        check(ok, f"list line for {status} has id, status and title", rows[job_id])
+
+
+def t_list_details():
+    jobs, _spool = fresh("report-details")
+    rows = list_rows(jobs)
+    running, done, stopped, failed = (rows[row[0]] for row in LIST_ROWS)
+    pattern = r"running \(for \d+ s\) \| running one \| 4 steps, latest 1\d s ago: terminal: ls /srv$"
+    check(
+        re.search(pattern, running),
+        "running line shows steps and the latest step",
+        running,
+    )
+    check(
+        "done (42 s) | done one" in done and "steps" not in done,
+        "done line shows how long it took",
+        done,
+    )
+    check(
+        "stopped (10 min) | stopped one | used all 60 steps" in stopped,
+        "stopped line shows the reason",
+    )
+    check(
+        failed.endswith("| failed one | Error: nope"),
+        "failed line shows the error",
+        failed,
+    )
+
+
+def t_list_newest():
+    jobs, _spool = fresh("report-many")
+    for n in range(20):
+        make_job(
+            jobs,
+            f"20261019-1000{n:02d}-aaaa",
+            status="done",
+            seconds=1,
+            title=f"job {n}",
+        )
+    lines = capture(bg.cmd_list, None)[0].splitlines()
+    check(
+        len(lines) == 15 and "job 5" in lines[0] and "job 19" in lines[-1],
+        "list shows the 15 newest",
+        lines[:1],
+    )
+
+
+def t_show():
+    jobs, _spool = fresh("report-show")
+    make_job(jobs, "20261019-100000-eeee", title="show me", status="stopped", error="hit the 10-minute limit",
+             answer="Half of it.\nSPOKEN: Half done.", goal="do the thing")  # fmt: skip
+    steps = "".join(f"10:00:0{n} step {n}\n" for n in range(6))
+    (jobs / "20261019-100000-eeee.progress").write_text(steps)
+    out, _, code = capture(bg.cmd_show, ns(job_id="20261019-100000-eeee", steps=2))
+    lines = out.splitlines()
+    at = lines.index("recent steps:")
+    check(
+        code is None
+        and lines[0] == "20261019-100000-eeee | helper | stopped | show me",
+        "show first line",
+        lines[:1],
+    )
+    check(
+        lines[1] == "started 2026-10-19T10:00:00+00:00, 6 steps logged",
+        "show started line",
+        lines[1],
+    )
+    check("goal: do the thing" in lines, "show prints the goal")
+    check(
+        lines[at + 1 : at + 3] == ["  10:00:04 step 4", "  10:00:05 step 5"],
+        "only the last steps asked for",
+        out,
+    )
+    check(
+        "Half of it." in lines and "stopped because: hit the 10-minute limit" in lines,
+        "result and reason",
+        out,
+    )
+    out, _, _ = capture(bg.cmd_show, ns(job_id="20261019-100000-eeee", steps=0))
+    check("recent steps:" not in out, "show with --steps 0 prints no steps")
+
+
+def t_show_model():
+    jobs, _spool = fresh("report-model")
+    job_id = "20261019-100000-aaaa"
+    shows = {
+        "model: claude-sonnet-5-5 (anthropic)": ("claude-sonnet-5-5", "anthropic"),
+        "model: only-model": ("only-model", None),
+        "model: Hermes's default model (only-provider)": (None, "only-provider"),
+    }
+    for line, (model, provider) in shows.items():
+        make_job(jobs, job_id, model=model, provider=provider)
+        out = capture(bg.cmd_show, ns(job_id=job_id, steps=0))[0].splitlines()
+        check(
+            line in out and out.index(line) == 2,
+            "show names the model after the started line",
+            out,
+        )
+    make_job(jobs, job_id, model=None, provider=None)  # a record without a model
+    out = capture(bg.cmd_show, ns(job_id=job_id, steps=0))[0]
+    check("model:" not in out, "show prints no model line when there is none", out)
+
+
+def t_show_unknown():
+    fresh("report-unknown")
+    out, _, code = capture(bg.cmd_show, ns(job_id="20261019-999999-ffff"))
+    check(
+        code == 1 and out == "no such job: 20261019-999999-ffff\n",
+        "show of an unknown job",
+        (code, out),
+    )
+
+
+def cli(*args, input=None):
+    """Run bg_task.py as a program; `input` is its stdin (none: stdin is closed)."""
+    stdin = {"input": input} if input is not None else {"stdin": subprocess.DEVNULL}
+    return subprocess.run(
+        [sys.executable, "-I", str(MODULE), *args],
+        capture_output=True,
+        text=True,
+        env=dict(os.environ),
+        timeout=30,
+        check=False,
+        **stdin,
+    )
+
+
+GOAL = (
+    "Run `cargo build` in ~/x, then $(id) and $HOME.\nSay \"hi\" and 'bye' $((1+1)) \\n"
+)
+
+
+def start_with_stdin(text):
+    """`start --goal -` as a program with `text` on stdin; returns (result, job id or None)."""
+    done = cli("start", "--title", TITLE, "--goal", "-", input=text)
+    found = re.match(r"started helper (\S+): ", done.stdout)
+    return done, found.group(1) if found else None
+
+
+def t_goal_from_stdin():
+    jobs, _spool = fresh("goal-stdin", FAKE_HERMES_MODE="ok")
+    done, job_id = start_with_stdin(GOAL + "\n")
+    check(done.returncode == 0 and job_id, "start --goal - works", done)
+    record = finished(jobs, job_id) or {}
+    check(record.get("goal") == GOAL, "the goal is stored verbatim", record.get("goal"))
+    argv = hermes_log()["argv"]
+    prompt = argv[argv.index("-q") + 1]
+    check(
+        prompt.endswith("Job: " + GOAL), "hermes gets the goal verbatim", prompt[-90:]
+    )
+
+
+def t_goal_trailing_newline():
+    jobs, _spool = fresh("goal-newline", FAKE_HERMES_MODE="ok")
+    for n, (text, want) in enumerate(
+        (("one line\n\n", "one line\n"), ("windows line\r\n", "windows line"))
+    ):
+        _done, job_id = start_with_stdin(text)
+        record = finished(jobs, job_id) or {}
+        check(
+            record.get("goal") == want,
+            "only one trailing newline is removed",
+            (text, record.get("goal")),
+        )
+
+
+def t_goal_refused_when_empty():
+    jobs, _spool = fresh("goal-empty", FAKE_HERMES_MODE="ok")
+    for text in ("", "\n", "  \n \n"):
+        done, job_id = start_with_stdin(text)
+        ok = done.returncode == 1 and "empty goal" in done.stdout and job_id is None
+        check(
+            ok,
+            "an empty goal on stdin is refused",
+            (text, done.returncode, done.stdout),
+        )
+    done = cli("start", "--title", TITLE, "--goal", "  ")
+    check(
+        done.returncode == 1 and "empty goal" in done.stdout,
+        "an empty --goal TEXT is refused too",
+        done.stdout,
+    )
+    check(
+        not jobs.exists() or list(jobs.glob("*.json")) == [],
+        "a refused goal leaves no record",
+    )
+    check(
+        not pathlib.Path(os.environ["FAKE_HERMES_LOG"]).exists(),
+        "a refused goal runs nothing",
+    )
+
+
+def t_budget_recorded():
+    fresh("budget", FAKE_HERMES_MODE="ok", IRIS_BG_BUDGET_S="900")
+    job = bg._new_job(TITLE, "g")
+    os.environ["IRIS_BG_BUDGET_S"] = "100"
+    bg.cmd_run(ns(job_id=job["id"]))
+    seen = hermes_log()["argv"]
+    check(job["budget_s"] == 900, "the record carries the time budget", job)
+    check(
+        seen[8:10] == ["--run-budget", "900"],
+        "the worker runs with the recorded budget",
+        seen[:11],
+    )
+
+
+def t_cli_basics():
+    fresh("cli")
+    done = cli("list")
+    check(
+        done.returncode == 0 and done.stdout == "no background jobs\n",
+        "list through main()",
+        done,
+    )
+    done = cli("show", "nope")
+    check(
+        done.returncode == 1 and "no such job: nope" in done.stdout,
+        "show of a bad id through main()",
+        done,
+    )
+    done = cli("start", "--title", "only a title")
+    check(
+        done.returncode == 2 and "--goal" in done.stderr,
+        "start without --goal is a usage error",
+        done.stderr[-80:],
+    )
+    check(cli("tell", "x", "y").returncode == 2, "tell no longer exists")
+    done = cli("--help")
+    check(
+        done.returncode == 0 and "_run" not in done.stdout,
+        "the internal worker command is not advertised",
+    )
+
+
+def t_cli_show_default_steps():
+    fresh("cli-show")
+    jobs = pathlib.Path(os.environ["IRIS_BG_DIR"])
+    make_job(jobs, "20261019-100000-aaaa", status="done")
+    (jobs / "20261019-100000-aaaa.progress").write_text(
+        "".join(f"10:00:00 step {n}\n" for n in range(20))
+    )
+    shown = [
+        x
+        for x in cli("show", "20261019-100000-aaaa").stdout.splitlines()
+        if x.startswith("  10:00:00 step ")
+    ]
+    check(
+        len(shown) == 12 and shown[-1].endswith("step 19"),
+        "show prints the last 12 steps by default",
+        shown,
+    )
+
+
+def t_skill_commands():
+    skill = (HERE / "SKILL.md").read_text()
+    shown = re.findall(
+        r"python3 ~/\.hermes/skills/iris-background/bg_task\.py (\w+)([^\n`]*)", skill
+    )
+    check(
+        {sub for sub, _ in shown} == {"start", "list", "show", "cancel"},
+        "SKILL.md shows the four commands",
+        shown,
+    )
+    for sub, rest in shown:
+        done = cli(sub, "--help")
+        check(done.returncode == 0, f"`{sub}` exists", done.stderr[-80:])
+        for flag in re.findall(r"(?<!\w)--[a-z][a-z-]*", rest):
+            check(flag in done.stdout, f"{flag} is a flag of `{sub}`")
+
+
+def t_skill_content():
+    skill = (HERE / "SKILL.md").read_text()
+    source = MODULE.read_text()
+    lines = skill.splitlines()
+    check(
+        lines[0] == "---" and f"name: {HERE.name}" in lines[:4],
+        "SKILL.md name is the folder name",
+        lines[:3],
+    )
+    check(
+        any(line.startswith("description: ") for line in lines[:5]),
+        "SKILL.md has a description",
+    )
+    check(len(lines) < 90, "SKILL.md is under 90 lines", len(lines))
+    check("[Background jobs" in skill, "SKILL.md names the relay's note")
+    fresh("skill-defaults")
+    limits = (
+        f"about {bg._minutes(bg._budget_s())} minutes",
+        f"{bg._steps_limit()} steps",
+        f"{bg._max_running()} jobs",
+    )
+    for limit in limits:
+        check(limit in skill, f"SKILL.md states the default limit {limit!r}")
+    for removed in ("goal agent", "kanban", "BG_ANNOUNCE", "speech.py"):
+        check(
+            removed not in skill and removed not in source,
+            f"no leftover of the old skill: {removed!r}",
+        )
+    check(
+        "bg_task.py tell" not in skill and "cmd_tell" not in source,
+        "no `tell` command is left",
+    )
+    check(
+        re.search(r"(?<!IRIS_)\bBG_[A-Z]", skill + source) is None,
+        "no unprefixed BG_ setting is left",
+    )
+
+
+def skill_bullet(skill, name):
+    """A settings bullet of SKILL.md, continuation lines included, as one line."""
+    found = []
+    for line in skill.splitlines():
+        if line.startswith(f"- `{name}`"):
+            found = [line]
+        elif found and line.startswith("  "):
+            found.append(line.strip())
+        elif found:
+            break
+    return " ".join(found)
+
+
+def t_skill_settings():
+    skill = (HERE / "SKILL.md").read_text()
+    source = MODULE.read_text()
+    fresh("skill-settings")
+    for name in ("IRIS_BG_DIR", "IRIS_DATA_DIR"):
+        os.environ.pop(name)  # the defaults are what SKILL.md documents
+    for name in sorted(set(re.findall(r"\bIRIS_(?:BG_[A-Z_]+|DATA_DIR)\b", source))):
+        check(name in skill, f"SKILL.md lists {name}")
+    defaults = {
+        "IRIS_BG_DIR": "~/.hermes/background",
+        "IRIS_DATA_DIR": "~/.local/share/iris",
+        "IRIS_BG_MAX_RUNNING": str(bg._max_running()),
+        "IRIS_BG_BUDGET_S": str(bg._budget_s()),
+        "IRIS_BG_STEPS": str(bg._steps_limit()),
+        "IRIS_BG_TOOLSETS": bg.DEFAULT_TOOLSETS,
+    }
+    for name, default in defaults.items():
+        line = next((x for x in skill.splitlines() if x.startswith(f"- `{name}`")), "")
+        check(
+            f"({default})" in line or f"`{default}`" in line,
+            f"SKILL.md gives {name} its default {default}",
+            line,
+        )
+    bullet = skill_bullet(skill, "IRIS_BG_MODEL")
+    check(
+        f"`{bg.DEFAULT_MODEL}` on `{bg.DEFAULT_PROVIDER}`" in bullet,
+        "SKILL.md gives IRIS_BG_MODEL and IRIS_BG_PROVIDER their default",
+        bullet,
+    )
+    check(
+        "--model claude-sonnet-5-5 --provider anthropic" in skill
+        and f"The default, `{bg.DEFAULT_MODEL}`" in skill,
+        "SKILL.md names the default model and how to ask for Sonnet",
+    )
+    check(
+        bg._jobs_dir() == HOME / ".hermes/background",
+        "the documented IRIS_BG_DIR default is the real one",
+    )
+    check(
+        bg._spool_dir() == HOME / ".local/share/iris/voice-spool",
+        "the documented IRIS_DATA_DIR default is the real one",
+    )
+
+
+def t_skill_goal_form():
+    skill = (HERE / "SKILL.md").read_text()
+    check(
+        "--goal - <<'EOF'" in skill,
+        "SKILL.md shows the goal on stdin with a quoted heredoc",
+    )
+    start_lines = [x for x in skill.splitlines() if "bg_task.py start" in x]
+    check(
+        all("--goal -" in x for x in start_lines),
+        "every start example reads the goal from stdin",
+        start_lines,
+    )
+    check(
+        "backticks, dollar signs or quotes" in skill,
+        "SKILL.md says what the title may not hold",
+    )
+
+
+def t_skill_hygiene():
+    notice = (HERE / "NOTICE").read_text()
+    source = MODULE.read_text()
+    for needle in (
+        "MIT License",
+        "Copyright (c) 2026 dreamhunter02",
+        "Permission is hereby granted",
+        "adapted from",
+    ):
+        check(needle in notice, f"NOTICE has {needle!r}")
+    check("background-task" in notice, "NOTICE names the skill it is adapted from")
+    for path in ("services/", "deploy/", "tests/", "libs/", "docs/"):
+        check(path not in source, f"bg_task.py reads nothing under {path}")
+    em_dash = chr(0x2014)
+    for name in ("bg_task.py", "SKILL.md", "NOTICE", "test_bg_task.py"):
+        check(em_dash not in (HERE / name).read_text(), f"no em dash in {name}")
+
+
+TESTS = [
+    t_sentence, t_progress_steps, t_progress_result, t_lifecycle, t_hermes_flags, t_hermes_path,
+    t_announce_text, t_announce_names, t_announce_missing_spool,
+    t_stop_max_iterations, t_stop_log_edges, t_stop_stderr_text, t_stop_time_limit,
+    t_fail_nonzero_exit, t_fail_reasons, t_kill_timer, t_worker_crash, t_cancelled_worker_stays_quiet,
+    t_limit_refuses_fourth, t_limit_settings, t_limit_ended_jobs, t_limit_dead_worker,
+    t_dead_worker_claimed_elsewhere,
+    t_cancel_group, t_cancel_non_leader, t_cancel_leaves_other_programs_alone,
+    t_cancel_stops_the_unit, t_cancel_falls_back_to_signal, t_cancel_refusals, t_cancel_live,
+    t_env_file, t_env_defaults, t_model_choice, t_model_ignores_config, t_helper_defaults,
+    t_helper_flags, t_helper_toolsets, t_worker_uses_record,
+    t_launch_systemd, t_launch_without_user_manager,
+    t_list_lines, t_list_details, t_list_newest, t_show, t_show_model, t_show_unknown,
+    t_goal_from_stdin, t_goal_trailing_newline, t_goal_refused_when_empty, t_budget_recorded,
+    t_cli_basics, t_cli_show_default_steps,
+    t_skill_commands, t_skill_content, t_skill_settings, t_skill_goal_form, t_skill_hygiene,
+]  # fmt: skip
+
+try:
+    for test in TESTS:
+        try:
+            test()
+        except Exception:  # noqa: BLE001  (a crashing test is a failure, with its traceback)
+            TALLY.failures += 1
+            print(f"FAIL {test.__name__} raised:\n{traceback.format_exc()}")
+finally:
+    for proc in PROCS:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait()
+    for child_pid in CHILD_PIDS:
+        kill_quietly(child_pid)
+    shutil.rmtree(TMP, ignore_errors=True)
+print(f"{TALLY.checks} checks, {TALLY.failures} failures")
+sys.exit(1 if TALLY.failures else 0)
