@@ -69,7 +69,7 @@ t3 auth pairing create "${scopes[@]}" --ttl 10m --label hermes-mcp --json > "$wo
 pairing_id=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["id"])' "$work/pairing.json")
 
 # Hermes registers its OAuth client, prints the authorize URL and waits on a loopback port.
-BROWSER=/bin/true DISPLAY= hermes mcp login "$server" --flow browser < /dev/null > "$work/login.out" 2>&1 &
+BROWSER=/bin/true DISPLAY='' hermes mcp login "$server" --flow browser < /dev/null > "$work/login.out" 2>&1 &
 login_pid=$!
 url=""
 for _ in $(seq 1 60); do

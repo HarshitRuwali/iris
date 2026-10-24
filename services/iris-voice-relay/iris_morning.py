@@ -47,7 +47,9 @@ def log(msg):
 
 
 def spool_dir():
-    data = pathlib.Path(os.environ.get("IRIS_DATA_DIR", pathlib.Path.home() / ".local/share/iris"))
+    data = pathlib.Path(
+        os.environ.get("IRIS_DATA_DIR", pathlib.Path.home() / ".local/share/iris")
+    )
     return data / "voice-spool"
 
 
@@ -59,12 +61,12 @@ def ordinal(n):
 
 
 def date_words(day):
-    """"Wednesday, the 22nd of October" for a date."""
+    """ "Wednesday, the 22nd of October" for a date."""
     return f"{day.strftime('%A')}, the {ordinal(day.day)} of {day.strftime('%B')}"
 
 
 def schedule_words(entries):
-    """"Today: 10:00 standup, 14:30 dentist." for the day's calendar entries, "" for none.
+    """ "Today: 10:00 standup, 14:30 dentist." for the day's calendar entries, "" for none.
     Each entry is (time as "HH:MM" or "", title)."""
     items = [f"{t} {title}".strip() for t, title in entries if title]
     return f"Today: {', '.join(items)}." if items else ""
@@ -108,11 +110,21 @@ def compose(day, fetch=None):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="iris-morning", description=__doc__.split("\n\n")[0])
-    parser.add_argument("--dry-run", action="store_true", help="print the brief, write nothing")
-    parser.add_argument("--date", help="compose for this day, YYYY-MM-DD (default: today)")
+    parser = argparse.ArgumentParser(
+        prog="iris-morning", description=__doc__.split("\n\n")[0]
+    )
+    parser.add_argument(
+        "--dry-run", action="store_true", help="print the brief, write nothing"
+    )
+    parser.add_argument(
+        "--date", help="compose for this day, YYYY-MM-DD (default: today)"
+    )
     args = parser.parse_args(argv)
-    day = datetime.date.fromisoformat(args.date) if args.date else datetime.date.today()
+    day = (
+        datetime.date.fromisoformat(args.date)
+        if args.date
+        else datetime.datetime.now().astimezone().date()
+    )
     text = compose(day)
     if args.dry_run:
         print(text)

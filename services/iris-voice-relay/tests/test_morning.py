@@ -14,6 +14,7 @@ import os
 import pathlib
 import sys
 import tempfile
+from typing import ClassVar
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from speaker_guard import guard_speaker
@@ -47,7 +48,7 @@ ANSWER = {
 class Fetched:
     """A fake urlopen answering Open-Meteo's shape."""
 
-    calls = []
+    calls: ClassVar[list] = []
 
     def __init__(self, url, timeout):
         Fetched.calls.append((url, timeout))
@@ -116,8 +117,15 @@ def test_weather_renderings():
     # "an" before 8, 11, 18 and the eighties, "a" otherwise
     wet = json.loads(json.dumps(ANSWER))
     wet["daily"]["precipitation_probability_max"][0] = 82
-    check(weather.spoken(wet, "Dehradun").endswith("an 82 percent chance of rain."), weather.spoken(wet, "Dehradun"))
-    check([weather.article(n) for n in (8, 11, 18, 80, 89, 20, 90, 18.4)] == ["an", "an", "an", "an", "an", "a", "a", "an"], "articles")
+    check(
+        weather.spoken(wet, "Dehradun").endswith("an 82 percent chance of rain."),
+        weather.spoken(wet, "Dehradun"),
+    )
+    check(
+        [weather.article(n) for n in (8, 11, 18, 80, 89, 20, 90, 18.4)]
+        == ["an", "an", "an", "an", "an", "a", "a", "an"],
+        "articles",
+    )
     check(weather.spoken(None) == "" and weather.report(None) == "", "no data")
     logged = []
     check(weather.forecast(fetch=failing, log=logged.append) is None, "a failed fetch")
@@ -154,8 +162,7 @@ def test_the_brief():
     os.environ["IRIS_PLACE"] = "Dehradun"
     check(morning.compose(day, fetch=Fetched) == want, "compose")
     check(
-        morning.compose(day, fetch=failing)
-        == morning.brief(day, ""),
+        morning.compose(day, fetch=failing) == morning.brief(day, ""),
         "compose without weather",
     )
 
@@ -166,7 +173,10 @@ def test_the_announce_file():
         path = morning.write_announce(spool, "Good morning.", now_ms=1700000000000)
         check(path == spool / "1700000000000.json", f"{path}")
         check(json.loads(path.read_text()) == {"announce": "Good morning."}, "json")
-        check(sorted(p.name for p in spool.iterdir()) == ["1700000000000.json"], "no tmp left")
+        check(
+            sorted(p.name for p in spool.iterdir()) == ["1700000000000.json"],
+            "no tmp left",
+        )
         again = morning.write_announce(spool, "Again.", now_ms=1700000000000)
         check(again.name == "1700000000001.json", f"same millisecond: {again.name}")
         # --dry-run prints and writes nothing
@@ -179,17 +189,34 @@ def test_the_announce_file():
             rc = morning.main(["--dry-run", "--date", "2026-10-22"])
         finally:
             sys.stdout = real_stdout
-        check(rc == 0 and out.getvalue().startswith("Good morning. It is Thursday"), out.getvalue())
-        check(sorted(p.name for p in spool.iterdir()) == ["1700000000000.json", "1700000000001.json"], "dry run wrote")
+        check(
+            rc == 0 and out.getvalue().startswith("Good morning. It is Thursday"),
+            out.getvalue(),
+        )
+        check(
+            sorted(p.name for p in spool.iterdir())
+            == ["1700000000000.json", "1700000000001.json"],
+            "dry run wrote",
+        )
         rc = morning.main(["--date", "2026-10-22"])
         names = sorted(p.name for p in spool.iterdir())
-        check(rc == 0 and len(names) == 3 and not any(n.startswith(".") for n in names), f"{names}")
+        check(
+            rc == 0 and len(names) == 3 and not any(n.startswith(".") for n in names),
+            f"{names}",
+        )
         written = json.loads((spool / names[-1]).read_text())["announce"]
-        check(written.startswith("Good morning. It is Thursday, the 22nd of October. In Dehradun"), written)
+        check(
+            written.startswith(
+                "Good morning. It is Thursday, the 22nd of October. In Dehradun"
+            ),
+            written,
+        )
 
 
 test_date_words()
 test_weather_renderings()
 test_the_brief()
 test_the_announce_file()
-print("ok: the morning brief (date words, weather sentence and report, limits, announce file)")
+print(
+    "ok: the morning brief (date words, weather sentence and report, limits, announce file)"
+)

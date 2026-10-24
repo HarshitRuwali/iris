@@ -74,7 +74,9 @@ def forecast(fetch=urllib.request.urlopen, timeout=WEATHER_S, log=None):
     try:
         with fetch(f"{WEATHER_URL}?{query}", timeout=timeout) as r:
             data = json.load(r)
-        if not isinstance(data.get("current"), dict) or not isinstance(data.get("daily"), dict):
+        if not isinstance(data.get("current"), dict) or not isinstance(
+            data.get("daily"), dict
+        ):
             raise KeyError("current/daily")
         return data
     except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError) as e:
@@ -90,7 +92,9 @@ def report(data):
         return ""
     try:
         now, day = data["current"], data["daily"]
-        parts = [f"now {degrees(now['temperature_2m'])} degrees, {desc(now['weather_code'])}"]
+        parts = [
+            f"now {degrees(now['temperature_2m'])} degrees, {desc(now['weather_code'])}"
+        ]
         for i, name in enumerate(("today", "tomorrow")):
             parts.append(
                 f"{name} {desc(day['weather_code'][i])}, "
@@ -104,7 +108,7 @@ def report(data):
 
 
 def article(n):
-    """"an" before a number whose spoken form starts with a vowel (8, 11, 18, 80 to 89),
+    """ "an" before a number whose spoken form starts with a vowel (8, 11, 18, 80 to 89),
     else "a"."""
     n = round(n)
     return "an" if n in (8, 11, 18) or 80 <= n <= 89 else "a"

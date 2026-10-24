@@ -110,7 +110,9 @@ d = json.load(open(sys.argv[1]))
 sys.exit(0 if d["decision"] == {"_tag": "pairing-code", "access": "auto", "code": "PAIRSECRET"}
          and d["authorization"]["client_id"] == "cid" and d["authorization"]["state"] == "STATE1"
          and d["authorization"]["redirect_uri"].endswith("/callback") else 1)' "$work/decision.json"
+# shellcheck disable=SC2016  # $1 is the argument after _, expanded by the inner bash
 check "no revocation after a success" bash -c '! grep -q "pairing revoke" "$1"' _ "$calls"
+# shellcheck disable=SC2016  # $1 is the argument after _, expanded by the inner bash
 check "no secret in the output" bash -c '! grep -q -e PAIRSECRET -e CODE123 <<< "$1"' _ "$out"
 
 # 2. --access read-only asks for the read scope only and approves read-only.
@@ -131,8 +133,7 @@ check "the unused pairing token is revoked" grep -q "^t3 auth pairing revoke pai
 # test's own command line (pgrep -f excludes only itself), and the script's trap kills the
 # login a moment after the script exits, so the check waits up to two seconds.
 login_gone() {
-  local i
-  for i in $(seq 1 20); do
+  for _ in $(seq 1 20); do
     pgrep -f "[s]tubs/hermes mcp login" >/dev/null || return 0
     sleep 0.1
   done
@@ -143,8 +144,10 @@ check "the waiting login is stopped" login_gone
 # 4. --dry-run prints the steps and calls nothing; a bad --access is refused.
 : > "$calls"
 out=$("$script" --dry-run)
+# shellcheck disable=SC2016  # $1 is the argument after _, expanded by the inner bash
 check "dry run lists the pairing, login, decision and callback steps" bash -c '[ "$(grep -c "^+ " <<< "$1")" -eq 4 ]' _ "$out"
 check "dry run calls nothing" [ ! -s "$calls" ]
+# shellcheck disable=SC2016  # $1 is the argument after _, expanded by the inner bash
 check "a bad access level is refused" bash -c '! "$1" --access root >/dev/null 2>&1' _ "$script"
 
 if [ "$fails" -ne 0 ]; then
