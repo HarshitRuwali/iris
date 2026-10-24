@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """The morning brief: "Good morning. It is <day>, the <date>. <weather>. <schedule>"
 
-Run by iris-morning.timer at 09:00 on weekdays (deploy/voice/iris-morning.timer). It
+Run by the iris-morning.timer user unit at 09:00 on weekdays. It
 composes the brief and writes it as an announce file into the relay's spool
 (IRIS_DATA_DIR/voice-spool/<ms>.json, {"announce": "<text>"}, written through a
 temporary file and a rename as every spool writer does), so the relay speaks it at
 once and posts it to the voice notes room. No fillers: a part without details is left
 out. The weather needs IRIS_WEATHER_LATLON and IRIS_PLACE (the units read them from
-~/.config/iris/env, see deploy/voice/iris.env.example); without a place, or when the
+~/.config/iris/env, an example ships with the voice units); without a place, or when the
 fetch fails (logged), there is no weather sentence. The schedule is for a calendar that
 is not connected yet: brief() takes the day's entries and says nothing when there are
 none. The text is kept under the relay's announcement limit: the schedule goes first,

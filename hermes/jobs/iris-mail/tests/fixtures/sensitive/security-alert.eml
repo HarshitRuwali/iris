@@ -1,0 +1,11 @@
+From: Acme Security <notify@acme-login.example>
+To: harshit@example.net
+Subject: Security alert: new sign-in from a Windows device ZQX-SENTINEL-SEC1
+Date: Mon, 12 Oct 2026 06:00:00 +0000
+Message-ID: <security-alert@fixture.example>
+MIME-Version: 1.0
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+We noticed a new sign-in to your Acme account from Pune, India. If this was not you, secure your account.
+ZQX-SENTINEL-SEC1B

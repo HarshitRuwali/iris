@@ -100,6 +100,9 @@ for f in hermes/skills/*/*; do
   skill="${skill%%/*}"
   name="${f##*/}"
   case "$name" in test_*.py | __pycache__) continue ;; esac
+  # A skill that belongs to a Hermes job (hermes/jobs/<skill>/) is installed by that job's
+  # own installer, not by the voice install.
+  [ -e "hermes/jobs/$skill/install.sh" ] && continue
   printf '%s\n' "$install_plan" | grep -qF " $f $install_home/.hermes/skills/$skill/$name" \
     || { echo "deploy/voice/install.sh does not install $f to ~/.hermes/skills/$skill/$name"; fail=1; }
 done

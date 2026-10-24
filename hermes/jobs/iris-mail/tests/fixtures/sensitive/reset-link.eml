@@ -1,0 +1,10 @@
+From: Acme Accounts <accounts@acme-login.example>
+To: harshit@example.net
+Subject: Reset your Acme password ZQX-SENTINEL-RESET1
+Date: Mon, 12 Oct 2026 06:00:00 +0000
+Message-ID: <reset-link@fixture.example>
+MIME-Version: 1.0
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+<html><body><p>Someone asked to reset your password.</p><p><a href="https://acme-login.example/account/reset-password?ref=ZQX-SENTINEL-RESET1B">Choose a new password</a></p></body></html>

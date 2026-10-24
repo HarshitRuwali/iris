@@ -38,9 +38,10 @@ libs/        shared Rust libraries
 training/    model training that never runs on the box's hot path
   speaker-id/        speaker-ID training (Python)
 hermes/      what runs inside Hermes or as its jobs on the box
-  plugins/           Hermes plugins (sudo-approval-gate)
+  plugins/           Hermes plugins (a2a-handoff, sudo-approval-gate)
   config/            Hermes configuration fragments the plugins read
-  skills/            Hermes skills (iris-background, t3-code)
+  jobs/              scheduled jobs that run through Hermes (iris-mail)
+  skills/            Hermes skills (iris-background, iris-mail, t3-code)
 deploy/      how the programs are built, installed and run (see deploy/README.md)
   containers/        compose files and the image build files
   voice/             voice loop units and install scripts; soloist/ is the music speaker
@@ -69,6 +70,11 @@ Cargo workspace: the crates under `services/` and `libs/`, listed in
 `deploy/containers/README.md`. Shared code goes in `libs/`; CI runs
 `tests/duplicate-code-test.sh` over `libs/` and `services/` and fails on
 duplicates.
+
+Read-only mail access for Iris (Gmail, Proton Mail Bridge, newsletter digest, to-do
+extraction) lives in `hermes/jobs/iris-mail/`; setup, credentials and tests are in its
+[README](hermes/jobs/iris-mail/README.md); the Hermes skill is `hermes/skills/iris-mail/`.
+Its tests run in CI's `iris-mail` job.
 
 ## Working rules
 
