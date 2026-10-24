@@ -3,12 +3,17 @@
 
 Three fixes, all on the ``a2a_call`` tool (Harshit, 2026-10-18):
 
-* **One conversation per thread.** ``a2a_call`` continues an exchange only when
-  it gets the ``context_id`` of the previous reply, and the model often leaves
-  it out, so every follow-up started a fresh session on the peer, which then
-  re-discovered the whole task. A ``post_tool_call`` hook remembers the context
-  id each peer replied with, per Hermes session (a Matrix thread is one
-  session); the ``pre_tool_call`` hook fills it in when the call has none.
+* **One conversation per thread, and one per desk.** ``a2a_call`` continues an
+  exchange only when it gets the ``context_id`` of the previous reply, and the
+  model often leaves it out, so every follow-up started a fresh session on the
+  peer, which then re-discovered the whole task. A ``post_tool_call`` hook
+  remembers the context id each peer replied with, per scope; the
+  ``pre_tool_call`` hook fills it in when the call has none. A Matrix session
+  (one thread) is a scope of its own. Every other session on this box (a voice
+  request, which runs in a fresh Hermes session each time, a background helper,
+  a CLI chat) shares the one scope ``desk``: that is how "tell Argus to go
+  ahead", said by voice a minute after his plan was read out, reaches the same
+  conversation on the peer (Harshit, 2026-10-20).
 * **The alert travels with the task.** When a thread is about a Grafana alert,
   the first hand-off of that thread gets one line with the alert's own labels
   (rule uid, host, severity, mount), read from the thread root that
@@ -52,6 +57,7 @@ CONTEXT_TTL_S = 6 * 3600  # a thread idle longer than this starts a new conversa
 # The peer's A2A server refuses a context after A2A_MAX_PINGPONG_TURNS messages (default 5),
 # so a context is reused for this many hand-offs and then a new one starts.
 MAX_CONTEXT_TURNS = 4
+DESK_SCOPE = "desk"  # the scope every non-Matrix session on this box shares
 ARGUS_PEERS = frozenset(
     {"argus", "infra", "dev", "jobs"}
 )  # served by the Argus process
@@ -103,11 +109,20 @@ def save_contexts(data: dict) -> None:
     tmp.replace(path)
 
 
-def remembered_context(session_id: str, peer: str) -> str:
-    """The context id `peer` last replied with in this session, or "" when there is none, it
+def context_scope(session_id: str, row: dict) -> str:
+    """The key the context map uses for a session: the session itself for a Matrix session
+    (one thread is one conversation) and for a session state.db does not know, else the
+    shared DESK_SCOPE (a voice request, a background helper, a CLI chat)."""
+    if not row or row.get("source") == "matrix":
+        return session_id
+    return DESK_SCOPE
+
+
+def remembered_context(scope: str, peer: str) -> str:
+    """The context id `peer` last replied with in this scope, or "" when there is none, it
     is older than CONTEXT_TTL_S, or it has carried MAX_CONTEXT_TURNS hand-offs already."""
     with _lock:
-        entry = load_contexts().get(f"{session_id}|{peer}")
+        entry = load_contexts().get(f"{scope}|{peer}")
     if not entry or time.time() - entry.get("at", 0) >= CONTEXT_TTL_S:
         return ""
     if entry.get("turns", 1) >= MAX_CONTEXT_TURNS:
@@ -115,9 +130,9 @@ def remembered_context(session_id: str, peer: str) -> str:
     return str(entry.get("context_id") or "")
 
 
-def remember_context(session_id: str, peer: str, context_id: str) -> None:
+def remember_context(scope: str, peer: str, context_id: str) -> None:
     """Record the context `peer` replied with; the same context again counts one more turn."""
-    key = f"{session_id}|{peer}"
+    key = f"{scope}|{peer}"
     with _lock:
         data = load_contexts()
         old = data.get(key) or {}
@@ -126,10 +141,10 @@ def remember_context(session_id: str, peer: str, context_id: str) -> None:
         save_contexts(data)
 
 
-def forget_context(session_id: str, peer: str) -> None:
+def forget_context(scope: str, peer: str) -> None:
     with _lock:
         data = load_contexts()
-        if data.pop(f"{session_id}|{peer}", None) is not None:
+        if data.pop(f"{scope}|{peer}", None) is not None:
             save_contexts(data)
 
 
@@ -245,7 +260,7 @@ class Handoff:
         if not peer:
             return None
         row = session_row(session_id)
-        changes = context_changes(args, session_id, peer, row)
+        changes = context_changes(args, context_scope(session_id, row), peer, row)
         if (
             row.get("source") == "matrix"
             and row.get("chat_id")
@@ -278,7 +293,8 @@ class Handoff:
         if not isinstance(result, str) or not handoff_peer(tool_name, args, session_id):
             return
         try:
-            record_reply(session_id, peer_key(args), result)
+            scope = context_scope(session_id, session_row(session_id))
+            record_reply(scope, peer_key(args), result)
         except OSError as e:
             _log.warning("a2a-handoff: could not store context: %s", e)
 
@@ -290,12 +306,12 @@ def handoff_peer(tool_name: str, args: Any, session_id: str) -> str:
     return peer_key(args)
 
 
-def context_changes(args: dict, session_id: str, peer: str, row: dict) -> dict:
+def context_changes(args: dict, scope: str, peer: str, row: dict) -> dict:
     """The argument changes for one hand-off: the remembered context id when the model gave
     none, else (a new conversation) the alert line when the thread is about an alert."""
     if str(args.get("context_id") or args.get("contextId") or "").strip():
         return {}
-    known = remembered_context(session_id, peer)
+    known = remembered_context(scope, peer)
     if known:
         _log.info("a2a-handoff: %s continues context %s", peer, known)
         return {"context_id": known}
@@ -306,12 +322,12 @@ def context_changes(args: dict, session_id: str, peer: str, row: dict) -> dict:
     return {"message": f"{message}\n\n{alert_line(labels)}"}
 
 
-def record_reply(session_id: str, peer: str, result: str) -> None:
+def record_reply(scope: str, peer: str, result: str) -> None:
     m = REPLY_CONTEXT.match(result)
     if m and "Anti-loop protection" not in result:
-        remember_context(session_id, peer or m.group(1).strip().lower(), m.group(2))
+        remember_context(scope, peer or m.group(1).strip().lower(), m.group(2))
     elif peer:  # an error or a refused context: the next hand-off starts afresh
-        forget_context(session_id, peer)
+        forget_context(scope, peer)
 
 
 def register(ctx) -> None:
