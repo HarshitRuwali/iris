@@ -603,9 +603,10 @@ def life_log(run):
 def life_hermes(run):
     argv = run.argv
     prompt = argv[argv.index("-q") + 1]
-    want = ["chat", "--oneshot", "--format", "stream-json", "--source", "background"]
-    want += ["--max-turns", "60", "--run-budget", "600", "-q"]
-    check(argv[:11] == want, "hermes flags", argv[:11])
+    want = ["chat", "--oneshot", "--format", "stream-json", "--source", "tool"]
+    want += ["--max-turns", "60", "-q"]
+    check(argv[:9] == want, "hermes flags", argv[:9])
+    check("--run-budget" not in argv, "no --run-budget: the gateway refuses it", argv)
     check(
         flag_values(argv, "-m") == ["claude-haiku-5-5"]
         and flag_values(argv, "--provider") == ["anthropic"],
@@ -641,7 +642,7 @@ def t_hermes_flags():
     run_worker()
     seen = hermes_log()["argv"]
     check(
-        seen[6:10] == ["--max-turns", "7", "--run-budget", "900"],
+        seen[6:8] == ["--max-turns", "7"] and "--run-budget" not in seen,
         "limits come from the env",
         seen,
     )
@@ -862,7 +863,7 @@ def t_fail_reasons():
 
 
 def t_kill_timer():
-    """A run that ignores its time budget is killed once the grace period is over."""
+    """A run still going after its time budget is killed once the grace period is over."""
     fresh(
         "kill",
         FAKE_HERMES_MODE="slow-silent",
@@ -1846,10 +1847,11 @@ def t_budget_recorded():
     bg.cmd_run(ns(job_id=job["id"]))
     seen = hermes_log()["argv"]
     check(job["budget_s"] == 900, "the record carries the time budget", job)
+    prompt = seen[seen.index("-q") + 1]
     check(
-        seen[8:10] == ["--run-budget", "900"],
-        "the worker runs with the recorded budget",
-        seen[:11],
+        "about 15 minutes" in prompt and "--run-budget" not in seen,
+        "the worker runs with the recorded budget (in the prompt, not a flag)",
+        prompt[:80],
     )
 
 

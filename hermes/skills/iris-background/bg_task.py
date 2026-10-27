@@ -62,7 +62,7 @@ SPOKEN_LIMIT = 280
 ACTIVE = ("running",)
 RECENT_JOBS = 15  # how many jobs `list` prints
 NAME_TRIES = 1000  # how many spool names are tried before the last one is used
-KILL_GRACE_S = 120  # hard stop this long after the time budget, if Hermes ignores it
+KILL_GRACE_S = 120  # hard stop this long after the budget, so a late answer lands
 # A run that ended this close to its time budget counts as having hit it.
 BUDGET_SLACK_S = 5
 JOB_ID = re.compile(r"\d{8}-\d{6}-[0-9a-f]{4}")
@@ -454,13 +454,13 @@ def _stop_reason(
     return ""
 
 
-def _hermes_command(
-    prompt: str, model, provider, steps: int, budget_s: int
-) -> list[str]:
-    """The hermes command line of one helper run."""
+def _hermes_command(prompt: str, model, provider, steps: int) -> list[str]:
+    """The hermes command line of one helper run. It carries no time budget: a one-shot chat
+    runs through the gateway, which refuses --run-budget, so _run_hermes enforces it and the
+    prompt states it. The source is "tool": the gateway accepts only its own surfaces (cli,
+    tui, gui, acp, tool, oneshot), and "tool" keeps helper runs out of the session lists."""
     command = [_hermes(), "chat", "--oneshot", "--format", "stream-json"]
-    command += ["--source", "background", "--max-turns", str(steps)]
-    command += ["--run-budget", str(budget_s), "-q", prompt]
+    command += ["--source", "tool", "--max-turns", str(steps), "-q", prompt]
     if model:
         command += ["-m", model]
     if provider:
@@ -507,7 +507,7 @@ def _run_hermes(
     progress: Progress,
 ) -> dict:
     """One Hermes run. Returns answer, returncode, seconds and a plain stop reason."""
-    command = _hermes_command(prompt, model, provider, steps, budget_s)
+    command = _hermes_command(prompt, model, provider, steps)
     err_path = _jobs_dir() / f"{job_id}.stderr"
     started = time.monotonic()
     with err_path.open("w") as err:
@@ -519,7 +519,7 @@ def _run_hermes(
             encoding="utf-8",
             errors="replace",
         )
-        # Hard stop if Hermes ignores its time budget.
+        # The time budget: Hermes is not told it (see _hermes_command), so stop it here.
         killer = threading.Timer(budget_s + KILL_GRACE_S, proc.kill)
         killer.start()
         try:
