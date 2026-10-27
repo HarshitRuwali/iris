@@ -23,6 +23,7 @@ Installs, for the current user:
   ~/.local/bin/iris_intents.py         (services/iris-voice-relay/iris_intents.py, the relay loads it from beside itself)
   ~/.local/bin/iris_weather.py         (services/iris-voice-relay/iris_weather.py, the weather for the relay and the brief)
   ~/.local/bin/iris-morning            (services/iris-voice-relay/iris_morning.py, the weekday morning brief)
+  ~/.local/bin/iris-latency            (services/iris-voice-relay/iris_latency.py, the P50 and P95 report of the relay's latency lines)
   ~/.local/share/iris/keywords-iris.txt  (the data dir and voice-samples/ are created 0700)
   ~/.local/share/iris/hotwords-iris.txt  (hotword for Parakeet, services/iris-listen/data/hotwords-iris.txt)
   ~/.local/share/iris/parakeet-tdt-0.6b-v3.bpe.vocab  (BPE vocabulary the hotwords are encoded with)
@@ -134,6 +135,7 @@ run install -m 0755 services/iris-voice-relay/iris_voice_relay.py "$bin_dir/iris
 run install -m 0644 services/iris-voice-relay/iris_intents.py "$bin_dir/iris_intents.py"
 run install -m 0644 services/iris-voice-relay/iris_weather.py "$bin_dir/iris_weather.py"
 run install -m 0755 services/iris-voice-relay/iris_morning.py "$bin_dir/iris-morning"
+run install -m 0755 services/iris-voice-relay/iris_latency.py "$bin_dir/iris-latency"
 run install -m 0755 services/iris-voice-relay/iris_spotify_search.py "$bin_dir/iris_spotify_search.py"
 run install -m 0644 services/iris-listen/data/keywords-iris.txt "$data_dir/keywords-iris.txt"
 run install -m 0644 services/iris-listen/data/hotwords-iris.txt "$data_dir/hotwords-iris.txt"

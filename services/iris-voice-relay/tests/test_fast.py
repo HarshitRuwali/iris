@@ -3,11 +3,13 @@ hermes, drop), answers plain questions ahead of Hermes, repairs the transcript i
 on, and stays out of the way when it is down.
 Run: python3 -I services/iris-voice-relay/tests/test_fast.py (from the repo root)."""
 
+import contextlib
 import http.client
 import importlib.util
 import json
 import os
 import pathlib
+import re
 import sys
 import tempfile
 import threading
@@ -1280,6 +1282,118 @@ def test_a_header_cut_off_by_a_broken_stream_hands_over_with_his_words():
     check(any(l.startswith("fast: off for") for l in LOGS), f"{LOGS}")
 
 
+def heard_before(seconds):
+    """A spool json's heard_ms for speech that ended `seconds` ago."""
+    return int((time.time() - seconds) * 1000)
+
+
+def spoken_session(r, text, heard_ms=0):
+    """A wake session as take_job hands it over (`heard_ms`: the json's key), with the
+    fast tier's thread joined."""
+    r.on_session(
+        text, pathlib.Path("/nonexistent.wav"), origin="wake", heard_ms=heard_ms
+    )
+    for t in r.threads:
+        t.join(5)
+
+
+def tags_of(r):
+    """The latency tags of the one run entry the request left (a Hermes run), as its
+    watcher would log them."""
+    ((rid, run),) = r.runs.items()
+    w = REAL_WATCHER(r, rid, run["session"], False, run["seq"])
+    return w.stream.timing.tags
+
+
+@contextlib.contextmanager
+def recorded_streams():
+    """Every ReplyStream the relay makes while the block runs, in a list."""
+    made = []
+    plain = m.ReplyStream
+
+    class Recorded(plain):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            made.append(self)
+
+    m.ReplyStream = Recorded
+    try:
+        yield made
+    finally:
+        m.ReplyStream = plain
+
+
+def test_the_latency_line_of_a_fast_answer_says_fast():
+    with recorded_streams() as made:
+        r = new_relay(FakePost(FakeStream(["=> answer\n", "It is Canberra."])))
+        spoken_session(r, "What's the capital of Australia?", heard_before(1.5))
+        tags = made[-1].timing.tags
+        check(list(tags) == ["path", "listen", "fast"], f"fast tags: {tags}")
+        check(tags["path"] == "fast", f"{tags}")
+        check(1.5 <= float(tags["listen"]) < 3.0, f"listen: {tags}")
+        check(0.0 <= float(tags["fast"]) < 2.0, f"fast: {tags}")
+        made[-1].timing.mark("first_audio", 0.5)
+        made[-1].timing.emit()
+        line = [l for l in LOGS if l.startswith("latency:")][-1]
+        want = (
+            r"latency: first_text=\S+ first_audio=0.50 synth=- run=\S+ "
+            r"path=fast listen=\d+\.\d\d fast=\d+\.\d\d"
+        )
+        check(re.fullmatch(want, line), f"line: {line}")
+        # a json without heard_ms (an older listener): no listen field
+        r = new_relay(FakePost(FakeStream(["=> answer\n", "It is Canberra."])))
+        spoken_session(r, "What's the capital of Australia?")
+        check(list(made[-1].timing.tags) == ["path", "fast"], f"{made[-1].timing.tags}")
+        # an answer with no header is the fast tier's too
+        r = new_relay(FakePost(FakeStream(["no header, no route\n"])))
+        spoken_session(r, "who won the match", heard_before(2.0))
+        check(made[-1].timing.tags["path"] == "fast", f"{made[-1].timing.tags}")
+
+
+def test_a_request_the_fast_tier_sent_on_logs_where_it_went():
+    for chunks, path in (
+        (["=> lookup: Who won the match?\n"], "lookup"),
+        (["=> hermes: Check the alerts\n"], "hermes"),
+        (["ESCALATE"], "hermes"),
+    ):
+        r = new_relay(FakePost(FakeStream(chunks)))
+        spoken_session(r, "who won the match", heard_before(2.0))
+        tags = tags_of(r)
+        check(list(tags) == ["path", "listen", "fast"], f"{chunks}: {tags}")
+        check(tags["path"] == path, f"{chunks}: {tags}")
+        check(2.0 <= float(tags["listen"]) < 4.0, f"{chunks}: {tags}")
+    # the tier failed before it decided: Hermes ran, and the fast time is what it cost
+    r = new_relay(FakePost(error=OSError("down")))
+    spoken_session(r, "who won the match", heard_before(1.0))
+    tags = tags_of(r)
+    check(tags["path"] == "hermes" and "fast" in tags, f"failed tier: {tags}")
+
+
+def test_with_the_fast_tier_off_the_line_has_no_fast_field():
+    os.environ["IRIS_FAST"] = "0"
+    try:
+        r = new_relay(FakePost(FakeStream(["never"])))
+        spoken_session(r, "who won the match", heard_before(1.0))
+        tags = tags_of(r)
+        check(list(tags) == ["path", "listen"] and tags["path"] == "hermes", f"{tags}")
+        r = new_relay(FakePost(FakeStream(["never"])))
+        spoken_session(r, "who won the match")
+        check(tags_of(r) == {"path": "hermes"}, "off, no heard_ms")
+    finally:
+        os.environ.pop("IRIS_FAST")
+
+
+def test_heard_ms_is_read_from_the_json_defensively():
+    ok = 1_790_000_000_123
+    check(m.heard_ms_of(ok) == ok and m.heard_ms_of(float(ok)) == ok, "a number")
+    for bad in (None, "1790000000123", True, False, -5, 0, [], {}):
+        check(m.heard_ms_of(bad) == 0, f"{bad!r} -> {m.heard_ms_of(bad)}")
+    # the tags: a heard_ms in the future (clock skew) never gives a negative listen
+    req = m.Utterance("x", at=time.time(), heard_ms=heard_before(-30))
+    check(m.latency_tags(req)["listen"] == "0.00", f"{m.latency_tags(req)}")
+    check(m.latency_tags(m.Utterance("x")) == {"path": "hermes"}, "defaults")
+
+
 def test_sse_lines():
     line = lambda c: (
         f"data: {json.dumps({'choices': [{'delta': {'content': c}}]})}".encode()
@@ -1314,6 +1428,10 @@ test_the_keepalive_loop_pings_when_due_and_sleeps_until_it_could_be_again()
 test_the_keepalive_loop_starts_only_when_the_setting_is_positive()
 test_an_escalated_request_that_hermes_ignores_is_answered_once_if_she_spoke()
 test_sse_lines()
+test_the_latency_line_of_a_fast_answer_says_fast()
+test_a_request_the_fast_tier_sent_on_logs_where_it_went()
+test_with_the_fast_tier_off_the_line_has_no_fast_field()
+test_heard_ms_is_read_from_the_json_defensively()
 test_an_answer_header_is_never_spoken_posted_or_remembered()
 test_a_reply_with_no_header_keeps_the_old_behaviour()
 test_a_lookup_runs_on_the_lookup_model_with_the_repaired_request()

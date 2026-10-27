@@ -317,6 +317,28 @@ def test_the_bare_key_of_a_session_is_read():
     check(m.Utterance("x").bare is False, "Utterance.bare must default to False")
 
 
+def test_the_heard_ms_key_of_a_session_is_read():
+    """iris-listen's "heard_ms" (unix ms at which his speech ended) reaches the request;
+    a json without it, or with something that is no number, gives 0."""
+    text = "All the songs for me."
+    for extra, want in (
+        (
+            {"heard_ms": 1_790_000_000_123, "spooled_ms": 1_790_000_001_500},
+            1_790_000_000_123,
+        ),
+        ({}, 0),
+        ({"heard_ms": "soon"}, 0),
+        ({"heard_ms": -1}, 0),
+    ):
+        r = new_relay()
+        spool_file({"text": text, "audio": "gone.wav", "origin": "wake", **extra})
+        r.serve_once()
+        check(not any("error" in x for x in LOGS), f"{LOGS}")
+        (run,) = r.runs.values()
+        check(run["you"].heard_ms == want, f"{extra}: heard_ms {run['you'].heard_ms}")
+    check(m.Utterance("x").heard_ms == 0, "Utterance.heard_ms must default to 0")
+
+
 sandbox()
 test_an_announcement_is_spoken_and_posted_and_starts_no_run()
 test_a_text_that_cannot_be_said_is_dropped()
@@ -325,4 +347,5 @@ test_the_mic_notice_is_posted_for_both_words_and_never_spoken()
 test_the_mic_notice_is_posted_at_most_once_a_minute()
 test_an_unreadable_mic_file_is_deleted_and_never_read_twice()
 test_the_bare_key_of_a_session_is_read()
+test_the_heard_ms_key_of_a_session_is_read()
 print("ok: announcements, the mic notice and the bare key of a session")

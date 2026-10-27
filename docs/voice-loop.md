@@ -257,6 +257,7 @@ twice on different days: one session to tune or train on, the other as the held-
 | `iris_intents` | `services/iris-voice-relay/iris_intents.py` | The relay's local fast path: a pure phrase matcher (stdlib only). Installed beside the relay as `~/.local/bin/iris_intents.py`. |
 | `iris_weather` | `services/iris-voice-relay/iris_weather.py` | The weather at his place from Open-Meteo, for the fast tier's report and the morning brief. Installed beside the relay as `iris_weather.py`. |
 | morning brief | `services/iris-voice-relay/iris_morning.py`, `deploy/voice/iris-morning.service`, `deploy/voice/iris-morning.timer` | `iris-morning`: the weekday 09:00 greeting with the date, the weather and, once a calendar is connected, the day's schedule, written as an announcement the relay speaks and posts (see [Morning brief](#morning-brief)). |
+| latency report | `services/iris-voice-relay/iris_latency.py` | `iris-latency`: reads the relay's `latency:` journal lines and prints the count and P50 and P95 per path (see [Reading the latency lines](#reading-the-latency-lines)). Installed as `~/.local/bin/iris-latency`; stdlib only. |
 | place | `deploy/voice/iris.env.example` | Template of `~/.config/iris/env`, which the relay and the brief read: the place for the weather. |
 | track search | `services/iris-voice-relay/iris_spotify_search.py` | Finds one Spotify track by name through Hermes's own `spotify` plugin, for the local "play <name>" (see [The local fast path](#the-local-fast-path)). The relay runs it with Hermes's Python (`HERMES_PYTHON`), so the plugin's login and token refresh are reused, never copied. Installed beside the relay as `~/.local/bin/iris_spotify_search.py`. |
 | `iris-tts` | `services/iris-tts` | Rust speech server: Kokoro through sherpa-onnx. `iris-tts --serve` keeps the model loaded and answers one JSON line per request on a private Unix socket, so a reply does not pay a model load. Without `--serve` it is the one-shot command line the old `iris-spike-tts` spike had, used by `make-clips.sh`, `smoke-test.sh` and as the relay's fallback. See [iris-tts](#iris-tts). |
@@ -430,10 +431,22 @@ EMEET mic -> pw-record -> iris-listen -> voice-spool/<ms>.wav + <ms>.json
    if she has said nothing of it yet and it arrives within 120 s of the request; a later
    one is only posted, and a "Yes or no?" at the end of it is not asked, since nobody
    would hear it. For every answered request the relay logs one line, `latency:
-   first_text=... first_audio=... synth=... run=...`, and `latency: local first_audio=...`
-   for a local command: seconds from the session reaching the relay to the first text, the
-   first sound and the end of the run, and the time the first sentence took to synthesise
-   (`-` for a stage that did not happen). The lines carry no transcript text.
+   first_text=... first_audio=... synth=... run=... path=... listen=... fast=...`, and
+   `latency: local first_audio=... path=local listen=...` for a local command. The first four
+   are seconds from the session reaching the relay to the first text, the first sound and the
+   end of the run, and the time the first sentence took to synthesise (`-` for a stage that
+   did not happen). The fields after them are appended, so a parser of the old fields keeps
+   working: `path` is who answered (`local`, `fast` for the fast tier answering itself,
+   `lookup` for a request it routed to the lookup model, `hermes` for every other run; the
+   path is the route the fast tier chose, so a lookup retried on the default model stays
+   `lookup`);
+   `listen` is the seconds from the end of his speech (the spool json's `heard_ms`) to the
+   relay taking the file, which is the silence timer, the decode and the dispatch pause, and
+   is left out for a json without `heard_ms`; `fast` is the seconds the fast tier took to
+   decide (its route header or first words, or how long it held a request it then failed),
+   and is left out when it did not run for the request. The lines carry no transcript text.
+   `iris-latency` reads them back as a P50 and P95 table per path
+   ([Reading the latency lines](#reading-the-latency-lines)).
 
 ## The local fast path
 
@@ -498,7 +511,7 @@ spoken at once (it does not wait behind a slow Hermes run, but never overlaps an
 reply). Hermes is told the same for music it handles itself (a playlist, or a named track the
 local path declined): when the action worked it replies exactly "Done.", which is posted
 and never spoken. The journal
-shows `local <intent> (<ms> ms)`, and `latency: local first_audio=...` once she starts
+shows `local <intent> (<ms> ms)`, and `latency: local first_audio=... path=local ...` once she starts
 speaking a spoken reply. "Stop", "pause" and "resume" accept a plural player word ("stop the
 songs") and "sto" for "stop", which the speech model writes when the p runs into "the". A
 test session (`"test": true`) only logs what would have run and never touches the player.
@@ -749,7 +762,7 @@ two programs.
 | File | Written by | Meaning |
 |---|---|---|
 | `<ms>.wav` | listener | The session's audio. Written first. |
-| `<ms>.json` | listener | `{"text": ..., "audio": "<ms>.wav", "origin": "wake"}`. `origin` says how the session came to be, see the list below. `"bare": true` follows `origin` only when a bare name wake ("Iris" alone, `WAKE ... (waiting for command)`, not a sound-alike such as "It is.") opened the session, its acknowledgement clip actually played (it is skipped while she is speaking or without `ACK_WAV`) and the command came after it; the key is absent for a sound-alike wake, a wake without an ack, a wake phrase that carried its command and for `follow`, `armed` and `heard` sessions, and a missing key means false. The relay uses it to say it did not catch the command when nothing answers. Written via `.<ms>.json.tmp` and a rename, so the relay never sees a half-written session; the name is bumped by a millisecond if a session of the same millisecond exists. A person testing the relay may add `"test": true`: that run is silent, uses its own session and is never posted, and such a file may leave `origin` out (that counts as `wake`). |
+| `<ms>.json` | listener | `{"text": ..., "audio": "<ms>.wav", "origin": "wake", "heard_ms": ..., "spooled_ms": ...}`. `heard_ms` and `spooled_ms` are integer unix milliseconds, always the last two keys: when his speech ended (the moment the capture closed, minus `END_SILENCE_S` when silence closed it; a capture cut at `MAX_UTTERANCE_S` ended while he was talking, so its close time is used) and when the json was written; a reader takes a missing key as unknown, and the relay logs `listen=` from `heard_ms`. `origin` says how the session came to be, see the list below. `"bare": true` follows `origin` only when a bare name wake ("Iris" alone, `WAKE ... (waiting for command)`, not a sound-alike such as "It is.") opened the session, its acknowledgement clip actually played (it is skipped while she is speaking or without `ACK_WAV`) and the command came after it; the key is absent for a sound-alike wake, a wake without an ack, a wake phrase that carried its command and for `follow`, `armed` and `heard` sessions, and a missing key means false. The relay uses it to say it did not catch the command when nothing answers. Written via `.<ms>.json.tmp` and a rename, so the relay never sees a half-written session; the name is bumped by a millisecond if a session of the same millisecond exists. A person testing the relay may add `"test": true`: that run is silent, uses its own session and is never posted, and such a file may leave `origin` out (that counts as `wake`). |
 | `<ms>.json` with `announce` | any program (the background skill) | `{"announce": "<text>"}`, optionally with `"test": true`. Not a session: the relay says the text at once, like a due timer (ahead of replies that are held back, never over another reply), posts it as `Iris: <text>`, and deletes the file. It never reaches Hermes, joins no history and is not kept in `voice-notes/`. The text must be a non-empty string of at most 300 characters; anything else is dropped (`announce dropped (<reason>)` in the journal, never the text). With `"test": true` it only logs `test: announce`. Write it through a temporary file and a rename, as the listener does. |
 | `.arm` | relay | "A yes/no question was just put to him: take the next utterance without the wake word." The listener deletes it and opens the answer window (`ARM_S`); if his own wake or follow window is open it only lengthens that window. Polled twice a second. |
 | `.follow` | relay | "A reply was just spoken to the end: take his follow-up without the wake word." The listener deletes it and opens his follow window (`FOLLOW_S`), or lengthens the one that is open; it never opens an answer window, and an answer window that is open stays as it is. Polled twice a second, also while he is talking (an utterance he began as she finished is covered). |
@@ -843,7 +856,7 @@ lines up with the `SHADOW` and `WAKE` lines:
 | `SHADOW` | `KWS_MODE=shadow`: `SHADOW name wake kws=yes\|no` or `SHADOW weak wake kws=yes\|no`, one per wake, before its `WAKE` line. No transcript. |
 | `ENFORCE` | `KWS_MODE=enforce`: `ENFORCE weak wake dropped kws=no`, a weak wake with no keyword hit that was not taken as a wake. |
 | `COMMAND` | A follow-up: speech without a wake phrase that joined or opened a session (inside the follow or answer window, or the next phrase of a wake or follow session still open). |
-| `SESSION` | A session written to the spool, with its transcript (`text=...`), ending ` origin=wake`, ` origin=follow` or ` origin=armed`, and then ` bare=yes` for a session opened by an acknowledged bare name wake (not a sound-alike, ack clip played) whose command came after it (no ` bare=` otherwise); or `SESSION empty (wake only)`. |
+| `SESSION` | A session written to the spool, with its transcript (`text=...`), then ` origin=wake`, ` origin=follow` or ` origin=armed`, then ` bare=yes` for a session opened by an acknowledged bare name wake (not a sound-alike, ack clip played) whose command came after it (no ` bare=` otherwise), and ending ` silence_s=... decode_s=... wait_s=...`: the `END_SILENCE_S` in use, the Parakeet decode time of the last utterance, and the seconds from the end of his speech to the spool write (silence, decode and the `DISPATCH_S` pause); or `SESSION empty (wake only)`. |
 | `VAD` | Once at start, when `VAD_MODEL` loaded. |
 | `ARMED` | The relay touched `.arm` (it just asked a yes/no question). `ARMED (answer without wake word)`: the answer window is open and the next utterance needs no wake word. `ARMED (follow window kept ...)`: his own wake or follow window was open and only got longer. |
 | `FOLLOW` | The relay touched `.follow` (a reply was spoken to the end). `FOLLOW (reply spoken, window ends t=...)`: his follow window is open until then. `FOLLOW (answer window kept)`: an answer window was open and stays. |
@@ -988,8 +1001,10 @@ names a Kokoro model directory, and says so when it skips.
   in (sentence order, the sentence limit, `[IGNORE]`, the `iris-tts` socket and its
   fallback, synthesising ahead, barge-in, the history cut, the slow-run notices and the
   `latency:` lines). `test_streaming.py` stubs Hermes, the synthesiser and the player.
+  `python3 -I services/iris-voice-relay/tests/test_latency.py` covers the `iris-latency` report
+  (made-up journal lines, no journalctl).
   `python3 -I services/iris-voice-relay/tests/test_announce.py` covers what other programs
-  hand the relay through the spool (announcements, the mic notice, the listener's `bare` key)
+  hand the relay through the spool (announcements, the mic notice, the listener's `bare` and `heard_ms` keys)
   and `python3 -I services/iris-voice-relay/tests/test_background.py` the background-job note
   (the data framing, workers that died, the long-work instruction).
   Every test file first calls `guard_speaker()` from
@@ -1046,7 +1061,7 @@ The relay talks to Hermes, so Hermes needs:
 On the box, from a checkout of this repo (needs a Rust toolchain on the box):
 
 1. `deploy/voice/install.sh` (`--dry-run` first to see the commands). It builds
-   `iris-listen` and `iris-tts`, installs them, the relay, `iris_weather.py` and `iris-morning`
+   `iris-listen` and `iris-tts`, installs them, the relay, `iris_weather.py`, `iris-morning` and `iris-latency`
    to `~/.local/bin/`, the keywords, hotwords and BPE vocabulary files to `~/.local/share/iris/`,
    the units (including `iris-tts.service`, `iris-morning.service` and its timer) to
    `~/.config/systemd/user/`, the Hermes skills `iris-background` (`bg_task.py`, `SKILL.md`,
@@ -1199,13 +1214,40 @@ intent names and timings (the `latency:` lines), not what he said, and `iris-tts
 only the length of the text it speaks. A handled session's text is sent to Hermes (which keeps its
 own session history, not covered here) and its audio and transcript go to the encrypted room.
 
+## Reading the latency lines
+
+`iris-latency` (`services/iris-voice-relay/iris_latency.py`, stdlib only) turns the relay's
+`latency:` lines into one table, so each change to the loop is measured the same way. It
+reads journal text on stdin or runs `journalctl --user -u iris-voice-relay -o short-precise`
+itself when given `--since`:
+
+```
+iris-latency --since "2 hours ago"
+journalctl --user -u iris-voice-relay -o short-precise | iris-latency
+```
+
+There is one row per path (`local`, `fast`, `lookup`, `hermes`, and `unknown` for lines an
+older relay wrote before `path` existed) and a last row for all of them. Each row gives the
+count `n` and the P50 and P95 of `first_audio`, `listen`, `fast`, `synth` and `run`, in
+seconds, by linear interpolation. A field a line does not carry (a `-`, or an older relay's
+line) is left out of the figures, and a column no line of that row carries is blank.
+`--help` shows the flags. It prints no transcript (the lines have none); with no latency line
+in the input it exits 1.
+
+Where the time before the relay goes: `listen` is the listener's wait (the `END_SILENCE_S`
+timer, the decode and the `DISPATCH_S` pause), and the `SESSION` line splits it as
+`silence_s`, `decode_s` and `wait_s` (see the `SESSION` row of the event table under
+[iris-listen](#iris-listen); the json's `heard_ms` and `spooled_ms` are in
+[The spool directory](#the-spool-directory)).
+
 ## Troubleshooting
 
 - Status: `systemctl --user status iris-tts iris-listen iris-voice-relay`. Logs:
   `journalctl --user -u iris-tts -u iris-listen -u iris-voice-relay`.
 - Speech starts late: read the relay's `latency:` lines (see step 7 of
-  [Data flow](#data-flow)) to see whether the time went to Hermes (`first_text`) or to
-  the synthesiser (`synth`). A `synth` of several seconds, or `tts socket failed` and
+  [Data flow](#data-flow); `iris-latency --since "1 hour ago"` tabulates them per path) to
+  see whether the time went to the listener (`listen`), the fast tier (`fast`), Hermes
+  (`first_text`) or the synthesiser (`synth`). A `synth` of several seconds, or `tts socket failed` and
   `tts socket refused` lines, mean the resident server was not used and the relay spawned
   `IRIS_TTS_BIN`, which loads the model every time. When the socket file is simply missing
   the relay falls back without a log line. Check `systemctl --user status iris-tts`: the

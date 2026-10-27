@@ -1503,7 +1503,10 @@ def test_latency_lines():
     say_all(r)
     lines = latency_lines()
     check(len(lines) == 1, f"want one latency line, got {lines}")
-    pattern = r"latency: first_text=\d+\.\d\d first_audio=\d+\.\d\d synth=\d+\.\d\d run=\d+\.\d\d"
+    pattern = (
+        r"latency: first_text=\d+\.\d\d first_audio=\d+\.\d\d synth=\d+\.\d\d "
+        r"run=\d+\.\d\d path=hermes"
+    )
     check(re.fullmatch(pattern, lines[0]), f"format: {lines[0]!r}")
     check(
         "weather" not in lines[0]
@@ -1538,10 +1541,64 @@ def test_latency_lines():
     lines = latency_lines()
     check(
         len(lines) == 1
-        and re.fullmatch(r"latency: local first_audio=\d+\.\d\d", lines[0]),
+        and re.fullmatch(r"latency: local first_audio=\d+\.\d\d path=local", lines[0]),
         f"{lines}",
     )
-    check(float(lines[0].rsplit("=", 1)[1]) >= 0.5, f"{lines}")
+    check(
+        float(re.search(r"first_audio=([\d.]+)", lines[0]).group(1)) >= 0.5, f"{lines}"
+    )
+
+
+def test_latency_lines_carry_the_listen_time():
+    """A session that carries heard_ms adds listen after path; one without it does not."""
+    del LOGS[:]
+    r = new_relay()
+    heard = int((time.time() - 1.25) * 1000)
+    req = m.Utterance("pause the music", at=time.time(), heard_ms=heard)
+    r.local.finish(req, "Paused.", time.monotonic() - 0.5)
+    say_all(r)
+    lines = latency_lines()
+    check(
+        len(lines) == 1
+        and re.fullmatch(
+            r"latency: local first_audio=\d+\.\d\d path=local listen=\d+\.\d\d",
+            lines[0],
+        ),
+        f"{lines}",
+    )
+    check(float(lines[0].rsplit("=", 1)[1]) >= 1.25, f"{lines}")
+    # a Hermes run for a request with heard_ms: listen after path, no fast field
+    del LOGS[:]
+    r = new_relay()
+    w, _ = start(r, "r1")
+    r.runs["r1"]["req"] = r.runs["r1"]["req"]._replace(heard_ms=heard)
+    w = m.RunWatcher(r, "r1", "sr1", False, 1)
+    delta(w, "It is warm. ")
+    done(r, w, "It is warm.")
+    say_all(r)
+    lines = latency_lines()
+    check(
+        len(lines) == 1
+        and re.search(r" path=hermes listen=\d+\.\d\d$", lines[0])
+        and " fast=" not in lines[0],
+        f"{lines}",
+    )
+    # a run that answers her own question posts no "You:", and still logs listen
+    del LOGS[:]
+    r = new_relay()
+    wav, note = files()
+    req = m.Utterance("yes", "follow", wav, note, time.time(), heard_ms=heard)
+    seq = r.register_run("r2", "sr2", req, False)
+    check(r.runs["r2"]["you"] is None, "an answer run must post no You: line")
+    w = m.RunWatcher(r, "r2", "sr2", False, seq)
+    delta(w, "Done, it is restarted. ")
+    done(r, w, "Done, it is restarted.")
+    say_all(r)
+    lines = latency_lines()
+    check(
+        len(lines) == 1 and re.search(r" path=hermes listen=\d+\.\d\d$", lines[0]),
+        f"answer run: {lines}",
+    )
 
 
 def test_the_music_recipe_in_the_instructions():
@@ -1634,6 +1691,7 @@ test_talking_over_a_reply_stops_the_rest_of_it()
 test_a_spoken_reply_opens_the_follow_window()
 test_no_follow_window_after_a_cut_late_or_asking_reply_or_a_timer()
 test_latency_lines()
+test_latency_lines_carry_the_listen_time()
 test_the_music_recipe_in_the_instructions()
 test_ignore_after_a_reason_is_still_ignored()
 test_module_docstring_documents_the_socket()

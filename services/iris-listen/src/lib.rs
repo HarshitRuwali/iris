@@ -614,15 +614,35 @@ pub fn bare_wake_counts(strength: Option<WakeStrength>, acked: bool) -> bool {
     strength == Some(WakeStrength::Name) && acked
 }
 
+/// Unix ms at which his speech ended, for a capture that closed at `close_ms`. When silence
+/// closed it (`by_silence`), the `end_silence_s` of quiet that did so (`END_SILENCE_S`) is
+/// taken off; a capture cut at `MAX_UTTERANCE_S` closed while he was still talking, so its
+/// close time is the end of his speech.
+pub fn heard_at_ms(close_ms: u64, by_silence: bool, end_silence_s: f64) -> u64 {
+    if by_silence {
+        close_ms.saturating_sub((end_silence_s.max(0.0) * 1000.0).round() as u64)
+    } else {
+        close_ms
+    }
+}
+
 /// The JSON body of a spooled session (one line, newline-terminated). `bare` says the session
 /// was opened by a bare name wake that was acknowledged ("Iris", then the ack clip, then the
 /// command, see [`bare_wake_counts`]): it adds `"bare":true` after `origin`, so the relay can say it did not catch the
 /// command when nothing answers. False leaves the key out, and a reader takes a missing key
-/// as false.
-pub fn spool_body(text: &str, audio: &str, origin: Origin, bare: bool) -> String {
+/// as false. `heard_ms` and `spooled_ms` (unix milliseconds when his speech ended and when the
+/// file was written) follow, always, so the relay can log how long the listener took.
+pub fn spool_body(
+    text: &str,
+    audio: &str,
+    origin: Origin,
+    bare: bool,
+    heard_ms: u64,
+    spooled_ms: u64,
+) -> String {
     let bare = if bare { ",\"bare\":true" } else { "" };
     format!(
-        "{{\"text\":{text:?},\"audio\":{audio:?},\"origin\":\"{}\"{bare}}}\n",
+        "{{\"text\":{text:?},\"audio\":{audio:?},\"origin\":\"{}\"{bare},\"heard_ms\":{heard_ms},\"spooled_ms\":{spooled_ms}}}\n",
         origin.as_str()
     )
 }
@@ -1410,7 +1430,21 @@ mod endpoint_tests {
 
 #[cfg(test)]
 mod session_meta_tests {
-    use super::{bare_wake_counts, session_origin, skip_decode, spool_body, Origin, WakeStrength};
+    use super::{
+        bare_wake_counts, heard_at_ms, session_origin, skip_decode, spool_body, Origin,
+        WakeStrength,
+    };
+
+    #[test]
+    fn speech_ends_one_silence_before_a_silent_close_and_at_a_cut_one() {
+        // silence closed it: he stopped END_SILENCE_S (0.6 s) before the close
+        assert_eq!(heard_at_ms(10_000, true, 0.6), 9_400);
+        assert_eq!(heard_at_ms(10_000, true, 0.8), 9_200);
+        // MAX_UTTERANCE_S cut it while he was still talking: the close is the end
+        assert_eq!(heard_at_ms(10_000, false, 0.6), 10_000);
+        // never below zero
+        assert_eq!(heard_at_ms(300, true, 0.6), 0);
+    }
 
     #[test]
     fn only_an_acknowledged_name_wake_makes_a_session_bare() {
@@ -1458,24 +1492,24 @@ mod session_meta_tests {
     #[test]
     fn spool_json_keeps_the_old_fields_and_adds_origin() {
         assert_eq!(
-            spool_body("play \"it\"", "17.wav", Origin::Armed, false),
-            "{\"text\":\"play \\\"it\\\"\",\"audio\":\"17.wav\",\"origin\":\"armed\"}\n"
+            spool_body("play \"it\"", "17.wav", Origin::Armed, false, 1000, 2500),
+            "{\"text\":\"play \\\"it\\\"\",\"audio\":\"17.wav\",\"origin\":\"armed\",\"heard_ms\":1000,\"spooled_ms\":2500}\n"
         );
         assert_eq!(
-            spool_body("stop the song", "18.wav", Origin::Heard, false),
-            "{\"text\":\"stop the song\",\"audio\":\"18.wav\",\"origin\":\"heard\"}\n"
+            spool_body("stop the song", "18.wav", Origin::Heard, false, 1000, 2500),
+            "{\"text\":\"stop the song\",\"audio\":\"18.wav\",\"origin\":\"heard\",\"heard_ms\":1000,\"spooled_ms\":2500}\n"
         );
     }
 
     #[test]
     fn the_bare_key_is_written_only_when_true_and_the_json_stays_one_line() {
-        let bare = spool_body("stop the songs", "19.wav", Origin::Wake, true);
+        let bare = spool_body("stop the songs", "19.wav", Origin::Wake, true, 1000, 2500);
         assert_eq!(
             bare,
-            "{\"text\":\"stop the songs\",\"audio\":\"19.wav\",\"origin\":\"wake\",\"bare\":true}\n"
+            "{\"text\":\"stop the songs\",\"audio\":\"19.wav\",\"origin\":\"wake\",\"bare\":true,\"heard_ms\":1000,\"spooled_ms\":2500}\n"
         );
         assert_eq!(bare.matches('\n').count(), 1);
-        let plain = spool_body("stop the songs", "19.wav", Origin::Wake, false);
+        let plain = spool_body("stop the songs", "19.wav", Origin::Wake, false, 1000, 2500);
         assert!(!plain.contains("bare"), "{plain}");
         assert_eq!(plain.matches('\n').count(), 1);
     }

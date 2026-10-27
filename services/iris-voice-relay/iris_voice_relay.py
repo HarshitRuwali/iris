@@ -2,7 +2,7 @@
 """iris-voice-relay: voice sessions from iris-listen -> Hermes (the brain) -> spoken replies.
 
 iris-listen writes each finished voice session to SPOOL as <ms>.wav plus <ms>.json
-({"text": ..., "audio": ..., "origin": ...}). Nothing here blocks on him: sessions are
+({"text": ..., "audio": ..., "origin": ..., "heard_ms": ..., "spooled_ms": ...}). Nothing here blocks on him: sessions are
 taken as they arrive, and every request starts its own Hermes run at once (POST /v1/runs,
 its own session "iris-voice-<ms>"), in parallel with any runs still going (up to
 MAX_PARALLEL; more wait for a free slot, keeping their origin); each run gets the recent
@@ -75,8 +75,13 @@ only "Done." are posted, not spoken.
     that Hermes is slow and keeps being watched; its reply is posted when it comes, and spoken
     only if she has said nothing of it yet and it arrives within LATE_SPEAK_S of the request.
   - Timing. Each answered request logs one line, "latency: first_text= first_audio= synth=
-    run=" (seconds since the session reached the relay; no transcript), and each local
-    command "latency: local first_audio=".
+    run= path= listen= fast=" (the first four are seconds since the session reached the
+    relay; no transcript), and each local command "latency: local first_audio= path=local
+    listen=". path is local, fast (the fast tier answered itself), lookup (routed to the
+    lookup model) or hermes (any other run). listen is the seconds from the end of his
+    speech (the json's heard_ms, unix ms) to the relay taking the file, and is left out when
+    the json has no heard_ms. fast is the seconds the fast tier took to decide, and is left
+    out when it did not run for the request. iris_latency.py reads these lines back.
 Other programs. A spool json file {"announce": "<text>"} (not a session: never a Hermes run,
 never in the history, deleted once taken) is said at once like a due timer and posted as
 "Iris: <text>"; the text is a non-empty string of at most ANNOUNCE_MAX_CHARS characters, else
@@ -706,12 +711,17 @@ class LocalMark(Mark):
     sound (`started` is time.monotonic() at the request; None logs no latency) and, like
     any reply, opens the follow window once it was said."""
 
-    def __init__(self, started=None):
+    def __init__(self, started=None, req=None):
         self.started = started
+        self.req = req
 
     def on_audio(self, synth_s):
         if self.started is not None:
-            log(f"latency: local first_audio={time.monotonic() - self.started:.2f}")
+            tags = latency_tags(self.req or Utterance(""), "local")
+            log(
+                f"latency: local first_audio={time.monotonic() - self.started:.2f} "
+                + " ".join(f"{k}={v}" for k, v in tags.items())
+            )
 
 
 class Clip:
@@ -1102,6 +1112,12 @@ class Utterance(NamedTuple):
     # Hermes model to run it on. Empty: his words, the default model. `text` stays his words.
     ask: str = ""
     model: str = ""
+    # The spool json's "heard_ms" (unix ms at which his speech ended; 0 when absent), the
+    # seconds the fast tier took when it ran for this request (None when it did not), and
+    # where the fast tier sent it ("lookup" or "hermes"; "" when it did not): the latency line.
+    heard_ms: int = 0
+    fast_s: float | None = None
+    route: str = ""
 
     def post_you(self, voice):
         """Post his words with the recording; `voice` is the Voice that posts."""
@@ -1224,13 +1240,37 @@ def unspoken(reply, said):
     return " ".join(s for s in split_sentences(reply) if squash(s) not in heard)
 
 
+def latency_tags(req, path=None):
+    """The fields that end a latency line, in order: path (`path`, else where the fast tier
+    sent `req`, else hermes), listen (seconds from the end of his speech to the relay taking
+    the file; only when the json had heard_ms) and fast (seconds the fast tier took; only
+    when it ran). Values are strings. The path is the route the fast tier chose: a lookup
+    that is retried on the default model (retry_lookup, post_run's fallback) stays
+    "lookup"."""
+    tags = {"path": path or req.route or "hermes"}
+    if req.heard_ms and req.at:
+        tags["listen"] = f"{max(0.0, req.at - req.heard_ms / 1000):.2f}"
+    if req.fast_s is not None:
+        tags["fast"] = f"{req.fast_s:.2f}"
+    return tags
+
+
+def heard_ms_of(value):
+    """The spool json's "heard_ms" as a positive int, else 0 (absent or not a number)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0
+    return int(value) if value > 0 else 0
+
+
 class Latency:
     """Seconds from the request to each stage of one answered request, logged as one line
     (never any transcript text): first_text, first_audio, synth (the first sentence's
-    synthesis) and run (the whole run). A stage that did not happen shows as "-"."""
+    synthesis) and run (the whole run). A stage that did not happen shows as "-". The
+    `tags` (latency_tags) follow them."""
 
-    def __init__(self, t0):
+    def __init__(self, t0, tags=None):
         self.t0 = t0
+        self.tags = tags or {"path": "hermes"}
         self.marks = {}
         self.done = False
         # Process-lifetime lock owned by this object: nothing to close or release.
@@ -1250,7 +1290,10 @@ class Latency:
             f"{k}={self.marks[k]:.2f}" if k in self.marks else f"{k}=-"
             for k in LATENCY_FIELDS
         )
-        log("latency: " + " ".join(fields))
+        log(
+            "latency: "
+            + " ".join([*fields, *(f"{k}={v}" for k, v in self.tags.items())])
+        )
 
 
 class ReplyStream(Mark):
@@ -1264,11 +1307,11 @@ class ReplyStream(Mark):
     LATE_SPEAK_S has passed since the request is not spoken at all. Talking over it ends
     it (`cut`). Once its last piece has been spoken, FOLLOW is touched (Mark.follow_up)."""
 
-    def __init__(self, relay, rid, seq, t0=None):
+    def __init__(self, relay, rid, seq, t0=None, tags=None):
         self.relay = relay
         self.rid = rid
         self.seq = seq
-        self.timing = Latency(t0 or time.time())
+        self.timing = Latency(t0 or time.time(), tags)
         self.buf = ""  # text received and not handed over yet
         self.said = []  # the pieces handed to the speaker
         self.sentences = 0  # whole sentences among them
@@ -1433,8 +1476,11 @@ class RunWatcher:
         self.said_working = False
         self.said_slow = False
         self.failed = False  # set when the run ended with the status "failed"
-        t0 = relay.runs.get(rid, {}).get("t0")
-        self.stream = None if test else ReplyStream(relay, rid, seq, t0)
+        run = relay.runs.get(rid, {})
+        tags = latency_tags(run["req"]) if run.get("req") else None
+        self.stream = (
+            None if test else ReplyStream(relay, rid, seq, run.get("t0"), tags)
+        )
 
     def run(self):
         threading.Thread(
@@ -1900,7 +1946,7 @@ class Local:
         if reply:
             self.relay.voice.post(f"Iris: {reply}")
         if reply and speak:
-            self.relay.voice.say(reply, 0, None, LocalMark(started))
+            self.relay.voice.say(reply, 0, None, LocalMark(started, req))
 
     def run_cmd(self, cmd, timeout=PLAYER_CMD_S):
         return self.runner(
@@ -2499,6 +2545,15 @@ class Answer:
         self.stream = None
         self.rid = self.session = None
         self.seq = 0
+        self.started = time.monotonic()
+        self.decided_s = (
+            None  # seconds until the reply chose a route or started speaking
+        )
+
+    def decided(self):
+        """Note how long the fast tier took to decide, once."""
+        if self.decided_s is None:
+            self.decided_s = time.monotonic() - self.started
 
     def take(self, delta):
         """One piece of text: TAKE_HOLD (could still be a header or ESCALATE), TAKE_ESCALATE,
@@ -2519,6 +2574,7 @@ class Answer:
             return self.read_header(head, final)
         probe = head.upper()
         if probe.startswith(ESCALATE):
+            self.decided()
             return TAKE_ESCALATE
         if ESCALATE.startswith(probe):
             return TAKE_HOLD
@@ -2545,6 +2601,7 @@ class Answer:
         asked (`ask`), log the decision without his words, and return TAKE_ROUTE. A drop
         the guards refuse (drop_refusal) and a header that names no route are Hermes's, with
         his words."""
+        self.decided()
         refusal = drop_refusal(self.req) if route == "drop" else None
         if route == "drop" and refusal is None:
             self.route = "drop"
@@ -2564,8 +2621,10 @@ class Answer:
     def speak(self, body):
         """Start speaking `body`: give the request its run entry and a ReplyStream."""
         self.text = body
+        self.decided()
         self.rid, self.session, self.seq = self.relay.register_fast(self.req)
-        self.stream = ReplyStream(self.relay, self.rid, self.seq, self.req.at)
+        tags = latency_tags(self.req._replace(fast_s=self.decided_s), "fast")
+        self.stream = ReplyStream(self.relay, self.rid, self.seq, self.req.at, tags)
         self.stream.feed(body)
         return TAKE_SPEAK
 
@@ -2654,6 +2713,12 @@ class FastTier:
             req.discard(audio_only=True)
             return
         model = lookup_model() if answer.route == "lookup" else ""
+        # the fast tier ran: its time is the decision, or how long it held the request
+        fast_s = answer.decided_s
+        if fast_s is None:
+            fast_s = time.monotonic() - answer.started
+        route = "lookup" if answer.route == "lookup" else "hermes"
+        req = req._replace(fast_s=fast_s, route=route)
         self.relay.hand_to_hermes(req, answer.ask, model or None)
 
     def failed(self, answer, exc):
@@ -3216,6 +3281,7 @@ class Relay:
             "t0": req.at
             or time.time(),  # when his session arrived, for the latency line
             "you": req if post_you else None,
+            "req": req,  # for the latency line, also when no "You:" is posted
             "model": model,
             "ask": ask,
         }
@@ -3230,9 +3296,9 @@ class Relay:
         reply too late to be spoken (see ReplyStream.late) is posted and puts no
         question: nobody would hear it."""
         with self.lock:
-            stream = stream or ReplyStream(
-                self, rid, seq, self.runs.get(rid, {}).get("t0")
-            )
+            run = self.runs.get(rid, {})
+            tags = latency_tags(run["req"]) if run.get("req") else None
+            stream = stream or ReplyStream(self, rid, seq, run.get("t0"), tags)
             run, question = self.record_reply(
                 rid, session, reply, test, ask=not stream.late()
             )
@@ -3558,15 +3624,19 @@ class Relay:
             else:
                 self.start_run(req, test=True)
 
-    def on_session(self, text, wav, test=False, origin="wake", note=None, bare=False):
+    def on_session(
+        self, text, wav, test=False, origin="wake", note=None, bare=False, heard_ms=0
+    ):
         """Called for every finished voice session, as soon as it arrives. Never blocks on him.
         test=True (a spool file with "test": true, written by a person testing the relay, never
         by iris-listen) runs in its own iris-voice-test-<ms> session and is never posted or
         mixed into his. `origin` is the listener's tag, see session_origin(); `wav` and
         `note` are the session's recording and json in voice-notes. His words are posted to
         the room only once the session is handled, see Utterance.post_you(). `bare` is the
-        listener's "bare" key: the command after an acknowledged bare wake."""
-        req = Utterance(text, origin, wav, note, time.time(), bare)
+        listener's "bare" key: the command after an acknowledged bare wake. `heard_ms` is its
+        "heard_ms" key (unix ms at which his speech ended; 0 when the json has none), for the
+        latency line's listen field."""
+        req = Utterance(text, origin, wav, note, time.time(), bare, heard_ms=heard_ms)
         if test:
             self.handle_test(req)
             return
@@ -3595,6 +3665,7 @@ class Relay:
                 origin=session_origin(data.get("origin"), test=bool(data.get("test"))),
                 note=NOTES / j.name,
                 bare=bool(data.get("bare")),
+                heard_ms=heard_ms_of(data.get("heard_ms")),
             )
         except Exception as e:  # noqa: BLE001  # keep the relay alive; say so out loud
             log(f"error: {type(e).__name__}: {e}")

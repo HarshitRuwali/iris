@@ -52,6 +52,28 @@ for f in "${doc_files[@]}"; do
   done || fail=1
 done
 
+# Every --flag written after an installed Python command's name (iris-latency --since) is one
+# its argument parser defines. The names and their sources come from deploy/voice/install.sh's
+# `install -m 0755 <script>.py "$bin_dir/<name>"` lines, so a command installed later is covered.
+# The flags are read from the add_argument( calls, not the whole file: a usage text that still
+# names a removed flag must not satisfy the check.
+# shellcheck disable=SC2016  # $bin_dir is text in install.sh, not a variable here
+installed_py='s|^run install -m 0755 ([^ ]+\.py) "\$bin_dir/([a-z0-9-]+)"$|\1 \2|p'
+installed="$(sed -nE "$installed_py" deploy/voice/install.sh)"
+while read -r src name; do
+  [ -f "$src" ] || { echo "install.sh installs a missing script: $src"; fail=1; continue; }
+  parser_flags="$(grep -A3 'add_argument(' "$src" | grep -oE '"--[a-z][a-z0-9-]*"' | tr -d '"')"
+  for f in "${doc_files[@]}"; do
+    [ -f "$f" ] || continue
+    grep -oE "(^|[^a-z_/-])$name( [^\`#|]*)?" "$f" | while read -r rest; do
+      grep -oE '(^| )--[a-z][a-z0-9-]*' <<<"$rest" | while read -r flag; do
+        grep -qxF -- "$flag" <<<"$parser_flags" || { echo "UNKNOWN FLAG $flag for $name ($src, named in $f)"; exit 1; }
+      done || exit 1
+    done || fail=1
+  done
+done <<<"$installed"
+[ -n "$installed" ] || { echo "found no installed Python commands in deploy/voice/install.sh"; fail=1; }
+
 # The voice-loop doc names every environment variable the listener and the relay document
 # in their own source, and the runbook path that deploy/voice/install.sh writes. The install
 # step is checked by what `install.sh --dry-run` would run (it needs no cargo or systemctl),
