@@ -1,0 +1,18 @@
+[Unit]
+Description=Iris text-to-speech server (Kokoro kept loaded, Unix socket iris-tts.sock in the runtime dir)
+Before=iris-voice-relay.service
+
+[Service]
+# Installed by deploy/voice/install.sh from services/iris-tts; see docs/voice-loop.md.
+# IRIS_TTS_MODEL is the Kokoro model directory, the same default as the relay's; override it with:
+# systemctl --user edit iris-tts
+# The socket (%t/iris-tts.sock, mode 0600) appears only once the model is loaded and warm,
+# about two seconds after the start; the relay falls back to one-shot synthesis until then.
+Environment=IRIS_TTS_MODEL=%h/Developer/feasibility/models/kokoro-multi-lang-v1_0
+ExecStart=%h/.local/bin/iris-tts --serve %t/iris-tts.sock ${IRIS_TTS_MODEL} --speaker 21 --threads 6
+Restart=on-failure
+RestartSec=10
+Nice=5
+
+[Install]
+WantedBy=default.target

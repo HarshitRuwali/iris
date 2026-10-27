@@ -1,20 +1,28 @@
 #!/usr/bin/env bash
 # A0-T6: docs must not drift from the repo.
-# - every repo-relative path named in backticks in docs/*.md and README.md exists
+# - every repo-relative path named in backticks in every tracked README and in docs/*.md
+#   exists
 # - every relative markdown link resolves
-# - every script under tests/ named in a doc exists and is executable
-# - A4-S3: every bin and python image has a Containerfile, a compose service and a
-#   CI matrix entry; every compose variable is in compose.env.example and in the
-#   deploy README table; every published port binds 127.0.0.1; every .sh named
-#   in a doc is executable
+# - every script under tests/ or deploy/ named in a doc exists and is executable
+# - A4-S3: every image folder has a Containerfile, a compose service, a CI matrix entry
+#   and a source folder in services/ or training/; every folder under services/ is
+#   deployed (an image or a systemd unit); every compose variable is in
+#   compose.env.example and in the containers README table; every published port binds
+#   127.0.0.1
 set -u
 cd "$(dirname "$0")/.." || exit 1
 fail=0
-for f in README.md deploy/README.md docs/*.md; do
+# Tracked top-level directories (not the dot-directories): a backticked path that starts
+# with one of them is a repo-relative path.
+top_dirs="$(git ls-files | awk -F/ 'NF > 1 && $1 !~ /^\./ {print $1}' | sort -u | paste -sd'|')"
+# Retired folders: a stale path to one is still reported MISSING.
+top_dirs="$top_dirs|bins|crates|python"
+# Every tracked README, wherever it lives, plus the docs.
+mapfile -t doc_files < <({ git ls-files -- README.md '*/README.md'; printf '%s\n' docs/*.md; } | sort -u)
+for f in "${doc_files[@]}"; do
   [ -f "$f" ] || continue
-  # repo-relative paths in backticks: start with a known top-level dir and contain a slash or a dot
-  # shellcheck disable=SC2016  # the backticks are the search pattern, not expansion
-  grep -oE '`(policy|docs|tests|hermes|deploy|crates|bins|python)/[A-Za-z0-9_./-]+`' "$f" | tr -d '`' | sort -u | while read -r p; do
+  # repo-relative paths in backticks: start with a tracked top-level dir and contain a slash or a dot
+  grep -oE "\`($top_dirs)/[A-Za-z0-9_./-]+\`" "$f" | tr -d '`' | sort -u | while read -r p; do
     p="${p%/}"
     if [ ! -e "$p" ]; then echo "MISSING path in $f: $p"; exit 1; fi
   done || fail=1
@@ -25,36 +33,159 @@ for f in README.md deploy/README.md docs/*.md; do
 done
 
 # Scripts named in backticks must be executable.
-for f in README.md deploy/README.md docs/*.md; do
+for f in "${doc_files[@]}"; do
   [ -f "$f" ] || continue
   # shellcheck disable=SC2016
-  grep -oE '`(tests|deploy)/[A-Za-z0-9_./-]+\.sh`' "$f" | tr -d '`' | sort -u | while read -r p; do
+  grep -oE '`(tests|deploy)/[A-Za-z0-9_./-]+\.(sh|py)`' "$f" | tr -d '`' | sort -u | while read -r p; do
     if [ ! -x "$p" ]; then echo "NOT EXECUTABLE (named in $f): $p"; exit 1; fi
   done || fail=1
 done
 
-# Images: one Containerfile, compose service and CI matrix entry per runtime component.
-compose=deploy/compose.yaml
+# Every --flag written after a script's path (up to a backtick, # or |) is in that script.
+for f in "${doc_files[@]}"; do
+  [ -f "$f" ] || continue
+  grep -oE '(tests|deploy)/[A-Za-z0-9_./-]+\.(sh|py)[^`#|]*' "$f" | while read -r p rest; do
+    [ -f "$p" ] || continue
+    grep -oE '(^| )--[a-z][a-z0-9-]*' <<<"$rest" | while read -r flag; do
+      grep -qF -- "$flag" "$p" || { echo "UNKNOWN FLAG $flag for $p (named in $f)"; exit 1; }
+    done || exit 1
+  done || fail=1
+done
+
+# The voice-loop doc names every environment variable the listener and the relay document
+# in their own source, and the runbook path that deploy/voice/install.sh writes. The install
+# step is checked by what `install.sh --dry-run` would run (it needs no cargo or systemctl),
+# not by a grep that its usage text alone would satisfy.
+voice_doc=docs/voice-loop.md
+# shellcheck disable=SC2016  # the backticks are the search pattern, not expansion
+listen_vars="$(grep -oE '^//! \| `[A-Z_]+`' services/iris-listen/src/main.rs | grep -oE '[A-Z_]+')"
+relay_vars="$(sed -n '/^Environment variables/,/^Secrets/p' services/iris-voice-relay/iris_voice_relay.py | grep -oE '^  [A-Z][A-Z_]+' | tr -d ' ')"
+for v in $listen_vars $relay_vars; do
+  grep -qF "\`$v\`" "$voice_doc" || { echo "MISSING from $voice_doc: $v"; fail=1; }
+done
+[ -n "$listen_vars" ] && [ -n "$relay_vars" ] || { echo "voice-loop check found no environment variables to compare"; fail=1; }
+# The relay's unit lists the same variables in its comment (whole words: IRIS_FAST is not IRIS_FAST_URL).
+for v in $relay_vars; do
+  grep -qw -- "$v" deploy/voice/iris-voice-relay.service || { echo "MISSING from deploy/voice/iris-voice-relay.service: $v"; fail=1; }
+done
+# make-clips.sh plans one progress/<kind>.wav per line of progress.txt: the clip is named for the
+# kind (the relay looks for it by that name), not for the text. --dry-run renders nothing.
+clips_plan="$(IRIS_DATA_DIR=/nonexistent-iris-data bash deploy/voice/make-clips.sh --dry-run /bin/true /nonexistent 2>&1)" || { echo "deploy/voice/make-clips.sh --dry-run failed"; fail=1; }
+while IFS='|' read -r kind _; do
+  [ -n "$kind" ] || continue
+  grep -qF "/progress/$kind.wav" <<<"$clips_plan" || { echo "make-clips.sh --dry-run does not plan progress/$kind.wav"; fail=1; }
+done <services/iris-voice-relay/phrases/progress.txt
+# Every phrase file the relay owns is named by make-clips.sh --help and in the clips row of the doc.
+for phrase_file in services/iris-voice-relay/phrases/*.txt; do
+  name="$(basename "$phrase_file")"
+  bash deploy/voice/make-clips.sh --help | grep -qF -- "$name" || { echo "MISSING from deploy/voice/make-clips.sh --help: $name"; fail=1; }
+  grep -qF -- "phrases/$name" "$voice_doc" || { echo "MISSING from $voice_doc: phrases/$name"; fail=1; }
+done
+grep -qF '.hermes/docs/voice-loop.md' "$voice_doc" || { echo "MISSING runbook path .hermes/docs/voice-loop.md in $voice_doc"; fail=1; }
+install_home="$(mktemp -d)"
+install_plan="$(HOME="$install_home" bash deploy/voice/install.sh --dry-run 2>&1)" || { echo "deploy/voice/install.sh --dry-run failed"; fail=1; }
+runbook_target="$install_home/.hermes/docs/voice-loop.md"
+rm -rf "$install_home"
+# The plan must copy docs/voice-loop.md, and the file it writes (or the mv that follows it)
+# must end up at ~/.hermes/docs/voice-loop.md.
+printf '%s\n' "$install_plan" | awk -v target="$runbook_target" '
+  /^\+ install / && index($0, " docs/voice-loop.md ") { dest = $NF }
+  /^\+ mv / { moved[$(NF - 1)] = $NF }
+  END { exit !(dest != "" && (dest == target || moved[dest] == target)) }
+' || { echo "deploy/voice/install.sh does not install docs/voice-loop.md to ~/.hermes/docs/voice-loop.md"; fail=1; }
+# The Hermes skills: every file in every folder under hermes/skills/ except the tests is
+# installed to ~/.hermes/skills/<skill>/ (a skill or a file added later is covered by the glob).
+for f in hermes/skills/*/*; do
+  skill="${f#hermes/skills/}"
+  skill="${skill%%/*}"
+  name="${f##*/}"
+  case "$name" in test_*.py | __pycache__) continue ;; esac
+  # A skill that belongs to a Hermes job (hermes/jobs/<skill>/) is installed by that job's
+  # own installer, not by the voice install.
+  [ -e "hermes/jobs/$skill/install.sh" ] && continue
+  printf '%s\n' "$install_plan" | grep -qF " $f $install_home/.hermes/skills/$skill/$name" \
+    || { echo "deploy/voice/install.sh does not install $f to ~/.hermes/skills/$skill/$name"; fail=1; }
+done
+
+# Wake detection: the spotter download, the data files the unit reads and the defaults the
+# runbook repeats are the ones in install.sh, the unit and lib.rs.
+unit=deploy/voice/iris-listen.service
+lib=services/iris-listen/src/lib.rs
+kws_name="$(grep -o 'sherpa-onnx-kws-[A-Za-z0-9._-]*' "$unit" | head -1)"
+kws_sha="$(sed -n 's/^kws_sha256="\([0-9a-f]\{64\}\)"$/\1/p' deploy/voice/install.sh)"
+if [ -z "$kws_name" ] || [ -z "$kws_sha" ]; then
+  echo "found no spotter model name in $unit or no kws_sha256 in deploy/voice/install.sh"; fail=1
+else
+  grep -qF "$kws_sha" "$voice_doc" || { echo "$voice_doc does not give the spotter sha256 that install.sh prints"; fail=1; }
+  grep -qF "kws-models/$kws_name.tar.bz2" "$voice_doc" || { echo "$voice_doc does not download the spotter the unit names ($kws_name)"; fail=1; }
+  # shellcheck disable=SC2016  # the $ are literal: they are in the script's text
+  for text in "kws_dir=\${KWS_DIR:-\$M/$kws_name}" "(default \$M/$kws_name)"; do
+    grep -qF -- "$text" deploy/voice/smoke-test.sh || { echo "smoke-test.sh does not default to the spotter the unit names: $text"; fail=1; }
+  done
+fi
+mapfile -t unit_data_files < <(grep -oE '%h/\.local/share/iris/[A-Za-z0-9._-]+\.(txt|vocab)' "$unit" | sed 's|.*/||' | sort -u)
+[ "${#unit_data_files[@]}" -gt 0 ] || { echo "found no data files read by $unit"; fail=1; }
+for f in "${unit_data_files[@]}"; do
+  [ -f "services/iris-listen/data/$f" ] || { echo "$unit reads $f but services/iris-listen/data/$f does not exist"; fail=1; continue; }
+  printf '%s\n' "$install_plan" | grep -qF "+ install -m 0644 services/iris-listen/data/$f $install_home/.local/share/iris/$f" \
+    || { echo "deploy/voice/install.sh does not install $f to ~/.local/share/iris/ where $unit reads it"; fail=1; }
+done
+hotwords_score="$(sed -n 's/^pub const HOTWORDS_SCORE: f32 = \(.*\);$/\1/p' "$lib")"
+kws_stem="$(sed -n 's/^pub const KWS_STEM: &str = "\(.*\)";$/\1/p' "$lib")"
+kws_lead="$(sed -n 's/^pub const KWS_LEAD_S: f64 = \(.*\);$/\1/p' "$lib")"
+kws_tail="$(sed -n 's/^pub const KWS_TAIL_S: f64 = \(.*\);$/\1/p' "$lib")"
+kws_mode="$(sed -n 's/^Environment=KWS_MODE=\(.*\)$/\1/p' "$unit")"
+for want in "| \`HOTWORDS_SCORE\` | \`$hotwords_score\` |" "| \`KWS_STEM\` | \`$kws_stem\` |" \
+  "between $kws_lead s before the start of its audio and $kws_tail s after its end" "the unit sets \`$kws_mode\`"; do
+  grep -qF -- "$want" "$voice_doc" || { echo "MISSING from $voice_doc (a default in $lib or $unit): $want"; fail=1; }
+done
+grep -qF "| \`KWS_STEM\` | \`$kws_stem\` |" services/iris-listen/src/main.rs || { echo "main.rs header does not give the KWS_STEM default $kws_stem"; fail=1; }
+grep -qF "| \`HOTWORDS_SCORE\` | \`$hotwords_score\` |" services/iris-listen/src/main.rs || { echo "main.rs header does not give the HOTWORDS_SCORE default $hotwords_score"; fail=1; }
+
+# Images: one Containerfile, compose service, CI matrix entry and source folder per image.
+compose=deploy/containers/compose.yaml
+images=deploy/containers/images
 ci=.github/workflows/ci.yml
-components=""
-for d in bins/*/; do components="$components $(basename "$d")"; done
-components="$components speaker-id"
-for c in $components; do
-  [ -f "deploy/images/$c/Containerfile" ] || { echo "MISSING deploy/images/$c/Containerfile"; fail=1; }
+for dir in "$images"/*/; do
+  [ -d "$dir" ] || continue
+  c="$(basename "$dir")"
+  [ -f "$images/$c/Containerfile" ] || { echo "MISSING $images/$c/Containerfile"; fail=1; }
   grep -qE "^  $c:\$" "$compose" || { echo "MISSING compose service: $c"; fail=1; }
-  grep -qF "deploy/images/$c/Containerfile" "$compose" || { echo "compose does not build $c from its Containerfile"; fail=1; }
+  grep -qF "$images/$c/Containerfile" "$compose" || { echo "compose does not build $c from its Containerfile"; fail=1; }
   grep -E '^        bin: ' "$ci" | grep -qE "(\[| )${c}(,|\])" || { echo "MISSING from CI image matrix: $c"; fail=1; }
-  # Every bin gets the strict size/static check; only the python image may opt out.
-  if [ "$c" != speaker-id ] && grep -E 'python: true' "$ci" | grep -qF "bin: $c,"; then
+  if [ -d "services/$c" ]; then
+    src=services
+  elif [ -d "training/$c" ]; then
+    src=training
+  else
+    echo "image $c has no source folder services/$c or training/$c"; fail=1; continue
+  fi
+  # Every image built from services/ gets the strict size/static check; only an image
+  # built from training/ may opt out.
+  if [ "$src" != training ] && grep -E 'python: true' "$ci" | grep -qF "bin: $c,"; then
     echo "CI matrix marks $c python: true, which skips the strict image check"; fail=1
   fi
 done
+# Every program under services/ is deployed: as an image or as a systemd unit.
+for dir in services/*/; do
+  [ -d "$dir" ] || continue
+  c="$(basename "$dir")"
+  [ -d "$images/$c" ] || compgen -G "deploy/*/$c.service" >/dev/null \
+    || { echo "services/$c is not deployed: no image folder $images/$c and no unit deploy/*/$c.service"; fail=1; }
+done
+# Every program under training/ is an image: it has a Containerfile (the loop above
+# then requires its compose service and CI matrix entry).
+for dir in training/*/; do
+  [ -d "$dir" ] || continue
+  c="$(basename "$dir")"
+  [ -f "$images/$c/Containerfile" ] || { echo "training/$c has no image: MISSING $images/$c/Containerfile"; fail=1; }
+done
 
-# Every compose variable is documented in the env example and the deploy README.
+# Every compose variable is documented in the env example and the containers README.
 # shellcheck disable=SC2016  # the pattern is literal
 for v in $(grep -oE '\$\{[A-Z_]+' "$compose" | tr -d '${' | sort -u); do
-  grep -qE "^$v=" deploy/compose.env.example || { echo "MISSING from compose.env.example: $v"; fail=1; }
-  grep -qF "\`$v\`" deploy/README.md || { echo "MISSING from deploy/README.md: $v"; fail=1; }
+  grep -qE "^$v=" deploy/containers/compose.env.example || { echo "MISSING from compose.env.example: $v"; fail=1; }
+  grep -qF "\`$v\`" deploy/containers/README.md || { echo "MISSING from deploy/containers/README.md: $v"; fail=1; }
 done
 
 # Published ports bind loopback only: every list item under a `ports:` key.
@@ -75,13 +206,89 @@ fi
 # Defaults written in compose must match compose.env.example.
 # shellcheck disable=SC2016  # the pattern is literal
 for pair in $(grep -oE '\$\{[A-Z_]+:-[^}]*\}' "$compose" | tr -d '${}' | sed 's/:-/=/' | sort -u); do
-  grep -qxF "$pair" deploy/compose.env.example || { echo "compose default differs from compose.env.example: $pair"; fail=1; }
+  grep -qxF "$pair" deploy/containers/compose.env.example || { echo "compose default differs from compose.env.example: $pair"; fail=1; }
 done
 
 # Variables the irisd binary reads must be documented.
-mapfile -t irisd_vars < <(grep -ohE 'IRISD_[A-Z_]+' bins/irisd/src/main.rs | sort -u)
+mapfile -t irisd_vars < <(grep -ohE 'IRISD_[A-Z_]+' services/irisd/src/main.rs | sort -u)
 for v in "${irisd_vars[@]}"; do
-  grep -qF "\`$v\`" deploy/README.md || { echo "MISSING from deploy/README.md: $v"; fail=1; }
-  grep -qF "$v" deploy/compose.env.example || { echo "MISSING from compose.env.example: $v"; fail=1; }
+  grep -qF "\`$v\`" deploy/containers/README.md || { echo "MISSING from deploy/containers/README.md: $v"; fail=1; }
+  grep -qF "$v" deploy/containers/compose.env.example || { echo "MISSING from compose.env.example: $v"; fail=1; }
 done
+
+# hermes-autoupdate: the README, the units, the installer and the script agree.
+ha=deploy/fleet/hermes-autoupdate
+ha_script=$ha/hermes-autoupdate
+ha_readme=$ha/README.md
+ha_flags="$(grep -E '^ +(-h \| )?--[a-z][a-z-]*' "$ha_script" | grep -oE '\-\-[a-z][a-z-]*' | sort -u)"
+# Flags shown with the command in the README are flags its parser accepts.
+for pair in "hermes-autoupdate $ha_script" "install.sh $ha/install.sh"; do
+  cmd="${pair%% *}"
+  src="${pair#* }"
+  src_flags="$(grep -oE '\-\-[a-z][a-z-]*' "$src" | sort -u)"
+  shown="$(grep -E "(^|[ /\`])$cmd( |$)" "$ha_readme" | grep -oE '\-\-[a-z][a-z-]*' | sort -u)"
+  [ -n "$shown" ] || { echo "$ha_readme shows no flags with $cmd, so the flag check covers nothing"; fail=1; }
+  for flag in $shown; do
+    if ! grep -qxF -- "$flag" <<<"$src_flags"; then echo "$ha_readme shows $cmd $flag, which $src does not accept"; fail=1; fi
+  done
+done
+# Repo paths in the README's command blocks (the backtick check above misses indented blocks).
+mapfile -t ha_paths < <(grep -oE '(deploy|tests|docs)/[A-Za-z0-9_./-]*[A-Za-z0-9_]' "$ha_readme" | sort -u)
+for p in "${ha_paths[@]}"; do
+  [ -e "$p" ] || { echo "MISSING path in $ha_readme: $p"; fail=1; }
+done
+# --help lists every flag the parser accepts.
+help_text="$("$ha_script" --help 2>&1)"
+for flag in $ha_flags; do
+  grep -qF -- "$flag" <<<"$help_text" || { echo "hermes-autoupdate --help does not list $flag"; fail=1; }
+done
+# Every check name the script registers is documented, and every environment override.
+mapfile -t ha_checks < <(grep -E '^CHECKS_(COMMON|WORKER|BOX)=' "$ha_script" | sed 's/^[^=]*="//; s/"$//' | tr ' ' '\n')
+for name in "${ha_checks[@]}"; do
+  grep -qF "\`$name\`" "$ha_readme" || { echo "$ha_readme does not document check: $name"; fail=1; }
+  grep -qE "^check_${name//-/_}\(\)" "$ha_script" || { echo "$ha_script has no function for check: $name"; fail=1; }
+done
+mapfile -t ha_vars < <(grep -ohE 'HERMES_AUTOUPDATE_[A-Z_]+' "$ha_script" "$ha/hermes-autoupdate@.service" | sort -u)
+for v in "${ha_vars[@]}"; do
+  grep -qF "\`$v\`" "$ha_readme" || { echo "$ha_readme does not document: $v"; fail=1; }
+done
+# shellcheck disable=SC2016  # the backticks are the search pattern
+mapfile -t ha_doc_vars < <(grep -oE '`HERMES_AUTOUPDATE_[A-Z_]+`' "$ha_readme" | tr -d '`' | sort -u)
+for v in "${ha_doc_vars[@]}"; do
+  grep -qF "$v" "$ha_script" "$ha/hermes-autoupdate@.service" || { echo "$ha_readme documents a variable nothing reads: $v"; fail=1; }
+done
+# Units: each timer starts the service instance of its own role, at the time the README states.
+for timer in "$ha"/hermes-autoupdate-*.timer; do
+  role="$(basename "$timer" .timer)"
+  role="${role#hermes-autoupdate-}"
+  grep -qxF "Unit=hermes-autoupdate@$role.service" "$timer" || { echo "$timer does not start hermes-autoupdate@$role.service"; fail=1; }
+  grep -qF -- "--role %i" "$ha/hermes-autoupdate@.service" || { echo "service template does not pass --role %i"; fail=1; }
+  grep -qE "^\| .* \| \`$role\` \| \`hermes-autoupdate-$role.timer\` \| " "$ha_readme" || { echo "$ha_readme has no table row for role $role and its timer"; fail=1; }
+  at="$(sed -nE 's/^OnCalendar=\*-\*-\* ([0-9]{2}:[0-9]{2}):00 Asia\/Kolkata$/\1/p' "$timer")"
+  [ -n "$at" ] || { echo "$timer: OnCalendar is not '*-*-* HH:MM:00 Asia/Kolkata'"; fail=1; continue; }
+  grep -qE "\`hermes-autoupdate-$role.timer\` \| $at IST" "$ha_readme" || { echo "$ha_readme does not state $at IST for $role"; fail=1; }
+  grep -qE '^Persistent=true$' "$timer" || { echo "$timer is not Persistent=true"; fail=1; }
+  grep -qE '^RandomizedDelaySec=' "$timer" || { echo "$timer has no RandomizedDelaySec"; fail=1; }
+  grep -E 'ROLE == ' "$ha_script" | grep -qF "== $role" || { echo "$ha_script does not accept role $role"; fail=1; }
+done
+# The installer places every file of the directory, and the docs name each of them.
+for file in "$ha"/*; do
+  name="$(basename "$file")"
+  # shellcheck disable=SC2016  # the installer spells the timer with a literal $role
+  case "$name" in
+    README.md | install.sh) continue ;;
+    hermes-autoupdate-*.timer) pattern='hermes-autoupdate-$role.timer' ;;
+    *) pattern="$name" ;;
+  esac
+  grep -qF -- "$pattern" "$ha/install.sh" || { echo "$ha/install.sh does not install $name"; fail=1; }
+  grep -qF -- "$name" "$ha_readme" || grep -qF -- "${name%%@*}" "$ha_readme" || { echo "$ha_readme does not mention $name"; fail=1; }
+done
+# The rollback commands printed in the failure report are the ones the README gives.
+for cmd in 'hermes pm install' 'hermes import --force' 'switch --detach' 'disable --now'; do
+  grep -qF -- "$cmd" "$ha_script" || { echo "$ha_script rollback text lacks: $cmd"; fail=1; }
+  grep -qF -- "$cmd" "$ha_readme" || { echo "$ha_readme rollback section lacks: $cmd"; fail=1; }
+done
+# The fleet README points at it.
+grep -qF 'hermes-autoupdate/README.md' deploy/fleet/README.md || { echo "deploy/fleet/README.md does not link hermes-autoupdate/README.md"; fail=1; }
+
 exit $fail

@@ -1,0 +1,11 @@
+From: ICICI Bank <alerts@icicibank.example>
+To: harshit@example.net
+Subject: Alert: INR 4,500.00 debited from A/c XX1234 ZQX-SENTINEL-DEBIT1
+Date: Mon, 12 Oct 2026 06:00:00 +0000
+Message-ID: <bank-debit@fixture.example>
+MIME-Version: 1.0
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+Dear Customer, INR 4,500.00 has been debited from your A/c XX1234 on 12-Oct-26 towards UPI/ACMESTORE@ybl. UPI Ref 628282828282. Avl Bal INR 51,200.55. If not done by you, call the number on your card.
+ZQX-SENTINEL-DEBIT1B

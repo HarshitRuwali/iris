@@ -36,7 +36,7 @@ The absent packages mattered twice: `ort` with default features fails (OpenSSL),
 - Crate: `sherpa-onnx` 1.13.8, the official k2-fsa crate (published 2026-09-11, Apache-2.0). `sherpa-rs` 0.6.8 was last published 2025-10-05 and was not tried; use the official crate. Its `build.rs` downloads prebuilt static libraries from the GitHub release `v1.13.8`, so no CMake or system library is needed.
 - Model: `sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01` (17 MB download, 20 MB extracted; the fp32 encoder is 12 MB, int8 files are also shipped). The test used the fp32 files.
 - Keyword file: BPE tokens, produced with the model's own `bpe.model` through `sentencepiece` in a throwaway `python:3.12-slim` container on ubuntu-dev. "HEY IRIS" tokenises as `▁HE Y ▁I RI S`. A decoy entry for "HEY SIRI" was added to check the model discriminates.
-- Program: `/home/sp00f/feasibility/wakeword` feeds a WAV in 100 ms chunks, as a microphone callback would, then 0.5 s of silence.
+- Program: `/home/sp00f/Developer/feasibility/wakeword` feeds a WAV in 100 ms chunks, as a microphone callback would, then 0.5 s of silence.
 - Sanity check on the model's own clips: its `test_wavs/0.wav` and `1.wav` with the model's `test_keywords.txt` gave "LIGHT UP", "LOVELY CHILD" and "FOREVER", as expected. (With the wrong keyword file the same clips gave 0 detections, which is also correct.)
 
 Fixtures are Kokoro-synthesised (voices `bf_emma`, `af_heart`, `am_adam`, `bf_isabella`, `bm_george`), resampled by sherpa from 24 kHz to 16 kHz. Synthetic speech is an easy proxy: no room, no noise, no accent spread.
@@ -57,7 +57,7 @@ Not shown by this data: the false-trigger rate over hours of ambient audio, perf
 
 ## STT
 
-- Crate: `sherpa-onnx` 1.13.8, `OfflineRecognizer`. Parakeet is configured as a transducer with `model_type = "nemo_transducer"`. Program: `/home/sp00f/feasibility/stt`.
+- Crate: `sherpa-onnx` 1.13.8, `OfflineRecognizer`. Parakeet is configured as a transducer with `model_type = "nemo_transducer"`. Program: `/home/sp00f/Developer/feasibility/stt`.
 - Parakeet: `sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8`, 487 MB download, 641 MB extracted (encoder 652 MB). Peak RSS 1108 MB.
 - Whisper: `sherpa-onnx-whisper-tiny.en`, 118 MB download; the int8 encoder and decoder used are 103 MB together. Peak RSS 293 MB.
 - Clips: `test_wavs/0.wav` (6.6 s) and `1.wav` (16.7 s) from the sherpa models (LibriSpeech-style reads), and two Kokoro-synthesised clips. The first has the reference "AFTER EARLY NIGHTFALL THE YELLOW LAMPS WOULD LIGHT UP HERE AND THERE THE SQUALID QUARTER OF THE BROTHELS".
@@ -75,14 +75,14 @@ Both are offline (whole-utterance) decodes after VAD endpointing. They meet the 
 
 Voice `bf_emma` is speaker id 21 in `kokoro-multi-lang-v1_0`; the upstream docs list 53 voices, and the model reports 54 speakers.
 
-### Route A: `sherpa-onnx` Kokoro (program `/home/sp00f/feasibility/tts`)
+### Route A: `sherpa-onnx` Kokoro (program `/home/sp00f/Developer/feasibility/tts`)
 
 - Files: `model.onnx` 325.6 MB, `voices.bin` 28.2 MB, plus espeak-ng data, lexicons and a Chinese dictionary; 384 MB on disk, 350 MB download. The configuration follows the upstream `kokoro_tts_zh_en` Rust example. Provider `cpu`. Peak RSS up to 646 MB.
 - Load 1.05 s. The two-sentence test (5.6 s of audio): 1.82 s at 4 threads (0.326 x real time), 1.86 s at 8 threads, 2.73 s at 2, 4.40 s at 1. A 1.5 s reply ("It is ten past three.") took 0.49 s.
 - The int8 model (`model.int8.onnx`, 114 MB; 132 MB download) ran at 0.90 x real time on the same sentence, 2.7 times slower than fp32. On this CPU, use fp32.
 - The test used the US lexicon with a British voice. The model ships `lexicon-gb-en.txt`; whether that sounds better was not listened to.
 
-### Route B: `ort` directly (program `/home/sp00f/feasibility/tts-ort`)
+### Route B: `ort` directly (program `/home/sp00f/Developer/feasibility/tts-ort`)
 
 - Crate: `ort` 2.0.0-rc.13 (2026-07-28). There is no stable 2.0.0 yet (crates.io reports no stable version), so pin the release candidate exactly.
 - It loads sherpa's `model.onnx` unchanged. Inputs: `tokens` int64 [1, N], `style` float32 [1, 256], `speed` float32 [1]; output `audio` float32. `voices.bin` is float32 [54][510][256]; the style row is chosen by the token count. Tokens come from `tokens.txt`; the program pads with 0 on both ends.
@@ -131,7 +131,7 @@ Binaries: 36.5 MB for each sherpa program; 28.5 MB for the `ort` program. Disk: 
    The pkg-config command could not be found.
    ```
 
-   User-space fix, no root: `apt-get download pkgconf-bin libpkgconf7 libasound2-dev`, unpack with `dpkg -x` into `/home/sp00f/feasibility/sysroot`, symlink `pkg-config` to `pkgconf`, point `libasound.so` at the system `libasound.so.2.0.0`, then build with `PATH`, `LD_LIBRARY_PATH`, `PKG_CONFIG_PATH` and `PKG_CONFIG_SYSROOT_DIR` set to that directory. `cpal` then builds and lists one ALSA input ("HD-Audio Generic") and no output devices. The speakerphone-specific behaviour (device names, 16 kHz capture, duplex) cannot be checked until it is attached. In CI and in the image build, install `libasound2-dev` and `pkg-config` normally.
+   User-space fix, no root: `apt-get download pkgconf-bin libpkgconf7 libasound2-dev`, unpack with `dpkg -x` into `/home/sp00f/Developer/feasibility/sysroot`, symlink `pkg-config` to `pkgconf`, point `libasound.so` at the system `libasound.so.2.0.0`, then build with `PATH`, `LD_LIBRARY_PATH`, `PKG_CONFIG_PATH` and `PKG_CONFIG_SYSROOT_DIR` set to that directory. `cpal` then builds and lists one ALSA input ("HD-Audio Generic") and no output devices. The speakerphone-specific behaviour (device names, 16 kHz capture, duplex) cannot be checked until it is attached. In CI and in the image build, install `libasound2-dev` and `pkg-config` normally.
 
 ## Linking and images
 
@@ -144,7 +144,7 @@ Binaries: 36.5 MB for each sherpa program; 28.5 MB for the `ort` program. Disk: 
 - Wake word on real voices, noise and distance, and any false-accept rate: needs live or recorded real audio. Fixtures were synthetic.
 - The 50-command STT accuracy benchmark, Hindi or Hinglish, streaming STT, Silero VAD, speaker embeddings: out of the spike's scope.
 - `whisper-rs` and `sherpa-rs`: the official `sherpa-onnx` crate covered the need.
-- Audio quality of the TTS output: files were generated and round-tripped through STT, not listened to. They are in `/home/sp00f/feasibility/out`.
+- Audio quality of the TTS output: files were generated and round-tripped through STT, not listened to. They are in `/home/sp00f/Developer/feasibility/out`.
 - Musl or static-libstdc++ builds; GPU (not used on the box).
 - Effect on the Hermes gateway: builds and runs were niced; load average stayed near 1; responsiveness was not measured.
 
@@ -157,7 +157,7 @@ The scripts below are what produced the numbers. Run them on the box as `ssh sp0
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o rustup-init.sh
 nice -n 10 sh rustup-init.sh -y --profile minimal && . "$HOME/.cargo/env"
 
-# models, into /home/sp00f/feasibility/models (extract each with: tar xjf <name>.tar.bz2)
+# models, into /home/sp00f/Developer/feasibility/models (extract each with: tar xjf <name>.tar.bz2)
 B=https://github.com/k2-fsa/sherpa-onnx/releases/download
 curl -sLO $B/kws-models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2
 curl -sLO $B/asr-models/sherpa-onnx-whisper-tiny.en.tar.bz2
@@ -165,11 +165,11 @@ curl -sLO $B/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2
 curl -sLO $B/tts-models/kokoro-multi-lang-v1_0.tar.bz2
 
 # build (three sherpa programs share one target directory)
-export CARGO_BUILD_JOBS=8 CARGO_TARGET_DIR=/home/sp00f/feasibility/target
-for p in tts stt wakeword; do (cd /home/sp00f/feasibility/$p && nice -n 10 cargo build --release); done
+export CARGO_BUILD_JOBS=8 CARGO_TARGET_DIR=/home/sp00f/Developer/feasibility/target
+for p in tts stt wakeword; do (cd /home/sp00f/Developer/feasibility/$p && nice -n 10 cargo build --release); done
 
 # TTS, then a fixture; arguments: model dir, output wav, speaker id, threads, text
-cd /home/sp00f/feasibility
+cd /home/sp00f/Developer/feasibility
 target/release/iris-spike-tts models/kokoro-multi-lang-v1_0 fixtures/hey_iris_kokoro.wav 21 4 "Hey Iris."
 
 # wake word; arguments: model dir, keywords file, wavs...
@@ -182,17 +182,17 @@ target/release/iris-spike-stt parakeet models/sherpa-onnx-nemo-parakeet-tdt-0.6b
 target/release/iris-spike-stt whisper models/sherpa-onnx-whisper-tiny.en models/sherpa-onnx-whisper-tiny.en/test_wavs/0.wav 4
 
 # TTS through ort; arguments: model dir, us|gb lexicon, speaker id, threads, output wav, text
-(cd tts-ort && CARGO_TARGET_DIR=/home/sp00f/feasibility/target-ort nice -n 10 cargo build --release)
+(cd tts-ort && CARGO_TARGET_DIR=/home/sp00f/Developer/feasibility/target-ort nice -n 10 cargo build --release)
 target-ort/release/iris-spike-tts-ort models/kokoro-multi-lang-v1_0 us 21 4 out/ort.wav "Hey Iris, it is time."
 ```
 
-Source of every program and the scripts used for each measurement: `/home/sp00f/feasibility/{wakeword,stt,tts,tts-ort,capture,both}` on the box. The keyword file `wakeword/config/keywords-iris.txt` holds the two BPE lines `▁HE Y ▁I RI S @HEY_IRIS` and `▁HE Y ▁S I RI @HEY_SIRI`.
+Source of every program and the scripts used for each measurement: `/home/sp00f/Developer/feasibility/{wakeword,stt,tts,tts-ort,capture,both}` on the box. The keyword file `wakeword/config/keywords-iris.txt` holds the two BPE lines `▁HE Y ▁I RI S @HEY_IRIS` and `▁HE Y ▁S I RI @HEY_SIRI`.
 
 ## Paths on the box
 
 | Path | Content |
 |---|---|
-| `/home/sp00f/feasibility/` | spike root (3.1 GB) |
+| `/home/sp00f/Developer/feasibility/` | spike root (3.1 GB) |
 | `.../{wakeword,stt,tts,tts-ort,capture,both}` | the cargo projects |
 | `.../models/` | `sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01` (20 MB), `sherpa-onnx-whisper-tiny.en` (245 MB), `sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8` (641 MB), `kokoro-multi-lang-v1_0` (384 MB), `kokoro-int8-multi-lang-v1_0` (183 MB) |
 | `.../fixtures/`, `.../out/` | synthesised test clips and generated speech |

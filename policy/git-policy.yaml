@@ -1,4 +1,6 @@
 # Repos Iris may touch, and how. Default for any repo not listed: no access.
+# Commit subjects and PR titles, including Iris's own iris/* branches, use
+# Conventional Commits (feat(scope): ..., fix: ...); see docs/releasing.md.
 # level: read   = clone and read, answer questions
 #        branch = plus commit and push to the branch pattern, open PRs
 # Adding a repo or raising a level is a tier 3 action (iris-plan.md section 11):

@@ -5,6 +5,15 @@ Operational scripts for the Hermes fleet that Iris orchestrates. They run on
 Install by copying into `~/.hermes/scripts/` on ubuntu-dev; this directory is
 the canonical copy.
 
+## hermes-autoupdate/
+
+Nightly `hermes update` for both hosts, with checks after the update and a
+Matrix report: one script run by a systemd user timer on ubuntu-dev and on the
+desk box. Unlike the scripts below it installs on both hosts with its own
+`install.sh`. See
+[hermes-autoupdate/README.md](hermes-autoupdate/README.md) for what it checks,
+its environment overrides and the manual rollback.
+
 ## fleet_failover.sh
 
 Moves Iris's Matrix connection (`@iris`, device `HERMES`) between the desk box

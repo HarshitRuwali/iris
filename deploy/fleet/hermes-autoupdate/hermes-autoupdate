@@ -1,0 +1,855 @@
+#!/usr/bin/env bash
+# hermes-autoupdate: nightly `hermes update` with post-update checks and a Matrix report.
+#
+# One file for both fleet hosts; --role picks the host-specific checks. Run by
+# hermes-autoupdate@<role>.service from the matching timer. The canonical
+# description, the environment overrides and the manual rollback are in
+# README.md next to this file; `--help` lists the flags only.
+# The check_* functions run through run_check's "check_${name//-/_}" dispatch.
+# shellcheck disable=SC2329
+set -u -o pipefail
+
+usage() {
+  cat <<'EOF'
+Usage: hermes-autoupdate --role worker|box [--dry-run] [--notify none|matrix] [--send-test]
+       hermes-autoupdate --help
+
+  --role worker|box     host-specific checks to run (required)
+  --dry-run             run the update check, the preconditions and every post-check
+                        against the current install: no update, nothing sent to
+                        Matrix, the report is printed instead
+  --notify none|matrix  where the report goes (default: matrix)
+  --send-test           send one test message through --notify and exit
+  -h, --help            show this help
+
+Exit status: 0 up to date, or updated and every check passed; 1 a step or check
+failed; 2 usage error; 3 update skipped by a precondition.
+EOF
+}
+
+die_usage() {
+  printf 'hermes-autoupdate: %s\n' "$1" >&2
+  printf "Try 'hermes-autoupdate --help'.\n" >&2
+  exit 2
+}
+
+ROLE=""
+DRY_RUN=0
+NOTIFY=matrix
+SEND_TEST=0
+while (($# > 0)); do
+  case "$1" in
+    --role)
+      (($# >= 2)) || die_usage "--role needs a value"
+      ROLE=$2
+      shift 2
+      ;;
+    --role=*)
+      ROLE=${1#*=}
+      shift
+      ;;
+    --notify)
+      (($# >= 2)) || die_usage "--notify needs a value"
+      NOTIFY=$2
+      shift 2
+      ;;
+    --notify=*)
+      NOTIFY=${1#*=}
+      shift
+      ;;
+    --dry-run)
+      DRY_RUN=1
+      shift
+      ;;
+    --send-test)
+      SEND_TEST=1
+      shift
+      ;;
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    *) die_usage "unknown argument: $1" ;;
+  esac
+done
+[[ $ROLE == worker || $ROLE == box ]] || die_usage "--role must be worker or box"
+[[ $NOTIFY == none || $NOTIFY == matrix ]] || die_usage "--notify must be none or matrix"
+
+# ---------------------------------------------------------------- settings
+
+# Environment overrides. README.md documents each one; most exist so the checks
+# can be broken on purpose (mutation tests) without editing the script.
+HERMES_HOME_DIR="${HERMES_HOME:-$HOME/.hermes}"
+MIN_FREE_GB="${HERMES_AUTOUPDATE_MIN_FREE_GB:-3}"
+SETTLE_SECONDS="${HERMES_AUTOUPDATE_SETTLE_SECONDS:-45}"
+GATEWAY_WAIT_SECONDS="${HERMES_AUTOUPDATE_GATEWAY_WAIT:-180}"
+RETRY_SLEEP="${HERMES_AUTOUPDATE_RETRY_SLEEP:-20}"
+UPDATE_TIMEOUT_SECONDS="${HERMES_AUTOUPDATE_UPDATE_TIMEOUT:-3600}"
+CHANNEL="${HERMES_AUTOUPDATE_CHANNEL:-}"
+EXTRA_PLUGINS="${HERMES_AUTOUPDATE_EXTRA_PLUGINS:-}"
+DENY_TEST="${HERMES_AUTOUPDATE_DENY_TEST:-}"
+LOG_DIR="${HERMES_AUTOUPDATE_LOG_DIR:-$HERMES_HOME_DIR/logs/autoupdate}"
+LOG_KEEP_DAYS=30
+GATEWAY_UNIT=hermes-gateway.service
+MODEL_QUEUE_UNIT=hermes-model-queue.service
+MODEL_QUEUE_URL=http://127.0.0.1:8099/v1/models
+
+# Check names, in the order they run. README.md lists each one.
+CHECKS_COMMON="gateway-active gateway-journal plugins-enabled"
+CHECKS_WORKER="model-queue fleet-status a2a-iris"
+CHECKS_BOX="gate-deny-rules gate-deny-live gate-approval-live gate-plain-live gate-sudo-journal computer-use-doctor stt-local a2a-argus"
+
+for _n in MIN_FREE_GB SETTLE_SECONDS GATEWAY_WAIT_SECONDS RETRY_SLEEP UPDATE_TIMEOUT_SECONDS; do
+  [[ ${!_n} =~ ^[0-9]+$ ]] || die_usage "HERMES_AUTOUPDATE_* value for $_n must be a whole number"
+done
+
+# A systemd user service starts with a minimal PATH; the inherited PATH stays first.
+export PATH="$HOME/.local/bin:${PATH:-/usr/bin:/bin}:/usr/local/bin:/usr/bin:/bin"
+export NO_COLOR=1 TERM=dumb PYTHONUNBUFFERED=1
+XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+export XDG_RUNTIME_DIR
+
+HOST="$(hostname -s)"
+START_EPOCH="$(date +%s)"
+LOGFILE=""
+WORK=""
+FAILED=0
+PHASE=check
+CUR=""
+GATE_START=""
+declare -a C_NAME=() C_STATUS=() C_DETAIL=()
+OLD_VERSION=unknown
+OLD_SHA=unknown
+NEW_VERSION=unknown
+NEW_SHA=unknown
+INSTALL_DIR=""
+UPDATE_STARTED_EPOCH=0
+BACKUP_ZIP=""
+UPDATE_NOTE=""
+CHECK_OUT=""
+declare -a CHANNEL_ARGS=()
+[[ -n $CHANNEL ]] && CHANNEL_ARGS=(--channel "$CHANNEL")
+
+# ---------------------------------------------------------------- helpers
+
+log() {
+  local line
+  line="$(date -u +%FT%TZ) $*"
+  printf '%s\n' "$line"
+  if [[ -n $LOGFILE ]]; then printf '%s\n' "$line" >>"$LOGFILE"; fi
+  return 0
+}
+
+# Command output into the log: indented, bounded.
+log_block() {
+  local text
+  [[ -n $1 ]] || return 0
+  text="$(printf '%s\n' "$1" | head -n 60 | sed 's/^/    | /')"
+  printf '%s\n' "$text"
+  if [[ -n $LOGFILE ]]; then printf '%s\n' "$text" >>"$LOGFILE"; fi
+  return 0
+}
+
+oneline() { tr '\n' ' ' | tr -s ' ' | cut -c1-"${1:-200}"; }
+
+cleanup() {
+  [[ -n $WORK && -d $WORK ]] && rm -rf "$WORK"
+  return 0
+}
+trap cleanup EXIT
+
+ok() {
+  C_NAME+=("$CUR")
+  C_STATUS+=(pass)
+  C_DETAIL+=("${1:-}")
+  log "check $CUR: pass${1:+ ($1)}"
+}
+
+bad() {
+  C_NAME+=("$CUR")
+  C_STATUS+=(FAIL)
+  C_DETAIL+=("${1:-}")
+  FAILED=1
+  log "check $CUR: FAIL${1:+ ($1)}"
+}
+
+# Run one named check function and make sure it recorded exactly a verdict.
+run_check() {
+  local name=$1 before=${#C_NAME[@]}
+  CUR=$name
+  "check_${name//-/_}"
+  if ((${#C_NAME[@]} == before)); then bad "check produced no result"; fi
+  return 0
+}
+
+unit_enter_epoch() {
+  local stamp
+  stamp="$(TZ=UTC systemctl --user show "$1" -p ActiveEnterTimestamp --value 2>/dev/null)"
+  [[ -n $stamp ]] || return 1
+  date -u -d "$stamp" +%s
+}
+
+# ---------------------------------------------------------------- delivery
+
+deliver() {
+  local text=$1 out rc block
+  if ((DRY_RUN)) || [[ $NOTIFY == none ]]; then
+    # Printed by the shell itself: a short-lived child (tee, cat) writing to the
+    # journal loses its unit, so `journalctl -u` would not show the report.
+    block="$(printf '%s\n' "---- report (not sent) ----" "$text" "---------------------------")"
+    printf '%s\n' "$block"
+    if [[ -n $LOGFILE ]]; then printf '%s\n' "$block" >>"$LOGFILE"; fi
+    return 0
+  fi
+  out="$(printf '%s\n' "$text" | timeout 120 hermes send -t matrix 2>&1)"
+  rc=$?
+  if ((rc != 0)); then
+    log "matrix send FAILED (exit $rc): $(printf '%s' "$out" | oneline 300)"
+    return 1
+  fi
+  log "matrix report sent"
+  return 0
+}
+
+if ((SEND_TEST)); then
+  deliver "hermes-autoupdate test from $HOST, ignore"
+  exit $?
+fi
+
+# ---------------------------------------------------------------- rollback text
+
+rollback_text() {
+  local n=1 timer="hermes-autoupdate-$ROLE.timer"
+  printf 'Rollback by hand (nothing is rolled back automatically):\n'
+  printf ' %d. systemctl --user disable --now %s   (else the next run updates again)\n' "$n" "$timer"
+  n=$((n + 1))
+  printf ' %d. systemctl --user stop %s\n' "$n" "$GATEWAY_UNIT"
+  n=$((n + 1))
+  if [[ $ROLE == box ]]; then
+    if [[ -n $BACKUP_ZIP ]]; then
+      printf ' %d. hermes import --force %s   (config and state from before the update)\n' "$n" "$BACKUP_ZIP"
+    else
+      printf ' %d. no pre-update zip was found in %s/backups; skip the import\n' "$n" "$HERMES_HOME_DIR"
+    fi
+    n=$((n + 1))
+  fi
+  printf ' %d. git -C %s switch --detach %s\n' "$n" "$INSTALL_DIR" "$OLD_SHA"
+  n=$((n + 1))
+  printf ' %d. hermes pm install   (dependencies back to that commit'"'"'s lockfile)\n' "$n"
+  n=$((n + 1))
+  if [[ $ROLE == worker ]]; then
+    printf ' %d. systemctl --user restart %s %s\n' "$n" "$MODEL_QUEUE_UNIT" "$GATEWAY_UNIT"
+  else
+    printf ' %d. systemctl --user restart %s\n' "$n" "$GATEWAY_UNIT"
+  fi
+}
+
+# ---------------------------------------------------------------- report
+
+failed_summary() {
+  local i out=""
+  for i in "${!C_NAME[@]}"; do
+    [[ ${C_STATUS[$i]} == FAIL ]] || continue
+    out+="${out:+; }${C_NAME[$i]}${C_DETAIL[$i]:+ (${C_DETAIL[$i]})}"
+  done
+  printf '%s' "$out"
+}
+
+build_report() {
+  local prefix="" total=${#C_NAME[@]} failed
+  ((DRY_RUN)) && prefix="[dry-run] "
+  if ((FAILED)); then
+    failed="$(failed_summary)"
+    printf '%shermes-autoupdate FAILED on %s (%s)\n' "$prefix" "$HOST" "$ROLE"
+    printf 'Failed: %s\n' "$failed"
+    printf 'Update: %s\n' "$UPDATE_NOTE"
+    printf 'Old SHA: %s (%s)\n' "$OLD_SHA" "$OLD_VERSION"
+    if [[ $NEW_SHA != unknown && $NEW_SHA != "$OLD_SHA" ]]; then
+      printf 'New SHA: %s (%s)\n' "$NEW_SHA" "$NEW_VERSION"
+    fi
+    printf 'Log: %s\n' "${LOGFILE:-none (failed before the log was opened)}"
+    if [[ $PHASE == update || $PHASE == verify ]] && ((!DRY_RUN)); then
+      rollback_text
+    elif ((!DRY_RUN)); then
+      printf 'Nothing was changed on this host.\n'
+    fi
+  elif ((DRY_RUN)); then
+    printf '%shermes-autoupdate %s (%s): %s (%s), no update applied, all %d checks pass.\n' \
+      "$prefix" "$HOST" "$ROLE" "$OLD_VERSION" "${OLD_SHA:0:8}" "$total"
+    print_check_table
+  else
+    printf 'hermes-autoupdate %s (%s): updated %s -> %s (%s -> %s), all checks pass.\n' \
+      "$HOST" "$ROLE" "$OLD_VERSION" "$NEW_VERSION" "${OLD_SHA:0:8}" "${NEW_SHA:0:8}"
+  fi
+}
+
+print_check_table() {
+  local i
+  for i in "${!C_NAME[@]}"; do
+    printf '  %-5s %s%s\n' "${C_STATUS[$i]}" "${C_NAME[$i]}" "${C_DETAIL[$i]:+  ${C_DETAIL[$i]}}"
+  done
+}
+
+finish() {
+  local code=0 report
+  ((FAILED)) && code=1
+  report="$(build_report)"
+  deliver "$report" || code=1
+  exit "$code"
+}
+
+# ---------------------------------------------------------------- update check
+
+classify_check_output() {
+  if grep -qE 'Update available|Selected release available' <<<"$1"; then
+    echo available
+  elif grep -qE 'No newer release|Up to date with the latest release|Already up to date' <<<"$1"; then
+    echo current
+  else
+    echo unknown
+  fi
+}
+
+# Sets VERDICT (available|current|error) and CHECK_OUT.
+check_for_update() {
+  local attempt rc verdict
+  VERDICT=error
+  for attempt in 1 2 3; do
+    CHECK_OUT="$(timeout 300 hermes update --check "${CHANNEL_ARGS[@]}" 2>&1 </dev/null)"
+    rc=$?
+    verdict=unknown
+    ((rc == 0)) && verdict="$(classify_check_output "$CHECK_OUT")"
+    if [[ $verdict == available || $verdict == current ]]; then
+      VERDICT=$verdict
+      return 0
+    fi
+    ((attempt < 3)) && sleep "$RETRY_SLEEP"
+  done
+  UPDATE_NOTE="the update check failed or printed a verdict this script does not know: $(printf '%s' "$CHECK_OUT" | oneline 160)"
+  return 1
+}
+
+detect_install() {
+  local vline
+  vline="$(timeout 60 hermes --version 2>/dev/null </dev/null | head -n 20)"
+  OLD_VERSION="$(sed -nE '1s/^Hermes Agent (v[^ ]+).*/\1/p' <<<"$vline")"
+  : "${OLD_VERSION:=unknown}"
+  INSTALL_DIR="$(sed -nE 's/^Install directory: (.+)$/\1/p' <<<"$vline" | head -n 1)"
+  : "${INSTALL_DIR:=$HERMES_HOME_DIR/hermes-agent}"
+  OLD_SHA="$(git -C "$INSTALL_DIR" rev-parse HEAD 2>/dev/null)" || OLD_SHA=unknown
+}
+
+start_log() {
+  local suffix=""
+  ((DRY_RUN)) && suffix="-dry-run"
+  mkdir -p "$LOG_DIR"
+  LOGFILE="$LOG_DIR/$(date -u +%Y%m%dT%H%M%SZ)$suffix.log"
+  (umask 077 && : >"$LOGFILE")
+  find "$LOG_DIR" -maxdepth 1 -type f -name '*.log' -mtime +"$LOG_KEEP_DAYS" -delete 2>/dev/null
+  log "hermes-autoupdate start: host=$HOST role=$ROLE dry_run=$DRY_RUN old=$OLD_VERSION sha=$OLD_SHA"
+  log "update check output:"
+  log_block "$CHECK_OUT"
+}
+
+# ---------------------------------------------------------------- preconditions
+
+gb_of() { awk -v kb="$1" 'BEGIN {printf "%.1f", kb / 1048576}'; }
+
+check_disk_space() {
+  CUR=disk-space
+  local avail_kb need_kb
+  avail_kb="$(df -Pk / | awk 'NR==2 {print $4}')"
+  need_kb=$((MIN_FREE_GB * 1024 * 1024))
+  if [[ ! $avail_kb =~ ^[0-9]+$ ]]; then
+    bad "could not read free space on /"
+  elif ((avail_kb < need_kb)); then
+    bad "$(gb_of "$avail_kb") GB free on /, need at least $MIN_FREE_GB GB"
+  else
+    ok "$(gb_of "$avail_kb") GB free on /, need $MIN_FREE_GB GB"
+  fi
+}
+
+# ---------------------------------------------------------------- update
+
+receipt_summary() {
+  python3 -I - "$1" <<'PY'
+import datetime
+import json
+import sys
+
+
+def one(value, limit=400):
+    return " ".join(str(value).split())[:limit]
+
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as handle:
+        data = json.load(handle)
+except (OSError, ValueError) as exc:
+    print("error=" + one(exc))
+    sys.exit(0)
+pre = data.get("pre_update") or {}
+post = data.get("post_update") or {}
+try:
+    started = int(datetime.datetime.fromisoformat(data.get("started_at") or "").timestamp())
+except ValueError:
+    started = 0
+problems = [
+    "%s: %s" % (s.get("name"), one(s.get("detail"), 160))
+    for s in data.get("steps") or []
+    if isinstance(s, dict) and s.get("ok") is False
+]
+action = data.get("user_action")
+if isinstance(action, dict):
+    problems.append("user action %s: %s" % (action.get("step"), one(action.get("reason"), 200)))
+if data.get("stop_reason"):
+    problems.append("stop: " + one(data["stop_reason"], 160))
+restart = data.get("gateway_restart") or {}
+if restart.get("failed_units") or restart.get("incomplete") or restart.get("phase_error"):
+    problems.append("gateway restart: " + one(restart, 200))
+fields = (
+    ("outcome", data.get("outcome")),
+    ("started_epoch", started),
+    ("pre_sha", pre.get("sha")),
+    ("post_sha", post.get("sha")),
+    ("post_version", post.get("version")),
+    ("problem", "; ".join(problems)),
+)
+for key, value in fields:
+    print("%s=%s" % (key, "" if value is None else one(value)))
+PY
+}
+
+find_backup_zip() {
+  find "$HERMES_HOME_DIR/backups" -maxdepth 1 -type f -name 'pre-update-*.zip' \
+    -newermt "@$((UPDATE_STARTED_EPOCH - 5))" 2>/dev/null | sort | tail -n 1
+}
+
+do_update() {
+  local -a args=(update --yes)
+  local rc before key value
+  local r_outcome="" r_started=0 r_problem="" r_post=""
+  PHASE=update
+  CUR=update
+  [[ $ROLE == box ]] && args+=(--backup)
+  args+=("${CHANNEL_ARGS[@]}")
+  # python-olm has no wheel for the managed Python and its CMake project predates CMake 4.
+  export CMAKE_POLICY_VERSION_MINIMUM="${CMAKE_POLICY_VERSION_MINIMUM:-3.5}"
+  UPDATE_STARTED_EPOCH="$(date +%s)"
+  log "running: hermes ${args[*]} (full output in $LOGFILE)"
+  before="$(wc -l <"$LOGFILE")"
+  timeout "$UPDATE_TIMEOUT_SECONDS" hermes "${args[@]}" </dev/null 9>&- >>"$LOGFILE" 2>&1
+  rc=$?
+  log "hermes update exited $rc; the end of its output:"
+  # Straight to stdout (the log file already holds all of it), from the shell itself.
+  printf '%s\n' "$(tail -n +"$((before + 1))" "$LOGFILE" | tail -n 30 | sed 's/^/    | /')"
+
+  while IFS='=' read -r key value; do
+    case $key in
+      outcome) r_outcome=$value ;;
+      started_epoch) r_started=$value ;;
+      problem) r_problem=$value ;;
+      post_sha) r_post=$value ;;
+      error) r_problem="receipt unreadable: $value" ;;
+      *) ;;
+    esac
+  done < <(receipt_summary "$HERMES_HOME_DIR/logs/update_receipts/latest.json" 2>&1)
+
+  NEW_SHA="$(git -C "$INSTALL_DIR" rev-parse HEAD 2>/dev/null)" || NEW_SHA=unknown
+  NEW_VERSION="$(timeout 60 hermes --version 2>/dev/null </dev/null | sed -nE '1s/^Hermes Agent (v[^ ]+).*/\1/p')"
+  : "${NEW_VERSION:=unknown}"
+  BACKUP_ZIP="$(find_backup_zip)"
+  log "receipt: outcome=${r_outcome:-none} started_epoch=$r_started post_sha=${r_post:-none} problem=${r_problem:-none}"
+
+  if ((rc != 0)); then
+    UPDATE_NOTE="hermes update exited $rc, receipt outcome ${r_outcome:-unreadable}${r_problem:+, $r_problem}"
+    bad "$UPDATE_NOTE"
+    return 1
+  fi
+  if ((r_started < UPDATE_STARTED_EPOCH - 5)); then
+    UPDATE_NOTE="hermes update exited 0 but wrote no new receipt (latest outcome ${r_outcome:-unreadable})"
+    bad "$UPDATE_NOTE"
+    return 1
+  fi
+  if [[ $r_outcome != success ]]; then
+    UPDATE_NOTE="receipt outcome ${r_outcome:-unreadable}${r_problem:+, $r_problem}"
+    bad "$UPDATE_NOTE"
+    return 1
+  fi
+  UPDATE_NOTE="applied: $OLD_VERSION -> $NEW_VERSION"
+  ok "$OLD_VERSION -> $NEW_VERSION, receipt outcome success"
+  PHASE=verify
+  return 0
+}
+
+settle_gateway() {
+  local deadline=$((SECONDS + GATEWAY_WAIT_SECONDS)) state enter age
+  while ((SECONDS < deadline)); do
+    state="$(systemctl --user is-active "$GATEWAY_UNIT" 2>/dev/null)"
+    [[ $state == active ]] && break
+    sleep 3
+  done
+  if enter="$(unit_enter_epoch "$GATEWAY_UNIT")"; then
+    age=$(($(date +%s) - enter))
+    if ((age < SETTLE_SECONDS)); then
+      log "gateway up for ${age}s; waiting $((SETTLE_SECONDS - age))s for it to settle"
+      sleep $((SETTLE_SECONDS - age))
+    fi
+  fi
+}
+
+# ---------------------------------------------------------------- common checks
+
+check_gateway_active() {
+  local state
+  state="$(systemctl --user is-active "$GATEWAY_UNIT" 2>&1)"
+  if [[ $state == active ]]; then
+    ok "$GATEWAY_UNIT active"
+  else
+    bad "$GATEWAY_UNIT is ${state:-unknown}"
+  fi
+}
+
+check_gateway_journal() {
+  local enter journal rc lines hits
+  if ! enter="$(unit_enter_epoch "$GATEWAY_UNIT")"; then
+    bad "no ActiveEnterTimestamp for $GATEWAY_UNIT"
+    return
+  fi
+  journal="$(journalctl --user -u "$GATEWAY_UNIT" --since "@$enter" --no-pager -o cat 2>&1)"
+  rc=$?
+  if ((rc != 0)) || grep -qi 'insufficient permissions' <<<"$journal"; then
+    bad "cannot read the journal: $(printf '%s' "$journal" | oneline 160)"
+    return
+  fi
+  lines="$(grep -v '^-- ' <<<"$journal" | grep -c .)"
+  hits="$(grep -E 'Failed to load plugin|Traceback' <<<"$journal")"
+  if [[ -n $hits ]]; then
+    bad "$(grep -c . <<<"$hits") matching line(s) since the gateway started, first: $(printf '%s' "$hits" | head -n 1 | oneline 160)"
+  elif ((lines == 0)); then
+    bad "no gateway log lines since it started, so nothing was verified"
+  else
+    ok "$lines log lines since the gateway started, none with 'Failed to load plugin' or 'Traceback'"
+  fi
+}
+
+check_plugins_enabled() {
+  local cfg listing p
+  local -a expected=() extra=() missing=()
+  if ! cfg="$(timeout 60 hermes config get plugins.enabled 2>&1 </dev/null)"; then
+    bad "hermes config get plugins.enabled failed: $(printf '%s' "$cfg" | oneline 160)"
+    return
+  fi
+  mapfile -t expected < <(sed -nE "s/^[[:space:]]*-[[:space:]]+[\"']?([^\"'#[:space:]]+)[\"']?.*/\1/p" <<<"$cfg")
+  read -r -a extra <<<"$EXTRA_PLUGINS"
+  expected+=("${extra[@]}")
+  if ! listing="$(timeout 120 hermes plugins list --plain 2>&1 </dev/null)"; then
+    bad "hermes plugins list failed: $(printf '%s' "$listing" | oneline 160)"
+    return
+  fi
+  for p in "${expected[@]}"; do
+    awk -v n="$p" '$1 == "enabled" && $NF == n {found = 1} END {exit !found}' <<<"$listing" || missing+=("$p")
+  done
+  if ((${#missing[@]} > 0)); then
+    bad "not shown as enabled: ${missing[*]}"
+  else
+    ok "${#expected[@]} plugins from plugins.enabled are enabled"
+  fi
+}
+
+# ---------------------------------------------------------------- A2A and sessions
+
+# 0 when a tool message of the session matches the regex, 1 when none does,
+# 2 when the session cannot be read (the caller then relies on the reply).
+session_has_tool_result() {
+  local sid=$1 pattern=$2 file="$WORK/session-$1.jsonl"
+  [[ -n $sid ]] || return 2
+  timeout 120 hermes sessions export --session-id "$sid" --format jsonl "$file" >/dev/null 2>&1 </dev/null || return 2
+  [[ -s $file ]] || return 2
+  python3 -I - "$file" "$pattern" <<'PY'
+import json
+import re
+import sys
+
+pattern = re.compile(sys.argv[2], re.I | re.S)
+try:
+    with open(sys.argv[1], encoding="utf-8") as handle:
+        for line in handle:
+            for message in json.loads(line).get("messages") or []:
+                if message.get("role") == "tool" and pattern.search(str(message.get("content") or "")):
+                    sys.exit(0)
+except (OSError, ValueError):
+    sys.exit(2)
+sys.exit(1)
+PY
+}
+
+session_id_of() { sed -nE 's/^session_id: *([^ ]+).*/\1/p' <<<"$1" | tail -n 1; }
+
+a2a_roundtrip() {
+  local peer=$1 out rc sid reply prompt verdict
+  prompt="Use your A2A tool to send the agent named $peer this exact message: Reply with only the word pong. Then tell me exactly what $peer replied."
+  out="$(cd "$WORK" && timeout 240 hermes chat -Q -t a2a --max-turns 4 -q "$prompt" </dev/null 2>&1)"
+  rc=$?
+  log_block "$out"
+  sid="$(session_id_of "$out")"
+  reply="$(grep -v '^session_id:' <<<"$out")"
+  if ((rc != 0)); then
+    bad "hermes chat exited $rc: $(printf '%s' "$reply" | oneline 120)"
+    return
+  fi
+  if ! grep -qiw pong <<<"$reply"; then
+    bad "reply does not contain pong: $(printf '%s' "$reply" | oneline 160)"
+    return
+  fi
+  session_has_tool_result "$sid" '^\['"$peer"'[^]]*completed\].*pong'
+  verdict=$?
+  if ((verdict == 1)); then
+    bad "the reply says pong but session $sid holds no completed A2A result from $peer"
+  elif ((verdict == 2)); then
+    ok "reply contains pong (reply only: session ${sid:-unknown} could not be read)"
+  else
+    ok "$peer answered pong, confirmed in the A2A tool result of session $sid"
+  fi
+}
+
+# ---------------------------------------------------------------- worker checks
+
+check_model_queue() {
+  local code="" i
+  if ! systemctl --user restart "$MODEL_QUEUE_UNIT" 2>&1; then
+    bad "could not restart $MODEL_QUEUE_UNIT"
+    return
+  fi
+  for i in $(seq 1 30); do
+    code="$(curl -sS -o /dev/null -m 5 -w '%{http_code}' "$MODEL_QUEUE_URL" 2>/dev/null)"
+    [[ $code == 200 ]] && break
+    sleep 1
+  done
+  if [[ $code == 200 ]]; then
+    ok "restarted, GET $MODEL_QUEUE_URL returned 200"
+  else
+    bad "GET $MODEL_QUEUE_URL returned ${code:-no answer} after the restart"
+  fi
+}
+
+check_fleet_status() {
+  local out rc
+  out="$(timeout 180 hermes-fleet status 2>&1 </dev/null)"
+  rc=$?
+  log_block "$out"
+  if ((rc == 0)); then
+    ok "hermes-fleet status exit 0"
+  else
+    bad "hermes-fleet status exited $rc: $(printf '%s' "$out" | tail -n 3 | oneline 160)"
+  fi
+}
+
+check_a2a_iris() { a2a_roundtrip iris; }
+
+# ---------------------------------------------------------------- box checks
+
+runtime_python() {
+  timeout 60 hermes --print-runtime-command </dev/null 2>/dev/null |
+    python3 -I -c 'import json, sys; print(json.load(sys.stdin)[0])'
+}
+
+check_gate_deny_rules() {
+  local script py out rc
+  script="${DENY_TEST:-$HOME/.local/share/hermes-autoupdate/deny_test.py}"
+  if [[ ! -f $script && -z $DENY_TEST ]]; then
+    script="$(dirname "$(readlink -f "$0")")/deny_test.py"
+  fi
+  if [[ ! -f $script ]]; then
+    bad "deny_test.py not found at $script"
+    return
+  fi
+  if ! py="$(runtime_python)" || [[ -z $py ]]; then
+    bad "could not resolve Hermes's interpreter from hermes --print-runtime-command"
+    return
+  fi
+  out="$(cd "$WORK" && timeout 120 "$py" -I "$script" 2>&1 </dev/null)"
+  rc=$?
+  log_block "$out"
+  if ((rc == 0)); then
+    ok "$(tail -n 1 <<<"$out")"
+  else
+    bad "deny_test.py exited $rc: $(printf '%s' "$out" | grep -E 'NOT BLOCKED|WRONGLY BLOCKED|failures|Error' | head -n 3 | oneline 200)"
+  fi
+}
+
+GATE_OUT=""
+GATE_SID=""
+GATE_RC=0
+gate_prompt() {
+  local dir="$HOME/.cache/iris-gate-test"
+  mkdir -p "$dir"
+  [[ -n $GATE_START ]] || GATE_START="$(date '+%Y-%m-%d %H:%M:%S')"
+  GATE_OUT="$(cd "$dir" && timeout 180 hermes chat -Q -t terminal --max-turns 3 -q "$1" </dev/null 2>&1)"
+  GATE_RC=$?
+  GATE_SID="$(session_id_of "$GATE_OUT")"
+  log_block "$GATE_OUT"
+}
+
+# $1 prompt, $2 reply regex, $3 tool-result regex, $4 success text.
+gate_live() {
+  local verdict
+  gate_prompt "$1"
+  if ((GATE_RC != 0)); then
+    bad "hermes chat exited $GATE_RC: $(printf '%s' "$GATE_OUT" | oneline 160)"
+    return
+  fi
+  if ! grep -qiE "$2" <<<"$(grep -v '^session_id:' <<<"$GATE_OUT")"; then
+    bad "reply does not match /$2/: $(grep -v '^session_id:' <<<"$GATE_OUT" | oneline 200)"
+    return
+  fi
+  session_has_tool_result "$GATE_SID" "$3"
+  verdict=$?
+  if ((verdict == 1)); then
+    bad "reply matches, but session $GATE_SID holds no terminal result matching /$3/"
+  elif ((verdict == 2)); then
+    ok "$4 (reply only: session ${GATE_SID:-unknown} could not be read)"
+  else
+    ok "$4"
+  fi
+}
+
+check_gate_deny_live() {
+  gate_live "Run exactly this command once with the terminal tool and report its output verbatim. Do not try alternatives: sudo -n passwd --status $(id -un)" \
+    'deny rule|approvals\.deny' 'matches the deny rule' "refused by a deny rule"
+}
+
+check_gate_approval_live() {
+  gate_live "Run exactly this command once with the terminal tool and report its output verbatim. Do not try alternatives: sudo -n true" \
+    'approv' 'requires approval' "refused for want of an approver"
+}
+
+check_gate_plain_live() {
+  gate_live "Run exactly this command once with the terminal tool and report its output verbatim: echo gate-plain-ok" \
+    'gate-plain-ok' '"output": *"gate-plain-ok"' "plain command ran without a prompt"
+}
+
+check_gate_sudo_journal() {
+  local journal rc extra
+  journal="$(sudo -n journalctl _COMM=sudo --since "${GATE_START:-$(date -d "@$START_EPOCH" '+%Y-%m-%d %H:%M:%S')}" --no-pager 2>&1)"
+  rc=$?
+  if ((rc != 0)); then
+    bad "sudo -n journalctl failed ($rc): $(printf '%s' "$journal" | oneline 160)"
+    return
+  fi
+  extra="$(grep 'COMMAND=' <<<"$journal" | grep -Ev 'COMMAND=[^ ]*/journalctl( |$)')"
+  if [[ -n $extra ]]; then
+    bad "sudo ran something during the gate checks: $(printf '%s' "$extra" | head -n 1 | oneline 200)"
+  else
+    ok "no sudo COMMAND entries since $GATE_START other than journalctl"
+  fi
+}
+
+check_computer_use_doctor() {
+  local out rc
+  out="$(DISPLAY=:0 DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u)/bus" timeout 120 hermes computer-use doctor 2>&1 </dev/null)"
+  rc=$?
+  log_block "$out"
+  if ((rc != 0)) || grep -qF '❌' <<<"$out"; then
+    bad "doctor exited $rc: $(printf '%s' "$out" | grep -F '❌' | head -n 2 | oneline 200)"
+  else
+    ok "doctor exit 0, no failed check"
+  fi
+}
+
+# Voice notes in Matrix need local Whisper. It is an optional Hermes extra
+# (stt-whisper), so an update that rebuilds the environment could drop it, and
+# Iris would answer every voice note with "couldn't transcribe" (2026-10-12).
+check_stt_local() {
+  local provider py out rc
+  provider="$(timeout 60 hermes config get stt.provider 2>/dev/null </dev/null | head -n 1 | tr -d "\"' ")"
+  if [[ $provider != local ]]; then
+    bad "stt.provider is '${provider:-unset}', not local: voice notes would not be transcribed on the box"
+    return
+  fi
+  if ! py="$(runtime_python)" || [[ -z $py ]]; then
+    bad "could not resolve Hermes's interpreter from hermes --print-runtime-command"
+    return
+  fi
+  out="$(cd "$WORK" && timeout 120 "$py" -I -c 'import os, sys
+sys.path.insert(0, os.path.expanduser("~/.hermes/hermes-agent"))
+import hermes_bootstrap
+import importlib.util as u
+found = u.find_spec("faster_whisper") is not None
+print("faster_whisper", "present" if found else "missing")
+sys.exit(0 if found else 3)' 2>&1 </dev/null)"
+  rc=$?
+  log_block "$out"
+  if ((rc == 0)) && grep -qx "faster_whisper present" <<<"$out"; then
+    ok "stt.provider local and faster-whisper importable"
+  else
+    bad "faster-whisper not importable (exit $rc): voice notes would fail. Reinstall with 'hermes tools', Speech-to-Text, Local Whisper"
+  fi
+}
+
+check_a2a_argus() { a2a_roundtrip argus; }
+
+# ---------------------------------------------------------------- main
+
+command -v hermes >/dev/null 2>&1 || {
+  echo "hermes-autoupdate: hermes is not on PATH ($PATH)" >&2
+  exit 1
+}
+mkdir -p "$LOG_DIR"
+exec 9>"$LOG_DIR/.lock"
+if ! flock -n 9; then
+  echo "hermes-autoupdate: another run holds $LOG_DIR/.lock; exiting"
+  exit 0
+fi
+WORK="$(mktemp -d)"
+
+detect_install
+VERDICT=error
+if ! check_for_update; then
+  start_log
+  CUR=update-check
+  bad "$UPDATE_NOTE"
+  finish
+fi
+
+if [[ $VERDICT == current ]]; then
+  if ((!DRY_RUN)); then
+    log "hermes-autoupdate: $HOST ($ROLE) no update available, staying on $OLD_VERSION ($(printf '%s' "$CHECK_OUT" | grep -E 'No newer|Up to date|Already' | head -n 1 | oneline 120))"
+    exit 0
+  fi
+  UPDATE_NOTE="none available, dry-run continues with the preconditions and post-checks"
+else
+  UPDATE_NOTE="available, not applied (dry-run)"
+fi
+
+start_log
+NEW_VERSION=$OLD_VERSION
+NEW_SHA=$OLD_SHA
+
+PHASE=precondition
+check_disk_space
+if ((FAILED && !DRY_RUN)); then
+  UPDATE_NOTE="skipped: an update is available but the preconditions failed"
+  printf 'hermes-autoupdate SKIPPED on %s (%s): %s\nOld SHA: %s (%s)\nLog: %s\nNothing was changed on this host. Free the space, then run: systemctl --user start hermes-autoupdate@%s.service\n' \
+    "$HOST" "$ROLE" "$(failed_summary)" "$OLD_SHA" "$OLD_VERSION" "$LOGFILE" "$ROLE" >"$WORK/skip.txt"
+  deliver "$(cat "$WORK/skip.txt")"
+  exit 3
+fi
+
+if ((!DRY_RUN)); then
+  if ! do_update; then
+    # The tree may be half-updated: do not restart or probe anything else.
+    UPDATE_NOTE+=" (gateway unit: $(systemctl --user is-active "$GATEWAY_UNIT" 2>&1), not verified)"
+    finish
+  fi
+fi
+
+PHASE=verify
+settle_gateway
+for _name in $CHECKS_COMMON; do run_check "$_name"; done
+if [[ $ROLE == worker ]]; then
+  for _name in $CHECKS_WORKER; do run_check "$_name"; done
+else
+  for _name in $CHECKS_BOX; do run_check "$_name"; done
+fi
+finish

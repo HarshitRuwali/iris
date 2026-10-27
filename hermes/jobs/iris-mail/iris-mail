@@ -1,0 +1,17 @@
+#!/usr/bin/env python3
+"""iris-mail entry point.
+
+Run it through the launcher (iris-mail-run, installed as ~/.local/bin/iris-mail), which finds
+Hermes's managed Python and runs this file in isolated mode. That mode does not put this
+directory on sys.path, so the package path is added here explicitly.
+"""
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from iris_mail.cli import main
+
+if __name__ == "__main__":
+    sys.exit(main())

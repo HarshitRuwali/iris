@@ -1,0 +1,14 @@
+[Unit]
+Description=Hermes Agent nightly update with post-update checks (%i)
+
+[Service]
+Type=oneshot
+# A user service starts with a minimal PATH; the script adds ~/.local/bin itself
+# as well. HERMES_AUTOUPDATE_ARGS is empty on the timer's runs. To run the unit
+# once with flags: systemctl --user set-environment HERMES_AUTOUPDATE_ARGS=--dry-run,
+# start the unit, then systemctl --user unset-environment HERMES_AUTOUPDATE_ARGS.
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.local/bin/hermes-autoupdate --role %i $HERMES_AUTOUPDATE_ARGS
+# An update takes minutes; the script bounds `hermes update` itself at an hour.
+TimeoutStartSec=2h
+Nice=10

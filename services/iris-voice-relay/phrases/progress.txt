@@ -1,0 +1,9 @@
+web|Searching the web.
+mail|Checking your mail.
+calendar|Checking your calendar.
+files|Going through the files.
+music|Working on the music.
+memory|Checking what I remember.
+terminal|Running a command.
+home|Checking the house.
+schedule|Checking your schedule.

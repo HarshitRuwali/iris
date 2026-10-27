@@ -1,0 +1,41 @@
+[Unit]
+Description=Iris voice listener (EMEET mic, wake on transcript, keeps wake samples)
+After=pipewire.service wireplumber.service
+Wants=pipewire.service wireplumber.service
+
+[Service]
+# Installed by deploy/voice/install.sh from services/iris-listen; see docs/voice-loop.md.
+# M is the speech model directory (keyword spotter, Parakeet and the VAD); override it with:
+# systemctl --user edit iris-listen
+# HOTWORDS_FILE and BPE_VOCAB turn on hotword boosting for "Iris" in Parakeet (HOTWORDS_SCORE
+# defaults to 2.5 in the program). KWS_MODE=shadow logs what the keyword spotter would decide
+# about a weak wake without changing it; "enforce" requires a spotter hit for those. See
+# docs/voice-loop.md, "Wake detection".
+Environment=WAKE_TEXT=1
+Environment=SAVE_DIR=%h/.local/share/iris/voice-samples
+Environment=SPOOL_DIR=%h/.local/share/iris/voice-spool
+Environment=ACK_WAV=%h/.local/share/iris/ack
+Environment=ACK_SINK=alsa_output.usb-EMEET_OfficeCore_M0_Plus_EMEET_OfficeCore_M0_Plus_EM140c8d78cae8a613-00.analog-stereo
+Environment=SRC=alsa_input.usb-EMEET_OfficeCore_M0_Plus_EMEET_OfficeCore_M0_Plus_EM140c8d78cae8a613-00.mono-fallback
+Environment=M=%h/Developer/feasibility/models
+Environment=VAD_MODEL=%h/Developer/feasibility/models/silero_vad.onnx
+Environment=HOTWORDS_FILE=%h/.local/share/iris/hotwords-iris.txt
+Environment=BPE_VOCAB=%h/.local/share/iris/parakeet-tdt-0.6b-v3.bpe.vocab
+Environment=KWS_MODE=shadow
+Environment=DISPATCH_S=0.6
+# A lone media command with no wake word ("stop the song"): at most this many words and seconds.
+Environment=HEARD_MAX_WORDS=6
+Environment=HEARD_MAX_S=4.0
+# The EMEET's touch mute button (its HID consumer-control key) mutes the default source, which
+# then delivers digital silence. After MIC_SILENT_S seconds of it the listener logs MIC SILENT
+# and tells the relay through .mic-silent. MIC_UNMUTE_CMD is deliberately not set: he mutes the
+# EMEET on purpose during calls, so nothing unmutes it unasked (see docs/voice-loop.md).
+Environment=MIC_SILENT_S=10
+ExecStart=/bin/bash -c 'set -o pipefail; pw-record --target "$SRC" --raw --rate 16000 --channels 1 --format s16 - | exec %h/.local/bin/iris-listen "$M/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20" %h/.local/share/iris/keywords-iris.txt "$M/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"'
+# slow restarts: the EMEET firmware hangs on rapid stream open/close
+Restart=on-failure
+RestartSec=30
+Nice=5
+
+[Install]
+WantedBy=default.target

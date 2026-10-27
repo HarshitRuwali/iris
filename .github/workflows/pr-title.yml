@@ -1,0 +1,38 @@
+# PR titles must follow Conventional Commits: with squash merge the title is the
+# commit subject, and release-please builds the release notes and the version
+# bump from it. The commit check only warns about non-conventional commits (and
+# fails if it cannot read the commit range). The last step reports the bump the
+# title causes (job summary) and warns when a hidden type releases nothing; it
+# fails only when it cannot run, never on what a title says. See docs/releasing.md.
+name: pr-title
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+permissions:
+  contents: read
+jobs:
+  title:
+    name: conventional title
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check the PR title
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: tests/conventional-commits.sh --title "$PR_TITLE"
+      - name: Warn about commits that are not conventional
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: tests/conventional-commits.sh --commits "$BASE_SHA" "$HEAD_SHA"
+      # Runs even when the checks above rejected the title, which is when its
+      # warnings are most useful.
+      - name: Report the versioning impact
+        if: ${{ !cancelled() }}
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: tests/versioning-impact.sh --title "$PR_TITLE" "$BASE_SHA" "$HEAD_SHA"

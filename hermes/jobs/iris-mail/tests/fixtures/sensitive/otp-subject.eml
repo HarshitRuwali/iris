@@ -1,0 +1,11 @@
+From: Acme Login <no-reply@acme-login.example>
+To: harshit@example.net
+Subject: 483920 is your Acme verification code ZQX-SENTINEL-OTP1
+Date: Mon, 12 Oct 2026 06:00:00 +0000
+Message-ID: <otp-subject@fixture.example>
+MIME-Version: 1.0
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+Use 483920 to sign in to Acme. It expires in 10 minutes. Do not share it with anyone.
+ZQX-SENTINEL-OTP1B

@@ -1,5 +1,5 @@
 {
-  "path": ["bins", "crates"],
+  "path": ["libs", "services"],
   "format": ["rust"],
   "minTokens": 40,
   "minLines": 6,

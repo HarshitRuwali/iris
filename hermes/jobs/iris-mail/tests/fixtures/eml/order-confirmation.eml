@@ -1,0 +1,15 @@
+From: Shoply <orders@shoply.example>
+To: harshit@example.net
+Subject: Your Shoply order 88 is out for delivery
+Date: Mon, 12 Oct 2026 04:00:00 +0000
+Message-ID: <order-confirmation@fixture.example>
+MIME-Version: 1.0
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+Hi Harshit,
+
+Your order #88 (4111 1111 1111 1112 is the shipment tracking number) is out for delivery today.
+Deliver to: Bengaluru, PIN Code: 560034.
+Please keep Rs 499 ready for cash on delivery. Use code FLASH60 on your next order.
+Our 2026 sale starts soon.

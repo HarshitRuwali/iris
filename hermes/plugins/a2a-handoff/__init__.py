@@ -1,0 +1,336 @@
+# ruff: noqa: N999  (Hermes plugin directories are hyphenated by convention)
+"""Iris's hand-offs to Argus over A2A, without the friction.
+
+Three fixes, all on the ``a2a_call`` tool (Harshit, 2026-10-18):
+
+* **One conversation per thread, and one per desk.** ``a2a_call`` continues an
+  exchange only when it gets the ``context_id`` of the previous reply, and the
+  model often leaves it out, so every follow-up started a fresh session on the
+  peer, which then re-discovered the whole task. A ``post_tool_call`` hook
+  remembers the context id each peer replied with, per scope; the
+  ``pre_tool_call`` hook fills it in when the call has none. A Matrix session
+  (one thread) is a scope of its own. Every other session on this box (a voice
+  request, which runs in a fresh Hermes session each time, a background helper,
+  a CLI chat) shares the one scope ``desk``: that is how "tell Argus to go
+  ahead", said by voice a minute after his plan was read out, reaches the same
+  conversation on the peer (Harshit, 2026-10-20).
+* **The alert travels with the task.** When a thread is about a Grafana alert,
+  the first hand-off of that thread gets one line with the alert's own labels
+  (rule uid, host, severity, mount), read from the thread root that
+  matrix-thread-context stored in the session, so "this alert" means that rule
+  on that host.
+* **No silent thread.** ``a2a_call`` blocks until the peer answers, which took
+  one to two minutes. On a Matrix session the hook posts "On it, handing this
+  to Argus (infra)." into the same room and thread at once, from a background
+  thread so the call is not delayed. Once per turn.
+
+The context map lives in ``$HERMES_HOME/cache/a2a-handoff/contexts.json``; an
+entry older than CONTEXT_TTL_S is ignored, so a thread picked up again a day
+later starts a fresh conversation. Failures never block the call: every path
+logs and lets the tool run as the model wrote it.
+
+Config (``~/.hermes/config.yaml``)::
+
+    plugins:
+      enabled:
+        - a2a-handoff
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import logging
+import os
+import pathlib
+import re
+import sqlite3
+import threading
+import time
+import urllib.parse
+from typing import Any
+
+_log = logging.getLogger(__name__)
+
+TOOL = "a2a_call"
+CONTEXT_TTL_S = 6 * 3600  # a thread idle longer than this starts a new conversation
+# The peer's A2A server refuses a context after A2A_MAX_PINGPONG_TURNS messages (default 5),
+# so a context is reused for this many hand-offs and then a new one starts.
+MAX_CONTEXT_TURNS = 4
+DESK_SCOPE = "desk"  # the scope every non-Matrix session on this box shares
+ARGUS_PEERS = frozenset(
+    {"argus", "infra", "dev", "jobs"}
+)  # served by the Argus process
+ALERT_LINE = "The alert this thread is about (from the thread root):"
+LABELS = ("__alert_rule_uid__", "host", "instance", "mountpoint", "severity", "device")
+REPLY_CONTEXT = re.compile(r"^\[([^\]·]+?) · context ([A-Za-z0-9_.:-]+)")
+THREAD_SECTION = "[Thread context"
+SILENCE_LINK = re.compile(r"/alerting/silence/new\?[^>\s)]+")
+
+# Process-lifetime lock guarding the json file: nothing to release.
+_lock = threading.Lock()  # nosafe: SAFE401
+_acked: dict[str, float] = {}  # "session|turn" -> when the ack was posted
+
+
+def hermes_home() -> pathlib.Path:
+    return pathlib.Path(os.environ.get("HERMES_HOME") or "~/.hermes").expanduser()
+
+
+def contexts_file() -> pathlib.Path:
+    return hermes_home() / "cache" / "a2a-handoff" / "contexts.json"
+
+
+def peer_key(args: dict) -> str:
+    """The peer as the tool resolves it: the agent name, lower case."""
+    return (
+        str(args.get("agent") or args.get("agent_name") or args.get("name") or "")
+        .strip()
+        .lower()
+    )
+
+
+def load_contexts() -> dict:
+    try:
+        data = json.loads(contexts_file().read_text())
+    except (OSError, ValueError) as e:
+        _log.debug("a2a-handoff: no context map yet (%s)", type(e).__name__)
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def save_contexts(data: dict) -> None:
+    """Write the map atomically, dropping entries past CONTEXT_TTL_S."""
+    now = time.time()
+    fresh = {k: v for k, v in data.items() if now - v.get("at", 0) < CONTEXT_TTL_S}
+    path = contexts_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(fresh, indent=1))
+    tmp.replace(path)
+
+
+def context_scope(session_id: str, row: dict) -> str:
+    """The key the context map uses for a session: the session itself for a Matrix session
+    (one thread is one conversation) and for a session state.db does not know, else the
+    shared DESK_SCOPE (a voice request, a background helper, a CLI chat)."""
+    if not row or row.get("source") == "matrix":
+        return session_id
+    return DESK_SCOPE
+
+
+def remembered_context(scope: str, peer: str) -> str:
+    """The context id `peer` last replied with in this scope, or "" when there is none, it
+    is older than CONTEXT_TTL_S, or it has carried MAX_CONTEXT_TURNS hand-offs already."""
+    with _lock:
+        entry = load_contexts().get(f"{scope}|{peer}")
+    if not entry or time.time() - entry.get("at", 0) >= CONTEXT_TTL_S:
+        return ""
+    if entry.get("turns", 1) >= MAX_CONTEXT_TURNS:
+        return ""
+    return str(entry.get("context_id") or "")
+
+
+def remember_context(scope: str, peer: str, context_id: str) -> None:
+    """Record the context `peer` replied with; the same context again counts one more turn."""
+    key = f"{scope}|{peer}"
+    with _lock:
+        data = load_contexts()
+        old = data.get(key) or {}
+        turns = old.get("turns", 0) + 1 if old.get("context_id") == context_id else 1
+        data[key] = {"context_id": context_id, "at": time.time(), "turns": turns}
+        save_contexts(data)
+
+
+def forget_context(scope: str, peer: str) -> None:
+    with _lock:
+        data = load_contexts()
+        if data.pop(f"{scope}|{peer}", None) is not None:
+            save_contexts(data)
+
+
+def session_row(session_id: str) -> dict:
+    """source, chat_id, thread_id and the first user message of a session, read-only."""
+    db = hermes_home() / "state.db"
+    try:
+        uri = f"file:{db}?mode=ro"
+        # closing() closes the connection on every exit path.
+        with contextlib.closing(
+            sqlite3.connect(uri, uri=True, timeout=2)  # nosafe: SAFE401
+        ) as con:
+            row = con.execute(
+                "select source, chat_id, thread_id from sessions where id=?",
+                (session_id,),
+            ).fetchone()
+            first = con.execute(
+                "select content from messages where session_id=? and role='user' order by id limit 1",
+                (session_id,),
+            ).fetchone()
+    except sqlite3.Error as e:
+        _log.warning("a2a-handoff: session lookup failed: %s", e)
+        return {}
+    if row is None:
+        return {}
+    return {
+        "source": row[0] or "",
+        "chat_id": row[1] or "",
+        "thread_id": row[2] or "",
+        "first": (first[0] if first else "") or "",
+    }
+
+
+def alert_labels(first_message: str) -> dict:
+    """The labels of the alert at the thread root: the silence link's matchers in the first
+    line of the thread-context section matrix-thread-context writes. {} when there is none."""
+    start = first_message.find(THREAD_SECTION)
+    if start < 0:
+        return {}
+    lines = first_message[start:].splitlines()[1:]
+    root = next((line for line in lines if line.strip()), "")
+    link = SILENCE_LINK.search(root)
+    if not link:
+        return {}
+    query = urllib.parse.parse_qs(urllib.parse.urlsplit(link.group(0)).query)
+    labels = {}
+    for matcher in query.get("matcher", []):
+        name, _, value = matcher.partition("=")
+        if name in LABELS and value:
+            labels[name] = value
+    return labels
+
+
+def alert_line(labels: dict) -> str:
+    parts = [
+        f"{'rule uid' if k == '__alert_rule_uid__' else k} {labels[k]}"
+        for k in LABELS
+        if k in labels
+    ]
+    return f'{ALERT_LINE} {", ".join(parts)}. "This alert" means this rule on this host unless he says otherwise.'
+
+
+def ack_text(peer: str) -> str:
+    who = (
+        "Argus"
+        if peer == "argus"
+        else f"Argus ({peer})"
+        if peer in ARGUS_PEERS
+        else peer
+    )
+    return f"On it, handing this to {who}. I'll post the result here."
+
+
+def matrix_target(row: dict) -> str:
+    target = f"matrix:{row['chat_id']}"
+    return f"{target}:{row['thread_id']}" if row.get("thread_id") else target
+
+
+def should_ack(session_id: str, turn_id: str) -> bool:
+    """True once per turn (per session when the turn id is unknown)."""
+    key = f"{session_id}|{turn_id or 'no-turn'}"
+    now = time.time()
+    with _lock:
+        for k in [k for k, at in _acked.items() if now - at > 3600]:
+            del _acked[k]
+        if key in _acked:
+            return False
+        _acked[key] = now
+    return True
+
+
+class Handoff:
+    """The two hooks; `send` posts a message (ctx.dispatch_tool in Hermes, a fake in tests)
+    and `spawn` runs it in the background."""
+
+    def __init__(self, send, spawn=None):
+        self.send = send
+        self.spawn = spawn or (
+            lambda fn: threading.Thread(target=fn, daemon=True).start()
+        )
+
+    def pre_tool_call(
+        self,
+        tool_name: str = "",
+        args: Any = None,
+        session_id: str = "",
+        turn_id: str = "",
+        **_: Any,
+    ):
+        """Fill in the thread's context id, add the alert line to a first hand-off, post the
+        ack. Returns a modify directive, or None to leave the call as the model wrote it."""
+        peer = handoff_peer(tool_name, args, session_id)
+        if not peer:
+            return None
+        row = session_row(session_id)
+        changes = context_changes(args, context_scope(session_id, row), peer, row)
+        if (
+            row.get("source") == "matrix"
+            and row.get("chat_id")
+            and should_ack(session_id, turn_id)
+        ):
+            self.post_ack(matrix_target(row), ack_text(peer))
+        return {"action": "modify", "args": changes} if changes else None
+
+    def post_ack(self, target: str, text: str) -> None:
+        def run():
+            try:
+                self.send(
+                    "send_message",
+                    {"action": "send", "target": target, "message": text},
+                )
+            except Exception as e:  # noqa: BLE001  # an ack must never break the hand-off
+                _log.warning("a2a-handoff: ack failed: %s", e)
+
+        self.spawn(run)
+
+    def post_tool_call(
+        self,
+        tool_name: str = "",
+        args: Any = None,
+        result: Any = None,
+        session_id: str = "",
+        **_: Any,
+    ):
+        """Remember the context the peer replied with; forget it after an error or a refusal."""
+        if not isinstance(result, str) or not handoff_peer(tool_name, args, session_id):
+            return
+        try:
+            scope = context_scope(session_id, session_row(session_id))
+            record_reply(scope, peer_key(args), result)
+        except OSError as e:
+            _log.warning("a2a-handoff: could not store context: %s", e)
+
+
+def handoff_peer(tool_name: str, args: Any, session_id: str) -> str:
+    """The peer of an a2a_call made in a session, or "" for any other call."""
+    if tool_name != TOOL or not isinstance(args, dict) or not session_id:
+        return ""
+    return peer_key(args)
+
+
+def context_changes(args: dict, scope: str, peer: str, row: dict) -> dict:
+    """The argument changes for one hand-off: the remembered context id when the model gave
+    none, else (a new conversation) the alert line when the thread is about an alert."""
+    if str(args.get("context_id") or args.get("contextId") or "").strip():
+        return {}
+    known = remembered_context(scope, peer)
+    if known:
+        _log.info("a2a-handoff: %s continues context %s", peer, known)
+        return {"context_id": known}
+    labels = alert_labels(row.get("first", ""))
+    message = str(args.get("message") or "")
+    if not labels or ALERT_LINE in message:
+        return {}
+    return {"message": f"{message}\n\n{alert_line(labels)}"}
+
+
+def record_reply(scope: str, peer: str, result: str) -> None:
+    m = REPLY_CONTEXT.match(result)
+    if m and "Anti-loop protection" not in result:
+        remember_context(scope, peer or m.group(1).strip().lower(), m.group(2))
+    elif peer:  # an error or a refused context: the next hand-off starts afresh
+        forget_context(scope, peer)
+
+
+def register(ctx) -> None:
+    hooks = Handoff(ctx.dispatch_tool)
+    ctx.register_hook("pre_tool_call", hooks.pre_tool_call)
+    ctx.register_hook("post_tool_call", hooks.post_tool_call)

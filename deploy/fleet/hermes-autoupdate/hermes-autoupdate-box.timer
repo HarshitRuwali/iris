@@ -1,0 +1,11 @@
+[Unit]
+Description=Nightly Hermes update on the desk box (03:30 IST)
+
+[Timer]
+OnCalendar=*-*-* 03:30:00 Asia/Kolkata
+RandomizedDelaySec=300
+Persistent=true
+Unit=hermes-autoupdate@box.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,7 @@
+[Unit]
+Description=Update Spotify Soloist (builds expire after 90 days)
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/soloist-update

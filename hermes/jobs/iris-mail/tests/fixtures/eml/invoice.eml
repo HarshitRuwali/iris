@@ -1,0 +1,31 @@
+From: City Power <billing@citypower.example>
+To: harshit@example.net
+Subject: Your October electricity bill is ready
+Date: Mon, 12 Oct 2026 03:05:00 +0000
+Message-ID: <inv-77120@citypower.example>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="inv-boundary"
+
+--inv-boundary
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+Dear customer,
+
+Your electricity bill for the period 1 September to 30 September 2026 is ready.
+Amount due: Rs 2,340.00
+Due date: 20 October 2026
+
+Pay online at the CityPower portal to avoid a late fee of Rs 150.
+
+Regards,
+City Power Billing
+
+--inv-boundary
+Content-Type: application/pdf; name="bill-2026-10.pdf"
+Content-Disposition: attachment; filename="bill-2026-10.pdf"
+Content-Transfer-Encoding: base64
+
+JVBERi0xLjQKJSBzYW1wbGUgcGRmCg==
+
+--inv-boundary--

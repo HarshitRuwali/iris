@@ -1,0 +1,89 @@
+---
+name: iris-background
+description: Use when the user asks for something to run in the background, or for any job that would take more than about a minute or several tool calls (installs, deployments, downloads, benchmarks, long research). A helper does the work in its own detached run, so the voice turn ends at once, and the result is announced aloud when the helper finishes.
+---
+
+# Background helpers
+
+A voice turn must end quickly: the user cannot talk to Iris while a turn is running.
+`delegate_task` keeps the turn open until its subagent finishes, so use it only for a
+short subtask whose result the current answer needs. Anything longer goes to a helper.
+
+A helper is one Hermes run, on Haiku (`claude-haiku-5-5`) unless you ask for another model.
+It has about 10 minutes and 60 steps, works without asking questions, and ends done, or
+stopped with how far it got. Run the script below with the `terminal` tool.
+
+```bash
+python3 ~/.hermes/skills/iris-background/bg_task.py start --title "the TTS deployment" [--model MODEL] [--provider PROVIDER] --goal - <<'EOF'
+...the goal, any characters...
+EOF
+python3 ~/.hermes/skills/iris-background/bg_task.py list
+python3 ~/.hermes/skills/iris-background/bg_task.py show JOB_ID [--steps N]
+python3 ~/.hermes/skills/iris-background/bg_task.py cancel JOB_ID
+```
+
+## Starting one
+
+1. Write a self-contained goal. The helper starts with no memory of this conversation, so
+   include names, hosts, paths, versions, dates and what "done" means. Resolve references
+   like "that task" first.
+2. Give the goal on stdin with the quoted heredoc shown above (`--goal -`, `<<'EOF'`). The
+   shell then leaves its text alone, so it may hold backticks, `$(...)`, `$VARS`, quotes
+   and newlines. Only a line that is just `EOF` ends it. Never put a goal in double quotes
+   after `--goal`: the shell would run the backticks and substitute the `$` before the
+   script sees it.
+3. `--title` is a few words that will be spoken: "the TTS deployment". It goes on the
+   command line, so it must contain no backticks, dollar signs or quotes.
+4. Pick the model. The default, `claude-haiku-5-5`, is right for waiting on a T3 thread, a
+   lookup, a check or a report. Add `--model claude-sonnet-5-5 --provider anthropic` when
+   the goal is multi-step tool work that needs judgment: a deployment, an install, editing
+   files, debugging, anything where a wrong step costs more than the model does.
+5. Run `start` once. It returns at once with a job id. Do not wait for it, poll it, or
+   start it twice for the same request.
+6. Reply in one sentence that it is handed over and you will say when it is done, for
+   example: "I've handed the TTS deployment to a helper; I'll tell you when it's done."
+
+## While it runs
+
+Every step (tool call, failed tool, note between tools) is logged automatically. The relay
+attaches a bracketed `[Background jobs ...]` note to a request while jobs are running and
+when one has just ended: running jobs with their latest step, finished jobs with their
+result. Use it to answer "what's running?" or "how is it going?" without a tool call:
+describe the latest step in plain words, and say if it has been quiet for a long time. For
+more, run `show JOB_ID` (model, recent steps and the result). Do not read the note aloud
+unprompted: outcomes are announced aloud when they happen.
+
+## Ending and stopping
+
+- A **done** helper's result is announced aloud, and its full answer is in `show`.
+- A **stopped** helper ran out of steps or time. That is announced too, with the reason;
+  its partial result is in `show`. Offer to continue: start a new helper whose goal says
+  what is already done and what remains.
+- A helper whose process disappeared is announced as stopped without a result.
+- A helper cannot be given new instructions. To change direction, cancel it and start a
+  new one with the change.
+- To stop a job, run `cancel JOB_ID` and confirm in one sentence.
+
+## Limits and settings
+
+At most 3 jobs run at once; `start` answers "busy" at the limit. A helper cannot ask
+questions, so the goal must settle anything it would need to ask. Settings come from the
+environment, and the `IRIS_BG_` ones also from `~/.hermes/.env`:
+
+- `IRIS_BG_DIR`: where the job records live (`~/.hermes/background`).
+- `IRIS_DATA_DIR`: Iris's data directory (`~/.local/share/iris`); announcements go to its
+  `voice-spool`. Read from the process environment only.
+- `IRIS_BG_MAX_RUNNING`: jobs running at once (3).
+- `IRIS_BG_BUDGET_S`: a helper's time limit in seconds (600).
+- `IRIS_BG_STEPS`: a helper's step limit (60).
+- `IRIS_BG_MODEL`, `IRIS_BG_PROVIDER`: the helper's model when `start` gets no `--model` or
+  `--provider` (`claude-haiku-5-5` on `anthropic`). The first source that names either one
+  is used as it stands: a lone `--provider` does not borrow the default model. Hermes's
+  `delegation` config is not read.
+- `IRIS_BG_TOOLSETS`: the helper's `-t` list (`a2a,file,memory,skills,terminal,web,t3code`);
+  empty means no `-t`, Hermes's default set. It names built-in toolsets and, by their
+  `mcp_servers` key, the MCP servers a helper may use (`t3code` is how it waits on T3
+  threads; `open-memory` is left out). Measured on 2026-10-22 with the turn running in
+  the gateway, a list naming no MCP server left every server on (`-t terminal` still
+  reached the t3code and open-memory tools through tool_search); Hermes's client-side
+  rule says such a list spawns none, so name `t3code` in any custom list.

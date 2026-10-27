@@ -1,0 +1,9 @@
+[Unit]
+Description=Iris mail: newsletter digest at 08:00 IST
+
+[Timer]
+OnCalendar=*-*-* 08:00:00 Asia/Kolkata
+Persistent=true
+
+[Install]
+WantedBy=timers.target

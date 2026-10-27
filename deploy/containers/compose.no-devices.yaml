@@ -1,0 +1,8 @@
+# Override for hosts without the audio device or the Gochi serial port (a dev
+# machine, CI). Docker refuses to start a container whose mapped device is
+# missing, so this clears irisd's mappings and the stub logs "not present".
+#   docker compose -f deploy/containers/compose.yaml -f deploy/containers/compose.no-devices.yaml up
+services:
+  irisd:
+    devices: !reset []
+    group_add: !reset []

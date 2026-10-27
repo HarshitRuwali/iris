@@ -1,0 +1,227 @@
+#!/usr/bin/env bash
+# Install the Iris voice loop on the box from this checkout.
+#
+# Builds iris-listen and iris-tts, then copies the binaries, the relay, the keywords, hotwords
+# and BPE vocabulary files, the Soloist helpers, the systemd user units, the Hermes skills
+# (iris-background, t3-code) and Iris's runbook (docs/voice-loop.md) into place and reloads
+# systemd. It never starts or restarts a service unless --restart is given, and never enables
+# one. See docs/voice-loop.md for the full setup.
+set -euo pipefail
+
+usage() {
+  cat <<'USAGE'
+usage: deploy/voice/install.sh [--dry-run] [--restart] [--help]
+
+  --dry-run   print every command instead of running it
+  --restart   restart iris-tts, iris-listen and iris-voice-relay after installing
+  --help      show this text
+
+Installs, for the current user:
+  ~/.local/bin/iris-listen             (cargo build --release -p iris-listen)
+  ~/.local/bin/iris-tts                (cargo build --release -p iris-tts, the Kokoro speech server)
+  ~/.local/bin/iris-voice-relay        (services/iris-voice-relay/iris_voice_relay.py)
+  ~/.local/bin/iris_intents.py         (services/iris-voice-relay/iris_intents.py, the relay loads it from beside itself)
+  ~/.local/bin/iris_weather.py         (services/iris-voice-relay/iris_weather.py, the weather for the relay and the brief)
+  ~/.local/bin/iris-morning            (services/iris-voice-relay/iris_morning.py, the weekday morning brief)
+  ~/.local/share/iris/keywords-iris.txt  (the data dir and voice-samples/ are created 0700)
+  ~/.local/share/iris/hotwords-iris.txt  (hotword for Parakeet, services/iris-listen/data/hotwords-iris.txt)
+  ~/.local/share/iris/parakeet-tdt-0.6b-v3.bpe.vocab  (BPE vocabulary the hotwords are encoded with)
+  ~/.config/systemd/user/iris-tts.service
+  ~/.config/systemd/user/iris-listen.service
+  ~/.config/systemd/user/iris-voice-relay.service
+  ~/.config/systemd/user/iris-morning.service, iris-morning.timer  (installed, never enabled here)
+  ~/.local/bin/soloist-set-key         (deploy/voice/soloist/soloist-set-key.sh)
+  ~/.local/bin/soloist-update          (deploy/voice/soloist/soloist-update.sh)
+  ~/.config/systemd/user/soloist.service, soloist-update.service, soloist-update.timer
+                                       (installed, never enabled here)
+  ~/.hermes/docs/voice-loop.md         (docs/voice-loop.md, Iris's runbook)
+  ~/.hermes/skills/iris-background/    (hermes/skills/iris-background/: bg_task.py, SKILL.md, NOTICE;
+                                       the Hermes skill for background helpers)
+  ~/.hermes/skills/t3-code/            (hermes/skills/t3-code/SKILL.md; the Hermes skill that sends
+                                       coding work to T3 Code, see docs/hermes-t3code.md)
+USAGE
+}
+
+dry=0
+restart=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dry-run) dry=1 ;;
+    --restart) restart=1 ;;
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "unknown option: $1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+  shift
+done
+
+root="$(cd "$(dirname "$0")/../.." && pwd)"
+bin_dir="$HOME/.local/bin"
+data_dir="$HOME/.local/share/iris"
+unit_dir="$HOME/.config/systemd/user"
+docs_dir="$HOME/.hermes/docs"
+skill_dir="$HOME/.hermes/skills/iris-background"
+t3_skill_dir="$HOME/.hermes/skills/t3-code"
+target_dir="${CARGO_TARGET_DIR:-$root/target}"
+
+# Print the command in --dry-run, run it otherwise.
+run() {
+  if [ "$dry" -eq 1 ]; then
+    echo "+ $*"
+  else
+    "$@"
+  fi
+}
+
+need() {
+  if [ "$dry" -eq 0 ] && ! command -v "$1" >/dev/null 2>&1; then
+    echo "missing required command: $1" >&2
+    exit 1
+  fi
+}
+
+need cargo
+need systemctl
+need install
+
+# The unit points VAD_MODEL at this file and the listener exits at start without it, so
+# say so before anything is installed or restarted.
+vad_model="$HOME/Developer/feasibility/models/silero_vad.onnx"
+if [ ! -f "$vad_model" ]; then
+  echo "warning: $vad_model is missing; iris-listen will not start without it."
+  echo "  curl -L -o $vad_model https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx"
+  echo
+fi
+
+# The keyword spotter the unit points at is a separate download from the sherpa-onnx release.
+# The unit owns the model name and where models live (Environment=M); the sha256 is the one
+# GitHub lists for the tarball and is also written in docs/voice-loop.md (a test compares them).
+unit="$root/deploy/voice/iris-listen.service"
+models_dir="$(sed -n "s|^Environment=M=%h|$HOME|p" "$unit")"
+kws_name="$(grep -o 'sherpa-onnx-kws-[A-Za-z0-9._-]*' "$unit" | head -1)"
+kws_url="https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/$kws_name.tar.bz2"
+kws_sha256="68447f4fbc67e70eee3a93961f36e81e98f47aef73ce7e7ca00885c6cd3616a6"
+if [ -n "$models_dir" ] && [ -n "$kws_name" ] && [ ! -d "$models_dir/$kws_name" ]; then
+  echo "warning: $models_dir/$kws_name is missing; iris-listen will not start without it."
+  echo "  (download steps are under 'Next steps' below)"
+  echo
+fi
+
+# The unit's Environment=IRIS_TTS_MODEL line is the one place the Kokoro model directory is
+# written; iris-tts exits at start without it and systemd keeps retrying, so say so before
+# anything is installed or restarted.
+tts_model="$(sed -n "s|^Environment=IRIS_TTS_MODEL=%h|$HOME|p" "$root/deploy/voice/iris-tts.service")"
+if [ -n "$tts_model" ] && [ ! -d "$tts_model" ]; then
+  echo "warning: $tts_model is missing; iris-tts will not start without the Kokoro model."
+  echo "  (or point the unit at another copy: systemctl --user edit iris-tts)"
+  echo
+fi
+
+cd "$root"
+run cargo build --release -p iris-listen -p iris-tts
+run install -d "$bin_dir" "$unit_dir"
+# Recordings of his voice live under the data dir: private to this user.
+run install -d -m 0700 "$data_dir" "$data_dir/voice-samples"
+run install -m 0755 "$target_dir/release/iris-listen" "$bin_dir/iris-listen"
+run install -m 0755 "$target_dir/release/iris-tts" "$bin_dir/iris-tts"
+run install -m 0755 services/iris-voice-relay/iris_voice_relay.py "$bin_dir/iris-voice-relay"
+run install -m 0644 services/iris-voice-relay/iris_intents.py "$bin_dir/iris_intents.py"
+run install -m 0644 services/iris-voice-relay/iris_weather.py "$bin_dir/iris_weather.py"
+run install -m 0755 services/iris-voice-relay/iris_morning.py "$bin_dir/iris-morning"
+run install -m 0755 services/iris-voice-relay/iris_spotify_search.py "$bin_dir/iris_spotify_search.py"
+run install -m 0644 services/iris-listen/data/keywords-iris.txt "$data_dir/keywords-iris.txt"
+run install -m 0644 services/iris-listen/data/hotwords-iris.txt "$data_dir/hotwords-iris.txt"
+run install -m 0644 services/iris-listen/data/parakeet-tdt-0.6b-v3.bpe.vocab "$data_dir/parakeet-tdt-0.6b-v3.bpe.vocab"
+run install -m 0644 deploy/voice/iris-tts.service "$unit_dir/iris-tts.service"
+run install -m 0644 deploy/voice/iris-listen.service "$unit_dir/iris-listen.service"
+run install -m 0644 deploy/voice/iris-voice-relay.service "$unit_dir/iris-voice-relay.service"
+run install -m 0644 deploy/voice/iris-morning.service "$unit_dir/iris-morning.service"
+run install -m 0644 deploy/voice/iris-morning.timer "$unit_dir/iris-morning.timer"
+# Music: the Spotify Soloist speaker, its key helper and daily updater (the restart waits while a track plays). Installed, never
+# enabled here; the speaker needs its API key and a one-time pairing first.
+run install -m 0755 deploy/voice/soloist/soloist-set-key.sh "$bin_dir/soloist-set-key"
+run install -m 0755 deploy/voice/soloist/soloist-update.sh "$bin_dir/soloist-update"
+run install -m 0644 deploy/voice/soloist/soloist.service "$unit_dir/soloist.service"
+run install -m 0644 deploy/voice/soloist/soloist-update.service "$unit_dir/soloist-update.service"
+run install -m 0644 deploy/voice/soloist/soloist-update.timer "$unit_dir/soloist-update.timer"
+# Iris's runbook on the box is this checkout's doc, never a hand copy that goes stale. It is
+# written beside the target and moved into place, so a reader never sees half of it.
+run install -d "$docs_dir"
+run install -m 0644 docs/voice-loop.md "$docs_dir/.voice-loop.md.tmp"
+run mv -f "$docs_dir/.voice-loop.md.tmp" "$docs_dir/voice-loop.md"
+# The background-helper skill: Hermes reads SKILL.md, and the model runs bg_task.py from this
+# directory. NOTICE carries the licence of the code bg_task.py is adapted from.
+run install -d "$skill_dir"
+run install -m 0755 hermes/skills/iris-background/bg_task.py "$skill_dir/bg_task.py"
+run install -m 0644 hermes/skills/iris-background/SKILL.md "$skill_dir/SKILL.md"
+run install -m 0644 hermes/skills/iris-background/NOTICE "$skill_dir/NOTICE"
+# The T3 Code skill: when and how Hermes starts and follows coding work in T3 Code
+# (docs/hermes-t3code.md explains the connection it uses).
+run install -d "$t3_skill_dir"
+run install -m 0644 hermes/skills/t3-code/SKILL.md "$t3_skill_dir/SKILL.md"
+# A power cut once truncated a freshly copied file: flush before anything starts using them.
+run sync
+run systemctl --user daemon-reload
+
+echo
+if [ "$restart" -eq 1 ]; then
+  run systemctl --user restart iris-tts.service iris-listen.service iris-voice-relay.service
+fi
+if [ "$dry" -eq 1 ]; then
+  echo "Dry run: nothing was changed."
+elif [ "$restart" -eq 1 ]; then
+  echo "Installed and restarted iris-tts, iris-listen and iris-voice-relay."
+else
+  echo "Installed. Nothing was started or restarted (--restart does that)."
+fi
+echo "Runbook for Iris (a copy of docs/voice-loop.md): $docs_dir/voice-loop.md"
+
+cat <<NEXT
+Next steps (the same order as docs/voice-loop.md):
+  1. The speech models are read from $models_dir (Environment=M in
+     iris-listen.service): Parakeet, silero_vad.onnx for VAD_MODEL and the keyword spotter
+     $kws_name. Override the directory with:
+     systemctl --user edit iris-listen
+     The spotter, if it is not there yet (official sherpa-onnx release, checked against its sha256):
+       curl -L -o /tmp/$kws_name.tar.bz2 $kws_url
+       echo "$kws_sha256  /tmp/$kws_name.tar.bz2" | sha256sum -c -
+       tar -xjf /tmp/$kws_name.tar.bz2 -C $models_dir
+     Hotword boosting and KWS_MODE=shadow are on in the unit; see "Wake detection" in
+     docs/voice-loop.md for what to read in the journal and when to switch to enforce.
+     iris-tts keeps the Kokoro model loaded (Environment=IRIS_TTS_MODEL in
+     iris-tts.service); override with: systemctl --user edit iris-tts
+  2. Acknowledgement, "on it" and per-tool clips in $data_dir/ack, $data_dir/working and
+     $data_dir/progress:
+       deploy/voice/make-clips.sh <tts-bin> <kokoro-model-dir>
+  3. The Matrix room id in $data_dir/voice-notes-room (one line, the room id):
+       deploy/voice/create-voice-notes-room.py --apply
+  4. Start the services (once; the EMEET firmware hangs on rapid stream open/close):
+       systemctl --user enable --now iris-tts iris-listen iris-voice-relay
+  5. Check: systemctl --user status iris-tts iris-listen iris-voice-relay
+     and the listener end to end (plays nothing, temporary spool only):
+       deploy/voice/smoke-test.sh <tts-bin> <kokoro-model-dir>
+
+Music (once; see "Music" in docs/voice-loop.md):
+       soloist-update               (installs the Soloist binary to $bin_dir/soloist)
+       soloist-set-key              (paste the Soloist API key; nothing is shown)
+       systemctl --user enable --now soloist soloist-update.timer
+       then pick "Iris" once in a Spotify app on the same network
+       hermes plugins install spotify --enable
+       hermes tools enable spotify --platform api_server   (and matrix, cli)
+       hermes spotify login --client-id <id>               (id of your Spotify developer app)
+
+Morning brief (weekdays at 09:00; see "Morning brief" in docs/voice-loop.md):
+       install -d -m 0700 ~/.config/iris && cp deploy/voice/iris.env.example ~/.config/iris/env
+       (put your place in it; the relay reads the same file for its weather report)
+       systemctl --user enable --now iris-morning.timer
+       iris-morning --dry-run       (prints today's brief)
+
+Upgrading later: run this script again with --restart. It restarts the three services
+once; never restart iris-listen twice in a row.
+NEXT
