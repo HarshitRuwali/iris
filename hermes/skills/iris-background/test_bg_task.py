@@ -48,6 +48,15 @@ spec.loader.exec_module(bg)
 FAKE_HERMES = r"""#!__PYTHON__
 import json, os, sys, time
 
+if sys.argv[1:2] == ["send"]:  # `hermes send`: log the call, then answer as told
+    if os.environ.get("FAKE_SEND_LOG"):
+        with open(os.environ["FAKE_SEND_LOG"], "a") as f:
+            f.write(json.dumps(sys.argv[1:]) + "\n")
+    time.sleep(float(os.environ.get("FAKE_SEND_SLEEP", "0")))
+    if os.environ.get("FAKE_SEND_RC", "0") != "0":
+        print("send refused: no such room", file=sys.stderr)
+    sys.exit(int(os.environ.get("FAKE_SEND_RC", "0")))
+
 mode = os.environ.get("FAKE_HERMES_MODE", "ok")
 note = os.environ.get("FAKE_HERMES_LOG")
 if note:
@@ -195,9 +204,9 @@ def ns(**kw):
     return types.SimpleNamespace(**kw)
 
 
-def start_args(title=TITLE, goal="deploy it", model=None, provider=None):
+def start_args(title=TITLE, goal="deploy it", model=None, provider=None, deliver=None):
     """What argparse hands to cmd_start."""
-    return ns(title=title, goal=goal, model=model, provider=provider)
+    return ns(title=title, goal=goal, model=model, provider=provider, deliver=deliver)
 
 
 def capture(fn, *args):
@@ -1900,6 +1909,278 @@ def t_cli_show_default_steps():
     )
 
 
+# --- --deliver ---------------------------------------------------------------------------
+
+V12_ROOM = "matrix:!4HXzGX2XBAdNr0Urogu1CGsQz6ffJ-wQPWdbzg693_A"
+ROOM_TARGET = "matrix:!fjDieFtQnkdODWmSxd:matrix.example.org"
+THREAD_TARGET = ROOM_TARGET + ":$KRl2by-CZLSQU3YG3zBeBzn8yZHZ9EjYOXFkZkMxtJo"
+
+
+def send_calls():
+    """The `hermes send` calls the fake logged, as argv lists."""
+    log = pathlib.Path(os.environ["FAKE_SEND_LOG"])
+    if not log.exists():
+        return []
+    return [json.loads(line) for line in log.read_text().splitlines()]
+
+
+def t_deliver_validation():
+    good = [
+        ROOM_TARGET,
+        THREAD_TARGET,
+        "matrix:!a:b",
+        "matrix:!a:b:8448",
+        "matrix:!a:b:8448:$ev",
+    ]
+    # room version 12 and later: the id has no :server part, with and without a thread
+    good += [
+        V12_ROOM,
+        V12_ROOM + ":$wT4-THJ2UnAaPHs-Q08YHYHPu5J0a2f4x1_mMyxIdIo",
+        "matrix:!a",
+    ]
+    for target in good:
+        check(bg.DELIVER_TARGET.fullmatch(target) is not None, f"accepted {target}")
+    bad = [
+        "", "telegram:123", "discord:#ops", "matrix", "matrix:", "matrix:room", "matrix:!",
+        "matrix:#r:b.c", "matrix:!a:b:$ev:matrix.example.org", "matrix:!a:$", "matrix:!a:$x:",
+        "matrix:!a$b", V12_ROOM + ":$", V12_ROOM + " x",
+        "matrix:!a:b c", "matrix:!a:b;id", "matrix:!a:b\n", "matrix:!a:b:$x`id`",
+        "matrix:!a:b:$x$(id)", "matrix:!a:b:notathread", "Matrix:!a:b", " matrix:!a:b",
+        "matrix:!a:b:$", "matrix:!a:b'x", "telegram:!a:b", "slack:#c:d", "discord:!a:b:$t",
+    ]  # fmt: skip
+    for target in bad:
+        check(bg.DELIVER_TARGET.fullmatch(target) is None, f"refused {target!r}")
+    jobs, _spool = fresh("deliver-cli")
+    for target in ("telegram:123", "matrix:!a:b;id"):
+        done = cli("start", "--title", "t", "--goal", "x", "--deliver", target)
+        check(
+            done.returncode == 2 and "not a matrix: target" in done.stderr,
+            f"--deliver {target} is a usage error",
+            done.stderr[-120:],
+        )
+    check(
+        not jobs.exists() or not list(jobs.iterdir()), "a refused start leaves no job"
+    )
+    done = cli("start", "--help")
+    check("--deliver" in done.stdout, "start --help names --deliver")
+
+
+def t_deliver_sends_once():
+    for n, target in enumerate((ROOM_TARGET, THREAD_TARGET)):
+        jobs, spool = fresh(f"deliver-ok-{n}", FAKE_HERMES_MODE="ok")
+        os.environ["FAKE_SEND_LOG"] = str(TMP / f"deliver-ok-{n}" / "send.log")
+        out, _, code = capture(bg.cmd_start, start_args(deliver=target))
+        job_id = out.split(":")[0].split()[-1]
+        check(code is None, "start with --deliver succeeds", out)
+        check(
+            read_record(jobs, job_id).get("deliver") == target,
+            "target is stored",
+            target,
+        )
+        calls = wait_for(send_calls)
+        record = finished(jobs, job_id) or {}
+        spoken = f"Your helper finished {TITLE}: {SPOKEN_OK}"
+        want = ["send", "-q", "-t", target, "--", f"{spoken}\n\nChecked it."]
+        check(calls == [want], "one send, with the right argv", calls)
+        check(
+            wait_for(
+                lambda jobs=jobs, job_id=job_id: (
+                    read_record(jobs, job_id).get("delivered") is True
+                )
+            ),
+            "the record says delivered",
+        )
+        check(record.get("status") == "done", "the job is done", record)
+        check(
+            announcements(spool) == [{"announce": spoken}],
+            "the voice announcement is unchanged",
+            announcements(spool),
+        )
+        check(
+            not (jobs / f"{job_id}.stderr").read_text().count("deliver"),
+            "a good send writes nothing to stderr",
+        )
+        time.sleep(0.3)
+        check(len(send_calls()) == 1, "the result is sent once", send_calls())
+
+
+def t_deliver_text_cap():
+    check(
+        bg._deliver_text("Done.", "Found it.\nSPOKEN: Done.") == "Done.\n\nFound it.",
+        "the SPOKEN line is not repeated",
+    )
+    check(bg._deliver_text("Done.", "") == "Done.", "no answer: only the sentence")
+    long_text = bg._deliver_text("Done.", "x" * 9000)
+    check(
+        len(long_text) == bg.DELIVER_LIMIT and long_text.endswith("..."),
+        "a long answer is capped",
+        len(long_text),
+    )
+
+
+def t_deliver_failure_isolated():
+    jobs, spool = fresh("deliver-fail", FAKE_HERMES_MODE="ok", FAKE_SEND_RC="1")
+    os.environ["FAKE_SEND_LOG"] = str(TMP / "deliver-fail" / "send.log")
+    out, _, _ = capture(bg.cmd_start, start_args(deliver=ROOM_TARGET))
+    job_id = out.split(":")[0].split()[-1]
+    record = finished(jobs, job_id) or {}
+    spoken = f"Your helper finished {TITLE}: {SPOKEN_OK}"
+    wait_for(lambda: "deliver" in (jobs / f"{job_id}.stderr").read_text())
+    err = (jobs / f"{job_id}.stderr").read_text()
+    check(
+        "deliver to " + ROOM_TARGET + " failed (exit 1: send refused" in err,
+        "a failed send is logged in the job's stderr file",
+        err[-200:],
+    )
+    check(
+        record.get("status") == "done",
+        "a failed send does not change the status",
+        record,
+    )
+    check(
+        announcements(spool) == [{"announce": spoken}],
+        "a failed send still announces",
+        announcements(spool),
+    )
+    # the other ways a send can fail: no hermes at all, and a send that hangs
+    missing = "20261019-100000-aaaa"
+    make_job(jobs, missing, status="done", spoken="Done.", deliver=ROOM_TARGET)
+    os.environ["PATH"] = str(TMP / "nowhere")
+    try:
+        bg._deliver(bg._load(missing))
+    finally:
+        os.environ["PATH"] = str(BIN)
+    check(
+        "FileNotFoundError" in (jobs / f"{missing}.stderr").read_text(),
+        "a missing hermes is logged",
+    )
+    hung = "20261019-100000-bbbb"
+    make_job(jobs, hung, status="done", spoken="Done.", deliver=ROOM_TARGET)
+    real, bg.DELIVER_TIMEOUT_S = bg.DELIVER_TIMEOUT_S, 0.3
+    os.environ["FAKE_SEND_SLEEP"] = "3"
+    os.environ["FAKE_SEND_RC"] = "0"
+    try:
+        bg._deliver(bg._load(hung))
+    finally:
+        bg.DELIVER_TIMEOUT_S = real
+    check(
+        "TimeoutExpired" in (jobs / f"{hung}.stderr").read_text(),
+        "a hung send is logged",
+    )
+    check(
+        read_record(jobs, hung).get("delivered") is True, "a failed send is not retried"
+    )
+
+
+def t_deliver_slow_send_does_not_delay_the_announcement():
+    jobs, spool = fresh("deliver-slow", FAKE_HERMES_MODE="ok", FAKE_SEND_SLEEP="5")
+    os.environ["FAKE_SEND_LOG"] = str(TMP / "deliver-slow" / "send.log")
+    out, _, _ = capture(bg.cmd_start, start_args(deliver=ROOM_TARGET))
+    job_id = out.split(":")[0].split()[-1]
+    said = wait_for(lambda: announcements(spool), timeout=4)
+    check(said, "the announcement does not wait for a slow send")
+    check(
+        read_record(jobs, job_id)["status"] == "done",
+        "the job is recorded before the send ends",
+    )
+    wait_for(send_calls)
+
+
+def t_deliver_absent():
+    jobs, spool = fresh("deliver-none", FAKE_HERMES_MODE="ok")
+    os.environ["FAKE_SEND_LOG"] = str(TMP / "deliver-none" / "send.log")
+    out, _, _ = capture(bg.cmd_start, start_args())
+    job_id = out.split(":")[0].split()[-1]
+    record = finished(jobs, job_id) or {}
+    wait_for(lambda: announcements(spool))
+    time.sleep(0.3)
+    check("deliver" not in record, "no --deliver: no key in the record", sorted(record))
+    check(
+        set(record) - RECORD_SCHEMA <= {"mentioned", "unit"},
+        "record schema unchanged",
+        record,
+    )
+    check(send_calls() == [], "no --deliver: nothing is sent", send_calls())
+    check(len(announcements(spool)) == 1, "no --deliver: announced as before")
+
+
+def t_deliver_dead_worker():
+    jobs, _spool = fresh("deliver-dead", FAKE_SEND_SLEEP="5")
+    os.environ["FAKE_SEND_LOG"] = str(TMP / "deliver-dead" / "send.log")
+    dead = subprocess.Popen([sys.executable, "-c", "pass"])
+    dead.wait()
+    make_job(jobs, "20261019-100000-dead", pid=dead.pid, deliver=ROOM_TARGET)
+    began = time.monotonic()
+    bg._jobs()
+    took = time.monotonic() - began
+    # the send takes 5 s (the fake's sleep): the caller, a voice turn, must not wait for it
+    check(took < 3, "burying a dead worker does not wait for the send", took)
+    spoken = "Your background job a title stopped without a result."
+    want = [["send", "-q", "-t", ROOM_TARGET, "--", spoken]]
+    check(
+        wait_for(send_calls) == want,
+        "a dead worker is sent to its target",
+        send_calls(),
+    )
+    bg._jobs()
+    time.sleep(0.5)
+    check(send_calls() == want, "a dead worker is sent once", send_calls())
+
+
+def t_deliver_command_is_idempotent():
+    jobs, _spool = fresh("deliver-cmd")
+    os.environ["FAKE_SEND_LOG"] = str(TMP / "deliver-cmd" / "send.log")
+    job_id = "20261019-100000-cafe"
+    make_job(jobs, job_id, status="failed", spoken="It stopped.", deliver=THREAD_TARGET)
+    first = cli("deliver", job_id)
+    check(first.returncode == 0, "deliver works", first.stderr[-120:])
+    want = [["send", "-q", "-t", THREAD_TARGET, "--", "It stopped."]]
+    check(send_calls() == want, "deliver sends the record's sentence", send_calls())
+    check(read_record(jobs, job_id).get("delivered") is True, "marked delivered")
+    check(cli("deliver", job_id).returncode == 0, "a second deliver is not an error")
+    check(send_calls() == want, "a second deliver sends nothing", send_calls())
+    # a record already marked delivered, and one with no target, send nothing either
+    done = "20261019-100000-beef"
+    make_job(jobs, done, status="done", spoken="x", deliver=ROOM_TARGET, delivered=True)
+    plain = "20261019-100000-f00d"
+    make_job(jobs, plain, status="done", spoken="x")
+    running = "20261019-100000-0123"
+    make_job(jobs, running, deliver=ROOM_TARGET)
+    for other in (done, plain):
+        check(cli("deliver", other).returncode == 0, f"deliver {other}")
+    check(cli("deliver", running).returncode == 1, "a running job is not delivered")
+    check(cli("deliver", "nope").returncode == 1, "an unknown job")
+    check(send_calls() == want, "nothing else was sent", send_calls())
+    check("delivered" not in read_record(jobs, plain), "no target: no flag")
+
+
+def t_helper_prompt_stops_before_critical_actions():
+    prompt = bg.HELPER_INSTRUCTIONS.format(minutes=10, steps=60)
+    for part in (
+        "Before any critical action stop and do not do it",
+        "deleting or overwriting data",
+        "restarting or stopping services or hosts",
+        "pushing, merging or deploying code",
+        "sending messages or mail to other people",
+        "asking another agent to do any of these",
+        "spending money",
+        "the exact action you would take",
+        "need a yes or no",
+        "Reading, checking and reversible local edits",
+    ):
+        check(part in prompt, f"the helper prompt lost: {part}", part)
+    # a run's prompt carries it, whatever the goal says
+    jobs, _spool = fresh("helper-rule", FAKE_HERMES_MODE="ok")
+    out, _, _ = capture(bg.cmd_start, start_args(goal="push the branch"))
+    job_id = out.split(":")[0].split()[-1]
+    finished(jobs, job_id)
+    argv = hermes_log()["argv"]
+    check(
+        "Before any critical action stop" in argv[argv.index("-q") + 1],
+        "the prompt sent to hermes lacks the critical-action rule",
+    )
+
+
 def t_skill_commands():
     skill = (HERE / "SKILL.md").read_text()
     shown = re.findall(
@@ -1907,7 +2188,7 @@ def t_skill_commands():
     )
     check(
         {sub for sub, _ in shown} == {"start", "list", "show", "cancel"},
-        "SKILL.md shows the four commands",
+        "SKILL.md shows the four commands (deliver is started by the scripts, not typed)",
         shown,
     )
     for sub, rest in shown:
@@ -1930,7 +2211,7 @@ def t_skill_content():
         any(line.startswith("description: ") for line in lines[:5]),
         "SKILL.md has a description",
     )
-    check(len(lines) < 90, "SKILL.md is under 90 lines", len(lines))
+    check(len(lines) < 100, "SKILL.md is under 100 lines", len(lines))
     check("[Background jobs" in skill, "SKILL.md names the relay's note")
     fresh("skill-defaults")
     limits = (
@@ -2061,6 +2342,9 @@ TESTS = [
     t_helper_flags, t_helper_toolsets, t_worker_uses_record,
     t_launch_systemd, t_launch_without_user_manager,
     t_list_lines, t_list_details, t_list_newest, t_show, t_show_model, t_show_unknown,
+    t_deliver_validation, t_deliver_sends_once, t_deliver_text_cap, t_deliver_failure_isolated,
+    t_deliver_slow_send_does_not_delay_the_announcement, t_deliver_absent, t_deliver_dead_worker,
+    t_deliver_command_is_idempotent, t_helper_prompt_stops_before_critical_actions,
     t_goal_from_stdin, t_goal_trailing_newline, t_goal_refused_when_empty, t_budget_recorded,
     t_cli_basics, t_cli_show_default_steps,
     t_skill_commands, t_skill_content, t_skill_settings, t_skill_goal_form, t_skill_hygiene,

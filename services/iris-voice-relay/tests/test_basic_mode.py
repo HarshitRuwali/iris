@@ -571,6 +571,30 @@ def run_reply(r, reply, test=False, text="restart the gateway"):
     r.finish_run(rid, "s" + rid, reply, test, 1)
 
 
+def test_a_due_timer_and_an_announcement_open_the_follow_window():
+    """A due timer and an announcement (a background result, a timer set by a helper) are
+    said like a reply: once said to the end they open his follow window (.follow), so "also
+    add a movie to my watch list" right after needs no wake word."""
+    r = new_relay()
+    m.FOLLOW.unlink(missing_ok=True)
+    item = r.timers.add(300)
+    item["timer"].cancel()  # fired by hand below, not by its clock
+    r.timers.fire(item)
+    check(spoken(r) == ["Your 5 minute timer is done."], f"{spoken(r)}")
+    check(not m.FOLLOW.exists(), "opened before it was said")
+    say_all(r)
+    check(m.FOLLOW.exists(), "a due timer did not open the follow window")
+    m.FOLLOW.unlink()
+    r = new_relay()
+    job = m.SPOOL / "1800000000000.json"
+    job.write_text('{"announce": "Your five minutes are done."}')
+    r.take_announcement(job, {"announce": "Your five minutes are done."})
+    check(spoken(r) == ["Your five minutes are done."], f"{spoken(r)}")
+    say_all(r)
+    check(m.FOLLOW.exists(), "an announcement did not open the follow window")
+    m.FOLLOW.unlink()
+
+
 def test_ordinary_reply_does_not_arm():
     """An ordinary reply opens his follow window (.follow) instead of arming the mic."""
     r = new_relay()
@@ -1115,6 +1139,7 @@ test_a_yes_cannot_approve_a_prompt_nobody_heard()
 test_a_first_question_held_behind_a_reply_cannot_be_answered_yet()
 test_a_music_command_is_not_an_answer()
 test_no_second_prompt_when_a_yes_delivers_a_request()
+test_a_due_timer_and_an_announcement_open_the_follow_window()
 test_ordinary_reply_does_not_arm()
 test_confirm_reply_arms_after_it_is_spoken()
 test_approval_arms_after_it_is_spoken()

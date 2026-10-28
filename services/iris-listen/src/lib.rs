@@ -4,6 +4,9 @@
 //! and dispatch decisions, the running noise floor and the digital-silence watch. Nothing
 //! here touches the audio stack, so it is unit tested; the audio pipeline lives in `main.rs`.
 
+pub mod intents;
+pub use intents::{bare_opener, closable_prefix, live_prefix, match_intent, relay_intent, Intent};
+
 /// Sample rate of the PCM stream and of every WAV written, in Hz.
 pub const SR: i32 = 16000;
 
@@ -31,6 +34,10 @@ pub const WAKE: &[&str] = &[
     "uh it is",
     "a iris",
 ];
+
+/// How Parakeet writes a slow "Iris" ("It is") and his "Hey Iris" ("Yeah it is"): wakes only
+/// alone or before a comma (see [`wake_command`]), because both start everyday sentences.
+pub const SLOW_WAKES: &[&str] = &["it is", "yeah it is"];
 
 /// Her name as single words. Said anywhere in a sentence it wakes her, and in a partial
 /// transcript while she speaks it interrupts her. "Friday" is not here: it only counts at the
@@ -225,21 +232,35 @@ pub fn friday_wake(text: &str) -> Option<String> {
     Some(command.trim_end().to_string())
 }
 
+/// A [`SLOW_WAKES`] phrase alone (`Some("")`) or before a comma (`Some(command)`), else
+/// `None`. His slow "Iris" transcribes as "It is" and his "Hey Iris" as "Yeah it is"; only
+/// those two shapes count, so ordinary sentences starting "It is ..." or "Yeah it is ..."
+/// do not wake.
+fn slow_wake(text: &str) -> Option<String> {
+    let t = text.trim();
+    let mut tl = t.to_lowercase();
+    if tl.starts_with("yeah, it is") {
+        tl = tl.replacen("yeah, it is", "yeah it is", 1);
+    }
+    let bare = tl.trim_end_matches(|c: char| !c.is_alphanumeric());
+    for phrase in SLOW_WAKES {
+        if bare == *phrase {
+            return Some(String::new());
+        }
+        if let Some(rest) = tl.strip_prefix(&format!("{phrase},")) {
+            return Some(t[t.len() - rest.len()..].trim().to_string());
+        }
+    }
+    None
+}
+
 /// Match a transcript against the wake phrases. `None` when it does not start with one (and
 /// does not hold her name "Iris"); `Some("")` for a bare wake phrase; otherwise the command
 /// after it, with the original casing and punctuation. "Friday" counts only at the start of
 /// the utterance, under the rule in [`friday_wake`].
 pub fn wake_command(text: &str) -> Option<String> {
-    // his slow "Iris" transcribes as "It is"; accept it only alone or before a comma,
-    // so ordinary sentences starting "It is ..." do not wake
-    let t = text.trim();
-    let tl = t.to_lowercase();
-    let bare = tl.trim_end_matches(|c: char| !c.is_alphanumeric());
-    if bare == "it is" {
-        return Some(String::new());
-    }
-    if let Some(rest) = tl.strip_prefix("it is,") {
-        return Some(t[t.len() - rest.len()..].trim().to_string());
+    if let Some(command) = slow_wake(text) {
+        return Some(command);
     }
     let norm = normalize(text);
     let mut words: Vec<&str> = norm.split_whitespace().collect();
@@ -614,15 +635,54 @@ pub fn bare_wake_counts(strength: Option<WakeStrength>, acked: bool) -> bool {
     strength == Some(WakeStrength::Name) && acked
 }
 
+/// Unix ms at which his speech ended, for a capture that closed at `close_ms`. When silence
+/// closed it (`by_silence`), the `end_silence_s` of quiet that did so (`END_SILENCE_S`) is
+/// taken off; a capture cut at `MAX_UTTERANCE_S` closed while he was still talking, so its
+/// close time is the end of his speech.
+pub fn heard_at_ms(close_ms: u64, by_silence: bool, end_silence_s: f64) -> u64 {
+    if by_silence {
+        close_ms.saturating_sub((end_silence_s.max(0.0) * 1000.0).round() as u64)
+    } else {
+        close_ms
+    }
+}
+
+/// What the early-close work adds to the json of a spooled session ([`spool_body`]).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SpoolExtra<'a> {
+    /// The capture was closed early ([`early_decision`]).
+    pub early: bool,
+    /// The text is a command the relay's matcher would run for the session's origin
+    /// ([`relay_intent`]).
+    pub intent: Option<&'a Intent>,
+}
+
 /// The JSON body of a spooled session (one line, newline-terminated). `bare` says the session
 /// was opened by a bare name wake that was acknowledged ("Iris", then the ack clip, then the
 /// command, see [`bare_wake_counts`]): it adds `"bare":true` after `origin`, so the relay can say it did not catch the
 /// command when nothing answers. False leaves the key out, and a reader takes a missing key
-/// as false.
-pub fn spool_body(text: &str, audio: &str, origin: Origin, bare: bool) -> String {
+/// as false. `heard_ms` and `spooled_ms` (unix milliseconds when his speech ended and when the
+/// file was written) follow, always, so the relay can log how long the listener took. Then
+/// `"early":true` when the capture was closed early ([`early_decision`]; the key is left out
+/// otherwise) and `"intent":{"name":...,"args":{...}}` when the relay's matcher would run the
+/// text for this origin ([`relay_intent`]; left out otherwise, and with `EARLY=0` always).
+pub fn spool_body(
+    text: &str,
+    audio: &str,
+    origin: Origin,
+    bare: bool,
+    heard_ms: u64,
+    spooled_ms: u64,
+    extra: &SpoolExtra,
+) -> String {
     let bare = if bare { ",\"bare\":true" } else { "" };
+    let early = if extra.early { ",\"early\":true" } else { "" };
+    let intent = extra
+        .intent
+        .map(|i| format!(",\"intent\":{}", i.json()))
+        .unwrap_or_default();
     format!(
-        "{{\"text\":{text:?},\"audio\":{audio:?},\"origin\":\"{}\"{bare}}}\n",
+        "{{\"text\":{text:?},\"audio\":{audio:?},\"origin\":\"{}\"{bare},\"heard_ms\":{heard_ms},\"spooled_ms\":{spooled_ms}{early}{intent}}}\n",
         origin.as_str()
     )
 }
@@ -930,6 +990,12 @@ impl KwsHits {
     }
 
     /// Whether a hit falls in the window of the utterance that ran from `start` to `end`
+    /// ([`hit_in_window`]), without using any up.
+    pub fn any(&self, start: f64, end: f64) -> bool {
+        hit_in_window(&self.times, start, end)
+    }
+
+    /// Whether a hit falls in the window of the utterance that ran from `start` to `end`
     /// ([`hit_in_window`]). Every hit up to the end of that window is used up, whether it
     /// counted or lay before the window, so no hit is claimed by two utterances.
     pub fn take(&mut self, start: f64, end: f64) -> bool {
@@ -1011,9 +1077,230 @@ impl Endpoint {
         self.heard
     }
 
+    /// Quiet chunks in a row since the last speech chunk (0 while he is speaking).
+    pub fn quiet(&self) -> usize {
+        self.quiet
+    }
+
     /// The utterance is over: speech was heard, then `quiet_needed` quiet chunks in a row.
     pub fn ended(&self, quiet_needed: usize) -> bool {
         self.spoke && self.quiet >= quiet_needed
+    }
+}
+
+/// Seconds into a capture at which one that is not yet part of a wake or follow conversation
+/// but already carries a keyword-spotter hit is decoded once, to see whether it holds a wake
+/// phrase ([`EarlyState::poll_due`]). The same moment as the first barge-in check, whose
+/// decode (when Iris is speaking) serves the early close too.
+pub const WAKE_PROBE_S: f64 = 1.2;
+
+/// The early-close settings (`EARLY`, `EARLY_POLL_S`, `EARLY_CONFIRM_S`, `EARLY_MAX_S`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EarlyCfg {
+    /// `EARLY`: false never decodes a partial for it and never closes a capture early.
+    pub on: bool,
+    /// Seconds of audio between two partial decodes.
+    pub poll_s: f64,
+    /// Seconds without speech that confirm a complete command is finished.
+    pub confirm_s: f64,
+    /// A capture this long or longer is no longer decoded for it.
+    pub max_s: f64,
+}
+
+impl EarlyCfg {
+    /// `EARLY_POLL_S` when unset.
+    pub const POLL_S: f64 = 0.3;
+    /// `EARLY_CONFIRM_S` when unset.
+    pub const CONFIRM_S: f64 = 0.4;
+    /// `EARLY_MAX_S` when unset.
+    pub const MAX_S: f64 = 8.0;
+
+    /// The settings as given, made safe: a poll no shorter than one chunk, a confirmation no
+    /// shorter than one chunk (see [`quiet_chunks`]), and a cap that is a number (an unset or
+    /// unreadable one is [`EarlyCfg::MAX_S`]).
+    pub fn new(on: bool, poll_s: f64, confirm_s: f64, max_s: f64) -> Self {
+        EarlyCfg {
+            on,
+            poll_s: poll_s.max(CHUNK_S),
+            confirm_s: confirm_s.max(CHUNK_S),
+            max_s: if max_s.is_finite() {
+                max_s
+            } else {
+                Self::MAX_S
+            },
+        }
+    }
+
+    /// Quiet chunks that confirm a finished command.
+    pub fn confirm_chunks(&self) -> usize {
+        quiet_chunks(self.confirm_s)
+    }
+}
+
+/// The value of `EARLY`: on when unset, `0`, `off`, `false` or `no` turn it off, `1`, `on`,
+/// `true` or `yes` leave it on (any case). Anything else is an error, so a typo cannot leave
+/// the feature running when it was meant to be off.
+pub fn early_enabled(raw: Option<&str>) -> Result<bool, String> {
+    let Some(v) = raw else {
+        return Ok(true);
+    };
+    match v.trim().to_ascii_lowercase().as_str() {
+        "0" | "off" | "false" | "no" => Ok(false),
+        "1" | "on" | "true" | "yes" => Ok(true),
+        _ => Err(format!("EARLY must be 0 or 1, got {v:?}")),
+    }
+}
+
+/// What to do with a capture after a partial decode (or a quiet chunk).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EarlyAction {
+    /// Nothing yet: keep capturing and keep decoding partials.
+    Keep,
+    /// Close the capture now: the command is complete and the silence is confirmed.
+    Close(Intent),
+    /// Stop decoding partials for this capture: it cannot become a command, it is too long, or
+    /// the feature is off.
+    Stop,
+}
+
+/// Decide from the command text of the latest partial `command` (the wake phrase already
+/// taken off). `secs` is the capture length, `quiet` the chunks without speech at its end and
+/// `fresh` says the partial was decoded after the last speech chunk, so it holds everything
+/// he said. A finished command ([`Intent::closable`]: exact, no free-text slot) is closed on
+/// once `EARLY_CONFIRM_S` of silence follows (a lone "play", "stop" or "cancel" is not:
+/// [`bare_opener`]); text that could still grow into one ([`closable_prefix`]) is kept;
+/// anything else stops the decoding for this capture: text that cannot become a command, one
+/// that has entered a free-text slot ("play bohemian", "remind me to call"), one that is only
+/// a slipped match (`fuzzy`) once its silence is confirmed, `EARLY_MAX_S` and `EARLY=0`.
+pub fn early_decision(
+    cfg: &EarlyCfg,
+    secs: f64,
+    quiet: usize,
+    fresh: bool,
+    command: &str,
+) -> EarlyAction {
+    if !cfg.on || secs >= cfg.max_s {
+        return EarlyAction::Stop;
+    }
+    decide_text(command, fresh && quiet >= cfg.confirm_chunks())
+}
+
+/// [`early_decision`] on the text alone; `settled`: the partial is fresh and the confirming
+/// silence has come.
+fn decide_text(command: &str, settled: bool) -> EarlyAction {
+    match match_intent(command) {
+        Some(i) if settled && i.closable() && !bare_opener(command) => EarlyAction::Close(i),
+        Some(i) if settled && i.fuzzy => EarlyAction::Stop,
+        _ if closable_prefix(command) => EarlyAction::Keep,
+        _ => EarlyAction::Stop,
+    }
+}
+
+/// The early-close state of one capture: whether a wake phrase was seen, when the last
+/// partial was decoded and what it said. Pure, so the schedule is unit tested; `main.rs` only
+/// runs the decode when [`EarlyState::poll_due`] says so.
+#[derive(Clone, Debug)]
+pub struct EarlyState {
+    /// A partial of this capture held a wake phrase.
+    woke: bool,
+    /// The one wake-phrase probe has run.
+    probed: bool,
+    /// Partials are still decoded for this capture.
+    live: bool,
+    /// Capture length of the last partial decode (or of the start).
+    last_poll_s: f64,
+    /// The command in the last partial, wake phrase taken off.
+    command: String,
+    /// Capture length that last partial covered; negative infinity before the first.
+    decoded_s: f64,
+}
+
+impl EarlyState {
+    /// A capture that starts `start_s` seconds long (its lead-in and first chunk).
+    pub fn new(start_s: f64) -> Self {
+        EarlyState {
+            woke: false,
+            probed: false,
+            live: true,
+            last_poll_s: start_s,
+            command: String::new(),
+            decoded_s: f64::NEG_INFINITY,
+        }
+    }
+
+    /// Whether the last partial covers all the speech so far: it was decoded after the last
+    /// chunk that held speech (`quiet` chunks ago).
+    fn fresh(&self, secs: f64, quiet: usize) -> bool {
+        self.decoded_s + 1e-6 >= secs - quiet as f64 * CHUNK_S
+    }
+
+    /// Whether a partial decode is due at capture length `secs`, with `quiet` chunks without
+    /// speech at its end. `conversation`: the capture belongs to a wake or follow session (or
+    /// a follow window is open); `speech`: speech was heard in it; `spotter_hit`: the keyword
+    /// spotter already fired inside it. In a conversation (or once a wake phrase was seen) a
+    /// decode is due every `EARLY_POLL_S`, and once more when the confirming silence has come
+    /// and the last partial is older than the last speech. A capture that is not a
+    /// conversation costs no decode of its own, as without the early close: only one that
+    /// carries a spotter hit is decoded once, at [`WAKE_PROBE_S`], to look for a wake phrase
+    /// (a partial the barge-in check decoded is taken by [`EarlyState::record`] as well).
+    /// Never past `EARLY_MAX_S`, after the text stopped being a command that can be closed on
+    /// (see [`early_decision`]), or with `EARLY=0`.
+    pub fn poll_due(
+        &self,
+        cfg: &EarlyCfg,
+        secs: f64,
+        quiet: usize,
+        conversation: bool,
+        speech: bool,
+        spotter_hit: bool,
+    ) -> bool {
+        if !self.polling(cfg, secs, speech) {
+            return false;
+        }
+        if !(conversation || self.woke) {
+            return self.probe_due(secs, spotter_hit);
+        }
+        let interval = secs - self.last_poll_s >= cfg.poll_s - 1e-6;
+        let confirming = quiet >= cfg.confirm_chunks() && !self.fresh(secs, quiet);
+        interval || confirming
+    }
+
+    /// Whether partials are decoded for this capture at all at length `secs`.
+    fn polling(&self, cfg: &EarlyCfg, secs: f64, speech: bool) -> bool {
+        cfg.on && self.live && speech && secs < cfg.max_s
+    }
+
+    /// Whether the one wake-phrase probe of a capture outside a conversation is due.
+    fn probe_due(&self, secs: f64, spotter_hit: bool) -> bool {
+        spotter_hit && !self.probed && secs >= WAKE_PROBE_S
+    }
+
+    /// Take a partial decoded at capture length `secs`. A wake phrase in it makes this a
+    /// conversation and the command is what follows it; without one the whole partial is the
+    /// command when the capture is a `conversation` already, else the probe failed and the
+    /// decoding stops for this capture.
+    pub fn record(&mut self, secs: f64, partial: &str, conversation: bool) {
+        self.probed = true;
+        self.decoded_s = secs;
+        self.last_poll_s = secs;
+        match wake_command(partial) {
+            Some(cmd) => {
+                self.woke = true;
+                self.command = cmd;
+            }
+            None if conversation || self.woke => self.command = partial.to_string(),
+            None => self.live = false,
+        }
+    }
+
+    /// [`early_decision`] on the last partial; a [`EarlyAction::Stop`] is final for the capture.
+    pub fn decide(&mut self, cfg: &EarlyCfg, secs: f64, quiet: usize) -> EarlyAction {
+        if !self.live {
+            return EarlyAction::Stop;
+        }
+        let action = early_decision(cfg, secs, quiet, self.fresh(secs, quiet), &self.command);
+        self.live = action != EarlyAction::Stop;
+        action
     }
 }
 
@@ -1104,6 +1391,21 @@ pub fn plan_hotwords(
 mod wake_tests {
     use super::{friday_wake, wake_command};
     #[test]
+    fn yeah_it_is_wakes_alone_or_before_a_comma() {
+        assert_eq!(wake_command("Yeah it is."), Some(String::new()));
+        assert_eq!(wake_command("Yeah, it is"), Some(String::new()));
+        assert_eq!(
+            wake_command("Yeah it is, play some music."),
+            Some("play some music.".to_string())
+        );
+        assert_eq!(
+            wake_command("Yeah, it is, what time is it?"),
+            Some("what time is it?".to_string())
+        );
+        assert_eq!(wake_command("Yeah it is the same."), None);
+    }
+
+    #[test]
     fn bare_variants_wake() {
         for t in [
             "Iris.",
@@ -1118,6 +1420,8 @@ mod wake_tests {
             "Hi Iris",
             "Here it is.",
             "Uh it is.",
+            "Yeah it is.",
+            "Yeah, it is?",
             "Irish.",
             "I ris",
             "Eyeris",
@@ -1410,7 +1714,21 @@ mod endpoint_tests {
 
 #[cfg(test)]
 mod session_meta_tests {
-    use super::{bare_wake_counts, session_origin, skip_decode, spool_body, Origin, WakeStrength};
+    use super::{
+        bare_wake_counts, heard_at_ms, session_origin, skip_decode, spool_body, Origin, SpoolExtra,
+        WakeStrength,
+    };
+
+    #[test]
+    fn speech_ends_one_silence_before_a_silent_close_and_at_a_cut_one() {
+        // silence closed it: he stopped END_SILENCE_S (0.6 s) before the close
+        assert_eq!(heard_at_ms(10_000, true, 0.6), 9_400);
+        assert_eq!(heard_at_ms(10_000, true, 0.8), 9_200);
+        // MAX_UTTERANCE_S cut it while he was still talking: the close is the end
+        assert_eq!(heard_at_ms(10_000, false, 0.6), 10_000);
+        // never below zero
+        assert_eq!(heard_at_ms(300, true, 0.6), 0);
+    }
 
     #[test]
     fn only_an_acknowledged_name_wake_makes_a_session_bare() {
@@ -1458,24 +1776,40 @@ mod session_meta_tests {
     #[test]
     fn spool_json_keeps_the_old_fields_and_adds_origin() {
         assert_eq!(
-            spool_body("play \"it\"", "17.wav", Origin::Armed, false),
-            "{\"text\":\"play \\\"it\\\"\",\"audio\":\"17.wav\",\"origin\":\"armed\"}\n"
+            spool_body("play \"it\"", "17.wav", Origin::Armed, false, 1000, 2500, &SpoolExtra::default()),
+            "{\"text\":\"play \\\"it\\\"\",\"audio\":\"17.wav\",\"origin\":\"armed\",\"heard_ms\":1000,\"spooled_ms\":2500}\n"
         );
         assert_eq!(
-            spool_body("stop the song", "18.wav", Origin::Heard, false),
-            "{\"text\":\"stop the song\",\"audio\":\"18.wav\",\"origin\":\"heard\"}\n"
+            spool_body("stop the song", "18.wav", Origin::Heard, false, 1000, 2500, &SpoolExtra::default()),
+            "{\"text\":\"stop the song\",\"audio\":\"18.wav\",\"origin\":\"heard\",\"heard_ms\":1000,\"spooled_ms\":2500}\n"
         );
     }
 
     #[test]
     fn the_bare_key_is_written_only_when_true_and_the_json_stays_one_line() {
-        let bare = spool_body("stop the songs", "19.wav", Origin::Wake, true);
+        let bare = spool_body(
+            "stop the songs",
+            "19.wav",
+            Origin::Wake,
+            true,
+            1000,
+            2500,
+            &SpoolExtra::default(),
+        );
         assert_eq!(
             bare,
-            "{\"text\":\"stop the songs\",\"audio\":\"19.wav\",\"origin\":\"wake\",\"bare\":true}\n"
+            "{\"text\":\"stop the songs\",\"audio\":\"19.wav\",\"origin\":\"wake\",\"bare\":true,\"heard_ms\":1000,\"spooled_ms\":2500}\n"
         );
         assert_eq!(bare.matches('\n').count(), 1);
-        let plain = spool_body("stop the songs", "19.wav", Origin::Wake, false);
+        let plain = spool_body(
+            "stop the songs",
+            "19.wav",
+            Origin::Wake,
+            false,
+            1000,
+            2500,
+            &SpoolExtra::default(),
+        );
         assert!(!plain.contains("bare"), "{plain}");
         assert_eq!(plain.matches('\n').count(), 1);
     }
@@ -2114,6 +2448,10 @@ mod strength_tests {
     const WEAK: &[&str] = &[
         "It is.",
         "It is, what time is it?",
+        "Yeah it is.",
+        "Yeah, it is.",
+        "Yeah it is",
+        "Yeah it is, play some music.",
         "Aires",
         "Alice.",
         "Alice, play some songs for a moment, will you?",
@@ -2164,6 +2502,9 @@ mod strength_tests {
     fn what_does_not_wake_has_no_match() {
         for t in [
             "What time is it?",
+            "Yeah it is the same.",
+            "I mean, yeah, it is saying that.",
+            "Yeah it is what it is.",
             "It is raining outside today.",
             "See you Friday.",
             "Friday is the deadline for the report.",
@@ -2754,5 +3095,542 @@ mod silence_tests {
             let (e, _) = run(&mut w, false, 10, t);
             assert!(e.is_empty(), "{threshold}: {e:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod early_tests {
+    use super::{
+        early_decision, early_enabled, spool_body, EarlyAction, EarlyCfg, EarlyState, Origin,
+        SpoolExtra, CHUNK_S,
+    };
+    use crate::{match_intent, relay_intent};
+
+    fn cfg() -> EarlyCfg {
+        EarlyCfg::new(true, EarlyCfg::POLL_S, EarlyCfg::CONFIRM_S, EarlyCfg::MAX_S)
+    }
+
+    fn decide(text: &str, quiet: usize, fresh: bool) -> EarlyAction {
+        early_decision(&cfg(), 2.0, quiet, fresh, text)
+    }
+
+    fn closes_on(a: &EarlyAction) -> Option<&'static str> {
+        match a {
+            EarlyAction::Close(i) => Some(i.name),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_complete_command_followed_by_the_confirming_silence_closes() {
+        assert_eq!(closes_on(&decide("what time is it", 4, true)), Some("time"));
+        assert_eq!(closes_on(&decide("what time is it", 5, true)), Some("time"));
+        let timer = decide("set a timer for 5 minutes", 4, true);
+        assert_eq!(closes_on(&timer), Some("timer_set"));
+    }
+
+    #[test]
+    fn the_default_confirmation_is_four_tenths_of_a_second() {
+        assert_eq!(EarlyCfg::CONFIRM_S, 0.4);
+        assert_eq!(cfg().confirm_chunks(), 4);
+    }
+
+    #[test]
+    fn a_complete_command_waits_for_the_silence() {
+        for quiet in 0..4 {
+            assert_eq!(decide("what time is it", quiet, true), EarlyAction::Keep);
+        }
+    }
+
+    #[test]
+    fn a_partial_older_than_the_last_speech_is_not_closed_on() {
+        assert_eq!(decide("what time is it", 5, false), EarlyAction::Keep);
+    }
+
+    #[test]
+    fn an_incomplete_command_keeps_going() {
+        for text in [
+            "pause the",
+            "set a timer for 5",
+            "set a timer for",
+            "what is",
+            "play",
+            "remind me in 5 minutes to",
+        ] {
+            let kept = decide(text, 6, true);
+            assert!(closes_on(&kept).is_none(), "{text:?}");
+        }
+        for text in ["set a timer for 5", "set a timer for", "what is", "play"] {
+            assert_eq!(decide(text, 6, true), EarlyAction::Keep, "{text:?}");
+        }
+        assert_eq!(decide("", 6, true), EarlyAction::Keep);
+    }
+
+    #[test]
+    fn a_command_with_a_loose_end_is_not_closed_on() {
+        for text in [
+            "set a timer for 5 minutes and",
+            "pause the music and",
+            "pause the music but",
+        ] {
+            assert!(closes_on(&decide(text, 6, true)).is_none(), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_match_that_ends_in_a_free_slot_is_never_closed_on_and_stops_the_decoding() {
+        for text in [
+            "play bohemian",
+            "play bohemian rhapsody",
+            "play stand by me",
+            "play some music by queen",
+            "play yellow on spotify",
+            "remind me in 10 minutes to call",
+            "remind me in 10 minutes to call mom",
+            "remind me to call mom in 10 minutes",
+        ] {
+            let a = decide(text, 9, true);
+            assert!(closes_on(&a).is_none(), "{text:?}");
+            let is_free = match_intent(text).is_some_and(|i| i.free);
+            if is_free {
+                assert_eq!(a, EarlyAction::Stop, "{text:?}");
+            }
+        }
+        // "play the song" is play_music for the relay; the free ones are the named ones
+        assert_eq!(
+            closes_on(&decide("play the song", 9, true)),
+            Some("play_music")
+        );
+    }
+
+    #[test]
+    fn a_slipped_match_is_never_closed_on() {
+        for text in [
+            "pasue the music",
+            "stop the time",
+            "cause the music",
+            "quit",
+        ] {
+            assert!(closes_on(&decide(text, 2, true)).is_none(), "{text:?}");
+            assert!(closes_on(&decide(text, 9, true)).is_none(), "{text:?}");
+        }
+        // still alive while the silence is unconfirmed (a half-decoded word), final after it
+        assert_eq!(decide("pasue the music", 1, true), EarlyAction::Keep);
+        assert_eq!(decide("pasue the music", 9, true), EarlyAction::Stop);
+    }
+
+    #[test]
+    fn a_lone_opener_is_never_closed_on_early() {
+        for text in ["play", "stop", "cancel"] {
+            assert!(match_intent(text).is_some_and(|i| i.complete), "{text:?}");
+            assert_eq!(decide(text, 6, true), EarlyAction::Keep, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn text_that_cannot_become_a_command_stops_the_decoding() {
+        for text in [
+            "what is the weather",
+            "tell me a joke",
+            "play my discover weekly",
+        ] {
+            assert_eq!(decide(text, 0, true), EarlyAction::Stop, "{text:?}");
+            assert_eq!(decide(text, 4, true), EarlyAction::Stop, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn early_off_never_closes_and_never_decodes() {
+        let off = EarlyCfg::new(false, 0.3, 0.4, 8.0);
+        for quiet in [0, 4, 9] {
+            let a = early_decision(&off, 2.0, quiet, true, "what time is it");
+            assert_eq!(a, EarlyAction::Stop);
+        }
+        let st = EarlyState::new(0.6);
+        assert!(!st.poll_due(&off, 3.0, 0, true, true, true));
+        assert!(!st.poll_due(&off, 3.0, 5, true, true, true));
+    }
+
+    #[test]
+    fn the_cap_stops_the_polling() {
+        let c = cfg();
+        let at = |secs| early_decision(&c, secs, 4, true, "what time is it");
+        assert_eq!(closes_on(&at(7.9)), Some("time"));
+        assert_eq!(at(8.0), EarlyAction::Stop);
+        assert_eq!(at(9.5), EarlyAction::Stop);
+        let st = EarlyState::new(0.6);
+        assert!(st.poll_due(&c, 7.9, 0, true, true, false));
+        assert!(!st.poll_due(&c, 8.0, 0, true, true, false));
+        assert!(
+            !st.poll_due(&c, 8.0, 4, true, true, false),
+            "no last decode at the cap either"
+        );
+    }
+
+    #[test]
+    fn the_settings_are_made_safe() {
+        let c = EarlyCfg::new(true, 0.0, -1.0, f64::NAN);
+        assert_eq!(
+            (c.poll_s, c.confirm_s, c.max_s),
+            (CHUNK_S, CHUNK_S, EarlyCfg::MAX_S)
+        );
+        assert_eq!(c.confirm_chunks(), 1);
+        assert_eq!(cfg().confirm_chunks(), 4);
+        let wide = EarlyCfg::new(true, 0.3, 0.55, 8.0);
+        assert_eq!(wide.confirm_chunks(), 6);
+    }
+
+    #[test]
+    fn early_is_on_unless_it_is_turned_off() {
+        assert_eq!(early_enabled(None), Ok(true));
+        for v in ["1", "on", "true", "YES", " 1 "] {
+            assert_eq!(early_enabled(Some(v)), Ok(true), "{v:?}");
+        }
+        for v in ["0", "off", "false", "No", " 0\n"] {
+            assert_eq!(early_enabled(Some(v)), Ok(false), "{v:?}");
+        }
+        assert!(early_enabled(Some("2")).is_err());
+        assert!(early_enabled(Some("")).is_err());
+    }
+
+    /// A word of a scripted capture: said from `start` to `end` seconds.
+    type Word = (&'static str, f64, f64);
+
+    /// What a scripted run did: the capture length and command at the close, if it closed early,
+    /// and the capture lengths at which a partial was decoded.
+    struct Run {
+        closed: Option<(f64, &'static str)>,
+        decodes: Vec<f64>,
+    }
+
+    /// Run the early-close logic over a scripted capture, one 100 ms chunk at a time. A chunk
+    /// holds speech when a word overlaps it; a partial decode returns the words finished by the
+    /// time it covers. The capture ends on its own after the usual 0.6 s of silence, which
+    /// ends the run with no early close. `kws_hit`: the spotter fired inside the capture.
+    fn simulate(words: &[Word], cfg: &EarlyCfg, conversation: bool, kws_hit: bool) -> Run {
+        let decode = |secs: f64| {
+            let said: Vec<&str> = words
+                .iter()
+                .filter(|w| w.2 <= secs + 1e-9)
+                .map(|w| w.0)
+                .collect();
+            said.join(" ")
+        };
+        let speech_at = |secs: f64| words.iter().any(|w| w.1 < secs - 1e-9 && w.2 > secs - 0.1);
+        let mut state = EarlyState::new(0.6);
+        let mut decodes = Vec::new();
+        let mut quiet = 0;
+        let mut spoke = false;
+        for tenths in 7..=150_i64 {
+            let secs = tenths as f64 * CHUNK_S;
+            if speech_at(secs) {
+                (quiet, spoke) = (0, true);
+            } else {
+                quiet += 1;
+            }
+            if spoke && quiet >= 6 {
+                break;
+            }
+            if state.poll_due(cfg, secs, quiet, conversation, spoke, kws_hit) {
+                state.record(secs, &decode(secs), conversation);
+                decodes.push(secs);
+            }
+            if let EarlyAction::Close(i) = state.decide(cfg, secs, quiet) {
+                return Run {
+                    closed: Some((secs, i.name)),
+                    decodes,
+                };
+            }
+        }
+        Run {
+            closed: None,
+            decodes,
+        }
+    }
+
+    const TIME: [Word; 4] = [
+        ("what", 0.8, 1.0),
+        ("time", 1.1, 1.3),
+        ("is", 1.4, 1.5),
+        ("it", 1.6, 1.8),
+    ];
+
+    #[test]
+    fn a_scripted_command_closes_confirm_seconds_after_the_last_word() {
+        let run = simulate(&TIME, &cfg(), true, false);
+        let (at, name) = run.closed.expect("the capture closes");
+        assert_eq!(name, "time");
+        assert!(
+            (at - 2.2).abs() < 1e-6,
+            "closed at {at}, speech ended at 1.8"
+        );
+        assert!(
+            run.decodes.windows(2).all(|w| w[1] - w[0] >= 0.3 - 1e-6),
+            "{:?}",
+            run.decodes
+        );
+    }
+
+    #[test]
+    fn a_stale_partial_is_decoded_again_once_the_silence_has_come() {
+        let slow = EarlyCfg::new(true, 1.0, 0.4, 8.0);
+        let run = simulate(&TIME, &slow, true, false);
+        let (at, _) = run.closed.expect("the capture closes");
+        assert!((at - 2.2).abs() < 1e-6, "closed at {at}");
+        assert_eq!(
+            run.decodes.last().copied().map(|d| (d * 10.0).round()),
+            Some(22.0),
+            "{:?}",
+            run.decodes
+        );
+    }
+
+    #[test]
+    fn a_longer_confirm_closes_later() {
+        let wide = EarlyCfg::new(true, 0.3, 0.5, 8.0);
+        let run = simulate(&TIME, &wide, true, false);
+        let (at, _) = run.closed.expect("the capture closes");
+        assert!((at - 2.3).abs() < 1e-6, "closed at {at}");
+    }
+
+    /// The pause (seconds) a speaker leaves, in a script, inside a request.
+    const PAUSE: f64 = 0.3;
+
+    #[test]
+    fn speech_that_goes_on_after_a_pause_is_not_cut() {
+        // "pause the music" is a whole command; this speaker goes on after a pause longer than
+        // the old 0.2 s confirmation and shorter than the new one
+        let words = [
+            ("pause", 0.8, 1.0),
+            ("the", 1.0, 1.1),
+            ("music", 1.1, 1.4),
+            ("and", 1.4 + PAUSE, 1.6 + PAUSE),
+            ("check", 1.7 + PAUSE, 2.0 + PAUSE),
+        ];
+        let old = EarlyCfg::new(true, 0.3, 0.2, 8.0);
+        let cut = simulate(&words, &old, true, false);
+        assert_eq!(cut.closed.map(|c| c.1), Some("pause"), "0.2 s would cut");
+        let run = simulate(&words, &cfg(), true, false);
+        assert_eq!(run.closed, None);
+    }
+
+    /// `text` said at 0.3 s a word, with
+    /// [`PAUSE`] before the word at index `pause_before`.
+    fn paused(text: &'static str, pause_before: usize) -> Run {
+        let words: Vec<Word> = text
+            .split(' ')
+            .enumerate()
+            .map(|(i, w)| {
+                let start = 0.8 + i as f64 * 0.3 + if i >= pause_before { PAUSE } else { 0.0 };
+                (w, start, start + 0.3)
+            })
+            .collect();
+        simulate(&words, &cfg(), true, false)
+    }
+
+    #[test]
+    fn a_pause_inside_a_request_does_not_close_it_as_something_shorter() {
+        let cases = [
+            ("play the song yellow", 3),
+            ("play bohemian rhapsody", 2),
+            ("remind me in 10 minutes to call mom", 7),
+            ("set a timer for an hour and a half", 6),
+            ("set a timer for 5 minutes and then remind me", 6),
+        ];
+        for (text, before) in cases {
+            let run = paused(text, before);
+            assert_eq!(run.closed, None, "{text}: paused before word {before}");
+        }
+    }
+
+    #[test]
+    fn a_pause_as_long_as_the_confirmation_does_close_a_whole_command() {
+        // the price of a short confirmation: the words so far are a command in their own right
+        let words = [
+            ("set", 0.8, 1.0),
+            ("timer", 1.0, 1.2),
+            ("for", 1.2, 1.3),
+            ("an", 1.3, 1.4),
+            ("hour", 1.4, 1.7),
+        ];
+        let run = simulate(&words, &cfg(), true, false);
+        assert_eq!(run.closed.map(|c| c.1), Some("timer_set"));
+    }
+
+    #[test]
+    fn a_free_slot_is_not_closed_on_whatever_the_pause() {
+        // the pause here is longer than EARLY_CONFIRM_S (but the capture is still open)
+        let long = 0.5;
+        let named = [
+            ("play", 0.8, 1.0),
+            ("bohemian", 1.0, 1.5),
+            ("rhapsody", 1.5 + long, 2.0 + long),
+        ];
+        let remind = [
+            ("remind", 0.8, 1.0),
+            ("me", 1.0, 1.1),
+            ("to", 1.1, 1.2),
+            ("call", 1.2, 1.5),
+            ("mom", 1.5 + long, 1.8 + long),
+        ];
+        for words in [&named[..], &remind[..]] {
+            let run = simulate(words, &cfg(), true, false);
+            assert_eq!(run.closed, None, "{words:?}");
+        }
+    }
+
+    #[test]
+    fn decoding_stops_once_the_text_cannot_be_a_command() {
+        let words = [
+            ("what", 0.8, 1.0),
+            ("is", 1.0, 1.2),
+            ("the", 1.2, 1.4),
+            ("weather", 1.4, 1.9),
+            ("today", 2.0, 2.4),
+            ("please", 2.5, 3.0),
+        ];
+        let run = simulate(&words, &cfg(), true, false);
+        assert_eq!(run.closed, None);
+        let last = run.decodes.last().copied().unwrap_or(0.0);
+        assert!(
+            last < 2.4,
+            "kept decoding after the weather: {:?}",
+            run.decodes
+        );
+    }
+
+    #[test]
+    fn a_long_free_slot_utterance_is_decoded_a_few_times_not_until_the_cap() {
+        let said = [
+            "play", "the", "very", "long", "ballad", "about", "a", "sailor", "who", "lost", "his",
+            "ship", "at", "sea", "and", "found", "it",
+        ];
+        let words: Vec<Word> = said
+            .iter()
+            .enumerate()
+            .map(|(i, w)| (*w, 0.8 + i as f64 * 0.3, 1.0 + i as f64 * 0.3))
+            .collect();
+        let run = simulate(&words, &cfg(), true, false);
+        assert_eq!(run.closed, None);
+        // a poll every 0.3 s up to 8 s would be about 25 decodes; this stops with the slot
+        assert!(run.decodes.len() <= 6, "{:?}", run.decodes);
+        assert!(run.decodes.iter().all(|d| *d < 2.5), "{:?}", run.decodes);
+        let reminder: Vec<Word> = "remind me to water the plants every single evening of the week"
+            .split(' ')
+            .enumerate()
+            .map(|(i, w)| (w, 0.8 + i as f64 * 0.3, 1.0 + i as f64 * 0.3))
+            .collect();
+        let run = simulate(&reminder, &cfg(), true, false);
+        assert!(run.decodes.len() <= 6, "{:?}", run.decodes);
+        assert!(run.decodes.iter().all(|d| *d < 2.5), "{:?}", run.decodes);
+    }
+
+    #[test]
+    fn a_capture_at_the_cap_is_not_decoded() {
+        let long: Vec<Word> = (0..30)
+            .map(|i| ("what", 0.8 + i as f64 * 0.3, 1.0 + i as f64 * 0.3))
+            .collect();
+        let run = simulate(&long, &cfg(), true, false);
+        assert!(!run.decodes.is_empty());
+        assert!(run.decodes.iter().all(|d| *d < 8.0), "{:?}", run.decodes);
+    }
+
+    #[test]
+    fn early_off_decodes_nothing() {
+        let off = EarlyCfg::new(false, 0.3, 0.4, 8.0);
+        let run = simulate(&TIME, &off, true, true);
+        assert_eq!((run.closed, run.decodes.len()), (None, 0));
+    }
+
+    #[test]
+    fn a_capture_outside_a_conversation_costs_no_decode_of_its_own() {
+        // the TV: speech with no wake phrase and no spotter hit is not decoded at all
+        let run = simulate(&TIME, &cfg(), false, false);
+        assert_eq!(run.closed, None);
+        assert!(run.decodes.is_empty(), "{:?}", run.decodes);
+        let st = EarlyState::new(0.6);
+        for secs in [1.2, 2.4, 5.0] {
+            assert!(!st.poll_due(&cfg(), secs, 0, false, true, false));
+        }
+    }
+
+    #[test]
+    fn a_spotter_hit_outside_a_conversation_is_probed_once_for_a_wake_phrase() {
+        let run = simulate(&TIME, &cfg(), false, true);
+        assert_eq!(run.closed, None, "no wake phrase, no early close");
+        assert_eq!(run.decodes.len(), 1, "{:?}", run.decodes);
+        assert!(
+            run.decodes[0] >= 1.2 && run.decodes[0] < 1.31,
+            "{:?}",
+            run.decodes
+        );
+    }
+
+    #[test]
+    fn a_wake_phrase_in_the_probe_makes_it_a_conversation() {
+        let said = [
+            ("iris", 0.7, 0.9),
+            ("what", 1.0, 1.2),
+            ("time", 1.3, 1.5),
+            ("is", 1.5, 1.7),
+            ("it", 1.8, 2.0),
+        ];
+        let run = simulate(&said, &cfg(), false, true);
+        let (at, name) = run.closed.expect("the wake phrase opens the polling");
+        assert_eq!(name, "time");
+        assert!((at - 2.4).abs() < 1e-6, "closed at {at}");
+        assert!(run.decodes.len() >= 2, "{:?}", run.decodes);
+    }
+
+    #[test]
+    fn a_partial_decoded_for_barge_in_serves_the_early_close_too() {
+        // no spotter hit, no conversation: the barge-in decode at 1.3 s is recorded all the same
+        let mut st = EarlyState::new(0.6);
+        st.record(1.3, "iris what time is it", false);
+        assert!(st.poll_due(&cfg(), 1.7, 0, false, true, false));
+        let mut tv = EarlyState::new(0.6);
+        tv.record(1.3, "what time is it", false);
+        assert!(!tv.poll_due(&cfg(), 1.7, 0, false, true, false));
+    }
+
+    #[test]
+    fn the_spool_json_carries_early_and_the_intent_after_the_timing() {
+        let intent = relay_intent("set the volume to 40%", Origin::Wake).expect("an intent");
+        let extra = SpoolExtra {
+            early: true,
+            intent: Some(&intent),
+        };
+        let body = spool_body(
+            "volume 40",
+            "1.wav",
+            Origin::Wake,
+            false,
+            1000,
+            2500,
+            &extra,
+        );
+        let tail = r#","heard_ms":1000,"spooled_ms":2500,"early":true,"intent":{"name":"set_volume","args":{"n":"40"}}}"#;
+        assert!(body.ends_with(&format!("{tail}\n")), "{body}");
+        let extra = SpoolExtra {
+            early: false,
+            intent: Some(&intent),
+        };
+        let body = spool_body("volume 40", "1.wav", Origin::Wake, true, 1000, 2500, &extra);
+        assert!(body.contains(r#""bare":true,"heard_ms":1000"#), "{body}");
+        assert!(!body.contains("early"), "{body}");
+        assert!(body.ends_with("}}}\n"), "{body}");
+        let plain = spool_body(
+            "hi",
+            "1.wav",
+            Origin::Wake,
+            false,
+            1,
+            2,
+            &SpoolExtra::default(),
+        );
+        assert!(
+            !plain.contains("early") && !plain.contains("intent"),
+            "{plain}"
+        );
     }
 }

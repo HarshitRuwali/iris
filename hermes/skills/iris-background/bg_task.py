@@ -3,6 +3,9 @@
 
     bg_task.py start --title "..." --goal -        # one Hermes run, about 10 min / 60 steps
     bg_task.py start ... --model M --provider P    # the same, on that model
+    bg_task.py start ... --deliver matrix:!room[:server][:$thread]
+                                                   # also send the result to that Matrix room
+    bg_task.py deliver JOB_ID                      # send an ended job's delivery, once
     bg_task.py list                                # recent jobs, with the latest step of running ones
     bg_task.py show JOB_ID [--steps N]             # recent steps and the result of one job
     bg_task.py cancel JOB_ID                       # stop a job
@@ -23,6 +26,15 @@ the worker runs in a systemd scope, `unit` (the scope's name, for `systemctl --u
 When a job ends, the worker writes {"announce": "<one sentence>"} into the relay's spool
 directory (IRIS_DATA_DIR/voice-spool), and the relay speaks it. A record's `mentioned`
 flag is false when the job ends; the relay sets it once the model has been told.
+
+A job started with `--deliver TARGET` (only `matrix:` targets: a room, or a room and a thread)
+also has the same sentence, followed by the helper's fuller answer (capped), sent there with
+`hermes send -q -t TARGET`. The target is kept in the record as `deliver`. A failed send is
+written to JOB_ID.stderr and never keeps the announcement from being made. The send happens
+once per job: the record's `delivered` flag is set when it was tried. A worker that died
+leaves the send to a detached `bg_task.py deliver JOB_ID` (started by whichever process finds
+the job dead, never waited for); the command does nothing for a job that has no target or was
+already delivered.
 
 Environment (IRIS_BG_* keys are also read from ~/.hermes/.env, no other key is):
     IRIS_BG_DIR          job records (default ~/.hermes/background)
@@ -59,6 +71,12 @@ from pathlib import Path
 HOME = Path.home()
 ENV_PREFIX = "IRIS_BG_"
 SPOKEN_LIMIT = 280
+DELIVER_LIMIT = 3500  # characters of one message sent to a Matrix target
+DELIVER_TIMEOUT_S = 120
+# matrix:!room[:server], optionally followed by :$thread (an event id). Room versions 12 and
+# later have no :server part. Plain ASCII, no spaces or shell characters: the target goes
+# onto a command line and into a record.
+DELIVER_TARGET = re.compile(r"matrix:![\w.=+/-]+(:[\w.-]+(:\d+)?)?(:\$[\w.=+/-]+)?")
 ACTIVE = ("running",)
 RECENT_JOBS = 15  # how many jobs `list` prints
 NAME_TRIES = 1000  # how many spool names are tried before the last one is used
@@ -91,11 +109,27 @@ WORK_RULES = (
     "approaches above.\n"
 )
 
+# The approval gate of Hermes does not cover every write (file overwrites, pushes, messages
+# to people, calls to other agents), so the helper is told where to stop.
+CRITICAL_RULE = (
+    "Before any critical action stop and do not do it: deleting or overwriting data, anything "
+    "hard to undo, restarting or stopping services or hosts, infrastructure, network, firewall, "
+    "DNS or security changes, pushing, merging or deploying code, sending messages or mail to "
+    "other people, asking another agent to do any of these, spending money. End your reply "
+    "with what you found and the exact action you would take, and let the SPOKEN line say you "
+    "need a yes or no, so Iris can ask. Reading, checking and reversible local edits inside a "
+    "scratch or the job's own files are fine.\n"
+)
+
 HELPER_INSTRUCTIONS = (
     "You are a quick background helper with about {minutes} minutes and {steps} steps. Complete "
     "the job below with your tools and verify the result. Do not ask questions: if something is "
     "ambiguous, make a sensible choice and say so. If the job is too big for that budget, do the "
-    "most useful part and say clearly what remains.\n\n" + WORK_RULES + "\n"
+    "most useful part and say clearly what remains.\n\n"
+    + CRITICAL_RULE
+    + "\n"
+    + WORK_RULES
+    + "\n"
     "End your reply with a final line that starts with 'SPOKEN:' followed by one plain sentence "
     "under 30 words summarizing the outcome for a voice assistant (no markdown, links or IDs)."
 )
@@ -240,6 +274,7 @@ def _bury(job: dict) -> None:
     _save(job)
     if _claim(job["id"], "dead"):
         _announce(spoken)
+        _deliver_detached(job)
 
 
 def _jobs() -> list[dict]:
@@ -303,6 +338,81 @@ def _announce(text: str) -> None:
         tmp.replace(spool / f"{stamp}.json")
     except OSError as exc:
         print(f"announce failed: {exc}", file=sys.stderr)
+
+
+def _deliver_target(value: str) -> str:
+    """argparse type of --deliver: a matrix: target, or an error that names the form."""
+    if not DELIVER_TARGET.fullmatch(value):
+        raise argparse.ArgumentTypeError(
+            f"{value!r} is not a matrix: target (matrix:!room[:server][:$thread])"
+        )
+    return value
+
+
+def _deliver_text(spoken: str, answer: str) -> str:
+    """The message sent to a target: the spoken sentence, then the helper's answer without
+    its SPOKEN line, cut to DELIVER_LIMIT."""
+    body = re.sub(r"^\s*SPOKEN:.*$", "", answer or "", flags=re.MULTILINE).strip()
+    text = f"{spoken}\n\n{body}" if body else spoken
+    if len(text) <= DELIVER_LIMIT:
+        return text
+    return text[: DELIVER_LIMIT - 3].rstrip() + "..."
+
+
+def _deliver(job: dict) -> None:
+    """Send a job's result to its --deliver target, once: the first process to claim the job
+    sends and then records `delivered`; any later call returns at once. A failure is written
+    to the job's stderr file and nothing else: the announcement never depends on it."""
+    target = job.get("deliver")
+    if not target or job.get("delivered") or not _claim(job["id"], "deliver"):
+        return
+    text = _deliver_text(job.get("spoken", ""), job.get("answer", ""))
+    # `--` ends the options: the text may start with a dash
+    command = [_hermes(), "send", "-q", "-t", target, "--", text]
+    try:
+        done = subprocess.run(
+            command,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=DELIVER_TIMEOUT_S,
+            check=False,
+        )
+        failure = f"exit {done.returncode}: {done.stderr.strip()[-200:]}"
+        failed = done.returncode != 0
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        failure, failed = f"{type(exc).__name__}: {exc}", True
+    if failed:
+        _log_stderr(job["id"], f"deliver to {target} failed ({failure})")
+    _update(job["id"], delivered=True)  # the send was tried; it is never repeated
+
+
+def _deliver_detached(job: dict) -> None:
+    """Send the delivery from a detached `bg_task.py deliver JOB_ID`, never from the caller:
+    `hermes send` can take minutes, and the caller may be a voice turn."""
+    if not job.get("deliver") or job.get("delivered"):
+        return
+    command = [sys.executable, os.path.abspath(__file__), "deliver", job["id"]]
+    try:
+        with (_jobs_dir() / f"{job['id']}.log").open("ab") as log:
+            subprocess.Popen(
+                command,
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=log,
+                start_new_session=True,
+            )
+    except OSError as exc:
+        _log_stderr(job["id"], f"deliver could not start ({exc})")
+
+
+def _log_stderr(job_id: str, line: str) -> None:
+    """Append a line to JOB_ID.stderr; if even that fails, there is nowhere left to say so."""
+    try:
+        with (_jobs_dir() / f"{job_id}.stderr").open("a") as f:
+            f.write(line + "\n")
+    except OSError as exc:
+        print(f"{line} (and the log failed: {exc})", file=sys.stderr)
 
 
 def _sentence(answer: str) -> str:
@@ -547,7 +657,11 @@ def _run_hermes(
 
 
 def _new_job(
-    title: str, goal: str, model: str | None = None, provider: str | None = None
+    title: str,
+    goal: str,
+    model: str | None = None,
+    provider: str | None = None,
+    deliver: str | None = None,
 ) -> dict:
     running = [j for j in _jobs() if j.get("status") == "running"]
     if len(running) >= _max_running():
@@ -577,6 +691,8 @@ def _new_job(
         "model": model,
         "provider": provider,
     }
+    if deliver:
+        job["deliver"] = deliver
     _save(job)
     return job
 
@@ -643,7 +759,7 @@ def cmd_start(args) -> None:
     if goal is None:
         print("empty goal: give --goal TEXT, or --goal - with the goal on stdin")
         sys.exit(1)
-    job = _new_job(args.title, goal, args.model, args.provider)
+    job = _new_job(args.title, goal, args.model, args.provider, args.deliver)
     _launch(job["id"])
     print(
         f"started helper {job['id']}: {job['title']} (about {_minutes(job['budget_s'])} min)"
@@ -659,8 +775,9 @@ def _cancelled(job_id: str) -> bool:
 
 def _finish(job_id: str, status: str, spoken: str, **fields) -> None:
     """Record how a job ended and announce it. `mentioned` stays false until the relay sets it."""
-    _update(job_id, status=status, spoken=spoken, mentioned=False, **fields)
+    job = _update(job_id, status=status, spoken=spoken, mentioned=False, **fields)
     _announce(spoken)
+    _deliver(job)
 
 
 def _run_helper(job: dict) -> None:
@@ -713,6 +830,15 @@ def _run_helper(job: dict) -> None:
         seconds=round(out["seconds"]),
         **progress.fields,
     )
+
+
+def cmd_deliver(args) -> None:
+    """Send the delivery of an ended job (a worker that died never sent it)."""
+    job = _find(args.job_id)
+    if job.get("status") in ACTIVE:
+        print(f"{job['id']} is still running")
+        sys.exit(1)
+    _deliver(job)
 
 
 def cmd_run(args) -> None:
@@ -855,7 +981,7 @@ def build_parser() -> argparse.ArgumentParser:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     sub = parser.add_subparsers(
-        dest="cmd", required=True, metavar="{start,list,show,cancel}"
+        dest="cmd", required=True, metavar="{start,list,show,cancel,deliver}"
     )
     start = sub.add_parser("start", help="start a helper and return at once")
     start.add_argument(
@@ -874,6 +1000,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--provider",
         help=f"the helper's provider (default {DEFAULT_PROVIDER}, or IRIS_BG_PROVIDER)",
     )
+    start.add_argument(
+        "--deliver",
+        type=_deliver_target,
+        metavar="TARGET",
+        help="also send the result to this Matrix target, matrix:!room[:server][:$thread]",
+    )
     sub.add_parser("list", help="recent jobs")
     show = sub.add_parser("show", help="recent steps and the result of one job")
     show.add_argument("job_id")
@@ -882,6 +1014,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     cancel = sub.add_parser("cancel", help="stop a job")
     cancel.add_argument("job_id")
+    deliver = sub.add_parser(
+        "deliver", help="send an ended job's result to its --deliver target, once"
+    )
+    deliver.add_argument("job_id")
     run = sub.add_parser("_run")  # internal: the detached worker
     run.add_argument("job_id")
     return parser
@@ -895,6 +1031,7 @@ def main() -> None:
         "list": cmd_list,
         "show": cmd_show,
         "cancel": cmd_cancel,
+        "deliver": cmd_deliver,
     }[args.cmd](args)
 
 

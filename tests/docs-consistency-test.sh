@@ -52,6 +52,28 @@ for f in "${doc_files[@]}"; do
   done || fail=1
 done
 
+# Every --flag written after an installed Python command's name (iris-latency --since) is one
+# its argument parser defines. The names and their sources come from deploy/voice/install.sh's
+# `install -m 0755 <script>.py "$bin_dir/<name>"` lines, so a command installed later is covered.
+# The flags are read from the add_argument( calls, not the whole file: a usage text that still
+# names a removed flag must not satisfy the check.
+# shellcheck disable=SC2016  # $bin_dir is text in install.sh, not a variable here
+installed_py='s|^run install -m 0755 ([^ ]+\.py) "\$bin_dir/([a-z0-9-]+)"$|\1 \2|p'
+installed="$(sed -nE "$installed_py" deploy/voice/install.sh)"
+while read -r src name; do
+  [ -f "$src" ] || { echo "install.sh installs a missing script: $src"; fail=1; continue; }
+  parser_flags="$(grep -A3 'add_argument(' "$src" | grep -oE '"--[a-z][a-z0-9-]*"' | tr -d '"')"
+  for f in "${doc_files[@]}"; do
+    [ -f "$f" ] || continue
+    grep -oE "(^|[^a-z_/-])$name( [^\`#|]*)?" "$f" | while read -r rest; do
+      grep -oE '(^| )--[a-z][a-z0-9-]*' <<<"$rest" | while read -r flag; do
+        grep -qxF -- "$flag" <<<"$parser_flags" || { echo "UNKNOWN FLAG $flag for $name ($src, named in $f)"; exit 1; }
+      done || exit 1
+    done || fail=1
+  done
+done <<<"$installed"
+[ -n "$installed" ] || { echo "found no installed Python commands in deploy/voice/install.sh"; fail=1; }
+
 # The voice-loop doc names every environment variable the listener and the relay document
 # in their own source, and the runbook path that deploy/voice/install.sh writes. The install
 # step is checked by what `install.sh --dry-run` would run (it needs no cargo or systemctl),
@@ -141,6 +163,29 @@ for want in "| \`HOTWORDS_SCORE\` | \`$hotwords_score\` |" "| \`KWS_STEM\` | \`$
 done
 grep -qF "| \`KWS_STEM\` | \`$kws_stem\` |" services/iris-listen/src/main.rs || { echo "main.rs header does not give the KWS_STEM default $kws_stem"; fail=1; }
 grep -qF "| \`HOTWORDS_SCORE\` | \`$hotwords_score\` |" services/iris-listen/src/main.rs || { echo "main.rs header does not give the HOTWORDS_SCORE default $hotwords_score"; fail=1; }
+
+# Early close: the spool json keys, the journal events and the defaults that docs/voice-loop.md
+# and the main.rs header name are the ones lib.rs and main.rs write and read.
+main=services/iris-listen/src/main.rs
+for key in early intent; do
+  # lib.rs writes the key (spool_body, with escaped quotes in the format string)
+  grep -qF -- "\\\"$key\\\":" "$lib" || { echo "$lib does not write the \"$key\" spool key"; fail=1; }
+  grep -qF -- "\"$key\"" "$voice_doc" || { echo "MISSING from $voice_doc: the \"$key\" spool key"; fail=1; }
+  grep -qF -- "\`$key\`:" "$main" || { echo "main.rs header does not document the $key spool key"; fail=1; }
+done
+for event in 'EARLY intent=' 'EARLY unconfirmed'; do
+  grep -qF -- "$event" "$main" || { echo "main.rs does not log: $event"; fail=1; }
+  grep -qF -- "$event" "$voice_doc" || { echo "MISSING from $voice_doc: the journal event $event"; fail=1; }
+done
+for pair in POLL_S:EARLY_POLL_S CONFIRM_S:EARLY_CONFIRM_S MAX_S:EARLY_MAX_S; do
+  const="${pair%%:*}"
+  var="${pair#*:}"
+  val="$(sed -n "s/^    pub const $const: f64 = \(.*\);\$/\1/p" "$lib")"
+  [ -n "$val" ] || { echo "found no $const default in $lib"; fail=1; continue; }
+  for file in "$voice_doc" "$main"; do
+    grep -qF -- "| \`$var\` | \`$val\` |" "$file" || { echo "MISSING from $file (a default in $lib): | \`$var\` | \`$val\` |"; fail=1; }
+  done
+done
 
 # Images: one Containerfile, compose service, CI matrix entry and source folder per image.
 compose=deploy/containers/compose.yaml

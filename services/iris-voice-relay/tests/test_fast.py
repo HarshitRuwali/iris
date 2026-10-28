@@ -3,11 +3,13 @@ hermes, drop), answers plain questions ahead of Hermes, repairs the transcript i
 on, and stays out of the way when it is down.
 Run: python3 -I services/iris-voice-relay/tests/test_fast.py (from the repo root)."""
 
+import contextlib
 import http.client
 import importlib.util
 import json
 import os
 import pathlib
+import re
 import sys
 import tempfile
 import threading
@@ -988,6 +990,176 @@ def test_a_header_line_is_never_spoken_posted_or_remembered_wherever_it_stands()
     check(m.without_headers('a\n=> x\n  "=> y"\nb\n') == "a\nb", "without_headers")
 
 
+def test_a_stalling_answer_is_never_said():
+    """ "One moment." or "Let me check." from the fast tier promises an action it cannot
+    take: an answer that is only that goes to Hermes with his words, unsaid; one that goes
+    on says only the rest. An answer that merely starts like one is said in full."""
+    said = "how far away is the moon tonight"
+    for chunks in (
+        ["=> answer\n", "One moment."],
+        ["=> answer\nOne ", "mo", "ment."],
+        ["Let me check."],  # no header at all
+        ["=> answer: Sure, let me look that up."],
+        ["=> answer\nOkay, give me a sec"],  # the stream ends mid-sentence
+    ):
+        r = new_relay(FakePost(FakeStream(chunks)))
+        del LOGS[:]
+        say_to(r, said)
+        check(queued(r) == [], f"{chunks}: said {queued(r)}")
+        check(hermes_inputs() == [said], f"{chunks}: {API_CALLS}")
+        check("fast: stall dropped" in LOGS, f"{chunks}: {LOGS}")
+    r = new_relay(
+        FakePost(FakeStream(["=> answer\nLet me check. ", "It's five o'clock."]))
+    )
+    say_to(r, "what time is it in London")
+    check(queued(r) == ["It's five o'clock."], f"{queued(r)}")
+    check(hermes_inputs() == [], f"{API_CALLS}")
+    for answer in ("One moment in history changed it all.", "On it goes, the river."):
+        r = new_relay(FakePost(FakeStream([f"=> answer\n{answer}"])))
+        say_to(r, "tell me something")
+        check(" ".join(queued(r)) == answer, f"{answer}: {queued(r)}")
+    check("you cannot act" in m.FAST_PROMPT, "the prompt does not say so")
+
+
+def test_a_bent_skip_plays_the_next_track_while_music_plays():
+    """Over the music the recogniser bends "skip the song": "Ski the song.", "I'm spin the
+    song, sorry.", "I would have to skip this on." Short, with a skip-like word and a media
+    word or "this" right after it, it is the next track, but only while Soloist plays."""
+    for text in (
+        "Ski the song.",
+        "I'm spin the song, sorry.",
+        "I would have to skip this on.",
+    ):
+        check(m.skip_slip(text), text)
+    for text in (
+        "good song.",
+        "skin the chicken this way",  # "this" is three words on
+        "Show the song for me.",
+        "I would really like you to skip the whole song for me today",  # too long
+    ):
+        check(not m.skip_slip(text), text)
+    slips = (("heard", "Ski the song."), ("wake", "I'm spin the song, sorry."))
+    for origin, text, playing in [(o, t, p) for o, t in slips for p in (True, False)]:
+        r = new_relay(FakePost(FakeStream(["=> answer\nOne moment."])))
+        ran = []
+        r.local.dispatch = lambda i, req, started, ran=ran: ran.append(i.name)
+        r.local.soloist_playing = lambda playing=playing: playing
+        del LOGS[:]
+        say_to(r, text, origin=origin)
+        check((ran == ["next"]) == playing, f"{origin} {playing}: {ran} {LOGS}")
+        check(("local: a bent skip while music plays" in LOGS) == playing, f"{LOGS}")
+        quiet = hermes_inputs() == [] and queued(r) == []
+        check(quiet or not playing, f"{API_CALLS}")
+    # a repair into a command without values must keep one of his words
+    check(
+        m.grounded_repair("I would have to skip this on", "skip this song", "wake"),
+        "skip",
+    )
+    check(
+        not m.grounded_repair("I have to go now", "pause the music", "wake"), "invented"
+    )
+
+
+def test_a_repaired_music_command_runs_locally():
+    """ "Leave from a chelsea" repaired to "Play music by Chelsea" is a music command: it
+    runs on the local fast path, not on Hermes; so does a repair into the time, the date or
+    a timer. A repair to any other local command still goes to Hermes, and a local handler
+    that declines hands Hermes the repair."""
+    said = "leave from a chelsea"
+    r = new_relay(FakePost(FakeStream(["=> hermes: Play music by Chelsea\n"])))
+    ran = []
+    r.local.dispatch = lambda intent, req, started: ran.append((intent.name, req))
+    say_to(r, said)
+    check(hermes_inputs() == [], f"went to Hermes: {API_CALLS}")
+    check([name for name, _ in ran] == ["play_artist"], f"local: {ran}")
+    ((_, req),) = ran
+    check(req.text == said and req.ask.startswith("Play music by Chelsea"), f"{req}")
+    check("fast: repair is a local command (play_artist)" in LOGS, f"{LOGS}")
+    not_logged("chelsea")
+    # a repair into the time runs locally too
+    r = new_relay(FakePost(FakeStream(["=> hermes: What time is it\n"])))
+    r.local.dispatch = lambda intent, req, started: ran.append((intent.name, req))
+    del ran[:]
+    say_to(r, "what time is if")
+    check(
+        [n for n, _ in ran] == ["time"] and hermes_inputs() == [], f"{ran} {API_CALLS}"
+    )
+    # a repair into any other local command (goodbye) is Hermes's
+    r = new_relay(FakePost(FakeStream(["=> hermes: Goodbye\n"])))
+    r.local.dispatch = lambda intent, req, started: ran.append((intent.name, req))
+    del ran[:]
+    say_to(r, "good pie")
+    check(ran == [] and len(hermes_inputs()) == 1, f"{ran} {API_CALLS}")
+    # the local handler declines: Hermes gets the repair, not his raw words
+    r = new_relay(FakePost(FakeStream(["=> hermes: Play music by Chelsea\n"])))
+    r.local.dispatch = lambda intent, req, started: r.hand_to_hermes(req)
+    say_to(r, said)
+    check(
+        hermes_inputs() == [f"Play music by Chelsea (heard as: {said})"],
+        f"declined: {API_CALLS}",
+    )
+
+
+def test_a_repair_that_only_drops_words_or_is_a_grounded_local_command_stands():
+    """Past repair_ok's limit a repair still stands when it only leaves his words out
+    (only_drops), or when it is a local command without free text whose every argument
+    word he said (grounded_repair). Those then run locally like any repaired command."""
+    long_said = "uh no not that I just want to know what's the time right now"
+    check(
+        m.repair_changes(long_said, "what's the time right now") > 3,
+        "not past the limit",
+    )
+    check(m.only_drops(long_said, "what's the time right now"), "a pure drop")
+    check(not m.only_drops(long_said, "what's the date right now"), "a changed word")
+    check(not m.only_drops("time the what", "what the time"), "the order changed")
+    timer_said = "Okay, can you send a name up for five minutes?"
+    timer = "set a timer for five minutes"
+    check(not m.repair_ok(timer_said, timer), "within the limit anyway")
+    check(m.grounded_repair(timer_said, timer, "wake"), "grounded timer")
+    check(
+        not m.grounded_repair(timer_said, "set a timer for ten minutes", "wake"), "10"
+    )
+    check(
+        not m.grounded_repair(timer_said, "set a timer for five hours", "wake"), "unit"
+    )
+    check(
+        not m.grounded_repair(
+            "can you send a name up", "play Bohemian Rhapsody", "wake"
+        ),
+        "free text is never grounded",
+    )
+    check(
+        not m.grounded_repair(timer_said, "update the whole fleet", "wake"), "not local"
+    )
+    ran = []
+    for said, request, intent in (
+        (long_said, "what's the time right now", "time"),
+        (timer_said, timer, "timer_set"),
+    ):
+        r = new_relay(FakePost(FakeStream([f"=> hermes: {request}\n"])))
+        r.local.dispatch = lambda i, req, started: ran.append((i.name, i.args, req))
+        del ran[:], LOGS[:]
+        say_to(r, said)
+        check([x[0] for x in ran] == [intent], f"{said!r}: {ran} {API_CALLS}")
+        check(hermes_inputs() == [] and "fast: repair discarded" not in LOGS, f"{LOGS}")
+    check(ran[0][1].get("n") == "five" and ran[0][1].get("u") == "minutes", f"{ran}")
+    # a drop past the limit stands for a Hermes request too: Hermes gets the repair
+    said = "no no no wait that is not what I meant at all who won the match yesterday"
+    request = "who won the match yesterday"
+    check(not m.repair_ok(said, request), "within the limit anyway")
+    r = new_relay(FakePost(FakeStream([f"=> hermes: {request}\n"])))
+    del LOGS[:]
+    say_to(r, said)
+    check(hermes_inputs() == [f"{request} (heard as: {said})"], f"{API_CALLS}")
+    # an invented value is still discarded: Hermes gets his words
+    r = new_relay(FakePost(FakeStream(["=> hermes: set a timer for ten minutes\n"])))
+    r.local.dispatch = lambda i, req, started: ran.append((i.name, req))
+    del ran[:], LOGS[:]
+    say_to(r, timer_said)
+    check(ran == [] and hermes_inputs() == [timer_said], f"{ran} {API_CALLS}")
+    check("fast: repair discarded" in LOGS, f"{LOGS}")
+
+
 def test_a_repair_that_rewrites_the_request_is_discarded():
     cases = (  # (his words, the model's request, whether the repair stands)
         ("sto the songs", "stop the music", True),  # 2 words changed (a local command)
@@ -1280,6 +1452,121 @@ def test_a_header_cut_off_by_a_broken_stream_hands_over_with_his_words():
     check(any(l.startswith("fast: off for") for l in LOGS), f"{LOGS}")
 
 
+def heard_before(seconds):
+    """A spool json's heard_ms for speech that ended `seconds` ago."""
+    return int((time.time() - seconds) * 1000)
+
+
+def spoken_session(r, text, heard_ms=0):
+    """A wake session as take_job hands it over (`heard_ms`: the json's key), with the
+    fast tier's thread joined."""
+    r.on_session(
+        text,
+        pathlib.Path("/nonexistent.wav"),
+        origin="wake",
+        listened=m.Listened(heard_ms),
+    )
+    for t in r.threads:
+        t.join(5)
+
+
+def tags_of(r):
+    """The latency tags of the one run entry the request left (a Hermes run), as its
+    watcher would log them."""
+    ((rid, run),) = r.runs.items()
+    w = REAL_WATCHER(r, rid, run["session"], False, run["seq"])
+    return w.stream.timing.tags
+
+
+@contextlib.contextmanager
+def recorded_streams():
+    """Every ReplyStream the relay makes while the block runs, in a list."""
+    made = []
+    plain = m.ReplyStream
+
+    class Recorded(plain):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            made.append(self)
+
+    m.ReplyStream = Recorded
+    try:
+        yield made
+    finally:
+        m.ReplyStream = plain
+
+
+def test_the_latency_line_of_a_fast_answer_says_fast():
+    with recorded_streams() as made:
+        r = new_relay(FakePost(FakeStream(["=> answer\n", "It is Canberra."])))
+        spoken_session(r, "What's the capital of Australia?", heard_before(1.5))
+        tags = made[-1].timing.tags
+        check(list(tags) == ["path", "listen", "fast"], f"fast tags: {tags}")
+        check(tags["path"] == "fast", f"{tags}")
+        check(1.5 <= float(tags["listen"]) < 3.0, f"listen: {tags}")
+        check(0.0 <= float(tags["fast"]) < 2.0, f"fast: {tags}")
+        made[-1].timing.mark("first_audio", 0.5)
+        made[-1].timing.emit()
+        line = [l for l in LOGS if l.startswith("latency:")][-1]
+        want = (
+            r"latency: first_text=\S+ first_audio=0.50 synth=- run=\S+ "
+            r"path=fast listen=\d+\.\d\d fast=\d+\.\d\d"
+        )
+        check(re.fullmatch(want, line), f"line: {line}")
+        # a json without heard_ms (an older listener): no listen field
+        r = new_relay(FakePost(FakeStream(["=> answer\n", "It is Canberra."])))
+        spoken_session(r, "What's the capital of Australia?")
+        check(list(made[-1].timing.tags) == ["path", "fast"], f"{made[-1].timing.tags}")
+        # an answer with no header is the fast tier's too
+        r = new_relay(FakePost(FakeStream(["no header, no route\n"])))
+        spoken_session(r, "who won the match", heard_before(2.0))
+        check(made[-1].timing.tags["path"] == "fast", f"{made[-1].timing.tags}")
+
+
+def test_a_request_the_fast_tier_sent_on_logs_where_it_went():
+    for chunks, path in (
+        (["=> lookup: Who won the match?\n"], "lookup"),
+        (["=> hermes: Check the alerts\n"], "hermes"),
+        (["ESCALATE"], "hermes"),
+    ):
+        r = new_relay(FakePost(FakeStream(chunks)))
+        spoken_session(r, "who won the match", heard_before(2.0))
+        tags = tags_of(r)
+        check(list(tags) == ["path", "listen", "fast"], f"{chunks}: {tags}")
+        check(tags["path"] == path, f"{chunks}: {tags}")
+        check(2.0 <= float(tags["listen"]) < 4.0, f"{chunks}: {tags}")
+    # the tier failed before it decided: Hermes ran, and the fast time is what it cost
+    r = new_relay(FakePost(error=OSError("down")))
+    spoken_session(r, "who won the match", heard_before(1.0))
+    tags = tags_of(r)
+    check(tags["path"] == "hermes" and "fast" in tags, f"failed tier: {tags}")
+
+
+def test_with_the_fast_tier_off_the_line_has_no_fast_field():
+    os.environ["IRIS_FAST"] = "0"
+    try:
+        r = new_relay(FakePost(FakeStream(["never"])))
+        spoken_session(r, "who won the match", heard_before(1.0))
+        tags = tags_of(r)
+        check(list(tags) == ["path", "listen"] and tags["path"] == "hermes", f"{tags}")
+        r = new_relay(FakePost(FakeStream(["never"])))
+        spoken_session(r, "who won the match")
+        check(tags_of(r) == {"path": "hermes"}, "off, no heard_ms")
+    finally:
+        os.environ.pop("IRIS_FAST")
+
+
+def test_heard_ms_is_read_from_the_json_defensively():
+    ok = 1_790_000_000_123
+    check(m.heard_ms_of(ok) == ok and m.heard_ms_of(float(ok)) == ok, "a number")
+    for bad in (None, "1790000000123", True, False, -5, 0, [], {}):
+        check(m.heard_ms_of(bad) == 0, f"{bad!r} -> {m.heard_ms_of(bad)}")
+    # the tags: a heard_ms in the future (clock skew) never gives a negative listen
+    req = m.Utterance("x", at=time.time(), heard_ms=heard_before(-30))
+    check(m.latency_tags(req)["listen"] == "0.00", f"{m.latency_tags(req)}")
+    check(m.latency_tags(m.Utterance("x")) == {"path": "hermes"}, "defaults")
+
+
 def test_sse_lines():
     line = lambda c: (
         f"data: {json.dumps({'choices': [{'delta': {'content': c}}]})}".encode()
@@ -1314,6 +1601,10 @@ test_the_keepalive_loop_pings_when_due_and_sleeps_until_it_could_be_again()
 test_the_keepalive_loop_starts_only_when_the_setting_is_positive()
 test_an_escalated_request_that_hermes_ignores_is_answered_once_if_she_spoke()
 test_sse_lines()
+test_the_latency_line_of_a_fast_answer_says_fast()
+test_a_request_the_fast_tier_sent_on_logs_where_it_went()
+test_with_the_fast_tier_off_the_line_has_no_fast_field()
+test_heard_ms_is_read_from_the_json_defensively()
 test_an_answer_header_is_never_spoken_posted_or_remembered()
 test_a_reply_with_no_header_keeps_the_old_behaviour()
 test_a_lookup_runs_on_the_lookup_model_with_the_repaired_request()
@@ -1322,6 +1613,10 @@ test_a_drop_says_nothing_and_deletes_only_the_recording()
 test_a_drop_is_refused_unless_it_hits_a_long_follow_up_without_her_name()
 test_a_header_is_read_whatever_the_route_flag_says()
 test_a_header_line_is_never_spoken_posted_or_remembered_wherever_it_stands()
+test_a_stalling_answer_is_never_said()
+test_a_bent_skip_plays_the_next_track_while_music_plays()
+test_a_repaired_music_command_runs_locally()
+test_a_repair_that_only_drops_words_or_is_a_grounded_local_command_stands()
 test_a_repair_that_rewrites_the_request_is_discarded()
 test_the_route_flag_only_selects_the_prompt()
 test_a_lookup_start_that_fails_is_retried_on_the_default_model()

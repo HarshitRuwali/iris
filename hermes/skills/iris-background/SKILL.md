@@ -1,20 +1,20 @@
 ---
 name: iris-background
-description: Use when the user asks for something to run in the background, or for any job that would take more than about a minute or several tool calls (installs, deployments, downloads, benchmarks, long research). A helper does the work in its own detached run, so the voice turn ends at once, and the result is announced aloud when the helper finishes.
+description: Use when the user asks for something to run in the background, to look into, investigate, check why or find a fix for something, or for any job that would take more than about a minute or several tool calls (installs, deployments, downloads, benchmarks, long research). A helper does the work in its own detached run, so the turn ends at once, and the result is announced aloud, and posted to Matrix, when the helper finishes.
 ---
 
 # Background helpers
 
 A voice turn must end quickly: the user cannot talk to Iris while a turn is running.
-`delegate_task` keeps the turn open until its subagent finishes, so use it only for a
-short subtask whose result the current answer needs. Anything longer goes to a helper.
+`delegate_task` holds the turn open until its subagent finishes: use it only for a short
+subtask whose result the current answer needs. Anything longer goes to a helper.
 
 A helper is one Hermes run, on Haiku (`claude-haiku-5-5`) unless you ask for another model.
 It has about 10 minutes and 60 steps, works without asking questions, and ends done, or
 stopped with how far it got. Run the script below with the `terminal` tool.
 
 ```bash
-python3 ~/.hermes/skills/iris-background/bg_task.py start --title "the TTS deployment" [--model MODEL] [--provider PROVIDER] --goal - <<'EOF'
+python3 ~/.hermes/skills/iris-background/bg_task.py start --title "the TTS deployment" [--model MODEL] [--provider PROVIDER] [--deliver TARGET] --goal - <<'EOF'
 ...the goal, any characters...
 EOF
 python3 ~/.hermes/skills/iris-background/bg_task.py list
@@ -29,19 +29,27 @@ python3 ~/.hermes/skills/iris-background/bg_task.py cancel JOB_ID
    like "that task" first.
 2. Give the goal on stdin with the quoted heredoc shown above (`--goal -`, `<<'EOF'`). The
    shell then leaves its text alone, so it may hold backticks, `$(...)`, `$VARS`, quotes
-   and newlines. Only a line that is just `EOF` ends it. Never put a goal in double quotes
-   after `--goal`: the shell would run the backticks and substitute the `$` before the
-   script sees it.
+   and newlines; only a line that is just `EOF` ends it. Never put a goal in double quotes
+   after `--goal`: the shell would expand it before the script sees it.
 3. `--title` is a few words that will be spoken: "the TTS deployment". It goes on the
    command line, so it must contain no backticks, dollar signs or quotes.
 4. Pick the model. The default, `claude-haiku-5-5`, is right for waiting on a T3 thread, a
    lookup, a check or a report. Add `--model claude-sonnet-5-5 --provider anthropic` when
    the goal is multi-step tool work that needs judgment: a deployment, an install, editing
    files, debugging, anything where a wrong step costs more than the model does.
-5. Run `start` once. It returns at once with a job id. Do not wait for it, poll it, or
-   start it twice for the same request.
-6. Reply in one sentence that it is handed over and you will say when it is done, for
-   example: "I've handed the TTS deployment to a helper; I'll tell you when it's done."
+5. Run `start` once, in the same turn. It returns at once with a job id. Never wait, poll,
+   start it twice or ask a clarifying question first: pick the most likely meaning and tell
+   the helper to say which one it chose.
+6. Reply with one plain sentence, with no "if", "but", "not sure" or question: "Looking
+   into it; I'll tell you when it's done, and the summary goes to the voice notes room."
+   (in a Matrix thread, "... and the result will be posted in this thread."). Then end the
+   turn. A voice job's room post is the announced sentence; its full answer is in `show`.
+7. `--deliver matrix:!room[:server][:$thread]` also posts the sentence and the helper's
+   fuller answer (capped) to that Matrix room or thread. The `a2a-handoff` plugin adds it in
+   Matrix sessions that run `start` through the `terminal` tool; never add it by voice.
+8. A helper stops before a critical action (deleting or overwriting data, pushes, restarts,
+   infrastructure or security changes, messages to people, spending) and ends with the exact
+   action it would take. Relay that and ask yes or no; nothing is applied before a yes.
 
 ## While it runs
 
@@ -55,7 +63,9 @@ unprompted: outcomes are announced aloud when they happen.
 
 ## Ending and stopping
 
-- A **done** helper's result is announced aloud, and its full answer is in `show`.
+- A **done** helper's result is announced aloud, and sent to its `--deliver` target if it
+  has one, once; the full answer is in `show`. A dead worker's delivery is started by
+  `bg_task.py deliver JOB_ID`, which the scripts run themselves.
 - A **stopped** helper ran out of steps or time. That is announced too, with the reason;
   its partial result is in `show`. Offer to continue: start a new helper whose goal says
   what is already done and what remains.

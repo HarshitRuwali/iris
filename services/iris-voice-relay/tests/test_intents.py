@@ -105,6 +105,12 @@ POSITIVE = {
         "volume 100",
         "volume 0",
     ],
+    "play_artist": [
+        "Play some music by Queen",
+        "Play something by Coldplay",
+        "Play songs by Queen",
+        "play some songs from Portugal the Man on Spotify",
+    ],
     "play_named": [
         "Play Bohemian Rhapsody.",
         "Iris, play Blinding Lights by The Weeknd.",
@@ -144,12 +150,11 @@ POSITIVE = {
 NEGATIVE = [
     "Pause the music and check the alerts.",
     "pause the music and check alerts",
-    "Play some music by Queen",
     "Play some songs from my workout playlist",
     "Play my discover weekly",
     "Play the chill playlist",
-    "Play something by Coldplay",
-    "Play songs by Queen",
+    "Play songs from the chill playlist",
+    "Play music from the Coldplay album",
     "Play it again",
     "set a timer",
     "How long is the movie?",
@@ -310,7 +315,7 @@ class FakeSearch:
 
     def __call__(self, cmd, **kwargs):
         if cmd[1:2] == ["-I"] and cmd[2].endswith("iris_spotify_search.py"):
-            self.searches.append((cmd[3], kwargs.get("timeout")))
+            self.searches.append((" ".join(cmd[3:]), kwargs.get("timeout")))
             out, code = self.answer
             return subprocess.CompletedProcess(
                 cmd, code, out, "no login" if code else ""
@@ -598,14 +603,16 @@ def test_soloist_volume_steps():
 
 
 def test_soloist_play_declines_when_nothing_loaded():
+    """Nothing loaded on the active Soloist: no bare resume; the daylist starts instead."""
     fake = FakeSoloist(now="")
     r = new_relay(fake)
     say_to(r, "play some music")
-    check(r.started == [("play some music", False)], f"{r.started}")
-    check(r.voice._q == [] and r.history == [], "declined request answered locally")
+    check(r.started == [], f"went to Hermes: {r.started}")
+    check(r.history[-1][2] == "Playing your daylist.", f"{r.history}")
     check(
-        [SOLOIST, "ctl", "play"] not in fake.cmds,
-        f"play ran with nothing loaded: {fake.cmds}",
+        [SOLOIST, "ctl", "play"] not in fake.cmds
+        and [SOLOIST, "ctl", "play", m.DAYLIST_URI] in fake.cmds,
+        f"a bare play ran, or no daylist: {fake.cmds}",
     )
     fake = FakeSoloist()
     r = new_relay(fake)
@@ -613,6 +620,85 @@ def test_soloist_play_declines_when_nothing_loaded():
     check(r.started == [] and queued(r) == [], f"{r.started} {queued(r)}")
     check(r.history[-1][2] == "Playing.", f"{r.history}")
     check([SOLOIST, "ctl", "play"] in fake.cmds, f"{fake.cmds}")
+
+
+def test_soloist_takes_over_when_another_device_is_active():
+    """Soloist has a track loaded but is not the active device: "play songs" makes it the
+    active device and resumes the track, in that order, and is answered locally."""
+    for words in ("play some songs", "resume"):
+        fake = FakeSoloist(active="no")
+        r = new_relay(fake)
+        say_to(r, words)
+        check(r.started == [] and queued(r) == [], f"{words}: {r.started} {queued(r)}")
+        check(r.history[-1][2] == "Playing.", f"{words}: {r.history}")
+        played = [
+            c[2:] for c in fake.soloist_cmds() if c[2] in ("activate", "volume", "play")
+        ]
+        check(
+            played == [["activate"], ["volume", "50"], ["play"]],
+            f"{words}: activate, keep the volume, then play: {fake.cmds}",
+        )
+    # nothing loaded and not active: the daylist starts on Soloist, nothing to Hermes
+    fake = FakeSoloist(active="no", now="")
+    r = new_relay(fake)
+    say_to(r, "play some songs")
+    check(r.started == [] and queued(r) == [], f"daylist: {r.started} {queued(r)}")
+    check(r.history[-1][2] == "Playing your daylist.", f"{r.history}")
+    started = [c[2:] for c in fake.soloist_cmds() if c[2] in ("activate", "play")]
+    check(
+        started == [["activate"], ["play", m.DAYLIST_URI]],
+        f"activate, then the daylist: {fake.cmds}",
+    )
+    # the setting empty: Hermes, and Soloist is left alone
+    saved = {"IRIS_DAYLIST_URI": os.environ.get("IRIS_DAYLIST_URI")}
+    os.environ["IRIS_DAYLIST_URI"] = ""
+    try:
+        fake = FakeSoloist(active="no", now="")
+        r = new_relay(fake)
+        say_to(r, "play some songs")
+    finally:
+        restore_env(saved)
+    check(r.started == [("play some songs", False)], f"daylist off: {r.started}")
+    check(
+        not any(c[2] in ("activate", "play") for c in fake.soloist_cmds()),
+        f"Soloist driven with the daylist off: {fake.cmds}",
+    )
+    # daemon missing: Hermes, no crash
+    r = new_relay(FakeSoloist(missing=True))
+    say_to(r, "play some songs")
+    check(r.started == [("play some songs", False)], f"missing: {r.started}")
+
+
+ARTIST_LINE = '{"uri": "spotify:artist:4kI8Ie27vjvonwaB2ePh8T", "name": "Portugal. The Man", "artist": "Portugal. The Man"}'
+
+
+def test_play_artist_plays_the_artist_on_soloist():
+    """ "Play songs by <name>" searches for an artist (--artist) and plays its URI on
+    Soloist, taking over when another device is active; Hermes's job when nothing matched."""
+    saved = {"HERMES_PYTHON": os.environ.get("HERMES_PYTHON")}
+    os.environ["HERMES_PYTHON"] = sys.executable
+    try:
+        for active in ("yes", "no"):
+            fake = FakeSearch(FakeSoloist(active=active), (ARTIST_LINE, 0))
+            r = new_relay(fake)
+            say_to(r, "Iris, play some songs by Portugal the Man.")
+            check(r.started == [], f"{active}: went to Hermes: {r.started}")
+            check(
+                fake.searches == [("--artist portugal the man", m.SEARCH_CMD_S)],
+                f"{active}: {fake.searches}",
+            )
+            want = [SOLOIST, "ctl", "play", "spotify:artist:4kI8Ie27vjvonwaB2ePh8T"]
+            check(want in fake.cmds, f"{active}: artist not played: {fake.cmds}")
+            took_over = [SOLOIST, "ctl", "activate"] in fake.cmds
+            check(took_over == (active == "no"), f"{active}: activate: {fake.cmds}")
+            check(r.history[-1][2] == "Playing Portugal. The Man.", f"{r.history}")
+            check(queued(r) == [], f"a working play was spoken: {queued(r)}")
+        fake = FakeSearch(FakeSoloist(), ("{}", 0))
+        r = new_relay(fake)
+        say_to(r, "play songs by nobody at all")
+        check(r.started == [("play songs by nobody at all", False)], f"{r.started}")
+    finally:
+        restore_env(saved)
 
 
 def restore_env(saved):
@@ -642,11 +728,21 @@ def test_play_named_finds_the_track_and_plays_it_on_soloist():
         check(want in fake.cmds, f"not played by URI: {fake.cmds}")
         check(queued(r) == [], f"a working play was spoken: {queued(r)}")
         check(r.history[-1][2] == "Playing Love Story by Taylor Swift.", f"{r.history}")
-        # Nothing found, a failed search, Soloist not active, no Hermes Python: Hermes's job.
+        # Soloist not the active device: it takes over, keeps its volume, plays the track.
+        fake = FakeSearch(FakeSoloist(active="no"))
+        r = new_relay(fake)
+        say_to(r, "play Love Story")
+        check(r.started == [], f"inactive Soloist went to Hermes: {r.started}")
+        steps = [c[2:] for c in fake.cmds if c[0] == SOLOIST and c[2] != "status"][1:]
+        check(
+            steps == [["activate"], ["volume", "50"], want[2:]],
+            f"take over, then play the URI: {fake.cmds}",
+        )
+        # Nothing found, a failed search, Soloist down, no Hermes Python: Hermes's job.
         cases = [
             (FakeSearch(FakeSoloist(), ("{}", 0)), sys.executable, 1),
             (FakeSearch(FakeSoloist(), ("", 1)), sys.executable, 1),
-            (FakeSearch(FakeSoloist(active="no")), sys.executable, 0),
+            (FakeSearch(FakeSoloist(missing=True)), sys.executable, 1),
             (FakeSearch(FakeSoloist()), "/nonexistent/python", 0),
         ]
         for fake, python, searches in cases:
@@ -1172,6 +1268,8 @@ test_soloist_binary_from_env()
 test_soloist_now_playing()
 test_soloist_volume_steps()
 test_soloist_play_declines_when_nothing_loaded()
+test_soloist_takes_over_when_another_device_is_active()
+test_play_artist_plays_the_artist_on_soloist()
 test_play_named_finds_the_track_and_plays_it_on_soloist()
 test_timers_and_reminders()
 test_hermes_python_from_facts()
