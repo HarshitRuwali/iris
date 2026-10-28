@@ -37,16 +37,16 @@
 //! | `WAKE_TEXT` | unset | Wake on the transcript. An utterance without a wake phrase is dropped, unless it is a follow-up (inside an open window, or the next phrase of a wake or follow session still open) or a lone media command (`heard`, below). Implies `LISTEN_ALL`. Unset, nothing is spooled (debug): with `LISTEN_ALL` it logs transcripts as `SPEECH`, without it only `KWS` hits. |
 //! | `LISTEN_ALL` | unset | Debug: also transcribe any loud sound, no wake word needed. |
 //! | `LEVELS` | unset | Print a per-second sound level line when it is above the noise floor. |
-//! | `LISTEN_DEBUG` | unset | Print partial barge-in transcripts and spotter timestamps. |
+//! | `LISTEN_DEBUG` | unset | Print partial transcripts (barge-in and the early close) and spotter timestamps. |
 //! | `WAKE_DEBUG` | unset | Also print the transcript of utterances without a wake phrase. |
 //! | `EMPTY_DIR` | unset | Debug: keep utterances that transcribed to nothing in this directory. |
 //! | `SAVE_DIR` | unset | Keep audio and transcript of every utterance that woke Iris and of the follow-ups in his own wake or follow conversation (the command after a bare wake, the rest of a long request), for training a wake-word model. Speech heard only in the relay's answer window, lone media commands (`heard`) and everything dropped are never saved. |
-//! | `SPOOL_DIR` | unset | Write each finished session here as `<ms>.wav` then `<ms>.json` (`text`, `audio`, `origin`: `wake`, `follow`, `armed` or `heard`, and `bare`: `true` only for a session opened by a bare name wake ("Iris" alone, not a sound-alike) whose acknowledgement clip played and whose command came after it; the key is absent otherwise; then `heard_ms` and `spooled_ms`, unix milliseconds when his speech ended and when the file was written); also holds the `.arm`, `.follow`, `.speaking`, `.barge` and `.mic-silent` control files. |
+//! | `SPOOL_DIR` | unset | Write each finished session here as `<ms>.wav` then `<ms>.json` (`text`, `audio`, `origin`: `wake`, `follow`, `armed` or `heard`, and `bare`: `true` only for a session opened by a bare name wake ("Iris" alone, not a sound-alike) whose acknowledgement clip played and whose command came after it; the key is absent otherwise; then `heard_ms` and `spooled_ms`, unix milliseconds when his speech ended and when the file was written; then `early`: `true` only for a session spooled at once after an early close (`EARLY`), and `intent`: `{"name": ..., "args": {...}}` when the relay's own matcher would run the text locally for this session's origin (its intent and argument names; an exact match only, and with a bare "play" only for `wake`, with only the music and volume commands that carry a media word for `armed` and `heard`), early or not; with `EARLY=0` neither key is written, the json is the old one); also holds the `.arm`, `.follow`, `.speaking`, `.barge` and `.mic-silent` control files. |
 //! | `ACK_WAV` | unset | A short clip, or a directory of clips, played after a bare wake phrase. Needs `ACK_SINK` too. |
 //! | `ACK_SINK` | unset | PipeWire sink the acknowledgement clip is played on. |
 //! | `ACK_DEAF_S` | `0.4` | Seconds the mic ignores sound after the acknowledgement clip ends. |
 //! | `ARM_S` | `15.0` | Answer window in seconds after the relay touches `.arm`, in which speech needs no wake word. A short media command in it is still spooled alone as `heard`. If his own wake or follow window is already open, `.arm` only lengthens it (to this many seconds from the touch, if later) and it stays a follow window, so his follow-up keeps its `follow` origin. |
-//! | `DISPATCH_S` | `1.0` | Seconds after the end of a session's last utterance at which it is written to the spool, never while he is still talking. Until then, speech without a wake phrase joins a wake or follow session even after its window has ended (see `SESSION_MAX_S`). |
+//! | `DISPATCH_S` | `1.0` | Seconds after the end of a session's last utterance at which it is written to the spool (an early close skips it, see `EARLY`), never while he is still talking. Until then, speech without a wake phrase joins a wake or follow session even after its window has ended (see `SESSION_MAX_S`). |
 //! | `FOLLOW_S` | `8.0` | Seconds after a wake phrase (bare or with a command), or after a reply the relay has finished speaking (its `.follow`), in which speech needs no wake word; speech in that window after a dispatch starts a new session. Only a wake phrase, `.follow` or `.arm` opens or extends the window; a follow-up does not, so background speech cannot keep it open. `.follow` never touches an open answer window. Nothing is a follow-up before the first wake, follow or arm. |
 //! | `SESSION_MAX_S` | `30.0` | Most seconds of audio a wake or follow session may hold and still take more speech without a wake phrase after its window has ended, so the end of a long request is not cut off while the session waits for `DISPATCH_S`. A session that holds this much stops joining (further speech is routed as if no session were open) and is written out as usual; a session opened only by the answer window never joins this way. `0` turns it off. |
 //! | `HEARD_MAX_WORDS` | `6` | Most words in a lone media command that needs no wake word (see `heard` below). |
@@ -54,6 +54,10 @@
 //! | `VAD_MODEL` | unset | Path to `silero_vad.onnx`. When set, the Silero VAD decides whether he is still speaking; otherwise a dB threshold above the noise floor does. |
 //! | `END_SILENCE_S` | `0.6` with `VAD_MODEL`, else `0.8` | Seconds without speech that end an utterance. |
 //! | `MAX_UTTERANCE_S` | `20.0` | Longest single utterance in seconds. |
+//! | `EARLY` | `1` | Early close; needs `WAKE_TEXT`. `0`, `off`, `false` or `no` turn it off (nothing is decoded early, behaviour as without it), `1`, `on`, `true` or `yes` leave it on, any other value stops the listener at start. While a capture belongs to a wake or follow conversation (a wake or follow session is open or a follow window covers its start), or its partial carries a wake phrase, the capture so far is decoded every `EARLY_POLL_S` of audio, as long as the command text could still grow into one of the listener's small commands (time, date, music transport and volume, play by name or artist, timers, thanks, goodbye, stop talking) and the capture is under `EARLY_MAX_S`. A capture outside a conversation costs no decode of its own: one that carries a keyword-spotter hit is decoded once at 1.2 s for a wake phrase, and the barge-in partial serves too. When a partial is a finished command (exact, every slot filled, no trailing "and", "then", "also", "but", "or", "the", "a", "an", "my" or "some") and `EARLY_CONFIRM_S` of silence follows, the capture closes at once and the session is spooled at once, skipping `DISPATCH_S`, with `"early": true` and `"intent"` in the json. Never closed on early: a lone "play", "stop" or "cancel", a slipped match (a command word one edit off), and any command that fills a free-text slot (`play <name>`, `play songs by <artist>`, the reminder of "remind me ... to <what>"), which the normal end of the utterance handles; decoding stops once the text enters such a slot. |
+//! | `EARLY_POLL_S` | `0.3` | Seconds of audio between two partial decodes of an open capture. The same decode serves barge-in, so a capture is never decoded twice in one chunk. |
+//! | `EARLY_CONFIRM_S` | `0.4` | Seconds without speech (the VAD or level, at least one 100 ms chunk) that confirm a complete command is finished. A pause inside a request shorter than this does not cut it ("set a timer for an hour ... and a half"); one longer than this does, when the words so far are a whole command. |
+//! | `EARLY_MAX_S` | `8.0` | A capture this long or longer is no longer decoded for the early close. |
 //! | `MIC_SILENT_S` | `10.0` | Seconds of digital silence (every sample exactly zero, what a muted or dead microphone delivers) after which the listener logs `MIC SILENT`, runs `MIC_UNMUTE_CMD` and writes `.mic-silent` in `SPOOL_DIR`. `0` turns the watchdog off. |
 //! | `MIC_UNMUTE_CMD` | unset | Opt-in: a command run with `sh -c` (no stdin, output discarded, killed after 5 s) when the microphone goes silent, to unmute it, for example `wpctl set-mute @DEFAULT_AUDIO_SOURCE@ 0`. Unset or empty, the default and what the unit sets, the listener only detects and reports: a mute may be deliberate (he mutes the EMEET with its button during calls), so nothing unmutes it unasked. `.mic-silent` says `unmuted` if the command exited 0, else `silent`. The relay only posts a notice about it to the room and never speaks it. |
 //! | `KWS_THRESHOLD` | `0.25` (sherpa-onnx) | Keyword spotter trigger threshold for a keywords line without its own `#threshold`. |
@@ -76,7 +80,11 @@
 //! played opened the session and the command came after it, then ` silence_s=` (`END_SILENCE_S`),
 //! ` decode_s=` (the last utterance's Parakeet decode) and ` wait_s=` (the end of his speech to the
 //! spool write, so silence, decode and the `DISPATCH_S` pause), or `SESSION empty (wake only)` for a bare wake or an answer window
-//! nobody spoke in), `ARMED`
+//! nobody spoke in; ` early=yes` follows `origin` (and `bare=yes`) for an early close, and then ` silence_s=` is the
+//! `EARLY_CONFIRM_S` silence that closed it), `EARLY` (`EARLY intent=<name> after_s=<capture seconds>`: a finished
+//! command was followed by `EARLY_CONFIRM_S` of silence and the capture was closed; no transcript. `EARLY unconfirmed
+//! (...)`: the final transcript was not a finished command after all, so the session waits for `DISPATCH_S` as usual,
+//! and its `SESSION` line still gives the `EARLY_CONFIRM_S` the capture waited as ` silence_s=`), `ARMED`
 //! (the relay touched `.arm`; `ARMED (answer without wake word)` when that opened the answer
 //! window, `ARMED (follow window kept ...)` when his own wake or follow window was open and
 //! only got longer), `FOLLOW` (the relay touched `.follow`: a reply was spoken, his follow
@@ -100,6 +108,18 @@
 //! wake or follow window, or while a wake or follow session is open, the same words are an
 //! ordinary follow-up.
 //!
+//! Early close (`EARLY`): a small command in a wake or follow conversation ("what time is it",
+//! "pause the music", "set a timer for 5 minutes") does not wait for `END_SILENCE_S` and
+//! `DISPATCH_S`. The grammar lives in `intents.rs` (the relay's intent and argument names and
+//! guards; a command word of five letters or more may be one edit off, which keeps a partial
+//! alive but is never closed on nor written as `intent`); `lib.rs` holds the decision
+//! (`early_decision`, `EarlyState`). The partial decode is shared with barge-in. The capture
+//! closes on a finished command (not one that ends in or has entered a free-text slot) plus
+//! `EARLY_CONFIRM_S` of silence, the whole capture is decoded as usual, and if that final text
+//! is such a command too the session is spooled at once; if not, it waits for `DISPATCH_S` like
+//! any other. Speech after the close starts a new utterance. `intent` in the json follows the
+//! relay's `match`, `allowed` and `heard_command`, origin by origin (`relay_intent`).
+//!
 //! Control files in `SPOOL_DIR`: the relay creates `.arm` to open the answer window and
 //! `.follow` when a reply has been spoken to the end, to open his follow window (this program
 //! deletes both), keeps `.speaking` while Iris talks, and this program creates
@@ -112,10 +132,11 @@
 
 use anyhow::{anyhow, bail, Result};
 use iris_listen::{
-    bare_wake_counts, barge_words, db, heard_at_ms, hotwords_score, now_ms, pick_ack,
-    plan_hotwords, quiet_chunks, route_utterance_kws, session_due, session_origin, skip_decode,
-    spool_body, wav_bytes, Decision, Endpoint, Hotwords, KwsGate, KwsHits, KwsMode, NoiseFloor,
-    OpenSession, Origin, Route, RouteLimits, SilenceEvent, SilenceWatch, WakeStrength, Window,
+    bare_wake_counts, barge_words, db, early_enabled, heard_at_ms, hotwords_score, now_ms,
+    pick_ack, plan_hotwords, quiet_chunks, relay_intent, route_utterance_kws, session_due,
+    session_origin, skip_decode, spool_body, wav_bytes, Decision, EarlyAction, EarlyCfg,
+    EarlyState, Endpoint, Hotwords, Intent, KwsGate, KwsHits, KwsMode, NoiseFloor, OpenSession,
+    Origin, Route, RouteLimits, SilenceEvent, SilenceWatch, SpoolExtra, WakeStrength, Window,
     CHUNK_S, HOTWORDS_PATHS, KWS_STEM, KWS_TAIL_S, SR,
 };
 use sherpa_onnx::{
@@ -170,6 +191,8 @@ struct Config {
     max_s: f32,
     /// What the keyword spotter does with a weak wake (`KWS_MODE`).
     kws_mode: KwsMode,
+    /// Early close: `EARLY` (needs `WAKE_TEXT`), `EARLY_POLL_S`, `EARLY_CONFIRM_S`, `EARLY_MAX_S`.
+    early: EarlyCfg,
 }
 
 /// The commands and audio of the session that is open: opened by a wake phrase, by speech
@@ -195,6 +218,12 @@ struct Session {
     heard_ms: u64,
     /// Parakeet decode seconds of the last command.
     decode_s: f64,
+    /// Commands and bare-wake audio pushed so far, to tell whether an utterance joined it.
+    pushes: u32,
+    /// Spooled at once after an early close (`"early": true`).
+    early: bool,
+    /// The silence that closed the last capture, when it was not `END_SILENCE_S` (an early close).
+    silence_s: Option<f64>,
 }
 
 impl Session {
@@ -214,6 +243,33 @@ impl Session {
         self.texts.push(text);
         self.audio.extend_from_slice(audio);
         self.last_end = now;
+        self.pushes += 1;
+        self.silence_s = None;
+    }
+
+    /// The text of the whole session, as it is spooled.
+    fn text(&self) -> String {
+        self.texts.join(" ")
+    }
+
+    /// The session's origin, as spooled.
+    fn origin(&self) -> Origin {
+        session_origin(self.woke, self.opened_in_follow)
+    }
+
+    /// The command the whole text is, when the relay would run it for this origin and it is
+    /// one an early close may be spooled on ([`Intent::closable`]).
+    fn closable_intent(&self) -> Option<Intent> {
+        relay_intent(&self.text(), self.origin()).filter(Intent::closable)
+    }
+
+    /// After an early close of `silence_s`: remember the silence that closed the capture and,
+    /// when the final text is a command that may be spooled at once, mark the session early.
+    /// False leaves it to the usual `DISPATCH_S`.
+    fn confirm_early(&mut self, silence_s: f64) -> bool {
+        self.silence_s = Some(silence_s);
+        self.early = self.closable_intent().is_some();
+        self.early
     }
 
     /// Record when the command just pushed was heard (unix ms) and how long it took to decode.
@@ -288,6 +344,7 @@ fn load_config() -> Result<Config> {
     }
     let vad_model = std::env::var("VAD_MODEL").ok();
     let end_silence = env_num("END_SILENCE_S", if vad_model.is_some() { 0.6 } else { 0.8 });
+    let early_on = early_enabled(std::env::var("EARLY").ok().as_deref()).map_err(|e| anyhow!(e))?;
     Ok(Config {
         wake_text,
         all: wake_text || std::env::var("LISTEN_ALL").is_ok(),
@@ -321,6 +378,12 @@ fn load_config() -> Result<Config> {
         vad_model,
         max_s: env_num("MAX_UTTERANCE_S", 20.0),
         kws_mode: kws_mode_from_env()?,
+        early: EarlyCfg::new(
+            early_on && wake_text,
+            env_num("EARLY_POLL_S", EarlyCfg::POLL_S),
+            env_num("EARLY_CONFIRM_S", EarlyCfg::CONFIRM_S),
+            env_num("EARLY_MAX_S", EarlyCfg::MAX_S),
+        ),
         save_dir,
         spool_dir,
     })
@@ -479,10 +542,34 @@ fn save_sample(dir: &str, kind: &str, text: &str, audio: &[f32]) {
     }
 }
 
+/// What a spooled json carries beyond its old fields.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Extras {
+    /// `EARLY=0`: exactly the json of a listener without the early close.
+    Off,
+    /// `"intent"`, when the text is one the relay would run for the session's origin.
+    Intent,
+    /// `"intent"` and `"early": true`: the capture was closed early.
+    Early,
+}
+
+impl Extras {
+    /// What a normally dispatched session carries with `EARLY` on or off.
+    fn of(early_on: bool) -> Extras {
+        if early_on {
+            Extras::Intent
+        } else {
+            Extras::Off
+        }
+    }
+}
+
 /// SPOOL_DIR: when a session is dispatched (DISPATCH_S after its last command), write
 /// `<ms>.wav` and then `<ms>.json` (`{"text": ..., "audio": ..., "origin": ...}`, plus
 /// `"bare": true` for a session opened by an acknowledged bare name wake, see [`Session::bare`],
-/// then `"heard_ms"` and `"spooled_ms"`) for iris-voice-relay. The .json is written last, via rename, so the relay never sees a
+/// then `"heard_ms"` and `"spooled_ms"`, then `"early": true` after an early close and
+/// `"intent"` when the relay's matcher would run the text for `origin`, see [`Extras`]) for
+/// iris-voice-relay. The .json is written last, via rename, so the relay never sees a
 /// half-written session. A lone `heard` command can be written in the same millisecond as a
 /// session, so the name is bumped until neither file exists. `heard_ms` is when his speech
 /// ended; the json also records the unix ms of the write, which is returned.
@@ -493,6 +580,7 @@ fn write_spool(
     origin: Origin,
     bare: bool,
     heard_ms: u64,
+    extras: Extras,
 ) -> u64 {
     let mut ts = now_ms();
     while ["wav", "json"]
@@ -504,6 +592,13 @@ fn write_spool(
     let _ = std::fs::write(format!("{dir}/{ts}.wav"), wav_bytes(audio));
     let tmp = format!("{dir}/.{ts}.json.tmp");
     let spooled_ms = now_ms() as u64;
+    let intent = (extras != Extras::Off)
+        .then(|| relay_intent(text, origin))
+        .flatten();
+    let extra = SpoolExtra {
+        early: extras == Extras::Early,
+        intent: intent.as_ref(),
+    };
     let body = spool_body(
         text,
         &format!("{ts}.wav"),
@@ -511,6 +606,7 @@ fn write_spool(
         bare,
         heard_ms,
         spooled_ms,
+        &extra,
     );
     if std::fs::write(&tmp, body).is_ok() {
         let _ = std::fs::rename(&tmp, format!("{dir}/{ts}.json"));
@@ -521,24 +617,47 @@ fn write_spool(
 /// Write a due session to the spool (when there is a spool directory) and return its `SESSION`
 /// event line: ` bare=yes` is appended for a session opened by an acknowledged bare name wake, and
 /// a session with no command in it (a bare wake nobody followed, an answer window nobody
-/// spoke in) is not written at all. The line then ends ` silence_s=` (`silence_s`, the
-/// `END_SILENCE_S` in use), ` decode_s=` and ` wait_s=` (end of his speech to the write).
-fn spool_session(dir: Option<&str>, sess: &Session, now: f64, silence_s: f64) -> String {
-    let text = sess.texts.join(" ");
+/// spoke in) is not written at all. ` early=yes` follows when the capture was closed early.
+/// The line then ends ` silence_s=` (`silence_s`, the `END_SILENCE_S` in use, or the shorter
+/// silence that closed the capture early), ` decode_s=` and ` wait_s=` (end of his speech to
+/// the write). `early_on` is `EARLY`: off, the json is the old one, with no `intent` either.
+fn spool_session(
+    dir: Option<&str>,
+    sess: &Session,
+    now: f64,
+    silence_s: f64,
+    early_on: bool,
+) -> String {
+    let text = sess.text();
     if text.trim().is_empty() {
         return format!("t={now:.1} SESSION empty (wake only)");
     }
-    let origin = session_origin(sess.woke, sess.opened_in_follow);
+    let origin = sess.origin();
+    let extras = if sess.early {
+        Extras::Early
+    } else {
+        Extras::of(early_on)
+    };
     let spooled_ms = match dir {
-        Some(d) => write_spool(d, &text, &sess.audio, origin, sess.bare, sess.heard_ms),
+        Some(d) => write_spool(
+            d,
+            &text,
+            &sess.audio,
+            origin,
+            sess.bare,
+            sess.heard_ms,
+            extras,
+        ),
         None => now_ms() as u64,
     };
     let wait_s = spooled_ms.saturating_sub(sess.heard_ms) as f64 / 1000.0;
+    let silence_s = sess.silence_s.unwrap_or(silence_s);
     format!(
-        "t={now:.1} SESSION audio_s={:.1} text={text:?} origin={}{} silence_s={silence_s:.2} decode_s={:.2} wait_s={wait_s:.2}",
+        "t={now:.1} SESSION audio_s={:.1} text={text:?} origin={}{}{} silence_s={silence_s:.2} decode_s={:.2} wait_s={wait_s:.2}",
         sess.audio.len() as f32 / SR as f32,
         origin.as_str(),
         if sess.bare { " bare=yes" } else { "" },
+        if sess.early { " early=yes" } else { "" },
         sess.decode_s
     )
 }
@@ -667,8 +786,29 @@ struct Listener {
     /// only lengthens a wake or follow window that is already open).
     window: Window,
     deaf_until: f64,
-    /// Partial decodes done for this utterance (at 1.2 s and 2.4 s).
+    /// Barge-in checkpoints passed for this utterance (at 1.2 s and 2.4 s).
     barge_checks: u8,
+    /// Early close state of the open capture.
+    early: EarlyState,
+    /// Audio time at which the open capture began (its lead-in included).
+    capture_start: f64,
+}
+
+/// How a capture ended: by the end-of-utterance silence, by `MAX_UTTERANCE_S`, or early.
+struct Ended {
+    /// Silence closed it (see [`heard_at_ms`]); false for `MAX_UTTERANCE_S`.
+    by_silence: bool,
+    /// The seconds of silence that closed it: `END_SILENCE_S`, or what an early close waited.
+    silence_s: f64,
+    /// The command that closed it early.
+    early: Option<Intent>,
+}
+
+/// Whether the final transcript of a capture closed early (`ended`) joined the open session,
+/// which had `before` commands pushed and has `after` now: only then is there a session to spool
+/// at once. A transcript that was dropped or went to a heard command leaves the count alone.
+fn joined_after_early(ended: &Ended, before: u32, after: u32) -> bool {
+    ended.early.is_some() && after > before
 }
 
 impl Listener {
@@ -700,6 +840,8 @@ impl Listener {
             window: Window::closed(),
             deaf_until: 0.0,
             barge_checks: 0,
+            early: EarlyState::new(0.0),
+            capture_start: 0.0,
         }
     }
 
@@ -803,11 +945,29 @@ impl Listener {
         c.extend_from_slice(s);
         let secs = c.len() as f32 / SR as f32;
         self.end.push(speech);
-        self.try_barge_in(secs);
-        let by_silence = self.end.ended(self.cfg.end_quiet);
-        if by_silence || secs >= self.cfg.max_s {
-            self.finish_capture(secs, by_silence);
+        let early = self.tick_partials(secs);
+        if let Some(ended) = self.capture_end(secs, early) {
+            self.finish_capture(secs, ended);
         }
+    }
+
+    /// Whether the capture ends at this chunk: early (the command `early` is complete and the
+    /// silence is confirmed), by `END_SILENCE_S` of silence, or at `MAX_UTTERANCE_S`.
+    fn capture_end(&self, secs: f32, early: Option<Intent>) -> Option<Ended> {
+        if early.is_some() {
+            let silence_s = self.end.quiet() as f64 * CHUNK_S;
+            return Some(Ended {
+                by_silence: true,
+                silence_s,
+                early,
+            });
+        }
+        let by_silence = self.end.ended(self.cfg.end_quiet);
+        (by_silence || secs >= self.cfg.max_s).then_some(Ended {
+            by_silence,
+            silence_s: self.cfg.end_silence_s,
+            early: None,
+        })
     }
 
     /// Is he speaking in this chunk: the Silero VAD when there is one, else the level.
@@ -833,44 +993,114 @@ impl Listener {
         v.detected()
     }
 
-    /// Barge-in: while Iris speaks (the relay keeps `.speaking`), once a partial transcript
-    /// of the utterance holds her name (Iris), starts with a "Friday" wake or holds a stop
-    /// word, touch `.barge` so the relay stops talking. Other speech (a TV) does not interrupt
-    /// her.
-    fn try_barge_in(&mut self, secs: f32) {
-        if self.barge_checks >= 2 || secs < 1.2 * (self.barge_checks + 1) as f32 {
-            return;
+    /// Decode the open capture so far (a partial transcript) at most once for this chunk, for
+    /// whichever of the two users wants one: barge-in ([`Listener::barge_due`]) and the early
+    /// close ([`Listener::early_due`]). Returns the command that closes the capture early, if any.
+    fn tick_partials(&mut self, secs: f32) -> Option<Intent> {
+        let barge = self.barge_due(secs);
+        let early = self.early_due(secs);
+        if barge || early {
+            let partial = self.partial_decode();
+            if barge {
+                self.try_barge_in(&partial);
+            }
+            if self.cfg.early.on {
+                let conversation = self.in_conversation();
+                self.early.record(secs as f64, &partial, conversation);
+            }
         }
-        self.barge_checks += 1;
-        let (Some(sp), Some(bf)) = (&self.cfg.speaking_file, &self.cfg.barge_file) else {
-            return;
-        };
+        self.early_verdict(secs)
+    }
+
+    /// The partial transcript of the open capture, lower case; under `LISTEN_DEBUG` it is logged.
+    fn partial_decode(&self) -> String {
         let Some(c) = &self.capture else {
-            return;
+            return String::new();
         };
-        if !Path::new(sp).exists() {
-            return;
-        }
         let partial = transcribe(&self.rec, c).to_lowercase();
         if self.cfg.debug {
             log_event(&format!("dbg partial={partial:?}"));
         }
-        if barge_words(&partial) {
+        partial
+    }
+
+    /// Barge-in checkpoints: at 1.2 s and 2.4 s into the utterance. True when this chunk is one
+    /// and a partial is wanted: Iris is speaking (the relay keeps `.speaking`).
+    fn barge_due(&mut self, secs: f32) -> bool {
+        if self.barge_checks >= 2 || secs < 1.2 * (self.barge_checks + 1) as f32 {
+            return false;
+        }
+        self.barge_checks += 1;
+        let (Some(sp), Some(_)) = (&self.cfg.speaking_file, &self.cfg.barge_file) else {
+            return false;
+        };
+        Path::new(sp).exists()
+    }
+
+    /// Barge-in: once a partial transcript of the utterance holds her name (Iris), starts with a
+    /// "Friday" wake or holds a stop word, touch `.barge` so the relay stops talking. Other
+    /// speech (a TV) does not interrupt her.
+    fn try_barge_in(&mut self, partial: &str) {
+        let Some(bf) = &self.cfg.barge_file else {
+            return;
+        };
+        if barge_words(partial) {
             self.barge_checks = 2;
             let _ = std::fs::write(bf, b"");
             log_event(&format!("t={:.1} BARGE-IN", self.now_s()));
         }
     }
 
+    /// Whether the capture belongs to his own wake or follow conversation: such a session is
+    /// open, or a follow window (not an answer window) covered the start of the capture.
+    fn in_conversation(&self) -> bool {
+        let own = self
+            .session
+            .as_ref()
+            .is_some_and(|s| s.view().is_conversation());
+        own || (!self.window.armed() && self.window.covers(self.capture_start))
+    }
+
+    /// Whether the early close wants a partial at this chunk ([`EarlyState::poll_due`]).
+    fn early_due(&self, secs: f32) -> bool {
+        self.early.poll_due(
+            &self.cfg.early,
+            secs as f64,
+            self.end.quiet(),
+            self.in_conversation(),
+            self.end.heard(),
+            self.hits.any(self.capture_start, self.now_s()),
+        )
+    }
+
+    /// The command to close the capture on at this chunk, if the latest partial is a complete
+    /// one and the silence that confirms it has come ([`EarlyState::decide`]).
+    fn early_verdict(&mut self, secs: f32) -> Option<Intent> {
+        let quiet = self.end.quiet();
+        match self.early.decide(&self.cfg.early, secs as f64, quiet) {
+            EarlyAction::Close(intent) => Some(intent),
+            _ => None,
+        }
+    }
+
     /// Close the capture: collect the spotter's last hits, transcribe it (unless it held no
     /// speech), then restart the spotter stream.
-    /// `by_silence`: silence closed it, not `MAX_UTTERANCE_S` (see [`heard_at_ms`]).
-    fn finish_capture(&mut self, secs: f32, by_silence: bool) {
+    /// `ended` says how it closed (see [`heard_at_ms`]); an early close logs `EARLY` and, once
+    /// the final transcript is routed, spools the session at once ([`Listener::dispatch_early`]).
+    fn finish_capture(&mut self, secs: f32, ended: Ended) {
         let Some(c) = self.capture.take() else {
             return;
         };
         // read before the spotter flush and the decode, which are not part of his speech
-        let heard_ms = heard_at_ms(now_ms() as u64, by_silence, self.cfg.end_silence_s);
+        let heard_ms = heard_at_ms(now_ms() as u64, ended.by_silence, ended.silence_s);
+        if let Some(intent) = &ended.early {
+            let line = format!(
+                "t={:.1} EARLY intent={} after_s={secs:.1}",
+                self.now_s(),
+                intent.name
+            );
+            log_event(&line);
+        }
         // Safety margin, not covered by a test: on the 29 real calls every hit arrived before
         // the capture closed, so the flush has not yet been seen to add one.
         self.flush_spotter();
@@ -879,10 +1109,38 @@ impl Listener {
         if skip_decode(self.vad.is_some(), self.end.heard()) {
             log_event(&format!("t={now:.1} ignored (no speech)"));
         } else {
+            let pushes = self.pushes();
             self.handle_utterance(&c, secs, hit, heard_ms);
+            if joined_after_early(&ended, pushes, self.pushes()) {
+                self.dispatch_early(ended.silence_s);
+            }
         }
         self.stream = self.kws.create_stream();
         log_event("LISTENING");
+    }
+
+    /// Commands pushed into the open session so far (0 with none open).
+    fn pushes(&self) -> u32 {
+        self.session.as_ref().map_or(0, |s| s.pushes)
+    }
+
+    /// After an early close: the final transcript joined the open session. When the session is
+    /// now a command that may be spooled at once ([`Session::confirm_early`]) it is, without
+    /// waiting for `DISPATCH_S`; else (the final decode read something else) it waits and is
+    /// dispatched as usual, its `SESSION` line still giving the silence the capture waited.
+    fn dispatch_early(&mut self, silence_s: f64) {
+        let now = self.now_s();
+        let confirmed = self
+            .session
+            .as_mut()
+            .is_some_and(|s| s.confirm_early(silence_s));
+        if confirmed {
+            self.dispatch_session(now);
+        } else {
+            log_event(&format!(
+                "t={now:.1} EARLY unconfirmed (final text is not a finished command)"
+            ));
+        }
     }
 
     /// Transcribe a finished utterance and route it by what it says. `hit` says whether the
@@ -1049,7 +1307,15 @@ impl Listener {
     fn on_heard(&self, text: &str, c: &[f32], now: f64) {
         let text = text.trim();
         if let Some(d) = &self.cfg.spool_dir {
-            write_spool(d, text, c, Origin::Heard, false, self.utt_heard_ms);
+            write_spool(
+                d,
+                text,
+                c,
+                Origin::Heard,
+                false,
+                self.utt_heard_ms,
+                Extras::of(self.cfg.early.on),
+            );
         }
         log_event(&format!(
             "t={now:.1} HEARD audio_s={:.1} text={text:?} origin={}",
@@ -1145,6 +1411,11 @@ impl Listener {
         if !due {
             return;
         }
+        self.dispatch_session(now);
+    }
+
+    /// Take the open session and write it to the spool, logging its `SESSION` line.
+    fn dispatch_session(&mut self, now: f64) {
         let Some(sess) = self.session.take() else {
             return;
         };
@@ -1153,6 +1424,7 @@ impl Listener {
             &sess,
             now,
             self.cfg.end_silence_s,
+            self.cfg.early.on,
         ));
     }
 
@@ -1168,6 +1440,9 @@ impl Listener {
         c.extend_from_slice(s);
         // without a VAD the level that started the capture is itself the speech evidence
         let heard = self.seed_vad(&c) || self.vad.is_none();
+        let start_s = c.len() as f64 / SR as f64;
+        self.capture_start = self.now_s() - start_s;
+        self.early = EarlyState::new(start_s);
         self.capture = Some(c);
         self.end = Endpoint::new(true);
         if heard {
@@ -1390,19 +1665,259 @@ mod tests {
         bare_wake_counts(Some(WakeStrength::Name), true)
     }
 
-    /// Spool `sess` into a fresh directory: the `SESSION` line and the one json written, if any.
-    fn spooled(name: &str, sess: &Session) -> (String, Option<String>) {
-        let dir = std::env::temp_dir().join(format!("iris-listen-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let line = spool_session(dir.to_str(), sess, 12.0, 0.6);
-        let json = std::fs::read_dir(&dir)
+    /// The one json in `dir`, if any; removes `dir`.
+    fn take_json(dir: &std::path::Path) -> Option<String> {
+        let json = std::fs::read_dir(dir)
             .unwrap()
             .map(|e| e.unwrap().path())
             .find(|p| p.extension().is_some_and(|x| x == "json"))
             .map(|p| std::fs::read_to_string(p).unwrap());
-        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        json
+    }
+
+    /// Spool `sess` into a fresh directory: the `SESSION` line and the one json written, if any.
+    fn spooled(name: &str, sess: &Session) -> (String, Option<String>) {
+        spooled_with(name, sess, true)
+    }
+
+    /// [`spooled`] with `EARLY` on (`early_on`) or off.
+    fn spooled_with(name: &str, sess: &Session, early_on: bool) -> (String, Option<String>) {
+        let dir = std::env::temp_dir().join(format!("iris-listen-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let line = spool_session(dir.to_str(), sess, 12.0, 0.6, early_on);
+        let json = take_json(&dir);
         (line, json)
+    }
+
+    /// A wake session holding `texts`, one utterance each.
+    fn command_session(texts: &[&str]) -> Session {
+        let mut sess = wake_session();
+        for (i, t) in texts.iter().enumerate() {
+            sess.push(t.to_string(), &[0.1f32; 1600], 12.0 + i as f64);
+        }
+        sess.timed(1000, 0.11);
+        sess
+    }
+
+    #[test]
+    fn an_early_session_says_so_and_carries_its_intent() {
+        let mut sess = command_session(&["What time is it?"]);
+        sess.early = true;
+        sess.silence_s = Some(0.2);
+        let (line, json) = spooled("early", &sess);
+        let json = json.expect("the session is written");
+        let tail = ",\"early\":true,\"intent\":{\"name\":\"time\",\"args\":{}}}\n";
+        assert!(json.ends_with(tail), "{json}");
+        assert!(
+            line.contains(" origin=wake early=yes silence_s=0.20 "),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn a_session_spooled_the_normal_way_carries_the_intent_but_not_early() {
+        let sess = command_session(&["Set a timer for 5 minutes."]);
+        let (line, json) = spooled("normal-intent", &sess);
+        let json = json.expect("the session is written");
+        let intent =
+            "\"intent\":{\"name\":\"timer_set\",\"args\":{\"n\":\"5\",\"u\":\"minutes\"}}}\n";
+        assert!(json.ends_with(intent), "{json}");
+        assert!(!json.contains("early"), "{json}");
+        assert!(line.contains(" origin=wake silence_s=0.60 "), "{line}");
+        assert!(!line.contains("early"), "{line}");
+    }
+
+    #[test]
+    fn a_session_that_is_not_a_command_has_no_intent() {
+        for texts in [
+            &["Tell me about the weather."][..],
+            &["Pause the music and"][..],
+        ] {
+            let (_, json) = spooled("no-intent", &command_session(texts));
+            let json = json.expect("the session is written");
+            assert!(
+                !json.contains("intent") && !json.contains("early"),
+                "{json}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_intent_is_read_from_the_whole_session_text() {
+        let sess = command_session(&["Pause the", "music."]);
+        assert_eq!(sess.closable_intent().map(|i| i.name), Some("pause"));
+        assert_eq!(command_session(&["Pause the"]).closable_intent(), None);
+        assert_eq!(
+            command_session(&["Pause the music", "and"]).closable_intent(),
+            None
+        );
+        assert_eq!(command_session(&[]).closable_intent(), None);
+        assert_eq!(command_session(&["Pause", "the music", "and"]).pushes, 3);
+    }
+
+    /// A session of the given origin holding `text`.
+    fn origin_session(origin: Origin, text: &str) -> Session {
+        let mut sess = Session::default();
+        match origin {
+            Origin::Wake => sess.woke = true,
+            Origin::Follow => sess.opened_in_follow = true,
+            Origin::Armed | Origin::Heard => {}
+        }
+        sess.push(text.to_string(), &[0.1f32; 1600], 12.0);
+        sess.timed(1000, 0.11);
+        assert!(origin == Origin::Heard || sess.origin() == origin);
+        sess
+    }
+
+    /// The json `write_spool` writes for a lone `heard` command (never a session).
+    fn heard_json(name: &str, text: &str, extras: Extras) -> String {
+        let dir = std::env::temp_dir().join(format!("iris-listen-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let d = dir.to_str().unwrap();
+        write_spool(d, text, &[0.1; 1600], Origin::Heard, false, 1000, extras);
+        let json = take_json(&dir);
+        json.expect("the json is written")
+    }
+
+    /// The spooled json for `text` said in a session of `origin`, with `EARLY` on.
+    fn json_of(name: &str, origin: Origin, text: &str) -> String {
+        if origin == Origin::Heard {
+            return heard_json(name, text, Extras::Intent);
+        }
+        spooled(name, &origin_session(origin, text))
+            .1
+            .expect("the session is written")
+    }
+
+    #[test]
+    fn early_off_spools_exactly_the_old_json() {
+        let sess = command_session(&["What time is it?"]);
+        let (line, json) = spooled_with("early-off", &sess, false);
+        let json = json.expect("the session is written");
+        let (head, tail) = json.split_once("\"spooled_ms\":").expect("spooled_ms");
+        assert!(
+            head.starts_with("{\"text\":\"What time is it?\",\"audio\":\""),
+            "{json}"
+        );
+        assert!(
+            head.ends_with(".wav\",\"origin\":\"wake\",\"heard_ms\":1000,"),
+            "{json}"
+        );
+        let digits = tail.strip_suffix("}\n").expect("the json ends there");
+        assert!(digits.bytes().all(|b| b.is_ascii_digit()), "{json}");
+        assert!(
+            !json.contains("intent") && !json.contains("early"),
+            "{json}"
+        );
+        assert!(!line.contains("early"), "{line}");
+        // heard commands are written by `write_spool` with the same switch
+        assert!(!heard_json("heard-off", "Stop the song", Extras::of(false)).contains("intent"));
+        let on = heard_json("heard-on", "Stop the song", Extras::of(true));
+        assert!(on.contains("\"intent\":{\"name\":\"pause\""), "{on}");
+    }
+
+    #[test]
+    fn the_intent_follows_the_relays_rules_for_the_sessions_origin() {
+        let has = |j: &str| j.contains("\"intent\"");
+        // what the relay would refuse to run locally has no intent
+        assert!(!has(&json_of("o1", Origin::Armed, "What time is it?")));
+        assert!(!has(&json_of("o2", Origin::Heard, "What time is it?")));
+        assert!(!has(&json_of("o3", Origin::Armed, "Play some music.")));
+        assert!(!has(&json_of("o4", Origin::Heard, "Play some music.")));
+        assert!(!has(&json_of("o5", Origin::Follow, "Play.")));
+        assert!(!has(&json_of("o6", Origin::Armed, "Pause.")));
+        // and what it would run has one
+        assert!(has(&json_of("o7", Origin::Wake, "Play.")));
+        assert!(has(&json_of("o8", Origin::Follow, "What time is it?")));
+        assert!(has(&json_of("o9", Origin::Armed, "Pause the music.")));
+        assert!(has(&json_of("o10", Origin::Follow, "Play some music.")));
+    }
+
+    #[test]
+    fn a_slipped_command_has_no_intent_in_the_json() {
+        for text in [
+            "Play sons of anarchy.",
+            "Stop the time.",
+            "Cancel the time.",
+            "Cause the music.",
+            "Stop paying.",
+            "Quit.",
+            "Pasue the music.",
+        ] {
+            let json = json_of("slip", Origin::Wake, text);
+            if text == "Play sons of anarchy." {
+                // the relay's own match: a name, not an artist
+                assert!(
+                    json.contains("\"name\":\"play_named\",\"args\":{\"q\":\"sons of anarchy\"}"),
+                    "{json}"
+                );
+            } else {
+                assert!(!json.contains("intent"), "{text:?}: {json}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_unconfirmed_early_close_reports_the_silence_it_waited() {
+        // the final text is not a command that may be spooled at once
+        let mut sess = command_session(&["Play Bohemian Rhapsody."]);
+        assert!(!sess.confirm_early(0.4));
+        assert!(!sess.early);
+        let (line, json) = spooled("unconfirmed", &sess);
+        assert!(line.contains(" silence_s=0.40 "), "{line}");
+        assert!(!line.contains("early"), "{line}");
+        let json = json.expect("the session is written");
+        assert!(!json.contains("\"early\""), "{json}");
+        // a later capture that closed the usual way clears it
+        sess.push("More.".to_string(), &[0.1; 1600], 13.0);
+        assert_eq!(sess.silence_s, None);
+        for text in ["Pasue the music.", "Pause the music and", "Tell me a joke."] {
+            assert!(!command_session(&[text]).confirm_early(0.4), "{text:?}");
+        }
+        let mut follow = origin_session(Origin::Follow, "Play.");
+        assert!(
+            !follow.confirm_early(0.4),
+            "a bare play is not the relay's in a follow session"
+        );
+    }
+
+    #[test]
+    fn a_confirmed_early_close_is_spooled_early_with_the_silence_it_waited() {
+        let mut sess = command_session(&["What time is it?"]);
+        assert!(sess.confirm_early(0.4));
+        assert!(sess.early);
+        let (line, json) = spooled("confirmed", &sess);
+        assert!(line.contains(" early=yes silence_s=0.40 "), "{line}");
+        let json = json.expect("the session is written");
+        assert!(
+            json.contains("\"early\":true,\"intent\":{\"name\":\"time\""),
+            "{json}"
+        );
+    }
+
+    #[test]
+    fn an_early_dispatch_needs_the_final_transcript_to_join_the_session() {
+        let early = |n| Ended {
+            by_silence: true,
+            silence_s: 0.4,
+            early: iris_listen::match_intent(n),
+        };
+        let usual = Ended {
+            by_silence: true,
+            silence_s: 0.6,
+            early: None,
+        };
+        let time = early("what time is it");
+        assert!(joined_after_early(&time, 0, 1));
+        assert!(joined_after_early(&time, 2, 3));
+        assert!(
+            !joined_after_early(&time, 1, 1),
+            "dropped or heard: nothing joined"
+        );
+        assert!(!joined_after_early(&usual, 0, 1), "not an early close");
     }
 
     #[test]

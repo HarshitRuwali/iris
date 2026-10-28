@@ -252,7 +252,7 @@ twice on different days: one session to tune or train on, the other as the held-
 
 | Piece | Path | Job |
 |---|---|---|
-| `iris-listen` | `services/iris-listen` | Rust listener. Reads the mic stream, transcribes every utterance with Parakeet (sherpa-onnx), recognises the wake phrase ("Iris", or "Friday" at the start of an utterance) and short media commands that need none, writes finished sessions to the spool directory, plays acknowledgement clips, detects barge-in on her name or a stop word. |
+| `iris-listen` | `services/iris-listen` | Rust listener. Reads the mic stream, transcribes every utterance with Parakeet (sherpa-onnx), recognises the wake phrase ("Iris", or "Friday" at the start of an utterance) and short media commands that need none, writes finished sessions to the spool directory, plays acknowledgement clips, detects barge-in on her name or a stop word, closes a capture early on a complete small command ([Early close](#early-close)). |
 | `iris-voice-relay` | `services/iris-voice-relay/iris_voice_relay.py` | Python relay (stdlib only). Takes sessions from the spool, answers plain commands locally, starts Hermes runs for requests, speaks replies sentence by sentence while Hermes is still writing them (through `iris-tts`, see steps 5 and 7 of [Data flow](#data-flow)), posts handled sessions to the Matrix room, handles yes/no questions, drops sessions that carry no wake phrase and are neither a media command nor an answer. Also plays a clip for the kind of tool a run starts first (step 7 of [Data flow](#data-flow)), keeps the fast model loaded with a keepalive ([The fast tier](#the-fast-tier)), speaks announcements that other programs write into the spool, posts a line to the room (never spoken) when the listener reports a silent microphone ([The spool directory](#the-spool-directory)) and puts a note on running background jobs into the instructions of a new request ([Background jobs](#background-jobs)). |
 | `iris_intents` | `services/iris-voice-relay/iris_intents.py` | The relay's local fast path: a pure phrase matcher (stdlib only). Installed beside the relay as `~/.local/bin/iris_intents.py`. |
 | `iris_weather` | `services/iris-voice-relay/iris_weather.py` | The weather at his place from Open-Meteo, for the fast tier's report and the morning brief. Installed beside the relay as `iris_weather.py`. |
@@ -448,6 +448,64 @@ EMEET mic -> pw-record -> iris-listen -> voice-spool/<ms>.wav + <ms>.json
    `iris-latency` reads them back as a P50 and P95 table per path
    ([Reading the latency lines](#reading-the-latency-lines)).
 
+### Early close
+
+A small command does not need to wait for the end-of-utterance timer and the dispatch
+pause. For a capture that belongs to a wake or follow conversation (a wake or follow
+session is open, or a follow window covers the start of the capture), or whose first
+partial carries a wake phrase, the listener decodes the capture so far every
+`EARLY_POLL_S` of audio and asks its grammar whether the command text could still become
+one of the plain commands the relay runs locally (time, date, music transport and
+volume, play by name or artist, timers, thanks, goodbye, stop talking; the same intent
+and argument names as [The local fast path](#the-local-fast-path)). It stops decoding
+that capture as soon as the text cannot become one ("what is the weather") or has entered
+a free-text slot ("play bohemian", "remind me to call"), when the capture reaches
+`EARLY_MAX_S`, or with `EARLY=0`. A capture that is not part of a conversation costs no
+decode of its own, as without the early close: only one that already carries a
+keyword-spotter hit is decoded once, at 1.2 s, to look for a wake phrase, and a partial
+the barge-in check decoded (while she speaks) serves too. The decode is the barge-in
+decode: one partial per chunk serves both.
+
+When a partial is a finished command and `EARLY_CONFIRM_S` of silence follows the last
+speech, the capture closes at once. A finished command is an exact match of the relay's
+patterns with every slot filled, no trailing "and", "then", "also", "but", "or", "the",
+"a", "an", "my" or "some", and no free-text slot: `play <name>`, `play songs by <artist>`
+and the reminder of `remind me ... to <what>` take any words, so a pause inside them
+("play Bohemian ... Rhapsody") cannot be told from their end and the normal end of the
+utterance handles them. The whole capture is then decoded as usual; if that final text is
+a finished command too, the session is spooled at once, skipping `DISPATCH_S`, with
+`"early": true` and the matched `"intent"` in the json, and the journal shows
+`EARLY intent=<name> after_s=<seconds>` and then the `SESSION` line with ` early=yes`. If
+the final text disagrees, `EARLY unconfirmed` is logged and the session waits for
+`DISPATCH_S` like any other; its `SESSION` line still shows the silence the capture waited
+(`EARLY_CONFIRM_S`) as `silence_s`. Speech after the close starts a new utterance. A lone
+"play", "stop" or "cancel" is never closed on early: each opens a longer command that
+means something else ("play <name>", "stop the music", "cancel the timer").
+
+`EARLY_CONFIRM_S` is 0.4 s so that a short pause inside a request does not cut it ("set a
+timer for an hour ... and a half"). A pause that long after words that already make a whole
+command still closes the capture; a longer request has to be said without one.
+
+A session spooled the normal way carries `"intent"` too, without `"early"`, when the
+relay's own matcher would run the text locally for the session's origin: the same intent
+and arguments, only an exact match (a command word one edit off is never written), a bare
+"play" only for `wake`, and for `armed` and `heard` only the music and volume commands that
+carry a media word (`HEARD_OK` and `MEDIA_WORDS` of `iris_intents.py`). The relay runs
+that intent after its own checks instead of matching the text again, and logs a
+`listener intent differs` line when its own patterns would have chosen another (see
+[The local fast path](#the-local-fast-path)). With `EARLY=0` the json has neither `early`
+nor `intent`.
+
+The grammar tolerates a slip in a command word of five letters or more, one edit per five
+letters ("pasue the music"), only to keep a partial transcript alive; such a match is never
+closed on and never written as `intent`, because a slip can change the command ("play sons
+of anarchy" would be an artist request, "stop the time" a timer cancel). Slot values
+(numbers, units, names) stay exact, and "skip this off" is not "skip this song".
+`services/iris-listen/src/intents.rs` is held to the relay's
+`POSITIVE` and `NEGATIVE` phrase lists by a test that reads
+`services/iris-voice-relay/tests/test_intents.py`, so a pattern changed on one side shows
+up on the other.
+
 ## The local fast path
 
 Not everything needs the brain. `iris_intents.match` (pure, no I/O) recognises a short list
@@ -560,6 +618,9 @@ and a `do_<handler>` method on `Local` in the relay; the method returns the repl
 `None` for silence, or `DECLINE` to hand the request to Hermes. Add the handler to `QUIET`
 when its effect is audible and its reply should only be posted. Add phrases that must match
 and near misses that must not to `services/iris-voice-relay/tests/test_intents.py`.
+The listener keeps a port of the same table in `services/iris-listen/src/intents.rs`
+(`TABLE`; see [Early close](#early-close)): add the row there too. `cargo test -p iris-listen`
+reads the phrase lists of `test_intents.py` and fails when the two grammars disagree.
 
 ## The fast tier
 
@@ -780,7 +841,7 @@ two programs.
 | File | Written by | Meaning |
 |---|---|---|
 | `<ms>.wav` | listener | The session's audio. Written first. |
-| `<ms>.json` | listener | `{"text": ..., "audio": "<ms>.wav", "origin": "wake", "heard_ms": ..., "spooled_ms": ...}`. `heard_ms` and `spooled_ms` are integer unix milliseconds, always the last two keys: when his speech ended (the moment the capture closed, minus `END_SILENCE_S` when silence closed it; a capture cut at `MAX_UTTERANCE_S` ended while he was talking, so its close time is used) and when the json was written; a reader takes a missing key as unknown, and the relay logs `listen=` from `heard_ms`. `origin` says how the session came to be, see the list below. `"bare": true` follows `origin` only when a bare name wake ("Iris" alone, `WAKE ... (waiting for command)`, not a sound-alike such as "It is.") opened the session, its acknowledgement clip actually played (it is skipped while she is speaking or without `ACK_WAV`) and the command came after it; the key is absent for a sound-alike wake, a wake without an ack, a wake phrase that carried its command and for `follow`, `armed` and `heard` sessions, and a missing key means false. The relay uses it to say it did not catch the command when nothing answers. Written via `.<ms>.json.tmp` and a rename, so the relay never sees a half-written session; the name is bumped by a millisecond if a session of the same millisecond exists. A person testing the relay may add `"test": true`: that run is silent, uses its own session and is never posted, and such a file may leave `origin` out (that counts as `wake`). |
+| `<ms>.json` | listener | `{"text": ..., "audio": "<ms>.wav", "origin": "wake", "heard_ms": ..., "spooled_ms": ...}`. `heard_ms` and `spooled_ms` are integer unix milliseconds: when his speech ended (the moment the capture closed, minus the silence that closed it, `END_SILENCE_S` or, for an early close, the `EARLY_CONFIRM_S` silence; a capture cut at `MAX_UTTERANCE_S` ended while he was talking, so its close time is used) and when the json was written; two keys may follow them, see [Early close](#early-close); a reader takes a missing key as unknown, and the relay logs `listen=` from `heard_ms`. `origin` says how the session came to be, see the list below. `"bare": true` follows `origin` only when a bare name wake ("Iris" alone, `WAKE ... (waiting for command)`, not a sound-alike such as "It is.") opened the session, its acknowledgement clip actually played (it is skipped while she is speaking or without `ACK_WAV`) and the command came after it; the key is absent for a sound-alike wake, a wake without an ack, a wake phrase that carried its command and for `follow`, `armed` and `heard` sessions, and a missing key means false. The relay uses it to say it did not catch the command when nothing answers. Written via `.<ms>.json.tmp` and a rename, so the relay never sees a half-written session; the name is bumped by a millisecond if a session of the same millisecond exists. A person testing the relay may add `"test": true`: that run is silent, uses its own session and is never posted, and such a file may leave `origin` out (that counts as `wake`). |
 | `<ms>.json` with `announce` | any program (the background skill) | `{"announce": "<text>"}`, optionally with `"test": true`. Not a session: the relay says the text at once, like a due timer (ahead of replies that are held back, never over another reply), posts it as `Iris: <text>`, and deletes the file. It never reaches Hermes, joins no history and is not kept in `voice-notes/`. The text must be a non-empty string of at most 300 characters; anything else is dropped (`announce dropped (<reason>)` in the journal, never the text). With `"test": true` it only logs `test: announce`. Write it through a temporary file and a rename, as the listener does. |
 | `.arm` | relay | "A yes/no question was just put to him: take the next utterance without the wake word." The listener deletes it and opens the answer window (`ARM_S`); if his own wake or follow window is open it only lengthens that window. Polled twice a second. |
 | `.follow` | relay | "A reply was just spoken to the end: take his follow-up without the wake word." The listener deletes it and opens his follow window (`FOLLOW_S`), or lengthens the one that is open; it never opens an answer window, and an answer window that is open stays as it is. Polled twice a second, also while he is talking (an utterance he began as she finished is covered). |
@@ -829,7 +890,7 @@ settings are environment variables; the production values are in
 | `WAKE_TEXT` | unset | Wake on the transcript. An utterance without a wake phrase is dropped, unless it is a follow-up (inside an open window, or the next phrase of a wake or follow session still open) or a lone short media command (`heard`). Implies `LISTEN_ALL`. Unset, nothing is spooled (debug): with `LISTEN_ALL` it logs transcripts as `SPEECH`, without it only `KWS` hits. |
 | `LISTEN_ALL` | unset | Debug: also transcribe any loud sound, no wake word needed. |
 | `LEVELS` | unset | Print a per-second sound level line when above the noise floor. |
-| `LISTEN_DEBUG` | unset | Print partial barge-in transcripts and spotter timestamps. |
+| `LISTEN_DEBUG` | unset | Print partial transcripts (barge-in and the early close) and spotter timestamps. |
 | `WAKE_DEBUG` | unset | Debug only: also print the transcript of utterances without a wake phrase, which puts whatever the TV said into the journal. Leave it unset. |
 | `EMPTY_DIR` | unset | Debug only: keep utterances that transcribed to nothing here (audio of whatever the mic heard). Leave it unset. |
 | `SAVE_DIR` | unset | Keep audio and transcript of every utterance that woke Iris and of the follow-ups in his own wake or follow conversation (the command after a bare wake, the rest of a long request; see "What is kept"). Speech heard only in the answer window, a lone `heard` command and everything dropped are never saved. |
@@ -838,7 +899,7 @@ settings are environment variables; the production values are in
 | `ACK_SINK` | unset | PipeWire sink for the acknowledgement clip. |
 | `ACK_DEAF_S` | `0.4` | Seconds the mic ignores sound after the clip ends, so the clip is not taken as a command. |
 | `ARM_S` | `15.0` | Answer window, in seconds, after `.arm` is touched, in which speech needs no wake word. A short media command in it is still spooled alone as `heard`. If his own wake or follow window is already open, `.arm` only lengthens it (to this many seconds from the touch, if later) and it stays a follow window, so his speech keeps the origin `follow`. |
-| `DISPATCH_S` | `1.0` (the unit sets `0.6`) | Seconds after the end of a session's last utterance at which it is written to the spool, never while he is still talking. With `END_SILENCE_S` this is the silence a request costs before anything happens, so the unit keeps it short. Until then, speech without a wake phrase joins a wake or follow session even after its window has ended (see `SESSION_MAX_S`). |
+| `DISPATCH_S` | `1.0` (the unit sets `0.6`) | Seconds after the end of a session's last utterance at which it is written to the spool (an early close skips it), never while he is still talking. With `END_SILENCE_S` this is the silence a request costs before anything happens, so the unit keeps it short. Until then, speech without a wake phrase joins a wake or follow session even after its window has ended (see `SESSION_MAX_S`). |
 | `FOLLOW_S` | `8.0` | Seconds after a wake phrase (bare or with a command), or after a reply the relay has finished speaking (its `.follow`), in which speech needs no wake word; speech there after a dispatch starts a new session. Only a wake phrase, `.follow` or `.arm` opens or extends the window; a follow-up does not, so background speech cannot keep it open. `.follow` never touches an open answer window. Nothing is a follow-up before the first wake, follow or arm. |
 | `SESSION_MAX_S` | `30.0` | Most seconds of audio a wake or follow session may hold and still take more speech without a wake phrase after its window has ended, so the end of a long request is not cut off while the session waits for `DISPATCH_S`. A session that holds this much stops joining (further speech is routed as if no session were open) and is written out as usual; a session opened only by the answer window never joins this way. `0` turns it off. |
 | `HEARD_MAX_WORDS` | `6` | Most words in a lone media command that needs no wake word (origin `heard`). |
@@ -846,6 +907,10 @@ settings are environment variables; the production values are in
 | `VAD_MODEL` | unset | Path to `silero_vad.onnx`. When set, the VAD decides whether he is still speaking; otherwise a level 8 dB above the noise floor does. The listener exits at start if the file cannot be loaded. |
 | `END_SILENCE_S` | `0.6` with `VAD_MODEL`, else `0.8` | Seconds without speech that end an utterance. |
 | `MAX_UTTERANCE_S` | `20.0` | Longest single utterance. |
+| `EARLY` | `1` | Early close ([Early close](#early-close)); needs `WAKE_TEXT`. `0`, `off`, `false` or `no` turn it off: nothing is decoded early and the listener behaves as without it. `1`, `on`, `true` or `yes` leave it on; any other value stops the listener at start. |
+| `EARLY_POLL_S` | `0.3` | Seconds of audio between two partial decodes of an open capture. The decode is shared with barge-in. |
+| `EARLY_CONFIRM_S` | `0.4` | Seconds without speech (at least one 100 ms chunk) that confirm a finished command is complete. A pause inside a request shorter than this does not cut it; see [Early close](#early-close). |
+| `EARLY_MAX_S` | `8.0` | A capture this long or longer is no longer decoded for the early close. |
 | `MIC_SILENT_S` | `10.0` (the unit sets `10`) | Seconds of digital silence (every sample exactly zero, which is what a muted or dead microphone delivers) after which the listener logs `MIC SILENT`, runs `MIC_UNMUTE_CMD` and writes `.mic-silent` in `SPOOL_DIR`. `0` turns the watchdog off. |
 | `MIC_UNMUTE_CMD` | unset (the unit leaves it unset) | Opt-in: a command run with `sh -c` (no stdin, output discarded, killed after 5 s) when the microphone goes silent, to unmute it, for example `wpctl set-mute @DEFAULT_AUDIO_SOURCE@ 0` (the EMEET's touch mute button mutes the default source). Off by default because a mute may be deliberate: he mutes the EMEET with its button during calls, so the listener only detects and reports and nothing unmutes it unasked. `.mic-silent` says `unmuted` if the command exited 0, else `silent`. The relay only posts a notice about it to the room and never speaks it. |
 | `KWS_THRESHOLD` | `0.25` | Keyword spotter threshold (sherpa-onnx default) for a keywords line without its own `#threshold`. The shipped file sets one on every line. |
@@ -874,16 +939,17 @@ lines up with the `SHADOW` and `WAKE` lines:
 | `SHADOW` | `KWS_MODE=shadow`: `SHADOW name wake kws=yes\|no` or `SHADOW weak wake kws=yes\|no`, one per wake, before its `WAKE` line. No transcript. |
 | `ENFORCE` | `KWS_MODE=enforce`: `ENFORCE weak wake dropped kws=no`, a weak wake with no keyword hit that was not taken as a wake. |
 | `COMMAND` | A follow-up: speech without a wake phrase that joined or opened a session (inside the follow or answer window, or the next phrase of a wake or follow session still open). |
-| `SESSION` | A session written to the spool, with its transcript (`text=...`), then ` origin=wake`, ` origin=follow` or ` origin=armed`, then ` bare=yes` for a session opened by an acknowledged bare name wake (not a sound-alike, ack clip played) whose command came after it (no ` bare=` otherwise), and ending ` silence_s=... decode_s=... wait_s=...`: the `END_SILENCE_S` in use, the Parakeet decode time of the last utterance, and the seconds from the end of his speech to the spool write (silence, decode and the `DISPATCH_S` pause); or `SESSION empty (wake only)`. |
+| `SESSION` | A session written to the spool, with its transcript (`text=...`), then ` origin=wake`, ` origin=follow` or ` origin=armed`, then ` bare=yes` for a session opened by an acknowledged bare name wake (not a sound-alike, ack clip played) whose command came after it (no ` bare=` otherwise), then ` early=yes` for a session closed early (no ` early=` otherwise), and ending ` silence_s=... decode_s=... wait_s=...`: the `END_SILENCE_S` in use (the `EARLY_CONFIRM_S` silence for an early close), the Parakeet decode time of the last utterance, and the seconds from the end of his speech to the spool write (silence, decode and the `DISPATCH_S` pause); or `SESSION empty (wake only)`. |
 | `VAD` | Once at start, when `VAD_MODEL` loaded. |
 | `ARMED` | The relay touched `.arm` (it just asked a yes/no question). `ARMED (answer without wake word)`: the answer window is open and the next utterance needs no wake word. `ARMED (follow window kept ...)`: his own wake or follow window was open and only got longer. |
 | `FOLLOW` | The relay touched `.follow` (a reply was spoken to the end). `FOLLOW (reply spoken, window ends t=...)`: his follow window is open until then. `FOLLOW (answer window kept)`: an answer window was open and stays. |
+| `EARLY` | `EARLY intent=<name> after_s=<capture seconds>`: a finished command was followed by `EARLY_CONFIRM_S` of silence and the capture was closed at once. No transcript. `EARLY unconfirmed (...)`: the final transcript was not a finished command after all, so the session waits for `DISPATCH_S`. See [Early close](#early-close). |
 | `BARGE-IN` | Her name (Iris), a "Friday" wake at the start of the utterance or a stop word heard while Iris was speaking. |
 | `ignored` | Speech without a wake phrase that is neither a follow-up nor a media command, dropped (`WAKE_DEBUG` adds the text); or, with `VAD_MODEL`, `ignored (no speech)`: a capture the VAD never heard speech in, dropped without a Parakeet decode. |
 | `HEARD` | A lone media command with no wake phrase, spooled at once as its own session (`audio_s`, `text=...`, ` origin=heard`). |
 | `SPEECH` | An utterance and its text when `WAKE_TEXT` is unset (a `LISTEN_ALL` loud capture). |
 | `sound` | The per-second level line (`LEVELS`). |
-| `dbg` | Partial barge-in transcripts and the spotter's token timestamps (`LISTEN_DEBUG`). |
+| `dbg` | Partial transcripts (barge-in and the early close) and the spotter's token timestamps (`LISTEN_DEBUG`). |
 | `MIC SILENT` | `MIC SILENT (digital silence for <secs>s)`: the input was all zeros for `MIC_SILENT_S` seconds, so the microphone is muted or dead. Once per episode. |
 | `MIC UNMUTE` | Right after `MIC SILENT`, when `MIC_UNMUTE_CMD` is set: `MIC UNMUTE ran` (exit 0), or `MIC UNMUTE failed (exit <code>)`, `(could not start: <error>)`, `(timed out after 5s)` or `(killed by a signal)`. |
 | `MIC OK` | `MIC OK after <secs>s`: sound again after a `MIC SILENT`. Once per episode. |
@@ -1258,7 +1324,8 @@ line) is left out of the figures, and a column no line of that row carries is bl
 in the input it exits 1.
 
 Where the time before the relay goes: `listen` is the listener's wait (the `END_SILENCE_S`
-timer, the decode and the `DISPATCH_S` pause), and the `SESSION` line splits it as
+timer, the decode and the `DISPATCH_S` pause; an early close replaces the timer and the
+pause with the `EARLY_CONFIRM_S` silence), and the `SESSION` line splits it as
 `silence_s`, `decode_s` and `wait_s` (see the `SESSION` row of the event table under
 [iris-listen](#iris-listen); the json's `heard_ms` and `spooled_ms` are in
 [The spool directory](#the-spool-directory)).

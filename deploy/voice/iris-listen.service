@@ -11,6 +11,10 @@ Wants=pipewire.service wireplumber.service
 # defaults to 2.5 in the program). KWS_MODE=shadow logs what the keyword spotter would decide
 # about a weak wake without changing it; "enforce" requires a spotter hit for those. See
 # docs/voice-loop.md, "Wake detection".
+# EARLY (default on; EARLY=0 turns it off) closes a capture and spools the session as soon as a
+# plain command (not a name or a reminder text) is complete and EARLY_CONFIRM_S of silence
+# follows, skipping DISPATCH_S. EARLY_POLL_S, EARLY_CONFIRM_S and EARLY_MAX_S take their
+# defaults here; see docs/voice-loop.md, "Early close".
 Environment=WAKE_TEXT=1
 Environment=SAVE_DIR=%h/.local/share/iris/voice-samples
 Environment=SPOOL_DIR=%h/.local/share/iris/voice-spool

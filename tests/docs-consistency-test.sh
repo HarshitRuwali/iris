@@ -164,6 +164,29 @@ done
 grep -qF "| \`KWS_STEM\` | \`$kws_stem\` |" services/iris-listen/src/main.rs || { echo "main.rs header does not give the KWS_STEM default $kws_stem"; fail=1; }
 grep -qF "| \`HOTWORDS_SCORE\` | \`$hotwords_score\` |" services/iris-listen/src/main.rs || { echo "main.rs header does not give the HOTWORDS_SCORE default $hotwords_score"; fail=1; }
 
+# Early close: the spool json keys, the journal events and the defaults that docs/voice-loop.md
+# and the main.rs header name are the ones lib.rs and main.rs write and read.
+main=services/iris-listen/src/main.rs
+for key in early intent; do
+  # lib.rs writes the key (spool_body, with escaped quotes in the format string)
+  grep -qF -- "\\\"$key\\\":" "$lib" || { echo "$lib does not write the \"$key\" spool key"; fail=1; }
+  grep -qF -- "\"$key\"" "$voice_doc" || { echo "MISSING from $voice_doc: the \"$key\" spool key"; fail=1; }
+  grep -qF -- "\`$key\`:" "$main" || { echo "main.rs header does not document the $key spool key"; fail=1; }
+done
+for event in 'EARLY intent=' 'EARLY unconfirmed'; do
+  grep -qF -- "$event" "$main" || { echo "main.rs does not log: $event"; fail=1; }
+  grep -qF -- "$event" "$voice_doc" || { echo "MISSING from $voice_doc: the journal event $event"; fail=1; }
+done
+for pair in POLL_S:EARLY_POLL_S CONFIRM_S:EARLY_CONFIRM_S MAX_S:EARLY_MAX_S; do
+  const="${pair%%:*}"
+  var="${pair#*:}"
+  val="$(sed -n "s/^    pub const $const: f64 = \(.*\);\$/\1/p" "$lib")"
+  [ -n "$val" ] || { echo "found no $const default in $lib"; fail=1; continue; }
+  for file in "$voice_doc" "$main"; do
+    grep -qF -- "| \`$var\` | \`$val\` |" "$file" || { echo "MISSING from $file (a default in $lib): | \`$var\` | \`$val\` |"; fail=1; }
+  done
+done
+
 # Images: one Containerfile, compose service, CI matrix entry and source folder per image.
 compose=deploy/containers/compose.yaml
 images=deploy/containers/images
