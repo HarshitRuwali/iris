@@ -4,6 +4,14 @@ Arguments: `<kws-dir> <keywords.txt> <parakeet-dir>`, stdin is the PCM stream. A
 settings are environment variables; the production values are in
 `deploy/voice/iris-listen.service`. "Set" means present with any value.
 
+`iris-listen --transcribe <parakeet-dir>` is a second mode for a caller that already has the
+audio: no microphone and no spotter, only Parakeet with the same hotword settings
+(`HOTWORDS_FILE`, `BPE_VOCAB`, `HOTWORDS_SCORE`). It prints `READY <hotwords line>` once the
+model is loaded, then answers each request on stdin (a line with a byte count, then that many
+bytes of s16le mono 16 kHz PCM, at most one minute) with one `TEXT <words>` line. An empty
+decode is retried once with 0.5 s of silence on each side (`retry=1` on stderr). A bad header
+ends the process, since the stream cannot be framed after it. Nothing is written to disk.
+
 | Variable | Default | Meaning |
 |---|---|---|
 | `WAKE_TEXT` | unset | Wake on the transcript. An utterance without a wake phrase is dropped, unless it is a follow-up (inside an open window, or the next phrase of a wake or follow session still open) or a lone short media command (`heard`). Implies `LISTEN_ALL`. Unset, nothing is spooled (debug): with `LISTEN_ALL` it logs transcripts as `SPEECH`, without it only `KWS` hits. |
