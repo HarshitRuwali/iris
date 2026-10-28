@@ -2,9 +2,11 @@
 
 import contextlib
 import importlib.util
+import itertools
 import json
 import os
 import pathlib
+import shlex
 import sqlite3
 import tempfile
 import time
@@ -17,6 +19,7 @@ spec.loader.exec_module(h)
 
 ROOM = "!fjDieFtQnkdODWmSxd:matrix.example.org"
 THREAD = "$KRl2by-CZLSQU3YG3zBeBzn8yZHZ9EjYOXFkZkMxtJo"
+V12_ROOM = "!4HXzGX2XBAdNr0Urogu1CGsQz6ffJ-wQPWdbzg693_A"  # room version 12: no :server
 ALERT = (
     "grafana-alerts: #### RESOLVED: Load Average High Status: resolved | Severity: warning * Load "
     "Average High on main-server value: A=1.995 silence: <https://monitor.example.org/alerting/silence/new"
@@ -61,6 +64,9 @@ def fill(con):
         ("voice", "api_server", "iris-voice-session", None, "pause the music"),
         ("voice2", "api_server", "iris-voice-later", None, "tell Argus to go ahead"),
         ("helper", "cli", None, None, "wait for the fleet update"),
+        ("other", "telegram", ROOM, THREAD, "a chat that merely looks like a room"),
+        ("v12", "matrix", V12_ROOM, None, "[harshit] look at the disk"),
+        ("v12thread", "matrix", V12_ROOM, THREAD, "[harshit] look at the disk"),
     ]
     for sid, src, chat, thread, first in rows:
         con.execute("insert into sessions values (?,?,?,?)", (sid, src, chat, thread))
@@ -303,6 +309,216 @@ def test_labels_and_names():
     )
 
 
+BG = "python3 ~/.hermes/skills/iris-background/bg_task.py"
+START = (
+    BG
+    + " start --title \"the disk alert\" --goal - <<'EOF'\nfind out why /srv is full\nEOF"
+)
+
+
+def shell(hooks, session, command, tool="terminal"):
+    return hooks.pre_tool_call(
+        tool_name=tool, args={"command": command}, session_id=session, turn_id="t1"
+    )
+
+
+def test_helper_started_in_a_thread_reports_into_it():
+    home()
+    hooks, sent = new()
+    out = shell(hooks, "thread", START)
+    target = f"matrix:{ROOM}:{THREAD}"
+    want = START.replace(" start ", f" start --deliver '{target}' ", 1)
+    check(out == {"action": "modify", "args": {"command": want}}, f"{out}")
+    check(want.endswith("\nfind out why /srv is full\nEOF"), "the heredoc is intact")
+    check(
+        want.index("--deliver") < want.index("<<'EOF'"), "the flag is on the first line"
+    )
+    out = shell(hooks, "dm", "cd /srv && " + BG + " start --title x --goal 'y'")
+    check(
+        out["args"]["command"]
+        == f"cd /srv && {BG} start --deliver 'matrix:{ROOM}' --title x --goal 'y'",
+        f"a thread-less Matrix room delivers to the room: {out}",
+    )
+    check(sent == [], "no ack is posted for a helper")
+
+
+def test_delivery_leaves_other_calls_alone():
+    home()
+    hooks, _ = new()
+    given = START.replace(" start ", " start --deliver matrix:!x:y ", 1)
+    check(shell(hooks, "thread", given) is None, "a command with --deliver was changed")
+    given = START.replace(" start ", " start --deliver=matrix:!x:y ", 1)
+    check(shell(hooks, "thread", given) is None, "--deliver=... was changed")
+    heredoc_only = START.replace("find out why", "pass --deliver on")
+    check(
+        shell(hooks, "thread", heredoc_only) is not None,
+        "the goal's text hid a missing flag",
+    )
+    for session in ("voice", "voice2", "helper", "other", "unknown-session", ""):
+        check(shell(hooks, session, START) is None, f"{session!r} was changed")
+    for command in (
+        BG + " list",
+        BG + " show 20261019-100000-abcd",
+        "ls /srv",
+        "echo bg_task.py",
+    ):
+        check(shell(hooks, "thread", command) is None, f"{command!r} was changed")
+    check(shell(hooks, "thread", START, tool="execute_code") is None, "another tool")
+    # a command that is not a helper start never costs a state.db lookup
+    lookups = []
+    real = h.session_row
+    h.session_row = lambda sid: lookups.append(sid) or real(sid)
+    try:
+        shell(hooks, "thread", "ls /srv")
+        shell(hooks, "thread", BG + " list")
+        check(lookups == [], f"looked up the session for another command: {lookups}")
+        shell(hooks, "thread", START)
+        check(lookups == ["thread"], f"one lookup for a helper start: {lookups}")
+    finally:
+        h.session_row = real
+    check(
+        hooks.pre_tool_call(tool_name="terminal", args="x", session_id="thread")
+        is None,
+        "non-dict args",
+    )
+    check(
+        hooks.pre_tool_call(
+            tool_name="terminal", args={"command": 7}, session_id="thread"
+        )
+        is None,
+        "non-string command",
+    )
+
+
+def test_delivery_never_blocks_the_tool():
+    home()
+    hooks, _ = new()
+    real = h.session_row
+    h.session_row = lambda _sid: 1 / 0
+    try:
+        check(
+            shell(hooks, "thread", START) is None,
+            "a fault in the lookup changed the command",
+        )
+    finally:
+        h.session_row = real
+    d = home()
+    (d / "state.db").write_bytes(b"not a database")
+    check(
+        shell(hooks, "thread", START) is None,
+        "an unreadable state.db changed the command",
+    )
+    # a target the script would refuse is never added (the helper would fail to start)
+    row = {"source": "matrix", "chat_id": "room with spaces", "thread_id": ""}
+    check(h.with_delivery(START, row) == "", "an unusable target was added")
+    row = {"source": "matrix", "chat_id": "!a:b", "thread_id": "$t'; rm -rf ~"}
+    check(h.with_delivery(START, row) == "", "a hostile thread id was added")
+
+
+def test_targets_match_the_script():
+    spec = importlib.util.spec_from_file_location(
+        "bg_task",
+        pathlib.Path(__file__).resolve().parents[2]
+        / "skills/iris-background/bg_task.py",
+    )
+    bg = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bg)
+    check(
+        h.DELIVER_TARGET.pattern == bg.DELIVER_TARGET.pattern, "the two patterns differ"
+    )
+    for row in (
+        {"chat_id": ROOM, "thread_id": ""},
+        {"chat_id": ROOM, "thread_id": THREAD},
+        {"chat_id": V12_ROOM, "thread_id": ""},
+        {"chat_id": V12_ROOM, "thread_id": THREAD},
+    ):
+        check(bg.DELIVER_TARGET.fullmatch(h.matrix_target(row)) is not None, f"{row}")
+    # the room shapes seen in Hermes's own session table, bare and with a thread
+    for target in (f"matrix:{V12_ROOM}", f"matrix:{V12_ROOM}:{THREAD}", "matrix:!a"):
+        check(h.DELIVER_TARGET.fullmatch(target) is not None, f"hook refused {target}")
+    for target in (
+        "matrix:",
+        "matrix:!",
+        "matrix:#r:b",
+        "matrix:!a:$",
+        f"matrix:{V12_ROOM}:$",
+    ):
+        check(h.DELIVER_TARGET.fullmatch(target) is None, f"hook accepted {target}")
+        check(bg.DELIVER_TARGET.fullmatch(target) is None, f"script accepted {target}")
+
+
+def test_a_room_without_a_server_part_gets_the_flag():
+    home()
+    hooks, _ = new()
+    bare = shell(hooks, "v12", START)
+    want = START.replace(
+        " start ", f" start --deliver {shlex.quote('matrix:' + V12_ROOM)} ", 1
+    )
+    check(bare == {"action": "modify", "args": {"command": want}}, f"{bare}")
+    threaded = shell(hooks, "v12thread", START)
+    target = f"matrix:{V12_ROOM}:{THREAD}"
+    want = START.replace(" start ", f" start --deliver {shlex.quote(target)} ", 1)
+    check(threaded == {"action": "modify", "args": {"command": want}}, f"{threaded}")
+
+
+def test_delivery_only_rewrites_a_command_that_is_a_start():
+    home()
+    hooks, _ = new()
+    flag = f" --deliver {shlex.quote(f'matrix:{ROOM}:{THREAD}')}"
+    body = " --title x --goal y"
+    # a start at a command position gets the flag, wherever the command sits
+    leads = (
+        "",
+        "  ",
+        "cd /srv && ",
+        "cd /srv; ",
+        "false || ",
+        "echo hi | ",
+        "ls\n",
+        "\t",
+    )
+    paths = (BG.split()[1], "./bg_task.py", "bg_task.py")
+    for lead, runner, path in itertools.product(
+        leads, ("python3 ", "python ", ""), paths
+    ):
+        command = f"{lead}{runner}{path} start{body}"
+        out = shell(hooks, "thread", command)
+        want = f"{lead}{runner}{path} start{flag}{body}"
+        check(out and out["args"]["command"] == want, f"{command!r}: {out}")
+    # text that is not the command is never edited
+    quoted = "echo 'run bg_task.py start later'; " + START
+    heredoc = BG + " list; cat <<'EOF'\n" + BG + " start --title x --goal y\nEOF"
+    for command in (
+        quoted,  # the flag would land inside the echo's quotes
+        "echo 'run bg_task.py start later'",
+        "echo 'done; " + BG + " start" + body + "'",  # a separator inside quotes
+        'echo "a && ' + BG + " start" + body + '"',
+        'echo "bg_task.py start"',
+        heredoc,  # the flag would land in a heredoc body
+        BG + " start-all" + body,  # not `start`
+        BG + " start_all" + body,
+        BG + " startup",
+        'echo "$(' + BG + " start" + body + ')"',
+        "cat ~/.hermes/skills/iris-background/bg_task.py start",
+        "x=" + BG + " start",
+        START + "\n" + START,  # two starts: which one is meant?
+        "echo `" + BG + " start" + body + "`",
+    ):
+        check(shell(hooks, "thread", command) is None, f"{command!r} was changed")
+        check(
+            h.with_delivery(
+                command, {"source": "matrix", "chat_id": ROOM, "thread_id": THREAD}
+            )
+            == "",
+            f"with_delivery changed {command!r}",
+        )
+    # a start with a flag already on it stays as it is, and the goal is never touched
+    out = shell(hooks, "thread", "ls; " + START)
+    check(
+        out["args"]["command"].endswith("\nfind out why /srv is full\nEOF"), "heredoc"
+    )
+
+
 test_first_handoff_carries_the_alert_and_acks_the_thread()
 test_follow_up_continues_the_context_and_acks_once_per_turn()
 test_model_given_context_is_kept()
@@ -311,4 +527,12 @@ test_expired_context_is_ignored()
 test_other_tools_sessions_and_failures()
 test_desk_sessions_share_one_conversation_per_peer()
 test_labels_and_names()
-print("ok: a2a-handoff (context reuse, alert labels, thread ack, limits, failures)")
+test_helper_started_in_a_thread_reports_into_it()
+test_delivery_leaves_other_calls_alone()
+test_delivery_never_blocks_the_tool()
+test_targets_match_the_script()
+test_a_room_without_a_server_part_gets_the_flag()
+test_delivery_only_rewrites_a_command_that_is_a_start()
+print(
+    "ok: a2a-handoff (context reuse, alert labels, thread ack, limits, failures, helper delivery)"
+)

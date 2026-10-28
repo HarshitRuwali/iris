@@ -1,7 +1,8 @@
 # ruff: noqa: N999  (Hermes plugin directories are hyphenated by convention)
 """Iris's hand-offs to Argus over A2A, without the friction.
 
-Three fixes, all on the ``a2a_call`` tool (Harshit, 2026-10-18):
+Three fixes on the ``a2a_call`` tool (Harshit, 2026-10-18), and a fourth on background
+helpers:
 
 * **One conversation per thread, and one per desk.** ``a2a_call`` continues an
   exchange only when it gets the ``context_id`` of the previous reply, and the
@@ -24,6 +25,16 @@ Three fixes, all on the ``a2a_call`` tool (Harshit, 2026-10-18):
   to Argus (infra)." into the same room and thread at once, from a background
   thread so the call is not delayed. Once per turn.
 
+* **A helper reports where it was asked.** A background helper started from a Matrix
+  session (``bg_task.py start`` run through the ``terminal`` tool) gets ``--deliver
+  matrix:<room>[:<thread>]`` added to its command, so its result is posted into that
+  room and thread as well as announced aloud (the iris-background skill). A command that
+  already has ``--deliver``, and every non-Matrix session, is left alone: the sentence
+  announced for a voice request already reaches the voice notes room through the relay.
+  Only the ``terminal`` tool is covered (``execute_code`` is not rewritten), and only a
+  command that is exactly one ``bg_task.py start`` at a command position: a start named
+  inside an echo, a heredoc body or quotes, or a second mention, is left as written.
+
 The context map lives in ``$HERMES_HOME/cache/a2a-handoff/contexts.json``; an
 entry older than CONTEXT_TTL_S is ignored, so a thread picked up again a day
 later starts a fresh conversation. Failures never block the call: every path
@@ -44,6 +55,7 @@ import logging
 import os
 import pathlib
 import re
+import shlex
 import sqlite3
 import threading
 import time
@@ -53,6 +65,17 @@ from typing import Any
 _log = logging.getLogger(__name__)
 
 TOOL = "a2a_call"
+SHELL_TOOL = "terminal"
+# The start of a helper job; the command may run on after it (a heredoc holds the goal).
+# `start` must end at a blank or the end, so `start-all` is not a start.
+BG_START = re.compile(r"(?:python3?[ \t]+)?[\w./~-]*bg_task\.py[ \t]+start(?=[ \t]|$)")
+# What may stand before a start for it to be a command and not text: the command's own
+# start, a line start, or a shell separator.
+COMMAND_LEAD = (";", "&&", "||", "|", "\n")
+DELIVER_FLAG = re.compile(r"(?:^|\s)--deliver(?:\s|=|$)")
+# The targets bg_task.py --deliver accepts (DELIVER_TARGET there); one the script would
+# refuse must not be added, or the helper would not start.
+DELIVER_TARGET = re.compile(r"matrix:![\w.=+/-]+(:[\w.-]+(:\d+)?)?(:\$[\w.=+/-]+)?")
 CONTEXT_TTL_S = 6 * 3600  # a thread idle longer than this starts a new conversation
 # The peer's A2A server refuses a context after A2A_MAX_PINGPONG_TURNS messages (default 5),
 # so a context is reused for this many hand-offs and then a new one starts.
@@ -256,6 +279,8 @@ class Handoff:
     ):
         """Fill in the thread's context id, add the alert line to a first hand-off, post the
         ack. Returns a modify directive, or None to leave the call as the model wrote it."""
+        if tool_name == SHELL_TOOL:
+            return self.deliver_directive(args, session_id)
         peer = handoff_peer(tool_name, args, session_id)
         if not peer:
             return None
@@ -268,6 +293,21 @@ class Handoff:
         ):
             self.post_ack(matrix_target(row), ack_text(peer))
         return {"action": "modify", "args": changes} if changes else None
+
+    def deliver_directive(self, args: Any, session_id: str):
+        """A modify directive that adds --deliver to a helper started from a Matrix session,
+        else None. Never raises: a fault here must not stop the command."""
+        if not isinstance(args, dict) or not session_id:
+            return None
+        command = args.get("command")
+        if not isinstance(command, str) or not BG_START.search(command):
+            return None
+        try:
+            changed = with_delivery(command, session_row(session_id))
+        except Exception as e:  # noqa: BLE001  # the command runs as the model wrote it
+            _log.warning("a2a-handoff: deliver hook failed: %s", e)
+            return None
+        return {"action": "modify", "args": {"command": changed}} if changed else None
 
     def post_ack(self, target: str, text: str) -> None:
         def run():
@@ -297,6 +337,42 @@ class Handoff:
             record_reply(scope, peer_key(args), result)
         except OSError as e:
             _log.warning("a2a-handoff: could not store context: %s", e)
+
+
+def start_end(command: str) -> int:
+    """Where the `start` of the one helper start in `command` ends, or -1 when the command
+    is not exactly one start at a command position. A second mention (an echo, a heredoc
+    body), a start inside quotes or after a heredoc, and `$( )` are all left alone: the flag
+    must never land in text that is not the command."""
+    found = list(BG_START.finditer(command))
+    if len(found) != 1:
+        return -1
+    before = command[: found[0].start()]
+    lead = before.rstrip(" \t")
+    if "<<" in before or before.count("'") % 2 or before.count('"') % 2:
+        return -1
+    if lead and not lead.endswith(COMMAND_LEAD):
+        return -1
+    return found[0].end()
+
+
+def with_delivery(command: str, row: dict) -> str:
+    """`command` with --deliver <this session's Matrix target> added to its bg_task.py
+    start, or "" when nothing is to change: not a Matrix session, no usable target, no
+    single start at a command position, or the start already says where to deliver. The
+    flag goes right after `start`, on the first line, because the goal's heredoc follows it."""
+    if row.get("source") != "matrix" or not row.get("chat_id"):
+        return ""
+    target = matrix_target(row)
+    end = start_end(command)
+    if not DELIVER_TARGET.fullmatch(target) or end < 0:
+        return ""
+    line_end = command.find("\n", end)
+    line = command[end : line_end if line_end >= 0 else len(command)]
+    if DELIVER_FLAG.search(line):
+        return ""
+    flag = f" --deliver {shlex.quote(target)}"
+    return command[:end] + flag + command[end:]
 
 
 def handoff_peer(tool_name: str, args: Any, session_id: str) -> str:

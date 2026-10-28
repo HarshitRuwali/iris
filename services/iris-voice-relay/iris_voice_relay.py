@@ -365,15 +365,23 @@ INSTRUCTIONS = (
     "say in one sentence what you would do and end your reply with exactly: Yes or no? "
     "Then do nothing until he answers; he answers yes or no, maybe in a full sentence. "
     "He may give several requests at once; each runs separately, so handle only this one. "
-    "Work of more than about a minute or a few tool calls is not done in this turn: start "
-    "it with the iris-background skill by running "
+    "Work of more than about a minute or a few tool calls, and any request to look into, "
+    "investigate, check why, or find a fix for something, goes to a helper, not into this "
+    "turn's work (a request whose fix is itself a critical action still gets the one-sentence "
+    "question above first, and nothing starts until he answers): "
+    "start it with the iris-background skill by running "
     "python3 ~/.hermes/skills/iris-background/bg_task.py start --title \"a few words\" --goal - <<'EOF' "
     "with the self-contained goal on the lines after it and a line with only EOF, adding "
     "--model claude-sonnet-5-5 --provider anthropic when the work edits, installs, "
     "deploys or debugs anything (helpers run on Haiku otherwise); the title holds no "
-    "backticks, dollar signs or quotes. It announces its result aloud: reply in one "
-    "sentence that it is running, never wait or poll. Answer questions about running "
-    "jobs from the background note when one is attached. "
+    "backticks, dollar signs or quotes. Start it in this same turn, then reply with one "
+    "plain sentence, like: Looking into it; I'll tell you when it's done, and the summary "
+    'goes to the voice notes room. It holds no "if", "but" or "not sure" and '
+    "asks no question. Never wait, poll or ask what he means first: pick the most likely "
+    "meaning and have the goal tell the helper to say which it chose. The helper "
+    "investigates and proposes; it never applies a critical change, it reports the exact "
+    "action and you ask yes or no. Answer questions "
+    "about running jobs from the background note when one is attached. "
     "Music: use the Spotify tools on the Spotify Connect device {device} (the desk "
     "speaker) unless he names another or something is playing elsewhere. When a music or "
     "volume action worked, reply with exactly Done. and nothing else, no text before or "
@@ -3038,6 +3046,7 @@ BACKGROUND_GRACE_S = 120  # a running job this long past its budget has died
 # after, so a job this young is not judged by its pid.
 BACKGROUND_STARTUP_S = 30
 BACKGROUND_DIED_ERROR = "worker died"
+BG_TASK = "~/.hermes/skills/iris-background/bg_task.py"  # the skill's script
 # The note is data, not instructions: it carries only what the skill itself wrote about the
 # job's state (title, id, status, minutes, steps and the sentence already said aloud), never
 # the latest step, the goal or an error, which come from tool inputs and fetched pages.
@@ -3192,7 +3201,26 @@ def reap_one(path, job, now, died):
     if not update_job(path, job, **changes):
         return job
     died(said)
+    if job.get("deliver") and not job.get("delivered"):
+        start_delivery(str(job.get("id") or path.stem))
     return {**job, **changes}
+
+
+def start_delivery(job_id):
+    """Start `bg_task.py deliver JOB_ID` detached and return at once: the dead worker never
+    sent the job's result to its Matrix target, and `hermes send` can take minutes, so the
+    request that found the worker dead must not wait for it. A failure to start is logged."""
+    command = ["python3", str(pathlib.Path(BG_TASK).expanduser()), "deliver", job_id]
+    try:
+        subprocess.Popen(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError as e:
+        log(f"background delivery not started: {type(e).__name__}")
 
 
 def read_jobs(directory):

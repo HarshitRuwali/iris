@@ -265,6 +265,7 @@ twice on different days: one session to tune or train on, the other as the held-
 | units | `deploy/voice/iris-listen.service`, `deploy/voice/iris-voice-relay.service` | The listener's and the relay's systemd user units as installed on the box. |
 | keywords | `services/iris-listen/data/keywords-iris.txt` | Keyword spotter keywords (phones, five lines for "Iris"). The listener builds the spotter at start and feeds it every chunk (see [Wake detection](#wake-detection)), so the file and the spotter model must exist. |
 | hotwords | `services/iris-listen/data/hotwords-iris.txt`, `services/iris-listen/data/parakeet-tdt-0.6b-v3.bpe.vocab` | The hotword for Parakeet (`Iris`) and the BPE vocabulary it is encoded with. `install.sh` copies both to `~/.local/share/iris/` and the unit points `HOTWORDS_FILE` and `BPE_VOCAB` at them. |
+| hand-off check | `services/iris-voice-relay/handoff_check.py`, `services/iris-voice-relay/tests/handoff_replay.py`, `services/iris-voice-relay/tests/handoff_corpus.txt` | Checks the one-turn hand-off of [Background jobs](#background-jobs): `handoff_check.py` judges the shape of replies, `handoff_replay.py` collects them from a live Hermes (needs `--live`), the corpus holds the requests. Development tools, not installed. |
 | background skill | `hermes/skills/iris-background/` | Hermes skill (`bg_task.py`, standard library only) for background helpers: work that would hold a voice turn open for minutes runs as a detached one-shot Hermes run. It keeps one record per job under `~/.hermes/background/` and, when a job ends, writes `{"announce": "..."}` into the spool directory, which the relay speaks. `install.sh` copies it to `~/.hermes/skills/iris-background/`. |
 | installer | `deploy/voice/install.sh` | Builds and installs everything above. |
 | clips | `deploy/voice/make-clips.sh` | Regenerates the acknowledgement clips, the "on it" clips and one clip per kind of tool from the phrases in `services/iris-voice-relay/phrases/ack.txt`, `services/iris-voice-relay/phrases/working.txt` (one per line) and `services/iris-voice-relay/phrases/progress.txt` (one `kind|Spoken text.` per line; the clip is named for the kind). The relay owns them. |
@@ -908,13 +909,57 @@ one terminal command, `python3 ~/.hermes/skills/iris-background/bg_task.py start
 few words" --goal - <<'EOF'`, the goal on the lines after it and a line with only `EOF`. The
 skill reads the goal from standard input and the heredoc is quoted, so a goal with
 backticks, `$(...)` or `$HOME` is never expanded by the shell; the title must contain no
-backticks, dollar signs or quotes. The job runs detached; Hermes answers in one sentence that
-it is running and never waits for it or polls it. When the job ends the skill writes an
+backticks, dollar signs or quotes. The job runs detached. When the job ends the skill writes an
 announcement into the spool (see [The spool directory](#the-spool-directory)) and the relay
 says the result out loud. A helper runs on `claude-haiku-5-5` (Anthropic) by default, with
 the toolsets `a2a,file,memory,skills,terminal,web,t3code`; `start` takes `--model` and
 `--provider` for one job, and `IRIS_BG_MODEL`, `IRIS_BG_PROVIDER` and `IRIS_BG_TOOLSETS` in
 `~/.hermes/.env` change the defaults (the skill's `SKILL.md` says when to ask for Sonnet).
+
+A request to look into something (look into, investigate, check why, find a fix for) is handed
+over in one turn: Hermes starts the helper in that turn and answers with one plain sentence
+("Looking into it; I'll tell you when it's done, and the summary goes to the voice notes
+room."), with no "if", "but" or "not sure" and no question, and the turn ends. It never waits,
+polls or asks what he means first: it picks the most likely meaning and the goal tells the
+helper to say which one it chose. The "Yes or no?" rule in `INSTRUCTIONS` comes first: a
+request whose fix is itself a critical action gets the question and nothing starts until he
+answers. The helper investigates and proposes. Its own instructions (`HELPER_INSTRUCTIONS` in
+`bg_task.py`, so they hold for every job, whatever the goal says) tell it to stop before a
+critical action, not to do it, and to end with what it found and the exact action it would
+take; its spoken line says it needs a yes or no, so Iris asks him. This matters because
+Hermes's own approval gate does not cover file overwrites, pushes, messages or calls to other
+agents.
+
+The result lands where the request came from. For a voice request the voice notes room gets the
+announced sentence only (the relay posts it); the helper's full answer is in `bg_task.py show
+JOB_ID`. A request made in a Matrix thread is handed over with `bg_task.py start --deliver
+matrix:!room[:server][:$thread]` (room versions 12 and later have no `:server` part): the
+`a2a-handoff` Hermes plugin (`hermes/plugins/a2a-handoff/`) adds `--deliver` for the session's
+room and thread to a `bg_task.py start` that a Matrix session runs through the `terminal` tool
+(`execute_code` is not rewritten) when the command is exactly one start at a command position
+and has no `--deliver`. A start named inside an echo, a heredoc body or quotes, a command with
+two mentions, `start-all` and every voice or other session are left as written, and a fault in
+the hook never stops the command. The worker then announces by voice as before and also sends
+the same sentence and the helper's fuller answer (capped) with `hermes send -q -t TARGET`; a
+failed send is written to the job's `<id>.stderr` and never keeps the announcement from being
+made. `--deliver` accepts only `matrix:` targets and is kept in the job's record as `deliver`.
+The send is made once per job (the record's `delivered` flag). A worker that died never
+sends: whichever process finds the job dead starts `bg_task.py deliver JOB_ID` detached and
+does not wait for it (`bg_task.py start` and `list` through the skill, the relay when it
+reaps the record), so a hung `hermes send` never holds a voice turn.
+
+The shape of the reply is checked, not trusted: `services/iris-voice-relay/handoff_check.py`
+takes one reply per line, or a JSON list of `{request, reply, started_helper}`, and fails any
+reply that is not exactly one sentence, holds "if", "but", "not sure" or a question mark, says
+neither when nor where the result comes ("I'll tell you", "in the voice notes room", "in this
+thread", "in Homelab Alerts"), or has no recorded helper start (`started_helper` must be a JSON
+true and the tool preview must be a `bg_task.py start` command). Its unit tests run with the
+relay tests. To replay `services/iris-voice-relay/tests/handoff_corpus.txt` against the live Hermes,
+run `python3 services/iris-voice-relay/tests/handoff_replay.py --live --out replies.json`: it
+refuses without `--live`, because every request that starts a helper really starts a Hermes
+run that can act. It sends each request as a run of its own with the relay's instructions,
+collects the reply and the `bg_task.py start` tool event, writes `replies.json` and runs the
+checker on it. Stop what it started with `bg_task.py list` and `bg_task.py cancel JOB_ID`.
 
 The skill is in `hermes/skills/iris-background/`; `install.sh` copies it to
 `~/.hermes/skills/iris-background/`. It keeps one record per job, `<id>.json`, in

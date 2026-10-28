@@ -1,0 +1,23 @@
+# Requests that ask Iris to look into something. One per line; lines starting with # and
+# blank lines are skipped. Made up, generic names only. handoff_replay.py sends each one
+# to Hermes (with --live) and handoff_check.py checks the shape of the answer.
+Look into this alert.
+Look into why the disk alert keeps firing on the file server.
+Check why the auto update fails.
+Check why the backup job did not run last night.
+Investigate the disk alert.
+Investigate why the web server is slow.
+Resolve it.
+Resolve the load alert on the build box.
+Fix the failing nightly job.
+Fix the broken link in the status page.
+Can you look into the certificate warning?
+Figure out why the printer queue is stuck.
+Dig into the memory alert from this morning.
+Look into why the music player lost the speaker.
+Check why mail has not synced since yesterday.
+Investigate the failed deploy on the staging host.
+Find out why the home server rebooted overnight.
+Please look into the DNS errors in the log.
+Track down why the sync job takes so long.
+Look into the Homelab Alerts room, something fired twice.

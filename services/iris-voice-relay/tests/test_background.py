@@ -337,6 +337,68 @@ def test_a_job_whose_worker_died_is_failed_announced_once_and_noted():
     check(said == [] and on_disk(stuck)["status"] == "running", f"{said}")
 
 
+def test_a_dead_worker_with_a_target_gets_its_delivery_started_detached():
+    folder = fresh_dir()
+    target = "matrix:!room:server"
+    withto = job(folder, "t1", "running", pid=dead_pid(), deliver=target)
+    sent = job(folder, "t2", "running", pid=dead_pid(), deliver=target, delivered=True)
+    without = job(folder, "t3", "running", pid=dead_pid())
+    alive = job(folder, "t4", "running", deliver=target, started_ts=NOW - 100)
+    started = []
+    real = m.start_delivery
+    m.start_delivery = started.append
+    try:
+        m.background_note(folder, NOW, lambda sentence: None)
+        m.background_note(folder, NOW + 1, lambda sentence: None)
+    finally:
+        m.start_delivery = real
+    check(started == ["t1"], f"deliveries started: {started}")
+    check(on_disk(withto)["status"] == "failed", "the dead job is failed")
+    check(on_disk(sent)["status"] == "failed", "the delivered job is failed too")
+    check(on_disk(without)["status"] == "failed", "the job without a target is failed")
+    check(on_disk(alive)["status"] == "running", "a live job is left running")
+
+
+def test_start_delivery_is_fire_and_forget():
+    calls = []
+
+    class FakeProc:
+        def wait(self, *a, **k):
+            raise AssertionError("the relay waited for the delivery")
+
+    real = m.subprocess.Popen
+    m.subprocess.Popen = lambda *a, **k: calls.append((a, k)) or FakeProc()
+    try:
+        m.start_delivery("20261019-100000-abcd")
+    finally:
+        m.subprocess.Popen = real
+    check(len(calls) == 1, f"{calls}")
+    command, kwargs = calls[0][0][0], calls[0][1]
+    check(
+        command[0] == "python3"
+        and command[1].endswith("/.hermes/skills/iris-background/bg_task.py")
+        and command[2:] == ["deliver", "20261019-100000-abcd"],
+        f"{command}",
+    )
+    check(
+        kwargs.get("start_new_session") is True
+        and kwargs.get("stdin") == subprocess.DEVNULL
+        and kwargs.get("stdout") == subprocess.DEVNULL,
+        f"not detached: {kwargs}",
+    )
+
+    def broken(*a, **k):
+        raise OSError("no python3")
+
+    LOGS.clear()
+    m.subprocess.Popen = broken
+    try:
+        m.start_delivery("x")  # must not raise
+    finally:
+        m.subprocess.Popen = real
+    check(any("not started" in line for line in LOGS), f"{LOGS}")
+
+
 def test_a_running_job_past_its_budget_is_dead_whatever_its_pid_says():
     folder = fresh_dir()
     late = job(
@@ -530,16 +592,24 @@ def test_start_run_sends_the_note_to_hermes():
 def test_the_long_work_instruction_names_the_skill_and_the_quoted_heredoc():
     text = m.instructions()
     want = (
-        "Work of more than about a minute or a few tool calls is not done in this turn: "
+        "Work of more than about a minute or a few tool calls, and any request to look "
+        "into, investigate, check why, or find a fix for something, goes to a helper, not "
+        "into this turn's work (a request whose fix is itself a critical action still "
+        "gets the one-sentence question above first, and nothing starts until he "
+        "answers): "
         "start it with the iris-background skill by running "
         'python3 ~/.hermes/skills/iris-background/bg_task.py start --title "a few words" '
         "--goal - <<'EOF' with the self-contained goal on the lines after it and a line "
         "with only EOF, adding --model claude-sonnet-5-5 --provider anthropic when the "
         "work edits, installs, deploys or debugs anything (helpers run on Haiku "
-        "otherwise); the title holds no backticks, dollar signs or quotes. It "
-        "announces its result aloud: reply in one sentence that it is running, never "
-        "wait or poll. Answer questions about running jobs from the background note "
-        "when one is attached."
+        "otherwise); the title holds no backticks, dollar signs or quotes. Start it in "
+        "this same turn, then reply with one plain sentence, like: Looking into it; I'll "
+        "tell you when it's done, and the summary goes to the voice notes room. It holds "
+        'no "if", "but" or "not sure" and asks no question. Never wait, poll or ask what '
+        "he means first: pick the most likely meaning and have the goal tell the helper "
+        "to say which it chose. The helper investigates and proposes; it never applies a "
+        "critical change, it reports the exact action and you ask yes or no. Answer "
+        "questions about running jobs from the background note when one is attached."
     )
     check(want in text, "the long-work sentence is not in the instructions")
     # the recipe is a quoted heredoc: the goal never goes on the command line
@@ -549,6 +619,9 @@ def test_the_long_work_instruction_names_the_skill_and_the_quoted_heredoc():
     )
     check('--goal "' not in text, "the goal is still passed on the command line")
     check("posted in the Iris voice notes room" not in text, "the old sentence is left")
+    check(
+        "reply in one sentence that it is running" not in text, "the old rule is left"
+    )
     # the sentences around it are the ones that were there
     for kept in (
         (
@@ -561,6 +634,31 @@ def test_the_long_work_instruction_names_the_skill_and_the_quoted_heredoc():
     check(chr(0x2014) not in text + HEAD, "an em dash in the instructions")
 
 
+def test_the_one_turn_hand_off_rule_keeps_the_critical_action_rule_first():
+    text = m.instructions()
+    check("I'll post what I find" not in text, "the over-promise is left")
+    check("resolve or fix something" not in text, "the broad trigger is left")
+    check(
+        text.index("Yes or no?") < text.index("find a fix for something"),
+        "the critical-action rule must come before the hand-off rule",
+    )
+    # the one-turn hand-off rule: one sentence saying when and where the result comes, no condition
+    # or question, the helper started in the same turn, no waiting, and critical actions
+    # still need "Yes or no?"
+    for part in (
+        "any request to look into, investigate, check why, or find a fix for something",
+        "Start it in this same turn",
+        "Looking into it; I'll tell you when it's done, and the summary goes to the voice notes room",
+        'holds no "if", "but" or "not sure"',
+        "asks no question",
+        "Never wait, poll or ask what he means first",
+        "a request whose fix is itself a critical action still gets the one-sentence question above first, and nothing starts until he answers",
+        "it never applies a critical change, it reports the exact action and you ask yes or no",
+        "end your reply with exactly: Yes or no?",
+    ):
+        check(part in text, f"the hand-off rule lost: {part}")
+
+
 test_nothing_to_say_gives_an_empty_note()
 test_a_running_and_an_ended_job_make_the_note_and_the_ended_one_is_said_once()
 test_the_note_is_data_and_never_carries_what_the_helper_read()
@@ -568,6 +666,8 @@ test_failed_and_stopped_jobs_and_odd_records()
 test_at_most_five_ended_jobs_go_into_one_note()
 test_an_unwritable_record_is_logged_and_mentioned_again()
 test_a_job_whose_worker_died_is_failed_announced_once_and_noted()
+test_a_dead_worker_with_a_target_gets_its_delivery_started_detached()
+test_start_delivery_is_fire_and_forget()
 test_a_running_job_past_its_budget_is_dead_whatever_its_pid_says()
 test_the_pid_check_is_signal_zero_and_never_signals_a_group()
 test_fresh_requests_carry_the_note_in_the_instructions_only()
@@ -575,4 +675,5 @@ test_a_dead_worker_found_while_a_request_starts_is_said_and_posted_once()
 test_a_broken_record_or_note_never_keeps_a_request_from_hermes()
 test_start_run_sends_the_note_to_hermes()
 test_the_long_work_instruction_names_the_skill_and_the_quoted_heredoc()
+test_the_one_turn_hand_off_rule_keeps_the_critical_action_rule_first()
 print("ok: the background-job note, dead workers and the long-work instruction")
