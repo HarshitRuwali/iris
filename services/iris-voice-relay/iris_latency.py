@@ -3,9 +3,10 @@
 
 The relay logs one line per answered request (no transcript):
 "latency: first_text= first_audio= synth= run= path= listen= fast=" and, for a local
-command, "latency: local first_audio= path=local listen=". This reads those lines from
-stdin (journalctl output in the short-precise format, or the plain log), or runs
-journalctl itself when --since is given, and prints one row per path (local, fast, lookup,
+command, "latency: local first_audio= path=local listen=", with " early=yes" after them when
+the listener closed the capture early on the command (a word, not a time: it is not
+reported). This reads those lines from stdin (journalctl output in the short-precise
+format, or the plain log), or runs journalctl itself when --since is given, and prints one row per path (local, fast, lookup,
 hermes; "unknown" for lines written before path existed) with the count and the P50 and
 P95 of first_audio, listen, fast, synth and run, then a row for all paths. A field a line
 does not carry (a "-", or one an older relay did not log) is left out of that row's

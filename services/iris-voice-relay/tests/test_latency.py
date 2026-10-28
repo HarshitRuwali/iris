@@ -70,6 +70,13 @@ def test_parse():
     check(
         local == {"first_audio": 0.4, "path": "local", "listen": 1.1}, f"local: {local}"
     )
+    early = lat.parse_line(
+        STAMP + "latency: local first_audio=0.35 path=local listen=0.90 early=yes"
+    )
+    check(
+        early == {"first_audio": 0.35, "path": "local", "listen": 0.9},
+        f"early=yes line: {early}",
+    )
     dashes = lat.parse_line(FIXTURE.splitlines()[7])
     check(
         "first_audio" not in dashes and dashes["run"] == 5.0, f"dashes kept: {dashes}"

@@ -1121,6 +1121,11 @@ class Utterance(NamedTuple):
     heard_ms: int = 0
     fast_s: float | None = None
     route: str = ""
+    # The spool json's "intent" (the command the listener matched exactly, as {"name": ...,
+    # "args": {...}}; None when absent) and "early" (True when it closed the capture early on
+    # that command); see Relay.listener_intent.
+    intent: dict | None = None
+    early: bool = False
 
     def post_you(self, voice):
         """Post his words with the recording; `voice` is the Voice that posts."""
@@ -1246,8 +1251,9 @@ def unspoken(reply, said):
 def latency_tags(req, path=None):
     """The fields that end a latency line, in order: path (`path`, else where the fast tier
     sent `req`, else hermes), listen (seconds from the end of his speech to the relay taking
-    the file; only when the json had heard_ms) and fast (seconds the fast tier took; only
-    when it ran). Values are strings. The path is the route the fast tier chose: a lookup
+    the file; only when the json had heard_ms), fast (seconds the fast tier took; only
+    when it ran) and early (always "yes", only on a local line whose session the listener
+    closed early). Values are strings. The path is the route the fast tier chose: a lookup
     that is retried on the default model (retry_lookup, post_run's fallback) stays
     "lookup"."""
     tags = {"path": path or req.route or "hermes"}
@@ -1255,6 +1261,8 @@ def latency_tags(req, path=None):
         tags["listen"] = f"{max(0.0, req.at - req.heard_ms / 1000):.2f}"
     if req.fast_s is not None:
         tags["fast"] = f"{req.fast_s:.2f}"
+    if req.early and tags["path"] == "local":
+        tags["early"] = "yes"
     return tags
 
 
@@ -1263,6 +1271,23 @@ def heard_ms_of(value):
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return 0
     return int(value) if value > 0 else 0
+
+
+class Listened(NamedTuple):
+    """The listener's timing and intent keys of a session json (see listened_keys)."""
+
+    heard_ms: int = 0
+    intent: dict | None = None
+    early: bool = False
+
+
+def listened_keys(data):
+    """The Listened of a session's json: "heard_ms" as heard_ms_of reads it, "intent" as
+    sent (None when absent: an old listener, or EARLY=0) and "early" (True only for a
+    JSON true; the listener can close early on a text it then sends no intent for, and
+    the latency line still says so)."""
+    early = data.get("early") is True
+    return Listened(heard_ms_of(data.get("heard_ms")), data.get("intent"), early)
 
 
 class Latency:
@@ -2166,7 +2191,7 @@ class Local:
         return random.choice(THANKS_REPLIES)
 
     def do_goodbye(self, intent):
-        return "Sleep well." if "night" in intent.text else "Talk soon."
+        return "Sleep well." if "night" in intent.text.lower() else "Talk soon."
 
     def do_stop_speech(self, intent):
         self.relay.voice.stop()
@@ -3639,17 +3664,47 @@ class Relay:
         command that holds a media word (iris_intents.heard_command); the rest of what
         iris_intents knows needs a wake or follow session."""
         started = time.monotonic()
-        if req.origin not in WAKE_ORIGINS:
-            intent = iris_intents.heard_command(req.text)
-        else:
-            intent = iris_intents.match(req.text, req.origin)
+        intent = self.listener_intent(req)
+        listened = intent is not None
+        if intent is None:
+            intent = self.matched_intent(req)
         if intent is None:
             return False
         if test:
             log(f"test: local {intent.name} would run do_{intent.handler}, not run")
         else:
             self.local.dispatch(intent, req, started)
+        if listened:
+            self.note_drift(req, intent)
         return True
+
+    def matched_intent(self, req):
+        """The Intent the relay's own matcher finds in `req`, or None."""
+        if req.origin not in WAKE_ORIGINS:
+            return iris_intents.heard_command(req.text)
+        return iris_intents.match(req.text, req.origin)
+
+    def listener_intent(self, req):
+        """The Intent the listener sent with the session, or None (the matcher decides). The
+        listener is the authority on what the session said, but the relay still checks the
+        intent (iris_intents.listener_intent) and the origin rules; an intent that fails is
+        logged with the reason, never the transcript."""
+        if req.intent is None:
+            return None
+        intent, why = iris_intents.listener_intent(req.intent, req.text, req.origin)
+        if why:
+            log(f"listener intent ignored ({why})")
+        return intent
+
+    def note_drift(self, req, intent):
+        """Log, by name only, when the relay's matcher would not have found `intent`: the
+        listener's patterns and iris_intents have drifted apart."""
+        found = self.matched_intent(req)
+        if found is None or found.name != intent.name:
+            log(
+                f"listener intent differs (listener={intent.name} "
+                f"relay={found.name if found else 'none'})"
+            )
 
     def new_input(self, req):
         """Anything that is not an answer, from a wake or follow session: a request of its
@@ -3721,7 +3776,14 @@ class Relay:
                 self.start_run(req, test=True)
 
     def on_session(
-        self, text, wav, test=False, origin="wake", note=None, bare=False, heard_ms=0
+        self,
+        text,
+        wav,
+        test=False,
+        origin="wake",
+        note=None,
+        bare=False,
+        listened=None,
     ):
         """Called for every finished voice session, as soon as it arrives. Never blocks on him.
         test=True (a spool file with "test": true, written by a person testing the relay, never
@@ -3729,10 +3791,21 @@ class Relay:
         mixed into his. `origin` is the listener's tag, see session_origin(); `wav` and
         `note` are the session's recording and json in voice-notes. His words are posted to
         the room only once the session is handled, see Utterance.post_you(). `bare` is the
-        listener's "bare" key: the command after an acknowledged bare wake. `heard_ms` is its
-        "heard_ms" key (unix ms at which his speech ended; 0 when the json has none), for the
-        latency line's listen field."""
-        req = Utterance(text, origin, wav, note, time.time(), bare, heard_ms=heard_ms)
+        listener's "bare" key: the command after an acknowledged bare wake. `listened` is the
+        json's other listener keys (Listened: "heard_ms", "intent", "early"), see
+        listened_keys; None for a session without them."""
+        heard_ms, intent, early = listened or Listened()
+        req = Utterance(
+            text,
+            origin,
+            wav,
+            note,
+            time.time(),
+            bare,
+            heard_ms=heard_ms,
+            intent=intent,
+            early=early,
+        )
         if test:
             self.handle_test(req)
             return
@@ -3761,7 +3834,7 @@ class Relay:
                 origin=session_origin(data.get("origin"), test=bool(data.get("test"))),
                 note=NOTES / j.name,
                 bare=bool(data.get("bare")),
-                heard_ms=heard_ms_of(data.get("heard_ms")),
+                listened=listened_keys(data),
             )
         except Exception as e:  # noqa: BLE001  # keep the relay alive; say so out loud
             log(f"error: {type(e).__name__}: {e}")

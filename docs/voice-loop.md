@@ -444,7 +444,11 @@ EMEET mic -> pw-record -> iris-listen -> voice-spool/<ms>.wav + <ms>.json
    relay taking the file, which is the silence timer, the decode and the dispatch pause, and
    is left out for a json without `heard_ms`; `fast` is the seconds the fast tier took to
    decide (its route header or first words, or how long it held a request it then failed),
-   and is left out when it did not run for the request. The lines carry no transcript text.
+   and is left out when it did not run for the request. A local line ends with ` early=yes`
+   when the session's json carried `"early": true` (the listener closed the capture early
+   on a complete command, see [The spool directory](#the-spool-directory)); it is left out
+   otherwise, and `iris-latency` ignores it (it is a word, not a time). The lines carry no
+   transcript text.
    `iris-latency` reads them back as a P50 and P95 table per path
    ([Reading the latency lines](#reading-the-latency-lines)).
 
@@ -514,6 +518,20 @@ Hermes run. It runs after the yes/no check, so "stop" or "cancel" still answers 
 question first, unless the whole utterance is a music command ("stop the song"): that runs
 and the question stays open. Everything it does not recognise goes to Hermes as before (from a `wake`
 or `follow` session; a `heard` or `armed` one is dropped instead, see Origin gating below).
+
+When the session's json carries an `"intent"` (the listener matched the command exactly,
+see [The spool directory](#the-spool-directory)), the relay runs that one first and does
+not wait on the matcher: it builds the `Intent` from the name and arguments (the text is
+his words) and dispatches it. The relay still checks it. An intent with an unknown name,
+an argument the intent does not use, an argument that is not a string, or a missing
+required one (`q` for play by name or by artist, `n` for a volume level, a count and unit
+or `half` for a timer) is ignored, as is one the origin rules below refuse for that session
+(a `heard` or `armed` session needs a `HEARD_OK` intent and a media word, a bare "play"
+needs a `wake` session); the log says `listener intent ignored (<reason>)` and the matcher
+decides as it would without the key. When the matcher would not have found the same
+intent, the listener's still runs, and the log says `listener intent differs
+(listener=<name> relay=<name or none>)` (names only) so drift between the two sets of
+patterns shows in the journal. A session without an `"intent"` is matched as above.
 
 Handled locally, as the whole utterance (a leading "Iris", "Friday", "okay", "can you",
 "please" and a trailing "please", "for me" or "Iris" are ignored; a trailing "Friday" is
@@ -841,7 +859,7 @@ two programs.
 | File | Written by | Meaning |
 |---|---|---|
 | `<ms>.wav` | listener | The session's audio. Written first. |
-| `<ms>.json` | listener | `{"text": ..., "audio": "<ms>.wav", "origin": "wake", "heard_ms": ..., "spooled_ms": ...}`. `heard_ms` and `spooled_ms` are integer unix milliseconds: when his speech ended (the moment the capture closed, minus the silence that closed it, `END_SILENCE_S` or, for an early close, the `EARLY_CONFIRM_S` silence; a capture cut at `MAX_UTTERANCE_S` ended while he was talking, so its close time is used) and when the json was written; two keys may follow them, see [Early close](#early-close); a reader takes a missing key as unknown, and the relay logs `listen=` from `heard_ms`. `origin` says how the session came to be, see the list below. `"bare": true` follows `origin` only when a bare name wake ("Iris" alone, `WAKE ... (waiting for command)`, not a sound-alike such as "It is.") opened the session, its acknowledgement clip actually played (it is skipped while she is speaking or without `ACK_WAV`) and the command came after it; the key is absent for a sound-alike wake, a wake without an ack, a wake phrase that carried its command and for `follow`, `armed` and `heard` sessions, and a missing key means false. The relay uses it to say it did not catch the command when nothing answers. Written via `.<ms>.json.tmp` and a rename, so the relay never sees a half-written session; the name is bumped by a millisecond if a session of the same millisecond exists. A person testing the relay may add `"test": true`: that run is silent, uses its own session and is never posted, and such a file may leave `origin` out (that counts as `wake`). |
+| `<ms>.json` | listener | `{"text": ..., "audio": "<ms>.wav", "origin": "wake", "heard_ms": ..., "spooled_ms": ...}`. `heard_ms` and `spooled_ms` are integer unix milliseconds: when his speech ended (the moment the capture closed, minus the silence that closed it, `END_SILENCE_S` or, for an early close, the `EARLY_CONFIRM_S` silence; a capture cut at `MAX_UTTERANCE_S` ended while he was talking, so its close time is used) and when the json was written; `"early": true` and `"intent": {"name": ..., "args": {...}}` may follow them, see [Early close](#early-close) (neither is written with `EARLY=0` or by an older listener); a reader takes a missing key as unknown, and the relay logs `listen=` from `heard_ms`. The relay runs `intent`, after its own checks, instead of matching the text (see [The local fast path](#the-local-fast-path)) and adds `early=yes` to the local latency line. `origin` says how the session came to be, see the list below. `"bare": true` follows `origin` only when a bare name wake ("Iris" alone, `WAKE ... (waiting for command)`, not a sound-alike such as "It is.") opened the session, its acknowledgement clip actually played (it is skipped while she is speaking or without `ACK_WAV`) and the command came after it; the key is absent for a sound-alike wake, a wake without an ack, a wake phrase that carried its command and for `follow`, `armed` and `heard` sessions, and a missing key means false. The relay uses it to say it did not catch the command when nothing answers. Written via `.<ms>.json.tmp` and a rename, so the relay never sees a half-written session; the name is bumped by a millisecond if a session of the same millisecond exists. A person testing the relay may add `"test": true`: that run is silent, uses its own session and is never posted, and such a file may leave `origin` out (that counts as `wake`). |
 | `<ms>.json` with `announce` | any program (the background skill) | `{"announce": "<text>"}`, optionally with `"test": true`. Not a session: the relay says the text at once, like a due timer (ahead of replies that are held back, never over another reply), posts it as `Iris: <text>`, and deletes the file. It never reaches Hermes, joins no history and is not kept in `voice-notes/`. The text must be a non-empty string of at most 300 characters; anything else is dropped (`announce dropped (<reason>)` in the journal, never the text). With `"test": true` it only logs `test: announce`. Write it through a temporary file and a rename, as the listener does. |
 | `.arm` | relay | "A yes/no question was just put to him: take the next utterance without the wake word." The listener deletes it and opens the answer window (`ARM_S`); if his own wake or follow window is open it only lengthens that window. Polled twice a second. |
 | `.follow` | relay | "A reply was just spoken to the end: take his follow-up without the wake word." The listener deletes it and opens his follow window (`FOLLOW_S`), or lengthens the one that is open; it never opens an answer window, and an answer window that is open stays as it is. Polled twice a second, also while he is talking (an utterance he began as she finished is covered). |
@@ -1077,7 +1095,10 @@ names a Kokoro model directory, and says so when it skips.
   `python3 -I services/iris-voice-relay/tests/test_threads.py` to check that the background threads
   survive failures, `python3 -I services/iris-voice-relay/tests/test_intents.py` for the local fast
   path, `python3 -I services/iris-voice-relay/tests/test_basic_mode.py` for the hybrid-mode rules
-  (origins, arming, the question queue, history, what reaches the room), and
+  (origins, arming, the question queue, history, what reaches the room),
+  `python3 -I services/iris-voice-relay/tests/test_listener_intent.py` for the listener's
+  `intent` and `early` keys (dispatch, the checks that ignore an intent, drift logging,
+  the `early=yes` tag), and
   `python3 -I services/iris-voice-relay/tests/test_fast.py` for the fast tier (answers, the route
   header and its repair rule, the lookup lane and its fallbacks, queued requests, drops and their
   guards, escalation, failures and the breaker, the weather report, the off switch; the model

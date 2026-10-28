@@ -413,6 +413,91 @@ def match(text, origin="wake"):
     return None
 
 
+# name -> (handler, the argument names its patterns fill), for the listener's intents.
+ROWS = {
+    name: (handler, frozenset(g for p in patterns for g in p.groupindex))
+    for name, patterns, handler in INTENTS
+}
+DIGITS = re.compile(r"[0-9]{1,3}")
+COUNT = re.compile(NUM)  # what the timer patterns accept as a count, and nothing else
+UNIT_WORD = re.compile(UNIT)
+Q_MAX = 200  # characters of a name to search for; longer is not a song or artist name
+
+
+def missing_arg(name, args):
+    """Why `args` lack what intent `name` needs, or "" when they have it."""
+    if name in ("play_named", "play_artist"):
+        q = args.get("q", "").strip()
+        return "" if 0 < len(q) <= Q_MAX else "bad q"
+    if name == "set_volume":
+        n = args.get("n", "")
+        return "" if DIGITS.fullmatch(n) and int(n) <= 100 else "bad n"
+    if name == "timer_set":
+        return bad_duration(args)
+    return ""
+
+
+def bad_duration(args):
+    """Why a timer_set intent's duration is not one the timer patterns produce ("half an
+    hour", or a count and a unit), or "" when it is."""
+    if "half" in args:
+        return "" if args["half"] == "half an hour" and "n" not in args else "bad half"
+    n, u = args.get("n", ""), args.get("u", "")
+    if not n or not u:
+        return "missing duration"
+    return "" if COUNT.fullmatch(n) and UNIT_WORD.fullmatch(u) else "bad duration"
+
+
+def bad_arg(allowed_args, args):
+    """Why an argument of the listener's intent is refused, or "" when all are fine."""
+    if any(k not in allowed_args for k in args):
+        return "unexpected arg"
+    if any(not isinstance(v, str) for v in args.values()):
+        return "non-string arg"
+    return ""
+
+
+def intent_problem(raw):
+    """Why the listener's `raw` intent ({"name": ..., "args": {...}}) is not a valid
+    intent, or "" when it is. A fixed phrase, never the transcript."""
+    if not isinstance(raw, dict):
+        return "not an object"
+    name, args = raw.get("name"), raw.get("args", {})
+    if not isinstance(name, str) or name not in ROWS:
+        return "unknown name"
+    if not isinstance(args, dict):
+        return "args not an object"
+    return bad_arg(ROWS[name][1], args) or missing_arg(name, args)
+
+
+def origin_refusal(intent, origin):
+    """Why a session of this `origin` may not run `intent` locally, or "" when it may: the
+    same rules match() and heard_command() apply."""
+    core = normalize(intent.text)
+    if not allowed(intent, origin):
+        return "origin"
+    if origin in NO_WAKE_ORIGINS and not has_media_word(core):
+        return "no media word"
+    if intent.name == "play_music" and core in WAKE_ONLY and origin != "wake":
+        return "origin"
+    return ""
+
+
+def listener_intent(raw, text, origin):
+    """(Intent, "") for the intent the listener sent with a session, or (None, reason)
+    when it is invalid (intent_problem) or the relay's own origin rules refuse it
+    (origin_refusal). The Intent's text is `text` normalised the way match() does it, so a
+    handler reads the same text either way; the relay trusts the listener's name and
+    arguments only as far as these checks."""
+    why = intent_problem(raw)
+    if why:
+        return None, why
+    name = raw["name"]
+    intent = Intent(name, ROWS[name][0], dict(raw.get("args", {})), normalize(text))
+    why = origin_refusal(intent, origin)
+    return (None, why) if why else (intent, "")
+
+
 def heard_command(text):
     """The Intent a session without a wake phrase ("heard", "armed") may run, or None
     (drop it): a HEARD_OK intent whose text also holds a media word."""

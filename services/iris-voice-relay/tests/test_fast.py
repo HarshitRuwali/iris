@@ -1322,7 +1322,10 @@ def spoken_session(r, text, heard_ms=0):
     """A wake session as take_job hands it over (`heard_ms`: the json's key), with the
     fast tier's thread joined."""
     r.on_session(
-        text, pathlib.Path("/nonexistent.wav"), origin="wake", heard_ms=heard_ms
+        text,
+        pathlib.Path("/nonexistent.wav"),
+        origin="wake",
+        listened=m.Listened(heard_ms),
     )
     for t in r.threads:
         t.join(5)
