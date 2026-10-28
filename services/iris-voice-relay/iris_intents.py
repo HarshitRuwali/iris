@@ -261,6 +261,19 @@ INTENTS = [
     ("mute", rows(r"mute(?: the)?(?: music| player| spotify)?"), "mute"),
     ("unmute", rows(r"unmute(?: the)?(?: music| player| spotify)?"), "unmute"),
     (
+        "play_artist",  # "play songs by X": after play_music, so "... from spotify" is not X
+        rows(
+            r"play(?: me)?(?: some| a few| a couple of)?(?: of)?(?: the)?"
+            r" (?:songs?|music|tracks?|tunes|something|anything)"
+            # not "my ..." or a playlist, album or radio: Hermes's (its tools cover them)
+            r" (?:by|from|of) (?!my )(?!spotify$)"
+            r"(?!.*\b(?:playlist|album|podcast|radio|station|episode|audiobook|liked)\b)"
+            r"(?P<q>.+?)"
+            r"(?: (?:on|from|in|with|using) (?:my )?spotify)?(?: on the(?: desk)? speaker)?"
+        ),
+        "play_artist",
+    ),
+    (
         "play_named",  # after every other play command, so "play the next song" is "next"
         rows(
             rf"play(?: me)?(?: the)?(?: {TRACK})? {NOT_A_NAME}{NOT_A_TRACK_REQUEST}(?P<q>.+?)"

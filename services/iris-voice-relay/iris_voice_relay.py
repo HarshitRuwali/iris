@@ -117,6 +117,9 @@ Environment variables (all optional):
   IRIS_TTS_MODEL   Kokoro model directory, default ~/Developer/feasibility/models/kokoro-multi-lang-v1_0
   IRIS_SINK        PipeWire sink replies are played on, default the EMEET speaker
   SOLOIST_BIN      the `soloist` binary, default ~/.local/bin/soloist
+  IRIS_DAYLIST_URI what "play music" starts on Soloist when nothing is loaded anywhere,
+                   default spotify:playlist:37i9dQZF1EP6YuccBxUcC1 (Spotify's daylist link,
+                   which Soloist resolves to the listener's own daylist); empty: Hermes picks
   HERMES_HOME      Hermes's home, default ~/.hermes: its installs/*/facts.json names the
                    Python that runs its plugins (see HERMES_PYTHON)
   HERMES_PYTHON    the Python that runs the Spotify track search for "play <name>"; default
@@ -1616,12 +1619,16 @@ SEARCH_CMD_S = 8  # timeout of the Spotify track search for "play <name>"
 SPOOL_POLL_S = 0.1  # how long the serve loop waits when the spool is empty
 SOLOIST_STEP = 10  # "louder" and "quieter" on Soloist, in volume percent
 VOLUME_STEP = 0.1  # "louder" and "quieter", as a fraction of full volume
+# Intents a repaired request may run locally (FastTier.local_repair): music and volume only,
+# so a repair never starts any other command.
+REPAIR_LOCAL = iris_intents.HEARD_OK | {"play_music", "play_named", "play_artist"}
 # Handlers whose reply is posted, never spoken: the music changing is the answer.
 QUIET = frozenset(
     {
         "pause",
         "play",
         "play_named",
+        "play_artist",
         "resume",
         "next",
         "previous",
@@ -1728,6 +1735,18 @@ def failure_reply(exc):
 def soloist_bin():
     """The Soloist binary: env SOLOIST_BIN, default ~/.local/bin/soloist."""
     return os.path.expanduser(os.environ.get("SOLOIST_BIN") or "~/.local/bin/soloist")
+
+
+# Spotify's daylist link: the same id for everyone, and Soloist (a Spotify Connect client)
+# resolves it to the listener's own daylist. The Web API refuses it (made-for-you lists are
+# closed to third-party apps), so only Soloist can start it.
+DAYLIST_URI = "spotify:playlist:37i9dQZF1EP6YuccBxUcC1"
+
+
+def daylist_uri():
+    """What "play music" starts when nothing is loaded: env IRIS_DAYLIST_URI (empty turns
+    it off, and Hermes picks something), default DAYLIST_URI. Read on each call."""
+    return os.environ.get("IRIS_DAYLIST_URI", DAYLIST_URI).strip()
 
 
 def parse_soloist_now(text):
@@ -1876,6 +1895,42 @@ class SoloistPlayer:
 
     resume = play
 
+    def take_over(self):
+        """Resume the loaded track although another device is the active one: Soloist first
+        becomes the active Spotify Connect device ("ctl activate", which keeps the track and
+        its position), then plays. Activating can carry over the other device's volume, so
+        Soloist's own volume is set back before it plays. False when the daemon is down or
+        nothing is loaded."""
+        try:
+            now = self.now()
+            if now is None:
+                return False
+            self.activate(now)
+            self.ctl("play")
+        except (OSError, subprocess.SubprocessError, PlayerError):
+            return False
+        return True
+
+    def start(self, uri):
+        """Play `uri` (a track, a playlist, an artist) from its start. When another device
+        is the active one, Soloist takes over first and keeps its own volume (see
+        activate). False when the daemon is down or a command fails."""
+        try:
+            if not self.active():
+                self.activate(self.now())
+            self.ctl("play", uri)
+        except (OSError, subprocess.SubprocessError, PlayerError):
+            return False
+        return True
+
+    def activate(self, now):
+        """Become the active Spotify Connect device, then set Soloist's own volume back
+        (from `now`, what was loaded before; None when nothing was): activating can carry
+        over the other device's volume. Raises what ctl raises."""
+        self.ctl("activate")
+        if now is not None and now.volume is not None:
+            self.ctl("volume", str(round(now.volume * 100)))
+
     def next(self):
         self.ctl("next")
 
@@ -1959,17 +2014,18 @@ class Local:
             check=False,
         )
 
-    def find_track(self, query):
-        """The best Spotify track for `query`, {"uri", "name", "artist"}, from the search
-        helper run with Hermes's Python; None when nothing matched or the search could not
-        run (no helper, no Hermes Python, a failure or a timeout), which is logged without
-        the query."""
+    def find_track(self, query, artist=False):
+        """The best Spotify track for `query` (with `artist`: the best artist), {"uri",
+        "name", "artist"}, from the search helper run with Hermes's Python; None when
+        nothing matched or the search could not run (no helper, no Hermes Python, a failure
+        or a timeout), which is logged without the query."""
         python, helper = hermes_python(), search_helper()
         if not python or not helper.is_file():
             log("track search unavailable: no Hermes Python or no helper")
             return None
         try:
-            r = self.run_cmd([python, "-I", str(helper), query], timeout=SEARCH_CMD_S)
+            args = [python, "-I", str(helper), *(["--artist"] if artist else []), query]
+            r = self.run_cmd(args, timeout=SEARCH_CMD_S)
             if r.returncode:
                 log(f"track search failed: {r.stderr.strip()[:200]}")
                 return None
@@ -2024,27 +2080,43 @@ class Local:
         return "Paused."
 
     def do_play(self, intent):
-        """Generic "play music": only a Spotify player with a track loaded plays locally.
-        Anything else is Hermes's job (its Spotify tools can pick something to play)."""
-        return "Playing." if self.backend().play() else DECLINE
+        """Generic "play music": a Spotify player with a track loaded plays locally, and so
+        does Soloist with a track loaded when it is not the active device (it takes over,
+        see SoloistPlayer.take_over). Nothing loaded anywhere is Hermes's job (its Spotify
+        tools can pick something to play), unless the daylist starts on Soloist instead
+        (daylist_uri)."""
+        if self.backend().play() or SoloistPlayer(self.run_cmd).take_over():
+            return "Playing."
+        uri = daylist_uri()
+        if uri and SoloistPlayer(self.run_cmd).start(uri):
+            return "Playing your daylist."
+        return DECLINE
 
     def do_play_named(self, intent):
         """ "Play <name>": the best Spotify track for the name, started on Soloist with its
-        URI. Declined to Hermes when Soloist is not the active device, when nothing
-        matched or when the search could not run; Hermes has the same tools and more."""
-        soloist = SoloistPlayer(self.run_cmd)
-        if not soloist.active():
-            return DECLINE
+        URI (Soloist takes over when another device is active, see SoloistPlayer.start).
+        Declined to Hermes when nothing matched, the search could not run or Soloist could
+        not play it; Hermes has the same tools and more."""
         track = self.find_track(intent.args["q"])
-        if track is None:
+        if track is None or not SoloistPlayer(self.run_cmd).start(track["uri"]):
             return DECLINE
-        soloist.ctl("play", track["uri"])
         by = f" by {track['artist']}" if track.get("artist") else ""
         return f"Playing {track.get('name') or 'it'}{by}."
 
+    def do_play_artist(self, intent):
+        """ "Play songs by <name>": the best Spotify artist for the name, played on Soloist
+        as a context (Spotify plays the artist's songs). Declined to Hermes like
+        do_play_named."""
+        artist = self.find_track(intent.args["q"], artist=True)
+        if artist is None or not SoloistPlayer(self.run_cmd).start(artist["uri"]):
+            return DECLINE
+        return f"Playing {artist.get('name') or 'it'}."
+
     def do_resume(self, intent):
-        """Resume whatever is loaded, in Soloist, Spotify or playerctl's default player."""
-        return "Playing." if self.backend().resume() else DECLINE
+        """Resume whatever is loaded, in Soloist, Spotify or playerctl's default player;
+        Soloist takes over when it has a track loaded but another device is active."""
+        played = self.backend().resume() or SoloistPlayer(self.run_cmd).take_over()
+        return "Playing." if played else DECLINE
 
     def do_next(self, intent):
         self.backend().next()
@@ -2542,6 +2614,9 @@ class Answer:
         self.text = ""  # what is spoken: the reply, or what follows its header line
         self.route = None  # "lookup", "hermes" or "drop" once the reply sent it there
         self.ask = None  # what Hermes is asked, None for his words (repaired_text)
+        self.repair = (
+            None  # the bare repaired request when there is one (for local_repair)
+        )
         self.stream = None
         self.rid = self.session = None
         self.seq = 0
@@ -2610,6 +2685,7 @@ class Answer:
         self.route = "lookup" if route == "lookup" else "hermes"
         if route in ("lookup", "hermes"):
             self.ask = repaired_text(self.req.text, request)
+            self.repair = squash(request) if self.ask else None
         notes = {
             "drop": f"fast: drop refused ({refusal})",
             "unknown": "fast: route hermes (header not understood)",
@@ -2712,6 +2788,8 @@ class FastTier:
         if answer.route == "drop":
             req.discard(audio_only=True)
             return
+        if answer.route == "hermes" and self.local_repair(req, answer):
+            return
         model = lookup_model() if answer.route == "lookup" else ""
         # the fast tier ran: its time is the decision, or how long it held the request
         fast_s = answer.decided_s
@@ -2720,6 +2798,22 @@ class FastTier:
         route = "lookup" if answer.route == "lookup" else "hermes"
         req = req._replace(fast_s=fast_s, route=route)
         self.relay.hand_to_hermes(req, answer.ask, model or None)
+
+    def local_repair(self, req, answer):
+        """A repaired request that is a music or volume command ("Leave from a chelsea"
+        repaired to "Play music by Chelsea") runs locally instead of on Hermes: True when a
+        local handler took it. Only REPAIR_LOCAL intents, so a repair can never make some
+        other command run; a handler that declines hands it to Hermes with the repair."""
+        if not answer.repair or req.origin not in WAKE_ORIGINS:
+            return False
+        intent = iris_intents.match(answer.repair, req.origin)
+        if intent is None or intent.name not in REPAIR_LOCAL:
+            return False
+        log(f"fast: repair is a local command ({intent.name})")
+        self.relay.local.dispatch(
+            intent, req._replace(ask=answer.ask), time.monotonic()
+        )
+        return True
 
     def failed(self, answer, exc):
         """The stream broke: a reply already being spoken ends with what came (True);
@@ -3514,6 +3608,8 @@ class Relay:
             self.add_exchange(text, reply)
 
     def hand_to_hermes(self, req, text=None, model=None):
+        # a request the fast tier repaired keeps its repair (Utterance.ask)
+        text = text or req.ask or None
         """A local handler declined, or the fast tier could not answer (called from its
         thread): start the Hermes run now, with `text` as its input when the fast tier
         repaired the transcript (his words otherwise) and on `model` when it is a lookup.

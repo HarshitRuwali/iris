@@ -8,7 +8,7 @@ Wants=hermes-gateway.service
 # Paths, the Hermes API URL, the speech binary and the audio sink can be overridden with
 # Environment= lines (systemctl --user edit iris-voice-relay): IRIS_DATA_DIR, HERMES_API,
 # HERMES_ENV_FILE, HERMES_BIN, IRIS_TTS_BIN, IRIS_TTS_MODEL, IRIS_TTS_SOCKET, IRIS_SINK,
-# SOLOIST_BIN, SOLOIST_DEVICE_ID_FILE, HERMES_HOME, HERMES_PYTHON, IRIS_SPOTIFY_SEARCH,
+# SOLOIST_BIN, SOLOIST_DEVICE_ID_FILE, IRIS_DAYLIST_URI, HERMES_HOME, HERMES_PYTHON, IRIS_SPOTIFY_SEARCH,
 # IRIS_FAST, IRIS_FAST_URL, IRIS_FAST_MODEL, FAST_KEEPALIVE_S (0 turns the fast tier's
 # keepalive off), IRIS_WEATHER_LATLON (set it for weather answers from the fast tier),
 # IRIS_PLACE, IRIS_ROUTE (0 gives the fast tier its old answer-or-escalate prompt), IRIS_LOOKUP_MODEL and

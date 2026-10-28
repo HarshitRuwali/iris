@@ -259,7 +259,7 @@ twice on different days: one session to tune or train on, the other as the held-
 | morning brief | `services/iris-voice-relay/iris_morning.py`, `deploy/voice/iris-morning.service`, `deploy/voice/iris-morning.timer` | `iris-morning`: the weekday 09:00 greeting with the date, the weather and, once a calendar is connected, the day's schedule, written as an announcement the relay speaks and posts (see [Morning brief](#morning-brief)). |
 | latency report | `services/iris-voice-relay/iris_latency.py` | `iris-latency`: reads the relay's `latency:` journal lines and prints the count and P50 and P95 per path (see [Reading the latency lines](#reading-the-latency-lines)). Installed as `~/.local/bin/iris-latency`; stdlib only. |
 | place | `deploy/voice/iris.env.example` | Template of `~/.config/iris/env`, which the relay and the brief read: the place for the weather. |
-| track search | `services/iris-voice-relay/iris_spotify_search.py` | Finds one Spotify track by name through Hermes's own `spotify` plugin, for the local "play <name>" (see [The local fast path](#the-local-fast-path)). The relay runs it with Hermes's Python (`HERMES_PYTHON`), so the plugin's login and token refresh are reused, never copied. Installed beside the relay as `~/.local/bin/iris_spotify_search.py`. |
+| track search | `services/iris-voice-relay/iris_spotify_search.py` | Finds one Spotify track by name (or, with `--artist`, one artist) through Hermes's own `spotify` plugin, for the local "play <name>" and "play songs by <name>" (see [The local fast path](#the-local-fast-path)). The relay runs it with Hermes's Python (`HERMES_PYTHON`), so the plugin's login and token refresh are reused, never copied. Installed beside the relay as `~/.local/bin/iris_spotify_search.py`. |
 | `iris-tts` | `services/iris-tts` | Rust speech server: Kokoro through sherpa-onnx. `iris-tts --serve` keeps the model loaded and answers one JSON line per request on a private Unix socket, so a reply does not pay a model load. Without `--serve` it is the one-shot command line the old `iris-spike-tts` spike had, used by `make-clips.sh`, `smoke-test.sh` and as the relay's fallback. See [iris-tts](#iris-tts). |
 | `iris-tts.service` | `deploy/voice/iris-tts.service` | systemd user unit that runs `iris-tts --serve` on `%t/iris-tts.sock` (in the runtime directory) with the Kokoro model from `IRIS_TTS_MODEL`, speaker 21 and six threads (a sentence of a dozen words synthesises in about half a second on the box; two threads took twice that). It starts before the relay. `install.sh` installs it but does not enable it (see [Install](#install)). |
 | units | `deploy/voice/iris-listen.service`, `deploy/voice/iris-voice-relay.service` | The listener's and the relay's systemd user units as installed on the box. |
@@ -476,20 +476,31 @@ not, because it is an everyday word):
   from before the mute (50 if none);
 - "play music", "play some songs from Spotify" and "play": played locally only when a
   track is loaded, on Soloist (`soloist ctl now` shows one) or on a `spotify*` player.
-  With no player, another player (a browser tab, say) or nothing loaded, the request goes
-  to Hermes, whose Spotify tools choose something to play. "Resume" is a transport
-  command and may use playerctl's default player when it has a track loaded;
+  When Soloist has a track loaded but another device is the active one, Soloist takes
+  over: `soloist ctl activate` (the track and its position stay), its own volume is set
+  back (activating can carry over the other device's) and then `play`. With no
+  track loaded anywhere, Soloist becomes the active device and starts the daylist
+  (`IRIS_DAYLIST_URI`, see [iris-voice-relay](#iris-voice-relay)) and the room gets
+  "Playing your daylist."; only when that cannot start (Soloist down, the setting empty)
+  does the request go to Hermes, whose Spotify tools choose something to play. "Resume" is a transport
+  command and may use playerctl's default player when it has a track loaded, and Soloist
+  takes over for it the same way;
 - "play <name>" ("play Bohemian Rhapsody", "play Yellow by Coldplay on Spotify", "play the
-  song Love Story"): when Soloist is the active device, the relay looks the name up as a
-  track with `iris_spotify_search.py`, run with Hermes's Python so Hermes's `spotify` plugin
-  does the search with its own login, and starts the first match with `soloist ctl play
-  <uri>`, in about a second and a half instead of the two model calls a Hermes run needs.
-  The reply ("Playing Love Story by Taylor Swift.") is posted, not spoken. A name that
-  begins with a player word or a choice ("play some music by Queen", "play something",
-  "play it again", "play my ...") or that asks for a playlist, album, artist, podcast or
-  radio goes to Hermes, and so does a request when Soloist is not active, nothing matched,
-  the search failed or Hermes's Python cannot be found (`track search ...` in the journal,
-  never with the name);
+  song Love Story"): the relay looks the name up as a track with `iris_spotify_search.py`,
+  run with Hermes's Python so Hermes's `spotify` plugin does the search with its own login,
+  takes the first of the top five whose title is the name (else the first; Spotify can rank
+  another song first for a bare title) and starts it with `soloist ctl play <uri>`, in about a second and a half
+  instead of the two model calls a Hermes run needs. When another device is the active
+  one, Soloist takes over first (`soloist ctl activate`, its own volume set back). The
+  reply ("Playing Love Story by Taylor Swift.") is posted, not spoken. A name that begins
+  with a player word or a choice ("play something", "play it again", "play my ...") or
+  that asks for a playlist, album, artist, podcast or radio goes to Hermes, and so does a
+  request when nothing matched, the search failed, Soloist is down or Hermes's Python
+  cannot be found (`track search ...` in the journal, never with the name);
+- "play songs by <name>" ("play some music by Queen", "play something by Coldplay", "play
+  songs from Portugal the Man on Spotify"): the same, with `iris_spotify_search.py
+  --artist`, and Soloist plays the artist (Spotify picks the artist's songs). "My ..." and
+  anything naming a playlist, album or radio stay Hermes's;
 - timers and reminders: "set a timer for 10 minutes", "a 20 second timer", "timer for an
   hour", "remind me in 15 minutes to check the oven", "remind me to call mom in half an
   hour" (digits or number words up to sixty, then ninety; seconds, minutes or hours; at most
@@ -597,6 +608,13 @@ most 3, or a third of the words he said (whole words, rounded down) when that is
 update the rest of it" to "update the remaining home lab hosts ubuntu-ai matrix and
 ubuntu-dev" changes 11 against an allowance of 3 and is discarded. A discarded repair is logged as
 `fast: repair discarded` and Hermes gets his words unchanged.
+
+A repaired request that is a music or volume command (the local fast path's play, play by
+name or artist, pause, resume, skip and volume commands) runs locally instead of on
+Hermes: "Leave from a chelsea", repaired to "Play music by Chelsea", plays the artist on
+Soloist in about a second, logged as `fast: repair is a local command (play_artist)`. No
+other local command runs from a repair. If the local command declines (nothing found),
+Hermes gets the repair as usual.
 
 The relay holds these guards whatever the model says. The listener removes the wake
 phrase before it spools a session, so her name is almost never in the text of a `wake`
@@ -884,6 +902,7 @@ lines up with the `SHADOW` and `WAKE` lines:
 | `IRIS_TTS_MODEL` | `~/Developer/feasibility/models/kokoro-multi-lang-v1_0` | Kokoro model directory handed to the spawned `IRIS_TTS_BIN`. The resident server takes its own from `iris-tts.service`. |
 | `IRIS_SINK` | the EMEET analog stereo sink | PipeWire sink replies are played on. |
 | `SOLOIST_BIN` | `~/.local/bin/soloist` | The `soloist` binary the local fast path drives with `soloist ctl`. |
+| `IRIS_DAYLIST_URI` | `spotify:playlist:37i9dQZF1EP6YuccBxUcC1` | What "play music" starts on Soloist when no track is loaded anywhere. The default is Spotify's daylist link, which Soloist resolves to the listener's own daylist (the Web API refuses it). Empty: the request goes to Hermes. |
 | `HERMES_HOME` | `~/.hermes` | Hermes's home: its `installs/*/facts.json` names the Python environment Hermes runs its plugins in, and the track search helper imports the `spotify` plugin from `plugins/` under it. |
 | `HERMES_PYTHON` | the newest environment named in `HERMES_HOME/installs/*/facts.json` | The Python that runs the track search for "play <name>". Read on every request, because a Hermes update writes a new environment. With none that can run, "play <name>" goes to Hermes. |
 | `IRIS_SPOTIFY_SEARCH` | `iris_spotify_search.py` next to the relay | The track search helper (one JSON line out: the track's `uri`, `name` and `artist`, or `{}`), given 8 s. |
@@ -1003,6 +1022,9 @@ names a Kokoro model directory, and says so when it skips.
   `latency:` lines). `test_streaming.py` stubs Hermes, the synthesiser and the player.
   `python3 -I services/iris-voice-relay/tests/test_latency.py` covers the `iris-latency` report
   (made-up journal lines, no journalctl).
+  `python3 -I services/iris-voice-relay/tests/test_spotify_search.py` covers how the track
+  search picks a result (an exact title over Spotify's first hit, artists, errors; made-up
+  results, no network).
   `python3 -I services/iris-voice-relay/tests/test_announce.py` covers what other programs
   hand the relay through the spool (announcements, the mic notice, the listener's `bare` and `heard_ms` keys)
   and `python3 -I services/iris-voice-relay/tests/test_background.py` the background-job note
@@ -1122,7 +1144,8 @@ relay's local fast path pauses, skips, changes volume and starts a track by name
 `iris_spotify_search.py`, which uses the same plugin and login, see
 [The local fast path](#the-local-fast-path)). Soloist has no MPRIS, so `playerctl` cannot
 see it; the relay checks `soloist ctl status` for `active device: yes` on each music
-command and falls back to the `playerctl` path otherwise (see
+command and falls back to the `playerctl` path otherwise; "play" and "resume" with a track
+loaded in Soloist make it the active device first (see
 [The local fast path](#the-local-fast-path)). The desktop Spotify app is not used for this: the box logs in
 automatically, so the GNOME login keyring stays locked and the app waits on its password
 prompt.

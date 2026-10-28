@@ -990,6 +990,37 @@ def test_a_header_line_is_never_spoken_posted_or_remembered_wherever_it_stands()
     check(m.without_headers('a\n=> x\n  "=> y"\nb\n') == "a\nb", "without_headers")
 
 
+def test_a_repaired_music_command_runs_locally():
+    """ "Leave from a chelsea" repaired to "Play music by Chelsea" is a music command: it
+    runs on the local fast path, not on Hermes. A repair to any other local command still
+    goes to Hermes, and a local handler that declines hands Hermes the repair."""
+    said = "leave from a chelsea"
+    r = new_relay(FakePost(FakeStream(["=> hermes: Play music by Chelsea\n"])))
+    ran = []
+    r.local.dispatch = lambda intent, req, started: ran.append((intent.name, req))
+    say_to(r, said)
+    check(hermes_inputs() == [], f"went to Hermes: {API_CALLS}")
+    check([name for name, _ in ran] == ["play_artist"], f"local: {ran}")
+    ((_, req),) = ran
+    check(req.text == said and req.ask.startswith("Play music by Chelsea"), f"{req}")
+    check("fast: repair is a local command (play_artist)" in LOGS, f"{LOGS}")
+    not_logged("chelsea")
+    # a repair into a non-music command (the time) is Hermes's
+    r = new_relay(FakePost(FakeStream(["=> hermes: What time is it\n"])))
+    r.local.dispatch = lambda intent, req, started: ran.append((intent.name, req))
+    del ran[:]
+    say_to(r, "what time is if")
+    check(ran == [] and len(hermes_inputs()) == 1, f"{ran} {API_CALLS}")
+    # the local handler declines: Hermes gets the repair, not his raw words
+    r = new_relay(FakePost(FakeStream(["=> hermes: Play music by Chelsea\n"])))
+    r.local.dispatch = lambda intent, req, started: r.hand_to_hermes(req)
+    say_to(r, said)
+    check(
+        hermes_inputs() == [f"Play music by Chelsea (heard as: {said})"],
+        f"declined: {API_CALLS}",
+    )
+
+
 def test_a_repair_that_rewrites_the_request_is_discarded():
     cases = (  # (his words, the model's request, whether the repair stands)
         ("sto the songs", "stop the music", True),  # 2 words changed (a local command)
@@ -1440,6 +1471,7 @@ test_a_drop_says_nothing_and_deletes_only_the_recording()
 test_a_drop_is_refused_unless_it_hits_a_long_follow_up_without_her_name()
 test_a_header_is_read_whatever_the_route_flag_says()
 test_a_header_line_is_never_spoken_posted_or_remembered_wherever_it_stands()
+test_a_repaired_music_command_runs_locally()
 test_a_repair_that_rewrites_the_request_is_discarded()
 test_the_route_flag_only_selects_the_prompt()
 test_a_lookup_start_that_fails_is_retried_on_the_default_model()
