@@ -389,8 +389,9 @@ EMEET mic -> pw-record -> iris-listen -> voice-spool/<ms>.wav + <ms>.json
    (a sentence streamed before the token was seen has already been said). Two exceptions,
    both because she has already spoken for the request: it came right after an
    acknowledged bare wake (`"bare": true` in the spool json, see
-   [The spool directory](#the-spool-directory)), or a clip was played while the run
-   worked (the "on it" clip after `WORKING_AFTER_S`, or a tool-kind progress clip). She
+   [The spool directory](#the-spool-directory)), or, with `IRIS_WAIT_CLIPS=1`, a clip was
+   played while the run worked (the "on it" clip after `WORKING_AFTER_S`, or a tool-kind
+   progress clip). She
    had answered to her name or said she was on it, so she says "Sorry, I didn't catch
    that." instead, the room gets his words (with the recording) and that line, and
    nothing is remembered. It is the same when the fast tier sent the request to Hermes and
@@ -416,7 +417,9 @@ EMEET mic -> pw-record -> iris-listen -> voice-spool/<ms>.wav + <ms>.json
    once per question, and only for one whose prompt has been spoken. A prompt whose
    question was answered or lapsed while it waited is skipped and arms nothing. An
    ordinary reply, playback or a busy run never arms it, and neither does a test session.
-7. A run that takes time gets two notices at most. At the first `tool.started` event of a
+7. A run that takes time says nothing until its reply: the clips below are off by default
+   and `IRIS_WAIT_CLIPS=1` brings them back. With them on, it gets two notices at most.
+   At the first `tool.started` event of a
    known kind (the event on the run stream carries `tool`, the tool's name, `preview` and
    `tool_call_id`; `tool` and `preview` match web, mail, calendar, schedule, music,
    files, memory, home or terminal; a tool that only looks another tool up, such as
@@ -430,7 +433,7 @@ EMEET mic -> pw-record -> iris-listen -> voice-spool/<ms>.wav + <ms>.json
    fallback: when no kind clip played (no tool of a known kind yet, or no clip rendered
    for its kind), the short "on it" clip plays once the run has been working for 3.5 s and
    she has not started speaking its reply, once per run. A run never gets both.
-   If the run has produced no text at all after 40 s, she says once "Hermes is slow right
+   Whatever `IRIS_WAIT_CLIPS` says, if the run has produced no text at all after 40 s, she says once "Hermes is slow right
    now; I'll post the answer when it comes." The run is still watched (a run that waits
    for his approval is not slow). Its reply is posted whenever it comes, and spoken only
    if she has said nothing of it yet and it arrives within 120 s of the request; a later
@@ -1164,6 +1167,7 @@ lines up with the `SHADOW` and `WAKE` lines:
 | `HERMES_HOME` | `~/.hermes` | Hermes's home: its `installs/*/facts.json` names the Python environment Hermes runs its plugins in, and the track search helper imports the `spotify` plugin from `plugins/` under it. |
 | `HERMES_PYTHON` | the newest environment named in `HERMES_HOME/installs/*/facts.json` | The Python that runs the track search for "play <name>". Read on every request, because a Hermes update writes a new environment. With none that can run, "play <name>" goes to Hermes. |
 | `IRIS_SPOTIFY_SEARCH` | `iris_spotify_search.py` next to the relay | The track search helper (one JSON line out: the track's `uri`, `name` and `artist`, or `{}`), given 8 s. |
+| `IRIS_WAIT_CLIPS` | unset (off) | `1` brings back the clips said while a Hermes run works: the "on it" clip after 3.5 s and the per-tool clips ("Checking your mail."). Anything else: nothing is said until the reply. |
 | `IRIS_WARM_SESSION` | unset (off) | `1` turns on [the warm desk session](#the-warm-desk-session). Anything else gives every request a Hermes session of its own, with the recent conversation as `conversation_history` and the changing notes in the instructions. |
 | `IRIS_WARM_MAX_TURNS` | `12` | Turns after which the desk session is rolled over. A value that is no positive number gets the default. |
 | `IRIS_WARM_MAX_CHARS` | `40000` | Characters of his inputs and her replies after which the desk session is rolled over. A value that is no positive number gets the default. |
@@ -1189,7 +1193,7 @@ lives there, and the template is `deploy/voice/iris.env.example`.
 The API key and the room id are read on first use (at start, in `main`), never at import,
 and the key is never printed. Fixed in the code: at most 4 parallel runs, 24 messages of
 history per run, cut back to the newest 12 once it passes 24 (exchanges older than 15
-minutes are not sent), at most three sentences of a Hermes reply read out, the clip for the
+minutes are not sent), at most three sentences of a Hermes reply read out, with `IRIS_WAIT_CLIPS=1` the clip for the
 kind of tool a run starts first (or, failing that, the "on it" clip at 3.5 s of work), the "Hermes is slow" line after 40 s without text, a reply
 spoken only within 120 s of the request, a wait of 30 s for the `iris-tts` socket before
 the fallback is spawned, a yes/no question lapses
@@ -1384,7 +1388,8 @@ On the box, from a checkout of this repo (needs a Rust toolchain on the box):
    `~/.local/bin/iris-tts`, in its one-shot form) renders the acknowledgement
    clips (`ack/`, played after a bare wake), the "on it" clips (`working/`, played
    when a run is still working after 3.5 s) and one clip per kind of tool (`progress/`,
-   played when a run starts its first tool of that kind). It replaces the old clips only
+   played when a run starts its first tool of that kind); the last two play only with
+   `IRIS_WAIT_CLIPS=1`. It replaces the old clips only
    if every clip rendered. Needs `ffmpeg`.
 4. `deploy/voice/create-voice-notes-room.py` is a dry run; add `--apply` to create the
    encrypted private room as @iris, invite the first `MATRIX_ALLOWED_USERS` entry (or
@@ -1591,7 +1596,8 @@ pause with the `EARLY_CONFIRM_S` silence), and the `SESSION` line splits it as
   a loose spelling of a bare "Iris" counts; a false hit on a sound-alike costs one
   acknowledgement, and a false hit on the name itself followed by speech that Hermes
   ignores also costs a spoken "Sorry, I didn't catch that." and a post of that recording
-  (so does any false wake whose run lasted long enough for the "on it" clip). The
+  (so does, with `IRIS_WAIT_CLIPS=1`, any false wake whose run lasted long enough for the
+  "on it" clip). The
   sound-alike (weak) wakes need the spotter only under `KWS_MODE=enforce`; the unit runs
   `shadow`, so they still wake her. Background audio inside the window after a wake
   reaches Hermes, which then has to answer `[IGNORE]`. Without a wake word, a short TV

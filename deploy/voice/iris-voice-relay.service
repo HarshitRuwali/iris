@@ -13,7 +13,8 @@ Wants=hermes-gateway.service
 # keepalive off), IRIS_WEATHER_LATLON (set it for weather answers from the fast tier),
 # IRIS_PLACE, IRIS_ROUTE (0 gives the fast tier its old answer-or-escalate prompt), IRIS_LOOKUP_MODEL and
 # IRIS_LOOKUP_PROVIDER (the model a web lookup runs on), IRIS_BG_DIR (where the
-# iris-background skill keeps its job records), IRIS_WARM_SESSION (1 turns on the warm desk
+# iris-background skill keeps its job records), IRIS_WAIT_CLIPS (1 brings back the "on it"
+# and per-tool clips said while a run works; off by default), IRIS_WARM_SESSION (1 turns on the warm desk
 # session; off by default until it is measured at real desk gaps), IRIS_WARM_MAX_TURNS and
 # IRIS_WARM_MAX_CHARS (when the desk session is rolled over, default 12 turns and 40000
 # characters), IRIS_VOICE_REASONING (the reasoning effort of a voice run, default

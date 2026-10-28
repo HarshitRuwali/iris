@@ -80,7 +80,8 @@ only "Done." are posted, not spoken.
     trailing "Yes or no?", wait for the end of the run. At most MAX_SPOKEN_SENTENCES
     sentences are read out, then "The rest is in the voice notes room."; the room always gets
     the whole reply. Talking over her stops the rest of that reply.
-  - Slow runs. The first tool a run starts that has a kind (web, mail, calendar, ... see
+  - Slow runs. Off by default (IRIS_WAIT_CLIPS): she says nothing until the reply. With
+    IRIS_WAIT_CLIPS=1, the first tool a run starts that has a kind (web, mail, calendar, ... see
     PROGRESS_KINDS) plays that kind's clip ("Checking your mail."), once, while nothing has
     been said for the run. A run still working after WORKING_AFTER_S that has had no clip
     gets the short "on it" clip, once (not when she is already talking), which is also what a
@@ -149,6 +150,8 @@ Environment variables (all optional):
   IRIS_SPOTIFY_SEARCH
                    the track search helper run with HERMES_PYTHON, default
                    iris_spotify_search.py next to this file
+  IRIS_WAIT_CLIPS  "1" brings back the clips said while a run works (the "on it" clip after
+                   WORKING_AFTER_S, the per-tool clips); default off: nothing until the reply
   IRIS_WARM_SESSION
                    "1" turns the warm desk session on (default off: every request gets a
                    Hermes session of its own, with the recent conversation as
@@ -414,8 +417,8 @@ MAX_PARALLEL = 4
 HISTORY_MAX = 24  # messages of recent conversation handed to each new run
 HISTORY_KEEP = 12  # ... and past HISTORY_MAX the history is cut back to this many
 HISTORY_TTL_S = 900  # ... and only those from this recent
-WORKING_AFTER_S = 3.5  # a run still working this long gets the "on it" clip
-PROGRESS_AFTER_S = 1.0  # a tool still running this long gets its kind's clip
+WORKING_AFTER_S = 3.5  # wait_clips(): a run working this long gets the "on it" clip
+PROGRESS_AFTER_S = 1.0  # wait_clips(): a tool running this long gets its kind's clip
 RUN_DEADLINE_S = 40  # a run with no text by now: say once that Hermes is slow
 SLOW_NOTICE = "Hermes is slow right now; I'll post the answer when it comes."
 # Said when a request she has already spoken for gets an [IGNORE] from Hermes: it came
@@ -1656,15 +1659,19 @@ class RunWatcher:
             return None
 
     def idle(self):
-        """The run's timers. After WORKING_AFTER_S, and only if she has not started
-        talking yet and no clip has played for the run (progress() plays one sooner), the
-        short "on it" clip, once. After RUN_DEADLINE_S with no text at
-        all, she says once that Hermes is slow; the run is still watched, and its reply,
+        """The run's timers. With wait_clips(), after WORKING_AFTER_S, and only if she has
+        not started talking yet and no clip has played for the run (progress() plays one
+        sooner), the short "on it" clip, once. After RUN_DEADLINE_S with no text at all, she says once that Hermes is slow; the run is still watched, and its reply,
         when it comes, is posted (and spoken only if it is not too late, see ReplyStream)."""
         if self.test:
             return
         age = time.time() - self.started
-        if not self.said_working and age > WORKING_AFTER_S and not self.stream.handed:
+        if (
+            wait_clips()
+            and not self.said_working
+            and age > WORKING_AFTER_S
+            and not self.stream.handed
+        ):
             self.said_working = True
             threading.Thread(target=self.relay.voice.play_working, daemon=True).start()
         no_text = "first_text" not in self.stream.timing.marks
@@ -1701,8 +1708,13 @@ class RunWatcher:
         nothing. Once per run, and only while nothing has been said for the run: no reply
         spoken yet, no clip played. The generic "on it" clip then stays quiet. A kind with
         no clip plays nothing and leaves the generic clip to its timer. Only the kind is
-        logged, never the preview or the arguments."""
-        if self.said_working or self.stream.handed or self.pending_clip:
+        logged, never the preview or the arguments. Nothing without wait_clips()."""
+        if (
+            not wait_clips()
+            or self.said_working
+            or self.stream.handed
+            or self.pending_clip
+        ):
             return
         tool = ev.get("tool") or ev.get("tool_name")
         kind = progress_kind(tool, ev.get("preview"))
@@ -3465,6 +3477,13 @@ def warm_session():
     """True when IRIS_WARM_SESSION=1 turns the warm desk session on; anything else (the
     default) gives every request a Hermes session of its own. Read on each call."""
     return os.environ.get("IRIS_WARM_SESSION") == "1"
+
+
+def wait_clips():
+    """True when IRIS_WAIT_CLIPS=1 brings back the clips said while a run works (the "on it"
+    clip and the per-tool ones); anything else (the default) says nothing until the reply.
+    Read on each call."""
+    return os.environ.get("IRIS_WAIT_CLIPS") == "1"
 
 
 def env_int(name, default):

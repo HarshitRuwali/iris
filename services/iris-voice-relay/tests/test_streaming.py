@@ -783,6 +783,45 @@ def test_the_deadline_notice_is_said_once_and_a_late_reply_is_posted():
     check(chr(0x2014) not in m.SLOW_NOTICE + m.REST_NOTICE, "an em dash in the notices")
 
 
+@contextlib.contextmanager
+def wait_clips_on():
+    """IRIS_WAIT_CLIPS=1 while in use (the clips said while a run works are off by default);
+    also a decorator."""
+    saved = os.environ.get("IRIS_WAIT_CLIPS")
+    os.environ["IRIS_WAIT_CLIPS"] = "1"
+    try:
+        yield
+    finally:
+        restore_env("IRIS_WAIT_CLIPS", saved)
+
+
+def restore_env(name, saved):
+    """Put an environment variable back as it was (unset when it was unset)."""
+    if saved is None:
+        os.environ.pop(name, None)
+    else:
+        os.environ[name] = saved
+
+
+def test_by_default_she_says_nothing_while_a_run_works():
+    """No "Checking now." after WORKING_AFTER_S and no per-tool clip for a slow tool: with
+    IRIS_WAIT_CLIPS unset she is silent until the reply."""
+    with ProgressClips("mail", on=False) as clips:
+        os.environ.pop("IRIS_WAIT_CLIPS", None)
+        r = clips.relay()
+        w, _ = start(r, "r1")
+        tool_event(w, "gmail_search", "unread")
+        w.started = time.time() - m.WORKING_AFTER_S - 1
+        w.idle()
+        time.sleep(m.PROGRESS_AFTER_S + 0.3)
+        check(
+            clips.progress == [] and clips.working == [],
+            f"{clips.progress} {clips.working}",
+        )
+        check(not w.said_working, "a clip was marked as said")
+
+
+@wait_clips_on()
 def test_the_working_clip_comes_at_three_and_a_half_seconds():
     check(m.WORKING_AFTER_S == 3.5, f"{m.WORKING_AFTER_S}")
     r = new_relay()
@@ -843,14 +882,18 @@ def tool_event(w, tool, preview="", **extra):
 
 class ProgressClips:
     """While in use: DATA is a temporary directory holding progress/<kind>.wav for each
-    kind given, and a relay's play_progress and play_working only record that they ran."""
+    kind given, a relay's play_progress and play_working only record that they ran, and
+    IRIS_WAIT_CLIPS is "1" (the clips are off by default) unless on=False."""
 
-    def __init__(self, *kinds):
+    def __init__(self, *kinds, on=True):
         self.kinds = kinds
+        self.on = on
         self.progress, self.working = [], []
 
     def __enter__(self):
         self.saved = m.DATA
+        self.saved_env = os.environ.get("IRIS_WAIT_CLIPS")
+        os.environ["IRIS_WAIT_CLIPS"] = "1" if self.on else "0"
         m.DATA = pathlib.Path(tempfile.mkdtemp(prefix="iris-progress-test-"))
         (m.DATA / "progress").mkdir()
         for kind in self.kinds:
@@ -859,6 +902,7 @@ class ProgressClips:
 
     def __exit__(self, *exc):
         m.DATA = self.saved
+        restore_env("IRIS_WAIT_CLIPS", self.saved_env)
 
     def relay(self):
         r = new_relay()
@@ -1125,6 +1169,7 @@ def test_a_bare_wake_that_hermes_ignores_is_answered_not_dropped():
         check(say_all(r) == [m.NOT_CAUGHT], "she did not say it once")
 
 
+@wait_clips_on()
 def test_a_request_she_said_she_was_on_is_answered_when_hermes_ignores_it():
     # "What is the six seven between one and": the "on it" clip played at WORKING_AFTER_S,
     # then Hermes answered [IGNORE]; silence after "Checking now." left him waiting
@@ -1694,6 +1739,7 @@ test_the_question_tail_is_held_for_the_end()
 test_a_second_question_waits_and_loses_its_tail()
 test_test_runs_are_silent()
 test_the_deadline_notice_is_said_once_and_a_late_reply_is_posted()
+test_by_default_she_says_nothing_while_a_run_works()
 test_the_working_clip_comes_at_three_and_a_half_seconds()
 test_progress_kind_of_a_tool_call()
 test_a_tool_that_finishes_at_once_plays_no_clip()
