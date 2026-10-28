@@ -13,7 +13,14 @@ Wants=hermes-gateway.service
 # keepalive off), IRIS_WEATHER_LATLON (set it for weather answers from the fast tier),
 # IRIS_PLACE, IRIS_ROUTE (0 gives the fast tier its old answer-or-escalate prompt), IRIS_LOOKUP_MODEL and
 # IRIS_LOOKUP_PROVIDER (the model a web lookup runs on), IRIS_BG_DIR (where the
-# iris-background skill keeps its job records).
+# iris-background skill keeps its job records), IRIS_WARM_SESSION (1 turns on the warm desk
+# session; off by default until it is measured at real desk gaps), IRIS_WARM_MAX_TURNS and
+# IRIS_WARM_MAX_CHARS (when the desk session is rolled over, default 12 turns and 40000
+# characters), IRIS_VOICE_REASONING (the reasoning effort of a voice run, default
+# low; empty sends none), IRIS_MEMORY_URL (the open-memory service; empty, the default, turns the
+# memory pre-fetch off), IRIS_MEMORY_MIN_SCORE (the score a hit needs, default 0.75; measure it on
+# real hits before turning the pre-fetch on) and IRIS_MEMORY_AGENTS (the agent ids searched,
+# default hermes).
 # Changing IRIS_DATA_DIR also needs SPOOL_DIR, SAVE_DIR, ACK_WAV and the keywords path in
 # iris-listen.service changed to match, or the two programs stop sharing a spool.
 # The place for the weather (IRIS_WEATHER_LATLON, IRIS_PLACE) comes from ~/.config/iris/env,

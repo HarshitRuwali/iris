@@ -19,6 +19,15 @@ forgets to fake runs a stub or fails at once instead of touching the real thing:
                                               9, so a forgotten fake never reaches Hermes)
   HERMES_ENV_FILE                              a file that does not exist (the API key
                                               cannot be read, so no request carries it)
+  IRIS_MEMORY_URL                              empty (no test reaches the memory service)
+  IRIS_WARM_SESSION, IRIS_VOICE_REASONING      "0" and empty: the relay's behaviour from
+                                              before the warm desk session and the
+                                              reasoning effort (whose default, low, adds
+                                              model_options to every body), which the
+                                              older tests assert; the warm session is off
+                                              by default too, pinned so a later default
+                                              moves no test. test_warm_session.py turns
+                                              them on
 
 Tests keep faking players, synthesisers and the Hermes API for their own assertions (and
 their sandboxes point the spool, the notes and IRIS_BG_DIR at their own temporary
@@ -57,6 +66,9 @@ def guard_speaker():
     os.environ["IRIS_BG_DIR"] = str(data / "background")
     os.environ["HERMES_API"] = DEAD_API
     os.environ["HERMES_ENV_FILE"] = str(stubs / "no-such.env")
+    os.environ["IRIS_MEMORY_URL"] = ""
+    os.environ["IRIS_WARM_SESSION"] = "0"
+    os.environ["IRIS_VOICE_REASONING"] = ""
     atexit.register(shutil.rmtree, stubs, True)
     atexit.register(shutil.rmtree, data, True)
     return stubs
@@ -76,6 +88,7 @@ def guarded():
     return (
         all(is_stub(name) for name in STUBS)
         and os.environ.get("HERMES_API") == DEAD_API
+        and os.environ.get("IRIS_MEMORY_URL") == ""
         and not pathlib.Path(os.environ.get("HERMES_ENV_FILE", "/")).exists()
         and data.name.startswith("iris-test-data-")
     )
