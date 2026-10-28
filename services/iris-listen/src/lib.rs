@@ -3910,3 +3910,116 @@ mod early_tests {
         );
     }
 }
+
+/// The longest recording `iris-listen --transcribe` takes: a minute of s16le mono at
+/// [`SR`], in bytes. The relay refuses longer phone recordings before they get here.
+pub const TRANSCRIBE_MAX_BYTES: usize = 60 * SR as usize * 2;
+
+/// The `--transcribe` protocol, one request after another until stdin ends. A request is a
+/// line holding the byte count of the PCM that follows (s16le mono 16 kHz, an even count
+/// from 2 to [`TRANSCRIBE_MAX_BYTES`]), then exactly that many bytes. The reply is one line,
+/// `TEXT <transcript>` (newlines in the transcript become spaces), flushed at once. A header
+/// that is not such a count, or a stream that ends inside the audio, is an error: the bytes
+/// after it cannot be framed any more, so the caller exits and the relay starts a new
+/// process. `transcribe` turns the PCM bytes into text.
+pub fn serve_transcripts<R, W, F>(
+    input: &mut R,
+    out: &mut W,
+    mut transcribe: F,
+) -> Result<(), String>
+where
+    R: std::io::BufRead,
+    W: std::io::Write,
+    F: FnMut(&[u8]) -> String,
+{
+    let mut header = String::new();
+    loop {
+        header.clear();
+        let n = input
+            .read_line(&mut header)
+            .map_err(|e| format!("read: {e}"))?;
+        if n == 0 {
+            return Ok(());
+        }
+        let len = transcribe_length(header.trim_end_matches(['\n', '\r']))?;
+        let mut pcm = vec![0u8; len];
+        input
+            .read_exact(&mut pcm)
+            .map_err(|e| format!("audio cut short: {e}"))?;
+        let text = transcribe(&pcm).replace(['\n', '\r'], " ");
+        writeln!(out, "TEXT {}", text.trim()).map_err(|e| format!("write: {e}"))?;
+        out.flush().map_err(|e| format!("write: {e}"))?;
+    }
+}
+
+/// The byte count in a `--transcribe` header line, or why it is refused.
+pub fn transcribe_length(line: &str) -> Result<usize, String> {
+    let len: usize = line
+        .parse()
+        .map_err(|_| "header is not a byte count".to_string())?;
+    if len == 0 || !len.is_multiple_of(2) || len > TRANSCRIBE_MAX_BYTES {
+        return Err(format!(
+            "byte count {len} is not an even number from 2 to {TRANSCRIBE_MAX_BYTES}"
+        ));
+    }
+    Ok(len)
+}
+
+#[cfg(test)]
+mod transcribe_tests {
+    use super::*;
+    use std::io::Cursor;
+
+    fn run(input: &[u8]) -> (Result<(), String>, String, Vec<usize>) {
+        let mut seen = Vec::new();
+        let mut out = Vec::new();
+        let r = serve_transcripts(&mut Cursor::new(input.to_vec()), &mut out, |pcm| {
+            seen.push(pcm.len());
+            format!("heard {} bytes\nover two lines", pcm.len())
+        });
+        (r, String::from_utf8(out).unwrap(), seen)
+    }
+
+    #[test]
+    fn each_request_gets_one_text_line_in_order() {
+        let mut input = b"4\n".to_vec();
+        input.extend([0u8; 4]);
+        input.extend(b"2\n");
+        input.extend([1u8, 2]);
+        let (r, out, seen) = run(&input);
+        assert_eq!(r, Ok(()));
+        assert_eq!(seen, vec![4, 2]);
+        assert_eq!(
+            out,
+            "TEXT heard 4 bytes over two lines\nTEXT heard 2 bytes over two lines\n"
+        );
+    }
+
+    #[test]
+    fn audio_bytes_that_look_like_newlines_stay_audio() {
+        let mut input = b"4\n".to_vec();
+        input.extend(b"\n\n\n\n");
+        let (r, _, seen) = run(&input);
+        assert_eq!(r, Ok(()));
+        assert_eq!(seen, vec![4]);
+    }
+
+    #[test]
+    fn end_of_input_between_requests_is_a_clean_stop() {
+        assert_eq!(run(b"").0, Ok(()));
+    }
+
+    #[test]
+    fn a_bad_header_or_short_audio_is_an_error() {
+        assert!(run(b"abc\n").0.is_err());
+        assert!(run(b"3\n\0\0\0").0.is_err(), "odd byte count");
+        assert!(run(b"0\n").0.is_err());
+        assert!(run(b"8\n\0\0").0.is_err(), "the audio ends early");
+        let too_long = format!("{}\n", TRANSCRIBE_MAX_BYTES + 2);
+        assert!(run(too_long.as_bytes()).0.is_err());
+        assert_eq!(
+            transcribe_length(&TRANSCRIBE_MAX_BYTES.to_string()),
+            Ok(TRANSCRIBE_MAX_BYTES)
+        );
+    }
+}

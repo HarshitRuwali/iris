@@ -7,6 +7,12 @@
 //!
 //! stdin is s16le mono 16 kHz. Prints one line per event on stdout.
 //!
+//! `iris-listen --transcribe <parakeet-dir>` is the other mode: no microphone, no spotter,
+//! only Parakeet (with the same hotword settings as below), for the relay's phone endpoint.
+//! It prints `READY <hotwords line>` once the model is loaded, then answers each request on
+//! stdin (a byte count line, then that much s16le mono 16 kHz PCM) with one `TEXT <words>`
+//! line; see `serve_transcripts` in `lib.rs`. Nothing is written to disk.
+//!
 //! Two detectors run side by side. The keyword spotter (`<kws-dir>`, `<keywords.txt>`) is
 //! always built and fed every chunk, during captures too; a hit logs a `KWS` line and is
 //! remembered with its audio time, but never starts a capture. With `WAKE_TEXT` (the
@@ -155,10 +161,10 @@ use iris_listen::room::{self, Busy, MissBuf, MissWriter};
 use iris_listen::{
     bare_wake_counts, barge_words, checked_num, db, early_enabled, heard_at_ms, hotwords_score,
     non_negative, now_ms, pick_ack, plan_hotwords, positive, quiet_chunks, relay_intent,
-    route_utterance_kws, save_wav, session_due, session_origin, skip_decode, spool_body,
-    switch_enabled, wav_bytes, Decision, EarlyAction, EarlyCfg, EarlyState, Endpoint, Hotwords,
-    Intent, KwsGate, KwsHits, KwsMode, NoiseFloor, OpenSession, Origin, Route, RouteLimits,
-    SilenceEvent, SilenceWatch, SpoolExtra, WakeInfo, WakeStrength, Window, CHUNK_S,
+    route_utterance_kws, save_wav, serve_transcripts, session_due, session_origin, skip_decode,
+    spool_body, switch_enabled, wav_bytes, Decision, EarlyAction, EarlyCfg, EarlyState, Endpoint,
+    Hotwords, Intent, KwsGate, KwsHits, KwsMode, NoiseFloor, OpenSession, Origin, Route,
+    RouteLimits, SilenceEvent, SilenceWatch, SpoolExtra, WakeInfo, WakeStrength, Window, CHUNK_S,
     HOTWORDS_PATHS, KWS_STEM, KWS_TAIL_S, SR,
 };
 use sherpa_onnx::{
@@ -1771,10 +1777,30 @@ impl Listener {
     }
 }
 
+/// `--transcribe <parakeet-dir>`: Parakeet over stdin and stdout until stdin ends.
+fn transcribe_mode(dir: &str) -> Result<()> {
+    let hotwords = hotwords_from_env()?;
+    let rec = build_recognizer(dir, &hotwords)?;
+    let mut out = std::io::stdout().lock();
+    writeln!(out, "READY {}", hotwords.log_line())?;
+    out.flush()?;
+    let mut input = std::io::stdin().lock();
+    serve_transcripts(&mut input, &mut out, |pcm| {
+        transcribe(&rec, &decode_pcm(pcm))
+    })
+    .map_err(|e| anyhow!(e))
+}
+
 fn main() -> Result<()> {
     let a: Vec<String> = std::env::args().collect();
+    if a.len() == 3 && a[1] == "--transcribe" {
+        return transcribe_mode(&a[2]);
+    }
     if a.len() != 4 {
-        bail!("usage: {} <kws-dir> <keywords.txt> <parakeet-dir>", a[0]);
+        bail!(
+            "usage: {0} <kws-dir> <keywords.txt> <parakeet-dir>\n       {0} --transcribe <parakeet-dir>",
+            a[0]
+        );
     }
     let cfg = load_config()?;
     let (kws, ready) = build_spotter(&a[1], &a[2], cfg.kws_mode)?;
