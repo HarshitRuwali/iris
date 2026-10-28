@@ -420,10 +420,13 @@ EMEET mic -> pw-record -> iris-listen -> voice-spool/<ms>.wav + <ms>.json
    known kind (the event on the run stream carries `tool`, the tool's name, `preview` and
    `tool_call_id`; `tool` and `preview` match web, mail, calendar, schedule, music,
    files, memory, home or terminal; a tool that only looks another tool up, such as
-   `tool_search`, has no kind yet, the tool that follows decides), and while she has not
-   started speaking the reply, the pre-rendered clip of that kind plays ("Searching the
-   web.", "Checking your mail.", from `progress/<kind>.wav`), once per run. The journal
-   shows `progress <kind>`, never the preview. The generic clip is the
+   `tool_search`, has no kind yet, the tool that follows decides), the pre-rendered clip of
+   that kind plays ("Searching the web.", "Checking your mail.", from
+   `progress/<kind>.wav`) if that tool is still running 1 s later (`PROGRESS_AFTER_S`) and
+   she has not started speaking the reply, once per run. A tool whose `tool.completed`
+   event comes sooner (the date, a quick command) plays nothing, and the next tool of a
+   known kind gets the same chance. The journal shows `progress <kind>`, never the
+   preview. The generic clip is the
    fallback: when no kind clip played (no tool of a known kind yet, or no clip rendered
    for its kind), the short "on it" clip plays once the run has been working for 3.5 s and
    she has not started speaking its reply, once per run. A run never gets both.
@@ -534,6 +537,14 @@ decides as it would without the key. When the matcher would not have found the s
 intent, the listener's still runs, and the log says `listener intent differs
 (listener=<name> relay=<name or none>)` (names only) so drift between the two sets of
 patterns shows in the journal. A session without an `"intent"` is matched as above.
+
+Over the music the recogniser often bends "skip the song" ("Ski the song.", "I'm spin the
+song, sorry.", "I would have to skip this on."). When no command matched, a short
+utterance (at most 8 words) with a skip-like word (`SKIP_SLIPS`: skip and its forms, ski,
+skit, skid, skim, skin, spin) followed within two words by "song", "songs", "track",
+"tune", "music", "this", "that" or "it" is the next track, but only while Soloist has a
+track playing (`soloist ctl now`), for any origin. The log says `local: a bent skip while
+music plays`. With nothing playing such a sentence is matched as usual.
 
 Handled locally, as the whole utterance (a leading "Iris", "Friday", "okay", "can you",
 "please" and a trailing "please", "for me" or "Iris" are ignored; a trailing "Friday" is
@@ -687,15 +698,26 @@ added or removed, the larger of its two sides). The repair stands when that coun
 most 3, or a third of the words he said (whole words, rounded down) when that is more:
 "sto the songs" to "stop the music" changes 2 words and stands, while "can you please
 update the rest of it" to "update the remaining home lab hosts ubuntu-ai matrix and
-ubuntu-dev" changes 11 against an allowance of 3 and is discarded. A discarded repair is logged as
-`fast: repair discarded` and Hermes gets his words unchanged.
+ubuntu-dev" changes 11 against an allowance of 3 and is discarded. Past that allowance a
+repair still stands in two cases. When it only leaves his words out, in their order
+(`only_drops`): "uh no not that I just want to know what's the time right now" to "what's
+the time right now". And when it is one of the local commands below without free text (the
+time, the date, timers, music transport and volume) whose every argument word is one of his
+words (`grounded_repair`): "send a name up for five minutes" to "set a timer for five
+minutes" stands, while "set a timer for ten minutes" from the same words, or any "play
+<name>", does not. A command with no argument words (skip, pause, the time) must keep at
+least one of his words longer than two letters that is not a filler such as "the", "you" or
+"please" ("I would have to skip this on" to "skip this song" keeps "skip"; "I have to go
+now" to "pause the music" keeps none). A discarded repair is logged as `fast: repair discarded` and Hermes gets
+his words unchanged.
 
-A repaired request that is a music or volume command (the local fast path's play, play by
-name or artist, pause, resume, skip and volume commands) runs locally instead of on
-Hermes: "Leave from a chelsea", repaired to "Play music by Chelsea", plays the artist on
-Soloist in about a second, logged as `fast: repair is a local command (play_artist)`. No
-other local command runs from a repair. If the local command declines (nothing found),
-Hermes gets the repair as usual.
+A repaired request that is a music, volume, time, date or timer command (the local fast
+path's play, play by name or artist, pause, resume, skip and volume commands, the time and
+the date, and setting, checking or cancelling a timer) runs locally instead of on Hermes:
+"Leave from a chelsea", repaired to "Play music by Chelsea", plays the artist on Soloist in
+about a second, logged as `fast: repair is a local command (play_artist)`. No other local
+command runs from a repair. If the local command declines (nothing found), Hermes gets the
+repair as usual.
 
 The relay holds these guards whatever the model says. The listener removes the wake
 phrase before it spools a session, so her name is almost never in the text of a `wake`
@@ -707,12 +729,17 @@ a whole word (iris, irish, eris, ires, iras, friday, fried day, frady, freddy, f
 it has at least four words (`MIN_DROP_WORDS`: "All right" or "Uh-huh" in the window is his
 answer to her, never background speech). Every other drop is refused and handled as
 `=> hermes` with his words. A header that names no known route, and a reply that is only
-an `=> answer` line, go to Hermes with his words too. The journal gets one line per
+an `=> answer` line, go to Hermes with his words too. The fast tier cannot act, so an
+answer whose first sentence only stalls ("One moment.", "Let me check.", "Give me a sec",
+`STALL` in the relay) is never said: the relay waits for that sentence to finish, says only
+what follows it, and sends an answer that is nothing but the stall to Hermes with his words
+(`fast: stall dropped`). The prompt tells the model the same. The journal gets one line per
 decision and never his words: `fast: route answer`, `fast: route lookup` and
 `fast: route hermes` (each of the last two with `(repaired)` when the model changed his
 words), `fast: repair discarded`, `fast: dropped`, `fast: drop refused (wake session)`,
 `fast: drop refused (bare wake)`, `fast: drop refused (name heard)` or
 `fast: drop refused (short)`, `fast: route hermes (header not understood)`,
+`fast: stall dropped`,
 `fast: escalated` (the word `ESCALATE`) and `fast: no answer`.
 
 A lookup starts its Hermes run with a model override: the `/v1/runs` body gets `"model"`
@@ -790,7 +817,7 @@ stored: a session that was given one holds only its own inputs and replies), and
 instructions are the same bytes on every run (a different `instructions` string makes the
 gateway build a new agent, losing the prompt it had frozen). What used to be appended to the
 instructions on each request goes into the run's input instead, in square brackets before his
-words: the list of other requests in flight, the note on the background jobs, and the exchanges
+words: the time now, the list of other requests in flight, the note on the background jobs, and the exchanges
 the desk session did not take part in (local commands, the fast tier's answers, runs in other
 sessions), so that "and its population?" still means what it did. The memory block (see
 [Memory](#memory)) goes there too. His words are always the last paragraph. While the warm
@@ -1006,9 +1033,9 @@ two programs.
 |---|---|---|
 | `<ms>.wav` | listener | The session's audio. Written first. |
 | `<ms>.json` | listener | `{"text": ..., "audio": "<ms>.wav", "origin": "wake", "heard_ms": ..., "spooled_ms": ...}`. `heard_ms` and `spooled_ms` are integer unix milliseconds: when his speech ended (the moment the capture closed, minus the silence that closed it, `END_SILENCE_S` or, for an early close, the `EARLY_CONFIRM_S` silence; a capture cut at `MAX_UTTERANCE_S` ended while he was talking, so its close time is used) and when the json was written; `"early": true` and `"intent": {"name": ..., "args": {...}}` may follow them, see [Early close](#early-close) (neither is written with `EARLY=0` or by an older listener); a reader takes a missing key as unknown, and the relay logs `listen=` from `heard_ms`. The relay runs `intent`, after its own checks, instead of matching the text (see [The local fast path](#the-local-fast-path)) and adds `early=yes` to the local latency line. `origin` says how the session came to be, see the list below. `"bare": true` follows `origin` only when a bare name wake ("Iris" alone, `WAKE ... (waiting for command)`, not a sound-alike such as "It is.") opened the session, its acknowledgement clip actually played (it is skipped while she is speaking or without `ACK_WAV`) and the command came after it; the key is absent for a sound-alike wake, a wake without an ack, a wake phrase that carried its command and for `follow`, `armed` and `heard` sessions, and a missing key means false. The relay uses it to say it did not catch the command when nothing answers. Written via `.<ms>.json.tmp` and a rename, so the relay never sees a half-written session; the name is bumped by a millisecond if a session of the same millisecond exists. A person testing the relay may add `"test": true`: that run is silent, uses its own session and is never posted, and such a file may leave `origin` out (that counts as `wake`). |
-| `<ms>.json` with `announce` | any program (the background skill) | `{"announce": "<text>"}`, optionally with `"test": true`. Not a session: the relay says the text at once, like a due timer (ahead of replies that are held back, never over another reply), posts it as `Iris: <text>`, and deletes the file. It never reaches Hermes, joins no history and is not kept in `voice-notes/`. The text must be a non-empty string of at most 300 characters; anything else is dropped (`announce dropped (<reason>)` in the journal, never the text). With `"test": true` it only logs `test: announce`. Write it through a temporary file and a rename, as the listener does. |
+| `<ms>.json` with `announce` | any program (the background skill) | `{"announce": "<text>"}`, optionally with `"test": true`. Not a session: the relay says the text at once, like a due timer (ahead of replies that are held back, never over another reply), posts it as `Iris: <text>`, and deletes the file. Said to the end, it opens his follow window (`.follow`) like a reply, so he can answer it without the wake word. It never reaches Hermes, joins no history and is not kept in `voice-notes/`. The text must be a non-empty string of at most 300 characters; anything else is dropped (`announce dropped (<reason>)` in the journal, never the text). With `"test": true` it only logs `test: announce`. Write it through a temporary file and a rename, as the listener does. |
 | `.arm` | relay | "A yes/no question was just put to him: take the next utterance without the wake word." The listener deletes it and opens the answer window (`ARM_S`); if his own wake or follow window is open it only lengthens that window. Polled twice a second. |
-| `.follow` | relay | "A reply was just spoken to the end: take his follow-up without the wake word." The listener deletes it and opens his follow window (`FOLLOW_S`), or lengthens the one that is open; it never opens an answer window, and an answer window that is open stays as it is. Polled twice a second, also while he is talking (an utterance he began as she finished is covered). |
+| `.follow` | relay | "A reply, a due timer or an announcement was just spoken to the end: take his follow-up without the wake word." The listener deletes it and opens his follow window (`FOLLOW_S`), or lengthens the one that is open; it never opens an answer window, and an answer window that is open stays as it is. Polled twice a second, also while he is talking (an utterance he began as she finished is covered). |
 | `.speaking` | relay | Exists while Iris talks. The listener then watches for barge-in. |
 | `.barge` | listener | Her name (Iris), a "Friday" wake at the start of the utterance or a stop word was heard while `.speaking` existed. The relay stops talking and deletes it. |
 | `.mic-silent` | listener | The microphone delivered digital silence for `MIC_SILENT_S` seconds. One line: `unmuted` when `MIC_UNMUTE_CMD` ran and exited 0 (the mute is lifted), `silent` otherwise (no command set, or it failed). Written via `.mic-silent.tmp` and a rename; the relay reads and deletes it. |
@@ -1024,7 +1051,8 @@ spoken notice would go into the call. Any other word is ignored.
 The `origin` values:
 
 - `wake`: any utterance in the session held a wake phrase ("Iris", or "Friday" at the start of an utterance).
-- `follow`: speech inside the `FOLLOW_S` window a wake or a spoken reply (`.follow`) opened.
+- `follow`: speech inside the `FOLLOW_S` window a wake, a spoken reply, a due timer or an
+  announcement (`.follow`) opened.
 - `armed`: opened only because the relay's `.arm` window (`ARM_S`) was open. A follow-up
   after an `armed` session stays `armed`.
 - `heard`: one lone utterance with no wake phrase, outside any wake or follow window, of
@@ -1426,6 +1454,12 @@ Soloist restores its login once, at start, and stays running logged out when tha
 so `soloist.service` first waits (up to 120 s) for Spotify's name to resolve: without
 that wait, a reboot left it logged out and Hermes got "no active playback device". If
 `soloist ctl status` shows `logged in: no`, `systemctl --user restart soloist`.
+
+Every run also carries the local time and date (`NOW_NOTE`: "It is now <day date year,
+hh:mm zone>", with an instruction to answer questions about the time, the date or the day
+from it, without a tool): a sentence at the end of the instructions, or a bracketed note
+in the input while the warm session is on. Without it Hermes ran `date` in a terminal for
+"what's the time", which cost a tool round trip and the terminal progress clip.
 
 The relay tells Hermes (`INSTRUCTIONS` in the relay) that a TV may be on, that "Friday" is
 another name for her (and that she never starts a reply with the word, so her own voice

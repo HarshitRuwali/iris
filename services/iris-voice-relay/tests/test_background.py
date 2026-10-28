@@ -35,6 +35,7 @@ def load(name):
 
 
 m = load("iris_voice_relay")
+m.NOW_NOTE = ""  # varies by the minute; test_warm_session.py tests it
 LOGS = []
 m.log = LOGS.append
 NOW = 1_800_000_000.0

@@ -47,6 +47,8 @@ spec = importlib.util.spec_from_file_location(
 )
 m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
+TIME_NOTE = m.NOW_NOTE
+m.NOW_NOTE = ""  # varies by the minute: tested on its own below
 
 LOGS = []
 m.log = LOGS.append
@@ -833,6 +835,34 @@ def test_a_down_service_is_paid_for_once_and_logs_no_content():
         check(not any("Remembered" in l or SECRET_WORDS in l for l in LOGS), f"{LOGS}")
 
 
+def test_every_run_carries_the_time_now():
+    """The time now is a sentence of the instructions today and a bracketed note of the
+    input in the warm mode (so the instructions stay the same bytes), on every run."""
+    m.NOW_NOTE = TIME_NOTE
+    try:
+        stamp = time.strftime("%A %d %B %Y")
+        with settings(
+            IRIS_WARM_SESSION="0", IRIS_VOICE_REASONING="", IRIS_MEMORY_URL=""
+        ):
+            body = ask(new_relay(), "what day is it")
+            note = m.now_note()
+            check(note.startswith("It is now ") and stamp in note, note)
+            check(
+                body["instructions"].endswith(" " + note), body["instructions"][-120:]
+            )
+            check(body["input"] == "what day is it", body["input"])
+        with settings(**WARM):
+            body = ask(new_relay(), "what day is it")
+            check(m.instructions() == body["instructions"], "warm instructions changed")
+            check(f"[{m.now_note()}]" in body["input"], body["input"])
+            check(body["input"].endswith("\n\nwhat day is it"), body["input"])
+        m.NOW_NOTE = ""
+        check(m.now_note() == "", "an empty note is not switched off")
+    finally:
+        m.NOW_NOTE = ""
+
+
+test_every_run_carries_the_time_now()
 test_the_desk_session_is_reused_and_the_instructions_never_change()
 test_variable_notes_move_out_of_the_instructions()
 test_a_busy_desk_session_gets_a_fresh_one_beside_it()

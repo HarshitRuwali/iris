@@ -917,6 +917,30 @@ def test_progress_kind_of_a_tool_call():
     check(m.progress_kind("web_search") == "web", "no preview argument")
 
 
+def test_a_tool_that_finishes_at_once_plays_no_clip():
+    """The clip waits PROGRESS_AFTER_S: a tool that completes sooner (the date, a quick
+    command) plays nothing, and a later slow tool of the run still gets its clip. A
+    completion of some other tool leaves the waiting clip alone."""
+    check(m.PROGRESS_AFTER_S == 1.0, f"{m.PROGRESS_AFTER_S}")
+    with ProgressClips("terminal", "mail") as clips:
+        r = clips.relay()
+        w, _ = start(r, "r1")
+        del LOGS[:]
+        tool_event(w, "terminal", "date")
+        w.handle({"event": "tool.completed", "run_id": "r1", "tool": "terminal"})
+        time.sleep(m.PROGRESS_AFTER_S + 0.3)
+        check(clips.progress == [] and not w.said_working, f"{clips.progress}")
+        check(not any(x.startswith("progress") for x in LOGS), f"{LOGS}")
+        started = time.monotonic()
+        tool_event(w, "gmail_search", "unread")
+        w.handle({"event": "tool.completed", "run_id": "r1", "tool": "terminal"})
+        check(wait_for(lambda: clips.progress == ["mail"]), f"{clips.progress}")
+        check(
+            time.monotonic() - started >= m.PROGRESS_AFTER_S, "played before the wait"
+        )
+        check(w.said_working, "the generic clip was not marked as said")
+
+
 def test_the_first_known_tool_plays_its_kind_clip_and_the_generic_one_stays_quiet():
     with ProgressClips("mail", "web") as clips:
         r = clips.relay()
@@ -1672,6 +1696,7 @@ test_test_runs_are_silent()
 test_the_deadline_notice_is_said_once_and_a_late_reply_is_posted()
 test_the_working_clip_comes_at_three_and_a_half_seconds()
 test_progress_kind_of_a_tool_call()
+test_a_tool_that_finishes_at_once_plays_no_clip()
 test_the_first_known_tool_plays_its_kind_clip_and_the_generic_one_stays_quiet()
 test_the_tool_started_event_exactly_as_the_run_stream_sends_it_plays_the_clip()
 test_no_kind_clip_once_the_reply_has_started_or_without_a_clip()

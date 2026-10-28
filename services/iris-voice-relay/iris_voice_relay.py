@@ -262,10 +262,11 @@ SPEAKING = (
 )  # exists while Iris talks; iris-listen then watches for barge-in
 BARGE = SPOOL / ".barge"  # iris-listen: he started talking over her, stop
 # The relay touches it once a reply has been spoken to the end (the last piece of a Hermes
-# reply, a local reply, the not-caught line): iris-listen then takes his follow-up without
-# the wake word for its FOLLOW_S window, as after a wake phrase. Never after a question
-# (that is .arm, with the relay's own checks on the answer), a reminder, a timer, an
-# announcement, or a reply he talked over or that said nothing.
+# reply, a local reply, the not-caught line, a due timer or reminder, an announcement):
+# iris-listen then takes his follow-up without the wake word for its FOLLOW_S window, as
+# after a wake phrase. Never after a question (that is .arm, with the relay's own checks on
+# the answer), or a reply he talked over or that said nothing. A follow-up that was not
+# meant for her (a TV after an announcement in an empty room) is Hermes's [IGNORE].
 FOLLOW = SPOOL / ".follow"
 # iris-listen writes one word here when the microphone delivered digital silence:
 # "unmuted" (it ran the unmute command and that worked) or "silent" (it did not, or was
@@ -414,6 +415,7 @@ HISTORY_MAX = 24  # messages of recent conversation handed to each new run
 HISTORY_KEEP = 12  # ... and past HISTORY_MAX the history is cut back to this many
 HISTORY_TTL_S = 900  # ... and only those from this recent
 WORKING_AFTER_S = 3.5  # a run still working this long gets the "on it" clip
+PROGRESS_AFTER_S = 1.0  # a tool still running this long gets its kind's clip
 RUN_DEADLINE_S = 40  # a run with no text by now: say once that Hermes is slow
 SLOW_NOTICE = "Hermes is slow right now; I'll post the answer when it comes."
 # Said when a request she has already spoken for gets an [IGNORE] from Hermes: it came
@@ -421,6 +423,12 @@ SLOW_NOTICE = "Hermes is slow right now; I'll post the answer when it comes."
 # while the run worked. She has answered to her name or said she was on it, so silence is
 # wrong. Matches no local intent and never starts with Friday (test_intents.py).
 NOT_CAUGHT = "Sorry, I didn't catch that."
+# A note on every run (Relay.add_note): the time now, so a question about the time or the
+# date never costs a tool call (and its "running a command" clip).
+NOW_NOTE = (
+    "It is now {now}. Answer a question about the time, the date or the day from this,"
+    " without a tool."
+)
 # Tool-kind progress clips. The first tool.started of a run whose tool is known by kind
 # plays DATA/progress/<kind>.wav (rendered from phrases/progress.txt, which names the same
 # kinds) when nothing has been said for the run yet. The patterns are matched in this order,
@@ -539,6 +547,13 @@ def instructions():
     text = INSTRUCTIONS.replace("{device}", spotify_device())
     text = text.replace("{device_id}", spotify_device_arg())
     return f"{text} {CONTEXT_NOTE}" if warm_session() or memory_url() else text
+
+
+def now_note():
+    """NOW_NOTE with the local time and date now ("" when NOW_NOTE is empty)."""
+    return (
+        NOW_NOTE.format(now=time.strftime("%A %d %B %Y, %H:%M %Z")) if NOW_NOTE else ""
+    )
 
 
 def log(msg):
@@ -1590,6 +1605,9 @@ class RunWatcher:
         self.said_working = False
         self.said_slow = False
         self.failed = False  # set when the run ended with the status "failed"
+        # (tool name, timer) of a started tool whose clip waits for PROGRESS_AFTER_S;
+        # the timer is cancelled when that tool completes sooner (see progress)
+        self.pending_clip = None
         run = relay.runs.get(rid, {})
         tags = latency_tags(run["req"]) if run.get("req") else None
         self.stream = (
@@ -1668,6 +1686,8 @@ class RunWatcher:
         elif name == "tool.started" and self.stream:
             self.stream.boundary()
             self.progress(ev)
+        elif name == "tool.completed":
+            self.tool_done(ev)
         elif name == "approval.request":
             self.ask_approval(ev)
         elif name in END_EVENTS:
@@ -1675,20 +1695,41 @@ class RunWatcher:
         return None
 
     def progress(self, ev):
-        """A tool call starts: the first one that is known by kind (progress_kind) plays that
-        kind's clip ("Checking your mail."), once per run, and only while nothing has been
-        said for the run: no reply spoken yet, no clip played. The generic "on it" clip then
-        stays quiet. A kind with no clip plays nothing and leaves the generic clip to its
-        timer. Only the kind is logged, never the preview or the arguments."""
-        if self.said_working or self.stream.handed:
+        """A tool call starts: the first one that is known by kind (progress_kind) gets that
+        kind's clip ("Checking your mail.") if it is still running PROGRESS_AFTER_S later
+        (play_clip), so a tool that answers at once (the date, a quick command) plays
+        nothing. Once per run, and only while nothing has been said for the run: no reply
+        spoken yet, no clip played. The generic "on it" clip then stays quiet. A kind with
+        no clip plays nothing and leaves the generic clip to its timer. Only the kind is
+        logged, never the preview or the arguments."""
+        if self.said_working or self.stream.handed or self.pending_clip:
             return
-        kind = progress_kind(ev.get("tool") or ev.get("tool_name"), ev.get("preview"))
-        voice = self.relay.voice
-        if kind is None or voice.progress_clip(kind) is None:
+        tool = ev.get("tool") or ev.get("tool_name")
+        kind = progress_kind(tool, ev.get("preview"))
+        if kind is None or self.relay.voice.progress_clip(kind) is None:
+            return
+        timer = threading.Timer(PROGRESS_AFTER_S, self.play_clip, args=(kind,))
+        timer.daemon = True
+        self.pending_clip = (tool, timer)
+        timer.start()
+
+    def tool_done(self, ev):
+        """A tool completed: the clip still waiting for it (progress) is not played."""
+        tool = ev.get("tool") or ev.get("tool_name")
+        pending = self.pending_clip
+        if pending and tool in (None, pending[0]):
+            pending[1].cancel()
+            self.pending_clip = None
+
+    def play_clip(self, kind):
+        """The tool progress() saw start is still running: play its kind's clip, unless she
+        has spoken for the run in the meantime."""
+        self.pending_clip = None
+        if self.said_working or self.stream.handed:
             return
         self.said_working = True
         log(f"progress {kind}")
-        threading.Thread(target=voice.play_progress, args=(kind,), daemon=True).start()
+        self.relay.voice.play_progress(kind)
 
     def ask_approval(self, ev):
         what = ev.get("description") or ev.get("command") or "a protected action"
@@ -1730,9 +1771,60 @@ SEARCH_CMD_S = 8  # timeout of the Spotify track search for "play <name>"
 SPOOL_POLL_S = 0.1  # how long the serve loop waits when the spool is empty
 SOLOIST_STEP = 10  # "louder" and "quieter" on Soloist, in volume percent
 VOLUME_STEP = 0.1  # "louder" and "quieter", as a fraction of full volume
-# Intents a repaired request may run locally (FastTier.local_repair): music and volume only,
-# so a repair never starts any other command.
-REPAIR_LOCAL = iris_intents.HEARD_OK | {"play_music", "play_named", "play_artist"}
+# A skip the recogniser bent, heard over the music: one of SKIP_SLIPS, then within two words
+# a media noun or SKIP_TARGETS ("Ski the song.", "I'm spin the song", "skip this on"). Only
+# in a short utterance (SKIP_SLIP_MAX_WORDS) and only while Soloist plays (skip_slip).
+SKIP_SLIPS = frozenset(
+    {
+        "skip",
+        "skips",
+        "skipped",
+        "skipping",
+        "ski",
+        "skit",
+        "skid",
+        "skim",
+        "skin",
+        "spin",
+    }
+)
+SKIP_TARGETS = frozenset(
+    {"song", "songs", "track", "tune", "music", "this", "that", "it"}
+)
+SKIP_SLIP_MAX_WORDS = 8
+SKIP_PHRASE = "skip the song"  # what a bent skip runs as
+
+
+def skip_slip(text):
+    """True when `text` reads as a skip the recogniser bent (see SKIP_SLIPS)."""
+    words = plain_words(text)
+    if len(words) > SKIP_SLIP_MAX_WORDS:
+        return False
+    for i, word in enumerate(words):
+        if word in SKIP_SLIPS and SKIP_TARGETS & set(words[i + 1 : i + 3]):
+            return True
+    return False
+
+
+# Intents a repaired request may run locally (FastTier.local_repair): music and volume, the
+# time and date, and timers, so a repair never starts any other command.
+REPAIR_LOCAL = iris_intents.HEARD_OK | {
+    "play_music",
+    "play_named",
+    "play_artist",
+    "time",
+    "date",
+    "timer_set",
+    "timer_left",
+    "timer_cancel",
+}
+# Of those, the ones whose arguments are all checkable against his words (no free text):
+# a repair into one of these may change more words than repair_ok allows (grounded_repair).
+REPAIR_GROUNDED = REPAIR_LOCAL - {"play_named", "play_artist"}
+# Words too common to tie a repair without values to what he said (grounded_repair).
+REPAIR_STOP = frozenset(
+    {"the", "and", "you", "can", "for", "please", "now", "this", "that"}
+)
 # Handlers whose reply is posted, never spoken: the music changing is the answer.
 QUIET = frozenset(
     {
@@ -2146,6 +2238,14 @@ class Local:
             return None
         return found if isinstance(found, dict) and found.get("uri") else None
 
+    def soloist_playing(self):
+        """True when Soloist has a track loaded and playing; any failure means no."""
+        try:
+            now = SoloistPlayer(self.run_cmd).now()
+        except (OSError, subprocess.SubprocessError, PlayerError):
+            return False
+        return bool(now and now.playing)
+
     def backend(self):
         """Soloist when it is the active Spotify Connect device, else playerctl."""
         soloist = SoloistPlayer(self.run_cmd)
@@ -2364,7 +2464,9 @@ class Timers:
                 f"Your {duration_words(item['seconds'], plural=False)} timer is done."
             )
         log("timer due")
-        self.voice.say(text)
+        self.voice.say(
+            text, owner=Mark()
+        )  # said to the end: his answer needs no wake word
         self.voice.post(f"Iris: {text}")
 
     def cancel_latest(self):
@@ -2433,7 +2535,9 @@ FAST_PROMPT = (
     "=> answer   then the answer on the next lines: one or two short plain sentences, "
     "no markdown, lists, code, URLs or emoji, read aloud; only for what general knowledge "
     "answers well: facts, definitions, conversions, arithmetic, dates, small talk, jokes, "
-    "and the weather when a report is given below. Never start it with the word Friday.\n"
+    "and the weather when a report is given below. Never start it with the word Friday. "
+    "Never answer that you will check, look or do something (one moment, let me check): "
+    "you cannot act, that is => hermes.\n"
     "=> lookup: <request>   nothing else: a question that needs the web right now "
     "(news, prices, scores, opening hours, anything after your knowledge, a search).\n"
     "=> hermes: <request>   nothing else: anything about him or his things (devices, "
@@ -2623,6 +2727,32 @@ def fast_post(url, body, timeout):
 
 # Answer.take outcomes (SPEAKING is the control file, so these carry their own prefix)
 TAKE_HOLD, TAKE_SPEAK, TAKE_ESCALATE, TAKE_ROUTE = "hold", "speak", "escalate", "route"
+# A first sentence that only stalls ("One moment.", "Let me check."): the fast tier cannot act,
+# so it is never said (FastAnswer.answer). The model is told so too (FAST_PROMPT).
+STALL = re.compile(
+    r"(?:(?:sure|okay|ok|alright|right|yes)[,.!]?\s+)?"
+    r"(?:one (?:moment|sec(?:ond)?)|let me (?:check|see|look(?: (?:into|at) (?:it|that)|"
+    r" (?:it|that) up)?|find out)|give me a (?:sec(?:ond)?|moment)|hold on|"
+    r"just a (?:sec(?:ond)?|moment)|checking(?: now| on (?:it|that))?|on it|"
+    r"working on it|looking (?:it|that) up)(?: for you)?[.!\u2026]*",
+    re.IGNORECASE,
+)
+FIRST_SENTENCE = re.compile(r"\s*(.+?[.!?\u2026])(?:\s+|$)", re.DOTALL)
+STALL_HOLD_CHARS = 60  # a first sentence still open after this much is no stall
+
+
+def after_stall(text, final):
+    """What to say of the fast tier's answer `text` (see FastAnswer.answer): None to wait
+    for more (its first sentence is still open, or a stall may yet be followed by more), ""
+    when it is only a stall, the text after a leading stall, or True to say it all."""
+    first = FIRST_SENTENCE.match(text)
+    if first is None and not final and len(text) < STALL_HOLD_CHARS:
+        return None
+    head = first.group(1) if first else text
+    if not STALL.fullmatch(head.strip()):
+        return True
+    rest = text[first.end() :].strip() if first else ""
+    return None if not (rest or final) else rest
 
 
 def parse_header(line):
@@ -2675,15 +2805,47 @@ def repair_ok(said, request):
     return repair_changes(said, request) <= allowed
 
 
-def repaired_text(said, request):
+def only_drops(said, request):
+    """True when `request` is `said` with words left out and nothing added or changed
+    ("uh no not that what's the time right now" to "what's the time right now"): the
+    plain words of `request` appear in `said` in the same order."""
+    rest = iter(plain_words(said))
+    return all(word in rest for word in plain_words(request))
+
+
+def grounded_repair(said, request, origin):
+    """True when `request` is a REPAIR_GROUNDED local command for `origin` whose every
+    argument word (the timer's count and unit, a volume level) is one of his words in
+    `said`, so the repair named the command he meant and invented none of its values:
+    "send a name up for five minutes" to "set a timer for five minutes"."""
+    intent = iris_intents.match(request, origin)
+    if intent is None or intent.name not in REPAIR_GROUNDED:
+        return False
+    heard = set(plain_words(said))
+    values = [v for v in intent.args.values() if v]
+    if not values:  # nothing to check: the repair must at least keep one of his words
+        return any(
+            len(w) > 2 and w not in REPAIR_STOP
+            for w in heard & set(plain_words(request))
+        )
+    return all(word in heard for v in values for word in plain_words(v))
+
+
+def repaired_text(said, request, origin="wake"):
     """What Hermes is asked when the model repaired the transcript: the repair, then his
     raw words ("<request> (heard as: <said>)"). None when the repair is empty, the same
-    words as `said`, or too free (repair_ok, logged as "fast: repair discarded"): Hermes
-    then gets his words unchanged."""
+    words as `said`, or too free (logged as "fast: repair discarded"): Hermes then gets his
+    words unchanged. A repair stands when it only leaves words out (only_drops), when it
+    changes few words (repair_ok), or when it is a local command built from his own words
+    (grounded_repair)."""
     request = squash(request)
     if not request or same_words(request, said):
         return None
-    if not repair_ok(said, request):
+    if not (
+        only_drops(said, request)
+        or repair_ok(said, request)
+        or grounded_repair(said, request, origin)
+    ):
         log("fast: repair discarded")
         return None
     return f"{request} (heard as: {said})"
@@ -2764,7 +2926,7 @@ class Answer:
             return TAKE_ESCALATE
         if ESCALATE.startswith(probe):
             return TAKE_HOLD
-        return self.speak(self.raw)
+        return self.answer(self.raw, final)
 
     def read_header(self, head, final):
         """The text starts with =>: wait for the end of its first line, then act on it. An
@@ -2779,7 +2941,23 @@ class Answer:
         body = f"{request}\n{rest}" if request else rest
         if not without_headers(body):
             return TAKE_HOLD
-        log("fast: route answer")
+        return self.answer(body, final, "fast: route answer")
+
+    def answer(self, body, final, note=None):
+        """Speak the answer `body` once its first sentence is in, unless that sentence only
+        stalls (STALL: "One moment.", "Let me check."): the fast tier cannot act, so a stall
+        is never said. The rest of the answer is spoken without it; an answer that is
+        nothing but a stall goes to Hermes with his words ("fast: stall dropped")."""
+        rest = after_stall(without_headers(body), final)
+        if rest is None:
+            return TAKE_HOLD
+        if rest == "":
+            log("fast: stall dropped")
+            return self.decide("hermes", "")
+        if rest is not True:
+            body = rest
+        if note:
+            log(note)
         return self.speak(body)
 
     def decide(self, route, request):
@@ -2795,7 +2973,7 @@ class Answer:
             return TAKE_ROUTE
         self.route = "lookup" if route == "lookup" else "hermes"
         if route in ("lookup", "hermes"):
-            self.ask = repaired_text(self.req.text, request)
+            self.ask = repaired_text(self.req.text, request, self.req.origin)
             self.repair = squash(request) if self.ask else None
         notes = {
             "drop": f"fast: drop refused ({refusal})",
@@ -2911,10 +3089,12 @@ class FastTier:
         self.relay.hand_to_hermes(req, answer.ask, model or None)
 
     def local_repair(self, req, answer):
-        """A repaired request that is a music or volume command ("Leave from a chelsea"
-        repaired to "Play music by Chelsea") runs locally instead of on Hermes: True when a
-        local handler took it. Only REPAIR_LOCAL intents, so a repair can never make some
-        other command run; a handler that declines hands it to Hermes with the repair."""
+        """A repaired request that is a music, volume, time, date or timer command ("Leave
+        from a chelsea" repaired to "Play music by Chelsea", "send a name up for five
+        minutes" to "set a timer for five minutes") runs locally instead of on Hermes: True
+        when a local handler took it. Only REPAIR_LOCAL intents, so a repair can never make
+        some other command run; a handler that declines hands it to Hermes with the
+        repair."""
         if not answer.repair or req.origin not in WAKE_ORIGINS:
             return False
         intent = iris_intents.match(answer.repair, req.origin)
@@ -3557,7 +3737,8 @@ class Relay:
         Hermes model, with the lookup provider (lookup_provider) unless that is empty. In the
         warm mode the notes that change from request to request go into the input, so the
         instructions stay the same bytes (and in Hermes's prompt cache); `memory` is the
-        "What you remember:" block of a new request, in the input either way."""
+        "What you remember:" block of a new request, in the input either way. Every run
+        carries the time now (now_note)."""
         notes = []
         self.session_how = ""
         body = {"input": text, "instructions": instructions()}
@@ -3567,6 +3748,8 @@ class Relay:
                 body["provider"] = lookup_provider()
         if voice_reasoning():
             body["model_options"] = {"reasoning": {"effort": voice_reasoning()}}
+        if now_note():
+            self.add_note(body, notes, now_note())
         others = [r["text"] for r in self.runs.values()]
         if others:
             self.add_note(body, notes, PARALLEL_LINE + " | ".join(others))
@@ -4188,10 +4371,17 @@ class Relay:
         return True
 
     def matched_intent(self, req):
-        """The Intent the relay's own matcher finds in `req`, or None."""
+        """The Intent the relay's own matcher finds in `req`, or None. Failing that, a short
+        skip that the recogniser bent ("Ski the song.", "I'm spin the song", "skip this on")
+        is the next track while Soloist is playing (skip_slip)."""
         if req.origin not in WAKE_ORIGINS:
-            return iris_intents.heard_command(req.text)
-        return iris_intents.match(req.text, req.origin)
+            found = iris_intents.heard_command(req.text)
+        else:
+            found = iris_intents.match(req.text, req.origin)
+        if found is None and skip_slip(req.text) and self.local.soloist_playing():
+            log("local: a bent skip while music plays")
+            return iris_intents.match(SKIP_PHRASE, "wake")
+        return found
 
     def listener_intent(self, req):
         """The Intent the listener sent with the session, or None (the matcher decides). The
@@ -4356,7 +4546,8 @@ class Relay:
         skill, say) is not a session: it never reaches Hermes and is not part of the
         conversation. A valid announcement (see announce_problem) is said at once, seq 0 like
         a due timer (ahead of held-back replies, never overlapping another), and posted as
-        "Iris: <text>". With "test": true it only logs. An invalid one is logged, with the
+        "Iris: <text>". Like a reply, once it has been said to the end it opens his follow
+        window (Mark), so he can answer it without the wake word. With "test": true it only logs. An invalid one is logged, with the
         reason and never the text. The file is deleted in every case, not kept in voice-notes."""
         j.unlink(missing_ok=True)
         text = data["announce"]
@@ -4372,7 +4563,7 @@ class Relay:
                 self.roll_desk("announcement")
                 self.unseen.append((time.time(), "", text))
                 del self.unseen[:-HISTORY_MAX]
-            self.voice.say(text)
+            self.voice.say(text, owner=Mark())  # like a reply: opens the follow window
             self.voice.post(f"Iris: {text}")
 
     def quarantine(self, j):
