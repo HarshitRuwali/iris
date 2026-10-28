@@ -184,7 +184,7 @@ it finds is classified:
 | Strength | When | Examples |
 |---|---|---|
 | name | the word "iris" or "iris's" anywhere in the transcript, or the Friday start rule | "Iris, what time is it?", "Okay, but Iris, ...", "Friday, pause the music." |
-| weak | every other wake: a sound-alike from the `WAKE` list, the loose spelling of a short utterance, the bare "It is" | "Here it is.", "Alice, play some music.", "Eris.", "Irus.", "It is." |
+| weak | every other wake: a sound-alike from the `WAKE` list, the loose spelling of a short utterance, "It is" or "Yeah it is" (how a slow "Iris" and his "Hey Iris" come out; `SLOW_WAKES`), each only alone or before a comma ("Yeah it is the same." does not wake) | "Here it is.", "Alice, play some music.", "Eris.", "Irus.", "It is.", "Yeah it is.", "Yeah it is, play some music." |
 
 A name wake never needs the spotter. A weak wake is the kind that a TV or a stray phrase can
 produce (5 of the 10 recorded sound-alike false wakes still woke with boosting on), so it is

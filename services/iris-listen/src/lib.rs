@@ -32,6 +32,10 @@ pub const WAKE: &[&str] = &[
     "a iris",
 ];
 
+/// How Parakeet writes a slow "Iris" ("It is") and his "Hey Iris" ("Yeah it is"): wakes only
+/// alone or before a comma (see [`wake_command`]), because both start everyday sentences.
+pub const SLOW_WAKES: &[&str] = &["it is", "yeah it is"];
+
 /// Her name as single words. Said anywhere in a sentence it wakes her, and in a partial
 /// transcript while she speaks it interrupts her. "Friday" is not here: it only counts at the
 /// start of an utterance ([`friday_wake`]).
@@ -225,21 +229,35 @@ pub fn friday_wake(text: &str) -> Option<String> {
     Some(command.trim_end().to_string())
 }
 
+/// A [`SLOW_WAKES`] phrase alone (`Some("")`) or before a comma (`Some(command)`), else
+/// `None`. His slow "Iris" transcribes as "It is" and his "Hey Iris" as "Yeah it is"; only
+/// those two shapes count, so ordinary sentences starting "It is ..." or "Yeah it is ..."
+/// do not wake.
+fn slow_wake(text: &str) -> Option<String> {
+    let t = text.trim();
+    let mut tl = t.to_lowercase();
+    if tl.starts_with("yeah, it is") {
+        tl = tl.replacen("yeah, it is", "yeah it is", 1);
+    }
+    let bare = tl.trim_end_matches(|c: char| !c.is_alphanumeric());
+    for phrase in SLOW_WAKES {
+        if bare == *phrase {
+            return Some(String::new());
+        }
+        if let Some(rest) = tl.strip_prefix(&format!("{phrase},")) {
+            return Some(t[t.len() - rest.len()..].trim().to_string());
+        }
+    }
+    None
+}
+
 /// Match a transcript against the wake phrases. `None` when it does not start with one (and
 /// does not hold her name "Iris"); `Some("")` for a bare wake phrase; otherwise the command
 /// after it, with the original casing and punctuation. "Friday" counts only at the start of
 /// the utterance, under the rule in [`friday_wake`].
 pub fn wake_command(text: &str) -> Option<String> {
-    // his slow "Iris" transcribes as "It is"; accept it only alone or before a comma,
-    // so ordinary sentences starting "It is ..." do not wake
-    let t = text.trim();
-    let tl = t.to_lowercase();
-    let bare = tl.trim_end_matches(|c: char| !c.is_alphanumeric());
-    if bare == "it is" {
-        return Some(String::new());
-    }
-    if let Some(rest) = tl.strip_prefix("it is,") {
-        return Some(t[t.len() - rest.len()..].trim().to_string());
+    if let Some(command) = slow_wake(text) {
+        return Some(command);
     }
     let norm = normalize(text);
     let mut words: Vec<&str> = norm.split_whitespace().collect();
@@ -1124,6 +1142,21 @@ pub fn plan_hotwords(
 mod wake_tests {
     use super::{friday_wake, wake_command};
     #[test]
+    fn yeah_it_is_wakes_alone_or_before_a_comma() {
+        assert_eq!(wake_command("Yeah it is."), Some(String::new()));
+        assert_eq!(wake_command("Yeah, it is"), Some(String::new()));
+        assert_eq!(
+            wake_command("Yeah it is, play some music."),
+            Some("play some music.".to_string())
+        );
+        assert_eq!(
+            wake_command("Yeah, it is, what time is it?"),
+            Some("what time is it?".to_string())
+        );
+        assert_eq!(wake_command("Yeah it is the same."), None);
+    }
+
+    #[test]
     fn bare_variants_wake() {
         for t in [
             "Iris.",
@@ -1138,6 +1171,8 @@ mod wake_tests {
             "Hi Iris",
             "Here it is.",
             "Uh it is.",
+            "Yeah it is.",
+            "Yeah, it is?",
             "Irish.",
             "I ris",
             "Eyeris",
@@ -2148,6 +2183,10 @@ mod strength_tests {
     const WEAK: &[&str] = &[
         "It is.",
         "It is, what time is it?",
+        "Yeah it is.",
+        "Yeah, it is.",
+        "Yeah it is",
+        "Yeah it is, play some music.",
         "Aires",
         "Alice.",
         "Alice, play some songs for a moment, will you?",
@@ -2198,6 +2237,9 @@ mod strength_tests {
     fn what_does_not_wake_has_no_match() {
         for t in [
             "What time is it?",
+            "Yeah it is the same.",
+            "I mean, yeah, it is saying that.",
+            "Yeah it is what it is.",
             "It is raining outside today.",
             "See you Friday.",
             "Friday is the deadline for the report.",
