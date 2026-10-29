@@ -1452,6 +1452,16 @@ def test_a_queued_request_is_never_offered_to_the_fast_tier_again():
         check("fast: dropped" not in LOGS, f"{first!r}: {LOGS}")
 
 
+def test_a_request_of_another_shape_gets_his_words_alone():
+    """The phone endpoint hands the fast tier an object with only `text`: no weak-wake note
+    and no crash."""
+    from types import SimpleNamespace
+
+    got = m.fast_input(SimpleNamespace(text="what's the time"))
+    if got != "what's the time":
+        raise SystemExit(f"FAIL fast_input on a text-only request: {got!r}")
+
+
 def test_a_header_cut_off_by_a_broken_stream_hands_over_with_his_words():
     r = new_relay(FakePost(FakeStream(["=> look", "up: Who won"], break_after=1)))
     say_to(r, "who won the match")
@@ -1637,6 +1647,7 @@ test_the_lookup_model_and_provider_come_from_the_environment()
 test_a_queued_lookup_keeps_its_model_and_text_when_it_starts()
 test_a_queued_request_is_never_offered_to_the_fast_tier_again()
 test_a_header_cut_off_by_a_broken_stream_hands_over_with_his_words()
+test_a_request_of_another_shape_gets_his_words_alone()
 print(
     "ok: the fast tier (answers, route header, lookup lane, escalation, failures, "
     "weather, off switch, keepalive)"

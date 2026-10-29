@@ -3063,8 +3063,10 @@ def weather_report(fetch=urllib.request.urlopen):
 
 def fast_input(req):
     """The user message for the fast tier: his words, with WEAK_NOTE in square brackets
-    before them for a weak wake in a busy room."""
-    return f"[{WEAK_NOTE}]\n\n{req.text}" if req.weak_busy() else req.text
+    before them for a weak wake in a busy room. A caller with a request of its own shape (the
+    phone endpoint passes only `text`) gets his words alone."""
+    weak_busy = getattr(req, "weak_busy", None)
+    return f"[{WEAK_NOTE}]\n\n{req.text}" if weak_busy and weak_busy() else req.text
 
 
 def fast_prompt(weather):
