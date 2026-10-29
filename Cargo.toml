@@ -1,16 +1,8 @@
 [workspace]
 resolver = "2"
 members = [
-    "libs/iris-audio",
-    "libs/iris-core",
-    "libs/iris-gochi",
-    "libs/iris-hermes",
-    "libs/iris-matrix",
-    "services/iris-api",
-    "services/iris-bridge",
     "services/iris-listen",
     "services/iris-tts",
-    "services/irisd",
 ]
 
 [workspace.package]
@@ -20,7 +12,6 @@ publish = false
 version = "0.1.0"
 
 [workspace.dependencies]
-serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [profile.release]

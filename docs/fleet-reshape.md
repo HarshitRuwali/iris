@@ -55,7 +55,7 @@ ubuntu-dev). What was decided at run time:
   and he keeps his `@argus` Matrix account as the delivery-only bot, display
   name "Argus (worker)". The fleet node key is `argus` and
   `A2A_AGENT_NAME=argus`. The node was briefly named `atlas` on 2026-10-10
-  before Harshit renamed it back; the cutover scripts still say `atlas`.
+  before Harshit renamed it back.
 - The bot runs with `MATRIX_ALLOWED_USERS` **empty**: the gateway's default
   deny drops every inbound message, including Iris's, and cron delivery
   still goes through the live adapter. Verified: a mention of the bot from

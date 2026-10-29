@@ -1,6 +1,6 @@
-# Autonomy tiers (iris-plan.md section 11). Enforced in B3 by irisd before dispatch,
-# backed by approvals.deny globs on Iris's and the worker's profiles.
-# Stub in Part A: the table as data, no engine yet.
+# Autonomy tiers (iris-plan.md section 11). No program enforces it yet; the only walls
+# that run are the approvals.deny globs on Iris's and the worker's profiles.
+# The table as data, no engine.
 tiers:
   0:
     name: observe

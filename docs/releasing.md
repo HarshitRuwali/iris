@@ -4,9 +4,7 @@ The whole repo has one version, because it is one product deployed together.
 [release-please](https://github.com/googleapis/release-please) works the
 version out from the commit history. It is carried by the Rust workspace
 (`Cargo.toml` and `Cargo.lock`) and the git tag `vX.Y.Z`, and nowhere else:
-images are tagged by commit SHA (the push step in `.github/workflows/ci.yml`),
-and nothing under `training/` or in the Python relay under
-`services/iris-voice-relay` carries a version. Nobody edits a
+nothing in the Python relay under `services/iris-voice-relay` carries a version. Nobody edits a
 version by hand. The release notes go on each GitHub release and into
 `CHANGELOG.md` at the repository root, which the release PR edits. This page is
 the canonical description; the README and the workflow comments point here.
@@ -68,9 +66,7 @@ hidden type (`chore!: ...`) does cut a release: it is listed under BREAKING
 CHANGES. A commit that does not follow the format never appears.
 
 Suggested scopes, taken from the repo layout (not enforced beyond being
-lowercase): `fleet` (`deploy/fleet`), `images` (`deploy/containers/images`),
-`compose`, `irisd`, `api`, `bridge`, `listen`, `tts`, `voice-relay`, `core`,
-`audio`, `hermes` (the `iris-hermes` crate), `matrix`, `gochi`, `speaker-id`,
+lowercase): `fleet` (`deploy/fleet`), `listen`, `tts`, `voice-relay`, `hermes`,
 `policy`, `tests`, `ci`, `docs`. Drop the `iris-` prefix of a crate or service
 name. Examples:
 
@@ -193,14 +189,14 @@ has no checks. Two things cover that:
   fails when a workspace crate is not in the `Cargo.lock` update list in
   `release-please-config.json`, when a crate does not inherit the workspace
   version, or when `Cargo.toml`, `Cargo.lock` and the manifest disagree. A
-  release that bumped `Cargo.toml` but not `Cargo.lock` would break every image
-  build, because the Containerfiles use `cargo build --locked`.
+  release that bumped `Cargo.toml` but not `Cargo.lock` would break every
+  `cargo build --locked`.
   `tests/release-config-gate-test.sh` proves those rules: it changes a copy of
   the repository the way a PR would (a new crate that is unregistered, half
   registered or not inheriting the version, a bump of `Cargo.toml` alone, the
   changelog switched off, a test script no workflow runs) and requires the config
   test to reject each, and to accept a fully registered crate.
-- CI runs on `master` after the release PR merges, including the image builds.
+- CI runs on `master` after the release PR merges, including the Rust build.
   If that fails, the tag already exists; fix forward with a `fix:` PR and ship
   the fix in the next release.
 

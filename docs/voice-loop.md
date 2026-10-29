@@ -3,8 +3,7 @@
 Iris at the desk: Harshit speaks, Iris answers out loud and in a Matrix room. It runs
 on the box as three systemd user services (the speech server, the listener and the relay)
 and uses Hermes as the brain. This is the working loop that was set up on 2026-10-13/14;
-the code here is its home in the repo. `irisd` (the planned long-term voice edge, see
-`services/irisd`) is still a stub and will replace these programs later.
+the code here is its home in the repo.
 
 ## Hybrid mode
 
@@ -1604,7 +1603,7 @@ pause with the `EARLY_CONFIRM_S` silence), and the `SESSION` line splits it as
   line that holds a media word ("turn the music up") can still move the player, and a
   short "yes" or "no" from the TV in the 20 s after one of her own questions can answer
   it (a Hermes approval needs "Iris, yes" and cannot be answered that way). Speaker
-  identification, to accept only Harshit's voice, is pending (`training/speaker-id`).
+  identification, to accept only Harshit's voice, is not built.
 - A barge-in needs her name or a stop word in the partial transcript, so a TV that says
   "stop" or "wait" over her reply, or Parakeet hearing one of those words in noise, still
   stops her; talking over her without them does not.

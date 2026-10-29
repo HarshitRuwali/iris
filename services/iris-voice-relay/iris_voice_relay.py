@@ -209,7 +209,6 @@ Environment variables (all optional):
 
 Secrets: API_SERVER_KEY is read from HERMES_ENV_FILE in-process, on first use, and never
 printed. The Matrix room id is read from IRIS_DATA_DIR/voice-notes-room on first use.
-Temporary home until irisd lands in the iris repo.
 """
 
 import collections

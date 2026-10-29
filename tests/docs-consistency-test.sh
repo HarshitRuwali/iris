@@ -4,11 +4,7 @@
 #   exists
 # - every relative markdown link resolves
 # - every script under tests/ or deploy/ named in a doc exists and is executable
-# - A4-S3: every image folder has a Containerfile, a compose service, a CI matrix entry
-#   and a source folder in services/ or training/; every folder under services/ is
-#   deployed (an image or a systemd unit); every compose variable is in
-#   compose.env.example and in the containers README table; every published port binds
-#   127.0.0.1
+# - every folder under services/ is deployed by a systemd unit
 set -u
 cd "$(dirname "$0")/.." || exit 1
 fail=0
@@ -187,78 +183,12 @@ for pair in POLL_S:EARLY_POLL_S CONFIRM_S:EARLY_CONFIRM_S MAX_S:EARLY_MAX_S; do
   done
 done
 
-# Images: one Containerfile, compose service, CI matrix entry and source folder per image.
-compose=deploy/containers/compose.yaml
-images=deploy/containers/images
-ci=.github/workflows/ci.yml
-for dir in "$images"/*/; do
-  [ -d "$dir" ] || continue
-  c="$(basename "$dir")"
-  [ -f "$images/$c/Containerfile" ] || { echo "MISSING $images/$c/Containerfile"; fail=1; }
-  grep -qE "^  $c:\$" "$compose" || { echo "MISSING compose service: $c"; fail=1; }
-  grep -qF "$images/$c/Containerfile" "$compose" || { echo "compose does not build $c from its Containerfile"; fail=1; }
-  grep -E '^        bin: ' "$ci" | grep -qE "(\[| )${c}(,|\])" || { echo "MISSING from CI image matrix: $c"; fail=1; }
-  if [ -d "services/$c" ]; then
-    src=services
-  elif [ -d "training/$c" ]; then
-    src=training
-  else
-    echo "image $c has no source folder services/$c or training/$c"; fail=1; continue
-  fi
-  # Every image built from services/ gets the strict size/static check; only an image
-  # built from training/ may opt out.
-  if [ "$src" != training ] && grep -E 'python: true' "$ci" | grep -qF "bin: $c,"; then
-    echo "CI matrix marks $c python: true, which skips the strict image check"; fail=1
-  fi
-done
-# Every program under services/ is deployed: as an image or as a systemd unit.
+# Every program under services/ is deployed by a systemd unit.
 for dir in services/*/; do
   [ -d "$dir" ] || continue
   c="$(basename "$dir")"
-  [ -d "$images/$c" ] || compgen -G "deploy/*/$c.service" >/dev/null \
-    || { echo "services/$c is not deployed: no image folder $images/$c and no unit deploy/*/$c.service"; fail=1; }
-done
-# Every program under training/ is an image: it has a Containerfile (the loop above
-# then requires its compose service and CI matrix entry).
-for dir in training/*/; do
-  [ -d "$dir" ] || continue
-  c="$(basename "$dir")"
-  [ -f "$images/$c/Containerfile" ] || { echo "training/$c has no image: MISSING $images/$c/Containerfile"; fail=1; }
-done
-
-# Every compose variable is documented in the env example and the containers README.
-# shellcheck disable=SC2016  # the pattern is literal
-for v in $(grep -oE '\$\{[A-Z_]+' "$compose" | tr -d '${' | sort -u); do
-  grep -qE "^$v=" deploy/containers/compose.env.example || { echo "MISSING from compose.env.example: $v"; fail=1; }
-  grep -qF "\`$v\`" deploy/containers/README.md || { echo "MISSING from deploy/containers/README.md: $v"; fail=1; }
-done
-
-# Published ports bind loopback only: every list item under a `ports:` key.
-bad_ports="$(awk '/^ +ports:/ {inp=1; next} inp && /^ +- / {print; next} {inp=0}' "$compose" | grep -vE '127\.0\.0\.1:' || true)"
-if [ -n "$bad_ports" ]; then
-  echo "compose publishes a port not bound to 127.0.0.1: $bad_ports"; fail=1
-fi
-
-# No host networking; flow-style ports lists must also bind loopback.
-if grep -qE '^\s*network_mode:\s*"?host' "$compose"; then
-  echo "compose uses network_mode: host"; fail=1
-fi
-bad_flow="$(grep -E '^\s+ports:\s*\[.+\]' "$compose" | grep -vE '127\.0\.0\.1:' || true)"
-if [ -n "$bad_flow" ]; then
-  echo "compose flow-style ports not bound to 127.0.0.1: $bad_flow"; fail=1
-fi
-
-# Defaults written in compose must match compose.env.example.
-# shellcheck disable=SC2016  # the pattern is literal
-for pair in $(grep -oE '\$\{[A-Z_]+:-[^}]*\}' "$compose" | tr -d '${}' | sed 's/:-/=/' | sort -u); do
-  grep -qxF "$pair" deploy/containers/compose.env.example || { echo "compose default differs from compose.env.example: $pair"; fail=1; }
-done
-
-# Variables the irisd binary reads must be documented.
-mapfile -t irisd_vars < <(grep -ohE 'IRISD_[A-Z_]+' services/irisd/src/main.rs | sort -u)
-for v in "${irisd_vars[@]}"; do
-  grep -qF "\`$v\`" deploy/containers/README.md || { echo "MISSING from deploy/containers/README.md: $v"; fail=1; }
-  grep -qF "$v" deploy/containers/compose.env.example || { echo "MISSING from compose.env.example: $v"; fail=1; }
+  compgen -G "deploy/*/$c.service" >/dev/null \
+    || { echo "services/$c is not deployed: no unit deploy/*/$c.service"; fail=1; }
 done
 
 # hermes-autoupdate: the README, the units, the installer and the script agree.

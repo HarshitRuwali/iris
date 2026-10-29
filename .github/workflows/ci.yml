@@ -39,8 +39,6 @@ jobs:
         run: tests/soloist-update-test.sh
       - name: hermes-t3-login against stub commands
         run: tests/hermes-t3-login-test.sh
-      - name: Validate compose files
-        run: docker compose -f deploy/containers/compose.yaml -f deploy/containers/compose.no-devices.yaml --env-file deploy/containers/compose.env.example config -q
   release-config:
     name: release config
     runs-on: ubuntu-latest
@@ -94,52 +92,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: tests/duplicate-code-test.sh
-  images:
-    name: image ${{ matrix.bin }}
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        bin: [irisd, iris-api, iris-bridge, speaker-id]
-        include:
-          # Every other bin gets the strict Rust checks (size, static, start).
-          - {bin: speaker-id, python: true}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
-      - name: Build (no push)
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: deploy/containers/images/${{ matrix.bin }}/Containerfile
-          load: true
-          push: false
-          tags: iris/${{ matrix.bin }}:ci
-          cache-from: type=gha,scope=${{ matrix.bin }}
-          cache-to: type=gha,scope=${{ matrix.bin }},mode=${{ matrix.python && 'min' || 'max' }}
-      - name: Size, static link and start check (Rust images)
-        if: ${{ !matrix.python }}
-        run: deploy/containers/images/check-image.sh iris/${{ matrix.bin }}:ci ${{ matrix.bin }}
-      - name: Start check (speaker-id)
-        if: matrix.python
-        run: docker run --rm iris/${{ matrix.bin }}:ci
-      - name: Push to the registry (master only)
-        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
-        env:
-          IRIS_REGISTRY: ${{ vars.IRIS_REGISTRY }}
-          REGISTRY_USER: ${{ secrets.IRIS_REGISTRY_USER }}
-          REGISTRY_PASSWORD: ${{ secrets.IRIS_REGISTRY_PASSWORD }}
-        run: |
-          if [ -z "$IRIS_REGISTRY" ]; then
-            echo "::notice::vars.IRIS_REGISTRY is not set (the on-prem registry, A4-S4, does not exist yet); skipping push of iris/${{ matrix.bin }}"
-            exit 0
-          fi
-          if [ -n "$REGISTRY_USER" ]; then
-            printf '%s' "$REGISTRY_PASSWORD" | docker login "${IRIS_REGISTRY%%/*}" -u "$REGISTRY_USER" --password-stdin
-          fi
-          target="$IRIS_REGISTRY/iris/${{ matrix.bin }}:${GITHUB_SHA}"
-          docker tag iris/${{ matrix.bin }}:ci "$target"
-          docker push "$target"
   iris-mail:
     name: iris-mail tests
     runs-on: ubuntu-latest
