@@ -3,7 +3,7 @@
 Every fixture in tests/fixtures/sensitive carries `ZQX-SENTINEL-*` strings in its subject and
 body. These tests run the real commands over those messages (mixed with ordinary mail) and
 search everything the program emits or stores for the sentinel. The capture points are:
-stdout and stderr, the payload given to `hermes send` (Matrix), every request the fake
+stdout and stderr, the payload given to `iris-matrix-send` (Matrix), every request the fake
 model server received, every file under the state and config directories, and every log
 record at DEBUG level.
 """
@@ -79,7 +79,7 @@ class PrivacyCase(IsolatedCase):
     def setUp(self) -> None:
         super().setUp()
         stubs = self.tmp / "stubs"
-        write_stub(stubs, "hermes", HERMES_STUB)
+        write_stub(stubs, "iris-matrix-send", HERMES_STUB)
         self.stub_path(stubs)
         self.hermes_log = self.tmp / "hermes-log"
         patcher = mock.patch.dict(os.environ, {"STUB_LOG": str(self.hermes_log)})

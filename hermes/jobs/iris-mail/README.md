@@ -371,7 +371,7 @@ Settings resolve in this order: flag, environment variable, `config.json`, defau
 | Allow a non-local model endpoint | | `IRIS_MAIL_ALLOW_REMOTE_LLM` | `llm.allow_remote` | off |
 | Newsletter label | `--label` | `IRIS_MAIL_NEWSLETTER_LABEL` | `gmail.newsletter_label` | `Newsletters` |
 | Matrix target | | `IRIS_MAIL_MATRIX_TARGET` | `matrix.target` | `matrix` (home channel) |
-| `hermes` command | | `IRIS_MAIL_HERMES_BIN` | `matrix.hermes_bin` | `hermes` |
+| `iris-matrix-send` command | | `IRIS_MAIL_MATRIX_SEND` | `matrix.send_bin` | `iris-matrix-send` |
 | Reminders ssh host | `--ssh-host` | `IRIS_MAIL_REMINDERS_HOST` | `reminders.ssh_host` | none |
 | Reminders list | `--reminders-list` | `IRIS_MAIL_REMINDERS_LIST` | `reminders.list` | `Iris` |
 | `remindctl` command | | `IRIS_MAIL_REMINDCTL` | `reminders.command` | `remindctl` |
@@ -381,9 +381,11 @@ characters, calls are batched to about 20,000 characters of mail, replies are ca
 `max_tokens`, and thinking is off through `extra_body`. Other file locations can be moved
 with `IRIS_MAIL_CONFIG_DIR` and `IRIS_MAIL_STATE_DIR`.
 
-Delivery to Matrix is `hermes send -t matrix -q` with the message on stdin. The message
-starts with the headline; nothing precedes it. It reuses Hermes's own credentials and does
-not touch the gateway or `config.yaml`.
+Delivery to Matrix is `iris-matrix-send -t matrix -q` with the message on stdin. The message
+starts with the headline; nothing precedes it. The client hands the message to the running
+Hermes gateway (the `matrix-outbox` plugin), which posts it with its own encrypted session.
+The gateway must be running with the plugin enabled; the job never falls back to
+`hermes send`, which would corrupt the gateway's encryption device.
 
 ## Scheduling
 

@@ -11,6 +11,11 @@ SCRIPT="${HERMES_AUTOUPDATE_SCRIPT:-$PWD/deploy/fleet/hermes-autoupdate/hermes-a
 T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT
 export T
+# Never reach this machine's real matrix-outbox socket: with it (and the real client on PATH)
+# the script would post every test report to the real Matrix home room.
+export XDG_RUNTIME_DIR="$T/run"
+mkdir -p "$XDG_RUNTIME_DIR"
+unset HERMES_MATRIX_OUTBOX
 pass=0
 fail=0
 
@@ -590,6 +595,40 @@ assert_eq "send-test failure: exit" "$RC" 1
 fresh send-test-none
 run worker --send-test --notify none
 assert_nofile "send-test --notify none sends nothing" "$STUB/sent.txt"
+
+# With the matrix-outbox socket and the client present, the report goes through the client
+# and never through `hermes send` (which would corrupt the gateway's encryption device).
+cat >"$T/bin/iris-matrix-send" <<'STUB'
+#!/usr/bin/env bash
+{ echo "=== client $*"; cat; } >>"${STUB:?}/client.txt"
+exit "$(cat "$STUB/client.rc" 2>/dev/null || cat "$STUB/send.rc")"
+STUB
+chmod +x "$T/bin/iris-matrix-send"
+fresh outbox
+python3 -c 'import socket,sys; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1])' "$STUB/outbox.sock"
+HERMES_MATRIX_OUTBOX="$STUB/outbox.sock" run worker --send-test
+assert_eq "outbox: exit" "$RC" 0
+assert_has "outbox: the client is used" "$STUB/client.txt" "=== client -t matrix"
+assert_has "outbox: text" "$STUB/client.txt" "hermes-autoupdate test from $(hostname -s), ignore"
+assert_nofile "outbox: no hermes send" "$STUB/sent.txt"
+fresh outbox-down
+HERMES_MATRIX_OUTBOX="$STUB/no-such.sock" run worker --send-test
+assert_eq "no socket: exit" "$RC" 0
+assert_eq "no socket: hermes send is the fallback" "$(sent_count)" 1
+assert_nofile "no socket: the client is not used" "$STUB/client.txt"
+fresh outbox-stale
+python3 -c 'import socket,sys; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1])' "$STUB/outbox.sock"
+echo 3 >"$STUB/client.rc"
+HERMES_MATRIX_OUTBOX="$STUB/outbox.sock" run worker --send-test
+assert_eq "stale socket: exit" "$RC" 0
+assert_has "stale socket: the client was tried" "$STUB/client.txt" "=== client -t matrix"
+assert_eq "stale socket: hermes send delivers the report" "$(sent_count)" 1
+fresh outbox-fails
+python3 -c 'import socket,sys; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1])' "$STUB/outbox.sock"
+echo 1 >"$STUB/client.rc"
+HERMES_MATRIX_OUTBOX="$STUB/outbox.sock" run worker --send-test
+assert_nofile "client refused: no hermes send" "$STUB/sent.txt"
+rm "$T/bin/iris-matrix-send"
 
 fresh usage
 run worker --bogus

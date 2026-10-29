@@ -181,7 +181,8 @@ Environment variables (all optional):
                    changed to match, or listener and relay no longer share a spool
   HERMES_API       Hermes API server base URL, default http://127.0.0.1:8642
   HERMES_ENV_FILE  file holding API_SERVER_KEY, default ~/.hermes/.env
-  HERMES_BIN       the hermes CLI used to post to Matrix, default ~/.local/bin/hermes
+  IRIS_MATRIX_SEND the client that posts to Matrix through the gateway's live session
+                   (iris-matrix-send, never `hermes send`), default ~/.local/bin/iris-matrix-send
   IRIS_TTS_BIN     Kokoro text-to-speech binary, spawned per reply when the resident
                    synthesiser is not there; default ~/.local/bin/iris-tts when it exists,
                    else ~/Developer/feasibility/target/release/iris-spike-tts (same command line)
@@ -344,7 +345,9 @@ PENDING = SPOOL / ".pending"
 MIC_SILENT = SPOOL / ".mic-silent"
 ROOM_FILE = DATA / "voice-notes-room"
 ENV_FILE = pathlib.Path(os.environ.get("HERMES_ENV_FILE", HOME / ".hermes/.env"))
-HERMES_BIN = os.environ.get("HERMES_BIN", str(HOME / ".local/bin/hermes"))
+IRIS_MATRIX_SEND = os.environ.get(
+    "IRIS_MATRIX_SEND", str(HOME / ".local/bin/iris-matrix-send")
+)
 API = os.environ.get("HERMES_API", "http://127.0.0.1:8642")
 SESSION = "iris-voice"
 YESNO_LAPSE_S = 120  # an unanswered yes/no question lapses as "no"
@@ -1206,7 +1209,7 @@ class Voice:
 
     def _send_to_room(self, msg):
         r = subprocess.run(
-            [HERMES_BIN, "send", "-q", "--to", f"matrix:{room_id()}", msg],
+            [IRIS_MATRIX_SEND, "-q", "--to", f"matrix:{room_id()}", msg],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
@@ -3878,7 +3881,7 @@ def reap_one(path, job, now, died):
 
 def start_delivery(job_id):
     """Start `bg_task.py deliver JOB_ID` detached and return at once: the dead worker never
-    sent the job's result to its Matrix target, and `hermes send` can take minutes, so the
+    sent the job's result to its Matrix target, and a Matrix send can take minutes, so the
     request that found the worker dead must not wait for it. A failure to start is logged."""
     command = ["python3", str(pathlib.Path(BG_TASK).expanduser()), "deliver", job_id]
     try:
