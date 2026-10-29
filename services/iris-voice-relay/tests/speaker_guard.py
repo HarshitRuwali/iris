@@ -22,6 +22,11 @@ forgets to fake runs a stub or fails at once instead of touching the real thing:
   IRIS_MEMORY_URL                              empty (no test reaches the memory service)
   IRIS_WAIT_CLIPS                              "0": no clip while a run works, its default
                                               pinned; the clip tests turn it on
+  IRIS_PARALLEL_HERMES                         "0": the fast tier starts no held Hermes run
+                                              beside it (on by default, which would put a
+                                              run in front of every fast-tier test that
+                                              counts the Hermes calls); the held-run tests
+                                              turn it on
   IRIS_WARM_SESSION, IRIS_VOICE_REASONING      "0" and empty: the relay's behaviour from
                                               before the warm desk session and the
                                               reasoning effort (whose default, low, adds
@@ -70,6 +75,7 @@ def guard_speaker():
     os.environ["HERMES_ENV_FILE"] = str(stubs / "no-such.env")
     os.environ["IRIS_MEMORY_URL"] = ""
     os.environ["IRIS_WAIT_CLIPS"] = "0"
+    os.environ["IRIS_PARALLEL_HERMES"] = "0"
     os.environ["IRIS_WARM_SESSION"] = "0"
     os.environ["IRIS_VOICE_REASONING"] = ""
     atexit.register(shutil.rmtree, stubs, True)

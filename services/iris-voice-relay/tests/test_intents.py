@@ -332,8 +332,17 @@ def sandbox():
     tmp = pathlib.Path(tempfile.mkdtemp(prefix="iris-intents-test-"))
     m.SPOOL = tmp / "spool"
     m.SPOOL.mkdir()
-    m.ARM, m.SPEAKING, m.BARGE, m.MIC_SILENT, m.FOLLOW = (
-        m.SPOOL / n for n in (".arm", ".speaking", ".barge", ".mic-silent", ".follow")
+    m.ARM, m.SPEAKING, m.BARGE, m.MIC_SILENT, m.FOLLOW, m.DUCK, m.PENDING = (
+        m.SPOOL / n
+        for n in (
+            ".arm",
+            ".speaking",
+            ".barge",
+            ".mic-silent",
+            ".follow",
+            ".duck",
+            ".pending",
+        )
     )
     os.environ["IRIS_BG_DIR"] = str(tmp / "background")  # never the real one
     os.environ["IRIS_TTS_SOCKET"] = str(tmp / "no-tts.sock")  # never a real synthesiser

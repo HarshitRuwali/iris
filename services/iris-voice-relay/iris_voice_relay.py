@@ -42,6 +42,55 @@ with where it came from, and only a wake phrase ("Iris" or "Friday") makes it a 
   origin counts as "heard", the most restricted; only a test file ("test": true) without
   one counts as "wake".
 Test sessions ("test": true) only log what would have run, and never open the mic.
+Weak wakes. The listener also writes, in a wake session's json, "wake" ("name", or "weak" for
+a sound-alike or an "it is" that is not the word Iris) and "busy" (the utterances without a
+wake phrase whose capture ended in the 15 s before the wake); a missing key is a name wake
+and busy 0, so older json works. A weak wake with busy at least IRIS_BUSY_WAKE_MIN (default
+2) is "a weak wake in a busy room": probably other people talking. A local intent still
+runs. Anything else gets a bracketed note before his words for the fast tier (WEAK_NOTE:
+the wake was weak and people were talking, reply => drop unless the text is clearly a
+request to Iris) and its "=> drop" stands (drop_refusal; the name-heard, bare and
+too-short refusals stay); no Hermes run is held for it. When the fast tier gives no route
+(it is off, down, too slow or escalates) the request goes to Hermes with WEAK_HERMES_NOTE
+before his words, which Hermes may answer with [IGNORE].
+
+Parallel Hermes. The fast tier needs 1.4 s (median) to decide, and only then did a Hermes run
+start. With IRIS_PARALLEL_HERMES on (the default), a request the fast tier takes also starts
+a Hermes run at once, held (HeldRun): a Hermes session of its own and his raw transcript, the
+body a normal run for the request gets. While it is held its events are only buffered:
+nothing is spoken, no clip played, nothing posted or remembered, no approval asked, no follow
+window opened. Then the fast tier decides. It answers (its reply is spoken), or the route is
+drop, or a repair is a local command that runs: the run is stopped (POST /v1/runs/<id>/stop,
+a failure logged by exception name only) and its buffer thrown away, so its completion is
+never posted, spoken or recorded. It routes to Hermes with no repair, a repair that only
+leaves words out, or to a lookup, or it fails or is too slow: the run is adopted. A
+RunWatcher replays the buffer in order (text, tool starts, an approval request, the end)
+and the run goes on as one started by hand_to_hermes: same speech, posting, history,
+approvals and latency line. It routes to Hermes with a repair that changes words: the held
+run (which had the raw words) is stopped and a normal run starts with the repair. A lookup
+adopts the held run, which runs on Hermes's default model, not the lookup one, so its
+latency line says path=hermes. The latency line gains spec=adopted, spec=stopped or
+spec=restarted when a held run existed (none when its start had failed; a local repair
+that a handler declines is restarted). A held run whose start takes longer than
+HELD_START_S is given up (a normal run starts) and stops itself when its start lands. Only an
+explicit wake gets one (origin "wake"; not a follow-up, an answer, a test session or a weak
+wake in a busy room), not with IRIS_WARM_SESSION=1 or IRIS_MEMORY_URL set, and only when a
+MAX_PARALLEL slot is free (a held run holds one). Known risk: a held run may start a tool
+(a command, a message) before it is stopped, which is why only explicit wakes get one.
+
+Music duck and pending requests. While music plays, the listener lowers Soloist's volume on
+a wake and writes SPOOL/.duck holding the volume it started from (integer percent); it
+restores that volume itself when the conversation is over. A Soloist volume command from him
+takes over: "louder" and "quieter" step from the .duck value, not the ducked level, "set
+volume to N" applies as asked and "mute" remembers the .duck value for "unmute"; after a
+command that worked .duck is deleted, so the listener does not restore over his choice. A
+.duck that is unreadable or not a whole number from 0 to 100 is ignored and deleted; another
+player (playerctl) leaves it alone. The relay keeps SPOOL/.pending while any wake or follow
+request is in flight, from the session being taken until its spoken reply has ended, or it was
+dropped, declined, ignored, answered locally or its run failed (Pending: one token per
+request, reference counted; a test session has none). The listener restores the music only
+when .pending and .speaking are both absent. A request older than PENDING_MAX_S no longer
+counts, and .pending is removed at start.
 
 Yes/no questions. A Hermes approval request, or a reply of Iris's ending in "Yes or no?",
 is a question. Questions queue first in, first out; only the oldest is open, so a second
@@ -89,13 +138,16 @@ only "Done." are posted, not spoken.
     that Hermes is slow and keeps being watched; its reply is posted when it comes, and spoken
     only if she has said nothing of it yet and it arrives within LATE_SPEAK_S of the request.
   - Timing. Each answered request logs one line, "latency: first_text= first_audio= synth=
-    run= path= listen= fast=" (the first four are seconds since the session reached the
+    run= path= listen= fast= spec=" (the first four are seconds since the session reached the
     relay; no transcript), and each local command "latency: local first_audio= path=local
     listen=". path is local, fast (the fast tier answered itself), lookup (routed to the
-    lookup model) or hermes (any other run). listen is the seconds from the end of his
+    lookup model) or hermes (any other run, including a lookup that adopted the held run,
+    which runs on the default model). listen is the seconds from the end of his
     speech (the json's heard_ms, unix ms) to the relay taking the file, and is left out when
     the json has no heard_ms. fast is the seconds the fast tier took to decide, and is left
-    out when it did not run for the request. iris_latency.py reads these lines back.
+    out when it did not run for the request. spec (after fast) is what became of the Hermes
+    run held beside the fast tier: adopted, stopped or restarted; left out when there was
+    none. iris_latency.py reads these lines back.
 Memory (off unless IRIS_MEMORY_URL is set). When a request is not taken by the local commands
 (a wake or follow session) a thread asks the open-memory service (POST /memory/search,
 read-only, scoped to IRIS_MEMORY_AGENTS) for what it holds on his words, while the fast tier
@@ -180,6 +232,12 @@ Environment variables (all optional):
                    default http://100.88.214.113:8099/v1/chat/completions (the AI box
                    through the model queue)
   IRIS_FAST_MODEL  the fast tier's model, default qwen3.8-27b
+  IRIS_PARALLEL_HERMES
+                   "0" turns off the Hermes run held beside the fast tier (see Parallel
+                   Hermes above); any other value or unset: on
+  IRIS_BUSY_WAKE_MIN
+                   ignored utterances before a weak wake that make the room busy, default 2
+                   (a value that is no positive number gets the default)
   IRIS_ROUTE       "0" picks the fast tier prompt that does not mention the route header:
                    the model answers or replies ESCALATE; a header it writes anyway is
                    still read; any other value or unset keeps the header prompt
@@ -270,6 +328,16 @@ BARGE = SPOOL / ".barge"  # iris-listen: he started talking over her, stop
 # the answer), or a reply he talked over or that said nothing. A follow-up that was not
 # meant for her (a TV after an announcement in an empty room) is Hermes's [IGNORE].
 FOLLOW = SPOOL / ".follow"
+# iris-listen ducks Soloist's volume on a wake while music plays and writes the volume it
+# started from here, as an integer percent; it restores that volume itself when the
+# conversation is over. A volume command from him takes over (Local: "louder" steps from this
+# value, an absolute level or a mute applies as asked) and deletes the file, so the listener
+# does not restore over his choice.
+DUCK = SPOOL / ".duck"
+# The relay keeps it while any wake or follow request is in flight (Pending): the listener
+# restores the music only when neither this nor .speaking exists (the gaps between the
+# pieces of one reply have no .speaking). Removed at start.
+PENDING = SPOOL / ".pending"
 # iris-listen writes one word here when the microphone delivered digital silence:
 # "unmuted" (it ran the unmute command and that worked) or "silent" (it did not, or was
 # not told to). The relay reads it, deletes it and says so (check_mic).
@@ -412,7 +480,16 @@ FILLER = {
     "right",
 }
 HOLD_S = 20  # a later reply waits at most this long for an earlier request
-MAX_PARALLEL = 4
+MAX_PARALLEL = 4  # runs at once, a held run (HeldRun) counts as one
+HELD_START_S = (
+    35  # the fast tier's decision waits at most this long for a held run to start
+)
+BUSY_WAKE_MIN_DEFAULT = (
+    2  # IRIS_BUSY_WAKE_MIN: ignored utterances that make a room busy
+)
+# A request in flight (Pending) older than this no longer keeps SPOOL/.pending: a run whose
+# reply never ended must not hold the music down for good (the listener caps it at 90 s too).
+PENDING_MAX_S = 120
 HISTORY_MAX = 24  # messages of recent conversation handed to each new run
 HISTORY_KEEP = 12  # ... and past HISTORY_MAX the history is cut back to this many
 HISTORY_TTL_S = 900  # ... and only those from this recent
@@ -782,6 +859,7 @@ class Mark:
     played = 0  # items the speaker is done with
     asked = False  # one of its items put a question
     followed = False  # FOLLOW was touched
+    pend = None  # the PendingToken of the request this reply answers, released when it ends
 
     def on_audio(self, synth_s):
         """Playback of this reply's speech has just started; synthesis took `synth_s`."""
@@ -789,11 +867,29 @@ class Mark:
     def barged(self):
         """He talked over this reply: the speaker dropped what was left of it."""
 
+    def cut_off(self):
+        """He cut this reply off (the speaker calls it after `barged`): the request it
+        answers is over now, however long its Hermes run goes on, so its claim on
+        SPOOL/.pending is released at once. Safe with the release at the end of the reply:
+        a token is released once."""
+        if self.pend is not None:
+            self.pend.release()
+
     def spoken(self, asked=False):
         """The speaker is done with one item of this reply."""
         self.played += 1
         self.asked = self.asked or asked
         self.follow_up()
+        self.settled()
+
+    def settled(self):
+        """The request this reply answers is over once the reply is: nothing more is
+        coming and every item handed over is spoken, or nothing more of it will be said
+        (`cut`, after the reply ended). Releases its SPOOL/.pending claim, once. A reply he
+        cuts off while its run goes on releases at once, see `cut_off`."""
+        over = self.cut or self.played >= self.handed
+        if self.pend is not None and self.done and over:
+            self.pend.release()
 
     def follow_up(self):
         """Touch FOLLOW once the whole reply has been spoken: every item handed over is
@@ -817,6 +913,7 @@ class LocalMark(Mark):
     def __init__(self, started=None, req=None):
         self.started = started
         self.req = req
+        self.pend = req.pend if req else None
 
     def on_audio(self, synth_s):
         if self.started is not None:
@@ -1055,6 +1152,7 @@ class Voice:
         if owner is None:
             return
         owner.barged()
+        owner.cut_off()
         with self._cv:
             dropped = [it for it in self._q if it[3] is owner]
             self._q[:] = [it for it in self._q if it[3] is not owner]
@@ -1229,6 +1327,30 @@ class Utterance(NamedTuple):
     # The memory search started when the request arrived (a MemoryFetch), None when there is
     # none; shared by every copy of the Utterance.
     memory: object = None
+    # The spool json's "wake" ("weak" for a sound-alike or an "it is", not the word Iris) and
+    # "busy" (utterances without a wake phrase that ended in the 15 s before the wake); see
+    # weak_busy.
+    weak: bool = False
+    busy: int = 0
+    # The HeldRun started for this request beside the fast tier (None when there is none;
+    # shared by every copy) and what became of it for the latency line: "adopted",
+    # "stopped" or "restarted" ("" when no held run existed).
+    held: object = None
+    spec: str = ""
+    # This request's PendingToken, None for a test session or one that is no request; shared
+    # by every copy, released once (see Relay.pending).
+    pend: object = None
+
+    def weak_busy(self):
+        """True for a weak wake heard in a busy room: a wake session whose wake was a
+        sound-alike (not her name) and at least busy_wake_min() utterances without a wake
+        phrase ended in the 15 s before it. That is probably other people talking."""
+        return self.origin == "wake" and self.weak and self.busy >= busy_wake_min()
+
+    def release(self):
+        """This request is over: SPOOL/.pending no longer waits for it (once)."""
+        if self.pend is not None:
+            self.pend.release()
 
     def post_you(self, voice):
         """Post his words with the recording; `voice` is the Voice that posts."""
@@ -1243,6 +1365,68 @@ class Utterance(NamedTuple):
         for path in (self.wav,) if audio_only else (self.wav, self.note):
             if path and path.is_file():
                 path.unlink(missing_ok=True)
+
+
+class PendingToken:
+    """One wake or follow request in flight, counted by Pending until `release`."""
+
+    def __init__(self, owner):
+        self.owner = owner
+        self.born = time.time()
+
+    def release(self):
+        """The request is over (its reply was spoken, or it was dropped, declined, ignored
+        or answered locally). Safe to call twice."""
+        self.owner.close(self)
+
+
+class Pending:
+    """SPOOL/.pending while any wake or follow request is in flight, so the listener
+    keeps the music ducked from the wake until the reply has been spoken (the gaps between
+    the pieces of one reply have no .speaking). Reference counted: overlapping requests
+    each hold a PendingToken and the file goes when the last one is released. A token
+    older than PENDING_MAX_S is dropped by `sweep`, so a request whose end was never
+    reached cannot hold the file for good. A file that cannot be written is logged by
+    exception name; the listener's own cap then restores the music."""
+
+    def __init__(self):
+        self.tokens = set()
+        # Process-lifetime lock owned by this object: nothing to close or release.
+        self._lock = threading.Lock()  # nosafe: SAFE401
+
+    def claim(self):
+        """A request starts: a new token, and the file exists."""
+        token = PendingToken(self)
+        with self._lock:
+            self.tokens.add(token)
+            self.write()
+        return token
+
+    def close(self, token):
+        """Forget `token`; the file goes with the last one."""
+        with self._lock:
+            if token in self.tokens:
+                self.tokens.discard(token)
+                self.write()
+
+    def sweep(self, now):
+        """Drop the tokens older than PENDING_MAX_S (called by the serve loop)."""
+        with self._lock:
+            old = [t for t in self.tokens if now - t.born > PENDING_MAX_S]
+            if old:
+                log(f"pending: {len(old)} request(s) expired after {PENDING_MAX_S} s")
+                self.tokens.difference_update(old)
+                self.write()
+
+    def write(self):
+        """Make PENDING exist exactly while there are tokens (caller holds the lock)."""
+        try:
+            if self.tokens:
+                PENDING.touch()
+            else:
+                PENDING.unlink(missing_ok=True)
+        except OSError as e:
+            log(f"cannot update {PENDING.name}: {type(e).__name__}")
 
 
 def is_ignore(reply):
@@ -1355,15 +1539,19 @@ def latency_tags(req, path=None):
     """The fields that end a latency line, in order: path (`path`, else where the fast tier
     sent `req`, else hermes), listen (seconds from the end of his speech to the relay taking
     the file; only when the json had heard_ms), fast (seconds the fast tier took; only
-    when it ran) and early (always "yes", only on a local line whose session the listener
+    when it ran), spec (what became of the held Hermes run started beside the fast tier:
+    adopted, stopped or restarted; only when there was one) and early (always "yes", only on a local line whose session the listener
     closed early). Values are strings. The path is the route the fast tier chose: a lookup
     that is retried on the default model (retry_lookup, post_run's fallback) stays
-    "lookup"."""
+    "lookup", but one that adopted the held run is "hermes" (it ran on the default model
+    from the start, see FastTier.settle_held)."""
     tags = {"path": path or req.route or "hermes"}
     if req.heard_ms and req.at:
         tags["listen"] = f"{max(0.0, req.at - req.heard_ms / 1000):.2f}"
     if req.fast_s is not None:
         tags["fast"] = f"{req.fast_s:.2f}"
+    if req.spec:
+        tags["spec"] = req.spec
     if req.early and tags["path"] == "local":
         tags["early"] = "yes"
     return tags
@@ -1382,15 +1570,32 @@ class Listened(NamedTuple):
     heard_ms: int = 0
     intent: dict | None = None
     early: bool = False
+    weak: bool = False
+    busy: int = 0
+
+
+def busy_of(value):
+    """The spool json's "busy" as a non-negative int, else 0 (absent, not a number, or an
+    older listener)."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return 0
+    return max(0, value)
 
 
 def listened_keys(data):
     """The Listened of a session's json: "heard_ms" as heard_ms_of reads it, "intent" as
-    sent (None when absent: an old listener, or EARLY=0) and "early" (True only for a
+    sent (None when absent: an old listener, or EARLY=0), "early" (True only for a
     JSON true; the listener can close early on a text it then sends no intent for, and
-    the latency line still says so)."""
+    the latency line still says so), "wake" (weak only for the string "weak": "name", any
+    other value and an absent key are a name wake) and "busy" (busy_of)."""
     early = data.get("early") is True
-    return Listened(heard_ms_of(data.get("heard_ms")), data.get("intent"), early)
+    return Listened(
+        heard_ms_of(data.get("heard_ms")),
+        data.get("intent"),
+        early,
+        data.get("wake") == "weak",
+        busy_of(data.get("busy")),
+    )
 
 
 class Latency:
@@ -1438,10 +1643,11 @@ class ReplyStream(Mark):
     LATE_SPEAK_S has passed since the request is not spoken at all. Talking over it ends
     it (`cut`). Once its last piece has been spoken, FOLLOW is touched (Mark.follow_up)."""
 
-    def __init__(self, relay, rid, seq, t0=None, tags=None):
+    def __init__(self, relay, rid, seq, t0=None, tags=None, pend=None):
         self.relay = relay
         self.rid = rid
         self.seq = seq
+        self.pend = pend
         self.timing = Latency(t0 or time.time(), tags)
         self.buf = ""  # text received and not handed over yet
         self.said = []  # the pieces handed to the speaker
@@ -1559,6 +1765,7 @@ class ReplyStream(Mark):
             self.hand(text, question)
         self.done = True
         self.follow_up()  # the speaker may already be done with every piece
+        self.settled()
         self.timing.mark("run")
         self.report()
 
@@ -1570,6 +1777,7 @@ class ReplyStream(Mark):
     def barged(self):
         self.cut = True
         self.buf = ""
+        self.settled()
 
     def report(self):
         """Log the latency line once the run is over and its first sound has played (or
@@ -1596,14 +1804,17 @@ class RunWatcher:
     message.delta text is spoken sentence by sentence as it arrives (ReplyStream); a test
     run has no stream and is never spoken."""
 
-    def __init__(self, relay, rid, session, test, seq):
+    def __init__(self, relay, rid, session, test, seq, held=None):
         self.relay = relay
         self.rid = rid
         self.session = session
         self.test = test
         self.seq = seq
-        self.events = queue.Queue()
-        self.started = time.time()
+        # An adopted HeldRun already reads the run's events into its own queue, which this
+        # watcher then replays from the first one, and the run began when it was held.
+        self.held = held
+        self.events = held.events if held else queue.Queue()
+        self.started = held.started if held else time.time()
         self.said_working = False
         self.said_slow = False
         self.failed = False  # set when the run ended with the status "failed"
@@ -1612,14 +1823,25 @@ class RunWatcher:
         self.pending_clip = None
         run = relay.runs.get(rid, {})
         tags = latency_tags(run["req"]) if run.get("req") else None
+        req = run.get("req")
         self.stream = (
-            None if test else ReplyStream(relay, rid, seq, run.get("t0"), tags)
+            None
+            if test
+            else ReplyStream(
+                relay, rid, seq, run.get("t0"), tags, req.pend if req else None
+            )
         )
+        if held and held.events.first_text and self.stream:
+            # the text came while the fast tier decided: first_text is when it arrived
+            self.stream.timing.mark(
+                "first_text", held.events.first_text - self.stream.timing.t0
+            )
 
     def run(self):
-        threading.Thread(
-            target=read_events, args=(self.rid, self.events), daemon=True
-        ).start()
+        if self.held is None:
+            threading.Thread(
+                target=read_events, args=(self.rid, self.events), daemon=True
+            ).start()
         reply = LOST_REPLY
         try:
             reply = self.wait_for_reply()
@@ -1771,6 +1993,113 @@ class RunWatcher:
                 ).strip() or f"The run ended as {st.get('status')}."
             time.sleep(1)
         return LOST_REPLY
+
+
+# ---- a Hermes run held beside the fast tier -------------------------------------------------
+
+
+class HeldEvents(queue.Queue):
+    """The event queue of a held run, which is also its buffer: the reader thread
+    (read_events) fills it while nothing takes events out, and the RunWatcher that adopts
+    the run reads it from the first event, so the run's text, tool starts, approval
+    requests and end are replayed in order. `first_text` is when the first message.delta
+    arrived (time.time(), None before), so the latency line keeps the real first_text.
+    After `discard` it takes nothing more and holds nothing."""
+
+    def __init__(self):
+        super().__init__()
+        self.first_text = None
+        self.closed = False
+
+    def put(self, item, block=True, timeout=None):
+        if self.closed:
+            return
+        is_text = isinstance(item, dict) and item.get("event") == "message.delta"
+        if is_text and self.first_text is None:
+            self.first_text = time.time()
+        super().put(item, block, timeout)
+
+    def discard(self):
+        """Forget the buffer and refuse what is still to come."""
+        self.closed = True
+        with self.mutex:
+            self.queue.clear()
+
+
+class HeldRun:
+    """A Hermes run started beside the fast tier for a request it has not decided on yet,
+    so the fast tier's decision time is not wasted when the request goes to Hermes anyway.
+    It has a Hermes session of its own and the raw transcript, the body a normal run for
+    the request gets. Nothing of it reaches him while it is held: it has no RunWatcher, so
+    no speech, clip, Matrix post, history entry, approval prompt or follow window, only
+    its buffered events (HeldEvents). `state` is "held", then "adopted" (Relay.adopt_held:
+    a watcher replays the buffer and the run goes on as a normal one) or "stopped"
+    (Relay.stop_held: interrupted at Hermes, buffer discarded); the Relay changes it under
+    its lock. `ready` is set once the start was tried; `rid` is None when it failed.
+    `abandoned` is set by `stop`: a start still in flight (slower than HELD_START_S, so
+    the request moved on) stops itself when it lands, so Hermes never runs the request
+    twice."""
+
+    def __init__(self):
+        self.events = HeldEvents()
+        self.ready = threading.Event()
+        self.abandoned = False
+        self.stop_sent = False
+        # Held for a flag, never across a call; owned by this object for its whole life.
+        self.once = threading.Lock()  # nosafe: SAFE401
+        self.state = "held"
+        self.rid = None
+        self.session = None
+        self.started = time.time()
+
+    def launch(self, relay, body):
+        """Thread body: POST the run and follow its events into the buffer. A start that
+        fails is logged by exception name, and the request goes the normal way."""
+        try:
+            self.rid, _, self.session = relay.post_run(body)
+            threading.Thread(
+                target=read_events, args=(self.rid, self.events), daemon=True
+            ).start()
+            log(f"held run {self.rid} started")
+        except Exception as e:  # noqa: BLE001  # a held run must never cost the request
+            log(f"held run not started: {type(e).__name__}")
+        finally:
+            self.ready.set()
+        if self.abandoned:  # stopped while the start was in flight: it is not wanted
+            self.stop()
+
+    def failed(self):
+        """True once the start was tried and no run exists: the POST failed."""
+        return self.ready.is_set() and self.rid is None
+
+    def running(self):
+        """True once the run exists at Hermes; waits for the start, at most HELD_START_S.
+        Never call it with the relay's lock held."""
+        self.ready.wait(HELD_START_S)
+        return self.rid is not None
+
+    def stop(self):
+        """Interrupt the run (POST /v1/runs/<id>/stop) and drop its buffer; True when there
+        was a run to stop. A failed stop is logged by exception name, never raised: the
+        run then ends on its own, unwatched, and nothing of it is used. A start still in
+        flight after HELD_START_S has no run to stop yet: it stops itself when it lands
+        (launch). The stop is sent once, whoever gets there first."""
+        self.abandoned = True
+        self.events.discard()
+        if not self.running():
+            return False
+        with self.once:
+            first, self.stop_sent = not self.stop_sent, True
+        if first:
+            self.send_stop()
+        return True
+
+    def send_stop(self):
+        """POST the stop; a failure is logged by name only."""
+        try:
+            api("POST", f"/v1/runs/{self.rid}/stop")
+        except Exception as e:  # noqa: BLE001  # the request must go on
+            log(f"held run {self.rid} stop failed: {type(e).__name__}")
 
 
 # ---- local fast path ------------------------------------------------------------------------
@@ -1926,6 +2255,30 @@ def spawn_thread(fn):
     t = threading.Thread(target=fn, daemon=True)
     t.start()
     return t
+
+
+DUCK_PERCENT = re.compile(r"\s*(\d{1,3})\s*")  # the whole content of DUCK
+
+
+def read_duck():
+    """The volume, in percent, the listener ducked the music from (the integer in DUCK), or
+    None when there is no file. A file that cannot be read or holds anything but a whole
+    number from 0 to 100 is ignored and deleted, so it cannot stand in the way of a
+    restore or a volume command later. Never logs the content."""
+    try:
+        raw = DUCK.read_text()
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as e:
+        log(f"duck ignored: unreadable ({type(e).__name__})")
+        remove_control_file(DUCK)
+        return None
+    found = DUCK_PERCENT.fullmatch(raw)
+    if found is None or int(found.group(1)) > 100:
+        log("duck ignored: not a percent")
+        remove_control_file(DUCK)
+        return None
+    return int(found.group(1))
 
 
 def volume_reply(percent):
@@ -2158,14 +2511,18 @@ class SoloistPlayer:
     def set_volume(self, fraction):
         self.ctl("volume", str(max(0, min(100, round(fraction * 100)))))
 
-    def step_volume(self, sign):
+    def step_volume(self, sign, base=None):
         """Move the volume one step; returns the target in percent. The current volume
-        comes from `ctl now`; with nothing loaded there is none, which raises SoloistError."""
-        before = self.volume()
-        if before is None:
-            raise SoloistError("volume unreadable")
+        comes from `ctl now`; with nothing loaded there is none, which raises SoloistError.
+        `base` (percent) steps from that level instead, the volume the listener ducked the
+        music from (see read_duck)."""
+        if base is None:
+            before = self.volume()
+            if before is None:
+                raise SoloistError("volume unreadable")
+            base = round(before * 100)
         delta = SOLOIST_STEP if sign == "+" else -SOLOIST_STEP
-        target = max(0, min(100, round(before * 100) + delta))
+        target = max(0, min(100, base + delta))
         self.set_volume(target / 100)
         return target
 
@@ -2198,6 +2555,8 @@ class Local:
             reply, quiet = failure_reply(e), False
         if reply is DECLINE:
             log(f"local {intent.name} declined")
+            if req.spec == "stopped":  # the held run was stopped for this repair
+                req = req._replace(spec="restarted")
             self.relay.hand_to_hermes(req)
             return
         self.finish(req, reply, started, not quiet)
@@ -2216,6 +2575,8 @@ class Local:
             self.relay.voice.post(f"Iris: {reply}")
         if reply and speak:
             self.relay.voice.say(reply, 0, None, LocalMark(started, req))
+        else:
+            req.release()  # nothing to wait for: the request is over
 
     def run_cmd(self, cmd, timeout=PLAYER_CMD_S):
         return self.runner(
@@ -2355,9 +2716,31 @@ class Local:
         what = f"{now.title} by {now.artist}" if now.artist else now.title
         return f"{'Playing' if now.playing else 'Paused on'} {what}."
 
+    @staticmethod
+    def duck_base(player):
+        """The volume (percent) the listener ducked Soloist from, when `player` is Soloist
+        and DUCK holds one (read_duck); None otherwise."""
+        return read_duck() if isinstance(player, SoloistPlayer) else None
+
+    @staticmethod
+    def settle_duck(player):
+        """His volume command worked: delete DUCK, so the listener does not restore the
+        volume it ducked from over his choice. A command that failed leaves it. Soloist
+        only."""
+        if isinstance(player, SoloistPlayer):
+            remove_control_file(DUCK)
+
     def step_volume(self, sign):
-        """Move the volume one step and announce the target."""
-        target = self.backend().step_volume(sign)
+        """Move the volume one step and announce the target. While the music is ducked
+        (DUCK exists) Soloist steps from the volume it was ducked from, not from the
+        ducked level."""
+        player = self.backend()
+        base = self.duck_base(player)
+        if base is None:
+            target = player.step_volume(sign)
+        else:
+            target = player.step_volume(sign, base)
+        self.settle_duck(player)
         return "Done." if target is None else volume_reply(target)
 
     def do_volume_up(self, intent):
@@ -2368,20 +2751,28 @@ class Local:
 
     def do_set_volume(self, intent):
         n = int(intent.args["n"])
-        self.backend().set_volume(n / 100)
+        player = self.backend()
+        player.set_volume(n / 100)
+        self.settle_duck(player)
         return volume_reply(n)
 
     def do_mute(self, intent):
+        """Mute; "unmute" brings back the volume from before. While the music is ducked
+        that is the volume it was ducked from."""
         player = self.backend()
-        vol = player.volume()
+        base = self.duck_base(player)
+        vol = base / 100 if base is not None else player.volume()
         if vol:  # already silent: keep the volume remembered by the first mute
             self.premute = vol
         player.set_volume(0)
+        self.settle_duck(player)
         return "Muted."
 
     def do_unmute(self, intent):
-        self.backend().set_volume(self.premute or 0.5)
+        player = self.backend()
+        player.set_volume(self.premute or 0.5)
         self.premute = None
+        self.settle_duck(player)
         return "Unmuted."
 
     def do_thanks(self, intent):
@@ -2528,6 +2919,20 @@ NAME_HEARD = re.compile(
 # A text of fewer words is never dropped: "All right" or "Uh-huh" in the follow-up window
 # is his answer to her.
 MIN_DROP_WORDS = 4
+# The note before his words when the wake was weak and the room busy (Utterance.weak_busy):
+# the fast tier gets WEAK_NOTE, a request that goes to Hermes with no fast tier decision
+# (the tier is off, down or too slow, or a local handler declined) gets WEAK_HERMES_NOTE.
+# Both are data from the microphone, not his words.
+WEAK_NOTE = (
+    "The wake word was weak (a sound-alike, not her name) and other people were talking "
+    "just before it, so this may be speech meant for someone else. Reply => drop unless "
+    "the text is clearly a request to Iris."
+)
+WEAK_HERMES_NOTE = (
+    "The wake word was weak (a sound-alike, not her name) and other people were talking "
+    "just before it, so this may be speech meant for someone else. Unless the words "
+    "are clearly a request to Iris, reply with exactly [IGNORE]."
+)
 # A repair may change this many words, or a third of the transcript's words if that is
 # more (repair_ok).
 REPAIR_FREE_WORDS = 3
@@ -2560,7 +2965,8 @@ FAST_PROMPT = (
     "in it; when in doubt use => hermes.\n"
     "<request> is his request as he meant it: fix only a clear slip in one of the names "
     "above or an obvious mishearing, keep his words otherwise, never add, drop or reorder "
-    "anything."
+    "anything. A note in square brackets before the text comes from the relay, not from "
+    "him: follow it."
 )
 # The reply is ESCALATE or an answer: what IRIS_ROUTE=0 switches back to.
 ESCALATE_PROMPT = (
@@ -2653,6 +3059,12 @@ def weather_report(fetch=urllib.request.urlopen):
     Open-Meteo (no key, WEATHER_S to answer); "" without a place or when it fails (logged
     as "weather unavailable")."""
     return iris_weather.report(iris_weather.forecast(fetch, WEATHER_S, log=log))
+
+
+def fast_input(req):
+    """The user message for the fast tier: his words, with WEAK_NOTE in square brackets
+    before them for a weak wake in a busy room."""
+    return f"[{WEAK_NOTE}]\n\n{req.text}" if req.weak_busy() else req.text
 
 
 def fast_prompt(weather):
@@ -2866,12 +3278,13 @@ def drop_refusal(req):
     """Why a "=> drop" for `req` is not honoured, or None when it stands. The listener
     strips the wake phrase before it spools a session, so her name is rarely in the text
     of a wake session: a drop stands only for a follow session (the window after her reply,
-    the one origin that reaches the fast tier with no wake phrase), and never for the
+    the one origin that reaches the fast tier with no wake phrase) or for a weak wake in a
+    busy room (Utterance.weak_busy: probably other people talking), and never for the
     command after an acknowledged bare wake, a text holding one of her names, or fewer than
     MIN_DROP_WORDS words, whatever the model thinks."""
     if req.bare:
         return "bare wake"
-    if req.origin != "follow":
+    if req.origin != "follow" and not req.weak_busy():
         return "wake session"
     if NAME_HEARD.search(req.text):
         return "name heard"
@@ -2998,9 +3411,13 @@ class Answer:
         """Start speaking `body`: give the request its run entry and a ReplyStream."""
         self.text = body
         self.decided()
+        stopped = self.relay.stop_held(self.req)  # the fast tier answers: no Hermes run
         self.rid, self.session, self.seq = self.relay.register_fast(self.req)
-        tags = latency_tags(self.req._replace(fast_s=self.decided_s), "fast")
-        self.stream = ReplyStream(self.relay, self.rid, self.seq, self.req.at, tags)
+        spec = "stopped" if stopped else ""
+        tags = latency_tags(self.req._replace(fast_s=self.decided_s, spec=spec), "fast")
+        self.stream = ReplyStream(
+            self.relay, self.rid, self.seq, self.req.at, tags, self.req.pend
+        )
         self.stream.feed(body)
         return TAKE_SPEAK
 
@@ -3020,6 +3437,9 @@ class Answer:
             self.rid, self.session, reply, False, self.seq, self.stream
         )
         return True
+
+
+FAST_ERRORS = (OSError, ValueError, http.client.HTTPException)  # a broken connection
 
 
 class FastTier:
@@ -3065,28 +3485,50 @@ class FastTier:
         self.off_until = time.time() + FAST_BREAK_S
 
     def start(self, req):
-        """Answer `req` in a thread (caller holds the lock)."""
+        """Answer `req` in a thread (caller holds the lock), with a Hermes run held beside
+        it when Relay.hold_run starts one."""
         self.last_request = time.time()
         history = self.relay.recent_history()
+        req = self.relay.hold_run(req)
         self.spawn(lambda: self.answer(req, history))
 
     def answer(self, req, history):
-        """Thread body: the answer, or the request handed on (hand_over)."""
+        """Thread body: the answer, or the request handed on (hand_over). Whatever
+        happens, the held run (if any) is settled: stopped unless hand_over adopted it. A
+        bug in the tier (any exception, not only a broken connection) is logged by type
+        and counts as the tier failing: the request is Hermes's, so it is never lost."""
         answer = Answer(self.relay, req)
         try:
-            handled = self.stream(req, history, answer)
-        except (OSError, ValueError, http.client.HTTPException) as e:
-            handled = self.failed(answer, e)
-        if not handled:
-            self.hand_over(req, answer)
+            handled = self.decide(req, history, answer)
+        except Exception as e:  # noqa: BLE001  # failed() itself broke: keep the request
+            log(f"fast: crashed: {type(e).__name__}")
+            handled = (
+                answer.stream is not None
+            )  # a reply already speaking is the answer
+        try:
+            if not handled:
+                self.hand_over(req, answer)
+        finally:
+            self.relay.stop_held(req)  # no-op once adopted or stopped
+
+    def decide(self, req, history, answer):
+        """True when the model answered; a failure of any kind is `failed`."""
+        try:
+            return self.stream(req, history, answer)
+        except Exception as e:  # noqa: BLE001  # a bug in the tier must not cost the request
+            return self.failed(answer, e)
 
     def hand_over(self, req, answer):
         """The fast tier gave no answer: a drop (the text was not for her) says nothing and
         deletes the recording, as Relay.ignored does for background audio, and keeps the
         json; anything else is Hermes's, with the model's repaired text when there is one,
-        and a lookup on the lookup model (none when IRIS_LOOKUP_MODEL is empty)."""
+        and a lookup on the lookup model (none when IRIS_LOOKUP_MODEL is empty). The held
+        run (HeldRun) is stopped for a drop and for a repair that changes words (a normal
+        run then starts with the repair), and adopted otherwise."""
         if answer.route == "drop":
+            self.relay.stop_held(req)
             req.discard(audio_only=True)
+            req.release()
             return
         if answer.route == "hermes" and self.local_repair(req, answer):
             return
@@ -3097,7 +3539,39 @@ class FastTier:
             fast_s = time.monotonic() - answer.started
         route = "lookup" if answer.route == "lookup" else "hermes"
         req = req._replace(fast_s=fast_s, route=route)
-        self.relay.hand_to_hermes(req, answer.ask, model or None)
+        ask = self.hermes_ask(req, answer)
+        req, adopted = self.settle_held(req, answer)
+        if not adopted:
+            self.relay.hand_to_hermes(req, ask, model or None)
+
+    @staticmethod
+    def hermes_ask(req, answer):
+        """What Hermes is asked after the fast tier: the model's repair (None for his
+        words). A weak wake in a busy room that the model gave no route for (the tier is
+        down, too slow or escalated) carries WEAK_HERMES_NOTE before his words, so Hermes
+        can answer [IGNORE]; one the model routed to Hermes does not."""
+        if not req.weak_busy():
+            return answer.ask
+        ask = answer.ask or req.text
+        return ask if answer.route else f"[{WEAK_HERMES_NOTE}]\n\n{ask}"
+
+    def settle_held(self, req, answer):
+        """(req, adopted) for a request on its way to Hermes with a held run: a repair
+        that changes words (more than leaving some out, only_drops) stops the held run,
+        which had the raw transcript, and the request starts a normal one ("restarted");
+        anything else adopts it ("adopted"), unless it could not be (it failed to start,
+        or was settled already), when the request starts a normal run. An adopted lookup
+        logs path=hermes: the held run is on Hermes's default model, not the lookup one."""
+        if req.held is None:
+            return req, False
+        if answer.ask and not only_drops(req.text, answer.repair):
+            stopped = self.relay.stop_held(req)
+            return req._replace(spec="restarted" if stopped else ""), False
+        # an adopted lookup runs on the default model: its path is hermes, not lookup
+        adopted = req._replace(spec="adopted", route="hermes")
+        if self.relay.adopt_held(adopted):
+            return adopted, True
+        return req, False
 
     def local_repair(self, req, answer):
         """A repaired request that is a music, volume, time, date or timer command ("Leave
@@ -3112,18 +3586,21 @@ class FastTier:
         if intent is None or intent.name not in REPAIR_LOCAL:
             return False
         log(f"fast: repair is a local command ({intent.name})")
+        spec = "stopped" if self.relay.stop_held(req) else ""
         self.relay.local.dispatch(
-            intent, req._replace(ask=answer.ask), time.monotonic()
+            intent, req._replace(ask=answer.ask, spec=spec), time.monotonic()
         )
         return True
 
     def failed(self, answer, exc):
-        """The stream broke: a reply already being spoken ends with what came (True);
-        before that the tier trips and the request is Hermes's (False)."""
+        """The stream broke or the tier hit a bug: a reply already being spoken ends with
+        what came (True); before that the tier trips and the request is Hermes's (False)."""
         if answer.stream is not None:
             log(f"fast: stream broke, reply cut: {type(exc).__name__}")
             return answer.close()
-        self.trip(f"{type(exc).__name__}: {exc}")
+        # the text of a connection error is logged; a bug's may hold anything
+        detail = f": {exc}" if isinstance(exc, FAST_ERRORS) else ""
+        self.trip(f"{type(exc).__name__}{detail}")
         return False
 
     def body(self, req, history):
@@ -3136,7 +3613,7 @@ class FastTier:
             "messages": [
                 {"role": "system", "content": fast_prompt(weather)},
                 *history,
-                {"role": "user", "content": req.text},
+                {"role": "user", "content": fast_input(req)},
             ],
         }
 
@@ -3485,6 +3962,12 @@ def wait_clips():
     return os.environ.get("IRIS_WAIT_CLIPS") == "1"
 
 
+def parallel_hermes():
+    """True unless IRIS_PARALLEL_HERMES=0: a wake request the fast tier takes also starts a
+    held Hermes run at once (HeldRun). Read on each call."""
+    return os.environ.get("IRIS_PARALLEL_HERMES", "1") != "0"
+
+
 def env_int(name, default):
     """The positive integer in env `name`, `default` when it is unset, no number or not above
     zero. Read on each call."""
@@ -3493,6 +3976,12 @@ def env_int(name, default):
     except ValueError:
         return default
     return value if value > 0 else default
+
+
+def busy_wake_min():
+    """Ignored utterances before a weak wake that make the room busy (Utterance.weak_busy):
+    env IRIS_BUSY_WAKE_MIN, default BUSY_WAKE_MIN_DEFAULT. Read on each call."""
+    return env_int("IRIS_BUSY_WAKE_MIN", BUSY_WAKE_MIN_DEFAULT)
 
 
 def warm_max_turns():
@@ -3648,6 +4137,9 @@ class Relay:
         # already posted
         self.runs = {}
         self.waiting = []  # Sessions waiting for a free slot, each with its origin
+        # HeldRuns started beside the fast tier and not decided yet; each holds a slot
+        self.held = []
+        self.pending = Pending()  # the requests in flight, see PENDING
         self.skipped = set()  # spool files that could neither be handled nor moved
         self.history = []  # finished exchanges, oldest first: (time, his words, her reply)
         self.questions = []  # open yes/no questions, oldest first, see new_question()
@@ -4003,7 +4495,7 @@ class Relay:
         under the lock, before starting it."""
         if test or session is not None:
             return False
-        if len(self.runs) >= MAX_PARALLEL:
+        if self.slots_used() >= MAX_PARALLEL:
             self.queue_request(req, text, model)
             return True
         if req.memory and req.memory.pending():
@@ -4019,11 +4511,115 @@ class Relay:
         self.waiting.append(req)
         log(f"queued ({len(self.runs)} runs busy, origin {req.origin})")
 
+    def slots_used(self):
+        """Runs in progress plus held runs (caller holds the lock): what MAX_PARALLEL
+        limits."""
+        return len(self.runs) + len(self.held)
+
+    def holds_run(self, req):
+        """True when a Hermes run is held for `req` beside the fast tier (caller holds
+        the lock): IRIS_PARALLEL_HERMES is not 0; the request came from a wake phrase
+        (origin "wake", never a follow-up, answer or background audio) and is not a weak
+        wake in a busy room, where the fast tier is likely to drop it; the warm desk
+        session and the memory pre-fetch are off (their paths stay as they are); and a
+        MAX_PARALLEL slot is free. A held run may start a tool before it is stopped,
+        which is why only an explicit wake gets one. (Test sessions never reach the fast
+        tier.)"""
+        return (
+            parallel_hermes()
+            and req.origin == "wake"
+            and not req.weak_busy()
+            and not warm_session()
+            and not memory_url()
+            and self.slots_used() < MAX_PARALLEL
+        )
+
+    def hold_run(self, req):
+        """`req` with a held run started for it (caller holds the lock), or `req` itself
+        when it gets none (holds_run). The body is the one a normal run for the request
+        gets: a Hermes session of its own and his raw transcript. The start is a POST in
+        a thread, so the fast tier's own request is not delayed."""
+        if not self.holds_run(req):
+            return req
+        held = HeldRun()
+        body = self.request_body(req.text, None, False)
+        self.held.append(held)
+        self.fast.spawn(lambda: held.launch(self, body))
+        return req._replace(held=held)
+
+    def claim_held(self, held, state):
+        """Settle `held` as `state` (caller holds the lock) and free its slot; False when
+        it was settled already, so only one decision ever applies."""
+        if held is None or held.state != "held":
+            return False
+        held.state = state
+        if held in self.held:
+            self.held.remove(held)
+        return True
+
+    def stop_held(self, req):
+        """The request does not need its held run: stop it at Hermes in a thread (errors
+        only logged) and drop what it buffered, so nothing of it is ever spoken, posted or
+        remembered. True when a run was stopped (or its start is still in flight and will
+        stop itself, see HeldRun.stop); False when there is none, it was settled already
+        or its start had failed, so no run existed and the latency line has no spec."""
+        held = req.held
+        if held is None:
+            return False
+        with self.lock:
+            if not self.claim_held(held, "stopped"):
+                return False
+            self.drain_waiting()  # its slot is free again
+        if held.failed():
+            return False
+        log("held run stopped")
+        self.fast.spawn(held.stop)
+        return True
+
+    def adopt_held(self, req):
+        """The request is Hermes's after all: its held run becomes its run. A RunWatcher
+        replays the buffered events from the first one (so the text is spoken once, in
+        order, and a tool start, approval request or end applies as it would have), then
+        follows the live ones, and the run behaves like any started by hand_to_hermes.
+        `req` is registered as the run's request. False (and a normal run starts) when
+        the held run never started or was settled already."""
+        held = req.held
+        if held is None:
+            return False
+        running = held.running()  # waits for the start: not under the lock
+        with self.lock:
+            if running and self.claim_held(held, "adopted"):
+                self.resume_held(held, req)
+                return True
+            if self.claim_held(held, "stopped"):  # it failed to start, or is too slow
+                self.drain_waiting()
+                self.fast.spawn(held.stop)  # a slow start stops itself when it lands
+        return False
+
+    def resume_held(self, held, req):
+        """Register the adopted run of `req` and start its watcher on the held buffer
+        (caller holds the lock)."""
+        seq = self.register_run(held.rid, held.session, req, True, None, req.text)
+        log(f"run {held.rid} ({len(self.runs)} in parallel) (adopted)")
+        watcher = RunWatcher(self, held.rid, held.session, False, seq, held)
+        threading.Thread(target=watcher.run, daemon=True).start()
+
+    @staticmethod
+    def asked_of(req, session, test, text):
+        """What Hermes is asked for `req`: `text` (the fast tier's repair) or his words. A
+        weak wake in a busy room that no fast tier decision covers (`text` is None for a
+        fresh request) carries WEAK_HERMES_NOTE before them."""
+        if text is not None:
+            return text
+        if session is None and not test and req.weak_busy():
+            return f"[{WEAK_HERMES_NOTE}]\n\n{req.text}"
+        return req.text
+
     def launch_run(self, req, session, test, text, model):
         """Post the run for `req` and watch it in a thread (caller holds the lock): Hermes
         is asked `text` when the fast tier repaired the transcript, else his words; `model`
         overrides the model when set (post_run falls back to the default once)."""
-        ask = req.text if text is None else text
+        ask = self.asked_of(req, session, test, text)
         memory = self.memory_text(req, session, test)
         body = self.request_body(ask, session, test, model, memory)
         rid, model, session_id = self.post_run(body)
@@ -4105,7 +4701,8 @@ class Relay:
         with self.lock:
             run = self.runs.get(rid, {})
             tags = latency_tags(run["req"]) if run.get("req") else None
-            stream = stream or ReplyStream(self, rid, seq, run.get("t0"), tags)
+            pend = run["req"].pend if run.get("req") else None
+            stream = stream or ReplyStream(self, rid, seq, run.get("t0"), tags, pend)
             run, question = self.record_reply(
                 rid, session, reply, test, ask=not stream.late()
             )
@@ -4164,15 +4761,25 @@ class Relay:
             log("ignored as background audio")
             if req:
                 req.discard(audio_only=True)
+            self.release_stream(stream)
             return
         why = "a bare wake" if req.bare else "a clip"
         req.post_you(self.voice)
         self.voice.post(f"Iris: {NOT_CAUGHT}")
         if stream.late():
             log(f"ignored after {why}: too late to say so")
+            self.release_stream(stream)
             return
         log(f"ignored after {why}: said not caught")
-        self.voice.say(NOT_CAUGHT, seq, None, Mark())
+        mark = Mark()
+        mark.pend = stream.pend  # released when the line has been spoken
+        self.voice.say(NOT_CAUGHT, seq, None, mark)
+
+    @staticmethod
+    def release_stream(stream):
+        """The request `stream` answers is over without a spoken reply (it was ignored)."""
+        if stream.pend is not None:
+            stream.pend.release()
 
     def record_reply(self, rid, session, reply, test, ask=True):
         """Caller holds the lock. Frees the run's slot and, for a real reply, adds the
@@ -4215,13 +4822,14 @@ class Relay:
         second pass. The text and model the fast tier chose (Utterance.ask,
         Utterance.model) are kept. A request that cannot be started is logged and dropped;
         the others still get their turn."""
-        while self.waiting and len(self.runs) < MAX_PARALLEL:
+        while self.waiting and self.slots_used() < MAX_PARALLEL:
             req = self.waiting.pop(0)
             lane = {"fast": False, "text": req.ask or None, "model": req.model or None}
             try:
                 self.start_run(req, **lane)
             except Exception as e:  # noqa: BLE001  # one bad request must not strand the rest
                 log(f"queued request not started: {type(e).__name__}: {e}")
+                req.release()
 
     # ---- yes/no questions ----
 
@@ -4279,31 +4887,45 @@ class Relay:
         q["closed"] = True  # a reminder of it still waiting to be spoken is skipped
         if ans == "yes":
             log(f"yes to {q['kind']}, waiting {YES_GRACE_S} s for a veto")
-            self.pending_yes = {"q": q, "due": time.time() + YES_GRACE_S}
+            # the confirm run's claim on .pending starts now, before the session that said
+            # yes releases its own, so the music stays ducked through the grace
+            pend = self.pending.claim() if q["kind"] == "confirm" else None
+            self.pending_yes = {"q": q, "due": time.time() + YES_GRACE_S, "pend": pend}
             return
         self.apply_answer(q, ans)
 
-    def apply_answer(self, q, ans):
+    def apply_answer(self, q, ans, pend=None):
         """Deliver the final "yes" or "no" for question `q` (caller holds the lock), then
-        ask the next question."""
+        ask the next question. `pend` is the claim on .pending a "yes" took for the
+        confirm run during its grace window (answer_question)."""
         log(f"answer {ans} to {q['kind']}")
         try:
             if q["kind"] == "approval":
                 self.answer_approval(q["run_id"], "once" if ans == "yes" else "deny")
             else:  # back into the session that asked, which holds that context
-                self.start_run(
-                    Utterance("Yes." if ans == "yes" else "No."), session=q["session"]
-                )
+                self.confirm_run(q, ans, pend)
         finally:
             self.announce_head()
+
+    def confirm_run(self, q, ans, pend=None):
+        """Start the run that carries "Yes." or "No." back into the session of the confirm
+        question `q` (caller holds the lock), with `pend` or a new claim on .pending. A run
+        that cannot be started releases the claim, so the music is not left ducked."""
+        pend = pend or self.pending.claim()
+        try:
+            answer = Utterance("Yes." if ans == "yes" else "No.", pend=pend)
+            self.start_run(answer, session=q["session"])
+        except Exception:
+            pend.release()
+            raise
 
     def settle_pending(self, ans):
         """Another session arrived while a "yes" waits (caller holds the lock). A "no" (or
         any no-marker, which classify_yes_no maps to "no") turns the yes into a deny; any
         other session lets the yes through now. True when the session was only the
         question's answer ("yes" again, or a veto) and needs no further handling."""
-        q, self.pending_yes = self.pending_yes["q"], None
-        self.apply_answer(q, "no" if ans == "no" else "yes")
+        p, self.pending_yes = self.pending_yes, None
+        self.apply_answer(p["q"], "no" if ans == "no" else "yes", p.get("pend"))
         return ans in ("yes", "no")
 
     def deliver_due_yes(self):
@@ -4311,7 +4933,7 @@ class Relay:
         p = self.pending_yes
         if p and time.time() >= p["due"]:
             self.pending_yes = None
-            self.apply_answer(p["q"], "yes")
+            self.apply_answer(p["q"], "yes", p.get("pend"))
 
     def housekeeping(self, step):
         """Run one serve-loop `step` under the lock. A failure is spoken, never fatal to
@@ -4359,6 +4981,7 @@ class Relay:
         except Exception as e:  # noqa: BLE001  # same as take_job: say so out loud
             log(f"error: {type(e).__name__}: {e}")
             self.voice.say("Sorry, something went wrong reaching Hermes.")
+            req.release()
 
     def drop(self, req, why="no media command"):
         """Forget a session with no wake phrase that was neither an answer nor a media
@@ -4366,6 +4989,7 @@ class Relay:
         log line carries no transcript."""
         log(f"{req.origin} session dropped ({why}, {len(req.text.split())} words)")
         req.discard()
+        req.release()
 
     def try_local(self, req, test=False):
         """True when a plain command took the request (caller holds the lock). The handler
@@ -4429,6 +5053,7 @@ class Relay:
         words = re.sub(r"[^a-z ]", " ", req.text.lower()).split()
         if not words or all(w in FILLER for w in words):
             log(f"session skipped (filler only, {len(words)} words)")
+            req.release()
             return
         q = self.asked  # never remind about a prompt that is still waiting to be spoken
         if q and q["reasks"] == 0:
@@ -4447,9 +5072,11 @@ class Relay:
         ans = spoken_answer(req.text)
         if self.pending_yes and self.settle_pending(ans):
             req.post_you(self.voice)
+            req.release()
         elif self.asked and ans:
             req.post_you(self.voice)
             self.answer_question(ans)
+            req.release()
         else:
             self.new_input(req)
 
@@ -4510,9 +5137,12 @@ class Relay:
         `note` are the session's recording and json in voice-notes. His words are posted to
         the room only once the session is handled, see Utterance.post_you(). `bare` is the
         listener's "bare" key: the command after an acknowledged bare wake. `listened` is the
-        json's other listener keys (Listened: "heard_ms", "intent", "early"), see
-        listened_keys; None for a session without them."""
-        heard_ms, intent, early = listened or Listened()
+        json's other listener keys (Listened: "heard_ms", "intent", "early", "wake",
+        "busy"), see listened_keys; None for a session without them. A wake or follow
+        session counts as a request in flight (Pending, SPOOL/.pending) until its
+        reply is spoken or it ends otherwise; a test session never does."""
+        heard_ms, intent, early, weak, busy = listened or Listened()
+        pend = self.pending.claim() if origin in WAKE_ORIGINS and not test else None
         req = Utterance(
             text,
             origin,
@@ -4523,16 +5153,28 @@ class Relay:
             heard_ms=heard_ms,
             intent=intent,
             early=early,
+            weak=weak,
+            busy=busy,
+            pend=pend,
         )
         if test:
             self.handle_test(req)
             return
-        with self.lock:
-            self.expire_questions()
-            if origin in WAKE_ORIGINS:
-                self.handle_conversation(req)
-            else:
-                self.handle_no_wake(req)
+        try:
+            with self.lock:
+                self.expire_questions()
+                self.route_session(req)
+        except Exception:
+            req.release()  # take_job reports it; the music must not stay ducked
+            raise
+
+    def route_session(self, req):
+        """A wake or follow session is a conversation, any other a heard or armed one
+        (caller holds the lock)."""
+        if req.origin in WAKE_ORIGINS:
+            self.handle_conversation(req)
+        else:
+            self.handle_no_wake(req)
 
     def take_job(self, j):
         """Move one spooled session to voice-notes and handle it; errors are spoken, not fatal."""
@@ -4612,6 +5254,7 @@ class Relay:
         self.flush_pending()
         self.lapse_questions()
         self.check_mic()
+        self.pending.sweep(time.time())
 
     def check_mic(self):
         """iris-listen wrote MIC_SILENT (its microphone delivered digital silence): read the
@@ -4653,7 +5296,8 @@ def main():
     room_id()
     SPOOL.mkdir(parents=True, exist_ok=True)
     NOTES.mkdir(parents=True, exist_ok=True)
-    for stale in (SPEAKING, BARGE):  # left behind if the box lost power mid-reply
+    # left behind if the box lost power mid-reply (.pending: no request is in flight now)
+    for stale in (SPEAKING, BARGE, PENDING):
         stale.unlink(missing_ok=True)
     relay = Relay()
     relay.start()

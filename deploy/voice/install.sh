@@ -24,7 +24,7 @@ Installs, for the current user:
   ~/.local/bin/iris_weather.py         (services/iris-voice-relay/iris_weather.py, the weather for the relay and the brief)
   ~/.local/bin/iris-morning            (services/iris-voice-relay/iris_morning.py, the weekday morning brief)
   ~/.local/bin/iris-latency            (services/iris-voice-relay/iris_latency.py, the P50 and P95 report of the relay's latency lines)
-  ~/.local/share/iris/keywords-iris.txt  (the data dir and voice-samples/ are created 0700)
+  ~/.local/share/iris/keywords-iris.txt  (the data dir, voice-samples/ and wake-misses/ are created 0700)
   ~/.local/share/iris/hotwords-iris.txt  (hotword for Parakeet, services/iris-listen/data/hotwords-iris.txt)
   ~/.local/share/iris/parakeet-tdt-0.6b-v3.bpe.vocab  (BPE vocabulary the hotwords are encoded with)
   ~/.config/systemd/user/iris-tts.service
@@ -128,7 +128,7 @@ cd "$root"
 run cargo build --release -p iris-listen -p iris-tts
 run install -d "$bin_dir" "$unit_dir"
 # Recordings of his voice live under the data dir: private to this user.
-run install -d -m 0700 "$data_dir" "$data_dir/voice-samples"
+run install -d -m 0700 "$data_dir" "$data_dir/voice-samples" "$data_dir/wake-misses"
 run install -m 0755 "$target_dir/release/iris-listen" "$bin_dir/iris-listen"
 run install -m 0755 "$target_dir/release/iris-tts" "$bin_dir/iris-tts"
 run install -m 0755 services/iris-voice-relay/iris_voice_relay.py "$bin_dir/iris-voice-relay"

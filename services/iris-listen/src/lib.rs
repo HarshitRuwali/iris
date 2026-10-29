@@ -4,7 +4,9 @@
 //! and dispatch decisions, the running noise floor and the digital-silence watch. Nothing
 //! here touches the audio stack, so it is unit tested; the audio pipeline lives in `main.rs`.
 
+pub mod duck;
 pub mod intents;
+pub mod room;
 pub use intents::{bare_opener, closable_prefix, live_prefix, match_intent, relay_intent, Intent};
 
 /// Sample rate of the PCM stream and of every WAV written, in Hz.
@@ -395,6 +397,19 @@ pub fn wav_bytes(audio: &[f32]) -> Vec<u8> {
     b
 }
 
+/// Write `audio` to `dir` as `<unix ms>-<kind>.wav` and return the file name. The millisecond
+/// is bumped until the name is free, so two clips written in one go never overwrite each other.
+/// `None` when the file cannot be written.
+pub fn save_wav(dir: &str, kind: &str, audio: &[f32]) -> Option<String> {
+    let mut ms = now_ms();
+    while std::path::Path::new(&format!("{dir}/{ms}-{kind}.wav")).exists() {
+        ms += 1;
+    }
+    let name = format!("{ms}-{kind}.wav");
+    std::fs::write(format!("{dir}/{name}"), wav_bytes(audio)).ok()?;
+    Some(name)
+}
+
 /// Level of a linear amplitude in dBFS, floored at -120 dB so silence does not give -inf.
 pub fn db(x: f32) -> f32 {
     20.0 * x.max(1e-6).log10()
@@ -647,9 +662,69 @@ pub fn heard_at_ms(close_ms: u64, by_silence: bool, end_silence_s: f64) -> u64 {
     }
 }
 
-/// What the early-close work adds to the json of a spooled session ([`spool_body`]).
+/// How a wake session was woken, for the relay: the strength of the wake match and how busy
+/// the room was just before it ([`room::Busy`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WakeInfo {
+    /// `name` or `weak`.
+    pub strength: WakeStrength,
+    /// Utterances without a wake phrase that ended in the `WAKE_BUSY_S` before the wake.
+    pub busy: u32,
+    /// Of those, the ones with words in them. Not spooled: it decides whether the wake keeps
+    /// missed captures and ducks the music ([`WakeInfo::over_other_talk`]).
+    pub spoken: u32,
+}
+
+impl WakeInfo {
+    /// The info of a wake with `busy` utterances before it, none of them known to have words.
+    /// A match with no strength (it cannot happen for a wake route) counts as weak.
+    pub fn of(strength: Option<WakeStrength>, busy: u32) -> WakeInfo {
+        WakeInfo {
+            strength: strength.unwrap_or(WakeStrength::Weak),
+            busy,
+            spoken: 0,
+        }
+    }
+
+    /// The same, with `spoken` of the `busy` utterances holding words.
+    pub fn with_spoken(self, spoken: u32) -> WakeInfo {
+        WakeInfo { spoken, ..self }
+    }
+
+    /// The info of a session that has seen one more wake, `new`, after `prev`: the first
+    /// wake's counts stay (they are what the room was like when the session opened), and a
+    /// name wake outranks a weak one, so a "yeah it is" followed by "Iris, ..." is a name wake.
+    pub fn merged(prev: Option<WakeInfo>, new: WakeInfo) -> WakeInfo {
+        match prev {
+            None => new,
+            Some(p) => WakeInfo {
+                strength: if p.strength == WakeStrength::Name {
+                    WakeStrength::Name
+                } else {
+                    new.strength
+                },
+                ..p
+            },
+        }
+    }
+
+    /// Whether this is a weak wake with other people talking ([`room::NOISY_WAKE_MIN`] or more
+    /// utterances with words in them just before it): most likely the TV or a call, which the
+    /// relay drops. Such a wake keeps no missed captures and does not turn the music down. His
+    /// own failed tries are empty captures and never count, and a name wake is never over other
+    /// talk.
+    pub fn over_other_talk(&self) -> bool {
+        self.strength == WakeStrength::Weak && self.spoken >= room::NOISY_WAKE_MIN
+    }
+}
+
+/// What the early-close work and the wake report add to the json of a spooled session
+/// ([`spool_body`]).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SpoolExtra<'a> {
+    /// How the session was woken: `"wake"` and `"busy"` in the json, for a `wake` origin only,
+    /// whether or not `EARLY` is on.
+    pub wake: Option<WakeInfo>,
     /// The capture was closed early ([`early_decision`]).
     pub early: bool,
     /// The text is a command the relay's matcher would run for the session's origin
@@ -666,6 +741,8 @@ pub struct SpoolExtra<'a> {
 /// `"early":true` when the capture was closed early ([`early_decision`]; the key is left out
 /// otherwise) and `"intent":{"name":...,"args":{...}}` when the relay's matcher would run the
 /// text for this origin ([`relay_intent`]; left out otherwise, and with `EARLY=0` always).
+/// A `wake` session also carries `"wake":"name"|"weak"` and `"busy":<n>` ([`WakeInfo`]) right
+/// after `bare`, with `EARLY` on or off; the keys are left out for the other origins.
 pub fn spool_body(
     text: &str,
     audio: &str,
@@ -676,13 +753,18 @@ pub fn spool_body(
     extra: &SpoolExtra,
 ) -> String {
     let bare = if bare { ",\"bare\":true" } else { "" };
+    let wake = extra
+        .wake
+        .filter(|_| origin == Origin::Wake)
+        .map(|w| format!(",\"wake\":\"{}\",\"busy\":{}", w.strength.as_str(), w.busy))
+        .unwrap_or_default();
     let early = if extra.early { ",\"early\":true" } else { "" };
     let intent = extra
         .intent
         .map(|i| format!(",\"intent\":{}", i.json()))
         .unwrap_or_default();
     format!(
-        "{{\"text\":{text:?},\"audio\":{audio:?},\"origin\":\"{}\"{bare},\"heard_ms\":{heard_ms},\"spooled_ms\":{spooled_ms}{early}{intent}}}\n",
+        "{{\"text\":{text:?},\"audio\":{audio:?},\"origin\":\"{}\"{bare}{wake},\"heard_ms\":{heard_ms},\"spooled_ms\":{spooled_ms}{early}{intent}}}\n",
         origin.as_str()
     )
 }
@@ -1137,18 +1219,65 @@ impl EarlyCfg {
     }
 }
 
-/// The value of `EARLY`: on when unset, `0`, `off`, `false` or `no` turn it off, `1`, `on`,
-/// `true` or `yes` leave it on (any case). Anything else is an error, so a typo cannot leave
-/// the feature running when it was meant to be off.
-pub fn early_enabled(raw: Option<&str>) -> Result<bool, String> {
+/// The value of an on/off switch that is on when unset (`EARLY`, `DUCK`): `0`, `off`, `false`
+/// or `no` turn it off, `1`, `on`, `true` or `yes` leave it on (any case). Anything else is an
+/// error naming `name`, so a typo cannot leave the feature running when it was meant to be off.
+pub fn switch_enabled(name: &str, raw: Option<&str>) -> Result<bool, String> {
     let Some(v) = raw else {
         return Ok(true);
     };
     match v.trim().to_ascii_lowercase().as_str() {
         "0" | "off" | "false" | "no" => Ok(false),
         "1" | "on" | "true" | "yes" => Ok(true),
-        _ => Err(format!("EARLY must be 0 or 1, got {v:?}")),
+        _ => Err(format!("{name} must be 0 or 1, got {v:?}")),
     }
+}
+
+/// A numeric setting that must satisfy `ok`: `default` when `raw` is unset, the parsed value when
+/// it parses and `ok` accepts it, else an error naming `name` and what was `wanted` ("a number
+/// above 0", "a whole number from 0 to 99"), so a typo or a value that would break the feature
+/// stops the listener at start instead of changing its behaviour quietly.
+pub fn checked_num<T: std::str::FromStr>(
+    name: &str,
+    raw: Option<&str>,
+    default: T,
+    ok: impl Fn(&T) -> bool,
+    wanted: &str,
+) -> Result<T, String> {
+    let Some(v) = raw else {
+        return Ok(default);
+    };
+    match v.trim().parse::<T>() {
+        Ok(n) if ok(&n) => Ok(n),
+        _ => Err(format!("{name} must be {wanted}, got {v:?}")),
+    }
+}
+
+/// A finite number above zero (`DUCK_MAX_S`, `WAKE_BUSY_S`, `MISS_WINDOW_S`).
+pub fn positive(raw: Option<&str>, name: &str, default: f64) -> Result<f64, String> {
+    checked_num(
+        name,
+        raw,
+        default,
+        |v| v.is_finite() && *v > 0.0,
+        "a number above 0",
+    )
+}
+
+/// A finite number of zero or more (`DUCK_HOLD_S`).
+pub fn non_negative(raw: Option<&str>, name: &str, default: f64) -> Result<f64, String> {
+    checked_num(
+        name,
+        raw,
+        default,
+        |v| v.is_finite() && *v >= 0.0,
+        "a number of 0 or more",
+    )
+}
+
+/// The value of `EARLY` ([`switch_enabled`]).
+pub fn early_enabled(raw: Option<&str>) -> Result<bool, String> {
+    switch_enabled("EARLY", raw)
 }
 
 /// What to do with a capture after a partial decode (or a quiet chunk).
@@ -1716,7 +1845,7 @@ mod endpoint_tests {
 mod session_meta_tests {
     use super::{
         bare_wake_counts, heard_at_ms, session_origin, skip_decode, spool_body, Origin, SpoolExtra,
-        WakeStrength,
+        WakeInfo, WakeStrength,
     };
 
     #[test]
@@ -1812,6 +1941,84 @@ mod session_meta_tests {
         );
         assert!(!plain.contains("bare"), "{plain}");
         assert_eq!(plain.matches('\n').count(), 1);
+    }
+
+    /// The json of a wake session with `extra`, under `origin`.
+    fn wake_json(origin: Origin, extra: &SpoolExtra) -> String {
+        spool_body("stop", "7.wav", origin, false, 1000, 2500, extra)
+    }
+
+    #[test]
+    fn a_wake_session_says_how_strong_the_wake_was_and_how_busy_the_room_was() {
+        let weak = SpoolExtra {
+            wake: Some(WakeInfo::of(Some(WakeStrength::Weak), 3)),
+            ..SpoolExtra::default()
+        };
+        assert_eq!(
+            wake_json(Origin::Wake, &weak),
+            "{\"text\":\"stop\",\"audio\":\"7.wav\",\"origin\":\"wake\",\"wake\":\"weak\",\"busy\":3,\"heard_ms\":1000,\"spooled_ms\":2500}\n"
+        );
+        let name = SpoolExtra {
+            wake: Some(WakeInfo::of(Some(WakeStrength::Name), 0)),
+            ..SpoolExtra::default()
+        };
+        let json = spool_body("stop", "7.wav", Origin::Wake, true, 1000, 2500, &name);
+        assert!(
+            json.contains("\"bare\":true,\"wake\":\"name\",\"busy\":0,\"heard_ms\""),
+            "{json}"
+        );
+        // the other origins never carry the keys, even when the extra holds them
+        for origin in [Origin::Follow, Origin::Armed, Origin::Heard] {
+            let json = wake_json(origin, &weak);
+            assert!(
+                !json.contains("\"wake\"") && !json.contains("busy"),
+                "{json}"
+            );
+        }
+        // a wake session without the info (a test fixture) is the old json
+        assert!(!wake_json(Origin::Wake, &SpoolExtra::default()).contains("busy"));
+    }
+
+    #[test]
+    fn a_later_wake_keeps_the_first_busy_count_and_a_name_outranks_a_weak_one() {
+        let wake = |s, busy| WakeInfo::of(Some(s), busy);
+        let first = WakeInfo::merged(None, wake(WakeStrength::Weak, 3));
+        assert_eq!((first.strength, first.busy), (WakeStrength::Weak, 3));
+        let second = WakeInfo::merged(Some(first), wake(WakeStrength::Name, 0));
+        assert_eq!((second.strength, second.busy), (WakeStrength::Name, 3));
+        // a name stays a name when a weak wake follows
+        let third = WakeInfo::merged(Some(second), wake(WakeStrength::Weak, 5));
+        assert_eq!((third.strength, third.busy), (WakeStrength::Name, 3));
+        // a weak wake after a weak one stays weak
+        let fourth = WakeInfo::merged(Some(first), wake(WakeStrength::Weak, 9));
+        assert_eq!((fourth.strength, fourth.busy), (WakeStrength::Weak, 3));
+        // a wake without a strength counts as weak
+        assert_eq!(WakeInfo::of(None, 1).strength, WakeStrength::Weak);
+        // the spoken count is the first wake's too
+        let first = WakeInfo::merged(None, wake(WakeStrength::Weak, 3).with_spoken(2));
+        let second = WakeInfo::merged(Some(first), wake(WakeStrength::Weak, 4).with_spoken(0));
+        assert_eq!((second.busy, second.spoken), (3, 2));
+    }
+
+    #[test]
+    fn only_a_weak_wake_over_other_talk_is_noise() {
+        let wake = |s, busy, spoken| WakeInfo::of(Some(s), busy).with_spoken(spoken);
+        let min = crate::room::NOISY_WAKE_MIN;
+        assert!(wake(WakeStrength::Weak, 5, min).over_other_talk());
+        assert!(wake(WakeStrength::Weak, 9, min + 3).over_other_talk());
+        // one voice is not a call
+        assert!(!wake(WakeStrength::Weak, 5, min - 1).over_other_talk());
+        // a busy room of his own failed tries (empty captures) is not other talk
+        assert!(!wake(WakeStrength::Weak, 9, 0).over_other_talk());
+        // a name wake is his, however loud the room
+        assert!(!wake(WakeStrength::Name, 9, 9).over_other_talk());
+        // a weak wake in a session that a name wake joined is a name wake
+        let merged = WakeInfo::merged(
+            Some(wake(WakeStrength::Weak, 5, min)),
+            wake(WakeStrength::Name, 0, 0),
+        );
+        assert_eq!(merged.strength, WakeStrength::Name);
+        assert!(!merged.over_other_talk());
     }
 
     #[test]
@@ -3293,6 +3500,73 @@ mod early_tests {
         assert!(early_enabled(Some("")).is_err());
     }
 
+    #[test]
+    fn a_switch_names_itself_in_its_error() {
+        assert_eq!(super::switch_enabled("DUCK", None), Ok(true));
+        assert_eq!(super::switch_enabled("DUCK", Some("Off")), Ok(false));
+        let err = super::switch_enabled("DUCK", Some("maybe")).unwrap_err();
+        assert!(err.starts_with("DUCK must be 0 or 1"), "{err}");
+        assert!(early_enabled(Some("maybe"))
+            .unwrap_err()
+            .starts_with("EARLY must be 0 or 1"));
+    }
+
+    #[test]
+    fn a_number_that_would_break_a_feature_stops_the_listener_naming_the_variable() {
+        use super::{checked_num, non_negative, positive};
+        // unset: the default; a good value: itself
+        assert_eq!(positive(None, "DUCK_MAX_S", 90.0), Ok(90.0));
+        assert_eq!(positive(Some(" 12.5 "), "DUCK_MAX_S", 90.0), Ok(12.5));
+        assert_eq!(non_negative(Some("0"), "DUCK_HOLD_S", 1.0), Ok(0.0));
+        for bad in ["0", "-1", "nan", "NaN", "inf", "-inf", "", "soon", "1e999"] {
+            let err = positive(Some(bad), "DUCK_MAX_S", 90.0).unwrap_err();
+            assert!(
+                err.starts_with("DUCK_MAX_S must be a number above 0"),
+                "{bad:?}: {err}"
+            );
+        }
+        for bad in ["-0.5", "nan", "inf", "x"] {
+            let err = non_negative(Some(bad), "DUCK_HOLD_S", 1.0).unwrap_err();
+            assert!(
+                err.starts_with("DUCK_HOLD_S must be a number of 0 or more"),
+                "{bad:?}: {err}"
+            );
+        }
+        // whole numbers: a float, a negative or a word is refused
+        let level = |raw| {
+            checked_num(
+                "DUCK_LEVEL",
+                raw,
+                20u32,
+                |v| *v <= 99,
+                "a whole number from 0 to 99",
+            )
+        };
+        assert_eq!(level(None), Ok(20));
+        assert_eq!(level(Some("0")), Ok(0));
+        assert_eq!(level(Some("99")), Ok(99));
+        for bad in ["100", "-1", "20.5", "loud", ""] {
+            let err = level(Some(bad)).unwrap_err();
+            assert!(
+                err.starts_with("DUCK_LEVEL must be a whole number from 0 to 99"),
+                "{bad:?}: {err}"
+            );
+        }
+        let keep = |raw| {
+            checked_num(
+                "MISS_KEEP",
+                raw,
+                200usize,
+                |v| *v >= 1,
+                "a whole number of 1 or more",
+            )
+        };
+        assert_eq!(keep(Some("1")), Ok(1));
+        assert!(keep(Some("0"))
+            .unwrap_err()
+            .starts_with("MISS_KEEP must be"));
+    }
+
     /// A word of a scripted capture: said from `start` to `end` seconds.
     type Word = (&'static str, f64, f64);
 
@@ -3599,6 +3873,7 @@ mod early_tests {
         let extra = SpoolExtra {
             early: true,
             intent: Some(&intent),
+            ..SpoolExtra::default()
         };
         let body = spool_body(
             "volume 40",
@@ -3614,6 +3889,7 @@ mod early_tests {
         let extra = SpoolExtra {
             early: false,
             intent: Some(&intent),
+            ..SpoolExtra::default()
         };
         let body = spool_body("volume 40", "1.wav", Origin::Wake, true, 1000, 2500, &extra);
         assert!(body.contains(r#""bare":true,"heard_ms":1000"#), "{body}");
