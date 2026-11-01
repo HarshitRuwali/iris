@@ -115,7 +115,7 @@ class Settings:
     )
     llm_timeout: int = DEFAULT_LLM_TIMEOUT
     matrix_target: str = DEFAULT_MATRIX_TARGET
-    hermes_bin: str = "hermes"
+    matrix_send_bin: str = "iris-matrix-send"
     reminders_host: str = ""
     reminders_list: str = DEFAULT_REMINDERS_LIST
     reminders_cmd: str = DEFAULT_REMINDCTL
@@ -128,7 +128,7 @@ _ENV_KEYS = {
     "llm_model": "IRIS_MAIL_LLM_MODEL",
     "llm_api_key": "IRIS_MAIL_LLM_API_KEY",
     "matrix_target": "IRIS_MAIL_MATRIX_TARGET",
-    "hermes_bin": "IRIS_MAIL_HERMES_BIN",
+    "matrix_send_bin": "IRIS_MAIL_MATRIX_SEND",
     "reminders_host": "IRIS_MAIL_REMINDERS_HOST",
     "reminders_list": "IRIS_MAIL_REMINDERS_LIST",
     "reminders_cmd": "IRIS_MAIL_REMINDCTL",
@@ -144,7 +144,7 @@ _FILE_KEYS = {
     "llm_extra_body": ("llm", "extra_body"),
     "llm_timeout": ("llm", "timeout"),
     "matrix_target": ("matrix", "target"),
-    "hermes_bin": ("matrix", "hermes_bin"),
+    "matrix_send_bin": ("matrix", "send_bin"),
     "reminders_host": ("reminders", "ssh_host"),
     "reminders_list": ("reminders", "list"),
     "reminders_cmd": ("reminders", "command"),

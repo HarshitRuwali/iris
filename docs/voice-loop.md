@@ -3,8 +3,7 @@
 Iris at the desk: Harshit speaks, Iris answers out loud and in a Matrix room. It runs
 on the box as three systemd user services (the speech server, the listener and the relay)
 and uses Hermes as the brain. This is the working loop that was set up on 2026-10-13/14;
-the code here is its home in the repo. `irisd` (the planned long-term voice edge, see
-`services/irisd`) is still a stub and will replace these programs later.
+the code here is its home in the repo.
 
 ## Hybrid mode
 
@@ -190,6 +189,42 @@ A name wake never needs the spotter. A weak wake is the kind that a TV or a stra
 produce (5 of the 10 recorded sound-alike false wakes still woke with boosting on), so it is
 the one the spotter can confirm.
 
+### Missed wakes and the busy count
+
+Two things help judge a wake after the fact, one for the relay and one for wake-word work.
+
+`busy` says how noisy the room was. Every wake session's json carries `"wake": "name"` or
+`"weak"` (the strength in the table above) and `"busy": <n>`, the number of utterances without
+a wake phrase that ended in the `WAKE_BUSY_S` (15 s) before the capture of the wake began:
+ignored speech, lone media commands and empty transcripts. Nothing routed as a follow-up is
+counted (that is speech in a follow or answer window, and the next phrase of an open wake or
+follow session), nor are captures the VAD heard no speech in. A weak wake
+("it is", "yeah it is") in the middle of a call or the TV is likely a false one, which is what a
+high `busy` shows; a name wake does not depend on it. The first wake of a session sets `busy`,
+and a name wake in the session makes it `name` whatever came first. The keys are written whether
+or not `EARLY` is on, and not for `follow`, `armed` or `heard` sessions.
+
+The listener also counts the utterances with words in them, apart from the empty ones (they
+are not in the json). A weak wake with 2 or more of them in the `WAKE_BUSY_S` before it was
+most likely the TV or a call, and the relay drops such a session: the listener then keeps no
+missed captures for it and does not turn the music down (see [Ducking the
+music](#ducking-the-music)). The empty captures do not count toward this, because his own
+failed tries are empty captures: a weak wake after five of them still keeps its misses and
+ducks. A name wake, and a weak wake in a quiet room or after a single voice, do both.
+
+`MISS_DIR` keeps the audio of wakes that were missed. A missed wake ends as a capture that
+transcribed to nothing, shortly before the wake he repeats. With `MISS_DIR` set the listener
+holds up to 3 such captures in memory with the time they ended; a newer empty capture pushes the
+oldest out, and a wake empties the memory. When a wake follows (bare, or with a command) those
+that ended in the `MISS_WINDOW_S` (10 s) before the wake's capture began are written to
+`MISS_DIR` as `<unix ms>-miss.wav` (`MISS kept=<n>` in the journal) and the directory is pruned
+to the newest `MISS_KEEP` (200) `*-miss.wav` files. The writing and pruning run on a small
+writer thread, not in the audio loop, so the acknowledgement is not delayed. When no wake
+follows, nothing is written: the clips stay in memory until newer empties push them out (or a
+wake clears them) and are lost when the listener ends, so room audio is never stored otherwise.
+A weak wake over other talk (above) keeps none. The unit sets `MISS_DIR=%h/.local/share/iris/wake-misses`; the
+files are for studying what the recognizer made of the missed try.
+
 ### KWS_MODE and the rollout plan
 
 `KWS_MODE` says what the spotter does with a weak wake:
@@ -283,7 +318,7 @@ EMEET mic -> pw-record -> iris-listen -> voice-spool/<ms>.wav + <ms>.json
                               |             iris-voice-relay -> Hermes /v1/runs (one run per request)
                               |                      |
                               |  .arm/.follow/.barge +-> spoken reply (iris-tts -> pw-play, EMEET speaker)
-                              +<---------------------+-> Matrix room "Iris voice notes" (hermes send)
+                              +<---------------------+-> Matrix room "Iris voice notes" (iris-matrix-send)
 ```
 
 1. `pw-record` pipes s16le mono 16 kHz PCM into `iris-listen`.
@@ -439,7 +474,7 @@ EMEET mic -> pw-record -> iris-listen -> voice-spool/<ms>.wav + <ms>.json
    if she has said nothing of it yet and it arrives within 120 s of the request; a later
    one is only posted, and a "Yes or no?" at the end of it is not asked, since nobody
    would hear it. For every answered request the relay logs one line, `latency:
-   first_text=... first_audio=... synth=... run=... path=... listen=... fast=...`, and
+   first_text=... first_audio=... synth=... run=... path=... listen=... fast=... spec=...`, and
    `latency: local first_audio=... path=local listen=...` for a local command. The first four
    are seconds from the session reaching the relay to the first text, the first sound and the
    end of the run, and the time the first sentence took to synthesise (`-` for a stage that
@@ -447,15 +482,20 @@ EMEET mic -> pw-record -> iris-listen -> voice-spool/<ms>.wav + <ms>.json
    working: `path` is who answered (`local`, `fast` for the fast tier answering itself,
    `lookup` for a request it routed to the lookup model, `hermes` for every other run; the
    path is the route the fast tier chose, so a lookup retried on the default model stays
-   `lookup`);
+   `lookup`, but a lookup that adopted the held run (which runs on the default model, see
+   [Parallel Hermes](#parallel-hermes)) is `hermes`, so the `lookup` row of `iris-latency`
+   is the lookup model only);
    `listen` is the seconds from the end of his speech (the spool json's `heard_ms`) to the
    relay taking the file, which is the silence timer, the decode and the dispatch pause, and
    is left out for a json without `heard_ms`; `fast` is the seconds the fast tier took to
    decide (its route header or first words, or how long it held a request it then failed),
-   and is left out when it did not run for the request. A local line ends with ` early=yes`
+   and is left out when it did not run for the request; `spec` says what became of the
+   Hermes run held beside the fast tier (`adopted`, `stopped` or `restarted`, see
+   [Parallel Hermes](#parallel-hermes)) and is left out when there was none. A local line
+   ends with ` early=yes`
    when the session's json carried `"early": true` (the listener closed the capture early
    on a complete command, see [The spool directory](#the-spool-directory)); it is left out
-   otherwise, and `iris-latency` ignores it (it is a word, not a time). The lines carry no
+   otherwise, and `iris-latency` ignores it and `spec` (words, not times). The lines carry no
    transcript text.
    `iris-latency` reads them back as a P50 and P95 table per path
    ([Reading the latency lines](#reading-the-latency-lines)).
@@ -565,7 +605,12 @@ not, because it is an everyday word):
   Soloist's current volume is read from `soloist ctl now`; on the playerctl path the
   target is computed from the volume before the step, because a player can update MPRIS
   after the command returns. Mute sets the volume to 0 and unmute restores the volume
-  from before the mute (50 if none);
+  from before the mute (50 if none). While the listener has ducked Soloist's volume
+  (`.duck` exists, see [The spool directory](#the-spool-directory)) these Soloist commands
+  work from the volume it was ducked from: "louder" steps from that value, not from the
+  ducked level, an absolute level applies as asked, mute remembers that value for unmute,
+  and the relay deletes `.duck` once the command worked, so the listener does not restore
+  over his choice;
 - "play music", "play some songs from Spotify" and "play": played locally only when a
   track is loaded, on Soloist (`soloist ctl now` shows one) or on a `spotify*` player.
   When Soloist has a track loaded but another device is the active one, Soloist takes
@@ -726,7 +771,8 @@ The relay holds these guards whatever the model says. The listener removes the w
 phrase before it spools a session, so her name is almost never in the text of a `wake`
 session, and a drop could lose "we should book the flight" said to her. A drop is
 therefore honoured only for a `follow` session (the window after her reply, the one
-origin that reaches the tier without a wake phrase), and only when the session is not the
+origin that reaches the tier without a wake phrase) or for [a weak wake in a busy
+room](#a-weak-wake-in-a-busy-room), and only when the session is not the
 command after an acknowledged bare wake, the transcript holds none of her name variants as
 a whole word (iris, irish, eris, ires, iras, friday, fried day, frady, freddy, fridays) and
 it has at least four words (`MIN_DROP_WORDS`: "All right" or "Uh-huh" in the window is his
@@ -804,6 +850,90 @@ weather question is `=> hermes`, so Hermes answers it from the web as before.
 The relay talks to the queue with `http.client` and its own headers: urllib adds
 `Connection: close`, which the queue forwards to LM Studio, and that made every second
 request fail with 400 (measured 2026-10-17).
+
+### Parallel Hermes
+
+The fast tier takes 1.4 s at the median and 2.4 s at the 90th percentile to decide
+(journal, 2026-10), and a request it sent on to Hermes started its run only after that;
+Hermes's first text then came 6 to 11 s later. So a request the fast tier takes also
+starts a Hermes run at once, held, and the decision only chooses what happens to it.
+`IRIS_PARALLEL_HERMES=0` turns this off.
+
+The held run has a Hermes session of its own and his raw transcript, exactly the body a
+normal run for the request gets. While it is held the relay reads its event stream into a
+buffer and does nothing with it: no speech, no clip, no Matrix post, no history entry, no
+approval prompt or yes/no question and no follow window. Then:
+
+| The fast tier | The held run | Latency `spec` |
+|---|---|---|
+| answers (its reply is spoken) | stopped | `stopped` |
+| routes to `=> drop` (a wake session's drop is refused, so this is a safeguard) | stopped | none (nothing is answered) |
+| repairs the request into a local command that runs | stopped | `stopped` on the local line |
+| repairs the request into a local command that the handler declines | stopped, and a normal run starts with the repair | `restarted` |
+| routes to Hermes with no repair, a repair that only leaves words out, or to a lookup (the line says `path=hermes`) | adopted | `adopted` |
+| fails, is too slow or answers nothing | adopted | `adopted` |
+| routes to Hermes with a repair that changes words | stopped, and a normal run starts with the repair | `restarted` |
+
+A held run whose start failed (`held run not started`) never existed: the request goes the
+normal way and the `latency:` line has no `spec`, whatever the fast tier decides. A start
+that is still in flight when the request stops waiting for it (`HELD_START_S`) is given up
+the same way, and stops itself when it lands, so Hermes never runs the request twice. A bug
+in the fast tier (any error that is not a broken connection) counts as the tier failing:
+it trips the breaker like one, logs only the exception name (`fast: off for ... s:
+<exception name>`, or `fast: crashed: <exception name>` when the failure handling itself
+broke), the request is Hermes's and the held run is adopted. Every exit path of the fast
+tier's thread settles the held run, so none is left holding a slot.
+
+Stopping is `POST /v1/runs/<id>/stop`; a failure is logged as `held run <id> stop failed:
+<exception name>` and never raised. The buffer is thrown away and no watcher ever reads the
+run, so its completion is never posted, spoken or recorded. Adopting hands the buffer to
+the run's watcher, which replays it from the first event: the text so far is spoken once
+and in order, a tool start, an approval request or the end applies as it would have, and
+from then on the run is any run started after the decision (speech, posting, history,
+approvals, the `latency:` line). A run that ended before the decision keeps its result in
+the buffer, and adopting applies it. The `latency:` line's `first_text` is when the text
+arrived, not when it was replayed. A lookup that adopts the held run runs on Hermes's
+default model (the held run was started before the route was known), not on
+`IRIS_LOOKUP_MODEL`, so its `latency:` line says `path=hermes`.
+
+A held run is started only when all of this holds: the request is a fresh `wake` request
+(not a follow-up, an answer to her question or a test session) that the fast tier takes;
+it is not [a weak wake in a busy room](#a-weak-wake-in-a-busy-room); `IRIS_WARM_SESSION`
+is not `1` and `IRIS_MEMORY_URL` is empty (those paths keep working as they are); and a
+slot of the 4 parallel runs is free. A held run holds a slot, so a request that arrives
+while it is held queues if the others are busy, and starts when the held run is settled.
+A held run whose start fails is logged as `held run not started: <exception name>`, and
+the request goes the normal way.
+
+Known risk: Hermes may start a tool (a command, a message, a change) in the time between
+the held run's start and its being stopped. That is why only an explicit wake phrase gets
+one, never a follow-up window or background audio, and the cost of a held run that is
+stopped is its tokens and whatever its first tool calls did.
+
+### A weak wake in a busy room
+
+The listener marks a wake session with `"wake": "weak"` when the wake was a sound-alike
+or an "it is" rather than the word Iris, and with `"busy": N`, the number of utterances
+without a wake phrase whose capture ended in the 15 s before the wake. A weak wake with
+`busy` at least `IRIS_BUSY_WAKE_MIN` (default 2) is probably other people talking: in the
+case that led to this, a phone call produced a weak wake with ten ignored utterances
+before it, the fast tier routed "Yeah, well then I gave to give me the instructions to
+May." to Hermes (repaired), and she answered a stranger. For such a session:
+
+- A local intent still runs ("set a timer for five minutes" works).
+- Anything else goes to the fast tier with a bracketed note before his words: the wake was
+  weak and people were talking, so reply `=> drop` unless the text is clearly a request to
+  Iris. The drop stands (`fast: dropped`): for this session the "wake session" refusal of
+  the guards above does not apply, while "bare wake", "name heard" and "short" still do.
+  With `IRIS_ROUTE=0` the note still goes in, but the model has no drop to give.
+- No Hermes run is held beside the fast tier.
+- When the fast tier gives no route (it is off, down, too slow or answers `ESCALATE`), the
+  request goes to Hermes as before, with a note in its input saying the same and that
+  Hermes should reply `[IGNORE]` unless the words are clearly a request to Iris. A request
+  the model routed to Hermes goes without the note.
+
+A weak wake with fewer than `IRIS_BUSY_WAKE_MIN` utterances before it, and a name wake in
+a busy room, are handled as before.
 
 ## The warm desk session
 
@@ -970,13 +1100,14 @@ room and thread to a `bg_task.py start` that a Matrix session runs through the `
 and has no `--deliver`. A start named inside an echo, a heredoc body or quotes, a command with
 two mentions, `start-all` and every voice or other session are left as written, and a fault in
 the hook never stops the command. The worker then announces by voice as before and also sends
-the same sentence and the helper's fuller answer (capped) with `hermes send -q -t TARGET`; a
+the same sentence and the helper's fuller answer (capped) with `iris-matrix-send -q -t TARGET`
+(see [Matrix sends](#matrix-sends)); a
 failed send is written to the job's `<id>.stderr` and never keeps the announcement from being
 made. `--deliver` accepts only `matrix:` targets and is kept in the job's record as `deliver`.
 The send is made once per job (the record's `delivered` flag). A worker that died never
 sends: whichever process finds the job dead starts `bg_task.py deliver JOB_ID` detached and
 does not wait for it (`bg_task.py start` and `list` through the skill, the relay when it
-reaps the record), so a hung `hermes send` never holds a voice turn.
+reaps the record), so a hung Matrix send never holds a voice turn.
 
 The shape of the reply is checked, not trusted: `services/iris-voice-relay/handoff_check.py`
 takes one reply per line, or a JSON list of `{request, reply, started_helper}`, and fails any
@@ -1027,6 +1158,54 @@ record it cannot rewrite stays `running` and is not announced. The check runs wh
 request starts, so a worker that dies while nobody is talking is announced at the next
 request.
 
+## Matrix sends
+
+Everything on this box that posts to Matrix (the relay's voice notes room, `bg_task.py
+--deliver`, the `iris-mail` digest, the fleet auto-update report) goes through
+`iris-matrix-send`, never `hermes send`.
+
+Why: the running gateway (`hermes gateway run`) holds one Matrix end-to-end encrypted device
+(`device_id` HERMES, store `~/.hermes/platforms/matrix/store/crypto.db`). `hermes send` is a
+separate process that builds its own Matrix adapter on the same store and device. It advances
+olm ratchets the gateway also holds in memory, and parallel sends race each other, so the phone
+shows "Waiting for this message" and the text never decrypts. Hermes documents the same in
+`_send_matrix_via_adapter` (`tools/send_message_senders.py`): one-shot sends are meant for cron
+only.
+
+How: the `matrix-outbox` Hermes plugin (`hermes/plugins/matrix-outbox/`) runs in the gateway
+process only (`sys.argv` holds `gateway run`) and serves a Unix socket,
+`$HERMES_MATRIX_OUTBOX`, else `$XDG_RUNTIME_DIR/hermes-matrix-outbox.sock`, else
+`/run/user/<uid>/hermes-matrix-outbox.sock` (mode 0600). `iris-matrix-send [-q] [-t TARGET]
+[--] [MESSAGE]` (message from stdin when absent; `--socket PATH`, `--timeout SECONDS`) writes
+one JSON line `{"target", "message"}`. The plugin runs the send on the gateway's event loop
+with the gateway's own connected Matrix adapter, one send at a time: the text first, then each
+`MEDIA:<path>` line as an upload (audio as a voice message), through Hermes's media path
+filter. `matrix` is the home room, `matrix:<room>:$<event>` a thread. A target other than
+`matrix` or `matrix:<room>[:<thread>]`, an empty message and a request over 256 KiB are
+refused, and so is every request while the Matrix adapter is not connected (a restart or a
+reconnect): Hermes's `send_message` tool would fall back to a one-shot connect then, and from
+a thread other than the gateway loop it cannot use the live adapter at all, so the plugin does
+not call it. Exit status: 0 sent, 1 refused or failed, 2 usage, 3 no socket (gateway down or
+plugin not loaded). The client never falls back to `hermes send`.
+
+Setup: `deploy/voice/install.sh` copies the plugin and the client. It cannot enable the
+plugin, because that is a Hermes config edit: run `hermes plugins enable matrix-outbox` once,
+then restart `hermes-gateway`. The server waits for the gateway runner to exist; an unload
+(a plugin reload) closes its socket, a dead socket left by a stopped gateway is replaced, and
+a socket another live server answers on is never taken over.
+
+Limits: a target is a room id (`!id:server` or a v12 `!id`), not a room name or `#alias`. A
+send waits at most 20 s behind another one and 60 s for itself, so every caller's timeout
+(90 s in `iris-mail`, 120 s elsewhere) is longer: a failure the caller reports was not sent
+later. Text is copied into the room's (or thread's) gateway session, as `send_message`
+does, so a reply in that thread sees what was posted.
+
+`hermes-autoupdate` uses the client on a host where the socket exists, and `hermes send -t
+matrix` on a host without the plugin (with the risk it always had there while that gateway
+runs Matrix). When the client finds nothing answering on the socket (exit 3: the gateway is
+down or the plugin did not start), the report goes out with `hermes send` instead, because
+that report matters most then and a dead gateway holds no device to race.
+
 ## The spool directory
 
 `SPOOL_DIR` (production: `~/.local/share/iris/voice-spool`) is the protocol between the
@@ -1035,11 +1214,13 @@ two programs.
 | File | Written by | Meaning |
 |---|---|---|
 | `<ms>.wav` | listener | The session's audio. Written first. |
-| `<ms>.json` | listener | `{"text": ..., "audio": "<ms>.wav", "origin": "wake", "heard_ms": ..., "spooled_ms": ...}`. `heard_ms` and `spooled_ms` are integer unix milliseconds: when his speech ended (the moment the capture closed, minus the silence that closed it, `END_SILENCE_S` or, for an early close, the `EARLY_CONFIRM_S` silence; a capture cut at `MAX_UTTERANCE_S` ended while he was talking, so its close time is used) and when the json was written; `"early": true` and `"intent": {"name": ..., "args": {...}}` may follow them, see [Early close](#early-close) (neither is written with `EARLY=0` or by an older listener); a reader takes a missing key as unknown, and the relay logs `listen=` from `heard_ms`. The relay runs `intent`, after its own checks, instead of matching the text (see [The local fast path](#the-local-fast-path)) and adds `early=yes` to the local latency line. `origin` says how the session came to be, see the list below. `"bare": true` follows `origin` only when a bare name wake ("Iris" alone, `WAKE ... (waiting for command)`, not a sound-alike such as "It is.") opened the session, its acknowledgement clip actually played (it is skipped while she is speaking or without `ACK_WAV`) and the command came after it; the key is absent for a sound-alike wake, a wake without an ack, a wake phrase that carried its command and for `follow`, `armed` and `heard` sessions, and a missing key means false. The relay uses it to say it did not catch the command when nothing answers. Written via `.<ms>.json.tmp` and a rename, so the relay never sees a half-written session; the name is bumped by a millisecond if a session of the same millisecond exists. A person testing the relay may add `"test": true`: that run is silent, uses its own session and is never posted, and such a file may leave `origin` out (that counts as `wake`). |
+| `<ms>.json` | listener | `{"text": ..., "audio": "<ms>.wav", "origin": "wake", "heard_ms": ..., "spooled_ms": ...}`. `heard_ms` and `spooled_ms` are integer unix milliseconds: when his speech ended (the moment the capture closed, minus the silence that closed it, `END_SILENCE_S` or, for an early close, the `EARLY_CONFIRM_S` silence; a capture cut at `MAX_UTTERANCE_S` ended while he was talking, so its close time is used) and when the json was written; `"early": true` and `"intent": {"name": ..., "args": {...}}` may follow them, see [Early close](#early-close) (neither is written with `EARLY=0` or by an older listener); a `wake` session also carries `"wake": "name"` or `"weak"` and `"busy": <n>` right after `bare`, with `EARLY` on or off, see [Missed wakes](#missed-wakes-and-the-busy-count) (never for `follow`, `armed` or `heard`); the relay reads a missing `wake` as a name wake and a missing `busy` as 0, so an older listener's json works, and uses the two for [a weak wake heard over other talk](#a-weak-wake-in-a-busy-room); a reader takes a missing key as unknown, and the relay logs `listen=` from `heard_ms`. The relay runs `intent`, after its own checks, instead of matching the text (see [The local fast path](#the-local-fast-path)) and adds `early=yes` to the local latency line. `origin` says how the session came to be, see the list below. `"bare": true` follows `origin` only when a bare name wake ("Iris" alone, `WAKE ... (waiting for command)`, not a sound-alike such as "It is.") opened the session, its acknowledgement clip actually played (it is skipped while she is speaking or without `ACK_WAV`) and the command came after it; the key is absent for a sound-alike wake, a wake without an ack, a wake phrase that carried its command and for `follow`, `armed` and `heard` sessions, and a missing key means false. The relay uses it to say it did not catch the command when nothing answers. Written via `.<ms>.json.tmp` and a rename, so the relay never sees a half-written session; the name is bumped by a millisecond if a session of the same millisecond exists. A person testing the relay may add `"test": true`: that run is silent, uses its own session and is never posted, and such a file may leave `origin` out (that counts as `wake`). |
 | `<ms>.json` with `announce` | any program (the background skill) | `{"announce": "<text>"}`, optionally with `"test": true`. Not a session: the relay says the text at once, like a due timer (ahead of replies that are held back, never over another reply), posts it as `Iris: <text>`, and deletes the file. Said to the end, it opens his follow window (`.follow`) like a reply, so he can answer it without the wake word. It never reaches Hermes, joins no history and is not kept in `voice-notes/`. The text must be a non-empty string of at most 300 characters; anything else is dropped (`announce dropped (<reason>)` in the journal, never the text). With `"test": true` it only logs `test: announce`. Write it through a temporary file and a rename, as the listener does. |
 | `.arm` | relay | "A yes/no question was just put to him: take the next utterance without the wake word." The listener deletes it and opens the answer window (`ARM_S`); if his own wake or follow window is open it only lengthens that window. Polled twice a second. |
 | `.follow` | relay | "A reply, a due timer or an announcement was just spoken to the end: take his follow-up without the wake word." The listener deletes it and opens his follow window (`FOLLOW_S`), or lengthens the one that is open; it never opens an answer window, and an answer window that is open stays as it is. Polled twice a second, also while he is talking (an utterance he began as she finished is covered). |
 | `.speaking` | relay | Exists while Iris talks. The listener then watches for barge-in. |
+| `.pending` | relay | Exists while any wake or follow request is in flight: from the relay taking the session until its spoken reply has ended, or the request was dropped, declined, ignored, answered locally or its run failed. Reference counted over overlapping requests; a test session never touches it; a reply he cuts off ("stop") releases its claim at once, however long the Hermes run goes on; a "yes" to a question of Iris's own claims the confirm run's token at once and the run keeps it, so the 2 s veto window has no gap; a request older than 120 s no longer counts; removed when the relay starts. The listener restores the music it ducked only when `.pending` and `.speaking` are both absent (the gaps between the pieces of one reply have no `.speaking`), and also at its own 90 s cap. See [Ducking the music](#ducking-the-music). |
+| `.duck` | listener | The volume, as an integer percent, Soloist was at before the listener ducked it on a wake while music plays. Written (through `.duck.tmp` and a rename) before the volume is lowered; the listener restores it and deletes the file when the conversation is over, see [Ducking the music](#ducking-the-music). While the file exists a Soloist volume command from him takes over: "louder" and "quieter" step from this value, not the ducked level, "set the volume to N" applies as asked, "mute" remembers this value for "unmute", and after the command worked the relay deletes the file so the listener does not restore over his choice. A file that is unreadable or not a whole number from 0 to 100 is ignored and deleted. Another player (playerctl) leaves it alone, and so does a command that failed. |
 | `.barge` | listener | Her name (Iris), a "Friday" wake at the start of the utterance or a stop word was heard while `.speaking` existed. The relay stops talking and deletes it. |
 | `.mic-silent` | listener | The microphone delivered digital silence for `MIC_SILENT_S` seconds. One line: `unmuted` when `MIC_UNMUTE_CMD` ran and exited 0 (the mute is lifted), `silent` otherwise (no command set, or it failed). Written via `.mic-silent.tmp` and a rename; the relay reads and deletes it. |
 
@@ -1070,7 +1251,7 @@ keep working.
 
 The relay moves each session (`.wav` and `.json`) to `voice-notes/` as it takes it, and
 deletes both again for a session it drops (see [What is kept, and where](#what-is-kept-and-where)).
-It clears stale `.speaking` and `.barge` files at start (a power cut can leave them).
+It clears stale `.speaking`, `.barge` and `.pending` files at start (a power cut can leave them).
 
 ## Configuration
 
@@ -1089,6 +1270,9 @@ settings are environment variables; the production values are in
 | `WAKE_DEBUG` | unset | Debug only: also print the transcript of utterances without a wake phrase, which puts whatever the TV said into the journal. Leave it unset. |
 | `EMPTY_DIR` | unset | Debug only: keep utterances that transcribed to nothing here (audio of whatever the mic heard). Leave it unset. |
 | `SAVE_DIR` | unset | Keep audio and transcript of every utterance that woke Iris and of the follow-ups in his own wake or follow conversation (the command after a bare wake, the rest of a long request; see "What is kept"). Speech heard only in the answer window, a lone `heard` command and everything dropped are never saved. |
+| `MISS_DIR` | unset (the unit sets `%h/.local/share/iris/wake-misses`) | Keep the audio of missed wake tries here, see [Missed wakes](#missed-wakes-and-the-busy-count). Unset: off. |
+| `MISS_KEEP` | `200` | Most `*-miss.wav` files left in `MISS_DIR`; the oldest go first. Other files in the directory are never touched. A whole number of 1 or more; anything else stops the listener at start. |
+| `MISS_WINDOW_S` | `10.0` | How many seconds before the start of a wake's capture an empty capture must have ended to be kept as a missed try at that wake. A number above 0; anything else stops the listener at start. |
 | `SPOOL_DIR` | unset | The spool directory. Without it no sessions are written. |
 | `ACK_WAV` | unset | A clip, or a directory of clips, played after a bare wake phrase. Needs `ACK_SINK`. |
 | `ACK_SINK` | unset | PipeWire sink for the acknowledgement clip. |
@@ -1099,6 +1283,7 @@ settings are environment variables; the production values are in
 | `SESSION_MAX_S` | `30.0` | Most seconds of audio a wake or follow session may hold and still take more speech without a wake phrase after its window has ended, so the end of a long request is not cut off while the session waits for `DISPATCH_S`. A session that holds this much stops joining (further speech is routed as if no session were open) and is written out as usual; a session opened only by the answer window never joins this way. `0` turns it off. |
 | `HEARD_MAX_WORDS` | `6` | Most words in a lone media command that needs no wake word (origin `heard`). |
 | `HEARD_MAX_S` | `4.0` | Longest audio, in seconds, of such a media command. |
+| `WAKE_BUSY_S` | `15.0` | The `busy` count of a wake session covers the utterances that ended this many seconds or less before the start of the wake's capture, see [Missed wakes](#missed-wakes-and-the-busy-count). A number above 0; anything else stops the listener at start. |
 | `VAD_MODEL` | unset | Path to `silero_vad.onnx`. When set, the VAD decides whether he is still speaking; otherwise a level 8 dB above the noise floor does. The listener exits at start if the file cannot be loaded. |
 | `END_SILENCE_S` | `0.6` with `VAD_MODEL`, else `0.8` | Seconds without speech that end an utterance. |
 | `MAX_UTTERANCE_S` | `20.0` | Longest single utterance. |
@@ -1106,6 +1291,11 @@ settings are environment variables; the production values are in
 | `EARLY_POLL_S` | `0.3` | Seconds of audio between two partial decodes of an open capture. The decode is shared with barge-in. |
 | `EARLY_CONFIRM_S` | `0.4` | Seconds without speech (at least one 100 ms chunk) that confirm a finished command is complete. A pause inside a request shorter than this does not cut it; see [Early close](#early-close). |
 | `EARLY_MAX_S` | `8.0` | A capture this long or longer is no longer decoded for the early close. |
+| `DUCK` | `1` | Turn the music down on a wake, see [Ducking the music](#ducking-the-music). `0`, `off`, `false` or `no` turn it off, `1`, `on`, `true` or `yes` leave it on; any other value stops the listener at start. Needs `SPOOL_DIR`: the record of a duck, `.duck`, lives there. With `DUCK` off and `SPOOL_DIR` set a `.duck` left by the previous run is still put back at start. |
+| `DUCK_LEVEL` | `20` | The volume, in percent, the music is turned down to: a whole number from 0 to 99; anything else stops the listener at start. |
+| `DUCK_HOLD_S` | `1.0` | Seconds of calm, in a row, after which the volume is given back. A number of 0 or more; anything else stops the listener at start. |
+| `DUCK_MAX_S` | `90.0` | A duck older than this many seconds is given back whatever is going on. A number above 0; anything else stops the listener at start. |
+| `SOLOIST_BIN` | `~/.local/bin/soloist` | The Soloist binary the listener calls as `soloist ctl ...`; the relay reads the same variable. |
 | `MIC_SILENT_S` | `10.0` (the unit sets `10`) | Seconds of digital silence (every sample exactly zero, which is what a muted or dead microphone delivers) after which the listener logs `MIC SILENT`, runs `MIC_UNMUTE_CMD` and writes `.mic-silent` in `SPOOL_DIR`. `0` turns the watchdog off. |
 | `MIC_UNMUTE_CMD` | unset (the unit leaves it unset) | Opt-in: a command run with `sh -c` (no stdin, output discarded, killed after 5 s) when the microphone goes silent, to unmute it, for example `wpctl set-mute @DEFAULT_AUDIO_SOURCE@ 0` (the EMEET's touch mute button mutes the default source). Off by default because a mute may be deliberate: he mutes the EMEET with its button during calls, so the listener only detects and reports and nothing unmutes it unasked. `.mic-silent` says `unmuted` if the command exited 0, else `silent`. The relay only posts a notice about it to the room and never speaks it. |
 | `KWS_THRESHOLD` | `0.25` | Keyword spotter threshold (sherpa-onnx default) for a keywords line without its own `#threshold`. The shipped file sets one on every line. |
@@ -1148,6 +1338,9 @@ lines up with the `SHADOW` and `WAKE` lines:
 | `MIC SILENT` | `MIC SILENT (digital silence for <secs>s)`: the input was all zeros for `MIC_SILENT_S` seconds, so the microphone is muted or dead. Once per episode. |
 | `MIC UNMUTE` | Right after `MIC SILENT`, when `MIC_UNMUTE_CMD` is set: `MIC UNMUTE ran` (exit 0), or `MIC UNMUTE failed (exit <code>)`, `(could not start: <error>)`, `(timed out after 5s)` or `(killed by a signal)`. |
 | `MIC OK` | `MIC OK after <secs>s`: sound again after a `MIC SILENT`. Once per episode. |
+| `DUCK` | `DUCK from=<n> to=<level>`: the music was turned down from `n` percent. `DUCK failed (<reason>)`: a `soloist` call failed or timed out (2 s); logged once, then quiet until a call succeeds again. |
+| `UNDUCK` | `UNDUCK to=<n>`: the volume was given back. `UNDUCK skipped (volume changed)`: someone had changed it since, so it was left alone. `UNDUCK failed (<reason>)`: the player could not be reached; the record is kept and the restore tried again (logged once). `UNDUCK gave up (<reason>), .duck kept`: 6 failed tries. |
+| `MISS` | `MISS kept=<n>`: a wake followed `n` empty captures and they were written to `MISS_DIR`. Only logged when `n` is above 0. |
 | `EOF` | stdin closed. |
 
 ### iris-voice-relay
@@ -1157,7 +1350,7 @@ lines up with the `SHADOW` and `WAKE` lines:
 | `IRIS_DATA_DIR` | `~/.local/share/iris` | State directory: `voice-spool/`, `voice-notes/`, `ack/`, `working/`, `progress/`, `voice-notes-room`. Overriding it also means changing `SPOOL_DIR`, `SAVE_DIR`, `ACK_WAV`, `HOTWORDS_FILE`, `BPE_VOCAB` and the keywords path in `iris-listen.service` to match, or listener and relay no longer share a spool. |
 | `HERMES_API` | `http://127.0.0.1:8642` | Hermes API server base URL. |
 | `HERMES_ENV_FILE` | `~/.hermes/.env` | File holding `API_SERVER_KEY`. |
-| `HERMES_BIN` | `~/.local/bin/hermes` | The `hermes` CLI, used for `hermes send` to the room. |
+| `IRIS_MATRIX_SEND` | `~/.local/bin/iris-matrix-send` | The client that posts to the room through the gateway's live session (see [Matrix sends](#matrix-sends)). |
 | `IRIS_TTS_BIN` | `~/.local/bin/iris-tts` if it exists, else `~/Developer/feasibility/target/release/iris-spike-tts` (same command line) | Kokoro text-to-speech binary. The relay spawns it, once per piece of speech, only when the resident server on `IRIS_TTS_SOCKET` cannot be used. |
 | `IRIS_TTS_SOCKET` | `$XDG_RUNTIME_DIR/iris-tts.sock` (`/run/user/<uid>/iris-tts.sock` when that is unset) | Unix socket of the resident `iris-tts` server (see [iris-tts](#iris-tts)). The relay asks it first for every piece of speech. If the socket file is missing, the server fails, refuses the request or does not answer in time, the relay spawns `IRIS_TTS_BIN` for that piece instead. |
 | `IRIS_TTS_MODEL` | `~/Developer/feasibility/models/kokoro-multi-lang-v1_0` | Kokoro model directory handed to the spawned `IRIS_TTS_BIN`. The resident server takes its own from `iris-tts.service`. |
@@ -1175,6 +1368,8 @@ lines up with the `SHADOW` and `WAKE` lines:
 | `IRIS_MEMORY_URL` | empty (off) | The open-memory service the relay searches for each request, e.g. `http://100.114.215.78:8080` (see [Memory](#memory)). Empty: no search. |
 | `IRIS_MEMORY_MIN_SCORE` | `0.75` | The score a memory hit needs to go into a request (the service's cosine score). A value that is no number gets the default. Not measured: look at real hits before turning the search on. |
 | `IRIS_MEMORY_AGENTS` | `hermes` | The agent ids a search is scoped to, comma separated. Empty gets the default. |
+| `IRIS_PARALLEL_HERMES` | unset (on) | `0` turns off the Hermes run held beside the fast tier (see [Parallel Hermes](#parallel-hermes)): the run then starts only after the fast tier decides, as before. Any other value: on. Read on every request. |
+| `IRIS_BUSY_WAKE_MIN` | `2` | Utterances without a wake phrase, ended in the 15 s before a weak wake, that make it [a weak wake in a busy room](#a-weak-wake-in-a-busy-room). A value that is no positive number gets the default. |
 | `IRIS_FAST` | unset | `0` turns [the fast tier](#the-fast-tier) off: every request the local commands do not take goes straight to Hermes. |
 | `IRIS_FAST_URL` | `http://100.88.214.113:8099/v1/chat/completions` | The fast tier's model endpoint (OpenAI chat completions, streamed): the AI box through the model queue. |
 | `IRIS_FAST_MODEL` | `qwen3.8-27b` | The fast tier's model. |
@@ -1297,6 +1492,10 @@ names a Kokoro model directory, and says so when it skips.
   `python3 -I services/iris-voice-relay/tests/test_spotify_search.py` covers how the track
   search picks a result (an exact title over Spotify's first hit, artists, errors; made-up
   results, no network).
+  `python3 -I services/iris-voice-relay/tests/test_parallel.py` covers the held Hermes run
+  (adopted, stopped or restarted by the fast tier's decision, with a fake Hermes) and the
+  weak wake in a busy room, and `python3 -I services/iris-voice-relay/tests/test_duck_pending.py`
+  the `.duck` volume commands and the `.pending` claim.
   `python3 -I services/iris-voice-relay/tests/test_announce.py` covers what other programs
   hand the relay through the spool (announcements, the mic notice, the listener's `bare` and `heard_ms` keys)
   and `python3 -I services/iris-voice-relay/tests/test_background.py` the background-job note
@@ -1306,7 +1505,8 @@ names a Kokoro model directory, and says so when it skips.
   `iris-tts`, `soloist` and `playerctl` commands first on PATH and in the relay's settings,
   sets `IRIS_DATA_DIR` to a fresh temporary directory, `HERMES_API` to `http://127.0.0.1:9/`
   (nothing listens there) and `HERMES_ENV_FILE` to a file that does not exist, all before the
-  relay loads, so a test that forgets a fake can never play through the desk speaker, post to
+  relay loads (it also pins `IRIS_PARALLEL_HERMES=0`, so a held Hermes run does not put a call in
+  front of every test that counts them; `test_parallel.py` turns it on), so a test that forgets a fake can never play through the desk speaker, post to
   the room, call Hermes with the real key, drive the music player or touch the live state
   directory (real "on it" clips played at the desk during test runs on 2026-10-19 before
   the guard existed).
@@ -1346,6 +1546,9 @@ The relay talks to Hermes, so Hermes needs:
 - the `t3code` MCP server (`mcp_servers.t3code`, OAuth) when coding work asked for by
   voice should start a T3 Code thread; the sign-in, its renewal and the `t3-code` skill are
   in `docs/hermes-t3code.md`;
+- the `matrix-outbox` plugin enabled (`hermes plugins enable matrix-outbox`, then restart
+  `hermes-gateway`), so every Matrix post goes through the gateway's live session, see
+  [Matrix sends](#matrix-sends);
 - the voice notes room id in both `MATRIX_ALLOWED_ROOMS` and
   `MATRIX_FREE_RESPONSE_ROOMS` in `~/.hermes/.env` (comma separated), then restart
   `hermes-gateway`.
@@ -1364,7 +1567,7 @@ On the box, from a checkout of this repo (needs a Rust toolchain on the box):
    `~/.hermes/docs/voice-loop.md` (Iris's runbook, written to a temporary file and moved
    into place, so a reader never sees half of it), runs `sync` (a power cut once
    truncated a freshly copied file) and `systemctl --user daemon-reload`. The
-   data directory and `voice-samples/` are created private (mode 0700), because they hold
+   data directory, `voice-samples/` and `wake-misses/` are created private (mode 0700), because they hold
    recordings. It never enables a unit, and starts or restarts nothing unless you pass
    `--restart`.
 2. The speech models: `~/Developer/feasibility/models` holds Parakeet
@@ -1479,6 +1682,55 @@ then one to `spotify_playback` with `action` `play`, the first track's URI and t
 it to look the id of the device named Iris up with `spotify_devices` first. It never just
 resumes.
 
+### Ducking the music
+
+When she is woken while Soloist plays, the listener turns the music down so the next words are
+heard over less of it, and gives it back once the exchange is over. It happens in the listener
+(`DUCK`, on by default; it needs `SPOOL_DIR`) and never in the audio loop: a worker thread runs
+`soloist ctl now --json` and `soloist ctl volume`, each killed after 2 s, and a failure is
+logged once (`DUCK failed (...)`) and never stops the listener.
+
+- **When.** On a bare wake (`WAKE ... (waiting for command)`), and when a `wake` or `follow`
+  session is spooled whose text the relay's matcher would not run locally (it goes to the
+  models, so ducking holds while she thinks and replies). The listener asks the matcher
+  (`relay_intent`) itself whatever `EARLY` is, so this does not depend on the `intent` key,
+  which `EARLY=0` leaves out. A session the matcher would run (a local command such as the time
+  or the volume) is not ducked. Neither is a weak wake over other talk (2 or more utterances
+  with words in the `WAKE_BUSY_S` before it, see [Missed
+  wakes](#missed-wakes-and-the-busy-count)): the TV or a call.
+- **How.** If Soloist is playing at more than `DUCK_LEVEL` percent and this listener has not
+  ducked it already, the listener writes the volume it has to `SPOOL_DIR/.duck`, checks that
+  the file is still there, then runs `soloist ctl volume <DUCK_LEVEL>` and logs
+  `DUCK from=<n> to=<level>`. If the call fails (a timeout can come after the daemon applied
+  it) the real volume is read: at `DUCK_LEVEL` the duck stands and the record is kept, anywhere
+  else the record is deleted and `DUCK failed (<reason>)` is logged.
+- **Giving it back.** Twice a second the listener checks that no wake or follow session is
+  open, no follow or answer window is open (or covers the start of the open capture), and the
+  relay has neither `.speaking` (she talks) nor `.pending` (a request is in flight). A capture
+  with no wake phrase outside any window (lyrics, the TV) does not count, or the hold would
+  hardly ever start while music plays. After `DUCK_HOLD_S` of that in a row, or after
+  `DUCK_MAX_S` whatever is going on, it reads the original from `.duck`, reads the volume again
+  and runs `soloist ctl volume <original>`, but only if the volume still is `DUCK_LEVEL`
+  (within one point, which covers the player rounding it) and `.duck` still exists: if someone
+  changed it meanwhile it is left alone (`UNDUCK skipped (volume changed)`). Then `.duck` is
+  deleted, and not before: if the player cannot be reached (`ctl now --json` times out) the
+  duck and the record stay, `UNDUCK failed (<reason>)` is logged once and the restore is tried
+  again after 1, 2, 4, 8 and 16 s. After 6 failed tries `UNDUCK gave up (<reason>), .duck kept`
+  is logged and the duck is let go with the record on disk; the next wake that finds the music
+  still at `DUCK_LEVEL` takes it over, and a restart puts it back.
+- **The relay's own volume commands.** When the relay applies a volume command ("volume to 40")
+  it deletes `.duck`; the listener sees the file gone and forgets the duck without touching the
+  volume. A command that lands between the listener writing `.duck` and setting the volume is
+  caught by the second look at the file; what is left is the moment from that look to the
+  player taking the volume (up to 2 s, normally milliseconds) and the relay's gap between
+  applying a command and deleting the file, in which his volume can still be overwritten.
+- **Restarts and the end.** A `.duck` left over from an earlier run (the listener restarted
+  mid-duck) is handled at start as above, with `DUCK` on or off: the volume goes back if it
+  still is `DUCK_LEVEL`, and the file is deleted (a failed try is retried like any restore). When
+  the input ends (`EOF`, exit 0) the listener gives the volume back before it exits, waiting at
+  most 2 s. A crash, a kill or the stop of the unit (SIGTERM) does not: the unit is
+  `Restart=on-failure`, and the next start does it from `.duck`.
+
 ## What is kept, and where
 
 Under `~/.local/share/iris/`:
@@ -1489,10 +1741,11 @@ Under `~/.local/share/iris/`:
 | `voice-notes/` | every session the relay handled: `<ms>.wav` and `<ms>.json` (with the transcript) | The recording posted to the room. No retention timer yet: nothing prunes it. A session the relay drops is deleted (both files), and the recording of an `[IGNORE]` run is deleted but its json stays (unless the request followed an acknowledged bare wake: it is posted, so both files stay). An unreadable spool file is kept as `<name>.json.bad`. |
 | `voice-spool/` | sessions waiting for the relay, and the control files | Transient. |
 | `ack/`, `working/`, `progress/` | the generated clips | Regenerate with `make-clips.sh`; the texts are in `services/iris-voice-relay/phrases/`. |
+| `wake-misses/` | `<ms>-miss.wav`: the empty captures (they transcribed to nothing) that came up to `MISS_WINDOW_S` before a wake, written only when a wake follows (`MISS_DIR`, [Missed wakes](#missed-wakes-and-the-busy-count)). At most `MISS_KEEP` files, the oldest pruned. No transcript, no index. | To study what the recognizer made of a wake that was missed, and to train on it. |
 | `wake-sessions/` | guided recording sessions from `record-wake-session.py`: `session.wav`, `clips/`, `labels.csv` | Wake-word training and a held-out test on his voice. Mode 0700; never copied into a repo or the vault. |
 | `voice-notes-room` | the room id | Read by the relay. |
 
-Privacy: speech is transcribed on the box. On the box, audio is kept in four places
+Privacy: speech is transcribed on the box. On the box, audio is kept in five places
 only:
 
 - `voice-spool/`, briefly: a session waits there for the relay. A lone `heard` command and
@@ -1506,10 +1759,13 @@ only:
   saved there.
 - `wake-sessions/`, for training: the guided sessions he records on purpose with
   `record-wake-session.py`.
+- `wake-misses/`, for studying missed wakes: up to three empty captures held in memory
+  (never on disk) are written there only when a wake follows within `MISS_WINDOW_S`; at most
+  `MISS_KEEP` files stay. The directory is `MISS_DIR`, off when it is unset.
 
 Everything else (speech without a wake phrase that is neither a follow-up nor a media
 command) is transcribed in memory and dropped, except for the `EMPTY_DIR` debug switch,
-which stays unset. Transcripts also reach the user journal: the listener's `SESSION` lines
+which stays unset, and for an empty capture just before a wake (`MISS_DIR`, above). Transcripts also reach the user journal: the listener's `SESSION` lines
 (and `HEARD` lines for a lone media command) carry the text, and `WAKE_DEBUG`, also unset,
 would add the text of everything dropped. The relay's own log carries lengths and
 intent names and timings (the `latency:` lines), not what he said, and `iris-tts` logs
@@ -1604,7 +1860,7 @@ pause with the `EARLY_CONFIRM_S` silence), and the `SESSION` line splits it as
   line that holds a media word ("turn the music up") can still move the player, and a
   short "yes" or "no" from the TV in the 20 s after one of her own questions can answer
   it (a Hermes approval needs "Iris, yes" and cannot be answered that way). Speaker
-  identification, to accept only Harshit's voice, is pending (`training/speaker-id`).
+  identification, to accept only Harshit's voice, is not built.
 - A barge-in needs her name or a stop word in the partial transcript, so a TV that says
   "stop" or "wait" over her reply, or Parakeet hearing one of those words in noise, still
   stops her; talking over her without them does not.

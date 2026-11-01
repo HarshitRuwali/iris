@@ -461,44 +461,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "iris-api"
-version = "0.1.0"
-
-[[package]]
-name = "iris-audio"
-version = "0.1.0"
-
-[[package]]
-name = "iris-bridge"
-version = "0.1.0"
-
-[[package]]
-name = "iris-core"
-version = "0.1.0"
-
-[[package]]
-name = "iris-gochi"
-version = "0.1.0"
-
-[[package]]
-name = "iris-hermes"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "iris-listen"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "sherpa-onnx",
 ]
-
-[[package]]
-name = "iris-matrix"
-version = "0.1.0"
 
 [[package]]
 name = "iris-tts"
@@ -508,10 +476,6 @@ dependencies = [
  "serde_json",
  "sherpa-onnx",
 ]
-
-[[package]]
-name = "irisd"
-version = "0.1.0"
 
 [[package]]
 name = "itoa"

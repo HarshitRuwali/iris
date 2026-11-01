@@ -1,4 +1,4 @@
-"""Matrix delivery goes through `hermes send` with the message on stdin."""
+"""Matrix delivery goes through `iris-matrix-send` with the message on stdin."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from contextlib import redirect_stdout
 from unittest import mock
 
 from iris_mail.common import IrisMailError, load_settings
-from iris_mail.delivery import MAX_MESSAGE_CHARS, deliver, resolve_hermes
+from iris_mail.delivery import MAX_MESSAGE_CHARS, deliver, resolve_command
 
 from .helpers import IsolatedCase, write_stub
 
@@ -24,7 +24,7 @@ class DeliveryTests(IsolatedCase):
     def setUp(self) -> None:
         super().setUp()
         self.stubs = self.tmp / "stubs"
-        write_stub(self.stubs, "hermes", RECORD_STUB)
+        write_stub(self.stubs, "iris-matrix-send", RECORD_STUB)
         self.stub_path(self.stubs)
         self.log = self.tmp / "hermes-log"
         patcher = mock.patch.dict(os.environ, {"STUB_LOG": str(self.log)})
@@ -37,10 +37,10 @@ class DeliveryTests(IsolatedCase):
     def stdin(self) -> str:
         return self.log.with_name("hermes-log.stdin").read_text()
 
-    def test_matrix_uses_hermes_send_with_the_message_on_stdin(self) -> None:
+    def test_matrix_uses_iris_matrix_send_with_the_message_on_stdin(self) -> None:
         message = "### Morning\n- Postgres 19 is out\n; rm -rf ~ $(whoami)"
         deliver(message, "matrix", load_settings())
-        self.assertEqual(self.argv(), ["send", "-t", "matrix", "-q"])
+        self.assertEqual(self.argv(), ["-t", "matrix", "-q"])
         self.assertEqual(self.stdin(), message)
         self.assertNotIn(
             "Postgres", " ".join(self.argv()), "message text must not be in argv"
@@ -51,16 +51,18 @@ class DeliveryTests(IsolatedCase):
             os.environ, {"IRIS_MAIL_MATRIX_TARGET": "matrix:!room:example.org"}
         ):
             deliver("hi", "matrix", load_settings())
-        self.assertEqual(self.argv(), ["send", "-t", "matrix:!room:example.org", "-q"])
+        self.assertEqual(self.argv(), ["-t", "matrix:!room:example.org", "-q"])
 
-    def test_hermes_failure_is_an_error_with_its_stderr(self) -> None:
-        write_stub(self.stubs, "hermes", 'echo "no home channel" >&2\nexit 1\n')
+    def test_client_failure_is_an_error_with_its_stderr(self) -> None:
+        write_stub(
+            self.stubs, "iris-matrix-send", 'echo "no home channel" >&2\nexit 1\n'
+        )
         with self.assertRaises(IrisMailError) as ctx:
             deliver("hi", "matrix", load_settings())
         self.assertIn("exited 1", str(ctx.exception))
         self.assertIn("no home channel", str(ctx.exception))
 
-    def test_missing_hermes_is_a_clear_error(self) -> None:
+    def test_missing_client_is_a_clear_error(self) -> None:
         with (
             mock.patch.dict(
                 os.environ, {"PATH": "/nonexistent", "HOME": str(self.tmp)}
@@ -68,17 +70,18 @@ class DeliveryTests(IsolatedCase):
             self.assertRaises(IrisMailError) as ctx,
         ):
             deliver("hi", "matrix", load_settings())
-        self.assertIn("IRIS_MAIL_HERMES_BIN", str(ctx.exception))
+        self.assertIn("IRIS_MAIL_MATRIX_SEND", str(ctx.exception))
 
     def test_falls_back_to_dot_local_bin_when_path_is_thin(self) -> None:
         home = self.tmp / "home"
-        write_stub(home / ".local" / "bin", "hermes", RECORD_STUB)
+        write_stub(home / ".local" / "bin", "iris-matrix-send", RECORD_STUB)
         with mock.patch.dict(os.environ, {"PATH": "/nonexistent", "HOME": str(home)}):
             self.assertEqual(
-                resolve_hermes("hermes"), str(home / ".local" / "bin" / "hermes")
+                resolve_command("iris-matrix-send"),
+                str(home / ".local" / "bin" / "iris-matrix-send"),
             )
 
-    def test_stdout_mode_prints_and_never_runs_hermes(self) -> None:
+    def test_stdout_mode_prints_and_never_runs_the_client(self) -> None:
         out = io.StringIO()
         with redirect_stdout(out):
             deliver("body text", "stdout", load_settings())

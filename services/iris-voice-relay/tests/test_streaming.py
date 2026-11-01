@@ -63,8 +63,17 @@ def sandbox():
     for sub in ("spool", "notes"):
         (TMP / sub).mkdir()
     m.SPOOL, m.NOTES = TMP / "spool", TMP / "notes"
-    m.ARM, m.SPEAKING, m.BARGE, m.MIC_SILENT, m.FOLLOW = (
-        m.SPOOL / n for n in (".arm", ".speaking", ".barge", ".mic-silent", ".follow")
+    m.ARM, m.SPEAKING, m.BARGE, m.MIC_SILENT, m.FOLLOW, m.DUCK, m.PENDING = (
+        m.SPOOL / n
+        for n in (
+            ".arm",
+            ".speaking",
+            ".barge",
+            ".mic-silent",
+            ".follow",
+            ".duck",
+            ".pending",
+        )
     )
     os.environ["IRIS_BG_DIR"] = str(TMP / "background")  # never the real one
     os.environ["SOLOIST_DEVICE_ID_FILE"] = str(TMP / "device_id")

@@ -1,2 +1,0 @@
-# pin to match training
-tensorflow-cpu==2.16.1

@@ -24,7 +24,7 @@ Installs, for the current user:
   ~/.local/bin/iris_weather.py         (services/iris-voice-relay/iris_weather.py, the weather for the relay and the brief)
   ~/.local/bin/iris-morning            (services/iris-voice-relay/iris_morning.py, the weekday morning brief)
   ~/.local/bin/iris-latency            (services/iris-voice-relay/iris_latency.py, the P50 and P95 report of the relay's latency lines)
-  ~/.local/share/iris/keywords-iris.txt  (the data dir and voice-samples/ are created 0700)
+  ~/.local/share/iris/keywords-iris.txt  (the data dir, voice-samples/ and wake-misses/ are created 0700)
   ~/.local/share/iris/hotwords-iris.txt  (hotword for Parakeet, services/iris-listen/data/hotwords-iris.txt)
   ~/.local/share/iris/parakeet-tdt-0.6b-v3.bpe.vocab  (BPE vocabulary the hotwords are encoded with)
   ~/.config/systemd/user/iris-tts.service
@@ -40,6 +40,10 @@ Installs, for the current user:
                                        the Hermes skill for background helpers)
   ~/.hermes/skills/t3-code/            (hermes/skills/t3-code/SKILL.md; the Hermes skill that sends
                                        coding work to T3 Code, see docs/hermes-t3code.md)
+  ~/.hermes/plugins/matrix-outbox/     (hermes/plugins/matrix-outbox/: __init__.py, plugin.yaml; the
+                                       gateway plugin that posts to Matrix, enabled by hand)
+  ~/.local/bin/iris-matrix-send        (hermes/plugins/matrix-outbox/iris_matrix_send.py, the client
+                                       every Matrix post goes through; never `hermes send`)
 USAGE
 }
 
@@ -68,6 +72,7 @@ data_dir="$HOME/.local/share/iris"
 unit_dir="$HOME/.config/systemd/user"
 docs_dir="$HOME/.hermes/docs"
 skill_dir="$HOME/.hermes/skills/iris-background"
+outbox_dir="${HERMES_HOME:-$HOME/.hermes}/plugins/matrix-outbox"
 t3_skill_dir="$HOME/.hermes/skills/t3-code"
 target_dir="${CARGO_TARGET_DIR:-$root/target}"
 
@@ -128,7 +133,7 @@ cd "$root"
 run cargo build --release -p iris-listen -p iris-tts
 run install -d "$bin_dir" "$unit_dir"
 # Recordings of his voice live under the data dir: private to this user.
-run install -d -m 0700 "$data_dir" "$data_dir/voice-samples"
+run install -d -m 0700 "$data_dir" "$data_dir/voice-samples" "$data_dir/wake-misses"
 run install -m 0755 "$target_dir/release/iris-listen" "$bin_dir/iris-listen"
 run install -m 0755 "$target_dir/release/iris-tts" "$bin_dir/iris-tts"
 run install -m 0755 services/iris-voice-relay/iris_voice_relay.py "$bin_dir/iris-voice-relay"
@@ -167,6 +172,13 @@ run install -m 0644 hermes/skills/iris-background/NOTICE "$skill_dir/NOTICE"
 # (docs/hermes-t3code.md explains the connection it uses).
 run install -d "$t3_skill_dir"
 run install -m 0644 hermes/skills/t3-code/SKILL.md "$t3_skill_dir/SKILL.md"
+# The Matrix outbox: a gateway plugin that serves a socket, and the client that writes to it.
+# One-shot `hermes send` shares the gateway's encryption device and corrupts it (see
+# "Matrix sends" in docs/voice-loop.md). The plugin is not enabled here; see the next steps.
+run install -d "$outbox_dir"
+run install -m 0644 hermes/plugins/matrix-outbox/__init__.py "$outbox_dir/__init__.py"
+run install -m 0644 hermes/plugins/matrix-outbox/plugin.yaml "$outbox_dir/plugin.yaml"
+run install -m 0755 hermes/plugins/matrix-outbox/iris_matrix_send.py "$bin_dir/iris-matrix-send"
 # A power cut once truncated a freshly copied file: flush before anything starts using them.
 run sync
 run systemctl --user daemon-reload
@@ -217,6 +229,11 @@ Music (once; see "Music" in docs/voice-loop.md):
        hermes plugins install spotify --enable
        hermes tools enable spotify --platform api_server   (and matrix, cli)
        hermes spotify login --client-id <id>               (id of your Spotify developer app)
+
+Matrix posts (once; see "Matrix sends" in docs/voice-loop.md):
+       hermes plugins enable matrix-outbox
+       systemctl --user restart hermes-gateway
+       iris-matrix-send -t matrix "test"           (needs the gateway running)
 
 Morning brief (weekdays at 09:00; see "Morning brief" in docs/voice-loop.md):
        install -d -m 0700 ~/.config/iris && cp deploy/voice/iris.env.example ~/.config/iris/env

@@ -32,7 +32,7 @@
         {
           "type": "toml",
           "path": "Cargo.lock",
-          "jsonpath": "$.package[?(@.name.value=='iris-api' || @.name.value=='iris-audio' || @.name.value=='iris-bridge' || @.name.value=='iris-core' || @.name.value=='iris-gochi' || @.name.value=='iris-hermes' || @.name.value=='iris-listen' || @.name.value=='iris-matrix' || @.name.value=='iris-tts' || @.name.value=='irisd')].version"
+          "jsonpath": "$.package[?(@.name.value=='iris-listen' || @.name.value=='iris-tts')].version"
         }
       ]
     }

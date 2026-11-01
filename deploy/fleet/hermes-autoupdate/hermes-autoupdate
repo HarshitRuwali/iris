@@ -191,8 +191,29 @@ unit_enter_epoch() {
 
 # ---------------------------------------------------------------- delivery
 
+# Where the matrix-outbox plugin of this host's gateway listens (same rule as the plugin).
+outbox_socket() {
+  printf '%s\n' "${HERMES_MATRIX_OUTBOX:-${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/hermes-matrix-outbox.sock}"
+}
+
+# Sets MATRIX_SEND to the command that posts stdin to the home room. A gateway that runs the
+# matrix-outbox plugin owns the Matrix encryption device, and a one-shot `hermes send` beside
+# it corrupts that device, so the client is used when its socket exists. A host without the
+# plugin keeps `hermes send`, with the same risk it always had while its gateway runs Matrix.
+pick_matrix_send() {
+  local client
+  client="$(command -v iris-matrix-send 2>/dev/null || true)"
+  if [[ -z $client && -x $HOME/.local/bin/iris-matrix-send ]]; then client="$HOME/.local/bin/iris-matrix-send"; fi
+  if [[ -n $client && -S $(outbox_socket) ]]; then
+    MATRIX_SEND=("$client" -t matrix)
+  else
+    MATRIX_SEND=(hermes send -t matrix)
+  fi
+}
+
 deliver() {
   local text=$1 out rc block
+  local -a MATRIX_SEND
   if ((DRY_RUN)) || [[ $NOTIFY == none ]]; then
     # Printed by the shell itself: a short-lived child (tee, cat) writing to the
     # journal loses its unit, so `journalctl -u` would not show the report.
@@ -201,8 +222,16 @@ deliver() {
     if [[ -n $LOGFILE ]]; then printf '%s\n' "$block" >>"$LOGFILE"; fi
     return 0
   fi
-  out="$(printf '%s\n' "$text" | timeout 120 hermes send -t matrix 2>&1)"
+  pick_matrix_send
+  out="$(printf '%s\n' "$text" | timeout 120 "${MATRIX_SEND[@]}" 2>&1)"
   rc=$?
+  if ((rc == 3)) && [[ ${MATRIX_SEND[0]} != hermes ]]; then
+    # 3: nothing answers on the socket (a stale file: the gateway is down, or the plugin did
+    # not start). The report matters most then, and a dead gateway holds no device to race.
+    log "matrix-outbox not answering; sending the report with hermes send"
+    out="$(printf '%s\n' "$text" | timeout 120 hermes send -t matrix 2>&1)"
+    rc=$?
+  fi
   if ((rc != 0)); then
     log "matrix send FAILED (exit $rc): $(printf '%s' "$out" | oneline 300)"
     return 1

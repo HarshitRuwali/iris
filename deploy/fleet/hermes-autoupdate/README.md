@@ -56,7 +56,12 @@ the installer there, then remove the copy.
 5. Waits for the gateway to settle after its restart, then runs the checks
    below. Every check runs even when an earlier one failed, so one report
    names all of them.
-6. Reports with `hermes send -t matrix` (the home room, the host's own bot).
+6. Reports to the home room (the host's own bot) with `iris-matrix-send -t matrix` when
+   the client is installed and the gateway's `matrix-outbox` socket exists, else with
+   `hermes send -t matrix` (a host without the plugin, with the risk it always had there).
+   When the client finds nothing answering on the socket (exit 3: the gateway is down or
+   the plugin did not start), the report is sent with `hermes send` instead. See "Matrix
+   sends" in `docs/voice-loop.md`.
    Success is one short line: host, old version, new version, "all checks
    pass". Failure lists the failed checks, the update outcome, the old SHA, the
    log path and the manual rollback.
@@ -117,7 +122,7 @@ Run it once under the unit's own environment (what the timer does), with flags:
     systemctl --user unset-environment HERMES_AUTOUPDATE_ARGS
     journalctl --user -u hermes-autoupdate@worker.service --since -10min
 
-Use `--send-test` in place of `--dry-run` to prove `hermes send` works there.
+Use `--send-test` in place of `--dry-run` to prove the Matrix send works there.
 
 ## Environment overrides
 

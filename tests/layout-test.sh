@@ -4,15 +4,14 @@
 # problem and exits 1, or prints "layout ok". The tracked file set comes from git.
 #   a. every tracked top-level folder is in the README Layout block, and every top-level
 #      folder listed there exists; no folder is named for a language or for nothing
-#   b. every folder under services/, libs/ and training/ is listed in the Layout block,
+#   b. every folder under services/ and libs/ is listed in the Layout block,
 #      indented two spaces under its own parent
 #   c. the Cargo workspace members are exactly the crates under services/ and libs/, and
 #      no other Cargo.toml is tracked
 #   d. path dependencies point into libs/ only (nothing depends on a service)
-#   e. code under services/, libs/ and training/ does not reach deploy/, .github/ or
+#   e. code under services/ and libs/ does not reach deploy/, .github/ or
 #      tests/, and does not climb out of its folder with a literal ../.. or parents[N]
-#      (N >= 2); libs/ do not name services/ or training/; training/ does not name
-#      services/; a service does not name another
+#      (N >= 2); libs/ do not name services/; a service does not name another
 #   f. files under deploy/ do not read tests/ or .github/
 # Markdown is exempt from e and f: a prose pointer is not a dependency.
 set -u
@@ -41,7 +40,7 @@ out = subprocess.run(
     ["git", "ls-files", "-z"], capture_output=True, text=True, check=True
 ).stdout
 tracked = sorted(p for p in out.split("\0") if p and os.path.isfile(p))
-parents = ("services", "libs", "training")
+parents = ("services", "libs")
 
 
 def children(parent):
@@ -167,8 +166,7 @@ def code_files(prefixes):
 deploy_ref = re.compile(r"(^|[^A-Za-z0-9_-])(\.\./)*(deploy|\.github)/")
 up_ref = re.compile(r"\.\./\.\.")
 parents_ref = re.compile(r"parents\[\s*(\d+)\s*\]")
-lib_up_ref = re.compile(r"(^|[^A-Za-z0-9_-])(\.\./)*(services|training)/")
-train_ref = re.compile(r"(^|[^A-Za-z0-9_-])(\.\./)*(services)/")
+lib_up_ref = re.compile(r"(^|[^A-Za-z0-9_-])(\.\./)*(services)/")
 # A repo-root tests/ path; a component's own tests/ (./tests, x/tests, parent / "tests") is fine.
 tests_ref = re.compile(r"(^|[^/A-Za-z0-9_.-])(tests)/")
 service_ref = re.compile(r"(^|[^A-Za-z0-9_-])services/([A-Za-z0-9_-]+)/")
@@ -191,10 +189,6 @@ for p in code_files(parents):
         hit = tests_ref.search(line)
         if hit:
             fail("e", f"{where}: reference to {hit.group(2)}/")
-        if top_dir == "training":
-            hit = train_ref.search(line)
-            if hit:
-                fail("e", f"{where}: training names {hit.group(3)}/")
         if top_dir == "libs":
             hit = lib_up_ref.search(line)
             if hit:

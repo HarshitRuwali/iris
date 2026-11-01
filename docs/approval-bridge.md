@@ -1,4 +1,4 @@
-# The approval bridge (A0-S6 design; built in B3)
+# The approval bridge (A0-S6 design; layer 3 and the sudo gate are live, layers 1 and 2 are not built)
 
 How Iris's tier policy (plan section 11) is enforced on top of what Hermes
 actually provides. Facts below are from the Hermes source on ubuntu-dev
@@ -55,22 +55,23 @@ the served-agent entry.
 
 ## The design
 
-Three layers, from the outside in:
+Three layers, from the outside in. Layers 1 and 2 are designed but no program implements
+them; layer 3 and the sudo gate below are what runs.
 
-1. **Classification before dispatch (irisd, `iris-core`).** Iris classifies
+1. **Classification before dispatch (not built).** Iris classifies
    each request into a tier from `policy/tiers.yaml` plus her own judgement,
    and logs it. Tier 3, and tier 2 until the speaker model passes B1-T6, is
    not dispatched at all until a Matrix approval exists. This layer is what
    makes "ask before, not during" possible; Hermes's own approvals fire only
    when a command is about to run.
 
-2. **The bridge (irisd).** For every run Iris starts over `/v1/runs`, `irisd`
+2. **The bridge (not built).** For every run Iris starts over `/v1/runs`, the bridge
    subscribes to the event stream. On `approval.request` it posts in Iris's
    room: the `description`, the redacted `command`, the tier, and "reply
    `yes` or react, expires in 10 min". It accepts only Harshit's account's
    reply or reaction, then calls the approval endpoint with `choice: once`
    (never `always`; standing grants are policy-file changes, tier 3) and the
-   `request_id`. No answer in 10 minutes: `irisd` posts `deny` itself rather
+   `request_id`. No answer in 10 minutes: the bridge posts `deny` itself rather
    than waiting for Hermes's 300 s default, and says so in the room. Audit
    line for request, decision, who, and latency.
 
@@ -86,7 +87,7 @@ Three layers, from the outside in:
    - Branch protection and per-repo deploy keys make the git rules walls too
      (plan section 10).
 
-## Open until B3
+## Open (layers 1 and 2)
 
 - Whether `smart` approval mode's LLM verdict should stay on for Iris
   (auto-approving what it judges safe) or be set to `always_ask` so the tier

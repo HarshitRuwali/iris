@@ -1,7 +1,6 @@
 # secrets and local state
 .env
 *.env
-!config.example.yaml
 tests/fixtures/audio/*.wav
 # build
 target/

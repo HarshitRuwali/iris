@@ -7,7 +7,7 @@ Wants=hermes-gateway.service
 # Installed by deploy/voice/install.sh from services/iris-voice-relay; see docs/voice-loop.md.
 # Paths, the Hermes API URL, the speech binary and the audio sink can be overridden with
 # Environment= lines (systemctl --user edit iris-voice-relay): IRIS_DATA_DIR, HERMES_API,
-# HERMES_ENV_FILE, HERMES_BIN, IRIS_TTS_BIN, IRIS_TTS_MODEL, IRIS_TTS_SOCKET, IRIS_SINK,
+# HERMES_ENV_FILE, IRIS_MATRIX_SEND, IRIS_TTS_BIN, IRIS_TTS_MODEL, IRIS_TTS_SOCKET, IRIS_SINK,
 # SOLOIST_BIN, SOLOIST_DEVICE_ID_FILE, IRIS_DAYLIST_URI, HERMES_HOME, HERMES_PYTHON, IRIS_SPOTIFY_SEARCH,
 # IRIS_FAST, IRIS_FAST_URL, IRIS_FAST_MODEL, FAST_KEEPALIVE_S (0 turns the fast tier's
 # keepalive off), IRIS_WEATHER_LATLON (set it for weather answers from the fast tier),
@@ -21,7 +21,9 @@ Wants=hermes-gateway.service
 # low; empty sends none), IRIS_MEMORY_URL (the open-memory service; empty, the default, turns the
 # memory pre-fetch off), IRIS_MEMORY_MIN_SCORE (the score a hit needs, default 0.75; measure it on
 # real hits before turning the pre-fetch on) and IRIS_MEMORY_AGENTS (the agent ids searched,
-# default hermes).
+# default hermes), IRIS_PARALLEL_HERMES (0 turns off the Hermes run the fast tier holds
+# beside it; on by default) and IRIS_BUSY_WAKE_MIN (utterances before a weak wake that make
+# the room busy, default 2).
 # Changing IRIS_DATA_DIR also needs SPOOL_DIR, SAVE_DIR, ACK_WAV and the keywords path in
 # iris-listen.service changed to match, or the two programs stop sharing a spool.
 # The place for the weather (IRIS_WEATHER_LATLON, IRIS_PLACE) comes from ~/.config/iris/env,

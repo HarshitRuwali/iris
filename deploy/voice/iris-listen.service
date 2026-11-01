@@ -35,6 +35,15 @@ Environment=HEARD_MAX_S=4.0
 # and tells the relay through .mic-silent. MIC_UNMUTE_CMD is deliberately not set: he mutes the
 # EMEET on purpose during calls, so nothing unmutes it unasked (see docs/voice-loop.md).
 Environment=MIC_SILENT_S=10
+# Missed wake tries: the empty captures just before a wake are written here, and only when a wake
+# follows (MISS_KEEP files at most, MISS_WINDOW_S before the wake). See docs/voice-loop.md,
+# "Missed wakes and the busy count".
+Environment=MISS_DIR=%h/.local/share/iris/wake-misses
+# DUCK (default on; DUCK=0 makes no new duck, a duck left by an earlier run is still put back)
+# turns Soloist down to DUCK_LEVEL (default 20 percent) on a wake and back after DUCK_HOLD_S of
+# calm (DUCK_MAX_S at the latest). DUCK_LEVEL, DUCK_HOLD_S, DUCK_MAX_S and SOLOIST_BIN take their
+# defaults here; a value that is out of range stops the listener at start. See docs/voice-loop.md,
+# "Ducking the music".
 ExecStart=/bin/bash -c 'set -o pipefail; pw-record --target "$SRC" --raw --rate 16000 --channels 1 --format s16 - | exec %h/.local/bin/iris-listen "$M/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20" %h/.local/share/iris/keywords-iris.txt "$M/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"'
 # slow restarts: the EMEET firmware hangs on rapid stream open/close
 Restart=on-failure

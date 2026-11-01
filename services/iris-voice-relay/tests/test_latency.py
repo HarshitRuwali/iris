@@ -49,6 +49,29 @@ def near(a, b):
     return a is not None and abs(a - b) < 1e-9
 
 
+def check_spec_lines():
+    # spec= names what became of the held Hermes run: a word, kept out of the figures
+    for word in ("adopted", "stopped", "restarted"):
+        spec = lat.parse_line(
+            STAMP
+            + "latency: first_text=2.10 first_audio=2.40 synth=0.30 run=3.00 "
+            + f"path=hermes listen=1.00 fast=1.40 spec={word}"
+        )
+        check(
+            spec
+            == {
+                "first_text": 2.1,
+                "first_audio": 2.4,
+                "synth": 0.3,
+                "run": 3.0,
+                "path": "hermes",
+                "listen": 1.0,
+                "fast": 1.4,
+            },
+            f"spec={word} line: {spec}",
+        )
+
+
 def test_parse():
     check(lat.parse_line("no latency here") is None, "a foreign line parsed")
     check(lat.parse_line(STAMP + "fast: route answer") is None, "a fast: line parsed")
@@ -77,6 +100,7 @@ def test_parse():
         early == {"first_audio": 0.35, "path": "local", "listen": 0.9},
         f"early=yes line: {early}",
     )
+    check_spec_lines()
     dashes = lat.parse_line(FIXTURE.splitlines()[7])
     check(
         "first_audio" not in dashes and dashes["run"] == 5.0, f"dashes kept: {dashes}"

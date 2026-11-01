@@ -40,7 +40,7 @@ class DigestCliTests(IsolatedCase):
     def setUp(self) -> None:
         super().setUp()
         self.stubs = self.tmp / "stubs"
-        write_stub(self.stubs, "hermes", HERMES_STUB)
+        write_stub(self.stubs, "iris-matrix-send", HERMES_STUB)
         self.stub_path(self.stubs)
         self.log = self.tmp / "hermes-log"
         patcher = mock.patch.dict(os.environ, {"STUB_LOG": str(self.log)})
@@ -75,7 +75,7 @@ class DigestCliTests(IsolatedCase):
         self.assertIn("### Market Brief", out)
         self.assertIn("- Infosys reports Q2 results on Thursday.", out)
 
-    def test_matrix_delivery_pipes_the_glance_to_hermes_send_with_no_subject_line(
+    def test_matrix_delivery_pipes_the_glance_to_iris_matrix_send_with_no_subject_line(
         self,
     ) -> None:
         with FakeLLM([CANNED]) as server:
@@ -84,7 +84,7 @@ class DigestCliTests(IsolatedCase):
         self.assertEqual(out, "")
         argv = self.log.with_name("hermes-log.argv").read_text().splitlines()
         self.assertEqual(
-            argv, ["send", "-t", "matrix", "-q"], "nothing may precede the headline"
+            argv, ["-t", "matrix", "-q"], "nothing may precede the headline"
         )
         sent = self.log.with_name("hermes-log.stdin").read_text()
         self.assertTrue(sent.startswith("Newsletters: 2 worth reading, 1 skipped"))

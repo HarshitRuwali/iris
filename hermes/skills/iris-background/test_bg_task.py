@@ -45,17 +45,21 @@ spec = importlib.util.spec_from_file_location("bg_task", MODULE)
 bg = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bg)
 
-FAKE_HERMES = r"""#!__PYTHON__
+FAKE_SEND = r"""#!__PYTHON__
 import json, os, sys, time
 
-if sys.argv[1:2] == ["send"]:  # `hermes send`: log the call, then answer as told
-    if os.environ.get("FAKE_SEND_LOG"):
-        with open(os.environ["FAKE_SEND_LOG"], "a") as f:
-            f.write(json.dumps(sys.argv[1:]) + "\n")
-    time.sleep(float(os.environ.get("FAKE_SEND_SLEEP", "0")))
-    if os.environ.get("FAKE_SEND_RC", "0") != "0":
-        print("send refused: no such room", file=sys.stderr)
-    sys.exit(int(os.environ.get("FAKE_SEND_RC", "0")))
+# `iris-matrix-send`: log the call, then answer as told
+if os.environ.get("FAKE_SEND_LOG"):
+    with open(os.environ["FAKE_SEND_LOG"], "a") as f:
+        f.write(json.dumps(sys.argv[1:]) + "\n")
+time.sleep(float(os.environ.get("FAKE_SEND_SLEEP", "0")))
+if os.environ.get("FAKE_SEND_RC", "0") != "0":
+    print("send refused: no such room", file=sys.stderr)
+sys.exit(int(os.environ.get("FAKE_SEND_RC", "0")))
+"""
+
+FAKE_HERMES = r"""#!__PYTHON__
+import json, os, sys, time
 
 mode = os.environ.get("FAKE_HERMES_MODE", "ok")
 note = os.environ.get("FAKE_HERMES_LOG")
@@ -171,6 +175,7 @@ def write_executable(path, text):
 
 
 write_executable(BIN / "hermes", FAKE_HERMES)
+write_executable(BIN / "iris-matrix-send", FAKE_SEND)
 write_executable(SYSBIN / "systemctl", FAKE_SYSTEMCTL)
 write_executable(SYSBIN / "systemd-run", FAKE_SYSTEMD_RUN)
 FAKE_WORKER_PATH = (
@@ -1919,7 +1924,7 @@ THREAD_TARGET = ROOM_TARGET + ":$KRl2by-CZLSQU3YG3zBeBzn8yZHZ9EjYOXFkZkMxtJo"
 
 
 def send_calls():
-    """The `hermes send` calls the fake logged, as argv lists."""
+    """The `iris-matrix-send` calls the fake logged, as argv lists."""
     log = pathlib.Path(os.environ["FAKE_SEND_LOG"])
     if not log.exists():
         return []
@@ -1982,7 +1987,7 @@ def t_deliver_sends_once():
         calls = wait_for(send_calls)
         record = finished(jobs, job_id) or {}
         spoken = f"Your helper finished {TITLE}: {SPOKEN_OK}"
-        want = ["send", "-q", "-t", target, "--", f"{spoken}\n\nChecked it."]
+        want = ["-q", "-t", target, "--", f"{spoken}\n\nChecked it."]
         check(calls == [want], "one send, with the right argv", calls)
         check(
             wait_for(
@@ -2118,7 +2123,7 @@ def t_deliver_dead_worker():
     # the send takes 5 s (the fake's sleep): the caller, a voice turn, must not wait for it
     check(took < 3, "burying a dead worker does not wait for the send", took)
     spoken = "Your background job a title stopped without a result."
-    want = [["send", "-q", "-t", ROOM_TARGET, "--", spoken]]
+    want = [["-q", "-t", ROOM_TARGET, "--", spoken]]
     check(
         wait_for(send_calls) == want,
         "a dead worker is sent to its target",
@@ -2136,7 +2141,7 @@ def t_deliver_command_is_idempotent():
     make_job(jobs, job_id, status="failed", spoken="It stopped.", deliver=THREAD_TARGET)
     first = cli("deliver", job_id)
     check(first.returncode == 0, "deliver works", first.stderr[-120:])
-    want = [["send", "-q", "-t", THREAD_TARGET, "--", "It stopped."]]
+    want = [["-q", "-t", THREAD_TARGET, "--", "It stopped."]]
     check(send_calls() == want, "deliver sends the record's sentence", send_calls())
     check(read_record(jobs, job_id).get("delivered") is True, "marked delivered")
     check(cli("deliver", job_id).returncode == 0, "a second deliver is not an error")

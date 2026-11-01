@@ -3,11 +3,11 @@ iris state directory.
 
 Call `guard_speaker()` before the relay module is loaded (the relay reads its settings from
 the environment when it is imported). It creates a directory holding stub `pw-play`,
-`hermes`, `iris-tts`, `soloist` and `playerctl` commands that do nothing, print nothing and
+`hermes`, `iris-matrix-send`, `iris-tts`, `soloist` and `playerctl` commands that do nothing, print nothing and
 exit 0, puts it first on PATH, and sets the relay's environment so that whatever a test
 forgets to fake runs a stub or fails at once instead of touching the real thing:
 
-  PATH, HERMES_BIN, IRIS_TTS_BIN, SOLOIST_BIN  the stubs (no sound, no Matrix post, no
+  PATH, IRIS_MATRIX_SEND, IRIS_TTS_BIN, SOLOIST_BIN  the stubs (no sound, no Matrix post, no
                                               synthesiser, no Spotify, no `playerctl`
                                               command to a running player)
   IRIS_TTS_SOCKET                              a socket that does not exist
@@ -22,6 +22,11 @@ forgets to fake runs a stub or fails at once instead of touching the real thing:
   IRIS_MEMORY_URL                              empty (no test reaches the memory service)
   IRIS_WAIT_CLIPS                              "0": no clip while a run works, its default
                                               pinned; the clip tests turn it on
+  IRIS_PARALLEL_HERMES                         "0": the fast tier starts no held Hermes run
+                                              beside it (on by default, which would put a
+                                              run in front of every fast-tier test that
+                                              counts the Hermes calls); the held-run tests
+                                              turn it on
   IRIS_WARM_SESSION, IRIS_VOICE_REASONING      "0" and empty: the relay's behaviour from
                                               before the warm desk session and the
                                               reasoning effort (whose default, low, adds
@@ -47,7 +52,7 @@ import pathlib
 import shutil
 import tempfile
 
-STUBS = ("pw-play", "hermes", "iris-tts", "soloist", "playerctl")
+STUBS = ("pw-play", "hermes", "iris-matrix-send", "iris-tts", "soloist", "playerctl")
 DEAD_API = "http://127.0.0.1:9/"  # the discard port: nothing listens there
 
 
@@ -60,7 +65,7 @@ def guard_speaker():
         stub.write_text("#!/bin/sh\nexit 0\n")
         stub.chmod(0o755)
     os.environ["PATH"] = f"{stubs}{os.pathsep}{os.environ.get('PATH', '')}"
-    os.environ["HERMES_BIN"] = str(stubs / "hermes")
+    os.environ["IRIS_MATRIX_SEND"] = str(stubs / "iris-matrix-send")
     os.environ["IRIS_TTS_BIN"] = str(stubs / "iris-tts")
     os.environ["SOLOIST_BIN"] = str(stubs / "soloist")
     os.environ["IRIS_TTS_SOCKET"] = str(stubs / "no-such-tts.sock")
@@ -70,6 +75,7 @@ def guard_speaker():
     os.environ["HERMES_ENV_FILE"] = str(stubs / "no-such.env")
     os.environ["IRIS_MEMORY_URL"] = ""
     os.environ["IRIS_WAIT_CLIPS"] = "0"
+    os.environ["IRIS_PARALLEL_HERMES"] = "0"
     os.environ["IRIS_WARM_SESSION"] = "0"
     os.environ["IRIS_VOICE_REASONING"] = ""
     atexit.register(shutil.rmtree, stubs, True)

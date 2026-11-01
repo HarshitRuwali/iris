@@ -41,7 +41,10 @@
 //! | `WAKE_DEBUG` | unset | Also print the transcript of utterances without a wake phrase. |
 //! | `EMPTY_DIR` | unset | Debug: keep utterances that transcribed to nothing in this directory. |
 //! | `SAVE_DIR` | unset | Keep audio and transcript of every utterance that woke Iris and of the follow-ups in his own wake or follow conversation (the command after a bare wake, the rest of a long request), for training a wake-word model. Speech heard only in the relay's answer window, lone media commands (`heard`) and everything dropped are never saved. |
-//! | `SPOOL_DIR` | unset | Write each finished session here as `<ms>.wav` then `<ms>.json` (`text`, `audio`, `origin`: `wake`, `follow`, `armed` or `heard`, and `bare`: `true` only for a session opened by a bare name wake ("Iris" alone, not a sound-alike) whose acknowledgement clip played and whose command came after it; the key is absent otherwise; then `heard_ms` and `spooled_ms`, unix milliseconds when his speech ended and when the file was written; then `early`: `true` only for a session spooled at once after an early close (`EARLY`), and `intent`: `{"name": ..., "args": {...}}` when the relay's own matcher would run the text locally for this session's origin (its intent and argument names; an exact match only, and with a bare "play" only for `wake`, with only the music and volume commands that carry a media word for `armed` and `heard`), early or not; with `EARLY=0` neither key is written, the json is the old one); also holds the `.arm`, `.follow`, `.speaking`, `.barge` and `.mic-silent` control files. |
+//! | `MISS_DIR` | unset (the unit sets `%h/.local/share/iris/wake-misses`) | Keep the audio of missed wake tries here. Captures that transcribed to nothing (text empty after trimming; a capture the VAD heard no speech in is not decoded and not counted) are held in memory only, the last 3 of them with the time they ended: a fourth pushes the oldest out, and a wake empties the memory. When a wake follows (bare, or with a command), those that ended within `MISS_WINDOW_S` before the wake's capture began are written here as `<unix ms>-miss.wav`, then the directory is pruned to the newest `MISS_KEEP` `*-miss.wav` files; the writing and pruning run on a small writer thread, never in the audio loop. Nothing is written when no wake follows, and none for a weak wake (a sound-alike or "it is") with 2 or more non-empty utterances without a wake phrase in the `WAKE_BUSY_S` before it, which is most likely the TV or a call and not his own try (empty captures do not count toward that); the memory is still emptied. Room audio is never stored otherwise. Unset: off. |
+//! | `MISS_KEEP` | `200` | Most `*-miss.wav` files left in `MISS_DIR`; the oldest go first. Other files in the directory are never touched. A whole number of 1 or more; anything else stops the listener at start. |
+//! | `MISS_WINDOW_S` | `10.0` | How many seconds before the start of a wake's capture an empty capture must have ended to be kept as a missed try at that wake. A number above 0; anything else stops the listener at start. |
+//! | `SPOOL_DIR` | unset | Write each finished session here as `<ms>.wav` then `<ms>.json` (`text`, `audio`, `origin`: `wake`, `follow`, `armed` or `heard`, and `bare`: `true` only for a session opened by a bare name wake ("Iris" alone, not a sound-alike) whose acknowledgement clip played and whose command came after it; the key is absent otherwise; then, for a `wake` session only, `wake`: `"name"` or `"weak"` (how firm the wake match was, as in the `SHADOW` line) and `busy`: the number of utterances without a wake phrase that ended in the `WAKE_BUSY_S` before the wake's capture began (the first wake of the session; a name wake in the session outranks a weak one), written with `EARLY` on or off and never for `follow`, `armed` or `heard`; then `heard_ms` and `spooled_ms`, unix milliseconds when his speech ended and when the file was written; then `early`: `true` only for a session spooled at once after an early close (`EARLY`), and `intent`: `{"name": ..., "args": {...}}` when the relay's own matcher would run the text locally for this session's origin (its intent and argument names; an exact match only, and with a bare "play" only for `wake`, with only the music and volume commands that carry a media word for `armed` and `heard`), early or not; with `EARLY=0` neither `early` nor `intent` is written, but a `wake` session still carries `wake` and `busy`); also holds the `.arm`, `.follow`, `.speaking`, `.barge`, `.mic-silent` and `.duck` control files, and the relay's `.pending` (read, see `DUCK`). |
 //! | `ACK_WAV` | unset | A short clip, or a directory of clips, played after a bare wake phrase. Needs `ACK_SINK` too. |
 //! | `ACK_SINK` | unset | PipeWire sink the acknowledgement clip is played on. |
 //! | `ACK_DEAF_S` | `0.4` | Seconds the mic ignores sound after the acknowledgement clip ends. |
@@ -51,6 +54,7 @@
 //! | `SESSION_MAX_S` | `30.0` | Most seconds of audio a wake or follow session may hold and still take more speech without a wake phrase after its window has ended, so the end of a long request is not cut off while the session waits for `DISPATCH_S`. A session that holds this much stops joining (further speech is routed as if no session were open) and is written out as usual; a session opened only by the answer window never joins this way. `0` turns it off. |
 //! | `HEARD_MAX_WORDS` | `6` | Most words in a lone media command that needs no wake word (see `heard` below). |
 //! | `HEARD_MAX_S` | `4.0` | Longest audio in seconds of such a media command. |
+//! | `WAKE_BUSY_S` | `15.0` | The `"busy"` of a wake session counts the utterances without a wake phrase (ignored, lone media commands and empty transcripts; nothing routed as a follow-up counts, which covers speech in a follow or answer window and the next phrase of an open wake or follow session, and neither do captures the VAD heard no speech in) that ended within this many seconds before the start of the wake's capture. The listener also counts the non-empty ones: a weak wake with 2 or more of them keeps no missed captures and does not duck (see `MISS_DIR`, `DUCK`); `busy` in the json still counts the empty ones. A number above 0; anything else stops the listener at start. |
 //! | `VAD_MODEL` | unset | Path to `silero_vad.onnx`. When set, the Silero VAD decides whether he is still speaking; otherwise a dB threshold above the noise floor does. |
 //! | `END_SILENCE_S` | `0.6` with `VAD_MODEL`, else `0.8` | Seconds without speech that end an utterance. |
 //! | `MAX_UTTERANCE_S` | `20.0` | Longest single utterance in seconds. |
@@ -58,6 +62,11 @@
 //! | `EARLY_POLL_S` | `0.3` | Seconds of audio between two partial decodes of an open capture. The same decode serves barge-in, so a capture is never decoded twice in one chunk. |
 //! | `EARLY_CONFIRM_S` | `0.4` | Seconds without speech (the VAD or level, at least one 100 ms chunk) that confirm a complete command is finished. A pause inside a request shorter than this does not cut it ("set a timer for an hour ... and a half"); one longer than this does, when the words so far are a whole command. |
 //! | `EARLY_MAX_S` | `8.0` | A capture this long or longer is no longer decoded for the early close. |
+//! | `DUCK` | `1` | Turn the music down while she listens and thinks. `0`, `off`, `false` or `no` turn it off, `1`, `on`, `true` or `yes` leave it on, any other value stops the listener at start. Needs `SPOOL_DIR` (the record of a duck, `.duck`, lives there); without it nothing is touched. With `DUCK` off and `SPOOL_DIR` set, no duck is made, but a `.duck` left by the previous run is still put back at start (otherwise the music would stay low and the relay would take the stale file for a live duck). A bare wake (`WAKE ... (waiting for command)`), and a `wake` or `follow` session whose text the relay's matcher would not run locally (the listener asks `relay_intent` itself, whatever `EARLY` is; the `intent` key in the json follows `EARLY`, this does not), so one that goes to the models, run `soloist ctl now --json` on a worker thread, never in the audio loop. If Soloist is playing at more than `DUCK_LEVEL` percent and this listener has not ducked it already, the original volume is written to `SPOOL_DIR/.duck` (through a temp file and a rename), the file is checked once more, and `soloist ctl volume <DUCK_LEVEL>` runs; if the file has gone by then (the relay applied a volume command of his own and deleted it) nothing is set. A session the relay would run locally (a local command) is not ducked, and neither is a weak wake with 2 or more non-empty utterances without a wake phrase in the `WAKE_BUSY_S` before it (the TV or a call; the relay drops such a session). Each `soloist` call is killed after 2 s; a failure is logged once as `DUCK failed (<reason>)` and never stops the listener. A call that failed after the daemon applied the volume (a timeout) is checked: if the volume is at `DUCK_LEVEL` the duck stands and its record is kept. |
+//! | `DUCK_LEVEL` | `20` | The volume, in percent, the music is turned down to: a whole number from 0 to 99; anything else stops the listener at start (with `DUCK` off a bad value is ignored and the default used, it only says which volume a stale duck is expected at). |
+//! | `DUCK_HOLD_S` | `1.0` | Seconds, in a row, with no wake or follow session open, no follow or answer window open (or covering the start of the open capture), no `.speaking` and no `.pending` in `SPOOL_DIR`, after which the volume is given back. A capture with no wake phrase outside any window (lyrics, the TV) does not count. Checked twice a second. A number of 0 or more; anything else stops the listener at start. |
+//! | `DUCK_MAX_S` | `90.0` | A duck older than this many seconds is given back whatever is going on. A number above 0; anything else stops the listener at start. |
+//! | `SOLOIST_BIN` | `~/.local/bin/soloist` | The Soloist binary, called as `soloist ctl ...`; the relay reads the same variable. To give the volume back the listener reads the original from `.duck`, reads the volume again and runs `soloist ctl volume <original>` only if the current volume is still `DUCK_LEVEL` (within one point, which covers the player's rounding) and `.duck` still exists; if someone changed the volume it is left alone and logged as `UNDUCK skipped (volume changed)`. If `.duck` has gone (the relay applied a volume command of its own and deleted it) the duck is just forgotten. `.duck` is removed once the duck is over, never before: if the player cannot be reached the restore is tried again after 1, 2, 4, 8 and 16 s (`UNDUCK failed (<reason>)`, logged once), and after 6 tries it is given up (`UNDUCK gave up (<reason>), .duck kept`) and the record stays; the next wake that finds the music still at `DUCK_LEVEL` takes it over. A `.duck` found at start is handled the same way before anything else, with `DUCK` on or off. When the input ends (`EOF`) the volume is given back before the process exits, waiting at most 2 s; a crash or a kill leaves the record for the next start. |
 //! | `MIC_SILENT_S` | `10.0` | Seconds of digital silence (every sample exactly zero, what a muted or dead microphone delivers) after which the listener logs `MIC SILENT`, runs `MIC_UNMUTE_CMD` and writes `.mic-silent` in `SPOOL_DIR`. `0` turns the watchdog off. |
 //! | `MIC_UNMUTE_CMD` | unset | Opt-in: a command run with `sh -c` (no stdin, output discarded, killed after 5 s) when the microphone goes silent, to unmute it, for example `wpctl set-mute @DEFAULT_AUDIO_SOURCE@ 0`. Unset or empty, the default and what the unit sets, the listener only detects and reports: a mute may be deliberate (he mutes the EMEET with its button during calls), so nothing unmutes it unasked. `.mic-silent` says `unmuted` if the command exited 0, else `silent`. The relay only posts a notice about it to the room and never speaks it. |
 //! | `KWS_THRESHOLD` | `0.25` (sherpa-onnx) | Keyword spotter trigger threshold for a keywords line without its own `#threshold`. |
@@ -93,8 +102,13 @@
 //! not a media command; or with `VAD_MODEL` no speech in the capture, which is not even
 //! transcribed), `sound` (`LEVELS`), `dbg` (`LISTEN_DEBUG`), `VAD` (once at start when
 //! `VAD_MODEL` loaded), `MIC SILENT` (digital silence for `MIC_SILENT_S`, once per episode),
-//! `MIC UNMUTE ran` or `MIC UNMUTE failed (<reason>)` (`MIC_UNMUTE_CMD`, right after it) and
-//! `MIC OK after <secs>s` (sound again). The `t=` of every event is audio time (seconds of PCM read), so a
+//! `MIC UNMUTE ran` or `MIC UNMUTE failed (<reason>)` (`MIC_UNMUTE_CMD`, right after it),
+//! `MIC OK after <secs>s` (sound again), `DUCK from=<n> to=<level>` (the music was turned down),
+//! `UNDUCK to=<n>` or `UNDUCK skipped (volume changed)` (it was given back, or left alone because
+//! someone had changed it), `DUCK failed (<reason>)` or `UNDUCK failed (<reason>)` (a `soloist` call
+//! failed; once per kind until it works again; the restore is tried again), `UNDUCK gave up
+//! (<reason>), .duck kept` (6 failed tries) and `MISS kept=<n>` (a wake followed `n` empty captures,
+//! now in `MISS_DIR`). The `t=` of every event is audio time (seconds of PCM read), so a
 //! `KWS` line lines up with the `WAKE` and `SHADOW` lines.
 //! `HEARD` with `WAKE_TEXT` is a lone media command with no wake phrase, written to the spool
 //! at once as its own session and logged like a `SESSION` line, ending ` origin=heard`; it
@@ -122,22 +136,30 @@
 //!
 //! Control files in `SPOOL_DIR`: the relay creates `.arm` to open the answer window and
 //! `.follow` when a reply has been spoken to the end, to open his follow window (this program
-//! deletes both), keeps `.speaking` while Iris talks, and this program creates
+//! deletes both), keeps `.speaking` while Iris talks and `.pending` while a request is in flight
+//! (this program only reads both, to keep the music down), and this program creates
 //! `.barge` when her name (`iris` anywhere, or `friday` as a wake at the start of the utterance
 //! as in "Friday, stop") or a stop word (`stop wait quiet enough cancel pause`) is heard during
 //! that time so the relay stops talking. Other speech, including the looser wake sound-alikes
 //! and a TV ("see you Friday"), does not interrupt her. It also creates `.mic-silent` (one
 //! line, `unmuted` or `silent`) when the microphone has gone silent; the relay reads and
-//! deletes it.
+//! deletes it. When it turns the music down (`DUCK`) it writes `.duck`, one line holding the
+//! original volume in percent, before it lowers the volume; the relay deletes `.duck` when it
+//! applies a volume command of its own (this program then forgets the duck and does not touch
+//! the volume), and this program deletes it once the duck is over (a restore that failed keeps it),
+//! and puts the volume back from a `.duck` a previous run left, at start, and at `EOF`.
 
 use anyhow::{anyhow, bail, Result};
+use iris_listen::duck::{self, DuckCfg, Ducking};
+use iris_listen::room::{self, Busy, MissBuf, MissWriter};
 use iris_listen::{
-    bare_wake_counts, barge_words, db, early_enabled, heard_at_ms, hotwords_score, now_ms,
-    pick_ack, plan_hotwords, quiet_chunks, relay_intent, route_utterance_kws, session_due,
-    session_origin, skip_decode, spool_body, wav_bytes, Decision, EarlyAction, EarlyCfg,
-    EarlyState, Endpoint, Hotwords, Intent, KwsGate, KwsHits, KwsMode, NoiseFloor, OpenSession,
-    Origin, Route, RouteLimits, SilenceEvent, SilenceWatch, SpoolExtra, WakeStrength, Window,
-    CHUNK_S, HOTWORDS_PATHS, KWS_STEM, KWS_TAIL_S, SR,
+    bare_wake_counts, barge_words, checked_num, db, early_enabled, heard_at_ms, hotwords_score,
+    non_negative, now_ms, pick_ack, plan_hotwords, positive, quiet_chunks, relay_intent,
+    route_utterance_kws, save_wav, session_due, session_origin, skip_decode, spool_body,
+    switch_enabled, wav_bytes, Decision, EarlyAction, EarlyCfg, EarlyState, Endpoint, Hotwords,
+    Intent, KwsGate, KwsHits, KwsMode, NoiseFloor, OpenSession, Origin, Route, RouteLimits,
+    SilenceEvent, SilenceWatch, SpoolExtra, WakeInfo, WakeStrength, Window, CHUNK_S,
+    HOTWORDS_PATHS, KWS_STEM, KWS_TAIL_S, SR,
 };
 use sherpa_onnx::{
     KeywordResult, KeywordSpotter, KeywordSpotterConfig, OfflineRecognizer,
@@ -164,6 +186,18 @@ struct Config {
     wake_debug: bool,
     empty_dir: Option<String>,
     save_dir: Option<String>,
+    /// `MISS_DIR`: where the empty captures just before a wake are kept.
+    miss_dir: Option<String>,
+    /// `MISS_KEEP`: most `*-miss.wav` files left in `MISS_DIR`.
+    miss_keep: usize,
+    /// `MISS_WINDOW_S`: how far before a wake's capture an empty capture still counts.
+    miss_window_s: f64,
+    /// `WAKE_BUSY_S`: how far before a wake's capture an utterance counts for `"busy"`.
+    busy_s: f64,
+    /// Ducking the music on a wake (`DUCK`, `DUCK_LEVEL`, `DUCK_HOLD_S`, `DUCK_MAX_S`,
+    /// `SOLOIST_BIN`) and the mode it runs in; `None` when there is no `SPOOL_DIR` to keep
+    /// `.duck` in. With `DUCK` off the mode only puts back a stale `.duck`.
+    duck: Option<(DuckCfg, duck::Mode)>,
     spool_dir: Option<String>,
     arm_file: Option<String>,
     /// `.follow` in the spool directory: the relay touches it once a reply was spoken.
@@ -224,6 +258,9 @@ struct Session {
     early: bool,
     /// The silence that closed the last capture, when it was not `END_SILENCE_S` (an early close).
     silence_s: Option<f64>,
+    /// How the wake that opened it was heard (strength, and how busy the room was); `None`
+    /// until a wake phrase joins. Spooled for a `wake` origin only.
+    wake: Option<WakeInfo>,
 }
 
 impl Session {
@@ -272,6 +309,22 @@ impl Session {
         self.early
     }
 
+    /// Woken by a weak wake over other talk ([`WakeInfo::over_other_talk`]).
+    fn over_other_talk(&self) -> bool {
+        self.wake.is_some_and(|w| w.over_other_talk())
+    }
+
+    /// Whether spooling this session turns the music down: it goes to the models
+    /// ([`duck::duck_for_session`]) and was not woken over other talk.
+    fn ducks(&self) -> bool {
+        duck::duck_for_session(self.origin(), &self.text()) && !self.over_other_talk()
+    }
+
+    /// A wake phrase joined, heard as `wake` ([`WakeInfo::merged`]).
+    fn note_wake(&mut self, wake: WakeInfo) {
+        self.wake = Some(WakeInfo::merged(self.wake, wake));
+    }
+
     /// Record when the command just pushed was heard (unix ms) and how long it took to decode.
     fn timed(&mut self, heard_ms: u64, decode_s: f64) {
         self.heard_ms = heard_ms;
@@ -316,6 +369,14 @@ fn env_num<T: std::str::FromStr>(key: &str, default: T) -> T {
         .unwrap_or(default)
 }
 
+/// Where settings come from: the environment, or a table in a test.
+type Get<'a> = &'a dyn Fn(&str) -> Option<String>;
+
+/// The value of the environment variable `key`, when set.
+fn env_get(key: &str) -> Option<String> {
+    std::env::var(key).ok()
+}
+
 /// A control file path inside the spool directory, when there is one.
 fn spool_file(spool_dir: &Option<String>, name: &str) -> Option<String> {
     spool_dir.as_ref().map(|d| format!("{d}/{name}"))
@@ -331,20 +392,83 @@ fn kws_mode_from_env() -> Result<KwsMode> {
     }
 }
 
+/// The duck settings from `get`: `DUCK` (on unless `0`, `off`, `false` or `no`; any other
+/// value is an error, so a typo cannot leave it on by mistake), `DUCK_LEVEL` (a whole number
+/// from 0 to 99), `DUCK_HOLD_S` (0 or more), `DUCK_MAX_S` (above 0) and `SOLOIST_BIN`; a bad
+/// value is an error naming the variable. `None` without a spool directory: the record of a duck
+/// lives there, and a duck nobody could undo is not made. With `DUCK` off the mode is
+/// [`duck::Mode::RecoverOnly`]: a `.duck` left by the previous run is still put back, so only
+/// the level matters and a bad value of any of the three is not worth refusing to start for.
+fn duck_settings(get: Get, has_spool: bool) -> Result<Option<(DuckCfg, duck::Mode)>, String> {
+    let on = switch_enabled("DUCK", get("DUCK").as_deref())?;
+    let mode = duck::Mode::of(on, has_spool);
+    if mode == duck::Mode::Off {
+        return Ok(None);
+    }
+    let bin = duck::soloist_bin(get("SOLOIST_BIN").as_deref(), get("HOME").as_deref());
+    let level = duck::level(get("DUCK_LEVEL").as_deref());
+    let cfg = if mode == duck::Mode::On {
+        DuckCfg::new(
+            level?,
+            non_negative(get("DUCK_HOLD_S").as_deref(), "DUCK_HOLD_S", duck::HOLD_S)?,
+            positive(get("DUCK_MAX_S").as_deref(), "DUCK_MAX_S", duck::MAX_S)?,
+            bin,
+        )
+    } else {
+        DuckCfg::new(level.unwrap_or(duck::LEVEL), duck::HOLD_S, duck::MAX_S, bin)
+    };
+    Ok(Some((cfg, mode)))
+}
+
+/// `MISS_KEEP`, `MISS_WINDOW_S` and `WAKE_BUSY_S`, checked.
+#[derive(Debug, PartialEq)]
+struct RoomNums {
+    miss_keep: usize,
+    miss_window_s: f64,
+    busy_s: f64,
+}
+
+/// The room settings from `get`: `MISS_KEEP` a whole number of 1 or more (0 would delete every
+/// kept clip as it is written), `MISS_WINDOW_S` and `WAKE_BUSY_S` above 0. A bad value is an
+/// error naming the variable.
+fn room_settings(get: Get) -> Result<RoomNums, String> {
+    Ok(RoomNums {
+        miss_keep: checked_num(
+            "MISS_KEEP",
+            get("MISS_KEEP").as_deref(),
+            room::MISS_KEEP,
+            |v| *v >= 1,
+            "a whole number of 1 or more",
+        )?,
+        miss_window_s: positive(
+            get("MISS_WINDOW_S").as_deref(),
+            "MISS_WINDOW_S",
+            room::MISS_WINDOW_S,
+        )?,
+        busy_s: positive(get("WAKE_BUSY_S").as_deref(), "WAKE_BUSY_S", room::BUSY_S)?,
+    })
+}
+
 /// Read every setting from the environment and create the output directories.
+/// Create each directory that is set (the spool, sample and miss directories).
+fn make_dirs(dirs: &[&Option<String>]) -> Result<()> {
+    for d in dirs.iter().copied().flatten() {
+        std::fs::create_dir_all(d)?;
+    }
+    Ok(())
+}
+
 fn load_config() -> Result<Config> {
     let wake_text = std::env::var("WAKE_TEXT").is_ok();
     let spool_dir = std::env::var("SPOOL_DIR").ok();
     let save_dir = std::env::var("SAVE_DIR").ok();
-    if let Some(d) = &spool_dir {
-        std::fs::create_dir_all(d)?;
-    }
-    if let Some(d) = &save_dir {
-        std::fs::create_dir_all(d)?;
-    }
+    let miss_dir = std::env::var("MISS_DIR").ok().filter(|d| !d.is_empty());
+    make_dirs(&[&spool_dir, &save_dir, &miss_dir])?;
     let vad_model = std::env::var("VAD_MODEL").ok();
     let end_silence = env_num("END_SILENCE_S", if vad_model.is_some() { 0.6 } else { 0.8 });
     let early_on = early_enabled(std::env::var("EARLY").ok().as_deref()).map_err(|e| anyhow!(e))?;
+    let duck = duck_settings(&env_get, spool_dir.is_some()).map_err(|e| anyhow!(e))?;
+    let room = room_settings(&env_get).map_err(|e| anyhow!(e))?;
     Ok(Config {
         wake_text,
         all: wake_text || std::env::var("LISTEN_ALL").is_ok(),
@@ -352,6 +476,11 @@ fn load_config() -> Result<Config> {
         debug: std::env::var("LISTEN_DEBUG").is_ok(),
         wake_debug: std::env::var("WAKE_DEBUG").is_ok(),
         empty_dir: std::env::var("EMPTY_DIR").ok(),
+        miss_dir,
+        miss_keep: room.miss_keep,
+        miss_window_s: room.miss_window_s,
+        busy_s: room.busy_s,
+        duck,
         arm_file: spool_file(&spool_dir, ".arm"),
         follow_file: spool_file(&spool_dir, ".follow"),
         speaking_file: spool_file(&spool_dir, ".speaking"),
@@ -526,10 +655,9 @@ fn rms_of(s: &[f32]) -> f32 {
 /// the rest of a long request), for training a wake-word model on his voice later. Speech
 /// heard only in the relay's answer window and lone media commands are never saved.
 fn save_sample(dir: &str, kind: &str, text: &str, audio: &[f32]) {
-    let name = format!("{}-{kind}.wav", now_ms());
-    if std::fs::write(format!("{dir}/{name}"), wav_bytes(audio)).is_err() {
+    let Some(name) = save_wav(dir, kind, audio) else {
         return;
-    }
+    };
     let index = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -564,9 +692,22 @@ impl Extras {
     }
 }
 
+/// What a spooled json says about the session besides its text: the `bare` mark, when his
+/// speech ended and how the wake was heard.
+#[derive(Clone, Copy, Debug, Default)]
+struct SpoolMeta {
+    /// Opened by an acknowledged bare name wake, see [`Session::bare`].
+    bare: bool,
+    /// Unix ms at which his speech ended.
+    heard_ms: u64,
+    /// `"wake"` and `"busy"`, for a `wake` origin.
+    wake: Option<WakeInfo>,
+}
+
 /// SPOOL_DIR: when a session is dispatched (DISPATCH_S after its last command), write
 /// `<ms>.wav` and then `<ms>.json` (`{"text": ..., "audio": ..., "origin": ...}`, plus
 /// `"bare": true` for a session opened by an acknowledged bare name wake, see [`Session::bare`],
+/// then `"wake"` (`name` or `weak`) and `"busy"` for a `wake` session (with `EARLY` on or off),
 /// then `"heard_ms"` and `"spooled_ms"`, then `"early": true` after an early close and
 /// `"intent"` when the relay's matcher would run the text for `origin`, see [`Extras`]) for
 /// iris-voice-relay. The .json is written last, via rename, so the relay never sees a
@@ -578,8 +719,7 @@ fn write_spool(
     text: &str,
     audio: &[f32],
     origin: Origin,
-    bare: bool,
-    heard_ms: u64,
+    meta: &SpoolMeta,
     extras: Extras,
 ) -> u64 {
     let mut ts = now_ms();
@@ -596,6 +736,7 @@ fn write_spool(
         .then(|| relay_intent(text, origin))
         .flatten();
     let extra = SpoolExtra {
+        wake: meta.wake,
         early: extras == Extras::Early,
         intent: intent.as_ref(),
     };
@@ -603,8 +744,8 @@ fn write_spool(
         text,
         &format!("{ts}.wav"),
         origin,
-        bare,
-        heard_ms,
+        meta.bare,
+        meta.heard_ms,
         spooled_ms,
         &extra,
     );
@@ -644,8 +785,11 @@ fn spool_session(
             &text,
             &sess.audio,
             origin,
-            sess.bare,
-            sess.heard_ms,
+            &SpoolMeta {
+                bare: sess.bare,
+                heard_ms: sess.heard_ms,
+                wake: sess.wake,
+            },
             extras,
         ),
         None => now_ms() as u64,
@@ -792,6 +936,32 @@ struct Listener {
     early: EarlyState,
     /// Audio time at which the open capture began (its lead-in included).
     capture_start: f64,
+    /// Ends of the recent utterances without a wake phrase, for the `"busy"` of a wake session.
+    busy: Busy,
+    /// The last empty captures, kept for `MISS_DIR` when a wake follows.
+    misses: MissBuf,
+    /// Writes them to `MISS_DIR` off the audio thread (`None`: `MISS_DIR` is unset).
+    miss_writer: Option<MissWriter>,
+    /// Turning the music down while she listens and thinks (`None`: off).
+    ducking: Option<Ducking>,
+}
+
+/// How a wake of `strength` whose capture began at audio time `start` was heard: the
+/// utterances without a wake phrase that ended in the `busy_s` before it, and how many of them
+/// had words.
+fn wake_info(strength: Option<WakeStrength>, busy: &Busy, start: f64, busy_s: f64) -> WakeInfo {
+    WakeInfo::of(strength, busy.count(start, busy_s)).with_spoken(busy.count_spoken(start, busy_s))
+}
+
+/// The empty captures before a wake that are worth keeping: all of them, unless the wake was
+/// heard over other talk ([`WakeInfo::over_other_talk`]), when they are most likely the TV or a
+/// call and none is kept.
+fn clips_to_keep(info: &WakeInfo, clips: Vec<Vec<f32>>) -> Vec<Vec<f32>> {
+    if info.over_other_talk() {
+        Vec::new()
+    } else {
+        clips
+    }
 }
 
 /// How a capture ended: by the end-of-utterance silence, by `MAX_UTTERANCE_S`, or early.
@@ -820,6 +990,18 @@ impl Listener {
     ) -> Self {
         let stream = kws.create_stream();
         let silence = SilenceWatch::new(cfg.mic_silent_s);
+        let ducking = cfg
+            .duck
+            .clone()
+            .zip(cfg.spool_dir.as_deref())
+            .map(|((d, mode), spool)| {
+                let file = Path::new(spool).join(duck::DUCK_FILE);
+                Ducking::start(d, file, log_event, mode == duck::Mode::On)
+            });
+        let miss_writer = cfg
+            .miss_dir
+            .clone()
+            .map(|dir| MissWriter::start(dir, cfg.miss_keep, log_event));
         Listener {
             cfg,
             rec,
@@ -842,6 +1024,10 @@ impl Listener {
             barge_checks: 0,
             early: EarlyState::new(0.0),
             capture_start: 0.0,
+            busy: Busy::default(),
+            misses: MissBuf::default(),
+            miss_writer,
+            ducking,
         }
     }
 
@@ -860,6 +1046,10 @@ impl Listener {
             self.step(&s);
         }
         log_event("EOF");
+        // the music goes back before the process ends; a crash is left to the next start
+        if let Some(d) = &self.ducking {
+            d.finish(self.now_s());
+        }
     }
 
     /// Handle one 100 ms chunk. The spotter hears every chunk first, so a keyword hit for this
@@ -874,6 +1064,7 @@ impl Listener {
             self.poll_arm_file();
         }
         self.poll_follow_file();
+        self.poll_duck();
         self.close_idle_session();
         self.feed_spotter(s);
         if self.capture.is_some() {
@@ -1175,13 +1366,38 @@ impl Listener {
         self.log_gate(&decision, hit, now);
         // the only place a wake phrase opens or extends the follow window
         self.window.after(&decision.route, now, self.cfg.follow_s);
+        let start = now - secs as f64;
+        if let Some(spoken) = room::busy_entry(&decision.route, &text) {
+            self.busy.record(now, spoken);
+        }
         match decision.route {
-            Route::WakeCommand(cmd) => self.on_wake_command(&text, c, now, &dec, cmd),
-            Route::BareWake => self.on_bare_wake(&text, c, now, &dec, decision.strength),
+            Route::WakeCommand(cmd) => {
+                let wake = self.wake_seen(decision.strength, start, now);
+                self.on_wake_command(&text, c, now, &dec, cmd, wake);
+            }
+            Route::BareWake => {
+                let wake = self.wake_seen(decision.strength, start, now);
+                self.on_bare_wake(&text, c, now, &dec, wake);
+            }
             Route::FollowUp => self.on_follow_up(&text, c, now, &dec),
             Route::Heard => self.on_heard(&text, c, now),
             Route::Ignored => self.on_ignored(&text, c, now, &dec),
         }
+    }
+
+    /// A wake of `strength` whose capture began at audio time `start` was heard at `now`: hand
+    /// the empty captures that came just before it to the `MISS_DIR` writer (the room's other
+    /// audio is never kept), and return how it was heard: its strength, how many utterances
+    /// without a wake phrase ended in the `WAKE_BUSY_S` before it and how many of those had
+    /// words. A weak wake over other talk ([`WakeInfo::over_other_talk`]) is most likely the TV
+    /// or a call, and the empty captures before it are not his tries: they are dropped.
+    fn wake_seen(&mut self, strength: Option<WakeStrength>, start: f64, now: f64) -> WakeInfo {
+        let clips = self.misses.take_for_wake(start, self.cfg.miss_window_s);
+        let info = wake_info(strength, &self.busy, start, self.cfg.busy_s);
+        if let Some(writer) = &self.miss_writer {
+            writer.send(now, clips_to_keep(&info, clips));
+        }
+        info
     }
 
     /// `KWS_MODE=shadow`: one line per wake with its strength and whether the spotter heard it,
@@ -1230,30 +1446,37 @@ impl Listener {
     }
 
     /// A wake phrase followed by a command in the same utterance.
-    fn on_wake_command(&mut self, text: &str, c: &[f32], now: f64, dec: &str, cmd: String) {
-        self.save_conversation("wake", text, c);
-        let (heard_ms, decode_s) = (self.utt_heard_ms, self.utt_decode_s);
-        let ss = self.wake_session();
-        ss.push(cmd.clone(), c, now);
-        ss.timed(heard_ms, decode_s);
-        log_event(&format!("t={now:.1} WAKE {dec} command={cmd:?}"));
-    }
-
-    /// A wake phrase alone: acknowledge and wait for the command. The session is marked
-    /// `bare` only for a name wake (`strength`) whose acknowledgement clip really played.
-    fn on_bare_wake(
+    fn on_wake_command(
         &mut self,
         text: &str,
         c: &[f32],
         now: f64,
         dec: &str,
-        strength: Option<WakeStrength>,
+        cmd: String,
+        wake: WakeInfo,
     ) {
         self.save_conversation("wake", text, c);
+        let (heard_ms, decode_s) = (self.utt_heard_ms, self.utt_decode_s);
+        let ss = self.wake_session();
+        ss.note_wake(wake);
+        ss.push(cmd.clone(), c, now);
+        ss.timed(heard_ms, decode_s);
+        log_event(&format!("t={now:.1} WAKE {dec} command={cmd:?}"));
+    }
+
+    /// A wake phrase alone: acknowledge, turn the music down and wait for the command. The
+    /// session is marked `bare` only for a name wake (`wake.strength`) whose acknowledgement
+    /// clip really played.
+    fn on_bare_wake(&mut self, text: &str, c: &[f32], now: f64, dec: &str, wake: WakeInfo) {
+        self.save_conversation("wake", text, c);
         let acked = self.play_ack(now);
-        self.wake_session()
-            .bare_wake(c, bare_wake_counts(strength, acked));
+        let ss = self.wake_session();
+        ss.note_wake(wake);
+        ss.bare_wake(c, bare_wake_counts(Some(wake.strength), acked));
         log_event(&format!("t={now:.1} WAKE {dec} (waiting for command)"));
+        if !self.over_other_talk() {
+            self.duck(now);
+        }
     }
 
     /// ACK_WAV + ACK_SINK: after a bare wake phrase, say a short "Yes?" so he knows she heard;
@@ -1307,13 +1530,16 @@ impl Listener {
     fn on_heard(&self, text: &str, c: &[f32], now: f64) {
         let text = text.trim();
         if let Some(d) = &self.cfg.spool_dir {
+            let meta = SpoolMeta {
+                heard_ms: self.utt_heard_ms,
+                ..SpoolMeta::default()
+            };
             write_spool(
                 d,
                 text,
                 c,
                 Origin::Heard,
-                false,
-                self.utt_heard_ms,
+                &meta,
                 Extras::of(self.cfg.early.on),
             );
         }
@@ -1325,12 +1551,17 @@ impl Listener {
     }
 
     /// Speech without a wake phrase that is in no window, joins no session and is not a
-    /// media command: dropped.
-    fn on_ignored(&self, text: &str, c: &[f32], now: f64, dec: &str) {
-        // EMPTY_DIR (debug only): keep utterances that transcribed to nothing
-        if text.trim().is_empty() {
+    /// media command: dropped. An empty transcript is also remembered for `MISS_DIR`.
+    fn on_ignored(&mut self, text: &str, c: &[f32], now: f64, dec: &str) {
+        if room::is_miss(text) {
+            // EMPTY_DIR (debug only): keep utterances that transcribed to nothing
             if let Some(d) = &self.cfg.empty_dir {
                 save_sample(d, "empty", "", c);
+            }
+            // MISS_DIR: it may have been a wake that was not understood; kept in memory only,
+            // and written out if a wake follows soon
+            if self.cfg.miss_dir.is_some() {
+                self.misses.keep(now, c);
             }
         }
         // WAKE_DEBUG=1: also print the transcript of utterances without a wake phrase
@@ -1388,6 +1619,46 @@ impl Listener {
         }
     }
 
+    /// Whether the open session was woken by a weak wake over other talk, which does not turn
+    /// the music down ([`WakeInfo::over_other_talk`]).
+    fn over_other_talk(&self) -> bool {
+        self.session.as_ref().is_some_and(Session::over_other_talk)
+    }
+
+    /// Turn the music down (a wake, or a session that goes to the models). The decision and
+    /// the `soloist` calls are on a worker thread: this only sends it a message.
+    fn duck(&self, now: f64) {
+        if let Some(d) = &self.ducking {
+            d.duck(now);
+        }
+    }
+
+    /// Twice a second: give the music its volume back once nothing is going on any more
+    /// ([`Ducking::poll`]). Nothing is going on when no wake or follow session is open, no
+    /// follow or answer window covers now or the start of the open capture, and the relay has
+    /// neither `.speaking` nor `.pending` ([`duck::activity`]). A capture of the music or the
+    /// room with no wake phrase, outside any window, does not count.
+    fn poll_duck(&mut self) {
+        if self.ducking.is_none() || self.audio_n % (SR as usize / 2) >= CHUNK {
+            return;
+        }
+        let now = self.now_s();
+        let exists = |name: &str| {
+            spool_file(&self.cfg.spool_dir, name).is_some_and(|f| Path::new(&f).exists())
+        };
+        let activity = duck::activity(
+            self.capture.is_some().then_some(self.capture_start),
+            self.session.as_ref().map(Session::view),
+            &self.window,
+            now,
+            exists(".speaking"),
+            exists(".pending"),
+        );
+        if let Some(d) = self.ducking.as_mut() {
+            d.poll(now, activity);
+        }
+    }
+
     /// Spool the open session DISPATCH_S after its last utterance, so a command goes out
     /// at once, but never while a capture that has heard speech is open: he is still talking
     /// and the utterance joins the session. Until the dispatch, speech without a wake phrase
@@ -1419,6 +1690,9 @@ impl Listener {
         let Some(sess) = self.session.take() else {
             return;
         };
+        if sess.ducks() {
+            self.duck(now);
+        }
         log_event(&spool_session(
             self.cfg.spool_dir.as_deref(),
             &sess,
@@ -1777,7 +2051,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let d = dir.to_str().unwrap();
-        write_spool(d, text, &[0.1; 1600], Origin::Heard, false, 1000, extras);
+        let meta = SpoolMeta {
+            heard_ms: 1000,
+            ..SpoolMeta::default()
+        };
+        write_spool(d, text, &[0.1; 1600], Origin::Heard, &meta, extras);
         let json = take_json(&dir);
         json.expect("the json is written")
     }
@@ -1813,10 +2091,262 @@ mod tests {
             "{json}"
         );
         assert!(!line.contains("early"), "{line}");
+        // a wake session with EARLY off carries the wake keys and nothing else of the new json
+        let woken = heard_wake(&["What time is it?"], WakeStrength::Weak, 3);
+        let json = spooled_with("early-off-wake", &woken, false).1.unwrap();
+        assert!(
+            json.contains(",\"origin\":\"wake\",\"wake\":\"weak\",\"busy\":3,\"heard_ms\":1000,"),
+            "{json}"
+        );
+        assert!(
+            !json.contains("intent") && !json.contains("early"),
+            "{json}"
+        );
         // heard commands are written by `write_spool` with the same switch
         assert!(!heard_json("heard-off", "Stop the song", Extras::of(false)).contains("intent"));
         let on = heard_json("heard-on", "Stop the song", Extras::of(true));
         assert!(on.contains("\"intent\":{\"name\":\"pause\""), "{on}");
+    }
+
+    /// A wake session heard as `strength` with `busy` utterances before it.
+    fn heard_wake(texts: &[&str], strength: WakeStrength, busy: u32) -> Session {
+        let mut sess = command_session(texts);
+        sess.note_wake(WakeInfo::of(Some(strength), busy));
+        sess
+    }
+
+    #[test]
+    fn a_wake_session_carries_its_strength_and_busy_count_with_early_on_or_off() {
+        let sess = heard_wake(&["What time is it?"], WakeStrength::Weak, 3);
+        for early_on in [true, false] {
+            let json = spooled_with("wake-keys", &sess, early_on)
+                .1
+                .expect("the session is written");
+            assert!(
+                json.contains(",\"origin\":\"wake\",\"wake\":\"weak\",\"busy\":3,\"heard_ms\":"),
+                "early_on={early_on}: {json}"
+            );
+        }
+        // a name wake with a quiet room, after a bare wake
+        let mut bare = wake_session();
+        bare.note_wake(WakeInfo::of(Some(WakeStrength::Name), 0));
+        bare.bare_wake(&[0.1f32; 1600], acked_name());
+        bare.push("play something".to_string(), &[0.1f32; 1600], 12.0);
+        let json = spooled("wake-bare", &bare).1.expect("written");
+        assert!(
+            json.contains("\"bare\":true,\"wake\":\"name\",\"busy\":0,\"heard_ms\":"),
+            "{json}"
+        );
+    }
+
+    #[test]
+    fn only_a_wake_origin_session_carries_the_wake_keys() {
+        // a follow session that never held a wake phrase has no info; even if it had, the
+        // origin decides
+        for origin in [Origin::Follow, Origin::Armed] {
+            let mut sess = origin_session(origin, "play something");
+            sess.note_wake(WakeInfo::of(Some(WakeStrength::Weak), 4));
+            let json = spooled("wake-keys-other", &sess).1.expect("written");
+            assert!(
+                !json.contains("\"busy\"") && !json.contains("\"wake\""),
+                "{json}"
+            );
+        }
+        let json = json_of("wake-keys-heard", Origin::Heard, "Stop the song");
+        assert!(!json.contains("\"busy\""), "{json}");
+        // a wake session built without the info (not by the listener) is the old json
+        let plain = spooled("wake-keys-none", &command_session(&["hi"]))
+            .1
+            .unwrap();
+        assert!(!plain.contains("\"busy\""), "{plain}");
+    }
+
+    #[test]
+    fn a_session_keeps_the_first_busy_count_and_the_strongest_wake() {
+        let mut sess = wake_session();
+        sess.note_wake(WakeInfo::of(Some(WakeStrength::Weak), 2));
+        sess.note_wake(WakeInfo::of(Some(WakeStrength::Name), 0));
+        assert_eq!(
+            sess.wake,
+            Some(WakeInfo::of(Some(WakeStrength::Name), 2)),
+            "the busy count of the wake that opened it, the strength of the best one"
+        );
+    }
+
+    /// A settings table standing in for the environment.
+    fn table(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let pairs: Vec<(String, String)> = pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        move |key| pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())
+    }
+
+    #[test]
+    fn the_duck_settings_come_with_the_documented_defaults() {
+        let (cfg, mode) = duck_settings(&table(&[("HOME", "/h")]), true)
+            .unwrap()
+            .expect("on by default");
+        assert_eq!(mode, duck::Mode::On);
+        assert_eq!((cfg.level, cfg.hold_s, cfg.max_s), (20, 1.0, 90.0));
+        assert_eq!(cfg.bin, "/h/.local/bin/soloist");
+        // no spool directory: no record of a duck can be kept, so nothing is touched
+        assert_eq!(duck_settings(&table(&[]), false), Ok(None));
+        assert_eq!(duck_settings(&table(&[("DUCK", "0")]), false), Ok(None));
+    }
+
+    #[test]
+    fn duck_off_with_a_spool_still_puts_back_a_stale_record() {
+        // the recovery of a duck left by the previous run runs whenever SPOOL_DIR is set
+        for off in ["0", "off", "false", "no"] {
+            let (_, mode) = duck_settings(&table(&[("DUCK", off)]), true)
+                .unwrap()
+                .expect("a worker for the record");
+            assert_eq!(mode, duck::Mode::RecoverOnly, "DUCK={off}");
+        }
+        // the level it checks the volume against is the configured one; the rest is moot
+        let off = table(&[
+            ("DUCK", "0"),
+            ("DUCK_LEVEL", "35"),
+            ("DUCK_MAX_S", "0"),
+            ("DUCK_HOLD_S", "nan"),
+        ]);
+        let (cfg, _) = duck_settings(&off, true).unwrap().unwrap();
+        assert_eq!(cfg.level, 35);
+        // a typo in DUCK itself still stops the listener
+        assert!(duck_settings(&table(&[("DUCK", "maybe")]), true)
+            .unwrap_err()
+            .starts_with("DUCK must be"));
+    }
+
+    #[test]
+    fn a_duck_setting_that_would_break_it_is_refused_naming_the_variable() {
+        let refused =
+            |key: &str, value: &str| duck_settings(&table(&[(key, value)]), true).unwrap_err();
+        for (key, bad) in [
+            ("DUCK_MAX_S", "0"),
+            ("DUCK_MAX_S", "-5"),
+            ("DUCK_MAX_S", "NaN"),
+            ("DUCK_HOLD_S", "-1"),
+            ("DUCK_HOLD_S", "nan"),
+            ("DUCK_LEVEL", "100"),
+            ("DUCK_LEVEL", "20.5"),
+            ("DUCK_LEVEL", "-1"),
+            ("DUCK_LEVEL", "loud"),
+        ] {
+            let err = refused(key, bad);
+            assert!(
+                err.starts_with(&format!("{key} must be")),
+                "{key}={bad}: {err}"
+            );
+        }
+        // the edges that are fine
+        let ok = table(&[
+            ("DUCK_LEVEL", "0"),
+            ("DUCK_HOLD_S", "0"),
+            ("DUCK_MAX_S", "0.5"),
+        ]);
+        let (cfg, _) = duck_settings(&ok, true).unwrap().unwrap();
+        assert_eq!((cfg.level, cfg.hold_s, cfg.max_s), (0, 0.0, 0.5));
+    }
+
+    #[test]
+    fn the_room_settings_come_with_defaults_and_refuse_values_that_break_them() {
+        assert_eq!(
+            room_settings(&table(&[])),
+            Ok(RoomNums {
+                miss_keep: 200,
+                miss_window_s: 10.0,
+                busy_s: 15.0
+            })
+        );
+        let ok = room_settings(&table(&[
+            ("MISS_KEEP", "1"),
+            ("MISS_WINDOW_S", "2.5"),
+            ("WAKE_BUSY_S", "30"),
+        ]))
+        .unwrap();
+        assert_eq!((ok.miss_keep, ok.miss_window_s, ok.busy_s), (1, 2.5, 30.0));
+        for (key, bad) in [
+            ("MISS_KEEP", "0"),
+            ("MISS_KEEP", "-3"),
+            ("MISS_KEEP", "many"),
+            ("MISS_WINDOW_S", "0"),
+            ("MISS_WINDOW_S", "-1"),
+            ("MISS_WINDOW_S", "nan"),
+            ("WAKE_BUSY_S", "0"),
+            ("WAKE_BUSY_S", "-15"),
+            ("WAKE_BUSY_S", "inf"),
+        ] {
+            let err = room_settings(&table(&[(key, bad)])).unwrap_err();
+            assert!(
+                err.starts_with(&format!("{key} must be")),
+                "{key}={bad}: {err}"
+            );
+        }
+    }
+
+    /// The room before a wake: `(end, spoken)` for each utterance.
+    fn room_before(utterances: &[(f64, bool)]) -> Busy {
+        let mut busy = Busy::default();
+        for &(end, spoken) in utterances {
+            busy.record(end, spoken);
+        }
+        busy
+    }
+
+    #[test]
+    fn a_weak_wake_over_talk_keeps_no_misses_and_does_not_duck() {
+        let clip = vec![vec![0.1f32; 160]];
+        // a call: three utterances with words just before a sound-alike wake
+        let call = room_before(&[(90.0, true), (93.0, true), (96.0, true)]);
+        let weak = wake_info(Some(WakeStrength::Weak), &call, 100.0, 15.0);
+        assert_eq!((weak.busy, weak.spoken), (3, 3));
+        assert!(clips_to_keep(&weak, clip.clone()).is_empty());
+        let mut sess = heard_wake(&["tell me a story"], WakeStrength::Weak, 3);
+        sess.wake = Some(weak);
+        assert!(sess.over_other_talk() && !sess.ducks());
+        // the same room and a name wake: both kept
+        let name = wake_info(Some(WakeStrength::Name), &call, 100.0, 15.0);
+        assert_eq!(clips_to_keep(&name, clip.clone()), clip);
+        sess.wake = Some(name);
+        assert!(!sess.over_other_talk() && sess.ducks());
+        // a weak wake in a quiet room, and after one voice only
+        let quiet = room_before(&[]);
+        let one = room_before(&[(96.0, true)]);
+        for room in [&quiet, &one] {
+            let w = wake_info(Some(WakeStrength::Weak), room, 100.0, 15.0);
+            assert_eq!(clips_to_keep(&w, clip.clone()), clip);
+            sess.wake = Some(w);
+            assert!(sess.ducks());
+        }
+    }
+
+    #[test]
+    fn his_own_failed_tries_do_not_make_a_weak_wake_noise() {
+        let clip = vec![vec![0.1f32; 160]];
+        // five empty captures, his repeats of a wake nobody caught: busy is high, spoken is 0
+        let tries = room_before(&[
+            (91.0, false),
+            (93.0, false),
+            (95.0, false),
+            (97.0, false),
+            (99.0, false),
+        ]);
+        let weak = wake_info(Some(WakeStrength::Weak), &tries, 100.0, 15.0);
+        assert_eq!((weak.busy, weak.spoken), (5, 0));
+        assert_eq!(clips_to_keep(&weak, clip.clone()), clip);
+        let mut sess = heard_wake(&["tell me about the new album"], WakeStrength::Weak, 5);
+        sess.wake = Some(weak);
+        assert!(sess.ducks());
+        // one empty and one spoken is still a quiet room for this rule
+        let mixed = room_before(&[(95.0, false), (97.0, true)]);
+        let w = wake_info(Some(WakeStrength::Weak), &mixed, 100.0, 15.0);
+        assert_eq!(clips_to_keep(&w, clip.clone()), clip);
+        // the window applies: talk long before the wake does not count
+        let old = room_before(&[(10.0, true), (20.0, true), (30.0, true)]);
+        let w = wake_info(Some(WakeStrength::Weak), &old, 100.0, 15.0);
+        assert_eq!((w.busy, w.spoken), (0, 0));
     }
 
     #[test]

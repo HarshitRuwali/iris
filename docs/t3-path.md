@@ -31,7 +31,7 @@ step that is Harshit's).
   calling thread and fail with `thread_credential_required`.
 - The official doc's client flow: `claude mcp add --transport http t3 <URL>`
   then `claude mcp login t3` (`--no-browser` on a headless box). For Iris the
-  client will be Hermes's MCP support (or `irisd` directly); it must do the
+  client is Hermes's MCP support; it must do the
   OAuth code flow once and keep the session.
 
 ## Webhook tasks (the alternative)
