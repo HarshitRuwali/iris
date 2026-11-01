@@ -318,7 +318,7 @@ EMEET mic -> pw-record -> iris-listen -> voice-spool/<ms>.wav + <ms>.json
                               |             iris-voice-relay -> Hermes /v1/runs (one run per request)
                               |                      |
                               |  .arm/.follow/.barge +-> spoken reply (iris-tts -> pw-play, EMEET speaker)
-                              +<---------------------+-> Matrix room "Iris voice notes" (hermes send)
+                              +<---------------------+-> Matrix room "Iris voice notes" (iris-matrix-send)
 ```
 
 1. `pw-record` pipes s16le mono 16 kHz PCM into `iris-listen`.
@@ -1100,13 +1100,14 @@ room and thread to a `bg_task.py start` that a Matrix session runs through the `
 and has no `--deliver`. A start named inside an echo, a heredoc body or quotes, a command with
 two mentions, `start-all` and every voice or other session are left as written, and a fault in
 the hook never stops the command. The worker then announces by voice as before and also sends
-the same sentence and the helper's fuller answer (capped) with `hermes send -q -t TARGET`; a
+the same sentence and the helper's fuller answer (capped) with `iris-matrix-send -q -t TARGET`
+(see [Matrix sends](#matrix-sends)); a
 failed send is written to the job's `<id>.stderr` and never keeps the announcement from being
 made. `--deliver` accepts only `matrix:` targets and is kept in the job's record as `deliver`.
 The send is made once per job (the record's `delivered` flag). A worker that died never
 sends: whichever process finds the job dead starts `bg_task.py deliver JOB_ID` detached and
 does not wait for it (`bg_task.py start` and `list` through the skill, the relay when it
-reaps the record), so a hung `hermes send` never holds a voice turn.
+reaps the record), so a hung Matrix send never holds a voice turn.
 
 The shape of the reply is checked, not trusted: `services/iris-voice-relay/handoff_check.py`
 takes one reply per line, or a JSON list of `{request, reply, started_helper}`, and fails any
@@ -1156,6 +1157,54 @@ and a `spoken` sentence, says "Your background job <title> stopped without a res
 record it cannot rewrite stays `running` and is not announced. The check runs when a fresh
 request starts, so a worker that dies while nobody is talking is announced at the next
 request.
+
+## Matrix sends
+
+Everything on this box that posts to Matrix (the relay's voice notes room, `bg_task.py
+--deliver`, the `iris-mail` digest, the fleet auto-update report) goes through
+`iris-matrix-send`, never `hermes send`.
+
+Why: the running gateway (`hermes gateway run`) holds one Matrix end-to-end encrypted device
+(`device_id` HERMES, store `~/.hermes/platforms/matrix/store/crypto.db`). `hermes send` is a
+separate process that builds its own Matrix adapter on the same store and device. It advances
+olm ratchets the gateway also holds in memory, and parallel sends race each other, so the phone
+shows "Waiting for this message" and the text never decrypts. Hermes documents the same in
+`_send_matrix_via_adapter` (`tools/send_message_senders.py`): one-shot sends are meant for cron
+only.
+
+How: the `matrix-outbox` Hermes plugin (`hermes/plugins/matrix-outbox/`) runs in the gateway
+process only (`sys.argv` holds `gateway run`) and serves a Unix socket,
+`$HERMES_MATRIX_OUTBOX`, else `$XDG_RUNTIME_DIR/hermes-matrix-outbox.sock`, else
+`/run/user/<uid>/hermes-matrix-outbox.sock` (mode 0600). `iris-matrix-send [-q] [-t TARGET]
+[--] [MESSAGE]` (message from stdin when absent; `--socket PATH`, `--timeout SECONDS`) writes
+one JSON line `{"target", "message"}`. The plugin runs the send on the gateway's event loop
+with the gateway's own connected Matrix adapter, one send at a time: the text first, then each
+`MEDIA:<path>` line as an upload (audio as a voice message), through Hermes's media path
+filter. `matrix` is the home room, `matrix:<room>:$<event>` a thread. A target other than
+`matrix` or `matrix:<room>[:<thread>]`, an empty message and a request over 256 KiB are
+refused, and so is every request while the Matrix adapter is not connected (a restart or a
+reconnect): Hermes's `send_message` tool would fall back to a one-shot connect then, and from
+a thread other than the gateway loop it cannot use the live adapter at all, so the plugin does
+not call it. Exit status: 0 sent, 1 refused or failed, 2 usage, 3 no socket (gateway down or
+plugin not loaded). The client never falls back to `hermes send`.
+
+Setup: `deploy/voice/install.sh` copies the plugin and the client. It cannot enable the
+plugin, because that is a Hermes config edit: run `hermes plugins enable matrix-outbox` once,
+then restart `hermes-gateway`. The server waits for the gateway runner to exist; an unload
+(a plugin reload) closes its socket, a dead socket left by a stopped gateway is replaced, and
+a socket another live server answers on is never taken over.
+
+Limits: a target is a room id (`!id:server` or a v12 `!id`), not a room name or `#alias`. A
+send waits at most 20 s behind another one and 60 s for itself, so every caller's timeout
+(90 s in `iris-mail`, 120 s elsewhere) is longer: a failure the caller reports was not sent
+later. Text is copied into the room's (or thread's) gateway session, as `send_message`
+does, so a reply in that thread sees what was posted.
+
+`hermes-autoupdate` uses the client on a host where the socket exists, and `hermes send -t
+matrix` on a host without the plugin (with the risk it always had there while that gateway
+runs Matrix). When the client finds nothing answering on the socket (exit 3: the gateway is
+down or the plugin did not start), the report goes out with `hermes send` instead, because
+that report matters most then and a dead gateway holds no device to race.
 
 ## The spool directory
 
@@ -1301,7 +1350,7 @@ lines up with the `SHADOW` and `WAKE` lines:
 | `IRIS_DATA_DIR` | `~/.local/share/iris` | State directory: `voice-spool/`, `voice-notes/`, `ack/`, `working/`, `progress/`, `voice-notes-room`. Overriding it also means changing `SPOOL_DIR`, `SAVE_DIR`, `ACK_WAV`, `HOTWORDS_FILE`, `BPE_VOCAB` and the keywords path in `iris-listen.service` to match, or listener and relay no longer share a spool. |
 | `HERMES_API` | `http://127.0.0.1:8642` | Hermes API server base URL. |
 | `HERMES_ENV_FILE` | `~/.hermes/.env` | File holding `API_SERVER_KEY`. |
-| `HERMES_BIN` | `~/.local/bin/hermes` | The `hermes` CLI, used for `hermes send` to the room. |
+| `IRIS_MATRIX_SEND` | `~/.local/bin/iris-matrix-send` | The client that posts to the room through the gateway's live session (see [Matrix sends](#matrix-sends)). |
 | `IRIS_TTS_BIN` | `~/.local/bin/iris-tts` if it exists, else `~/Developer/feasibility/target/release/iris-spike-tts` (same command line) | Kokoro text-to-speech binary. The relay spawns it, once per piece of speech, only when the resident server on `IRIS_TTS_SOCKET` cannot be used. |
 | `IRIS_TTS_SOCKET` | `$XDG_RUNTIME_DIR/iris-tts.sock` (`/run/user/<uid>/iris-tts.sock` when that is unset) | Unix socket of the resident `iris-tts` server (see [iris-tts](#iris-tts)). The relay asks it first for every piece of speech. If the socket file is missing, the server fails, refuses the request or does not answer in time, the relay spawns `IRIS_TTS_BIN` for that piece instead. |
 | `IRIS_TTS_MODEL` | `~/Developer/feasibility/models/kokoro-multi-lang-v1_0` | Kokoro model directory handed to the spawned `IRIS_TTS_BIN`. The resident server takes its own from `iris-tts.service`. |
@@ -1497,6 +1546,9 @@ The relay talks to Hermes, so Hermes needs:
 - the `t3code` MCP server (`mcp_servers.t3code`, OAuth) when coding work asked for by
   voice should start a T3 Code thread; the sign-in, its renewal and the `t3-code` skill are
   in `docs/hermes-t3code.md`;
+- the `matrix-outbox` plugin enabled (`hermes plugins enable matrix-outbox`, then restart
+  `hermes-gateway`), so every Matrix post goes through the gateway's live session, see
+  [Matrix sends](#matrix-sends);
 - the voice notes room id in both `MATRIX_ALLOWED_ROOMS` and
   `MATRIX_FREE_RESPONSE_ROOMS` in `~/.hermes/.env` (comma separated), then restart
   `hermes-gateway`.

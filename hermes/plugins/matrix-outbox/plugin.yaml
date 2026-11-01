@@ -1,0 +1,5 @@
+name: matrix-outbox
+version: 1.0.0
+description: "Lets Iris's callers post to Matrix through the running gateway: a local Unix socket takes a target and a message and sends it with the gateway's own connected Matrix adapter on its event loop, so a one-shot `hermes send` never shares the gateway's E2EE device."
+author: harshit
+kind: standalone

@@ -1,4 +1,8 @@
-"""Deliver a finished message: print it, or hand it to `hermes send` for Matrix."""
+"""Deliver a finished message: print it, or hand it to `iris-matrix-send` for Matrix.
+
+Never `hermes send`: a one-shot process shares the gateway's Matrix encryption device and
+corrupts it. `iris-matrix-send` posts through the running gateway's own session.
+"""
 
 from __future__ import annotations
 
@@ -16,22 +20,21 @@ MAX_MESSAGE_CHARS = 30000
 SEND_TIMEOUT_SECONDS = 90
 
 
-def resolve_hermes(name: str) -> str:
-    """Find the hermes executable on PATH, or in ~/.local/bin (units have a thin PATH)."""
+def resolve_command(name: str) -> str:
+    """Find the executable on PATH, or in ~/.local/bin (units have a thin PATH)."""
     found = shutil.which(name)
     if found:
         return found
     fallback = Path.home() / ".local" / "bin" / name
     if fallback.is_file():
         return str(fallback)
-    raise IrisMailError(f"cannot find the {name!r} command; set IRIS_MAIL_HERMES_BIN")
+    raise IrisMailError(f"cannot find the {name!r} command; set IRIS_MAIL_MATRIX_SEND")
 
 
 def matrix_argv(settings: Settings) -> list[str]:
-    """Argv for `hermes send`; the message itself goes on stdin, never in argv."""
+    """Argv for `iris-matrix-send`; the message itself goes on stdin, never in argv."""
     return [
-        resolve_hermes(settings.hermes_bin),
-        "send",
+        resolve_command(settings.matrix_send_bin),
         "-t",
         settings.matrix_target,
         "-q",
@@ -39,7 +42,7 @@ def matrix_argv(settings: Settings) -> list[str]:
 
 
 def send_matrix(text: str, settings: Settings) -> None:
-    """Send `text` to Matrix through `hermes send` (no gateway change, no config edit)."""
+    """Send `text` to Matrix through `iris-matrix-send` (the gateway posts it)."""
     if len(text) > MAX_MESSAGE_CHARS:
         text = text[:MAX_MESSAGE_CHARS].rstrip() + "\n\n[message truncated]"
     try:
@@ -52,10 +55,10 @@ def send_matrix(text: str, settings: Settings) -> None:
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
-        raise IrisMailError(f"hermes send failed to run: {exc}") from exc
+        raise IrisMailError(f"iris-matrix-send failed to run: {exc}") from exc
     if result.returncode != 0:
         detail = (result.stderr or result.stdout).strip()[:300]
-        raise IrisMailError(f"hermes send exited {result.returncode}: {detail}")
+        raise IrisMailError(f"iris-matrix-send exited {result.returncode}: {detail}")
 
 
 def deliver(text: str, mode: str, settings: Settings) -> None:

@@ -109,9 +109,16 @@ def test_the_guard_leaves_nothing_real_in_reach():
     check(m.DATA.name.startswith("iris-test-data-"), f"IRIS_DATA_DIR is {m.DATA}")
     check(m.API.startswith("http://127.0.0.1:9"), f"HERMES_API is {m.API}")
     check(not m.ENV_FILE.exists(), f"HERMES_ENV_FILE is {m.ENV_FILE}")
-    for name in ("pw-play", "playerctl", "soloist", "hermes", "iris-tts"):
+    for name in (
+        "pw-play",
+        "playerctl",
+        "soloist",
+        "hermes",
+        "iris-matrix-send",
+        "iris-tts",
+    ):
         check(is_stub(name), f"{name} on PATH is not the guard's stub")
-    stubs = ([m.HERMES_BIN, "send"], [m.soloist_bin(), "ctl", "status"], [m.TTS[0]])
+    stubs = ([m.IRIS_MATRIX_SEND, "-q"], [m.soloist_bin(), "ctl", "status"], [m.TTS[0]])
     for argv in (["pw-play", "x.wav"], ["playerctl", "-l"], *stubs):
         done = REAL_RUN(argv, capture_output=True, text=True)
         check(done.returncode == 0 and done.stdout == "", f"{argv} is not a stub")

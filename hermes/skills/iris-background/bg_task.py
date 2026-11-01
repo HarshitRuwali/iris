@@ -29,7 +29,8 @@ flag is false when the job ends; the relay sets it once the model has been told.
 
 A job started with `--deliver TARGET` (only `matrix:` targets: a room, or a room and a thread)
 also has the same sentence, followed by the helper's fuller answer (capped), sent there with
-`hermes send -q -t TARGET`. The target is kept in the record as `deliver`. A failed send is
+`iris-matrix-send -q -t TARGET` (the gateway's live Matrix session; never `hermes send`,
+which shares the gateway's encryption device). The target is kept in the record as `deliver`. A failed send is
 written to JOB_ID.stderr and never keeps the announcement from being made. The send happens
 once per job: the record's `delivered` flag is set when it was tried. A worker that died
 leaves the send to a detached `bg_task.py deliver JOB_ID` (started by whichever process finds
@@ -368,7 +369,7 @@ def _deliver(job: dict) -> None:
         return
     text = _deliver_text(job.get("spoken", ""), job.get("answer", ""))
     # `--` ends the options: the text may start with a dash
-    command = [_hermes(), "send", "-q", "-t", target, "--", text]
+    command = [_matrix_send(), "-q", "-t", target, "--", text]
     try:
         done = subprocess.run(
             command,
@@ -389,7 +390,7 @@ def _deliver(job: dict) -> None:
 
 def _deliver_detached(job: dict) -> None:
     """Send the delivery from a detached `bg_task.py deliver JOB_ID`, never from the caller:
-    `hermes send` can take minutes, and the caller may be a voice turn."""
+    a Matrix send can take minutes, and the caller may be a voice turn."""
     if not job.get("deliver") or job.get("delivered"):
         return
     command = [sys.executable, os.path.abspath(__file__), "deliver", job["id"]]
@@ -439,6 +440,11 @@ def _sentence(answer: str) -> str:
 
 def _hermes() -> str:
     return shutil.which("hermes") or str(HOME / ".local/bin/hermes")
+
+
+def _matrix_send() -> str:
+    """The client that posts through the gateway's live Matrix session (iris-matrix-send)."""
+    return shutil.which("iris-matrix-send") or str(HOME / ".local/bin/iris-matrix-send")
 
 
 def _model_choice(
