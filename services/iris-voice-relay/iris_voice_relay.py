@@ -174,6 +174,10 @@ request that came right after an acknowledged bare wake phrase (the spool json's
 true, set by iris-listen) and a request a clip was played for (the "on it" clip or a
 tool-kind progress clip). When Hermes ignores one of those she says "Sorry, I didn't catch
 that." (NOT_CAUGHT) and posts his words and that line; it is still not remembered.
+Phone and watch. main() starts iris_phone.py (see its docstring; IRIS_PHONE_PORT, default
+8651, 0 turns it off): an HTTP endpoint for the push-to-talk app that runs one request
+through the local commands, the fast tier and Hermes in the request's own thread and
+returns the reply (and her voice as audio) over HTTP instead of speaking it at the desk.
 
 Environment variables (all optional):
   IRIS_DATA_DIR    state directory, default ~/.local/share/iris. Changing it also needs
@@ -286,6 +290,7 @@ import random
 import re
 import socket
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -5296,6 +5301,15 @@ class Relay:
             self.serve_once()
 
 
+def start_phone(relay):
+    """Start the phone and watch endpoint (iris_phone.py). It must never keep the desk
+    relay from running: any failure is logged and the relay goes on without it."""
+    try:
+        load_sibling("iris_phone.py").start(relay, sys.modules[__name__])
+    except Exception as e:  # noqa: BLE001  # the desk relay runs without the phone endpoint
+        log(f"phone endpoint failed to start: {type(e).__name__}: {e}")
+
+
 def main():
     api_key()  # fail at start, not on the first session, when the key or the room is missing
     room_id()
@@ -5306,6 +5320,7 @@ def main():
         stale.unlink(missing_ok=True)
     relay = Relay()
     relay.start()
+    start_phone(relay)
     found = (
         "found"
         if device_id()

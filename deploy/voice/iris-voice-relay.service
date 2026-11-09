@@ -24,6 +24,13 @@ Wants=hermes-gateway.service
 # default hermes), IRIS_PARALLEL_HERMES (0 turns off the Hermes run the fast tier holds
 # beside it; on by default) and IRIS_BUSY_WAKE_MIN (utterances before a weak wake that make
 # the room busy, default 2).
+# The phone endpoint (docs/voice-loop.md, "Phone and watch") reads IRIS_PHONE_PORT (default 8651;
+# 0 turns the endpoint off), IRIS_PHONE_BIND (default 127.0.0.1; keep it on loopback and publish it
+# with tailscale serve), IRIS_PHONE_TOKENS (the file of device token hashes, default
+# ~/.config/iris/phone-tokens), IRIS_LISTEN_BIN (the iris-listen binary that runs as the phone's
+# speech to text, default ~/.local/bin/iris-listen) and IRIS_PHONE_PARAKEET (the Parakeet
+# directory that second iris-listen loads, about 1 GB of memory, default
+# ~/Developer/feasibility/models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8).
 # Changing IRIS_DATA_DIR also needs SPOOL_DIR, SAVE_DIR, ACK_WAV and the keywords path in
 # iris-listen.service changed to match, or the two programs stop sharing a spool.
 # The place for the weather (IRIS_WEATHER_LATLON, IRIS_PLACE) comes from ~/.config/iris/env,

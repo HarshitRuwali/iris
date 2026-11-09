@@ -5,16 +5,20 @@
 # and BPE vocabulary files, the Soloist helpers, the systemd user units, the Hermes skills
 # (iris-background, t3-code) and Iris's runbook (docs/voice-loop.md) into place and reloads
 # systemd. It never starts or restarts a service unless --restart is given, and never enables
-# one. See docs/voice-loop.md for the full setup.
+# one. With --serve-phone it also mounts the relay's phone endpoint on the tailnet. See
+# docs/voice-loop.md for the full setup.
 set -euo pipefail
 
 usage() {
   cat <<'USAGE'
-usage: deploy/voice/install.sh [--dry-run] [--restart] [--help]
+usage: deploy/voice/install.sh [--dry-run] [--restart] [--serve-phone] [--help]
 
-  --dry-run   print every command instead of running it
-  --restart   restart iris-tts, iris-listen and iris-voice-relay after installing
-  --help      show this text
+  --dry-run      print every command instead of running it
+  --restart      restart iris-tts, iris-listen and iris-voice-relay after installing
+  --serve-phone  mount the phone endpoint on the tailnet after installing:
+                 tailscale serve --bg --set-path /iris http://127.0.0.1:8651
+                 (needs tailscale; the root of the serve config is left as it is)
+  --help         show this text
 
 Installs, for the current user:
   ~/.local/bin/iris-listen             (cargo build --release -p iris-listen)
@@ -24,6 +28,8 @@ Installs, for the current user:
   ~/.local/bin/iris_weather.py         (services/iris-voice-relay/iris_weather.py, the weather for the relay and the brief)
   ~/.local/bin/iris-morning            (services/iris-voice-relay/iris_morning.py, the weekday morning brief)
   ~/.local/bin/iris-latency            (services/iris-voice-relay/iris_latency.py, the P50 and P95 report of the relay's latency lines)
+  ~/.local/bin/iris_phone.py           (services/iris-voice-relay/iris_phone.py, the phone endpoint the relay loads from beside itself)
+  ~/.local/bin/iris-phone              (symlink to iris_phone.py: add, list and revoke the phone's device tokens)
   ~/.local/share/iris/keywords-iris.txt  (the data dir, voice-samples/ and wake-misses/ are created 0700)
   ~/.local/share/iris/hotwords-iris.txt  (hotword for Parakeet, services/iris-listen/data/hotwords-iris.txt)
   ~/.local/share/iris/parakeet-tdt-0.6b-v3.bpe.vocab  (BPE vocabulary the hotwords are encoded with)
@@ -49,10 +55,12 @@ USAGE
 
 dry=0
 restart=0
+serve_phone=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) dry=1 ;;
     --restart) restart=1 ;;
+    --serve-phone) serve_phone=1 ;;
     -h | --help)
       usage
       exit 0
@@ -95,6 +103,9 @@ need() {
 need cargo
 need systemctl
 need install
+if [ "$serve_phone" -eq 1 ]; then
+  need tailscale
+fi
 
 # The unit points VAD_MODEL at this file and the listener exits at start without it, so
 # say so before anything is installed or restarted.
@@ -142,6 +153,10 @@ run install -m 0644 services/iris-voice-relay/iris_weather.py "$bin_dir/iris_wea
 run install -m 0755 services/iris-voice-relay/iris_morning.py "$bin_dir/iris-morning"
 run install -m 0755 services/iris-voice-relay/iris_latency.py "$bin_dir/iris-latency"
 run install -m 0755 services/iris-voice-relay/iris_spotify_search.py "$bin_dir/iris_spotify_search.py"
+# The phone endpoint: the relay loads iris_phone.py from beside itself, and iris-phone (the same
+# file, run by name) manages the device tokens.
+run install -m 0755 services/iris-voice-relay/iris_phone.py "$bin_dir/iris_phone.py"
+run ln -sfn iris_phone.py "$bin_dir/iris-phone"
 run install -m 0644 services/iris-listen/data/keywords-iris.txt "$data_dir/keywords-iris.txt"
 run install -m 0644 services/iris-listen/data/hotwords-iris.txt "$data_dir/hotwords-iris.txt"
 run install -m 0644 services/iris-listen/data/parakeet-tdt-0.6b-v3.bpe.vocab "$data_dir/parakeet-tdt-0.6b-v3.bpe.vocab"
@@ -186,6 +201,11 @@ run systemctl --user daemon-reload
 echo
 if [ "$restart" -eq 1 ]; then
   run systemctl --user restart iris-tts.service iris-listen.service iris-voice-relay.service
+fi
+# The relay listens on 127.0.0.1:8651; this publishes it under /iris on the box's HTTPS name and
+# leaves the other mounts (T3 Code at /) alone.
+if [ "$serve_phone" -eq 1 ]; then
+  run tailscale serve --bg --set-path /iris http://127.0.0.1:8651
 fi
 if [ "$dry" -eq 1 ]; then
   echo "Dry run: nothing was changed."
@@ -240,6 +260,22 @@ Morning brief (weekdays at 09:00; see "Morning brief" in docs/voice-loop.md):
        (put your place in it; the relay reads the same file for its weather report)
        systemctl --user enable --now iris-morning.timer
        iris-morning --dry-run       (prints today's brief)
+
+Phone and watch (see "Phone and watch" in docs/voice-loop.md; the apps are in apps/iris-phone, built on a Mac):
+       iris-phone add <device-name>       (prints the device's token once; keep it, only its hash is stored)
+NEXT
+if [ "$restart" -eq 0 ]; then
+  echo "       systemctl --user restart iris-voice-relay    (the relay reads the new files at start)"
+fi
+if [ "$serve_phone" -eq 1 ]; then
+  echo "       (the /iris mount was made above)"
+else
+  echo "       tailscale serve --bg --set-path /iris http://127.0.0.1:8651    (or run this script with --serve-phone)"
+fi
+cat <<'NEXT'
+       read -rs TOKEN       (paste the token; it is not echoed or kept in the shell history)
+       curl -H "Authorization: Bearer $TOKEN" https://skullsaints.tail23173d.ts.net/iris/v1/ping
+       (answers {"ok": true, "device": "<device-name>"})
 
 Upgrading later: run this script again with --restart. It restarts the three services
 once; never restart iris-listen twice in a row.
