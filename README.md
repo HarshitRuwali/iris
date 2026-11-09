@@ -28,6 +28,8 @@ hermes/      what runs inside Hermes or as its jobs on the box
   config/            Hermes configuration fragments the plugins read
   jobs/              scheduled jobs that run through Hermes (iris-mail)
   skills/            Hermes skills (iris-background, iris-mail, t3-code)
+apps/        the iPhone and Apple Watch apps (Swift), built on a Mac
+  iris-phone/        push-to-talk iPhone app and its watch app, see its README
 deploy/      how the programs are installed and run (see deploy/README.md)
   voice/             voice loop units and install scripts; soloist/ is the music speaker
   hermes/            Hermes-side setup on the box (the T3 Code MCP sign-in)
@@ -44,7 +46,8 @@ depend on nothing in the repo but other `libs/`; `services/` use `libs/` only,
 and a service never depends on another service. `deploy/` installs `services/`,
 and nothing reads `deploy/`. `tests/` and `.github/` may read
 anything, and nothing reads them. `hermes/` holds code that runs inside Hermes and
-reads nothing else in the repo. `docs/` and `policy/` are read, never depend
+reads nothing else in the repo. `apps/` reach the relay over HTTP only and read nothing
+else in the repo. `docs/` and `policy/` are read, never depend
 on code. `tests/layout-test.sh` enforces the layout above and checks that code
 under `services/` and `libs/` does not name `deploy/`, `.github/`,
 `tests/` or another service, and does not climb with a literal `../..` or
