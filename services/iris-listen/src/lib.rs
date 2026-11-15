@@ -68,6 +68,123 @@ pub fn now_ms() -> u128 {
         .unwrap_or(0)
 }
 
+// ---- call mode --------------------------------------------------------------------------
+
+/// The relay's control file for call mode, in `SPOOL_DIR`: one line, the unix time in seconds
+/// at which call mode ends. Only the relay writes (and deletes) it; the listener only reads.
+pub const CALL_FILE: &str = ".call";
+/// The relay's `.call-wake`: the listener touches it when it drops a wake that said her name
+/// during call mode, and the relay posts a notice to the room (never spoken).
+pub const CALL_WAKE_FILE: &str = ".call-wake";
+/// How long a read of [`CALL_FILE`] is trusted, in seconds of audio time.
+pub const CALL_CACHE_S: f64 = 1.0;
+/// How long the listener goes on treating a heard `call_start` as call mode while the relay's
+/// `.call` has not appeared yet, in seconds of audio time.
+pub const CALL_ASSUME_S: f64 = 10.0;
+
+/// When call mode ends (unix seconds), from the contents of [`CALL_FILE`] (`None`: no file or
+/// unreadable) at unix time `now_s`; `None` when call mode is off: no file, nothing but a
+/// finite number on the line, or a time that is not in the future.
+pub fn call_until(contents: Option<&str>, now_s: f64) -> Option<f64> {
+    let t: f64 = contents?.trim().parse().ok()?;
+    (t.is_finite() && t > now_s).then_some(t)
+}
+
+/// Whether call mode is on: [`call_until`] has an end time.
+pub fn call_active(contents: Option<&str>, now_s: f64) -> bool {
+    call_until(contents, now_s).is_some()
+}
+
+/// Call mode started or ended, as seen by [`CallState::check`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CallChange {
+    /// Call mode is on until this unix time.
+    On(f64),
+    Off,
+}
+
+/// Whether `command` (the text after the wake phrase) is the whole `call_end` command: the one
+/// thing a listener in call mode still hands to the relay.
+pub fn is_call_end(command: &str) -> bool {
+    relay_intent(command, Origin::Wake).is_some_and(|i| i.name == "call_end")
+}
+
+/// Whether `command` starts with a `call_start` phrase (a wake session's command; the rest of
+/// the words do not matter, see `intents.rs`).
+pub fn is_call_start(command: &str) -> bool {
+    relay_intent(command, Origin::Wake).is_some_and(|i| i.name == "call_start")
+}
+
+/// Whether a routed utterance may go on in call mode: only a wake whose command is `call_end`
+/// (also a bare wake, which waits for one quietly, and speech nobody routed anywhere), or the
+/// `call_end` that follows a bare wake. Everything else is dropped.
+pub fn call_passes(route: &Route, text: &str) -> bool {
+    match route {
+        Route::WakeCommand(cmd) => is_call_end(cmd),
+        Route::FollowUp => is_call_end(text),
+        Route::BareWake | Route::Ignored => true,
+        Route::Heard => false,
+    }
+}
+
+/// What `iris-listen` knows about call mode: the last read of [`CALL_FILE`], trusted for
+/// [`CALL_CACHE_S`] (and never past its end time), and whether a `call_start` it has just
+/// spooled is assumed to be on until the relay's file shows up ([`CALL_ASSUME_S`]).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CallState {
+    until: Option<f64>,
+    read_at: Option<f64>,
+    assumed: Option<f64>,
+}
+
+impl CallState {
+    /// Whether call mode was on at the last look (no read): the file said so, or a heard
+    /// `call_start` is still assumed.
+    pub fn on(&self) -> bool {
+        self.until.is_some() || self.assumed.is_some()
+    }
+
+    /// A `call_start` was just spooled at audio time `mono_s`: treat call mode as on at once,
+    /// until the file shows up or [`CALL_ASSUME_S`] has passed. True when that turned it on.
+    pub fn assume(&mut self, mono_s: f64) -> bool {
+        let was = self.on();
+        self.assumed = Some(mono_s + CALL_ASSUME_S);
+        self.read_at = None;
+        !was
+    }
+
+    /// Whether call mode is on at `mono_s` (a clock that only runs forward, audio time) and
+    /// unix time `unix_s`. `read` returns the contents of [`CALL_FILE`]; it is called only
+    /// when the last read is older than [`CALL_CACHE_S`], call mode ran out meanwhile or an
+    /// assumed call mode is over. The second value says when call mode was seen to start
+    /// or end.
+    pub fn poll_file(
+        &mut self,
+        mono_s: f64,
+        unix_s: f64,
+        read: impl FnOnce() -> Option<String>,
+    ) -> (bool, Option<CallChange>) {
+        let was = self.on();
+        let assume_over = self.assumed.is_some_and(|t| mono_s >= t);
+        let ran_out = self.until.is_some_and(|u| u <= unix_s);
+        let fresh = self.read_at.is_some_and(|t| mono_s - t < CALL_CACHE_S);
+        if fresh && !ran_out && !assume_over {
+            return (was, None);
+        }
+        self.until = call_until(read().as_deref(), unix_s);
+        self.read_at = Some(mono_s);
+        if self.until.is_some() || assume_over {
+            self.assumed = None; // the file speaks for itself, or the wait is over
+        }
+        let change = match (was, self.on()) {
+            (false, true) => Some(CallChange::On(self.until.unwrap_or(unix_s))),
+            (true, false) => Some(CallChange::Off),
+            _ => None,
+        };
+        (self.on(), change)
+    }
+}
+
 /// Pick an acknowledgement clip. `path` may be one file or a directory of short clips;
 /// one is chosen at random. Returns the file and its length in seconds (from the WAV
 /// header's byte rate), or `None` when there is no readable clip.
@@ -3908,5 +4025,143 @@ mod early_tests {
             !plain.contains("early") && !plain.contains("intent"),
             "{plain}"
         );
+    }
+}
+
+#[cfg(test)]
+mod call_mode_tests {
+    use super::*;
+
+    #[test]
+    fn call_mode_is_on_only_for_a_finite_time_in_the_future() {
+        assert!(call_active(Some("1000.5\n"), 999.0));
+        assert!(call_active(Some(" 1000 "), 999.9));
+        assert!(!call_active(Some("1000"), 1000.0), "the end itself is past");
+        assert!(!call_active(Some("1000"), 1001.0), "past");
+        for bad in [
+            "",
+            "\n",
+            "soon",
+            "12 13",
+            "1000\n2000",
+            "nan",
+            "NaN",
+            "inf",
+            "-inf",
+            "1e999",
+        ] {
+            assert!(!call_active(Some(bad), 10.0), "{bad:?}");
+        }
+        assert!(!call_active(None, 10.0), "no file");
+        assert_eq!(call_until(Some("1500"), 10.0), Some(1500.0));
+    }
+
+    #[test]
+    fn only_the_whole_call_end_command_passes_in_call_mode() {
+        let wake = |c: &str| Route::WakeCommand(c.to_string());
+        assert!(is_call_end("call's over") && is_call_end("Call mode off."));
+        for t in [
+            "call mom",
+            "pause the music",
+            "I'm on a call",
+            "what time is it",
+            "",
+        ] {
+            assert!(!is_call_end(t), "{t:?}");
+        }
+        assert!(call_passes(&wake("call's over"), ""));
+        assert!(!call_passes(&wake("what time is it"), ""));
+        assert!(!call_passes(&wake("I'm on a call"), ""));
+        assert!(call_passes(&Route::FollowUp, "call's over"));
+        assert!(!call_passes(&Route::FollowUp, "hello how are you"));
+        assert!(call_passes(&Route::BareWake, "iris"));
+        assert!(call_passes(&Route::Ignored, "whatever"));
+        assert!(!call_passes(&Route::Heard, "stop the music"));
+    }
+
+    #[test]
+    fn the_call_file_is_read_at_most_once_a_second_and_changes_are_reported() {
+        let mut s = CallState::default();
+        let reads = std::cell::Cell::new(0);
+        let file = |c: &'static str| {
+            let reads = &reads;
+            move || {
+                reads.set(reads.get() + 1);
+                Some(c.to_string())
+            }
+        };
+        assert_eq!(s.poll_file(0.0, 100.0, || None), (false, None));
+        assert_eq!(
+            s.poll_file(0.5, 100.5, file("200")),
+            (false, None),
+            "cached: not read"
+        );
+        assert_eq!(reads.get(), 0);
+        assert_eq!(
+            s.poll_file(1.0, 101.0, file("200")),
+            (true, Some(CallChange::On(200.0)))
+        );
+        assert_eq!(s.poll_file(1.5, 101.5, file("999")), (true, None), "cached");
+        assert_eq!(
+            s.poll_file(2.1, 102.1, file("200")),
+            (true, None),
+            "still on"
+        );
+        assert_eq!(reads.get(), 2);
+        // the end time passes inside the cache window: seen at once, without a stale "on"
+        assert_eq!(
+            s.poll_file(2.2, 200.0, || None),
+            (false, Some(CallChange::Off)),
+            "ran out"
+        );
+        assert!(!s.on());
+    }
+
+    #[test]
+    fn a_deleted_call_file_ends_call_mode_at_the_next_read() {
+        let mut s = CallState::default();
+        assert!(s.poll_file(0.0, 10.0, || Some("50".into())).0);
+        assert_eq!(
+            s.poll_file(1.0, 11.0, || None),
+            (false, Some(CallChange::Off))
+        );
+        assert_eq!(s.poll_file(2.0, 12.0, || None), (false, None));
+    }
+
+    #[test]
+    fn a_heard_call_start_counts_as_call_mode_until_the_file_shows_up_or_ten_seconds_pass() {
+        let mut s = CallState::default();
+        assert!(s.assume(5.0), "turned on");
+        assert!(s.on() && !s.assume(5.5), "already on");
+        // the relay has not written .call yet
+        assert_eq!(s.poll_file(6.0, 1006.0, || None), (true, None));
+        assert!(s.on());
+        // the file appears: it speaks for itself, no second "on"
+        assert_eq!(
+            s.poll_file(7.0, 1007.0, || Some("2000".into())),
+            (true, None)
+        );
+        assert_eq!(
+            s.poll_file(8.5, 1008.5, || None),
+            (false, Some(CallChange::Off))
+        );
+        // the file never appears: the assumption lapses after CALL_ASSUME_S
+        let mut s = CallState::default();
+        s.assume(0.0);
+        assert_eq!(s.poll_file(9.0, 9.0, || None), (true, None));
+        assert_eq!(
+            s.poll_file(10.0, 10.0, || None),
+            (false, Some(CallChange::Off))
+        );
+        assert!(!s.on());
+    }
+
+    #[test]
+    fn a_command_that_starts_with_call_start_is_call_start() {
+        assert!(is_call_start("I'm on a call yeah so anyway"));
+        assert!(is_call_start("on the phone for ten minutes"));
+        for t in ["call mom", "call's over", "what time is it", ""] {
+            assert!(!is_call_start(t), "{t:?}");
+        }
     }
 }

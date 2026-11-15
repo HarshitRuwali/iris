@@ -508,7 +508,7 @@ session is open, or a follow window covers the start of the capture), or whose f
 partial carries a wake phrase, the listener decodes the capture so far every
 `EARLY_POLL_S` of audio and asks its grammar whether the command text could still become
 one of the plain commands the relay runs locally (time, date, music transport and
-volume, play by name or artist, timers, thanks, goodbye, stop talking; the same intent
+volume, play by name or artist, timers, thanks, goodbye, stop talking, call mode; the same intent
 and argument names as [The local fast path](#the-local-fast-path)). It stops decoding
 that capture as soon as the text cannot become one ("what is the weather") or has entered
 a free-text slot ("play bohemian", "remind me to call"), when the capture reaches
@@ -648,6 +648,7 @@ not, because it is an everyday word):
   relay's memory: a relay restart drops them;
 - "thanks" and "goodbye" get a short spoken reply, and "stop", "never mind", "cancel", "shut
   up" and "be quiet" cut off what Iris is saying (the same flag as a barge-in) and say nothing.
+- [call mode](#call-mode): "I'm on a call" (`call_start`) and "call's over" (`call_end`).
 
 Matching is anchored and conservative: a request that names a playlist, album or artist, or
 that does anything extra ("pause the music and check the alerts", "why is the music so
@@ -1221,6 +1222,8 @@ two programs.
 | `.speaking` | relay | Exists while Iris talks. The listener then watches for barge-in. |
 | `.pending` | relay | Exists while any wake or follow request is in flight: from the relay taking the session until its spoken reply has ended, or the request was dropped, declined, ignored, answered locally or its run failed. Reference counted over overlapping requests; a test session never touches it; a reply he cuts off ("stop") releases its claim at once, however long the Hermes run goes on; a "yes" to a question of Iris's own claims the confirm run's token at once and the run keeps it, so the 2 s veto window has no gap; a request older than 120 s no longer counts; removed when the relay starts. The listener restores the music it ducked only when `.pending` and `.speaking` are both absent (the gaps between the pieces of one reply have no `.speaking`), and also at its own 90 s cap. See [Ducking the music](#ducking-the-music). |
 | `.duck` | listener | The volume, as an integer percent, Soloist was at before the listener ducked it on a wake while music plays. Written (through `.duck.tmp` and a rename) before the volume is lowered; the listener restores it and deletes the file when the conversation is over, see [Ducking the music](#ducking-the-music). While the file exists a Soloist volume command from him takes over: "louder" and "quieter" step from this value, not the ducked level, "set the volume to N" applies as asked, "mute" remembers this value for "unmute", and after the command worked the relay deletes the file so the listener does not restore over his choice. A file that is unreadable or not a whole number from 0 to 100 is ignored and deleted. Another player (playerctl) leaves it alone, and so does a command that failed. |
+| `.call` | relay | Exists while [call mode](#call-mode) is on. One line, the unix time in seconds (an integer or a float) at which call mode ends. Written only by the relay, through `.call.tmp` and a rename. Absent, unreadable, not a finite number or a time in the past means call mode is off; the relay deletes a stale or bad file (a file still in the future at start is honoured), the listener only reads it (cached for about a second, checked twice a second) and never deletes it. |
+| `.call-wake` | listener | Touched when the listener drops a wake that said her name (not a sound-alike) during [call mode](#call-mode). The relay deletes it and, at most once per 2 minutes while call mode is on, posts `Iris: Still in call mode until HH:MM. Say: Iris, call's over.` to the room. Never spoken. |
 | `.barge` | listener | Her name (Iris), a "Friday" wake at the start of the utterance or a stop word was heard while `.speaking` existed. The relay stops talking and deletes it. |
 | `.mic-silent` | listener | The microphone delivered digital silence for `MIC_SILENT_S` seconds. One line: `unmuted` when `MIC_UNMUTE_CMD` ran and exited 0 (the mute is lifted), `silent` otherwise (no command set, or it failed). Written via `.mic-silent.tmp` and a rename; the relay reads and deletes it. |
 
@@ -1273,7 +1276,7 @@ settings are environment variables; the production values are in
 | `MISS_DIR` | unset (the unit sets `%h/.local/share/iris/wake-misses`) | Keep the audio of missed wake tries here, see [Missed wakes](#missed-wakes-and-the-busy-count). Unset: off. |
 | `MISS_KEEP` | `200` | Most `*-miss.wav` files left in `MISS_DIR`; the oldest go first. Other files in the directory are never touched. A whole number of 1 or more; anything else stops the listener at start. |
 | `MISS_WINDOW_S` | `10.0` | How many seconds before the start of a wake's capture an empty capture must have ended to be kept as a missed try at that wake. A number above 0; anything else stops the listener at start. |
-| `SPOOL_DIR` | unset | The spool directory. Without it no sessions are written. |
+| `SPOOL_DIR` | unset | The spool directory. Without it no sessions are written, and there is no [call mode](#call-mode) (`.call` lives here). |
 | `ACK_WAV` | unset | A clip, or a directory of clips, played after a bare wake phrase. Needs `ACK_SINK`. |
 | `ACK_SINK` | unset | PipeWire sink for the acknowledgement clip. |
 | `ACK_DEAF_S` | `0.4` | Seconds the mic ignores sound after the clip ends, so the clip is not taken as a command. |
@@ -1370,6 +1373,7 @@ lines up with the `SHADOW` and `WAKE` lines:
 | `IRIS_MEMORY_AGENTS` | `hermes` | The agent ids a search is scoped to, comma separated. Empty gets the default. |
 | `IRIS_PARALLEL_HERMES` | unset (on) | `0` turns off the Hermes run held beside the fast tier (see [Parallel Hermes](#parallel-hermes)): the run then starts only after the fast tier decides, as before. Any other value: on. Read on every request. |
 | `IRIS_BUSY_WAKE_MIN` | `2` | Utterances without a wake phrase, ended in the 15 s before a weak wake, that make it [a weak wake in a busy room](#a-weak-wake-in-a-busy-room). A value that is no positive number gets the default. |
+| `IRIS_CALL_MAX_MIN` | `30` | Minutes [call mode](#call-mode) lasts when he says no length ("I'm on a call"; "for 10 minutes" overrides it). A whole number from 1 to 1440 (leading zeros are fine); anything else is logged (`IRIS_CALL_MAX_MIN ignored ...`) and the default used. |
 | `IRIS_FAST` | unset | `0` turns [the fast tier](#the-fast-tier) off: every request the local commands do not take goes straight to Hermes. |
 | `IRIS_FAST_URL` | `http://100.88.214.113:8099/v1/chat/completions` | The fast tier's model endpoint (OpenAI chat completions, streamed): the AI box through the model queue. |
 | `IRIS_FAST_MODEL` | `qwen3.8-27b` | The fast tier's model. |
@@ -1731,6 +1735,70 @@ logged once (`DUCK failed (...)`) and never stops the listener.
   most 2 s. A crash, a kill or the stop of the unit (SIGTERM) does not: the unit is
   `Restart=on-failure`, and the next start does it from `.duck`.
 
+## Call mode
+
+The desk speakerphone is also paired with his phone, so during a phone call the listener
+hears the room and the far end through the speaker. Call mode stops two things until the
+call is over: Iris answering into the call (a sound-alike wake), and the relay speaking
+announcements into it.
+
+- **Start.** "Iris, I'm on a call" (also "I am on a call", "on a call", "I'm on the phone",
+  "I am on the phone", "on the phone", "call mode on", "taking a call", "I'm taking a
+  call"). Only a wake session starts it, never a follow-up (room talk or a TV right after a
+  reply must not). The command is recognised by how it **starts**: whatever follows is
+  ignored ("I'm on a call yeah so anyway ...", "I'm on a call with John"), because the far
+  end keeps talking while he speaks. An optional "for N minutes" (1 to 180; a larger number
+  is clamped) counts only when it directly follows the phrase. "call mom", "call John", "call
+  me later" and a bare "call mode" do not start it (a bare "call mode" is the start of "call
+  mode off"). Neither call command is ever closed on early. Both programs match it as a
+  local intent (`call_start`; the listener's grammar is `services/iris-listen/src/intents.rs`,
+  the relay's `iris_intents.py`, kept in step by a test). The relay writes `.call` (see
+  [The spool directory](#the-spool-directory)) with now plus the spoken length, else
+  `IRIS_CALL_MAX_MIN` minutes (default 30), says nothing, posts `Iris: Call mode on until
+  14:32.` to the room, stops what is being said, holds what was already queued, and pauses
+  Soloist when it is playing (it is not resumed when the call ends). When `.call` cannot be
+  written, the failure is posted to the room, never spoken.
+- **Listener.** A wake whose command starts with "I'm on a call" is spooled at once, takes
+  no more speech, opens no follow window and saves no audio, and call mode counts as on
+  from that moment (`CALL assumed on`) until `.call` is seen, or for 10 s if it never
+  appears. While `.call` holds a future time it acts on nothing but "call's over": a wake
+  with any other command, a follow-up, a lone media command, `.arm` and `.follow` are
+  dropped with one log line each (`CALL dropped wake|follow-up|heard`, `CALL ignored
+  .arm|.follow`; the transcript is never logged). No ack clip, no duck, no follow window,
+  nothing spooled. A bare wake plays no ack but still waits for "call's over" in the usual
+  window. A dropped wake that said her name (not a sound-alike) touches `.call-wake`; the
+  relay then posts `Iris: Still in call mode until 14:32. Say: Iris, call's over.` to the
+  room, at most once per 2 minutes, never spoken. `CALL on until <unix s>` and `CALL off`
+  are logged when it sees call mode start and end. It saves no audio at all while call mode
+  is on (`SAVE_DIR`, `EMPTY_DIR`, `MISS_DIR`; what the missed-try memory held is forgotten
+  when call mode starts): the audio is the other party's voice. Only the `<ms>.wav` of the
+  spooled "call's over" session is kept, as any session the relay handled is. A session the
+  relay still receives that is not "call's over" is dropped there too, with its recording
+  (`call mode: <origin> session dropped`).
+- **Relay.** Every way sound reaches the speaker checks call mode: `Voice.say` holds each
+  item instead of queuing it (announcements, timers and reminders, the morning brief,
+  background-job results, questions, the not-caught line and the rest of a reply that was
+  streaming), the speaker holds anything queued before the call began, and the "on it" and
+  progress clips are skipped. Nothing is synthesised or played. At most 10 items are held
+  (`CALL_HOLD_MAX`); the oldest goes when an eleventh arrives (`call mode: queue full,
+  oldest item dropped`). The Matrix room posts that go with these items still go out; they
+  are silent on the desk. An open yes/no question does not lapse during the call (a Hermes
+  approval is not denied meanwhile) and gets a fresh lapse window when the call ends; the
+  reminder "was that a yes or a no" is not spoken over a call command. Held items are in
+  memory only: a relay restart loses them (the `.call` file itself survives).
+- **End.** "Call's over" (also "the call's over", "call is over", "call over", "call
+  ended", "the call ended", "I'm off the call", "off the call", "I'm off the phone", "off the
+  phone", "call mode off", "end call mode", each with an optional trailing "now", "thanks",
+  "thank you" or "please") from a wake or follow session, or the end time, which the relay
+  checks on every pass of its serve loop (so with no new speech). It deletes `.call`, then
+  says "While you were on the call:" and the held items, in the order they arrived. With
+  nothing held, "call's over" says "Okay." and an expiry says nothing. A stale or bad
+  `.call` is deleted by the relay; one that is still in the future when the relay starts is
+  honoured.
+
+To end it early, say "Iris, call's over" (it is the only thing the listener takes while the
+call is on), or delete `SPOOL_DIR/.call`.
+
 ## What is kept, and where
 
 Under `~/.local/share/iris/`:
@@ -1756,7 +1824,7 @@ only:
   (other than one that followed an acknowledged bare wake), are deleted.
 - `voice-samples/`, for training: utterances that woke Iris and follow-ups in his own wake
   or follow conversation (`SAVE_DIR`). Speech heard only in the answer window is never
-  saved there.
+  saved there, and nothing is saved while [call mode](#call-mode) is on.
 - `wake-sessions/`, for training: the guided sessions he records on purpose with
   `record-wake-session.py`.
 - `wake-misses/`, for studying missed wakes: up to three empty captures held in memory

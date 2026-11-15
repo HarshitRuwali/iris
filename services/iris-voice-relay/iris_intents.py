@@ -100,6 +100,11 @@ NUMBER_WORDS = {
 NUM = r"(?P<n>\d{1,3}|" + "|".join(sorted(NUMBER_WORDS, key=len, reverse=True)) + ")"
 UNIT = r"(?P<u>seconds?|secs?|minutes?|mins?|hours?|hrs?)"
 DUR = rf"(?:{NUM} {UNIT}|(?P<half>half an hour))"
+# Call mode: "for N minutes" after "I'm on a call" (a count and "minutes", nothing else).
+CALL_FOR = rf"(?: for {NUM} (?:minutes?|mins?))?"
+REST = r"(?: .*)?"  # anything may follow the phrase
+CALL_ENDS = r"(?: now| thanks| thank you| please)?"  # said after "call's over"
+CALL_MIN, CALL_MAX = 1, 180  # minutes a spoken length may ask for (call_minutes clamps)
 # What a bare "play" needs: a wake phrase in the session.
 WAKE_ONLY = frozenset({"play"})
 # Origins that carry no wake phrase and may be the TV: "heard" and "armed".
@@ -331,6 +336,29 @@ INTENTS = [
         ),
         "stop_speech",
     ),
+    (
+        # a command that STARTS with one of these is call_start, whatever follows ("I'm on
+        # a call yeah so anyway ..."): the far end keeps talking. "call mom" is not.
+        "call_start",
+        rows(
+            rf"(?:(?:i am|im) )?on (?:a call|the phone){CALL_FOR}{REST}",
+            rf"call mode on{CALL_FOR}{REST}",
+            rf"(?:im )?taking a call{CALL_FOR}{REST}",
+        ),
+        "call_start",
+    ),
+    (
+        "call_end",
+        rows(
+            rf"(?:the )?(?:calls|call is) over{CALL_ENDS}",
+            rf"call over{CALL_ENDS}",
+            rf"(?:the )?call ended{CALL_ENDS}",
+            rf"(?:im )?off the (?:call|phone){CALL_ENDS}",
+            rf"call mode off{CALL_ENDS}",
+            rf"end call mode{CALL_ENDS}",
+        ),
+        "call_end",
+    ),
 ]
 
 
@@ -408,8 +436,11 @@ def match(text, origin="wake"):
         return None
     for name, patterns, handler in INTENTS:
         m = first_match(core, patterns)
-        if m:
-            return Intent(name, handler, m.groupdict(), core)
+        if not m:
+            continue
+        if name == "call_start" and origin != "wake":
+            return None  # room talk in a follow window must not start call mode
+        return Intent(name, handler, m.groupdict(), core)
     return None
 
 
@@ -434,7 +465,17 @@ def missing_arg(name, args):
         return "" if DIGITS.fullmatch(n) and int(n) <= 100 else "bad n"
     if name == "timer_set":
         return bad_duration(args)
+    if name == "call_start" and "n" in args:
+        return "" if COUNT.fullmatch(args["n"]) else "bad n"
     return ""
+
+
+def call_minutes(args):
+    """The length in minutes a call_start intent asks for, clamped to CALL_MIN..CALL_MAX, or
+    None when it names none (the relay's default applies)."""
+    n = args.get("n") or ""
+    count = int(n) if n.isdigit() else NUMBER_WORDS.get(n)
+    return None if count is None else max(CALL_MIN, min(CALL_MAX, count))
 
 
 def bad_duration(args):
@@ -479,6 +520,8 @@ def origin_refusal(intent, origin):
     if origin in NO_WAKE_ORIGINS and not has_media_word(core):
         return "no media word"
     if intent.name == "play_music" and core in WAKE_ONLY and origin != "wake":
+        return "origin"
+    if intent.name == "call_start" and origin != "wake":
         return "origin"
     return ""
 

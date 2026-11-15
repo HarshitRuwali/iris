@@ -92,6 +92,32 @@ request, reference counted; a test session has none). The listener restores the 
 when .pending and .speaking are both absent. A request older than PENDING_MAX_S no longer
 counts, and .pending is removed at start.
 
+Call mode. The desk speaker is also paired with his phone, so the listener hears a phone call.
+A wake session whose command starts with "I'm on a call" (call_start: also "on the phone",
+"call mode on", "taking a call"; whatever the far end says after it is ignored; an optional "for
+N minutes", 1 to 180, only when it directly follows) writes SPOOL/.call, one line, the unix time
+at which call mode ends (now plus the spoken length, else IRIS_CALL_MAX_MIN minutes, default
+30), through a temp file and a rename; the relay is its only writer. A follow-up never starts
+it. Absent, unreadable, no finite number or in the past it is off, and the relay deletes a
+stale or bad file (a .call still in the future at start is honoured). It says nothing for the
+command, posts "Call mode on until HH:MM." (a failure to write the file is posted too, never
+spoken), stops what is being said, holds what was queued and pauses Soloist when it is
+playing (it is not resumed). While call mode is on every way to the speaker checks it:
+Voice.say holds each item (announcements, timers, the morning brief, background results,
+questions, the not-caught line, the tail of a streamed reply), the speaker holds what was
+queued before the call began, and the "on it" and progress clips are skipped. At most
+CALL_HOLD_MAX (10) items are kept, in memory only (a restart loses them), the oldest dropped
+with a log line, and the Matrix posts that go with them still go out. Open questions do not
+lapse during the call and get a fresh window when it ends. A session that is not call_end is
+dropped (log line without text, recording deleted), whatever its origin. "Call's over"
+(call_end: also "off the phone", "call mode off", "end call mode", with an optional "the"
+before and "now", "thanks" or "please" after) or the end time, which the serve loop checks on
+every pass (silence too), deletes .call and says "While you were on the call:" then the held
+items in the order they arrived; with none held, call_end says "Okay." and an expiry says
+nothing. iris-listen touches SPOOL/.call-wake when it drops a wake that said her name in call
+mode; the relay deletes it and posts "Still in call mode until HH:MM. Say: Iris, call's over."
+at most once per CALL_NOTICE_EVERY_S, never spoken.
+
 Yes/no questions. A Hermes approval request, or a reply of Iris's ending in "Yes or no?",
 is a question. Questions queue first in, first out; only the oldest is open, so a second
 one never replaces it: when the first is answered or lapses, the next is spoken ("Also,
@@ -239,6 +265,10 @@ Environment variables (all optional):
   IRIS_BUSY_WAKE_MIN
                    ignored utterances before a weak wake that make the room busy, default 2
                    (a value that is no positive number gets the default)
+  IRIS_CALL_MAX_MIN
+                   minutes call mode lasts when "I'm on a call" names no length, default 30
+                   (a value that is no whole number from 1 to 1440 is logged and the default
+                   used)
   IRIS_ROUTE       "0" picks the fast tier prompt that does not mention the route header:
                    the model answers or replies ESCALATE; a header it writes anyway is
                    still read; any other value or unset keeps the header prompt
@@ -343,6 +373,13 @@ PENDING = SPOOL / ".pending"
 # "unmuted" (it ran the unmute command and that worked) or "silent" (it did not, or was
 # not told to). The relay reads it, deletes it and says so (check_mic).
 MIC_SILENT = SPOOL / ".mic-silent"
+# The relay writes it while call mode is on: one line, the unix time (seconds) at which it ends,
+# through .call.tmp and a rename. iris-listen only reads it (it then acts on nothing but
+# "call's over"); the relay deletes it when call mode ends or when it is stale or bad.
+CALL = SPOOL / ".call"
+# iris-listen touches it when it drops a wake that said her name during call mode; the relay
+# deletes it and posts the "still in call mode" notice (check_call_notice), never spoken.
+CALL_WAKE = SPOOL / ".call-wake"
 ROOM_FILE = DATA / "voice-notes-room"
 ENV_FILE = pathlib.Path(os.environ.get("HERMES_ENV_FILE", HOME / ".hermes/.env"))
 IRIS_MATRIX_SEND = os.environ.get(
@@ -350,6 +387,11 @@ IRIS_MATRIX_SEND = os.environ.get(
 )
 API = os.environ.get("HERMES_API", "http://127.0.0.1:8642")
 SESSION = "iris-voice"
+CALL_MAX_MIN_DEFAULT = 30  # minutes call mode lasts when no length was spoken
+CALL_MAX_MIN_CAP = 24 * 60  # IRIS_CALL_MAX_MIN above this is a typo
+CALL_HOLD_MAX = 10  # spoken items held during a call; more push the oldest out
+CALL_LEAD = "While you were on the call:"
+CALL_NOTICE_EVERY_S = 120  # at most one "still in call mode" notice in this time
 YESNO_LAPSE_S = 120  # an unanswered yes/no question lapses as "no"
 YES_GRACE_S = (
     2.0  # a "yes" is posted this late, so a following "but don't ..." can veto it
@@ -935,6 +977,123 @@ class Clip:
         self.wav = None
         self.synth_s = 0.0
         self.ready = threading.Event()
+        # its item went to the call's held list: the audio is not wanted
+        self.dropped = False
+
+
+def call_until(raw, now):
+    """When call mode ends (unix seconds) from the content of CALL, or None when call mode is
+    off: no content, no finite number on it, or a time that is not in the future. Pure."""
+    try:
+        until = float(raw.strip())
+    except (AttributeError, ValueError):
+        return None
+    return until if math.isfinite(until) and until > now else None
+
+
+class CallMode:
+    """Call mode: the control file CALL (the relay is its only writer) and the spoken items
+    held while it is on. `hold(item)` takes a Voice item (seq, text, question, owner) while
+    call mode is on; `release()` deletes the file and says what was held, led by CALL_LEAD.
+    The check, the append and the swap of the held list happen under one lock, so an item
+    is either held and released in the same batch or said normally after it, never
+    stranded. Held items live in memory only: a relay restart loses them."""
+
+    def __init__(self, voice):
+        self.voice = voice
+        # Process-lifetime lock owned by this object: nothing to close or release.
+        # Re-entrant: releasing says the held items, and saying asks hold() again.
+        self.lock = threading.RLock()  # nosafe: SAFE401
+        # True while call mode is on, as of the last look at CALL
+        self.on = False
+        # (seq, text, question, owner), oldest first, at most CALL_HOLD_MAX
+        self.held = []
+
+    def until(self):
+        """When call mode ends, or None when it is off. A file that is stale or bad (no
+        finite number) is deleted; one that cannot be read at all counts as off."""
+        try:
+            raw = CALL.read_text()
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError) as e:
+            log(f"call file unreadable ({type(e).__name__})")
+            remove_control_file(CALL)
+            return None
+        until = call_until(raw, time.time())
+        if until is None:
+            log("call file stale or bad, deleted")
+            remove_control_file(CALL)
+        return until
+
+    def active(self):
+        """True while call mode is on (reads CALL)."""
+        with self.lock:
+            self.on = self.until() is not None
+            return self.on
+
+    def start(self, minutes):
+        """Turn call mode on for `minutes`: write CALL atomically; returns the end time.
+        Raises OSError when the file cannot be written."""
+        until = time.time() + minutes * 60
+        tmp = CALL.with_name(CALL.name + ".tmp")
+        with self.lock:
+            tmp.write_text(f"{until:.0f}\n")
+            tmp.replace(CALL)
+            self.on = True
+        log(f"call mode on for {minutes} min")
+        return until
+
+    def hold(self, item):
+        """Keep `item` for the end of the call when call mode is on and return True; False
+        (it is said as usual, after anything held before it) when it is off. The oldest
+        item goes when the queue is full."""
+        dropped = []
+        with self.lock:
+            if self.active():
+                self.held.append(item)
+                dropped = self.held[:-CALL_HOLD_MAX]
+                del self.held[:-CALL_HOLD_MAX]
+                kept = True
+            else:
+                self.flush(None)
+                kept = False
+        for gone in dropped:
+            log("call mode: queue full, oldest item dropped")
+            if gone[3] is not None:
+                # the request it answered is over: release its claim
+                gone[3].cut_off()
+        return kept
+
+    def tick(self):
+        """Called by the serve loop on every pass, in silence too: an end time that has
+        passed (or a file that went) says what was held."""
+        with self.lock:
+            if not self.active():
+                self.flush(None)
+
+    def release(self, done):
+        """Delete CALL and say what was held, after CALL_LEAD. `done` is what to say when
+        nothing was held (None: nothing). True when anything was held."""
+        with self.lock:
+            remove_control_file(CALL)
+            self.on = False
+            return self.flush(done)
+
+    def flush(self, done):
+        """Say what was held, in the order it arrived, led by CALL_LEAD (caller holds the
+        lock and call mode is off). With nothing held, `done` is said when it is not None.
+        True when anything was held."""
+        items, self.held = self.held, []
+        if items:
+            log(f"call mode off ({len(items)} held)")
+            self.voice.say(CALL_LEAD)
+            for _, text, question, owner in items:
+                self.voice.say(text, 0, question, owner)
+        elif done:
+            log("call mode off (nothing held)")
+            self.voice.say(done, 0, None, Mark())
+        return bool(items)
 
 
 class Voice:
@@ -957,6 +1116,8 @@ class Voice:
         self._pipelined = False  # True once start() runs the synthesis thread
         self._wav_ids = itertools.count(1)
         self._owner = None  # the Mark of the reply being played, for barge-in
+        # call mode: holds what is said while he is on a call
+        self.call = CallMode(self)
 
     def start(self):
         self._pipelined = True
@@ -965,6 +1126,12 @@ class Voice:
         threading.Thread(target=self._speaker, daemon=True).start()
 
     def say(self, text, seq=0, question=None, owner=None):
+        """Queue `text` to be said. In call mode it is held for the end of the call instead
+        (CallMode.hold). Together with the speaker's own check in _next_item (items queued
+        before the call began) and the clips of play_working and play_progress, this is
+        every way sound reaches the speaker, and each checks call mode."""
+        if self.call.hold((seq, text, question, owner)):
+            return
         clip = Clip() if self._pipelined else None
         item = (seq, text, question, owner, clip)
         with self._cv:
@@ -990,6 +1157,12 @@ class Voice:
         lock (inside active()) and then _cv, never nested: other code holds the state lock
         while calling say()."""
         active = self.active()
+        if self.call.active():
+            # call mode began after these were queued: they wait for the end of the call
+            self.hold_queued()
+            with self._cv:
+                self._cv.wait(timeout=0.3)
+            return None
         with self._cv:
             # lowest request number first, first in first out among equals
             item = min(self._q, key=lambda it: it[0], default=None)
@@ -998,6 +1171,18 @@ class Voice:
                 return None
             self._q.remove(item)
             return item
+
+    def hold_queued(self):
+        """Move what is queued but not playing yet to the call's held list (call mode has
+        just begun), in the order it was queued. The audio made for it is not wanted."""
+        with self._cv:
+            items = list(self._q)
+            self._q.clear()
+        for seq, text, question, owner, clip in items:
+            if clip is not None:
+                clip.dropped = True
+            self._discard(clip)
+            self.say(text, seq, question, owner)
 
     def _speaker(self):
         """The only thing that speaks replies."""
@@ -1043,10 +1228,13 @@ class Voice:
             self._discard(clip)
 
     def _skipped(self, item):
-        """True when `item` must not be said: its question closed, or he cut its reply."""
-        question, owner = item[2], item[3]
-        return bool(question and question["closed"]) or (
-            owner is not None and owner.cut
+        """True when `item` must not be said: its question closed, he cut its reply, or it
+        went to the call's held list."""
+        question, owner, clip = item[2], item[3], item[4]
+        return (
+            bool(question and question["closed"])
+            or (owner is not None and owner.cut)
+            or (clip is not None and clip.dropped)
         )
 
     def synthesize(self, text):
@@ -1166,6 +1354,8 @@ class Voice:
 
     def play_working(self):
         """A short, varied "on it" clip while Hermes works (pre-rendered, so it is instant)."""
+        if self.call.active():
+            return
         clips = sorted((DATA / "working").glob("*.wav"))
         if clips and self._speech.acquire(blocking=False):
             try:
@@ -1186,6 +1376,8 @@ class Voice:
         """The clip for what a run has just started on ("Checking your mail."), like
         play_working: pre-rendered, so it is instant, and skipped when she is already
         talking. A kind with no clip plays nothing."""
+        if self.call.active():
+            return
         clip = self.progress_clip(kind)
         if clip and self._speech.acquire(blocking=False):
             try:
@@ -2183,6 +2375,10 @@ QUIET = frozenset(
         "set_volume",
         "mute",
         "unmute",
+        # posted ("Call mode on until 14:32."), never spoken: he is on a call
+        "call_start",
+        # CallMode.release says its own words
+        "call_end",
     }
 )
 # Spoken replies must match no intent (iris_intents.match), or her own voice would trigger her.
@@ -2778,6 +2974,35 @@ class Local:
         self.settle_duck(player)
         return "Unmuted."
 
+    def do_call_start(self, intent):
+        """Call mode on: .call written, what is being said or queued held for the end of the
+        call, Soloist paused when it is playing, the reply posted only. When .call cannot
+        be written the failure is posted, never spoken: he is on a call."""
+        minutes = iris_intents.call_minutes(intent.args) or call_default_min()
+        try:
+            until = self.relay.call.start(minutes)
+        except OSError as e:
+            log(f"call mode: could not write .call ({type(e).__name__})")
+            return "Call mode could not start: the call file could not be written."
+        self.relay.voice.stop()
+        self.relay.voice.hold_queued()
+        self.pause_for_call()
+        return f"Call mode on until {time.strftime('%H:%M', time.localtime(until))}."
+
+    def pause_for_call(self):
+        """Pause Soloist if it is playing; it is not resumed when the call ends. A failure is
+        logged and changes nothing: call mode is on either way."""
+        try:
+            if self.soloist_playing():
+                SoloistPlayer(self.run_cmd).pause()
+        except (OSError, subprocess.SubprocessError, PlayerError) as e:
+            log(f"call mode: could not pause the music ({type(e).__name__})")
+
+    def do_call_end(self, intent):
+        """Call mode off: say what was held (CALL_LEAD first), or "Okay." when nothing was."""
+        self.relay.call.release("Okay.")
+        return "Call mode off."
+
     def do_thanks(self, intent):
         return random.choice(THANKS_REPLIES)
 
@@ -2803,10 +3028,12 @@ def reminder_for(question):
 def lapse_at(question):
     """When an unanswered question lapses as "no": YESNO_LAPSE_S after it was last said
     (a reminder says it again), or, while its prompt has not been said yet, YESNO_LAPSE_S
-    plus one HOLD_S of grace after it was asked."""
+    plus one HOLD_S of grace after it was asked. Neither runs while call mode is on: the
+    clock restarts when it ends (`since`, see Relay.expire_questions)."""
+    since = question.get("since", 0.0)
     if question["spoken_at"] is not None:
-        return question["spoken_at"] + YESNO_LAPSE_S
-    return question["asked_at"] + YESNO_LAPSE_S + HOLD_S
+        return max(question["spoken_at"], since) + YESNO_LAPSE_S
+    return max(question["asked_at"], since) + YESNO_LAPSE_S + HOLD_S
 
 
 def spoken_answer(text):
@@ -3983,6 +4210,24 @@ def env_int(name, default):
     return value if value > 0 else default
 
 
+def call_default_min():
+    """Minutes call mode lasts when no length was spoken: env IRIS_CALL_MAX_MIN, default
+    CALL_MAX_MIN_DEFAULT. A value that is not a positive whole number, or is above
+    CALL_MAX_MIN_CAP (1440), is logged and the default used; leading zeros are fine ("045"
+    is 45). Read on each call."""
+    raw = os.environ.get("IRIS_CALL_MAX_MIN")
+    if raw is None:
+        return CALL_MAX_MIN_DEFAULT
+    text = raw.strip()
+    if text.isascii() and text.isdigit() and 0 < int(text) <= CALL_MAX_MIN_CAP:
+        return int(text)
+    log(
+        "IRIS_CALL_MAX_MIN ignored (not a whole number of minutes from 1 to "
+        f"{CALL_MAX_MIN_CAP}), using {CALL_MAX_MIN_DEFAULT}"
+    )
+    return CALL_MAX_MIN_DEFAULT
+
+
 def busy_wake_min():
     """Ignored utterances before a weak wake that make the room busy (Utterance.weak_busy):
     env IRIS_BUSY_WAKE_MIN, default BUSY_WAKE_MIN_DEFAULT. Read on each call."""
@@ -4173,6 +4418,11 @@ class Relay:
         self.local = Local(self)
         self.fast = FastTier(self)
         self.timers = Timers(self.voice)
+        self.call = self.voice.call
+        # expire_questions saw call mode on and has not yet restarted the lapse clocks
+        self.in_call = False
+        # when the last "still in call mode" notice went to the room
+        self.call_notice_at = 0.0
         self.mic_notice_at = 0.0  # when the last mic notice was posted, see check_mic
         self.mic_retry_at = (
             0.0  # a control file that cannot be removed waits until then
@@ -4180,9 +4430,14 @@ class Relay:
 
     def start(self):
         """Start the background threads: the speaker (and its helpers) and, unless
-        FAST_KEEPALIVE_S is 0, the fast tier's keepalive."""
+        FAST_KEEPALIVE_S is 0, the fast tier's keepalive. A stale or bad .call is deleted."""
         self.voice.start()
         self.fast.start_keepalive()
+        # a .call from before a restart is kept when it is still in the future
+        until = self.call.until()
+        if until is not None:
+            clock = time.strftime("%H:%M", time.localtime(until))
+            log(f"call mode still on until {clock}")
 
     @property
     def yesno(self):
@@ -4875,8 +5130,17 @@ class Relay:
         lock). Each runs on its own clock, see lapse_at(): from when it was last said, so a
         question asked late ("Also, ...") or asked again gets its full time. A lapsed
         question is closed, so a prompt of it still waiting to be spoken is skipped and
-        arms nothing. Then the next in line is asked."""
+        arms nothing. Then the next in line is asked. Nothing lapses while call mode is on
+        (a prompt held for the call cannot be answered, and an approval must not be denied
+        meanwhile); when it ends every open question gets a fresh lapse window."""
         now = time.time()
+        if self.call.active():
+            self.in_call = True
+            return
+        if self.in_call:
+            self.in_call = False
+            for q in self.questions:
+                q["since"] = now
         for q in [q for q in self.questions if now > lapse_at(q)]:
             self.questions.remove(q)  # first: a failing deny must not repeat every pass
             q["closed"] = True
@@ -5060,8 +5324,10 @@ class Relay:
             log(f"session skipped (filler only, {len(words)} words)")
             req.release()
             return
-        q = self.asked  # never remind about a prompt that is still waiting to be spoken
-        if q and q["reasks"] == 0:
+        # never remind about a prompt that is still waiting to be spoken, nor over a call
+        # command
+        q = self.asked
+        if q and q["reasks"] == 0 and self.call_command(req) is None:
             q["reasks"] = 1  # not an answer: handle it as input below, remind once
             self.voice.say(reminder_for(q), 0, q)
         log(f"session ({len(req.text)} chars)")
@@ -5173,10 +5439,32 @@ class Relay:
             req.release()  # take_job reports it; the music must not stay ducked
             raise
 
+    def call_command(self, req):
+        """The call command `req` carries: "call_start" or "call_end" when it says
+        one (call_start only from a wake session, see iris_intents.match), else None."""
+        intent = self.listener_intent(req) or iris_intents.match(req.text, req.origin)
+        if intent is not None and intent.name in ("call_start", "call_end"):
+            return intent.name
+        return None
+
+    def is_call_end(self, req):
+        """True when `req` is a wake or follow session that says "call's over"."""
+        return req.origin in WAKE_ORIGINS and self.call_command(req) == "call_end"
+
+    def drop_in_call(self, req):
+        """Call mode is on and `req` is not "call's over" (the listener should not send it):
+        forget it. Its recording is the other party's voice, so it is deleted too. Never logs
+        the transcript."""
+        log(f"call mode: {req.origin} session dropped ({len(req.text.split())} words)")
+        req.discard()
+        req.release()
+
     def route_session(self, req):
         """A wake or follow session is a conversation, any other a heard or armed one
-        (caller holds the lock)."""
-        if req.origin in WAKE_ORIGINS:
+        (caller holds the lock). In call mode nothing but "call's over" is run."""
+        if self.call.until() is not None and not self.is_call_end(req):
+            self.drop_in_call(req)
+        elif req.origin in WAKE_ORIGINS:
             self.handle_conversation(req)
         else:
             self.handle_no_wake(req)
@@ -5259,6 +5547,8 @@ class Relay:
         self.flush_pending()
         self.lapse_questions()
         self.check_mic()
+        self.call.tick()
+        self.check_call_notice()
         self.pending.sweep(time.time())
 
     def check_mic(self):
@@ -5289,6 +5579,23 @@ class Relay:
             self.mic_notice_at = now
             log(f"mic notice: {word}")
             self.voice.post(f"Iris (mic): {text}")
+
+    def check_call_notice(self):
+        """iris-listen dropped a wake that said her name during call mode (it touched
+        CALL_WAKE): delete the file and, at most once per CALL_NOTICE_EVERY_S, post to the
+        room how long call mode lasts and how to end it. Never spoken. Called on every pass
+        of the serve loop."""
+        if not CALL_WAKE.exists():
+            return
+        remove_control_file(CALL_WAKE)
+        until, now = self.call.until(), time.time()
+        if until is None or now - self.call_notice_at < CALL_NOTICE_EVERY_S:
+            return
+        self.call_notice_at = now
+        clock = time.strftime("%H:%M", time.localtime(until))
+        self.voice.post(
+            f"Iris: Still in call mode until {clock}. Say: Iris, call's over."
+        )
 
     def serve(self):
         """Take spooled sessions, oldest first, forever."""
