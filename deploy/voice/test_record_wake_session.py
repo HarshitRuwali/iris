@@ -149,6 +149,26 @@ def test_the_threshold_follows_the_noise_floor():
     )
 
 
+def test_steady_talk_is_found_with_the_quiet_lead_in():
+    # 90% speech, 10% pauses: the take's own quantile floor lands on speech and finds nothing;
+    # the silence recorded before the take gives the real floor.
+    parts = [(0.9, LOUD), (0.1, 0)] * 20
+    pcm, quiet = audio(parts, QUIET), audio([(1.5, 0)], QUIET, seed=2)
+    levels = m.frame_levels(pcm, RATE)
+    check(
+        not m.find_bursts(levels, m.speech_threshold(levels)),
+        "quantile alone finds nothing",
+    )
+    clips = m.segment_take(pcm, RATE, talk=True, quiet_pcm=quiet)
+    check(
+        len(clips) >= 5, f"talk chunks found with the lead-in floor, got {len(clips)}"
+    )
+    check(
+        m.speech_threshold(levels, m.frame_levels(quiet, RATE)) < -40,
+        "floor from the quiet",
+    )
+
+
 def test_padding_is_added_and_clipped_at_the_edges():
     pcm = audio([(0.1, 0), (0.5, LOUD), (1.0, 0), (0.5, LOUD), (0.1, 0)], QUIET)
     clips = m.segment_take(pcm, RATE, talk=False)
@@ -338,17 +358,10 @@ def test_a_guided_session_leaves_take_and_note_empty():
     check(got[1]["file"] == "clips/002-positive-desk-iris.wav", got[1]["file"])
 
 
-test_the_right_number_of_bursts_is_found()
-test_gaps_under_the_minimum_merge_and_longer_ones_split()
-test_a_short_blip_is_dropped_and_a_short_call_is_kept()
-test_the_threshold_follows_the_noise_floor()
-test_padding_is_added_and_clipped_at_the_edges()
-test_a_long_call_is_noted_and_kept()
-test_talk_chunks_stay_between_two_and_five_seconds()
-test_unbroken_speech_is_cut_into_chunks_under_five_seconds()
-test_a_chunk_is_never_joined_past_the_limit_to_reach_two_seconds()
-test_the_two_plans_describe_correctly()
-test_a_take_is_one_block_with_a_start_beep_and_a_double_beep()
-test_a_free_session_writes_takes_clips_and_labels()
-test_a_guided_session_leaves_take_and_note_empty()
+# every test_ function, in the order they are written: a new test cannot be left out
+TESTS = [
+    f for name, f in list(globals().items()) if name.startswith("test_") and callable(f)
+]
+for test in TESTS:
+    test()
 print("ok: segmentation of a take, both plans and what each mode writes")

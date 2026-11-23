@@ -306,8 +306,12 @@ after the starting beep is left out of the take, so the beep and the playback de
 count as speech.
 
 The clips are cut by an energy detector over 20 ms frames, not by known times. Its threshold is
-the take's own noise floor (the 20th percentile of the frame levels) plus 10 dB, never below
--50 dBFS, so a take needs pauses in at least a fifth of its frames. A burst ends after 0.35 s
+the noise floor plus 10 dB, never below -50 dBFS. The floor is the lower of two readings: the
+20th percentile of the take's own frame levels, and the median level of the 2 s of silence
+before the take's starting beep (the instruction ends with "Wait for the beep.", and the
+first 0.5 s of that silence is skipped for the instruction's echo). The percentile alone fails
+on steady talk, where pauses fill under a fifth of the frames and the floor lands on speech;
+the silence alone fails if the room was loud before the beep. A burst ends after 0.35 s
 below the threshold, bursts under 0.15 s are dropped, and each clip gets 0.25 s of padding on
 both sides. In the positive takes every burst is one clip, and a burst over 2.5 s is kept but
 gets `long` in the `note` column (probably two calls run together). The normal-talk take is cut

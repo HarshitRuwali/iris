@@ -7,7 +7,7 @@ is kept with its label.
 Free (--free): a few long takes. Iris speaks the instruction, one beep starts the take,
 the mic records for the take's length and a double beep ends it. Each take is cut into
 clips automatically at the pauses (an energy detector over 20 ms frames, relative to the
-take's own noise floor) and every clip is labelled with the take it came from. The cuts
+take's noise floor and the silence just before it) and every clip is labelled with the take it came from. The cuts
 are not checked: the owner or Whisper must review the clips before they train anything.
 
 Runs on the desk box, where the EMEET mic and speaker are. For the length of the session
@@ -113,6 +113,10 @@ TAKE_TRIM_S = (
     0.4  # dropped from the start of a take: the beep's tail and playback latency
 )
 DOUBLE_BEEP_GAP_S = 0.12
+QUIET_LEAD_S = (
+    2.0  # silence before a take's starting beep; the room's floor is read from it
+)
+QUIET_SKIP_S = 0.5  # the start of that silence, where the instruction's echo may linger
 
 # Segmentation of a take (pure functions below, tested in test_record_wake_session.py)
 FRAME_S = 0.02
@@ -146,7 +150,7 @@ def plan_free(quick):
     return [
         {"label": label, "phrase": phrase, "condition": cond, "count": 1,
          "take_s": QUICK_TAKE_S if quick else secs, "window": QUICK_TAKE_S if quick else secs,
-         "lead_s": 0.8, "instruction": text}
+         "lead_s": QUIET_LEAD_S, "instruction": text + " Wait for the beep."}
         for label, phrase, cond, secs, text in FREE_BLOCKS
     ]  # fmt: skip
 
@@ -243,14 +247,18 @@ def frame_levels(pcm, rate, frame_s=FRAME_S):
     return levels
 
 
-def speech_threshold(levels):
+def speech_threshold(levels, quiet=None):
     """The take's own speech threshold: its noise floor plus FLOOR_MARGIN_DB, at least
-    MIN_THRESHOLD_DB. The floor is the FLOOR_PERCENTILE quantile of the frame levels, so a take
-    needs pauses in at least that share of its frames (natural speech has them)."""
+    MIN_THRESHOLD_DB. The floor is the lower of the FLOOR_PERCENTILE quantile of the take's
+    frame levels and the median level of `quiet` (frame levels of the silence just before the
+    take, when given). The quantile alone fails on a take with pauses in under that share of
+    its frames, such as steady talk: its floor lands on speech and nothing is found."""
     if not levels:
         return MIN_THRESHOLD_DB
     ordered = sorted(levels)
     floor = ordered[min(len(ordered) - 1, int(len(ordered) * FLOOR_PERCENTILE))]
+    if quiet:
+        floor = min(floor, sorted(quiet)[len(quiet) // 2])
     return max(MIN_THRESHOLD_DB, floor + FLOOR_MARGIN_DB)
 
 
@@ -323,13 +331,15 @@ def pad_clips(spans, total_s, pad=CLIP_PAD_S):
     return [(max(0.0, s - pad), min(total_s, e + pad)) for s, e in spans]
 
 
-def segment_take(pcm, rate, talk):
+def segment_take(pcm, rate, talk, quiet_pcm=b""):
     """Clips of one take as (start_s, end_s, note) in seconds from the take's start. A call
     take (`talk` false) gives one clip per burst, a burst over LONG_CALL_S noted "long"
     (probably two calls run together); a talk take gives chunks from talk_chunks(), a chunk
-    under TALK_MIN_S noted "short"."""
+    under TALK_MIN_S noted "short". `quiet_pcm` is the silence recorded before the take (see
+    speech_threshold)."""
     levels = frame_levels(pcm, rate)
-    bursts = find_bursts(levels, speech_threshold(levels))
+    quiet = frame_levels(quiet_pcm, rate) if quiet_pcm else None
+    bursts = find_bursts(levels, speech_threshold(levels, quiet))
     spans = talk_chunks(bursts, levels) if talk else bursts
     if talk:
         notes = ["short" if e - s < TALK_MIN_S - 1e-9 else "" for s, e in spans]
@@ -467,11 +477,14 @@ def cut_take(session, pcm, t, item, condition, first_id):
     cond = b["condition"] + (f"+{condition}" if condition else "")
     base = beep_end + TAKE_TRIM_S
     take = pcm[int(base * MIC_RATE) * 2 : int((beep_end + b["take_s"]) * MIC_RATE) * 2]
+    q0 = max(0.0, beep_end - BEEP_S - b["lead_s"] + QUIET_SKIP_S)
+    q1 = max(q0, beep_end - BEEP_S - 0.1)
+    quiet = pcm[int(q0 * MIC_RATE) * 2 : int(q1 * MIC_RATE) * 2]
     tag = f"{b['label']}-{cond}-{slug(b['phrase'])}"
     write_wav(session / "takes" / f"{t}-{tag}.wav", MIC_RATE, take)
     rows = []
     for n, (s, e, note) in enumerate(
-        segment_take(take, MIC_RATE, b["label"] == "negative"), first_id
+        segment_take(take, MIC_RATE, b["label"] == "negative", quiet), first_id
     ):
         name = f"{n:03d}-{tag}.wav"
         clip = take[int(s * MIC_RATE) * 2 : int(e * MIC_RATE) * 2]
