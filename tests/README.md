@@ -8,6 +8,7 @@ Checks over the repository itself. CI runs the scripts below; each one
     bash tests/duplicate-code-test.sh
     bash tests/hermes-autoupdate-test.sh
     bash tests/soloist-update-test.sh
+    bash tests/soloist-watchdog-test.sh
     bash tests/hermes-t3-login-test.sh
 
 ## docs-consistency-test.sh
@@ -55,6 +56,16 @@ build is installed, that the service is restarted only when no track is playing,
 that a deferred restart is done by a later run once playback has stopped, and
 that `--dry-run` installs and restarts nothing. Prints `FAIL <check>` per
 problem and `soloist-update ok` when there is none.
+
+## soloist-watchdog-test.sh
+
+Runs `deploy/voice/soloist/soloist-watchdog.sh` against stub commands (a fake
+`soloist` whose `ctl status` answers, fails, hangs or reports a logout, and a fake
+`systemctl` that records its calls) in a temporary home. It checks that one failed
+check does not restart, that two in a row do, that a hang counts as a failure, that a
+healthy check clears the count, that nothing is checked while the service is inactive
+or just started, and that `--dry-run` restarts nothing. Prints `FAIL <check>` per
+problem and `soloist-watchdog ok` when there is none.
 
 ## hermes-t3-login-test.sh
 

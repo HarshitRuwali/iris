@@ -33,7 +33,9 @@ Installs, for the current user:
   ~/.config/systemd/user/iris-morning.service, iris-morning.timer  (installed, never enabled here)
   ~/.local/bin/soloist-set-key         (deploy/voice/soloist/soloist-set-key.sh)
   ~/.local/bin/soloist-update          (deploy/voice/soloist/soloist-update.sh)
-  ~/.config/systemd/user/soloist.service, soloist-update.service, soloist-update.timer
+  ~/.local/bin/soloist-watchdog        (deploy/voice/soloist/soloist-watchdog.sh)
+  ~/.config/systemd/user/soloist.service, soloist-update.service, soloist-update.timer,
+                                       soloist-watchdog.service, soloist-watchdog.timer
                                        (installed, never enabled here)
   ~/.hermes/docs/voice-loop.md         (docs/voice-loop.md, Iris's runbook)
   ~/.hermes/skills/iris-background/    (hermes/skills/iris-background/: bg_task.py, SKILL.md, NOTICE;
@@ -150,13 +152,17 @@ run install -m 0644 deploy/voice/iris-listen.service "$unit_dir/iris-listen.serv
 run install -m 0644 deploy/voice/iris-voice-relay.service "$unit_dir/iris-voice-relay.service"
 run install -m 0644 deploy/voice/iris-morning.service "$unit_dir/iris-morning.service"
 run install -m 0644 deploy/voice/iris-morning.timer "$unit_dir/iris-morning.timer"
-# Music: the Spotify Soloist speaker, its key helper and daily updater (the restart waits while a track plays). Installed, never
+# Music: the Spotify Soloist speaker, its key helper, its daily updater (the restart waits while a track plays) and its
+# watchdog (restarts it when it stops answering). Installed, never
 # enabled here; the speaker needs its API key and a one-time pairing first.
 run install -m 0755 deploy/voice/soloist/soloist-set-key.sh "$bin_dir/soloist-set-key"
 run install -m 0755 deploy/voice/soloist/soloist-update.sh "$bin_dir/soloist-update"
+run install -m 0755 deploy/voice/soloist/soloist-watchdog.sh "$bin_dir/soloist-watchdog"
 run install -m 0644 deploy/voice/soloist/soloist.service "$unit_dir/soloist.service"
 run install -m 0644 deploy/voice/soloist/soloist-update.service "$unit_dir/soloist-update.service"
 run install -m 0644 deploy/voice/soloist/soloist-update.timer "$unit_dir/soloist-update.timer"
+run install -m 0644 deploy/voice/soloist/soloist-watchdog.service "$unit_dir/soloist-watchdog.service"
+run install -m 0644 deploy/voice/soloist/soloist-watchdog.timer "$unit_dir/soloist-watchdog.timer"
 # Iris's runbook on the box is this checkout's doc, never a hand copy that goes stale. It is
 # written beside the target and moved into place, so a reader never sees half of it.
 run install -d "$docs_dir"
@@ -224,7 +230,7 @@ Next steps (the same order as docs/voice-loop.md):
 Music (once; see "Music" in docs/voice-loop.md):
        soloist-update               (installs the Soloist binary to $bin_dir/soloist)
        soloist-set-key              (paste the Soloist API key; nothing is shown)
-       systemctl --user enable --now soloist soloist-update.timer
+       systemctl --user enable --now soloist soloist-update.timer soloist-watchdog.timer
        then pick "Iris" once in a Spotify app on the same network
        hermes plugins install spotify --enable
        hermes tools enable spotify --platform api_server   (and matrix, cli)
