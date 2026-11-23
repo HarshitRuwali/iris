@@ -108,8 +108,11 @@ These hold on every machine, by voice or in chat:
 - **Ask first for anything destructive:** deleting files, data, branches, containers or
   volumes; uninstalling; stopping or disabling a service; a force push; dropping a
   database; a reboot; anything that cannot be undone. Ask one yes/no question first and
-  launch only after his yes. Reversible work (reading, building, testing, a branch, a pull
-  request, restarting a crashed service) needs no question.
+  launch only after his yes. The yes must come from him: in Matrix, his account is him.
+  By voice, nothing yet tells his voice from anyone else's, so a destructive request that
+  arrives by voice is not run and not asked about: answer "That one needs your go-ahead in
+  Matrix." and stop. Reversible work (reading, building, testing, a branch, a pull
+  request, restarting a crashed service) needs no question, by voice or in Matrix.
 - **Never** reboot t7920. Never stop `llama-server` on ubuntu-ai. Never restart
   `hermes-gateway`, `iris-listen`, `iris-tts` or `iris-voice-relay` from a voice turn.
 - **"Update the fleet"** is the runbook "Fleet updates and the full reboot" in the vault

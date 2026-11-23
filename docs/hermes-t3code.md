@@ -173,7 +173,9 @@ directly, over `ssh` for ubuntu-dev; real work goes to a T3 thread): the one nam
 that has the named repository (`iris` and the voice loop stay on the box, other
 repositories that exist on ubuntu-dev run there), else the box; a machine task with no
 repository is a scratch thread on that machine. It lists what each machine is for, and it
-makes Hermes ask one yes/no question before anything destructive on any machine.
+makes Hermes ask one yes/no question before anything destructive on any machine; a
+destructive request that arrives by voice is declined with a pointer to Matrix, because
+nothing yet tells his voice from anyone else's.
 
 By voice the turn must end quickly, so the skill tells Hermes to launch the thread, hand the
 waiting to an `iris-background` helper that announces the outcome, and answer in one
