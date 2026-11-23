@@ -25,7 +25,8 @@
 //!
 //! The patterns are written in a tiny word-level notation: words separated by spaces,
 //! `(a|b c)` for a choice, `(...)?` for an optional part, `{n}` `{pct}` `{u}` `{half}` `{what}`
-//! `{artist}` `{name}` for slots, and `$PLAYER` `$TRACK` `$DUR` `$SUFFIX` for shared parts.
+//! `{artist}` `{name}` for slots, and `$PLAYER` `$TRACK` `$DUR` `$MINS` `$ENDS` `$SUFFIX` for shared parts (`{rest}`
+//! takes any words after a command's start and fills no group).
 
 use std::sync::OnceLock;
 
@@ -62,9 +63,11 @@ impl Intent {
     }
 
     /// Whether a capture holding exactly this may be closed on early: a finished command that
-    /// the relay's matcher would produce too and that ends in no free-text slot.
+    /// the relay's matcher would produce too and that ends in no free-text slot. Never a
+    /// call command: "call mode" is the start of "call mode off", and "for ten minutes" must
+    /// not be cut.
     pub fn closable(&self) -> bool {
-        self.complete && !self.fuzzy && !self.free
+        self.complete && !self.fuzzy && !self.free && !CALL_INTENTS.contains(&self.name)
     }
 
     /// The intent as the spool json writes it: `{"name":"set_volume","args":{"n":"40"}}`.
@@ -81,6 +84,9 @@ impl Intent {
         )
     }
 }
+
+/// The intents of call mode.
+const CALL_INTENTS: &[&str] = &["call_start", "call_end"];
 
 // ---- normalising the text ---------------------------------------------------------------
 
@@ -351,6 +357,9 @@ enum Slot {
     Artist,
     /// A track name: any words, under the `play_named` guards. Group `q`.
     Name,
+    /// Whatever words are left, none included, taken by no group: the tail of a command that
+    /// is recognised by how it starts (`call_start`).
+    Rest,
 }
 
 impl Slot {
@@ -362,6 +371,7 @@ impl Slot {
             Slot::Half => "half",
             Slot::What => "what",
             Slot::Artist | Slot::Name => "q",
+            Slot::Rest => "rest",
         }
     }
 
@@ -375,6 +385,7 @@ impl Slot {
             "what" => Slot::What,
             "artist" => Slot::Artist,
             "name" => Slot::Name,
+            "rest" => Slot::Rest,
             other => panic!("unknown slot {{{other}}} in an intent pattern"),
         }
     }
@@ -470,7 +481,7 @@ impl Parser<'_> {
     }
 }
 
-/// The nodes of one pattern, with the shared parts (`$PLAYER`, `$TRACK`, `$DUR`, `$SUFFIX`)
+/// The nodes of one pattern, with the shared parts (`$PLAYER`, `$TRACK`, `$DUR`, `$MINS`, `$ENDS`, `$SUFFIX`)
 /// written out.
 fn parse(pattern: &str) -> Vec<Node> {
     let text = pattern
@@ -480,6 +491,8 @@ fn parse(pattern: &str) -> Vec<Node> {
         )
         .replace("$TRACK", "(song|track)")
         .replace("$DUR", "({n} {u}|{half})")
+        .replace("$MINS", "(for {n} (minute|minutes|min|mins))?")
+        .replace("$ENDS", "(now|thanks|thank you|please)?")
         .replace(
             "$SUFFIX",
             "((on|from|in|with|using) (my)? spotify)? (on the (desk)? speaker)?",
@@ -656,6 +669,27 @@ const TABLE: &[(&str, &[&str])] = &[
             "enough",
         ],
     ),
+    (
+        // call mode (the relay holds its speech until the call ends). A command that STARTS
+        // with one of these is call_start, whatever follows: the far end keeps talking.
+        "call_start",
+        &[
+            "(i am|im)? on (a call|the phone) $MINS {rest}",
+            "call mode on $MINS {rest}",
+            "(im)? taking a call $MINS {rest}",
+        ],
+    ),
+    (
+        "call_end",
+        &[
+            "(the)? (calls|call is) over $ENDS",
+            "call over $ENDS",
+            "(the)? call ended $ENDS",
+            "(im)? off the (call|phone) $ENDS",
+            "call mode off $ENDS",
+            "end call mode $ENDS",
+        ],
+    ),
 ];
 
 /// One intent with its parsed patterns.
@@ -764,6 +798,7 @@ impl Run<'_> {
             Slot::Unit => self.one_word(s, |t| UNITS.contains(&t), UNITS, pos, caps, k),
             Slot::Half => self.half(pos, caps, k),
             Slot::What | Slot::Artist | Slot::Name => self.free(s, pos, caps, k),
+            Slot::Rest => (pos..=self.toks.len()).any(|end| k(end, caps)),
         }
     }
 
@@ -952,6 +987,10 @@ pub fn relay_intent(text: &str, origin: Origin) -> Option<Intent> {
         return None;
     }
     let intent = match_intent(text).filter(|i| i.complete && !i.fuzzy)?;
+    // room talk in a follow window must not start call mode
+    if intent.name == "call_start" && origin != Origin::Wake {
+        return None;
+    }
     let no_wake = matches!(origin, Origin::Armed | Origin::Heard);
     let media = words.iter().any(|w| MEDIA_WORDS.contains(&w.as_str()));
     (!no_wake || (HEARD_OK.contains(&intent.name) && media)).then_some(intent)
@@ -1386,6 +1425,76 @@ mod tests {
         for (_, texts) in &positive {
             assert!(texts.iter().all(|t| live_prefix(t)), "{texts:?}");
         }
+    }
+
+    #[test]
+    fn the_call_commands_are_recognised_by_how_they_start() {
+        for t in [
+            "I'm on a call",
+            "I am on the phone.",
+            "Call mode on",
+            "Taking a call",
+            "I'm on a call for 10 minutes",
+            "I'm on a call yeah so anyway",
+            "I'm on a call with John",
+            "on the phone for 10 minutes yeah",
+            "I'm on a call for John",
+        ] {
+            assert_eq!(name(t), Some("call_start"), "{t:?}");
+        }
+        for t in [
+            "Call's over.",
+            "call is over",
+            "I'm off the phone",
+            "end call mode",
+            "The call is over",
+            "the call's over now",
+            "call's over, thanks",
+            "call is over thank you",
+        ] {
+            assert_eq!(name(t), Some("call_end"), "{t:?}");
+        }
+        for t in [
+            "call mom",
+            "Call John",
+            "call me later",
+            "call mode",
+            "the call is over there",
+        ] {
+            assert_eq!(name(t), None, "{t:?}");
+        }
+        let i = match_intent("I'm on a call for 10 minutes yeah").expect("a call");
+        assert_eq!(i.arg("n"), Some("10"));
+        let i = match_intent("I'm on a call for John").expect("a call");
+        assert_eq!(i.json(), r#"{"name":"call_start","args":{}}"#);
+        let i = match_intent("on the phone for twenty five minutes").expect("a call");
+        assert_eq!(
+            i.json(),
+            r#"{"name":"call_start","args":{"n":"twenty five"}}"#
+        );
+        let i = match_intent("call's over").expect("an end");
+        assert_eq!(i.json(), r#"{"name":"call_end","args":{}}"#);
+    }
+
+    #[test]
+    fn call_commands_are_never_closed_on_early_and_only_a_wake_starts_a_call() {
+        for t in [
+            "call mode on",
+            "I'm on a call for ten minutes",
+            "call's over",
+            "end call mode",
+        ] {
+            let i = match_intent(t).expect(t);
+            assert!(i.complete && !i.closable(), "{t:?}");
+        }
+        assert!(match_intent("what time is it").is_some_and(|i| i.closable()));
+        let n = |t: &str, o| relay_intent(t, o).map(|i| i.name);
+        assert_eq!(n("I'm on the phone", Origin::Wake), Some("call_start"));
+        for o in [Origin::Follow, Origin::Armed, Origin::Heard] {
+            assert_eq!(n("I'm on the phone", o), None, "{o:?}");
+        }
+        assert_eq!(n("call's over", Origin::Follow), Some("call_end"));
+        assert!(live_prefix("I'm on a call and then"));
     }
 
     #[test]
