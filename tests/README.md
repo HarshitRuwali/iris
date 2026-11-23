@@ -9,6 +9,7 @@ Checks over the repository itself. CI runs the scripts below; each one
     bash tests/hermes-autoupdate-test.sh
     bash tests/soloist-update-test.sh
     bash tests/hermes-t3-login-test.sh
+    bash tests/t3-links-renew-test.sh
 
 ## docs-consistency-test.sh
 
@@ -70,3 +71,14 @@ per problem and `hermes-t3-login ok` when there is none.
 ## hosts/
 
 Hand-run checks against real hosts, not part of CI. See `tests/hosts/README.md`.
+
+## t3-links-renew-test.sh
+
+Runs `deploy/hermes/t3-links-renew.py` against stub commands (a fake `t3` whose links and
+sessions live in files, a fake `ssh` that answers `t3 pair`, a fake `t3-mcp-login` and a fake
+`iris-matrix-send`). It checks that nothing is renewed while a week or more is left, that a
+due link is linked again with the pairing code on stdin and never in argv or output, that a
+missing link is created, that an unreachable machine keeps its old link and raises an
+alert, that a due Hermes session is signed in again and the older one revoked while other
+clients are left alone, that a bad config line is reported, and that `--dry-run` changes
+nothing. Prints `FAIL <check>` per problem and `t3-links-renew ok` when there is none.

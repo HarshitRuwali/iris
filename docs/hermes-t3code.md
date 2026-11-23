@@ -9,9 +9,11 @@ is the canonical walkthrough: the pieces, the sign-in, how to check it, and how 
 revoke it. The study that found this path is [docs/t3-path.md](t3-path.md); the voice side
 is in [docs/voice-loop.md](voice-loop.md), section Hermes configuration.
 
-Two files in this repo carry it:
+These files in this repo carry it:
 
 - `deploy/hermes/t3-mcp-login.sh` signs Hermes in without a browser (see Sign in).
+- `deploy/hermes/t3-links-renew.py`, with `t3-links-renew.service` and `.timer`, keeps the
+  links to other machines and the Hermes sign-in from lapsing (see Linked machines and Renew).
 - `hermes/skills/t3-code/SKILL.md` tells Hermes when a request is coding work and how to
   run it through T3 (see The skill). `deploy/voice/install.sh` installs it to
   `~/.hermes/skills/t3-code/`.
@@ -97,9 +99,45 @@ login is stopped. Flags:
   shows the run's tool calls.
 - `t3 auth session list` shows the session `Hermes Agent | bot` with its expiry.
 
+## Linked machines
+
+T3 on the box can link other machines that run T3, so a thread Hermes starts can run there,
+in that machine's checkouts. The link lives in the box's T3 (`t3 environment list`); on the
+other machine the box shows up under Authorized clients in Settings, Sharing & access, where
+it can be revoked. Hermes needs nothing new: its `t3code` tools take an `environmentId`
+(from `t3_environment_links`), and the skill says which machine to use (see The skill).
+
+Link a machine from the box, without the link card and without the code ever being shown:
+
+```sh
+ssh <host> '~/.local/bin/t3 pair --ttl 3m --label skullsaints-iris' \
+  | awk '/^Token: /{print "https://<host>.<tailnet>.ts.net " $2}' \
+  | t3 environment link --from - --access full-access
+```
+
+Use the machine's HTTPS (Tailscale Serve) address. T3 refuses a plain `http://` address for a
+link because the credentials would travel unencrypted, and a machine can advertise one: on
+ubuntu-dev `t3 pair` prints `http://100.88.214.113:3773`, which is why the link card failed
+there. List each linked machine in `~/.config/iris/t3-links`, one
+`<https-url> <ssh-host> [access]` line (access defaults to `full-access`), so that
+`t3-links-renew` keeps it linked; `t3-links-renew --days 31` links every listed machine that
+is not linked yet.
+
+Linked on the box: ubuntu-dev, `https://ubuntu-dev.tail23173d.ts.net`, `full-access`.
+
 ## Renew
 
-The session lasts 30 days. When it lapses, or after a revocation, the gateway logs
+`t3-links-renew.timer` runs `t3-links-renew` every day at 04:30 (within 20 minutes). It
+renews what has less than 7 days left (`--days`): each machine in `~/.config/iris/t3-links`
+gets a pairing code over SSH (`t3 pair`), its old link is removed and it is linked again,
+with the code on stdin; then the Hermes session, if due, is signed in again with
+`t3-mcp-login` and the older Hermes sessions are revoked. The code is minted before the old
+link is removed, so an unreachable machine keeps its link until it expires. Any failure is
+posted to Matrix (`iris-matrix-send`) and the run exits 1. `t3-links-renew --dry-run` shows
+what is due and changes nothing; `tests/t3-links-renew-test.sh` checks it against stub
+commands. Enable it once: `systemctl --user enable --now t3-links-renew.timer`.
+
+By hand: the Hermes session lasts 30 days. When it lapses, or after a revocation, the gateway logs
 
     MCP server 't3code' failed initial authentication, parking until credentials change; re-authenticate with `hermes mcp login t3code`
 
@@ -129,6 +167,13 @@ brief in the message; a worktree for a change that must not touch the main check
 result (`t3_thread_read`) and report it with a `t3-thread://v1/<threadId>` link.
 Follow-ups go to the same thread with `t3_thread_send`; a question from the thread is
 answered through `t3_pending_request_list` and `t3_pending_request_respond`.
+
+The skill also routes work to a machine (questions and quick read-only looks it answers
+directly, over `ssh` for ubuntu-dev; real work goes to a T3 thread): the one named in the request, else the machine
+that has the named repository (`iris` and the voice loop stay on the box, other
+repositories that exist on ubuntu-dev run there), else the box; a machine task with no
+repository is a scratch thread on that machine. It lists what each machine is for, and it
+makes Hermes ask one yes/no question before anything destructive on any machine.
 
 By voice the turn must end quickly, so the skill tells Hermes to launch the thread, hand the
 waiting to an `iris-background` helper that announces the outcome, and answer in one

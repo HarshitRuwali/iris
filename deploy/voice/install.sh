@@ -40,6 +40,11 @@ Installs, for the current user:
                                        the Hermes skill for background helpers)
   ~/.hermes/skills/t3-code/            (hermes/skills/t3-code/SKILL.md; the Hermes skill that sends
                                        coding work to T3 Code, see docs/hermes-t3code.md)
+  ~/.local/bin/t3-mcp-login            (deploy/hermes/t3-mcp-login.sh, signs Hermes in to T3 Code)
+  ~/.local/bin/t3-links-renew          (deploy/hermes/t3-links-renew.py, renews T3 links to other
+                                       machines and the Hermes sign-in before they lapse)
+  ~/.config/systemd/user/t3-links-renew.service, t3-links-renew.timer
+                                       (installed, never enabled here)
   ~/.hermes/plugins/matrix-outbox/     (hermes/plugins/matrix-outbox/: __init__.py, plugin.yaml; the
                                        gateway plugin that posts to Matrix, enabled by hand)
   ~/.local/bin/iris-matrix-send        (hermes/plugins/matrix-outbox/iris_matrix_send.py, the client
@@ -172,6 +177,12 @@ run install -m 0644 hermes/skills/iris-background/NOTICE "$skill_dir/NOTICE"
 # (docs/hermes-t3code.md explains the connection it uses).
 run install -d "$t3_skill_dir"
 run install -m 0644 hermes/skills/t3-code/SKILL.md "$t3_skill_dir/SKILL.md"
+# T3 access lasts 30 days: the sign-in helper and the daily renewal of links and sign-in
+# (docs/hermes-t3code.md, "Linked machines" and "Renew"). Installed, never enabled here.
+run install -m 0755 deploy/hermes/t3-mcp-login.sh "$bin_dir/t3-mcp-login"
+run install -m 0755 deploy/hermes/t3-links-renew.py "$bin_dir/t3-links-renew"
+run install -m 0644 deploy/hermes/t3-links-renew.service "$unit_dir/t3-links-renew.service"
+run install -m 0644 deploy/hermes/t3-links-renew.timer "$unit_dir/t3-links-renew.timer"
 # The Matrix outbox: a gateway plugin that serves a socket, and the client that writes to it.
 # One-shot `hermes send` shares the gateway's encryption device and corrupts it (see
 # "Matrix sends" in docs/voice-loop.md). The plugin is not enabled here; see the next steps.
@@ -234,6 +245,12 @@ Matrix posts (once; see "Matrix sends" in docs/voice-loop.md):
        hermes plugins enable matrix-outbox
        systemctl --user restart hermes-gateway
        iris-matrix-send -t matrix "test"           (needs the gateway running)
+
+T3 links to other machines (see "Linked machines" in docs/hermes-t3code.md):
+       one '<https-url> <ssh-host> [access]' line per machine in ~/.config/iris/t3-links
+       t3-links-renew --dry-run --days 31     (shows what it would link or renew)
+       t3-links-renew --days 31               (links them now)
+       systemctl --user enable --now t3-links-renew.timer
 
 Morning brief (weekdays at 09:00; see "Morning brief" in docs/voice-loop.md):
        install -d -m 0700 ~/.config/iris && cp deploy/voice/iris.env.example ~/.config/iris/env
