@@ -617,6 +617,28 @@ def test_the_call_start_phrase_wins_over_what_the_far_end_says_next():
     check(r.runs == {}, "a Hermes run was started")
 
 
+def test_the_announced_end_is_the_minute_in_the_call_file():
+    # Started 0.6 s before a minute boundary: rounding the end time to whole seconds for the
+    # file moves it into the next minute. start() must return the value it wrote, because
+    # that is what the reply ("Call mode on until HH:MM.") formats.
+    real = m.time.time
+    base = (int(real()) // 60) * 60 + 59.6
+    r = new_relay()
+    try:
+        m.time.time = lambda: base
+        until = r.call.start(30)
+    finally:
+        m.time.time = real
+    written = int(m.CALL.read_text())
+    check(until == written, f"start() returned {until}, the file holds {written}")
+    check(
+        time.strftime("%H:%M", time.localtime(until))
+        == time.strftime("%H:%M", time.localtime(written)),
+        "announced and written minutes differ",
+    )
+    m.CALL.unlink(missing_ok=True)
+
+
 sandbox()
 test_call_start_writes_the_end_time_and_says_nothing()
 test_a_spoken_length_and_the_env_default()
@@ -637,4 +659,5 @@ test_an_item_arriving_while_the_call_ends_is_never_stranded()
 test_a_call_start_that_cannot_write_its_file_is_posted_not_spoken()
 test_a_dropped_firm_wake_posts_one_notice_every_two_minutes()
 test_the_call_start_phrase_wins_over_what_the_far_end_says_next()
+test_the_announced_end_is_the_minute_in_the_call_file()
 print("ok: call mode (start, hold, release, expiry, stale file, dropped requests)")

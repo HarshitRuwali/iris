@@ -1035,10 +1035,11 @@ class CallMode:
     def start(self, minutes):
         """Turn call mode on for `minutes`: write CALL atomically; returns the end time.
         Raises OSError when the file cannot be written."""
-        until = time.time() + minutes * 60
+        # whole seconds, so the time announced and the time in CALL are the same minute
+        until = round(time.time() + minutes * 60)
         tmp = CALL.with_name(CALL.name + ".tmp")
         with self.lock:
-            tmp.write_text(f"{until:.0f}\n")
+            tmp.write_text(f"{until}\n")
             tmp.replace(CALL)
             self.on = True
         log(f"call mode on for {minutes} min")
