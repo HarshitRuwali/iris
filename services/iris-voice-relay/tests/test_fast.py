@@ -651,6 +651,8 @@ def test_an_escalated_request_that_hermes_ignores_is_answered_once_if_she_spoke(
     )
     for bare, spoke, spoken in cases:
         r = new_relay(FakePost(FakeStream(["ESCALATE"])))
+        # with music playing this text is a bent pause (pause_slip)
+        r.local.soloist_playing = lambda: False
         say_to(r, text, bare=bare)
         check(hermes_inputs() == [text], f"not handed to Hermes: {API_CALLS}")
         check(any(l == "fast: escalated" for l in LOGS), f"{LOGS}")
@@ -1067,6 +1069,43 @@ def test_a_bent_skip_plays_the_next_track_while_music_plays():
     check(
         not m.grounded_repair("I have to go now", "pause the music", "wake"), "invented"
     )
+
+
+def test_a_bent_pause_pauses_while_music_plays():
+    """Over the music the recogniser loses the p of "pause the songs": "Or the songs.",
+    "Yeah it is all songs.", "What are the songs for me?", "Why'd the songs for me?", "All
+    this songs for me." With exactly that shape it is a pause, but only while Soloist plays;
+    anything longer or with other words in it is matched as usual."""
+    for text in (
+        "Or the songs.",
+        "for the songs.",
+        "Yeah it is all songs.",
+        "What are the songs for me?",
+        "Why'd the songs for me?",
+        "All this songs for me.",
+    ):
+        check(m.pause_slip(text), text)
+    for text in (
+        "add this to all songs",
+        "what are the songs in this album",
+        "for the songs, look up the lyrics",
+        "all songs by Coldplay",
+        "good songs",
+        "Ski the song.",
+    ):
+        check(not m.pause_slip(text), text)
+    slips = (("heard", "Yeah it is all songs."), ("wake", "Or the songs."))
+    for origin, text, playing in [(o, t, p) for o, t in slips for p in (True, False)]:
+        r = new_relay(FakePost(FakeStream(["=> answer\nOne moment."])))
+        ran = []
+        r.local.dispatch = lambda i, req, started, ran=ran: ran.append(i.name)
+        r.local.soloist_playing = lambda playing=playing: playing
+        del LOGS[:]
+        say_to(r, text, origin=origin)
+        check((ran == ["pause"]) == playing, f"{origin} {playing}: {ran} {LOGS}")
+        check(("local: a bent pause while music plays" in LOGS) == playing, f"{LOGS}")
+        quiet = hermes_inputs() == [] and queued(r) == []
+        check(quiet or not playing, f"{API_CALLS}")
 
 
 def test_a_repaired_music_command_runs_locally():
@@ -1634,6 +1673,7 @@ test_a_header_is_read_whatever_the_route_flag_says()
 test_a_header_line_is_never_spoken_posted_or_remembered_wherever_it_stands()
 test_a_stalling_answer_is_never_said()
 test_a_bent_skip_plays_the_next_track_while_music_plays()
+test_a_bent_pause_pauses_while_music_plays()
 test_a_repaired_music_command_runs_locally()
 test_a_repair_that_only_drops_words_or_is_a_grounded_local_command_stands()
 test_a_repair_that_rewrites_the_request_is_discarded()
