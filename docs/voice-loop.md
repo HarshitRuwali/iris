@@ -363,7 +363,10 @@ reads the same microphone as `iris-listen`, next to it, and touches nothing in t
 The voiceprint is a free-running take of him just talking (3 minutes, 31 stretches, 145 s of
 speech, recorded on the desk mic on 2026-11-26), in `voiceprint/enroll-free/`. Built from half
 of those stretches, it scored the other half 0.56 to 0.86, five of his earlier follow-ups 0.56
-to 0.68 and Kokoro voices about 0. The threshold is 0.55.
+to 0.68 and Kokoro voices about 0. A 5-minute take of the TV alone on the desk mic (2026-11-26, nobody talking; 36 stretches
+of 1.5 s or more, in `voiceprint/tv/`) scored 0 or below on every stretch. The threshold is
+0.55: far above the TV, and kept there rather than lower because other people in the room or
+the far end of a call may score closer to him than the TV does.
 
 What was learnt on the way, so it is not repeated:
 
@@ -1873,7 +1876,7 @@ Under `~/.local/share/iris/`:
 | `wake-misses/` | `<ms>-miss.wav`: the empty captures (they transcribed to nothing) that came up to `MISS_WINDOW_S` before a wake, written only when a wake follows (`MISS_DIR`, [Missed wakes](#missed-wakes-and-the-busy-count)). At most `MISS_KEEP` files, the oldest pruned. No transcript, no index. | To study what the recognizer made of a wake that was missed, and to train on it. |
 | `wake-sessions/` | guided recording sessions from `record-wake-session.py`: `session.wav`, `clips/`, `labels.csv` | Wake-word training and a held-out test on his voice. Mode 0700; never copied into a repo or the vault. |
 | `corpus/` | `clips/<ms>.wav` and `index.jsonl` (`ms`, `s`, `score`, no text) from `iris-corpus`: only stretches that match his voiceprint ([Speech corpus](#speech-corpus)). Deleted after `CORPUS_KEEP_DAYS` (30). | Training the speech recogniser on his voice. Mode 0700, files 0600; never copied into a repo or the vault. |
-| `voiceprint/` | `enroll-free/*.wav` (the voiceprint: stretches of a free take of him talking), `free/` (that take), `enroll/*.wav` (name clips, no longer used) and `cohort-mean.txt` | Read by `iris-corpus`. Mode 0700. |
+| `voiceprint/` | `enroll-free/*.wav` (the voiceprint: stretches of a free take of him talking), `free/` (that take), `tv/` and `tv-seg/` (a take of the TV alone, the impostor check), `enroll/*.wav` (name clips, no longer used) and `cohort-mean.txt` | Read by `iris-corpus`; the TV take checks the threshold. Mode 0700. |
 | `voice-notes-room` | the room id | Read by the relay. |
 
 Privacy: speech is transcribed on the box. On the box, audio is kept in six places
