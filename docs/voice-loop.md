@@ -347,7 +347,7 @@ reads the same microphone as `iris-listen`, next to it, and touches nothing in t
 - Every other stretch gets a NeMo speakernet embedding (sherpa-onnx), L2-normalised, minus
   the cohort mean in `COHORT_MEAN` (the mean embedding of LibriSpeech and room captures),
   normalised again, and is compared (cosine) with the voiceprint: the same centred mean of
-  the `.wav` files in `ENROLL_DIR`. Above `CORPUS_THRESHOLD` (0.45) it is written to
+  the `.wav` files in `ENROLL_DIR`. Above `CORPUS_THRESHOLD` (0.55) it is written to
   `CORPUS_DIR/clips/<unix ms>.wav` (mode 0600) with a line in `CORPUS_DIR/index.jsonl`
   (`ms`, `s`, `score`). Anything else (other people, the far end of a call on the speaker,
   the TV, music, Iris herself) is dropped in memory and never written.
@@ -360,20 +360,26 @@ reads the same microphone as `iris-listen`, next to it, and touches nothing in t
 - `iris-corpus --score <model.onnx> <file.wav>...` prints the score of whole files with the
   same voiceprint (needs `ENROLL_DIR` and `COHORT_MEAN`), for tuning.
 
-The threshold comes from the speaker-verification baseline (agent-notes
-`iris/speaker-verification-baseline.md`): at 0.45 with this centring no room capture of the
-76 scored above it, while about 65 % of his older real wake calls and 86 % of his session
-speech did. The room captures are also part of the cohort mean, so that 0 is optimistic: the
-`HOUR` histograms are the live check. Some of his speech is lost; that is the intended trade,
-because only the owner's voice may be kept.
+The voiceprint is a free-running take of him just talking (3 minutes, 31 stretches, 145 s of
+speech, recorded on the desk mic on 2026-11-26), in `voiceprint/enroll-free/`. Built from half
+of those stretches, it scored the other half 0.56 to 0.86, five of his earlier follow-ups 0.56
+to 0.68 and Kokoro voices about 0. The threshold is 0.55.
 
-The voiceprint so far is the 75 positive clips of the 2026-11-23 guided session, all of them
-the name ("Iris", "Hey Iris"). It matches his wake calls well (0.54 to 0.60) but his ordinary
-sentences less (0.31 to 0.41 on five follow-ups checked by hand), so only about one in ten of
-his longer stretches passes for now. Adding `voice-samples/` follow-ups to the voiceprint made
-it worse (room captures up to 0.43, his held-out clips no better): those files also hold TV
-and other voices, so they must not be used as enrollment. A free-running take of him just
-talking is the enrollment that would raise the yield.
+What was learnt on the way, so it is not repeated:
+
+- A voiceprint from name clips only (the 75 "Iris" / "Hey Iris" clips of the 2026-11-23
+  session, `voiceprint/enroll/`) matches his wake calls (0.54 to 0.60) but not his ordinary
+  sentences (0.31 to 0.41, and 0.10 to 0.45 on the free take): it kept nothing in its first
+  hour live.
+- The 76 "room" captures of the speaker-verification baseline are not all other voices: with
+  the free-take voiceprint about 13 score above 0.5, and those score 0.40 to 0.73 against each
+  other and against his take while the rest score about 0 against them, so they are him
+  talking near the TV. They cannot calibrate a threshold.
+- `voice-samples/` follow-ups also hold TV and other voices: adding them to the voiceprint made
+  it worse. Enrollment must be audio known to be his alone.
+
+Some of his speech is lost below the threshold; that is the intended trade, because only the
+owner's voice may be kept. The `HOUR` histograms are the live check.
 
 Install: `deploy/voice/install.sh` copies the binary and the unit, never enables it. The
 model is `nemo_en_speakerverification_speakernet.onnx` from the sherpa-onnx
@@ -1867,7 +1873,7 @@ Under `~/.local/share/iris/`:
 | `wake-misses/` | `<ms>-miss.wav`: the empty captures (they transcribed to nothing) that came up to `MISS_WINDOW_S` before a wake, written only when a wake follows (`MISS_DIR`, [Missed wakes](#missed-wakes-and-the-busy-count)). At most `MISS_KEEP` files, the oldest pruned. No transcript, no index. | To study what the recognizer made of a wake that was missed, and to train on it. |
 | `wake-sessions/` | guided recording sessions from `record-wake-session.py`: `session.wav`, `clips/`, `labels.csv` | Wake-word training and a held-out test on his voice. Mode 0700; never copied into a repo or the vault. |
 | `corpus/` | `clips/<ms>.wav` and `index.jsonl` (`ms`, `s`, `score`, no text) from `iris-corpus`: only stretches that match his voiceprint ([Speech corpus](#speech-corpus)). Deleted after `CORPUS_KEEP_DAYS` (30). | Training the speech recogniser on his voice. Mode 0700, files 0600; never copied into a repo or the vault. |
-| `voiceprint/` | `enroll/*.wav` (his voiceprint clips) and `cohort-mean.txt` | Read by `iris-corpus`. |
+| `voiceprint/` | `enroll-free/*.wav` (the voiceprint: stretches of a free take of him talking), `free/` (that take), `enroll/*.wav` (name clips, no longer used) and `cohort-mean.txt` | Read by `iris-corpus`. Mode 0700. |
 | `voice-notes-room` | the room id | Read by the relay. |
 
 Privacy: speech is transcribed on the box. On the box, audio is kept in six places

@@ -19,7 +19,7 @@
 //! | `CORPUS_DIR` | required | Where kept clips and the index go. Created with mode 0700. |
 //! | `ENROLL_DIR` | required | WAV files (16 kHz mono 16-bit) of the owner; their mean embedding is the voiceprint. |
 //! | `COHORT_MEAN` | required | Text file with the cohort mean embedding, one number per line, subtracted before scoring. |
-//! | `CORPUS_THRESHOLD` | `0.45` | Keep a stretch when its centred cosine score is above this. |
+//! | `CORPUS_THRESHOLD` | `0.55` | Keep a stretch when its centred cosine score is above this. |
 //! | `CORPUS_MIN_S` | `1.5` | Shorter stretches are dropped (too short to tell the speaker). |
 //! | `CORPUS_KEEP_DAYS` | `30` | Clips older than this are deleted (checked at start and hourly). |
 //! | `CORPUS_MAX_GB` | `5` | Keep nothing new while `clips/` holds more than this. |
@@ -398,7 +398,7 @@ impl Collector {
             store: open_store()?,
             pause: pause_file(),
             min_s: env_f32("CORPUS_MIN_S", 1.5)?,
-            threshold: env_f32("CORPUS_THRESHOLD", 0.45)?,
+            threshold: env_f32("CORPUS_THRESHOLD", 0.55)?,
             hour: Hour::default(),
             hour_start: now_ms(),
         };
