@@ -1,0 +1,24 @@
+[Unit]
+Description=Iris Claude runs (the voice relay's runs API on the Claude Agent SDK)
+After=network-online.target
+
+[Service]
+# Installed by deploy/claude-runs/install.sh from services/iris-claude-runs; see
+# services/iris-claude-runs/README.md. It is never enabled or started by the install; the
+# relay uses it only when IRIS_AGENT=claude (docs/voice-loop.md).
+# Settings can be overridden with Environment= lines (systemctl --user edit iris-claude-runs):
+# IRIS_CLAUDE_RUNS_PORT, IRIS_CLAUDE_RUNS_TOKEN_FILE, IRIS_CLAUDE_KEY_FILE, IRIS_CLAUDE_RUNS_DIR,
+# IRIS_SOUL_FILE, HERMES_HOME, IRIS_CLAUDE_T3_TOKEN_FILE, IRIS_CLAUDE_MODEL, IRIS_CLAUDE_EFFORT,
+# IRIS_CLAUDE_SKILLS, IRIS_CLAUDE_MAX_RUNS, IRIS_CLAUDE_WARM, IRIS_CLAUDE_APPROVAL_TIMEOUT_S,
+# IRIS_CLAUDE_RUN_TTL_S, IRIS_CLAUDE_ENV_SCRUB, IRIS_CLAUDE_MEMORY_AGENT and IRIS_MEMORY_BIN. The Anthropic API key is read from its file
+# (~/.config/iris/anthropic.key, mode 0600), never from this unit.
+ExecStart=%h/.local/bin/iris-claude-runs
+Restart=on-failure
+RestartSec=10
+# The voice loop shares this CPU: keep the agent below it.
+CPUWeight=50
+IOWeight=50
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

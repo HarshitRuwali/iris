@@ -23,6 +23,7 @@ services/    programs that run as services, one folder per program, named after 
   iris-listen/       the voice listener, runs on the box; data/ holds its wake-word files
   iris-tts/          her speech, a resident Kokoro server on the box
   iris-voice-relay/  the voice loop relay (Python); phrases/ holds the clip texts
+  iris-claude-runs/  the relay's runs API on the Claude Agent SDK (Python), the second agent backend
 hermes/      what runs inside Hermes or as its jobs on the box
   plugins/           Hermes plugins (a2a-handoff, sudo-approval-gate)
   config/            Hermes configuration fragments the plugins read
@@ -31,6 +32,7 @@ hermes/      what runs inside Hermes or as its jobs on the box
 deploy/      how the programs are installed and run (see deploy/README.md)
   voice/             voice loop units and install scripts; soloist/ is the music speaker
   hermes/            Hermes-side setup on the box (the T3 Code MCP sign-in)
+  claude-runs/       install script, launcher and unit of iris-claude-runs
   fleet/             Matrix failover script and the nightly Hermes update
 tests/       checks over the repo (see tests/README.md)
   hosts/             hand-run checks against real hosts (Part A)

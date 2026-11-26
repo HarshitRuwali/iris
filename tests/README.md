@@ -9,6 +9,7 @@ Checks over the repository itself. CI runs the scripts below; each one
     bash tests/hermes-autoupdate-test.sh
     bash tests/soloist-update-test.sh
     bash tests/hermes-t3-login-test.sh
+    python3 -I tests/claude-runs-relay-contract-test.py
 
 ## docs-consistency-test.sh
 
@@ -27,6 +28,13 @@ must be deployed as a systemd unit.
 
 Prints `MISSING ...`, `BROKEN link ...` or a sentence naming the drift, and exits
 non-zero if any is found.
+
+## claude-runs-relay-contract-test.py
+
+The contract between the voice relay and `services/iris-claude-runs`, driven by the relay's own
+client code against the real server with a fake SDK under it (no network, no model). It also
+checks that `IRIS_AGENT` is the whole switch between the two backends. Needs PyYAML; see
+[the service's README](../services/iris-claude-runs/README.md#tests).
 
 ## layout-test.sh
 

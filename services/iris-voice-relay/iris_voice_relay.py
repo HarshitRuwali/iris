@@ -179,8 +179,11 @@ Environment variables (all optional):
   IRIS_DATA_DIR    state directory, default ~/.local/share/iris. Changing it also needs
                    SPOOL_DIR, SAVE_DIR, ACK_WAV and the keywords path in iris-listen.service
                    changed to match, or listener and relay no longer share a spool
-  HERMES_API       Hermes API server base URL, default http://127.0.0.1:8642
-  HERMES_ENV_FILE  file holding API_SERVER_KEY, default ~/.hermes/.env
+  IRIS_AGENT       which agent backend serves the runs API: hermes (the default) or claude
+                   (iris-claude-runs: http://127.0.0.1:8644 and ~/.config/iris/claude-runs.env);
+                   HERMES_API and HERMES_ENV_FILE below still override either
+  HERMES_API       runs API server base URL, default http://127.0.0.1:8642 (Hermes)
+  HERMES_ENV_FILE  file holding API_SERVER_KEY, default ~/.hermes/.env (Hermes)
   IRIS_MATRIX_SEND the client that posts to Matrix through the gateway's live session
                    (iris-matrix-send, never `hermes send`), default ~/.local/bin/iris-matrix-send
   IRIS_TTS_BIN     Kokoro text-to-speech binary, spawned per reply when the resident
@@ -344,11 +347,21 @@ PENDING = SPOOL / ".pending"
 # not told to). The relay reads it, deletes it and says so (check_mic).
 MIC_SILENT = SPOOL / ".mic-silent"
 ROOM_FILE = DATA / "voice-notes-room"
-ENV_FILE = pathlib.Path(os.environ.get("HERMES_ENV_FILE", HOME / ".hermes/.env"))
+# The agent behind the runs API (IRIS_AGENT): its URL and the file holding its API_SERVER_KEY.
+# Both speak the same API, so switching is this one setting (see docs/voice-loop.md).
+AGENT_BACKENDS = {
+    "hermes": ("http://127.0.0.1:8642", HOME / ".hermes/.env"),
+    "claude": ("http://127.0.0.1:8644", HOME / ".config/iris/claude-runs.env"),
+}
+AGENT_API, AGENT_ENV_FILE = AGENT_BACKENDS.get(
+    os.environ.get("IRIS_AGENT", "hermes").strip().lower() or "hermes",
+    AGENT_BACKENDS["hermes"],
+)
+ENV_FILE = pathlib.Path(os.environ.get("HERMES_ENV_FILE", AGENT_ENV_FILE))
 IRIS_MATRIX_SEND = os.environ.get(
     "IRIS_MATRIX_SEND", str(HOME / ".local/bin/iris-matrix-send")
 )
-API = os.environ.get("HERMES_API", "http://127.0.0.1:8642")
+API = os.environ.get("HERMES_API", AGENT_API)
 SESSION = "iris-voice"
 YESNO_LAPSE_S = 120  # an unanswered yes/no question lapses as "no"
 YES_GRACE_S = (

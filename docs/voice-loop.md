@@ -1348,8 +1348,9 @@ lines up with the `SHADOW` and `WAKE` lines:
 | Variable | Default | Meaning |
 |---|---|---|
 | `IRIS_DATA_DIR` | `~/.local/share/iris` | State directory: `voice-spool/`, `voice-notes/`, `ack/`, `working/`, `progress/`, `voice-notes-room`. Overriding it also means changing `SPOOL_DIR`, `SAVE_DIR`, `ACK_WAV`, `HOTWORDS_FILE`, `BPE_VOCAB` and the keywords path in `iris-listen.service` to match, or listener and relay no longer share a spool. |
-| `HERMES_API` | `http://127.0.0.1:8642` | Hermes API server base URL. |
-| `HERMES_ENV_FILE` | `~/.hermes/.env` | File holding `API_SERVER_KEY`. |
+| `IRIS_AGENT` | `hermes` | The agent behind the runs API: `hermes`, or `claude` for [iris-claude-runs](../services/iris-claude-runs/README.md) (`http://127.0.0.1:8644`, key in `~/.config/iris/claude-runs.env`). Anything else is `hermes`. Setting it is the whole switch; see [The agent behind the relay](#the-agent-behind-the-relay). |
+| `HERMES_API` | `http://127.0.0.1:8642` | Runs API base URL of the agent (Hermes's own address unless `IRIS_AGENT` says otherwise). Overrides `IRIS_AGENT`. |
+| `HERMES_ENV_FILE` | `~/.hermes/.env` | File holding `API_SERVER_KEY` (the agent's own file unless `IRIS_AGENT` says otherwise). Overrides `IRIS_AGENT`. |
 | `IRIS_MATRIX_SEND` | `~/.local/bin/iris-matrix-send` | The client that posts to the room through the gateway's live session (see [Matrix sends](#matrix-sends)). |
 | `IRIS_TTS_BIN` | `~/.local/bin/iris-tts` if it exists, else `~/Developer/feasibility/target/release/iris-spike-tts` (same command line) | Kokoro text-to-speech binary. The relay spawns it, once per piece of speech, only when the resident server on `IRIS_TTS_SOCKET` cannot be used. |
 | `IRIS_TTS_SOCKET` | `$XDG_RUNTIME_DIR/iris-tts.sock` (`/run/user/<uid>/iris-tts.sock` when that is unset) | Unix socket of the resident `iris-tts` server (see [iris-tts](#iris-tts)). The relay asks it first for every piece of speech. If the socket file is missing, the server fails, refuses the request or does not answer in time, the relay spawns `IRIS_TTS_BIN` for that piece instead. |
@@ -1531,6 +1532,18 @@ names a Kokoro model directory, and says so when it skips.
   gets his words and that line (Data flow, step 5).
 - Calls: he mutes the EMEET with its button; the mic then hears silence.
 - Never restart the Hermes gateway from a voice run (it kills the run). Ask Argus over A2A.
+
+## The agent behind the relay
+
+The relay speaks one runs API (`POST /v1/runs`, `GET /v1/runs/<id>/events`,
+`POST /v1/runs/<id>/stop`, `GET /v1/runs/<id>`, `POST /v1/runs/<id>/approval`). Hermes
+serves it, and so does `iris-claude-runs`, a second backend that runs the same requests on
+the Claude Agent SDK. Which one the relay uses is one setting, `IRIS_AGENT` (`hermes` or
+`claude`), put in `~/.config/iris/env` or a `systemctl --user edit iris-voice-relay`
+drop-in; unset it to go back. The wire format the relay reads, the install and the rollback
+are in [the service's README](../services/iris-claude-runs/README.md) and
+[its contract](../services/iris-claude-runs/CONTRACT.md). The rest of this document says
+"Hermes" where either backend answers.
 
 ## Hermes configuration
 
