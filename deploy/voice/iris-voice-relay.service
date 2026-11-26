@@ -22,8 +22,10 @@ Wants=hermes-gateway.service
 # memory pre-fetch off), IRIS_MEMORY_MIN_SCORE (the score a hit needs, default 0.75; measure it on
 # real hits before turning the pre-fetch on) and IRIS_MEMORY_AGENTS (the agent ids searched,
 # default hermes), IRIS_PARALLEL_HERMES (0 turns off the Hermes run the fast tier holds
-# beside it; on by default) and IRIS_BUSY_WAKE_MIN (utterances before a weak wake that make
-# the room busy, default 2).
+# beside it; on by default), IRIS_BUSY_WAKE_MIN (utterances before a weak wake that make
+# the room busy, default 2) and IRIS_CONTEXT_S (seconds a follow-up such as "chill" or "louder"
+# still means the last lamp, music or timer action, default 120; IRIS_LAMP_STATE must match
+# the lamp's own setting).
 # Changing IRIS_DATA_DIR also needs SPOOL_DIR, SAVE_DIR, ACK_WAV and the keywords path in
 # iris-listen.service changed to match, or the two programs stop sharing a spool.
 # The place for the weather (IRIS_WEATHER_LATLON, IRIS_PLACE) comes from ~/.config/iris/env,

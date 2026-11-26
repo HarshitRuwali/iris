@@ -14,6 +14,8 @@
 #      party mode (firmware mode and speed) with the values the code has
 #   e. the Hermes skill names every look, alias and party mode
 #   f. every `iris-lamp <command>` written in the docs or the skill is a command the lamp has
+#   g. the lamp words in the listener's hotwords file (`word :score`, after the name) are words
+#      of the lamp's vocabulary, each boosted below the name's score, and named in the docs
 set -u
 cd "$(dirname "$0")/.." || exit 1
 exec python3 -I - <<'PY'
@@ -108,6 +110,31 @@ for path, text in (("docs/voice-loop.md", doc), ("hermes/skills/iris-lamp/SKILL.
 for must in ("on", "off", "toggle", "preset", "brightness", "color", "party", "music", "status", "list"):
     if f"`iris-lamp {must}" not in doc:
         fail("f", f"docs/voice-loop.md does not document iris-lamp {must}")
+
+# g. the lamp words of the listener's hotwords file
+lib = Path("services/iris-listen/src/lib.rs").read_text(encoding="utf-8")
+name_score = float(re.search(r"pub const HOTWORDS_SCORE: f32 = ([0-9.]+);", lib).group(1))
+hot_lines = Path("services/iris-listen/data/hotwords-iris.txt").read_text(encoding="utf-8").splitlines()
+lamp_vocab = set(lamp.PRESETS) | set(lamp.ALIASES) | set(lamp.PARTY_MODES) | {"lamp", "brighter", "dimmer"}
+hot_words = []
+for line in hot_lines[1:]:
+    m = re.fullmatch(r"([a-z]+) :([0-9.]+)", line)
+    if not m:
+        fail("g", f"hotwords line {line!r} is not 'word :score'")
+        continue
+    word, score = m.group(1), float(m.group(2))
+    hot_words.append(word)
+    if word not in lamp_vocab:
+        fail("g", f"hotword {word!r} is not a lamp look, alias, party mode, lamp, brighter or dimmer")
+    if not 0 < score < name_score:
+        fail("g", f"hotword {word!r} has boost {score}, not below the name's {name_score}")
+    if f"`{word}`" not in doc.split("### Hotword boosting in Parakeet", 1)[1].split("\n### ", 1)[0]:
+        fail("g", f"docs/voice-loop.md 'Hotword boosting in Parakeet' does not name the hotword {word!r}")
+if hot_lines[:1] != ["Iris"]:
+    fail("g", "the hotwords file does not start with the name, Iris")
+for mode in lamp.PARTY_MODES:
+    if mode not in hot_words:
+        fail("g", f"party mode {mode!r} is not a hotword")
 
 if fails:
     print("\n".join(fails))

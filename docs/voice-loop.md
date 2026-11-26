@@ -107,9 +107,21 @@ Parakeet decodes with `modified_beam_search` and the hotword "Iris", so the name
 spelled "Iris" more often than a greedy decode manages for his voice. Three settings turn it
 on (`iris-listen.service` sets the two files):
 
-- `HOTWORDS_FILE`: `services/iris-listen/data/hotwords-iris.txt`, one line, `Iris`. The casing matters:
-  "IRIS" is encoded as `▁I R I S` and boosts the very common token `▁I` at every frame,
-  which breaks ordinary transcripts.
+- `HOTWORDS_FILE`: `services/iris-listen/data/hotwords-iris.txt`. The first line is `Iris`, boosted
+  by `HOTWORDS_SCORE`. The casing matters: "IRIS" is encoded as `▁I R I S` and boosts the
+  very common token `▁I` at every frame, which breaks ordinary transcripts. The other lines are
+  the lamp's words, lower case, each with its own modest boost (`word :1.5`, sherpa-onnx's
+  per-hotword score, below the name's): `lamp`, `party`, `chill`, `disco`, `breathe`,
+  `rainbow`, `warm`, `cozy`, `candle`, `sunset`, `brighter` and `dimmer`. They pull a
+  mishearing such as "lamb" or "chilled" toward the word without turning other speech into
+  it; "Change the lamb to party more." was written that way before. The file is copied by hand
+  into `~/.local/share/iris/` by `install.sh`, and the recognizer reads it once at start, so
+  `iris-listen` needs a restart (`deploy/voice/install.sh --restart`, or
+  `systemctl --user restart iris-listen`) to load a change; the line `HOTWORDS on ...` in
+  the journal confirms boosting is on. `tests/lamp-vocab-test.sh` checks that each lamp word
+  is in the lamp's vocabulary and below the name's score. The boost is not measured on real
+  speech yet: lower it, or drop a line, if a word starts appearing in transcripts where it
+  was not said.
 - `BPE_VOCAB`: `services/iris-listen/data/parakeet-tdt-0.6b-v3.bpe.vocab`, the BPE vocabulary sherpa-onnx
   needs to encode the hotword (see below).
 - `HOTWORDS_SCORE`: the boost, default `2.5`. The sherpa-onnx Rust binding defaults to 0,
@@ -299,7 +311,7 @@ twice on different days: one session to tune or train on, the other as the held-
 | `iris-tts.service` | `deploy/voice/iris-tts.service` | systemd user unit that runs `iris-tts --serve` on `%t/iris-tts.sock` (in the runtime directory) with the Kokoro model from `IRIS_TTS_MODEL`, speaker 21 and six threads (a sentence of a dozen words synthesises in about half a second on the box; two threads took twice that). It starts before the relay. `install.sh` installs it but does not enable it (see [Install](#install)). |
 | units | `deploy/voice/iris-listen.service`, `deploy/voice/iris-voice-relay.service` | The listener's and the relay's systemd user units as installed on the box. |
 | keywords | `services/iris-listen/data/keywords-iris.txt` | Keyword spotter keywords (phones, five lines for "Iris"). The listener builds the spotter at start and feeds it every chunk (see [Wake detection](#wake-detection)), so the file and the spotter model must exist. |
-| hotwords | `services/iris-listen/data/hotwords-iris.txt`, `services/iris-listen/data/parakeet-tdt-0.6b-v3.bpe.vocab` | The hotword for Parakeet (`Iris`) and the BPE vocabulary it is encoded with. `install.sh` copies both to `~/.local/share/iris/` and the unit points `HOTWORDS_FILE` and `BPE_VOCAB` at them. |
+| hotwords | `services/iris-listen/data/hotwords-iris.txt`, `services/iris-listen/data/parakeet-tdt-0.6b-v3.bpe.vocab` | The hotwords for Parakeet (`Iris`, and the lamp's words) and the BPE vocabulary they are encoded with. `install.sh` copies both to `~/.local/share/iris/` and the unit points `HOTWORDS_FILE` and `BPE_VOCAB` at them. |
 | hand-off check | `services/iris-voice-relay/handoff_check.py`, `services/iris-voice-relay/tests/handoff_replay.py`, `services/iris-voice-relay/tests/handoff_corpus.txt` | Checks the one-turn hand-off of [Background jobs](#background-jobs): `handoff_check.py` judges the shape of replies, `handoff_replay.py` collects them from a live Hermes (needs `--live`), the corpus holds the requests. Development tools, not installed. |
 | background skill | `hermes/skills/iris-background/` | Hermes skill (`bg_task.py`, standard library only) for background helpers: work that would hold a voice turn open for minutes runs as a detached one-shot Hermes run. It keeps one record per job under `~/.hermes/background/` and, when a job ends, writes `{"announce": "..."}` into the spool directory, which the relay speaks. `install.sh` copies it to `~/.hermes/skills/iris-background/`. |
 | installer | `deploy/voice/install.sh` | Builds and installs everything above. |
@@ -656,7 +668,9 @@ not, because it is an everyday word):
   The relay runs `iris-lamp` (`IRIS_LAMP_BIN`) and says nothing when it works, because the
   light is the confirmation; when the command fails, times out or is missing it says "The
   lamp didn't answer." once. Anything freer ("make it look like a sunset") goes to Hermes,
-  which has the `iris-lamp` skill;
+  which has the `iris-lamp` skill. Right after any lamp, music or timer action a short
+  follow-up ("chill", "brighter", "louder", "add five minutes", "stop") needs no repeat of
+  the subject: see [Follow-ups and focus](#follow-ups-and-focus);
 - "thanks" and "goodbye" get a short spoken reply, and "stop", "never mind", "cancel", "shut
   up" and "be quiet" cut off what Iris is saying (the same flag as a barge-in) and say nothing.
 
@@ -714,6 +728,61 @@ and near misses that must not to `services/iris-voice-relay/tests/test_intents.p
 The listener keeps a port of the same table in `services/iris-listen/src/intents.rs`
 (`TABLE`; see [Early close](#early-close)): add the row there too. `cargo test -p iris-listen`
 reads the phrase lists of `test_intents.py` and fails when the two grammars disagree.
+
+### Follow-ups and focus
+
+A short follow-up only means something after the last action: "chill" after "change the lamp
+to party mode", "louder" after a song change, "add five minutes" after a timer. The relay
+keeps a **focus**: the subject of the last action and when it happened (`Focus` in the relay).
+
+| Focus | Set by | Local follow-ups while it is in force |
+|---|---|---|
+| `lamp` | any lamp command, whoever sent it: the relay's own, or Hermes with the `iris-lamp` skill, or the shell. The lamp daemon rewrites `~/.local/share/iris/lamp-state.json` on every command (`IRIS_LAMP_STATE`), so that file's mtime is "the lamp was last commanded". | a look ("red", "make it warm", "set it to cozy", "go blue"), a party mode ("chill", "disco", "now chill"), "brighter", "a bit dimmer", "dim", "50 percent", "on", "off", "turn it off", "music mode", "normal", "back to normal", "default"; "stop" when the lamp is in a party or music mode |
+| `music` | a local music or volume command (play, pause, next, previous, volume, mute, what is playing) | "another one", "next", "skip", "back", "previous", "up", "down", "much louder", "much quieter"; "stop" pauses |
+| `timer` | a timer set, extended, cancelled or asked about | "add five minutes", "five more minutes", "another ten minutes", "cancel it", "how long left" |
+| `hermes` | a request that went to Hermes (the shared history already carries what was said) | none; it only takes the focus from an older lamp, music or timer action |
+
+One focus at a time: the most recent action wins (the relay's own last action against the
+lamp state file's mtime). It lapses `IRIS_CONTEXT_S` seconds after that action (default 120).
+Outside it nothing here applies and the sentence is handled as before.
+
+- **Repeat.** "again", "more", "even more", "a bit more" repeat the last directional step of the
+  focus's subject: brighter, dimmer, louder, quieter, next, previous. They do nothing when the
+  last step belongs to another subject or the lamp was commanded by someone else since.
+- **Stop follows the focus.** In the lamp focus "stop" ends a party or music mode (and only
+  then: the state file's `mode` is set and the lamp is on); with a static look, with the lamp
+  focus gone, or in the timer focus it keeps its old meaning, cutting off speech. In the music
+  focus it pauses. The phrases "stop the party", "stop the music" and "stop the lamp music"
+  work anywhere, as before, and "stop" never reaches the lamp when the lamp focus has lapsed,
+  whatever else is playing. The follow-up rows run before the listener's early intent and the
+  global rows, so "cancel it" in the timer focus cancels the timer, while "cancel that" with no
+  focus is still the speech stop.
+- **Only wake and follow sessions.** A `heard` or `armed` session may be the TV and never runs a
+  follow-up, with or without a focus.
+- **A garbled follow-up is asked about, not dropped.** In the lamp, music or timer focus a wake
+  or follow session of one to three words that matches nothing ("I'm", "See it's it.") is not
+  sent to Hermes, which would answer `[IGNORE]`: Iris says one short line, "Which light
+  setting?", "Louder or quieter?" or "Sorry, what about the timer?", and the follow window
+  opens for the repeat. A text that starts like a question or a request ("what", "tell",
+  "play", "set", "yes", ...) still goes to Hermes, and so does anything longer, or anything
+  outside a focus.
+- **Lamp mishearings.** For a lamp phrase the matcher reads "lamb", "lump" and "lamps" as lamp,
+  "party more" as party mode, and "chilled", "chilly" and "shill" as chill ("Change the lamb to
+  party more." runs). A word of five or more letters one edit away from a look or party mode name
+  ("sunsat", "lavander", "brightter") is read as that name only when exactly one name fits, and
+  only with the word lamp or light(s) in the text or while the lamp is the focus. Plain words
+  one edit from a name ("light", "right", "while", "child") are never turned into one, and
+  nothing is loosened for any other command.
+- **History.** Every local action, follow-ups and the questions above included, goes into the
+  history the next Hermes runs receive (`record_local`). The lamp's handlers return a plain
+  statement ("Lamp in chill mode.", "Lamp brighter.", "Lamp party mode off.") that is posted and
+  remembered but not spoken, so a later free-form request ("set it back to what it was before
+  the party") has something to work from.
+
+The matching lives in the relay only (`CONTEXT_ROWS` and `context_match` in `iris_intents.py`):
+it needs the focus, which the listener does not have, so the listener's early close and its
+port of `INTENTS` are unchanged. The repaired lamp phrases are the same lamp rows read on the
+repaired text, and the listener's own exact match of an unrepaired phrase still works.
 
 ## The fast tier
 
@@ -1316,7 +1385,7 @@ settings are environment variables; the production values are in
 | `KWS_SCORE` | `1.0` | Keyword spotter boosting score (sherpa-onnx default) for a keywords line without its own `:score`. The shipped file sets one on every line. |
 | `KWS_STEM` | `epoch-13-avg-2-chunk-8-left-64` | The spotter model files are `encoder-<stem>.onnx`, `decoder-<stem>.onnx` and `joiner-<stem>.onnx` in `<kws-dir>`. The old gigaspeech model is `epoch-12-avg-2-chunk-16-left-64`. |
 | `KWS_MODE` | `off` (the unit sets `shadow`) | What the spotter does with a weak wake: `off` nothing, `shadow` log it, `enforce` a weak wake needs a keyword hit. See [Wake detection](#wake-detection). Any other value stops the listener at start. |
-| `HOTWORDS_FILE` | unset | Hotwords file for Parakeet, one phrase per line (the shipped one holds `Iris`). Needs `BPE_VOCAB` too. |
+| `HOTWORDS_FILE` | unset | Hotwords file for Parakeet, one phrase per line, with an optional ` :score` (the shipped one holds `Iris` and the lamp's words). Needs `BPE_VOCAB` too. |
 | `BPE_VOCAB` | unset | `bpe.vocab` of the Parakeet model. With both files present Parakeet decodes with `modified_beam_search`, `max_active_paths` 1 and `HOTWORDS_SCORE`; otherwise it decodes greedy. |
 | `HOTWORDS_SCORE` | `2.5` | Boost for the hotwords. Must be above 0. |
 
@@ -1384,6 +1453,8 @@ lines up with the `SHADOW` and `WAKE` lines:
 | `IRIS_MEMORY_MIN_SCORE` | `0.75` | The score a memory hit needs to go into a request (the service's cosine score). A value that is no number gets the default. Not measured: look at real hits before turning the search on. |
 | `IRIS_MEMORY_AGENTS` | `hermes` | The agent ids a search is scoped to, comma separated. Empty gets the default. |
 | `IRIS_PARALLEL_HERMES` | unset (on) | `0` turns off the Hermes run held beside the fast tier (see [Parallel Hermes](#parallel-hermes)): the run then starts only after the fast tier decides, as before. Any other value: on. Read on every request. |
+| `IRIS_CONTEXT_S` | `120` | Seconds a follow-up ("chill", "louder", "add five minutes", "stop") still means the last lamp, music or timer action, see [Follow-ups and focus](#follow-ups-and-focus). A value that is no positive number gets the default. |
+| `IRIS_LAMP_STATE` | `~/.local/share/iris/lamp-state.json` | The lamp daemon's state file; its mtime is when the lamp was last commanded. Must match the lamp's own setting. |
 | `IRIS_BUSY_WAKE_MIN` | `2` | Utterances without a wake phrase, ended in the 15 s before a weak wake, that make it [a weak wake in a busy room](#a-weak-wake-in-a-busy-room). A value that is no positive number gets the default. |
 | `IRIS_FAST` | unset | `0` turns [the fast tier](#the-fast-tier) off: every request the local commands do not take goes straight to Hermes. |
 | `IRIS_FAST_URL` | `http://100.88.214.113:8099/v1/chat/completions` | The fast tier's model endpoint (OpenAI chat completions, streamed): the AI box through the model queue. |
@@ -1845,7 +1916,12 @@ origin rule: the lamp answers a `wake` or `follow` session, never a `heard` or `
 The relay's list of look names (`LOOKS` in `iris_intents.py`) and the listener's copy
 (`LOOKS` in `intents.rs`) are checked against the lamp's table by `tests/lamp-vocab-test.sh`.
 "Lamp dim" means dimmer, not the `dim` alias. The Hermes skill `iris-lamp` handles the
-free-form requests.
+free-form requests. After a lamp command, whoever sent it, a bare "chill", "disco", "brighter",
+"red", "make it warm", "50 percent", "off", "back to normal" or "stop" acts on the lamp for
+`IRIS_CONTEXT_S` seconds (default 120) without the word lamp, and the common mishearings
+("lamb", "party more", "chilly") are repaired; see
+[Follow-ups and focus](#follow-ups-and-focus). The lamp's state file mtime is what tells the
+relay the lamp was commanded.
 
 **Setup (once).** `deploy/voice/install.sh`, then `systemctl --user enable --now iris-lamp`.
 The address (`C7:F7:25:30:DB:48`, address type public) and the handle are the defaults of
