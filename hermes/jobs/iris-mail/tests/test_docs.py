@@ -147,7 +147,8 @@ class GoogleDocsTests(unittest.TestCase):
             "--account all",
             "remind me",
             "Never edit, move, rename or delete",
-            "work items are voice only",
+            "=> work",
+            "Never paste work content",
         ):
             self.assertIn(phrase.lower(), self.skill.lower())
 

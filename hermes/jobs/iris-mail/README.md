@@ -182,6 +182,10 @@ file, `~/.config/iris-mail/google_token_<account>.json`, holding Gmail read acce
 calendar event access (see the guard table for the exact scopes). The browser that does the
 consent runs on the same machine as iris-mail, so nothing has to be copied between devices.
 
+An older install's `gmail_token.json` is renamed to `google_token_personal.json` the first
+time iris-mail reads the personal token (mode 0600 kept; if both files exist the new one wins
+and the old one is left alone).
+
 1. In [Google Cloud console](https://console.cloud.google.com/), create a project (or reuse
    one) and enable both the **Gmail API** and the **Google Calendar API**.
 2. Configure the OAuth consent screen: user type **External**, your own address as a test

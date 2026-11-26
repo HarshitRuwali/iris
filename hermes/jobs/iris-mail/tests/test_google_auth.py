@@ -28,6 +28,7 @@ from iris_mail.google_auth import (
     list_accounts,
     load_client_secret,
     load_token,
+    migrate_legacy_token,
     parse_callback,
     pending_path,
     require_calendar,
@@ -647,3 +648,50 @@ class CliAuthTests(AuthTestCase):
 
 assert google_auth.SCOPE == "https://www.googleapis.com/auth/gmail.readonly"
 assert google_auth.CALENDAR_SCOPE == "https://www.googleapis.com/auth/calendar.events"
+
+
+class LegacyTokenMigrationTests(IsolatedCase):
+    """`gmail_token.json` becomes `google_token_personal.json` once, without losing data."""
+
+    OLD = "gmail_token.json"
+    NEW = "google_token_personal.json"
+
+    def test_old_file_is_renamed_keeping_content_and_mode_0600(self) -> None:
+        old = self.write_config_file(self.OLD, '{"refresh_token": "old-secret"}')
+        old.chmod(0o644)
+        with self.assertLogs("iris_mail", level="INFO") as logs:
+            path = token_path("personal")
+        self.assertEqual(path.name, self.NEW)
+        self.assertFalse(old.exists())
+        self.assertEqual(path.read_text(), '{"refresh_token": "old-secret"}')
+        self.assertEqual(self.mode(path), 0o600)
+        self.assertEqual(len(logs.output), 1)
+        self.assertNotIn("old-secret", logs.output[0])
+        self.assertEqual(list_accounts(), ["personal"])
+
+    def test_it_runs_once(self) -> None:
+        self.write_config_file(self.OLD, "{}")
+        token_path("personal")
+        with self.assertNoLogs("iris_mail", level="INFO"):
+            token_path("personal")
+            list_accounts()
+
+    def test_when_both_exist_the_new_file_wins_and_the_old_is_untouched(self) -> None:
+        old = self.write_config_file(self.OLD, "old")
+        new = self.write_config_file(self.NEW, "new")
+        with self.assertNoLogs("iris_mail", level="INFO"):
+            self.assertEqual(token_path("personal"), new)
+        self.assertEqual(new.read_text(), "new")
+        self.assertEqual(old.read_text(), "old")
+
+    def test_neither_present_creates_nothing(self) -> None:
+        self.assertEqual(token_path("personal").name, self.NEW)
+        self.assertEqual(list_accounts(), [])
+        migrate_legacy_token()
+        self.assertEqual(list(self.config_dir.iterdir()), [])
+
+    def test_other_accounts_never_trigger_the_migration(self) -> None:
+        old = self.write_config_file(self.OLD, "old")
+        token_path("work")
+        self.assertTrue(old.exists())
+        self.assertFalse((self.config_dir / self.NEW).exists())

@@ -24,6 +24,7 @@ import base64
 import hashlib
 import json
 import logging
+import os
 import re
 import secrets
 import time
@@ -119,8 +120,35 @@ def client_secret_path(account: str | None = None) -> Path:
     return config_dir() / CLIENT_SECRET_NAMES[0]
 
 
+LEGACY_TOKEN_FILE = "gmail_token.json"
+
+
+def migrate_legacy_token() -> None:
+    """Rename the pre-multi-account `gmail_token.json` to `google_token_personal.json`.
+
+    One-time and safe: it only acts when the new file is missing and the old one exists.
+    When both exist the new file wins and the old one is left alone. The link-then-unlink
+    step never overwrites a file that appears in between, the mode is forced to 0600, and
+    the log line names the files only, never their content.
+    """
+    old = config_dir() / LEGACY_TOKEN_FILE
+    new = config_dir() / f"google_token_{DEFAULT_ACCOUNT}.json"
+    if new.exists() or not old.is_file():
+        return
+    try:
+        os.link(old, new)
+    except OSError:
+        return
+    new.chmod(0o600)
+    old.unlink()
+    log.info("renamed %s to %s", old.name, new.name)
+
+
 def token_path(account: str = DEFAULT_ACCOUNT) -> Path:
-    return config_dir() / f"google_token_{validate_account(account)}.json"
+    account = validate_account(account)
+    if account == DEFAULT_ACCOUNT:
+        migrate_legacy_token()
+    return config_dir() / f"google_token_{account}.json"
 
 
 def pending_path(account: str = DEFAULT_ACCOUNT) -> Path:
@@ -131,6 +159,7 @@ def list_accounts() -> list[str]:
     """Names of the accounts that have a token file, `personal` first, then alphabetical."""
     if not config_dir().is_dir():
         return []
+    migrate_legacy_token()
     matches = (_TOKEN_FILE.fullmatch(p.name) for p in config_dir().iterdir())
     found = [m.group(1) for m in matches if m]
     return sorted(found, key=lambda n: (n != DEFAULT_ACCOUNT, n))

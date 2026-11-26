@@ -136,10 +136,12 @@ the box would let you.
      ask for the day.
    - Never edit, move, rename or delete an existing event, and never invite anyone. There
      is no command for it. Say that plainly when asked.
-8. Work account content: it is labelled `work` in the output. Never post or send it to a
-   Matrix room, never use `--deliver matrix` with it, and in a Matrix session do not
-   include it in your reply: say that work items are voice only for now. Out loud, give only
-   what was asked, briefly. This holds until a separate work room exists.
+8. Work account content (anything from the `work` account, labelled `work` in the output):
+   in a voice turn, begin the reply with a line containing only `=> work`, then give only
+   what was asked, briefly. The relay strips that line before speaking and routes the post
+   to the separate work room, or nowhere, never the personal room. Never paste work content
+   into a Matrix message yourself, never use `--deliver matrix` with it, and in a Matrix
+   session do not include it in your reply. `todos` and `digest` stay personal only.
 9. If a fetch fails, report the one-line error and stop. Do not retry in a loop.
 
 ## Pitfalls
