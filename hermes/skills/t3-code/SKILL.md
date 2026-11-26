@@ -51,7 +51,7 @@ thread's model.
 A voice turn must end quickly, so never wait for a thread inside a voice turn. Launch the
 thread, then start an iris-background helper (see that skill) whose goal is to wait for
 the thread with `t3_thread_wait`, read its result with `t3_thread_read`, and end with a
-one-sentence outcome; the helper's result is announced aloud. For a thread on a linked
+one-sentence outcome; the helper's result is posted to the voice notes room, not spoken. For a thread on a linked
 machine, put the `environmentId` and the thread id in the helper's goal, so it can wait and
 read on that machine. Then answer in one sentence that T3 is on it, naming the machine
 ("On it, on ubuntu-dev."). "How is the build going" is answered from `t3_thread_list` and

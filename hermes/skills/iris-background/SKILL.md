@@ -1,6 +1,6 @@
 ---
 name: iris-background
-description: Use when the user asks for something to run in the background, to look into, investigate, check why or find a fix for something, or for any job that would take more than about a minute or several tool calls (installs, deployments, downloads, benchmarks, long research). A helper does the work in its own detached run, so the turn ends at once, and the result is announced aloud, and posted to Matrix, when the helper finishes.
+description: Use when the user asks for something to run in the background, to look into, investigate, check why or find a fix for something, or for any job that would take more than about a minute or several tool calls (installs, deployments, downloads, benchmarks, long research). A helper does the work in its own detached run, so the turn ends at once, and the result is posted to the voice notes room (or its deliver target) when the helper finishes; nothing is spoken when it ends, and he asks to hear it.
 ---
 
 # Background helpers
@@ -40,13 +40,12 @@ python3 ~/.hermes/skills/iris-background/bg_task.py cancel JOB_ID
 5. Run `start` once, in the same turn. It returns at once with a job id. Never wait, poll,
    start it twice or ask a clarifying question first: pick the most likely meaning and tell
    the helper to say which one it chose.
-6. Reply with one plain sentence, with no "if", "but", "not sure" or question: "Looking
-   into it; I'll tell you when it's done, and the summary goes to the voice notes room."
-   (in a Matrix thread, "... and the result will be posted in this thread."). Then end the
-   turn. A voice job's room post is the announced sentence; its full answer is in `show`.
-7. `--deliver matrix:!room[:server][:$thread]` also posts the sentence and the helper's
-   fuller answer (capped) to that Matrix room or thread. The `a2a-handoff` plugin adds it in
-   Matrix sessions that run `start` through the `terminal` tool; never add it by voice.
+6. Reply with one plain sentence, with no "if", "but", "not sure" or question: "On it; the
+   result will be in the voice notes room." (in a Matrix thread, "... posted in this
+   thread."). Then end the turn.
+7. `--deliver matrix:!room[:server][:$thread]` posts the result there instead of the voice
+   notes room. The `a2a-handoff` plugin adds it in Matrix sessions that run `start` through
+   the `terminal` tool; never add it by voice.
 8. A helper stops before a critical action (deleting or overwriting data, pushes, restarts,
    infrastructure or security changes, messages to people, spending) and ends with the exact
    action it would take. Relay that and ask yes or no; nothing is applied before a yes.
@@ -59,20 +58,19 @@ when one has just ended: running jobs with their latest step, finished jobs with
 result. Use it to answer "what's running?" or "how is it going?" without a tool call:
 describe the latest step in plain words, and say if it has been quiet for a long time. For
 more, run `show JOB_ID` (model, recent steps and the result). Do not read the note aloud
-unprompted: outcomes are announced aloud when they happen.
+unprompted: a result is posted, not spoken, when a job ends; say it when he asks.
 
 ## Ending and stopping
 
-- A **done** helper's result is announced aloud, and sent to its `--deliver` target if it
-  has one, once; the full answer is in `show`. A dead worker's delivery is started by
-  `bg_task.py deliver JOB_ID`, which the scripts run themselves.
-- A **stopped** helper ran out of steps or time. That is announced too, with the reason;
-  its partial result is in `show`. Offer to continue: start a new helper whose goal says
-  what is already done and what remains.
-- A helper whose process disappeared is announced as stopped without a result.
-- A helper cannot be given new instructions. To change direction, cancel it and start a
-  new one with the change.
-- To stop a job, run `cancel JOB_ID` and confirm in one sentence.
+- A **done** helper's result is posted once to the voice notes room (or its `--deliver`
+  target) as `Done: <sentence>`, then its fuller answer (capped); nothing is spoken, and
+  `show` has the answer too. With no room file the reason goes to the job's `.stderr`. A dead
+  worker's post is started by `bg_task.py deliver JOB_ID`, which the scripts run themselves.
+- A **stopped** helper ran out of steps or time: posted as `Stopped:` with the reason, its
+  partial result in `show`. Offer to continue with a new helper whose goal says what is done.
+- A helper whose process disappeared is posted as `Lost:`, without a result.
+- A helper cannot be given new instructions: to change direction, cancel it and start a
+  new one. To stop a job, run `cancel JOB_ID` and confirm in one sentence.
 
 ## Limits and settings
 
@@ -81,8 +79,10 @@ questions, so the goal must settle anything it would need to ask. Settings come 
 environment, and the `IRIS_BG_` ones also from `~/.hermes/.env`:
 
 - `IRIS_BG_DIR`: where the job records live (`~/.hermes/background`).
-- `IRIS_DATA_DIR`: Iris's data directory (`~/.local/share/iris`); announcements go to its
-  `voice-spool`. Read from the process environment only.
+- `IRIS_DATA_DIR`: Iris's data directory (`~/.local/share/iris`): its `voice-notes-room` file
+  names the room, its `voice-spool` takes `speak` announcements. Process environment only.
+- `IRIS_BG_RESULT`: `matrix` (default) posts the result, speaks nothing; `speak` is the
+  rollback, the old spoken announcement. Stored in the record by `start`.
 - `IRIS_BG_MAX_RUNNING`: jobs running at once (3).
 - `IRIS_BG_BUDGET_S`: a helper's time limit in seconds (600).
 - `IRIS_BG_STEPS`: a helper's step limit (60).

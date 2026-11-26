@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Background helpers for Iris: long work runs detached and its result is announced by voice.
+"""Background helpers for Iris: long work runs detached and its result is posted to Matrix.
 
     bg_task.py start --title "..." --goal -        # one Hermes run, about 10 min / 60 steps
     bg_task.py start ... --model M --provider P    # the same, on that model
@@ -23,19 +23,26 @@ got. A record carries `budget_s` (the helper's time budget), `model` and `provid
 `start` resolved; the worker uses these, not the environment it finds later) and, when
 the worker runs in a systemd scope, `unit` (the scope's name, for `systemctl --user stop`).
 
-When a job ends, the worker writes {"announce": "<one sentence>"} into the relay's spool
-directory (IRIS_DATA_DIR/voice-spool), and the relay speaks it. A record's `mentioned`
-flag is false when the job ends; the relay sets it once the model has been told.
-
-A job started with `--deliver TARGET` (only `matrix:` targets: a room, or a room and a thread)
-also has the same sentence, followed by the helper's fuller answer (capped), sent there with
+When a job ends nothing is spoken. The worker posts the outcome to Matrix with
 `iris-matrix-send -q -t TARGET` (the gateway's live Matrix session; never `hermes send`,
-which shares the gateway's encryption device). The target is kept in the record as `deliver`. A failed send is
-written to JOB_ID.stderr and never keeps the announcement from being made. The send happens
-once per job: the record's `delivered` flag is set when it was tried. A worker that died
-leaves the send to a detached `bg_task.py deliver JOB_ID` (started by whichever process finds
-the job dead, never waited for); the command does nothing for a job that has no target or was
-already delivered.
+which shares the gateway's encryption device): first line the one-sentence outcome, led by
+"Done:", "Stopped:" or, for a worker that vanished, "Lost:", then the helper's fuller answer
+(capped). TARGET is the job's `--deliver` target (only `matrix:` targets: a room, or a room
+and a thread; kept in the record as `deliver`), else the voice notes room named in
+IRIS_DATA_DIR/voice-notes-room. If that file is missing the post is skipped, the reason goes
+to JOB_ID.stderr and the result stays in `show`. A failed send is written to JOB_ID.stderr.
+The send happens once per job: the record's `delivered` flag is set when it was tried. A
+worker that died leaves the send to a detached `bg_task.py deliver JOB_ID` (started by
+whichever process finds the job dead, never waited for); the command does nothing for a job
+that was already delivered. A record's `mentioned` flag is false when the job ends; the
+relay sets it once the model has been told (its `[Background jobs ...]` note), so "how did
+it go?" is answered by voice when asked.
+
+IRIS_BG_RESULT=speak restores the old ending: the worker writes {"announce": "<one
+sentence>"} into the relay's spool directory (IRIS_DATA_DIR/voice-spool), the relay speaks
+it, and only a `--deliver` target also gets the sentence and the answer, without a lead
+word. `start` stores the mode in the record as `result`; a record with no `result` (made
+before the setting existed) counts as `speak`.
 
 Environment (IRIS_BG_* keys are also read from ~/.hermes/.env, no other key is):
     IRIS_BG_DIR          job records (default ~/.hermes/background)
@@ -49,6 +56,8 @@ Environment (IRIS_BG_* keys are also read from ~/.hermes/.env, no other key is):
                          is passed on as given and Hermes resolves the other half
     IRIS_BG_TOOLSETS     the helper's `hermes chat -t` list (default
                          a2a,file,memory,skills,terminal,web,t3code); empty: no -t
+    IRIS_BG_RESULT       matrix (default): post the result to Matrix, speak nothing;
+                         speak: announce it by voice as before
 and, from the process environment only:
     IRIS_DATA_DIR        the relay's data directory (default ~/.local/share/iris)
 
@@ -74,6 +83,14 @@ ENV_PREFIX = "IRIS_BG_"
 SPOKEN_LIMIT = 280
 DELIVER_LIMIT = 3500  # characters of one message sent to a Matrix target
 DELIVER_TIMEOUT_S = 120
+RESULT_MODES = ("matrix", "speak")
+DEFAULT_RESULT = "matrix"
+ROOM_FILE = (
+    "voice-notes-room"  # in the data directory: the Matrix id of "Iris voice notes"
+)
+# The `error` of a job whose worker vanished: bg_task.py writes the first, the relay's check
+# the second.
+LOST_ERRORS = ("worker exited unexpectedly", "worker died")
 # matrix:!room[:server], optionally followed by :$thread (an event id). Room versions 12 and
 # later have no :server part. Plain ASCII, no spaces or shell characters: the target goes
 # onto a command line and into a record.
@@ -171,11 +188,26 @@ def _jobs_dir() -> Path:
     ).expanduser()
 
 
-def _spool_dir() -> Path:
-    data = Path(
+def _data_dir() -> Path:
+    return Path(
         os.environ.get("IRIS_DATA_DIR") or HOME / ".local/share/iris"
     ).expanduser()
-    return data / "voice-spool"
+
+
+def _spool_dir() -> Path:
+    return _data_dir() / "voice-spool"
+
+
+def _result_mode() -> str:
+    """IRIS_BG_RESULT: "matrix" (the default, also for a value that is neither) or "speak"."""
+    value = os.environ.get("IRIS_BG_RESULT", "").strip().lower()
+    return value if value in RESULT_MODES else DEFAULT_RESULT
+
+
+def _mode(job: dict) -> str:
+    """How a job's ending is reported: the mode `start` stored in its record. A record with
+    none predates the setting and keeps the old, spoken ending."""
+    return job["result"] if job.get("result") in RESULT_MODES else "speak"
 
 
 def _max_running() -> int:
@@ -260,8 +292,9 @@ def _claim(job_id: str, name: str) -> bool:
 
 
 def _bury(job: dict) -> None:
-    """Record a worker that is gone without a result. The announcement is made once, by
-    whichever process first claims it; the relay's note picks the record up (mentioned false)."""
+    """Record a worker that is gone without a result. The report is made once, by whichever
+    process first claims it (spoken, or posted by a detached `deliver`, see _mode); the
+    relay's note picks the record up (mentioned false)."""
     spoken = (
         f"Your background job {job.get('title', 'the job')} stopped without a result."
     )
@@ -274,13 +307,14 @@ def _bury(job: dict) -> None:
     )
     _save(job)
     if _claim(job["id"], "dead"):
-        _announce(spoken)
+        if _mode(job) == "speak":
+            _announce(spoken)
         _deliver_detached(job)
 
 
 def _jobs() -> list[dict]:
     """Every record, oldest first. A running job whose worker is gone is marked failed
-    and announced."""
+    and reported."""
     directory = _jobs_dir()
     if not directory.exists():
         return []
@@ -360,14 +394,54 @@ def _deliver_text(spoken: str, answer: str) -> str:
     return text[: DELIVER_LIMIT - 3].rstrip() + "..."
 
 
+def _lead(job: dict) -> str:
+    """The word that opens a posted result: Done, Stopped, or Lost for a vanished worker."""
+    if job.get("status") == "done":
+        return "Done:"
+    return "Lost:" if job.get("error") in LOST_ERRORS else "Stopped:"
+
+
+def _room_target() -> str | None:
+    """matrix:<room> for the "Iris voice notes" room, from IRIS_DATA_DIR/voice-notes-room (the
+    relay's own file); None when it is missing, empty or not a room id."""
+    try:
+        room = (_data_dir() / ROOM_FILE).read_text().strip()
+    except OSError:
+        return None
+    target = f"matrix:{room}"
+    return target if DELIVER_TARGET.fullmatch(target) else None
+
+
+def _destination(job: dict) -> str | None:
+    """Where a job's result is posted: its --deliver target; else, unless the job is spoken,
+    the voice notes room."""
+    if job.get("deliver"):
+        return job["deliver"]
+    return _room_target() if _mode(job) == "matrix" else None
+
+
 def _deliver(job: dict) -> None:
-    """Send a job's result to its --deliver target, once: the first process to claim the job
-    sends and then records `delivered`; any later call returns at once. A failure is written
-    to the job's stderr file and nothing else: the announcement never depends on it."""
-    target = job.get("deliver")
-    if not target or job.get("delivered") or not _claim(job["id"], "deliver"):
+    """Post a job's result to Matrix, once: the first process to claim the job sends and then
+    records `delivered`; any later call returns at once. A spoken job (see _mode) is posted only
+    when it has a --deliver target, as its sentence and answer; any other job goes to the
+    target, else the voice notes room, led by Done:, Stopped: or Lost:. A failure, or a missing
+    room file, is written to the job's stderr file and nothing else: the result stays in `show`."""
+    if job.get("delivered"):
         return
-    text = _deliver_text(job.get("spoken", ""), job.get("answer", ""))
+    target = _destination(job)
+    if not target:
+        if _mode(job) == "matrix":
+            _log_stderr(
+                job["id"],
+                f"result not posted: no voice notes room in {_data_dir() / ROOM_FILE}",
+            )
+        return
+    if not _claim(job["id"], "deliver"):
+        return
+    spoken = job.get("spoken", "")
+    if _mode(job) == "matrix":
+        spoken = f"{_lead(job)} {spoken}".strip()
+    text = _deliver_text(spoken, job.get("answer", ""))
     # `--` ends the options: the text may start with a dash
     command = [_matrix_send(), "-q", "-t", target, "--", text]
     try:
@@ -391,7 +465,7 @@ def _deliver(job: dict) -> None:
 def _deliver_detached(job: dict) -> None:
     """Send the delivery from a detached `bg_task.py deliver JOB_ID`, never from the caller:
     a Matrix send can take minutes, and the caller may be a voice turn."""
-    if not job.get("deliver") or job.get("delivered"):
+    if job.get("delivered") or not (job.get("deliver") or _mode(job) == "matrix"):
         return
     command = [sys.executable, os.path.abspath(__file__), "deliver", job["id"]]
     try:
@@ -696,6 +770,7 @@ def _new_job(
         "budget_s": _budget_s(),
         "model": model,
         "provider": provider,
+        "result": _result_mode(),
     }
     if deliver:
         job["deliver"] = deliver
@@ -780,9 +855,11 @@ def _cancelled(job_id: str) -> bool:
 
 
 def _finish(job_id: str, status: str, spoken: str, **fields) -> None:
-    """Record how a job ended and announce it. `mentioned` stays false until the relay sets it."""
+    """Record how a job ended and report it: posted to Matrix, or in a spoken job announced
+    (and sent to its --deliver target). `mentioned` stays false until the relay sets it."""
     job = _update(job_id, status=status, spoken=spoken, mentioned=False, **fields)
-    _announce(spoken)
+    if _mode(job) == "speak":
+        _announce(spoken)
     _deliver(job)
 
 
@@ -839,7 +916,7 @@ def _run_helper(job: dict) -> None:
 
 
 def cmd_deliver(args) -> None:
-    """Send the delivery of an ended job (a worker that died never sent it)."""
+    """Post the result of an ended job (a worker that died never sent it)."""
     job = _find(args.job_id)
     if job.get("status") in ACTIVE:
         print(f"{job['id']} is still running")
@@ -991,7 +1068,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     start = sub.add_parser("start", help="start a helper and return at once")
     start.add_argument(
-        "--title", required=True, help="a few words, spoken in the announcement"
+        "--title", required=True, help="a few words, named in the result"
     )
     start.add_argument(
         "--goal",
@@ -1010,7 +1087,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--deliver",
         type=_deliver_target,
         metavar="TARGET",
-        help="also send the result to this Matrix target, matrix:!room[:server][:$thread]",
+        help="post the result to this Matrix target instead of the voice notes room, "
+        "matrix:!room[:server][:$thread]",
     )
     sub.add_parser("list", help="recent jobs")
     show = sub.add_parser("show", help="recent steps and the result of one job")
@@ -1021,7 +1099,7 @@ def build_parser() -> argparse.ArgumentParser:
     cancel = sub.add_parser("cancel", help="stop a job")
     cancel.add_argument("job_id")
     deliver = sub.add_parser(
-        "deliver", help="send an ended job's result to its --deliver target, once"
+        "deliver", help="post an ended job's result to Matrix, once"
     )
     deliver.add_argument("job_id")
     run = sub.add_parser("_run")  # internal: the detached worker

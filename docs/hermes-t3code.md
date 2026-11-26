@@ -178,7 +178,7 @@ destructive request that arrives by voice is declined with a pointer to Matrix, 
 nothing yet tells his voice from anyone else's.
 
 By voice the turn must end quickly, so the skill tells Hermes to launch the thread, hand the
-waiting to an `iris-background` helper that announces the outcome, and answer in one
+waiting to an `iris-background` helper that posts the outcome to the voice notes room, and answer in one
 sentence. The thread runs with the mode the connection was approved with; the skill never
 sets `runtimeMode`.
 
