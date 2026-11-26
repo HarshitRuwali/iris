@@ -1012,13 +1012,21 @@ a wake or follow request that the [local fast path](#the-local-fast-path) did no
 the brain before the [fast tier](#the-fast-tier) and Hermes:
 
 1. Tier 0 is the local fast path itself (a pattern match, about 0.05 s).
-2. Tier 1 is one model call that picks a native skill and its arguments, or answers small talk
-   in one sentence; the skill then runs (a command or a file read, well under a second). The
-   model is the local qwen3.8-27b through the model queue, or a direct Anthropic call when
-   `~/.config/iris/anthropic.key` exists; the decision has a 1.5 s budget.
+2. Tier 1 is one model call that picks a native skill and its arguments; the skill then runs
+   (a command or a file read, well under a second). A skill that acts on a device or writes
+   something runs only when the words hold a word that belongs to it (checked in Python, not
+   by the model), and a calendar event is created only after a spoken yes through the relay's
+   yes/no flow. Small talk is the agent's: the brain has no free-text answers. The model is the
+   local qwen3.8-27b through the model queue (called only while the fast tier's traffic shows it
+   is loaded, so the brain never loads it or evicts another model), or a direct Anthropic call
+   when `~/.config/iris/anthropic.key` exists; the decision has a 1.5 s budget and Anthropic
+   always gets at least 0.8 s. A weak wake in a busy room never reaches it.
 3. Tier 2 is the agent: anything the brain does not take (invalid or late model output, an
-   unknown skill, arguments that fail the skill's schema, a skill that declines, work the
-   skills do not cover) continues down the path above unchanged: the fast tier, then Hermes.
+   unknown skill, arguments that fail the skill's schema, a missing anchor, a skill that
+   declines, work the skills do not cover) continues down the path above unchanged: the fast
+   tier, then Hermes. A wake request's Hermes run is held beside the brain's decision
+   (`IRIS_PARALLEL_HERMES`), so the agent does not wait for the brain first. A follow-up with
+   no wake word that the model finds is not meant for her is dropped without a word.
 
 A skill that returns a player or timer command hands it to the relay's own handler, so the
 music and timers behave the same whichever tier chose them. A skill result that holds work

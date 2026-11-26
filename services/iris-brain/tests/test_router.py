@@ -1,17 +1,16 @@
 """Run: python3 -I services/iris-brain/tests/test_router.py (from the repo root).
 
-The router's JSON validation (valid skill, answer and agent; invalid JSON, an unknown skill,
+The router's JSON validation (valid skill and agent, no free-text answer; invalid JSON, an unknown skill,
 arguments that fail the schema, extra keys, a timeout), the prompt (static part first, same
 on every call; the memory block present or absent), the model order, the circuit breaker
 and the budget. Fake clients and a fake memory: no network, no model."""
 
-import json
 import pathlib
 import sys
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from fakes import NOW, FakeClient, FakeIntents, FakeMemory, Note
+from fakes import NOW, FakeClient, FakeMemory, Note
 from loader import brain
 
 ModelError = brain.models.ModelError
@@ -26,14 +25,9 @@ class Clock:
         return self.t
 
 
-def router(*clients, memory=None, intents=None, clock=None, **kw):
+def router(*clients, memory=None, clock=None, **kw):
     return brain.router.Router(
-        SKILLS,
-        list(clients),
-        memory=memory,
-        intents=intents,
-        clock=clock or Clock(),
-        **kw,
+        SKILLS, list(clients), memory=memory, clock=clock or Clock(), **kw
     )
 
 
@@ -60,9 +54,7 @@ class Validation(unittest.TestCase):
         got, _ = pick('```json\n{"skill": "time", "args": {}}\n```')
         self.assertEqual(got.kind, "skill")
 
-    def test_an_answer_and_an_agent(self):
-        got, _ = pick('{"answer": "Hello there."}')
-        self.assertEqual((got.kind, got.answer), ("answer", "Hello there."))
+    def test_an_agent(self):
         got, _ = pick('{"agent": "needs research"}')
         self.assertEqual((got.kind, got.reason), ("agent", "model chose agent"))
 
@@ -98,33 +90,16 @@ class Validation(unittest.TestCase):
                 '{"skill": "time", "note": "x"}',
                 '{"answer": "hi", "skill": "time"}',
                 '{"answer": 5}',
-                '{"answer": "  "}',
+                '{"answer": "Anytime."}',
+                '{"ignore": 5}',
                 '{"agent": 5}',
                 '{"other": 1}',
             ],
-            "answer too long": ['{"answer": "' + "word " * 100 + '"}'],
         }
         for reason, raws in cases.items():
             for raw in raws:
                 got, _ = pick(raw)
                 self.assertEqual((got.kind, got.reason), ("agent", reason), raw)
-
-    def test_an_answer_that_is_a_command_is_refused(self):
-        intents = FakeIntents({"Pause the music.": "pause"})
-        got, _ = pick('{"answer": "Pause the music."}', intents=intents)
-        self.assertEqual((got.kind, got.reason), ("agent", "answer is a command"))
-        self.assertEqual(intents.asked, [("Pause the music.", "wake")])
-        got, _ = pick('{"answer": "Sure."}', intents=intents)
-        self.assertEqual(got.kind, "answer")
-
-    def test_an_answer_that_says_her_name_is_refused(self):
-        for said in ("Hello, Iris is here.", "Happy FRIDAY!", "It is iris."):
-            got, _ = pick(json.dumps({"answer": said}))
-            self.assertEqual(
-                (got.kind, got.reason), ("agent", "answer has a wake word"), said
-            )
-        got, _ = pick('{"answer": "Fridays are fine."}')
-        self.assertEqual(got.kind, "answer")
 
 
 class Models(unittest.TestCase):
@@ -169,6 +144,97 @@ class Models(unittest.TestCase):
         self.assertAlmostEqual(free.calls[0][2], 1.5)
 
 
+class Ignore(unittest.TestCase):
+    """C4: speech that came without her name may be ignored; a wake never is."""
+
+    def test_a_follow_up_can_be_ignored(self):
+        client = FakeClient('{"ignore": "tv"}')
+        got = router(client).pick("and then he said no", NOW, origin="follow")
+        self.assertEqual((got.kind, got.model), ("ignore", "fake-model"))
+
+    def test_a_weak_wake_can_be_ignored(self):
+        got = router(FakeClient('{"ignore": "tv"}')).pick("x", NOW, weak=True)
+        self.assertEqual(got.kind, "ignore")
+
+    def test_a_named_wake_is_never_ignored(self):
+        got = router(FakeClient('{"ignore": "tv"}')).pick("x", NOW, origin="wake")
+        self.assertEqual((got.kind, got.reason), ("agent", "ignore on a wake"))
+
+    def test_the_prompt_says_how_it_was_heard(self):
+        client = FakeClient('{"agent": "x"}')
+        router(client).pick("x", NOW, origin="follow", weak=True, busy=3)
+        user = client.calls[0][1]
+        self.assertIn("Heard: a follow-up inside her window", user)
+        self.assertIn("sound-alike", user)
+        self.assertIn("3 other utterances", user)
+        self.assertIn('"ignore"', router(client).system)
+
+
+class Budget(unittest.TestCase):
+    """Latency: each model has its own floor and failures are not shared."""
+
+    def test_anthropic_keeps_its_own_minimum_when_the_local_model_used_the_budget(self):
+        clock = Clock()
+
+        class Slow(FakeClient):
+            def complete(self, system, user, timeout):
+                clock.t += 1.4  # the local call used almost all of the 1.5 s
+                return super().complete(system, user, timeout)
+
+        local = Slow(ModelError("timeout"), name="local", cap_s=1.0)
+        hosted = FakeClient('{"skill": "time"}', name="haiku")
+        hosted.min_s = 0.8
+        got = router(local, hosted, clock=clock, budget_s=1.5).pick("x", NOW)
+        self.assertEqual((got.kind, got.model), ("skill", "haiku"))
+        self.assertAlmostEqual(hosted.calls[0][2], 0.8)
+
+    def test_without_a_minimum_a_spent_budget_skips_the_model(self):
+        clock = Clock()
+
+        class Slow(FakeClient):
+            def complete(self, system, user, timeout):
+                clock.t += 1.49
+                return super().complete(system, user, timeout)
+
+        local = Slow(ModelError("timeout"), name="local")
+        hosted = FakeClient('{"skill": "time"}', name="haiku")
+        got = router(local, hosted, clock=clock, budget_s=1.5).pick("x", NOW)
+        self.assertEqual(got.reason, "no model")
+        self.assertEqual(hosted.calls, [])
+
+    def test_a_local_failure_does_not_bench_anthropic(self):
+        clock = Clock()
+        local = FakeClient(ModelError("URLError"), name="local")
+        hosted = FakeClient('{"skill": "time"}', name="haiku")
+        r = router(local, hosted, clock=clock, break_s=60)
+        for _ in range(3):
+            got = r.pick("x", NOW)
+            self.assertEqual(got.model, "haiku")
+            clock.t += 1
+        self.assertEqual(len(local.calls), 1, "the breaker skipped local")
+        self.assertEqual(
+            len(hosted.calls), 3, "anthropic was benched by local's failure"
+        )
+
+    def test_a_local_model_that_is_not_loaded_is_skipped_and_not_marked_down(self):
+        local = FakeClient('{"skill": "time"}', name="local")
+        loaded = [False]
+        local.ready = lambda: loaded[0]
+        hosted = FakeClient('{"agent": "x"}', name="haiku")
+        r = router(local, hosted)
+        self.assertEqual(r.pick("x", NOW).model, "haiku")
+        self.assertEqual(local.calls, [])
+        loaded[0] = True
+        self.assertEqual(r.pick("x", NOW).model, "local")
+
+    def test_nothing_loaded_and_no_hosted_model_is_tier_two(self):
+        local = FakeClient('{"skill": "time"}', name="local")
+        local.ready = lambda: False
+        got = router(local).pick("x", NOW)
+        self.assertEqual((got.kind, got.reason), ("agent", "model not loaded"))
+        self.assertEqual(local.calls, [])
+
+
 class Prompt(unittest.TestCase):
     def test_the_system_prompt_is_static_and_lists_every_skill(self):
         a, b = FakeClient('{"agent": "x"}'), FakeClient('{"agent": "x"}')
@@ -211,7 +277,8 @@ class Prompt(unittest.TestCase):
         client = FakeClient('{"agent": "x"}')
         router(client).pick("hi", NOW)
         self.assertEqual(
-            client.calls[0][1], "Now: 2026-11-26 21:40 (Thursday)\nRequest: hi"
+            client.calls[0][1],
+            "Now: 2026-11-26 21:40 (Thursday)\nHeard: after her name\nRequest: hi",
         )
 
 
@@ -254,7 +321,7 @@ class Memory(unittest.TestCase):
         self.assertLess(len(user), 2000)
 
     def test_a_missing_module_is_none(self):
-        self.assertIsNone(brain.router.load_memory({}))
+        self.assertIsNone(brain.router.load_memory({"IRIS_MEMORY_DIR": "/nonexistent"}))
 
 
 if __name__ == "__main__":

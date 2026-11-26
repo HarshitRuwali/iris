@@ -43,20 +43,19 @@ class Tiers(unittest.TestCase):
         self.assertTrue(got.line.endswith("model=-"))
 
     def test_without_intents_tier_zero_is_skipped(self):
-        # the relay's way: it ran the patterns itself, so route gets no intents (the
-        # router holds them, only to refuse an answer that is a command)
-        intents = FakeIntents({"what time is it": "time"})
+        # the relay's way: it ran the patterns itself, so route gets no intents
         client = FakeClient('{"agent": "x"}')
-        got = brain.route(
-            "what time is it", "wake", None, (), router=router(client, intents=intents)
-        )
+        got = brain.route("what time is it", "wake", None, (), router=router(client))
         self.assertEqual(got.tier, 2)
-        self.assertEqual(intents.asked, [])
         self.assertEqual(len(client.calls), 1)
 
     def test_tier_one_runs_the_skill(self):
         runner = FakeRunner(done("off"))
-        got = go('{"skill": "lamp", "args": {"action": "off"}}', make_ctx(runner))
+        got = go(
+            '{"skill": "lamp", "args": {"action": "off"}}',
+            make_ctx(runner),
+            text="turn the lamp off",
+        )
         self.assertEqual(
             (got.kind, got.tier, got.skill, got.model),
             ("skill", 1, "lamp", "fake-model"),
@@ -67,13 +66,14 @@ class Tiers(unittest.TestCase):
         self.assertEqual(got.line.split(" ms=")[0], "brain: tier=1 skill=lamp")
 
     def test_a_relay_owned_skill_returns_its_intent(self):
-        got = go('{"skill": "music", "args": {"action": "pause"}}')
+        got = go(
+            '{"skill": "music", "args": {"action": "pause"}}', text="pause the music"
+        )
         self.assertEqual(got.result.intent, {"name": "pause", "args": {}})
 
-    def test_a_one_line_answer(self):
+    def test_there_is_no_free_text_answer(self):
         got = go('{"answer": "Anytime."}')
-        self.assertEqual((got.kind, got.tier, got.skill), ("answer", 1, "-"))
-        self.assertEqual(got.result.text, "Anytime.")
+        self.assertEqual((got.kind, got.tier, got.reason), ("agent", 2, "bad reply"))
 
     def test_tier_two_for_every_way_out(self):
         class Boom:
@@ -104,7 +104,9 @@ class Tiers(unittest.TestCase):
             self.assertEqual((got.kind, got.tier, got.reason), ("agent", 2, reason))
             self.assertEqual(got.skill, "-")
             self.assertRegex(got.line, LINE)
-        got = go('{"skill": "lamp", "args": {"action": "preset"}}')  # a Decline
+        got = go(  # a Decline
+            '{"skill": "lamp", "args": {"action": "preset"}}', text="set the lamp"
+        )
         self.assertEqual((got.kind, got.reason), ("agent", "declined"))
         got = go("garbage")
         self.assertEqual((got.kind, got.tier, got.reason), ("agent", 2, "invalid json"))
@@ -120,6 +122,97 @@ class Tiers(unittest.TestCase):
         got = brain.route("x", router=Broken())
         self.assertEqual((got.kind, got.reason), ("agent", "error ValueError"))
         got = brain.route("x", intents=object(), router=Broken())  # no .match at all
+        self.assertEqual(got.kind, "agent")
+
+
+def hear(raw, text, origin="wake", focus=None, runner=None, weak=False, busy=0):
+    client = FakeClient(raw)
+    ctx = make_ctx(runner or FakeRunner(done("ok")), weak=weak, busy=busy)
+    got = brain.route(text, origin, focus, (), ctx=ctx, router=router(client))
+    return got, ctx.runner, client
+
+
+class Anchors(unittest.TestCase):
+    """C5: a misheard transcript must not fire a device or write action."""
+
+    LAMP_ON = '{"skill": "lamp", "args": {"action": "on"}}'
+
+    def test_garbled_text_from_the_journal_never_reaches_the_lamp(self):
+        for text in ("See it's it.", "I'm", "Okay.", "Turn it on", "Is it"):
+            got, runner, _ = hear(self.LAMP_ON, text)
+            self.assertEqual((got.kind, got.reason), ("agent", "no anchor"), text)
+            self.assertEqual(runner.cmds, [], text)
+
+    def test_a_mishearing_of_lamp_still_passes(self):
+        raw = '{"skill": "lamp", "args": {"action": "party", "value": "party"}}'
+        got, runner, _ = hear(raw, "Change the lamb to party more.")
+        self.assertEqual((got.kind, got.skill), ("skill", "lamp"))
+        self.assertEqual(runner.cmds[0][1:], ["party", "party"])
+
+    def test_lamb_and_lump_alone_are_anchors(self):
+        for text in (
+            "Turn the lamb off.",
+            "Turn the lump off.",
+            "Turn the lights off.",
+        ):
+            self.assertEqual(hear(self.LAMP_ON, text)[0].kind, "skill", text)
+
+    def test_a_lamp_look_name_is_an_anchor(self):
+        raw = '{"skill": "lamp", "args": {"action": "preset", "value": "warm"}}'
+        self.assertEqual(hear(raw, "make it warm")[0].kind, "skill")
+
+    def test_an_active_lamp_focus_is_an_anchor(self):
+        got, _, _ = hear(self.LAMP_ON, "and now blue", focus="lamp")
+        self.assertEqual(got.kind, "skill")
+        got, _, _ = hear(self.LAMP_ON, "and now blue", focus="music")
+        self.assertEqual(got.kind, "agent")
+
+    def test_music_needs_a_music_word_or_the_music_focus(self):
+        raw = '{"skill": "music", "args": {"action": "pause"}}'
+        self.assertEqual(hear(raw, "Pause the song.")[0].kind, "skill")
+        self.assertEqual(hear(raw, "Pause it.", focus="music")[0].kind, "skill")
+        got = hear(raw, "See it's it.")[0]
+        self.assertEqual((got.kind, got.reason), ("agent", "no anchor"))
+
+    def test_a_calendar_add_needs_an_adding_word(self):
+        raw = (
+            '{"skill": "calendar", "args": {"action": "add", "title": "Dentist",'
+            ' "start": "2026-12-04T17:00"}}'
+        )
+        got, runner, _ = hear(raw, "Dentist Friday five.")
+        self.assertEqual((got.kind, got.reason), ("agent", "no anchor"))
+        self.assertEqual(runner.cmds, [])
+        got, runner, _ = hear(raw, "Add dentist Friday at five.")
+        self.assertEqual((got.kind, got.skill), ("skill", "calendar"))
+        self.assertTrue(got.result.confirm, "the add is asked, not done")
+        self.assertEqual(runner.cmds, [])
+
+    def test_reading_the_calendar_and_read_only_skills_need_no_anchor(self):
+        raw = '{"skill": "calendar", "args": {"action": "today"}}'
+        self.assertEqual(hear(raw, "what is on")[0].kind, "skill")
+        self.assertEqual(hear('{"skill": "time"}', "the time")[0].kind, "skill")
+
+
+class Heard(unittest.TestCase):
+    """C4: how the request was heard reaches the model, and "ignore" is an outcome."""
+
+    def test_a_follow_up_that_is_not_for_her_is_ignored(self):
+        got, runner, _ = hear('{"ignore": "tv"}', "and then she left", origin="follow")
+        self.assertEqual(
+            (got.kind, got.tier, got.reason), ("ignore", 1, "not addressed to her")
+        )
+        self.assertRegex(got.line.replace("skill=-", "skill=-"), LINE)
+        self.assertEqual(runner.cmds, [])
+
+    def test_origin_weak_and_busy_are_in_the_prompt(self):
+        _, _, client = hear('{"agent": "x"}', "x", origin="follow", weak=True, busy=2)
+        user = client.calls[0][1]
+        self.assertIn("follow-up", user)
+        self.assertIn("sound-alike", user)
+        self.assertIn("2 other utterances", user)
+
+    def test_a_wake_cannot_be_ignored(self):
+        got, _, _ = hear('{"ignore": "tv"}', "hello")
         self.assertEqual(got.kind, "agent")
 
 

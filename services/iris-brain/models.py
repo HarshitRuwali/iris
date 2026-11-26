@@ -49,6 +49,8 @@ def post_json(opener, url, headers, body, timeout):
 
 class LocalClient:
     cap_s = None  # set from settings
+    min_s = 0.0
+    ready = None  # a callable: False while the model is not loaded, see build_clients
 
     def __init__(self, url=LOCAL_URL, model=LOCAL_MODEL, opener=urllib.request.urlopen):
         self.url, self.name, self.opener = url, model, opener
@@ -78,6 +80,8 @@ class LocalClient:
 
 class AnthropicClient:
     cap_s = None
+    min_s = 0.0  # the least one call is given, set from settings
+    ready = None
 
     def __init__(self, key_file, model=ANTHROPIC_MODEL, opener=urllib.request.urlopen):
         self.key_file, self.name, self.opener = key_file, model, opener
@@ -128,6 +132,8 @@ class Settings:
                            (default "local,anthropic"; anthropic is skipped without a key file)
     IRIS_BRAIN_BUDGET_S    seconds the whole routing decision may take (default 1.5)
     IRIS_BRAIN_LOCAL_S     the most the local model may take of it (default 1.0)
+    IRIS_BRAIN_ANTHROPIC_S the least an Anthropic call is given, even when the local model
+                           used up the budget (default 0.8)
     IRIS_BRAIN_BREAK_S     seconds a failed model is skipped (default 60)
     IRIS_BRAIN_LOCAL_URL / IRIS_BRAIN_LOCAL_MODEL
     IRIS_BRAIN_ANTHROPIC_MODEL, IRIS_BRAIN_KEY_FILE (default ~/.config/iris/anthropic.key)
@@ -141,6 +147,7 @@ class Settings:
         ]
         self.budget_s = number(env, "IRIS_BRAIN_BUDGET_S", 1.5)
         self.local_s = number(env, "IRIS_BRAIN_LOCAL_S", 1.0)
+        self.anthropic_s = number(env, "IRIS_BRAIN_ANTHROPIC_S", 0.8)
         self.break_s = number(env, "IRIS_BRAIN_BREAK_S", 60.0)
         self.local_url = env.get("IRIS_BRAIN_LOCAL_URL") or LOCAL_URL
         self.local_model = env.get("IRIS_BRAIN_LOCAL_MODEL") or LOCAL_MODEL
@@ -160,16 +167,30 @@ def number(env, name, default):
     return value if value > 0 else default
 
 
-def build_clients(settings, opener=urllib.request.urlopen):
-    """The clients to try, in order. Anthropic is left out when the key file is missing."""
+def local_client(settings, opener, local_ready):
+    client = LocalClient(settings.local_url, settings.local_model, opener)
+    client.cap_s = settings.local_s
+    if local_ready is not None:
+        client.ready = lambda model=settings.local_model: local_ready(model)
+    return client
+
+
+def anthropic_client(settings, opener):
+    client = AnthropicClient(settings.key_file, settings.anthropic_model, opener)
+    client.min_s = settings.anthropic_s
+    return client
+
+
+def build_clients(settings, opener=urllib.request.urlopen, local_ready=None):
+    """The clients to try, in order. Anthropic is left out when the key file is missing.
+    `local_ready(model)`, when given, is asked before each local call: the model queue loads
+    a model on demand (about 11 s) and the box holds one model at a time, so a call for a
+    model that is not loaded would stall and evict another. The relay answers from its fast
+    tier's keepalive. A local model that is not ready is skipped, not marked down."""
     made = []
     for kind in settings.models:
         if kind == "local":
-            client = LocalClient(settings.local_url, settings.local_model, opener)
-            client.cap_s = settings.local_s
-            made.append(client)
+            made.append(local_client(settings, opener, local_ready))
         elif kind == "anthropic" and os.path.isfile(settings.key_file):
-            made.append(
-                AnthropicClient(settings.key_file, settings.anthropic_model, opener)
-            )
+            made.append(anthropic_client(settings, opener))
     return made

@@ -1,6 +1,8 @@
 """The personal calendar through `iris-mail`: today, what is coming up, a search by words,
-and adding one event. Adding says back what it created, so a misheard title or time is
-heard. Not signed in is said plainly (see _irismail)."""
+and adding one event. Adding is never done on the first hearing: the skill returns the
+title, day and time as a question and the relay creates the event only after a spoken yes
+(Result.confirm), so a misheard title or time is caught before it is written. Not signed in
+is said plainly (see _irismail)."""
 
 import datetime
 import re
@@ -38,14 +40,8 @@ def spoken_start(when):
     return f"{when:%A %B} {when.day} at {hour}:{when.minute:02d} {ampm}"
 
 
-def add(args, ctx):
-    title, start = args.get("title", "").strip(), args.get("start", "")
-    if not title or not START.fullmatch(start):
-        raise Decline()
-    try:
-        when = datetime.datetime.fromisoformat(start)
-    except ValueError:
-        raise Decline() from None
+def create(title, start, minutes, when, ctx):
+    """Create the event (after the yes) and say what happened."""
     # --opt=value: a title that starts with a dash is still a value
     done = call(
         ctx,
@@ -56,7 +52,7 @@ def add(args, ctx):
             ACCOUNT,
             f"--title={title}",
             f"--start={start}",
-            f"--minutes={args.get('minutes', DEFAULT_MINUTES)}",
+            f"--minutes={minutes}",
         ],
     )
     if done.status == "ok":
@@ -64,6 +60,26 @@ def add(args, ctx):
     if done.status == "fail" and done.why:
         return Result(f"The calendar refused that: {clip(done.why, 120)}.")
     return Result(refusal(done, "Calendar"))
+
+
+def add(args, ctx):
+    """The question to put to him: nothing is created until he says yes."""
+    title, start = args.get("title", "").strip(), args.get("start", "")
+    if not title or not START.fullmatch(start):
+        raise Decline()
+    try:
+        when = datetime.datetime.fromisoformat(start)
+    except ValueError:
+        raise Decline() from None
+    minutes = args.get("minutes", DEFAULT_MINUTES)
+    question = f"Add {clip(title, 80)} on {spoken_start(when)} for {minutes} minutes. Yes or no?"
+    return Result(
+        question,
+        confirm=(
+            lambda: create(title, start, minutes, when, ctx),
+            "Okay, I did not add it.",
+        ),
+    )
 
 
 def read_command(args):

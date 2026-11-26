@@ -443,8 +443,32 @@ class Calendar(unittest.TestCase):
         )
         self.assertTrue(result.speak)
 
-    def test_add_builds_one_event_and_says_it_back(self):
-        result, runner = self.call(
+    def add(self, args, reply=None):
+        """Run an add: the skill asks first (nothing runs), then `do()` creates."""
+        runner = FakeRunner(reply or done("Created"))
+        asked = run("calendar", args, make_ctx(runner))
+        self.assertEqual(runner.cmds, [], "an add must not run before the yes")
+        do, declined = asked.confirm
+        return asked, do, declined, runner
+
+    def test_add_asks_title_day_and_time_before_creating(self):
+        asked, _, declined, _ = self.add(
+            {
+                "action": "add",
+                "title": "Dentist",
+                "start": "2026-12-04T17:00",
+                "minutes": 45,
+            }
+        )
+        self.assertEqual(
+            asked.text,
+            "Add Dentist on Friday December 4 at 5:00 PM for 45 minutes. Yes or no?",
+        )
+        self.assertTrue(asked.speak and asked.text.endswith("Yes or no?"))
+        self.assertEqual(declined, "Okay, I did not add it.")
+
+    def test_add_builds_one_event_after_the_yes_and_says_it_back(self):
+        _, do, _, runner = self.add(
             {
                 "action": "add",
                 "title": "Dentist",
@@ -453,6 +477,7 @@ class Calendar(unittest.TestCase):
             },
             done("Created on personal: Dentist"),
         )
+        result = do()
         self.assertEqual(
             runner.cmds[0][1:],
             [
@@ -466,10 +491,10 @@ class Calendar(unittest.TestCase):
             ],
         )
         self.assertEqual(result.text, "Added Dentist on Friday December 4 at 5:00 PM.")
-        result, runner = self.call(
-            {"action": "add", "title": "-x", "start": "2026-12-04T09:05"},
-            done("Created"),
+        _, do, _, runner = self.add(
+            {"action": "add", "title": "-x", "start": "2026-12-04T09:05"}
         )
+        do()
         self.assertIn("--minutes=60", runner.cmds[0])
         self.assertIn("--title=-x", runner.cmds[0])
 
@@ -512,10 +537,11 @@ class Calendar(unittest.TestCase):
         self.assertEqual(result.text, "I could not read calendar.")
 
     def test_a_refused_add_says_why(self):
-        result, _ = self.call(
+        _, do, _, _ = self.add(
             {"action": "add", "title": "x", "start": "2020-01-01T10:00"},
             done("", "iris-mail: error: the event starts in the past", 1),
         )
+        result = do()
         self.assertEqual(
             result.text, "The calendar refused that: the event starts in the past."
         )

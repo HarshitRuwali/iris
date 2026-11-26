@@ -1,18 +1,21 @@
 """The router: tier 1 of iris-brain. ONE model call is given the skill list (names,
-descriptions, argument schemas), an optional memory block and the last few exchanges, and
-answers with strict JSON:
+descriptions, argument schemas), how the request was heard, an optional memory block and the
+last few exchanges, and answers with strict JSON:
 
     {"skill": "<name>", "args": {...}}     run that skill
-    {"answer": "<one sentence>"}           small talk that needs no facts
-    {"agent": "<a few words>"}             everything else
+    {"ignore": "<a few words>"}            not addressed to Iris (a follow-up or a weak wake only)
+    {"agent": "<a few words>"}             everything else, chit-chat included
 
 Anything else is "agent": invalid JSON, an unknown skill, arguments that fail the skill's
-schema, a model that is down or slower than the budget. The router never runs a skill and
-never loops. The static part of the prompt (rules and skills) is the system message and
+schema, a model that is down or slower than the budget. There is no free-text answer kind:
+a reply that is words rather than a skill is the agent's, so a misheard or unlucky guess
+can never state a fact. The router never runs a skill and never loops. The static part of the prompt (rules and skills) is the system message and
 comes first, so a provider can cache it; what changes per request is the user message."""
 
 import importlib
 import json
+import os
+import pathlib
 import re
 import sys
 import threading
@@ -27,8 +30,6 @@ RECALL_K = 3
 MEMORY_S = 0.3  # the most the memory lookup may take
 PROFILE_MAX = 1200
 NOTE_MAX = 240
-ANSWER_MAX = 300
-WAKE_WORD = re.compile(r"\b(?:iris|friday)\b", re.IGNORECASE)
 FENCE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.DOTALL)
 
 RULES = """\
@@ -37,14 +38,18 @@ recognition output and may contain mishearings. Reply with exactly one JSON obje
 nothing else, in one of these forms:
 
 {"skill": "<name>", "args": {...}}  run one skill below
-{"answer": "<one short sentence>"}  only for thanks, greetings and small talk that needs
-                                    no facts, no lookup and no action; never say her name
-{"agent": "<reason, a few words>"}  everything else
+{"ignore": "<reason, a few words>"} only when the line "Heard:" says it came without her
+                                    name (a follow-up, or a sound-alike of her name) and it
+                                    is plainly not meant for Iris: a TV, a song, people
+                                    talking to each other. Never for a request.
+{"agent": "<reason, a few words>"}  everything else, small talk and thanks included
 
 Pick a skill only when the request is plainly that skill's job and every argument you give
 is stated in the request or the context. Never invent a value. Use "agent" for open
 questions, research, code, files, anything with several steps, anything that needs
-judgement, a request that makes no sense as a command, and whenever you are unsure.
+judgement, a request that makes no sense as a command, a request that has no clear verb or
+subject (a mishearing), and whenever you are unsure. A skill acts on a device or writes
+something: when the words do not clearly ask for it, choose "agent".
 Arguments must match the skill's schema exactly; leave out what is not needed.
 
 Skills:
@@ -52,13 +57,12 @@ Skills:
 
 
 class Pick(NamedTuple):
-    """What the model chose: kind is "skill", "answer" or "agent"; `model` the model id
-    ("-" when none answered); `reason` a fixed word for an "agent" outcome."""
+    """What the model chose: kind is "skill", "ignore" or "agent"; `model` the model id
+    ("-" when none answered); `reason` a fixed word for an "agent" or "ignore" outcome."""
 
     kind: str
     skill: str = "-"
     args: dict | None = None
-    answer: str = ""
     model: str = "-"
     reason: str = ""
 
@@ -67,15 +71,27 @@ def agent(reason, model="-"):
     return Pick("agent", model=model, reason=reason)
 
 
-def load_memory(env):
-    """The iris_memory module (profile(), recall(query, k)) when it can be imported, else
-    None. IRIS_MEMORY_DIR names a folder to import it from."""
+def memory_folder(env):
+    """The folder iris_memory is imported from: IRIS_MEMORY_DIR, else the folder the relay
+    installs it in (the voice install puts the package next to the commands, in
+    ~/.local/bin), when it holds the package. "" when there is none."""
     folder = env.get("IRIS_MEMORY_DIR")
+    if not folder:
+        home = env.get("HOME") or os.path.expanduser("~")
+        folder = str(pathlib.Path(home) / ".local/bin")
+    return folder if (pathlib.Path(folder) / "iris_memory").is_dir() else ""
+
+
+def load_memory(env):
+    """Iris's memory, `iris_memory.Memory()`, or None when the package is not installed or
+    does not open. Keyword search only: no semantic client is given, so a lookup never
+    touches the network and fits MEMORY_S. Memory is optional, so any failure is None."""
+    folder = memory_folder(env)
     if folder and folder not in sys.path:
         sys.path.append(folder)
     try:
-        return importlib.import_module("iris_memory")
-    except ImportError:
+        return importlib.import_module("iris_memory").Memory()
+    except Exception:  # noqa: BLE001  # absent, a different API or an unopenable store
         return None
 
 
@@ -87,12 +103,11 @@ class Router:
         budget_s=1.5,
         break_s=60.0,
         memory=None,
-        intents=None,
         clock=time.monotonic,
     ):
         self.skills, self.clients = skills, clients
         self.budget_s, self.break_s = budget_s, break_s
-        self.memory, self.intents, self.clock = memory, intents, clock
+        self.memory, self.clock = memory, clock
         self.system = self.system_prompt()
 
     def system_prompt(self):
@@ -138,8 +153,27 @@ class Router:
             parts.append("Relevant notes:\n" + "\n".join(lines))
         return "\n".join(parts)
 
-    def user_prompt(self, text, now, focus, history):
-        lines = [f"Now: {now:%Y-%m-%d %H:%M} ({now:%A})"]
+    @staticmethod
+    def heard_line(origin, weak, busy):
+        """How the request reached her, so the model can tell speech to her from speech
+        near her."""
+        if origin == "follow":
+            how = "a follow-up inside her window, no wake word (it may be the TV or people)"
+        elif origin == "wake":
+            how = "after her name"
+        else:
+            how = origin
+        if weak:
+            how += "; the wake was a sound-alike of her name, not the name"
+        if busy:
+            how += f"; {busy} other utterances were heard just before it"
+        return f"Heard: {how}"
+
+    def user_prompt(self, text, now, focus, history, origin="wake", weak=False, busy=0):
+        lines = [
+            f"Now: {now:%Y-%m-%d %H:%M} ({now:%A})",
+            self.heard_line(origin, weak, busy),
+        ]
         if focus:
             lines.append(f"Subject of the last action: {focus}")
         block = self.memory_block(text)
@@ -156,30 +190,42 @@ class Router:
         lines.append(f"Request: {text}")
         return "\n".join(lines)
 
-    def pick(self, text, now, focus=None, history=()):
+    def pick(
+        self, text, now, focus=None, history=(), origin="wake", weak=False, busy=0
+    ):
         """The model's choice for `text`: a Pick. Tries each client in order until one
-        answers; a client that fails is skipped for break_s. Any failure is an "agent" Pick."""
+        answers. A client whose `ready()` says no (the local model is not loaded) is
+        skipped, and one that fails is skipped for break_s, each on its own: one model
+        failing never benches another. A client's `min_s` is the least it is given, even
+        when an earlier one used up the budget. Any failure is an "agent" Pick."""
         started = self.clock()
         deadline = started + self.budget_s
-        user = self.user_prompt(text, now, focus, history)
+        user = self.user_prompt(text, now, focus, history, origin, weak, busy)
+        why = "no model"
         for client in self.clients:
             now_s = self.clock()
             if now_s < client.down_until:
                 continue
+            ready = getattr(client, "ready", None)
+            if ready is not None and not ready():
+                why = "model not loaded"
+                continue
             left = deadline - now_s
-            if left < 0.05:
-                break
             timeout = min(left, client.cap_s) if client.cap_s else left
+            timeout = max(timeout, getattr(client, "min_s", 0.0))
+            if timeout < 0.05:
+                continue
             try:
                 raw = client.complete(self.system, user, timeout)
             except ModelError:
                 client.down_until = self.clock() + self.break_s
                 continue
-            return self.interpret(raw, client.name)
-        return agent("no model")
+            return self.interpret(raw, client.name, origin == "follow" or weak)
+        return agent(why)
 
-    def interpret(self, raw, model):
-        """The Pick for a model's reply `raw`, or an "agent" Pick naming what was wrong."""
+    def interpret(self, raw, model, may_ignore=False):
+        """The Pick for a model's reply `raw`, or an "agent" Pick naming what was wrong.
+        `may_ignore`: the request came without her name, so "ignore" is a possible reply."""
         body = raw.strip()
         fenced = FENCE.match(body)
         try:
@@ -190,8 +236,10 @@ class Router:
             return agent("not an object", model)
         if "skill" in reply:
             return self.skill_pick(reply, model)
-        if set(reply) == {"answer"}:
-            return self.answer_pick(reply["answer"], model)
+        if set(reply) == {"ignore"} and isinstance(reply["ignore"], str):
+            if may_ignore:
+                return Pick("ignore", model=model, reason="not addressed to her")
+            return agent("ignore on a wake", model)
         if set(reply) == {"agent"} and isinstance(reply["agent"], str):
             return agent("model chose agent", model)
         return agent("bad reply", model)
@@ -206,16 +254,3 @@ class Router:
         if schema.problem(mod.ARGS, args):
             return agent("bad args", model)
         return Pick("skill", name, args, model=model)
-
-    def answer_pick(self, answer, model):
-        if not isinstance(answer, str) or not answer.strip():
-            return agent("bad reply", model)
-        answer = answer.strip()
-        if len(answer) > ANSWER_MAX:
-            return agent("answer too long", model)
-        # her own voice must never wake her or match a command, or she would run it
-        if WAKE_WORD.search(answer):
-            return agent("answer has a wake word", model)
-        if self.intents is not None and self.intents.match(answer, "wake"):
-            return agent("answer is a command", model)
-        return Pick("answer", answer=answer, model=model)

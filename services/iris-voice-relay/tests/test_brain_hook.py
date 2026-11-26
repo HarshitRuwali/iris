@@ -34,7 +34,9 @@ spec.loader.exec_module(m)
 LOGS = []
 m.log = LOGS.append
 Result = collections.namedtuple(
-    "Result", "text speak work focus intent", defaults=("", True, False, None, None)
+    "Result",
+    "text speak work focus intent confirm",
+    defaults=("", True, False, None, None, None),
 )
 
 
@@ -61,8 +63,8 @@ class FakeBrain:
         self.contexts.append((args, kwargs))
         return ("ctx", args, kwargs)
 
-    def default_router(self, intents):
-        return ("router", intents)
+    def default_router(self, **kwargs):
+        return ("router", kwargs)
 
     def route(self, text, origin, focus, history, **kwargs):
         self.calls.append((text, origin, focus, list(history), kwargs))
@@ -125,15 +127,16 @@ def new_relay():
     return r
 
 
+ROOT = pathlib.Path(__file__).resolve().parent.parent.parent / "iris-brain"
 COUNTER = [0]
 
 
-def hear(r, text, origin="wake", test=False):
+def hear(r, text, origin="wake", test=False, listened=None):
     COUNTER[0] += 1
     wav, note = m.NOTES / f"{COUNTER[0]}.wav", m.NOTES / f"{COUNTER[0]}.json"
     wav.write_bytes(b"RIFF")
     note.write_text("{}")
-    r.on_session(text, wav, test=test, origin=origin, note=note)
+    r.on_session(text, wav, test=test, origin=origin, note=note, listened=listened)
     for t in r.threads:
         t.join(5)
 
@@ -252,10 +255,12 @@ def test_a_request_the_patterns_do_not_take_is_offered_with_context_and_history(
     text, origin, _focus, history, kw = brain.calls[0]
     check(text == "dim the lamp" and origin == "wake", f"{text!r} {origin!r}")
     check("intents" not in kw, "tier 0 ran twice: the relay already ran the patterns")
+    check(kw["router"][0] == "router", "no router passed")
     check(
-        kw["router"] == ("router", m.iris_intents),
-        "the router is not built with the relay's own matcher",
+        kw["router"][1]["local_ready"] == r.brain_local_ready,
+        "the router is not told when the local model is loaded",
     )
+    check("weak" not in kw and "busy" not in kw, f"{kw}")
     check([h["content"] for h in history] == ["hello", "Hi."], f"history {history}")
     check(
         brain.contexts and brain.contexts[0][1]["weather"] is m.iris_weather,
@@ -311,11 +316,283 @@ def test_a_quiet_skill_reply_is_posted_not_said():
     check(len(r.history) == 1, "a quiet reply was not remembered")
 
 
-def test_an_answer_is_spoken():
-    r = setup(FakeBrain(FakeRoute("answer", Result("Good to hear from you."))))
-    hear(r, "good morning iris how are you")
-    check(spoken(r) == ["Good to hear from you."], f"{spoken(r)}")
-    check(r.started == [], "an answer started a run")
+def test_the_brain_never_sees_a_work_exchange():
+    """C6a: the history handed to route leaves work exchanges out (a hosted router must
+    not see them); Hermes's own history keeps them."""
+    brain = FakeBrain(FakeRoute("agent", tier=2))
+    r = setup(brain)
+    r.add_exchange("how is the skills patrol", "Work: scanner running.", work=True)
+    r.add_exchange("hello", "Hi.")
+    hear(r, "dim the lamp")
+    seen = [h["content"] for h in brain.calls[0][3]]
+    check(seen == ["hello", "Hi."], f"the brain saw {seen}")
+    kept = [h["content"] for h in r.recent_history()]
+    check("Work: scanner running." in kept, f"Hermes lost the work exchange: {kept}")
+
+
+def test_a_weak_wake_in_a_busy_room_never_reaches_the_brain():
+    """C4: TV speech after a weak wake must never fire a skill: the request goes down the
+    path it always took (the fast tier or Hermes, told it may be [IGNORE]d)."""
+    brain = FakeBrain(
+        FakeRoute("skill", Result("Lamp: on.", speak=False, focus="lamp"))
+    )
+    r = setup(brain)
+    busy = m.Listened(weak=True, busy=m.busy_wake_min())
+    hear(r, "turn the lamp on", listened=busy)
+    check(
+        brain.calls == [],
+        f"a weak wake in a busy room reached the brain: {brain.calls}",
+    )
+    check(r.started == [("turn the lamp on", "wake", False)], f"{r.started}")
+    check(spoken(r) == [] and posts(r) == [], "a skill answered a weak busy wake")
+    # a weak wake in a quiet room is offered, and told so
+    hear(r, "turn the lamp on", listened=m.Listened(weak=True, busy=0))
+    check(len(brain.calls) == 1, "a weak wake in a quiet room was not offered")
+    check(brain.contexts[-1][1]["weak"] is True, f"weak not passed: {brain.contexts}")
+    hear(
+        r, "and what about tomorrow then", origin="follow", listened=m.Listened(busy=3)
+    )
+    check(brain.calls[-1][1] == "follow", "the origin was not passed")
+    check(brain.contexts[-1][1]["busy"] == 3, f"busy not passed: {brain.contexts}")
+
+
+def test_an_ignore_outcome_drops_the_request_without_a_word():
+    brain = FakeBrain(FakeRoute("ignore", tier=1, skill="-"))
+    r = setup(brain)
+    hear(r, "and then she said no", "follow")
+    check(r.started == [], f"an ignored request started a run: {r.started}")
+    check(spoken(r) == [] and posts(r) == [], "an ignored request spoke or posted")
+    check(r.history == [], "an ignored request was remembered")
+    check(not any(p.exists() for p in m.NOTES.glob("*.wav")), "the recording was kept")
+
+
+def test_a_skill_that_confirms_asks_first_and_acts_only_on_a_yes():
+    """C5: a skill's Result.confirm goes through the relay's own yes/no flow: the question
+    is spoken, the mic is armed, nothing is done until a spoken yes."""
+    done = []
+
+    def do():
+        done.append(1)
+        return Result("Added Dentist on Friday at 5.")
+
+    ask = Result(
+        "Add Dentist Friday at 5 PM for 60 minutes. Yes or no?",
+        confirm=(do, "Okay, I did not add it."),
+    )
+    r = setup(FakeBrain(FakeRoute("skill", ask)))
+    hear(r, "add dentist friday at five")
+    check(spoken(r) == [ask.text], f"the question was not spoken: {spoken(r)}")
+    check(done == [], "the action ran before the answer")
+    check(r.yesno is not None and r.yesno["kind"] == "native", f"{r.questions}")
+    check(r.started == [], "a confirmation started a run")
+    # his yes (an armed session answers it) after the question was spoken
+    r.yesno["spoken_at"] = m.time.time()
+    hear(r, "yes", origin="armed")
+    r.pending_yes["due"] = 0
+    with r.lock:
+        r.deliver_due_yes()
+    for t in r.threads:
+        t.join(5)
+    check(done == [1], f"a yes did not run the action: {done}")
+    check(
+        "Iris: Added Dentist on Friday at 5." in [p[0] for p in posts(r)],
+        "result not posted",
+    )
+
+
+def test_a_no_or_a_lapse_does_not_act():
+    done = []
+    ask = Result(
+        "Add X. Yes or no?",
+        confirm=(lambda: done.append(1) or Result("Added."), "Okay, I did not add it."),
+    )
+    r = setup(FakeBrain(FakeRoute("skill", ask)))
+    hear(r, "add x tomorrow at nine")
+    r.yesno["spoken_at"] = m.time.time()
+    hear(r, "no", origin="armed")
+    for t in r.threads:
+        t.join(5)
+    check(done == [], f"a no ran the action: {done}")
+    check(
+        "Iris: Okay, I did not add it." in [p[0] for p in posts(r)],
+        "the decline was not said",
+    )
+    r = setup(FakeBrain(FakeRoute("skill", ask)))
+    hear(r, "add x tomorrow at nine")
+    r.yesno["spoken_at"] = m.time.time() - m.YESNO_LAPSE_S - 1
+    with r.lock:
+        r.expire_questions()
+    check(done == [] and r.yesno is None, "a lapsed question acted or stayed open")
+
+
+def test_no_held_run_for_words_that_could_be_a_command():
+    """A held Hermes run has the same tools as a skill (lamp, player, timers, calendar) and may
+    start one before it is stopped, so a request that could be such a command waits for the
+    brain; anything else gets its run held."""
+    real = importlib.util.module_from_spec(
+        spec2 := importlib.util.spec_from_file_location(
+            "iris_brain_held",
+            ROOT / "__init__.py",
+            submodule_search_locations=[str(ROOT)],
+        )
+    )
+    sys.modules["iris_brain_held"] = real
+    spec2.loader.exec_module(real)
+    brain = FakeBrain(FakeRoute("agent", tier=2))
+    brain.may_act = real.may_act
+    r = setup(brain)
+    held = []
+    r.hold_run = lambda req: (held.append(req.text), req)[1]
+    for said, expect in (
+        ("turn the lamp on", False),
+        ("make it warm", False),
+        ("add dentist friday at five", False),
+        ("pause the music", False),
+        ("why is the sky blue", True),
+        ("what is the weather", True),
+    ):
+        held.clear()
+        hear(r, said)
+        check(bool(held) == expect, f"{said!r}: held={bool(held)}, expected {expect}")
+    r.focus = type(
+        "F", (), {"note": lambda *a: None, "active": lambda s: ("lamp", 0.0)}
+    )()
+    held.clear()
+    hear(r, "and now blue")
+    check(held == [], "a held run beside a request in a lamp conversation")
+
+
+def test_the_local_model_counts_as_loaded_only_on_proof():
+    """Latency (d): the model queue loads a model on demand (about 11 s) and evicts the
+    other one, and /_proxy/status shows `current_model: null` while idle, so the relay
+    calls its local model only when its own fast-tier traffic (a request or a keepalive)
+    kept that model warm."""
+    r = setup(FakeBrain())
+    os.environ["IRIS_FAST"] = "1"
+    os.environ["IRIS_FAST_URL"] = "http://fast.test/v1/chat/completions"
+    os.environ.pop("IRIS_FAST_MODEL", None)
+    os.environ.pop("FAST_KEEPALIVE_S", None)
+    model = m.fast_model()
+    now = m.time.time()
+    r.fast.last_request = now - 10
+    check(r.brain_local_ready(model), "a model warmed 10 s ago is not ready")
+    r.fast.last_request = now - (m.FAST_KEEPALIVE_DEFAULT_S + m.BRAIN_WARM_SLACK_S) - 5
+    check(not r.brain_local_ready(model), "a model not touched for too long is ready")
+    r.fast.last_request = 0.0
+    check(not r.brain_local_ready(model), "a model never touched is ready")
+    r.fast.last_request = now
+    check(not r.brain_local_ready("some-other-model"), "another model counts as loaded")
+    os.environ["IRIS_FAST"] = "0"
+    check(
+        not r.brain_local_ready(model), "no fast tier, yet the model counts as loaded"
+    )
+
+
+def test_holding_the_agent_run_beside_the_brain_saves_the_brains_time():
+    """Latency (c), measured with stand-ins that sleep (a 0.8 s brain call, the 0.3 s a
+    Hermes run takes to start): serial the agent's run is ready after about 1.1 s, with the
+    run held while the brain decides after about 0.8 s. Real figures: the brain's warm call
+    is 0.74 to 0.85 s (README); a Hermes run start was not measured here."""
+    import time as clock
+
+    brain_s, hermes_s = 0.8, 0.3
+
+    class SlowBrain(FakeBrain):
+        def route(self, *args, **kwargs):
+            clock.sleep(brain_s)
+            return super().route(*args, **kwargs)
+
+    ready = {}
+    r = setup(SlowBrain(FakeRoute("agent", tier=2)))
+
+    class Held:
+        state = "held"
+        rid, session = "h", "s"
+
+        def __init__(self):
+            self.up = threading.Event()
+            threading.Timer(hermes_s, self.up.set).start()
+
+        def failed(self):
+            return False
+
+        def running(self):
+            return self.up.wait(5)
+
+    r.hold_run = lambda req: req._replace(held=Held())
+    r.adopt_held = lambda req: (
+        req.held.running(),
+        ready.setdefault("at", clock.monotonic()),
+    )[0]
+    began = clock.monotonic()
+    hear(r, "why is the sky blue")
+    parallel = ready["at"] - began
+    serial = brain_s + hermes_s
+    print(
+        f"  agent run ready: {parallel:.2f} s held beside the brain, {serial:.2f} s serial"
+    )
+    check(
+        parallel < serial - 0.2,
+        f"the held run saved nothing: {parallel:.2f} vs {serial:.2f}",
+    )
+
+
+def test_a_work_result_fails_closed_without_a_work_room():
+    """The work-room hook is a TODO until that PR lands: work is spoken only."""
+    r = setup(FakeBrain(FakeRoute("skill", Result("Scanner: running.", work=True))))
+    hear(r, "where are we on skills patrol")
+    check(
+        posts(r) == [] and r.history == [] and r.unseen == [],
+        "work was posted or remembered",
+    )
+
+
+def test_the_brain_holds_the_agent_run_beside_its_decision():
+    """Latency (c): with parallel Hermes on, a wake request gets its Hermes run held while
+    the brain decides; a skill stops it, the agent outcome adopts or restarts it."""
+    skill = FakeBrain(FakeRoute("skill", Result("The time is five.")))
+    r = setup(skill)
+    os.environ["IRIS_PARALLEL_HERMES"] = "1"
+    os.environ["IRIS_WARM_SESSION"] = "0"
+    os.environ["IRIS_MEMORY_URL"] = ""
+    stopped, held_made = [], []
+
+    class Held:
+        state = "held"
+        rid = "h1"
+        session = "s1"
+
+        def failed(self):
+            return False
+
+        def running(self):
+            return True
+
+    r.hold_run = lambda req: (held_made.append(1), req._replace(held=Held()))[1]
+    r.stop_held = lambda req: stopped.append(req.text)
+    hear(r, "tell me a thing")
+    check(held_made == [1], "no held run beside the brain")
+    check(
+        stopped == ["tell me a thing"], f"a skill did not stop the held run: {stopped}"
+    )
+    check(r.started == [], "a skill also started a run")
+    # the agent outcome: the held run is handed on, never stopped, one start only
+    r = setup(FakeBrain(FakeRoute("agent", tier=2)))
+    r.hold_run = lambda req: (held_made.append(1), req._replace(held=Held()))[1]
+    stopped.clear()
+    r.stop_held = lambda req: stopped.append(req.text)
+    adopted = []
+    r.adopt_held = lambda req: adopted.append((req.text, req.spec)) or True
+    hear(r, "why is the sky blue")
+    check(stopped == [], f"an agent outcome stopped the held run: {stopped}")
+    check(adopted == [("why is the sky blue", "adopted")], f"not adopted: {adopted}")
+    check(r.started == [], "adopting the held run also started a second run")
+    # an adoption that fails (the run never started) falls back to one normal run
+    r = setup(FakeBrain(FakeRoute("agent", tier=2)))
+    r.hold_run = lambda req: req._replace(held=Held())
+    r.adopt_held = lambda req: False
+    hear(r, "why is the sky blue")
+    check(r.started == [("why is the sky blue", "wake", False)], f"{r.started}")
 
 
 def test_an_intent_runs_through_the_relays_own_handler():
@@ -433,7 +710,16 @@ test_agent_outcome_starts_the_run_as_before()
 test_a_failing_brain_starts_the_run()
 test_a_spoken_skill_reply_is_said_posted_and_remembered()
 test_a_quiet_skill_reply_is_posted_not_said()
-test_an_answer_is_spoken()
+test_the_brain_never_sees_a_work_exchange()
+test_a_weak_wake_in_a_busy_room_never_reaches_the_brain()
+test_an_ignore_outcome_drops_the_request_without_a_word()
+test_a_skill_that_confirms_asks_first_and_acts_only_on_a_yes()
+test_a_no_or_a_lapse_does_not_act()
+test_a_work_result_fails_closed_without_a_work_room()
+test_no_held_run_for_words_that_could_be_a_command()
+test_the_local_model_counts_as_loaded_only_on_proof()
+test_holding_the_agent_run_beside_the_brain_saves_the_brains_time()
+test_the_brain_holds_the_agent_run_beside_its_decision()
 test_an_intent_runs_through_the_relays_own_handler()
 test_an_intent_the_relay_refuses_goes_to_the_agent()
 test_a_timer_intent_sets_a_timer()

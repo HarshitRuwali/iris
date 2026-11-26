@@ -28,6 +28,11 @@ class Result(NamedTuple):
     intent: a command the relay runs itself, {"name": ..., "args": {...}} in the shape of
             the listener's intent (iris_intents.listener_intent checks it). Used for what
             the relay owns: the player and the timers. Nothing else is set with it.
+    confirm: (do, declined) for an action that must be confirmed first: `text` is then the
+            question (it ends with "yes or no?"), `do()` performs the action and returns the
+            Result to say, `declined` is what is said on a "no". The relay asks the question
+            through its own yes/no flow and calls `do` only on a spoken yes; nothing has
+            been done when this is returned.
     """
 
     text: str
@@ -35,6 +40,7 @@ class Result(NamedTuple):
     work: bool = False
     focus: str | None = None
     intent: dict | None = None
+    confirm: tuple | None = None
 
 
 class Context:
@@ -48,15 +54,21 @@ class Context:
     weather  the relay's iris_weather module (forecast, spoken, desc, degrees), or None
     alerts   a reader with `latest(limit)` for the infra alerts (see skills/alerts.py), or
              None for the default file reader
+    weak     True when the wake was a sound-alike of her name, not the name (keyword only)
+    busy     how many utterances without a wake phrase were heard just before the wake
+             (keyword only); the router tells the model both
     """
 
     SEAMS = ("runner", "now", "env", "home", "data_dir", "weather", "alerts")
 
-    def __init__(self, text="", origin="wake", focus=None, **seams):
+    def __init__(
+        self, text="", origin="wake", focus=None, *, weak=False, busy=0, **seams
+    ):
         extra = set(seams) - set(self.SEAMS)
         if extra:
             raise TypeError(f"unknown Context setting: {min(extra)}")
         self.text, self.origin, self.focus = text, origin, focus
+        self.weak, self.busy = weak, busy  # how the listener heard the wake, see route
         self.runner = seams.get("runner", subprocess.run)
         self.now = seams.get("now", datetime.datetime.now)
         env = seams.get("env")
@@ -93,8 +105,8 @@ class Routed(NamedTuple):
     """The outcome of iris_brain.route for one request.
 
     kind:   "intent" (tier 0: `intent` is an iris_intents.Intent), "skill" (tier 1: `result`
-            is the skill's Result), "answer" (tier 1: `result.text` is a one-line reply) or
-            "agent" (tier 2: nothing here answers it).
+            is the skill's Result), "ignore" (tier 1: the words were not meant for Iris, the
+            relay drops them) or "agent" (tier 2: nothing here answers it).
     tier:   0, 1 or 2.
     skill:  the skill's name, or the intent's name for tier 0, or "-".
     model:  the model that picked the skill, or "-".

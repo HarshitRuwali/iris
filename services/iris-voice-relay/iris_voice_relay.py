@@ -241,8 +241,9 @@ Environment variables (all optional):
   IRIS_BRAIN_DIR   where iris-brain is installed, default ~/.local/share/iris-brain; the
                    brain's own settings (models, budget, key file) are listed in its README
   IRIS_PARALLEL_HERMES
-                   "0" turns off the Hermes run held beside the fast tier (see Parallel
-                   Hermes above); any other value or unset: on
+                   "0" turns off the Hermes run held beside the fast tier and beside
+                   iris-brain's decision (see Parallel Hermes above); any other value or
+                   unset: on
   IRIS_BUSY_WAKE_MIN
                    ignored utterances before a weak wake that make the room busy, default 2
                    (a value that is no positive number gets the default)
@@ -1447,8 +1448,12 @@ def is_ignore(reply):
     return IGNORE_TOKEN in reply.upper()
 
 
+ASKED_BY_IRIS = ("confirm", "native")  # the kinds an "armed" yes may answer
+
+
 def new_question(kind, run_id, session, prompt=""):
-    """An open yes/no question: kind is "approval" (Hermes asked) or "confirm" (Iris asked).
+    """An open yes/no question: kind is "approval" (Hermes asked), "confirm" (Iris asked, in
+    a Hermes session) or "native" (a skill of iris-brain asked: its `then(ans, pend)` runs).
     `prompt` is what is spoken to ask it again. `spoken_at` is set each time it has been
     said (nothing can answer it before, and its lapse runs from it); `closed` is set once
     it was answered or lapsed, so a prompt still waiting to be spoken is skipped."""
@@ -2907,6 +2912,9 @@ FAST_MAX_TOKENS = 200
 # the breaker turned the tier off for FAST_BREAK_S. After this many seconds (env
 # FAST_KEEPALIVE_S; 0 turns it off) without a fast request, one minimal request goes out.
 FAST_KEEPALIVE_DEFAULT_S = 240
+BRAIN_WARM_SLACK_S = (
+    60  # the brain's local model counts as loaded this long past a keepalive
+)
 KEEPALIVE_TIMEOUT_S = 10.0  # one keepalive request gets this long
 KEEPALIVE_MIN_WAIT_S = 5.0  # the loop never checks more often than this
 # The model's whole reply when the request is Hermes's and the prompt has no header
@@ -4189,6 +4197,9 @@ class Relay:
         self.pending = Pending()  # the requests in flight, see PENDING
         self.skipped = set()  # spool files that could neither be handled nor moved
         self.history = []  # finished exchanges, oldest first: (time, his words, her reply)
+        # The times of the exchanges whose reply held work content (add_exchange work=True):
+        # left out of the history the brain and the fast tier see, see recent_history.
+        self.work_at = set()
         self.questions = []  # open yes/no questions, oldest first, see new_question()
         self.pending_yes = (
             None  # a "yes" in its grace window: {"q": question, "due": time}
@@ -4253,27 +4264,33 @@ class Relay:
             if rid in self.runs:
                 self.runs[rid]["spoke"] = time.time()
 
-    def recent_history(self):
+    def recent_history(self, fast=False):
         """The conversation handed to a new run: OpenAI message dicts, oldest first, from
         exchanges at most HISTORY_TTL_S old, at most HISTORY_MAX messages. Each exchange
-        is one user and one assistant message, always together (caller holds the lock)."""
+        is one user and one assistant message, always together (caller holds the lock).
+        With `fast` (a model that is not Hermes, iris-brain's router, possibly a hosted
+        one) the work exchanges are left out: work content stays with Hermes."""
         cutoff = time.time() - HISTORY_TTL_S
         messages = []
         for at, said, reply in self.history:
-            if at >= cutoff:
+            if at >= cutoff and not (fast and at in self.work_at):
                 messages.append({"role": "user", "content": said})
                 messages.append({"role": "assistant", "content": reply})
         return messages[-HISTORY_MAX:]
 
-    def add_exchange(self, said, reply, seen=False):
+    def add_exchange(self, said, reply, seen=False, work=False):
         """Remember one finished exchange (caller holds the lock); `seen` when the desk
-        session took part in it, else its next turn is told of it (missed_note). The history only grows
+        session took part in it, else its next turn is told of it (missed_note); `work`
+        when its reply held work content (see recent_history). The history only grows
         at its end, so the conversation Hermes gets is the same prefix run after run (its
         prompt cache matches it); past HISTORY_MAX messages it is cut back to the newest
         HISTORY_KEEP in one go, pairs kept together."""
         self.history.append((time.time(), said, reply))
+        if work:
+            self.work_at.add(self.history[-1][0])
         if 2 * len(self.history) > HISTORY_MAX:
             del self.history[: -(HISTORY_KEEP // 2)]
+        self.work_at &= {at for at, _, _ in self.history}
         if not seen:
             self.unseen.append(self.history[-1])
             del self.unseen[:-HISTORY_MAX]
@@ -4585,9 +4602,10 @@ class Relay:
         """`req` with a held run started for it (caller holds the lock), or `req` itself
         when it gets none (holds_run). The body is the one a normal run for the request
         gets: a Hermes session of its own and his raw transcript. The start is a POST in
-        a thread, so the fast tier's own request is not delayed."""
-        if not self.holds_run(req):
-            return req
+        a thread, so the fast tier's own request is not delayed. A request that already has
+        one (try_brain held it while the brain decides) keeps that one."""
+        if req.held is not None or not self.holds_run(req):
+            return req  # already held (by iris-brain, beside its own decision) or not wanted
         held = HeldRun()
         body = self.request_body(req.text, None, False)
         self.held.append(held)
@@ -4936,7 +4954,7 @@ class Relay:
             log(f"yes to {q['kind']}, waiting {YES_GRACE_S} s for a veto")
             # the confirm run's claim on .pending starts now, before the session that said
             # yes releases its own, so the music stays ducked through the grace
-            pend = self.pending.claim() if q["kind"] == "confirm" else None
+            pend = self.pending.claim() if q["kind"] in ASKED_BY_IRIS else None
             self.pending_yes = {"q": q, "due": time.time() + YES_GRACE_S, "pend": pend}
             return
         self.apply_answer(q, ans)
@@ -4949,6 +4967,10 @@ class Relay:
         try:
             if q["kind"] == "approval":
                 self.answer_approval(q["run_id"], "once" if ans == "yes" else "deny")
+            elif (
+                q["kind"] == "native"
+            ):  # a skill of iris-brain asked: it holds the context
+                q["then"](ans, pend)
             else:  # back into the session that asked, which holds that context
                 self.confirm_run(q, ans, pend)
         finally:
@@ -5067,17 +5089,44 @@ class Relay:
     def try_brain(self, req):
         """True when iris-brain took the request (caller holds the lock). With IRIS_BRAIN=1
         and the brain installed, a thread asks it who answers: a native skill (run here, in
-        the Local pattern), a one-line answer, or the agent, which carries on as before
-        (start_run: the fast tier, then Hermes). False when it is off or not installed."""
+        the Local pattern), speech that was not meant for her (dropped), or the agent, which
+        carries on as before (start_run: the fast tier, then Hermes). False when it is off,
+        not installed, or the request is a weak wake in a busy room: that is probably other
+        people talking, and Hermes (or the fast tier) is told so and may answer [IGNORE],
+        which a skill must never be allowed to pre-empt.
+
+        A wake request gets its Hermes run held (hold_run) at once, beside the brain's
+        decision, so a request for the agent does not wait for the brain first; a skill
+        that takes the request stops it (brain_route). Not when the words could be a
+        command that acts (brain.may_act: lamp, music, timer, add to the calendar, or the
+        focus is one of them): Hermes has the same tools and a held run may start one
+        before it is stopped, so such a request waits for the brain instead."""
         brain = load_brain() if brain_enabled() else None
-        if brain is None:
+        if brain is None or req.weak_busy():
             return False
         req = self.with_memory(req)
-        history = self.recent_history()  # TODO(work-room): fast=True once that lands
+        # the router may be a hosted model: it never sees the exchanges that held work
+        history = self.recent_history(fast=True)
+        focus = getattr(self, "focus", None)
+        may_act = getattr(brain, "may_act", None)
+        if not (may_act and may_act(req.text, focus.active()[0] if focus else None)):
+            req = self.hold_run(req)
         self.local.spawn(
             lambda: self.brain_route(brain, req, history, time.monotonic())
         )
         return True
+
+    def brain_local_ready(self, model):
+        """True when `model` is already loaded on the AI box, so the brain's local call
+        will not load it (about 11 s) or evict another model. The model queue reports the
+        model of a request in flight only (its /_proxy/status has `current_model: null` when
+        idle), so the proof is the fast tier's own traffic: the same model answered a
+        request or a keepalive less than a keepalive interval ago (plus a minute). With
+        the fast tier off, or on another model, nothing proves it and the answer is no."""
+        if not fast_url() or model != fast_model():
+            return False
+        every = fast_keepalive_s() or FAST_KEEPALIVE_DEFAULT_S
+        return time.time() - self.fast.last_request < every + BRAIN_WARM_SLACK_S
 
     def brain_route(self, brain, req, history, started):
         """(thread) Ask `brain` about `req` and act on it; whatever it leaves to the agent
@@ -5092,6 +5141,8 @@ class Relay:
                 runner=self.local.runner,
                 env=local_env(),
                 weather=iris_weather,
+                weak=req.weak,
+                busy=req.busy,
             )
             routed = brain.route(
                 req.text,
@@ -5099,9 +5150,8 @@ class Relay:
                 subject,
                 history,
                 ctx=ctx,
-                # no intents: try_local ran the patterns; the router gets them to refuse
-                # an answer that is a command
-                router=brain.default_router(iris_intents),
+                # no intents: try_local ran the patterns
+                router=brain.default_router(local_ready=self.brain_local_ready),
             )
             log(routed.line)
             taken = routed.kind != "agent" and self.brain_act(req, routed, started)
@@ -5109,12 +5159,32 @@ class Relay:
             log(f"brain error: {type(e).__name__}")
             taken = False
         if not taken:
-            with self.lock:
+            self.brain_to_agent(req)
+
+    def brain_to_agent(self, req):
+        """The brain left `req` to the agent: the run try_local's caller would have started.
+        The Hermes run held beside the brain's decision goes on: the fast tier takes it over
+        (start_run asks it first; its own hold_run keeps the run already held), or, with the
+        fast tier off, it is adopted here."""
+        with self.lock:
+            if req.held is None or self.fast.available():
                 self.start_run(req)
+                return
+        adopted = req._replace(spec="adopted", route="hermes")
+        if not self.adopt_held(adopted):  # it never started: a normal run starts
+            with self.lock:
+                self.start_run(req._replace(held=None))
 
     def brain_act(self, req, routed, started):
         """Carry out what the brain chose for `req`; False when it cannot be (the relay's
         own checks refuse the command), which sends the request to the agent."""
+        if (
+            routed.kind == "ignore"
+        ):  # not meant for her: say and post nothing, as a drop
+            self.stop_held(req)
+            req.discard(audio_only=True)
+            req.release()
+            return True
         result = routed.result
         if result.intent:  # the relay's own command: its handler replies and remembers
             intent, why = iris_intents.listener_intent(
@@ -5123,16 +5193,23 @@ class Relay:
             if why:
                 log(f"brain intent refused ({why})")
                 return False
+            self.stop_held(req)
             self.local.dispatch(intent, req, started)
             return True
+        self.stop_held(
+            req
+        )  # a skill has the request: the held Hermes run is not wanted
         focus = getattr(self, "focus", None)
         if focus is not None and result.focus:
             focus.note(result.focus)
+        if result.confirm:
+            self.brain_ask(req, result, started)
+            return True
         if result.work:
             # TODO(work-room, PR #35): post his words and the reply to WORK_ROOM
             # (req.post_you(self.voice, WORK_ROOM), self.voice.post(..., room=WORK_ROOM))
             # and record_local(..., work=True). Until then work content is spoken only:
-            # never posted to the personal room, never remembered.
+            # never posted to the personal room, never remembered. That fails closed.
             if result.speak:
                 self.voice.say(result.text, 0, None, LocalMark(started, req))
             else:
@@ -5140,6 +5217,48 @@ class Relay:
             return True
         self.local.finish(req, result.text, started, result.speak)
         return True
+
+    def brain_ask(self, req, result, started):
+        """A skill wants a yes before it acts (Result.confirm): put its question through
+        the relay's own yes/no flow. The question is posted and spoken, the mic is armed,
+        and brain_answered runs on his answer; a "no", no answer and a lapse do nothing."""
+        question = new_question("native", None, None, result.text)
+        question["then"] = lambda ans, pend=None: self.brain_answered(
+            req, result, ans, pend
+        )
+        self.record_local(req.text, result.text)
+        req.post_you(self.voice)
+        self.voice.post(f"Iris: {result.text}")
+        with self.lock:
+            now = self.add_question(question)
+        if now:
+            self.voice.say(result.text, 0, question, LocalMark(started, req))
+        else:  # another question is open: announce_head asks it in turn
+            req.release()
+
+    def brain_answered(self, req, result, ans, pend=None):
+        """(caller holds the lock) His yes or no to a skill's question: on a yes the skill
+        acts, in a thread, and what it did is posted and said; on a no the declined line.
+        `pend` is the claim on .pending a "yes" took in its grace window, released when
+        the reply has been said."""
+        do, declined = result.confirm
+        answer = Utterance(req.text, pend=pend or self.pending.claim())
+
+        def act():
+            try:
+                done = do() if ans == "yes" else None
+                text = done.text if done is not None else declined
+                speak = done.speak if done is not None else True
+            except Exception as e:  # noqa: BLE001  # a failed action is said, never fatal
+                log(f"brain confirmed action failed: {type(e).__name__}")
+                text, speak = "That did not work.", True
+            self.voice.post(f"Iris: {text}")
+            if speak:
+                self.voice.say(text, 0, None, LocalMark(None, answer))
+            else:
+                answer.release()
+
+        self.local.spawn(act)
 
     def matched_intent(self, req):
         """The Intent the relay's own matcher finds in `req`, or None. Failing that, a short
@@ -5218,7 +5337,7 @@ class Relay:
         ans = spoken_answer(req.text)
         if q is None or ans is None or len(req.text.split()) > ANSWER_MAX_WORDS:
             return False
-        if q["kind"] != "confirm":
+        if q["kind"] not in ASKED_BY_IRIS:
             return False
         if q["spoken_at"] is None or time.time() - q["spoken_at"] > ANSWER_WINDOW_S:
             return False
