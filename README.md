@@ -55,7 +55,7 @@ listed in `Cargo.toml`. CI runs `tests/duplicate-code-test.sh` over `services/`
 and fails on duplicates.
 
 Read-only mail access for Iris (Gmail, Proton Mail Bridge, newsletter digest, to-do
-extraction) lives in `hermes/jobs/iris-mail/`; setup, credentials and tests are in its
+extraction), plus calendar reading and event creation for two Google accounts, lives in `hermes/jobs/iris-mail/`; setup, credentials and tests are in its
 [README](hermes/jobs/iris-mail/README.md); the Hermes skill is `hermes/skills/iris-mail/`.
 Its tests run in CI's `iris-mail` job.
 

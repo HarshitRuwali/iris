@@ -181,6 +181,7 @@ def newsletter_flags(msg: Message) -> dict[str, Any]:
         "list_id": list_id or None,
         "has_list_unsubscribe": bool(unsubscribe),
         "precedence": precedence.lower() or None,
+        "auto_submitted": _header(msg, "Auto-Submitted").lower() or None,
         "is_newsletter": is_newsletter_headers(list_id, unsubscribe, precedence),
     }
 

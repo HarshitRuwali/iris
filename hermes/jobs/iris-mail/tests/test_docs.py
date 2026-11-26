@@ -30,7 +30,7 @@ PINNED_PYTHON = re.compile(r"python-\d+\.\d+\.\d+")
 INSTALLED_COMMAND = "%h/.local/bin/iris-mail"
 COMMAND = re.compile(
     r"(?<![\w/-])iris-mail "
-    r"((?:gmail|proton|fetch|digest|todos|drain-queue|serve-queue|queue)\b[^`\n]*)"
+    r"((?:gmail|google|calendar|proton|fetch|digest|todos|drain-queue|serve-queue|queue)\b[^`\n]*)"
 )
 SKILL_SECTIONS = [
     "# Iris Mail Skill",
@@ -81,6 +81,75 @@ class CommandDocsTests(unittest.TestCase):
         for path in subcommand_paths(build_parser()):
             with self.subTest(command=" ".join(path)):
                 self.assertIn("iris-mail " + " ".join(path), text)
+
+
+class GoogleDocsTests(unittest.TestCase):
+    """The Google, calendar and important-mail docs name what the code really does."""
+
+    def setUp(self) -> None:
+        self.readme = README.read_text(encoding="utf-8")
+        self.skill = SKILL.read_text(encoding="utf-8")
+
+    def test_the_documented_scopes_are_the_allowed_set(self) -> None:
+        from iris_mail import google_auth
+
+        for scope in google_auth.ALLOWED_SCOPES:
+            self.assertIn(scope, self.readme)
+        for wider in (
+            "auth/calendar`",
+            "calendar.readonly",
+            "gmail.modify",
+            "gmail.send",
+        ):
+            self.assertNotIn(wider, self.readme)
+
+    def test_the_calendar_allowlist_in_the_readme_is_the_code_allowlist(self) -> None:
+        from iris_mail import calendar_api
+
+        for name in calendar_api.ALLOWED_ENDPOINTS:
+            self.assertIn(f"`{name}`", self.readme)
+        self.assertIn("`events.insert` (`POST`)", self.readme)
+
+    def test_documented_file_names_and_listener_limits_match_the_code(self) -> None:
+        from iris_mail import google_auth, oauth_listener
+
+        for name in google_auth.CLIENT_SECRET_NAMES:
+            self.assertIn(name, self.readme)
+        self.assertIn("google_client_secret_work.json", self.readme)
+        self.assertIn("google_token_<account>.json", self.readme)
+        self.assertEqual(oauth_listener.LISTEN_TIMEOUT_SECONDS, 600)
+        self.assertIn("up to 10 minutes", self.readme)
+        self.assertIn(f"127.0.0.1:{oauth_listener.DEFAULT_LISTEN_PORT}", self.readme)
+        self.assertIn("--port N", self.readme)
+
+    def test_the_first_run_steps_are_personal_only_and_work_comes_later(self) -> None:
+        first_run = self.readme.split("### Google: the work account")[0]
+        self.assertIn("iris-mail google auth --account personal --listen", first_run)
+        self.assertNotIn("--account work", first_run.split("## Credentials")[1])
+        self.assertIn("Access blocked", self.readme)
+        self.assertIn("**Internal**", self.readme)
+        self.assertIn("install -m 600 ~/Downloads/client_secret_*.json", self.readme)
+
+    def test_the_skill_uses_the_new_commands_it_describes(self) -> None:
+        used = {" ".join(c.split()[:2]) for c in documented_commands(SKILL)}
+        self.assertTrue(
+            {
+                "gmail important",
+                "calendar today",
+                "calendar find",
+                "calendar add",
+                "calendar upcoming",
+            }
+            <= used,
+            used,
+        )
+        for phrase in (
+            "--account all",
+            "remind me",
+            "Never edit, move, rename or delete",
+            "work items are voice only",
+        ):
+            self.assertIn(phrase.lower(), self.skill.lower())
 
 
 class SettingsDocsTests(unittest.TestCase):

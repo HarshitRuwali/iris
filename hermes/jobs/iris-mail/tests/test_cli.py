@@ -322,7 +322,7 @@ class FetchGmailCliTests(IsolatedCase):
         with FakeGmail() as gmail:
             client = GmailClient(lambda: "tok-secret", base_url=gmail.url + "/gmail/v1")
             self.write_config_file(
-                "gmail_token.json",
+                "google_token_personal.json",
                 json.dumps(
                     {
                         "access_token": "tok-secret",
@@ -508,16 +508,126 @@ def subcommand_paths(parser) -> list[list[str]]:
 
     paths: list[list[str]] = []
 
-    def walk(p, prefix):
-        subs = [a for a in p._actions if isinstance(a, argparse._SubParsersAction)]
+    pending = [(parser, [])]
+    while pending:
+        current, prefix = pending.pop(0)
+        subs = [
+            a for a in current._actions if isinstance(a, argparse._SubParsersAction)
+        ]
         if not subs:
             paths.append(prefix)
-            return
-        for name, child in subs[0].choices.items():
-            walk(child, prefix + [name])
+            continue
+        pending.extend(
+            (child, [*prefix, name]) for name, child in subs[0].choices.items()
+        )
 
-    walk(parser, [])
     return paths
+
+
+DOCUMENTED_OPTION_CASES = [
+    ["fetch", "gmail", "--query", "in:inbox", "--max", "3"],
+    [
+        "fetch",
+        "proton",
+        "--folder",
+        "INBOX",
+        "--since",
+        "1d",
+        "--max",
+        "3",
+        "--newsletters-only",
+    ],
+    [
+        "digest",
+        "newsletters",
+        "--source",
+        "proton",
+        "--since",
+        "1d",
+        "--deliver",
+        "matrix",
+    ],
+    [
+        "todos",
+        "gmail",
+        "--since-state",
+        "--sink",
+        "queue",
+        "--deliver",
+        "matrix",
+    ],
+    ["todos", "gmail", "--sink", "remindctl-ssh", "--ssh-host", "mac"],
+    ["todos", "gmail", "--sink", "none"],
+    ["drain-queue", "--sink", "remindctl-ssh"],
+    [
+        "digest",
+        "newsletters",
+        "--source",
+        "gmail",
+        "--label",
+        "Newsletters",
+        "--detail",
+    ],
+    ["digest", "newsletters", "--source", "gmail", "--query", "label:news"],
+    ["fetch", "gmail", "--format", "glance"],
+    ["serve-queue", "--port", "8787"],
+    ["queue", "token-show"],
+    ["gmail", "auth-code", "-"],
+    ["gmail", "auth-code", "--account", "work", "-"],
+    [
+        "gmail",
+        "auth-url",
+        "--account",
+        "work",
+        "--gmail-only",
+        "--login-hint",
+        "a@b.example",
+    ],
+    ["gmail", "check", "--account", "all"],
+    ["gmail", "important", "--days", "3", "--account", "all"],
+    ["fetch", "gmail", "--account", "work"],
+    ["google", "auth", "--account", "personal", "--listen"],
+    [
+        "google",
+        "auth",
+        "--account",
+        "work",
+        "--listen",
+        "--port",
+        "9000",
+        "--no-open",
+    ],
+    ["google", "check", "--account", "all"],
+    ["calendar", "today", "--account", "all", "--json"],
+    ["calendar", "upcoming", "--hours", "6"],
+    ["calendar", "find", "dentist", "--days", "30", "--account", "all"],
+    [
+        "calendar",
+        "add",
+        "--title",
+        "X",
+        "--start",
+        "2026-12-04T17:00",
+        "--minutes",
+        "60",
+        "--dry-run",
+    ],
+    [
+        "calendar",
+        "add",
+        "--title",
+        "X",
+        "--start",
+        "2026-12-04T17:00",
+        "--end",
+        "2026-12-04T18:00",
+        "--reminder-minutes",
+        "15",
+        "--description",
+        "d",
+        "--force",
+    ],
+]
 
 
 class HelpTests(IsolatedCase):
@@ -536,63 +646,15 @@ class HelpTests(IsolatedCase):
         self.assertEqual(
             paths,
             {
-                "gmail auth-url", "gmail auth-code", "gmail check", "proton pin-cert", "proton check",
+                "gmail auth-url", "gmail auth-code", "gmail check", "gmail important", "google auth", "google check",
+                "calendar today", "calendar upcoming", "calendar find", "calendar add",
+                "proton pin-cert", "proton check",
                 "fetch gmail", "fetch proton", "digest newsletters", "todos gmail", "drain-queue",
                 "serve-queue", "queue token-show", "queue token-rotate",
             },
         )  # fmt: skip
 
     def test_documented_options_parse(self) -> None:
-        cases = [
-            ["fetch", "gmail", "--query", "in:inbox", "--max", "3"],
-            [
-                "fetch",
-                "proton",
-                "--folder",
-                "INBOX",
-                "--since",
-                "1d",
-                "--max",
-                "3",
-                "--newsletters-only",
-            ],
-            [
-                "digest",
-                "newsletters",
-                "--source",
-                "proton",
-                "--since",
-                "1d",
-                "--deliver",
-                "matrix",
-            ],
-            [
-                "todos",
-                "gmail",
-                "--since-state",
-                "--sink",
-                "queue",
-                "--deliver",
-                "matrix",
-            ],
-            ["todos", "gmail", "--sink", "remindctl-ssh", "--ssh-host", "mac"],
-            ["todos", "gmail", "--sink", "none"],
-            ["drain-queue", "--sink", "remindctl-ssh"],
-            [
-                "digest",
-                "newsletters",
-                "--source",
-                "gmail",
-                "--label",
-                "Newsletters",
-                "--detail",
-            ],
-            ["digest", "newsletters", "--source", "gmail", "--query", "label:news"],
-            ["fetch", "gmail", "--format", "glance"],
-            ["serve-queue", "--port", "8787"],
-            ["queue", "token-show"],
-            ["gmail", "auth-code", "-"],
-        ]
-        for argv in cases:
+        for argv in DOCUMENTED_OPTION_CASES:
             with self.subTest(argv=argv):
                 build_parser().parse_args(argv)

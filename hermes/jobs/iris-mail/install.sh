@@ -189,8 +189,8 @@ if ((enable_queue)); then
   systemctl --user enable --now iris-mail-queue.service
 fi
 if ((enable_timers)); then
-  gmail_token="${IRIS_MAIL_CONFIG_DIR:-$HOME/.config/iris-mail}/gmail_token.json"
-  [[ -s $gmail_token ]] || echo "warning: no Gmail token yet, so the timers' runs will fail until \`iris-mail gmail auth-code -\` is done" >&2
+  gmail_token="${IRIS_MAIL_CONFIG_DIR:-$HOME/.config/iris-mail}/google_token_personal.json"
+  [[ -s $gmail_token ]] || echo "warning: no Gmail token yet, so the timers' runs will fail until \`iris-mail google auth --account personal --listen\` is done" >&2
   systemctl --user enable --now iris-mail-newsletters.timer iris-mail-gmail-todos.timer
 fi
 if [[ "$(loginctl show-user "$(id -un)" -p Linger --value 2>/dev/null)" != yes ]]; then

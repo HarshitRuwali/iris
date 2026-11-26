@@ -360,7 +360,9 @@ class InstallTests(InstallCase):
         self,
     ) -> None:
         (self.home / ".config" / "iris-mail").mkdir(parents=True)
-        (self.home / ".config" / "iris-mail" / "gmail_token.json").write_text("{}")
+        (self.home / ".config" / "iris-mail" / "google_token_personal.json").write_text(
+            "{}"
+        )
         result = self.install("--enable-timers", STUB_VERIFY_RC="1")
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse([c for c in self.calls() if " enable" in c])
@@ -433,7 +435,9 @@ class EnableTests(InstallCase):
 
     def test_no_warning_once_the_gmail_token_exists(self) -> None:
         (self.home / ".config" / "iris-mail").mkdir(parents=True)
-        (self.home / ".config" / "iris-mail" / "gmail_token.json").write_text("{}")
+        (self.home / ".config" / "iris-mail" / "google_token_personal.json").write_text(
+            "{}"
+        )
         self.assertNotIn("Gmail token", self.install("--enable-timers").stderr)
 
     def test_the_queue_server_needs_its_token_first(self) -> None:
