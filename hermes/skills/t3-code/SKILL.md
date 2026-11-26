@@ -128,3 +128,11 @@ These hold on every machine, by voice or in chat:
 - Do not stop, archive or reconfigure threads you did not start.
 - The thread cannot have broader permissions than this connection; if a launch is refused
   for that reason, say so instead of retrying with another mode.
+
+## Work content (voice turns)
+
+In a voice turn only (the request starts with "Voice request"), a reply that reports on a
+project, thread or pull request on the `optimuslabs` environment (the T3 digest flags those
+projects `work: true`) starts with a first line holding only `=> work`. The voice relay never
+reads that line out and posts the session to the work room instead of the voice notes room.
+Other projects get no such line. In Matrix or any other chat, never write it.

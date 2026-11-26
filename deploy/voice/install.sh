@@ -241,6 +241,10 @@ Music (once; see "Music" in docs/voice-loop.md):
        hermes tools enable spotify --platform api_server   (and matrix, cli)
        hermes spotify login --client-id <id>               (id of your Spotify developer app)
 
+Work room (optional, once; see "Work room" in docs/voice-loop.md):
+       deploy/hermes/make-work-room.py              (dry run; --apply makes the encrypted room, owner invited)
+       deploy/hermes/make-work-room.py --adopt --apply   (or: use the room you made in Element)
+
 Matrix posts (once; see "Matrix sends" in docs/voice-loop.md):
        hermes plugins enable matrix-outbox
        systemctl --user restart hermes-gateway

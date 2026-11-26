@@ -307,6 +307,7 @@ twice on different days: one session to tune or train on, the other as the held-
 | music | `deploy/voice/soloist/soloist.service` | The Spotify Soloist Connect speaker "Iris" on the EMEET (see [Music](#music)). |
 | smoke test | `deploy/voice/smoke-test.sh` | Runs rendered speech through the listener with the real models and checks what reaches a temporary spool (a wake, "Iris" or a leading "Friday", is spooled once, "Friday" inside a sentence is not a wake, a short pause does not split a request, noise is dropped, a short media command is spooled alone as `heard`, background speech is dropped and does not chain the follow window, hotword boosting is on, the spotter logs a `KWS` hit for the spoken name, and a name wake survives `KWS_MODE=enforce`). Plays nothing and never touches the live spool. |
 | room | `deploy/voice/create-voice-notes-room.py` | Creates the encrypted Matrix room once. |
+| work room | `deploy/hermes/make-work-room.py` | Creates (or adopts) the encrypted Matrix room "Iris · Work" for sessions that hold work content, see [Work room](#work-room). |
 | runbook | `docs/voice-loop.md` | This document. `install.sh` copies it to `~/.hermes/docs/voice-loop.md`, Iris's runbook on the box, so edit it here and re-run the installer, never the copy. |
 
 ## Data flow
@@ -1158,6 +1159,73 @@ record it cannot rewrite stays `running` and is not announced. The check runs wh
 request starts, so a worker that dies while nobody is talking is announced at the next
 request.
 
+## Work room
+
+Anything from work may be spoken, but it never lands in the personal voice notes room. Work
+means a T3 project on the `optimuslabs` environment (the `t3-digest` job flags those projects
+`work: true` in `~/.local/share/iris/context/t3-digest.json`) and, once it is added, the Google
+`work` account that `hermes/jobs/iris-mail` reads. Such a session is posted to a separate
+private room, "Iris · Work".
+
+**The mark.** Hermes starts a reply that holds work content with a first line holding only
+`=> work`, the same header shape the fast tier uses for its routes. The rule is in
+`INSTRUCTIONS` in the relay, which every voice run reads, and repeated in the skills that
+produce work content on master (`hermes/skills/t3-code/SKILL.md`,
+`hermes/skills/iris-mail/SKILL.md`; `t3-status` on `feature/t3-digest` needs the same section
+when it merges). The line is read wherever it stands in the reply, quoted or not, with an
+optional note after a colon (`=> work: T3`). It is never spoken, posted or remembered. The
+header is for voice turns: a Matrix reply must not carry it.
+
+**The routing.** When a Hermes run ends with a marked reply, `Relay.finish_run` posts his
+words ("You:", with the recording) and her reply (without the header) to the room in
+`~/.local/share/iris/work-room` (one line, the room id; read on each post, so a room made
+while the relay runs is used from the next post). The same session is never posted to the
+voice notes room. With no work-room file, an empty one, or one that names the voice notes
+room, the session is posted nowhere, and the journal says `work post dropped: no work room`.
+Spoken output is the same either way. A session with no mark goes to the voice notes room as
+before, and so does every post that is not a Hermes reply (barge-in note, local commands,
+timers, the mic notice). An `[IGNORE]` reply posts nothing in either case.
+
+**The history.** The history handed to the fast tier leaves out the work exchanges, so the
+fast tier cannot answer a follow-up about them itself (its answers are posted to the voice
+notes room). Such a follow-up goes to Hermes, which gets the whole history and marks its reply.
+
+**Making the room.** `deploy/hermes/make-work-room.py` is a dry run by default (`--dry-run`
+says so explicitly); `--apply` creates the private, encrypted room "Iris · Work" as @iris with
+only the owner invited (the first `MATRIX_ALLOWED_USERS` entry, or `--invite`) and writes the
+id to `~/.local/share/iris/work-room`, mode 0600. It refuses to replace an existing id file
+without `--force`, and never writes the voice notes room's id. It does not ask the gateway:
+the gateway's outbox socket (see [Matrix sends](#matrix-sends)) only sends, and the Matrix
+adapter's `create_room` is not reachable from outside the gateway process and does not turn
+encryption on. So it makes the same single `createRoom` request as
+`deploy/voice/create-voice-notes-room.py`, as @iris, with the encryption event in the room's
+initial state; it reads the homeserver, user and token from the Hermes env file in its own
+process and never prints the token. Accept the invite from the owner's Matrix client. Do not
+add the room to `MATRIX_ALLOWED_ROOMS` or `MATRIX_FREE_RESPONSE_ROOMS`: Iris only posts there.
+No restart is needed.
+
+The alternative is to make "Iris · Work" in Element, invite @iris and wait for it to join,
+then run `deploy/hermes/make-work-room.py --adopt --apply`. It finds the joined room of that
+name (exactly one), checks that it is end-to-end encrypted and that nobody but @iris and the
+invited user has joined, and writes the id file. Without `--apply` it only says what it would
+write.
+
+**Background jobs.** `hermes/skills/iris-background/bg_task.py` is being changed on
+`feature/bg-results-to-matrix` to post a finished job's result to Matrix, and is not changed
+here. Once both are merged, a job that holds work content must post to the room in the
+work-room file, and to no room when the file is missing, never to the voice notes room. The
+hook to wire is either a `--work` flag on `bg_task.py start`, stored in the job record, or a
+first line `=> work` in the helper's answer that `bg_task.py` strips (`is_work_header` in the
+relay is the reference for what counts as the line); both resolve the room through the same
+file. Until then a background result goes where `bg_task.py` sends it today.
+
+**Known limits.** A reply over three sentences still says "The rest is in the voice notes
+room." (speech is unchanged), though the rest is in the work room. The yes/no prompt for a
+tool approval that Hermes asks mid-run (`Iris (approval needed): ...`) has no reply to carry
+the mark and is posted to the voice notes room; a question in the reply itself is marked like
+any reply. A reply the model forgot to mark is posted to the voice notes room: the rule is in
+the model's hands, not enforced.
+
 ## Matrix sends
 
 Everything on this box that posts to Matrix (the relay's voice notes room, `bg_task.py
@@ -1347,7 +1415,7 @@ lines up with the `SHADOW` and `WAKE` lines:
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `IRIS_DATA_DIR` | `~/.local/share/iris` | State directory: `voice-spool/`, `voice-notes/`, `ack/`, `working/`, `progress/`, `voice-notes-room`. Overriding it also means changing `SPOOL_DIR`, `SAVE_DIR`, `ACK_WAV`, `HOTWORDS_FILE`, `BPE_VOCAB` and the keywords path in `iris-listen.service` to match, or listener and relay no longer share a spool. |
+| `IRIS_DATA_DIR` | `~/.local/share/iris` | State directory: `voice-spool/`, `voice-notes/`, `ack/`, `working/`, `progress/`, `voice-notes-room`, `work-room`. Overriding it also means changing `SPOOL_DIR`, `SAVE_DIR`, `ACK_WAV`, `HOTWORDS_FILE`, `BPE_VOCAB` and the keywords path in `iris-listen.service` to match, or listener and relay no longer share a spool. |
 | `HERMES_API` | `http://127.0.0.1:8642` | Hermes API server base URL. |
 | `HERMES_ENV_FILE` | `~/.hermes/.env` | File holding `API_SERVER_KEY`. |
 | `IRIS_MATRIX_SEND` | `~/.local/bin/iris-matrix-send` | The client that posts to the room through the gateway's live session (see [Matrix sends](#matrix-sends)). |
@@ -1500,6 +1568,10 @@ names a Kokoro model directory, and says so when it skips.
   hand the relay through the spool (announcements, the mic notice, the listener's `bare` and `heard_ms` keys)
   and `python3 -I services/iris-voice-relay/tests/test_background.py` the background-job note
   (the data framing, workers that died, the long-work instruction).
+  `python3 -I services/iris-voice-relay/tests/test_work_room.py` covers the work header and
+  its routing (the work room, no work room, a personal session, the fast tier's history; the
+  real poster runs with a recording stand-in for `iris-matrix-send`), and
+  `python3 -I tests/make-work-room-test.py` the room script (a fake homeserver).
   Every test file first calls `guard_speaker()` from
   `services/iris-voice-relay/tests/speaker_guard.py`, which puts stub `pw-play`, `hermes`,
   `iris-tts`, `soloist` and `playerctl` commands first on PATH and in the relay's settings,
@@ -1744,6 +1816,7 @@ Under `~/.local/share/iris/`:
 | `wake-misses/` | `<ms>-miss.wav`: the empty captures (they transcribed to nothing) that came up to `MISS_WINDOW_S` before a wake, written only when a wake follows (`MISS_DIR`, [Missed wakes](#missed-wakes-and-the-busy-count)). At most `MISS_KEEP` files, the oldest pruned. No transcript, no index. | To study what the recognizer made of a wake that was missed, and to train on it. |
 | `wake-sessions/` | guided recording sessions from `record-wake-session.py`: `session.wav`, `clips/`, `labels.csv` | Wake-word training and a held-out test on his voice. Mode 0700; never copied into a repo or the vault. |
 | `voice-notes-room` | the room id | Read by the relay. |
+| `work-room` | the work room's id, mode 0600; absent until `make-work-room.py` writes it | Read by the relay on each work post, see [Work room](#work-room). |
 
 Privacy: speech is transcribed on the box. On the box, audio is kept in five places
 only:

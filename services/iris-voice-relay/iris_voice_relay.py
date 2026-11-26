@@ -174,6 +174,10 @@ request that came right after an acknowledged bare wake phrase (the spool json's
 true, set by iris-listen) and a request a clip was played for (the "on it" clip or a
 tool-kind progress clip). When Hermes ignores one of those she says "Sorry, I didn't catch
 that." (NOT_CAUGHT) and posts his words and that line; it is still not remembered.
+A Hermes reply that starts with the line "=> work" holds content from his work (see
+is_work_reply): the line is never spoken, posted or remembered, and the session ("You:" and
+"Iris:") goes to the "Iris · Work" room in IRIS_DATA_DIR/work-room instead of the voice notes
+room; with no such file it is posted nowhere. The fast tier is never shown work exchanges.
 
 Environment variables (all optional):
   IRIS_DATA_DIR    state directory, default ~/.local/share/iris. Changing it also needs
@@ -344,6 +348,11 @@ PENDING = SPOOL / ".pending"
 # not told to). The relay reads it, deletes it and says so (check_mic).
 MIC_SILENT = SPOOL / ".mic-silent"
 ROOM_FILE = DATA / "voice-notes-room"
+# The private "Iris · Work" room (make-work-room.py writes the id, see "Work room" in
+# docs/voice-loop.md): where a session whose reply starts with the work header (see
+# is_work_reply) is posted instead of ROOM_FILE's room. Absent, such a session is posted
+# nowhere.
+WORK_ROOM_FILE = DATA / "work-room"
 ENV_FILE = pathlib.Path(os.environ.get("HERMES_ENV_FILE", HOME / ".hermes/.env"))
 IRIS_MATRIX_SEND = os.environ.get(
     "IRIS_MATRIX_SEND", str(HOME / ".local/bin/iris-matrix-send")
@@ -430,6 +439,11 @@ INSTRUCTIONS = (
     "before a local repair; trust the repair unless the raw words make more sense. You are "
     "Iris; Friday is another name he calls you, and a reply must never start with the word "
     "Friday (your own voice could wake you). "
+    "When the reply holds anything from his work (a T3 project or thread on the optimuslabs "
+    "environment, flagged work in the T3 digest, or mail or calendar from the work Google "
+    "account), the reply's first line is only: => work. That line is never read out; it "
+    "sends the session to the work room instead of the personal voice notes room. Add no "
+    "such line to any other reply, and never to hide work content. "
     "Do routine things without asking: music and volume, timers, lookups, reading and "
     "checking (alerts, rooms, mail, calendar, logs, status), notes and drafts, opening "
     "apps, anything easy to undo. Ask first only for critical actions: deleting or "
@@ -570,6 +584,9 @@ BUSY_STATES = ("running", "queued", "stopping", "waiting_for_approval")
 NO_EVENT = object()  # parse_sse: the line carried no event
 
 
+NOTES_ROOM, WORK_ROOM = "notes", "work"  # the rooms a post can go to (Voice.post)
+
+
 def env_value(key):
     """The value of `key` in HERMES_ENV_FILE; exits when it is missing."""
     for line in ENV_FILE.read_text().splitlines():
@@ -588,6 +605,19 @@ def api_key():
 def room_id():
     """The Matrix id of the "Iris voice notes" room, read on first use."""
     return ROOM_FILE.read_text().strip()
+
+
+def work_room_id():
+    """The Matrix id of the "Iris · Work" room, or None when WORK_ROOM_FILE is missing or
+    empty, or names the voice notes room (work must never land there). Read on each call,
+    so a room made while the relay runs is used from the next post."""
+    try:
+        room = WORK_ROOM_FILE.read_text().strip()
+    except OSError:
+        return None
+    if not room or room == room_id():
+        return None
+    return room
 
 
 def device_id_file():
@@ -973,8 +1003,10 @@ class Voice:
         if clip is not None:
             self._ahead.put(item)
 
-    def post(self, text, media=None):
-        self._posts.put((text, media))
+    def post(self, text, media=None, room=NOTES_ROOM):
+        """Queue a post for `room`: NOTES_ROOM (the voice notes room, the default) or
+        WORK_ROOM (the work room; nothing is posted when there is none)."""
+        self._posts.put((text, media, room))
 
     def stop(self):
         """Cut off what is being said right now, the way a barge-in does."""
@@ -1200,16 +1232,24 @@ class Voice:
     def _post_next(self):
         """Send the next queued post (the text, then its recording). A failed message is
         logged and does not stop the rest."""
-        text, media = self._posts.get()
+        text, media, room = self._posts.get()
+        try:
+            target = work_room_id() if room == WORK_ROOM else room_id()
+        except Exception as e:  # noqa: BLE001  # the poster thread must never die
+            log(f"matrix post error: {type(e).__name__}: {e}")
+            return
+        if target is None:  # a work post with no work room: never the voice notes room
+            log("work post dropped: no work room")
+            return
         for msg in post_messages(text, media):
             try:
-                self._send_to_room(msg)
+                self._send_to_room(msg, target)
             except Exception as e:  # noqa: BLE001  # the poster thread must never die
                 log(f"matrix post error: {type(e).__name__}: {e}")
 
-    def _send_to_room(self, msg):
+    def _send_to_room(self, msg, target):
         r = subprocess.run(
-            [IRIS_MATRIX_SEND, "-q", "--to", f"matrix:{room_id()}", msg],
+            [IRIS_MATRIX_SEND, "-q", "--to", f"matrix:{target}", msg],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
@@ -1355,12 +1395,15 @@ class Utterance(NamedTuple):
         if self.pend is not None:
             self.pend.release()
 
-    def post_you(self, voice):
-        """Post his words with the recording; `voice` is the Voice that posts."""
+    def post_you(self, voice, room=NOTES_ROOM):
+        """Post his words with the recording to `room` (NOTES_ROOM or WORK_ROOM); `voice`
+        is the Voice that posts. The recording goes to the work room with them: it holds
+        the same words."""
         wav = self.wav
         voice.post(
             f"You: {self.text}" if self.text else "You: (no words)",
             media=str(wav) if wav and wav.is_file() else None,
+            room=room,
         )
 
     def discard(self, audio_only=False):
@@ -1475,6 +1518,22 @@ def squash(text):
 def is_header_line(line):
     """True when `line` is a route header line, quoted or not: it starts with =>."""
     return line.lstrip(HEADER_FRILLS).startswith("=>")
+
+
+def is_work_header(line):
+    """True when `line` is the work header, `=> work` (quoted or not, with an optional
+    colon and note after it): the reply holds content from his work."""
+    line = line.strip()
+    core = line.lstrip(HEADER_FRILLS)
+    if core != line:  # wrapped: its closing quote goes too
+        core = core.rstrip(HEADER_FRILLS)
+    return WORK_HEADER.fullmatch(core) is not None
+
+
+def is_work_reply(text):
+    """True when any line of the Hermes reply `text` is the work header. Wherever it
+    stands, like every header (without_headers): a mark that is missed is a leak."""
+    return any(is_work_header(x) for x in text.split("\n"))
 
 
 def without_headers(text):
@@ -2913,6 +2972,12 @@ ESCALATE = "ESCALATE"
 ROUTE_HEADER = re.compile(
     r"=>\s*(answer|lookup|hermes|drop)\b\s*(?::\s*(.*))?", re.IGNORECASE
 )
+# The work header: Hermes starts a reply that holds content from his work (a T3 project on
+# the optimuslabs environment, the work Google account) with the line "=> work". Like every
+# header line it is never spoken, posted or remembered; the session is posted to the work
+# room instead of the voice notes room (Relay.finish_run). It is not a route: the fast tier
+# never writes it, and parse_header does not know it.
+WORK_HEADER = re.compile(r"=>\s*work\b\s*(?::.*)?", re.IGNORECASE)
 # Every way the recogniser writes her two names. A drop is never honoured when one of them
 # is in the transcript: he said her name, so silence would be wrong.
 NAME_HEARD = re.compile(
@@ -3493,7 +3558,7 @@ class FastTier:
         """Answer `req` in a thread (caller holds the lock), with a Hermes run held beside
         it when Relay.hold_run starts one."""
         self.last_request = time.time()
-        history = self.relay.recent_history()
+        history = self.relay.recent_history(fast=True)
         req = self.relay.hold_run(req)
         self.spawn(lambda: self.answer(req, history))
 
@@ -4147,6 +4212,7 @@ class Relay:
         self.pending = Pending()  # the requests in flight, see PENDING
         self.skipped = set()  # spool files that could neither be handled nor moved
         self.history = []  # finished exchanges, oldest first: (time, his words, her reply)
+        self.work_at = set()  # the times of the history's work exchanges (add_exchange)
         self.questions = []  # open yes/no questions, oldest first, see new_question()
         self.pending_yes = (
             None  # a "yes" in its grace window: {"q": question, "due": time}
@@ -4211,27 +4277,34 @@ class Relay:
             if rid in self.runs:
                 self.runs[rid]["spoke"] = time.time()
 
-    def recent_history(self):
+    def recent_history(self, fast=False):
         """The conversation handed to a new run: OpenAI message dicts, oldest first, from
         exchanges at most HISTORY_TTL_S old, at most HISTORY_MAX messages. Each exchange
-        is one user and one assistant message, always together (caller holds the lock)."""
+        is one user and one assistant message, always together (caller holds the lock).
+        With `fast` (the fast tier's) the work exchanges are left out: it could answer a
+        follow-up from them itself, and its answer is posted to the voice notes room. A
+        request that needs them goes to Hermes, which keeps them and marks its reply."""
         cutoff = time.time() - HISTORY_TTL_S
         messages = []
         for at, said, reply in self.history:
-            if at >= cutoff:
+            if at >= cutoff and not (fast and at in self.work_at):
                 messages.append({"role": "user", "content": said})
                 messages.append({"role": "assistant", "content": reply})
         return messages[-HISTORY_MAX:]
 
-    def add_exchange(self, said, reply, seen=False):
+    def add_exchange(self, said, reply, seen=False, work=False):
         """Remember one finished exchange (caller holds the lock); `seen` when the desk
-        session took part in it, else its next turn is told of it (missed_note). The history only grows
+        session took part in it, else its next turn is told of it (missed_note); `work`
+        when its reply held work content (is_work_reply). The history only grows
         at its end, so the conversation Hermes gets is the same prefix run after run (its
         prompt cache matches it); past HISTORY_MAX messages it is cut back to the newest
         HISTORY_KEEP in one go, pairs kept together."""
         self.history.append((time.time(), said, reply))
         if 2 * len(self.history) > HISTORY_MAX:
             del self.history[: -(HISTORY_KEEP // 2)]
+        if work:
+            self.work_at.add(self.history[-1][0])
+        self.work_at.intersection_update(at for at, _, _ in self.history)
         if not seen:
             self.unseen.append(self.history[-1])
             del self.unseen[:-HISTORY_MAX]
@@ -4703,13 +4776,15 @@ class Relay:
         she had already spoken for the run (`spoke`: a clip was played, see ignored). A
         reply too late to be spoken (see ReplyStream.late) is posted and puts no
         question: nobody would hear it."""
+        work = is_work_reply(reply)
+        shown = without_headers(reply) if work else reply
         with self.lock:
             run = self.runs.get(rid, {})
             tags = latency_tags(run["req"]) if run.get("req") else None
             pend = run["req"].pend if run.get("req") else None
             stream = stream or ReplyStream(self, rid, seq, run.get("t0"), tags, pend)
             run, question = self.record_reply(
-                rid, session, reply, test, ask=not stream.late()
+                rid, session, shown, test, ask=not stream.late(), work=work
             )
             self.roll_if_ignored(run, reply, test)
         if test:  # test runs are silent: never spoken, never posted
@@ -4719,9 +4794,12 @@ class Relay:
         if is_ignore(reply):  # background audio, not meant for her
             self.ignored(req, seq, stream, spoke)
             return
+        room = (
+            WORK_ROOM if work else NOTES_ROOM
+        )  # work never goes to the voice notes room
         if req:
-            req.post_you(self.voice)
-        self.voice.post(f"Iris: {reply}")
+            req.post_you(self.voice, room)
+        self.voice.post(f"Iris: {shown}", room=room)
         # another question open: hers waits for its turn (announce_head), without its tail
         stream.finish(reply, question)
 
@@ -4786,28 +4864,29 @@ class Relay:
         if stream.pend is not None:
             stream.pend.release()
 
-    def record_reply(self, rid, session, reply, test, ask=True):
+    def record_reply(self, rid, session, reply, test, ask=True, work=False):
         """Caller holds the lock. Frees the run's slot and, for a real reply, adds the
-        exchange to the history and queues the question the reply may end with (unless
-        `ask` is False). Returns the run's entry and that question (or None)."""
+        exchange to the history (as a work exchange when `work`) and queues the question
+        the reply may end with (unless `ask` is False). Returns the run's entry and that
+        question (or None)."""
         run = self.runs.pop(rid, {})
         question = None
         if not test and not is_ignore(reply):
             if run.get("text") is not None:
-                self.remember(run, reply)
+                self.remember(run, reply, work)
             if ask and reply.rstrip().lower().endswith("yes or no?"):
                 question = new_question("confirm", rid, session, reply)
                 self.add_question(question)
         self.drain_waiting()
         return run, question
 
-    def remember(self, run, reply):
+    def remember(self, run, reply, work=False):
         """A run's exchange goes into the history (caller holds the lock). One in the desk
         session also keeps that session warm and counts toward its size; any other is told
         to it later (missed_note)."""
         desk = self.desk["id"] if self.desk else ""
         seen = bool(desk) and run.get("session") == desk
-        self.add_exchange(run["text"], reply, seen=seen)
+        self.add_exchange(run["text"], reply, seen=seen, work=work)
         if seen:
             self.desk.update(at=time.time(), chars=self.desk["chars"] + len(reply))
 
