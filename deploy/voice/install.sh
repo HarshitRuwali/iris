@@ -5,7 +5,7 @@
 # and BPE vocabulary files, the Soloist helpers, the systemd user units, the Hermes skills
 # (iris-background, t3-code) and Iris's runbook (docs/voice-loop.md) into place and reloads
 # systemd. It never starts or restarts a service unless --restart is given, and never enables
-# one. See docs/voice-loop.md for the full setup.
+# one (the Iris memory timers included). See docs/voice-loop.md for the full setup.
 set -euo pipefail
 
 usage() {
@@ -24,6 +24,9 @@ Installs, for the current user:
   ~/.local/bin/iris_weather.py         (services/iris-voice-relay/iris_weather.py, the weather for the relay and the brief)
   ~/.local/bin/iris-morning            (services/iris-voice-relay/iris_morning.py, the weekday morning brief)
   ~/.local/bin/iris-latency            (services/iris-voice-relay/iris_latency.py, the P50 and P95 report of the relay's latency lines)
+  ~/.local/bin/iris-memory             (services/iris-memory/iris_memory_cli.py, Iris's own memory: CLI, writer, MCP server)
+  ~/.local/bin/iris_memory/            (services/iris-memory/iris_memory/, the package the command and the router import)
+  ~/.local/share/iris/memory/           (0700, the store memory.db is created in it on first use)
   ~/.local/share/iris/keywords-iris.txt  (the data dir, voice-samples/ and wake-misses/ are created 0700)
   ~/.local/share/iris/hotwords-iris.txt  (hotword for Parakeet, services/iris-listen/data/hotwords-iris.txt)
   ~/.local/share/iris/parakeet-tdt-0.6b-v3.bpe.vocab  (BPE vocabulary the hotwords are encoded with)
@@ -33,6 +36,8 @@ Installs, for the current user:
   ~/.config/systemd/user/iris-morning.service, iris-morning.timer  (installed, never enabled here)
   ~/.local/bin/soloist-set-key         (deploy/voice/soloist/soloist-set-key.sh)
   ~/.local/bin/soloist-update          (deploy/voice/soloist/soloist-update.sh)
+  ~/.config/systemd/user/iris-memory.service, iris-memory.timer,
+  iris-memory-summarise.service, iris-memory-summarise.timer  (installed, never enabled here)
   ~/.config/systemd/user/soloist.service, soloist-update.service, soloist-update.timer
                                        (installed, never enabled here)
   ~/.hermes/docs/voice-loop.md         (docs/voice-loop.md, Iris's runbook)
@@ -150,6 +155,18 @@ run install -m 0644 deploy/voice/iris-listen.service "$unit_dir/iris-listen.serv
 run install -m 0644 deploy/voice/iris-voice-relay.service "$unit_dir/iris-voice-relay.service"
 run install -m 0644 deploy/voice/iris-morning.service "$unit_dir/iris-morning.service"
 run install -m 0644 deploy/voice/iris-morning.timer "$unit_dir/iris-morning.timer"
+# Iris's own memory: the command, its package and the writer and summary units. The store is
+# private to this user. The timers are installed, never enabled here (see the next steps).
+run install -d "$bin_dir/iris_memory"
+run install -d -m 0700 "$data_dir/memory"
+run install -m 0755 services/iris-memory/iris_memory_cli.py "$bin_dir/iris-memory"
+for f in services/iris-memory/iris_memory/*.py services/iris-memory/iris_memory/seed.json; do
+  run install -m 0644 "$f" "$bin_dir/iris_memory/$(basename "$f")"
+done
+run install -m 0644 deploy/voice/iris-memory.service "$unit_dir/iris-memory.service"
+run install -m 0644 deploy/voice/iris-memory.timer "$unit_dir/iris-memory.timer"
+run install -m 0644 deploy/voice/iris-memory-summarise.service "$unit_dir/iris-memory-summarise.service"
+run install -m 0644 deploy/voice/iris-memory-summarise.timer "$unit_dir/iris-memory-summarise.timer"
 # Music: the Spotify Soloist speaker, its key helper and daily updater (the restart waits while a track plays). Installed, never
 # enabled here; the speaker needs its API key and a one-time pairing first.
 run install -m 0755 deploy/voice/soloist/soloist-set-key.sh "$bin_dir/soloist-set-key"
@@ -240,6 +257,12 @@ Morning brief (weekdays at 09:00; see "Morning brief" in docs/voice-loop.md):
        (put your place in it; the relay reads the same file for its weather report)
        systemctl --user enable --now iris-morning.timer
        iris-morning --dry-run       (prints today's brief)
+
+Iris memory (once; see "Iris memory" in docs/voice-loop.md and services/iris-memory/README.md):
+       iris-memory seed             (the owner-stated facts, a dry run; add --apply to write them)
+       iris-memory import-hermes    (Hermes's notes, a dry run; read it before adding --apply)
+       iris-memory distill --dry-run   (what the writer would save from recent exchanges)
+       systemctl --user enable --now iris-memory.timer iris-memory-summarise.timer
 
 Upgrading later: run this script again with --restart. It restarts the three services
 once; never restart iris-listen twice in a row.

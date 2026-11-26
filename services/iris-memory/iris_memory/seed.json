@@ -1,0 +1,58 @@
+[
+  {
+    "type": "device",
+    "name": "floor-lamp-default-look",
+    "description": "The floor lamp's default look is \"warm\": R255 G126 B30, brightness 100",
+    "body": "The floor lamp's default look is \"warm\": red 255, green 126, blue 30, brightness 100.",
+    "source": "seed:owner-stated"
+  },
+  {
+    "type": "preference",
+    "name": "work-content-stays-off-personal-matrix",
+    "description": "Work content never goes to the personal Matrix room",
+    "body": "Work content (optimuslabs, the Google work account) never goes to the personal Matrix room.",
+    "source": "seed:owner-stated"
+  },
+  {
+    "type": "preference",
+    "name": "installs-need-his-yes-in-matrix",
+    "description": "Installing anything needs the owner's yes in Matrix first",
+    "body": "Installing anything needs the owner's yes in Matrix first.",
+    "source": "seed:owner-stated"
+  },
+  {
+    "type": "preference",
+    "name": "background-results-go-to-matrix",
+    "description": "Finished background work goes to Matrix, never spoken out of the blue",
+    "body": "Finished background work goes to Matrix. It is never spoken out of the blue.",
+    "source": "seed:owner-stated"
+  },
+  {
+    "type": "preference",
+    "name": "destructive-actions-need-voice-and-spoken-yes",
+    "description": "Destructive actions need the owner's own voice and a spoken yes",
+    "body": "Destructive actions need the owner's own voice and a spoken yes.",
+    "source": "seed:owner-stated"
+  },
+  {
+    "type": "preference",
+    "name": "short-spoken-replies-details-on-matrix",
+    "description": "Spoken replies are short; the details go to Matrix",
+    "body": "Replies are short when spoken. The details go to Matrix.",
+    "source": "seed:owner-stated"
+  },
+  {
+    "type": "user",
+    "name": "lives-alone",
+    "description": "The owner lives alone",
+    "body": "The owner lives alone.",
+    "source": "seed:owner-stated"
+  },
+  {
+    "type": "preference",
+    "name": "others-may-use-music-time-lights-only",
+    "description": "Other people may use music, time and lights only",
+    "body": "Other people may use music, the time and the lights only.",
+    "source": "seed:owner-stated"
+  }
+]
