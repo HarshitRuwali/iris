@@ -262,7 +262,9 @@ def test_stop():
 
 
 def test_approval_through_relay_code():
-    rig = real_rig()
+    """The relay's side of an approval, against the server in its test-only "ask" mode (the
+    service itself refuses elevation, see test_real_gate_refuses_elevation)."""
+    rig = real_rig(elevation="ask")
 
     async def script(client, prompt):
         yield fake.AssistantMessage(
@@ -294,7 +296,7 @@ def test_approval_through_relay_code():
         "the relay's yes (choice once) lets the command run",
     )
     rig.close()
-    rig = real_rig()
+    rig = real_rig(elevation="ask")
     fake.STATE.script = script
     rid, _, _ = relay.Relay().post_run(body_for("check ssh"))
     rig.wait_status(rid, {"waiting_for_approval"})
@@ -322,6 +324,27 @@ def test_real_gate_blocks_and_work_mark():
         check(
             reply == "done" and fake.STATE.executed == [],
             f"a command on the deny list never runs and never asks: {command}",
+        )
+    rig.close()
+
+
+def test_real_gate_refuses_elevation():
+    """As the service runs (NoNewPrivileges), any elevating command is refused without
+    asking, whatever the plugin would have asked."""
+    rig = real_rig()
+    for command in ("sudo systemctl status ssh", "su -c id", "doas ls", "pkexec ls"):
+
+        async def script(client, prompt, command=command):
+            executed, _ = await client.call_tool("Bash", {"command": command})
+            yield client.result("RAN" if executed else "refused")
+
+        fake.STATE.script = script
+        rid, _, _ = relay.Relay().post_run(body_for("elevate"))
+        reply = follow(rid).wait_for_reply()
+        status = rig.call("GET", f"/v1/runs/{rid}")[1]["status"]
+        check(
+            reply == "refused" and fake.STATE.executed == [] and status == "completed",
+            f"elevation is refused, never asked about: {command}",
         )
     rig.close()
 
@@ -382,6 +405,13 @@ def test_one_setting_switch():
         "IRIS_AGENT=claude is the whole switch: URL and key file",
     )
     check(other.API == hermes.API, "an unknown IRIS_AGENT is Hermes")
+    check(
+        "IRIS_AGENT='nonsense'" in other.agent_warning()
+        and "hermes" in other.agent_warning()
+        and claude.agent_warning() == ""
+        and hermes.agent_warning() == "",
+        "only an unknown IRIS_AGENT is warned about (main() logs it once at start)",
+    )
     check(
         overridden.API == "http://127.0.0.1:1"
         and overridden.ENV_FILE.name == "claude-runs.env",

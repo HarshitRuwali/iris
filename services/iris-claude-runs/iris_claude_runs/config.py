@@ -124,7 +124,9 @@ class Settings:
     approval_timeout_s: int = 300
     run_ttl_s: int = 3600
     memory_bin: str = ""
-    env_scrub: str = "auto"
+    env_scrub: str = "1"
+    work_mark_required: bool = True
+    mcp_allow: tuple[str, ...] = field(default_factory=tuple)
     memory_agent: str = "iris-claude"
 
     @classmethod
@@ -152,7 +154,16 @@ class Settings:
             approval_timeout_s=_number("IRIS_CLAUDE_APPROVAL_TIMEOUT_S", 300, 5, 3600),
             run_ttl_s=_number("IRIS_CLAUDE_RUN_TTL_S", 3600, 60, 86400),
             memory_bin=os.environ.get("IRIS_MEMORY_BIN", "").strip(),
-            env_scrub=_choice("IRIS_CLAUDE_ENV_SCRUB", "auto", ("auto", "0", "1")),
+            env_scrub=_choice("IRIS_CLAUDE_ENV_SCRUB", "1", ("0", "1")),
+            work_mark_required=_choice(
+                "IRIS_CLAUDE_WORK_MARK_REQUIRED", "1", ("0", "1")
+            )
+            == "1",
+            mcp_allow=tuple(
+                g.strip()
+                for g in os.environ.get("IRIS_CLAUDE_MCP_ALLOW", "").split(",")
+                if g.strip()
+            ),
             memory_agent=os.environ.get(
                 "IRIS_CLAUDE_MEMORY_AGENT", "iris-claude"
             ).strip(),

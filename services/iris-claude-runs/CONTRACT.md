@@ -23,7 +23,7 @@ Made by `Relay.post_run` (and `HeldRun.launch`, which calls it), timeout 30 s. T
 
 | Field | Sent when | Meaning for the relay | In iris-claude-runs |
 |---|---|---|---|
-| `input` | always | The words to answer (his transcript, or the fast tier's repaired text). Required. | The `<request>` of the prompt. A list of messages is accepted as in Hermes (the last one's `content`). |
+| `input` | always | The words to answer (the speaker's transcript, or the fast tier's repaired text). Required. | The `<request>` of the prompt. A list of messages is accepted as in Hermes (the last one's `content`). |
 | `instructions` | always | The voice rules, the time, the music device, notes on parallel runs and background jobs. Different on most requests. | Sent in an `<instructions>` block of the prompt, not as the system prompt, so the system prompt (the persona) stays identical and a warm client can serve any request. |
 | `session_id` | always | `iris-voice-<ms>` for a fresh request, `iris-voice-test-<ms>` for a test run, the warm desk session's id in warm mode, or the id of the run that asked a question (the yes/no answer goes back into it). | Maps to a Claude session (`resume`). A known id continues its conversation; a new id starts one. Two runs of one id never overlap: the later waits `queued`. |
 | `conversation_history` | a fresh request in its own session | Up to 24 recent messages (`{"role", "content"}`), because a fresh session has no memory. | Rendered into a `<conversation_history>` block of the prompt. |
@@ -56,7 +56,7 @@ Every event is `{"event", "run_id", "timestamp", ...fields, "seq"}`. What the re
 | `message.delta` | `delta` (or `text`) | Speaks the reply sentence by sentence as it arrives. | A `text_delta` of a main-agent stream event (`include_partial_messages`); a text block that was not streamed is sent whole. |
 | `tool.started` | `tool` (or `tool_name`), `preview` | Ends the current sentence; may play a progress clip by the tool's kind. | A `tool_use` block of an assistant message. `tool` is the Hermes name when there is one (`Bash` is `terminal`, `WebSearch` is `web_search`, `WebFetch` is `web_extract`, `Read` is `read_file`, `Write` is `write_file`, `Edit` is `patch`, `Glob` and `Grep` are `search_files`, `Skill` is `skill_view`, `Agent` is `delegate_task`); an MCP tool keeps `mcp__<server>__<tool>`. `preview` is the command, path, query or url on one line, at most 200 characters. Also `tool_call_id`. |
 | `tool.completed` | `tool` (or `tool_name`) | Cancels the clip still waiting for that tool. | A `tool_result` block. Also `duration` (seconds), `error`, `tool_call_id`. |
-| `approval.request` | `description` or `command` | Asks him a yes/no question and posts it to the room. | See Approvals below. |
+| `approval.request` | `description` or `command` | Asks a yes/no question and posts it to the room. | See Approvals below. |
 | `run.completed`, `run.failed`, `run.cancelled`, `run.interrupted` | none (the event only ends the wait) | Reads the status next. | The terminal event. `run.interrupted` is not produced (a restart loses the run: see Limits). |
 | `reasoning.available`, `reasoning.delta` | none | Counted as quiet events. | Not produced. |
 | any other | none | Logged by name. | `approval.responded` (`choice`, `request_id`, `resolved`) after an approval. |
@@ -100,8 +100,8 @@ queued is cancelled at once. It ends `cancelled`.
 
 ### `POST /v1/runs/<id>/approval`
 
-Sent by `Relay.answer_approval` with `{"choice": "once"}` (his yes) or `{"choice": "deny"}`
-(his no, or a question that lapsed after 120 s). The relay never sends `request_id`.
+Sent by `Relay.answer_approval` with `{"choice": "once"}` (a yes) or `{"choice": "deny"}`
+(a no, or a question that lapsed after 120 s). The relay never sends `request_id`.
 Reply `200 {"object": "hermes.run.approval_response", "run_id", "choice", "resolved": 1}`.
 `once`, `approve`, `approved`, `allow` and `yes` mean once; `deny`, `denied`, `no` and
 `reject` mean deny. `session` and `always` are refused (`400 invalid_approval_choice`): a
@@ -110,8 +110,12 @@ not waiting. A `request_id`, when sent, must match the pending request.
 
 ## Approvals
 
-Only a command that elevates (sudo, pkexec, doas, su) that no deny rule refuses waits for
-him. The run emits `approval.request`, with the fields Hermes's event has: `command` and
+iris-claude-runs never asks: its unit sets `NoNewPrivileges=yes`, so `sudo` cannot work, and
+a command that elevates (sudo, pkexec, doas, su) is refused outright (the model is told it
+needs approval in Matrix) whether or not a deny rule matches. The endpoint and event below
+are served for the relay's sake and are reached only by the server's test-only `ask` mode
+(`Policy(elevation="ask")`), where a command that no deny rule refuses waits for an answer.
+The run emits `approval.request`, with the fields Hermes's event has: `command` and
 `description` (the gate's text: "Iris wants to run this with sudo: ..."), `pattern_key` and
 `pattern_keys` (a hash of the exact command), `allow_permanent` and `allow_session` (both
 `false`), `choices` (`["once", "deny"]`) and `request_id`; its status becomes

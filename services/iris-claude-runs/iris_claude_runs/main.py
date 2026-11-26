@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import pathlib
 import shutil
 import signal
 import sys
@@ -28,30 +29,63 @@ WORK_MARK = "work-mark"
 
 
 def build_policy(settings: config.Settings) -> policy.Policy:
-    """The policy: the sudo-approval-gate plugin (required) and Hermes's deny globs."""
+    """The policy: the sudo-approval-gate plugin (required, it recognises elevating
+    commands, which are always refused here) and Hermes's deny globs."""
     plugins = settings.hermes_home / "plugins"
     gate = policy.load_plugin(plugins / SUDO_GATE / "__init__.py", SUDO_GATE)
     if gate is None:
         raise config.ConfigError(
-            f"the {SUDO_GATE} plugin is not installed under {plugins}; without it a sudo "
-            "command would run unasked. Install the voice loop first."
+            f"the {SUDO_GATE} plugin is not installed under {plugins}; without it an "
+            "elevating command would not be recognised. Install the voice loop first."
         )
-    return policy.Policy(gate, policy.deny_globs(settings.hermes_home / "config.yaml"))
+    return policy.Policy(
+        gate,
+        policy.deny_globs(settings.hermes_home / "config.yaml"),
+        work_dir=work_dir(settings),
+        mcp_allow=settings.mcp_allow,
+    )
 
 
-def scrub_env(settings: config.Settings) -> bool:
-    """Whether Claude Code strips credentials from the environment of the commands it runs.
-    It needs bubblewrap and refuses to start without it, so "auto" turns it on only when
-    `bwrap` is on PATH; "1" insists (and fails at start without bubblewrap)."""
-    if settings.env_scrub == "auto":
-        return shutil.which("bwrap") is not None
-    return settings.env_scrub == "1"
+def work_dir(settings: config.Settings) -> pathlib.Path:
+    """The directory a run starts in and the only place it may write."""
+    return settings.data_dir / "work"
 
 
-def build_launch(settings: config.Settings, api_key: str) -> dict[str, Any]:
+def build_work_mark(settings: config.Settings) -> Any:
+    """The work-mark plugin, or None when it cannot be loaded and
+    IRIS_CLAUDE_WORK_MARK_REQUIRED=0. By default it is required: without it a work call
+    would go unmarked and its reply could be spoken where a work reply must not be, so the
+    server refuses to start."""
+    path = settings.hermes_home / "plugins" / WORK_MARK / "__init__.py"
+    plugin = policy.load_plugin(path, WORK_MARK)
+    if plugin is None and settings.work_mark_required:
+        raise config.ConfigError(
+            f"the {WORK_MARK} plugin cannot be loaded from {path}; without it work calls "
+            "are not marked. Install the voice loop, or set IRIS_CLAUDE_WORK_MARK_REQUIRED=0 "
+            "to run without work marking."
+        )
+    return plugin
+
+
+def check_scrub(settings: config.Settings) -> bool:
+    """Whether Claude Code strips credentials from the environment of the commands it runs
+    (IRIS_CLAUDE_ENV_SCRUB, on by default). It needs bubblewrap, so when it is on and `bwrap`
+    is not on PATH the server refuses to start instead of running without the scrub."""
+    scrub = settings.env_scrub == "1"
+    if scrub and shutil.which("bwrap") is None:
+        raise config.ConfigError(
+            "IRIS_CLAUDE_ENV_SCRUB=1 needs bubblewrap (bwrap) on PATH; install it, or set "
+            "IRIS_CLAUDE_ENV_SCRUB=0 to run commands with the full environment."
+        )
+    return scrub
+
+
+def build_launch(
+    settings: config.Settings, api_key: str, scrub: bool = True
+) -> dict[str, Any]:
     """What every SDK client is started with. The API key goes to the Claude Code
     subprocess only, and CLAUDE_CONFIG_DIR keeps it away from any personal login."""
-    workdir = settings.data_dir / "work"
+    workdir = work_dir(settings)
     workdir.mkdir(mode=0o700, parents=True, exist_ok=True)
     found = tools.link_skills(settings, workdir)
     claude_home = settings.data_dir / "claude"
@@ -64,7 +98,7 @@ def build_launch(settings: config.Settings, api_key: str) -> dict[str, Any]:
         "env": {
             "ANTHROPIC_API_KEY": api_key,
             "CLAUDE_CONFIG_DIR": str(claude_home),
-            "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1" if scrub_env(settings) else "0",
+            "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1" if scrub else "0",
             "DISABLE_AUTOUPDATER": "1",
         },
     }
@@ -79,7 +113,7 @@ def summary(settings: config.Settings, launch: dict[str, Any], work_mark: Any) -
             f"model           {settings.model} (effort {settings.effort})",
             f"mcp servers     {', '.join(sorted(launch['mcp_servers'])) or 'none'}",
             f"skills          {', '.join(launch['skills']) or 'none'}",
-            f"work marking    {'on' if work_mark is not None else 'off (work-mark plugin not installed)'}",
+            f"work marking    {'on' if work_mark is not None else 'off (not required by setting)'}",
             f"warm clients    {settings.warm_clients}",
             f"env scrub       {launch['env']['CLAUDE_CODE_SUBPROCESS_ENV_SCRUB'] == '1'}",
         ]
@@ -115,13 +149,12 @@ def run(argv: list[str]) -> int:
         token = config.read_token(settings.token_file)
         api_key = config.read_api_key(settings.key_file)
         pol = build_policy(settings)
+        work_mark = build_work_mark(settings)
+        scrub = check_scrub(settings)
     except config.ConfigError as exc:
         print(f"iris-claude-runs: {exc}", file=sys.stderr)
         return EXIT_CONFIG
-    launch = build_launch(settings, api_key)
-    work_mark = policy.load_plugin(
-        settings.hermes_home / "plugins" / WORK_MARK / "__init__.py", WORK_MARK
-    )
+    launch = build_launch(settings, api_key, scrub)
     if args.check:
         print(summary(settings, launch, work_mark))
         return 0

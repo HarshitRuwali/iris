@@ -10,7 +10,8 @@ After=network-online.target
 # IRIS_CLAUDE_RUNS_PORT, IRIS_CLAUDE_RUNS_TOKEN_FILE, IRIS_CLAUDE_KEY_FILE, IRIS_CLAUDE_RUNS_DIR,
 # IRIS_SOUL_FILE, HERMES_HOME, IRIS_CLAUDE_T3_TOKEN_FILE, IRIS_CLAUDE_MODEL, IRIS_CLAUDE_EFFORT,
 # IRIS_CLAUDE_SKILLS, IRIS_CLAUDE_MAX_RUNS, IRIS_CLAUDE_WARM, IRIS_CLAUDE_APPROVAL_TIMEOUT_S,
-# IRIS_CLAUDE_RUN_TTL_S, IRIS_CLAUDE_ENV_SCRUB, IRIS_CLAUDE_MEMORY_AGENT and IRIS_MEMORY_BIN. The Anthropic API key is read from its file
+# IRIS_CLAUDE_RUN_TTL_S, IRIS_CLAUDE_ENV_SCRUB, IRIS_CLAUDE_WORK_MARK_REQUIRED, IRIS_CLAUDE_MCP_ALLOW,
+# IRIS_CLAUDE_MEMORY_AGENT and IRIS_MEMORY_BIN. The Anthropic API key is read from its file
 # (~/.config/iris/anthropic.key, mode 0600), never from this unit.
 ExecStart=%h/.local/bin/iris-claude-runs
 Restart=on-failure
@@ -18,6 +19,7 @@ RestartSec=10
 # The voice loop shares this CPU: keep the agent below it.
 CPUWeight=50
 IOWeight=50
+# NoNewPrivileges makes sudo unusable here, so elevating commands are always refused by the policy.
 NoNewPrivileges=yes
 
 [Install]

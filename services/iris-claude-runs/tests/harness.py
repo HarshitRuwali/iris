@@ -74,7 +74,10 @@ class StubWorkMark:
 class Rig:
     """One running server with its engine, runs, sessions and temporary directory."""
 
-    def __init__(self, sudo_gate=None, work_mark=None, globs=(), **overrides) -> None:
+    def __init__(
+        self, sudo_gate=None, work_mark=None, globs=(), elevation="refuse", **overrides
+    ) -> None:
+        """`elevation="ask"` turns on the approval flow (the service itself never does)."""
         fake_sdk.reset()
         self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="iris-claude-runs-test-"))
         base = {
@@ -86,7 +89,13 @@ class Rig:
         self.settings = config.Settings(**{**base, **overrides})
         self.runs = store.RunStore(self.settings.run_ttl_s)
         self.sessions = store.SessionMap(self.tmp / "sessions.json")
-        self.policy = policy.Policy(sudo_gate or stub_sudo_gate(), list(globs))
+        self.policy = policy.Policy(
+            sudo_gate or stub_sudo_gate(),
+            list(globs),
+            home=self.tmp / "home",
+            work_dir=self.tmp,
+            elevation=elevation,
+        )
         self.work_mark = work_mark
         launch = {
             "system_prompt": "test persona",

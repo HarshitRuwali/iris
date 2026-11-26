@@ -155,7 +155,7 @@ class Slot:
         self, name: str, tool_input: dict[str, Any]
     ) -> tuple[str, str] | None:
         """("allow"|"deny", reason) when the policy has an opinion, None to leave the call
-        to the normal flow. An approval decision waits for his answer here."""
+        to the normal flow. An approval decision waits for the answer here."""
         decision = self.engine.policy.decide(name, tool_input)
         if decision.kind == "deny":
             return "deny", decision.message
@@ -163,8 +163,8 @@ class Slot:
             return None
         choice = await self.engine.ask_approval(self.run, decision)
         if choice == "once":
-            return "allow", "approved by him for this one command"
-        return "deny", "He did not approve it. Do not retry or rephrase it."
+            return "allow", "approved for this one command"
+        return "deny", "It was not approved. Do not retry or rephrase it."
 
 
 class Engine:

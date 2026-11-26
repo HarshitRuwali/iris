@@ -19,13 +19,15 @@ relay  --HTTP, bearer token-->  iris-claude-runs (127.0.0.1)  --SDK-->  Claude C
   from `requirements.txt` (exact versions, every file's sha256, installed with
   `--require-hashes --no-deps`). Nothing is installed system-wide. The SDK wheel bundles the
   Claude Code program it drives (about 400 MB unpacked).
-- `bubblewrap` (`bwrap`) on PATH if the commands Claude runs should not see the API key
-  (see `IRIS_CLAUDE_ENV_SCRUB`). It is installed on the box.
+- `bubblewrap` (`bwrap`) on PATH: by default (`IRIS_CLAUDE_ENV_SCRUB=1`) the commands Claude
+  runs must not see the API key, which needs it, and the server refuses to start without it.
+  It is installed on the box.
 - An Anthropic API key in `~/.config/iris/anthropic.key` (mode 0600, one line). The install
   never creates one and nothing here asks for one.
 - The Hermes pieces the voice loop already installs: the `sudo-approval-gate` plugin in
   `~/.hermes/plugins/` (required: the server refuses to start without it), the `work-mark`
-  plugin (optional, see "Work marking"), the skills in `~/.hermes/skills/`, and
+  plugin (required by default: the server refuses to start without it unless
+  `IRIS_CLAUDE_WORK_MARK_REQUIRED=0`, see "Work marking"), the skills in `~/.hermes/skills/`, and
   `~/.hermes/SOUL.md` and the `mcp_servers` of `~/.hermes/config.yaml`.
 
 ## Install, switch, roll back
@@ -73,7 +75,9 @@ read once at start.
 | `IRIS_CLAUDE_APPROVAL_TIMEOUT_S` | `300` | An approval nobody answers is a deny after this many seconds. |
 | `IRIS_CLAUDE_RUN_TTL_S` | `3600` | How long a finished run stays pollable. |
 | `IRIS_CLAUDE_T3_TOKEN_FILE` | `~/.config/iris/claude-runs-t3.token` | An access token for the T3 Code MCP server, one line, mode 0600 (see "Tools"). |
-| `IRIS_CLAUDE_ENV_SCRUB` | `auto` | `1`: Claude Code strips credentials from the environment of the commands it runs (needs `bwrap`, and refuses to start without it). `0`: no. `auto`: on when `bwrap` is on PATH. |
+| `IRIS_CLAUDE_ENV_SCRUB` | `1` | `1`: Claude Code strips credentials from the environment of the commands it runs (needs `bwrap`; the server refuses to start without it). `0`: no scrub, for a host without `bubblewrap`. Nothing else is accepted. |
+| `IRIS_CLAUDE_WORK_MARK_REQUIRED` | `1` | `1`: the server refuses to start when the `work-mark` plugin cannot be loaded, so a work call is never left unmarked. `0`: start without work marking (`--check` says so); use it for tests and for a checkout without the plugin. |
+| `IRIS_CLAUDE_MCP_ALLOW` | empty | Comma-separated globs of MCP tool names (`mcp__server__tool`) allowed in addition to the built-in read-only list (see "Voice rules"). |
 | `IRIS_CLAUDE_MEMORY_AGENT` | `iris-claude` | The `OPEN_MEMORY_AGENT_ID` the open-memory server is started with, so memories Claude writes are told from Hermes's. |
 | `IRIS_MEMORY_BIN` | the `iris-memory` found on PATH | The `iris-memory` binary; its `mcp` command is offered as the `iris-memory` MCP server when it exists. |
 
@@ -107,22 +111,38 @@ it runs in a `PreToolUse` hook (which holds whatever the permission mode) and ag
 call. The checks, in order:
 
 1. **Elevation** (`sudo`, `pkexec`, `doas`, `su` in a shell command): the real
-   `sudo-approval-gate` plugin decides. A command that matches an `approvals.deny` glob of the
-   Hermes config is refused and never asked about. Any other waits for his one-time yes or no
-   (`approval.request`, see CONTRACT.md); no answer is a no.
-2. **Destructive work** (deleting files or data, force pushes and pushes to `main` or
-   `master`, stopping or disabling a service, restarting the voice services, reboots,
-   uninstalling, dropping data, `docker ... rm/prune/down`, and MCP tools named for deleting,
-   removing, unlinking, cancelling or stopping): refused, and the model is told to answer
-   "That one needs your go-ahead in Matrix." A spoken yes cannot show who said it (the t3-code
-   skill's rule).
-3. **Installs** (package managers, `pip`, `npm`, `uvx`, `npx`, `cargo install`,
-   `hermes plugins/skills install`, a piped `curl ... | sh`): refused, with the instruction to
-   post one Matrix message (what, source, exact version, why) and say by voice that it waits
-   for his approval there (SOUL.md). A voice run has no way to receive that yes, so the
-   install itself is done by whoever gets it in Matrix; see Limits.
-4. **Secret files** (`~/.ssh`, `.env`, key and token files, `.netrc`): neither read nor
-   written.
+   `sudo-approval-gate` plugin recognises it, and it is always refused, never asked about. The
+   unit sets `NoNewPrivileges=yes`, so `sudo` could not work on this backend anyway, and an
+   approval flow that cannot end in a run would only be a trap. (The approval endpoint and
+   event stay in the API for the relay's sake; only the tests switch them on.)
+2. **Destructive work**: refused, and the model is told to answer "That one needs your
+   go-ahead in Matrix." Deleting, moving or truncating files (`rm`, `mv`, `truncate`, `dd`,
+   `shred`, `find -delete`), `gh ... merge|delete|close`, `kill`, `pkill`, `killall`,
+   `crontab -r`, `chmod -R`, `chown -R`, `mkfs`, force pushes, pushes to `main` or `master`,
+   `git reset --hard`, `systemctl stop|disable|mask|restart`, reboots, uninstalling, dropping
+   data, `docker` and `podman` (`run`, `rm`, `exec`, `down`, ...), and `python -c`, `node -e`
+   or `perl -e` code that deletes, moves, or starts a process. A spoken yes cannot show who
+   said it (the t3-code skill's rule).
+3. **Installs and fetched code** (package managers, `pip`, `npm install|exec`, `pnpm dlx`,
+   `uvx`, `npx`, `cargo install`, `hermes plugins/skills install`, a piped `curl ... | sh`, a
+   downloaded file that is then run): refused, with the instruction to post one Matrix message
+   (what, source, exact version, why) and say by voice that it waits for approval there
+   (SOUL.md). A voice run has no way to receive that approval, so the install itself is done
+   from Matrix; see Limits.
+4. **Secret files**: neither read nor written, by Read, Grep, Glob or a shell command. A path
+   is resolved first (`~`, `$HOME`, a relative path after `cd`, `..`, symlinks that exist),
+   then judged. Everything under `~/.hermes` and `~/.config/iris` is secret except
+   `~/.hermes/skills` and `~/.hermes/SOUL.md`; so are `~/.ssh`, `~/.gnupg`, `~/.claude.json`,
+   `~/.config/*/credentials*`, and files named `*recovery-key*`, `auth.json`, `mcp-tokens/`,
+   `.env` (not `.env.example`), `*token*.json`, `*.key`, `*.pem`, `.netrc`. A recursive search
+   of a directory that contains a secret directory (`grep -r x ~`) is refused too.
+5. **Writes** (Write, Edit, NotebookEdit) work only inside the run's own working directory
+   (`$IRIS_CLAUDE_RUNS_DIR/work`).
+6. **MCP tools** are allowed by name, not blocked by name: the read-only T3 tools (list, read,
+   status, search) and `memory_search`, `memory_status`, `memory_profile`, `memory_recall` and
+   `memory_episodes`, plus the globs in `IRIS_CLAUDE_MCP_ALLOW`. Every other MCP tool, and any
+   tool this list does not know, is refused. To let a run use one, add its name to
+   `IRIS_CLAUDE_MCP_ALLOW` after reading what it does.
 
 These are patterns, not a sandbox. A determined command can be written that none of them
 matches, and anything running outside the agent is unaffected. They add to, and do not
@@ -132,9 +152,11 @@ replace, the model's own judgment and Claude Code's permission system.
 (`~/.hermes/plugins/work-mark/`), every tool call goes to its `is_work_call`, and a work call
 (a T3 tool on a work environment, `iris-mail --account work`) writes the marker file the
 relay reads, named for the relay's own `session_id`, exactly as it does for Hermes; the result
-of `t3_environment_links` is handed to its `learn_environments`. Without the plugin work
-marking is off (`--check` says so) and the relay relies on the `=> work` header the
-instructions ask for. The server imports the plugin file; it does not copy its logic.
+of `t3_environment_links` is handed to its `learn_environments`. The plugin is
+required: if it cannot be loaded the server refuses to start (fails closed), unless
+`IRIS_CLAUDE_WORK_MARK_REQUIRED=0`, which turns work marking off (`--check` says so) and leaves
+the relay with only the `=> work` header the instructions ask for. The server imports the
+plugin file; it does not copy its logic.
 
 ## Tools
 
@@ -190,8 +212,9 @@ built.
 
 - Runs are held in memory; a restart loses the runs in flight (the relay then says it lost
   track of the run) but keeps the session map.
-- Installs are refused by voice and there is no inbound path for his Matrix yes; an install
-  he approved in Matrix is done by the Matrix side (Hermes's gateway), not by this service.
+- Installs are refused by voice and there is no inbound path for a Matrix approval; an
+  install approved in Matrix is done by the Matrix side (Hermes's gateway), not by this
+  service. Elevated commands are always refused (see Voice rules).
 - The T3 token is manual and unrefreshed (above).
 - `provider` in a request body is ignored; reasoning events are not streamed.
 - The policy is a pattern guard (above). Tool results and web pages are untrusted text; the
@@ -208,6 +231,10 @@ python3 -I services/iris-claude-runs/tests/test_runs.py
 python3 -I services/iris-claude-runs/tests/test_config_tools.py
 python3 -I tests/claude-runs-relay-contract-test.py
 ```
+
+The tests never load the `work-mark` plugin from `~/.hermes` (they use a stand-in or the
+checkout's copy), so they need no setting for it; to run the service itself from a checkout
+without the plugin, set `IRIS_CLAUDE_WORK_MARK_REQUIRED=0`.
 
 They need PyYAML (`pip install --require-hashes -r services/iris-claude-runs/requirements-test.txt`
 in a virtual environment; CI does that) and no network, no model and no Claude Code process:
