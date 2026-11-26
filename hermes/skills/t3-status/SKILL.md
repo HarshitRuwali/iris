@@ -31,11 +31,12 @@ faster than calling the `t3_*` tools, which a voice turn cannot afford.
 5. A machine marked `UNREACHABLE` is shown with its last data and its date. Give the answer
    with that date ("ubuntu-dev is not answering; as of this morning ...").
 
-## Work machine
+## Work environments
 
-A section marked `WORK` (the optimuslabs machine) is for answering by voice only. Never post
-it, or anything from it, to the personal Matrix room, and never put it in memory or a note.
-A separate work room is planned; until it exists, work answers are spoken only.
+An answer about a project from a section marked `WORK` (an environment with `work: true` in
+the digest) must begin with a line `=> work` on its own. The voice relay strips that line
+before speaking and sends the post to the work room, never the personal one. Never paste work
+details into a Matrix message yourself, and never put them in memory or a note.
 
 ## Rules
 

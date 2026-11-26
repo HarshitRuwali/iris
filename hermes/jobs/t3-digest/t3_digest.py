@@ -48,6 +48,7 @@ DEFAULT_ALIASES = HOME / ".local" / "share" / "iris" / "t3-digest" / "aliases.js
 EXTRA_ALIASES = HOME / ".config" / "iris" / "t3-aliases.json"
 LIVE_HOTWORDS = HOME / ".local" / "share" / "iris" / "hotwords-iris.txt"
 DEFAULT_WORK_ENVS = ("optimuslabs",)
+MIN_TERM = 5  # shorter normalised work terms would match ordinary speech
 WINDOW_DAYS = 14
 SUMMARY_CHARS = 600
 MD_CAP = 6144
@@ -538,13 +539,22 @@ def collect_all(client, local_label, work_labels, manual, opts, previous, now):
 def alias_table(envs, generated):
     """alias phrase -> [{env, project}] over every project of every environment."""
     projects = [
-        {"env": env["label"], "project": p["title"], "names": p["names"]}
+        {
+            "env": env["label"],
+            "work": bool(env.get("work")),
+            "project": p["title"],
+            "names": p["names"],
+        }
         for env in envs
         for p in env.get("projects", [])
     ]
     aliases = {}
     for entry in projects:
-        target = {"env": entry["env"], "project": entry["project"]}
+        target = {
+            "env": entry["env"],
+            "work": entry["work"],
+            "project": entry["project"],
+        }
         for name in entry["names"]:
             targets = aliases.setdefault(name, [])
             targets.extend([] if target in targets else [target])
@@ -553,6 +563,59 @@ def alias_table(envs, generated):
         "aliases": dict(sorted(aliases.items())),
         "projects": projects,
     }
+
+
+def norm_term(text):
+    """A work term as the voice relay compares it: lower case, hyphens and underscores as
+    spaces, runs of spaces collapsed."""
+    return " ".join(re.sub(r"[-_]+", " ", strip_parens(text).lower()).split())
+
+
+def environment_phrases(env, manual):
+    """Every phrase that names an environment: its label (spaced and run together) and the
+    manual aliases filed under the label."""
+    label = env.get("label") or ""
+    phrases = [label, *spoken_forms(label), *manual.get(norm_key(label), [])]
+    return {norm_term(p) for p in phrases}
+
+
+def project_phrases(p):
+    """Every phrase that names a project: title, folder name and alias phrases."""
+    if norm_key(p.get("title")) == "noproject":  # the catch-all bucket, not a name
+        return set()
+    return {
+        norm_term(x) for x in (p.get("title"), p.get("folder"), *p.get("names", []))
+    }
+
+
+def work_terms(envs, work_labels, manual, previous_terms=None):
+    """The terms the voice relay treats as work: the label of each work environment and the
+    titles, folders and aliases of its projects. A phrase that also names a project of a
+    non-work environment is dropped, and so is any term under MIN_TERM characters.
+
+    While a work environment is not reachable the set must not shrink: the previous terms
+    are kept (the digest's last good data is used only when there are none)."""
+    live = {e["label"].lower() for e in envs if e.get("reachable")}
+    if previous_terms is not None and not set(work_labels) <= live:
+        return previous_terms
+    mine, others = set(), set()
+    for env in envs:
+        bucket = mine if env.get("work") else others
+        bucket |= environment_phrases(env, manual)
+        for p in env.get("projects", []):
+            bucket |= project_phrases(p)
+    return sorted(t for t in mine - others if len(t) >= MIN_TERM)
+
+
+def load_previous_terms(context_dir):
+    """The terms of the last work-terms.json, or None when it is missing or malformed."""
+    try:
+        data = json.loads((pathlib.Path(context_dir) / "work-terms.json").read_text())
+    except (OSError, ValueError):
+        return None
+    terms = data.get("terms") if isinstance(data, dict) else None
+    ok = isinstance(terms, list) and all(isinstance(t, str) for t in terms)
+    return terms if ok else None
 
 
 def project_hotwords(p, manual_hotwords):
@@ -716,10 +779,12 @@ def write_private(path, text):
         raise
 
 
-def write_outputs(context_dir, digest, aliases, hotwords):
+def write_outputs(context_dir, digest, aliases, hotwords, terms):
     context_dir = pathlib.Path(context_dir)
     context_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     context_dir.chmod(0o700)
+    payload = {"generated_at": digest["generated_at"], "terms": terms}
+    write_private(context_dir / "work-terms.json", json.dumps(payload, indent=1) + "\n")
     write_private(context_dir / "t3-aliases.json", json.dumps(aliases, indent=1) + "\n")
     write_private(
         context_dir / "t3-hotwords.txt",
@@ -850,14 +915,16 @@ def run(args):
         if client:
             client.close()
     digest = {"generated_at": iso(now), "window_days": args.days, "environments": envs}
+    terms = work_terms(envs, work, manual, load_previous_terms(args.context_dir))
     if not args.dry_run:
         write_outputs(
             args.context_dir,
             digest,
             alias_table(envs, iso(now)),
             hotword_candidates(envs, manual_hotwords),
+            terms,
         )
-    print(f"t3-digest: {counts(digest)}")
+    print(f"t3-digest: {counts(digest)}, {len(terms)} work terms")
     for e in envs:
         if not e.get("reachable"):
             print(

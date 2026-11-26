@@ -460,11 +460,161 @@ class Names(unittest.TestCase):
         table = t3.alias_table(envs, "now")
         self.assertEqual(
             table["aliases"]["iris"],
-            [{"env": "a", "project": "iris"}, {"env": "b", "project": "iris (moved)"}],
+            [
+                {"env": "a", "work": False, "project": "iris"},
+                {"env": "b", "work": False, "project": "iris (moved)"},
+            ],
         )
         self.assertEqual(
-            table["aliases"]["iris two"], [{"env": "b", "project": "iris (moved)"}]
+            table["aliases"]["iris two"],
+            [{"env": "b", "work": False, "project": "iris (moved)"}],
         )
+
+    def test_alias_targets_say_whether_they_are_work(self):
+        envs = [
+            {"label": "home", "work": False, "projects": [proj("scanner", "sk plan")]},
+            {"label": "job", "work": True, "projects": [proj("scanner", "sk plan")]},
+        ]
+        table = t3.alias_table(envs, "now")
+        self.assertEqual(
+            table["aliases"]["sk plan"],
+            [
+                {"env": "home", "work": False, "project": "scanner"},
+                {"env": "job", "work": True, "project": "scanner"},
+            ],
+        )
+        self.assertEqual([p["work"] for p in table["projects"]], [False, True])
+
+
+def proj(title, *names, folder=None):
+    return {
+        "title": title,
+        "folder": folder or title,
+        "names": list(names),
+        "threads": [],
+    }
+
+
+def env(label, work, projects, reachable=True):
+    return {"label": label, "work": work, "reachable": reachable, "projects": projects}
+
+
+class WorkTerms(unittest.TestCase):
+    MANUAL: ClassVar[dict] = {"optimuslabs": ["optimus labs"]}
+
+    def terms(self, envs, previous=None, work=("optimuslabs",)):
+        return t3.work_terms(envs, set(work), self.MANUAL, previous)
+
+    def test_label_titles_folders_and_work_only_aliases_are_kept(self):
+        terms = self.terms(
+            [
+                env("home", False, [proj("iris", "iris")]),
+                env(
+                    "optimuslabs",
+                    True,
+                    [
+                        proj(
+                            "optimus-secure-fdn",
+                            "optimus secure fdn",
+                            "secure foundation",
+                            folder="secure_fdn",
+                        )
+                    ],
+                ),
+            ]
+        )
+        self.assertEqual(
+            terms,
+            [
+                "optimus labs",
+                "optimus secure fdn",
+                "optimuslabs",
+                "secure fdn",
+                "secure foundation",
+            ],
+        )
+
+    def test_phrases_shared_with_a_non_work_project_are_dropped(self):
+        terms = self.terms(
+            [
+                env("home", False, [proj("hermes-agent", "hermes", "hermes agent")]),
+                env(
+                    "optimuslabs",
+                    True,
+                    [proj("billing", "hermes", "billing portal", "hermes agent")],
+                ),
+            ]
+        )
+        self.assertIn("billing portal", terms)
+        self.assertNotIn("hermes", terms)
+        self.assertNotIn("hermes agent", terms)
+
+    def test_a_non_work_environment_label_is_not_a_work_term(self):
+        terms = self.terms(
+            [
+                env("ubuntu-dev", False, []),
+                env("optimuslabs", True, [proj("ubuntu dev")]),
+            ]
+        )
+        self.assertNotIn("ubuntu dev", terms)
+
+    def test_short_terms_are_dropped_after_normalising(self):
+        terms = self.terms(
+            [
+                env(
+                    "optimuslabs",
+                    True,
+                    [proj("Q3-Plan", "bill", "ab-c", "a_b-c", "  Mixed   Case ")],
+                )
+            ]
+        )
+        self.assertIn("q3 plan", terms)
+        self.assertIn("a b c", terms)  # five characters with its spaces
+        self.assertIn("mixed case", terms)
+        self.assertNotIn("bill", terms)
+        self.assertNotIn("ab c", terms)
+
+    def test_the_catch_all_project_adds_nothing(self):
+        terms = self.terms([env("optimuslabs", True, [proj("No project")])])
+        self.assertNotIn("no project", terms)
+
+    def test_unreachable_work_environment_keeps_the_previous_terms(self):
+        previous = ["billing portal", "legacy thing"]
+        terms = self.terms(
+            [env("optimuslabs", True, [proj("billing")], reachable=False)], previous
+        )
+        self.assertEqual(terms, previous)
+
+    def test_a_work_environment_that_left_the_digest_keeps_the_previous_terms(self):
+        self.assertEqual(
+            self.terms([env("home", False, [proj("iris")])], ["legacy thing"]),
+            ["legacy thing"],
+        )
+
+    def test_unreachable_work_environment_without_previous_uses_its_last_good_data(
+        self,
+    ):
+        terms = self.terms(
+            [env("optimuslabs", True, [proj("billing")], reachable=False)]
+        )
+        self.assertIn("billing", terms)
+
+    def test_reachable_work_environment_replaces_the_previous_terms(self):
+        terms = self.terms(
+            [env("optimuslabs", True, [proj("billing")])], ["legacy thing"]
+        )
+        self.assertIn("billing", terms)
+        self.assertNotIn("legacy thing", terms)
+
+    def test_previous_terms_file_must_be_well_formed(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertIsNone(t3.load_previous_terms(d))
+            path = pathlib.Path(d, "work-terms.json")
+            for bad in ("{nope", "[]", '{"terms": "x"}', '{"terms": [1]}'):
+                path.write_text(bad)
+                self.assertIsNone(t3.load_previous_terms(d), bad)
+            path.write_text('{"generated_at": "g", "terms": ["abcde"]}')
+            self.assertEqual(t3.load_previous_terms(d), ["abcde"])
 
 
 class Hotwords(unittest.TestCase):
@@ -510,6 +660,7 @@ class Hotwords(unittest.TestCase):
                 ctx,
                 {"generated_at": "g", "window_days": 14, "environments": self.envs()},
                 {},
+                [],
                 [],
             )
             live = pathlib.Path(d, "hotwords.txt")
@@ -643,7 +794,7 @@ class Files(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             ctx = pathlib.Path(d, "context")
             digest = {"generated_at": "g", "window_days": 14, "environments": []}
-            t3.write_outputs(ctx, digest, {"aliases": {}}, ["Ardia"])
+            t3.write_outputs(ctx, digest, {"aliases": {}}, ["Ardia"], ["billing"])
             self.assertEqual(stat.S_IMODE(ctx.stat().st_mode), 0o700)
             names = sorted(p.name for p in ctx.iterdir())
             self.assertEqual(
@@ -653,11 +804,16 @@ class Files(unittest.TestCase):
                     "t3-digest.json",
                     "t3-digest.md",
                     "t3-hotwords.txt",
+                    "work-terms.json",
                 ],
             )
             for p in ctx.iterdir():
                 self.assertEqual(stat.S_IMODE(p.stat().st_mode), 0o600, p.name)
-            t3.write_outputs(ctx, digest, {"aliases": {}}, [])
+            self.assertEqual(
+                json.loads((ctx / "work-terms.json").read_text()),
+                {"generated_at": "g", "terms": ["billing"]},
+            )
+            t3.write_outputs(ctx, digest, {"aliases": {}}, [], [])
             self.assertEqual(sorted(p.name for p in ctx.iterdir()), names)
 
     def test_failed_write_leaves_the_old_file_and_no_temp(self):
@@ -887,7 +1043,8 @@ class EndToEnd(unittest.TestCase):
             self.assertIn("## ardia @skullsaints", (ctx / "t3-digest.md").read_text())
             aliases = json.loads((ctx / "t3-aliases.json").read_text())
             self.assertEqual(
-                aliases["aliases"]["aria"], [{"env": "skullsaints", "project": "ardia"}]
+                aliases["aliases"]["aria"],
+                [{"env": "skullsaints", "work": False, "project": "ardia"}],
             )
             for p in ctx.iterdir():
                 self.assertNotIn(TOKEN, p.read_text())
@@ -906,6 +1063,36 @@ class EndToEnd(unittest.TestCase):
             self.assertEqual(len(env["projects"]), 3)
             self.assertIn("UNREACHABLE", (ctx / "t3-digest.md").read_text())
             self.assertNotIn(TOKEN, err.getvalue())
+
+    def test_work_terms_file_then_outage_keeps_it(self):
+        FakeT3.sse = False
+        FakeT3.tools = fake_tools()
+        with tempfile.TemporaryDirectory() as d:
+            token_file = pathlib.Path(d, "t3code.json")
+            token_file.write_text(
+                json.dumps({"access_token": TOKEN, "expires_at": 4e9})
+            )
+            argv = self.args(d, "", token_file) + ["--work-env", "skullsaints"]
+            out = io.StringIO()
+            with serve() as url, contextlib.redirect_stdout(out):
+                argv[argv.index("--url") + 1] = url
+                rc = t3.main(argv)
+            self.assertEqual(rc, 0)
+            self.assertIn("work terms", out.getvalue())
+            path = pathlib.Path(d, "ctx", "work-terms.json")
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+            data = json.loads(path.read_text())
+            self.assertEqual(sorted(data), ["generated_at", "terms"])
+            self.assertEqual(
+                data["terms"],
+                ["ardea", "ardeah", "ardia", "old thing", "oldthing", "skullsaints"],
+            )
+            self.assertNotIn(TOKEN, path.read_text())
+            # the server is gone: the work environment is unreachable, the terms stay
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = t3.main(argv)
+            self.assertEqual(rc, 1)
+            self.assertEqual(json.loads(path.read_text())["terms"], data["terms"])
 
     def test_dry_run_writes_nothing(self):
         FakeT3.sse = False

@@ -20,6 +20,7 @@ characters of the latest assistant message) and writes, in `~/.local/share/iris/
 | `t3-digest.md` | The same for a model prompt, capped near 6 KB: one section per project, newest first, with what is running or waiting, what finished last, what failed and the open pull requests. The cap shrinks summaries first, then drops the oldest projects (the file says so). |
 | `t3-aliases.json` | Every spoken or misheard spelling of a project name, mapped to `{env, project}`. |
 | `t3-hotwords.txt` | Candidate hotwords: the names of projects with recent threads. Never applied (see Hotwords). |
+| `work-terms.json` | `{"generated_at", "terms"}`: names that mark a reply as work (see Work terms). |
 
 Thread `state` is `running` (T3 `preparing`, `queued`, `starting`, `running`), `waiting`
 (T3 `waiting`, a thread that needs an answer), `done` (`completed`), `idle`, `stopped`
@@ -37,9 +38,35 @@ environment keeps its last good data the same way and the run exits 1. An enviro
 is no longer linked drops out of the digest.
 
 Environments whose label is in the work list carry `work: true` in the JSON and `WORK` in the
-Markdown. The default list is `optimuslabs`; `--work-env LABEL` (repeatable) replaces it. Work
-answers are for voice only: the skill forbids posting them to the personal Matrix room,
-memory or notes until a separate work room exists.
+Markdown. The default list is `optimuslabs`; `--work-env LABEL` (repeatable) replaces it. Each
+target in `t3-aliases.json` (`aliases` and `projects`) carries the same flag as `work`. The
+skill has Hermes begin a work answer with a `=> work` line; the voice relay strips that line
+and routes the post to the work room, never the personal one.
+`work-terms.json` (below) is the relay's backstop when that line is missing.
+
+### Work terms
+
+Every run writes `work-terms.json` (0600, atomically) beside the digest:
+
+```json
+{"generated_at": "2026-11-26T11:55:09Z", "terms": ["optimus labs", "optimuslabs", "skill scanner"]}
+```
+
+`terms` is sorted, each term normalised (lower case, hyphens and underscores as spaces, runs of
+spaces collapsed). It holds the label of every work environment (and its spaced form from the
+alias table) and the title, folder name and alias phrases of every project in one. It leaves
+out:
+
+- any phrase that also names a project, or the label, of a non-work environment (a project
+  "hermes" on both sides leaves "hermes" out; the work project's other names stay);
+- any term shorter than 5 characters after normalising, spaces included;
+- the catch-all "No project".
+
+While a work environment is not reachable (or is no longer linked), the file keeps the terms
+of the previous run, so the set never shrinks on a bad run; `generated_at` is still the time
+of the run. With no previous file, the last good data of the digest is used. A work
+environment's label must be in the work list for any of this to apply, so a renamed work
+machine needs `--work-env` updated.
 
 ### Pull requests
 
@@ -90,6 +117,11 @@ Misheard spellings cannot be guessed, so they are added by hand:
 `projects` keys match a project title or folder name by its letters and digits only
 (`Skills-Patrol` matches `skillspatrol`). `hotwords` lists the spoken forms worth boosting.
 
+A phrase may belong to several projects. "skillspatrol" maps to both `skill-scanner` and
+`optimus-secure-fdn`, and `t3-aliases.json` lists every environment that holds either. Because
+a project named `skill-scanner` also exists in a non-work environment, those shared phrases
+are not work terms (the `=> work` line covers them).
+
 ### Hotwords
 
 The listener boosts the phrases in the file named by `HOTWORDS_FILE` (one per line, casing
@@ -136,13 +168,14 @@ environment.
 
 `hermes/skills/t3-status/SKILL.md` tells Hermes to read `t3-digest.md` first, resolve the
 spoken name, answer in one or two sentences, and call the live thread tools only when the
-file is older than 15 minutes or the question needs detail.
+file is older than 15 minutes or the question needs detail. An answer about a work
+environment begins with a `=> work` line.
 
 ## Tests
 
 The test file in this job's `tests` folder runs the collector against fake T3 answers (an unreachable
 environment, a thread with no messages, pagination, the read budget, rendering and the size
-cap, file modes, the alias and hotword rules) and against a small MCP server on 127.0.0.1
+cap, file modes, the alias, hotword and work-term rules) and against a small MCP server on 127.0.0.1
 (JSON and event-stream replies, sessions, a 401, a server that is gone, a full run and a later
 outage). No real network. CI runs it in the `python` job; locally:
 
