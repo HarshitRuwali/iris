@@ -329,6 +329,10 @@ class FakePlayerctl:
 
     def __call__(self, cmd, **kwargs):
         self.cmds.append(cmd)
+        if cmd[0].endswith(
+            "iris-lamp"
+        ):  # the lamp answers; its replies are tested apart
+            return subprocess.CompletedProcess(cmd, 0, "", "")
         if cmd[0] != "playerctl":  # soloist is not installed
             raise FileNotFoundError(cmd[0])
         args = [a for a in cmd[1:] if a not in ("-p",)]
@@ -1046,8 +1050,21 @@ def test_replies():
         local.runner.cmds[-1][-2:] == ["volume", "0.55"],
         f"unmute restored {local.runner.cmds[-1]}",
     )
+    before = len(local.runner.cmds)
     check(local.do_goodbye(intents.match("good night")) == "Sleep well.", "night")
+    check(
+        any(
+            c[-1:] == ["off"] and "iris-lamp" in c[0]
+            for c in local.runner.cmds[before:]
+        ),
+        f"good night turns the lamp off: {local.runner.cmds[before:]}",
+    )
+    before = len(local.runner.cmds)
     check(local.do_goodbye(intents.match("bye")) == "Talk soon.", "goodbye")
+    check(
+        not any("iris-lamp" in c[0] for c in local.runner.cmds[before:]),
+        "bye leaves the lamp alone",
+    )
 
 
 def test_volume_step_announces_the_target():

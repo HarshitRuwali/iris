@@ -2894,7 +2894,16 @@ class Local:
         return random.choice(THANKS_REPLIES)
 
     def do_goodbye(self, intent):
-        return "Sleep well." if "night" in intent.text.lower() else "Talk soon."
+        """ "Good night" also switches the lamp off (said 2026-11-27: the lamp stayed on);
+        a lamp that does not answer is said after the goodnight, never instead of it."""
+        if "night" not in intent.text.lower():
+            return "Talk soon."
+        try:
+            self.run_lamp("off")
+        except LampError as e:
+            log(f"good night: lamp off failed: {e}")
+            return "Sleep well. The lamp didn't answer."
+        return "Sleep well."
 
     def do_stop_speech(self, intent):
         self.relay.voice.stop()
