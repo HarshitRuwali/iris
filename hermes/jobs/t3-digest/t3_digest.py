@@ -588,16 +588,26 @@ def project_phrases(p):
     }
 
 
+def always_work_terms(envs, manual, forced):
+    """The terms that are work whatever else shares them: the names of each work environment
+    (a personal folder may carry the same name) and the manual `work_terms` list."""
+    always = {norm_term(t) for t in forced}
+    for env in (e for e in envs if e.get("work")):
+        always |= environment_phrases(env, manual)
+    return always
+
+
 def work_terms(envs, work_labels, manual, previous_terms=None, forced=()):
     """The terms the voice relay treats as work: the label of each work environment and the
     titles, folders and aliases of its projects. A phrase that also names a project of a
     non-work environment is dropped, and so is any term under MIN_TERM characters.
 
     While a work environment is not reachable the set must not shrink: the previous terms
-    are kept (the digest's last good data is used only when there are none). `forced` terms
-    (the manual `work_terms` list) are always added: a name that also exists outside work
-    still counts as work, since a false positive only routes a reply to the work room."""
-    always = {norm_term(t) for t in forced}
+    are kept (the digest's last good data is used only when there are none). The label of
+    each work environment and the `forced` terms (the manual `work_terms` list) are always
+    added, even when a non-work project shares the name: a false positive only routes a
+    reply to the work room."""
+    always = always_work_terms(envs, manual, forced)
     live = {e["label"].lower() for e in envs if e.get("reachable")}
     if previous_terms is not None and not set(work_labels) <= live:
         return sorted(t for t in set(previous_terms) | always if len(t) >= MIN_TERM)

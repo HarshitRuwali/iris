@@ -475,6 +475,20 @@ class Names(unittest.TestCase):
         )
         self.assertEqual(kept, ["optimuslabs", "skillspatrol"])
 
+    def test_work_label_survives_a_personal_folder_of_the_same_name(self):
+        envs = [
+            {"label": "optimuslabs", "work": True, "reachable": True, "projects": []},
+            {
+                "label": "ubuntu-dev",
+                "work": False,
+                "reachable": True,
+                "projects": [
+                    {"title": "optimuslabs", "folder": "optimuslabs", "names": []}
+                ],
+            },
+        ]
+        self.assertIn("optimuslabs", t3.work_terms(envs, ["optimuslabs"], {}))
+
     def test_shipped_table_forces_skillspatrol_as_work(self):
         shipped = pathlib.Path(__file__).resolve().parent.parent / "aliases.json"
         self.assertIn("skillspatrol", t3.load_forced_terms([shipped]))
@@ -620,7 +634,8 @@ class WorkTerms(unittest.TestCase):
         terms = self.terms(
             [env("optimuslabs", True, [proj("billing")], reachable=False)], previous
         )
-        self.assertEqual(terms, previous)
+        # the previous terms stay; only the work machine's own name is ever added
+        self.assertEqual(terms, sorted(previous + ["optimus labs", "optimuslabs"]))
 
     def test_a_work_environment_that_left_the_digest_keeps_the_previous_terms(self):
         self.assertEqual(
