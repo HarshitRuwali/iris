@@ -82,8 +82,8 @@ Misheard spellings cannot be guessed, so they are added by hand:
 
 ```json
 {
-  "projects": {"ardia": ["aria", "arya", "ardea"], "skillspatrol": ["skills patrol", "skill patrol"]},
-  "hotwords": {"skillspatrol": ["Skills Patrol"]}
+  "projects": {"ardia": ["aria", "arya", "ardea"], "skill-scanner": ["skillspatrol", "skills patrol"]},
+  "hotwords": {"skill-scanner": ["Skills Patrol"]}
 }
 ```
 

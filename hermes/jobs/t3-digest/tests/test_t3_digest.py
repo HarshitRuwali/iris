@@ -434,6 +434,14 @@ class Names(unittest.TestCase):
         self.assertEqual(names, ["ardia", "aria", "arya", "ardea"])
         self.assertIn("skill patrol", t3.project_names("skillspatrol", "sp", aliases))
 
+    def test_shipped_table_sends_skillspatrol_to_its_projects(self):
+        shipped = pathlib.Path(__file__).resolve().parent.parent / "aliases.json"
+        aliases, _ = t3.load_manual([shipped])
+        for title in ("skill-scanner", "optimus-secure-fdn"):
+            names = t3.project_names(title, title, aliases)
+            self.assertIn("skillspatrol", names)
+            self.assertIn("skills patrol", names)
+
     def test_bad_manual_file_is_an_error(self):
         with tempfile.TemporaryDirectory() as d:
             bad = pathlib.Path(d, "bad.json")
