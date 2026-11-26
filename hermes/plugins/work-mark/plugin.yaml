@@ -1,0 +1,8 @@
+name: work-mark
+version: 1.0.0
+description: "Marks a Hermes session as work when it calls a T3 tool on a work environment (optimuslabs) or runs iris-mail on the work account, so the voice relay posts that session to the work room even when the reply forgot its work header. It only observes and writes an empty marker file."
+author: harshit
+kind: standalone
+provides_hooks:
+  - pre_tool_call
+  - post_tool_call

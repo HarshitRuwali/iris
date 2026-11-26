@@ -174,10 +174,14 @@ request that came right after an acknowledged bare wake phrase (the spool json's
 true, set by iris-listen) and a request a clip was played for (the "on it" clip or a
 tool-kind progress clip). When Hermes ignores one of those she says "Sorry, I didn't catch
 that." (NOT_CAUGHT) and posts his words and that line; it is still not remembered.
-A Hermes reply that starts with the line "=> work" holds content from his work (see
-is_work_reply): the line is never spoken, posted or remembered, and the session ("You:" and
-"Iris:") goes to the "Iris · Work" room in IRIS_DATA_DIR/work-room instead of the voice notes
-room; with no such file it is posted nowhere. The fast tier is never shown work exchanges.
+A Hermes reply that holds content from his work (see work_decision) is posted to the
+"Iris · Work" room in IRIS_DATA_DIR/work-room instead of the voice notes room; with no such
+file it is posted nowhere. Work is: a header line whose first word after => is "work" (the
+model's mark, never spoken, posted or remembered), a term of IRIS_DATA_DIR/context/work-terms.json
+(and optimuslabs) in his words or the reply, or a marker file in IRIS_DATA_DIR/work-runs that
+the work-mark Hermes plugin wrote for the run's session. The same decision covers an approval
+prompt, an [IGNORE] that is answered, and the "rest is in" notice. The fast tier is never
+shown work exchanges.
 
 Environment variables (all optional):
   IRIS_DATA_DIR    state directory, default ~/.local/share/iris. Changing it also needs
@@ -353,6 +357,12 @@ ROOM_FILE = DATA / "voice-notes-room"
 # is_work_reply) is posted instead of ROOM_FILE's room. Absent, such a session is posted
 # nowhere.
 WORK_ROOM_FILE = DATA / "work-room"
+# The words that mark work (see work_words): written by the t3-digest job, read on change.
+WORK_TERMS_FILE = DATA / "context" / "work-terms.json"
+# One empty file per Hermes session that used a work tool (the work-mark Hermes plugin
+# writes them, see work_marker): the strongest sign that a reply holds work content.
+WORK_RUNS = DATA / "work-runs"
+WORK_MARKER_MAX_AGE_S = 3600  # a marker not touched for this long belongs to a dead run
 ENV_FILE = pathlib.Path(os.environ.get("HERMES_ENV_FILE", HOME / ".hermes/.env"))
 IRIS_MATRIX_SEND = os.environ.get(
     "IRIS_MATRIX_SEND", str(HOME / ".local/bin/iris-matrix-send")
@@ -556,11 +566,18 @@ MIN_STREAM_CHARS = 12
 CLAUSE_CHARS = 140
 MAX_SPOKEN_SENTENCES = 3  # at most this many sentences of a reply are read out
 REST_NOTICE = "The rest is in the voice notes room."
+# said instead of REST_NOTICE for a work reply when the work room exists; with none, nothing
+WORK_REST_NOTICE = "The rest is in the work room."
 # Hermes streams its own connection warnings after this mark: they are not spoken.
 WARNING_MARK = "\u26a0"
 # What a model may put before or after a route header line (see ROUTE_HEADER): blanks,
 # quotes and backticks.
 HEADER_FRILLS = " \t\r\n'\"`"
+# What may wrap or lead a header line the model wrote as markdown or a quote, on top of
+# HEADER_FRILLS: bold and italic marks, curly quotes, a quote or heading or bullet mark.
+# is_header_line (what is never spoken or posted) and the work mark read headers through it,
+# so "**=> work**" is both removed and counted. parse_header keeps HEADER_FRILLS.
+MARK_FRILLS = HEADER_FRILLS + "*_“”‘’>#-•"
 QUIET_EVENTS = ("message.delta", "reasoning.available", "reasoning.delta")
 END_EVENTS = (
     "run.completed",
@@ -618,6 +635,99 @@ def work_room_id():
     if not room or room == room_id():
         return None
     return room
+
+
+# ---- the work mark's backstops: words and tool use --------------------------------------
+# The header (is_work_reply) is the model's mark and it can forget it. Two signs that do not
+# depend on the model also mark a session as work: a term of his work in his words or the
+# reply (work_words), and a work tool used by the run (work_marker). They only ever add the
+# mark; nothing here removes it.
+
+BUILTIN_WORK_TERMS = ("optimuslabs", "optimus labs")
+MIN_TERM_CHARS = 5  # a shorter term would match everyday words
+_terms = {"mtime": False, "regex": None}
+
+
+def norm_words(text):
+    """`text` lower case, hyphens and underscores as spaces, runs of whitespace as one."""
+    return " ".join(text.lower().replace("-", " ").replace("_", " ").split())
+
+
+def read_work_terms():
+    """The terms of WORK_TERMS_FILE (`{"terms": [...]}`) and a note on its state, "ok",
+    "missing" or "bad"; the built-in terms apply in every case."""
+    try:
+        data = json.loads(WORK_TERMS_FILE.read_text())
+        terms = data["terms"]
+    except FileNotFoundError:
+        return [], "missing"
+    except (OSError, ValueError, KeyError, TypeError):
+        return [], "bad"
+    if not isinstance(terms, list):
+        return [], "bad"
+    return [t for t in terms if isinstance(t, str)], "ok"
+
+
+def work_terms_regex():
+    """The compiled pattern of every work term (built-in and file), reloaded when
+    WORK_TERMS_FILE changes. A missing or unreadable file is logged once and the
+    built-in terms alone apply."""
+    try:
+        mtime = WORK_TERMS_FILE.stat().st_mtime_ns
+    except OSError:
+        mtime = None
+    if _terms["regex"] is not None and _terms["mtime"] == mtime:
+        return _terms["regex"]
+    listed, state = read_work_terms()
+    if state != "ok":  # once: the pattern is cached until the file changes
+        log(f"work terms file {state}: only the built-in terms apply")
+    terms = {norm_words(t) for t in (*BUILTIN_WORK_TERMS, *listed)}
+    terms = sorted(
+        (t for t in terms if len(t) >= MIN_TERM_CHARS), key=len, reverse=True
+    )
+    alt = "|".join(re.escape(t) for t in terms)
+    _terms["regex"] = re.compile(rf"(?<![a-z0-9])(?:{alt})(?![a-z0-9])")
+    _terms["mtime"] = mtime
+    return _terms["regex"]
+
+
+def work_words(*texts):
+    """True when any of `texts` (None skipped) holds a work term as whole words."""
+    pattern = work_terms_regex()
+    return any(pattern.search(norm_words(t)) for t in texts if t)
+
+
+def marker_path(session):
+    """The marker file of a Hermes session id; the work-mark plugin makes the same name."""
+    name = re.sub(r"[^A-Za-z0-9_.-]", "_", session).lstrip(".")[:200]
+    return WORK_RUNS / name if name else None
+
+
+def work_marker(session):
+    """True when the Hermes session `session` used a work tool (the work-mark plugin wrote
+    its marker lately). A marker nobody has touched for WORK_MARKER_MAX_AGE_S is a dead
+    run's and is deleted."""
+    path = marker_path(session) if isinstance(session, str) else None
+    if path is None:
+        return False
+    try:
+        age = time.time() - path.stat().st_mtime
+    except OSError:
+        return False
+    if age > WORK_MARKER_MAX_AGE_S:
+        clear_marker(session)
+        return False
+    return True
+
+
+def clear_marker(session):
+    """Delete the marker of `session` (none is fine)."""
+    path = marker_path(session)
+    try:
+        if path is not None:
+            path.unlink(missing_ok=True)
+    except OSError as e:
+        log(f"work marker not removed: {type(e).__name__}")
 
 
 def device_id_file():
@@ -1516,18 +1626,19 @@ def squash(text):
 
 
 def is_header_line(line):
-    """True when `line` is a route header line, quoted or not: it starts with =>."""
-    return line.lstrip(HEADER_FRILLS).startswith("=>")
+    """True when `line` is a header line, quoted, bold or not: it starts with =>."""
+    return line.lstrip(MARK_FRILLS).startswith("=>")
 
 
 def is_work_header(line):
-    """True when `line` is the work header, `=> work` (quoted or not, with an optional
-    colon and note after it): the reply holds content from his work."""
-    line = line.strip()
-    core = line.lstrip(HEADER_FRILLS)
-    if core != line:  # wrapped: its closing quote goes too
-        core = core.rstrip(HEADER_FRILLS)
-    return WORK_HEADER.fullmatch(core) is not None
+    """True when `line` is a header line (is_header_line) whose first word after => is
+    `work`, however the rest reads: "=> work", "=> work.", "=> work The build failed.",
+    "**=> work**", "> => work: T3". The model's near-misses count: a mark that is missed
+    is a leak, and a word after => that is not a route is not a route anyway."""
+    core = line.strip().lstrip(MARK_FRILLS)
+    if not core.startswith("=>"):
+        return False
+    return WORK_HEADER.match(core[2:].lstrip(MARK_FRILLS)) is not None
 
 
 def is_work_reply(text):
@@ -1719,6 +1830,32 @@ class ReplyStream(Mark):
         self.done = False  # True once the run ended and the last piece was handed over
         self.capped = False
         self.cut = False
+        self.raw = ""  # every delta received, headers included (is_work reads the mark)
+        self.work = False  # sticky: once the reply is known to be work it stays so
+
+    def is_work(self, reply=None, extra=""):
+        """True when this reply is work content: the mark is in what has come in (or in the
+        final `reply`), or the relay's backstops fire (Relay.work_decision: work words in
+        his request or the reply, a work tool used by the run). `extra` is more text to read
+        for work words, such as an approval's description. Once True it stays True."""
+        if not self.work:
+            run = self.relay.runs.get(self.rid) or {}
+            self.work = self.relay.work_decision(
+                self.rid,
+                run.get("session"),
+                reply if reply is not None else self.raw,
+                run.get("text"),
+                extra,
+            )
+        return self.work
+
+    def notice(self, reply=None):
+        """The sentence that says where the unspoken rest is: the voice notes room's, or for
+        a work reply the work room's (when there is one; else nothing, since the rest is
+        posted nowhere and the sentence would be false)."""
+        if self.is_work(reply):
+            return WORK_REST_NOTICE if work_room_id() else ""
+        return REST_NOTICE
 
     def late(self):
         """True when nothing has been said and the request is too old to start speaking."""
@@ -1730,6 +1867,7 @@ class ReplyStream(Mark):
             return
         self.timing.mark("first_text")
         self.buf += delta
+        self.raw += delta
         self.flush()
 
     def boundary(self):
@@ -1782,7 +1920,9 @@ class ReplyStream(Mark):
             return
         if self.sentences >= MAX_SPOKEN_SENTENCES:
             self.capped = True
-            self.hand(REST_NOTICE)
+            notice = self.notice()
+            if notice:
+                self.hand(notice)
             return
         self.said.append(piece)
         self.sentences += int(whole)
@@ -1794,13 +1934,14 @@ class ReplyStream(Mark):
         self.relay.touch_run(self.rid)
         self.relay.voice.say(text, self.seq, question, self)
 
-    def within_budget(self, body):
-        """`body` cut to the sentences still allowed, with the notice after them."""
+    def within_budget(self, body, reply=None):
+        """`body` cut to the sentences still allowed, with the notice after them (see
+        notice; `reply` is the whole final reply when there is one)."""
         sentences = split_sentences(body)
         room = MAX_SPOKEN_SENTENCES - self.sentences
         if len(sentences) <= room:
             return body
-        return f"{' '.join(sentences[: max(room, 0)])} {REST_NOTICE}".strip()
+        return f"{' '.join(sentences[: max(room, 0)])} {self.notice(reply)}".strip()
 
     def rest(self, reply):
         """What of the final `reply` is still to be said now: nothing when he cut it, it
@@ -1812,7 +1953,7 @@ class ReplyStream(Mark):
         text = unspoken(without_headers(reply), self.said)
         body = QUESTION_TAIL.sub("", text)
         tail = text[len(body) :].strip()
-        body = "" if self.capped else self.within_budget(body)
+        body = "" if self.capped else self.within_budget(body, reply)
         return f"{body} {tail}".strip()
 
     def finish(self, reply, question):
@@ -2040,7 +2181,13 @@ class RunWatcher:
             ),
             self.seq,
         )
-        self.relay.voice.post(f"Iris (approval needed): {what}. Yes or no?")
+        # an approval for work (a work tool ran, or the action names work) is posted like
+        # the reply would be: to the work room, never the voice notes room
+        work = self.stream is not None and self.stream.is_work(extra=what)
+        self.relay.voice.post(
+            f"Iris (approval needed): {what}. Yes or no?",
+            room=WORK_ROOM if work else NOTES_ROOM,
+        )
 
     def final_reply(self, name, ev):
         """The run's output, once its status has settled."""
@@ -2976,8 +3123,9 @@ ROUTE_HEADER = re.compile(
 # the optimuslabs environment, the work Google account) with the line "=> work". Like every
 # header line it is never spoken, posted or remembered; the session is posted to the work
 # room instead of the voice notes room (Relay.finish_run). It is not a route: the fast tier
-# never writes it, and parse_header does not know it.
-WORK_HEADER = re.compile(r"=>\s*work\b\s*(?::.*)?", re.IGNORECASE)
+# never writes it, and parse_header does not know it. Any header line whose first word after
+# => is "work" counts, "=> work." and "**=> work**" included (is_work_header).
+WORK_HEADER = re.compile(r"work(?![^\W_])", re.IGNORECASE)  # the word, not worker
 # Every way the recogniser writes her two names. A drop is never honoured when one of them
 # is in the transcript: he said her name, so silence would be wrong.
 NAME_HEARD = re.compile(
@@ -4768,6 +4916,23 @@ class Relay:
         }
         return self.seq
 
+    def work_decision(self, rid, session, reply, text=None, extra="", consume=False):
+        """True when the run `rid` (Hermes session `session`) holds work content, by any of
+        three signs: the work header in `reply` (is_work_reply, the model's mark), a work
+        term in `text` (his words), `reply` or `extra` (work_words), or a marker the
+        work-mark plugin wrote for the session (work_marker). The signs only add: nothing
+        here unmarks a reply. With `consume` the run is over and its marker is deleted,
+        unless another run of the same session is still in flight, which it also covers.
+        Reads `self.runs` without the lock (the caller may hold it)."""
+        marked = work_marker(session)
+        if consume and marked:
+            busy = any(
+                r.get("session") == session for k, r in self.runs.items() if k != rid
+            )
+            if not busy:
+                clear_marker(session)
+        return bool(is_work_reply(reply) or marked or work_words(text, reply, extra))
+
     def finish_run(self, rid, session, reply, test, seq, stream=None, spoke=False):
         """A run ended with `reply`: free its slot, then post the reply and speak what
         `stream` (the ReplyStream that spoke it while it arrived) has not said yet. His
@@ -4776,13 +4941,16 @@ class Relay:
         she had already spoken for the run (`spoke`: a clip was played, see ignored). A
         reply too late to be spoken (see ReplyStream.late) is posted and puts no
         question: nobody would hear it."""
-        work = is_work_reply(reply)
-        shown = without_headers(reply) if work else reply
         with self.lock:
             run = self.runs.get(rid, {})
+            work = self.work_decision(
+                rid, session, reply, run.get("text"), consume=True
+            )
+            shown = without_headers(reply) if work else reply
             tags = latency_tags(run["req"]) if run.get("req") else None
             pend = run["req"].pend if run.get("req") else None
             stream = stream or ReplyStream(self, rid, seq, run.get("t0"), tags, pend)
+            stream.work = stream.work or work  # the notice and an approval follow it
             run, question = self.record_reply(
                 rid, session, shown, test, ask=not stream.late(), work=work
             )
@@ -4792,7 +4960,7 @@ class Relay:
             return
         req = run.get("you")
         if is_ignore(reply):  # background audio, not meant for her
-            self.ignored(req, seq, stream, spoke)
+            self.ignored(req, seq, stream, spoke, work)
             return
         room = (
             WORK_ROOM if work else NOTES_ROOM
@@ -4829,7 +4997,7 @@ class Relay:
             stream.barged()  # nothing more of the failed run is said
         return True
 
-    def ignored(self, req, seq, stream, spoke=False):
+    def ignored(self, req, seq, stream, spoke=False, work=False):
         """A run ended with [IGNORE]: background audio. Nothing more of it is said and nothing
         is remembered; as a rule nothing is spoken or posted either and the recording goes.
         The exceptions are a fresh request that followed an acknowledged bare wake
@@ -4838,7 +5006,8 @@ class Relay:
         or said she was on it, so silence now would leave him waiting. She says NOT_CAUGHT
         (not when it is too late to matter, see ReplyStream.late) and the room gets his
         words, with the recording, and her line. `req` is None for an answer to her own
-        question, which stays silent. Never logs his words."""
+        question, which stays silent. With `work` (see work_decision) his words and her
+        line go to the work room, or nowhere when there is none. Never logs his words."""
         stream.barged()  # nothing more of it is said
         if req is None or not (req.bare or spoke):
             log("ignored as background audio")
@@ -4847,8 +5016,9 @@ class Relay:
             self.release_stream(stream)
             return
         why = "a bare wake" if req.bare else "a clip"
-        req.post_you(self.voice)
-        self.voice.post(f"Iris: {NOT_CAUGHT}")
+        room = WORK_ROOM if work else NOTES_ROOM
+        req.post_you(self.voice, room)
+        self.voice.post(f"Iris: {NOT_CAUGHT}", room=room)
         if stream.late():
             log(f"ignored after {why}: too late to say so")
             self.release_stream(stream)

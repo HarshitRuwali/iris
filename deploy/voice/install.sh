@@ -49,6 +49,9 @@ Installs, for the current user:
                                        gateway plugin that posts to Matrix, enabled by hand)
   ~/.local/bin/iris-matrix-send        (hermes/plugins/matrix-outbox/iris_matrix_send.py, the client
                                        every Matrix post goes through; never `hermes send`)
+  ~/.hermes/plugins/work-mark/         (hermes/plugins/work-mark/: __init__.py, plugin.yaml; the plugin
+                                       that marks a session as work, so the relay posts it to the
+                                       work room; enabled by hand)
 USAGE
 }
 
@@ -78,6 +81,7 @@ unit_dir="$HOME/.config/systemd/user"
 docs_dir="$HOME/.hermes/docs"
 skill_dir="$HOME/.hermes/skills/iris-background"
 outbox_dir="${HERMES_HOME:-$HOME/.hermes}/plugins/matrix-outbox"
+work_mark_dir="${HERMES_HOME:-$HOME/.hermes}/plugins/work-mark"
 t3_skill_dir="$HOME/.hermes/skills/t3-code"
 target_dir="${CARGO_TARGET_DIR:-$root/target}"
 
@@ -190,6 +194,12 @@ run install -d "$outbox_dir"
 run install -m 0644 hermes/plugins/matrix-outbox/__init__.py "$outbox_dir/__init__.py"
 run install -m 0644 hermes/plugins/matrix-outbox/plugin.yaml "$outbox_dir/plugin.yaml"
 run install -m 0755 hermes/plugins/matrix-outbox/iris_matrix_send.py "$bin_dir/iris-matrix-send"
+# The work-mark plugin: writes a marker file when a run uses a work tool, which the relay reads
+# to post the session to the work room (see "Work room" in docs/voice-loop.md). Not enabled
+# here; see the next steps.
+run install -d "$work_mark_dir"
+run install -m 0644 hermes/plugins/work-mark/__init__.py "$work_mark_dir/__init__.py"
+run install -m 0644 hermes/plugins/work-mark/plugin.yaml "$work_mark_dir/plugin.yaml"
 # A power cut once truncated a freshly copied file: flush before anything starts using them.
 run sync
 run systemctl --user daemon-reload
@@ -244,6 +254,8 @@ Music (once; see "Music" in docs/voice-loop.md):
 Work room (optional, once; see "Work room" in docs/voice-loop.md):
        deploy/hermes/make-work-room.py              (dry run; --apply makes the encrypted room, owner invited)
        deploy/hermes/make-work-room.py --adopt --apply   (or: use the room you made in Element)
+       hermes plugins enable work-mark              (marks a run that used a work tool; takes effect
+                                                     when the gateway restarts)
 
 Matrix posts (once; see "Matrix sends" in docs/voice-loop.md):
        hermes plugins enable matrix-outbox

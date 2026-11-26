@@ -308,6 +308,7 @@ twice on different days: one session to tune or train on, the other as the held-
 | smoke test | `deploy/voice/smoke-test.sh` | Runs rendered speech through the listener with the real models and checks what reaches a temporary spool (a wake, "Iris" or a leading "Friday", is spooled once, "Friday" inside a sentence is not a wake, a short pause does not split a request, noise is dropped, a short media command is spooled alone as `heard`, background speech is dropped and does not chain the follow window, hotword boosting is on, the spotter logs a `KWS` hit for the spoken name, and a name wake survives `KWS_MODE=enforce`). Plays nothing and never touches the live spool. |
 | room | `deploy/voice/create-voice-notes-room.py` | Creates the encrypted Matrix room once. |
 | work room | `deploy/hermes/make-work-room.py` | Creates (or adopts) the encrypted Matrix room "Iris · Work" for sessions that hold work content, see [Work room](#work-room). |
+| work mark plugin | `hermes/plugins/work-mark/` | Hermes plugin that marks a session as work when a run uses a work tool, see [Work room](#work-room). `install.sh` copies it to `~/.hermes/plugins/work-mark/`; enable it with `hermes plugins enable work-mark`. |
 | runbook | `docs/voice-loop.md` | This document. `install.sh` copies it to `~/.hermes/docs/voice-loop.md`, Iris's runbook on the box, so edit it here and re-run the installer, never the copy. |
 
 ## Data flow
@@ -418,8 +419,8 @@ EMEET mic -> pw-record -> iris-listen -> voice-spool/<ms>.wav + <ms>.json
    the end of the run instead: a start that could be `[IGNORE]` (so the token is never
    read out), and a closing "Yes or no?" (it goes out with the last piece, so the mic is
    armed only after the question has been spoken). At most three sentences of a Hermes
-   reply are read out, then "The rest is in the voice notes room."; the room always gets
-   the whole reply. Talking over her drops the rest of that reply, queued or still
+   reply are read out, then "The rest is in the voice notes room." (the work room, for a work
+   reply, see [Work room](#work-room)); the room always gets the whole reply. Talking over her drops the rest of that reply, queued or still
    streaming in; a "Yes or no?" it ends with is still put. A reply that contains
    `[IGNORE]` anywhere is background audio: nothing more is spoken, posted or remembered
    (a sentence streamed before the token was seen has already been said). Two exceptions,
@@ -1167,24 +1168,77 @@ means a T3 project on the `optimuslabs` environment (the `t3-digest` job flags t
 `work` account that `hermes/jobs/iris-mail` reads. Such a session is posted to a separate
 private room, "Iris · Work".
 
-**The mark.** Hermes starts a reply that holds work content with a first line holding only
-`=> work`, the same header shape the fast tier uses for its routes. The rule is in
-`INSTRUCTIONS` in the relay, which every voice run reads, and repeated in the skills that
-produce work content on master (`hermes/skills/t3-code/SKILL.md`,
-`hermes/skills/iris-mail/SKILL.md`; `t3-status` on `feature/t3-digest` needs the same section
-when it merges). The line is read wherever it stands in the reply, quoted or not, with an
-optional note after a colon (`=> work: T3`). It is never spoken, posted or remembered. The
-header is for voice turns: a Matrix reply must not carry it.
+**The mark.** A session is work when any of three signs fires. They only ever add the mark;
+nothing removes it, and a session with none of them is personal.
 
-**The routing.** When a Hermes run ends with a marked reply, `Relay.finish_run` posts his
-words ("You:", with the recording) and her reply (without the header) to the room in
-`~/.local/share/iris/work-room` (one line, the room id; read on each post, so a room made
-while the relay runs is used from the next post). The same session is never posted to the
-voice notes room. With no work-room file, an empty one, or one that names the voice notes
-room, the session is posted nowhere, and the journal says `work post dropped: no work room`.
-Spoken output is the same either way. A session with no mark goes to the voice notes room as
-before, and so does every post that is not a Hermes reply (barge-in note, local commands,
-timers, the mic notice). An `[IGNORE]` reply posts nothing in either case.
+1. *The header.* Hermes starts a reply that holds work content with a first line holding only
+   `=> work`, the same header shape the fast tier uses for its routes. The rule is in
+   `INSTRUCTIONS` in the relay, which every voice run reads, and repeated in the skills that
+   produce work content on master (`hermes/skills/t3-code/SKILL.md`,
+   `hermes/skills/iris-mail/SKILL.md`; `t3-status` on `feature/t3-digest` needs the same
+   section when it merges). The relay fails closed on near-misses: any line that starts with
+   `=>` (after blanks, quotes, backticks, `*`, `_` or a `>` quote mark) and whose first word
+   after the arrow is `work` marks the reply, whatever follows (`=> work.`,
+   `=> work The build failed.`, `**=> work**`, `"=> work"`). The line is read wherever it
+   stands in the reply and is never spoken, posted or remembered. `=> worker` is not the
+   mark. The header is for voice turns: a Matrix reply must not carry it.
+2. *Words.* A work term in his request or in the reply. The terms are
+   `~/.local/share/iris/context/work-terms.json`, written by the t3-digest job (branch
+   `feature/t3-digest`), and the built-in `optimuslabs` and `optimus labs`:
+
+   ```json
+   {"generated_at": "2026-11-26T11:55:09Z", "terms": ["optimuslabs", "optimus labs", "skill scanner"]}
+   ```
+
+   Text and terms are normalised (lower case, hyphens and underscores as spaces, runs of
+   spaces as one) and a term matches as whole words or a whole phrase. A term shorter than
+   five characters after normalising is ignored. The relay reads the file again when its
+   modification time changes. A missing or unreadable file is logged once
+   (`work terms file missing: only the built-in terms apply`) and only the built-in terms
+   apply; the journal never holds the words matched.
+3. *Tool use.* The `work-mark` Hermes plugin (`hermes/plugins/work-mark/`, installed by
+   `deploy/voice/install.sh`, enabled with `hermes plugins enable work-mark` and a gateway
+   restart) writes an empty marker file `~/.local/share/iris/work-runs/<session id>` when a
+   run makes a tool call whose arguments carry the environment id of a work T3 environment
+   (or a key naming an environment whose value is a work environment's label), or a
+   `terminal`, `execute_code` or `process_manage` call running `iris-mail` with
+   `--account work` or `--account all`. A T3 environment is work when `t3-digest.json` flags
+   its label `work: true` or its label is `optimuslabs`. Its id comes from the digest when
+   the digest carries one (`environmentId` on the environment), and from the plugin's own
+   record of every `t3_environment_links` result (the ids of the work environments, in
+   `~/.local/share/iris/work-environments.json`). The plugin only observes: it never blocks a
+   call or asks for approval.
+
+   Hermes gives a plugin hook the session id (`session_id`, which for an API run is also the
+   `task_id`), not the relay's run id, so the marker is named after the Hermes session id the
+   relay posted in `/v1/runs`. `Relay.finish_run` treats a session with a marker as work and
+   deletes the marker, unless another run of the same session is still in flight (it keeps the
+   marker for that run). Every call refreshes the marker's time, and a marker not touched for
+   an hour belongs to a run that died and is ignored and deleted. A session reused by several
+   runs can, at worst, mark a later reply as work.
+
+**The routing.** The decision is `Relay.work_decision`. When a Hermes run ends as work,
+`Relay.finish_run` posts his words ("You:", with the recording) and her reply (without the
+header) to the room in `~/.local/share/iris/work-room` (one line, the room id; read on each
+post, so a room made while the relay runs is used from the next post). The same session is
+never posted to the voice notes room. With no work-room file, an empty one, or one that names
+the voice notes room, the session is posted nowhere, and the journal says
+`work post dropped: no work room`. Spoken output is the same either way. The same decision
+covers the other posts a Hermes run makes:
+
+- the tool-approval prompt (`Iris (approval needed): ...`) goes to the work room, or nowhere,
+  when the run is work so far (the header streamed in so far, a work term in his request or in
+  the approval text, or a marker: the plugin writes it before the approval is asked);
+- an `[IGNORE]` reply that is still answered (after a bare wake or a clip) posts his words and
+  "Sorry, I didn't catch that." to the work room when the session is work, and an `[IGNORE]`
+  otherwise posts nothing, as before;
+- the spoken notice for a reply over three sentences says "The rest is in the work room." for
+  a work reply when the work room exists, and nothing when it does not (the rest is posted
+  nowhere). The notice is spoken while the reply streams in, so it reflects the signs known
+  by then; the final text decides where the post goes.
+
+A session with no sign goes to the voice notes room as before, and so does every post that is
+not a Hermes reply (barge-in note, local commands, timers, the mic notice).
 
 **The history.** The history handed to the fast tier leaves out the work exchanges, so the
 fast tier cannot answer a follow-up about them itself (its answers are posted to the voice
@@ -1219,12 +1273,15 @@ first line `=> work` in the helper's answer that `bg_task.py` strips (`is_work_h
 relay is the reference for what counts as the line); both resolve the room through the same
 file. Until then a background result goes where `bg_task.py` sends it today.
 
-**Known limits.** A reply over three sentences still says "The rest is in the voice notes
-room." (speech is unchanged), though the rest is in the work room. The yes/no prompt for a
-tool approval that Hermes asks mid-run (`Iris (approval needed): ...`) has no reply to carry
-the mark and is posted to the voice notes room; a question in the reply itself is marked like
-any reply. A reply the model forgot to mark is posted to the voice notes room: the rule is in
-the model's hands, not enforced.
+**Known limits.** The signs are a backstop, not a proof: a work reply that has no header,
+no term in the words and used no work tool the plugin recognises (for example work content
+the model recalls from the conversation history) goes to the voice notes room. A personal
+reply that mentions a term goes to the work room: the safe side. The marker is keyed by the
+Hermes session, so a context compression that gives the session a new id mid-run would miss
+it (the header and the words still apply). `iris-mail` has no `--account` flag yet; the
+plugin matches the flag the work account will use. The relay does not read the marker's
+content. A background job's result and an `announce` take their own paths and do not go
+through this decision.
 
 ## Matrix sends
 
@@ -1568,9 +1625,11 @@ names a Kokoro model directory, and says so when it skips.
   hand the relay through the spool (announcements, the mic notice, the listener's `bare` and `heard_ms` keys)
   and `python3 -I services/iris-voice-relay/tests/test_background.py` the background-job note
   (the data framing, workers that died, the long-work instruction).
-  `python3 -I services/iris-voice-relay/tests/test_work_room.py` covers the work header and
-  its routing (the work room, no work room, a personal session, the fast tier's history; the
-  real poster runs with a recording stand-in for `iris-matrix-send`), and
+  `python3 -I services/iris-voice-relay/tests/test_work_room.py` covers the work mark (the
+  header and its near-misses, the work terms, the plugin's marker files) and its routing (the
+  work room, no work room, a personal session, approvals, `[IGNORE]`, the "rest is in"
+  notice, the fast tier's history; the real poster runs with a recording stand-in for
+  `iris-matrix-send`), `python3 -I hermes/plugins/work-mark/test_work_mark.py` the plugin, and
   `python3 -I tests/make-work-room-test.py` the room script (a fake homeserver).
   Every test file first calls `guard_speaker()` from
   `services/iris-voice-relay/tests/speaker_guard.py`, which puts stub `pw-play`, `hermes`,
@@ -1817,6 +1876,9 @@ Under `~/.local/share/iris/`:
 | `wake-sessions/` | guided recording sessions from `record-wake-session.py`: `session.wav`, `clips/`, `labels.csv` | Wake-word training and a held-out test on his voice. Mode 0700; never copied into a repo or the vault. |
 | `voice-notes-room` | the room id | Read by the relay. |
 | `work-room` | the work room's id, mode 0600; absent until `make-work-room.py` writes it | Read by the relay on each work post, see [Work room](#work-room). |
+| `context/work-terms.json` | the words that mark a session as work, written by the t3-digest job | Read by the relay when it changes; absent, only the built-in terms apply. See [Work room](#work-room). |
+| `work-runs/` | one empty marker file per Hermes session that used a work tool | Written by the `work-mark` plugin, read and deleted by the relay when the run ends. |
+| `work-environments.json` | the ids of the work T3 environments (ids only) | Written by the `work-mark` plugin from `t3_environment_links` results. |
 
 Privacy: speech is transcribed on the box. On the box, audio is kept in five places
 only:

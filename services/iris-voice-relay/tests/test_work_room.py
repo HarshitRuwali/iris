@@ -1,7 +1,9 @@
-"""The work header: a Hermes reply that starts with `=> work` holds content from his work.
+"""The work mark: a Hermes reply that starts with `=> work` holds content from his work.
 It is never spoken, posted or remembered, and its session ("You:" and "Iris:") is posted to
 the work room, never to the voice notes room; with no work room it is posted nowhere. A
-session with no such header still goes to the voice notes room.
+session with no such header still goes to the voice notes room, unless a backstop marks it:
+a header near-miss (`=> work.`, `**=> work**`), a work term in his words or the reply
+(work-terms.json), or a marker file the work-mark plugin wrote for the session.
 Run: python3 -I services/iris-voice-relay/tests/test_work_room.py (from the repo root)."""
 
 import importlib.util
@@ -54,6 +56,7 @@ class NoWatcher:
         pass
 
 
+REAL_WATCHER = m.RunWatcher
 m.api, m.RunWatcher = fake_api, NoWatcher
 
 
@@ -78,6 +81,12 @@ def setup(work_room=WORK_ID):
     m.room_id = lambda: NOTES_ID
     m.WORK_ROOM_FILE = TMP / "work-room"
     m.WORK_ROOM_FILE.unlink(missing_ok=True)
+    m.WORK_TERMS_FILE = TMP / "context" / "work-terms.json"
+    m.WORK_TERMS_FILE.unlink(missing_ok=True)
+    m.WORK_RUNS = TMP / "work-runs"
+    for old in m.WORK_RUNS.glob("*"):
+        old.unlink()
+    m._terms.update(mtime=False, regex=None)
     if work_room is not None:
         m.WORK_ROOM_FILE.write_text(work_room + "\n")
     del SENT[:], LOGS[:]
@@ -86,10 +95,10 @@ def setup(work_room=WORK_ID):
     return r
 
 
-def finish(r, reply, text="what is on my plate at work", wav=None):
+def finish(r, reply, text="what is on my plate at work", wav=None, bare=False):
     """A Hermes run for `text` ends with `reply`, the real way (RunWatcher.finish_run's
     caller): his words and the recording are posted with it."""
-    req = m.Utterance(text, wav=wav)
+    req = m.Utterance(text, wav=wav, bare=bare)
     with r.lock:
         seq = r.register_run("r1", "iris-voice-1", req)
     r.finish_run("r1", "iris-voice-1", reply, False, seq)
@@ -354,6 +363,317 @@ def test_the_work_room_id_is_read_on_each_post():
     check({room for room, _ in drain(r)} == {WORK_ID}, f"sent {SENT}")
 
 
+def rooms(r):
+    return [p[2] for p in r.voice._posts.queue]
+
+
+def marker(session="iris-voice-1"):
+    """Make the marker the work-mark plugin writes for `session`; returns its path."""
+    m.WORK_RUNS.mkdir(exist_ok=True)
+    path = m.marker_path(session)
+    path.touch()
+    return path
+
+
+def test_a_header_near_miss_still_marks_the_reply_as_work():
+    for line in (
+        "=> work.",
+        "=> work The build failed.",
+        "=> work, two threads",
+        "=> Work!",
+        "**=> work**",
+        "**=> work.**",
+        "__=> work__",
+        "*=> work*",
+        "**=> work: T3 status**",
+        '"=> work."',
+        '"=> work The build failed."',
+        "'=> work The build failed.'",
+        "`=> work.`",
+        "“=> work”",
+        "‘=> work.’",
+        "> => work",
+        "- => work",
+        "=> **work**",
+        "=> work-room",
+        "=>\twork",
+    ):
+        check(m.is_work_header(line), f"{line!r} is a work header")
+        check(m.is_header_line(line), f"{line!r} is a header line")
+        check(m.is_work_reply(f"{line}\nTwo threads."), f"{line!r} marks the reply")
+    for line in (
+        "=> worker",
+        "=> works",
+        "=> answer: work",
+        "=> hermes work",
+        "**=> answer**",
+        "=> ",
+        "work =>",
+        "Two threads => work",
+    ):
+        check(not m.is_work_header(line), f"{line!r} is not a work header")
+    # each near-miss routes to the work room and is never spoken or posted
+    for line in ("=> work.", "=> work The build failed.", "**=> work**", '"=> work."'):
+        r = setup()
+        finish(r, f"{line}\nTwo T3 threads need a review.")
+        check(rooms(r) == [m.WORK_ROOM] * 2, f"{line!r}: rooms {rooms(r)}")
+        check(
+            not any(room == NOTES_ID for room, _ in drain(r)),
+            f"{line!r}: the notes room got {SENT}",
+        )
+        check(spoken(r) == ["Two T3 threads need a review."], f"{line!r}: {spoken(r)}")
+        check(not any("=>" in str(h) for h in r.history), f"{line!r}: {r.history}")
+    # the fast tier's own route parsing did not change
+    check(m.parse_header("**=> hermes**") == ("unknown", ""), "parse_header")
+    check(m.parse_header('"=> hermes"') == ("hermes", ""), "parse_header quoted")
+
+
+def test_work_words_in_his_request_or_the_reply_mark_the_session():
+    for text, reply in (
+        ("how is optimuslabs doing", "Fine."),
+        ("how is Optimus Labs doing", "Fine."),
+        ("how is optimus-labs doing", "Fine."),
+        ("what is up", "The optimuslabs deploy is green."),
+        ("what is up", "OPTIMUS_LABS is quiet."),
+        ("what is up", "Optimuslabs."),
+    ):
+        r = setup()
+        finish(r, reply, text=text)
+        check(rooms(r) == [m.WORK_ROOM] * 2, f"{text!r} / {reply!r}: {rooms(r)}")
+        sent = drain(r)
+        check(
+            all(room == WORK_ID for room, _ in sent) and len(sent) == 2,
+            f"{text!r}: sent {sent}",
+        )
+    # the same words with no work room: nowhere, never the notes room
+    r = setup(work_room=None)
+    finish(r, "Fine.", text="how is optimuslabs doing")
+    check(drain(r) == [], f"posted {SENT}")
+    # the listed terms come from work-terms.json, the file is read again when it changes
+    r = setup()
+    check(rooms_for(r, "the skill scanner is slow") == [m.NOTES_ROOM] * 2, "no file")
+    check(
+        any("work terms file missing" in x for x in LOGS), f"missing not logged {LOGS}"
+    )
+    write_terms(["Skill Scanner", "ardia", "tmux-config"])
+    check(rooms_for(r, "the skill scanner is slow") == [m.WORK_ROOM] * 2, "listed term")
+    check(rooms_for(r, "the skill-scanner is slow") == [m.WORK_ROOM] * 2, "hyphen")
+    check(rooms_for(r, "the SKILL_SCANNER is slow") == [m.WORK_ROOM] * 2, "underscore")
+    check(rooms_for(r, "my tmux config is odd") == [m.WORK_ROOM] * 2, "hyphen term")
+    check(rooms_for(r, "optimuslabs is up") == [m.WORK_ROOM] * 2, "built-in terms stay")
+    # a term of fewer than five characters never matches, a part of a word does not either
+    write_terms(["api", "ardia"])
+    check(rooms_for(r, "the api is slow") == [m.NOTES_ROOM] * 2, "short term")
+    check(rooms_for(r, "my ardiax project") == [m.NOTES_ROOM] * 2, "part of a word")
+    check(rooms_for(r, "an ardia thread") == [m.WORK_ROOM] * 2, "a whole word")
+    check(rooms_for(r, "optimuslabsx") == [m.NOTES_ROOM] * 2, "built-in whole word")
+    # a broken file is logged once and the built-in terms apply
+    del LOGS[:]
+    m.WORK_TERMS_FILE.write_text("{not json")
+    for _ in range(3):
+        check(rooms_for(r, "optimus labs") == [m.WORK_ROOM] * 2, "bad file")
+    check(rooms_for(r, "ardia") == [m.NOTES_ROOM] * 2, "bad file lists nothing")
+    check(
+        sum("work terms file bad" in x for x in LOGS) == 1,
+        f"logged {[x for x in LOGS if 'terms' in x]}",
+    )
+    # the log never holds his words
+    check(not any("optimus" in x for x in LOGS), f"words in the journal: {LOGS}")
+
+
+def write_terms(terms):
+    """Write work-terms.json with a new mtime, so the cache reads it again."""
+    m.WORK_TERMS_FILE.parent.mkdir(exist_ok=True)
+    m.WORK_TERMS_FILE.write_text(json.dumps({"generated_at": "now", "terms": terms}))
+    stamp = max(os.stat(m.WORK_TERMS_FILE).st_mtime_ns, 1) + len(terms) * 10**9
+    os.utime(m.WORK_TERMS_FILE, ns=(stamp, stamp))
+
+
+def rooms_for(r, text):
+    """The rooms a reply to `text` that carries no header is posted to."""
+    r.voice._posts.queue.clear()
+    finish(r, "Fine.", text=text)
+    return rooms(r)
+
+
+def test_a_tool_marker_marks_the_session_and_is_consumed():
+    r = setup()
+    path = marker()
+    finish(r, "Two threads need a review.", text="where are we")
+    check(rooms(r) == [m.WORK_ROOM] * 2, f"rooms {rooms(r)}")
+    check(not path.exists(), "the marker is deleted when the run finishes")
+    check(spoken(r) == ["Two threads need a review."], f"spoken {spoken(r)}")
+    check(r.work_at, "the exchange is a work exchange")
+    # the next run of the same session is personal again
+    finish(r, "It is sunny.", text="weather")
+    check(rooms(r)[-2:] == [m.NOTES_ROOM] * 2, f"the next run: {rooms(r)}")
+    # no work room: nowhere
+    r = setup(work_room=None)
+    marker()
+    finish(r, "Two threads need a review.")
+    check(drain(r) == [], f"posted {SENT}")
+    # another session's marker, or none, changes nothing
+    r = setup()
+    other = marker("iris-voice-2")
+    finish(r, "It is sunny.", text="weather")
+    check(rooms(r) == [m.NOTES_ROOM] * 2, f"another session's marker: {rooms(r)}")
+    check(other.exists(), "another session's marker is left alone")
+    # a marker nobody touched for an hour is a dead run's: ignored and removed
+    r = setup()
+    path = marker()
+    old = path.stat().st_mtime - m.WORK_MARKER_MAX_AGE_S - 60
+    os.utime(path, (old, old))
+    finish(r, "It is sunny.", text="weather")
+    check(rooms(r) == [m.NOTES_ROOM] * 2, f"a stale marker: {rooms(r)}")
+    check(not path.exists(), "a stale marker is deleted")
+    # a session whose other run is still in flight keeps the marker for it
+    r = setup()
+    path = marker()
+    with r.lock:
+        r.register_run("r2", "iris-voice-1", m.Utterance("and the second"))
+    finish(r, "Two threads.", text="where are we")
+    check(rooms(r) == [m.WORK_ROOM] * 2, f"rooms {rooms(r)}")
+    check(path.exists(), "the marker stays for the run still in flight")
+    r.finish_run("r2", "iris-voice-1", "One more.", False, 99)
+    check(not path.exists(), "and goes with the last run of the session")
+    check(rooms(r)[-2:] == [m.WORK_ROOM] * 2, f"the second run: {rooms(r)}")
+
+
+def test_the_backstops_only_add_the_mark():
+    r = setup()
+    marker()
+    finish(r, "=> work\nTwo threads.", text="optimuslabs status")
+    check(rooms(r) == [m.WORK_ROOM] * 2, f"every sign at once: {rooms(r)}")
+    check(spoken(r) == ["Two threads."], f"spoken {spoken(r)}")
+    # no sign: personal, with or without a work room and a terms file
+    write_terms(["skill scanner"])
+    for with_room in (WORK_ID, None):
+        r = setup(work_room=with_room)
+        write_terms(["skill scanner"])
+        finish(r, "It is sunny.", text="weather")
+        check(rooms(r) == [m.NOTES_ROOM] * 2, f"personal: {rooms(r)}")
+
+
+def test_an_ignored_reply_is_posted_to_the_room_its_session_belongs_to():
+    for reply, text, has_marker in (
+        ("=> work\n[IGNORE]", "play something", False),
+        ("[IGNORE]", "how is optimuslabs", False),
+        ("[IGNORE]", "play something", True),
+        ("**=> work**\n[IGNORE]", "play something", False),
+    ):
+        r = setup()
+        if has_marker:
+            marker()
+        finish(r, reply, text=text, bare=True)
+        check(rooms(r) == [m.WORK_ROOM] * 2, f"{reply!r} {text!r}: {rooms(r)}")
+        sent = drain(r)
+        check(
+            [room for room, _ in sent] == [WORK_ID] * 2
+            and sent[1][1] == f"Iris: {m.NOT_CAUGHT}",
+            f"{reply!r}: sent {sent}",
+        )
+    r = setup(work_room=None)
+    finish(r, "[IGNORE]", text="how is optimuslabs", bare=True)
+    check(drain(r) == [], f"posted {SENT}")
+    r = setup()
+    finish(r, "[IGNORE]", text="play something", bare=True)
+    check(rooms(r) == [m.NOTES_ROOM] * 2, f"a personal ignore: {rooms(r)}")
+    r = setup()
+    finish(r, "[IGNORE]", text="how is optimuslabs", bare=False)
+    check(drain(r) == [], f"nothing without a bare wake or a clip: {SENT}")
+
+
+def approve(r, what, feed=None, marked=False):
+    """A real RunWatcher raises an approval for `what`; returns the rooms posted."""
+    text = "deploy it"
+    req = m.Utterance(text)
+    with r.lock:
+        seq = r.register_run("r1", "iris-voice-1", req)
+    if marked:
+        marker()
+    watcher = REAL_WATCHER(r, "r1", "iris-voice-1", False, seq)
+    if feed:
+        watcher.stream.feed(feed)
+    watcher.ask_approval({"description": what})
+    return [p for p in r.voice._posts.queue]
+
+
+def test_an_approval_prompt_goes_to_the_room_its_session_belongs_to():
+    r = setup()
+    posts = approve(r, "run git push on the build branch")
+    check(
+        [(p[0], p[2]) for p in posts]
+        == [
+            (
+                "Iris (approval needed): run git push on the build branch. Yes or no?",
+                m.NOTES_ROOM,
+            )
+        ],
+        f"personal: {posts}",
+    )
+    for what, feed, marked in (
+        ("run git push on the optimuslabs repo", None, False),
+        ("run git push", "=> work\nTwo threads need a review. ", False),
+        ("run git push", "**=> work.**\nThe build failed. ", False),
+        ("run git push", None, True),
+    ):
+        r = setup()
+        posts = approve(r, what, feed=feed, marked=marked)
+        check([p[2] for p in posts] == [m.WORK_ROOM], f"{what!r}: {posts}")
+        check(drain(r) == [(WORK_ID, posts[0][0])], f"{what!r}: sent {SENT}")
+    r = setup(work_room=None)
+    approve(r, "run git push on the optimuslabs repo")
+    check(drain(r) == [], f"no work room: {SENT}")
+
+
+def say_long(r, rid, feed, final=None, session="iris-voice-1", text="what is up"):
+    """A stream for a long reply (past the sentence cap); returns what was spoken."""
+    with r.lock:
+        r.register_run(rid, session, m.Utterance(text))
+    stream = m.ReplyStream(r, rid, 1)
+    del r.voice._q[:]
+    stream.feed(feed)
+    stream.boundary()
+    if final is not None:
+        stream.finish(final, None)
+    return spoken(r)
+
+
+LONG = "One thing. Two things. Three things. Four things. Five things."
+
+
+def test_the_rest_notice_names_the_room_the_rest_is_posted_to():
+    r = setup()
+    said = say_long(r, "r1", LONG)
+    check(said[-1] == m.REST_NOTICE, f"personal: {said}")
+    r = setup()
+    said = say_long(r, "r1", "=> work\n" + LONG)
+    check(said[-1] == m.WORK_REST_NOTICE, f"marked: {said}")
+    check(m.WORK_REST_NOTICE == "The rest is in the work room.", m.WORK_REST_NOTICE)
+    r = setup()
+    said = say_long(r, "r1", LONG, text="how is optimuslabs")
+    check(said[-1] == m.WORK_REST_NOTICE, f"words: {said}")
+    r = setup()
+    marker()
+    said = say_long(r, "r1", LONG)
+    check(said[-1] == m.WORK_REST_NOTICE, f"marker: {said}")
+    # the final reply carries the mark the stream did not see
+    r = setup()
+    said = say_long(r, "r1", "One thing. ", final="=> work\n" + LONG)
+    check(said[-1].endswith(m.WORK_REST_NOTICE), f"final reply: {said}")
+    # a work reply with no work room: the rest is posted nowhere, so nothing says it is
+    r = setup(work_room=None)
+    said = say_long(r, "r1", "=> work\n" + LONG)
+    check(
+        said == ["One thing.", "Two things.", "Three things."],
+        f"no room, streaming: {said}",
+    )
+    r = setup(work_room=None)
+    said = say_long(r, "r1", "One thing. ", final="=> work\n" + LONG)
+    check(not any("room" in x for x in said), f"no room, final reply: {said}")
+    check(said[-1].endswith("Three things."), f"no room, final reply: {said}")
+
+
 def test_the_environment_is_the_guards_not_the_live_one():
     check(m.WORK_ROOM_FILE.parent == TMP, f"WORK_ROOM_FILE {m.WORK_ROOM_FILE}")
     stub = pathlib.Path(m.IRIS_MATRIX_SEND)
@@ -373,5 +693,12 @@ test_an_ignored_work_reply_posts_nothing()
 test_the_header_is_never_spoken_while_the_reply_streams()
 test_the_fast_tier_never_sees_a_work_exchange()
 test_the_work_room_id_is_read_on_each_post()
+test_a_header_near_miss_still_marks_the_reply_as_work()
+test_work_words_in_his_request_or_the_reply_mark_the_session()
+test_a_tool_marker_marks_the_session_and_is_consumed()
+test_the_backstops_only_add_the_mark()
+test_an_ignored_reply_is_posted_to_the_room_its_session_belongs_to()
+test_an_approval_prompt_goes_to_the_room_its_session_belongs_to()
+test_the_rest_notice_names_the_room_the_rest_is_posted_to()
 test_the_environment_is_the_guards_not_the_live_one()
-print("ok: the work header (parsing, stripping, work room routing, no room, personal)")
+print("ok: the work mark (header, words, tool marker, approvals, notice, rooms)")
