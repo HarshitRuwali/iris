@@ -233,6 +233,13 @@ Environment variables (all optional):
                    default http://100.88.214.113:8099/v1/chat/completions (the AI box
                    through the model queue)
   IRIS_FAST_MODEL  the fast tier's model, default qwen3.8-27b
+  IRIS_BRAIN       "1" turns on iris-brain: a wake or follow request the local commands do not
+                   take is first offered to its native skills (lamp, music, timers, calendar,
+                   weather, ...), one model call picks the skill; it hands everything else
+                   back to the path below. Default off. Every request logs one
+                   "brain: tier=" line. See the README of iris-brain
+  IRIS_BRAIN_DIR   where iris-brain is installed, default ~/.local/share/iris-brain; the
+                   brain's own settings (models, budget, key file) are listed in its README
   IRIS_PARALLEL_HERMES
                    "0" turns off the Hermes run held beside the fast tier (see Parallel
                    Hermes above); any other value or unset: on
@@ -286,6 +293,7 @@ import random
 import re
 import socket
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -3967,6 +3975,40 @@ def wait_clips():
     return os.environ.get("IRIS_WAIT_CLIPS") == "1"
 
 
+def brain_enabled():
+    """True when IRIS_BRAIN=1 offers requests to iris-brain's native skills first; anything
+    else (the default) leaves the path to Hermes as it was. Read on each call."""
+    return os.environ.get("IRIS_BRAIN") == "1"
+
+
+_brain = {"module": None, "failed": False}
+
+
+def load_brain():
+    """The iris_brain package from IRIS_BRAIN_DIR (default ~/.local/share/iris-brain), or
+    None when it is not installed or does not load (logged once): the relay then goes on
+    without it. Loaded by path, since the folder name has a hyphen; its modules use
+    relative imports."""
+    if _brain["module"] is None and not _brain["failed"]:
+        root = pathlib.Path(
+            os.environ.get("IRIS_BRAIN_DIR") or HOME / ".local/share/iris-brain"
+        )
+        try:
+            spec = importlib.util.spec_from_file_location(
+                "iris_brain",
+                root / "__init__.py",
+                submodule_search_locations=[str(root)],
+            )
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules["iris_brain"] = mod
+            spec.loader.exec_module(mod)
+            _brain["module"] = mod
+        except Exception as e:  # noqa: BLE001  # a broken brain must not stop the relay
+            _brain["failed"] = True
+            log(f"brain unavailable: {type(e).__name__}")
+    return _brain["module"]
+
+
 def parallel_hermes():
     """True unless IRIS_PARALLEL_HERMES=0: a wake request the fast tier takes also starts a
     held Hermes run at once (HeldRun). Read on each call."""
@@ -5013,8 +5055,90 @@ class Relay:
             log(f"test: local {intent.name} would run do_{intent.handler}, not run")
         else:
             self.local.dispatch(intent, req, started)
+            if (
+                brain_enabled()
+            ):  # tier 0 of iris-brain: the metrics line of a local command
+                ms = (time.monotonic() - started) * 1000
+                log(f"brain: tier=0 skill={intent.name} ms={ms:.0f} model=-")
         if listened:
             self.note_drift(req, intent)
+        return True
+
+    def try_brain(self, req):
+        """True when iris-brain took the request (caller holds the lock). With IRIS_BRAIN=1
+        and the brain installed, a thread asks it who answers: a native skill (run here, in
+        the Local pattern), a one-line answer, or the agent, which carries on as before
+        (start_run: the fast tier, then Hermes). False when it is off or not installed."""
+        brain = load_brain() if brain_enabled() else None
+        if brain is None:
+            return False
+        req = self.with_memory(req)
+        history = self.recent_history()  # TODO(work-room): fast=True once that lands
+        self.local.spawn(
+            lambda: self.brain_route(brain, req, history, time.monotonic())
+        )
+        return True
+
+    def brain_route(self, brain, req, history, started):
+        """(thread) Ask `brain` about `req` and act on it; whatever it leaves to the agent
+        (or whatever fails) starts the run try_local's caller would have started."""
+        focus = getattr(self, "focus", None)  # the follow-up focus, where that exists
+        subject = focus.active()[0] if focus else None
+        try:
+            ctx = brain.Context(
+                req.text,
+                req.origin,
+                subject,
+                runner=self.local.runner,
+                env=local_env(),
+                weather=iris_weather,
+            )
+            routed = brain.route(
+                req.text,
+                req.origin,
+                subject,
+                history,
+                ctx=ctx,
+                # no intents: try_local ran the patterns; the router gets them to refuse
+                # an answer that is a command
+                router=brain.default_router(iris_intents),
+            )
+            log(routed.line)
+            taken = routed.kind != "agent" and self.brain_act(req, routed, started)
+        except Exception as e:  # noqa: BLE001  # the agent path must still run
+            log(f"brain error: {type(e).__name__}")
+            taken = False
+        if not taken:
+            with self.lock:
+                self.start_run(req)
+
+    def brain_act(self, req, routed, started):
+        """Carry out what the brain chose for `req`; False when it cannot be (the relay's
+        own checks refuse the command), which sends the request to the agent."""
+        result = routed.result
+        if result.intent:  # the relay's own command: its handler replies and remembers
+            intent, why = iris_intents.listener_intent(
+                result.intent, req.text, req.origin
+            )
+            if why:
+                log(f"brain intent refused ({why})")
+                return False
+            self.local.dispatch(intent, req, started)
+            return True
+        focus = getattr(self, "focus", None)
+        if focus is not None and result.focus:
+            focus.note(result.focus)
+        if result.work:
+            # TODO(work-room, PR #35): post his words and the reply to WORK_ROOM
+            # (req.post_you(self.voice, WORK_ROOM), self.voice.post(..., room=WORK_ROOM))
+            # and record_local(..., work=True). Until then work content is spoken only:
+            # never posted to the personal room, never remembered.
+            if result.speak:
+                self.voice.say(result.text, 0, None, LocalMark(started, req))
+            else:
+                req.release()
+            return True
+        self.local.finish(req, result.text, started, result.speak)
         return True
 
     def matched_intent(self, req):
@@ -5065,7 +5189,7 @@ class Relay:
             q["reasks"] = 1  # not an answer: handle it as input below, remind once
             self.voice.say(reminder_for(q), 0, q)
         log(f"session ({len(req.text)} chars)")
-        if self.try_local(req):
+        if self.try_local(req) or self.try_brain(req):
             return
         # its own run, in parallel with anything still going; the memory search starts now
         self.start_run(self.with_memory(req))

@@ -291,6 +291,7 @@ twice on different days: one session to tune or train on, the other as the held-
 | `iris-voice-relay` | `services/iris-voice-relay/iris_voice_relay.py` | Python relay (stdlib only). Takes sessions from the spool, answers plain commands locally, starts Hermes runs for requests, speaks replies sentence by sentence while Hermes is still writing them (through `iris-tts`, see steps 5 and 7 of [Data flow](#data-flow)), posts handled sessions to the Matrix room, handles yes/no questions, drops sessions that carry no wake phrase and are neither a media command nor an answer. Also plays a clip for the kind of tool a run starts first (step 7 of [Data flow](#data-flow)), keeps the fast model loaded with a keepalive ([The fast tier](#the-fast-tier)), speaks announcements that other programs write into the spool, posts a line to the room (never spoken) when the listener reports a silent microphone ([The spool directory](#the-spool-directory)) and puts a note on running background jobs into a new request ([Background jobs](#background-jobs)), can keep one warm Hermes session for the desk ([The warm desk session](#the-warm-desk-session), off by default) and can search the open-memory service for each request ([Memory](#memory), off by default). |
 | `iris_intents` | `services/iris-voice-relay/iris_intents.py` | The relay's local fast path: a pure phrase matcher (stdlib only). Installed beside the relay as `~/.local/bin/iris_intents.py`. |
 | `iris_weather` | `services/iris-voice-relay/iris_weather.py` | The weather at his place from Open-Meteo, for the fast tier's report and the morning brief. Installed beside the relay as `iris_weather.py`. |
+| `iris-brain` | `services/iris-brain` | The native layer (stdlib only): skills (lamp, music, timers, calendar, mail, project status, infra alerts, weather, time) and a router that picks one with a single model call, so most requests are answered without an agent. Installed to `~/.local/share/iris-brain/` and loaded by the relay only when `IRIS_BRAIN=1` (off by default); see [iris-brain](#iris-brain). |
 | morning brief | `services/iris-voice-relay/iris_morning.py`, `deploy/voice/iris-morning.service`, `deploy/voice/iris-morning.timer` | `iris-morning`: the weekday 09:00 greeting with the date, the weather and, once a calendar is connected, the day's schedule, written as an announcement the relay speaks and posts (see [Morning brief](#morning-brief)). |
 | latency report | `services/iris-voice-relay/iris_latency.py` | `iris-latency`: reads the relay's `latency:` journal lines and prints the count and P50 and P95 per path (see [Reading the latency lines](#reading-the-latency-lines)). Installed as `~/.local/bin/iris-latency`; stdlib only. |
 | place | `deploy/voice/iris.env.example` | Template of `~/.config/iris/env`, which the relay and the brief read: the place for the weather. |
@@ -1004,6 +1005,29 @@ request body is what the relay sent before the warm session: a session of its ow
 conversation as `conversation_history`, the changing notes in the instructions and nothing in
 the input but his words (plus `model_options` while the reasoning switch is on).
 
+## iris-brain
+
+`services/iris-brain` is the layer that answers a request without an agent. With `IRIS_BRAIN=1`
+a wake or follow request that the [local fast path](#the-local-fast-path) did not take goes to
+the brain before the [fast tier](#the-fast-tier) and Hermes:
+
+1. Tier 0 is the local fast path itself (a pattern match, about 0.05 s).
+2. Tier 1 is one model call that picks a native skill and its arguments, or answers small talk
+   in one sentence; the skill then runs (a command or a file read, well under a second). The
+   model is the local qwen3.8-27b through the model queue, or a direct Anthropic call when
+   `~/.config/iris/anthropic.key` exists; the decision has a 1.5 s budget.
+3. Tier 2 is the agent: anything the brain does not take (invalid or late model output, an
+   unknown skill, arguments that fail the skill's schema, a skill that declines, work the
+   skills do not cover) continues down the path above unchanged: the fast tier, then Hermes.
+
+A skill that returns a player or timer command hands it to the relay's own handler, so the
+music and timers behave the same whichever tier chose them. A skill result that holds work
+content is spoken, never posted to the personal room and never remembered. Every request logs
+one `brain: tier=<0|1|2> skill=<name|-> ms=<n> model=<name|->` line, so the share of requests
+that skip the agent can be counted from the journal. The skills, their arguments, the
+settings and how to add a skill are in the
+[iris-brain README](../services/iris-brain/README.md).
+
 ## Memory
 
 Off by default (`IRIS_MEMORY_URL` empty). With it set, when a request that the local commands
@@ -1370,6 +1394,8 @@ lines up with the `SHADOW` and `WAKE` lines:
 | `IRIS_MEMORY_AGENTS` | `hermes` | The agent ids a search is scoped to, comma separated. Empty gets the default. |
 | `IRIS_PARALLEL_HERMES` | unset (on) | `0` turns off the Hermes run held beside the fast tier (see [Parallel Hermes](#parallel-hermes)): the run then starts only after the fast tier decides, as before. Any other value: on. Read on every request. |
 | `IRIS_BUSY_WAKE_MIN` | `2` | Utterances without a wake phrase, ended in the 15 s before a weak wake, that make it [a weak wake in a busy room](#a-weak-wake-in-a-busy-room). A value that is no positive number gets the default. |
+| `IRIS_BRAIN` | unset (off) | `1` offers every wake or follow request the local commands do not take to [iris-brain](#iris-brain) first (native skills; the agent only for what they do not cover). Any other value: off. Read on every request. |
+| `IRIS_BRAIN_DIR` | `~/.local/share/iris-brain` | Where the relay loads iris-brain from (`deploy/voice/install.sh` installs it there). Not installed or not loadable: logged once, and the relay carries on without it. |
 | `IRIS_FAST` | unset | `0` turns [the fast tier](#the-fast-tier) off: every request the local commands do not take goes straight to Hermes. |
 | `IRIS_FAST_URL` | `http://100.88.214.113:8099/v1/chat/completions` | The fast tier's model endpoint (OpenAI chat completions, streamed): the AI box through the model queue. |
 | `IRIS_FAST_MODEL` | `qwen3.8-27b` | The fast tier's model. |

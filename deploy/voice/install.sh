@@ -22,6 +22,8 @@ Installs, for the current user:
   ~/.local/bin/iris-voice-relay        (services/iris-voice-relay/iris_voice_relay.py)
   ~/.local/bin/iris_intents.py         (services/iris-voice-relay/iris_intents.py, the relay loads it from beside itself)
   ~/.local/bin/iris_weather.py         (services/iris-voice-relay/iris_weather.py, the weather for the relay and the brief)
+  ~/.local/share/iris-brain/           (services/iris-brain/: the native skills and router, loaded by
+                                       the relay only when IRIS_BRAIN=1; its skills/ is replaced)
   ~/.local/bin/iris-morning            (services/iris-voice-relay/iris_morning.py, the weekday morning brief)
   ~/.local/bin/iris-latency            (services/iris-voice-relay/iris_latency.py, the P50 and P95 report of the relay's latency lines)
   ~/.local/share/iris/keywords-iris.txt  (the data dir, voice-samples/ and wake-misses/ are created 0700)
@@ -74,6 +76,7 @@ docs_dir="$HOME/.hermes/docs"
 skill_dir="$HOME/.hermes/skills/iris-background"
 outbox_dir="${HERMES_HOME:-$HOME/.hermes}/plugins/matrix-outbox"
 t3_skill_dir="$HOME/.hermes/skills/t3-code"
+brain_dir="${IRIS_BRAIN_DIR:-$HOME/.local/share/iris-brain}"
 target_dir="${CARGO_TARGET_DIR:-$root/target}"
 
 # Print the command in --dry-run, run it otherwise.
@@ -142,6 +145,13 @@ run install -m 0644 services/iris-voice-relay/iris_weather.py "$bin_dir/iris_wea
 run install -m 0755 services/iris-voice-relay/iris_morning.py "$bin_dir/iris-morning"
 run install -m 0755 services/iris-voice-relay/iris_latency.py "$bin_dir/iris-latency"
 run install -m 0755 services/iris-voice-relay/iris_spotify_search.py "$bin_dir/iris_spotify_search.py"
+# iris-brain: a package the relay loads by path when IRIS_BRAIN=1 (off by default). The skills
+# folder is replaced, so a skill removed from the checkout is not left behind.
+run install -d "$brain_dir" "$brain_dir/skills"
+run rm -f "$brain_dir"/skills/*.py
+for f in services/iris-brain/*.py services/iris-brain/skills/*.py; do
+  run install -m 0644 "$f" "$brain_dir/${f#services/iris-brain/}"
+done
 run install -m 0644 services/iris-listen/data/keywords-iris.txt "$data_dir/keywords-iris.txt"
 run install -m 0644 services/iris-listen/data/hotwords-iris.txt "$data_dir/hotwords-iris.txt"
 run install -m 0644 services/iris-listen/data/parakeet-tdt-0.6b-v3.bpe.vocab "$data_dir/parakeet-tdt-0.6b-v3.bpe.vocab"
