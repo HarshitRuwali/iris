@@ -62,6 +62,16 @@ out:
 - any term shorter than 5 characters after normalising, spaces included;
 - the catch-all "No project".
 
+A `work_terms` list in the alias files (the shipped `aliases.json` or
+`~/.config/iris/t3-aliases.json`) is always added, even when the name also exists outside
+work: `skill-scanner` is also a project on ubuntu-dev, so the shipped list forces
+"skillspatrol", its spoken forms and "skill scanner". A wrong match only sends a reply to the
+work room, which is the safe direction.
+
+```json
+{"work_terms": ["skillspatrol", "skills patrol", "skill scanner"]}
+```
+
 While a work environment is not reachable (or is no longer linked), the file keeps the terms
 of the previous run, so the set never shrinks on a bad run; `generated_at` is still the time
 of the run. With no previous file, the last good data of the digest is used. A work

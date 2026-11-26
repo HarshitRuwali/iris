@@ -442,6 +442,43 @@ class Names(unittest.TestCase):
             self.assertIn("skillspatrol", names)
             self.assertIn("skills patrol", names)
 
+    def test_forced_work_terms_win_over_shared_names(self):
+        envs = [
+            {
+                "label": "optimuslabs",
+                "work": True,
+                "reachable": True,
+                "projects": [
+                    {"title": "skill-scanner", "folder": "skill-scanner", "names": []}
+                ],
+            },
+            {
+                "label": "ubuntu-dev",
+                "work": False,
+                "reachable": True,
+                "projects": [
+                    {"title": "skill-scanner", "folder": "skill-scanner", "names": []}
+                ],
+            },
+        ]
+        plain = t3.work_terms(envs, ["optimuslabs"], {})
+        self.assertNotIn("skill scanner", plain)
+        forced = t3.work_terms(
+            envs, ["optimuslabs"], {}, None, ["Skills-Patrol", "skill scanner", "abc"]
+        )
+        self.assertIn("skill scanner", forced)
+        self.assertIn("skills patrol", forced)
+        self.assertNotIn("abc", forced)
+        down = [dict(envs[0], reachable=False), envs[1]]
+        kept = t3.work_terms(
+            down, ["optimuslabs"], {}, ["optimuslabs"], ["skillspatrol"]
+        )
+        self.assertEqual(kept, ["optimuslabs", "skillspatrol"])
+
+    def test_shipped_table_forces_skillspatrol_as_work(self):
+        shipped = pathlib.Path(__file__).resolve().parent.parent / "aliases.json"
+        self.assertIn("skillspatrol", t3.load_forced_terms([shipped]))
+
     def test_bad_manual_file_is_an_error(self):
         with tempfile.TemporaryDirectory() as d:
             bad = pathlib.Path(d, "bad.json")
@@ -1083,9 +1120,16 @@ class EndToEnd(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
             data = json.loads(path.read_text())
             self.assertEqual(sorted(data), ["generated_at", "terms"])
+            forced = {
+                t3.norm_term(x)
+                for x in t3.load_forced_terms([HERE.parent / "aliases.json"])
+            }
             self.assertEqual(
                 data["terms"],
-                ["ardea", "ardeah", "ardia", "old thing", "oldthing", "skullsaints"],
+                sorted(
+                    {"ardea", "ardeah", "ardia", "old thing", "oldthing", "skullsaints"}
+                    | forced
+                ),
             )
             self.assertNotIn(TOKEN, path.read_text())
             # the server is gone: the work environment is unreachable, the terms stay

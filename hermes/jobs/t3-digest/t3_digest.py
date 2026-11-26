@@ -588,23 +588,35 @@ def project_phrases(p):
     }
 
 
-def work_terms(envs, work_labels, manual, previous_terms=None):
+def work_terms(envs, work_labels, manual, previous_terms=None, forced=()):
     """The terms the voice relay treats as work: the label of each work environment and the
     titles, folders and aliases of its projects. A phrase that also names a project of a
     non-work environment is dropped, and so is any term under MIN_TERM characters.
 
     While a work environment is not reachable the set must not shrink: the previous terms
-    are kept (the digest's last good data is used only when there are none)."""
+    are kept (the digest's last good data is used only when there are none). `forced` terms
+    (the manual `work_terms` list) are always added: a name that also exists outside work
+    still counts as work, since a false positive only routes a reply to the work room."""
+    always = {norm_term(t) for t in forced}
     live = {e["label"].lower() for e in envs if e.get("reachable")}
     if previous_terms is not None and not set(work_labels) <= live:
-        return previous_terms
+        return sorted(t for t in set(previous_terms) | always if len(t) >= MIN_TERM)
     mine, others = set(), set()
     for env in envs:
         bucket = mine if env.get("work") else others
         bucket |= environment_phrases(env, manual)
         for p in env.get("projects", []):
             bucket |= project_phrases(p)
-    return sorted(t for t in mine - others if len(t) >= MIN_TERM)
+    return sorted(t for t in (mine - others) | always if len(t) >= MIN_TERM)
+
+
+def load_forced_terms(paths):
+    """The manual `work_terms` lists of the alias files that exist, in file order."""
+    terms = []
+    for path in paths:
+        values = read_manual_file(path).get("work_terms") or []
+        terms.extend(v for v in values if isinstance(v, str))
+    return terms
 
 
 def load_previous_terms(context_dir):
@@ -915,7 +927,13 @@ def run(args):
         if client:
             client.close()
     digest = {"generated_at": iso(now), "window_days": args.days, "environments": envs}
-    terms = work_terms(envs, work, manual, load_previous_terms(args.context_dir))
+    terms = work_terms(
+        envs,
+        work,
+        manual,
+        load_previous_terms(args.context_dir),
+        load_forced_terms(alias_files(args)),
+    )
     if not args.dry_run:
         write_outputs(
             args.context_dir,
