@@ -26,8 +26,8 @@ services/    programs that run as services, one folder per program, named after 
 hermes/      what runs inside Hermes or as its jobs on the box
   plugins/           Hermes plugins (a2a-handoff, sudo-approval-gate)
   config/            Hermes configuration fragments the plugins read
-  jobs/              scheduled jobs that run through Hermes (iris-mail)
-  skills/            Hermes skills (iris-background, iris-mail, t3-code)
+  jobs/              scheduled jobs that run through Hermes (iris-mail, t3-digest)
+  skills/            Hermes skills (iris-background, iris-mail, t3-code, t3-status)
 deploy/      how the programs are installed and run (see deploy/README.md)
   voice/             voice loop units and install scripts; soloist/ is the music speaker
   hermes/            Hermes-side setup on the box (the T3 Code MCP sign-in)
@@ -58,6 +58,11 @@ Read-only mail access for Iris (Gmail, Proton Mail Bridge, newsletter digest, to
 extraction) lives in `hermes/jobs/iris-mail/`; setup, credentials and tests are in its
 [README](hermes/jobs/iris-mail/README.md); the Hermes skill is `hermes/skills/iris-mail/`.
 Its tests run in CI's `iris-mail` job.
+
+The T3 project digest (a background refresh of every T3 Code project's state, so "where are we
+on <project>" is answered from one file) lives in `hermes/jobs/t3-digest/`; setup and limits
+are in its [README](hermes/jobs/t3-digest/README.md); the Hermes skill is
+`hermes/skills/t3-status/`. Its test runs in CI's `python` job.
 
 ## Working rules
 

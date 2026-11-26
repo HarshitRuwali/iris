@@ -139,6 +139,14 @@ Hermes rebuilds its skills index for every gateway run and tells the model about
 that appeared after a conversation's prompt was built, so installing the skill needs no
 gateway restart; `hermes skills list` shows it as `t3-code`, source `local`.
 
+## Status questions
+
+"Where are we on <project>" is not coding work and is not answered through the tools above:
+`hermes/skills/t3-status/SKILL.md` makes Hermes read `~/.local/share/iris/context/t3-digest.md`,
+which `hermes/jobs/t3-digest/` refreshes every five minutes from this same MCP endpoint and
+sign-in. Setup, the files it writes and its limits are in
+[../hermes/jobs/t3-digest/README.md](../hermes/jobs/t3-digest/README.md).
+
 ## Limits
 
 - The approval needs a pairing token or a T3 sign-in, so the script runs where `t3` is

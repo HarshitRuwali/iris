@@ -1,0 +1,13 @@
+[Unit]
+Description=Refresh Iris's T3 Code project digest every five minutes
+
+[Timer]
+OnCalendar=*:0/5
+# A first digest soon after boot. Not persistent: a missed run is never replayed, the next
+# five-minute mark just runs once.
+OnBootSec=2min
+Persistent=false
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

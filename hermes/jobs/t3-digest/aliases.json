@@ -1,0 +1,15 @@
+{
+  "projects": {
+    "ardia": ["aria", "arya", "ardea", "ardeah"],
+    "skillspatrol": ["skills patrol", "skill patrol", "skills patrols"],
+    "iris": [],
+    "optimuslabs": ["optimus labs", "optimist labs"],
+    "homelab-infra": ["homelab", "home lab", "home lab infra"],
+    "open-memory-stack": ["open memory", "memory stack"],
+    "hermes-agent": ["hermes", "hermes agent"]
+  },
+  "hotwords": {
+    "skillspatrol": ["Skills Patrol"],
+    "optimuslabs": ["Optimus Labs"]
+  }
+}

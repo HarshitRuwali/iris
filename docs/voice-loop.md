@@ -302,6 +302,7 @@ twice on different days: one session to tune or train on, the other as the held-
 | hotwords | `services/iris-listen/data/hotwords-iris.txt`, `services/iris-listen/data/parakeet-tdt-0.6b-v3.bpe.vocab` | The hotword for Parakeet (`Iris`) and the BPE vocabulary it is encoded with. `install.sh` copies both to `~/.local/share/iris/` and the unit points `HOTWORDS_FILE` and `BPE_VOCAB` at them. |
 | hand-off check | `services/iris-voice-relay/handoff_check.py`, `services/iris-voice-relay/tests/handoff_replay.py`, `services/iris-voice-relay/tests/handoff_corpus.txt` | Checks the one-turn hand-off of [Background jobs](#background-jobs): `handoff_check.py` judges the shape of replies, `handoff_replay.py` collects them from a live Hermes (needs `--live`), the corpus holds the requests. Development tools, not installed. |
 | background skill | `hermes/skills/iris-background/` | Hermes skill (`bg_task.py`, standard library only) for background helpers: work that would hold a voice turn open for minutes runs as a detached one-shot Hermes run. It keeps one record per job under `~/.hermes/background/` and, when a job ends, writes `{"announce": "..."}` into the spool directory, which the relay speaks. `install.sh` copies it to `~/.hermes/skills/iris-background/`. |
+| status skill | `hermes/skills/t3-status/`, `hermes/jobs/t3-digest/` | Hermes skill and refresh job for project status by voice: `t3-digest` (every five minutes, `deploy/hermes/t3-digest.timer`) writes `~/.local/share/iris/context/t3-digest.md`, and the skill makes Hermes read that one file instead of walking T3 live. Installed by `deploy/hermes/install-t3-digest.sh`, which `install.sh` runs; see `hermes/jobs/t3-digest/README.md`. |
 | installer | `deploy/voice/install.sh` | Builds and installs everything above. |
 | clips | `deploy/voice/make-clips.sh` | Regenerates the acknowledgement clips, the "on it" clips and one clip per kind of tool from the phrases in `services/iris-voice-relay/phrases/ack.txt`, `services/iris-voice-relay/phrases/working.txt` (one per line) and `services/iris-voice-relay/phrases/progress.txt` (one `kind|Spoken text.` per line; the clip is named for the kind). The relay owns them. |
 | music | `deploy/voice/soloist/soloist.service` | The Spotify Soloist Connect speaker "Iris" on the EMEET (see [Music](#music)). |
@@ -1546,6 +1547,9 @@ The relay talks to Hermes, so Hermes needs:
 - the `t3code` MCP server (`mcp_servers.t3code`, OAuth) when coding work asked for by
   voice should start a T3 Code thread; the sign-in, its renewal and the `t3-code` skill are
   in `docs/hermes-t3code.md`;
+- the `t3-status` skill and the `t3-digest` timer for "where are we on <project>" questions,
+  answered from a file refreshed every five minutes (`hermes/jobs/t3-digest/README.md`);
+  `install.sh` installs both, and the timer is enabled by hand;
 - the `matrix-outbox` plugin enabled (`hermes plugins enable matrix-outbox`, then restart
   `hermes-gateway`), so every Matrix post goes through the gateway's live session, see
   [Matrix sends](#matrix-sends);
@@ -1563,7 +1567,8 @@ On the box, from a checkout of this repo (needs a Rust toolchain on the box):
    the units (including `iris-tts.service`, `iris-morning.service` and its timer) to
    `~/.config/systemd/user/`, the Hermes skills `iris-background` (`bg_task.py`, `SKILL.md`,
    `NOTICE`) and `t3-code` (`SKILL.md`, see `docs/hermes-t3code.md`) to
-   `~/.hermes/skills/<name>/` and this document to
+   `~/.hermes/skills/<name>/`, the T3 project digest (`deploy/hermes/install-t3-digest.sh`:
+   `t3-digest`, its alias table, its unit and timer, and the `t3-status` skill) and this document to
    `~/.hermes/docs/voice-loop.md` (Iris's runbook, written to a temporary file and moved
    into place, so a reader never sees half of it), runs `sync` (a power cut once
    truncated a freshly copied file) and `systemctl --user daemon-reload`. The

@@ -3,7 +3,8 @@
 #
 # Builds iris-listen and iris-tts, then copies the binaries, the relay, the keywords, hotwords
 # and BPE vocabulary files, the Soloist helpers, the systemd user units, the Hermes skills
-# (iris-background, t3-code) and Iris's runbook (docs/voice-loop.md) into place and reloads
+# (iris-background, t3-code, t3-status, the last through deploy/hermes/install-t3-digest.sh,
+# which also installs the T3 digest collector and timer) and Iris's runbook (docs/voice-loop.md) into place and reloads
 # systemd. It never starts or restarts a service unless --restart is given, and never enables
 # one. See docs/voice-loop.md for the full setup.
 set -euo pipefail
@@ -40,7 +41,12 @@ Installs, for the current user:
                                        the Hermes skill for background helpers)
   ~/.hermes/skills/t3-code/            (hermes/skills/t3-code/SKILL.md; the Hermes skill that sends
                                        coding work to T3 Code, see docs/hermes-t3code.md)
-  ~/.hermes/plugins/matrix-outbox/     (hermes/plugins/matrix-outbox/: __init__.py, plugin.yaml; the
+  ~/.local/bin/t3-digest, ~/.local/share/iris/t3-digest/aliases.json, ~/.hermes/skills/t3-status/,
+  ~/.config/systemd/user/t3-digest.service and t3-digest.timer
+                                       (the T3 project digest and its skill, installed by
+                                       deploy/hermes/install-t3-digest.sh, which this script runs;
+                                       the timer is never enabled here)
+  ~/.hermes/plugins/matrix-outbox/    (hermes/plugins/matrix-outbox/: __init__.py, plugin.yaml; the
                                        gateway plugin that posts to Matrix, enabled by hand)
   ~/.local/bin/iris-matrix-send        (hermes/plugins/matrix-outbox/iris_matrix_send.py, the client
                                        every Matrix post goes through; never `hermes send`)
@@ -172,6 +178,9 @@ run install -m 0644 hermes/skills/iris-background/NOTICE "$skill_dir/NOTICE"
 # (docs/hermes-t3code.md explains the connection it uses).
 run install -d "$t3_skill_dir"
 run install -m 0644 hermes/skills/t3-code/SKILL.md "$t3_skill_dir/SKILL.md"
+# The T3 project digest (hermes/jobs/t3-digest/README.md): collector, alias table, unit, timer
+# and the t3-status skill, all copied by its own installer. Installed, never enabled here.
+run bash deploy/hermes/install-t3-digest.sh
 # The Matrix outbox: a gateway plugin that serves a socket, and the client that writes to it.
 # One-shot `hermes send` shares the gateway's encryption device and corrupts it (see
 # "Matrix sends" in docs/voice-loop.md). The plugin is not enabled here; see the next steps.

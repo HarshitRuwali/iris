@@ -121,6 +121,14 @@ for f in hermes/skills/*/*; do
   # A skill that belongs to a Hermes job (hermes/jobs/<skill>/) is installed by that job's
   # own installer, not by the voice install.
   [ -e "hermes/jobs/$skill/install.sh" ] && continue
+  # A skill installed by a deploy/hermes/install-*.sh script: that script must name the file
+  # and the voice install must run that script.
+  hermes_installer="$(grep -lF "$f" deploy/hermes/install-*.sh 2>/dev/null | head -1)"
+  if [ -n "$hermes_installer" ]; then
+    printf '%s\n' "$install_plan" | grep -qF "+ bash $hermes_installer" \
+      || { echo "deploy/voice/install.sh does not run $hermes_installer, which installs $f"; fail=1; }
+    continue
+  fi
   printf '%s\n' "$install_plan" | grep -qF " $f $install_home/.hermes/skills/$skill/$name" \
     || { echo "deploy/voice/install.sh does not install $f to ~/.hermes/skills/$skill/$name"; fail=1; }
 done
