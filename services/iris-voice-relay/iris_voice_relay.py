@@ -193,6 +193,8 @@ Environment variables (all optional):
   IRIS_TTS_MODEL   Kokoro model directory, default ~/Developer/feasibility/models/kokoro-multi-lang-v1_0
   IRIS_SINK        PipeWire sink replies are played on, default the EMEET speaker
   SOLOIST_BIN      the `soloist` binary, default ~/.local/bin/soloist
+  IRIS_LAMP_BIN    the `iris-lamp` command the lamp voice commands run, default
+                   ~/.local/bin/iris-lamp
   IRIS_DAYLIST_URI what "play music" starts on Soloist when nothing is loaded anywhere,
                    default spotify:playlist:37i9dQZF1EP6YuccBxUcC1 (Spotify's daylist link,
                    which Soloist resolves to the listener's own daylist); empty: Hermes picks
@@ -2111,6 +2113,10 @@ DECLINE = object()  # a handler could not do it locally: the request goes to Her
 SPOTIFY_PLAYER = "spotify"  # the MPRIS player (by name prefix) playerctl prefers
 PLAYER_CMD_S = 3  # timeout of one player command (playerctl or soloist ctl)
 SEARCH_CMD_S = 8  # timeout of the Spotify track search for "play <name>"
+# Timeout of one iris-lamp command. With its daemon running the command returns at once; with
+# none it connects to the lamp itself, which takes up to about 25 s.
+LAMP_CMD_S = 45
+LAMP_FAILED = "The lamp didn't answer."
 SPOOL_POLL_S = 0.1  # how long the serve loop waits when the spool is empty
 SOLOIST_STEP = 10  # "louder" and "quieter" on Soloist, in volume percent
 VOLUME_STEP = 0.1  # "louder" and "quieter", as a fraction of full volume
@@ -2183,6 +2189,15 @@ QUIET = frozenset(
         "set_volume",
         "mute",
         "unmute",
+        "lamp_on",
+        "lamp_off",
+        "lamp_brighter",
+        "lamp_dimmer",
+        "lamp_level",
+        "lamp_look",
+        "lamp_party",
+        "lamp_party_stop",
+        "lamp_music",
     }
 )
 # Spoken replies must match no intent (iris_intents.match), or her own voice would trigger her.
@@ -2191,6 +2206,10 @@ THANKS_REPLIES = ("Anytime.", "You're welcome.", "Happy to help.")
 
 class PlayerError(Exception):
     """playerctl failed: no player, or the player refused."""
+
+
+class LampError(Exception):
+    """`iris-lamp` failed, was not found or timed out: the lamp did not answer."""
 
 
 class SoloistError(PlayerError):
@@ -2291,6 +2310,8 @@ def volume_reply(percent):
 
 def failure_reply(exc):
     """What is said when a local handler raised."""
+    if isinstance(exc, LampError):
+        return LAMP_FAILED
     if isinstance(exc, FileNotFoundError):
         return "playerctl isn't installed."
     if isinstance(exc, subprocess.TimeoutExpired):
@@ -2300,6 +2321,13 @@ def failure_reply(exc):
     if isinstance(exc, PlayerError):
         return "No music player is running."
     return "Sorry, that didn't work."
+
+
+def lamp_bin():
+    """The iris-lamp command: env IRIS_LAMP_BIN, default ~/.local/bin/iris-lamp."""
+    return os.path.expanduser(
+        os.environ.get("IRIS_LAMP_BIN") or "~/.local/bin/iris-lamp"
+    )
 
 
 def soloist_bin():
@@ -2777,6 +2805,45 @@ class Local:
         self.premute = None
         self.settle_duck(player)
         return "Unmuted."
+
+    def run_lamp(self, *args):
+        """`iris-lamp <args>`. Success is silent (the light is the confirmation); a missing
+        command, a timeout or a non-zero exit raises LampError, which is spoken as one short
+        sentence. The arguments are words from iris_intents (LOOKS, PARTY_MODES, digits)."""
+        try:
+            r = self.run_cmd([lamp_bin(), *args], timeout=LAMP_CMD_S)
+        except (OSError, subprocess.SubprocessError) as e:
+            raise LampError(type(e).__name__) from e
+        if r.returncode:
+            raise LampError((r.stderr or "").strip()[:200] or f"exit {r.returncode}")
+        return "Done."
+
+    def do_lamp_on(self, intent):
+        return self.run_lamp("on")
+
+    def do_lamp_off(self, intent):
+        return self.run_lamp("off")
+
+    def do_lamp_brighter(self, intent):
+        return self.run_lamp("brightness", "up")
+
+    def do_lamp_dimmer(self, intent):
+        return self.run_lamp("brightness", "down")
+
+    def do_lamp_level(self, intent):
+        return self.run_lamp("brightness", str(int(intent.args["n"])))
+
+    def do_lamp_look(self, intent):
+        return self.run_lamp("preset", intent.args["look"])
+
+    def do_lamp_party(self, intent):
+        return self.run_lamp("party", intent.args.get("mode") or "party")
+
+    def do_lamp_party_stop(self, intent):
+        return self.run_lamp("party", "off")
+
+    def do_lamp_music(self, intent):
+        return self.run_lamp("music")
 
     def do_thanks(self, intent):
         return random.choice(THANKS_REPLIES)

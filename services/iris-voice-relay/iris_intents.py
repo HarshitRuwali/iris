@@ -23,6 +23,13 @@ holds a media word (MEDIA_WORDS), so a bare "pause" or "next" never runs. `allow
 origin)` is that set check and `heard_command(text)` the whole rule. Nothing else from
 these origins is acted on.
 
+The lamp commands (lamp_*: "lamp on", "turn off the lights", "make the lamp warm", "party mode")
+need the words "lamp", "light(s)" or a party name in the sentence and are not in HEARD_OK: a
+session without a wake phrase may be the TV ("turn off the lights" is a line in a film), so
+the lamp answers only to wake and follow sessions, whoever is speaking; "party" and the other
+mode names never reach the music commands (every music pattern needs a play, pause or similar
+verb), and "stop" alone still stops speech.
+
 To add an intent, add one row to INTENTS (name, patterns, handler) and a `do_<handler>`
 method on `Local` in iris_voice_relay.py. Patterns run against the normalised text: lower
 case, no punctuation or apostrophes, "what's" written "what is", "%" written " percent".
@@ -134,6 +141,43 @@ MEDIA_WORDS = frozenset(
         "softer",
     }
 )
+# The lamp's looks and party modes the voice commands name: the preset and mode names of
+# `iris-lamp list` (services/iris-lamp), one word each. "dim" is left out of LOOKS on purpose:
+# "lamp dim" is a request for dimmer. A repo-level test compares these with the lamp's own names.
+LOOKS = [
+    "warm",
+    "cozy",
+    "cosy",
+    "night",
+    "candle",
+    "white",
+    "neutral",
+    "daylight",
+    "cool",
+    "reading",
+    "focus",
+    "sunset",
+    "ocean",
+    "forest",
+    "rose",
+    "lavender",
+    "red",
+    "green",
+    "blue",
+    "purple",
+    "pink",
+    "orange",
+    "yellow",
+    "cyan",
+    "default",
+]
+PARTY_MODES = ("party", "disco", "chill", "rainbow", "breathe")
+LOOK = "(?P<look>" + "|".join(LOOKS) + ")"
+PMODE_ANY = "(?:" + "|".join(PARTY_MODES) + ")"
+PMODE = "(?P<mode>" + "|".join(PARTY_MODES) + ")"
+LAMP = r"(?:lamp|lights?)"
+LAMP_WORD = r"(?:the |my )?" + LAMP
+LITTLE = r"(?:a bit |a little |a little bit )?"
 
 
 class Intent(NamedTuple):
@@ -309,6 +353,90 @@ INTENTS = [
         "timer_left",
     ),
     (
+        "lamp_on",
+        rows(
+            rf"{LAMP_WORD} on",
+            rf"(?:turn|switch|put) on {LAMP_WORD}",
+            rf"(?:turn|switch|put) {LAMP_WORD} on",
+        ),
+        "lamp_on",
+    ),
+    (
+        "lamp_off",
+        rows(
+            rf"{LAMP_WORD} off",
+            rf"(?:turn|switch|put) off {LAMP_WORD}",
+            rf"(?:turn|switch|put) {LAMP_WORD} off",
+        ),
+        "lamp_off",
+    ),
+    (
+        "lamp_brighter",
+        rows(
+            rf"{LAMP_WORD} {LITTLE}brighter",
+            rf"(?:make|turn) {LAMP_WORD} {LITTLE}brighter",
+            rf"(?:turn up|brighten|raise|increase) {LAMP_WORD}(?: brightness)?",
+        ),
+        "lamp_brighter",
+    ),
+    (
+        "lamp_dimmer",
+        rows(
+            rf"{LAMP_WORD} {LITTLE}dimmer",
+            rf"(?:make|turn) {LAMP_WORD} {LITTLE}dimmer",
+            rf"(?:turn down|dim|lower|decrease|reduce) {LAMP_WORD}(?: brightness)?",
+            rf"{LAMP_WORD} dim",
+        ),
+        "lamp_dimmer",
+    ),
+    (
+        "lamp_level",
+        rows(
+            rf"(?:set )?{LAMP_WORD}(?: brightness)? (?:to |at )?{PCT}(?: percent)?",
+            rf"(?:turn|put|bring|set) {LAMP_WORD}(?: brightness)? (?:to|at) {PCT}(?: percent)?",
+        ),
+        "lamp_level",
+    ),
+    (
+        "lamp_look",
+        rows(
+            rf"{LAMP_WORD} (?:to )?{LOOK}",
+            rf"(?:make|turn|set|change|switch) {LAMP_WORD} (?:to |to be )?(?:a )?{LOOK}"
+            r"(?: colou?r)?",
+            r"(?:turn on |switch on |put on )?(?:the )?(?P<look>night|reading|candle) (?:light|lamp)",
+        ),
+        "lamp_look",
+    ),
+    (
+        "lamp_party",
+        rows(
+            r"(?:lets )?(?:start |begin |turn on )?(?:the )?party(?: mode)?(?: on)?",
+            r"(?:start |begin |turn on |put the lamp in )?(?:the )?"
+            rf"{PMODE} mode(?: on)?(?: on the lamp)?",
+            rf"{LAMP_WORD} {PMODE}(?: mode)?",
+        ),
+        "lamp_party",
+    ),
+    (
+        "lamp_party_stop",
+        rows(
+            rf"(?:stop|end|finish) (?:the )?{PMODE_ANY}(?: mode)?",
+            rf"{PMODE_ANY} (?:mode )?(?:is )?(?:off|over)",
+            rf"(?:stop|end) (?:the )?{LAMP} music(?: mode)?",
+            rf"{LAMP_WORD} music(?: mode)? off",
+        ),
+        "lamp_party_stop",
+    ),
+    (
+        "lamp_music",
+        rows(
+            rf"music mode(?: on)?(?: the)? {LAMP}",
+            rf"{LAMP_WORD} music(?: mode)?",
+            rf"(?:make )?{LAMP_WORD} (?:react|respond|listen) to (?:the )?(?:music|sound)",
+        ),
+        "lamp_music",
+    ),
+    (
         "thanks",
         rows(r"(?:thanks|thank you|cheers|many thanks)(?: a lot| so much| very much)?"),
         "thanks",
@@ -429,11 +557,21 @@ def missing_arg(name, args):
     if name in ("play_named", "play_artist"):
         q = args.get("q", "").strip()
         return "" if 0 < len(q) <= Q_MAX else "bad q"
-    if name == "set_volume":
+    if name in ("set_volume", "lamp_level"):
         n = args.get("n", "")
         return "" if DIGITS.fullmatch(n) and int(n) <= 100 else "bad n"
     if name == "timer_set":
         return bad_duration(args)
+    return bad_lamp_arg(name, args)
+
+
+def bad_lamp_arg(name, args):
+    """Why a lamp intent's look or party mode is not one the lamp patterns produce (LOOKS,
+    PARTY_MODES), or "" when it is or the intent has neither."""
+    if name == "lamp_look":
+        return "" if args.get("look") in LOOKS else "bad look"
+    if name == "lamp_party":
+        return "" if args.get("mode", "party") in PARTY_MODES else "bad mode"
     return ""
 
 
