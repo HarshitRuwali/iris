@@ -291,6 +291,7 @@ twice on different days: one session to tune or train on, the other as the held-
 | `iris-voice-relay` | `services/iris-voice-relay/iris_voice_relay.py` | Python relay (stdlib only). Takes sessions from the spool, answers plain commands locally, starts Hermes runs for requests, speaks replies sentence by sentence while Hermes is still writing them (through `iris-tts`, see steps 5 and 7 of [Data flow](#data-flow)), posts handled sessions to the Matrix room, handles yes/no questions, drops sessions that carry no wake phrase and are neither a media command nor an answer. Also plays a clip for the kind of tool a run starts first (step 7 of [Data flow](#data-flow)), keeps the fast model loaded with a keepalive ([The fast tier](#the-fast-tier)), speaks announcements that other programs write into the spool, posts a line to the room (never spoken) when the listener reports a silent microphone ([The spool directory](#the-spool-directory)) and puts a note on running background jobs into a new request ([Background jobs](#background-jobs)), can keep one warm Hermes session for the desk ([The warm desk session](#the-warm-desk-session), off by default) and can search the open-memory service for each request ([Memory](#memory), off by default). |
 | `iris_intents` | `services/iris-voice-relay/iris_intents.py` | The relay's local fast path: a pure phrase matcher (stdlib only). Installed beside the relay as `~/.local/bin/iris_intents.py`. |
 | `iris_weather` | `services/iris-voice-relay/iris_weather.py` | The weather at his place from Open-Meteo, for the fast tier's report and the morning brief. Installed beside the relay as `iris_weather.py`. |
+| `iris_work` | `services/iris-voice-relay/iris_work.py` | The work mark's rules (the `=> work` header line and the work terms), shared by the relay and `bg_task.py` so a background job decides what is work the way the relay does (see [Work room](#work-room)). Installed beside the relay as `iris_work.py` and into the `iris-background` skill directory. |
 | morning brief | `services/iris-voice-relay/iris_morning.py`, `deploy/voice/iris-morning.service`, `deploy/voice/iris-morning.timer` | `iris-morning`: the weekday 09:00 greeting with the date, the weather and, once a calendar is connected, the day's schedule, written as an announcement the relay speaks and posts (see [Morning brief](#morning-brief)). |
 | latency report | `services/iris-voice-relay/iris_latency.py` | `iris-latency`: reads the relay's `latency:` journal lines and prints the count and P50 and P95 per path (see [Reading the latency lines](#reading-the-latency-lines)). Installed as `~/.local/bin/iris-latency`; stdlib only. |
 | place | `deploy/voice/iris.env.example` | Template of `~/.config/iris/env`, which the relay and the brief read: the place for the weather. |
@@ -1097,7 +1098,8 @@ one-sentence outcome, led by `Done:`, `Stopped:` or, for a worker that vanished,
 helper's fuller answer without its `SPOKEN:` line, capped. TARGET is the job's `--deliver` target
 when it has one, else the voice notes room, whose id is read from `IRIS_DATA_DIR/voice-notes-room`
 (the file the relay reads). When that file is missing the post is skipped, the reason goes to the
-job's `<id>.stderr` and the result stays in `bg_task.py show JOB_ID`. A request made in a Matrix
+job's `<id>.stderr` and the result stays in `bg_task.py show JOB_ID`. A job about his work is posted
+to the work room instead, never to the voice notes room (see [Work room](#work-room)). A request made in a Matrix
 thread is handed over with `bg_task.py start --deliver matrix:!room[:server][:$thread]` (room
 versions 12 and later have no `:server` part): the `a2a-handoff` Hermes plugin
 (`hermes/plugins/a2a-handoff/`) adds `--deliver` for the session's room and thread to a
@@ -1279,14 +1281,20 @@ name (exactly one), checks that it is end-to-end encrypted and that nobody but @
 invited user has joined, and writes the id file. Without `--apply` it only says what it would
 write.
 
-**Background jobs.** `hermes/skills/iris-background/bg_task.py` is being changed on
-`feature/bg-results-to-matrix` to post a finished job's result to Matrix, and is not changed
-here. Once both are merged, a job that holds work content must post to the room in the
-work-room file, and to no room when the file is missing, never to the voice notes room. The
-hook to wire is either a `--work` flag on `bg_task.py start`, stored in the job record, or a
-first line `=> work` in the helper's answer that `bg_task.py` strips (`is_work_header` in the
-relay is the reference for what counts as the line); both resolve the room through the same
-file. Until then a background result goes where `bg_task.py` sends it today.
+**Background jobs.** A finished background job's result is posted to Matrix (see [Background
+jobs](#background-jobs)), so a job about his work goes to the work room, never to the voice notes
+room. Hermes passes `--work` to `bg_task.py start` for a job about work, and `start` keeps it in the
+record as `work`. A job is also work, flag or not, when its title, goal or answer carries the same
+signs the relay reads: a header line whose first word after `=>` is `work` and a term of
+`context/work-terms.json` or `optimuslabs`. The rules live in `services/iris-voice-relay/iris_work.py`,
+which the relay and `bg_task.py` both load, and `install.sh` copies into both places. The target is
+`matrix:` plus the id in the work-room file. When that file is missing, empty or names the voice notes
+room, nothing is posted: the reason goes to the job's `<id>.stderr` and the result stays in
+`bg_task.py show JOB_ID`, and the voice notes room is never used instead. A work job's `--deliver`
+target counts unless it is the voice notes room (or a thread of it), which is ignored. A work header
+line is removed from the posted answer. The decision is made when the result is posted, so an answer
+that names work counts. With `IRIS_BG_RESULT=speak` the spoken ending is unchanged and a post is made
+only for a `--deliver` target that is not the voice notes room.
 
 **Known limits.** The signs are a backstop, not a proof: a work reply that has no header,
 no term in the words and used no work tool the plugin recognises (for example work content
@@ -1295,7 +1303,8 @@ reply that mentions a term goes to the work room: the safe side. The marker is k
 Hermes session, so a context compression that gives the session a new id mid-run would miss
 it (the header and the words still apply). `iris-mail` has no `--account` flag yet; the
 plugin matches the flag the work account will use. The relay does not read the marker's
-content. A background job's result and an `announce` take their own paths and do not go
+content. A background job's result is decided by `bg_task.py` with the same header and term rules
+and no tool marker (see "Background jobs" above); an `announce` takes its own path and does not go
 through this decision.
 
 ## Matrix sends
@@ -1705,10 +1714,10 @@ On the box, from a checkout of this repo (needs a Rust toolchain on the box):
 
 1. `deploy/voice/install.sh` (`--dry-run` first to see the commands). It builds
    `iris-listen` and `iris-tts`, installs them, the relay, `iris_weather.py`, `iris-morning` and `iris-latency`
-   to `~/.local/bin/`, the keywords, hotwords and BPE vocabulary files to `~/.local/share/iris/`,
+   to `~/.local/bin/` (with `iris_work.py`), the keywords, hotwords and BPE vocabulary files to `~/.local/share/iris/`,
    the units (including `iris-tts.service`, `iris-morning.service` and its timer) to
    `~/.config/systemd/user/`, the Hermes skills `iris-background` (`bg_task.py`, `SKILL.md`,
-   `NOTICE`) and `t3-code` (`SKILL.md`, see `docs/hermes-t3code.md`) to
+   `NOTICE` and a copy of `iris_work.py`) and `t3-code` (`SKILL.md`, see `docs/hermes-t3code.md`) to
    `~/.hermes/skills/<name>/` and this document to
    `~/.hermes/docs/voice-loop.md` (Iris's runbook, written to a temporary file and moved
    into place, so a reader never sees half of it), runs `sync` (a power cut once

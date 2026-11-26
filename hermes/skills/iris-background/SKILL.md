@@ -14,7 +14,7 @@ It has about 10 minutes and 60 steps, works without asking questions, and ends d
 stopped with how far it got. Run the script below with the `terminal` tool.
 
 ```bash
-python3 ~/.hermes/skills/iris-background/bg_task.py start --title "the TTS deployment" [--model MODEL] [--provider PROVIDER] [--deliver TARGET] --goal - <<'EOF'
+python3 ~/.hermes/skills/iris-background/bg_task.py start --title "the TTS deployment" [--model MODEL] [--provider PROVIDER] [--deliver TARGET] [--work] --goal - <<'EOF'
 ...the goal, any characters...
 EOF
 python3 ~/.hermes/skills/iris-background/bg_task.py list
@@ -31,22 +31,22 @@ python3 ~/.hermes/skills/iris-background/bg_task.py cancel JOB_ID
    shell then leaves its text alone, so it may hold backticks, `$(...)`, `$VARS`, quotes
    and newlines; only a line that is just `EOF` ends it. Never put a goal in double quotes
    after `--goal`: the shell would expand it before the script sees it.
-3. `--title` is a few words that will be spoken: "the TTS deployment". It goes on the
-   command line, so it must contain no backticks, dollar signs or quotes.
+3. `--title` is a few words, like "the TTS deployment", with no backticks, dollar signs or quotes.
 4. Pick the model. The default, `claude-haiku-5-5`, is right for waiting on a T3 thread, a
-   lookup, a check or a report. Add `--model claude-sonnet-5-5 --provider anthropic` when
-   the goal is multi-step tool work that needs judgment: a deployment, an install, editing
-   files, debugging, anything where a wrong step costs more than the model does.
-5. Run `start` once, in the same turn. It returns at once with a job id. Never wait, poll,
-   start it twice or ask a clarifying question first: pick the most likely meaning and tell
-   the helper to say which one it chose.
+   lookup, a check or a report. Add `--model claude-sonnet-5-5 --provider anthropic` for
+   multi-step tool work that needs judgment: a deployment, an install, editing, debugging.
+5. Run `start` once, in the same turn; it returns at once with a job id. Never wait, poll,
+   start it twice or ask first: pick the most likely meaning and have the helper say which.
 6. Reply with one plain sentence, with no "if", "but", "not sure" or question: "On it; the
    result will be in the voice notes room." (in a Matrix thread, "... posted in this
    thread."). Then end the turn.
 7. `--deliver matrix:!room[:server][:$thread]` posts the result there instead of the voice
-   notes room. The `a2a-handoff` plugin adds it in Matrix sessions that run `start` through
-   the `terminal` tool; never add it by voice.
-8. A helper stops before a critical action (deleting or overwriting data, pushes, restarts,
+   notes room. The `a2a-handoff` plugin adds it in Matrix sessions; never add it by voice.
+8. Add `--work` when the job is about his work (the content that earns the `=> work` line: the
+   optimuslabs T3 environment, flagged work in the T3 digest, work mail or calendar). Its result
+   is posted to the work room, never the voice notes room, and nowhere with no work room. A job
+   whose title, goal or answer has a work term or a `=> work` line counts too; do not rely on it.
+9. A helper stops before a critical action (deleting or overwriting data, pushes, restarts,
    infrastructure or security changes, messages to people, spending) and ends with the exact
    action it would take. Relay that and ask yes or no; nothing is applied before a yes.
 

@@ -5,6 +5,8 @@
     bg_task.py start ... --model M --provider P    # the same, on that model
     bg_task.py start ... --deliver matrix:!room[:server][:$thread]
                                                    # also send the result to that Matrix room
+    bg_task.py start ... --work                    # the job is about his work: the result goes
+                                                   # to the work room, never the voice notes room
     bg_task.py deliver JOB_ID                      # send an ended job's delivery, once
     bg_task.py list                                # recent jobs, with the latest step of running ones
     bg_task.py show JOB_ID [--steps N]             # recent steps and the result of one job
@@ -31,6 +33,15 @@ which shares the gateway's encryption device): first line the one-sentence outco
 and a thread; kept in the record as `deliver`), else the voice notes room named in
 IRIS_DATA_DIR/voice-notes-room. If that file is missing the post is skipped, the reason goes
 to JOB_ID.stderr and the result stays in `show`. A failed send is written to JOB_ID.stderr.
+A work job (`start --work`, stored in the record as `work`) is posted to the "Iris · Work"
+room in IRIS_DATA_DIR/work-room instead, never to the voice notes room: with no work room
+file, an empty one or one that names the voice notes room, nothing is posted, the reason
+goes to JOB_ID.stderr and the result stays in `show`. A `--deliver` target that is the voice
+notes room is ignored for a work job. A job is also a work job without the flag when its
+title, goal or answer holds the work mark of the voice relay (a header line whose first word
+after => is "work", or a term of IRIS_DATA_DIR/context/work-terms.json or optimuslabs; the
+rules live in iris_work.py, shared with the relay); a work header line is removed from the
+posted answer.
 The send happens once per job: the record's `delivered` flag is set when it was tried. A
 worker that died leaves the send to a detached `bg_task.py deliver JOB_ID` (started by
 whichever process finds the job dead, never waited for); the command does nothing for a job
@@ -76,7 +87,25 @@ import threading
 import time
 import uuid
 from datetime import datetime
+from importlib import util as importlib_util
 from pathlib import Path
+
+
+def _load_work_rules():
+    """iris_work.py, the work mark's rules shared with the voice relay: install.sh puts a copy
+    of the relay's file beside this script, and it is loaded from there by path."""
+    path = Path(__file__).resolve().with_name("iris_work.py")
+    if not path.is_file():
+        raise SystemExit(
+            f"{path} is missing: the Iris voice install puts it beside bg_task.py"
+        )
+    spec = importlib_util.spec_from_file_location("iris_work", path)
+    module = importlib_util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+iris_work = _load_work_rules()
 
 HOME = Path.home()
 ENV_PREFIX = "IRIS_BG_"
@@ -88,6 +117,9 @@ DEFAULT_RESULT = "matrix"
 ROOM_FILE = (
     "voice-notes-room"  # in the data directory: the Matrix id of "Iris voice notes"
 )
+WORK_ROOM_FILE = "work-room"  # ... and of "Iris · Work", where work results go
+WORK_TERMS_FILE = "context/work-terms.json"  # ... and the relay's work terms
+_work_terms = {"mtime": False, "regex": None}  # iris_work.work_terms_regex's cache
 # The `error` of a job whose worker vanished: bg_task.py writes the first, the relay's check
 # the second.
 LOST_ERRORS = ("worker exited unexpectedly", "worker died")
@@ -386,8 +418,9 @@ def _deliver_target(value: str) -> str:
 
 def _deliver_text(spoken: str, answer: str) -> str:
     """The message sent to a target: the spoken sentence, then the helper's answer without
-    its SPOKEN line, cut to DELIVER_LIMIT."""
-    body = re.sub(r"^\s*SPOKEN:.*$", "", answer or "", flags=re.MULTILINE).strip()
+    its SPOKEN line and any work header line, cut to DELIVER_LIMIT."""
+    body = re.sub(r"^\s*SPOKEN:.*$", "", answer or "", flags=re.MULTILINE)
+    body = iris_work.without_work_headers(body)
     text = f"{spoken}\n\n{body}" if body else spoken
     if len(text) <= DELIVER_LIMIT:
         return text
@@ -401,39 +434,85 @@ def _lead(job: dict) -> str:
     return "Lost:" if job.get("error") in LOST_ERRORS else "Stopped:"
 
 
-def _room_target() -> str | None:
-    """matrix:<room> for the "Iris voice notes" room, from IRIS_DATA_DIR/voice-notes-room (the
-    relay's own file); None when it is missing, empty or not a room id."""
+def _room_target(name: str = ROOM_FILE) -> str | None:
+    """matrix:<room> for the room whose id is in IRIS_DATA_DIR/<name> ("voice-notes-room" by
+    default, the relay's own file); None when it is missing, empty or not a room id."""
     try:
-        room = (_data_dir() / ROOM_FILE).read_text().strip()
+        room = (_data_dir() / name).read_text().strip()
     except OSError:
         return None
     target = f"matrix:{room}"
     return target if DELIVER_TARGET.fullmatch(target) else None
 
 
+def _work_target() -> str | None:
+    """matrix:<room> for "Iris · Work", from IRIS_DATA_DIR/work-room; None when the file is
+    missing, empty, not a room id, or names the voice notes room (work never lands there)."""
+    target = _room_target(WORK_ROOM_FILE)
+    return None if target == _room_target() else target
+
+
+def _is_personal_room(target: str) -> bool:
+    """True when `target` (a room, or a room and a thread) is the voice notes room."""
+    personal = _room_target()
+    return bool(personal) and (target == personal or target.startswith(personal + ":"))
+
+
+def _work_pattern():
+    """The compiled work terms (iris_work.work_terms_regex), reloaded when the file changes.
+    A missing or bad file is not logged here: the built-in terms alone apply."""
+    return iris_work.work_terms_regex(
+        _data_dir() / WORK_TERMS_FILE, _work_terms, lambda _text: None
+    )
+
+
+def _is_work(job: dict) -> bool:
+    """True when a job is about his work: `start` was given --work, or its title, goal or
+    answer holds the work mark the relay reads (a work header line, a work term). Judged
+    when the result is posted, so an answer that names work counts too."""
+    if job.get("work"):
+        return True
+    texts = [job.get("title"), job.get("goal"), job.get("answer")]
+    pattern = _work_pattern()
+    return any(
+        iris_work.is_work_reply(t) or iris_work.work_words(pattern, t)
+        for t in texts
+        if isinstance(t, str)
+    )
+
+
 def _destination(job: dict) -> str | None:
     """Where a job's result is posted: its --deliver target; else, unless the job is spoken,
-    the voice notes room."""
-    if job.get("deliver"):
-        return job["deliver"]
-    return _room_target() if _mode(job) == "matrix" else None
+    the voice notes room. A work job (see _is_work) never goes to the voice notes room: its
+    --deliver target counts only when it is not that room, else it goes to the work room
+    (None when there is none, or when the job is spoken)."""
+    deliver = job.get("deliver")
+    if not _is_work(job):
+        if deliver:
+            return deliver
+        return _room_target() if _mode(job) == "matrix" else None
+    if deliver and not _is_personal_room(deliver):
+        return deliver
+    return _work_target() if _mode(job) == "matrix" else None
 
 
 def _deliver(job: dict) -> None:
     """Post a job's result to Matrix, once: the first process to claim the job sends and then
     records `delivered`; any later call returns at once. A spoken job (see _mode) is posted only
     when it has a --deliver target, as its sentence and answer; any other job goes to the
-    target, else the voice notes room, led by Done:, Stopped: or Lost:. A failure, or a missing
+    target, else the voice notes room (a work job: the work room, see _destination), led by
+    Done:, Stopped: or Lost:. A failure, or a missing
     room file, is written to the job's stderr file and nothing else: the result stays in `show`."""
     if job.get("delivered"):
         return
     target = _destination(job)
     if not target:
         if _mode(job) == "matrix":
+            room = WORK_ROOM_FILE if _is_work(job) else ROOM_FILE
+            kind = "work room" if room == WORK_ROOM_FILE else "voice notes room"
             _log_stderr(
                 job["id"],
-                f"result not posted: no voice notes room in {_data_dir() / ROOM_FILE}",
+                f"result not posted: no {kind} in {_data_dir() / room}",
             )
         return
     if not _claim(job["id"], "deliver"):
@@ -742,6 +821,7 @@ def _new_job(
     model: str | None = None,
     provider: str | None = None,
     deliver: str | None = None,
+    work: bool = False,
 ) -> dict:
     running = [j for j in _jobs() if j.get("status") == "running"]
     if len(running) >= _max_running():
@@ -774,6 +854,8 @@ def _new_job(
     }
     if deliver:
         job["deliver"] = deliver
+    if work:
+        job["work"] = True
     _save(job)
     return job
 
@@ -840,7 +922,7 @@ def cmd_start(args) -> None:
     if goal is None:
         print("empty goal: give --goal TEXT, or --goal - with the goal on stdin")
         sys.exit(1)
-    job = _new_job(args.title, goal, args.model, args.provider, args.deliver)
+    job = _new_job(args.title, goal, args.model, args.provider, args.deliver, args.work)
     _launch(job["id"])
     print(
         f"started helper {job['id']}: {job['title']} (about {_minutes(job['budget_s'])} min)"
@@ -1089,6 +1171,12 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="TARGET",
         help="post the result to this Matrix target instead of the voice notes room, "
         "matrix:!room[:server][:$thread]",
+    )
+    start.add_argument(
+        "--work",
+        action="store_true",
+        help="the job is about his work: post the result to the work room, never to the "
+        "voice notes room",
     )
     sub.add_parser("list", help="recent jobs")
     show = sub.add_parser("show", help="recent steps and the result of one job")

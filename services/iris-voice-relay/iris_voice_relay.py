@@ -320,6 +320,9 @@ def load_intents():
 
 iris_intents = load_intents()
 iris_weather = load_sibling("iris_weather.py")
+iris_work = load_sibling(
+    "iris_work.py"
+)  # the work mark's rules, shared with bg_task.py
 HOME = pathlib.Path.home()
 DATA = pathlib.Path(os.environ.get("IRIS_DATA_DIR", HOME / ".local/share/iris"))
 SPOOL = DATA / "voice-spool"
@@ -473,8 +476,11 @@ INSTRUCTIONS = (
     "with the self-contained goal on the lines after it and a line with only EOF, adding "
     "--model claude-sonnet-5-5 --provider anthropic when the work edits, installs, "
     "deploys or debugs anything (helpers run on Haiku otherwise); the title holds no "
-    "backticks, dollar signs or quotes. Start it in this same turn, then reply with one "
-    "plain sentence, like: On it; the result will be in the voice notes room. It holds no "
+    "backticks, dollar signs or quotes. When the job is about his work (the same content that "
+    "gets the => work line), add --work to that command, so its result goes to the work room "
+    "and never to the voice notes room. Start it in this same turn, then reply with one "
+    "plain sentence, like: On it; the result will be in the voice notes room (a --work "
+    "job: the work room). It holds no "
     '"if", "but" or "not sure" and '
     "asks no question. Never wait, poll or ask what he means first: pick the most likely "
     "meaning and have the goal tell the helper to say which it chose. The helper "
@@ -575,12 +581,12 @@ WORK_REST_NOTICE = "The rest is in the work room."
 WARNING_MARK = "\u26a0"
 # What a model may put before or after a route header line (see ROUTE_HEADER): blanks,
 # quotes and backticks.
-HEADER_FRILLS = " \t\r\n'\"`"
+HEADER_FRILLS = iris_work.HEADER_FRILLS
 # What may wrap or lead a header line the model wrote as markdown or a quote, on top of
-# HEADER_FRILLS: bold and italic marks, curly quotes, a quote or heading or bullet mark.
-# is_header_line (what is never spoken or posted) and the work mark read headers through it,
-# so "**=> work**" is both removed and counted. parse_header keeps HEADER_FRILLS.
-MARK_FRILLS = HEADER_FRILLS + "*_“”‘’>#-•"
+# HEADER_FRILLS (see iris_work.py). is_header_line (what is never spoken or posted) and the
+# work mark read headers through it, so "**=> work**" is both removed and counted.
+# parse_header keeps HEADER_FRILLS.
+MARK_FRILLS = iris_work.MARK_FRILLS
 QUIET_EVENTS = ("message.delta", "reasoning.available", "reasoning.delta")
 END_EVENTS = (
     "run.completed",
@@ -646,58 +652,23 @@ def work_room_id():
 # reply (work_words), and a work tool used by the run (work_marker). They only ever add the
 # mark; nothing here removes it.
 
-BUILTIN_WORK_TERMS = ("optimuslabs", "optimus labs")
-MIN_TERM_CHARS = 5  # a shorter term would match everyday words
-_terms = {"mtime": False, "regex": None}
-
-
-def norm_words(text):
-    """`text` lower case, hyphens and underscores as spaces, runs of whitespace as one."""
-    return " ".join(text.lower().replace("-", " ").replace("_", " ").split())
+_terms = {"mtime": False, "regex": None}  # work_terms_regex's cache
 
 
 def read_work_terms():
-    """The terms of WORK_TERMS_FILE (`{"terms": [...]}`) and a note on its state, "ok",
-    "missing" or "bad"; the built-in terms apply in every case."""
-    try:
-        data = json.loads(WORK_TERMS_FILE.read_text())
-        terms = data["terms"]
-    except FileNotFoundError:
-        return [], "missing"
-    except (OSError, ValueError, KeyError, TypeError):
-        return [], "bad"
-    if not isinstance(terms, list):
-        return [], "bad"
-    return [t for t in terms if isinstance(t, str)], "ok"
+    """The terms of WORK_TERMS_FILE and a note on its state (iris_work.read_work_terms)."""
+    return iris_work.read_work_terms(WORK_TERMS_FILE)
 
 
 def work_terms_regex():
     """The compiled pattern of every work term (built-in and file), reloaded when
-    WORK_TERMS_FILE changes. A missing or unreadable file is logged once and the
-    built-in terms alone apply."""
-    try:
-        mtime = WORK_TERMS_FILE.stat().st_mtime_ns
-    except OSError:
-        mtime = None
-    if _terms["regex"] is not None and _terms["mtime"] == mtime:
-        return _terms["regex"]
-    listed, state = read_work_terms()
-    if state != "ok":  # once: the pattern is cached until the file changes
-        log(f"work terms file {state}: only the built-in terms apply")
-    terms = {norm_words(t) for t in (*BUILTIN_WORK_TERMS, *listed)}
-    terms = sorted(
-        (t for t in terms if len(t) >= MIN_TERM_CHARS), key=len, reverse=True
-    )
-    alt = "|".join(re.escape(t) for t in terms)
-    _terms["regex"] = re.compile(rf"(?<![a-z0-9])(?:{alt})(?![a-z0-9])")
-    _terms["mtime"] = mtime
-    return _terms["regex"]
+    WORK_TERMS_FILE changes (iris_work.work_terms_regex)."""
+    return iris_work.work_terms_regex(WORK_TERMS_FILE, _terms, log)
 
 
 def work_words(*texts):
     """True when any of `texts` (None skipped) holds a work term as whole words."""
-    pattern = work_terms_regex()
-    return any(pattern.search(norm_words(t)) for t in texts if t)
+    return iris_work.work_words(work_terms_regex(), *texts)
 
 
 def marker_path(session):
@@ -1628,32 +1599,10 @@ def squash(text):
     return " ".join(text.split())
 
 
-def is_header_line(line):
-    """True when `line` is a header line, quoted, bold or not: it starts with =>."""
-    return line.lstrip(MARK_FRILLS).startswith("=>")
-
-
-def is_work_header(line):
-    """True when `line` is a header line (is_header_line) whose first word after => is
-    `work`, however the rest reads: "=> work", "=> work.", "=> work The build failed.",
-    "**=> work**", "> => work: T3". The model's near-misses count: a mark that is missed
-    is a leak, and a word after => that is not a route is not a route anyway."""
-    core = line.strip().lstrip(MARK_FRILLS)
-    if not core.startswith("=>"):
-        return False
-    return WORK_HEADER.match(core[2:].lstrip(MARK_FRILLS)) is not None
-
-
-def is_work_reply(text):
-    """True when any line of the Hermes reply `text` is the work header. Wherever it
-    stands, like every header (without_headers): a mark that is missed is a leak."""
-    return any(is_work_header(x) for x in text.split("\n"))
-
-
-def without_headers(text):
-    """`text` with every header line removed: the fast tier's header is never spoken,
-    posted or remembered, wherever the model wrote it."""
-    return "\n".join(x for x in text.split("\n") if not is_header_line(x)).strip()
+is_header_line = iris_work.is_header_line
+is_work_header = iris_work.is_work_header
+is_work_reply = iris_work.is_work_reply
+without_headers = iris_work.without_headers
 
 
 def split_sentences(text):
@@ -3127,8 +3076,7 @@ ROUTE_HEADER = re.compile(
 # header line it is never spoken, posted or remembered; the session is posted to the work
 # room instead of the voice notes room (Relay.finish_run). It is not a route: the fast tier
 # never writes it, and parse_header does not know it. Any header line whose first word after
-# => is "work" counts, "=> work." and "**=> work**" included (is_work_header).
-WORK_HEADER = re.compile(r"work(?![^\W_])", re.IGNORECASE)  # the word, not worker
+# => is "work" counts, "=> work." and "**=> work**" included (iris_work.is_work_header).
 # Every way the recogniser writes her two names. A drop is never honoured when one of them
 # is in the transcript: he said her name, so silence would be wrong.
 NAME_HEARD = re.compile(

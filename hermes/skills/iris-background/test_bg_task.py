@@ -24,8 +24,16 @@ import types
 from datetime import datetime
 
 HERE = pathlib.Path(__file__).resolve().parent
-MODULE = HERE / "bg_task.py"
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="bg-task-test-"))
+# The skill as install.sh lays it out: bg_task.py with the relay's iris_work.py beside it.
+SKILL_DIR = TMP / "skill"
+SKILL_DIR.mkdir()
+shutil.copy(HERE / "bg_task.py", SKILL_DIR / "bg_task.py")
+shutil.copy(
+    HERE.parents[2] / "services/iris-voice-relay/iris_work.py",
+    SKILL_DIR / "iris_work.py",
+)
+MODULE = SKILL_DIR / "bg_task.py"
 HOME = TMP / "home"
 BIN = TMP / "bin"  # the only PATH entry: a fake hermes, and no systemd-run
 SYSBIN = (
@@ -210,9 +218,18 @@ def ns(**kw):
     return types.SimpleNamespace(**kw)
 
 
-def start_args(title=TITLE, goal="deploy it", model=None, provider=None, deliver=None):
+def start_args(
+    title=TITLE, goal="deploy it", model=None, provider=None, deliver=None, work=False
+):
     """What argparse hands to cmd_start."""
-    return ns(title=title, goal=goal, model=model, provider=provider, deliver=deliver)
+    return ns(
+        title=title,
+        goal=goal,
+        model=model,
+        provider=provider,
+        deliver=deliver,
+        work=work,
+    )
 
 
 def capture(fn, *args):
@@ -2160,6 +2177,269 @@ def t_result_is_posted_once_by_concurrent_finishers():
     check(read_record(jobs, job_id).get("delivered") is True, "delivered is recorded")
 
 
+# --- a work job goes to the work room, never to the voice notes room -----------------------
+
+WORK_ROOM = "!workroom:matrix.example.org"
+
+
+def write_work_room(name, room=WORK_ROOM):
+    """The relay's work-room file for the test `name`; returns its matrix: target."""
+    (TMP / name / "data" / "work-room").write_text(room + "\n")
+    return f"matrix:{room}"
+
+
+def write_work_terms(name, terms):
+    """The t3-digest's work-terms.json for the test `name`."""
+    path = TMP / name / "data" / "context" / "work-terms.json"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps({"terms": terms}))
+
+
+def post_ended(jobs, job_id, **fields):
+    """An ended matrix job on disk, posted by `deliver`; returns the send calls it made."""
+    fields = {"answer": "Checked it.\nSPOKEN: Fine.", **fields}
+    make_job(
+        jobs, job_id, status="done", result="matrix", spoken="Your helper finished it.",
+        **fields,
+    )  # fmt: skip
+    done = cli("deliver", job_id)
+    check(done.returncode == 0, "deliver runs", done.stderr[-120:])
+    return send_calls()
+
+
+def t_work_flag_is_stored_and_posts_to_the_work_room():
+    name = "work-flag"
+    jobs, spool = fresh(name, IRIS_BG_RESULT=None, FAKE_HERMES_MODE="ok")
+    write_room(name)
+    work_room = write_work_room(name)
+    sends_after(name)
+    out, _, _ = capture(bg.cmd_start, start_args(work=True))
+    job_id = out.split(":")[0].split()[-1]
+    check(read_record(jobs, job_id).get("work") is True, "start stores work")
+    finished(jobs, job_id)
+    check(wait_for(send_calls), "the work job is posted", send_calls())
+    want = [
+        [
+            "-q",
+            "-t",
+            work_room,
+            "--",
+            f"Done: Your helper finished {TITLE}: {SPOKEN_OK}\n\nChecked it.",
+        ]
+    ]
+    check(wait_for(send_calls) == want, "the work room gets it", send_calls())
+    time.sleep(0.3)
+    check(announcements(spool) == [], "nothing is spoken", announcements(spool))
+    check(send_calls() == want, "the voice notes room gets nothing", send_calls())
+    plain, _, _ = capture(bg.cmd_start, start_args())
+    other = plain.split(":")[0].split()[-1]
+    check("work" not in read_record(jobs, other), "no flag, no key")
+
+
+def t_work_job_without_a_work_room_posts_nowhere():
+    name = "work-noroom"
+    jobs, _ = fresh(name, IRIS_BG_RESULT=None)
+    write_room(name)  # the personal room exists; the work room does not
+    sends_after(name)
+    check(
+        post_ended(jobs, "20261126-100000-aaaa", work=True) == [], "no work room file"
+    )
+    err = (jobs / "20261126-100000-aaaa.stderr").read_text()
+    check("no work room in" in err, "the reason is in the stderr file", err)
+    check(
+        read_record(jobs, "20261126-100000-aaaa").get("delivered") is not True,
+        "not marked delivered, so a later `deliver` can still post it",
+    )
+    # an empty file, a bad one and one that names the personal room are all "none"
+    for text in ("", "not a room id", "!voicenotes:matrix.example.org"):
+        (TMP / name / "data" / "work-room").write_text(text)
+        check(bg._work_target() is None, f"{text!r} is no work room")
+        make_job(
+            jobs, "20261126-100000-bbbb", status="done", result="matrix", work=True
+        )
+        bg._deliver(bg._load("20261126-100000-bbbb"))
+        check(send_calls() == [], f"{text!r}: nothing is posted", send_calls())
+    # once the work room exists, `deliver` posts the kept result there, once
+    work_room = write_work_room(name)
+    done = cli("deliver", "20261126-100000-aaaa")
+    check(done.returncode == 0, "deliver runs", done.stderr[-120:])
+    check(
+        [c[:3] for c in send_calls()] == [["-q", "-t", work_room]],
+        "deliver posts the kept result to the work room",
+        send_calls(),
+    )
+
+
+def t_work_job_ignores_a_deliver_target_that_is_the_personal_room():
+    name = "work-deliver"
+    jobs, _ = fresh(name, IRIS_BG_RESULT=None)
+    personal = write_room(name)
+    work_room = write_work_room(name)
+    sends_after(name)
+    # the personal room, also as a thread of it, is not honoured for a work job
+    thread = personal + ":$KRl2by-CZLSQU3YG3zBeBzn8yZHZ9EjYOXFkZkMxtJo"
+    for n, target in enumerate((personal, thread)):
+        job = make_job(
+            jobs, f"20261126-100001-aa0{n}", result="matrix", work=True, deliver=target
+        )
+        check(bg._destination(job) == work_room, f"{target[-12:]} goes to work room")
+    # another room is honoured
+    job = make_job(
+        jobs, "20261126-100001-aa02", result="matrix", work=True, deliver=ROOM_TARGET
+    )
+    check(bg._destination(job) == ROOM_TARGET, "a third room is honoured")
+    # and with no work room the personal target is dropped, not used
+    (TMP / name / "data" / "work-room").unlink()
+    job = make_job(
+        jobs, "20261126-100001-aa03", result="matrix", work=True, deliver=personal
+    )
+    check(bg._destination(job) is None, "no fallback to the personal room")
+    # a personal job keeps its target, work-room file or not
+    job = make_job(jobs, "20261126-100001-aa04", result="matrix", deliver=personal)
+    check(bg._destination(job) == personal, "a personal job keeps its target")
+    # a spoken work job posts nowhere unless it has a target that is not personal
+    job = make_job(jobs, "20261126-100001-aa05", work=True, result="speak")
+    write_work_room(name)
+    check(bg._destination(job) is None, "a spoken work job has no room")
+
+
+def t_unflagged_job_is_work_by_its_terms():
+    name = "work-terms"
+    jobs, _ = fresh(name, IRIS_BG_RESULT=None)
+    write_room(name)
+    work_room = write_work_room(name)
+    sends_after(name)
+    for n, (field, text) in enumerate(
+        [
+            ("goal", "Look into why the optimuslabs CI fails"),
+            ("title", "the Optimus Labs build"),
+            ("answer", "The optimus-labs runner is out of disk."),
+        ]
+    ):
+        job_id = f"20261126-100002-a{n}00"
+        calls = post_ended(jobs, job_id, **{field: text})
+        check(calls and calls[-1][2] == work_room, f"{field} names a term", calls)
+    # a term of the digest's file counts, like the relay's (whole words, 5 characters)
+    write_work_terms(name, ["Skill Scanner", "api", "ardia"])
+    job = make_job(
+        jobs,
+        "20261126-100002-b000",
+        result="matrix",
+        goal="fix the skill-scanner rules",
+    )
+    check(bg._destination(job) == work_room, "a term of work-terms.json")
+    job = make_job(
+        jobs, "20261126-100002-b001", result="matrix", goal="ardia tabs are slow"
+    )
+    check(bg._destination(job) == work_room, "a second term of the file")
+    job = make_job(
+        jobs, "20261126-100002-b002", result="matrix", goal="the api is slow"
+    )
+    check(
+        bg._destination(job) == "matrix:!voicenotes:matrix.example.org", "api is short"
+    )
+    job = make_job(
+        jobs, "20261126-100002-b003", result="matrix", goal="my ardiance is up"
+    )
+    check("work" not in job and bg._is_work(job) is False, "whole words only")
+    # the file is read again when it changes, as the relay does
+    write_work_terms(name, ["ardiance"])
+    stamp = time.time_ns() + 10**10
+    os.utime(TMP / name / "data" / "context" / "work-terms.json", ns=(stamp, stamp))
+    check(bg._is_work(job), "a changed file is read again")
+    # a bad file leaves the built-in terms
+    (TMP / name / "data" / "context" / "work-terms.json").write_text("{nope")
+    stamp += 10**10
+    os.utime(TMP / name / "data" / "context" / "work-terms.json", ns=(stamp, stamp))
+    check(
+        bg._is_work(
+            make_job(
+                jobs, "20261126-100002-b004", result="matrix", goal="optimuslabs CI"
+            )
+        ),
+        "built-in",
+    )
+    check(not bg._is_work(job), "the bad file lists nothing")
+
+
+def t_unflagged_job_is_work_by_its_header():
+    name = "work-header"
+    jobs, _ = fresh(name, IRIS_BG_RESULT=None)
+    write_room(name)
+    work_room = write_work_room(name)
+    sends_after(name)
+    marks = ["=> work", "=> work.", "**=> work**", "> => work: T3", "`=> work`"]
+    for n, mark in enumerate(marks):
+        answer = f"{mark}\nThe CI cache is stale.\nSPOKEN: Stale cache."
+        job_id = f"20261126-100003-a{n:03d}"
+        make_job(
+            jobs,
+            job_id,
+            status="done",
+            result="matrix",
+            answer=answer,
+            spoken="It is done.",
+        )
+        bg._deliver(bg._load(job_id))
+        text = send_calls()[-1][4]
+        check(send_calls()[-1][2] == work_room, f"{mark!r} marks work", send_calls())
+        check(
+            text == "Done: It is done.\n\nThe CI cache is stale.",
+            f"{mark!r} is stripped from the posted answer",
+            text,
+        )
+    # a header that is another route, and the word inside a sentence, are not the mark
+    for answer in ("=> answer\nIt is noon.", "My work playlist is on.", "=> worker\nx"):
+        job = make_job(jobs, "20261126-100003-b000", answer=answer)
+        check(not bg._is_work(job), f"{answer!r} is not work")
+    # the header is removed from a personal job's answer too (it only exists in work ones)
+    check(
+        bg._deliver_text("Done.", "=> work\nA\nB") == "Done.\n\nA\nB",
+        "the header line is removed from the text",
+    )
+
+
+def t_personal_job_still_goes_to_the_personal_room():
+    name = "work-personal"
+    jobs, _ = fresh(name, IRIS_BG_RESULT=None)
+    room = write_room(name)
+    write_work_room(name)
+    write_work_terms(name, ["skill scanner"])
+    sends_after(name)
+    calls = post_ended(jobs, "20261126-100004-aaaa", goal="find a recipe for dal")
+    check(calls and calls[0][:3] == ["-q", "-t", room], "personal room", calls)
+    check(calls[0][4] == "Done: Your helper finished it.\n\nChecked it.", "text", calls)
+
+
+def t_work_job_speak_mode_is_unchanged():
+    name = "work-speak"
+    jobs, spool = fresh(name, IRIS_BG_RESULT="speak", FAKE_HERMES_MODE="ok")
+    write_room(name)
+    write_work_room(name)
+    sends_after(name)
+    out, _, _ = capture(bg.cmd_start, start_args(work=True))
+    job_id = out.split(":")[0].split()[-1]
+    finished(jobs, job_id)
+    spoken = f"Your helper finished {TITLE}: {SPOKEN_OK}"
+    check(
+        wait_for(lambda: announcements(spool)) == [{"announce": spoken}],
+        "speak mode still announces",
+        announcements(spool),
+    )
+    time.sleep(0.3)
+    check(send_calls() == [], "and posts nothing without a target", send_calls())
+    # with a target that is not the personal room it is posted there, as before
+    out, _, _ = capture(bg.cmd_start, start_args(work=True, deliver=ROOM_TARGET))
+    job_id = out.split(":")[0].split()[-1]
+    want = [["-q", "-t", ROOM_TARGET, "--", f"{spoken}\n\nChecked it."]]
+    check(wait_for(send_calls) == want, "a target is honoured", send_calls())
+
+
+def t_work_flag_and_help():
+    done = cli("start", "--help")
+    check("--work" in done.stdout, "start --help names --work", done.stdout[-200:])
+
+
 def t_deliver_validation():
     good = [
         ROOM_TARGET,
@@ -2449,6 +2729,10 @@ def t_skill_content():
     )
     check(len(lines) < 100, "SKILL.md is under 100 lines", len(lines))
     check("[Background jobs" in skill, "SKILL.md names the relay's note")
+    check(
+        "`--work`" in skill and "work room" in skill,
+        "SKILL.md tells Hermes to pass --work",
+    )
     fresh("skill-defaults")
     limits = (
         f"about {bg._minutes(bg._budget_s())} minutes",
@@ -2586,6 +2870,12 @@ TESTS = [
     t_result_speak_restores_the_old_ending, t_result_deliver_target_wins_over_the_room,
     t_result_without_a_room_file_keeps_the_result_in_show,
     t_result_is_posted_once_by_concurrent_finishers,
+    t_work_flag_is_stored_and_posts_to_the_work_room,
+    t_work_job_without_a_work_room_posts_nowhere,
+    t_work_job_ignores_a_deliver_target_that_is_the_personal_room,
+    t_unflagged_job_is_work_by_its_terms, t_unflagged_job_is_work_by_its_header,
+    t_personal_job_still_goes_to_the_personal_room,
+    t_work_job_speak_mode_is_unchanged, t_work_flag_and_help,
     t_deliver_validation, t_deliver_sends_once, t_deliver_text_cap, t_deliver_failure_isolated,
     t_deliver_slow_send_does_not_delay_the_announcement, t_deliver_absent, t_deliver_dead_worker,
     t_deliver_command_is_idempotent, t_helper_prompt_stops_before_critical_actions,

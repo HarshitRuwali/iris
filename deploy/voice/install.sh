@@ -22,6 +22,7 @@ Installs, for the current user:
   ~/.local/bin/iris-voice-relay        (services/iris-voice-relay/iris_voice_relay.py)
   ~/.local/bin/iris_intents.py         (services/iris-voice-relay/iris_intents.py, the relay loads it from beside itself)
   ~/.local/bin/iris_weather.py         (services/iris-voice-relay/iris_weather.py, the weather for the relay and the brief)
+  ~/.local/bin/iris_work.py            (services/iris-voice-relay/iris_work.py, the work mark's rules; also copied into the iris-background skill)
   ~/.local/bin/iris-morning            (services/iris-voice-relay/iris_morning.py, the weekday morning brief)
   ~/.local/bin/iris-latency            (services/iris-voice-relay/iris_latency.py, the P50 and P95 report of the relay's latency lines)
   ~/.local/share/iris/keywords-iris.txt  (the data dir, voice-samples/ and wake-misses/ are created 0700)
@@ -36,7 +37,7 @@ Installs, for the current user:
   ~/.config/systemd/user/soloist.service, soloist-update.service, soloist-update.timer
                                        (installed, never enabled here)
   ~/.hermes/docs/voice-loop.md         (docs/voice-loop.md, Iris's runbook)
-  ~/.hermes/skills/iris-background/    (hermes/skills/iris-background/: bg_task.py, SKILL.md, NOTICE;
+  ~/.hermes/skills/iris-background/    (hermes/skills/iris-background/: bg_task.py, SKILL.md, NOTICE, and iris_work.py from the relay;
                                        the Hermes skill for background helpers)
   ~/.hermes/skills/t3-code/            (hermes/skills/t3-code/SKILL.md; the Hermes skill that sends
                                        coding work to T3 Code, see docs/hermes-t3code.md)
@@ -148,6 +149,7 @@ run install -m 0755 "$target_dir/release/iris-tts" "$bin_dir/iris-tts"
 run install -m 0755 services/iris-voice-relay/iris_voice_relay.py "$bin_dir/iris-voice-relay"
 run install -m 0644 services/iris-voice-relay/iris_intents.py "$bin_dir/iris_intents.py"
 run install -m 0644 services/iris-voice-relay/iris_weather.py "$bin_dir/iris_weather.py"
+run install -m 0644 services/iris-voice-relay/iris_work.py "$bin_dir/iris_work.py"
 run install -m 0755 services/iris-voice-relay/iris_morning.py "$bin_dir/iris-morning"
 run install -m 0755 services/iris-voice-relay/iris_latency.py "$bin_dir/iris-latency"
 run install -m 0755 services/iris-voice-relay/iris_spotify_search.py "$bin_dir/iris_spotify_search.py"
@@ -177,6 +179,8 @@ run install -d "$skill_dir"
 run install -m 0755 hermes/skills/iris-background/bg_task.py "$skill_dir/bg_task.py"
 run install -m 0644 hermes/skills/iris-background/SKILL.md "$skill_dir/SKILL.md"
 run install -m 0644 hermes/skills/iris-background/NOTICE "$skill_dir/NOTICE"
+# bg_task.py loads the work mark's rules from beside itself: the relay's own copy of the file.
+run install -m 0644 services/iris-voice-relay/iris_work.py "$skill_dir/iris_work.py"
 # The T3 Code skill: when and how Hermes starts and follows coding work in T3 Code
 # (docs/hermes-t3code.md explains the connection it uses).
 run install -d "$t3_skill_dir"
