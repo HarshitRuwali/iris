@@ -509,28 +509,34 @@ def collect_all(client, local_label, work_labels, manual, opts, previous, now):
     except DigestError as e:
         return all_unreachable(previous, local_label, work_labels, str(e)), False
     for link in links:
-        label = link.get("label") or link.get("environmentId") or "unknown"
-        if link.get("status") != "reachable":
-            err = link.get("lastError") or f"status {link.get('status')}"
-            envs.append(
-                unreachable(label, is_work(label), str(err)[:120], prev.get(label))
+        envs.append(
+            with_environment_id(
+                collect_link(client, link, work_labels, manual, opts, now, prev), link
             )
-            continue
-        try:
-            envs.append(
-                collect_environment(
-                    client,
-                    link["environmentId"],
-                    label,
-                    is_work(label),
-                    manual,
-                    opts,
-                    now,
-                )
-            )
-        except DigestError as e:
-            envs.append(unreachable(label, is_work(label), str(e), prev.get(label)))
+        )
     return envs, True
+
+
+def collect_link(client, link, work_labels, manual, opts, now, prev):
+    """One linked environment: collected, or listed unreachable with its last good data."""
+    label = link.get("label") or link.get("environmentId") or "unknown"
+    work = label.lower() in work_labels
+    if link.get("status") != "reachable":
+        err = link.get("lastError") or f"status {link.get('status')}"
+        return unreachable(label, work, str(err)[:120], prev.get(label))
+    try:
+        return collect_environment(
+            client, link["environmentId"], label, work, manual, opts, now
+        )
+    except DigestError as e:
+        return unreachable(label, work, str(e), prev.get(label))
+
+
+def with_environment_id(env, link):
+    """`env` with the T3 environment id of its link, so readers (the work-mark plugin) can
+    tell a work machine's tool calls by id. The local server has none."""
+    env_id = link.get("environmentId")
+    return {**env, "environment_id": env_id} if env_id else env
 
 
 # ---- outputs ------------------------------------------------------------------------

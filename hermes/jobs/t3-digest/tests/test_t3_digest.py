@@ -489,6 +489,14 @@ class Names(unittest.TestCase):
         ]
         self.assertIn("optimuslabs", t3.work_terms(envs, ["optimuslabs"], {}))
 
+    def test_linked_environments_carry_their_id(self):
+        env = {"label": "optimuslabs", "work": True}
+        self.assertEqual(
+            t3.with_environment_id(env, {"environmentId": "abc"})["environment_id"],
+            "abc",
+        )
+        self.assertNotIn("environment_id", t3.with_environment_id(env, {}))
+
     def test_shipped_table_forces_skillspatrol_as_work(self):
         shipped = pathlib.Path(__file__).resolve().parent.parent / "aliases.json"
         self.assertIn("skillspatrol", t3.load_forced_terms([shipped]))
