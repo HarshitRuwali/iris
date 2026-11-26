@@ -255,6 +255,8 @@ def test_state_machine():
         plans[0].state["mode"] == "music" and plans[1].state["mode"] is None,
         "music off",
     )
+    # 90, not 50: 50 reacted too little on the real lamp
+    check("04005a" in hexes(plans[0]), f"music defaults to 90: {hexes(plans[0])}")
     check(run_all([["party", "off"]])[0].packets == [], "no party: nothing to send")
     plans = run_all([["on"], ["toggle"], ["toggle"]])
     check(hexes(plans[1]) == ["0100"] and hexes(plans[2]) == WARM, "toggle")

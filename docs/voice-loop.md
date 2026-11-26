@@ -1780,7 +1780,7 @@ they come from are in the header of `iris_lamp.py`; it never sends the opcodes F
 | `iris-lamp brightness N` | 0 to 100 (values outside are clamped; the lamp turned pink at 255). `up` and `down` move by 20. |
 | `iris-lamp color R G B`, `iris-lamp color NAME` | A raw colour (0 to 255 each) or a look by name. |
 | `iris-lamp party [NAME]` | A firmware mode; `iris-lamp party off` returns to the last static look (`warm` by default). |
-| `iris-lamp music [SENSITIVITY]` | The lamp's own microphone reacts to sound (0 to 100, default 50). `iris-lamp music off` is `party off`. |
+| `iris-lamp music [SENSITIVITY]` | The lamp's own microphone reacts to sound (0 to 100, default 90). `iris-lamp music off` is `party off`. |
 | `iris-lamp status` | The last commanded state and the link (`connected`, `connecting`, `down`, or no daemon). Never read back from the lamp. |
 | `iris-lamp list` | Every look and party mode with its values. |
 
@@ -1818,8 +1818,11 @@ suggest. `tests/lamp-vocab-test.sh` checks this table against the code.
 **Party modes.** `iris-lamp party NAME` starts one of the lamp's firmware modes at full
 brightness; a colour command (any look) cancels it. The lamp is not read for its device
 group, so only the four modes every group shares are used (1 fade, 2 jump, 3 breathe, 4
-flash); the speed byte is assumed to run slow to fast. A mode needs two or more palette
-colours, because the lamp ignores a palette of one.
+flash); the speed byte runs slow to fast. A mode needs two or more palette colours, because
+the lamp ignores a palette of one. Checked on the real lamp: `party` jumps, `chill` fades
+slowly, `disco` flashes fast, `breathe` pulses, `party off` returns to `warm` at full
+brightness, and `music` reacts to sound (sensitivity 50 was too low, 90 is right). The
+`white` and `daylight` mixes were also checked by eye.
 
 | Mode | Firmware mode | Speed | What it does |
 |---|---|---|---|

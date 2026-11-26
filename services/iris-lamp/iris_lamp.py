@@ -8,7 +8,7 @@ Usage: iris-lamp <command> [args]       (iris-lamp help prints this list)
   brightness N|up|down   0 to 100; up and down move by 20
   color R G B | NAME     a raw colour (0 to 255 each) or a look by name
   party [NAME|off]       a firmware mode from PARTY_MODES; "off" returns to the last look
-  music [SENSITIVITY]    the lamp's own microphone drives it (0 to 100, default 50)
+  music [SENSITIVITY]    the lamp's own microphone drives it (0 to 100, default 90)
   status | list          the last commanded state (the lamp cannot report), the names
   daemon                 hold the connection and serve the unix socket (the systemd unit)
 
@@ -142,7 +142,7 @@ PARTY_MODES = {
 }
 # The lamp's microphone: effect 0 classic, 1 soft, 2 dynamic, 3 disco.
 MUSIC_EFFECT = 0
-MUSIC_SENSITIVITY = 50
+MUSIC_SENSITIVITY = 90  # 50 reacted too little on the real lamp (2026-11-26)
 MUSIC_MODE = "music"
 STOP_WORDS = {"off", "stop", "end", "over"}
 

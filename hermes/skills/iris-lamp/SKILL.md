@@ -23,7 +23,7 @@ Run them with the shell tool, one at a time, and do not chain them with other co
 | `iris-lamp color R G B` | any colour, each 0 to 255, at the brightness the lamp has now |
 | `iris-lamp color NAME` | the same as `preset NAME` |
 | `iris-lamp party NAME` | a firmware light show; `party off` goes back to the last look |
-| `iris-lamp music [SENSITIVITY]` | the lamp's own microphone drives it (0 to 100, default 50) |
+| `iris-lamp music [SENSITIVITY]` | the lamp's own microphone drives it (0 to 100, default 90) |
 | `iris-lamp status` | the last commanded state (the lamp cannot report its own) |
 | `iris-lamp list` | every look and party mode with its values |
 
