@@ -481,6 +481,26 @@ def _is_work(job: dict) -> bool:
     )
 
 
+def _session_used_work(session_id: str | None) -> bool:
+    """True when the helper's Hermes session called a work tool: the work-mark plugin left
+    a marker named after the session (iris_work.marker_name). The marker is removed, so it
+    cannot mark a later run that reuses the id."""
+    name = iris_work.marker_name(session_id)
+    if not name:
+        return False
+    marker = _data_dir() / "work-runs" / name
+    try:
+        marker.unlink()
+    except OSError:
+        return False
+    return True
+
+
+def _work_fields(session_id: str | None) -> dict:
+    """{"work": True} for a helper whose session used a work tool, else {}."""
+    return {"work": True} if _session_used_work(session_id) else {}
+
+
 def _destination(job: dict) -> str | None:
     """Where a job's result is posted: its --deliver target; else, unless the job is spoken,
     the voice notes room. A work job (see _is_work) never goes to the voice notes room: its
@@ -994,6 +1014,7 @@ def _run_helper(job: dict) -> None:
         error=error,
         seconds=round(out["seconds"]),
         **progress.fields,
+        **_work_fields(progress.session_id),
     )
 
 

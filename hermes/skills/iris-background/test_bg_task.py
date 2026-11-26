@@ -2362,6 +2362,30 @@ def t_unflagged_job_is_work_by_its_terms():
     check(not bg._is_work(job), "the bad file lists nothing")
 
 
+def t_helper_session_that_used_a_work_tool_is_work():
+    name = "work-marker"
+    fresh(name, IRIS_BG_RESULT=None, FAKE_HERMES_MODE="ok")
+    write_room(name)
+    work_room = write_work_room(name)
+    sends_after(name)
+    markers = TMP / name / "data" / "work-runs"
+    markers.mkdir(parents=True, exist_ok=True)
+    (markers / "sess-ok").write_text("")
+    record = run_worker(goal="check the build")
+    check(record.get("work") is True, "the marked session makes the job work", record)
+    check(not (markers / "sess-ok").exists(), "the marker is consumed")
+    check(
+        wait_for(send_calls) and send_calls()[-1][2] == work_room,
+        "posted to the work room",
+        send_calls(),
+    )
+    # no marker: a plain job stays personal
+    record = run_worker(goal="check the build")
+    check("work" not in record, "no marker, not work", record)
+    check(not bg._session_used_work(None), "no session id")
+    check(not bg._session_used_work("../.."), "a path-like id finds no marker")
+
+
 def t_unflagged_job_is_work_by_its_header():
     name = "work-header"
     jobs, _ = fresh(name, IRIS_BG_RESULT=None)
@@ -2880,7 +2904,7 @@ TESTS = [
     t_deliver_slow_send_does_not_delay_the_announcement, t_deliver_absent, t_deliver_dead_worker,
     t_deliver_command_is_idempotent, t_helper_prompt_stops_before_critical_actions,
     t_goal_from_stdin, t_goal_trailing_newline, t_goal_refused_when_empty, t_budget_recorded,
-    t_cli_basics, t_cli_show_default_steps,
+    t_cli_basics, t_cli_show_default_steps, t_helper_session_that_used_a_work_tool_is_work,
     t_skill_commands, t_skill_content, t_skill_settings, t_skill_goal_form, t_skill_hygiene,
 ]  # fmt: skip
 

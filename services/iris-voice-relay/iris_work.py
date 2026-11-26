@@ -24,6 +24,14 @@ BUILTIN_WORK_TERMS = ("optimuslabs", "optimus labs")
 MIN_TERM_CHARS = 5  # a shorter term would match everyday words
 
 
+def marker_name(session):
+    """The file name of a Hermes session's work marker (written by the work-mark plugin in
+    IRIS_DATA_DIR/work-runs); "" when the id leaves nothing usable."""
+    if not isinstance(session, str):
+        return ""
+    return re.sub(r"[^A-Za-z0-9_.-]", "_", session).lstrip(".")[:200]
+
+
 def is_header_line(line):
     """True when `line` is a header line, quoted, bold or not: it starts with =>."""
     return line.lstrip(MARK_FRILLS).startswith("=>")

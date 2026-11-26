@@ -673,7 +673,7 @@ def work_words(*texts):
 
 def marker_path(session):
     """The marker file of a Hermes session id; the work-mark plugin makes the same name."""
-    name = re.sub(r"[^A-Za-z0-9_.-]", "_", session).lstrip(".")[:200]
+    name = iris_work.marker_name(session)
     return WORK_RUNS / name if name else None
 
 
