@@ -345,7 +345,8 @@ EMEET mic -> pw-record -> iris-listen -> voice-spool/<ms>.wav + <ms>.json
      acknowledgement and nothing more (only a bare name wake can make a `bare` session, see
      [The spool directory](#the-spool-directory)). "Friday" is never matched by spelling. A bare wake phrase plays a
      short acknowledgement clip and waits for the command. "Friday" is matched on the
-     transcript only: the keyword spotter has no Friday entry. Each wake is a name wake
+     transcript only: the keyword spotter has no Friday entry. The mic stays open while the clip plays,
+     so a command he starts over it or right after it is kept ([The acknowledgement](#the-acknowledgement-and-speech-over-it)). Each wake is a name wake
      or a weak one, and `KWS_MODE` decides whether the spotter has a say in a weak one
      (see [Wake detection](#wake-detection)).
    - **Follow-up.** No wake phrase, but the speech began inside the window a wake phrase
@@ -499,6 +500,31 @@ EMEET mic -> pw-record -> iris-listen -> voice-spool/<ms>.wav + <ms>.json
    transcript text.
    `iris-latency` reads them back as a P50 and P95 table per path
    ([Reading the latency lines](#reading-the-latency-lines)).
+
+### The acknowledgement and speech over it
+
+The listener only learns that a bare "Iris" was said after its capture has closed
+(`END_SILENCE_S` of quiet, then the decode), so the acknowledgement clip starts about a second
+after the name, and a command said without waiting for it starts before or during the clip. The
+mic is therefore never deaf while the clip plays. The listener remembers when the clip started
+and how long it is, and a capture whose first sound came before the clip's end plus
+`ACK_TAIL_S` (0.4 s: the player's start-up and the room's echo) is treated as overlapping it:
+
+- the clip's own words at the start of its transcript are cut off ("Yeah? change the lamp to
+  music" is the command "change the lamp to music"). The words are the lines of
+  `services/iris-voice-relay/phrases/ack.txt`; the recogniser's usual misspellings count
+  ("yes" for "yeah", "hear" for "here"). A test keeps the list in step with that file;
+- what is left joins the bare-wake session as the command, as any follow-up does;
+- when nothing is left, the capture was the clip itself and is dropped
+  (`ignored (acknowledgement)`): it is not a command, it does not end the wake window and it
+  is not counted as a missed try. The same cut is made on the partial transcripts the early
+  close reads, so a command spoken over the clip can still close early.
+
+The alternative, stopping the clip and not listening when speech is heard, cannot tell his voice
+from the clip: the clip is speech, and the voice activity detector flags it too. Cutting it from
+the transcript works on what was heard, whatever the room's echo does to the level.
+A capture that began after the tail is never cut, so "Yeah, change the lamp" said after the
+clip keeps its "yeah". A bare wake followed by a real pause and then a command is unchanged.
 
 ### Early close
 
@@ -1276,7 +1302,7 @@ settings are environment variables; the production values are in
 | `SPOOL_DIR` | unset | The spool directory. Without it no sessions are written. |
 | `ACK_WAV` | unset | A clip, or a directory of clips, played after a bare wake phrase. Needs `ACK_SINK`. |
 | `ACK_SINK` | unset | PipeWire sink for the acknowledgement clip. |
-| `ACK_DEAF_S` | `0.4` | Seconds the mic ignores sound after the clip ends, so the clip is not taken as a command. |
+| `ACK_TAIL_S` | `0.4` | Seconds after the clip ends in which sound still counts as overlapping it (the player's start-up, the room's echo). The mic is never deaf while the clip plays, see [The acknowledgement](#the-acknowledgement-and-speech-over-it). Replaces `ACK_DEAF_S`. |
 | `ARM_S` | `15.0` | Answer window, in seconds, after `.arm` is touched, in which speech needs no wake word. A short media command in it is still spooled alone as `heard`. If his own wake or follow window is already open, `.arm` only lengthens it (to this many seconds from the touch, if later) and it stays a follow window, so his speech keeps the origin `follow`. |
 | `DISPATCH_S` | `1.0` (the unit sets `0.6`) | Seconds after the end of a session's last utterance at which it is written to the spool (an early close skips it), never while he is still talking. With `END_SILENCE_S` this is the silence a request costs before anything happens, so the unit keeps it short. Until then, speech without a wake phrase joins a wake or follow session even after its window has ended (see `SESSION_MAX_S`). |
 | `FOLLOW_S` | `8.0` | Seconds after a wake phrase (bare or with a command), or after a reply the relay has finished speaking (its `.follow`), in which speech needs no wake word; speech there after a dispatch starts a new session. Only a wake phrase, `.follow` or `.arm` opens or extends the window; a follow-up does not, so background speech cannot keep it open. `.follow` never touches an open answer window. Nothing is a follow-up before the first wake, follow or arm. |
@@ -1330,7 +1356,7 @@ lines up with the `SHADOW` and `WAKE` lines:
 | `FOLLOW` | The relay touched `.follow` (a reply was spoken to the end). `FOLLOW (reply spoken, window ends t=...)`: his follow window is open until then. `FOLLOW (answer window kept)`: an answer window was open and stays. |
 | `EARLY` | `EARLY intent=<name> after_s=<capture seconds>`: a finished command was followed by `EARLY_CONFIRM_S` of silence and the capture was closed at once. No transcript. `EARLY unconfirmed (...)`: the final transcript was not a finished command after all, so the session waits for `DISPATCH_S`. See [Early close](#early-close). |
 | `BARGE-IN` | Her name (Iris), a "Friday" wake at the start of the utterance or a stop word heard while Iris was speaking. |
-| `ignored` | Speech without a wake phrase that is neither a follow-up nor a media command, dropped (`WAKE_DEBUG` adds the text); or, with `VAD_MODEL`, `ignored (no speech)`: a capture the VAD never heard speech in, dropped without a Parakeet decode. |
+| `ignored` | Speech without a wake phrase that is neither a follow-up nor a media command, dropped (`WAKE_DEBUG` adds the text); or, with `VAD_MODEL`, `ignored (no speech)`: a capture the VAD never heard speech in, dropped without a Parakeet decode; or `ignored (acknowledgement)`: a capture that overlapped the acknowledgement clip and held nothing but the clip's own words (see [The acknowledgement](#the-acknowledgement-and-speech-over-it)). An empty transcript in an open window is `ignored (no wake phrase)` too, since only words make a follow-up. |
 | `HEARD` | A lone media command with no wake phrase, spooled at once as its own session (`audio_s`, `text=...`, ` origin=heard`). |
 | `SPEECH` | An utterance and its text when `WAKE_TEXT` is unset (a `LISTEN_ALL` loud capture). |
 | `sound` | The per-second level line (`LEVELS`). |
@@ -1861,6 +1887,10 @@ pause with the `EARLY_CONFIRM_S` silence), and the `SESSION` line splits it as
   short "yes" or "no" from the TV in the 20 s after one of her own questions can answer
   it (a Hermes approval needs "Iris, yes" and cannot be answered that way). Speaker
   identification, to accept only Harshit's voice, is not built.
+- The acknowledgement is cut from a transcript by its words. A clip the recogniser reads as
+  something that is not on the list (a word more than one edit from the clip's), or a command
+  said while the clip plays so that the two blur together, comes through as the command, or as
+  a wrong one.
 - A barge-in needs her name or a stop word in the partial transcript, so a TV that says
   "stop" or "wait" over her reply, or Parakeet hearing one of those words in noise, still
   stops her; talking over her without them does not.

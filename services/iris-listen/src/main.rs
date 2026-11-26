@@ -47,7 +47,7 @@
 //! | `SPOOL_DIR` | unset | Write each finished session here as `<ms>.wav` then `<ms>.json` (`text`, `audio`, `origin`: `wake`, `follow`, `armed` or `heard`, and `bare`: `true` only for a session opened by a bare name wake ("Iris" alone, not a sound-alike) whose acknowledgement clip played and whose command came after it; the key is absent otherwise; then, for a `wake` session only, `wake`: `"name"` or `"weak"` (how firm the wake match was, as in the `SHADOW` line) and `busy`: the number of utterances without a wake phrase that ended in the `WAKE_BUSY_S` before the wake's capture began (the first wake of the session; a name wake in the session outranks a weak one), written with `EARLY` on or off and never for `follow`, `armed` or `heard`; then `heard_ms` and `spooled_ms`, unix milliseconds when his speech ended and when the file was written; then `early`: `true` only for a session spooled at once after an early close (`EARLY`), and `intent`: `{"name": ..., "args": {...}}` when the relay's own matcher would run the text locally for this session's origin (its intent and argument names; an exact match only, and with a bare "play" only for `wake`, with only the music and volume commands that carry a media word for `armed` and `heard`), early or not; with `EARLY=0` neither `early` nor `intent` is written, but a `wake` session still carries `wake` and `busy`); also holds the `.arm`, `.follow`, `.speaking`, `.barge`, `.mic-silent` and `.duck` control files, and the relay's `.pending` (read, see `DUCK`). |
 //! | `ACK_WAV` | unset | A short clip, or a directory of clips, played after a bare wake phrase. Needs `ACK_SINK` too. |
 //! | `ACK_SINK` | unset | PipeWire sink the acknowledgement clip is played on. |
-//! | `ACK_DEAF_S` | `0.4` | Seconds the mic ignores sound after the acknowledgement clip ends. |
+//! | `ACK_TAIL_S` | `0.4` | Seconds after the acknowledgement clip ends in which sound still counts as overlapping it (the player's start-up, the room's echo). The mic is never deaf while the clip plays: speech he starts over the clip or just after it is the command, and the clip's own words at the start of such a capture's transcript ("Yeah?", "Sup?", ...) are cut off; a capture with nothing left is the clip itself and is dropped (`ignored (acknowledgement)`). Replaces `ACK_DEAF_S`, which made the mic ignore sound after the clip and so cut the start off a command said without waiting for it. |
 //! | `ARM_S` | `15.0` | Answer window in seconds after the relay touches `.arm`, in which speech needs no wake word. A short media command in it is still spooled alone as `heard`. If his own wake or follow window is already open, `.arm` only lengthens it (to this many seconds from the touch, if later) and it stays a follow window, so his follow-up keeps its `follow` origin. |
 //! | `DISPATCH_S` | `1.0` | Seconds after the end of a session's last utterance at which it is written to the spool (an early close skips it, see `EARLY`), never while he is still talking. Until then, speech without a wake phrase joins a wake or follow session even after its window has ended (see `SESSION_MAX_S`). |
 //! | `FOLLOW_S` | `8.0` | Seconds after a wake phrase (bare or with a command), or after a reply the relay has finished speaking (its `.follow`), in which speech needs no wake word; speech in that window after a dispatch starts a new session. Only a wake phrase, `.follow` or `.arm` opens or extends the window; a follow-up does not, so background speech cannot keep it open. `.follow` never touches an open answer window. Nothing is a follow-up before the first wake, follow or arm. |
@@ -156,9 +156,9 @@ use iris_listen::{
     bare_wake_counts, barge_words, checked_num, db, early_enabled, heard_at_ms, hotwords_score,
     non_negative, now_ms, pick_ack, plan_hotwords, positive, quiet_chunks, relay_intent,
     route_utterance_kws, save_wav, session_due, session_origin, skip_decode, spool_body,
-    switch_enabled, wav_bytes, Decision, EarlyAction, EarlyCfg, EarlyState, Endpoint, Hotwords,
-    Intent, KwsGate, KwsHits, KwsMode, NoiseFloor, OpenSession, Origin, Route, RouteLimits,
-    SilenceEvent, SilenceWatch, SpoolExtra, WakeInfo, WakeStrength, Window, CHUNK_S,
+    switch_enabled, wav_bytes, AckPlay, Decision, EarlyAction, EarlyCfg, EarlyState, Endpoint,
+    Hotwords, Intent, KwsGate, KwsHits, KwsMode, NoiseFloor, OpenSession, Origin, Route,
+    RouteLimits, SilenceEvent, SilenceWatch, SpoolExtra, WakeInfo, WakeStrength, Window, CHUNK_S,
     HOTWORDS_PATHS, KWS_STEM, KWS_TAIL_S, SR,
 };
 use sherpa_onnx::{
@@ -211,7 +211,8 @@ struct Config {
     /// `MIC_UNMUTE_CMD`: run with `sh -c` when the microphone goes silent.
     mic_unmute_cmd: Option<String>,
     ack: Option<(String, String)>,
-    ack_deaf: f64,
+    /// `ACK_TAIL_S`: how long after the clip a sound still counts as overlapping it.
+    ack_tail: f64,
     arm_s: f64,
     follow_s: f64,
     dispatch_s: f64,
@@ -493,7 +494,7 @@ fn load_config() -> Result<Config> {
         ack: std::env::var("ACK_WAV")
             .ok()
             .zip(std::env::var("ACK_SINK").ok()),
-        ack_deaf: env_num("ACK_DEAF_S", 0.4),
+        ack_tail: env_num("ACK_TAIL_S", 0.4),
         arm_s: env_num("ARM_S", 15.0),
         follow_s: env_num("FOLLOW_S", 8.0),
         dispatch_s: env_num("DISPATCH_S", 1.0),
@@ -929,7 +930,10 @@ struct Listener {
     /// Where speech needs no wake word: opened by a wake phrase or the relay's `.arm` (which
     /// only lengthens a wake or follow window that is already open).
     window: Window,
-    deaf_until: f64,
+    /// The acknowledgement clip last played, to tell a capture that overlaps it.
+    ack_play: Option<AckPlay>,
+    /// Audio time of the first sound of the open capture (the chunk that started it).
+    capture_sound: f64,
     /// Barge-in checkpoints passed for this utterance (at 1.2 s and 2.4 s).
     barge_checks: u8,
     /// Early close state of the open capture.
@@ -1020,7 +1024,8 @@ impl Listener {
             utt_heard_ms: 0,
             utt_decode_s: 0.0,
             window: Window::closed(),
-            deaf_until: 0.0,
+            ack_play: None,
+            capture_sound: 0.0,
             barge_checks: 0,
             early: EarlyState::new(0.0),
             capture_start: 0.0,
@@ -1208,7 +1213,10 @@ impl Listener {
         let Some(c) = &self.capture else {
             return String::new();
         };
-        let partial = transcribe(&self.rec, c).to_lowercase();
+        let partial = self
+            .without_ack(transcribe(&self.rec, c))
+            .unwrap_or_default()
+            .to_lowercase();
         if self.cfg.debug {
             log_event(&format!("dbg partial={partial:?}"));
         }
@@ -1310,6 +1318,15 @@ impl Listener {
         log_event("LISTENING");
     }
 
+    /// `text` of the open capture with the acknowledgement clip's words cut off when the
+    /// capture overlaps the clip ([`AckPlay::command_in`]); `None` when only the clip is left.
+    fn without_ack(&self, text: String) -> Option<String> {
+        match self.ack_play {
+            Some(ack) => ack.command_in(&text, self.capture_sound, self.cfg.ack_tail),
+            None => Some(text),
+        }
+    }
+
     /// Commands pushed into the open session so far (0 with none open).
     fn pushes(&self) -> u32 {
         self.session.as_ref().map_or(0, |s| s.pushes)
@@ -1341,6 +1358,12 @@ impl Listener {
         let text = transcribe(&self.rec, c);
         let now = self.now_s();
         let decode_s = t1.elapsed().as_secs_f64();
+        let Some(text) = self.without_ack(text) else {
+            log_event(&format!(
+                "t={now:.1} ignored (acknowledgement) audio_s={secs:.1} decode_s={decode_s:.2}"
+            ));
+            return;
+        };
         self.utt_decode_s = decode_s;
         self.utt_heard_ms = heard_ms;
         if !self.cfg.wake_text {
@@ -1479,8 +1502,10 @@ impl Listener {
         }
     }
 
-    /// ACK_WAV + ACK_SINK: after a bare wake phrase, say a short "Yes?" so he knows she heard;
-    /// the mic ignores sound for ACK_DEAF_S so the ack itself is never taken as a command.
+    /// ACK_WAV + ACK_SINK: after a bare wake phrase, say a short "Yes?" so he knows she heard.
+    /// The mic stays open: the clip is remembered ([`AckPlay`]) and a capture that overlaps it
+    /// has the clip's words cut off its transcript ([`Listener::without_ack`]), so the ack is
+    /// never taken as a command and speech he starts over it is not lost.
     /// True when the clip was started; false when it was skipped (she is speaking, no clip is
     /// set or readable) or the player could not start.
     fn play_ack(&mut self, now: f64) -> bool {
@@ -1497,7 +1522,10 @@ impl Listener {
             return false;
         };
         let started = spawn_player(sink, &wav);
-        self.deaf_until = now + ack_len + self.cfg.ack_deaf;
+        self.ack_play = started.then_some(AckPlay {
+            start: now,
+            len: ack_len,
+        });
         started
     }
 
@@ -1705,8 +1733,7 @@ impl Listener {
     /// LISTEN_ALL / WAKE_TEXT: any loud sound starts a capture, with half a second of lead-in.
     /// Returns true when a capture began.
     fn begin_loud_capture(&mut self, s: &[f32], rdb: f32) -> bool {
-        let loud = self.floor.triggers(rdb) && self.now_s() >= self.deaf_until;
-        if !(self.cfg.all && loud) {
+        if !(self.cfg.all && self.floor.triggers(rdb)) {
             return false;
         }
         let skip = self.ring.len().saturating_sub(SR as usize / 2);
@@ -1716,6 +1743,7 @@ impl Listener {
         let heard = self.seed_vad(&c) || self.vad.is_none();
         let start_s = c.len() as f64 / SR as f64;
         self.capture_start = self.now_s() - start_s;
+        self.capture_sound = self.now_s() - CHUNK_S;
         self.early = EarlyState::new(start_s);
         self.capture = Some(c);
         self.end = Endpoint::new(true);

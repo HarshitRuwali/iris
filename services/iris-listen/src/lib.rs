@@ -99,6 +99,129 @@ pub fn pick_ack(path: &str) -> Option<(String, f64)> {
     Some((f, secs))
 }
 
+/// The acknowledgement clips' texts, as in the relay's `phrases/ack.txt` (a test keeps the two
+/// in step).
+pub const ACK_PHRASES: [&str; 9] = [
+    "Yeah?",
+    "Sup?",
+    "Here.",
+    "Yep?",
+    "What's up?",
+    "Mm-hm?",
+    "Hmm?",
+    "I'm here.",
+    "Go ahead.",
+];
+
+/// Other ways the recogniser writes what the short clips say.
+const ACK_VARIANTS: [&str; 5] = ["Mm hmm", "Mhm", "Hm", "Mm", "Um"];
+
+/// Words the recogniser swaps for one another when it hears a clip: "Yeah?" and "Yep?", and
+/// "Here." (two edits from "hear", so the edit rule does not reach it).
+const ACK_SAME: [&[&str]; 2] = [
+    &["yeah", "yea", "ya", "yeh", "yes", "yep", "yup"],
+    &["here", "hear"],
+];
+
+/// A word of a transcript: its byte range and its lower-case letters and digits.
+fn words_of(text: &str) -> Vec<(usize, usize, String)> {
+    let mut out = Vec::new();
+    let mut start = None;
+    let mut close = |s: usize, e: usize| {
+        let w: String = text[s..e]
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect();
+        if !w.is_empty() {
+            out.push((s, e, w));
+        }
+    };
+    for (i, c) in text.char_indices() {
+        let in_word = c.is_alphanumeric() || c == '\'';
+        match (in_word, start) {
+            (true, None) => start = Some(i),
+            (false, Some(s)) => {
+                close(s, i);
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(s) = start {
+        close(s, text.len());
+    }
+    out
+}
+
+/// Whether the recogniser's `heard` word is the `said` word of a clip: the same word, one of
+/// a group of words it swaps ([`ACK_SAME`]), or (both at least three letters) one edit away.
+fn ack_word_matches(heard: &str, said: &str) -> bool {
+    heard == said
+        || ACK_SAME
+            .iter()
+            .any(|g| g.contains(&heard) && g.contains(&said))
+        || (heard.len() >= 3 && said.len() >= 3 && lev(heard, said) <= 1)
+}
+
+/// The text after an acknowledgement clip's own words at the start of `text`, trimmed, or
+/// `None` when `text` does not start with one. The clip is a short fixed phrase, so only a
+/// leading match counts, and the longest phrase that fits wins ("I'm here" before "here").
+pub fn strip_leading_ack(text: &str) -> Option<String> {
+    let words = words_of(text);
+    let mut phrases: Vec<Vec<String>> = ACK_PHRASES
+        .iter()
+        .chain(&ACK_VARIANTS)
+        .map(|p| words_of(p).into_iter().map(|(_, _, w)| w).collect())
+        .collect();
+    phrases.sort_by_key(|p| std::cmp::Reverse(p.len()));
+    let k = phrases
+        .iter()
+        .find(|p| {
+            p.len() <= words.len()
+                && words
+                    .iter()
+                    .zip(p.iter())
+                    .all(|((_, _, h), s)| ack_word_matches(h, s))
+        })?
+        .len();
+    let rest = words.get(k).map_or("", |&(s, _, _)| &text[s..]);
+    Some(rest.trim().to_string())
+}
+
+/// An acknowledgement clip that was started: when (audio time) and how long it is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AckPlay {
+    /// Audio time at which the clip was started.
+    pub start: f64,
+    /// Length of the clip in seconds.
+    pub len: f64,
+}
+
+impl AckPlay {
+    /// Whether sound that began at audio time `first_sound` can be the clip itself or speech
+    /// over it: it began before the clip ended plus `tail` seconds (`ACK_TAIL_S`: the player's
+    /// start-up and the room's echo).
+    pub fn overlaps(&self, first_sound: f64, tail: f64) -> bool {
+        first_sound < self.start + self.len + tail
+    }
+
+    /// What an utterance whose first sound was at `first_sound` says once the clip is taken
+    /// out of it. The mic is never deaf while the clip plays, so a capture can hold the clip
+    /// alone, his command alone, or the clip followed by his command. When the sound began
+    /// while the clip played (or just after, [`AckPlay::overlaps`]) the clip's own words at the
+    /// start of the transcript are cut off ([`strip_leading_ack`]) and what is left is the
+    /// command; `None` when nothing is left, which is the clip itself and no command. A
+    /// capture that began later is returned as it is.
+    pub fn command_in(&self, text: &str, first_sound: f64, tail: f64) -> Option<String> {
+        if !self.overlaps(first_sound, tail) {
+            return Some(text.to_string());
+        }
+        let rest = strip_leading_ack(text).unwrap_or_else(|| text.trim().to_string());
+        (!words_of(&rest).is_empty()).then_some(rest)
+    }
+}
+
 /// Edit distance within which a short utterance still counts as "iris", "hey iris" or "hi iris"
 /// (see [`loose_bare_wake`]).
 const IRIS_EDITS: usize = 2;
@@ -3908,5 +4031,165 @@ mod early_tests {
             !plain.contains("early") && !plain.contains("intent"),
             "{plain}"
         );
+    }
+}
+
+#[cfg(test)]
+mod ack_tests {
+    use super::{route_utterance, AckPlay, OpenSession, Route, RouteLimits, Window, ACK_PHRASES};
+
+    /// Seconds the mic's player and the room add after the clip (`ACK_TAIL_S`).
+    const TAIL: f64 = 0.4;
+    /// Audio time of the bare wake: the clip starts then and the follow window opens.
+    const WAKE: f64 = 100.0;
+    const LIMITS: RouteLimits = RouteLimits {
+        heard_max_words: 6,
+        heard_max_s: 4.0,
+        session_max_s: 30.0,
+    };
+
+    fn clip() -> AckPlay {
+        AckPlay {
+            start: WAKE,
+            len: 0.6,
+        }
+    }
+
+    /// What the listener does with an utterance whose first sound came `after` seconds after
+    /// the bare wake and that Parakeet read as `text`: the clip is cut off, then the result
+    /// is routed in the window and session the bare wake left open.
+    fn after_bare_wake(text: &str, after: f64) -> Option<(Route, String)> {
+        let mut window = Window::closed();
+        window.wake(WAKE, 8.0);
+        let open = Some(OpenSession {
+            woke: true,
+            opened_in_follow: false,
+            audio_s: 1.9,
+        });
+        let said = clip().command_in(text, WAKE + after, TAIL)?;
+        // the capture began 0.5 s before its first sound, as the listener's lead-in does
+        let route = route_utterance(&said, 2.4, WAKE + after - 0.5, &window, open, &LIMITS);
+        Some((route, said))
+    }
+
+    #[test]
+    fn speech_that_starts_over_or_just_after_the_clip_is_the_command() {
+        // the live case: "Iris", then "change the lamp to music mode" with no wait for the clip
+        for after in [0.3, 0.8, 1.5] {
+            let (route, said) = after_bare_wake("Change the lamp to music mode.", after)
+                .unwrap_or_else(|| panic!("dropped at {after} s"));
+            assert_eq!(route, Route::FollowUp, "at {after} s");
+            assert_eq!(said, "Change the lamp to music mode.", "at {after} s");
+        }
+    }
+
+    #[test]
+    fn the_clip_before_the_command_is_cut_off() {
+        for after in [0.3, 0.8] {
+            let (route, said) = after_bare_wake("Yeah? Change the lamp to music mode.", after)
+                .expect("the command is left");
+            assert_eq!(route, Route::FollowUp);
+            assert_eq!(said, "Change the lamp to music mode.", "at {after} s");
+        }
+        // the clip's longest phrase wins, and the rest keeps its own spelling
+        assert_eq!(
+            super::strip_leading_ack("I'm here. Play Love Story").as_deref(),
+            Some("Play Love Story")
+        );
+        assert_eq!(
+            super::strip_leading_ack("What's up? set a timer for 5 minutes").as_deref(),
+            Some("set a timer for 5 minutes")
+        );
+    }
+
+    #[test]
+    fn the_clip_alone_is_never_a_command() {
+        for line in ACK_PHRASES {
+            assert_eq!(
+                clip().command_in(line, WAKE + 0.1, TAIL),
+                None,
+                "{line} was taken as a command"
+            );
+        }
+        // what the recogniser makes of the short clips
+        for heard in [
+            "Yeah",
+            "yes",
+            "Yup.",
+            "Yea?",
+            "Soup?",
+            "Sup",
+            "Hear.",
+            "Here",
+            "Yep",
+            "Whats up",
+            "What's up?",
+            "Mm hmm",
+            "Mhm.",
+            "Hm",
+            "Hmm",
+            "Im here",
+            "Go ahead",
+            "Go ahead?",
+            "",
+            "  ",
+        ] {
+            assert_eq!(
+                clip().command_in(heard, WAKE + 0.1, TAIL),
+                None,
+                "{heard:?} was taken as a command"
+            );
+        }
+    }
+
+    #[test]
+    fn a_bare_wake_then_a_real_pause_then_the_command_is_unchanged() {
+        // first sound 3 s after the wake: far past the clip and its tail
+        for text in [
+            "Change the lamp to music mode.",
+            "Yeah, change the lamp to music mode.",
+            "Here is the list",
+        ] {
+            let (route, said) = after_bare_wake(text, 3.0).expect("kept");
+            assert_eq!(route, Route::FollowUp, "{text}");
+            assert_eq!(said, text, "a late capture is never cut");
+        }
+    }
+
+    #[test]
+    fn the_clip_window_ends_at_the_clip_plus_its_tail() {
+        let c = clip();
+        assert!(c.overlaps(WAKE, TAIL));
+        assert!(c.overlaps(WAKE + 0.99, TAIL));
+        assert!(!c.overlaps(WAKE + 1.0, TAIL));
+        assert!(!c.overlaps(WAKE + 5.0, TAIL));
+        // a longer tail reaches further
+        assert!(c.overlaps(WAKE + 1.2, 0.8));
+    }
+
+    #[test]
+    fn only_a_leading_clip_is_cut() {
+        for said in [
+            "turn it up, yeah?",
+            "set a timer. here it is",
+            "play something else",
+        ] {
+            assert_eq!(super::strip_leading_ack(said), None, "{said}");
+            assert_eq!(
+                clip().command_in(said, WAKE + 0.2, TAIL).as_deref(),
+                Some(said)
+            );
+        }
+    }
+
+    #[test]
+    fn the_clip_list_is_the_relays_phrase_file() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../iris-voice-relay/phrases/ack.txt"
+        );
+        let file = std::fs::read_to_string(path).expect("the relay's ack phrases");
+        let lines: Vec<&str> = file.lines().filter(|l| !l.trim().is_empty()).collect();
+        assert_eq!(lines, ACK_PHRASES, "ACK_PHRASES drifted from {path}");
     }
 }
