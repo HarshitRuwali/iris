@@ -92,7 +92,7 @@ class SeedTest(MemoryCase):
         for needle in (
             "r255 g126 b30",
             "brightness 100",
-            "optimuslabs",
+            "work t3 environment",
             "matrix",
             "spoken yes",
             "lives alone",
@@ -108,6 +108,8 @@ class SeedTest(MemoryCase):
         apply_plan(self.memory, plan)
         self.assertEqual(len(self.store.list_facts()), len(entries))
         self.assertTrue(all(p.status == "skip" for p in plan_seed(self.memory)))
+        # the rule about work content is a personal fact: it must reach personal prompts
+        self.assertEqual(self.store.list_facts(scopes=("work",)), [])
 
     def test_seed_facts_lead_the_profile(self):
         apply_plan(self.memory, plan_seed(self.memory))

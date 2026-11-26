@@ -1047,11 +1047,16 @@ what runs on the box.
 
 - **Store.** `~/.local/share/iris/memory/memory.db` (the directory 0700, the file 0600, WAL),
   created on first use. It holds typed facts (`user`, `preference`, `project`, `device`,
-  `reference`), episodes (every exchange and local action) and daily summaries.
+  `reference`), episodes (every exchange and local action) and daily summaries, each in a
+  scope: `personal` (the default) or `work`. Work content (the `optimuslabs` T3 environment
+  and its projects, the Google `work` account) may be spoken and posted only to the work room,
+  so every reader and the writer timer use the personal scope unless asked for `work`; the
+  rules are in the [Scopes](../services/iris-memory/README.md#scopes) section of the README.
 - **Install.** `deploy/voice/install.sh` installs the command, the package and four units:
   `iris-memory.service` with `iris-memory.timer` (the writer, `iris-memory distill`, every 30
   minutes) and `iris-memory-summarise.service` with `iris-memory-summarise.timer` (yesterday's
-  summary at 03:30). All four run at low priority (`Nice=15`, `CPUWeight=20`, idle I/O), the
+  summary at 03:30, a personal and a work summary kept apart; the writer timer reads personal
+  exchanges only). All four run at low priority (`Nice=15`, `CPUWeight=20`, idle I/O), the
   timers are not persistent, and the installer never enables them.
 - **First use.** `iris-memory seed` and `iris-memory import-hermes` print a plan and write
   nothing; add `--apply` after reading it. Then `systemctl --user enable --now

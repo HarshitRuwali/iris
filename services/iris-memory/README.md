@@ -9,7 +9,7 @@ It is modelled on how Claude Code's file memory works, made retrievable by a mod
 | Claude Code file memory | iris-memory |
 |---|---|
 | `MEMORY.md`, an always-loaded index, one line per entry | `profile()`: one line per active fact, at most 1500 bytes, preferences and standing facts first |
-| a memory file with a one-line `description` that decides relevance | a fact: `type`, `name`, `description`, `body`, `source`, times, `superseded_by`, `active` |
+| a memory file with a one-line `description` that decides relevance | a fact: `type`, `scope`, `name`, `description`, `body`, `source`, times, `superseded_by`, `active` |
 | types `user`, `feedback`, `project`, `reference` | types `user`, `preference`, `project`, `device`, `reference` |
 | nothing for what happened | episodes: every exchange and local action, and a summary per day |
 | the model decides what to save | the writer (`iris-memory distill`) decides, from strict JSON that is validated |
@@ -24,7 +24,8 @@ an MCP server; how it is installed and run on the box is in
 services/iris-memory/
   iris_memory_cli.py     the `iris-memory` command (installed as ~/.local/bin/iris-memory)
   iris_memory/           the package (installed as ~/.local/bin/iris_memory/)
-    store.py             SQLite: facts, episodes, daily summaries, FTS5 indexes
+    store.py             SQLite: facts, episodes, daily summaries, FTS5 indexes, migration
+    scope.py             personal and work scopes, the work signals that force a write into work
     memory.py            the API: profile, recall, remember, supersede, forget, episodes
     guard.py             refuses secrets and sensitive text
     semantic.py          optional meaning-based search through open-memory
@@ -43,13 +44,18 @@ services/iris-memory/
 is created 0700, the file 0600, the journal mode is WAL (the `-wal` and `-shm` files are 0600
 too). Tables:
 
-- `facts`: `id`, `type`, `name`, `description`, `body`, `source`, `created`, `updated`,
-  `superseded_by`, `active`. At most one active fact has a given name. An FTS5 index covers
-  name, description and body.
-- `episodes`: `id`, `ts`, `origin`, `said`, `reply`, `actions` (JSON). An FTS5 index covers
-  `said` and `reply`.
-- `daily_summaries`: one text per local day.
+- `facts`: `id`, `type`, `scope`, `name`, `description`, `body`, `source`, `created`,
+  `updated`, `superseded_by`, `active`. At most one active fact has a given name in a scope. An
+  FTS5 index covers name, description and body.
+- `episodes`: `id`, `ts`, `scope`, `origin`, `said`, `reply`, `actions` (JSON). An FTS5 index
+  covers `said` and `reply`.
+- `daily_summaries`: one text per local day and scope.
 - `meta`: the writer's watermark.
+
+A database written before scopes is migrated when it is opened: the `scope` columns are
+added with every existing row `personal`, the unique index on names becomes one per scope and
+the summaries table is rebuilt with a (date, scope) key. Nothing is lost and a second open
+changes nothing.
 
 Times are UTC, `YYYY-MM-DDTHH:MM:SSZ`. A fact's `description` is one line of at most 200
 characters, its `body` at most 4000.
@@ -64,6 +70,44 @@ calendar content is not stored as facts and is never sent to a model or to the s
 service: an episode whose origin or action is a mail or calendar skill stays in the local
 database and is left out of the writer's prompt and of the daily summary.
 
+## Scopes
+
+Work content (the `optimuslabs` T3 environment and its projects, the Google `work` account)
+may be spoken and posted only to a separate work Matrix room, never to the personal one. So
+every fact, episode and daily summary has a scope, `personal` (the default) or `work`, and
+everything that feeds a personal prompt reads the personal scope only.
+
+- **Writers set it.** `remember(..., scope="work")`, `log_episode(..., work=True)`,
+  `iris-memory remember --scope work`, `iris-memory log --work` and the `scope` argument of
+  `memory_remember`. Anything whose text matches a work signal is forced into `work`, whatever
+  was asked; nothing is ever moved back to `personal` (a superseded or updated work fact stays
+  work). The text checked is the name, description and body of a fact, and the origin, words,
+  reply and actions of an episode.
+- **Work signals.** A route header line whose first word after `=>` is `work` (quotes,
+  backticks and spaces around the header and the word are ignored, as in the relay), and any
+  term from `~/.local/share/iris/context/work-terms.json` (`IRIS_WORK_TERMS_FILE` overrides
+  the path), format `{"generated_at": ..., "terms": [...]}`, plus the built-in `optimuslabs`
+  and `optimus labs`. Text and terms are compared lower case, hyphens and underscores read as
+  spaces; a term under 5 characters is ignored; the file is reread when it changes and a
+  missing or broken file leaves the built-in terms. The match is a plain substring test, so a
+  false positive only moves something into the work scope, the safe direction.
+- **Readers default to personal.** `profile()`, `recall()`, `recent()`, `search_episodes()`,
+  the exporter and the store's own readers return personal rows only. `scope="work"` returns
+  the work rows instead and `include_work=True` both (profile lines of work facts are then
+  marked `[work]`). The MCP tools and the CLI commands take an explicit `scope` that defaults
+  to `personal`; a value that is not `personal` or `work` is an error, not a fallback.
+- **Names are unique per scope.** A personal and a work fact may share a name.
+- **The writer.** `iris-memory distill` reads personal episodes only: work episodes are never
+  shown to the model and never become personal facts, and a created fact whose text has a work
+  signal is filed as work, not personal. `iris-memory distill --scope work` is the opt-in pass
+  over work episodes; it sees the work profile only, writes the work scope only and has its own
+  watermark (`distill_since:work`). Nothing runs it on a timer.
+- **Summaries.** `summarise_day` makes one summary per scope, each by its own model call over
+  that scope's exchanges, so a personal summary never mentions work and the reverse.
+  `iris-memory summarise` writes both (it prints the personal one); `--scope personal` or
+  `--scope work` runs one. The work summary is read with `list_summaries(("work",))`, and the
+  export of a scope (`iris-memory export --scope work`) includes it.
+
 ## Library
 
 ```python
@@ -71,8 +115,9 @@ from iris_memory import Memory, Store
 from iris_memory.semantic import Semantic
 
 memory = Memory(Store(), Semantic())  # Semantic() is optional
-memory.profile()  # the always-loaded index, <= 1500 bytes
-memory.recall("floor lamp colour", k=5)  # list[Fact], best first
+memory.profile()  # the always-loaded index, <= 1500 bytes, personal facts
+memory.recall("floor lamp colour", k=5)  # list[Fact], best first, personal facts
+memory.recall("release plan", scope="work")  # the work facts instead (see Scopes)
 memory.remember(
     "device", "lamp-look", "default lamp look", "warm: R255 G126 B30", "cli"
 )
@@ -82,9 +127,10 @@ memory.supersede(
 memory.update(fact_id, body="reworded")  # in place, same record
 memory.forget(fact_id)  # hard delete, here and in the semantic index
 memory.log_episode("voice", "lamp on", "done", [{"skill": "lamp"}])
-memory.recent(10)  # the last exchanges
+memory.log_episode("voice", "standup", "noted", work=True)  # filed in the work scope
+memory.recent(10)  # the last personal exchanges
 memory.search_episodes("lamp", since="2026-11-01T00:00:00Z")
-memory.summarise_day("2026-11-25")  # a model call, kept in daily_summaries
+memory.summarise_day("2026-11-25")  # a model call per scope, kept in daily_summaries
 ```
 
 - **Profile.** One line per active fact, `- [type] name: description`, under a header that
@@ -103,10 +149,14 @@ memory.summarise_day("2026-11-25")  # a model call, kept in daily_summaries
 
 Optional, through the open-memory service on the tailnet (`http://100.114.215.78:8080`,
 `IRIS_MEMORY_SEMANTIC_URL`; empty turns it off). Only facts go there, one chunk each, as agent
-`iris` in project `iris` at the path `iris/facts/<id>.md`, and only text that passes the guard
+`iris`; personal facts in project `iris` at the path `iris/facts/<id>.md` and work facts in
+project `iris-work` at `iris-work/facts/<id>.md` (tagged `work`), and only text that passes the guard
 and does not come from a mail or calendar source. Episodes never go there. The calls are
 `POST /memory/search`, `POST /memory/store` and `DELETE /memory/delete`, always scoped to that
-agent and project (never `all_scopes`).
+agent and project (never `all_scopes`). A search names one project, so personal and work
+are never searched together, and a hit whose path is not that project's is ignored; the
+local record decides the scope of a hit in any case. A fact moved into the work scope is
+deleted from the personal project and stored in the work one.
 
 When the service is down or slow (timeout 2 s) the call returns nothing, one warning is logged
 (`semantic search is down (...); using keyword search only`) and no call is made for the next
@@ -114,19 +164,22 @@ When the service is down or slow (timeout 2 s) the call returns nothing, one war
 
 ## Command
 
-`iris-memory` takes `--db PATH` and `--no-semantic` before the command.
+`iris-memory` takes `--db PATH` and `--no-semantic` before the command. The read commands
+(`profile`, `recall`, `episodes`, `export`) and the writers (`remember`, `distill`) take
+`--scope personal|work`, default `personal`; `summarise` takes `--scope personal|work|all`,
+default `all`; `log` takes `--work`. See [Scopes](#scopes).
 
 | Command | What it does |
 |---|---|
-| `iris-memory profile` | print the always-loaded index |
-| `iris-memory recall QUERY -k 5` | facts relevant to the query (exit 1 when none) |
-| `iris-memory remember --type T --name N --description D --body B` | save a fact (`--source` names where it came from) |
+| `iris-memory profile` | print the always-loaded index (`--scope work` for the work facts) |
+| `iris-memory recall QUERY -k 5` | facts relevant to the query (exit 1 when none); `--scope work` searches the work facts |
+| `iris-memory remember --type T --name N --description D --body B` | save a fact (`--source` names where it came from; `--scope work` files it as work, and a work signal forces that) |
 | `iris-memory forget ID` | delete a fact |
-| `iris-memory episodes -n 10` | the latest exchanges; `--query Q` searches, with `--since TS` |
-| `iris-memory log --origin voice --said S --reply R --actions '[...]'` | record one exchange |
-| `iris-memory summarise --date 2026-11-25` | summarise a day with a model (default yesterday; `--force` redoes one) |
-| `iris-memory distill --since TS` | the writer; `--dry-run` shows the operations and writes nothing |
-| `iris-memory export --out FILE` | everything as Markdown (file mode 0600); `--all` adds superseded facts |
+| `iris-memory episodes -n 10` | the latest exchanges; `--query Q` searches, with `--since TS`; `--scope work` lists work exchanges |
+| `iris-memory log --origin voice --said S --reply R --actions '[...]'` | record one exchange (`--work` files it in the work scope) |
+| `iris-memory summarise --date 2026-11-25` | summarise a day with a model (default yesterday; `--force` redoes one); a personal and a work summary, or one with `--scope` |
+| `iris-memory distill --since TS` | the writer; `--dry-run` shows the operations and writes nothing; personal exchanges only unless `--scope work` |
+| `iris-memory export --out FILE` | everything as Markdown (file mode 0600); `--all` adds superseded facts; `--scope work` exports the work scope |
 | `iris-memory seed` | the owner-stated facts in `iris_memory/seed.json`; a dry run until `--apply` |
 | `iris-memory import-hermes` | one-time seed from Hermes's notes; a dry run until `--apply` |
 | `iris-memory sync` | push every active fact to the semantic index |
@@ -156,7 +209,8 @@ older notes may no longer be true.
 
 `iris-memory distill` runs one model pass over the exchanges since the last successful pass
 (`--since` overrides the watermark; with no watermark, the last 24 hours). It sends the current
-profile and at most 60 recent exchanges, without mail and calendar ones, and expects JSON only:
+profile and at most 60 recent exchanges, without mail and calendar ones and without work
+exchanges (see [Scopes](#scopes)), and expects JSON only:
 
 ```json
 {"operations": [{"op": "create", "type": "preference", "name": "coffee-order",
@@ -190,7 +244,7 @@ exists with mode 0600 a direct Anthropic Messages API call is used instead (a ke
 can read is ignored with a warning). The key is read from the file for each call, sent in one
 header and never printed, logged or put in an error message.
 
-**Timers.** `deploy/voice/iris-memory.timer` runs `iris-memory distill` every 30 minutes and
+**Timers.** `deploy/voice/iris-memory.timer` runs `iris-memory distill` (personal scope) every 30 minutes and
 `deploy/voice/iris-memory-summarise.timer` runs `iris-memory summarise` (yesterday) at 03:30.
 Both are not persistent, run at `Nice=15` with `CPUWeight=20` and idle I/O, are installed by
 `deploy/voice/install.sh` and are never enabled by it.
@@ -200,8 +254,10 @@ Both are not persistent, run at `Nice=15` with `CPUWeight=20` and idle I/O, are 
 `iris-memory mcp` speaks JSON-RPC 2.0 over stdio, one JSON message per line, with the tools
 `memory_profile`, `memory_recall` (`query`, `k`), `memory_remember` (`type`, `name`,
 `description`, `body`; the source is `mcp`), `memory_forget` (`id`) and `memory_episodes` (`n`,
-`query`, `since`). A tool failure (a refused secret, a bad type) is a result with `isError:
-true`; a protocol failure is a JSON-RPC error.
+`query`, `since`). Every tool but `memory_forget` takes `scope`, `personal` (the default) or
+`work`; a write with a work signal in its text lands in `work` whatever it asks. A tool failure
+(a refused secret, a bad type, a bad scope) is a result with `isError: true`; a protocol
+failure is a JSON-RPC error.
 
 For Hermes, add a stdio entry to `mcp_servers` in `~/.hermes/config.yaml` (this repo never
 writes that file; the gateway reconciles `mcp_servers` within a minute of a change):
@@ -252,3 +308,10 @@ open-memory service or a model. CI runs the same loop in the `python` job.
 - The guard is pattern based and deliberately broad; it will refuse some harmless text
   (a note that says `token: ...` is refused) and cannot know a secret that has no pattern.
 - Facts hold no per-fact reason column; the writer's reason is in `source`.
+- The scope of a write is decided by substring signals, not by understanding: a personal
+  note that mentions a work term is filed as work (and so is read only with `scope="work"`),
+  and work text that uses no listed term and no `=> work` header stays personal unless the
+  caller says `work`. The terms file is generated elsewhere; this package only reads it.
+- The migration marks every existing row `personal` and does not rescan it. Rows written
+  before scopes that mention work are not moved; review `iris-memory export` once after
+  upgrading, and `remember` the text again (a work signal files it as work) or `forget` it.

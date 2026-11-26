@@ -1,6 +1,7 @@
 """Shared helpers for the iris-memory tests (standard library only)."""
 
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -8,11 +9,16 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+# A Memory built without an explicit term list must not read the owner's real one.
+os.environ["IRIS_WORK_TERMS_FILE"] = str(
+    Path(tempfile.gettempdir()) / "iris-memory-tests-no-such-terms.json"
+)
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from iris_memory import Memory, Store
+from iris_memory.scope import WorkSignals
 
 
 class Clock:
@@ -29,21 +35,26 @@ class FakeSemantic:
     """Stands in for the open-memory client: canned hits, a record of every call."""
 
     def __init__(self, hits=None):
-        self.hits = hits or []
+        self.hits = hits or []  # personal hits; `work_hits` answers a work search
+        self.work_hits = []
         self.upserts = []
         self.deleted = []
         self.queries = []
+        self.scoped = []  # (fact id, scope) of every upsert, (id, scope) of every delete
+        self.scoped_deleted = []
 
-    def search(self, query, k):
-        self.queries.append(query)
-        return list(self.hits)
+    def search(self, query, k, scope="personal"):
+        self.queries.append((query, scope))
+        return list(self.work_hits if scope == "work" else self.hits)
 
     def upsert(self, fact):
         self.upserts.append(fact.id)
+        self.scoped.append((fact.id, fact.scope))
         return True
 
-    def delete(self, fact_id):
+    def delete(self, fact_id, scope="personal"):
         self.deleted.append(fact_id)
+        self.scoped_deleted.append((fact_id, scope))
         return True
 
 
@@ -120,7 +131,10 @@ class MemoryCase(unittest.TestCase):
         self.store = Store(self.dir / "memory" / "memory.db", now=self.clock)
         self.addCleanup(self.store.close)
         self.semantic = FakeSemantic()
-        self.memory = Memory(self.store, self.semantic)
+        self.terms_file = self.dir / "work-terms.json"  # never the owner's real list
+        self.memory = Memory(
+            self.store, self.semantic, signals=WorkSignals(self.terms_file)
+        )
 
     def save(self, name, description="a description", body="a body", type="reference"):
         return self.memory.remember(type, name, description, body, "test")

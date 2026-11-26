@@ -1,19 +1,23 @@
 #!/usr/bin/env python3
 """iris-memory: the command line of Iris's own memory.
 
-  iris-memory profile                       the always-loaded index
-  iris-memory recall QUERY [-k N]           facts relevant to QUERY
-  iris-memory remember --type T --name N --description D --body B
+  iris-memory profile [--scope S]           the always-loaded index
+  iris-memory recall QUERY [-k N] [--scope S]   facts relevant to QUERY
+  iris-memory remember --type T --name N --description D --body B [--scope S]
   iris-memory forget ID
-  iris-memory episodes [-n N] [--query Q] [--since TS]
-  iris-memory log --origin O --said S [--reply R] [--actions JSON]
-  iris-memory summarise [--date YYYY-MM-DD] [--force]   a model call over one day
-  iris-memory distill [--since TS] [--dry-run]          the writer, one model call
-  iris-memory export [--out FILE] [--all]               everything as Markdown
+  iris-memory episodes [-n N] [--query Q] [--since TS] [--scope S]
+  iris-memory log --origin O --said S [--reply R] [--actions JSON] [--work]
+  iris-memory summarise [--date YYYY-MM-DD] [--force] [--scope S]   a model call per scope
+  iris-memory distill [--since TS] [--dry-run] [--scope S]   the writer, one model call
+  iris-memory export [--out FILE] [--all] [--scope S]   one scope as Markdown
   iris-memory seed [--apply] [--file F]                 the owner-stated facts
   iris-memory import-hermes [--apply] [--dir D]         one-time seed from Hermes's notes
   iris-memory sync                                      push facts to the semantic index
   iris-memory mcp                                       the MCP server on stdio
+
+Every reader shows the personal scope unless --scope work is given: work content (the
+optimuslabs environment, the Google work account) is never mixed into it. A write whose text
+matches a work signal is filed as work whatever --scope says.
 
 The store is ~/.local/share/iris/memory/memory.db (IRIS_MEMORY_DB or --db). Semantic search
 uses the open-memory service (IRIS_MEMORY_SEMANTIC_URL, empty turns it off, --no-semantic
@@ -43,8 +47,20 @@ from iris_memory.importer import (
 )
 from iris_memory.mcp import McpServer
 from iris_memory.models import ModelError
+from iris_memory.scope import PERSONAL, SCOPES, WORK, ScopeError
 from iris_memory.semantic import Semantic
 from iris_memory.store import TYPES
+
+
+def _add_scope(
+    parser, default: str = PERSONAL, choices=SCOPES, what: str = "read"
+) -> None:
+    parser.add_argument(
+        "--scope",
+        choices=choices,
+        default=default,
+        help=f"which scope to {what} (default {default}; work content never mixes in)",
+    )
 
 
 def _add_job_commands(sub) -> None:
@@ -54,19 +70,23 @@ def _add_job_commands(sub) -> None:
     log.add_argument("--said", required=True)
     log.add_argument("--reply", default="")
     log.add_argument("--actions", default="[]", help="a JSON list")
+    log.add_argument("--work", action="store_true", help="file it in the work scope")
     summarise = sub.add_parser("summarise", help="summarise a day with a model")
     summarise.add_argument("--date", help="YYYY-MM-DD, default yesterday")
     summarise.add_argument(
         "--force", action="store_true", help="redo a day that has a summary"
     )
+    _add_scope(summarise, "all", (*SCOPES, "all"), "summarise")
     dist = sub.add_parser("distill", help="extract durable facts from recent exchanges")
     dist.add_argument("--since", help="ISO time, default where the last pass stopped")
     dist.add_argument(
         "--dry-run", action="store_true", help="show the operations, write nothing"
     )
+    _add_scope(dist, what="read and write")
     export = sub.add_parser("export", help="the memory as Markdown")
     export.add_argument("--out", help="write this file (0600) instead of printing")
     export.add_argument("--all", action="store_true", help="include superseded facts")
+    _add_scope(export)
     seed = sub.add_parser("seed", help="the owner-stated facts in seed.json")
     seed.add_argument(
         "--apply", action="store_true", help="write them (default: show the plan)"
@@ -94,8 +114,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-semantic", action="store_true", help="keyword search only"
     )
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("profile", help="print the always-loaded index")
+    _add_scope(sub.add_parser("profile", help="print the always-loaded index"))
     recall = sub.add_parser("recall", help="facts relevant to a query")
+    _add_scope(recall)
     recall.add_argument("query")
     recall.add_argument(
         "-k", "--limit", type=int, default=5, help="how many (default 5)"
@@ -106,6 +127,7 @@ def build_parser() -> argparse.ArgumentParser:
     remember.add_argument("--description", required=True, help="one line")
     remember.add_argument("--body", required=True)
     remember.add_argument("--source", default="cli")
+    _add_scope(remember, what="save into; a work signal in the text forces work")
     forget = sub.add_parser("forget", help="delete a fact by id")
     forget.add_argument("id", type=int)
     episodes = sub.add_parser("episodes", help="recent or searched exchanges")
@@ -116,6 +138,7 @@ def build_parser() -> argparse.ArgumentParser:
     episodes.add_argument(
         "--since", help="with --query: only exchanges after this ISO time"
     )
+    _add_scope(episodes)
     _add_job_commands(sub)
     return parser
 
@@ -135,17 +158,22 @@ def _show_plan(memory: Memory, plan: list, apply: bool) -> int:
 
 def _cmd_remember(memory: Memory, args) -> int:
     fact = memory.remember(
-        args.type, args.name, args.description, args.body, args.source
+        args.type, args.name, args.description, args.body, args.source, args.scope
     )
-    print(f"saved [{fact.id}] {fact.name}")
+    print(
+        f"saved [{fact.id}] {fact.name}"
+        + (" (work scope)" if fact.scope == WORK else "")
+    )
     return 0
 
 
 def _cmd_episodes(memory: Memory, args) -> int:
     if args.query:
-        found = memory.search_episodes(args.query, args.since, args.count)
+        found = memory.search_episodes(
+            args.query, args.since, args.count, scope=args.scope
+        )
     else:
-        found = memory.recent(args.count)
+        found = memory.recent(args.count, scope=args.scope)
     for e in found:
         print(f"{e.ts} {e.origin}: {e.said} => {e.reply}")
     return 0
@@ -157,13 +185,20 @@ def _cmd_summarise(memory: Memory, args) -> int:
         if args.date
         else datetime.now(timezone.utc).astimezone().date() - timedelta(days=1)
     )
-    text = memory.summarise_day(day, args.force)
-    print(text if text else f"no exchanges to summarise on {day}")
+    if args.scope == "all":
+        personal = memory.summarise_day(day, args.force)
+        work = memory.store.get_summary(day.isoformat(), WORK)
+        print(personal if personal else f"no exchanges to summarise on {day}")
+        if work:
+            print(f"work summary written for {day} (show it with --scope work)")
+        return 0
+    text = memory.summarise_day(day, args.force, args.scope)
+    print(text if text else f"no {args.scope} exchanges to summarise on {day}")
     return 0
 
 
 def _cmd_distill(memory: Memory, args) -> int:
-    result = distill(memory, None, args.since, args.dry_run)
+    result = distill(memory, None, args.since, args.dry_run, args.scope)
     print(
         f"{result.episodes} exchanges read"
         + (f" with {result.model}" if result.model else "")
@@ -174,7 +209,7 @@ def _cmd_distill(memory: Memory, args) -> int:
 
 
 def _cmd_export(memory: Memory, args) -> int:
-    text = export_markdown(memory, args.all)
+    text = export_markdown(memory, args.all, args.scope)
     if not args.out:
         print(text, end="")
         return 0
@@ -193,9 +228,8 @@ def _cmd_log(memory: Memory, args) -> int:
         raise ValidationError("--actions must be a JSON list") from None
     if not isinstance(actions, list):
         raise ValidationError("--actions must be a JSON list")
-    print(
-        f"logged episode {memory.log_episode(args.origin, args.said, args.reply, actions)}"
-    )
+    episode = memory.log_episode(args.origin, args.said, args.reply, actions, args.work)
+    print(f"logged episode {episode}")
     return 0
 
 
@@ -214,8 +248,10 @@ def _cmd_forget(memory: Memory, args) -> int:
 
 
 COMMANDS = {
-    "profile": lambda memory, args: print(memory.profile()) or 0,
-    "recall": lambda memory, args: _print_facts(memory.recall(args.query, args.limit)),
+    "profile": lambda memory, args: print(memory.profile(scope=args.scope)) or 0,
+    "recall": lambda memory, args: _print_facts(
+        memory.recall(args.query, args.limit, scope=args.scope)
+    ),
     "remember": _cmd_remember,
     "forget": _cmd_forget,
     "episodes": _cmd_episodes,
@@ -255,6 +291,7 @@ def main(argv: list[str] | None = None) -> int:
         ValidationError,
         ModelError,
         DistillError,
+        ScopeError,
         OSError,
         ValueError,
     ) as err:

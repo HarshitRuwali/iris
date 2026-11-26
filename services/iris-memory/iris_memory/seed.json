@@ -10,7 +10,7 @@
     "type": "preference",
     "name": "work-content-stays-off-personal-matrix",
     "description": "Work content never goes to the personal Matrix room",
-    "body": "Work content (optimuslabs, the Google work account) never goes to the personal Matrix room.",
+    "body": "Work content (the work T3 environment and its projects, the Google work account) never goes to the personal Matrix room; it is spoken and posted only to the work room.",
     "source": "seed:owner-stated"
   },
   {

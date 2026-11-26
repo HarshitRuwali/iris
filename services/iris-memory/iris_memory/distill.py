@@ -11,6 +11,11 @@ The reply is validated field by field (an invalid reply raises `DistillError` an
 nothing; an invalid operation is rejected and reported, the others go on), deduplicated against
 the facts that exist by name and by recall, refused when it holds a secret, and only then
 written. The watermark (`distill_since` in the store) moves on only after a pass succeeds.
+
+A pass has one scope. The default, personal, reads personal episodes only: work episodes are
+never shown to the model and never become facts in the personal scope. `scope="work"` is the
+opt-in pass over work episodes; it reads and writes the work scope only, with a watermark of
+its own (`distill_since:work`).
 """
 
 from __future__ import annotations
@@ -23,6 +28,7 @@ from datetime import timedelta
 from . import guard
 from .memory import Memory, transcript
 from .models import ModelClient
+from .scope import PERSONAL, check_scope
 from .store import (
     MAX_BODY,
     TYPES,
@@ -166,30 +172,30 @@ def _similar(a: str, b: str) -> bool:
     return len(left & right) / len(left | right) >= JACCARD_DUPLICATE
 
 
-def build_prompt(memory: Memory, episodes: list[Episode]) -> str:
+def build_prompt(memory: Memory, episodes: list[Episode], scope: str = PERSONAL) -> str:
     return (
         "Current profile:\n"
-        + memory.profile()
+        + memory.profile(scope=scope)
         + "\n\nRecent exchanges:\n"
         + transcript(episodes)
     )
 
 
-def pick_episodes(memory: Memory, since: str) -> list[Episode]:
-    """Episodes after `since` that may be shown to a model, oldest first."""
-    found = memory.store.episodes_since(since, MAX_EPISODES * 3)
+def pick_episodes(memory: Memory, since: str, scope: str = PERSONAL) -> list[Episode]:
+    """Episodes of `scope` after `since` that may be shown to a model, oldest first."""
+    found = memory.store.episodes_since(since, MAX_EPISODES * 3, (check_scope(scope),))
     keep = [e for e in found if not guard.private_origin(e.origin, e.actions)]
     return keep[-MAX_EPISODES:]
 
 
-def _apply_one(memory: Memory, op: Op, source: str) -> Outcome:
+def _apply_one(memory: Memory, op: Op, source: str, scope: str = PERSONAL) -> Outcome:
     try:
         guard.assert_clean(op.name, op.description, op.body)
     except guard.SensitiveText as err:
         return Outcome(op.op, op.name, "refused", err.category)
-    existing = memory.store.active_by_name(op.target or op.name)
+    existing = memory.store.active_by_name(op.target or op.name, scope)
     if op.op == "create":
-        return _create(memory, op, source)
+        return _create(memory, op, source, scope)
     if existing is None:
         return Outcome(
             op.op, op.name, "rejected", f"no active fact named {op.target!r}"
@@ -207,16 +213,18 @@ def _apply_one(memory: Memory, op: Op, source: str) -> Outcome:
     return Outcome(op.op, op.name, "applied", f"replaces {existing.name}")
 
 
-def _create(memory: Memory, op: Op, source: str) -> Outcome:
-    same_name = memory.store.active_by_name(op.name)
+def _create(memory: Memory, op: Op, source: str, scope: str) -> Outcome:
+    """A new fact; text with a work signal lands in the work scope, so it is checked there."""
+    scope = memory.scope_of(scope, op.name, op.description, op.body)
+    same_name = memory.store.active_by_name(op.name, scope)
     if same_name and _similar(same_name.body, op.body):
         return Outcome(
             op.op, op.name, "skipped", "duplicate of the fact with this name"
         )
-    for hit in memory.recall(f"{op.name} {op.description}", k=3):
+    for hit in memory.recall(f"{op.name} {op.description}", k=3, scope=scope):
         if _similar(hit.body, op.body):
             return Outcome(op.op, op.name, "skipped", f"duplicate of {hit.name}")
-    memory.remember(op.type, op.name, op.description, op.body, source)
+    memory.remember(op.type, op.name, op.description, op.body, source, scope)
     return Outcome(
         op.op,
         op.name,
@@ -232,27 +240,39 @@ class Result:
     model: str = ""
 
 
+def watermark_key(scope: str) -> str:
+    return WATERMARK if scope == PERSONAL else f"{WATERMARK}:{scope}"
+
+
 def distill(
     memory: Memory,
     client: ModelClient | None = None,
     since: str | None = None,
     dry_run: bool = False,
+    scope: str = PERSONAL,
 ) -> Result:
-    """One pass. `since` defaults to the watermark, else the last 24 hours."""
-    since = since or memory.store.get_meta(WATERMARK) or _day_ago(memory)
-    episodes = pick_episodes(memory, since)
+    """One pass over one scope. `since` defaults to the watermark, else the last 24 hours."""
+    check_scope(scope)
+    since = since or memory.store.get_meta(watermark_key(scope)) or _day_ago(memory)
+    episodes = pick_episodes(memory, since, scope)
     if not episodes:
         return Result(0, [])
     client = client or memory.client
-    reply = client.complete(SYSTEM, build_prompt(memory, episodes), 1200)
-    outcomes = _run(memory, parse_reply(reply), f"distill:{episodes[0].ts}", dry_run)
+    reply = client.complete(SYSTEM, build_prompt(memory, episodes, scope), 1200)
+    outcomes = _run(
+        memory, parse_reply(reply), f"distill:{episodes[0].ts}", dry_run, scope
+    )
     if not dry_run:
-        memory.store.set_meta(WATERMARK, max(e.ts for e in episodes))
+        memory.store.set_meta(watermark_key(scope), max(e.ts for e in episodes))
     return Result(len(episodes), outcomes, client.name)
 
 
 def _run(
-    memory: Memory, raw_ops: list[object], source: str, dry_run: bool
+    memory: Memory,
+    raw_ops: list[object],
+    source: str,
+    dry_run: bool,
+    scope: str = PERSONAL,
 ) -> list[Outcome]:
     outcomes = []
     for raw in raw_ops:
@@ -266,7 +286,9 @@ def _run(
             outcomes.append(Outcome(op.op, op.name, "would apply", op.reason))
             continue
         try:
-            outcomes.append(_apply_one(memory, op, f"{source}: {op.reason}"[:240]))
+            outcomes.append(
+                _apply_one(memory, op, f"{source}: {op.reason}"[:240], scope)
+            )
         except ValidationError as err:
             outcomes.append(Outcome(op.op, op.name, "rejected", str(err)))
     return outcomes
