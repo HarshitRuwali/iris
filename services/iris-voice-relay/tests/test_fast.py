@@ -1083,6 +1083,10 @@ def test_a_bent_pause_pauses_while_music_plays():
         "What are the songs for me?",
         "Why'd the songs for me?",
         "All this songs for me.",
+        "position songs",
+        "Position the songs.",
+        "was all",
+        "Pass the music.",
     ):
         check(m.pause_slip(text), text)
     for text in (
@@ -1092,6 +1096,9 @@ def test_a_bent_pause_pauses_while_music_plays():
         "all songs by Coldplay",
         "good songs",
         "Ski the song.",
+        "was all good",
+        "position of the songs in the chart",
+        "pass the salt",
     ):
         check(not m.pause_slip(text), text)
     slips = (("heard", "Yeah it is all songs."), ("wake", "Or the songs."))

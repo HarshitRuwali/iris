@@ -2154,10 +2154,16 @@ def skip_slip(text):
 # for me.", "What are the songs for me?"). The whole utterance must have that shape, after at
 # most three leading filler words ("Yeah it is" is "Iris" bent), and only while Soloist plays
 # (pause_slip), so "add this to all songs" or a question about the songs never pauses.
+# how the recogniser has bent "pause" over the music (journal 2026-11-25 to 27)
+PAUSE_SOUNDS = (
+    r"(?:or|all|for|are|what are|whyd|paws|pose|pours|position|positions|was|pass|post"
+    r"|posts|pauses|paused|pulse|polls)"
+)
 PAUSE_SLIP = re.compile(
     r"(?:(?:yeah|yes|it|is|iris|hey|okay|ok|uh|um|so) ){0,3}"
-    r"(?:or|all|for|are|what are|whyd|paws|pose|pours) (?:the |this |these )?"
-    r"(?:songs?|music)(?: for me| please| now)?"
+    + PAUSE_SOUNDS
+    + r" (?:(?:all )?(?:the |this |these |that )?(?:songs?|music|track)"
+    r"(?: for me| please| now)?|all(?: the songs?)?)"
 )
 PAUSE_PHRASE = "pause the music"  # what a bent pause runs as
 
