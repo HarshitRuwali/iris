@@ -265,6 +265,57 @@ class ScoreTest(unittest.TestCase):
         self.assertEqual(res["false_wakes"]["count"], 0)
         self.assertEqual(res["false_wakes"]["leaked_follow_or_heard"], [5])
 
+    def test_an_addressing_line_taken_as_follow_up_is_not_a_wake(self):
+        events = perfect()
+        events[5:7] = [follow(19, "pause the music")]
+        res = self.run_take(events)
+        self.assertEqual(self.row(res, 4)["outcome"], "followed")
+        self.assertEqual(res["wake"]["woke"], 4)
+        self.assertEqual(res["wake"]["recall"], 0.8)
+        self.assertEqual(res["wake"]["missed"], [4])
+        self.assertEqual(res["intent"]["scored"], 4)
+
+    def test_ideal_is_scored_apart_from_expect(self):
+        script = [
+            dict(SCRIPT[1], ideal="time"),  # got "time": ideal reached
+            dict(SCRIPT[3], ideal="next"),  # got "pause": expect met, ideal not
+            SCRIPT[7],  # no ideal: left out of the ideal count
+        ]
+        events = [
+            "READY threshold=0.25 score=1 stem=x kws_mode=shadow",
+            wake(8, "what time is it"),
+            session_line(9, "what time is it"),
+            wake(19, "pause the music"),
+            session_line(20, "pause the music"),
+            wake(45, "set a timer for 10 minutes"),
+            session_line(46, "set a timer for 10 minutes"),
+            "EOF",
+        ]
+        res = self.run_take(events, script=script)
+        self.assertEqual(res["intent"]["scored"], 3)
+        self.assertEqual(res["intent"]["correct"], 3)
+        self.assertEqual(res["intent"]["ideal_scored"], 2)
+        self.assertEqual(res["intent"]["ideal_correct"], 1)
+        self.assertTrue(self.row(res, 2)["ideal_ok"])
+        self.assertFalse(self.row(res, 4)["ideal_ok"])
+        self.assertIsNone(self.row(res, 8)["ideal_ok"])
+
+    def test_the_summary_prints_the_ideal_count(self):
+        take = Take(
+            [
+                "READY threshold=0.25 score=1 stem=x kws_mode=shadow",
+                wake(8, "pause the music"),
+                session_line(9, "pause the music"),
+                "EOF",
+            ],
+            script=[dict(SCRIPT[3], id=1, ideal="pause")],
+        )
+        self.addCleanup(take.close)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.assertEqual(score.main([str(take.script), str(take.out)]), 0)
+        self.assertIn("ideal reached  1/1", buf.getvalue())
+
     def test_digits_and_number_words_agree(self):
         self.assertEqual(
             score.words("Set a 10-minute timer, 25 seconds."),

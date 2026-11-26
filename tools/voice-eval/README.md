@@ -24,6 +24,18 @@ voice loop shares, so run it when the desk is quiet.
   `<outdir>`. `ACK_WAV`, `ACK_SINK`, `SAVE_DIR` and `MISS_DIR` are unset, so nothing plays,
   nothing is saved elsewhere, and the relay, the music and the microphone are untouched. It
   starts no service and needs no unit.
+- **Priority.** The listener runs at `nice -n 15`, and in the idle I/O class when `ionice`
+  exists, so it yields to the live listener on the same machine.
+- **Unit values.** `DISPATCH_S`, `HEARD_MAX_WORDS`, `HEARD_MAX_S`, `WAKE_TEXT` and `KWS_MODE`
+  are copied by hand from `deploy/voice/iris-listen.service` into `unit_*` variables in
+  `replay.sh`. Before each replay it compares them with the installed unit
+  (`~/.config/systemd/user/iris-listen.service`, or `IRIS_LISTEN_UNIT`) and prints a warning
+  for any that differ; it does not stop. Update the variables when the unit changes.
+- **How replay differs from live.** There is no `ACK_WAV`, so a bare wake ("Iris." then a
+  pause) plays no acknowledgement and that flow is not the live one. There is no relay, so
+  no follow window opens after a spoken reply and no intent is executed; intents are only
+  resolved offline by `score.py`. Treat the results as a measure of wake, transcription and
+  matching, not of a whole conversation.
 - **Output.** `<outdir>` is created mode 0700 with `events.log` (the listener's stdout; `t=`
   is audio time), `stderr.log` and `spool/` (one `<ms>.json` per session). `score.py` adds
   `score.json` (mode 0600).
