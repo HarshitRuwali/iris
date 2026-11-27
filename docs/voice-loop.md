@@ -751,6 +751,29 @@ from Hermes, an `[IGNORE]`, a drop) and was followed within 90 seconds by a loca
 adds the short ones that recur (two or more times) to `aliases.learned.json`, and posts a
 plain-text report to the Matrix room through `IRIS_MATRIX_SEND`. Nothing leaves the box.
 
+### The voiceprint gate
+
+A TV in the next room says "Iris" often enough to wake her, and the follow-up window then takes
+whatever it says next. In a busy room the relay asks whether a request was his voice before
+anything runs (`VoiceprintGate`, in `on_session`):
+
+- A wake session is in a busy room when its `busy` count (utterances without a wake phrase in
+  the 15 s before it) is at least `IRIS_VOICEPRINT_BUSY` (default 3). Its follow-ups are judged
+  by that wake.
+- In a busy room the recording is scored by `iris-voiceprint.service` (`iris-corpus --serve`,
+  socket `IRIS_VOICEPRINT_SOCKET`, default `$XDG_RUNTIME_DIR/iris-voiceprint.sock`). Below
+  `IRIS_VOICEPRINT_MIN` (default 0.12) the request is dropped: nothing runs, nothing is said or
+  posted, the music comes back, and the recording stays in `voice-notes/`. The log says
+  `voiceprint: wake score -0.22 busy room: dropped, not his voice`.
+- In a quiet room nothing is scored and nothing changes. No answer from the scorer (not
+  running, slower than 0.5 s, too short to embed) lets the request through.
+
+The numbers (2026-11-27): five minutes of TV alone, in 2.5 s pieces, scored at most 0.10; the
+TV sessions that woke her scored at most 0.06; his own short commands from the desk 0.16 and
+up. Said from far away his voice can score lower (his "Good morning." from across the room
+scored -0.10, in a quiet room, which the gate leaves alone), so with the TV on he may need to
+be nearer the desk. `IRIS_VOICEPRINT_SOCKET=off` turns the gate off.
+
 ## The fast tier
 
 Between the local commands and Hermes sits a small model: `qwen3.8-27b` on the AI box,
@@ -1423,6 +1446,9 @@ lines up with the `SHADOW` and `WAKE` lines:
 | `IRIS_PARALLEL_HERMES` | unset (on) | `0` turns off the Hermes run held beside the fast tier (see [Parallel Hermes](#parallel-hermes)): the run then starts only after the fast tier decides, as before. Any other value: on. Read on every request. |
 | `IRIS_BUSY_WAKE_MIN` | `2` | Utterances without a wake phrase, ended in the 15 s before a weak wake, that make it [a weak wake in a busy room](#a-weak-wake-in-a-busy-room). A value that is no positive number gets the default. |
 | `IRIS_CALL_MAX_MIN` | `30` | Minutes [call mode](#call-mode) lasts when he says no length ("I'm on a call"; "for 10 minutes" overrides it). A whole number from 1 to 1440 (leading zeros are fine); anything else is logged (`IRIS_CALL_MAX_MIN ignored ...`) and the default used. |
+| `IRIS_VOICEPRINT_SOCKET` | `$XDG_RUNTIME_DIR/iris-voiceprint.sock` | The voiceprint scorer's socket ([The voiceprint gate](#the-voiceprint-gate)); `off` turns the gate off. |
+| `IRIS_VOICEPRINT_MIN` | `0.12` | In a busy room, a wake or follow-up whose recording scores below this is not his voice and is dropped. |
+| `IRIS_VOICEPRINT_BUSY` | `3` | A wake's `busy` count from which the room is busy and the gate applies. A value that is no positive number gets the default. |
 | `IRIS_FOLLOW_CHAIN` | `2` | Follow-up sessions in a row, gone to the model without her name in between, after which a model reply no longer reopens the follow window (see step 6 of [Data flow](#data-flow)). A value that is no positive number gets the default. |
 | `IRIS_FAST` | unset | `0` turns [the fast tier](#the-fast-tier) off: every request the local commands do not take goes straight to Hermes. |
 | `IRIS_FAST_URL` | `http://100.88.214.113:8099/v1/chat/completions` | The fast tier's model endpoint (OpenAI chat completions, streamed): the AI box through the model queue. |

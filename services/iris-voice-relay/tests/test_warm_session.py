@@ -46,6 +46,7 @@ spec = importlib.util.spec_from_file_location(
     pathlib.Path(__file__).resolve().parent.parent / "iris_voice_relay.py",
 )
 m = importlib.util.module_from_spec(spec)
+os.environ["IRIS_VOICEPRINT_SOCKET"] = "off"  # never the live voiceprint scorer
 spec.loader.exec_module(m)
 TIME_NOTE = m.NOW_NOTE
 m.NOW_NOTE = ""  # varies by the minute: tested on its own below

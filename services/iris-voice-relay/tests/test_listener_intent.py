@@ -30,6 +30,7 @@ def load(name):
         name, pathlib.Path(__file__).resolve().parent.parent / (name + ".py")
     )
     mod = importlib.util.module_from_spec(spec)
+    os.environ["IRIS_VOICEPRINT_SOCKET"] = "off"  # never the live voiceprint scorer
     spec.loader.exec_module(mod)
     return mod
 

@@ -39,6 +39,7 @@ spec = importlib.util.spec_from_file_location(
     pathlib.Path(__file__).resolve().parent.parent / "iris_voice_relay.py",
 )
 m = importlib.util.module_from_spec(spec)
+os.environ["IRIS_VOICEPRINT_SOCKET"] = "off"  # never the live voiceprint scorer
 spec.loader.exec_module(m)
 
 REAL_RUN, REAL_POPEN, REAL_API = subprocess.run, subprocess.Popen, m.api
@@ -1800,6 +1801,107 @@ def test_a_follow_up_reaches_hermes_with_the_follow_note():
     check("[IGNORE]" in m.FOLLOW_HERMES_NOTE, "the note does not name [IGNORE]")
 
 
+def test_the_voiceprint_gate_drops_other_voices_only_in_a_busy_room():
+    """In a busy room (a wake with busy >= IRIS_VOICEPRINT_BUSY) a wake or its follow-ups
+    that do not score as his voice are dropped before anything runs; in a quiet room nothing
+    is scored; no score lets the request through."""
+    asked = []
+
+    def scorer(scores):
+        def score(wav):
+            asked.append(wav)
+            return scores.pop(0)
+
+        return score
+
+    wav, note = files()
+
+    def req(origin, busy=0):
+        return m.Utterance("play the song", origin, wav, note, time.time(), busy=busy)
+
+    gate = m.VoiceprintGate(scorer([-0.22, 0.05, 0.40, None, 0.12]))
+    check(gate.rejects(req("wake", busy=3)), "a TV wake in a busy room went through")
+    check(gate.rejects(req("follow")), "a TV follow-up after it went through")
+    check(not gate.rejects(req("follow")), "his own follow-up was dropped")
+    check(not gate.rejects(req("follow")), "no score must let it through")
+    check(not gate.rejects(req("follow")), "a score at the threshold is his")
+    check(len(asked) == 5, f"scored {len(asked)}")
+    # a quiet room: nothing scored, nothing dropped, follow-ups included
+    asked.clear()
+    gate = m.VoiceprintGate(scorer([-0.5, -0.5]))
+    check(not gate.rejects(req("wake", busy=2)), "a quiet-room wake was dropped")
+    check(not gate.rejects(req("follow")), "a quiet-room follow-up was dropped")
+    check(not gate.rejects(req("heard")), "a heard session was judged")
+    check(asked == [], f"scored in a quiet room: {asked}")
+    # the settings
+    os.environ["IRIS_VOICEPRINT_BUSY"] = "2"
+    os.environ["IRIS_VOICEPRINT_MIN"] = "0.5"
+    try:
+        gate = m.VoiceprintGate(scorer([0.4]))
+        check(gate.rejects(req("wake", busy=2)), "IRIS_VOICEPRINT_BUSY/MIN not read")
+    finally:
+        del os.environ["IRIS_VOICEPRINT_BUSY"], os.environ["IRIS_VOICEPRINT_MIN"]
+
+
+def test_a_dropped_request_runs_nothing_and_says_nothing():
+    """A session the gate drops reaches neither a local command nor Hermes, and its
+    pending claim is released so the music comes back."""
+    r = new_relay()
+    r.voiceprint = m.VoiceprintGate(lambda wav: -0.3)
+    ran = []
+    r.local.dispatch = lambda *a: ran.append(a)
+    r.route_session = lambda req: ran.append(req)
+    wav, note = files()
+    r.on_session(
+        "play the song",
+        wav,
+        origin="wake",
+        note=note,
+        listened=m.Listened(0, None, False, False, 4),
+    )
+    check(ran == [], f"ran: {ran}")
+    check(not m.PENDING.exists(), "the pending claim was kept")
+    check(any("voiceprint: wake score -0.30" in l for l in LOGS), f"{LOGS[-3:]}")
+
+
+def test_the_voiceprint_scorer_answers_over_its_socket():
+    """voiceprint_score asks the socket with the recording's absolute path and reads the
+    score; no socket, "off", a refusal or a dead server give None."""
+    import socket as so
+    import threading
+
+    path = pathlib.Path(tempfile.mkdtemp()) / "vp.sock"
+    # closed below: the test closes it to stop the server
+    srv = so.socket(so.AF_UNIX, so.SOCK_STREAM)  # nosafe: SAFE401
+    srv.bind(str(path))
+    srv.listen(4)
+    answers = ["0.731\n", "error outside VOICEPRINT_ROOT\n"]
+    got = []
+
+    def serve():
+        for answer in answers:
+            c, _ = srv.accept()
+            got.append(c.makefile().readline().strip())
+            c.sendall(answer.encode())
+            c.close()
+
+    th = threading.Thread(target=serve, daemon=True)
+    th.start()
+    wav, _ = files()
+    os.environ["IRIS_VOICEPRINT_SOCKET"] = str(path)
+    try:
+        check(m.voiceprint_score(wav) == 0.731, "score not read")
+        check(m.voiceprint_score(wav) is None, "a refusal gave a score")
+        th.join(5)
+        check(got[0] == str(pathlib.Path(wav).resolve()), f"asked {got}")
+        srv.close()
+        check(m.voiceprint_score(wav) is None, "a dead server gave a score")
+        os.environ["IRIS_VOICEPRINT_SOCKET"] = "off"
+        check(m.voiceprint_score(wav) is None, "off still asked")
+    finally:
+        os.environ["IRIS_VOICEPRINT_SOCKET"] = "off"
+
+
 test_sentence_one_is_spoken_before_the_run_ends()
 test_the_speaker_gets_pieces_in_order_and_each_once()
 test_ignore_streamed_in_pieces_is_never_spoken_or_posted()
@@ -1839,6 +1941,9 @@ test_a_spoken_reply_opens_the_follow_window()
 test_no_follow_window_after_a_cut_late_or_asking_reply_or_a_timer()
 test_follow_ups_in_a_row_stop_reopening_the_window()
 test_a_follow_up_reaches_hermes_with_the_follow_note()
+test_the_voiceprint_gate_drops_other_voices_only_in_a_busy_room()
+test_a_dropped_request_runs_nothing_and_says_nothing()
+test_the_voiceprint_scorer_answers_over_its_socket()
 test_latency_lines()
 test_latency_lines_carry_the_listen_time()
 test_the_music_recipe_in_the_instructions()

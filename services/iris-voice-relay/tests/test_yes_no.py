@@ -24,6 +24,7 @@ spec = importlib.util.spec_from_file_location(
     pathlib.Path(__file__).resolve().parent.parent / "iris_voice_relay.py",
 )
 relay = importlib.util.module_from_spec(spec)
+os.environ["IRIS_VOICEPRINT_SOCKET"] = "off"  # never the live voiceprint scorer
 spec.loader.exec_module(relay)
 os.environ["IRIS_FAST"] = "0"  # the fast tier has its own tests (test_fast.py)
 
