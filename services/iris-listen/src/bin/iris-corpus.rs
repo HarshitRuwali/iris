@@ -2,6 +2,7 @@
 //!
 //! usage: iris-corpus <speaker-model.onnx> <silero_vad.onnx>
 //!        iris-corpus --score <speaker-model.onnx> <file.wav>...   (prints each file's score)
+//!        iris-corpus --serve <speaker-model.onnx> <socket>         (scores files on request)
 //!
 //! stdin is s16le mono 16 kHz (the unit pipes `pw-record` into it, a second reader of the
 //! microphone next to iris-listen). The Silero VAD cuts the stream into stretches of speech.
@@ -29,14 +30,22 @@
 //! stream closes) with counts (kept, seconds kept, dropped as another voice, too short, paused,
 //! full) and a histogram of the scores in tenths, so the threshold can be tuned without keeping
 //! any rejected audio.
+//!
+//! `--serve` loads the voiceprint once and answers on a Unix socket (mode 0600, a stale one is
+//! replaced): each connection sends one line, the absolute path of a WAV file under
+//! `VOICEPRINT_ROOT` (default `~/.local/share/iris`), and gets one line back: the score with
+//! three decimals, `none` when the audio is too short to embed, or `error <reason>`. The voice
+//! relay asks it whether a request was his voice (docs/voice-loop.md, "The voiceprint gate").
 
 use anyhow::{anyhow, bail, Context, Result};
 use iris_listen::{now_ms, silero_vad_config, wav_bytes, SR};
 use sherpa_onnx::{
     SpeakerEmbeddingExtractor, SpeakerEmbeddingExtractorConfig, VoiceActivityDetector,
 };
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 
 const HOUR_MS: u128 = 3_600_000;
@@ -378,6 +387,83 @@ fn print_scores(model: &str, files: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// The longest request line `--serve` reads: a path, never more.
+const SERVE_LINE_MAX: u64 = 4096;
+
+/// Why `path` may not be scored by `--serve`, or None: it must be absolute, end in `.wav` and
+/// resolve (symlinks followed) to a file under `root`.
+fn serve_refusal(path: &str, root: &Path) -> Option<String> {
+    let p = Path::new(path);
+    if !p.is_absolute() || p.extension().is_none_or(|x| x != "wav") {
+        return Some("not an absolute .wav path".into());
+    }
+    match (p.canonicalize(), root.canonicalize()) {
+        (Ok(f), Ok(r)) if f.starts_with(&r) && f.is_file() => None,
+        (Ok(_), Ok(_)) => Some("outside VOICEPRINT_ROOT".into()),
+        _ => Some("no such file".into()),
+    }
+}
+
+/// The reply line of `--serve` for one request line.
+fn serve_answer(speaker: &Speaker, line: &str, root: &Path) -> String {
+    let path = line.trim();
+    if let Some(why) = serve_refusal(path, root) {
+        return format!("error {why}");
+    }
+    match read_wav(Path::new(path)) {
+        Ok(audio) => speaker
+            .score(&audio)
+            .map_or("none".into(), |s| format!("{s:.3}")),
+        Err(e) => format!("error {e}"),
+    }
+}
+
+/// The directory `--serve` may read WAV files from: env VOICEPRINT_ROOT, default
+/// `~/.local/share/iris`.
+fn serve_root() -> Result<PathBuf> {
+    if let Some(r) = std::env::var_os("VOICEPRINT_ROOT") {
+        return Ok(PathBuf::from(r));
+    }
+    let home = std::env::var_os("HOME").ok_or_else(|| anyhow!("HOME unset"))?;
+    Ok(PathBuf::from(home).join(".local/share/iris"))
+}
+
+/// A Unix socket listening at `socket` (mode 0600), replacing a stale one.
+fn bind_private(socket: &str) -> Result<UnixListener> {
+    let _ = std::fs::remove_file(socket);
+    let listener = UnixListener::bind(socket).with_context(|| format!("bind {socket}"))?;
+    std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))?;
+    Ok(listener)
+}
+
+/// Read one request line from `conn` and write its answer back.
+fn serve_one(speaker: &Speaker, root: &Path, mut conn: std::os::unix::net::UnixStream) {
+    let mut line = String::new();
+    let answer = match BufReader::new(&conn)
+        .take(SERVE_LINE_MAX)
+        .read_line(&mut line)
+    {
+        Ok(_) => serve_answer(speaker, &line, root),
+        Err(e) => format!("error {e}"),
+    };
+    if let Err(e) = writeln!(conn, "{answer}") {
+        eprintln!("serve: reply failed: {e}");
+    }
+}
+
+/// `--serve`: load the voiceprint once, then answer one path per connection on `socket`.
+fn serve(model: &str, socket: &str) -> Result<()> {
+    let speaker = load_speaker(model, &env_path("ENROLL_DIR")?, &env_path("COHORT_MEAN")?)?;
+    let root = serve_root()?;
+    let listener = bind_private(socket)?;
+    println!("SERVING {socket}");
+    std::io::stdout().flush()?;
+    for conn in listener.incoming().flatten() {
+        serve_one(&speaker, &root, conn);
+    }
+    Ok(())
+}
+
 struct Collector {
     speaker: Speaker,
     vad: VoiceActivityDetector,
@@ -485,8 +571,11 @@ fn main() -> Result<()> {
     if args.len() >= 3 && args[1] == "--score" {
         return print_scores(&args[2], &args[3..]);
     }
+    if args.len() == 4 && args[1] == "--serve" {
+        return serve(&args[2], &args[3]);
+    }
     if args.len() != 3 {
-        bail!("usage: iris-corpus <speaker-model.onnx> <silero_vad.onnx>\n       iris-corpus --score <speaker-model.onnx> <file.wav>...");
+        bail!("usage: iris-corpus <speaker-model.onnx> <silero_vad.onnx>\n       iris-corpus --score <speaker-model.onnx> <file.wav>...\n       iris-corpus --serve <speaker-model.onnx> <socket>");
     }
     Collector::new(&args[1], &args[2])?.run();
     Ok(())
@@ -495,6 +584,33 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn serve_scores_only_wav_files_under_the_root() {
+        let base = std::env::temp_dir().join(format!("iris-serve-{}", std::process::id()));
+        let root = base.join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        let inside = root.join("a.wav");
+        let outside = base.join("b.wav");
+        let text = root.join("c.txt");
+        for f in [&inside, &outside, &text] {
+            std::fs::write(f, b"x").unwrap();
+        }
+        let link = root.join("link.wav");
+        let _ = std::os::unix::fs::symlink(&outside, &link);
+        let s = |p: &Path| p.to_str().unwrap().to_string();
+        assert_eq!(serve_refusal(&s(&inside), &root), None);
+        assert!(serve_refusal(&s(&outside), &root)
+            .unwrap()
+            .contains("outside"));
+        assert!(serve_refusal(&s(&link), &root).unwrap().contains("outside"));
+        assert!(serve_refusal(&s(&text), &root).unwrap().contains(".wav"));
+        assert!(serve_refusal("a.wav", &root).unwrap().contains("absolute"));
+        assert!(serve_refusal(&s(&root.join("gone.wav")), &root)
+            .unwrap()
+            .contains("no such"));
+        std::fs::remove_dir_all(&base).unwrap();
+    }
 
     #[test]
     fn decide_keeps_only_a_long_enough_stretch_above_the_threshold() {
