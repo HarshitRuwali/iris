@@ -1,0 +1,21 @@
+[Unit]
+Description=Iris dashboard (status, stats, logs and a few controls on 127.0.0.1:8660, reached through tailscale serve at /dash)
+
+[Service]
+# Installed by deploy/voice/install.sh from services/iris-dashboard; never enabled by it.
+# See docs/voice-loop.md, "Dashboard". It reads ~/.config/iris/dashboard.json (mode 0600: the
+# owner's Tailscale login and the serve URL; write it with `iris-dashboard --init`) and
+# refuses to start without it. It binds 127.0.0.1 only; IRIS_DASH_BIN_DIR, IRIS_DASH_CORPUS_DIR,
+# IRIS_DASH_PRESENCE_FILE and CORPUS_PAUSE_FILE can be set with systemctl --user edit.
+# The voice loop shares this CPU and comes first.
+ExecStart=/usr/bin/python3 -u %h/.local/bin/iris-dashboard
+Nice=10
+CPUWeight=20
+IOWeight=20
+MemoryMax=256M
+NoNewPrivileges=yes
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

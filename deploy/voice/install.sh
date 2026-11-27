@@ -31,6 +31,9 @@ Installs, for the current user:
   ~/.config/systemd/user/iris-listen.service
   ~/.config/systemd/user/iris-voice-relay.service
   ~/.config/systemd/user/iris-morning.service, iris-morning.timer  (installed, never enabled here)
+  ~/.local/bin/iris-dashboard          (services/iris-dashboard/iris_dashboard.py, the web dashboard)
+  ~/.local/bin/iris_dash_*.py          (services/iris-dashboard/iris_dash_*.py, the dashboard loads them from beside itself)
+  ~/.config/systemd/user/iris-dashboard.service  (installed, never enabled here)
   ~/.local/bin/soloist-set-key         (deploy/voice/soloist/soloist-set-key.sh)
   ~/.local/bin/soloist-update          (deploy/voice/soloist/soloist-update.sh)
   ~/.config/systemd/user/soloist.service, soloist-update.service, soloist-update.timer
@@ -150,6 +153,13 @@ run install -m 0644 deploy/voice/iris-listen.service "$unit_dir/iris-listen.serv
 run install -m 0644 deploy/voice/iris-voice-relay.service "$unit_dir/iris-voice-relay.service"
 run install -m 0644 deploy/voice/iris-morning.service "$unit_dir/iris-morning.service"
 run install -m 0644 deploy/voice/iris-morning.timer "$unit_dir/iris-morning.timer"
+# The dashboard: the program and the modules it loads from beside itself, and its unit. Installed,
+# never enabled or restarted here; it needs its config and the tailscale serve path first.
+run install -m 0755 services/iris-dashboard/iris_dashboard.py "$bin_dir/iris-dashboard"
+for module in services/iris-dashboard/iris_dash_*.py; do
+  run install -m 0644 "$module" "$bin_dir/$(basename "$module")"
+done
+run install -m 0644 deploy/voice/iris-dashboard.service "$unit_dir/iris-dashboard.service"
 # Music: the Spotify Soloist speaker, its key helper and daily updater (the restart waits while a track plays). Installed, never
 # enabled here; the speaker needs its API key and a one-time pairing first.
 run install -m 0755 deploy/voice/soloist/soloist-set-key.sh "$bin_dir/soloist-set-key"
@@ -229,6 +239,12 @@ Music (once; see "Music" in docs/voice-loop.md):
        hermes plugins install spotify --enable
        hermes tools enable spotify --platform api_server   (and matrix, cli)
        hermes spotify login --client-id <id>               (id of your Spotify developer app)
+
+Dashboard (once; see "Dashboard" in docs/voice-loop.md):
+       iris-dashboard --init        (writes ~/.config/iris/dashboard.json from tailscale status)
+       systemctl --user enable --now iris-dashboard
+       tailscale serve --bg --set-path /dash http://127.0.0.1:8660
+       then open https://<this machine>.<tailnet>.ts.net/dash from any device of yours
 
 Matrix posts (once; see "Matrix sends" in docs/voice-loop.md):
        hermes plugins enable matrix-outbox

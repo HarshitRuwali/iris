@@ -23,6 +23,7 @@ services/    programs that run as services, one folder per program, named after 
   iris-listen/       the voice listener, runs on the box; data/ holds its wake-word files
   iris-tts/          her speech, a resident Kokoro server on the box
   iris-voice-relay/  the voice loop relay (Python); phrases/ holds the clip texts
+  iris-dashboard/    the owner's web dashboard (Python, stdlib only), served at /dash by tailscale serve
 hermes/      what runs inside Hermes or as its jobs on the box
   plugins/           Hermes plugins (a2a-handoff, sudo-approval-gate)
   config/            Hermes configuration fragments the plugins read
