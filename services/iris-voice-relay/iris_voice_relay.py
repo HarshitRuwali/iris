@@ -826,6 +826,8 @@ VOICEPRINT_MIN_DEFAULT = (
 VOICEPRINT_BUSY_DEFAULT = (
     3  # IRIS_VOICEPRINT_BUSY: a wake's "busy" from which the gate applies
 )
+# IRIS_VOICEPRINT_HOLD_S: how long a busy room stays busy
+VOICEPRINT_HOLD_S_DEFAULT = 600
 VOICEPRINT_TIMEOUT_S = (
     0.5  # the scorer answers in under 0.1 s; slower means it is not there
 )
@@ -875,25 +877,34 @@ def voiceprint_score(wav):
 
 
 class VoiceprintGate:
-    """Drops a request that is not his voice in a busy room. A wake is busy when its "busy"
-    count (utterances without a wake phrase in the 15 s before it) reaches
-    IRIS_VOICEPRINT_BUSY; a follow-up is judged by the wake that opened its conversation. A
-    request in a busy room whose recording scores below IRIS_VOICEPRINT_MIN is not his: the
-    caller drops it. No answer from the scorer lets the request through (fail open)."""
+    """Drops a request that is not his voice in a busy room. The room turns busy with a wake
+    whose "busy" count (utterances without a wake phrase in the 15 s before it) reaches
+    IRIS_VOICEPRINT_BUSY, and stays busy for IRIS_VOICEPRINT_HOLD_S after that wake or after
+    any request the gate dropped: a TV keeps talking, and the speech a dropped wake took up
+    no longer counts toward the next wake's "busy". In a busy room a wake or follow-up whose
+    recording scores below IRIS_VOICEPRINT_MIN is not his: the caller drops it. No answer from
+    the scorer lets the request through (fail open)."""
 
-    def __init__(self, score=None):
+    def __init__(self, score=None, clock=time.monotonic):
         self.score = score or voiceprint_score
-        self.busy_room = False  # the last wake came in a busy room
+        self.clock = clock
+        self.busy_until = 0.0  # the room counts as busy until this clock time
+
+    def hold(self):
+        """Keep the room busy for IRIS_VOICEPRINT_HOLD_S from now."""
+        self.busy_until = self.clock() + env_int(
+            "IRIS_VOICEPRINT_HOLD_S", VOICEPRINT_HOLD_S_DEFAULT
+        )
 
     def rejects(self, req):
         """True when `req` (a wake or follow session) should be dropped as not his voice."""
-        if req.origin == "wake":
-            self.busy_room = req.busy >= env_int(
-                "IRIS_VOICEPRINT_BUSY", VOICEPRINT_BUSY_DEFAULT
-            )
-        elif req.origin != "follow":
+        if req.origin not in WAKE_ORIGINS:
             return False
-        if not self.busy_room:
+        if req.origin == "wake" and req.busy >= env_int(
+            "IRIS_VOICEPRINT_BUSY", VOICEPRINT_BUSY_DEFAULT
+        ):
+            self.hold()
+        if self.clock() >= self.busy_until:
             return False
         score = self.score(req.wav)
         if score is None:
@@ -903,6 +914,8 @@ class VoiceprintGate:
             f"voiceprint: {req.origin} score {score:.2f} busy room: "
             + ("dropped, not his voice" if low else "his voice")
         )
+        if low:
+            self.hold()
         return low
 
 

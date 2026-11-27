@@ -757,9 +757,12 @@ A TV in the next room says "Iris" often enough to wake her, and the follow-up wi
 whatever it says next. In a busy room the relay asks whether a request was his voice before
 anything runs (`VoiceprintGate`, in `on_session`):
 
-- A wake session is in a busy room when its `busy` count (utterances without a wake phrase in
-  the 15 s before it) is at least `IRIS_VOICEPRINT_BUSY` (default 3). Its follow-ups are judged
-  by that wake.
+- The room turns busy with a wake session whose `busy` count (utterances without a wake phrase
+  in the 15 s before it) is at least `IRIS_VOICEPRINT_BUSY` (default 3), and stays busy for
+  `IRIS_VOICEPRINT_HOLD_S` (default 600 s) after that wake or after any request the gate
+  dropped. A TV keeps talking, and the speech a dropped wake took up no longer counts toward
+  the next wake's `busy` (seen 2026-11-27: the second TV wake 30 s after a dropped one had
+  `busy` 1). Wakes and follow-ups in that time are judged.
 - In a busy room the recording is scored by `iris-voiceprint.service` (`iris-corpus --serve`,
   socket `IRIS_VOICEPRINT_SOCKET`, default `$XDG_RUNTIME_DIR/iris-voiceprint.sock`). Below
   `IRIS_VOICEPRINT_MIN` (default 0.12) the request is dropped: nothing runs, nothing is said or
@@ -1448,6 +1451,7 @@ lines up with the `SHADOW` and `WAKE` lines:
 | `IRIS_CALL_MAX_MIN` | `30` | Minutes [call mode](#call-mode) lasts when he says no length ("I'm on a call"; "for 10 minutes" overrides it). A whole number from 1 to 1440 (leading zeros are fine); anything else is logged (`IRIS_CALL_MAX_MIN ignored ...`) and the default used. |
 | `IRIS_VOICEPRINT_SOCKET` | `$XDG_RUNTIME_DIR/iris-voiceprint.sock` | The voiceprint scorer's socket ([The voiceprint gate](#the-voiceprint-gate)); `off` turns the gate off. |
 | `IRIS_VOICEPRINT_MIN` | `0.12` | In a busy room, a wake or follow-up whose recording scores below this is not his voice and is dropped. |
+| `IRIS_VOICEPRINT_HOLD_S` | `600` | Seconds the room stays busy after a busy wake or a dropped request ([The voiceprint gate](#the-voiceprint-gate)). A value that is no positive number gets the default. |
 | `IRIS_VOICEPRINT_BUSY` | `3` | A wake's `busy` count from which the room is busy and the gate applies. A value that is no positive number gets the default. |
 | `IRIS_FOLLOW_CHAIN` | `2` | Follow-up sessions in a row, gone to the model without her name in between, after which a model reply no longer reopens the follow window (see step 6 of [Data flow](#data-flow)). A value that is no positive number gets the default. |
 | `IRIS_FAST` | unset | `0` turns [the fast tier](#the-fast-tier) off: every request the local commands do not take goes straight to Hermes. |

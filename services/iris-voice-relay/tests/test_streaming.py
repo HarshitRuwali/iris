@@ -1833,6 +1833,21 @@ def test_the_voiceprint_gate_drops_other_voices_only_in_a_busy_room():
     check(not gate.rejects(req("follow")), "a quiet-room follow-up was dropped")
     check(not gate.rejects(req("heard")), "a heard session was judged")
     check(asked == [], f"scored in a quiet room: {asked}")
+    # the room stays busy for IRIS_VOICEPRINT_HOLD_S after a busy wake or a drop, so the
+    # next TV wake with a small busy count is judged too; after the hold it is quiet again
+    now = [100.0]
+    asked.clear()
+    gate = m.VoiceprintGate(scorer([-0.3, -0.1, 0.5]), clock=lambda: now[0])
+    check(gate.rejects(req("wake", busy=5)), "a busy TV wake went through")
+    now[0] += 30
+    check(
+        gate.rejects(req("wake", busy=1)), "the next TV wake in the hold went through"
+    )
+    now[0] += 590  # the drop above renewed the hold: still busy
+    check(not gate.rejects(req("wake", busy=0)), "his own wake in the hold was dropped")
+    now[0] += 601
+    check(not gate.rejects(req("wake", busy=0)), "a wake after the hold was judged")
+    check(len(asked) == 3, f"scored {len(asked)} (none after the hold)")
     # the settings
     os.environ["IRIS_VOICEPRINT_BUSY"] = "2"
     os.environ["IRIS_VOICEPRINT_MIN"] = "0.5"
