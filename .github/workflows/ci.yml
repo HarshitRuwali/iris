@@ -37,6 +37,8 @@ jobs:
         run: tests/hermes-autoupdate-test.sh
       - name: soloist-update against stub commands
         run: tests/soloist-update-test.sh
+      - name: soloist-watchdog against stub commands
+        run: tests/soloist-watchdog-test.sh
       - name: hermes-t3-login against stub commands
         run: tests/hermes-t3-login-test.sh
   release-config:

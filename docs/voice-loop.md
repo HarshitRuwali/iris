@@ -305,6 +305,7 @@ twice on different days: one session to tune or train on, the other as the held-
 | installer | `deploy/voice/install.sh` | Builds and installs everything above. |
 | clips | `deploy/voice/make-clips.sh` | Regenerates the acknowledgement clips, the "on it" clips and one clip per kind of tool from the phrases in `services/iris-voice-relay/phrases/ack.txt`, `services/iris-voice-relay/phrases/working.txt` (one per line) and `services/iris-voice-relay/phrases/progress.txt` (one `kind|Spoken text.` per line; the clip is named for the kind). The relay owns them. |
 | music | `deploy/voice/soloist/soloist.service` | The Spotify Soloist Connect speaker "Iris" on the EMEET (see [Music](#music)). |
+| music watchdog | `deploy/voice/soloist/soloist-watchdog.sh`, `deploy/voice/soloist/soloist-watchdog.timer` | Restarts Soloist when `soloist ctl status` stops answering or shows it logged out (see [Music](#music)). |
 | smoke test | `deploy/voice/smoke-test.sh` | Runs rendered speech through the listener with the real models and checks what reaches a temporary spool (a wake, "Iris" or a leading "Friday", is spooled once, "Friday" inside a sentence is not a wake, a short pause does not split a request, noise is dropped, a short media command is spooled alone as `heard`, background speech is dropped and does not chain the follow window, hotword boosting is on, the spotter logs a `KWS` hit for the spoken name, and a name wake survives `KWS_MODE=enforce`). Plays nothing and never touches the live spool. |
 | room | `deploy/voice/create-voice-notes-room.py` | Creates the encrypted Matrix room once. |
 | runbook | `docs/voice-loop.md` | This document. `install.sh` copies it to `~/.hermes/docs/voice-loop.md`, Iris's runbook on the box, so edit it here and re-run the installer, never the copy. |
@@ -1646,7 +1647,7 @@ Once per machine:
    dashboard in `~/.config/soloist/soloist.env` as `SOLOIST_API_KEY=...`, mode 0600.
    The `soloist-set-key` helper writes it without showing the key, or create the file
    by hand. The unit does not start without that file.
-4. `systemctl --user enable --now soloist soloist-update.timer`.
+4. `systemctl --user enable --now soloist soloist-update.timer soloist-watchdog.timer`.
 5. Pair once: in a Spotify app on the same network, pick the device **Iris**.
 6. `hermes plugins install spotify --enable`, then `hermes tools enable spotify
    --platform api_server` (and `matrix`, `cli`).
@@ -1662,6 +1663,18 @@ Soloist restores its login once, at start, and stays running logged out when tha
 so `soloist.service` first waits (up to 120 s) for Spotify's name to resolve: without
 that wait, a reboot left it logged out and Hermes got "no active playback device". If
 `soloist ctl status` shows `logged in: no`, `systemctl --user restart soloist`.
+
+Soloist can also hang while its process stays alive: after a Wi-Fi drop it deadlocked,
+`soloist ctl status` stopped answering, Spotify dropped the device **Iris** from the
+account's device list, and `Restart=on-failure` never fired. `soloist-watchdog.timer`
+runs `soloist-watchdog` (`deploy/voice/soloist/soloist-watchdog.sh`) every 2 minutes. It
+asks `soloist ctl status`, killed after `SOLOIST_WATCHDOG_TIMEOUT_S` (10 s); no answer, an
+error or `logged in: no` is a failed check, and `SOLOIST_WATCHDOG_FAILS` (2) failed checks
+in a row restart `soloist.service`. It checks nothing while the service is not active or
+during the first `SOLOIST_WATCHDOG_GRACE_S` (90) seconds after it started. A hung Soloist
+ignores SIGTERM, so `soloist.service` sets `TimeoutStopSec=20` to kill it sooner. Read what
+it did with `journalctl --user -u soloist-watchdog`; `soloist-watchdog --dry-run` checks
+without restarting. `tests/soloist-watchdog-test.sh` checks it against stub commands.
 
 Every run also carries the local time and date (`NOW_NOTE`: "It is now <day date year,
 hh:mm zone>", with an instruction to answer questions about the time, the date or the day
