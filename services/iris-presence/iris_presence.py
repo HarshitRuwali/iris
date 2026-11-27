@@ -11,7 +11,9 @@
 Signals (read on every tick, the box is the only place that sees them):
   phone  `tailscale ping` to the phone's tailnet name. A pong via a LAN address is HOME;
          a pong via DERP or any other address is off the LAN; no pong is unseen.
-  voice  the newest `ms` in the speech collector's index.jsonl: his voice, speaker-verified.
+  voice  the newest of: the speech collector's index.jsonl (his voice, speaker-verified; only
+         long stretches), the relay running a local command, and the listener hearing her
+         name (not a sound-alike) in the journal: a short command said at home counts too.
 
 Rules (hysteresis, so a pocketed phone or a quiet evening never flips the state):
   HOME at once   the phone answered on the LAN, or his voice was kept in the last 10 minutes.
@@ -36,7 +38,8 @@ Settings are environment variables, read from the environment and then from
 ~/.config/iris/env: IRIS_PRESENCE_PHONE (iphone183), IRIS_PRESENCE_LAN (192.168.0.0/24),
 IRIS_PRESENCE_LAMP, IRIS_PRESENCE_MATRIX (both 1), IRIS_PRESENCE_GREET,
 IRIS_PRESENCE_PAUSE_CORPUS (both 0), IRIS_WEATHER_LATLON (sunset), IRIS_PRESENCE_TAILSCALE,
-IRIS_PRESENCE_LAMP_BIN, IRIS_MATRIX_SEND (the commands), IRIS_PRESENCE_CORPUS_INDEX,
+IRIS_PRESENCE_LAMP_BIN, IRIS_PRESENCE_JOURNALCTL, IRIS_MATRIX_SEND (the commands),
+IRIS_PRESENCE_CORPUS_INDEX,
 CORPUS_PAUSE_FILE.
 """
 
@@ -113,6 +116,7 @@ class Config:
         self.pause_corpus = flag(env, "IRIS_PRESENCE_PAUSE_CORPUS", False)
         self.latlon = parse_latlon(env.get("IRIS_WEATHER_LATLON", ""))
         self.tailscale = env.get("IRIS_PRESENCE_TAILSCALE", "tailscale")
+        self.journalctl = env.get("IRIS_PRESENCE_JOURNALCTL", "journalctl")
         self.lamp_bin = env.get(
             "IRIS_PRESENCE_LAMP_BIN", str(home / ".local/bin/iris-lamp")
         )
@@ -310,6 +314,9 @@ def is_dark(when, latlon):
 # ---- reading and writing the world ---------------------------------------------------------
 
 
+JOURNAL_STAMP = re.compile(r"^(\d+\.\d+) ", re.MULTILINE)  # `-o short-unix` line start
+
+
 class System:
     """The real signals and actions. The tests substitute a fake with the same methods."""
 
@@ -358,6 +365,39 @@ class System:
         return signal
 
     def last_voice(self):
+        """When he was last heard, as epoch seconds, or None: the newer of the speech
+        collector's index and the last command or name wake in the journal."""
+        times = [t for t in (self.last_corpus(), self.last_command()) if t is not None]
+        return max(times) if times else None
+
+    def last_command(self):
+        """The newest relay `local <intent> (` line or listener `SHADOW name wake` line in the
+        last 12 hours, as epoch seconds, or None. A short command is too short for the
+        collector's voice check, but it is said by someone in the room."""
+        code, out = self._run(
+            [
+                self.cfg.journalctl,
+                "--user",
+                "-u",
+                "iris-voice-relay",
+                "-u",
+                "iris-listen",
+                "--since",
+                "-12h",
+                "-o",
+                "short-unix",
+                "--no-pager",
+                "-g",
+                r"local [a-z_]+ \(|SHADOW name wake",
+            ],
+            20,
+        )
+        if code != 0:
+            return None
+        stamps = [float(m.group(1)) for m in JOURNAL_STAMP.finditer(out)]
+        return max(stamps) if stamps else None
+
+    def last_corpus(self):
         """The newest `ms` in the speech collector's index, as epoch seconds, or None."""
         try:
             with open(self.cfg.corpus_index, "rb") as handle:

@@ -595,6 +595,8 @@ class RealSystem(unittest.TestCase):
             "IRIS_PRESENCE_TAILSCALE": ts,
             "IRIS_PRESENCE_LAMP_BIN": stub(self.dir, "lamp", record),
             "IRIS_MATRIX_SEND": stub(self.dir, "matrix", record),
+            # never the real journal in a test
+            "IRIS_PRESENCE_JOURNALCTL": stub(self.dir, "journalctl-empty", "exit 0\n"),
             **env,
         }
         return presence.System(presence.Config(settings, home=self.dir))
@@ -623,6 +625,24 @@ class RealSystem(unittest.TestCase):
         index.parent.mkdir(parents=True)
         index.write_text('{"ms": 1000}\n{"ms": 1795722725657, "s": 4.2}\n{broken\n')
         self.assertEqual(system.last_voice(), 1795722725.657)
+
+    def test_last_voice_takes_the_newer_of_corpus_and_commands(self):
+        journal = (
+            "1795756085.773780 box bash[1]: t=268.0 SHADOW name wake kws=yes\n"
+            "1795756213.887396 box python3[2]: 10:40:13 local pause (54 ms)\n"
+            "not a stamp line\n"
+        )
+        jc = stub(self.dir, "journalctl", f"cat <<'X'\n{journal}X\n")
+        system = self.system(IRIS_PRESENCE_JOURNALCTL=jc)
+        self.assertEqual(system.last_command(), 1795756213.887396)
+        index = system.cfg.corpus_index
+        index.parent.mkdir(parents=True)
+        index.write_text('{"ms": 1795722725657}\n')
+        self.assertEqual(system.last_voice(), 1795756213.887396)  # the command is newer
+        index.write_text('{"ms": 1795799999000}\n')
+        self.assertEqual(system.last_voice(), 1795799999.0)  # now the voice is newer
+        broken = stub(self.dir, "journalctl2", "exit 1\n")
+        self.assertIsNone(self.system(IRIS_PRESENCE_JOURNALCTL=broken).last_command())
 
     def test_lamp_and_matrix_commands(self):
         system = self.system()

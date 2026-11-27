@@ -1085,9 +1085,12 @@ such pong in the run counts, because the first pong of a run usually goes throug
 while the direct path is found. A pong only via DERP or another address (mobile IPv6, any
 other network) is `off`. No pong is `unseen`; an iPhone that sleeps may not answer. A
 failure to read at all (`tailscale` missing or not answering, or no pong while this box's own
-tailscale is not running) is `error`. The voice signal is the newest `ms` in
-`~/.local/share/iris/corpus/index.jsonl`, which `iris-corpus` appends to each time it keeps his
-speaker-verified voice.
+tailscale is not running) is `error`. The voice signal is the newest of three times: the
+newest `ms` in `~/.local/share/iris/corpus/index.jsonl` (`iris-corpus` appends to it each time
+it keeps his speaker-verified voice, but only stretches of 1.5 s or more that match the
+voiceprint, so short commands rarely count), the newest relay `local <intent> (` line (a local
+command ran) and the newest listener `SHADOW name wake` line (her name, not a sound-alike),
+both read from the user journal for the last 12 hours.
 
 **Rules.** The state keeps its last value unless one of these applies:
 
@@ -1140,8 +1143,8 @@ set himself stays. The pause also stops the voice signal; the phone alone then b
 (`deploy/voice/iris.env.example` lists them): `IRIS_PRESENCE_PHONE` (`iphone183`),
 `IRIS_PRESENCE_LAN`, `IRIS_PRESENCE_LAMP`, `IRIS_PRESENCE_MATRIX`, `IRIS_PRESENCE_GREET`,
 `IRIS_PRESENCE_PAUSE_CORPUS`, `IRIS_WEATHER_LATLON`. The commands can be pointed elsewhere
-with `IRIS_PRESENCE_TAILSCALE`, `IRIS_PRESENCE_LAMP_BIN` and `IRIS_MATRIX_SEND`, the corpus
-index with `IRIS_PRESENCE_CORPUS_INDEX`.
+with `IRIS_PRESENCE_TAILSCALE`, `IRIS_PRESENCE_LAMP_BIN`, `IRIS_PRESENCE_JOURNALCTL` and
+`IRIS_MATRIX_SEND`, the corpus index with `IRIS_PRESENCE_CORPUS_INDEX`.
 
 **Install.** `install.sh` installs `iris-presence`, the unit, the timer and the skill, and
 enables nothing. Turn it on with `systemctl --user enable --now iris-presence.timer`, then
@@ -1150,7 +1153,8 @@ enables nothing. Turn it on with `systemctl --user enable --now iris-presence.ti
 **Limits.** The phone is the only location signal, and a phone that is asleep at home may
 not answer the ping (not measured): a night with no voice and no pong for 3 hours reads as
 `away` until the phone or his voice is seen again, which then says `home` at once (the Matrix
-lines make it visible). The voice signal needs the speech collector running. Nothing here
+lines make it visible). The voice signal needs the speech collector or the voice loop
+running. Nothing here
 knows where he is, only whether the phone is on the home LAN.
 
 ## Background jobs
