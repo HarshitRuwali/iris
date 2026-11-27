@@ -207,6 +207,7 @@ POSITIVE = {
     ],
     "thanks": ["thanks", "Thank you.", "Cheers!", "Thanks, Iris."],
     "goodbye": ["bye", "good night", "Goodbye."],
+    "good_morning": ["good morning", "Good morning, Iris.", "Morning."],
     "stop_speech": [
         "stop",
         "Never mind.",
@@ -1058,6 +1059,13 @@ def test_replies():
             for c in local.runner.cmds[before:]
         ),
         f"good night turns the lamp off: {local.runner.cmds[before:]}",
+    )
+    before = len(local.runner.cmds)
+    got = local.do_good_morning(intents.match("good morning"))
+    check(got == "Good morning, sir.", f"morning: {got}")
+    check(
+        local.runner.cmds[before:][-1][1:] == ["preset", "default"],
+        f"good morning turns the lamp on warm: {local.runner.cmds[before:]}",
     )
     before = len(local.runner.cmds)
     check(local.do_goodbye(intents.match("bye")) == "Talk soon.", "goodbye")

@@ -456,6 +456,11 @@ INTENTS = [
         "goodbye",
     ),
     (
+        "good_morning",
+        rows(r"(?:a )?(?:very )?good morning", r"morning"),
+        "good_morning",
+    ),
+    (
         "stop_speech",
         rows(
             r"stop(?: it| talking)?",

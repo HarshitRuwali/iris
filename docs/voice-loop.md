@@ -671,6 +671,8 @@ not, because it is an everyday word):
   which has the `iris-lamp` skill. Right after any lamp, music or timer action a short
   follow-up ("chill", "brighter", "louder", "add five minutes", "stop") needs no repeat of
   the subject: see [Follow-ups and focus](#follow-ups-and-focus);
+- "good morning" switches the lamp on in its default look (`iris-lamp preset default`, warm)
+  and answers "Good morning, sir."
 - "thanks" and "goodbye" get a short spoken reply; "good night" also switches the lamp off
   (`iris-lamp off`; if the lamp does not answer, the reply says so), and "stop", "never mind", "cancel", "shut
   up" and "be quiet" cut off what Iris is saying (the same flag as a barge-in) and say nothing.

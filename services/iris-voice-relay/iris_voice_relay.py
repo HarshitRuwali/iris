@@ -2893,6 +2893,16 @@ class Local:
     def do_thanks(self, intent):
         return random.choice(THANKS_REPLIES)
 
+    def do_good_morning(self, intent):
+        """ "Good morning" switches the lamp on in its default look (warm); a lamp that does
+        not answer is said after the greeting."""
+        try:
+            self.run_lamp("preset", "default")
+        except LampError as e:
+            log(f"good morning: lamp on failed: {e}")
+            return "Good morning, sir. The lamp didn't answer."
+        return "Good morning, sir."
+
     def do_goodbye(self, intent):
         """ "Good night" also switches the lamp off (said 2026-11-27: the lamp stayed on);
         a lamp that does not answer is said after the goodnight, never instead of it."""

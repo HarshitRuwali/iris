@@ -756,6 +756,7 @@ const TABLE: &[(&str, &[&str])] = &[
         "goodbye",
         &["bye (bye)?", "goodbye", "good night", "see you (later)?"],
     ),
+    ("good_morning", &["(a)? (very)? good morning", "morning"]),
     (
         "stop_speech",
         &[
@@ -1491,7 +1492,7 @@ mod tests {
             "play the chill playlist",
             "volume 150",
             "set a timer for 5 minutes and",
-            "good morning",
+            "good evening",
             "turn the tv up",
         ];
         for t in dead {
