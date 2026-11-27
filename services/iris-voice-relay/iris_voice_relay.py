@@ -2569,6 +2569,17 @@ QUIET = frozenset(
         "call_start",
         # CallMode.release says its own words
         "call_end",
+        # the light is the confirmation; a lamp that does not answer is said (LampError)
+        "lamp_on",
+        "lamp_off",
+        "lamp_toggle",
+        "lamp_brighter",
+        "lamp_dimmer",
+        "lamp_level",
+        "lamp_look",
+        "lamp_party",
+        "lamp_party_stop",
+        "lamp_music",
     }
 )
 # Spoken replies must match no intent (iris_intents.match), or her own voice would trigger her.
@@ -2675,8 +2686,24 @@ def volume_reply(percent):
     return f"Volume set to {max(0, min(100, percent))}."
 
 
+LAMP_CMD_S = 10  # timeout of one iris-lamp command (the daemon holds the BLE link)
+
+
+class LampError(Exception):
+    """An iris-lamp command failed (missing, timed out or a non-zero exit)."""
+
+
+def lamp_bin():
+    """The lamp command: env IRIS_LAMP_BIN, default ~/.local/bin/iris-lamp."""
+    return os.path.expanduser(
+        os.environ.get("IRIS_LAMP_BIN") or "~/.local/bin/iris-lamp"
+    )
+
+
 def failure_reply(exc):
     """What is said when a local handler raised."""
+    if isinstance(exc, LampError):
+        return "The lamp didn't answer."
     if isinstance(exc, FileNotFoundError):
         return "playerctl isn't installed."
     if isinstance(exc, subprocess.TimeoutExpired):
@@ -3196,6 +3223,60 @@ class Local:
 
     def do_thanks(self, intent):
         return random.choice(THANKS_REPLIES)
+
+    def run_lamp(self, *args):
+        """`iris-lamp <args>`. Success is silent (the light is the confirmation, QUIET); a
+        missing command, a timeout or a non-zero exit raises LampError, which is spoken as one
+        short sentence (failure_reply). The arguments are words from iris_intents (LOOKS,
+        PARTY_MODES, digits)."""
+        try:
+            r = self.run_cmd([lamp_bin(), *args], timeout=LAMP_CMD_S)
+        except (OSError, subprocess.SubprocessError) as e:
+            raise LampError(type(e).__name__) from e
+        if r.returncode:
+            raise LampError((r.stderr or "").strip()[:200] or f"exit {r.returncode}")
+
+    def do_lamp_on(self, intent):
+        self.run_lamp("on")
+        return "Lamp on."
+
+    def do_lamp_off(self, intent):
+        self.run_lamp("off")
+        return "Lamp off."
+
+    def do_lamp_toggle(self, intent):
+        self.run_lamp("toggle")
+        return "Lamp switched."
+
+    def do_lamp_brighter(self, intent):
+        self.run_lamp("brightness", "up")
+        return "Lamp brighter."
+
+    def do_lamp_dimmer(self, intent):
+        self.run_lamp("brightness", "down")
+        return "Lamp dimmer."
+
+    def do_lamp_level(self, intent):
+        n = str(int(intent.args["n"]))
+        self.run_lamp("brightness", n)
+        return f"Lamp at {n} percent."
+
+    def do_lamp_look(self, intent):
+        self.run_lamp("preset", intent.args["look"])
+        return f"Lamp set to {intent.args['look']}."
+
+    def do_lamp_party(self, intent):
+        mode = intent.args.get("mode") or "party"
+        self.run_lamp("party", mode)
+        return f"Lamp in {mode} mode."
+
+    def do_lamp_party_stop(self, intent):
+        self.run_lamp("party", "off")
+        return "Lamp party mode off."
+
+    def do_lamp_music(self, intent):
+        self.run_lamp("music")
+        return "Lamp in music mode."
 
     def do_good_morning(self, intent):
         """ "Good morning" switches the lamp on in its default look (warm)."""

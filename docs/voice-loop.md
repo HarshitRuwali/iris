@@ -751,6 +751,18 @@ from Hermes, an `[IGNORE]`, a drop) and was followed within 90 seconds by a loca
 adds the short ones that recur (two or more times) to `aliases.learned.json`, and posts a
 plain-text report to the Matrix room through `IRIS_MATRIX_SEND`. Nothing leaves the box.
 
+### The lamp
+
+The floor lamp's plain commands run locally, never through the model: on, off, "turn the
+lamp" with its last word lost (`toggle`), brighter, dimmer, a level ("lamp to 40 percent"), a
+look from `LOOKS` ("make the lamp warm"), a party mode from `PARTY_MODES` ("chill mode",
+"change the lamp to party"), stop the party, and music mode. "lamp", "lamps", "light" and
+"lights" all name it, and the spoken-word aliases repair "lamb" and "laps". Each runs
+`iris-lamp` (`IRIS_LAMP_BIN`, 10 s timeout); success says nothing (the light is the
+confirmation), a lamp that does not answer is said ("The lamp didn't answer."). Only wake and
+follow sessions reach them: a TV line "turn off the lights" heard without a wake phrase never
+runs. Anything else about the lamp goes to Hermes and its `iris-lamp` skill.
+
 ### The voiceprint gate
 
 A TV in the next room says "Iris" often enough to wake her, and the follow-up window then takes

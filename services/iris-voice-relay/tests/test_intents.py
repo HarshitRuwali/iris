@@ -1444,6 +1444,71 @@ def test_env():
 
 
 sandbox()
+
+
+def test_lamp_commands_run_locally():
+    """The lamp answers to plain phrases without the model, including the mishearings seen on
+    2026-11-27 ("turn the laps.", "the lamb to party more"), only for wake and follow
+    sessions: a TV line "turn off the lights" heard without a wake phrase never runs."""
+    cases = (
+        ("Turn on the lamps", "lamp_on", {}),
+        ("Iris, turn the lamp off.", "lamp_off", {}),
+        ("turn off the lights", "lamp_off", {}),
+        ("turn the laps.", "lamp_toggle", {}),
+        ("Change the lamb to party more.", "lamp_party", {"mode": "party"}),
+        ("chill mode", "lamp_party", {"mode": "chill"}),
+        ("change the lamp to music", "lamp_music", {}),
+        ("make the lamp warm", "lamp_look", {"look": "warm"}),
+        ("set the lamp to 40 percent", "lamp_level", {"n": "40"}),
+        ("lamp a little brighter", "lamp_brighter", {}),
+        ("dim the lights", "lamp_dimmer", {}),
+        ("stop the party", "lamp_party_stop", {}),
+    )
+    for text, name, args in cases:
+        for origin in ("wake", "follow"):
+            got = intents.match(text, origin)
+            check(got is not None and got.name == name, f"{text!r} {origin}: {got}")
+            check(got.args == args or not args, f"{text!r}: {got.args}")
+    check(intents.heard_command("turn off the lights", lambda: False) is None, "heard")
+    for text in ("turn it off", "light the candle", "the lights are nice"):
+        got = intents.match(text, "wake")
+        check(got is None or not got.name.startswith("lamp"), f"{text!r}: {got}")
+
+
+def test_lamp_handlers_call_iris_lamp_and_say_only_a_failure():
+    """Each lamp handler runs `iris-lamp` with the right words; success is quiet (the light
+    is the confirmation), a lamp that does not answer is said."""
+    r = new_relay(FakePlayerctl())
+    local = r.local
+    cmds = []
+    local.runner = lambda cmd, **kw: (
+        cmds.append(cmd[1:]) or subprocess.CompletedProcess(cmd, 0, "", "")
+    )
+    for text, want in (
+        ("turn on the lamp", ["on"]),
+        ("turn off the lamp", ["off"]),
+        ("turn the lamp", ["toggle"]),
+        ("lamp brighter", ["brightness", "up"]),
+        ("lamp dimmer", ["brightness", "down"]),
+        ("lamp to 40 percent", ["brightness", "40"]),
+        ("make the lamp warm", ["preset", "warm"]),
+        ("disco mode", ["party", "disco"]),
+        ("stop the party", ["party", "off"]),
+        ("lamp music", ["music"]),
+    ):
+        intent = intents.match(text, "wake")
+        getattr(local, "do_" + intent.handler)(intent)
+        check(cmds[-1] == want, f"{text!r}: {cmds[-1]}")
+        check(intent.handler in m.QUIET, f"{intent.handler} is spoken")
+    local.runner = lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, "", "no link")
+    intent = intents.match("turn on the lamp", "wake")
+    try:
+        local.do_lamp_on(intent)
+        check(False, "a failed lamp raised nothing")
+    except m.LampError as e:
+        check(m.failure_reply(e) == "The lamp didn't answer.", m.failure_reply(e))
+
+
 test_matching()
 test_local_reply_skips_hermes()
 test_a_failed_music_command_is_spoken()
@@ -1469,6 +1534,8 @@ test_test_mode_runs_nothing()
 test_yes_no_has_priority()
 test_stop_speech()
 test_replies()
+test_lamp_commands_run_locally()
+test_lamp_handlers_call_iris_lamp_and_say_only_a_failure()
 test_volume_step_announces_the_target()
 test_bare_play_needs_a_wake_phrase()
 test_heard_command_rule()
