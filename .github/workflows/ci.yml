@@ -41,6 +41,8 @@ jobs:
         run: tests/soloist-watchdog-test.sh
       - name: hermes-t3-login against stub commands
         run: tests/hermes-t3-login-test.sh
+      - name: t3-links-renew against stub commands
+        run: tests/t3-links-renew-test.sh
   release-config:
     name: release config
     runs-on: ubuntu-latest
