@@ -9,7 +9,8 @@ skills and jobs, policy files, deploy files, tests.
 Reusable infrastructure lives in the public `homelab-infra` repo instead.
 
 Status: the desk voice loop runs on the box as `services/iris-listen`,
-`services/iris-tts` and `services/iris-voice-relay` (see `docs/voice-loop.md`).
+`services/iris-tts` and `services/iris-voice-relay` (see `docs/voice-loop.md`), plus
+`services/iris-presence`, which decides home or away by itself.
 
 ## Layout
 
@@ -23,11 +24,12 @@ services/    programs that run as services, one folder per program, named after 
   iris-listen/       the voice listener, runs on the box; data/ holds its wake-word files
   iris-tts/          her speech, a resident Kokoro server on the box
   iris-voice-relay/  the voice loop relay (Python); phrases/ holds the clip texts
+  iris-presence/     home or away from the phone and his voice (Python, a timer; see docs/voice-loop.md)
 hermes/      what runs inside Hermes or as its jobs on the box
   plugins/           Hermes plugins (a2a-handoff, sudo-approval-gate)
   config/            Hermes configuration fragments the plugins read
   jobs/              scheduled jobs that run through Hermes (iris-mail)
-  skills/            Hermes skills (iris-background, iris-mail, t3-code)
+  skills/            Hermes skills (iris-background, iris-mail, iris-presence, t3-code)
 deploy/      how the programs are installed and run (see deploy/README.md)
   voice/             voice loop units and install scripts; soloist/ is the music speaker
   hermes/            Hermes-side setup on the box (the T3 Code MCP sign-in)

@@ -3,7 +3,7 @@
 #
 # Builds iris-listen and iris-tts, then copies the binaries, the relay, the keywords, hotwords
 # and BPE vocabulary files, the Soloist helpers, the systemd user units, the Hermes skills
-# (iris-background, t3-code) and Iris's runbook (docs/voice-loop.md) into place and reloads
+# (iris-background, iris-presence, t3-code) and Iris's runbook (docs/voice-loop.md) into place and reloads
 # systemd. It never starts or restarts a service unless --restart is given, and never enables
 # one. See docs/voice-loop.md for the full setup.
 set -euo pipefail
@@ -24,6 +24,7 @@ Installs, for the current user:
   ~/.local/bin/iris_weather.py         (services/iris-voice-relay/iris_weather.py, the weather for the relay and the brief)
   ~/.local/bin/iris-morning            (services/iris-voice-relay/iris_morning.py, the weekday morning brief)
   ~/.local/bin/iris-latency            (services/iris-voice-relay/iris_latency.py, the P50 and P95 report of the relay's latency lines)
+  ~/.local/bin/iris-presence           (services/iris-presence/iris_presence.py, home or away from the phone and his voice)
   ~/.local/share/iris/keywords-iris.txt  (the data dir, voice-samples/ and wake-misses/ are created 0700)
   ~/.local/share/iris/hotwords-iris.txt  (hotword for Parakeet, services/iris-listen/data/hotwords-iris.txt)
   ~/.local/share/iris/parakeet-tdt-0.6b-v3.bpe.vocab  (BPE vocabulary the hotwords are encoded with)
@@ -31,6 +32,7 @@ Installs, for the current user:
   ~/.config/systemd/user/iris-listen.service
   ~/.config/systemd/user/iris-voice-relay.service
   ~/.config/systemd/user/iris-morning.service, iris-morning.timer  (installed, never enabled here)
+  ~/.config/systemd/user/iris-presence.service, iris-presence.timer  (installed, never enabled here)
   ~/.local/bin/soloist-set-key         (deploy/voice/soloist/soloist-set-key.sh)
   ~/.local/bin/soloist-update          (deploy/voice/soloist/soloist-update.sh)
   ~/.config/systemd/user/soloist.service, soloist-update.service, soloist-update.timer
@@ -38,6 +40,8 @@ Installs, for the current user:
   ~/.hermes/docs/voice-loop.md         (docs/voice-loop.md, Iris's runbook)
   ~/.hermes/skills/iris-background/    (hermes/skills/iris-background/: bg_task.py, SKILL.md, NOTICE;
                                        the Hermes skill for background helpers)
+  ~/.hermes/skills/iris-presence/      (hermes/skills/iris-presence/SKILL.md; "I'm away until
+                                       Tuesday", "I'm back": the Hermes skill that runs iris-presence)
   ~/.hermes/skills/t3-code/            (hermes/skills/t3-code/SKILL.md; the Hermes skill that sends
                                        coding work to T3 Code, see docs/hermes-t3code.md)
   ~/.hermes/plugins/matrix-outbox/     (hermes/plugins/matrix-outbox/: __init__.py, plugin.yaml; the
@@ -74,6 +78,7 @@ docs_dir="$HOME/.hermes/docs"
 skill_dir="$HOME/.hermes/skills/iris-background"
 outbox_dir="${HERMES_HOME:-$HOME/.hermes}/plugins/matrix-outbox"
 t3_skill_dir="$HOME/.hermes/skills/t3-code"
+presence_skill_dir="$HOME/.hermes/skills/iris-presence"
 target_dir="${CARGO_TARGET_DIR:-$root/target}"
 
 # Print the command in --dry-run, run it otherwise.
@@ -141,6 +146,7 @@ run install -m 0644 services/iris-voice-relay/iris_intents.py "$bin_dir/iris_int
 run install -m 0644 services/iris-voice-relay/iris_weather.py "$bin_dir/iris_weather.py"
 run install -m 0755 services/iris-voice-relay/iris_morning.py "$bin_dir/iris-morning"
 run install -m 0755 services/iris-voice-relay/iris_latency.py "$bin_dir/iris-latency"
+run install -m 0755 services/iris-presence/iris_presence.py "$bin_dir/iris-presence"
 run install -m 0755 services/iris-voice-relay/iris_spotify_search.py "$bin_dir/iris_spotify_search.py"
 run install -m 0644 services/iris-listen/data/keywords-iris.txt "$data_dir/keywords-iris.txt"
 run install -m 0644 services/iris-listen/data/hotwords-iris.txt "$data_dir/hotwords-iris.txt"
@@ -150,6 +156,9 @@ run install -m 0644 deploy/voice/iris-listen.service "$unit_dir/iris-listen.serv
 run install -m 0644 deploy/voice/iris-voice-relay.service "$unit_dir/iris-voice-relay.service"
 run install -m 0644 deploy/voice/iris-morning.service "$unit_dir/iris-morning.service"
 run install -m 0644 deploy/voice/iris-morning.timer "$unit_dir/iris-morning.timer"
+# Presence: installed, never enabled here (see the next steps).
+run install -m 0644 deploy/voice/iris-presence.service "$unit_dir/iris-presence.service"
+run install -m 0644 deploy/voice/iris-presence.timer "$unit_dir/iris-presence.timer"
 # Music: the Spotify Soloist speaker, its key helper and daily updater (the restart waits while a track plays). Installed, never
 # enabled here; the speaker needs its API key and a one-time pairing first.
 run install -m 0755 deploy/voice/soloist/soloist-set-key.sh "$bin_dir/soloist-set-key"
@@ -168,6 +177,9 @@ run install -d "$skill_dir"
 run install -m 0755 hermes/skills/iris-background/bg_task.py "$skill_dir/bg_task.py"
 run install -m 0644 hermes/skills/iris-background/SKILL.md "$skill_dir/SKILL.md"
 run install -m 0644 hermes/skills/iris-background/NOTICE "$skill_dir/NOTICE"
+# The presence skill: "I'm away until Tuesday" and "I'm back" run iris-presence.
+run install -d "$presence_skill_dir"
+run install -m 0644 hermes/skills/iris-presence/SKILL.md "$presence_skill_dir/SKILL.md"
 # The T3 Code skill: when and how Hermes starts and follows coding work in T3 Code
 # (docs/hermes-t3code.md explains the connection it uses).
 run install -d "$t3_skill_dir"
@@ -240,6 +252,10 @@ Morning brief (weekdays at 09:00; see "Morning brief" in docs/voice-loop.md):
        (put your place in it; the relay reads the same file for its weather report)
        systemctl --user enable --now iris-morning.timer
        iris-morning --dry-run       (prints today's brief)
+
+Presence (home or away by itself; see "Presence" in docs/voice-loop.md):
+       systemctl --user enable --now iris-presence.timer
+       iris-presence status         (the decision and why; "iris-presence tick --dry-run" decides without acting)
 
 Upgrading later: run this script again with --restart. It restarts the three services
 once; never restart iris-listen twice in a row.

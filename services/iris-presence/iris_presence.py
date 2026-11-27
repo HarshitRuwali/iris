@@ -1,0 +1,663 @@
+#!/usr/bin/env python3
+"""iris-presence: is the owner home, away or unknown, and what Iris does when that changes.
+
+    iris-presence tick [--dry-run]        decide now (the 2-minute timer runs this)
+    iris-presence status [--json]         print the decision and why
+    iris-presence away [--until DATE | --for N [days]]
+                                          manual override: away until it expires
+    iris-presence home                    "I'm back": clear the override, home now
+    iris-presence auto                    clear the override, decide from the signals
+
+Signals (read on every tick, the box is the only place that sees them):
+  phone  `tailscale ping` to the phone's tailnet name. A pong via a LAN address is HOME;
+         a pong via DERP or any other address is off the LAN; no pong is unseen.
+  voice  the newest `ms` in the speech collector's index.jsonl: his voice, speaker-verified.
+
+Rules (hysteresis, so a pocketed phone or a quiet evening never flips the state):
+  HOME at once   the phone answered on the LAN, or his voice was kept in the last 10 minutes.
+  AWAY           the phone was off the LAN or unseen for 3 hours without a break AND no voice
+                 for 3 hours. Until then the last state is kept.
+  unknown        a signal that could not be read (tailscale down, the box offline, a gap of
+                 more than 10 minutes between ticks) never flips the state, and the time it
+                 covers does not count toward the 3 hours.
+  override       `away` wins until it expires (--until a date or --for N days, else until
+                 `home` or `auto`). The signals keep being read underneath it, so when it
+                 expires the state is the one they say.
+
+On a change (once, after the state file is written): going AWAY turns the lamp off and posts
+one Matrix line; coming HOME posts one line and, after sunset or before sunrise, puts the
+lamp on its default look. No greeting is spoken on arrival unless IRIS_PRESENCE_GREET=1.
+Optional and off by default: IRIS_PRESENCE_PAUSE_CORPUS=1 pauses the speech collector while
+away (its pause file is created only if it was not there, and removed only by this program).
+
+State: IRIS_DATA_DIR/presence.json (0600, written through a temporary file and a rename):
+state, since, reason, last_seen_lan, last_voice, checked and the bookkeeping the rules need.
+Settings are environment variables, read from the environment and then from
+~/.config/iris/env: IRIS_PRESENCE_PHONE (iphone183), IRIS_PRESENCE_LAN (192.168.0.0/24),
+IRIS_PRESENCE_LAMP, IRIS_PRESENCE_MATRIX (both 1), IRIS_PRESENCE_GREET,
+IRIS_PRESENCE_PAUSE_CORPUS (both 0), IRIS_WEATHER_LATLON (sunset), IRIS_PRESENCE_TAILSCALE,
+IRIS_PRESENCE_LAMP_BIN, IRIS_MATRIX_SEND (the commands), IRIS_PRESENCE_CORPUS_INDEX,
+CORPUS_PAUSE_FILE.
+"""
+
+import argparse
+import contextlib
+import datetime
+import fcntl
+import ipaddress
+import json
+import math
+import os
+import pathlib
+import re
+import subprocess
+import sys
+import time
+
+HOME_VOICE_S = 600  # his voice this recently is HOME at once
+AWAY_AFTER_S = 3 * 3600  # off the LAN or unseen, and no voice, this long: AWAY
+MAX_GAP_S = 600  # between two ticks; a longer gap (box off) is not counted
+STALE_AFTER_S = 6 * 3600  # readers ignore an "away" this old (the timer is dead)
+FALLBACK_DARK = (datetime.time(18, 0), datetime.time(6, 30))  # no place configured
+STATES = ("home", "away", "unknown")
+WEEKDAYS = (
+    "monday",
+    "tuesday",
+    "wednesday",
+    "thursday",
+    "friday",
+    "saturday",
+    "sunday",
+)
+
+
+def log(msg):
+    print(time.strftime("%H:%M:%S"), msg, file=sys.stderr, flush=True)
+
+
+# ---- settings ----------------------------------------------------------------------------
+
+
+def load_env_file(path, env):
+    """Fill `env` from a KEY=VALUE file without overriding a key that is already set."""
+    try:
+        lines = pathlib.Path(path).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return
+    for line in lines:
+        key, sep, value = line.strip().partition("=")
+        if sep and re.fullmatch(r"[A-Z][A-Z0-9_]*", key) and key not in env:
+            env[key] = value.strip().strip("'\"")
+
+
+def flag(env, key, default):
+    return env.get(key, "1" if default else "0").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+
+
+class Config:
+    """Settings from an environment mapping (the tests pass their own)."""
+
+    def __init__(self, env, home=None):
+        home = pathlib.Path(home) if home else pathlib.Path.home()
+        self.data = pathlib.Path(env.get("IRIS_DATA_DIR") or home / ".local/share/iris")
+        self.phone = env.get("IRIS_PRESENCE_PHONE", "iphone183")
+        self.lan = ipaddress.ip_network(env.get("IRIS_PRESENCE_LAN", "192.168.0.0/24"))
+        self.use_lamp = flag(env, "IRIS_PRESENCE_LAMP", True)
+        self.use_matrix = flag(env, "IRIS_PRESENCE_MATRIX", True)
+        self.greet = flag(env, "IRIS_PRESENCE_GREET", False)
+        self.pause_corpus = flag(env, "IRIS_PRESENCE_PAUSE_CORPUS", False)
+        self.latlon = parse_latlon(env.get("IRIS_WEATHER_LATLON", ""))
+        self.tailscale = env.get("IRIS_PRESENCE_TAILSCALE", "tailscale")
+        self.lamp_bin = env.get(
+            "IRIS_PRESENCE_LAMP_BIN", str(home / ".local/bin/iris-lamp")
+        )
+        self.matrix_bin = env.get(
+            "IRIS_MATRIX_SEND", str(home / ".local/bin/iris-matrix-send")
+        )
+        self.corpus_index = pathlib.Path(
+            env.get("IRIS_PRESENCE_CORPUS_INDEX") or self.data / "corpus/index.jsonl"
+        )
+        self.pause_file = pathlib.Path(
+            env.get("CORPUS_PAUSE_FILE") or home / ".config/iris/corpus-paused"
+        )
+
+    @property
+    def state_file(self):
+        return self.data / "presence.json"
+
+
+def parse_latlon(text):
+    """(lat, lon) from "lat,lon", None for anything else."""
+    try:
+        lat, lon = (float(p) for p in text.split(","))
+    except ValueError:
+        return None
+    return (lat, lon) if -90 <= lat <= 90 and -180 <= lon <= 180 else None
+
+
+# ---- the phone signal ---------------------------------------------------------------------
+
+PONG = re.compile(r"pong from .*? via (\S+) in ")
+
+
+def path_is_lan(via, lan):
+    """True for `192.168.0.9:41641`; False for `DERP(bom)`, a mobile address, a bad token."""
+    if via.startswith("DERP"):
+        return False
+    host = via[1 : via.index("]")] if via.startswith("[") else via.rsplit(":", 1)[0]
+    try:
+        return ipaddress.ip_address(host) in lan
+    except ValueError:
+        return False
+
+
+def classify_ping(text, lan):
+    """`tailscale ping` output as "lan", "off", "unseen" or "error".
+
+    The first pong of a run usually goes through DERP while the direct path is found, so
+    any one pong on a LAN address makes it "lan"."""
+    paths = PONG.findall(text)
+    if any(path_is_lan(p, lan) for p in paths):
+        return "lan"
+    if paths:
+        return "off"
+    if re.search(r"timed out|no reply|timeout", text, re.IGNORECASE):
+        return "unseen"
+    return "error"
+
+
+# ---- the decision -------------------------------------------------------------------------
+
+
+def local_dt(epoch):
+    """The aware local datetime of an epoch time."""
+    return datetime.datetime.fromtimestamp(epoch, tz=datetime.timezone.utc).astimezone()
+
+
+def fmt_age(seconds):
+    seconds = max(0, int(seconds))
+    hours, minutes = divmod(seconds // 60, 60)
+    return f"{hours}h{minutes:02d}m" if hours else f"{minutes}m"
+
+
+def fmt_ts(epoch):
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(epoch)) if epoch else "never"
+
+
+def observe(st, signal, voice_ts, now):
+    """Record this tick in a copy of the stored state: the tick time, the newest voice and
+    the last LAN sighting. A stretch nobody could see (an unreadable signal, or more than
+    MAX_GAP_S since the last tick) is added to the away clock's start so it does not count."""
+    st = dict(st)
+    gap = now - st["last_tick"] if st.get("last_tick") else 0
+    since = st.get("not_home_since")
+    if since is not None and (signal == "error" or gap > MAX_GAP_S):
+        st["not_home_since"] = min(since + gap, now)
+    st["last_tick"] = now
+    st["last_voice"] = voice_ts or st.get("last_voice")
+    st["last_seen_lan"] = now if signal == "lan" else st.get("last_seen_lan")
+    return st
+
+
+def home_evidence(st, signal, now):
+    """Why he is home right now (the phone on the LAN, or a voice kept in the last
+    HOME_VOICE_S), or None."""
+    if signal == "lan":
+        return "phone answered on the home LAN"
+    voice_age = now - st["last_voice"] if st.get("last_voice") else None
+    if voice_age is not None and voice_age <= HOME_VOICE_S:
+        return f"his voice was kept {fmt_age(voice_age)} ago"
+    return None
+
+
+def away_verdict(st, signal, now, away_s):
+    """(state, reason) for a phone that is off the LAN or unseen: away once it has been for
+    away_s without a break and no voice was kept for away_s, else the last state. Starts the
+    away clock when it is not running."""
+    since = st["not_home_since"] = st.get("not_home_since") or now
+    seen = "off the LAN" if signal == "off" else "not answering"
+    quiet = now - since
+    voice_age = now - st["last_voice"] if st.get("last_voice") else None
+    if quiet >= away_s and (voice_age is None or voice_age >= away_s):
+        heard = f"no voice for {fmt_age(voice_age)}" if voice_age else "no voice kept"
+        return "away", f"phone {seen} for {fmt_age(quiet)}, {heard}"
+    kept = st.get("auto_state", "unknown")
+    return kept, f"phone {seen} for {fmt_age(quiet)}, away after {fmt_age(away_s)}"
+
+
+def step(st, signal, voice_ts, now, away_s=AWAY_AFTER_S):
+    """One tick of the hysteresis. Returns (new bookkeeping, auto state, reason).
+
+    `st` is the stored state; `signal` is lan, off, unseen or error; `voice_ts` is the
+    newest kept voice (epoch seconds) or None. Pure: nothing is read or written here."""
+    st = observe(st, signal, voice_ts, now)
+    why = home_evidence(st, signal, now)
+    if why:
+        st["not_home_since"] = None
+        return st, "home", why
+    if signal == "error":
+        kept = st.get("auto_state", "unknown")
+        return st, kept, f"phone signal unreadable, keeping {kept}"
+    state, reason = away_verdict(st, signal, now, away_s)
+    return st, state, reason
+
+
+def effective(st, auto_state, auto_reason, now):
+    """The override while it lasts, else the automatic decision. Clears an expired override."""
+    ov = st.get("override")
+    if ov and (ov.get("until") is None or now < ov["until"]):
+        until = f"until {fmt_ts(ov['until'])}" if ov.get("until") else "until cleared"
+        return ov[
+            "state"
+        ], f"manual override {until} (signals say {auto_state}: {auto_reason})"
+    if ov:
+        st["override"] = None
+        log(f"override expired ({ov['state']} until {fmt_ts(ov['until'])})")
+    return auto_state, auto_reason
+
+
+# ---- sunrise and sunset --------------------------------------------------------------------
+
+
+def sun_times(day, lat, lon):
+    """(sunrise, sunset) as aware UTC datetimes for the solar day `day` (a date) at
+    lat, lon (east positive), or None when the sun does not rise or set. Wikipedia's
+    "Sunrise equation"; good to about a minute."""
+    n = day.toordinal() - datetime.date(2000, 1, 1).toordinal()
+    mean_j = n - lon / 360
+    anomaly = math.radians((357.5291 + 0.98560028 * mean_j) % 360)
+    centre = (
+        1.9148 * math.sin(anomaly)
+        + 0.02 * math.sin(2 * anomaly)
+        + 0.0003 * math.sin(3 * anomaly)
+    )
+    ecl = math.radians((math.degrees(anomaly) + centre + 180 + 102.9372) % 360)
+    transit = mean_j + 0.0053 * math.sin(anomaly) - 0.0069 * math.sin(2 * ecl)
+    sin_dec = math.sin(ecl) * math.sin(math.radians(23.4397))
+    cos_dec = math.sqrt(1 - sin_dec**2)
+    lat_r = math.radians(lat)
+    cos_h = (math.sin(math.radians(-0.833)) - math.sin(lat_r) * sin_dec) / (
+        math.cos(lat_r) * cos_dec
+    )
+    if abs(cos_h) > 1:
+        return None
+    half = math.degrees(math.acos(cos_h)) / 360
+    j2000 = datetime.datetime(2000, 1, 1, 12, tzinfo=datetime.timezone.utc)
+    return (
+        j2000 + datetime.timedelta(days=transit - half),
+        j2000 + datetime.timedelta(days=transit + half),
+    )
+
+
+def is_dark(when, latlon):
+    """True after sunset and before sunrise at `latlon` for the aware datetime `when`;
+    without a place (or in polar day or night) 18:00 to 06:30 by the clock on `when`."""
+    if latlon:
+        utc = when.astimezone(datetime.timezone.utc)
+        solar_day = (utc + datetime.timedelta(hours=latlon[1] / 15)).date()
+        times = sun_times(solar_day, *latlon)
+        if times:
+            return utc < times[0] or utc > times[1]
+    clock = when.timetz().replace(tzinfo=None)
+    return clock >= FALLBACK_DARK[0] or clock < FALLBACK_DARK[1]
+
+
+# ---- reading and writing the world ---------------------------------------------------------
+
+
+class System:
+    """The real signals and actions. The tests substitute a fake with the same methods."""
+
+    def __init__(self, cfg):
+        self.cfg = cfg
+
+    def now(self):
+        return time.time()
+
+    def _run(self, argv, timeout):
+        try:
+            done = subprocess.run(
+                argv, capture_output=True, text=True, timeout=timeout, check=False
+            )
+        except (OSError, subprocess.TimeoutExpired) as err:
+            return None, str(err)
+        return done.returncode, done.stdout + done.stderr
+
+    def backend_running(self):
+        code, out = self._run([self.cfg.tailscale, "status", "--json"], 15)
+        try:
+            status = json.loads(out)
+        except ValueError:
+            return False
+        online = (status.get("Self") or {}).get("Online", True)
+        return (
+            code == 0
+            and status.get("BackendState") == "Running"
+            and online is not False
+        )
+
+    def phone(self):
+        argv = [
+            self.cfg.tailscale,
+            "ping",
+            "-c",
+            "3",
+            "--timeout",
+            "3s",
+            self.cfg.phone,
+        ]
+        _, out = self._run(argv, 40)
+        signal = classify_ping(out, self.cfg.lan)
+        if signal == "unseen" and not self.backend_running():
+            return "error"  # this box is offline: no news about the phone
+        return signal
+
+    def last_voice(self):
+        """The newest `ms` in the speech collector's index, as epoch seconds, or None."""
+        try:
+            with open(self.cfg.corpus_index, "rb") as handle:
+                handle.seek(0, os.SEEK_END)
+                handle.seek(max(0, handle.tell() - 8192))
+                tail = handle.read().splitlines()
+        except OSError:
+            return None
+        for line in reversed(tail):
+            try:
+                return float(json.loads(line)["ms"]) / 1000
+            except (ValueError, KeyError, TypeError) as err:
+                log(f"corpus index line skipped: {err!r}")
+        return None
+
+    def lamp(self, *args):
+        code, out = self._run([self.cfg.lamp_bin, *args], 30)
+        if code != 0:
+            log(f"iris-lamp {' '.join(args)} failed ({code}): {out.strip()[:120]}")
+
+    def matrix(self, text):
+        room = self.cfg.data / "voice-notes-room"
+        try:
+            target = f"matrix:{room.read_text().strip()}"
+        except OSError:
+            target = "matrix"
+        argv = [self.cfg.matrix_bin, "-q", "--timeout", "30", "--to", target, text]
+        code, out = self._run(argv, 45)
+        if code != 0:
+            log(f"iris-matrix-send failed ({code}): {out.strip()[:120]}")
+
+    def announce(self, text):
+        """Write the announce file the relay speaks (the spool's temporary-name rename)."""
+        spool = self.cfg.data / "voice-spool"
+        spool.mkdir(parents=True, exist_ok=True)
+        ms = int(time.time() * 1000)
+        while (spool / f"{ms}.json").exists():
+            ms += 1
+        tmp = spool / f".{ms}.json.tmp"
+        tmp.write_text(json.dumps({"announce": text}))
+        os.replace(tmp, spool / f"{ms}.json")
+
+    def set_corpus_pause(self, on):
+        if on:
+            self.cfg.pause_file.parent.mkdir(parents=True, exist_ok=True)
+            self.cfg.pause_file.touch()
+        else:
+            self.cfg.pause_file.unlink(missing_ok=True)
+
+    def corpus_paused(self):
+        return self.cfg.pause_file.exists()
+
+
+def load_state(cfg):
+    try:
+        data = json.loads(cfg.state_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def write_state(cfg, st):
+    """Atomically: a 0600 temporary file, fsync, rename."""
+    cfg.data.mkdir(parents=True, exist_ok=True, mode=0o700)
+    tmp = cfg.state_file.with_name(f".presence.json.{os.getpid()}.tmp")
+    tmp.unlink(missing_ok=True)
+    tmp.touch(mode=0o600)  # created private, so the state is never readable by others
+    with open(tmp, "w", encoding="utf-8") as handle:
+        handle.write(json.dumps(st, indent=2, sort_keys=True) + "\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(tmp, cfg.state_file)
+
+
+@contextlib.contextmanager
+def locked(cfg, wait=True):
+    """An exclusive lock so a timer tick and a CLI command never interleave. Yields False
+    when `wait` is off and someone else holds it."""
+    cfg.data.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with open(cfg.data / "presence.lock", "w", encoding="utf-8") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        except BlockingIOError:
+            yield False
+            return
+        yield True
+
+
+# ---- transitions ----------------------------------------------------------------------------
+
+
+def away_line(cfg, st):
+    ov = st.get("override")
+    quiet = "no spoken briefs" + (", lamp off" if cfg.use_lamp else "")
+    if ov and ov.get("until"):
+        return f"Away mode on until {fmt_ts(ov['until'])}: {quiet}; say 'I'm back' to end it."
+    if ov:
+        return f"Away mode on: {quiet}; say 'I'm back' to end it."
+    return f"Away mode on: {quiet}; say 'I'm back' or come home to end it."
+
+
+def on_away(cfg, system, st):
+    if cfg.use_lamp:
+        system.lamp("off")
+    if cfg.use_matrix:
+        system.matrix(away_line(cfg, st))
+    if cfg.pause_corpus and not system.corpus_paused():
+        system.set_corpus_pause(True)
+        st["corpus_paused_by_us"] = True
+
+
+def on_home(cfg, system, st, now):
+    dark = is_dark(local_dt(now), cfg.latlon)
+    lit = cfg.use_lamp and dark
+    if lit:
+        system.lamp("preset", "default")
+    if cfg.use_matrix:
+        system.matrix(
+            "Welcome back: spoken briefs are on again" + (", lamp on." if lit else ".")
+        )
+    if cfg.greet:
+        system.announce("Welcome back.")
+
+
+def transition(cfg, system, st, prev, new, now):
+    """The actions for prev -> new. Away fires from home or unknown; home only from away."""
+    if new == "away" and prev != "away":
+        on_away(cfg, system, st)
+    elif new == "home" and prev == "away":
+        on_home(cfg, system, st, now)
+    if prev == "away" and new != "away" and st.pop("corpus_paused_by_us", False):
+        system.set_corpus_pause(False)
+
+
+def tick(cfg, system, force_home=False, dry_run=False):
+    """Read the signals, decide, write presence.json, run the actions of a change.
+    The caller holds the lock. Returns the new state dict."""
+    st = load_state(cfg)
+    now = system.now()
+    if force_home:
+        st["override"] = None
+        auto = (
+            dict(st, not_home_since=None, last_tick=now),
+            "home",
+            "set home by hand",
+        )
+    else:
+        auto = step(st, system.phone(), system.last_voice(), now)
+    st, auto_state, auto_reason = auto
+    prev = st.get("state", "unknown")
+    state, reason = effective(st, auto_state, auto_reason, now)
+    st.update(state=state, reason=reason, auto_state=auto_state, checked=now)
+    if state != prev or "since" not in st:
+        st["since"] = now
+    if dry_run:
+        return st
+    write_state(cfg, st)
+    if state != prev:
+        log(f"presence: {prev} -> {state} ({reason})")
+        transition(cfg, system, st, prev, state, now)
+        write_state(cfg, st)
+    return st
+
+
+# ---- the command line -----------------------------------------------------------------------
+
+
+def parse_until(text, now):
+    """YYYY-MM-DD, "YYYY-MM-DD HH:MM", a weekday name (the next one) or "tomorrow", as epoch
+    seconds. A bare date is the start of that day, local time."""
+    word = text.strip().lower()
+    today = local_dt(now).date()
+    if word == "tomorrow":
+        day = today + datetime.timedelta(days=1)
+    elif word in WEEKDAYS or word in [d[:3] for d in WEEKDAYS]:
+        target = [d[:3] for d in WEEKDAYS].index(word[:3])
+        day = today + datetime.timedelta(days=(target - today.weekday() - 1) % 7 + 1)
+    else:
+        try:
+            return datetime.datetime.fromisoformat(
+                text.strip().replace("T", " ")
+            ).timestamp()
+        except ValueError:
+            raise ValueError(f"cannot read a date from {text!r}") from None
+    return datetime.datetime.combine(day, datetime.time()).timestamp()
+
+
+def render_status(st, now):
+    if not st.get("state"):
+        return "unknown (no decision yet; the timer has not run)"
+    lines = [
+        f"{st['state']} since {fmt_ts(st.get('since'))}",
+        f"reason: {st.get('reason', '')}",
+    ]
+    ov = st.get("override")
+    if ov:
+        lines.append(
+            f"override: {ov['state']} until {fmt_ts(ov['until']) if ov.get('until') else 'cleared'}"
+        )
+    lines.append(
+        f"last seen on the LAN: {fmt_ts(st.get('last_seen_lan'))}; "
+        f"last voice: {fmt_ts(st.get('last_voice'))}"
+    )
+    age = now - st.get("checked", 0)
+    note = " (STALE: the timer is not running)" if age > STALE_AFTER_S else ""
+    lines.append(f"checked {fmt_age(age)} ago{note}")
+    return "\n".join(lines)
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(
+        prog="iris-presence", description=__doc__.split("\n\n")[0]
+    )
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    tick_p = sub.add_parser("tick", help="decide now (the timer runs this)")
+    tick_p.add_argument(
+        "--dry-run", action="store_true", help="decide and print, write nothing"
+    )
+    status_p = sub.add_parser("status", help="print the decision and the reason")
+    status_p.add_argument(
+        "--json", action="store_true", help="print presence.json as is"
+    )
+    away_p = sub.add_parser("away", help="manual override: away until it expires")
+    away_p.add_argument(
+        "--until", help="a date (YYYY-MM-DD [HH:MM]), a weekday or tomorrow"
+    )
+    away_p.add_argument("--for", dest="for_days", type=int, help="N days from now")
+    away_p.add_argument(
+        "unit", nargs="?", choices=("day", "days"), help="after --for N"
+    )
+    sub.add_parser("home", help="'I'm back': clear the override, home now")
+    sub.add_parser("auto", help="clear the override, decide from the signals")
+    return parser
+
+
+def override_end(args, now):
+    """The end of an `away` override as epoch seconds from --until or --for, None for none."""
+    if args.until and args.for_days is not None:
+        raise ValueError("give --until or --for, not both")
+    until = parse_until(args.until, now) if args.until else None
+    if args.for_days is not None:
+        until = now + args.for_days * 86400
+    if until is not None and until <= now:
+        raise ValueError("that time has passed")
+    return until
+
+
+def show_status(args, cfg, now):
+    st = load_state(cfg)
+    print(
+        json.dumps(st, indent=2, sort_keys=True)
+        if args.json
+        else render_status(st, now)
+    )
+    return 0
+
+
+def run_command(args, cfg, system):
+    now = system.now()
+    if args.cmd == "status":
+        return show_status(args, cfg, now)
+    until = override_end(args, now) if args.cmd == "away" else None
+    with locked(cfg, wait=args.cmd != "tick") as free:
+        if not free:
+            log("another iris-presence run holds the lock; skipping this tick")
+            return 0
+        if args.cmd in ("away", "auto"):
+            st = load_state(cfg)
+            st["override"] = (
+                {"state": "away", "until": until, "set": now}
+                if args.cmd == "away"
+                else None
+            )
+            write_state(cfg, st)
+        done = tick(
+            cfg,
+            system,
+            force_home=args.cmd == "home",
+            dry_run=getattr(args, "dry_run", False),
+        )
+    print(
+        f"{done['state']}: {done['reason']}"
+        if args.cmd == "tick"
+        else render_status(done, now)
+    )
+    return 0
+
+
+def main(argv=None, env=None, system=None):
+    env = os.environ if env is None else env
+    env = dict(env)
+    load_env_file(pathlib.Path.home() / ".config/iris/env", env)
+    cfg = Config(env)
+    args = build_parser().parse_args(argv)
+    try:
+        return run_command(args, cfg, system or System(cfg))
+    except ValueError as err:
+        print(f"iris-presence: {err}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

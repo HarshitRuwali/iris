@@ -292,6 +292,7 @@ twice on different days: one session to tune or train on, the other as the held-
 | `iris_intents` | `services/iris-voice-relay/iris_intents.py` | The relay's local fast path: a pure phrase matcher (stdlib only). Installed beside the relay as `~/.local/bin/iris_intents.py`. |
 | `iris_weather` | `services/iris-voice-relay/iris_weather.py` | The weather at his place from Open-Meteo, for the fast tier's report and the morning brief. Installed beside the relay as `iris_weather.py`. |
 | morning brief | `services/iris-voice-relay/iris_morning.py`, `deploy/voice/iris-morning.service`, `deploy/voice/iris-morning.timer` | `iris-morning`: the weekday 09:00 greeting with the date, the weather and, once a calendar is connected, the day's schedule, written as an announcement the relay speaks and posts (see [Morning brief](#morning-brief)). |
+| presence | `services/iris-presence/iris_presence.py`, `deploy/voice/iris-presence.service`, `deploy/voice/iris-presence.timer`, `hermes/skills/iris-presence/SKILL.md` | `iris-presence`: decides `home`, `away` or `unknown` every 2 minutes from his phone on the tailnet and his kept voice, runs the lamp and Matrix actions of a change, and takes manual overrides ("I'm away until Tuesday"). The morning brief reads its `presence.json` (see [Presence](#presence)). |
 | latency report | `services/iris-voice-relay/iris_latency.py` | `iris-latency`: reads the relay's `latency:` journal lines and prints the count and P50 and P95 per path (see [Reading the latency lines](#reading-the-latency-lines)). Installed as `~/.local/bin/iris-latency`; stdlib only. |
 | place | `deploy/voice/iris.env.example` | Template of `~/.config/iris/env`, which the relay and the brief read: the place for the weather. |
 | track search | `services/iris-voice-relay/iris_spotify_search.py` | Finds one Spotify track by name (or, with `--artist`, one artist) through Hermes's own `spotify` plugin, for the local "play <name>" and "play songs by <name>" (see [The local fast path](#the-local-fast-path)). The relay runs it with Hermes's Python (`HERMES_PYTHON`), so the plugin's login and token refresh are reused, never copied. Installed beside the relay as `~/.local/bin/iris_spotify_search.py`. |
@@ -1060,6 +1061,98 @@ announcement limit (300 characters): the schedule is dropped first, then the wea
 iris-morning.timer` shows the next run. The weather code is shared with the fast tier
 (`services/iris-voice-relay/iris_weather.py`).
 
+While `iris-presence` says he is away (see [Presence](#presence)) the brief is not
+spoken: `iris-morning` posts the same text to the voice notes room through
+`iris-matrix-send` and writes nothing to the spool. A failed post is logged and the unit
+exits 1; nothing is spoken either way. With the state `home` or `unknown`, no
+`presence.json`, an unreadable one, or an `away` that was last checked more than 6 hours
+ago (the timer is dead), the brief is spoken as above.
+
+## Presence
+
+`iris-presence` decides by itself whether he is home, so that nothing greets an empty room
+for a week and nothing needs switching on his return. `iris-presence.timer` runs
+`iris-presence tick` 2 minutes after each run ends (Nice 10, CPU and IO weight 20, not
+persistent) and writes `~/.local/share/iris/presence.json` (mode 0600, through a temporary
+file and a rename): `state` (`home`, `away` or `unknown`), `since`, `reason`,
+`last_seen_lan`, `last_voice` (epoch seconds), `checked`, the automatic decision
+(`auto_state`), the override and the counters the rules need. One log line per change goes
+to the journal: `journalctl --user -u iris-presence`.
+
+**Signals.** `tailscale ping -c 3 iphone183` shows the path of each pong. A pong via an
+address in the home LAN (`IRIS_PRESENCE_LAN`, default `192.168.0.0/24`) is `lan`; any one
+such pong in the run counts, because the first pong of a run usually goes through DERP
+while the direct path is found. A pong only via DERP or another address (mobile IPv6, any
+other network) is `off`. No pong is `unseen`; an iPhone that sleeps may not answer. A
+failure to read at all (`tailscale` missing or not answering, or no pong while this box's own
+tailscale is not running) is `error`. The voice signal is the newest `ms` in
+`~/.local/share/iris/corpus/index.jsonl`, which `iris-corpus` appends to each time it keeps his
+speaker-verified voice.
+
+**Rules.** The state keeps its last value unless one of these applies:
+
+| Signals | Result |
+|---|---|
+| phone `lan`, or his voice kept in the last 10 minutes | `home` at once, and the away clock is cleared |
+| phone `off` or `unseen` without a break for 3 hours, and no voice for 3 hours | `away` |
+| phone `off` or `unseen` for less, or a voice less than 3 hours old | the last state (`unknown` before the first decision) |
+| `error` | the last state; the stretch it covers is not counted toward the 3 hours |
+
+A gap of more than 10 minutes between two ticks (the box was off) is not counted either, so
+a reboot never turns into an absence.
+
+**Override.** `iris-presence away [--until DATE | --for N days]` wins over the signals until
+it expires: `--until` takes `YYYY-MM-DD` or `YYYY-MM-DD HH:MM` (a bare date is the start of
+that day), a weekday name (the next one) or `tomorrow`; `--for 7 days` counts from now; with
+neither it lasts until `iris-presence home` or `iris-presence auto`. The signals keep being
+read underneath, so when it expires the state is what they say. Coming through the door
+does not end an override; saying so does. `iris-presence home` ("I'm back") clears the
+override and sets `home` now; the normal rules apply again from the next tick, so it takes 3
+hours off the LAN to turn `away` again. `iris-presence auto` clears the override and decides
+from the signals. `iris-presence status` prints the state, since when, the reason, the
+override and the last sightings (`--json` prints the file); `iris-presence tick --dry-run`
+decides and prints without writing or acting. Hermes does the same by voice or Matrix through the skill
+`hermes/skills/iris-presence/SKILL.md` ("I'm away until Tuesday", "I'm back"); it just runs
+this command.
+
+**Actions on a change.** They run once, after the new state is written, from `home` or
+`unknown` to `away`, and from `away` to `home` (the first `home` after `unknown` does
+nothing):
+
+| Change | Lamp (`IRIS_PRESENCE_LAMP`, on) | Matrix line (`IRIS_PRESENCE_MATRIX`, on) |
+|---|---|---|
+| to `away` | `iris-lamp off` | "Away mode on: no spoken briefs, lamp off; say 'I'm back' or come home to end it." For an override it names the end and drops "or come home". |
+| to `home` | `iris-lamp preset default` after sunset or before sunrise | "Welcome back: spoken briefs are on again", with ", lamp on" when it switched the lamp |
+
+Nothing is spoken on arrival; `IRIS_PRESENCE_GREET=1` makes the spool say "Welcome back."
+The line goes to the voice notes room (else the home room) through `iris-matrix-send`, never
+`hermes send`. Sunset and sunrise are computed for `IRIS_WEATHER_LATLON` (the sunrise
+equation, good to about a minute); without it, or in polar day or night, "dark" means 18:00
+to 06:30 on the clock. A failed lamp or Matrix call is logged and not retried.
+
+**Speech collector pause (optional, off).** `IRIS_PRESENCE_PAUSE_CORPUS=1` creates
+`~/.config/iris/corpus-paused` (`CORPUS_PAUSE_FILE`), the file `iris-corpus` already honours,
+when the state becomes `away`, since no one is talking, and removes it on the way back. It
+creates the file only if it was not there, and removes only a file it created, so a pause he
+set himself stays. The pause also stops the voice signal; the phone alone then brings `home`.
+
+**Settings** are read from the environment, then from `~/.config/iris/env`
+(`deploy/voice/iris.env.example` lists them): `IRIS_PRESENCE_PHONE` (`iphone183`),
+`IRIS_PRESENCE_LAN`, `IRIS_PRESENCE_LAMP`, `IRIS_PRESENCE_MATRIX`, `IRIS_PRESENCE_GREET`,
+`IRIS_PRESENCE_PAUSE_CORPUS`, `IRIS_WEATHER_LATLON`. The commands can be pointed elsewhere
+with `IRIS_PRESENCE_TAILSCALE`, `IRIS_PRESENCE_LAMP_BIN` and `IRIS_MATRIX_SEND`, the corpus
+index with `IRIS_PRESENCE_CORPUS_INDEX`.
+
+**Install.** `install.sh` installs `iris-presence`, the unit, the timer and the skill, and
+enables nothing. Turn it on with `systemctl --user enable --now iris-presence.timer`, then
+`iris-presence status`. The timer is new, so there is no catch-up to worry about.
+
+**Limits.** The phone is the only location signal, and a phone that is asleep at home may
+not answer the ping (not measured): a night with no voice and no pong for 3 hours reads as
+`away` until the phone or his voice is seen again, which then says `home` at once (the Matrix
+lines make it visible). The voice signal needs the speech collector running. Nothing here
+knows where he is, only whether the phone is on the home LAN.
+
 ## Background jobs
 
 Work that would hold a voice turn open for minutes does not run in the turn. The Hermes
@@ -1558,11 +1651,12 @@ The relay talks to Hermes, so Hermes needs:
 On the box, from a checkout of this repo (needs a Rust toolchain on the box):
 
 1. `deploy/voice/install.sh` (`--dry-run` first to see the commands). It builds
-   `iris-listen` and `iris-tts`, installs them, the relay, `iris_weather.py`, `iris-morning` and `iris-latency`
-   to `~/.local/bin/`, the keywords, hotwords and BPE vocabulary files to `~/.local/share/iris/`,
-   the units (including `iris-tts.service`, `iris-morning.service` and its timer) to
+   `iris-listen` and `iris-tts`, installs them, the relay, `iris_weather.py`, `iris-morning`, `iris-latency`
+   and `iris-presence` to `~/.local/bin/`, the keywords, hotwords and BPE vocabulary files to `~/.local/share/iris/`,
+   the units (including `iris-tts.service`, `iris-morning.service` and its timer, and
+   `iris-presence.service` with its timer, see [Presence](#presence)) to
    `~/.config/systemd/user/`, the Hermes skills `iris-background` (`bg_task.py`, `SKILL.md`,
-   `NOTICE`) and `t3-code` (`SKILL.md`, see `docs/hermes-t3code.md`) to
+   `NOTICE`), `iris-presence` (`SKILL.md`) and `t3-code` (`SKILL.md`, see `docs/hermes-t3code.md`) to
    `~/.hermes/skills/<name>/` and this document to
    `~/.hermes/docs/voice-loop.md` (Iris's runbook, written to a temporary file and moved
    into place, so a reader never sees half of it), runs `sync` (a power cut once
