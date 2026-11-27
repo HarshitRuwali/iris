@@ -20,7 +20,10 @@
 //! starts a capture (the floor stays between -75 and -50 dBFS, so the trigger is between -60 and
 //! -35 dBFS, and it drifts up 0.5 dB per second of audio while the level stays up, on every chunk
 //! without speech, inside a capture too), which is transcribed (Parakeet, with
-//! hotword boosting for "Iris" when `HOTWORDS_FILE` and `BPE_VOCAB` are set). Without
+//! hotword boosting for "Iris" when `HOTWORDS_FILE` and `BPE_VOCAB` are set; a capture the VAD
+//! heard speech in whose decode comes back empty is decoded once more with 0.5 s of digital
+//! silence on each side, and the `WAKE`, `COMMAND`, `ignored` and `SPEECH` lines then carry
+//! ` retry=1`). Without
 //! `WAKE_TEXT` that only logs the transcript (a debug mode, loud sounds only with `LISTEN_ALL`),
 //! with it the transcript decides: a wake phrase opens a session; speech without one is a
 //! follow-up when it comes inside the window a wake (or the relay's `.follow` or `.arm`) opened, or is the
@@ -80,7 +83,7 @@
 //! | `KWS_STEM` | `epoch-13-avg-2-chunk-8-left-64` | The spotter model files are `encoder-<stem>.onnx`, `decoder-<stem>.onnx` and `joiner-<stem>.onnx` in `<kws-dir>`. The old gigaspeech model is `epoch-12-avg-2-chunk-16-left-64`. |
 //! | `KWS_MODE` | `off` (the unit sets `shadow`) | What the spotter does with a weak wake: `off` nothing, `shadow` log `SHADOW <name\|weak> wake kws=yes\|no` for every wake and change nothing, `enforce` a weak wake without a keyword hit is not a wake (the utterance is routed as if it had no wake phrase). A name wake is never affected. Any other value stops the listener at start. |
 //! | `HOTWORDS_FILE` | unset | Hotwords file for Parakeet (one phrase per line; the shipped file holds `Iris`, casing matters). Needs `BPE_VOCAB` too. |
-//! | `BPE_VOCAB` | unset | `bpe.vocab` of the Parakeet model, for encoding the hotwords. With both files present the recognizer uses `modified_beam_search`, `max_active_paths` 1 and `HOTWORDS_SCORE`; if either is unset or missing it decodes greedy and logs one `HOTWORDS off` line. |
+//! | `BPE_VOCAB` | unset | `bpe.vocab` of the Parakeet model that is loaded (the unit sets the Unified one), for encoding the hotwords. With both files present the recognizer uses `modified_beam_search`, `max_active_paths` 1 and `HOTWORDS_SCORE`; if either is unset or missing it decodes greedy and logs one `HOTWORDS off` line. |
 //! | `HOTWORDS_SCORE` | `2.5` | Boost for the hotwords. Must be above 0 (the sherpa-onnx Rust default of 0 boosts nothing); 6 and above start turning other words into "Iris". |
 //!
 //! Event lines on stdout (all start with `t=<seconds>` except `READY`, `HOTWORDS`, `VAD`,
@@ -159,13 +162,13 @@ use anyhow::{anyhow, bail, Result};
 use iris_listen::duck::{self, DuckCfg, Ducking};
 use iris_listen::room::{self, Busy, MissBuf, MissWriter};
 use iris_listen::{
-    bare_wake_counts, barge_words, checked_num, db, early_enabled, heard_at_ms, hotwords_score,
-    non_negative, now_ms, pick_ack, plan_hotwords, positive, quiet_chunks, relay_intent,
-    route_utterance_kws, save_wav, serve_transcripts, session_due, session_origin, skip_decode,
-    spool_body, switch_enabled, wav_bytes, AckPlay, Decision, EarlyAction, EarlyCfg, EarlyState, Endpoint,
-    Hotwords, Intent, KwsGate, KwsHits, KwsMode, NoiseFloor, OpenSession, Origin, Route,
-    RouteLimits, SilenceEvent, SilenceWatch, SpoolExtra, WakeInfo, WakeStrength, Window, CHUNK_S,
-    HOTWORDS_PATHS, KWS_STEM, KWS_TAIL_S, SR,
+    bare_wake_counts, barge_words, checked_num, db, decode_retrying, early_enabled, heard_at_ms,
+    hotwords_score, non_negative, now_ms, pick_ack, plan_hotwords, positive, quiet_chunks,
+    relay_intent, route_utterance_kws, save_wav, serve_transcripts, session_due, session_origin,
+    skip_decode, spool_body, switch_enabled, wav_bytes, AckPlay, Decision, EarlyAction, EarlyCfg,
+    EarlyState, Endpoint, Hotwords, Intent, KwsGate, KwsHits, KwsMode, NoiseFloor, OpenSession,
+    Origin, Route, RouteLimits, SilenceEvent, SilenceWatch, SpoolExtra, WakeInfo, WakeStrength,
+    Window, CHUNK_S, HOTWORDS_PATHS, KWS_STEM, KWS_TAIL_S, SR,
 };
 use sherpa_onnx::{
     KeywordResult, KeywordSpotter, KeywordSpotterConfig, OfflineRecognizer,
@@ -1361,7 +1364,8 @@ impl Listener {
     /// spotter fired inside the utterance's window.
     fn handle_utterance(&mut self, c: &[f32], secs: f32, hit: bool, heard_ms: u64) {
         let t1 = Instant::now();
-        let text = transcribe(&self.rec, c);
+        // this is only reached for a capture the VAD heard speech in (or with no VAD at all)
+        let (text, retried) = decode_retrying(|a| transcribe(&self.rec, a), c, self.vad.is_some());
         let now = self.now_s();
         let decode_s = t1.elapsed().as_secs_f64();
         let Some(text) = self.without_ack(text) else {
@@ -1374,12 +1378,14 @@ impl Listener {
         self.utt_heard_ms = heard_ms;
         if !self.cfg.wake_text {
             log_event(&format!(
-                "t={now:.1} SPEECH audio_s={secs:.1} decode_s={decode_s:.2} text={:?}",
+                "t={now:.1} SPEECH audio_s={secs:.1} decode_s={decode_s:.2}{} text={:?}",
+                if retried { " retry=1" } else { "" },
                 text.trim()
             ));
             return;
         }
-        let dec = format!("audio_s={secs:.1} decode_s={decode_s:.2}");
+        let retry = if retried { " retry=1" } else { "" };
+        let dec = format!("audio_s={secs:.1} decode_s={decode_s:.2}{retry}");
         let decision = route_utterance_kws(
             &text,
             secs as f64,
@@ -1813,8 +1819,14 @@ fn transcribe_mode(dir: &str) -> Result<()> {
     writeln!(out, "READY {}", hotwords.log_line())?;
     out.flush()?;
     let mut input = std::io::stdin().lock();
+    // the caller sends speech (a held button, a saved capture the VAD heard speech in), so an
+    // empty decode is retried once with silence around the audio, as in the listener
     serve_transcripts(&mut input, &mut out, |pcm| {
-        transcribe(&rec, &decode_pcm(pcm))
+        let (text, retried) = decode_retrying(|a| transcribe(&rec, a), &decode_pcm(pcm), true);
+        if retried {
+            eprintln!("retry=1");
+        }
+        text
     })
     .map_err(|e| anyhow!(e))
 }
