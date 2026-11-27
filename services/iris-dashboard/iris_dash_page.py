@@ -71,11 +71,12 @@ SCRIPT = r"""
       else if (k.slice(0, 2) === 'on') node.addEventListener(k.slice(2), props[k]);
       else node.setAttribute(k, props[k]);
     });
-    for (var i = 2; i < arguments.length; i++) {
-      var c = arguments[i];
-      if (c === null || c === undefined || c === false) continue;
+    function add(c) {
+      if (Array.isArray(c)) { c.forEach(add); return; }
+      if (c === null || c === undefined || c === false) return;
       node.appendChild(typeof c === 'string' || typeof c === 'number' ? document.createTextNode(String(c)) : c);
     }
+    for (var i = 2; i < arguments.length; i++) add(arguments[i]);
     return node;
   }
   function $(id) { return document.getElementById(id); }

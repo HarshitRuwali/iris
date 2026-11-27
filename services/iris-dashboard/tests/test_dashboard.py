@@ -12,7 +12,9 @@ import http.client
 import json
 import os
 import pathlib
+import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import threading
@@ -1079,6 +1081,97 @@ class PageTests(Base):
         self.assertFalse(d["now_playing"]["available"])
         code, _ = self.fx.control("lamp.preset", {"name": "warm"})
         self.assertEqual(code, 400)
+
+
+HARNESS = r"""
+const fs = require('fs'), vm = require('vm');
+const data = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+class Node {
+  constructor(tag) { this.tag = tag; this.kids = []; this.attrs = {}; this.listeners = {}; this._text = ''; this.hidden = false; this.className = ''; this.value = ''; this.innerHTML = ''; }
+  appendChild(c) { if (!(c instanceof Node)) throw new TypeError('appendChild of a non-node'); this.kids.push(c); return c; }
+  setAttribute(k, v) { this.attrs[k] = v; }
+  addEventListener(k, f) { this.listeners[k] = f; }
+  remove() {}
+  get textContent() { return this._text; }
+  set textContent(v) { this._text = String(v); this.kids = []; }
+  text() { return this._text + this.innerHTML + this.kids.map(k => k.text()).join(' '); }
+}
+const nodes = {};
+const document = {
+  hidden: false,
+  createElement: (t) => new Node(t),
+  createTextNode: (t) => { const n = new Node('#text'); n._text = t; return n; },
+  getElementById: (id) => (nodes[id] = nodes[id] || new Node('div')),
+};
+nodes['window'] = Object.assign(new Node('select'), { value: '24h' });
+nodes['unit'] = Object.assign(new Node('select'), { value: 'iris-listen' });
+const sandbox = {
+  document, console, JSON, Date, Promise, Array, Object, String, Number, Math, encodeURIComponent, setTimeout,
+  location: { pathname: '/dash', hash: '' }, history: { replaceState() {} },
+  setInterval: () => 1, clearInterval: () => {},
+  fetch: (url, opts) => {
+    const path = url.replace(/^\/dash\//, '').split('?')[0];
+    const body = data[path];
+    return Promise.resolve({ status: body ? 200 : 404, json: () => Promise.resolve(body || {}) });
+  },
+};
+vm.createContext(sandbox);
+const wait = () => new Promise(r => setTimeout(r, 30));
+(async () => {
+  vm.runInContext(fs.readFileSync(process.argv[3], 'utf8'), sandbox);
+  await wait();
+  const out = { overview: nodes['units'].text() + ' | ' + nodes['cards'].text(), stamp: nodes['stamp'].text() };
+  for (const tab of ['stats', 'logs', 'controls']) {
+    nodes['tab-' + tab].listeners.click();
+    await wait();
+  }
+  out.stats = nodes['tiles'].text() + ' | ' + nodes['charts'].innerHTML;
+  out.logs = nodes['loglist'].text();
+  out.controls = nodes['controlbody'].text();
+  out.actions = nodes['actions'].text();
+  console.log(JSON.stringify(out));
+})().catch(e => { console.error('SCRIPT FAILED: ' + e.stack); process.exit(1); });
+"""
+
+
+class ScriptTests(Base):
+    """The page script, run under node against the real JSON of every endpoint and a stub DOM."""
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_every_tab_renders_without_error(self):
+        data = {}
+        for path in ("api/overview", "api/stats", "api/logs", "api/controls"):
+            query = "?unit=iris-listen" if path == "api/logs" else ""
+            code, raw = self.fx.request("GET", "/" + path + query)
+            self.assertEqual(code, 200, path)
+            data[path] = json.loads(raw)
+        root = pathlib.Path(self.fx.tmp.name)
+        (root / "data.json").write_text(json.dumps(data))
+        (root / "harness.js").write_text(HARNESS)
+        (root / "page.js").write_text(page.SCRIPT)
+        proc = subprocess.run(
+            [
+                "node",
+                str(root / "harness.js"),
+                str(root / "data.json"),
+                str(root / "page.js"),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        out = json.loads(proc.stdout)
+        self.assertIn("iris-listen.service", out["overview"])
+        self.assertIn("Test Song", out["overview"])
+        self.assertIn("Hermes runs", out["stats"])
+        self.assertIn("<svg", out["stats"])
+        self.assertIn("LISTENING", out["logs"])
+        self.assertIn("reveal", out["logs"])  # the masked line has its button
+        self.assertIn("ocean", out["controls"])
+        self.assertIn("Restart lamp service", out["controls"])
+        self.assertIn("iris-voice-relay", out["controls"])
 
 
 GOOD_STATUS = {
