@@ -344,13 +344,18 @@ class Actions(unittest.TestCase):
 
     def test_lamp_follows_the_sun_at_the_configured_place(self):
         ist = datetime.timezone(datetime.timedelta(hours=5.5))
-        for hour, minute, lamp in ((17, 30, []), (18, 30, [("lamp", "preset", "default")])):
+        for hour, minute, lamp in (
+            (17, 30, []),
+            (18, 30, [("lamp", "preset", "default")]),
+        ):
             with self.subTest(time=f"{hour}:{minute}"):
                 cfg = make_cfg(IRIS_WEATHER_LATLON="12.97,77.59")
                 fake = Fake()
                 run(cfg, fake, "off", 3 * 60 + 2)
                 fake.calls.clear()
-                fake.t = datetime.datetime(2026, 11, 28, hour, minute, tzinfo=ist).timestamp()
+                fake.t = datetime.datetime(
+                    2026, 11, 28, hour, minute, tzinfo=ist
+                ).timestamp()
                 fake.signal = "lan"
                 presence.tick(cfg, fake)
                 self.assertEqual(fake.acts("lamp"), lamp)
