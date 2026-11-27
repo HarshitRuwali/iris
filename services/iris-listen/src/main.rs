@@ -11,7 +11,8 @@
 //! only Parakeet (with the same hotword settings as below), for the relay's phone endpoint.
 //! It prints `READY <hotwords line>` once the model is loaded, then answers each request on
 //! stdin (a byte count line, then that much s16le mono 16 kHz PCM) with one `TEXT <words>`
-//! line; see `serve_transcripts` in `lib.rs`. Nothing is written to disk.
+//! line; see `serve_transcripts` in `lib.rs`. An empty decode is retried once with 0.5 s of
+//! silence on each side (`retry=1` on stderr). Nothing is written to disk.
 //!
 //! Two detectors run side by side. The keyword spotter (`<kws-dir>`, `<keywords.txt>`) is
 //! always built and fed every chunk, during captures too; a hit logs a `KWS` line and is
