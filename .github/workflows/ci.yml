@@ -87,6 +87,13 @@ jobs:
         run: python3 -I hermes/plugins/a2a-handoff/test_handoff.py
       - name: Matrix outbox plugin and client test
         run: python3 -I hermes/plugins/matrix-outbox/test_outbox.py
+      - name: Alerts log plugin test
+        run: python3 -I hermes/plugins/alerts-log/test_alerts_log.py
+      - name: Notifications tests
+        run: |
+          for t in services/iris-notify/tests/test_*.py; do
+            python3 -I "$t" || exit 1
+          done
   duplicates:
     name: duplicate code
     runs-on: ubuntu-latest

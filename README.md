@@ -23,8 +23,9 @@ services/    programs that run as services, one folder per program, named after 
   iris-listen/       the voice listener, runs on the box; data/ holds its wake-word files
   iris-tts/          her speech, a resident Kokoro server on the box
   iris-voice-relay/  the voice loop relay (Python); phrases/ holds the clip texts
+  iris-notify/       proactive notices: spoken when he is home, Matrix when away (Python)
 hermes/      what runs inside Hermes or as its jobs on the box
-  plugins/           Hermes plugins (a2a-handoff, sudo-approval-gate)
+  plugins/           Hermes plugins (a2a-handoff, alerts-log, sudo-approval-gate)
   config/            Hermes configuration fragments the plugins read
   jobs/              scheduled jobs that run through Hermes (iris-mail)
   skills/            Hermes skills (iris-background, iris-mail, t3-code)

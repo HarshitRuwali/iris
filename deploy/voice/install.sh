@@ -24,6 +24,9 @@ Installs, for the current user:
   ~/.local/bin/iris_weather.py         (services/iris-voice-relay/iris_weather.py, the weather for the relay and the brief)
   ~/.local/bin/iris-morning            (services/iris-voice-relay/iris_morning.py, the weekday morning brief)
   ~/.local/bin/iris-latency            (services/iris-voice-relay/iris_latency.py, the P50 and P95 report of the relay's latency lines)
+  ~/.local/bin/iris_latency.py         (the same file as a module: iris-notify takes the weekly P50 and P95 from it)
+  ~/.local/bin/iris-notify             (services/iris-notify/iris_notify.py, proactive notices: spoken when he is home, Matrix when away)
+  ~/.local/bin/iris_notify_*.py        (services/iris-notify/iris_notify_*.py, its modules; iris-notify loads them from beside itself)
   ~/.local/share/iris/keywords-iris.txt  (the data dir, voice-samples/ and wake-misses/ are created 0700)
   ~/.local/share/iris/hotwords-iris.txt  (hotword for Parakeet, services/iris-listen/data/hotwords-iris.txt)
   ~/.local/share/iris/parakeet-tdt-0.6b-v3.bpe.vocab  (BPE vocabulary the hotwords are encoded with)
@@ -31,6 +34,7 @@ Installs, for the current user:
   ~/.config/systemd/user/iris-listen.service
   ~/.config/systemd/user/iris-voice-relay.service
   ~/.config/systemd/user/iris-morning.service, iris-morning.timer  (installed, never enabled here)
+  ~/.config/systemd/user/iris-notify.service, iris-notify.timer  (installed, never enabled here)
   ~/.local/bin/soloist-set-key         (deploy/voice/soloist/soloist-set-key.sh)
   ~/.local/bin/soloist-update          (deploy/voice/soloist/soloist-update.sh)
   ~/.config/systemd/user/soloist.service, soloist-update.service, soloist-update.timer
@@ -141,6 +145,11 @@ run install -m 0644 services/iris-voice-relay/iris_intents.py "$bin_dir/iris_int
 run install -m 0644 services/iris-voice-relay/iris_weather.py "$bin_dir/iris_weather.py"
 run install -m 0755 services/iris-voice-relay/iris_morning.py "$bin_dir/iris-morning"
 run install -m 0755 services/iris-voice-relay/iris_latency.py "$bin_dir/iris-latency"
+run install -m 0644 services/iris-voice-relay/iris_latency.py "$bin_dir/iris_latency.py"
+run install -m 0755 services/iris-notify/iris_notify.py "$bin_dir/iris-notify"
+for module in services/iris-notify/iris_notify_*.py; do
+  run install -m 0644 "$module" "$bin_dir/$(basename "$module")"
+done
 run install -m 0755 services/iris-voice-relay/iris_spotify_search.py "$bin_dir/iris_spotify_search.py"
 run install -m 0644 services/iris-listen/data/keywords-iris.txt "$data_dir/keywords-iris.txt"
 run install -m 0644 services/iris-listen/data/hotwords-iris.txt "$data_dir/hotwords-iris.txt"
@@ -150,6 +159,8 @@ run install -m 0644 deploy/voice/iris-listen.service "$unit_dir/iris-listen.serv
 run install -m 0644 deploy/voice/iris-voice-relay.service "$unit_dir/iris-voice-relay.service"
 run install -m 0644 deploy/voice/iris-morning.service "$unit_dir/iris-morning.service"
 run install -m 0644 deploy/voice/iris-morning.timer "$unit_dir/iris-morning.timer"
+run install -m 0644 deploy/voice/iris-notify.service "$unit_dir/iris-notify.service"
+run install -m 0644 deploy/voice/iris-notify.timer "$unit_dir/iris-notify.timer"
 # Music: the Spotify Soloist speaker, its key helper and daily updater (the restart waits while a track plays). Installed, never
 # enabled here; the speaker needs its API key and a one-time pairing first.
 run install -m 0755 deploy/voice/soloist/soloist-set-key.sh "$bin_dir/soloist-set-key"
@@ -240,6 +251,14 @@ Morning brief (weekdays at 09:00; see "Morning brief" in docs/voice-loop.md):
        (put your place in it; the relay reads the same file for its weather report)
        systemctl --user enable --now iris-morning.timer
        iris-morning --dry-run       (prints today's brief)
+
+Notifications (see "Notifications" in docs/voice-loop.md; the timer is installed, not enabled):
+       systemctl --user enable --now iris-notify.timer
+       iris-notify status           (what is on and where a notice goes now)
+       iris-notify dry-run          (prints what a pass would speak or post, writes nothing)
+       Matrix-only first: put IRIS_NOTIFY_SPEAK=0 in ~/.config/iris/env, remove it to start speaking
+       Alerts (optional, needs a gateway restart, so your call): copy hermes/plugins/alerts-log to
+       ~/.hermes/plugins/alerts-log, then hermes plugins enable alerts-log
 
 Upgrading later: run this script again with --restart. It restarts the three services
 once; never restart iris-listen twice in a row.
