@@ -1118,6 +1118,38 @@ pub fn skip_decode(has_vad: bool, heard_speech: bool) -> bool {
     has_vad && !heard_speech
 }
 
+/// Seconds of digital silence the retry puts on each side of a capture whose first decode came
+/// back empty.
+pub const RETRY_PAD_S: f64 = 0.5;
+
+/// `audio` with `pad_s` seconds of digital silence before and after it (none for a negative or
+/// zero `pad_s`).
+pub fn padded(audio: &[f32], pad_s: f64) -> Vec<f32> {
+    let pad = (pad_s.max(0.0) * f64::from(SR)).round() as usize;
+    let mut out = vec![0.0; pad];
+    out.extend_from_slice(audio);
+    out.resize(out.len() + pad, 0.0);
+    out
+}
+
+/// The final decode of a capture: `decode(audio)`, and when that is empty (blank after trimming)
+/// and the VAD confirmed speech in the capture, one more decode of the audio with
+/// [`RETRY_PAD_S`] of silence on each side. Returns the text and whether the retry ran. A model
+/// that reads a short, tight capture as nothing often reads the same words once they are padded.
+/// With `speech_confirmed` false (no VAD model, so the level cannot say whether it was speech)
+/// there is no retry.
+pub fn decode_retrying<F: Fn(&[f32]) -> String>(
+    decode: F,
+    audio: &[f32],
+    speech_confirmed: bool,
+) -> (String, bool) {
+    let text = decode(audio);
+    if !text.trim().is_empty() || !speech_confirmed {
+        return (text, false);
+    }
+    (decode(&padded(audio, RETRY_PAD_S)), true)
+}
+
 /// Tracks whether the speaker has started and for how long they have been quiet since.
 /// Fed one flag per chunk, from the VAD or from the energy threshold.
 #[derive(Default)]
@@ -1844,9 +1876,10 @@ mod endpoint_tests {
 #[cfg(test)]
 mod session_meta_tests {
     use super::{
-        bare_wake_counts, heard_at_ms, session_origin, skip_decode, spool_body, Origin, SpoolExtra,
-        WakeInfo, WakeStrength,
+        bare_wake_counts, decode_retrying, heard_at_ms, padded, session_origin, skip_decode,
+        spool_body, Origin, SpoolExtra, WakeInfo, WakeStrength, RETRY_PAD_S, SR,
     };
+    use std::cell::RefCell;
 
     #[test]
     fn speech_ends_one_silence_before_a_silent_close_and_at_a_cut_one() {
@@ -2027,6 +2060,75 @@ mod session_meta_tests {
         assert!(!skip_decode(true, true));
         assert!(!skip_decode(false, false));
         assert!(!skip_decode(false, true));
+    }
+
+    /// A decoder that answers from `replies` in order and keeps the audio lengths it was given.
+    struct Fake {
+        replies: RefCell<Vec<&'static str>>,
+        lens: RefCell<Vec<usize>>,
+    }
+
+    impl Fake {
+        fn new(replies: &[&'static str]) -> Fake {
+            let mut r = replies.to_vec();
+            r.reverse();
+            Fake {
+                replies: RefCell::new(r),
+                lens: RefCell::new(Vec::new()),
+            }
+        }
+
+        fn decode(&self, audio: &[f32]) -> String {
+            self.lens.borrow_mut().push(audio.len());
+            self.replies.borrow_mut().pop().unwrap_or("").to_string()
+        }
+    }
+
+    #[test]
+    fn padding_puts_silence_on_both_ends_and_keeps_the_audio() {
+        let audio = [0.5_f32, -0.5, 0.25];
+        let out = padded(&audio, 0.5);
+        let pad = SR as usize / 2;
+        assert_eq!(out.len(), audio.len() + 2 * pad);
+        assert!(out[..pad].iter().all(|x| *x == 0.0));
+        assert_eq!(&out[pad..pad + 3], &audio);
+        assert!(out[pad + 3..].iter().all(|x| *x == 0.0));
+        assert_eq!(padded(&audio, 0.0), audio);
+        assert_eq!(padded(&audio, -1.0), audio, "a negative pad is none");
+    }
+
+    #[test]
+    fn a_text_is_never_decoded_twice() {
+        let fake = Fake::new(&["turn on the lamp"]);
+        let (text, retried) = decode_retrying(|a| fake.decode(a), &[0.1; 1600], true);
+        assert_eq!((text.as_str(), retried), ("turn on the lamp", false));
+        assert_eq!(fake.lens.borrow().len(), 1);
+    }
+
+    #[test]
+    fn an_empty_decode_of_a_capture_with_speech_is_retried_once_padded() {
+        let fake = Fake::new(&["", "pause the music"]);
+        let audio = [0.1_f32; 1600];
+        let (text, retried) = decode_retrying(|a| fake.decode(a), &audio, true);
+        assert_eq!((text.as_str(), retried), ("pause the music", true));
+        let pad = (RETRY_PAD_S * f64::from(SR)).round() as usize;
+        assert_eq!(*fake.lens.borrow(), vec![1600, 1600 + 2 * pad]);
+    }
+
+    #[test]
+    fn a_blank_decode_counts_as_empty_and_the_retry_is_the_last_word() {
+        let fake = Fake::new(&["  ", ""]);
+        let (text, retried) = decode_retrying(|a| fake.decode(a), &[0.1; 1600], true);
+        assert_eq!((text.as_str(), retried), ("", true));
+        assert_eq!(fake.lens.borrow().len(), 2, "one retry and no more");
+    }
+
+    #[test]
+    fn without_a_vad_confirmed_speech_an_empty_decode_is_left_alone() {
+        let fake = Fake::new(&["", "never read"]);
+        let (text, retried) = decode_retrying(|a| fake.decode(a), &[0.1; 1600], false);
+        assert_eq!((text.as_str(), retried), ("", false));
+        assert_eq!(fake.lens.borrow().len(), 1);
     }
 }
 
