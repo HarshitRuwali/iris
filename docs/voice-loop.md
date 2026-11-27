@@ -288,9 +288,8 @@ twice on different days: one session to tune or train on, the other as the held-
 | Piece | Path | Job |
 |---|---|---|
 | `iris-listen` | `services/iris-listen` | Rust listener. Reads the mic stream, transcribes every utterance with Parakeet (sherpa-onnx), recognises the wake phrase ("Iris", or "Friday" at the start of an utterance) and short media commands that need none, writes finished sessions to the spool directory, plays acknowledgement clips, detects barge-in on her name or a stop word, closes a capture early on a complete small command ([Early close](#early-close)). |
-| `iris-voice-relay` | `services/iris-voice-relay/iris_voice_relay.py` | Python relay (stdlib only). Takes sessions from the spool, answers plain commands locally, starts Hermes runs for requests, speaks replies sentence by sentence while Hermes is still writing them (through `iris-tts`, see steps 5 and 7 of [Data flow](#data-flow)), posts handled sessions to the Matrix room, handles yes/no questions, drops sessions that carry no wake phrase and are neither a media command nor an answer. Also plays a clip for the kind of tool a run starts first (step 7 of [Data flow](#data-flow)), keeps the fast model loaded with a keepalive ([The fast tier](#the-fast-tier)), speaks announcements that other programs write into the spool, posts a line to the room (never spoken) when the listener reports a silent microphone ([The spool directory](#the-spool-directory)) and puts a note on running background jobs into a new request ([Background jobs](#background-jobs)), can keep one warm Hermes session for the desk ([The warm desk session](#the-warm-desk-session), off by default) can search the open-memory service for each request ([Memory](#memory), off by default) and runs the phone and watch endpoint on `127.0.0.1:8651` ([Phone and watch](#phone-and-watch)). |
+| `iris-voice-relay` | `services/iris-voice-relay/iris_voice_relay.py` | Python relay (stdlib only). Takes sessions from the spool, answers plain commands locally, starts Hermes runs for requests, speaks replies sentence by sentence while Hermes is still writing them (through `iris-tts`, see steps 5 and 7 of [Data flow](#data-flow)), posts handled sessions to the Matrix room, handles yes/no questions, drops sessions that carry no wake phrase and are neither a media command nor an answer. Also plays a clip for the kind of tool a run starts first (step 7 of [Data flow](#data-flow)), keeps the fast model loaded with a keepalive ([The fast tier](#the-fast-tier)), speaks announcements that other programs write into the spool, posts a line to the room (never spoken) when the listener reports a silent microphone ([The spool directory](#the-spool-directory)) and puts a note on running background jobs into a new request ([Background jobs](#background-jobs)), can keep one warm Hermes session for the desk ([The warm desk session](#the-warm-desk-session), off by default) and can search the open-memory service for each request ([Memory](#memory), off by default). |
 | `iris_intents` | `services/iris-voice-relay/iris_intents.py` | The relay's local fast path: a pure phrase matcher (stdlib only). Installed beside the relay as `~/.local/bin/iris_intents.py`. |
-| `iris_phone` | `services/iris-voice-relay/iris_phone.py` | The relay's phone endpoint and the `iris-phone` token command (see [Phone and watch](#phone-and-watch)). Installed beside the relay as `~/.local/bin/iris_phone.py`, with `~/.local/bin/iris-phone` a symlink to it; stdlib only. |
 | `iris_weather` | `services/iris-voice-relay/iris_weather.py` | The weather at his place from Open-Meteo, for the fast tier's report and the morning brief. Installed beside the relay as `iris_weather.py`. |
 | morning brief | `services/iris-voice-relay/iris_morning.py`, `deploy/voice/iris-morning.service`, `deploy/voice/iris-morning.timer` | `iris-morning`: the weekday 09:00 greeting with the date, the weather and, once a calendar is connected, the day's schedule, written as an announcement the relay speaks and posts (see [Morning brief](#morning-brief)). |
 | latency report | `services/iris-voice-relay/iris_latency.py` | `iris-latency`: reads the relay's `latency:` journal lines and prints the count and P50 and P95 per path (see [Reading the latency lines](#reading-the-latency-lines)). Installed as `~/.local/bin/iris-latency`; stdlib only. |
@@ -346,7 +345,8 @@ EMEET mic -> pw-record -> iris-listen -> voice-spool/<ms>.wav + <ms>.json
      acknowledgement and nothing more (only a bare name wake can make a `bare` session, see
      [The spool directory](#the-spool-directory)). "Friday" is never matched by spelling. A bare wake phrase plays a
      short acknowledgement clip and waits for the command. "Friday" is matched on the
-     transcript only: the keyword spotter has no Friday entry. Each wake is a name wake
+     transcript only: the keyword spotter has no Friday entry. The mic stays open while the clip plays,
+     so a command he starts over it or right after it is kept ([The acknowledgement](#the-acknowledgement-and-speech-over-it)). Each wake is a name wake
      or a weak one, and `KWS_MODE` decides whether the spotter has a say in a weak one
      (see [Wake detection](#wake-detection)).
    - **Follow-up.** No wake phrase, but the speech began inside the window a wake phrase
@@ -500,6 +500,31 @@ EMEET mic -> pw-record -> iris-listen -> voice-spool/<ms>.wav + <ms>.json
    transcript text.
    `iris-latency` reads them back as a P50 and P95 table per path
    ([Reading the latency lines](#reading-the-latency-lines)).
+
+### The acknowledgement and speech over it
+
+The listener only learns that a bare "Iris" was said after its capture has closed
+(`END_SILENCE_S` of quiet, then the decode), so the acknowledgement clip starts about a second
+after the name, and a command said without waiting for it starts before or during the clip. The
+mic is therefore never deaf while the clip plays. The listener remembers when the clip started
+and how long it is, and a capture whose first sound came before the clip's end plus
+`ACK_TAIL_S` (0.4 s: the player's start-up and the room's echo) is treated as overlapping it:
+
+- the clip's own words at the start of its transcript are cut off ("Yeah? change the lamp to
+  music" is the command "change the lamp to music"). The words are the lines of
+  `services/iris-voice-relay/phrases/ack.txt`; the recogniser's usual misspellings count
+  ("yes" for "yeah", "hear" for "here"). A test keeps the list in step with that file;
+- what is left joins the bare-wake session as the command, as any follow-up does;
+- when nothing is left, the capture was the clip itself and is dropped
+  (`ignored (acknowledgement)`): it is not a command, it does not end the wake window and it
+  is not counted as a missed try. The same cut is made on the partial transcripts the early
+  close reads, so a command spoken over the clip can still close early.
+
+The alternative, stopping the clip and not listening when speech is heard, cannot tell his voice
+from the clip: the clip is speech, and the voice activity detector flags it too. Cutting it from
+the transcript works on what was heard, whatever the room's echo does to the level.
+A capture that began after the tail is never cut, so "Yeah, change the lamp" said after the
+clip keeps its "yeah". A bare wake followed by a real pause and then a command is unchanged.
 
 ### Early close
 
@@ -1035,162 +1060,6 @@ between 0.6 and 1, so a lower threshold would pass hits that have little to do w
 at real hits (what the service returns for the requests he actually makes, and which of them he
 would call relevant) and set `IRIS_MEMORY_MIN_SCORE` from that before setting `IRIS_MEMORY_URL`.
 
-## Phone and watch
-
-An iPhone and an Apple Watch app: tap, speak and tap again (or hold while speaking), and Iris
-answers in text and in her Kokoro voice. It is the same Iris as at the desk, reached over the
-tailnet instead of the microphone. The apps are Swift, in `apps/iris-phone/`, and build only on a
-Mac (how, and how to put them on the phone, is in its [README](../apps/iris-phone/README.md)).
-This section is the endpoint they call, a part of the relay
-(`services/iris-voice-relay/iris_phone.py`, installed beside it as `~/.local/bin/iris_phone.py`),
-and the `iris-phone` command that manages device tokens.
-
-### Request flow
-
-1. The app sends one recording (or typed text) to `https://skullsaints.tail23173d.ts.net/iris/v1/ask`
-   with its token. `tailscale serve` terminates TLS and passes the request to the relay's
-   own HTTP server on `127.0.0.1:8651`. The relay starts that server itself; there is no new
-   systemd unit.
-2. The relay checks the token against the hashes in `IRIS_PHONE_TOKENS`.
-3. A recording is transcribed by one warm `iris-listen --transcribe <parakeet-dir>` child that
-   the relay keeps (Parakeet with the same hotwords as the desk listener, no microphone, no
-   wake detection). It starts when the relay starts, if at least one device token exists, and
-   otherwise on the first recording. A text request skips this step.
-4. The brain is the desk's, in the same order: the local commands first (a timer set from the
-   phone rings at the desk, and music commands act on the desk speaker), then
-   [the fast tier](#the-fast-tier), then Hermes with phone instructions. A phone request is push
-   to talk, so there is no `[IGNORE]` rule: every request gets an answer. A critical action still
-   ends with "Yes or no?", and the next phone request within 120 s, if it is "yes" or "no", goes
-   back to the same Hermes session.
-5. Phone requests share the desk's conversation history, and each exchange is posted to the
-   voice notes room as `You (phone, <device>): ...` and `Iris: ...`. A Hermes run for the phone
-   never takes one of the desk's run slots.
-6. The reply goes back as JSON. Unless the app asked for none, it carries the spoken part (at most
-   three sentences) as a WAV in Iris's voice, synthesised by `iris-tts`.
-
-A Hermes approval request on a phone run is denied at once; the desk is never asked. The reply says
-the action was refused from the phone and has to be asked again at the desk. A Hermes run that lasts longer than 120 s is answered with "Still working on it;
-the answer will go to the voice notes room.", and the answer is posted there when the run ends.
-
-### Setup
-
-In this order:
-
-1. `deploy/voice/install.sh` (add `--serve-phone` to do step 4 as well). It installs
-   `iris_phone.py` beside the relay and the command `iris-phone` (a symlink to it).
-2. Make a token for each device: `iris-phone add NAME`. It prints the token once. Copy it into the
-   app; only its sha256 hash is stored, in `~/.config/iris/phone-tokens` (mode 0600), one line
-   per device. `iris-phone list` shows the names and `iris-phone revoke NAME` removes one. The
-   option `--tokens PATH` goes before the subcommand (`iris-phone --tokens PATH add NAME`) and
-   uses another file, which then also has to be the relay's `IRIS_PHONE_TOKENS`. A missing
-   `~/.config/iris` is created with mode 0700; an existing one keeps its mode.
-3. Restart the relay so it loads `iris_phone.py` and, now that a token exists, starts the
-   transcriber: `systemctl --user restart iris-voice-relay`. (`install.sh --restart` restarts it
-   too, but that happens before the first token exists.)
-4. Publish the endpoint on the tailnet:
-   `tailscale serve --bg --set-path /iris http://127.0.0.1:8651`. The root `/` of the serve
-   config is T3 Code (`http://100.71.146.71:3773`) and stays; this adds only the path `/iris`.
-   Hermes's API on `127.0.0.1:8642` stays on loopback.
-5. Check, with the token in a variable (not typed into the command line):
-
-```sh
-read -rs TOKEN
-curl -H "Authorization: Bearer $TOKEN" https://skullsaints.tail23173d.ts.net/iris/v1/ping
-```
-
-It answers `{"ok": true, "device": "<name>"}`. A `401` is a wrong or revoked token.
-
-The paths work with or without the leading `/iris`, so the same requests can be tried straight
-against `http://127.0.0.1:8651/v1/ping` on the box.
-
-### API
-
-Both calls need `Authorization: Bearer <token>`.
-
-`GET /v1/ping` returns `{"ok": true, "device": "<name>"}`.
-
-`POST /v1/ask` takes one of:
-
-- a WAV body, `Content-Type: audio/wav`: 16 kHz, mono, 16-bit, at most 60 s. A recording that
-  runs up to a second over (the recorder stops a moment late) is cut to its first 60 s; a longer
-  one is refused. The body may be up to 64 KiB more than 60 s of audio, which leaves room for the
-  4096-byte header that Apple's recorder writes. `?audio=0` leaves the reply audio out.
-- JSON `{"text": "...", "audio": true}`, for tests with curl; `audio` asks for the reply
-  audio.
-
-At most three `/v1/ask` requests are handled at once; a fourth is answered `503` at once, and
-a request body has to arrive within 60 s. The reply is JSON:
-
-| Field | Content |
-|---|---|
-| `transcript` | What was heard (the text itself for a JSON request). |
-| `reply` | Iris's full answer as text. |
-| `spoken` | The part read out: at most three sentences of `reply`. |
-| `path` | Who answered: `local`, `fast`, `hermes`, or `none`. |
-| `audio` | `spoken` in Iris's voice as a base64 WAV, or `null` (no reply audio was asked for or it could not be made). |
-| `ms` | How long the request took, in milliseconds. |
-
-Errors:
-
-| Code | Meaning |
-|---|---|
-| 400 | A JSON body that is not valid: not JSON, not an object, `text` missing, empty or over 2000 characters, or `audio` not true or false. |
-| 401 | The token is missing, wrong or revoked. |
-| 404 | Unknown path or method. |
-| 408 | The request body did not arrive in full: the connection stalled for 30 s, or the upload took over 60 s. |
-| 411 | The request has no `Content-Length`, or one that is not a plain number. |
-| 413 | The body is over the limit: 60 s of audio plus 64 KiB (1,985,536 bytes). It applies to JSON too. The answer is sent without waiting for the upload, and the relay then reads and drops up to 4 MiB of it so the app can read the answer. |
-| 415 | The `Content-Type` is not `audio/wav`, `audio/x-wav`, `audio/wave`, `application/octet-stream` or `application/json`; or the audio is not a 16 kHz, mono, 16-bit WAV, is empty or has no whole samples, or is more than a second over 60 s. |
-| 500 | The relay failed while answering. |
-| 503 | `{"error": "busy"}`: three requests are already being handled. Or speech to text is unavailable: the transcriber could not be started or failed during the request (it is started again by the next request). |
-
-A JSON test, a plain command with no reply audio:
-
-```sh
-curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"text": "what time is it", "audio": false}' \
-  https://skullsaints.tail23173d.ts.net/iris/v1/ask
-```
-
-### Revoking a device
-
-`iris-phone revoke NAME` removes the device's line from the tokens file. The relay picks the
-change up without a restart, so the token stops working at once. A lost phone is revoked by name; the
-token is not recoverable from the file, which holds only hashes.
-
-### The watch
-
-The Apple Watch has no Tailscale. The watch app records AAC (15 s at most, so the payload stays
-under about 64 KB, which fits a WatchConnectivity payload) and hands it to the iPhone app, which
-converts it to 16 kHz WAV and posts it as above. The watch therefore works only while its
-iPhone is in reach. Both apps use free personal-team signing.
-
-### What it costs
-
-The second Parakeet that `iris-listen --transcribe` holds takes roughly 1 GB of memory, on a box
-with 16 GB shared with the voice loop. It is loaded as long as the relay runs (once a device
-token exists). `IRIS_PHONE_PORT=0` turns the endpoint off, and no transcriber is started. The
-transcriber runs at nice 10, below `iris-listen` and `iris-tts` (nice 5), so the desk loop gets the
-CPU first.
-
-### Privacy
-
-Recordings are never written to disk: the relay passes the audio to the transcriber in memory and
-drops it. Audio leaves the phone only over the tailnet, to this box. The transcript goes to the
-fast tier and to Hermes as a desk request does (see [What is kept, and where](#what-is-kept-and-where)),
-and the exchange is posted to the voice notes room as text only (no recording is posted there).
-
-### Limits
-
-- A critical action cannot be done from the phone: its approval request is denied and the desk
-  is not asked. Ask it again at the desk.
-- Free personal-team signing issues 7-day provisioning profiles: both apps must be re-signed and
-  reinstalled from the Mac every 7 days.
-- No push notifications (they need a paid account), so a late answer arrives in the voice notes
-  room, not on the phone.
-- A timer set from the phone rings at the desk, not on the phone.
-- The endpoint works only while the box and the phone are on the tailnet.
-
 ## Morning brief
 
 On weekdays at 09:00 (`iris-morning.timer`, `OnCalendar=Mon..Fri *-*-* 09:00:00`, not
@@ -1433,7 +1302,7 @@ settings are environment variables; the production values are in
 | `SPOOL_DIR` | unset | The spool directory. Without it no sessions are written. |
 | `ACK_WAV` | unset | A clip, or a directory of clips, played after a bare wake phrase. Needs `ACK_SINK`. |
 | `ACK_SINK` | unset | PipeWire sink for the acknowledgement clip. |
-| `ACK_DEAF_S` | `0.4` | Seconds the mic ignores sound after the clip ends, so the clip is not taken as a command. |
+| `ACK_TAIL_S` | `0.4` | Seconds after the clip ends in which sound still counts as overlapping it (the player's start-up, the room's echo). The mic is never deaf while the clip plays, see [The acknowledgement](#the-acknowledgement-and-speech-over-it). Replaces `ACK_DEAF_S`. |
 | `ARM_S` | `15.0` | Answer window, in seconds, after `.arm` is touched, in which speech needs no wake word. A short media command in it is still spooled alone as `heard`. If his own wake or follow window is already open, `.arm` only lengthens it (to this many seconds from the touch, if later) and it stays a follow window, so his speech keeps the origin `follow`. |
 | `DISPATCH_S` | `1.0` (the unit sets `0.6`) | Seconds after the end of a session's last utterance at which it is written to the spool (an early close skips it), never while he is still talking. With `END_SILENCE_S` this is the silence a request costs before anything happens, so the unit keeps it short. Until then, speech without a wake phrase joins a wake or follow session even after its window has ended (see `SESSION_MAX_S`). |
 | `FOLLOW_S` | `8.0` | Seconds after a wake phrase (bare or with a command), or after a reply the relay has finished speaking (its `.follow`), in which speech needs no wake word; speech there after a dispatch starts a new session. Only a wake phrase, `.follow` or `.arm` opens or extends the window; a follow-up does not, so background speech cannot keep it open. `.follow` never touches an open answer window. Nothing is a follow-up before the first wake, follow or arm. |
@@ -1487,7 +1356,7 @@ lines up with the `SHADOW` and `WAKE` lines:
 | `FOLLOW` | The relay touched `.follow` (a reply was spoken to the end). `FOLLOW (reply spoken, window ends t=...)`: his follow window is open until then. `FOLLOW (answer window kept)`: an answer window was open and stays. |
 | `EARLY` | `EARLY intent=<name> after_s=<capture seconds>`: a finished command was followed by `EARLY_CONFIRM_S` of silence and the capture was closed at once. No transcript. `EARLY unconfirmed (...)`: the final transcript was not a finished command after all, so the session waits for `DISPATCH_S`. See [Early close](#early-close). |
 | `BARGE-IN` | Her name (Iris), a "Friday" wake at the start of the utterance or a stop word heard while Iris was speaking. |
-| `ignored` | Speech without a wake phrase that is neither a follow-up nor a media command, dropped (`WAKE_DEBUG` adds the text); or, with `VAD_MODEL`, `ignored (no speech)`: a capture the VAD never heard speech in, dropped without a Parakeet decode. |
+| `ignored` | Speech without a wake phrase that is neither a follow-up nor a media command, dropped (`WAKE_DEBUG` adds the text); or, with `VAD_MODEL`, `ignored (no speech)`: a capture the VAD never heard speech in, dropped without a Parakeet decode; or `ignored (acknowledgement)`: a capture that overlapped the acknowledgement clip and held nothing but the clip's own words (see [The acknowledgement](#the-acknowledgement-and-speech-over-it)). An empty transcript in an open window is `ignored (no wake phrase)` too, since only words make a follow-up. |
 | `HEARD` | A lone media command with no wake phrase, spooled at once as its own session (`audio_s`, `text=...`, ` origin=heard`). |
 | `SPEECH` | An utterance and its text when `WAKE_TEXT` is unset (a `LISTEN_ALL` loud capture). |
 | `sound` | The per-second level line (`LEVELS`). |
@@ -1536,11 +1405,6 @@ lines up with the `SHADOW` and `WAKE` lines:
 | `FAST_KEEPALIVE_S` | `240` | Seconds without a request to the fast tier's model after which the relay sends it one minimal request to keep it loaded (see [The fast tier](#the-fast-tier)). `0` turns the keepalive off. |
 | `IRIS_WEATHER_LATLON` | unset | "latitude,longitude" of his place for the fast tier's weather report (Open-Meteo, no key). Unset, a weather question goes to Hermes. |
 | `IRIS_PLACE` | `his place` | The name of that place in the report. |
-| `IRIS_PHONE_PORT` | `8651` | Port of the phone endpoint (see [Phone and watch](#phone-and-watch)), which the relay starts itself. `0` turns it off. |
-| `IRIS_PHONE_BIND` | `127.0.0.1` | Address the endpoint binds. Keep it on loopback and publish it with `tailscale serve`. |
-| `IRIS_PHONE_TOKENS` | `~/.config/iris/phone-tokens` | The file of device token hashes (`<sha256> <name>` per line, mode 0600), managed with `iris-phone`. A revoke takes effect without a restart. |
-| `IRIS_LISTEN_BIN` | `~/.local/bin/iris-listen` | The `iris-listen` binary the relay runs as `iris-listen --transcribe <dir>` for the phone's speech to text. |
-| `IRIS_PHONE_PARAKEET` | `~/Developer/feasibility/models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8` | The Parakeet directory that transcriber loads: about 1 GB of memory on top of the desk listener's. It reads `HOTWORDS_FILE` and `BPE_VOCAB` too, which default to the same files in `~/.local/share/iris/` as the desk listener's. |
 
 The relay's unit reads `~/.config/iris/env` (`EnvironmentFile=`); the place for the weather
 lives there, and the template is `deploy/voice/iris.env.example`.
@@ -1720,8 +1584,8 @@ The relay talks to Hermes, so Hermes needs:
 On the box, from a checkout of this repo (needs a Rust toolchain on the box):
 
 1. `deploy/voice/install.sh` (`--dry-run` first to see the commands). It builds
-   `iris-listen` and `iris-tts`, installs them, the relay, `iris_weather.py`, `iris-morning`, `iris-latency` and
-   `iris_phone.py` (with `iris-phone`, a symlink to it) to `~/.local/bin/`, the keywords, hotwords and BPE vocabulary files to `~/.local/share/iris/`,
+   `iris-listen` and `iris-tts`, installs them, the relay, `iris_weather.py`, `iris-morning` and `iris-latency`
+   to `~/.local/bin/`, the keywords, hotwords and BPE vocabulary files to `~/.local/share/iris/`,
    the units (including `iris-tts.service`, `iris-morning.service` and its timer) to
    `~/.config/systemd/user/`, the Hermes skills `iris-background` (`bg_task.py`, `SKILL.md`,
    `NOTICE`) and `t3-code` (`SKILL.md`, see `docs/hermes-t3code.md`) to
@@ -1731,9 +1595,7 @@ On the box, from a checkout of this repo (needs a Rust toolchain on the box):
    truncated a freshly copied file) and `systemctl --user daemon-reload`. The
    data directory, `voice-samples/` and `wake-misses/` are created private (mode 0700), because they hold
    recordings. It never enables a unit, and starts or restarts nothing unless you pass
-   `--restart`. With `--serve-phone` it also runs
-   `tailscale serve --bg --set-path /iris http://127.0.0.1:8651` (see
-   [Phone and watch](#phone-and-watch)); without it the closing text names the command.
+   `--restart`.
 2. The speech models: `~/Developer/feasibility/models` holds Parakeet
    (`sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8`) and Kokoro (`kokoro-multi-lang-v1_0`),
    which came from the A4-S2 feasibility download, and the keyword spotter
@@ -1909,10 +1771,6 @@ Under `~/.local/share/iris/`:
 | `wake-sessions/` | guided recording sessions from `record-wake-session.py`: `session.wav`, `clips/`, `labels.csv` | Wake-word training and a held-out test on his voice. Mode 0700; never copied into a repo or the vault. |
 | `voice-notes-room` | the room id | Read by the relay. |
 
-Under `~/.config/iris/`, `phone-tokens` holds one line per phone or watch device, `<sha256> <name>`
-(mode 0600): the sha256 of the device's token, never the token. It is written by `iris-phone`, read
-by the relay and kept so a device can be listed and revoked (see [Phone and watch](#phone-and-watch)).
-
 Privacy: speech is transcribed on the box. On the box, audio is kept in five places
 only:
 
@@ -1930,9 +1788,6 @@ only:
 - `wake-misses/`, for studying missed wakes: up to three empty captures held in memory
   (never on disk) are written there only when a wake follows within `MISS_WINDOW_S`; at most
   `MISS_KEEP` files stay. The directory is `MISS_DIR`, off when it is unset.
-
-Audio from the phone endpoint is not one of those places: a recording sent to `/v1/ask` is
-transcribed in memory and never written to disk (see [Phone and watch](#phone-and-watch)).
 
 Everything else (speech without a wake phrase that is neither a follow-up nor a media
 command) is transcribed in memory and dropped, except for the `EMPTY_DIR` debug switch,
@@ -2032,6 +1887,10 @@ pause with the `EARLY_CONFIRM_S` silence), and the `SESSION` line splits it as
   short "yes" or "no" from the TV in the 20 s after one of her own questions can answer
   it (a Hermes approval needs "Iris, yes" and cannot be answered that way). Speaker
   identification, to accept only Harshit's voice, is not built.
+- The acknowledgement is cut from a transcript by its words. A clip the recogniser reads as
+  something that is not on the list (a word more than one edit from the clip's), or a command
+  said while the clip plays so that the two blur together, comes through as the command, or as
+  a wrong one.
 - A barge-in needs her name or a stop word in the partial transcript, so a TV that says
   "stop" or "wait" over her reply, or Parakeet hearing one of those words in noise, still
   stops her; talking over her without them does not.
@@ -2039,8 +1898,6 @@ pause with the `EARLY_CONFIRM_S` silence), and the `SESSION` line splits it as
   come from 29 automatically labelled calls of one speaker on another CPU; the spotter's
   variants were chosen from those same clips. Nothing here is validated on the box until a
   guided recording session has been run.
-- A critical action asked for from the phone is refused, and the desk is not asked: it has to be
-  asked again at the desk (see [Phone and watch](#phone-and-watch)).
 - `voice-notes/` and `voice-samples/` grow without limit.
 - Timers and reminders are kept in the relay's memory only: a relay restart drops them
   without a word.
