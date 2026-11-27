@@ -1169,7 +1169,7 @@ Why: the running gateway (`hermes gateway run`) holds one Matrix end-to-end encr
 separate process that builds its own Matrix adapter on the same store and device. It advances
 olm ratchets the gateway also holds in memory, and parallel sends race each other, so the phone
 shows "Waiting for this message" and the text never decrypts. Hermes documents the same in
-`_send_matrix_via_adapter` (`tools/send_message_senders.py`): one-shot sends are meant for cron
+`_send_matrix_via_adapter` (`hermes-agent/tools/send_message_senders.py`): one-shot sends are meant for cron
 only.
 
 How: the `matrix-outbox` Hermes plugin (`hermes/plugins/matrix-outbox/`) runs in the gateway

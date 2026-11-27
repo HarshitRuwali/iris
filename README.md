@@ -32,6 +32,7 @@ deploy/      how the programs are installed and run (see deploy/README.md)
   voice/             voice loop units and install scripts; soloist/ is the music speaker
   hermes/            Hermes-side setup on the box (the T3 Code MCP sign-in)
   fleet/             Matrix failover script and the nightly Hermes update
+tools/       offline developer tools; asr-bench compares speech recognisers on saved clips
 tests/       checks over the repo (see tests/README.md)
   hosts/             hand-run checks against real hosts (Part A)
 ```

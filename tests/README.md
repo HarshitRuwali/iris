@@ -67,6 +67,16 @@ refused approval fails, revokes the token and stops the login, that nothing
 secret is printed, and that `--dry-run` calls nothing. Prints `FAIL <check>`
 per problem and `hermes-t3-login ok` when there is none.
 
+## tools/asr-bench/test_bench.py
+
+The ASR bench in `tools/asr-bench/` is tested next to it, in CI's `python` job:
+
+    python3 -I tools/asr-bench/test_bench.py
+
+It samples, decodes (with a fake recogniser speaking the `--transcribe` protocol), builds
+silver labels and scores hand-written transcripts over generated silent WAVs; the wake checks
+build the listener's own wake rule with `rustc`. No recordings are used.
+
 ## hosts/
 
 Hand-run checks against real hosts, not part of CI. See `tests/hosts/README.md`.
