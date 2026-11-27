@@ -283,6 +283,39 @@ It needs `iris-tts --serve` running (for the spoken instructions). A session goe
 `clips/*.wav` and `labels.csv` (`id,file,label,phrase,condition,start_s,end_s`). Run it
 twice on different days: one session to tune or train on, the other as the held-out test.
 
+### Recording a reading take
+
+`deploy/voice/record-reading.py` records one continuous take of a reading script: Iris says
+the take is starting and beeps, he reads the script aloud at his own pace, and the take ends
+when `<take dir>/stop` is created (or on SIGTERM, or after `--max-min`). For the length of the
+take it stops `iris-listen` (every "Iris" in the script would wake her) and `iris-corpus` (a
+held-out take must never reach the training corpus), and starts both again at the end. Run it
+as a transient unit so it outlives the shell:
+
+```
+systemd-run --user --unit iris-read-take -p KillMode=mixed -p UMask=0077 \
+  python3 -I deploy/voice/record-reading.py --script <script.jsonl>
+touch <take dir>/stop                                # ends the take
+```
+
+A script is the voice-eval JSONL (`text`, `kind`, `expect`, optional `cmd` and `lang`); the
+take goes to `<script dir>/takes/<UTC stamp>-<condition>/` as `take.wav` and `meta.json`.
+`eval/read-v1/` holds the held-out test script, never trained on; `train/read-t<N>/` hold
+the training scripts. Score a take with the voice-eval harness (its `replay.sh`, then `score.py`; on the feature/voice-eval branch until it merges).
+
+`tools/reading/cut_lines.py <take dir> <script.jsonl>` cuts a take into training clips with
+exact labels: it splits the take at its pauses, transcribes each piece with
+`iris-listen --transcribe`, aligns the transcripts with the script in reading order, and
+keeps a clip only when it covers whole script lines, so the label is the script text and
+never the recogniser's guess. It writes `clips/*.wav` and `manifest.jsonl` into the take
+folder. `tools/asr-finetune/prep.py` stages those clips (and the read-v1 and asr-bench
+evaluation sets) for fine-tuning on the GPU host with `tools/asr-finetune/ft.py`, which
+`tools/asr-finetune/run-gpu.sh` drives: it stops `llama-server` for the GPU, trains a few
+settings of the top encoder layers, scores each against the held-out training script (`dev`)
+and the asr-bench clips, picks one, scores it once on read-v1, exports it to sherpa-onnx int8
+and always starts `llama-server` again. The tokenizer is unchanged, so `tokens.txt`, the BPE
+vocabulary and the "Iris" hotword stay valid; check `tokens.txt` matches before installing.
+
 ## Pieces
 
 | Piece | Path | Job |
@@ -1169,7 +1202,7 @@ Why: the running gateway (`hermes gateway run`) holds one Matrix end-to-end encr
 separate process that builds its own Matrix adapter on the same store and device. It advances
 olm ratchets the gateway also holds in memory, and parallel sends race each other, so the phone
 shows "Waiting for this message" and the text never decrypts. Hermes documents the same in
-`_send_matrix_via_adapter` (`tools/send_message_senders.py`): one-shot sends are meant for cron
+`_send_matrix_via_adapter` (in Hermes's own `<hermes>/tools/send_message_senders.py`): one-shot sends are meant for cron
 only.
 
 How: the `matrix-outbox` Hermes plugin (`hermes/plugins/matrix-outbox/`) runs in the gateway
@@ -1743,9 +1776,10 @@ Under `~/.local/share/iris/`:
 | `ack/`, `working/`, `progress/` | the generated clips | Regenerate with `make-clips.sh`; the texts are in `services/iris-voice-relay/phrases/`. |
 | `wake-misses/` | `<ms>-miss.wav`: the empty captures (they transcribed to nothing) that came up to `MISS_WINDOW_S` before a wake, written only when a wake follows (`MISS_DIR`, [Missed wakes](#missed-wakes-and-the-busy-count)). At most `MISS_KEEP` files, the oldest pruned. No transcript, no index. | To study what the recognizer made of a wake that was missed, and to train on it. |
 | `wake-sessions/` | guided recording sessions from `record-wake-session.py`: `session.wav`, `clips/`, `labels.csv` | Wake-word training and a held-out test on his voice. Mode 0700; never copied into a repo or the vault. |
+| `eval/`, `train/` | reading scripts and their takes from `record-reading.py` (`eval/read-v1/` is the held-out test), with `clips/` and `manifest.jsonl` from `cut_lines.py` | Measuring and fine-tuning the speech model on his voice. Mode 0700; never copied into a repo or the vault. |
 | `voice-notes-room` | the room id | Read by the relay. |
 
-Privacy: speech is transcribed on the box. On the box, audio is kept in five places
+Privacy: speech is transcribed on the box. On the box, audio is kept in six places
 only:
 
 - `voice-spool/`, briefly: a session waits there for the relay. A lone `heard` command and
@@ -1759,6 +1793,8 @@ only:
   saved there.
 - `wake-sessions/`, for training: the guided sessions he records on purpose with
   `record-wake-session.py`.
+- `eval/` and `train/`, for measuring and training the speech model: the reading takes he
+  records on purpose with `record-reading.py`.
 - `wake-misses/`, for studying missed wakes: up to three empty captures held in memory
   (never on disk) are written there only when a wake follows within `MISS_WINDOW_S`; at most
   `MISS_KEEP` files stay. The directory is `MISS_DIR`, off when it is unset.

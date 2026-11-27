@@ -49,7 +49,7 @@ choice, and only if the path can be read from the UI.
    `401 invalid_mcp_credential`.
 2. Harshit mints a pairing code (`t3 auth pairing create`) and, in a browser on
    the tailnet, approves a client registration at **read-only** first.
-3. With that session: MCP `initialize`, `tools/list`, `t3_project_list` over
+3. With that session: MCP `initialize`, the `"tools/list"` method, `t3_project_list` over
    POST with the bearer. Expect 200 and the project list.
 4. Re-approve at an operate level; `t3_thread_launch` with a worktree
    strategy on a scratch repo, `projectId` given. Expect the thread in the T3

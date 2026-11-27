@@ -115,7 +115,7 @@ the box:
   `hermes/plugins/sudo-approval-gate` returns `{"action": "approve"}` from a
   `pre_tool_call` hook when a `terminal`, `execute_code` or `process_manage`
   call uses `sudo`, `pkexec`, `doas` or `su`. Hermes routes that to
-  `request_tool_approval` (`tools/approval.py`), the same human gate as
+  `request_tool_approval` (Hermes's `<hermes>/tools/approval.py`), the same human gate as
   dangerous commands: the smart guardian never decides it; only `--yolo` or
   `approvals.mode: off` skip it; with nobody to answer (cron, `-q`, A2A,
   unattended) it is refused. The plugin checks the deny globs first and
