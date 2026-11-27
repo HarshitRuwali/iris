@@ -1801,74 +1801,85 @@ def test_a_follow_up_reaches_hermes_with_the_follow_note():
     check("[IGNORE]" in m.FOLLOW_HERMES_NOTE, "the note does not name [IGNORE]")
 
 
+def vp_scorer(scores, asked):
+    """A voiceprint scorer for VoiceprintGate that answers `scores` in turn and records
+    each recording it was asked about in `asked`."""
+
+    def score(wav):
+        asked.append(wav)
+        return scores.pop(0)
+
+    return score
+
+
+def vp_req(origin, busy=0, weak=False):
+    """A session of `origin` with a real recording, for the voiceprint gate."""
+    wav, note = files()
+    return m.Utterance(
+        "play the song", origin, wav, note, time.time(), busy=busy, weak=weak
+    )
+
+
 def test_the_voiceprint_gate_drops_other_voices_only_in_a_busy_room():
     """In a busy room (a wake with busy >= IRIS_VOICEPRINT_BUSY) a wake or its follow-ups
     that do not score as his voice are dropped before anything runs; in a quiet room nothing
     is scored; no score lets the request through."""
     asked = []
-
-    def scorer(scores):
-        def score(wav):
-            asked.append(wav)
-            return scores.pop(0)
-
-        return score
-
-    wav, note = files()
-
-    def req(origin, busy=0):
-        return m.Utterance("play the song", origin, wav, note, time.time(), busy=busy)
-
-    gate = m.VoiceprintGate(scorer([-0.22, 0.05, 0.40, None, 0.12]))
-    check(gate.rejects(req("wake", busy=3)), "a TV wake in a busy room went through")
-    check(gate.rejects(req("follow")), "a TV follow-up after it went through")
-    check(not gate.rejects(req("follow")), "his own follow-up was dropped")
-    check(not gate.rejects(req("follow")), "no score must let it through")
-    check(not gate.rejects(req("follow")), "a score at the threshold is his")
+    gate = m.VoiceprintGate(vp_scorer([-0.22, 0.05, 0.40, None, 0.12], asked))
+    check(gate.rejects(vp_req("wake", busy=3)), "a TV wake in a busy room went through")
+    check(gate.rejects(vp_req("follow")), "a TV follow-up after it went through")
+    check(not gate.rejects(vp_req("follow")), "his own follow-up was dropped")
+    check(not gate.rejects(vp_req("follow")), "no score must let it through")
+    check(not gate.rejects(vp_req("follow")), "a score at the threshold is his")
     check(len(asked) == 5, f"scored {len(asked)}")
     # a quiet room: nothing scored, nothing dropped, follow-ups included
     asked.clear()
-    gate = m.VoiceprintGate(scorer([-0.5, -0.5]))
-    check(not gate.rejects(req("wake", busy=2)), "a quiet-room wake was dropped")
-    check(not gate.rejects(req("follow")), "a quiet-room follow-up was dropped")
-    check(not gate.rejects(req("heard")), "a heard session was judged")
+    gate = m.VoiceprintGate(vp_scorer([-0.5, -0.5], asked))
+    check(not gate.rejects(vp_req("wake", busy=2)), "a quiet-room wake was dropped")
+    check(not gate.rejects(vp_req("follow")), "a quiet-room follow-up was dropped")
+    check(not gate.rejects(vp_req("heard")), "a heard session was judged")
     check(asked == [], f"scored in a quiet room: {asked}")
-    # the room stays busy for IRIS_VOICEPRINT_HOLD_S after a busy wake or a drop, so the
-    # next TV wake with a small busy count is judged too; after the hold it is quiet again
-    now = [100.0]
-    asked.clear()
-    gate = m.VoiceprintGate(scorer([-0.3, -0.1, 0.5]), clock=lambda: now[0])
-    check(gate.rejects(req("wake", busy=5)), "a busy TV wake went through")
-    now[0] += 30
-    check(
-        gate.rejects(req("wake", busy=1)), "the next TV wake in the hold went through"
-    )
-    now[0] += 590  # the drop above renewed the hold: still busy
-    check(not gate.rejects(req("wake", busy=0)), "his own wake in the hold was dropped")
-    now[0] += 601
-    check(not gate.rejects(req("wake", busy=0)), "a wake after the hold was judged")
-    check(len(asked) == 3, f"scored {len(asked)} (none after the hold)")
-    # a weak wake (a sound-alike) is judged in a quiet room too, and a drop makes it busy
-    now = [5000.0]
-    asked.clear()
-    gate = m.VoiceprintGate(scorer([-0.03, -0.1, 0.3]), clock=lambda: now[0])
-    weak = req("wake", busy=1)._replace(weak=True)
-    check(gate.rejects(weak), "a quiet-room weak TV wake went through")
-    check(gate.rejects(req("follow")), "its follow-up was not judged")
-    check(not gate.rejects(weak), "his own weak wake was dropped")
-    now[0] += 700
-    check(
-        not gate.rejects(req("wake", busy=0)), "a name wake in a quiet room was judged"
-    )
-    check(len(asked) == 3, f"scored {len(asked)}")
     # the settings
     os.environ["IRIS_VOICEPRINT_BUSY"] = "2"
     os.environ["IRIS_VOICEPRINT_MIN"] = "0.5"
     try:
-        gate = m.VoiceprintGate(scorer([0.4]))
-        check(gate.rejects(req("wake", busy=2)), "IRIS_VOICEPRINT_BUSY/MIN not read")
+        gate = m.VoiceprintGate(vp_scorer([0.4], asked))
+        check(gate.rejects(vp_req("wake", busy=2)), "IRIS_VOICEPRINT_BUSY/MIN not read")
     finally:
         del os.environ["IRIS_VOICEPRINT_BUSY"], os.environ["IRIS_VOICEPRINT_MIN"]
+
+
+def test_a_busy_room_stays_busy_for_the_hold():
+    """The room stays busy for IRIS_VOICEPRINT_HOLD_S after a busy wake or a drop, so the
+    next TV wake with a small busy count is judged too; after the hold it is quiet again."""
+    now, asked = [100.0], []
+    gate = m.VoiceprintGate(vp_scorer([-0.3, -0.1, 0.5], asked), clock=lambda: now[0])
+    check(gate.rejects(vp_req("wake", busy=5)), "a busy TV wake went through")
+    now[0] += 30
+    check(
+        gate.rejects(vp_req("wake", busy=1)),
+        "the next TV wake in the hold went through",
+    )
+    now[0] += 590  # the drop above renewed the hold: still busy
+    check(not gate.rejects(vp_req("wake")), "his own wake in the hold was dropped")
+    now[0] += 601
+    check(not gate.rejects(vp_req("wake")), "a wake after the hold was judged")
+    check(len(asked) == 3, f"scored {len(asked)} (none after the hold)")
+
+
+def test_a_sound_alike_wake_is_judged_in_any_room():
+    """A weak wake (a sound-alike) is judged in a quiet room too, and dropping one makes the
+    room busy, so its follow-ups are judged; a name wake in a quiet room is not."""
+    now, asked = [5000.0], []
+    gate = m.VoiceprintGate(vp_scorer([-0.03, -0.1, 0.3], asked), clock=lambda: now[0])
+    check(
+        gate.rejects(vp_req("wake", busy=1, weak=True)), "a weak TV wake went through"
+    )
+    check(gate.rejects(vp_req("follow")), "its follow-up was not judged")
+    check(not gate.rejects(vp_req("wake", weak=True)), "his own weak wake was dropped")
+    now[0] += 700
+    check(not gate.rejects(vp_req("wake")), "a name wake in a quiet room was judged")
+    check(len(asked) == 3, f"scored {len(asked)}")
 
 
 def test_a_dropped_request_runs_nothing_and_says_nothing():
@@ -1970,6 +1981,8 @@ test_no_follow_window_after_a_cut_late_or_asking_reply_or_a_timer()
 test_follow_ups_in_a_row_stop_reopening_the_window()
 test_a_follow_up_reaches_hermes_with_the_follow_note()
 test_the_voiceprint_gate_drops_other_voices_only_in_a_busy_room()
+test_a_busy_room_stays_busy_for_the_hold()
+test_a_sound_alike_wake_is_judged_in_any_room()
 test_a_dropped_request_runs_nothing_and_says_nothing()
 test_the_voiceprint_scorer_answers_over_its_socket()
 test_latency_lines()
