@@ -280,8 +280,50 @@ deploy/voice/record-wake-session.py --condition tv-on  # a full session, labelle
 
 It needs `iris-tts --serve` running (for the spoken instructions). A session goes to
 `~/.local/share/iris/wake-sessions/<UTC stamp>/` (`--out` changes the parent): `session.wav`,
-`clips/*.wav` and `labels.csv` (`id,file,label,phrase,condition,start_s,end_s`). Run it
-twice on different days: one session to tune or train on, the other as the held-out test.
+`clips/*.wav` and `labels.csv` (`id,file,label,phrase,condition,start_s,end_s,take,note`; the
+last two stay empty in a guided session). Run it twice on different days: one session to tune
+or train on, the other as the held-out test.
+
+#### Free-running takes
+
+A beep before every clip is slow: the guided session gets about a hundred clips in six minutes.
+`--free` records a few long takes instead and cuts them into clips afterwards, for the wake word
+and for a speaker-verification model, which both need many more recordings of the owner's voice.
+
+```
+deploy/voice/record-wake-session.py --free --dry-run          # the takes and the total minutes
+deploy/voice/record-wake-session.py --free --quick            # 15 s takes, a test run
+deploy/voice/record-wake-session.py --free --condition tv-on  # a full free session, labelled
+```
+
+Each take is one block: Iris speaks the instruction, one beep starts the take, the mic records
+for the take's length and a double beep ends it. The takes are the list `FREE_BLOCKS` in the
+script (the plan itself is in `--free --dry-run`): "Iris" at the desk (the owner varies it:
+normal, louder, tired, quick, drawn out), "Hey Iris" at the desk, "Iris" while walking around
+the room, then normal talk without the name, which is the `negative` take. `--quick` makes
+every take 15 s and `--condition` labels every clip as in a guided session. The first 0.4 s
+after the starting beep is left out of the take, so the beep and the playback delay never
+count as speech.
+
+The clips are cut by an energy detector over 20 ms frames, not by known times. Its threshold is
+the noise floor plus 10 dB, never below -50 dBFS. The floor is the lower of two readings: the
+20th percentile of the take's own frame levels, and the median level of the 2 s of silence
+before the take's starting beep (the instruction ends with "Wait for the beep.", and the
+first 0.5 s of that silence is skipped for the instruction's echo). The percentile alone fails
+on steady talk, where pauses fill under a fifth of the frames and the floor lands on speech;
+the silence alone fails if the room was loud before the beep. A burst ends after 0.35 s
+below the threshold, bursts under 0.15 s are dropped, and each clip gets 0.25 s of padding on
+both sides. In the positive takes every burst is one clip, and a burst over 2.5 s is kept but
+gets `long` in the `note` column (probably two calls run together). The normal-talk take is cut
+at the pauses into chunks of about 2 to 4 s of speech, none over 5 s with the padding; a chunk
+that no pause lets reach 2 s is noted `short`.
+
+A free session writes the same folder as a guided one plus `takes/`: `session.wav`,
+`takes/<n>-<label>-<condition>-<phrase>.wav` (each whole take), `clips/*.wav` named as in a
+guided session, and `labels.csv`, where `take` is the number of the take a clip came from and
+`note` is `long`, `short` or empty. The cuts are not checked: someone has to listen to the
+clips, or run them through Whisper, before they train anything. A `long` clip may need
+splitting or dropping, and so may any clip with the wrong word in it.
 
 ## Pieces
 
