@@ -143,7 +143,7 @@ else
 fi
 # The recogniser: the model the unit loads, its download and sha256 in install.sh, the rollback
 # and the vocabulary generator the runbook names are the ones the unit, install.sh and the script have.
-asr_name="$(grep -o 'sherpa-onnx-nemo-parakeet-[A-Za-z0-9._-]*' "$unit" | tail -1)"
+asr_name="$(grep '^ExecStart=' "$unit" | grep -o 'sherpa-onnx-nemo-parakeet-[A-Za-z0-9._-]*' | tail -1)"
 asr_sha="$(sed -n 's/^asr_sha256="\([0-9a-f]\{64\}\)"$/\1/p' deploy/voice/install.sh)"
 if [ -z "$asr_name" ] || [ -z "$asr_sha" ]; then
   echo "found no recogniser model name in $unit or no asr_sha256 in deploy/voice/install.sh"; fail=1

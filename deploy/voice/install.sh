@@ -126,7 +126,7 @@ fi
 # unit names the model directory and BPE_VOCAB; the vocabulary is committed in the repository
 # (services/iris-listen/data, written by deploy/voice/make-unified-bpe-vocab.py). The sha256 is
 # the one GitHub lists for the tarball and is also written in docs/voice-loop.md (a test compares).
-asr_name="$(grep -o 'sherpa-onnx-nemo-parakeet-[A-Za-z0-9._-]*' "$unit" | tail -1)"
+asr_name="$(grep '^ExecStart=' "$unit" | grep -o 'sherpa-onnx-nemo-parakeet-[A-Za-z0-9._-]*' | tail -1)"
 asr_url="https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/$asr_name.tar.bz2"
 asr_sha256="99f63605b3a85a54c250c0869670a687b7d6598a47bf2421515e1f839a76e150"
 bpe_vocab="$(sed -n 's|^Environment=BPE_VOCAB=%h/.local/share/iris/||p' "$unit")"
