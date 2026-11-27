@@ -200,6 +200,10 @@ request that came right after an acknowledged bare wake phrase (the spool json's
 true, set by iris-listen) and a request a clip was played for (the "on it" clip or a
 tool-kind progress clip). When Hermes ignores one of those she says "Sorry, I didn't catch
 that." (NOT_CAUGHT) and posts his words and that line; it is still not remembered.
+Phone and watch. main() starts iris_phone.py (see its docstring; IRIS_PHONE_PORT, default
+8651, 0 turns it off): an HTTP endpoint for the push-to-talk app that runs one request
+through the local commands, the fast tier and Hermes in the request's own thread and
+returns the reply (and her voice as audio) over HTTP instead of speaking it at the desk.
 
 Environment variables (all optional):
   IRIS_DATA_DIR    state directory, default ~/.local/share/iris. Changing it also needs
@@ -316,6 +320,7 @@ import random
 import re
 import socket
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -2341,6 +2346,31 @@ def skip_slip(text):
     return False
 
 
+# A pause the recogniser bent, heard over the music: the p of "pause" is lost and the rest
+# becomes "or", "all", "for", "are", "what are" or "why'd" ("Or the songs.", "All this songs
+# for me.", "What are the songs for me?"). The whole utterance must have that shape, after at
+# most three leading filler words ("Yeah it is" is "Iris" bent), and only while Soloist plays
+# (pause_slip), so "add this to all songs" or a question about the songs never pauses.
+# how the recogniser has bent "pause" over the music (journal 2026-11-25 to 27)
+PAUSE_SOUNDS = (
+    r"(?:or|all|for|are|what are|whyd|paws|pose|pours|position|positions|was|pass|post"
+    r"|posts|pauses|paused|pulse|polls)"
+)
+PAUSE_SLIP = re.compile(
+    r"(?:(?:yeah|yes|it|is|iris|hey|okay|ok|uh|um|so) ){0,3}"
+    + PAUSE_SOUNDS
+    + r" (?:(?:all )?(?:the |this |these |that )?(?:songs?|music|track)"
+    r"(?: for me| please| now)?|all(?: the songs?)?)"
+)
+
+PAUSE_PHRASE = "pause the music"  # what a bent pause runs as
+
+
+def pause_slip(text):
+    """True when `text` reads as a pause the recogniser bent (see PAUSE_SLIP)."""
+    return PAUSE_SLIP.fullmatch(" ".join(plain_words(text))) is not None
+
+
 # Intents a repaired request may run locally (FastTier.local_repair): music and volume, the
 # time and date, and timers, so a repair never starts any other command.
 REPAIR_LOCAL = iris_intents.HEARD_OK | {
@@ -3006,8 +3036,31 @@ class Local:
     def do_thanks(self, intent):
         return random.choice(THANKS_REPLIES)
 
+    def do_good_morning(self, intent):
+        """"Good morning" switches the lamp on in its default look (warm)."""
+        lamp = os.path.expanduser(os.environ.get("IRIS_LAMP_BIN") or "~/.local/bin/iris-lamp")
+        try:
+            ok = self.run_cmd([lamp, "preset", "default"], timeout=10).returncode == 0
+        except (OSError, subprocess.SubprocessError) as e:
+            ok = False
+            log(f"good morning: lamp on failed: {type(e).__name__}")
+        return "Good morning, sir." if ok else "Good morning, sir. The lamp didn't answer."
+
     def do_goodbye(self, intent):
-        return "Sleep well." if "night" in intent.text.lower() else "Talk soon."
+        """"Good night" also switches the lamp off; a lamp that does not answer is said after
+        the goodnight, never instead of it."""
+        if "night" not in intent.text.lower():
+            return "Talk soon."
+        lamp = os.path.expanduser(os.environ.get("IRIS_LAMP_BIN") or "~/.local/bin/iris-lamp")
+        try:
+            r = self.run_cmd([lamp, "off"], timeout=10)
+            ok = r.returncode == 0
+        except (OSError, subprocess.SubprocessError) as e:
+            ok = False
+            log(f"good night: lamp off failed: {type(e).__name__}")
+        if not ok:
+            return "Sleep well. The lamp didn't answer."
+        return "Sleep well."
 
     def do_stop_speech(self, intent):
         self.relay.voice.stop()
@@ -5284,14 +5337,26 @@ class Relay:
     def matched_intent(self, req):
         """The Intent the relay's own matcher finds in `req`, or None. Failing that, a short
         skip that the recogniser bent ("Ski the song.", "I'm spin the song", "skip this on")
-        is the next track while Soloist is playing (skip_slip)."""
+        is the next track while Soloist is playing (skip_slip), and a bent pause ("Or the
+        songs.", "All this songs for me.") pauses it (pause_slip)."""
+        asked = []
+
+        def playing():
+            asked.append(self.local.soloist_playing())
+            return asked[-1]
+
         if req.origin not in WAKE_ORIGINS:
-            found = iris_intents.heard_command(req.text)
+            found = iris_intents.heard_command(req.text, playing)
         else:
-            found = iris_intents.match(req.text, req.origin)
+            found = iris_intents.match(req.text, req.origin, playing)
+        if found is not None and any(asked):
+            log(f"local: a bent {found.name} while music plays")
         if found is None and skip_slip(req.text) and self.local.soloist_playing():
             log("local: a bent skip while music plays")
             return iris_intents.match(SKIP_PHRASE, "wake")
+        if found is None and pause_slip(req.text) and self.local.soloist_playing():
+            log("local: a bent pause while music plays")
+            return iris_intents.match(PAUSE_PHRASE, "wake")
         return found
 
     def listener_intent(self, req):
@@ -5603,6 +5668,15 @@ class Relay:
             self.serve_once()
 
 
+def start_phone(relay):
+    """Start the phone and watch endpoint (iris_phone.py). It must never keep the desk
+    relay from running: any failure is logged and the relay goes on without it."""
+    try:
+        load_sibling("iris_phone.py").start(relay, sys.modules[__name__])
+    except Exception as e:  # noqa: BLE001  # the desk relay runs without the phone endpoint
+        log(f"phone endpoint failed to start: {type(e).__name__}: {e}")
+
+
 def main():
     api_key()  # fail at start, not on the first session, when the key or the room is missing
     room_id()
@@ -5613,6 +5687,7 @@ def main():
         stale.unlink(missing_ok=True)
     relay = Relay()
     relay.start()
+    start_phone(relay)
     found = (
         "found"
         if device_id()
