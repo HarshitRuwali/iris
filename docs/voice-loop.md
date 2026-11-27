@@ -752,6 +752,16 @@ from Hermes, an `[IGNORE]`, a drop) and was followed within 90 seconds by a loca
 adds the short ones that recur (two or more times) to `aliases.learned.json`, and posts a
 plain-text report to the Matrix room through `IRIS_MATRIX_SEND`. Nothing leaves the box.
 
+### Several commands at once
+
+"Turn on the lamp and skip the song." runs both: a wake or follow request that joins two or
+three phrases with "and", "then", "also", "plus" or a comma (`split_compound`) runs every part
+locally, in the order said, when each part is a plain command on its own
+(`Relay.compound_intents`). When one part is not ("turn on the lamp and tell me a joke", "play
+rock and roll"), the whole sentence goes the usual way. A sentence with a joining word is never
+taken as a bent skip or pause: those rules once turned "turn on the lamp and skip the song"
+into a bare skip.
+
 ### The lamp
 
 The floor lamp's plain commands run locally, never through the model: on, off, "turn the

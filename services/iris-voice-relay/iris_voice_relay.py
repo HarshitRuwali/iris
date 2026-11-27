@@ -2499,6 +2499,28 @@ SKIP_SLIP_MAX_WORDS = 8
 SKIP_PHRASE = "skip the song"  # what a bent skip runs as
 
 
+# Two or three plain commands in one breath ("turn on the lamp and skip the song"): split at
+# these joins, and run every part only when each one is a command on its own (split_compound,
+# Relay.compound_intents). A part that is not ("play rock and roll") leaves the whole sentence
+# to the usual path.
+COMPOUND_JOIN = re.compile(
+    r"\s*[,;]?\s+(?:and then|and also|and|then|also|plus)\s+|\s*[,;]\s*", re.IGNORECASE
+)
+COMPOUND_MAX = 3
+# A joining word: a sentence with one is never taken as a bent one-word slip ("turn on the
+# lamp and skip the song" is not a bare skip). A comma alone does not count ("I'm spin the
+# song, sorry." is a bent skip).
+COMPOUND_WORD = re.compile(r"\s(?:and|then|also|plus)\s", re.IGNORECASE)
+
+
+def split_compound(text):
+    """The parts of `text` when it joins two to COMPOUND_MAX phrases with "and", "then", a
+    comma and the like, else []."""
+    parts = [p.strip(" .!?") for p in COMPOUND_JOIN.split(text.strip(" .!?"))]
+    parts = [p for p in parts if p]
+    return parts if 2 <= len(parts) <= COMPOUND_MAX else []
+
+
 def skip_slip(text):
     """True when `text` reads as a skip the recogniser bent (see SKIP_SLIPS)."""
     words = plain_words(text)
@@ -5597,6 +5619,10 @@ class Relay:
         intent = self.listener_intent(req)
         listened = intent is not None
         if intent is None:
+            several = self.compound_intents(req)
+            if several:
+                self.run_several(several, req, started, test)
+                return True
             intent = self.matched_intent(req)
         if intent is None:
             return False
@@ -5607,6 +5633,27 @@ class Relay:
         if listened:
             self.note_drift(req, intent)
         return True
+
+    def compound_intents(self, req):
+        """The Intents of a wake or follow request that is two or three plain commands
+        joined by "and", "then" or a comma (split_compound), each one a command on its own
+        (matched_intent, slips included); None when it is not that."""
+        if req.origin not in WAKE_ORIGINS:
+            return None
+        parts = split_compound(req.text)
+        found = [self.matched_intent(req._replace(text=p, intent=None)) for p in parts]
+        if not found or None in found:
+            return None
+        return found
+
+    def run_several(self, intents, req, started, test):
+        """Run each of `intents` (one request said them together) in the order said."""
+        log(f"local: {len(intents)} commands in one request")
+        for intent in intents:
+            if test:
+                log(f"test: local {intent.name} would run do_{intent.handler}, not run")
+            else:
+                self.local.dispatch(intent, req, started)
 
     def matched_intent(self, req):
         """The Intent the relay's own matcher finds in `req`, or None. Failing that, a short
@@ -5625,13 +5672,21 @@ class Relay:
             found = iris_intents.match(req.text, req.origin, playing)
         if found is not None and any(asked):
             log(f"local: a bent {found.name} while music plays")
-        if found is None and skip_slip(req.text) and self.local.soloist_playing():
+        return found if found is not None else self.slip_intent(req.text)
+
+    def slip_intent(self, text):
+        """The skip or pause the recogniser bent in `text` while Soloist plays (skip_slip,
+        pause_slip), or None. Never for a sentence that joins phrases with "and" or "then"
+        (COMPOUND_WORD): that is compound_intents' case, not a bent one-word command."""
+        if COMPOUND_WORD.search(text):
+            return None
+        if skip_slip(text) and self.local.soloist_playing():
             log("local: a bent skip while music plays")
             return iris_intents.match(SKIP_PHRASE, "wake")
-        if found is None and pause_slip(req.text) and self.local.soloist_playing():
+        if pause_slip(text) and self.local.soloist_playing():
             log("local: a bent pause while music plays")
             return iris_intents.match(PAUSE_PHRASE, "wake")
-        return found
+        return None
 
     def listener_intent(self, req):
         """The Intent the listener sent with the session, or None (the matcher decides). The
