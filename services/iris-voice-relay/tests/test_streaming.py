@@ -1848,6 +1848,19 @@ def test_the_voiceprint_gate_drops_other_voices_only_in_a_busy_room():
     now[0] += 601
     check(not gate.rejects(req("wake", busy=0)), "a wake after the hold was judged")
     check(len(asked) == 3, f"scored {len(asked)} (none after the hold)")
+    # a weak wake (a sound-alike) is judged in a quiet room too, and a drop makes it busy
+    now = [5000.0]
+    asked.clear()
+    gate = m.VoiceprintGate(scorer([-0.03, -0.1, 0.3]), clock=lambda: now[0])
+    weak = req("wake", busy=1)._replace(weak=True)
+    check(gate.rejects(weak), "a quiet-room weak TV wake went through")
+    check(gate.rejects(req("follow")), "its follow-up was not judged")
+    check(not gate.rejects(weak), "his own weak wake was dropped")
+    now[0] += 700
+    check(
+        not gate.rejects(req("wake", busy=0)), "a name wake in a quiet room was judged"
+    )
+    check(len(asked) == 3, f"scored {len(asked)}")
     # the settings
     os.environ["IRIS_VOICEPRINT_BUSY"] = "2"
     os.environ["IRIS_VOICEPRINT_MIN"] = "0.5"

@@ -450,9 +450,10 @@ EMEET mic -> pw-record -> iris-listen -> voice-spool/<ms>.wav + <ms>.json
    longer reopens the window (the log says `follow window not reopened`). A wake session
    or a follow-up that ran a local command starts the count again, and a local reply always
    reopens it. A follow-up on its way to Hermes carries a bracketed note before his words
-   (`FOLLOW_HERMES_NOTE`): it came without her name, so unless it is clearly a request to
-   Iris or an answer to her, the reply is `[IGNORE]`, never a question asking him to repeat
-   garbled words. The relay arms the mic only when it has put a yes/no question to him: it touches
+   (`FOLLOW_HERMES_NOTE`): it came without her name, so unless it is a request to Iris or
+   responds to her last reply (an answer, a correction, a complaint or a challenge, after
+   which she checks again with her tools), the reply is `[IGNORE]`, never a question asking
+   him to repeat garbled words. The relay arms the mic only when it has put a yes/no question to him: it touches
    `.arm` once the question has been spoken (a reply ending "Yes or no?", a Hermes
    approval request, the next queued question) and again when the "was that a yes or a
    no" reminder is spoken, so he can answer without the wake word for `ARM_S` (an approval
@@ -775,6 +776,9 @@ anything runs (`VoiceprintGate`, in `on_session`):
   dropped. A TV keeps talking, and the speech a dropped wake took up no longer counts toward
   the next wake's `busy` (seen 2026-11-27: the second TV wake 30 s after a dropped one had
   `busy` 1). Wakes and follow-ups in that time are judged.
+- A weak wake (a sound-alike of her name, the spool json's `"wake": "weak"`) is judged in any
+  room, busy or not, and dropping one makes the room busy too: a TV woke her with "Brown" with
+  only one utterance before it. His own weak wakes that week scored 0.13 to 0.33.
 - In a busy room the recording is scored by `iris-voiceprint.service` (`iris-corpus --serve`,
   socket `IRIS_VOICEPRINT_SOCKET`, default `$XDG_RUNTIME_DIR/iris-voiceprint.sock`). Below
   `IRIS_VOICEPRINT_MIN` (default 0.12) the request is dropped: nothing runs, nothing is said or

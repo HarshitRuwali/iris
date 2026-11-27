@@ -882,8 +882,9 @@ class VoiceprintGate:
     IRIS_VOICEPRINT_BUSY, and stays busy for IRIS_VOICEPRINT_HOLD_S after that wake or after
     any request the gate dropped: a TV keeps talking, and the speech a dropped wake took up
     no longer counts toward the next wake's "busy". In a busy room a wake or follow-up whose
-    recording scores below IRIS_VOICEPRINT_MIN is not his: the caller drops it. No answer from
-    the scorer lets the request through (fail open)."""
+    recording scores below IRIS_VOICEPRINT_MIN is not his: the caller drops it. A weak wake (a
+    sound-alike of her name) is judged in any room, and dropping one makes the room busy. No
+    answer from the scorer lets the request through (fail open)."""
 
     def __init__(self, score=None, clock=time.monotonic):
         self.score = score or voiceprint_score
@@ -904,7 +905,10 @@ class VoiceprintGate:
             "IRIS_VOICEPRINT_BUSY", VOICEPRINT_BUSY_DEFAULT
         ):
             self.hold()
-        if self.clock() >= self.busy_until:
+        # a sound-alike wake ("it is", "Brown") is judged in any room: it is how the TV wakes
+        # her when little else was said just before
+        weak_wake = req.origin == "wake" and req.weak
+        if not weak_wake and self.clock() >= self.busy_until:
             return False
         score = self.score(req.wav)
         if score is None:
@@ -3468,9 +3472,11 @@ WEAK_HERMES_NOTE = (
 # after her reply, without her name, is often him talking to someone else or dictating.
 FOLLOW_HERMES_NOTE = (
     "Heard in the follow-up window after your last reply, without her name: he may be "
-    "talking to someone else or dictating. Unless it is clearly a request to Iris or a "
-    "direct answer to what you just said, reply with exactly [IGNORE]. Never ask him to "
-    "repeat or explain garbled or cut-off words; reply [IGNORE] instead."
+    "talking to someone else or dictating. If it is a request to Iris, or responds to what "
+    "you just said (an answer, a correction, a complaint or a challenge such as 'but you "
+    "have that tool'), answer it, and when he says you were wrong, check again with your "
+    "tools before replying. Otherwise reply with exactly [IGNORE]. Never ask him to repeat "
+    "or explain garbled or cut-off words; reply [IGNORE] instead."
 )
 # A repair may change this many words, or a third of the transcript's words if that is
 # more (repair_ok).
