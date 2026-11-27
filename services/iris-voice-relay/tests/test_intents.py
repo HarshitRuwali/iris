@@ -1252,6 +1252,180 @@ def test_iris_does_not_trigger_herself():
         check(got is None, f"her own words {phrase!r} match as heard: {got}")
 
 
+def test_aliases_fix_the_words_the_recogniser_gets_wrong():
+    """aliases.json: each "replace" entry turns a misheard word into the one said, whole
+    words only and in any case, before the patterns run. Names that no intent knows (the
+    lamp, party mode, hrc, ardia) are checked through `alias`, the one function that applies
+    the table; the music and volume ones through `match`."""
+    table = intents.ALIASES.table
+    check(len(table) > 0, "the alias table did not load")
+    seen = {
+        "turn on the lamb": "turn on the lamp",
+        "Turn on the LUMP.": "turn on the lamp",
+        "turn the laps off": "turn the lamp off",
+        "change the lamp to party more": "change the lamp to party mode",
+        "Party More!": "party mode",
+        "open the h r c board": "open the hrc board",
+        "open the hr c board": "open the hrc board",
+        "open are dia": "open ardia",
+        "open our dia": "open ardia",
+    }
+    for said, want in seen.items():
+        got = intents.alias(intents.normalize(said))
+        check(got == want, f"{said!r}: want {want!r}, got {got!r}")
+    # every entry of the table is exercised by some phrase above or below
+    covered = {
+        "lamb",
+        "lump",
+        "laps",
+        "party more",
+        "h r c",
+        "hr c",
+        "are dia",
+        "our dia",
+    }
+    music = {"sponifier": "spotify", "swapy five": "spotify", "swapy": "spotify"}
+    for said, want in music.items():
+        check(intents.alias(said) == want, f"{said!r}")
+        got = intents.match(f"play some music from {said}")
+        check(got is not None and got.name == "play_music", f"play from {said}: {got}")
+    check(
+        set(table) == covered | set(music),
+        f"an alias without a test: {sorted(set(table) - covered - set(music))}",
+    )
+    # whole words only: a word that merely contains an alias is left alone
+    for text in ("plumper clapsed", "partyless more"):
+        check(intents.alias(text) == text, text)
+    check(intents.alias("a clump of lumps") == "a clump of lumps", "lumps is not lump")
+    check(intents.alias("the lambda function") == "the lambda function", "lambda")
+    check(intents.alias("") == "", "empty text")
+
+
+def test_aliases_never_rewrite_a_play_request():
+    """A song or artist name is free text: "play lamb of god" stays a search for "lamb of god"
+    (and so do "laps" and "lump" in a title), while the same word in a command is aliased."""
+    for text, q in (
+        ("play lamb of god", "lamb of god"),
+        (
+            "Play Lump by Presidents of the United States",
+            "lump by presidents of the united states",
+        ),
+        ("play the song laps", "laps"),
+        ("play songs by lamb", "lamb"),
+    ):
+        got = intents.match(text)
+        check(
+            got is not None and got.name in ("play_named", "play_artist"),
+            f"{text}: {got}",
+        )
+        check(q in got.args.get("q", ""), f"{text}: the name was rewritten: {got.args}")
+        check("lamp" not in got.text, f"{text}: {got.text}")
+    got = intents.match("play some music from sponifier")
+    check(got.name == "play_music", f"the service name is aliased: {got}")
+
+
+def test_a_bent_pause_needs_the_music_and_the_whole_utterance():
+    """ "Or the songs." is a pause with the music playing and nothing else: it does not
+    match without `playing`, when `playing` says no, or inside a longer sentence."""
+    slips = (
+        "Or the songs.",
+        "for the songs.",
+        "Yeah it is all songs.",
+        "What are the songs for me?",
+        "Why'd the songs for me?",
+        "All this songs for me.",
+        "position songs",
+        "Position the songs.",
+        "was all",
+        "Pass the music.",
+        "paws the music",
+        "pose the songs",
+        "pours the music",
+        "posts the track now",
+        "pulse the music",
+        "polls the songs",
+        "pauses the music",
+        "paused the songs",
+        "post the music",
+        "positions the songs",
+        "all this music",
+    )
+    for text in slips:
+        calls = []
+
+        def yes(calls=calls):
+            calls.append(1)
+            return True
+
+        got = intents.match(text, "wake", yes)
+        check(got is not None and got.name == "pause", f"{text!r}: {got}")
+        check(calls == [1], f"{text!r}: playing() asked {len(calls)} times")
+        check(intents.match(text, "wake") is None, f"{text!r} matched without playing")
+        check(
+            intents.match(text, "wake", lambda: False) is None,
+            f"{text!r}: music is off",
+        )
+    heard = intents.heard_command("Yeah it is all songs.", lambda: True)
+    check(heard is not None and heard.name == "pause", f"heard origin: {heard}")
+    check(
+        intents.heard_command("Yeah it is all songs.") is None, "heard, nothing playing"
+    )
+
+
+def test_a_longer_sentence_is_not_a_bent_pause():
+    for text in (
+        "add this to all songs",
+        "what are the songs in this album",
+        "for the songs, look up the lyrics",
+        "all songs by Coldplay",
+        "good songs",
+        "Ski the song.",
+        "was all good",
+        "position of the songs in the chart",
+        "pass the salt",
+        "or the weather",
+    ):
+        calls = []
+        got = intents.match(text, "wake", lambda calls=calls: calls.append(1) or True)
+        check(got is None, f"{text!r} must not pause: {got}")
+        check(calls == [], f"{text!r}: the player was asked for nothing")
+    # a command that already matches never asks the player
+    calls = []
+    got = intents.match("pause the music", "wake", lambda: calls.append(1) or True)
+    check(got.name == "pause" and calls == [], f"{got} {calls}")
+
+
+def test_a_malformed_or_missing_alias_file(tmp=None):
+    with tempfile.TemporaryDirectory() as d:
+        missing = intents.load_aliases(os.path.join(d, "nope.json"))
+        check(missing == intents.NO_ALIASES, "a missing file means no aliases")
+        check(
+            intents.alias("turn on the lamb", missing) == "turn on the lamb",
+            "no aliases",
+        )
+        bad = os.path.join(d, "bad.json")
+        with open(bad, "w") as f:
+            f.write("{not json")
+        raised = False
+        try:
+            intents.load_aliases(bad)
+        except ValueError:
+            raised = True
+        check(raised, "a malformed file must raise")
+        own = os.path.join(d, "own.json")
+        with open(own, "w") as f:
+            json.dump({"replace": {"Foo Bar": "Time"}}, f)
+        table = intents.load_aliases(own)
+        check(
+            intents.alias("what foo bar is it", table) == "what time is it",
+            "case, phrase",
+        )
+        check(
+            intents.match("What foo bar is it", aliases=table).name == "time",
+            "an alias reaches the patterns",
+        )
+
+
 def test_env():
     env = m.local_env()
     check(
@@ -1295,6 +1469,11 @@ test_follow_runs_local_commands_but_not_bare_play()
 test_origin_comes_from_the_session_file()
 test_progress_phrases_are_well_formed_and_match_the_kinds()
 test_iris_does_not_trigger_herself()
+test_aliases_fix_the_words_the_recogniser_gets_wrong()
+test_aliases_never_rewrite_a_play_request()
+test_a_bent_pause_needs_the_music_and_the_whole_utterance()
+test_a_longer_sentence_is_not_a_bent_pause()
+test_a_malformed_or_missing_alias_file()
 test_env()
 n = sum(len(v) for v in POSITIVE.values()) + len(NEGATIVE)
 print(f"ok: {n} phrases and the relay fast path")

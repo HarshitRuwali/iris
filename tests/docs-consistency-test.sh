@@ -141,6 +141,35 @@ else
     grep -qF -- "$text" deploy/voice/smoke-test.sh || { echo "smoke-test.sh does not default to the spotter the unit names: $text"; fail=1; }
   done
 fi
+# The recogniser: the model the unit loads, its download and sha256 in install.sh, the rollback
+# and the vocabulary generator the runbook names are the ones the unit, install.sh and the script have.
+asr_name="$(grep -o 'sherpa-onnx-nemo-parakeet-[A-Za-z0-9._-]*' "$unit" | tail -1)"
+asr_sha="$(sed -n 's/^asr_sha256="\([0-9a-f]\{64\}\)"$/\1/p' deploy/voice/install.sh)"
+if [ -z "$asr_name" ] || [ -z "$asr_sha" ]; then
+  echo "found no recogniser model name in $unit or no asr_sha256 in deploy/voice/install.sh"; fail=1
+else
+  grep -qF "$asr_sha" "$voice_doc" || { echo "$voice_doc does not give the recogniser sha256 that install.sh prints"; fail=1; }
+  grep -qF "asr-models/$asr_name.tar.bz2" "$voice_doc" || { echo "$voice_doc does not download the recogniser the unit names ($asr_name)"; fail=1; }
+  grep -qF "\$M/$asr_name" deploy/voice/smoke-test.sh || grep -qF "$asr_name" deploy/voice/smoke-test.sh \
+    || { echo "smoke-test.sh does not default to the recogniser the unit names ($asr_name)"; fail=1; }
+fi
+bpe_vocab="$(sed -n 's|^Environment=BPE_VOCAB=%h/.local/share/iris/||p' "$unit")"
+grep -qF "\`$bpe_vocab\`" "$voice_doc" || { echo "$voice_doc does not name the vocabulary the unit sets BPE_VOCAB to ($bpe_vocab)"; fail=1; }
+grep -qF "$bpe_vocab" deploy/voice/smoke-test.sh || { echo "smoke-test.sh does not use the vocabulary the unit sets ($bpe_vocab)"; fail=1; }
+for flag in --tokens --out --check; do
+  grep -qF -- "\"$flag\"" deploy/voice/make-unified-bpe-vocab.py || { echo "make-unified-bpe-vocab.py has no $flag"; fail=1; }
+  grep -qF -- "$flag" "$voice_doc" || { echo "MISSING from $voice_doc: the vocabulary script's $flag"; fail=1; }
+done
+grep -qF "retry=1" services/iris-listen/src/main.rs || { echo "main.rs does not log retry=1"; fail=1; }
+grep -qF "retry=1" "$voice_doc" || { echo "MISSING from $voice_doc: the retry=1 log field"; fail=1; }
+grep -qF "RETRY_PAD_S" "$voice_doc" || { echo "MISSING from $voice_doc: RETRY_PAD_S"; fail=1; }
+# the alias table: installed beside iris_intents.py, read by it, named in the runbook
+[ -f services/iris-voice-relay/aliases.json ] || { echo "services/iris-voice-relay/aliases.json does not exist"; fail=1; }
+printf '%s\n' "$install_plan" | grep -qF "+ install -m 0644 services/iris-voice-relay/aliases.json $install_home/.local/bin/aliases.json" \
+  || { echo "deploy/voice/install.sh does not install aliases.json beside iris_intents.py"; fail=1; }
+grep -qF 'aliases.json' services/iris-voice-relay/iris_intents.py || { echo "iris_intents.py does not read aliases.json"; fail=1; }
+grep -qF '(#spoken-word-aliases)' "$voice_doc" || { echo "$voice_doc does not link the Spoken-word aliases section"; fail=1; }
+grep -qF '### Spoken-word aliases' "$voice_doc" || { echo "$voice_doc lacks the Spoken-word aliases section"; fail=1; }
 mapfile -t unit_data_files < <(grep -oE '%h/\.local/share/iris/[A-Za-z0-9._-]+\.(txt|vocab)' "$unit" | sed 's|.*/||' | sort -u)
 [ "${#unit_data_files[@]}" -gt 0 ] || { echo "found no data files read by $unit"; fail=1; }
 for f in "${unit_data_files[@]}"; do
