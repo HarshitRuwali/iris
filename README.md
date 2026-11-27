@@ -32,6 +32,8 @@ deploy/      how the programs are installed and run (see deploy/README.md)
   voice/             voice loop units and install scripts; soloist/ is the music speaker
   hermes/            Hermes-side setup on the box (the T3 Code MCP sign-in)
   fleet/             Matrix failover script and the nightly Hermes update
+tools/       standalone command-line tools that are installed on the box
+  iris-learn/        the weekly job that learns misheard voice commands (see its README)
 tests/       checks over the repo (see tests/README.md)
   hosts/             hand-run checks against real hosts (Part A)
 ```

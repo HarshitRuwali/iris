@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Install the Iris voice loop on the box from this checkout.
 #
-# Builds iris-listen and iris-tts, then copies the binaries, the relay, the keywords, hotwords
+# Builds iris-listen and iris-tts, then copies the binaries, the relay, iris-learn, the keywords, hotwords
 # and BPE vocabulary files, the Soloist helpers, the systemd user units, the Hermes skills
 # (iris-background, t3-code) and Iris's runbook (docs/voice-loop.md) into place and reloads
 # systemd. It never starts or restarts a service unless --restart is given, and never enables
@@ -24,6 +24,7 @@ Installs, for the current user:
   ~/.local/bin/iris_weather.py         (services/iris-voice-relay/iris_weather.py, the weather for the relay and the brief)
   ~/.local/bin/iris-morning            (services/iris-voice-relay/iris_morning.py, the weekday morning brief)
   ~/.local/bin/iris-latency            (services/iris-voice-relay/iris_latency.py, the P50 and P95 report of the relay's latency lines)
+  ~/.local/bin/iris-learn              (tools/iris-learn/iris_learn.py, the weekly job that learns misheard commands)
   ~/.local/share/iris/keywords-iris.txt  (the data dir, voice-samples/ and wake-misses/ are created 0700)
   ~/.local/share/iris/hotwords-iris.txt  (hotword for Parakeet, services/iris-listen/data/hotwords-iris.txt)
   ~/.local/share/iris/parakeet-tdt-0.6b-v3.bpe.vocab  (BPE vocabulary the hotwords are encoded with)
@@ -31,6 +32,7 @@ Installs, for the current user:
   ~/.config/systemd/user/iris-listen.service
   ~/.config/systemd/user/iris-voice-relay.service
   ~/.config/systemd/user/iris-morning.service, iris-morning.timer  (installed, never enabled here)
+  ~/.config/systemd/user/iris-learn.service, iris-learn.timer  (installed, never enabled here)
   ~/.local/bin/soloist-set-key         (deploy/voice/soloist/soloist-set-key.sh)
   ~/.local/bin/soloist-update          (deploy/voice/soloist/soloist-update.sh)
   ~/.config/systemd/user/soloist.service, soloist-update.service, soloist-update.timer
@@ -142,6 +144,9 @@ run install -m 0644 services/iris-voice-relay/iris_weather.py "$bin_dir/iris_wea
 run install -m 0755 services/iris-voice-relay/iris_morning.py "$bin_dir/iris-morning"
 run install -m 0755 services/iris-voice-relay/iris_latency.py "$bin_dir/iris-latency"
 run install -m 0755 services/iris-voice-relay/iris_spotify_search.py "$bin_dir/iris_spotify_search.py"
+# iris-learn writes aliases.learned.json beside iris_intents.py. It is data, not part of the
+# install: nothing here copies or overwrites it, so an upgrade keeps what was learned.
+run install -m 0755 tools/iris-learn/iris_learn.py "$bin_dir/iris-learn"
 run install -m 0644 services/iris-listen/data/keywords-iris.txt "$data_dir/keywords-iris.txt"
 run install -m 0644 services/iris-listen/data/hotwords-iris.txt "$data_dir/hotwords-iris.txt"
 run install -m 0644 services/iris-listen/data/parakeet-tdt-0.6b-v3.bpe.vocab "$data_dir/parakeet-tdt-0.6b-v3.bpe.vocab"
@@ -150,6 +155,8 @@ run install -m 0644 deploy/voice/iris-listen.service "$unit_dir/iris-listen.serv
 run install -m 0644 deploy/voice/iris-voice-relay.service "$unit_dir/iris-voice-relay.service"
 run install -m 0644 deploy/voice/iris-morning.service "$unit_dir/iris-morning.service"
 run install -m 0644 deploy/voice/iris-morning.timer "$unit_dir/iris-morning.timer"
+run install -m 0644 deploy/voice/iris-learn.service "$unit_dir/iris-learn.service"
+run install -m 0644 deploy/voice/iris-learn.timer "$unit_dir/iris-learn.timer"
 # Music: the Spotify Soloist speaker, its key helper and daily updater (the restart waits while a track plays). Installed, never
 # enabled here; the speaker needs its API key and a one-time pairing first.
 run install -m 0755 deploy/voice/soloist/soloist-set-key.sh "$bin_dir/soloist-set-key"
@@ -240,6 +247,11 @@ Morning brief (weekdays at 09:00; see "Morning brief" in docs/voice-loop.md):
        (put your place in it; the relay reads the same file for its weather report)
        systemctl --user enable --now iris-morning.timer
        iris-morning --dry-run       (prints today's brief)
+
+Weekly learning (Fridays at 22:00 Asia/Kolkata; see "Spoken-word aliases" in docs/voice-loop.md):
+       systemctl --user enable --now iris-learn.timer
+       (look first: iris-learn mine --out /tmp/rows.jsonl; iris-learn propose --rows /tmp/rows.jsonl;
+        the weekly run applies what it finds, see tools/iris-learn/README.md)
 
 Upgrading later: run this script again with --restart. It restarts the three services
 once; never restart iris-listen twice in a row.

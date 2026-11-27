@@ -1,5 +1,5 @@
 """iris_intents: the voice relay's local fast path. Stdlib only; the only I/O is reading
-`aliases.json` (beside this file) once at import.
+`aliases.json` (beside this file) once at import and a stat of `aliases.learned.json` on use.
 
 `match(text)` turns a transcript into an `Intent` when the whole utterance is one of a
 few plain commands (time, date, music transport and volume, "play some music", thanks,
@@ -17,6 +17,10 @@ an everyday word ("pause the music on Friday"), so it stays and the sentence goe
 Spoken-word aliases: `aliases.json` is the one table of what the recogniser writes wrong ("lamb"
 for "lamp", "party more", a lost first sound of "pause the music"); `match` applies it, and
 nothing else rewrites a transcript for matching. Hermes always gets the transcript as heard.
+`aliases.learned.json`, beside it, is the machine-written twin (tools/iris-learn): whole
+misheard utterances that meant a known command. It is reloaded when its mtime or size changes,
+so a running relay picks up new entries; a missing file is no entries and a malformed one is
+logged once to stderr and ignored.
 
 Basic mode: only sessions that carried a wake phrase ("wake", or "follow", the speech right
 after one) are conversation. The two origins without a wake phrase may be the TV:
@@ -36,6 +40,7 @@ case, no punctuation or apostrophes, "what's" written "what is", "%" written " p
 import json
 import os
 import re
+import sys
 from typing import NamedTuple
 
 # Stripped from the front / back of the utterance, repeatedly, longest first.
@@ -330,7 +335,11 @@ INTENTS = [
         rows(r"bye(?: bye)?", r"goodbye", r"good night", r"see you(?: later)?"),
         "goodbye",
     ),
-    ("good_morning", rows(r"(?:a )?(?:very )?good morning", r"morning"), "good_morning"),
+    (
+        "good_morning",
+        rows(r"(?:a )?(?:very )?good morning", r"morning"),
+        "good_morning",
+    ),
     (
         "stop_speech",
         rows(
@@ -507,7 +516,124 @@ def first_intent(core, origin):
     return None
 
 
-def match(text, origin="wake", playing=None, aliases=None):
+LEARNED_PATH = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "aliases.learned.json"
+)
+# Origins a learned entry that is not tied to playing music may serve.
+LEARNED_ORIGINS = frozenset({"wake", "follow"})
+
+
+class LearnedEntry(NamedTuple):
+    heard: str  # the whole normalised utterance the recogniser wrote
+    to: str  # the normalised command phrase it meant
+    while_playing: bool  # applies only while music plays
+
+
+def learned_entry(raw):
+    """The LearnedEntry for one row of the learned file, or None when the row is not a
+    {"heard": str, "to": str} whose `to` is a command the patterns know."""
+    if not isinstance(raw, dict):
+        return None
+    heard, to = raw.get("heard"), raw.get("to")
+    if not isinstance(heard, str) or not isinstance(to, str):
+        return None
+    heard, to = normalize(heard), normalize(to)
+    if not heard or first_intent(to, "wake") is None:
+        return None
+    return LearnedEntry(heard, to, raw.get("while_playing") is True)
+
+
+def load_learned_file(path):
+    """The rows of the "learned" list in the JSON file `path`; a ValueError, KeyError,
+    TypeError or OSError when the file cannot be read as that."""
+    with open(path, encoding="utf-8") as f:
+        rows = json.load(f)["learned"]
+    if not isinstance(rows, list):
+        raise TypeError("learned is not a list")
+    return rows
+
+
+def file_stamp(path):
+    """(mtime_ns, size) of the file `path`, or None when there is none (or it cannot be
+    read, after a note on stderr: a missing file is the normal state and says nothing)."""
+    if not os.path.isfile(path):
+        return None
+    try:
+        st = os.stat(path)
+    except OSError as e:
+        print(f"iris_intents: cannot stat {path}: {type(e).__name__}", file=sys.stderr)
+        return None
+    return (st.st_mtime_ns, st.st_size)
+
+
+class LearnedAliases:
+    """The entries of one learned-aliases file, cached by (mtime_ns, size) of the file and
+    reloaded when that changes. Never raises: a missing file has no entries, a malformed one
+    is logged once per version to stderr and has none."""
+
+    def __init__(self, path):
+        self.path = path
+        self.stamp = None
+        self.entries = ()
+
+    def current(self):
+        """The LearnedEntry tuple for the file as it is now."""
+        stamp = file_stamp(self.path)
+        if stamp != self.stamp:
+            self.stamp = stamp
+            self.entries = self.reload() if stamp else ()
+        return self.entries
+
+    def reload(self):
+        """The entries of the file, or () after a note on stderr when it cannot be read."""
+        try:
+            rows = load_learned_file(self.path)
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            print(
+                f"iris_intents: ignoring {self.path}: {type(e).__name__}",
+                file=sys.stderr,
+            )
+            return ()
+        return tuple(e for e in map(learned_entry, rows) if e)
+
+
+LEARNED = LearnedAliases(LEARNED_PATH)
+
+
+def entry_applies(entry, origin, playing):
+    """Whether a learned `entry` may run for a session of `origin`: with while_playing only
+    when `playing` is given and true, otherwise only for the LEARNED_ORIGINS."""
+    if entry.while_playing:
+        return playing is not None and playing()
+    return origin in LEARNED_ORIGINS
+
+
+def learned_intent(core, origin, playing, learned):
+    """The Intent of the learned entry whose `heard` is the whole of `core`, or None. An
+    entry with while_playing needs `playing` given and true (called only when one matched);
+    any other entry serves the wake and follow origins only."""
+    for e in learned.current():
+        found = e.heard == core and entry_applies(e, origin, playing)
+        if found:
+            return first_intent(e.to, origin)
+    return None
+
+
+def once(playing):
+    """`playing` wrapped so the relay's probe runs at most once per match, or None."""
+    if playing is None:
+        return None
+    seen = []
+
+    def probe():
+        if not seen:
+            seen.append(bool(playing()))
+        return seen[0]
+
+    return probe
+
+
+def match(text, origin="wake", playing=None, aliases=None, learned=None):
     """The Intent for a whole-utterance command, or None (send it to Hermes). `origin` is
     the session's origin from the listener; a bare "play" needs "wake".
 
@@ -516,14 +642,22 @@ def match(text, origin="wake", playing=None, aliases=None):
     taken from the words as heard, so "play lamb of god" is never a search for "lamp of god".
     A whole utterance that is a command with its first sound lost ("or the songs") is that
     command only when `playing()` says music is playing; `playing` is called at most once and
-    only for such an utterance. With no `playing` it never matches."""
+    only for such an utterance. With no `playing` it never matches.
+
+    Last come the learned aliases (`aliases.learned.json`, see `LearnedAliases`): a whole
+    utterance a past week showed to be a misheard command. They share the one `playing` call."""
     a = aliases or ALIASES
     core = normalize(text)
     found = first_intent(alias(core, a), origin)
     if found and not FREE_TEXT & set(found.args):
         return found
     found = first_intent(core, origin)
-    return found or bent_intent(core, origin, playing, a)
+    if found:
+        return found
+    probe = once(playing)
+    return bent_intent(core, origin, probe, a) or learned_intent(
+        core, origin, probe, learned or LEARNED
+    )
 
 
 def bent_intent(core, origin, playing, aliases):

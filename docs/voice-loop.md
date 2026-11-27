@@ -292,6 +292,7 @@ twice on different days: one session to tune or train on, the other as the held-
 | `iris_intents` | `services/iris-voice-relay/iris_intents.py` | The relay's local fast path: a pure phrase matcher (stdlib only). Installed beside the relay as `~/.local/bin/iris_intents.py`. |
 | `iris_weather` | `services/iris-voice-relay/iris_weather.py` | The weather at his place from Open-Meteo, for the fast tier's report and the morning brief. Installed beside the relay as `iris_weather.py`. |
 | morning brief | `services/iris-voice-relay/iris_morning.py`, `deploy/voice/iris-morning.service`, `deploy/voice/iris-morning.timer` | `iris-morning`: the weekday 09:00 greeting with the date, the weather and, once a calendar is connected, the day's schedule, written as an announcement the relay speaks and posts (see [Morning brief](#morning-brief)). |
+| weekly learning | `tools/iris-learn/iris_learn.py`, `deploy/voice/iris-learn.service`, `deploy/voice/iris-learn.timer` | `iris-learn`: every Friday at 22:00 India time it mines the week's sessions and the relay journal for misheard whole utterances that meant a local command, adds the repeated ones to `aliases.learned.json` and posts a plain-text report (see [Spoken-word aliases](#spoken-word-aliases) and `tools/iris-learn/README.md`). |
 | latency report | `services/iris-voice-relay/iris_latency.py` | `iris-latency`: reads the relay's `latency:` journal lines and prints the count and P50 and P95 per path (see [Reading the latency lines](#reading-the-latency-lines)). Installed as `~/.local/bin/iris-latency`; stdlib only. |
 | place | `deploy/voice/iris.env.example` | Template of `~/.config/iris/env`, which the relay and the brief read: the place for the weather. |
 | track search | `services/iris-voice-relay/iris_spotify_search.py` | Finds one Spotify track by name (or, with `--artist`, one artist) through Hermes's own `spotify` plugin, for the local "play <name>" and "play songs by <name>" (see [The local fast path](#the-local-fast-path)). The relay runs it with Hermes's Python (`HERMES_PYTHON`), so the plugin's login and token refresh are reused, never copied. Installed beside the relay as `~/.local/bin/iris_spotify_search.py`. |
@@ -709,6 +710,46 @@ and near misses that must not to `services/iris-voice-relay/tests/test_intents.p
 The listener keeps a port of the same table in `services/iris-listen/src/intents.rs`
 (`TABLE`; see [Early close](#early-close)): add the row there too. `cargo test -p iris-listen`
 reads the phrase lists of `test_intents.py` and fails when the two grammars disagree.
+
+### Spoken-word aliases
+
+`services/iris-voice-relay/aliases.json` is the one hand-written table of what the recogniser
+writes wrong ("lamb" for "lamp", a lost first sound of "pause the music"); `iris_intents.match`
+applies it and nothing else rewrites a transcript for matching. Hermes always gets the
+transcript as heard.
+
+`aliases.learned.json`, in the same directory as `iris_intents.py` (`~/.local/bin` once
+installed), is its machine-written twin: whole utterances the weekly `iris-learn` job found
+to mean a local command. It is checked last, after every pattern and the curated aliases
+have failed, and an entry applies only when its `heard` equals the whole normalised
+utterance. The relay stats the file on use and reloads it when its mtime or size changes, so
+new entries need no restart. A missing file means no entries; a malformed file is logged once
+to stderr (`iris_intents: ignoring ...`) and ignored.
+
+```json
+{"about": "text", "learned": [
+  {"heard": "scoop the soul", "to": "skip the song", "while_playing": true,
+   "count": 2, "added": "2026-11-27"}]}
+```
+
+- `heard`: the normalised utterance (`iris_intents.normalize`: lower case, no punctuation, no
+  wake or filler words at either end).
+- `to`: a command phrase that `iris_intents.match(to, "wake")` resolves to an intent; an entry
+  whose `to` matches nothing is skipped.
+- `while_playing`: when true the entry applies only while music plays (the relay's probe is
+  called at most once, and only when an entry matched), for any origin; when false it applies
+  to `wake` and `follow` sessions only.
+- `count` and `added` are for people; the relay ignores them.
+
+`iris-learn` (`tools/iris-learn/`, see its README) writes the file; `iris-learn forget
+"<heard>"` removes an entry. `install.sh` never writes or overwrites it.
+
+The weekly job is `iris-learn.timer` (Fridays at 22:00 Asia/Kolkata), which runs
+`iris-learn weekly --post`: it reads the week's spooled sessions and the relay journal,
+finds the sessions where a wake or follow utterance went nowhere (a clarifying question
+from Hermes, an `[IGNORE]`, a drop) and was followed within 90 seconds by a local command,
+adds the short ones that recur (two or more times) to `aliases.learned.json`, and posts a
+plain-text report to the Matrix room through `IRIS_MATRIX_SEND`. Nothing leaves the box.
 
 ## The fast tier
 
@@ -1178,7 +1219,7 @@ Why: the running gateway (`hermes gateway run`) holds one Matrix end-to-end encr
 separate process that builds its own Matrix adapter on the same store and device. It advances
 olm ratchets the gateway also holds in memory, and parallel sends race each other, so the phone
 shows "Waiting for this message" and the text never decrypts. Hermes documents the same in
-`_send_matrix_via_adapter` (`tools/send_message_senders.py`): one-shot sends are meant for cron
+`_send_matrix_via_adapter` (`<hermes-src>/tools/send_message_senders.py`): one-shot sends are meant for cron
 only.
 
 How: the `matrix-outbox` Hermes plugin (`hermes/plugins/matrix-outbox/`) runs in the gateway
