@@ -92,7 +92,7 @@ def make_cfg(**extra):
     env = {
         "IRIS_DATA_DIR": str(data),
         "CORPUS_PAUSE_FILE": str(data / "corpus-paused"),
-        "IRIS_WEATHER_LATLON": "12.97,77.59",
+        "IRIS_WEATHER_LATLON": "",  # no place: the clock decides, in any timezone
         **extra,
     }
     return presence.Config(env, home=SCRATCH)
@@ -341,6 +341,19 @@ class Actions(unittest.TestCase):
                 run(cfg, fake, "lan", 4)
                 self.assertEqual(fake.acts("lamp"), lamp)
                 self.assertEqual(len(fake.acts("matrix")), 1)
+
+    def test_lamp_follows_the_sun_at_the_configured_place(self):
+        ist = datetime.timezone(datetime.timedelta(hours=5.5))
+        for hour, minute, lamp in ((17, 30, []), (18, 30, [("lamp", "preset", "default")])):
+            with self.subTest(time=f"{hour}:{minute}"):
+                cfg = make_cfg(IRIS_WEATHER_LATLON="12.97,77.59")
+                fake = Fake()
+                run(cfg, fake, "off", 3 * 60 + 2)
+                fake.calls.clear()
+                fake.t = datetime.datetime(2026, 11, 28, hour, minute, tzinfo=ist).timestamp()
+                fake.signal = "lan"
+                presence.tick(cfg, fake)
+                self.assertEqual(fake.acts("lamp"), lamp)
 
     def test_lamp_and_matrix_can_be_switched_off(self):
         cfg = make_cfg(IRIS_PRESENCE_LAMP="0", IRIS_PRESENCE_MATRIX="0")
