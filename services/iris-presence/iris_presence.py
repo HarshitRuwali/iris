@@ -11,12 +11,19 @@
 Signals (read on every tick, the box is the only place that sees them):
   phone  `tailscale ping` to the phone's tailnet name. A pong via a LAN address is HOME;
          a pong via DERP or any other address is off the LAN; no pong is unseen.
+  wifi   a phone that sleeps may not answer the ping. When it last answered on the LAN, the
+         LAN address it used and its Wi-Fi (MAC) address from the neighbour table are kept
+         (phone_lan_ip, phone_lan_mac). On a tick where the ping does not show it on the LAN,
+         one `ping -c 1` refreshes that address and `ip -s neigh show` is searched for the MAC
+         (at any address): an entry that answered or was confirmed in the last 5 minutes
+         counts as the phone on the LAN. Plain user-level commands, no sudo.
   voice  the newest of: the speech collector's index.jsonl (his voice, speaker-verified; only
          long stretches), the relay running a local command, and the listener hearing her
          name (not a sound-alike) in the journal: a short command said at home counts too.
 
 Rules (hysteresis, so a pocketed phone or a quiet evening never flips the state):
-  HOME at once   the phone answered on the LAN, or his voice was kept in the last 10 minutes.
+  HOME at once   the phone answered on the LAN (by ping or by its Wi-Fi address), or his voice
+                 was kept in the last 10 minutes.
   AWAY           the phone was off the LAN or unseen for 3 hours without a break AND no voice
                  for 3 hours. Until then the last state is kept.
   unknown        a signal that could not be read (tailscale down, the box offline, a gap of
@@ -38,7 +45,8 @@ Settings are environment variables, read from the environment and then from
 ~/.config/iris/env: IRIS_PRESENCE_PHONE (iphone183), IRIS_PRESENCE_LAN (192.168.0.0/24),
 IRIS_PRESENCE_LAMP, IRIS_PRESENCE_MATRIX (both 1), IRIS_PRESENCE_GREET,
 IRIS_PRESENCE_PAUSE_CORPUS (both 0), IRIS_WEATHER_LATLON (sunset), IRIS_PRESENCE_TAILSCALE,
-IRIS_PRESENCE_LAMP_BIN, IRIS_PRESENCE_JOURNALCTL, IRIS_MATRIX_SEND (the commands),
+IRIS_PRESENCE_LAMP_BIN, IRIS_PRESENCE_JOURNALCTL, IRIS_PRESENCE_IP, IRIS_PRESENCE_PING,
+IRIS_MATRIX_SEND (the commands),
 IRIS_PRESENCE_CORPUS_INDEX,
 CORPUS_PAUSE_FILE.
 """
@@ -61,6 +69,12 @@ HOME_VOICE_S = 600  # his voice this recently is HOME at once
 AWAY_AFTER_S = 3 * 3600  # off the LAN or unseen, and no voice, this long: AWAY
 MAX_GAP_S = 600  # between two ticks; a longer gap (box off) is not counted
 STALE_AFTER_S = 6 * 3600  # readers ignore an "away" this old (the timer is dead)
+NEIGH_FRESH_S = 300  # a neighbour entry confirmed this recently is the phone on the LAN
+NEIGH_SETTLE_S = 10  # how long to wait for a probe of the refreshed entry to finish
+LAN_SIGNALS = (
+    "lan",
+    "neigh",
+)  # the phone answered the ping, or its Wi-Fi address answered
 FALLBACK_DARK = (datetime.time(18, 0), datetime.time(6, 30))  # no place configured
 STATES = ("home", "away", "unknown")
 WEEKDAYS = (
@@ -72,6 +86,11 @@ WEEKDAYS = (
     "saturday",
     "sunday",
 )
+
+
+def pause(seconds):
+    """Wait; a separate function so the tests can skip the wait."""
+    time.sleep(seconds)
 
 
 def log(msg):
@@ -117,6 +136,8 @@ class Config:
         self.latlon = parse_latlon(env.get("IRIS_WEATHER_LATLON", ""))
         self.tailscale = env.get("IRIS_PRESENCE_TAILSCALE", "tailscale")
         self.journalctl = env.get("IRIS_PRESENCE_JOURNALCTL", "journalctl")
+        self.ip = env.get("IRIS_PRESENCE_IP", "ip")
+        self.ping = env.get("IRIS_PRESENCE_PING", "ping")
         self.lamp_bin = env.get(
             "IRIS_PRESENCE_LAMP_BIN", str(home / ".local/bin/iris-lamp")
         )
@@ -149,15 +170,77 @@ def parse_latlon(text):
 PONG = re.compile(r"pong from .*? via (\S+) in ")
 
 
-def path_is_lan(via, lan):
-    """True for `192.168.0.9:41641`; False for `DERP(bom)`, a mobile address, a bad token."""
+def path_lan_host(via, lan):
+    """The address of `192.168.0.9:41641` when it is in `lan`; None for `DERP(bom)`, a mobile
+    address or a bad token."""
     if via.startswith("DERP"):
-        return False
+        return None
     host = via[1 : via.index("]")] if via.startswith("[") else via.rsplit(":", 1)[0]
     try:
-        return ipaddress.ip_address(host) in lan
+        return host if ipaddress.ip_address(host) in lan else None
     except ValueError:
-        return False
+        return None
+
+
+def path_is_lan(via, lan):
+    """True for `192.168.0.9:41641`; False for `DERP(bom)`, a mobile address, a bad token."""
+    return path_lan_host(via, lan) is not None
+
+
+def pong_lan_ip(text, lan):
+    """The LAN address of the first pong in `tailscale ping` output that came through it."""
+    return next(
+        (h for h in (path_lan_host(p, lan) for p in PONG.findall(text)) if h), None
+    )
+
+
+NEIGH_STATES = ("REACHABLE", "STALE", "DELAY", "PROBE", "INCOMPLETE", "FAILED")
+
+
+def parse_neigh(text):
+    """The entries of `ip -s neigh show` as dicts: ip, mac (lower case, None when the entry
+    has no link-layer address), state and confirmed (seconds since the last confirmation,
+    None without `-s`). Lines that are not neighbour entries are skipped."""
+    entries = []
+    for line in text.splitlines():
+        words = line.split()
+        if len(words) < 3 or words[1] != "dev" or words[-1] not in NEIGH_STATES:
+            continue
+        mac = re.search(r"\blladdr ([0-9a-fA-F:]{17})\b", line)
+        used = re.search(r"\bused (\d+)/(\d+)/(\d+)", line)
+        entries.append(
+            {
+                "ip": words[0],
+                "mac": mac.group(1).lower() if mac else None,
+                "state": words[-1],
+                "confirmed": int(used.group(2)) if used else None,
+            }
+        )
+    return entries
+
+
+def refresh_targets(ip, found):
+    """The IPv4 addresses to ping so the kernel asks for the phone again: the learned one,
+    then the ones where the table shows its MAC, without repeats (IPv6 entries are not pinged)."""
+    targets = []
+    for addr in [ip, *(e["ip"] for e in found)]:
+        if addr and ":" not in addr and addr not in targets:
+            targets.append(addr)
+    return targets
+
+
+def answered(entry):
+    """True for an entry that proves the device is there: it was confirmed (REACHABLE), or it
+    is STALE but was confirmed within NEIGH_FRESH_S. DELAY and PROBE mean a check that has not
+    finished; FAILED and INCOMPLETE mean nobody answered."""
+    if entry["state"] == "REACHABLE":
+        return True
+    confirmed = entry["confirmed"]
+    return (
+        entry["state"] == "STALE"
+        and confirmed is not None
+        and confirmed <= NEIGH_FRESH_S
+    )
 
 
 def classify_ping(text, lan):
@@ -204,7 +287,7 @@ def observe(st, signal, voice_ts, now):
         st["not_home_since"] = min(since + gap, now)
     st["last_tick"] = now
     st["last_voice"] = voice_ts or st.get("last_voice")
-    st["last_seen_lan"] = now if signal == "lan" else st.get("last_seen_lan")
+    st["last_seen_lan"] = now if signal in LAN_SIGNALS else st.get("last_seen_lan")
     return st
 
 
@@ -213,6 +296,8 @@ def home_evidence(st, signal, now):
     HOME_VOICE_S), or None."""
     if signal == "lan":
         return "phone answered on the home LAN"
+    if signal == "neigh":
+        return "phone's Wi-Fi address answered on the home LAN"
     voice_age = now - st["last_voice"] if st.get("last_voice") else None
     if voice_age is not None and voice_age <= HOME_VOICE_S:
         return f"his voice was kept {fmt_age(voice_age)} ago"
@@ -237,7 +322,7 @@ def away_verdict(st, signal, now, away_s):
 def step(st, signal, voice_ts, now, away_s=AWAY_AFTER_S):
     """One tick of the hysteresis. Returns (new bookkeeping, auto state, reason).
 
-    `st` is the stored state; `signal` is lan, off, unseen or error; `voice_ts` is the
+    `st` is the stored state; `signal` is lan, neigh, off, unseen or error; `voice_ts` is the
     newest kept voice (epoch seconds) or None. Pure: nothing is read or written here."""
     st = observe(st, signal, voice_ts, now)
     why = home_evidence(st, signal, now)
@@ -322,6 +407,7 @@ class System:
 
     def __init__(self, cfg):
         self.cfg = cfg
+        self.pong_ip = None
 
     def now(self):
         return time.time()
@@ -360,9 +446,58 @@ class System:
         ]
         _, out = self._run(argv, 40)
         signal = classify_ping(out, self.cfg.lan)
+        self.pong_ip = pong_lan_ip(out, self.cfg.lan) if signal == "lan" else None
         if signal == "unseen" and not self.backend_running():
             return "error"  # this box is offline: no news about the phone
         return signal
+
+    def phone_lan_ip(self):
+        """The LAN address the last `phone()` pong came from, or None."""
+        return self.pong_ip
+
+    def neighbours(self, *ip):
+        """The neighbour table (read-only `ip -s neigh show`, all of it or one address)."""
+        code, out = self._run([self.cfg.ip, "-s", "neigh", "show", *ip], 10)
+        return parse_neigh(out) if code == 0 else []
+
+    def gateway(self):
+        """The default gateway's address, or None."""
+        code, out = self._run([self.cfg.ip, "-4", "route", "show", "default"], 10)
+        found = re.search(r"\bdefault via (\S+)", out) if code == 0 else None
+        return found.group(1) if found else None
+
+    def neighbour_mac(self, ip):
+        """The Wi-Fi address the neighbour table holds for `ip`, or None. Never the default
+        gateway's: a router's address answers all day and would keep him home for good."""
+        gateway = self.gateway()
+        macs = [e["mac"] for e in self.neighbours(ip) if e["mac"]]
+        if not macs:
+            return None
+        if gateway and any(e["mac"] == macs[0] for e in self.neighbours(gateway)):
+            return None
+        return macs[0]
+
+    def entries_for(self, mac):
+        """The neighbour table entries that hold the Wi-Fi address `mac`."""
+        return [e for e in self.neighbours() if e["mac"] == mac]
+
+    def mac_on_lan(self, mac, ip):
+        """(address, state) of the phone's Wi-Fi address `mac` on the LAN right now, or None.
+
+        Looks the MAC up in the whole neighbour table (the phone's address may have changed),
+        pings the learned address and the one the table shows (at most two, once each) to make
+        the kernel ask for it, then waits up to NEIGH_SETTLE_S for a probe still running."""
+        for addr in refresh_targets(ip, self.entries_for(mac))[:2]:
+            self._run([self.cfg.ping, "-c", "1", "-W", "1", addr], 5)
+        hit = None
+        for waited in range(NEIGH_SETTLE_S + 1):
+            found = self.entries_for(mac)
+            hit = next((e for e in found if answered(e)), None)
+            if hit or not any(e["state"] in ("DELAY", "PROBE") for e in found):
+                break
+            if waited < NEIGH_SETTLE_S:
+                pause(1)
+        return (hit["ip"], hit["state"]) if hit else None
 
     def last_voice(self):
         """When he was last heard, as epoch seconds, or None: the newer of the speech
@@ -532,6 +667,26 @@ def transition(cfg, system, st, prev, new, now):
         system.set_corpus_pause(False)
 
 
+def phone_signal(system, st):
+    """The phone signal for this tick: the ping's, upgraded to "neigh" when the ping does not
+    show the phone on the LAN but its learned Wi-Fi address is. Records the LAN address and
+    MAC in `st` (phone_lan_ip, phone_lan_mac) whenever the ping shows the phone on the LAN,
+    and the address the MAC is found at. This only ever adds evidence for home."""
+    signal = system.phone()
+    if signal == "lan":
+        ip = system.phone_lan_ip()
+        mac = system.neighbour_mac(ip) if ip else None
+        if mac:
+            st.update(phone_lan_ip=ip, phone_lan_mac=mac)
+        return signal
+    mac = st.get("phone_lan_mac")
+    found = system.mac_on_lan(mac, st.get("phone_lan_ip")) if mac else None
+    if found:
+        st["phone_lan_ip"] = found[0]
+        return "neigh"
+    return signal
+
+
 def tick(cfg, system, force_home=False, dry_run=False):
     """Read the signals, decide, write presence.json, run the actions of a change.
     The caller holds the lock. Returns the new state dict."""
@@ -545,7 +700,7 @@ def tick(cfg, system, force_home=False, dry_run=False):
             "set home by hand",
         )
     else:
-        auto = step(st, system.phone(), system.last_voice(), now)
+        auto = step(st, phone_signal(system, st), system.last_voice(), now)
     st, auto_state, auto_reason = auto
     prev = st.get("state", "unknown")
     state, reason = effective(st, auto_state, auto_reason, now)
@@ -600,6 +755,12 @@ def render_status(st, now):
     lines.append(
         f"last seen on the LAN: {fmt_ts(st.get('last_seen_lan'))}; "
         f"last voice: {fmt_ts(st.get('last_voice'))}"
+    )
+    lan_ip = st.get("phone_lan_ip")
+    lines.append(
+        f"phone Wi-Fi address learned at {lan_ip}"
+        if lan_ip and st.get("phone_lan_mac")
+        else "phone Wi-Fi address not learned yet (needs one ping answered on the LAN)"
     )
     age = now - st.get("checked", 0)
     note = " (STALE: the timer is not running)" if age > STALE_AFTER_S else ""

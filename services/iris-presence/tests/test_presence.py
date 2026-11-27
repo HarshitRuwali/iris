@@ -16,6 +16,7 @@ import stat
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
 SCRATCH = tempfile.mkdtemp(prefix="iris-presence-test-")
@@ -57,6 +58,9 @@ class Fake:
         self.voice = None
         self.calls = []
         self.paused = False
+        self.pong_ip = None  # the LAN address the ping answered from
+        self.macs = {}  # address -> the Wi-Fi address the neighbour table holds
+        self.on_lan = None  # (address, state) the learned MAC is found at, or None
 
     def now(self):
         return self.t
@@ -66,6 +70,16 @@ class Fake:
 
     def last_voice(self):
         return self.voice
+
+    def phone_lan_ip(self):
+        return self.pong_ip
+
+    def neighbour_mac(self, ip):
+        return self.macs.get(ip)
+
+    def mac_on_lan(self, mac, ip):
+        self.calls.append(("mac_on_lan", mac, ip))
+        return self.on_lan
 
     def lamp(self, *args):
         self.calls.append(("lamp", *args))
@@ -567,6 +581,189 @@ class CommandLine(unittest.TestCase):
                 self.assertEqual(presence.parse_until(text, T0), want.timestamp())
 
 
+PHONE_MAC = "e2:6d:2d:47:f9:61"  # a private (locally administered) Wi-Fi address
+TABLE = """\
+192.168.0.9 dev wlan1 lladdr 4c:23:38:f8:22:9f  used 81466/10049/9989probes 4 STALE
+192.168.0.11 dev wlan1  used 14737/15069/14733probes 6 FAILED
+192.168.0.1 dev wlan1 lladdr 78:20:51:a9:55:79  ref 1 used 219/0/219probes 1 REACHABLE
+fe80::7a20:51ff:fea9:5579 dev wlan1 lladdr 78:20:51:a9:55:79 router  ref 1 used 1/0/1probes 4 REACHABLE
+"""
+
+
+def entry(ip, mac, state, confirmed):
+    return {"ip": ip, "mac": mac, "state": state, "confirmed": confirmed}
+
+
+class Wifi(unittest.TestCase):
+    """The Wi-Fi (neighbour table) signal: learned from a LAN pong, then used when the phone
+    does not answer. Fake System: the table lookups are fields of the fake."""
+
+    def setUp(self):
+        self.cfg = make_cfg()
+        self.fake = Fake()
+        self.fake.pong_ip = "192.168.0.14"
+        self.fake.macs = {"192.168.0.14": PHONE_MAC}
+
+    def learn(self):
+        st = run(self.cfg, self.fake, "lan", 2)
+        self.assertEqual(st["phone_lan_mac"], PHONE_MAC)
+        self.fake.calls.clear()
+        return st
+
+    def test_a_lan_pong_records_the_address_and_the_mac(self):
+        st = self.learn()
+        self.assertEqual(st["phone_lan_ip"], "192.168.0.14")
+        self.assertEqual(st["state"], "home")
+        self.assertEqual(
+            json.loads(self.cfg.state_file.read_text())["phone_lan_mac"], PHONE_MAC
+        )
+
+    def test_a_pong_without_a_mac_learns_nothing_and_keeps_the_old_one(self):
+        self.learn()
+        self.fake.macs = {}  # the table has no entry this time
+        st = run(self.cfg, self.fake, "lan", 2)
+        self.assertEqual(st["phone_lan_mac"], PHONE_MAC)
+        self.assertEqual(st["phone_lan_ip"], "192.168.0.14")
+
+    def test_no_learned_mac_means_no_lookup_and_the_old_rules(self):
+        st = run(self.cfg, self.fake, "unseen", 3 * 60 + 2)
+        self.assertNotIn("phone_lan_mac", st)
+        self.assertEqual(self.fake.acts("mac_on_lan"), [])
+        self.assertEqual(st["state"], "away")
+
+    def test_mac_found_at_a_new_address_is_home_and_the_address_follows(self):
+        self.learn()
+        self.fake.on_lan = ("192.168.0.31", "REACHABLE")  # the DHCP lease changed
+        st = run(self.cfg, self.fake, "unseen", 5 * 60)
+        self.assertEqual(st["state"], "home")
+        self.assertIn("Wi-Fi address", st["reason"])
+        self.assertEqual(st["phone_lan_ip"], "192.168.0.31")
+        self.assertEqual(
+            self.fake.acts("mac_on_lan")[-1],
+            ("mac_on_lan", PHONE_MAC, "192.168.0.31"),  # next time from the new one
+        )
+
+    def test_a_sleeping_phone_never_turns_away_overnight(self):
+        self.learn()
+        self.fake.on_lan = ("192.168.0.14", "STALE")
+        st = run(self.cfg, self.fake, "unseen", 8 * 60)
+        self.assertEqual(st["state"], "home")
+        self.assertEqual(st["last_seen_lan"], self.fake.t)
+        self.assertIsNone(st["not_home_since"])
+
+    def test_a_failed_entry_adds_nothing_and_away_comes_on_time(self):
+        self.learn()
+        self.fake.on_lan = None  # FAILED or gone: mac_on_lan found no answer
+        st = run(self.cfg, self.fake, "unseen", 3 * 60 - 2)
+        self.assertEqual(st["state"], "home")
+        st = run(self.cfg, self.fake, "unseen", 4)
+        self.assertEqual(st["state"], "away")
+
+    def test_the_wifi_signal_restarts_the_away_clock(self):
+        self.learn()
+        run(self.cfg, self.fake, "off", 2 * 60)
+        self.fake.on_lan = ("192.168.0.14", "REACHABLE")
+        st = run(self.cfg, self.fake, "off", 2)
+        self.assertIsNone(st["not_home_since"])
+        self.fake.on_lan = None
+        st = run(self.cfg, self.fake, "off", 2 * 60)
+        self.assertEqual(st["state"], "home")  # a fresh 3 hours, not the old one
+
+    def test_wifi_evidence_beats_an_unreadable_ping(self):
+        self.learn()
+        self.fake.on_lan = ("192.168.0.14", "REACHABLE")
+        st = run(self.cfg, self.fake, "error", 2)
+        self.assertEqual(st["state"], "home")
+
+    def test_an_unreadable_ping_with_no_wifi_evidence_still_keeps_the_state(self):
+        self.learn()
+        st = run(self.cfg, self.fake, "error", 4 * 60)
+        self.assertEqual(st["state"], "home")
+        self.assertIn("unreadable", st["reason"])
+
+    def test_a_ping_on_the_lan_does_not_look_at_the_table(self):
+        self.learn()
+        run(self.cfg, self.fake, "lan", 2)
+        self.assertEqual(self.fake.acts("mac_on_lan"), [])
+
+    def test_a_rotated_mac_is_learned_again_on_the_next_lan_pong(self):
+        self.learn()
+        self.fake.macs = {"192.168.0.14": "ba:11:22:33:44:55"}
+        st = run(self.cfg, self.fake, "lan", 2)
+        self.assertEqual(st["phone_lan_mac"], "ba:11:22:33:44:55")
+
+    def test_a_rotated_mac_with_no_pong_is_not_found_and_away_comes(self):
+        self.learn()
+        self.fake.on_lan = None  # the phone now shows a different address
+        st = run(self.cfg, self.fake, "unseen", 3 * 60 + 2)
+        self.assertEqual(st["state"], "away")
+        self.assertEqual(st["phone_lan_mac"], PHONE_MAC)  # the old one is kept
+
+    def test_the_override_still_wins_over_the_wifi_signal(self):
+        self.learn()
+        self.fake.on_lan = ("192.168.0.14", "REACHABLE")
+        st = presence.load_state(self.cfg)
+        st["override"] = {"state": "away", "until": None, "set": self.fake.t}
+        presence.write_state(self.cfg, st)
+        st = run(self.cfg, self.fake, "unseen", 2)
+        self.assertEqual(st["state"], "away")
+        self.assertEqual(st["auto_state"], "home")
+
+    def test_status_says_whether_the_address_was_learned(self):
+        self.assertIn("not learned", presence.render_status({"state": "home"}, T0))
+        st = self.learn()
+        self.assertIn("learned at 192.168.0.14", presence.render_status(st, T0))
+
+
+class NeighbourParsing(unittest.TestCase):
+    def test_parse_real_ip_s_neigh_lines(self):
+        got = presence.parse_neigh(TABLE + "garbage line\n")
+        self.assertEqual(
+            [(e["ip"], e["mac"], e["state"], e["confirmed"]) for e in got],
+            [
+                ("192.168.0.9", "4c:23:38:f8:22:9f", "STALE", 10049),
+                ("192.168.0.11", None, "FAILED", 15069),
+                ("192.168.0.1", "78:20:51:a9:55:79", "REACHABLE", 0),
+                ("fe80::7a20:51ff:fea9:5579", "78:20:51:a9:55:79", "REACHABLE", 0),
+            ],
+        )
+
+    def test_without_s_there_is_no_confirmation_time(self):
+        got = presence.parse_neigh(
+            "192.168.0.1 dev wlan1 lladdr 78:20:51:a9:55:79 REACHABLE \n"
+        )
+        self.assertIsNone(got[0]["confirmed"])
+
+    def test_answered(self):
+        fresh = presence.NEIGH_FRESH_S
+        rows = [
+            ("REACHABLE", 0, True),
+            ("STALE", fresh, True),
+            ("STALE", fresh + 1, False),
+            ("STALE", None, False),
+            ("DELAY", 0, False),
+            ("PROBE", 0, False),
+            ("FAILED", 0, False),
+            ("INCOMPLETE", 0, False),
+        ]
+        for state, confirmed, want in rows:
+            with self.subTest(state=state, confirmed=confirmed):
+                self.assertEqual(
+                    presence.answered(
+                        entry("192.168.0.14", PHONE_MAC, state, confirmed)
+                    ),
+                    want,
+                )
+
+    def test_pong_lan_ip_takes_the_lan_path_only(self):
+        lan = presence.ipaddress.ip_network("192.168.0.0/24")
+        self.assertEqual(
+            presence.pong_lan_ip(DERP_PONG + LAN_PONG, lan), "192.168.0.14"
+        )
+        self.assertIsNone(presence.pong_lan_ip(DERP_PONG + MOBILE_PONG, lan))
+        self.assertIsNone(presence.pong_lan_ip("", lan))
+
+
 def stub(directory, name, body):
     path = pathlib.Path(directory) / name
     path.write_text("#!/bin/sh\n" + body)
@@ -605,6 +802,152 @@ class RealSystem(unittest.TestCase):
         self.assertEqual(self.system(DERP_PONG + LAN_PONG).phone(), "lan")
         self.assertEqual(self.system(DERP_PONG + MOBILE_PONG).phone(), "off")
         self.assertEqual(self.system('ping "iphone183" timed out\n').phone(), "unseen")
+
+    def neigh_system(self, *frames, route="default via 192.168.0.1 dev wlan1\n"):
+        """A System whose `ip` prints the next frame of the table on each full listing (the
+        last one repeats) and whose `ping` logs its argument to ping.log."""
+        for n, frame in enumerate(frames):
+            (pathlib.Path(self.dir) / f"neigh.{n}").write_text(frame)
+        last = len(frames) - 1
+        body = (
+            f'D={self.dir}\n[ "$1" = "-4" ] && {{ printf %s {json.dumps(route)}; exit 0; }}\n'
+            f'if [ -n "$4" ]; then n=$(cat $D/cnt 2>/dev/null || echo 0); '
+            f'[ "$n" -gt {last} ] && n={last}; grep "^$4 " $D/neigh.$n; exit 0; fi\n'
+            f"n=$(cat $D/cnt 2>/dev/null || echo 0); echo $((n+1)) > $D/cnt\n"
+            f'[ "$n" -gt {last} ] && n={last}; cat $D/neigh.$n\n'
+        )
+        return self.system(
+            IRIS_PRESENCE_IP=stub(self.dir, "ip", body),
+            IRIS_PRESENCE_PING=stub(
+                self.dir, "ping", f'echo "$@" >> {self.dir}/ping.log\nexit 1\n'
+            ),
+        )
+
+    def pings(self):
+        path = pathlib.Path(self.dir) / "ping.log"
+        return path.read_text().splitlines() if path.exists() else []
+
+    def test_phone_remembers_the_lan_address_of_the_pong(self):
+        system = self.system(DERP_PONG + LAN_PONG)
+        self.assertEqual(system.phone(), "lan")
+        self.assertEqual(system.phone_lan_ip(), "192.168.0.14")
+        other = self.system(DERP_PONG + MOBILE_PONG)
+        self.assertEqual(other.phone(), "off")
+        self.assertIsNone(other.phone_lan_ip())
+
+    def test_neighbour_mac_reads_the_table_for_one_address(self):
+        phone = f"192.168.0.14 dev wlan1 lladdr {PHONE_MAC}  used 5/5/5probes 1 REACHABLE \n"
+        system = self.neigh_system(TABLE + phone)
+        self.assertEqual(system.neighbour_mac("192.168.0.14"), PHONE_MAC)
+        self.assertIsNone(system.neighbour_mac("192.168.0.11"))  # FAILED: no address
+        self.assertIsNone(system.neighbour_mac("192.168.0.77"))  # not in the table
+
+    def test_the_gateways_mac_is_never_learned(self):
+        # a proxy-ARP router answers for every address: its MAC would keep him home for good
+        proxied = "192.168.0.14 dev wlan1 lladdr 78:20:51:a9:55:79  used 5/5/5probes 1 REACHABLE \n"
+        system = self.neigh_system(TABLE + proxied)
+        self.assertIsNone(system.neighbour_mac("192.168.0.14"))
+        self.assertIsNone(system.neighbour_mac("192.168.0.1"))
+
+    def test_mac_found_at_a_new_address_is_pinged_and_confirmed(self):
+        stale = f"192.168.0.31 dev wlan1 lladdr {PHONE_MAC}  used 90/280/90probes 1 STALE \n"
+        gone = "192.168.0.14 dev wlan1  used 9/9/9probes 3 FAILED \n"
+        system = self.neigh_system(TABLE + gone + stale)
+        self.assertEqual(
+            system.mac_on_lan(PHONE_MAC, "192.168.0.14"), ("192.168.0.31", "STALE")
+        )
+        self.assertEqual(
+            self.pings(),
+            [
+                "-c 1 -W 1 192.168.0.14",
+                "-c 1 -W 1 192.168.0.31",
+            ],  # the learned and the new
+        )
+
+    def test_a_failed_entry_is_not_the_phone(self):
+        failed = "192.168.0.14 dev wlan1  used 9/9/9probes 3 FAILED \n"
+        system = self.neigh_system(TABLE + failed)
+        self.assertIsNone(system.mac_on_lan(PHONE_MAC, "192.168.0.14"))
+        self.assertEqual(self.pings(), ["-c 1 -W 1 192.168.0.14"])  # once
+
+    def test_an_old_stale_entry_is_not_proof(self):
+        old = (
+            f"192.168.0.14 dev wlan1 lladdr {PHONE_MAC}  used 9/9000/9probes 1 STALE \n"
+        )
+        system = self.neigh_system(TABLE + old)
+        self.assertIsNone(system.mac_on_lan(PHONE_MAC, "192.168.0.14"))
+
+    def test_an_entry_still_probing_is_waited_for_then_counts_when_reachable(self):
+        mid = (
+            f"192.168.0.14 dev wlan1 lladdr {PHONE_MAC}  used 1/9000/1probes 1 DELAY \n"
+        )
+        done = f"192.168.0.14 dev wlan1 lladdr {PHONE_MAC}  used 1/0/1probes 1 REACHABLE \n"
+        system = self.neigh_system(mid, mid, done)
+        with mock.patch.object(presence, "pause") as sleep:
+            got = system.mac_on_lan(PHONE_MAC, "192.168.0.14")
+        self.assertEqual(got, ("192.168.0.14", "REACHABLE"))
+        self.assertGreaterEqual(sleep.call_count, 1)
+
+    def test_a_probe_that_never_ends_stops_waiting_and_is_not_proof(self):
+        stuck = (
+            f"192.168.0.14 dev wlan1 lladdr {PHONE_MAC}  used 1/9000/1probes 1 PROBE \n"
+        )
+        system = self.neigh_system(stuck)
+        with mock.patch.object(presence, "pause") as sleep:
+            self.assertIsNone(system.mac_on_lan(PHONE_MAC, "192.168.0.14"))
+        self.assertEqual(sleep.call_count, presence.NEIGH_SETTLE_S)
+
+    def test_the_learned_address_and_the_table_address_are_pinged_once(self):
+        same = f"192.168.0.14 dev wlan1 lladdr {PHONE_MAC}  used 1/0/1probes 1 REACHABLE \n"
+        system = self.neigh_system(same)
+        system.mac_on_lan(PHONE_MAC, "192.168.0.14")
+        self.assertEqual(self.pings(), ["-c 1 -W 1 192.168.0.14"])
+
+    def test_an_ipv6_entry_is_evidence_but_is_never_pinged(self):
+        v6 = f"fe80::1 dev wlan1 lladdr {PHONE_MAC}  used 1/100/1probes 1 STALE \n"
+        system = self.neigh_system(v6)
+        self.assertEqual(system.mac_on_lan(PHONE_MAC, None), ("fe80::1", "STALE"))
+        self.assertEqual(self.pings(), [])
+
+    def test_no_address_and_no_entry_means_no_ping(self):
+        system = self.neigh_system(TABLE)
+        self.assertIsNone(system.mac_on_lan(PHONE_MAC, None))
+        self.assertEqual(self.pings(), [])
+
+    def test_at_most_two_pings_and_never_an_ipv6_one(self):
+        many = (
+            "".join(
+                f"192.168.0.{n} dev wlan1 lladdr {PHONE_MAC}  used 1/2000/1probes 1 STALE \n"
+                for n in (20, 21, 22)
+            )
+            + f"fe80::1 dev wlan1 lladdr {PHONE_MAC}  used 1/2000/1probes 1 STALE \n"
+        )
+        system = self.neigh_system(many)
+        system.mac_on_lan(PHONE_MAC, "192.168.0.14")
+        self.assertEqual(len(self.pings()), 2)
+        self.assertNotIn(":", " ".join(self.pings()))
+
+    def test_a_missing_ip_command_is_no_evidence_not_a_crash(self):
+        system = self.system(IRIS_PRESENCE_IP=str(pathlib.Path(self.dir) / "absent"))
+        self.assertIsNone(system.mac_on_lan(PHONE_MAC, "192.168.0.14"))
+        self.assertIsNone(system.neighbour_mac("192.168.0.14"))
+
+    def test_a_whole_tick_with_the_real_system(self):
+        reach = f"192.168.0.31 dev wlan1 lladdr {PHONE_MAC}  used 1/0/1probes 1 REACHABLE \n"
+        system = self.neigh_system(reach)
+        system.cfg.data.mkdir(parents=True)
+        presence.write_state(
+            system.cfg,
+            {
+                "phone_lan_mac": PHONE_MAC,
+                "phone_lan_ip": "192.168.0.14",
+                "state": "home",
+            },
+        )
+        done = presence.tick(system.cfg, system)
+        self.assertEqual(done["state"], "home")
+        self.assertEqual(done["phone_lan_ip"], "192.168.0.31")
+        self.assertIn("Wi-Fi address", done["reason"])
 
     def test_unseen_while_this_box_is_offline_is_not_news(self):
         system = self.system(

@@ -1075,7 +1075,8 @@ for a week and nothing needs switching on his return. `iris-presence.timer` runs
 `iris-presence tick` 2 minutes after each run ends (Nice 10, CPU and IO weight 20, not
 persistent) and writes `~/.local/share/iris/presence.json` (mode 0600, through a temporary
 file and a rename): `state` (`home`, `away` or `unknown`), `since`, `reason`,
-`last_seen_lan`, `last_voice` (epoch seconds), `checked`, the automatic decision
+`last_seen_lan`, `last_voice` (epoch seconds), `checked`, the phone's LAN address and Wi-Fi
+address (`phone_lan_ip`, `phone_lan_mac`, see Signals), the automatic decision
 (`auto_state`), the override and the counters the rules need. One log line per change goes
 to the journal: `journalctl --user -u iris-presence`.
 
@@ -1092,11 +1093,38 @@ voiceprint, so short commands rarely count), the newest relay `local <intent> (`
 command ran) and the newest listener `SHADOW name wake` line (her name, not a sound-alike),
 both read from the user journal for the last 12 hours.
 
+**Wi-Fi address (a second way to see the phone at home).** A sleeping iPhone may not answer
+`tailscale ping`, but its Wi-Fi chip still answers the router and ARP. Whenever the ping
+shows the phone on the LAN, `iris-presence` reads the LAN address from the pong (`via
+192.168.0.14:41641`), looks it up with `ip -s neigh show <address>` and stores both in
+`presence.json` (`phone_lan_ip`, `phone_lan_mac`). An iPhone uses one fixed private
+address per Wi-Fi network, so the MAC identifies it. The default gateway's MAC is never
+learned (a router that answers for every address would keep the state `home` for good). On a
+tick where the ping does not show the phone on the LAN (`off`, `unseen` or `error`) and a MAC
+is stored:
+
+1. `ip -s neigh show` is read (the whole table, read-only) and the MAC is looked up at any
+   address, because the DHCP lease may have changed;
+2. one `ping -c 1 -W 1` goes to the stored address and one to the address the table shows
+   for the MAC when that differs (two at most, IPv4 in the home LAN only), which makes the
+   kernel ask for the address again; the ping itself may go unanswered, the point is the ARP
+   exchange; an entry still in DELAY or PROBE is waited for, 10 seconds at most;
+3. an entry for the MAC that is `REACHABLE`, or `STALE` and confirmed in the last 5 minutes
+   (the `used` field of `ip -s`, second number), makes the signal `neigh`: the phone is on
+   the LAN. `FAILED`, `INCOMPLETE`, a probe that did not finish and an older `STALE` entry
+   count for nothing.
+
+`neigh` is treated exactly like a pong on the LAN (`home` at once, away clock cleared,
+`last_seen_lan` updated), with the reason "phone's Wi-Fi address answered on the home LAN".
+It only adds evidence for home: it never produces `off`, `unseen` or `away`. Both commands run
+as the normal user, no `sudo`: `ping` works unprivileged here, while `arping` needs root and
+is not used. Nothing is looked up until a first pong on the LAN has taught the MAC.
+
 **Rules.** The state keeps its last value unless one of these applies:
 
 | Signals | Result |
 |---|---|
-| phone `lan`, or his voice kept in the last 10 minutes | `home` at once, and the away clock is cleared |
+| phone `lan` or `neigh`, or his voice kept in the last 10 minutes | `home` at once, and the away clock is cleared |
 | phone `off` or `unseen` without a break for 3 hours, and no voice for 3 hours | `away` |
 | phone `off` or `unseen` for less, or a voice less than 3 hours old | the last state (`unknown` before the first decision) |
 | `error` | the last state; the stretch it covers is not counted toward the 3 hours |
@@ -1144,14 +1172,24 @@ set himself stays. The pause also stops the voice signal; the phone alone then b
 `IRIS_PRESENCE_LAN`, `IRIS_PRESENCE_LAMP`, `IRIS_PRESENCE_MATRIX`, `IRIS_PRESENCE_GREET`,
 `IRIS_PRESENCE_PAUSE_CORPUS`, `IRIS_WEATHER_LATLON`. The commands can be pointed elsewhere
 with `IRIS_PRESENCE_TAILSCALE`, `IRIS_PRESENCE_LAMP_BIN`, `IRIS_PRESENCE_JOURNALCTL` and
-`IRIS_MATRIX_SEND`, the corpus index with `IRIS_PRESENCE_CORPUS_INDEX`.
+`IRIS_MATRIX_SEND`, the corpus index with `IRIS_PRESENCE_CORPUS_INDEX`, and the Wi-Fi address
+lookups with `IRIS_PRESENCE_IP` (`ip`) and `IRIS_PRESENCE_PING` (`ping`).
 
 **Install.** `install.sh` installs `iris-presence`, the unit, the timer and the skill, and
 enables nothing. Turn it on with `systemctl --user enable --now iris-presence.timer`, then
 `iris-presence status`. The timer is new, so there is no catch-up to worry about.
 
-**Limits.** The phone is the only location signal, and a phone that is asleep at home may
-not answer the ping (not measured): a night with no voice and no pong for 3 hours reads as
+**Limits.** The phone is the only location signal. A phone that is asleep at home may not
+answer the ping (not measured); the Wi-Fi address signal covers that once a pong on the LAN
+has taught the MAC (`iris-presence status` says whether it is learned). It does not help
+when: the MAC was never learned (the first pong on the LAN is needed); the owner turns on
+"Rotate Wi-Fi address" for the network, which makes the stored MAC useless until the next
+pong on the LAN teaches the new one; the phone's Wi-Fi is off or the access point isolates
+clients; or the router answers ARP for devices that left (proxy ARP; a MAC found on the
+gateway is never learned, but a router that answers for the phone only cannot be told apart).
+A DHCP change is handled, the MAC is looked up at any address. A stale entry confirmed within 5
+minutes counts, so leaving the LAN can show as `home` for up to 5 minutes longer, small
+next to the 3 hours. Without either signal, a night with no voice and no pong for 3 hours reads as
 `away` until the phone or his voice is seen again, which then says `home` at once (the Matrix
 lines make it visible). The voice signal needs the speech collector or the voice loop
 running. Nothing here
