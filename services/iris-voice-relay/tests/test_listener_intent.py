@@ -14,6 +14,7 @@ import json
 import os
 import pathlib
 import re
+import subprocess
 import sys
 import tempfile
 import time
@@ -417,9 +418,21 @@ def test_validation_matches_what_the_patterns_produce():
         got.text == intents.normalize("Good Night."),
         f"text not normalised: {got.text!r}",
     )
+
+    class LampOnly:
+        """Just enough of Local for do_goodbye: a lamp command that works."""
+
+        args = None
+
+        def run_cmd(self, cmd, timeout=None):
+            self.args = tuple(cmd[1:])
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    lamp = LampOnly()
     check(
-        m.Local.do_goodbye(None, got) == "Sleep well.", "goodbye on a listener intent"
+        m.Local.do_goodbye(lamp, got) == "Sleep well.", "goodbye on a listener intent"
     )
+    check(lamp.args == ("off",), "good night switches the lamp off")
 
 
 test_validation_matches_what_the_patterns_produce()

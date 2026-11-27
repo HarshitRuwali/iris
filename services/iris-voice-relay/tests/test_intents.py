@@ -1008,7 +1008,16 @@ def test_replies():
         local.runner.cmds[-1][-2:] == ["volume", "0.55"],
         f"unmute restored {local.runner.cmds[-1]}",
     )
+    lamp_cmds = []
+    runner, local.runner = (
+        local.runner,
+        lambda cmd, **kw: (
+            lamp_cmds.append(cmd) or subprocess.CompletedProcess(cmd, 0, "", "")
+        ),
+    )
     check(local.do_goodbye(intents.match("good night")) == "Sleep well.", "night")
+    check(lamp_cmds and lamp_cmds[-1][-1:] == ["off"], f"lamp not off: {lamp_cmds}")
+    local.runner = runner
     check(local.do_goodbye(intents.match("bye")) == "Talk soon.", "goodbye")
 
 

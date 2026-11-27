@@ -444,7 +444,14 @@ EMEET mic -> pw-record -> iris-listen -> voice-spool/<ms>.wav + <ms>.json
    follow-up needs no wake word and arrives as a `follow` session, a request like any
    other. Not after a question (that is the answer window below), a reminder, a timer, an
    announcement, a reply he talked over or one that said nothing (only posted, or
-   `[IGNORE]`). The relay arms the mic only when it has put a yes/no question to him: it touches
+   `[IGNORE]`). Follow-ups do not chain forever: once `IRIS_FOLLOW_CHAIN` follow-up
+   sessions in a row have gone to the model without her name in between, a model reply no
+   longer reopens the window (the log says `follow window not reopened`). A wake session
+   or a follow-up that ran a local command starts the count again, and a local reply always
+   reopens it. A follow-up on its way to Hermes carries a bracketed note before his words
+   (`FOLLOW_HERMES_NOTE`): it came without her name, so unless it is clearly a request to
+   Iris or an answer to her, the reply is `[IGNORE]`, never a question asking him to repeat
+   garbled words. The relay arms the mic only when it has put a yes/no question to him: it touches
    `.arm` once the question has been spoken (a reply ending "Yes or no?", a Hermes
    approval request, the next queued question) and again when the "was that a yes or a
    no" reminder is spoken, so he can answer without the wake word for `ARM_S` (an approval
@@ -584,8 +591,9 @@ patterns shows in the journal. A session without an `"intent"` is matched as abo
 Over the music the recogniser often bends "skip the song" ("Ski the song.", "I'm spin the
 song, sorry.", "I would have to skip this on."). When no command matched, a short
 utterance (at most 8 words) with a skip-like word (`SKIP_SLIPS`: skip and its forms, ski,
-skit, skid, skim, skin, spin) followed within two words by "song", "songs", "track",
-"tune", "music", "this", "that" or "it" is the next track, but only while Soloist has a
+skit, skid, skim, skin, spin, scoop, scoops, skoop) followed within two words by "song",
+"songs", "track", "tune", "music", "this", "that", "it", "soul" or "sole" ("Scoop the
+soul.") is the next track, but only while Soloist has a
 track playing (`soloist ctl now`), for any origin. The log says `local: a bent skip while
 music plays`. With nothing playing such a sentence is matched as usual.
 
@@ -1374,6 +1382,7 @@ lines up with the `SHADOW` and `WAKE` lines:
 | `IRIS_PARALLEL_HERMES` | unset (on) | `0` turns off the Hermes run held beside the fast tier (see [Parallel Hermes](#parallel-hermes)): the run then starts only after the fast tier decides, as before. Any other value: on. Read on every request. |
 | `IRIS_BUSY_WAKE_MIN` | `2` | Utterances without a wake phrase, ended in the 15 s before a weak wake, that make it [a weak wake in a busy room](#a-weak-wake-in-a-busy-room). A value that is no positive number gets the default. |
 | `IRIS_CALL_MAX_MIN` | `30` | Minutes [call mode](#call-mode) lasts when he says no length ("I'm on a call"; "for 10 minutes" overrides it). A whole number from 1 to 1440 (leading zeros are fine); anything else is logged (`IRIS_CALL_MAX_MIN ignored ...`) and the default used. |
+| `IRIS_FOLLOW_CHAIN` | `2` | Follow-up sessions in a row, gone to the model without her name in between, after which a model reply no longer reopens the follow window (see step 6 of [Data flow](#data-flow)). A value that is no positive number gets the default. |
 | `IRIS_FAST` | unset | `0` turns [the fast tier](#the-fast-tier) off: every request the local commands do not take goes straight to Hermes. |
 | `IRIS_FAST_URL` | `http://100.88.214.113:8099/v1/chat/completions` | The fast tier's model endpoint (OpenAI chat completions, streamed): the AI box through the model queue. |
 | `IRIS_FAST_MODEL` | `qwen3.8-27b` | The fast tier's model. |

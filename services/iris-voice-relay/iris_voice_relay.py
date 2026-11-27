@@ -364,6 +364,10 @@ BARGE = SPOOL / ".barge"  # iris-listen: he started talking over her, stop
 # the answer), or a reply he talked over or that said nothing. A follow-up that was not
 # meant for her (a TV after an announcement in an empty room) is Hermes's [IGNORE].
 FOLLOW = SPOOL / ".follow"
+# Follow-ups in a row that went to the model without her name in between (FollowChain). Past
+# IRIS_FOLLOW_CHAIN of them a reply no longer reopens the window: speech that keeps landing in
+# it is him talking to someone else or dictating, and each answer to it would open the next.
+FOLLOW_CHAIN_DEFAULT = 2
 # iris-listen ducks Soloist's volume on a wake while music plays and writes the volume it
 # started from here, as an integer percent; it restores that volume itself when the
 # conversation is over. A volume command from him takes over (Local: "louder" steps from this
@@ -893,6 +897,40 @@ def post_messages(text, media):
     return [text] + ([f"MEDIA:{media}"] if media else [])
 
 
+class FollowChain:
+    """How many follow-up sessions in a row went to the model since her name was last
+    heard. A wake session starts the count again, and so does a follow-up that was a local
+    command (clearly said to her). Once the count reaches `limit` (IRIS_FOLLOW_CHAIN,
+    default FOLLOW_CHAIN_DEFAULT) a model reply no longer reopens the follow window; a local
+    reply always does."""
+
+    def __init__(self, limit=None):
+        if limit is None:
+            limit = env_int("IRIS_FOLLOW_CHAIN", FOLLOW_CHAIN_DEFAULT)
+        self.limit = limit
+        self.count = 0
+        # Held for a counter update, never across a call; owned by this object for its life.
+        self.lock = threading.Lock()  # nosafe: SAFE401
+
+    def heard(self, origin):
+        """A wake or follow session arrived: a wake starts over, a follow-up counts."""
+        with self.lock:
+            if origin == "wake":
+                self.count = 0
+            elif origin == "follow":
+                self.count += 1
+
+    def local(self):
+        """A local command ran: he was talking to her, start over."""
+        with self.lock:
+            self.count = 0
+
+    def reopens(self):
+        """True when a model reply may reopen the follow window."""
+        with self.lock:
+            return self.count < self.limit
+
+
 class Mark:
     """What a spoken reply tells the speaker's owner: `on_audio(synth_s)` when its first
     sound starts, `barged()` when he talks over it, `spoken(asked)` when the speaker is
@@ -952,7 +990,16 @@ class Mark:
             and not (self.cut or self.asked or self.followed)
         ):
             self.followed = True
-            FOLLOW.touch()
+            if self.may_follow():
+                FOLLOW.touch()
+            else:
+                log("follow window not reopened (follow-ups in a row, see FollowChain)")
+
+    def may_follow(self):
+        """True when this reply may reopen the follow window. A model reply (ReplyStream)
+        asks the relay's FollowChain; anything else (an announcement, the not-caught line)
+        always may."""
+        return True
 
 
 class LocalMark(Mark):
@@ -1858,6 +1905,11 @@ class ReplyStream(Mark):
         self.capped = False
         self.cut = False
 
+    def may_follow(self):
+        """A model reply reopens the follow window only while the relay's FollowChain is
+        open: not after IRIS_FOLLOW_CHAIN follow-ups in a row."""
+        return self.relay.follow_chain.reopens()
+
     def late(self):
         """True when nothing has been said and the request is too old to start speaking."""
         return not self.said and time.time() - self.timing.t0 > LATE_SPEAK_S
@@ -2312,7 +2364,8 @@ SPOOL_POLL_S = 0.1  # how long the serve loop waits when the spool is empty
 SOLOIST_STEP = 10  # "louder" and "quieter" on Soloist, in volume percent
 VOLUME_STEP = 0.1  # "louder" and "quieter", as a fraction of full volume
 # A skip the recogniser bent, heard over the music: one of SKIP_SLIPS, then within two words
-# a media noun or SKIP_TARGETS ("Ski the song.", "I'm spin the song", "skip this on"). Only
+# a media noun or SKIP_TARGETS ("Ski the song.", "I'm spin the song", "skip this on", "Scoop
+# the soul." on 2026-11-27). Only
 # in a short utterance (SKIP_SLIP_MAX_WORDS) and only while Soloist plays (skip_slip).
 SKIP_SLIPS = frozenset(
     {
@@ -2326,10 +2379,13 @@ SKIP_SLIPS = frozenset(
         "skim",
         "skin",
         "spin",
+        "scoop",
+        "scoops",
+        "skoop",
     }
 )
 SKIP_TARGETS = frozenset(
-    {"song", "songs", "track", "tune", "music", "this", "that", "it"}
+    {"song", "songs", "track", "tune", "music", "this", "that", "it", "soul", "sole"}
 )
 SKIP_SLIP_MAX_WORDS = 8
 SKIP_PHRASE = "skip the song"  # what a bent skip runs as
@@ -2773,6 +2829,7 @@ class Local:
         self.premute = None  # player volume before "mute", for "unmute"
 
     def dispatch(self, intent, req, started):
+        self.relay.follow_chain.local()
         self.spawn(lambda: self.run(intent, req, started))
 
     def run(self, intent, req, started):
@@ -3037,21 +3094,27 @@ class Local:
         return random.choice(THANKS_REPLIES)
 
     def do_good_morning(self, intent):
-        """"Good morning" switches the lamp on in its default look (warm)."""
-        lamp = os.path.expanduser(os.environ.get("IRIS_LAMP_BIN") or "~/.local/bin/iris-lamp")
+        """ "Good morning" switches the lamp on in its default look (warm)."""
+        lamp = os.path.expanduser(
+            os.environ.get("IRIS_LAMP_BIN") or "~/.local/bin/iris-lamp"
+        )
         try:
             ok = self.run_cmd([lamp, "preset", "default"], timeout=10).returncode == 0
         except (OSError, subprocess.SubprocessError) as e:
             ok = False
             log(f"good morning: lamp on failed: {type(e).__name__}")
-        return "Good morning, sir." if ok else "Good morning, sir. The lamp didn't answer."
+        return (
+            "Good morning, sir." if ok else "Good morning, sir. The lamp didn't answer."
+        )
 
     def do_goodbye(self, intent):
-        """"Good night" also switches the lamp off; a lamp that does not answer is said after
+        """ "Good night" also switches the lamp off; a lamp that does not answer is said after
         the goodnight, never instead of it."""
         if "night" not in intent.text.lower():
             return "Talk soon."
-        lamp = os.path.expanduser(os.environ.get("IRIS_LAMP_BIN") or "~/.local/bin/iris-lamp")
+        lamp = os.path.expanduser(
+            os.environ.get("IRIS_LAMP_BIN") or "~/.local/bin/iris-lamp"
+        )
         try:
             r = self.run_cmd([lamp, "off"], timeout=10)
             ok = r.returncode == 0
@@ -3215,6 +3278,14 @@ WEAK_HERMES_NOTE = (
     "The wake word was weak (a sound-alike, not her name) and other people were talking "
     "just before it, so this may be speech meant for someone else. Unless the words "
     "are clearly a request to Iris, reply with exactly [IGNORE]."
+)
+# The note before a follow-up's words on its way to Hermes (follow_note): speech in the window
+# after her reply, without her name, is often him talking to someone else or dictating.
+FOLLOW_HERMES_NOTE = (
+    "Heard in the follow-up window after your last reply, without her name: he may be "
+    "talking to someone else or dictating. Unless it is clearly a request to Iris or a "
+    "direct answer to what you just said, reply with exactly [IGNORE]. Never ask him to "
+    "repeat or explain garbled or cut-off words; reply [IGNORE] instead."
 )
 # A repair may change this many words, or a third of the transcript's words if that is
 # more (repair_ok).
@@ -3557,6 +3628,14 @@ def repaired_text(said, request, origin="wake"):
         log("fast: repair discarded")
         return None
     return f"{request} (heard as: {said})"
+
+
+def follow_note(req, text):
+    """`text`, the words Hermes is asked for `req`, with FOLLOW_HERMES_NOTE before them when
+    `req` is a follow-up (origin "follow")."""
+    if req.origin != "follow":
+        return text
+    return f"[{FOLLOW_HERMES_NOTE}]\n\n{text}"
 
 
 def drop_refusal(req):
@@ -4433,6 +4512,7 @@ class Relay:
     """The relay's shared state (runs, queue, history, open questions) behind `lock`."""
 
     def __init__(self):
+        self.follow_chain = FollowChain()  # follow-ups in a row, see FollowChain
         # Process-lifetime lock owned by this object: nothing to close or release.
         self.lock = threading.Lock()  # nosafe: SAFE401
         # run_id -> {"session", "text", "seq", "started", "t0", "you"} (and "spoke") for runs in
@@ -4923,10 +5003,10 @@ class Relay:
         weak wake in a busy room that no fast tier decision covers (`text` is None for a
         fresh request) carries WEAK_HERMES_NOTE before them."""
         if text is not None:
-            return text
+            return follow_note(req, text)
         if session is None and not test and req.weak_busy():
             return f"[{WEAK_HERMES_NOTE}]\n\n{req.text}"
-        return req.text
+        return follow_note(req, req.text)
 
     def launch_run(self, req, session, test, text, model):
         """Post the run for `req` and watch it in a thread (caller holds the lock): Hermes
@@ -5496,6 +5576,7 @@ class Relay:
         if test:
             self.handle_test(req)
             return
+        self.follow_chain.heard(origin)
         try:
             with self.lock:
                 self.expire_questions()

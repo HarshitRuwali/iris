@@ -1733,6 +1733,73 @@ def test_module_docstring_documents_the_socket():
 
 
 sandbox()
+
+
+def test_follow_ups_in_a_row_stop_reopening_the_window():
+    """Speech that keeps landing in the follow window (him dictating or talking to someone)
+    must not chain forever: once IRIS_FOLLOW_CHAIN follow-ups in a row went to the model,
+    a model reply no longer reopens the window. A wake session or a local command starts
+    the count again, and a local reply always reopens it."""
+
+    def reply_opens(r, rid):
+        m.FOLLOW.unlink(missing_ok=True)
+        w, _ = start(r, rid)
+        done(r, w, "One sentence here.")
+        say_all(r)
+        return m.FOLLOW.exists()
+
+    r = new_relay()
+    check(r.follow_chain.limit == m.FOLLOW_CHAIN_DEFAULT, "default limit")
+    r.follow_chain.heard("wake")
+    check(reply_opens(r, "r1"), "a reply to a wake did not open the window")
+    r.follow_chain.heard("follow")
+    check(reply_opens(r, "r2"), "the first follow-up's reply did not open it")
+    r.follow_chain.heard("follow")
+    check(not reply_opens(r, "r3"), "the second follow-up in a row still reopened it")
+    r.follow_chain.heard("follow")
+    check(not reply_opens(r, "r4"), "a third follow-up reopened it")
+    # a local reply always reopens it, and a local command starts the count again
+    m.FOLLOW.unlink(missing_ok=True)
+    mark = m.LocalMark()
+    mark.spoken()
+    check(m.FOLLOW.exists(), "a local reply did not reopen the window")
+    r.local.spawn = lambda fn: None  # dispatch only, the handler does not run
+    r.local.dispatch(m.iris_intents.match("what time is it"), None, None)
+    check(reply_opens(r, "r5"), "a local command did not start the count again")
+    # her name starts it again too
+    r.follow_chain.heard("follow")
+    r.follow_chain.heard("follow")
+    r.follow_chain.heard("wake")
+    check(reply_opens(r, "r6"), "a wake did not start the count again")
+    # armed and heard sessions do not count
+    r.follow_chain.heard("armed")
+    r.follow_chain.heard("heard")
+    r.follow_chain.heard("follow")
+    check(reply_opens(r, "r7"), "armed or heard sessions were counted")
+    # the limit comes from IRIS_FOLLOW_CHAIN
+    os.environ["IRIS_FOLLOW_CHAIN"] = "4"
+    try:
+        check(m.FollowChain().limit == 4, "IRIS_FOLLOW_CHAIN was not read")
+    finally:
+        del os.environ["IRIS_FOLLOW_CHAIN"]
+
+
+def test_a_follow_up_reaches_hermes_with_the_follow_note():
+    """A follow-up (no name, in the window after her reply) is often not for her: Hermes
+    gets FOLLOW_HERMES_NOTE before the words, whether it gets his words or a repair. A wake
+    session gets his words alone."""
+    wav, note = files()
+    follow = m.Utterance("and the other one", "follow", wav, note, time.time())
+    wake = follow._replace(origin="wake")
+    asked = m.Relay.asked_of(follow, None, False, None)
+    check(asked.startswith("[" + m.FOLLOW_HERMES_NOTE), f"follow: {asked!r}")
+    check(asked.endswith("and the other one"), f"follow words: {asked!r}")
+    repaired = m.Relay.asked_of(follow, None, False, "and the other song")
+    check(repaired.count(m.FOLLOW_HERMES_NOTE) == 1, f"repair: {repaired!r}")
+    check(m.Relay.asked_of(wake, None, False, None) == "and the other one", "wake")
+    check("[IGNORE]" in m.FOLLOW_HERMES_NOTE, "the note does not name [IGNORE]")
+
+
 test_sentence_one_is_spoken_before_the_run_ends()
 test_the_speaker_gets_pieces_in_order_and_each_once()
 test_ignore_streamed_in_pieces_is_never_spoken_or_posted()
@@ -1770,6 +1837,8 @@ test_the_next_sentence_is_made_while_the_last_one_plays()
 test_talking_over_a_reply_stops_the_rest_of_it()
 test_a_spoken_reply_opens_the_follow_window()
 test_no_follow_window_after_a_cut_late_or_asking_reply_or_a_timer()
+test_follow_ups_in_a_row_stop_reopening_the_window()
+test_a_follow_up_reaches_hermes_with_the_follow_note()
 test_latency_lines()
 test_latency_lines_carry_the_listen_time()
 test_the_music_recipe_in_the_instructions()

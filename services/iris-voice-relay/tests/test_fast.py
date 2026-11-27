@@ -164,6 +164,8 @@ def new_relay(post, weather=""):
         r.threads[-1].start(),
     )
     r.local.runner = forbidden
+    # the bent-command aliases ask whether music plays; tests that need it set their own
+    r.local.soloist_playing = lambda: False
     del API_CALLS[:], API_BODIES[:], API_FAILS[:], LOGS[:]
     RUN_RESULTS.clear()
     return r
@@ -832,13 +834,15 @@ def test_a_drop_says_nothing_and_deletes_only_the_recording():
 
 
 def refused(said, why, origin="wake", bare=False, reply="=> drop\n"):
-    """A drop of `said` is refused for `why`: Hermes gets his words (no model), the
-    journal names the reason without them, and the recording and json stay."""
+    """A drop of `said` is refused for `why`: Hermes gets his words (no model; a follow-up
+    with FOLLOW_HERMES_NOTE before them), the journal names the reason without them, and
+    the recording and json stay."""
     wav, note = session_files()
     r = new_relay(FakePost(FakeStream([reply])))
     say_to(r, said, bare=bare, wav=wav, note=note, origin=origin)
     label = f"{said!r} ({origin}, bare={bare})"
-    check(hermes_inputs() == [said], f"{label}: {API_CALLS}")
+    want = f"[{m.FOLLOW_HERMES_NOTE}]\n\n{said}" if origin == "follow" else said
+    check(hermes_inputs() == [want], f"{label}: {API_CALLS}")
     check(f"fast: drop refused ({why})" in LOGS, f"{label}: {LOGS}")
     check(wav.exists() and note.exists(), f"{label}: files deleted")
     check("model" not in API_BODIES[0], f"{label}: {API_BODIES}")
@@ -1038,6 +1042,7 @@ def test_a_bent_skip_plays_the_next_track_while_music_plays():
         "Ski the song.",
         "I'm spin the song, sorry.",
         "I would have to skip this on.",
+        "Scoop the soul. Let's do this on",
     ):
         check(m.skip_slip(text), text)
     for text in (
@@ -1431,7 +1436,8 @@ def queue_then_drain(said, first, lookup=None):
 
 def test_a_queued_request_is_never_offered_to_the_fast_tier_again():
     """Every queued request went through the fast tier already. Offered again it could
-    be dropped, answered, or routed anew on a second pass."""
+    be dropped, answered, or routed anew on a second pass. (It is a follow-up, so Hermes
+    gets FOLLOW_HERMES_NOTE before what it is asked.)"""
     said = "check the alerts"
     cases = (  # (the model's first reply, the lookup model, what Hermes is asked)
         ("=> hermes\n", None, said),
@@ -1445,7 +1451,8 @@ def test_a_queued_request_is_never_offered_to_the_fast_tier_again():
         check(
             len(post.calls) == 1, f"{first!r}: the model was asked {len(post.calls)}x"
         )
-        check(hermes_inputs() == [asked], f"{first!r}: {API_CALLS}")
+        want = f"[{m.FOLLOW_HERMES_NOTE}]\n\n{asked}"
+        check(hermes_inputs() == [want], f"{first!r}: {API_CALLS}")
         check(r.waiting == [] and len(r.runs) == 1, f"{first!r}: {r.waiting} {r.runs}")
         ((_, run),) = r.runs.items()
         check(run["text"] == said and run["you"].text == said, f"{first!r}: {run}")
@@ -1606,6 +1613,26 @@ def test_sse_lines():
 
 
 sandbox()
+
+
+def test_follow_up_sessions_are_counted_until_her_name_or_a_local_command():
+    """Every follow-up session counts toward the follow chain (FollowChain), her name
+    starts it again, and so does a follow-up that runs a local command."""
+    r = new_relay(FakePost(*(FakeStream(["=> hermes\n"]) for _ in range(4))))
+    r.local.spawn = lambda fn: None  # dispatch only, the handler does not run
+    say_to(r, "we should book the flight for tuesday", origin="follow")
+    say_to(r, "and then the hotel near the station", origin="follow")
+    check(r.follow_chain.count == 2, f"count {r.follow_chain.count}")
+    check(not r.follow_chain.reopens(), "two follow-ups in a row left the chain open")
+    say_to(r, "what time is it", origin="follow")
+    check(r.follow_chain.count == 0, f"a local follow-up: count {r.follow_chain.count}")
+    say_to(r, "and then the hotel near the station", origin="follow")
+    say_to(r, "check the alerts")
+    check(r.follow_chain.count == 0, f"a wake: count {r.follow_chain.count}")
+    for th in r.threads:
+        th.join(5)
+
+
 test_a_plain_question_is_answered_without_hermes()
 test_escalate_goes_to_hermes_and_says_nothing()
 test_a_failure_hands_over_and_trips_the_breaker()
@@ -1630,6 +1657,7 @@ test_a_lookup_runs_on_the_lookup_model_with_the_repaired_request()
 test_a_hermes_route_sends_the_repair_and_no_model()
 test_a_drop_says_nothing_and_deletes_only_the_recording()
 test_a_drop_is_refused_unless_it_hits_a_long_follow_up_without_her_name()
+test_follow_up_sessions_are_counted_until_her_name_or_a_local_command()
 test_a_header_is_read_whatever_the_route_flag_says()
 test_a_header_line_is_never_spoken_posted_or_remembered_wherever_it_stands()
 test_a_stalling_answer_is_never_said()
