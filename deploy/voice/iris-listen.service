@@ -28,6 +28,9 @@ Environment=SRC=alsa_input.usb-EMEET_OfficeCore_M0_Plus_EMEET_OfficeCore_M0_Plus
 Environment=M=%h/Developer/feasibility/models
 Environment=VAD_MODEL=%h/Developer/feasibility/models/silero_vad.onnx
 Environment=HOTWORDS_FILE=%h/.local/share/iris/hotwords-iris.txt
+# 4.0, not the 2.5 default: wake recall 51 to 58 of 75 guided calls, no false wakes on TV or
+# music (5.0 starts inventing the name). Measured 2026-11-27, vault missed-wakes-2026-11.
+Environment=HOTWORDS_SCORE=4.0
 Environment=BPE_VOCAB=%h/.local/share/iris/parakeet-unified-en-0.6b.bpe.vocab
 Environment=KWS_MODE=shadow
 Environment=DISPATCH_S=0.6

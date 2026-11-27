@@ -116,7 +116,9 @@ on (`iris-listen.service` sets the two files):
   the listener loads: the unit changes the model directory and this line together.
 - `HOTWORDS_SCORE`: the boost, default `2.5`. The sherpa-onnx Rust binding defaults to 0,
   which boosts nothing, so the listener always sets one (a zero or negative value stops the
-  listener at start). Around 6 other words start coming out as "Iris"; 2.5 leaves a margin.
+  listener at start). The unit sets 4.0 for the Unified model: on 75 guided calls it woke on
+  58 against 51 at 2.5, with no false wakes on TV, music or noise; 5.0 starts inventing the
+  name over TV and music (measured 2026-11-27, vault note missed-wakes-2026-11).
 
 With both files present the recognizer also sets `max_active_paths` to 1. sherpa-onnx's own
 default of 4 drops words with this model (in the evaluation 216 of 342 recorded commands
@@ -176,8 +178,8 @@ transcripts are kept in the repository) is `tools/asr-bench`.
   is the token with id `i` in `tokens.txt` for all 1,024 ids and that the output has the sha256
   the script pins. It needs only Python's standard library. `--check FILE` compares instead of
   writing. The committed file is what it wrote.
-- **Same unit settings.** `HOTWORDS_FILE` (`Iris`), `HOTWORDS_SCORE` (2.5) and `max_active_paths`
-  1 are unchanged. There is no fixed padding of every capture: padding every v3 decode lost
+- **Unit settings.** `HOTWORDS_FILE` (`Iris`) and `max_active_paths` 1 are unchanged;
+  `HOTWORDS_SCORE` is 4.0 for Unified (see above). There is no fixed padding of every capture: padding every v3 decode lost
   words, and for Unified it was mixed.
 - **Empty decode, one retry.** When the decode of a capture the VAD heard speech in comes back
   empty (blank after trimming), the listener decodes the same audio once more with 0.5 s of
