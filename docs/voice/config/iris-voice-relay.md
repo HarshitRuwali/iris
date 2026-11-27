@@ -29,6 +29,7 @@
 | `IRIS_LAMP_STATE` | `~/.local/share/iris/lamp-state.json` | The lamp daemon's state file; its mtime is when the lamp was last commanded. Must match the lamp's own setting. |
 | `IRIS_BUSY_WAKE_MIN` | `2` | Utterances without a wake phrase, ended in the 15 s before a weak wake, that make it [a weak wake in a busy room](../fast-tier.md#a-weak-wake-in-a-busy-room). A value that is no positive number gets the default. |
 | `IRIS_CALL_MAX_MIN` | `30` | Minutes [call mode](../call-mode.md) lasts when he says no length ("I'm on a call"; "for 10 minutes" overrides it). A whole number from 1 to 1440 (leading zeros are fine); anything else is logged (`IRIS_CALL_MAX_MIN ignored ...`) and the default used. |
+| `IRIS_FOLLOW_CHAIN` | `2` | Follow-up sessions in a row, gone to the model without her name in between, after which a model reply no longer reopens the follow window (see step 6 of [Data flow](../data-flow.md#data-flow)). A value that is no positive number gets the default. |
 | `IRIS_FAST` | unset | `0` turns [the fast tier](../fast-tier.md#the-fast-tier) off: every request the local commands do not take goes straight to Hermes. |
 | `IRIS_FAST_URL` | `http://100.88.214.113:8099/v1/chat/completions` | The fast tier's model endpoint (OpenAI chat completions, streamed): the AI box through the model queue. |
 | `IRIS_FAST_MODEL` | `qwen3.8-27b` | The fast tier's model. |

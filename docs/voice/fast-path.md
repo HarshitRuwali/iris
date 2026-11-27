@@ -24,10 +24,11 @@ patterns shows in the journal. A session without an `"intent"` is matched as abo
 Over the music the recogniser often bends "skip the song" ("Ski the song.", "I'm spin the
 song, sorry.", "I would have to skip this on."). When no command matched, a short
 utterance (at most 8 words) with a skip-like word (`SKIP_SLIPS`: skip and its forms, ski,
-skit, skid, skim, skin, spin) followed within two words by "song", "songs", "track",
-"tune", "music", "this", "that" or "it" is the next track, but only while Soloist has a
-track playing (`soloist ctl now`), for any origin. The log says `local: a bent skip while
-music plays`. With nothing playing such a sentence is matched as usual.
+skit, skid, skim, skin, spin, scoop, scoops, skoop) followed within two words by "song",
+"songs", "track", "tune", "music", "this", "that", "it", "soul" or "sole" ("Scoop the
+soul.") is the next track, but only while Soloist has a track playing (`soloist ctl now`),
+for any origin. The log says `local: a bent skip while music plays`. With nothing playing
+such a sentence is matched as usual.
 
 ## Spoken-word aliases
 
