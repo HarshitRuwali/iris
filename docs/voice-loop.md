@@ -306,6 +306,7 @@ twice on different days: one session to tune or train on, the other as the held-
 | clips | `deploy/voice/make-clips.sh` | Regenerates the acknowledgement clips, the "on it" clips and one clip per kind of tool from the phrases in `services/iris-voice-relay/phrases/ack.txt`, `services/iris-voice-relay/phrases/working.txt` (one per line) and `services/iris-voice-relay/phrases/progress.txt` (one `kind|Spoken text.` per line; the clip is named for the kind). The relay owns them. |
 | music | `deploy/voice/soloist/soloist.service` | The Spotify Soloist Connect speaker "Iris" on the EMEET (see [Music](#music)). |
 | smoke test | `deploy/voice/smoke-test.sh` | Runs rendered speech through the listener with the real models and checks what reaches a temporary spool (a wake, "Iris" or a leading "Friday", is spooled once, "Friday" inside a sentence is not a wake, a short pause does not split a request, noise is dropped, a short media command is spooled alone as `heard`, background speech is dropped and does not chain the follow window, hotword boosting is on, the spotter logs a `KWS` hit for the spoken name, and a name wake survives `KWS_MODE=enforce`). Plays nothing and never touches the live spool. |
+| deploy check | `deploy/voice/deploy-check.py` | `iris-deploy-check`: after a deploy, checks the live loop end to end (units, the listener's READY and hotwords, three spoken phrases through `iris-listen --transcribe`, two silent relay test sessions) and posts the result to Matrix. Installed as `~/.local/bin/iris-deploy-check`; see [Deploy check](#deploy-check). |
 | room | `deploy/voice/create-voice-notes-room.py` | Creates the encrypted Matrix room once. |
 | runbook | `docs/voice-loop.md` | This document. `install.sh` copies it to `~/.hermes/docs/voice-loop.md`, Iris's runbook on the box, so edit it here and re-run the installer, never the copy. |
 
@@ -1606,7 +1607,80 @@ On the box, from a checkout of this repo (needs a Rust toolchain on the box):
    rapid stream open/close.
 6. Check: `systemctl --user status iris-tts iris-listen iris-voice-relay`, and
    `deploy/voice/smoke-test.sh <tts-bin> <kokoro-model-dir>` after every listener change.
-   It covers the wiring in `main.rs` that the unit tests in `lib.rs` cannot reach.
+   It covers the wiring in `main.rs` that the unit tests in `lib.rs` cannot reach. After
+   every deploy, once the services are up, run `iris-deploy-check` (see
+   [Deploy check](#deploy-check)).
+
+## Deploy check
+
+`iris-deploy-check` (installed by `install.sh` from `deploy/voice/deploy-check.py`, standard
+library only, ffmpeg on `PATH`) is the check to run after any deploy of the voice loop. It
+checks the loop that is running now, where `smoke-test.sh` checks a listener binary against
+a temporary spool before it goes live, so the two do not overlap: run the smoke test while
+building, the deploy check once the services are up. The deploy check is safe at any time: it
+restarts no service, plays nothing, sends nothing to the lamp or the player, reads no secret
+(not `~/.hermes/.env`) and leaves nothing behind in the spool or in `voice-notes/`.
+
+```
+iris-deploy-check [--quiet] [--dry-run] [--with-model] [--units a,b,c]
+```
+
+| Flag | Effect |
+|---|---|
+| `--quiet` | Print the result but post nothing to Matrix. |
+| `--dry-run` | Print what a real run would do (`would: ...`) and do nothing. |
+| `--with-model` | Also run the one test session that goes to Hermes. Off by default, see below. |
+| `--units` | Replace the list of required units (a name without a dot gets `.service`). The default is the list in `DEFAULT_UNITS` in the script; a box that does not run one of them (the lamp or the dashboard, say) passes the list it does run. |
+
+What it checks, in order. Each line prints as `PASS`, `FAIL` or `SKIP` with its detail.
+
+1. **Units.** Each unit in `DEFAULT_UNITS` is active (`systemctl --user show`; a unit that is
+   not installed fails as `not installed`). Then, from the journal of the listener's current
+   invocation: it logged `READY` and `HOTWORDS on` since its last start (`HOTWORDS off`
+   fails). Then the model directory is read from the arguments of the running `iris-listen`
+   process of the listener unit, and must exist.
+2. **Listener path.** Three phrases ("Iris, what time is it?", "Set a timer for ten minutes.",
+   "Turn off the desk lamp.") are rendered by the running `iris-tts` over its socket into a
+   temporary directory, converted to 16 kHz PCM with ffmpeg and sent through one
+   `iris-listen --transcribe <model dir>` child, started at `nice -n 10` with the
+   `HOTWORDS_*` and `BPE_VOCAB` values of the listener unit (the `Environment=` lines, as
+   `systemctl --user show` prints them). The child's `READY` line must say `HOTWORDS on`, and
+   each transcript must be non-empty and hold the expected words (`iris` and `time`; `timer`
+   and `minutes`; `desk` and `lamp`; case and punctuation ignored, so "10 minutes" counts).
+   The speech is synthetic: no recording of anyone is used. The child loads the Parakeet model
+   once, so the check costs a few seconds of CPU and the model's memory for that time. It needs
+   an `iris-listen` build that has the `--transcribe` mode; a build without it exits with its
+   usage text and these checks fail.
+3. **Relay path.** The check writes a spool session with `"test": true`, the way the listener
+   does (temporary file, then a rename), and reads the relay journal from that moment (see
+   [The spool directory](#the-spool-directory): a test run is silent, uses its own session and
+   is never posted). Two cases, each removed from the spool and from `voice-notes/` afterwards:
+   - `"what time is it"`, origin `wake`: the relay must log `test session` and
+     `test: local <intent> would run`, and nothing that shows it ran or spoke (a
+     `local <intent> (<ms> ms)` line, `latency:`, `announce`, `error:`, a run or a
+     `session (` line).
+   - a sentence with no wake and no media word, origin `heard`: the relay must log
+     `test: heard session would be dropped`, with the same nothing-ran rule.
+
+   A test session that goes to Hermes, such as "reply with the single word ok", starts a
+   real run on a session of its own (`-test-` in its id) and so costs a real model call.
+   It is skipped unless `--with-model` is given (`SKIP relay model run` in the output and a
+   skipped count in the summary); with it, the relay must log `test reply:` and nothing that
+   shows it spoke. "Not spoken and not posted" is shown by the relay's own test lines and the
+   absence of the lines above: the journal has no line for a Matrix post, so a post is ruled
+   out by the relay's code (`test` returns before posting), not by the check. A real
+   utterance that reaches the relay during the few seconds of the check can show up in the
+   same journal window and fail it; run the check again.
+4. **Matrix.** Unless `--quiet`, one line is posted with `iris-matrix-send`:
+   `deploy check: pass (N checks)` or `deploy check: fail (N checks) | fail: <names>`, with
+   `, M skipped` inside the brackets when a check was skipped (the skipped ones are not
+   counted in N). The same line is printed last.
+
+The exit status is 0 when no check failed and the post (when made) went through, 1 otherwise
+(a failed post, such as the gateway not running, also fails the run), 2 for a usage error.
+It reports and does not repair: it never restarts a service. Tests: `tests/deploy-check-test.sh`
+runs it against stub `systemctl`, `journalctl`, `ffmpeg`, `iris-listen` and `iris-matrix-send`,
+a fake `iris-tts` socket and a fake relay.
 
 ## Music
 

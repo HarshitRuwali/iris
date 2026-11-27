@@ -39,6 +39,8 @@ jobs:
         run: tests/soloist-update-test.sh
       - name: hermes-t3-login against stub commands
         run: tests/hermes-t3-login-test.sh
+      - name: deploy-check against fakes
+        run: tests/deploy-check-test.sh
   release-config:
     name: release config
     runs-on: ubuntu-latest

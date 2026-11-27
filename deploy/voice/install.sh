@@ -24,6 +24,7 @@ Installs, for the current user:
   ~/.local/bin/iris_weather.py         (services/iris-voice-relay/iris_weather.py, the weather for the relay and the brief)
   ~/.local/bin/iris-morning            (services/iris-voice-relay/iris_morning.py, the weekday morning brief)
   ~/.local/bin/iris-latency            (services/iris-voice-relay/iris_latency.py, the P50 and P95 report of the relay's latency lines)
+  ~/.local/bin/iris-deploy-check       (deploy/voice/deploy-check.py, the end-to-end check of the live voice loop to run after a deploy)
   ~/.local/share/iris/keywords-iris.txt  (the data dir, voice-samples/ and wake-misses/ are created 0700)
   ~/.local/share/iris/hotwords-iris.txt  (hotword for Parakeet, services/iris-listen/data/hotwords-iris.txt)
   ~/.local/share/iris/parakeet-tdt-0.6b-v3.bpe.vocab  (BPE vocabulary the hotwords are encoded with)
@@ -141,6 +142,7 @@ run install -m 0644 services/iris-voice-relay/iris_intents.py "$bin_dir/iris_int
 run install -m 0644 services/iris-voice-relay/iris_weather.py "$bin_dir/iris_weather.py"
 run install -m 0755 services/iris-voice-relay/iris_morning.py "$bin_dir/iris-morning"
 run install -m 0755 services/iris-voice-relay/iris_latency.py "$bin_dir/iris-latency"
+run install -m 0755 deploy/voice/deploy-check.py "$bin_dir/iris-deploy-check"
 run install -m 0755 services/iris-voice-relay/iris_spotify_search.py "$bin_dir/iris_spotify_search.py"
 run install -m 0644 services/iris-listen/data/keywords-iris.txt "$data_dir/keywords-iris.txt"
 run install -m 0644 services/iris-listen/data/hotwords-iris.txt "$data_dir/hotwords-iris.txt"
@@ -220,6 +222,9 @@ Next steps (the same order as docs/voice-loop.md):
   5. Check: systemctl --user status iris-tts iris-listen iris-voice-relay
      and the listener end to end (plays nothing, temporary spool only):
        deploy/voice/smoke-test.sh <tts-bin> <kokoro-model-dir>
+     and the live loop once the services are up (units, listener, relay; plays nothing;
+     posts the result to Matrix unless --quiet; see "Deploy check" in docs/voice-loop.md):
+       iris-deploy-check --quiet
 
 Music (once; see "Music" in docs/voice-loop.md):
        soloist-update               (installs the Soloist binary to $bin_dir/soloist)
@@ -242,5 +247,5 @@ Morning brief (weekdays at 09:00; see "Morning brief" in docs/voice-loop.md):
        iris-morning --dry-run       (prints today's brief)
 
 Upgrading later: run this script again with --restart. It restarts the three services
-once; never restart iris-listen twice in a row.
+once; never restart iris-listen twice in a row. When they are up again, run iris-deploy-check.
 NEXT

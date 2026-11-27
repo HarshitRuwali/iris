@@ -1,0 +1,684 @@
+#!/usr/bin/env python3
+"""End-to-end check of the live voice loop, for after any deploy. Safe to run at any time:
+it restarts nothing, plays nothing, never touches the lamp or the player and reads no
+secret. It reports each check as PASS, FAIL or SKIP and, unless --quiet, posts one line to
+Matrix with iris-matrix-send. Exit status 0 when nothing failed, 1 otherwise, 2 for a usage
+error.
+
+Checks (see "Deploy check" in docs/voice-loop.md):
+
+1. units: every unit in DEFAULT_UNITS is active; the listener logged READY and `HOTWORDS on`
+   since its last start; the model directory in the running listener process exists.
+2. listener: three phrases rendered by the running iris-tts (synthetic speech, never a
+   recording of anyone) go through `iris-listen --transcribe <that model dir>` with the
+   listener unit's hotword settings; each transcript must hold the expected words.
+3. relay: a `"test": true` session "what time is it" (origin wake) must match a local intent
+   and a `heard` test session must be set aside, each logged by the relay as a test and
+   neither spoken nor posted. `--with-model` adds a session that goes to Hermes, which costs
+   a real model call, so it is skipped otherwise.
+4. matrix: one line, `deploy check: pass (N checks)` or
+   `deploy check: fail (N checks) | fail: <names>`, through iris-matrix-send.
+
+usage: iris-deploy-check [--quiet] [--dry-run] [--with-model] [--units a,b,c]
+Standard library only; ffmpeg turns the synthetic speech into 16 kHz PCM.
+"""
+
+import argparse
+import json
+import os
+import pathlib
+import re
+import selectors
+import shlex
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from dataclasses import dataclass
+
+DEFAULT_UNITS = (
+    "iris-listen.service",
+    "iris-voice-relay.service",
+    "iris-tts.service",
+    "iris-lamp.service",
+    "hermes-gateway.service",
+    "iris-presence.timer",
+    "iris-dashboard.service",
+)
+LISTENER_UNIT = "iris-listen.service"
+RELAY_UNIT = "iris-voice-relay.service"
+# (text for iris-tts, words the transcript must hold). Synthetic speech only.
+PHRASES = (
+    ("Iris, what time is it?", ("iris", "time")),
+    ("Set a timer for ten minutes.", ("timer", "minutes")),
+    ("Turn off the desk lamp.", ("desk", "lamp")),
+)
+LOCAL_TEXT = "what time is it"
+HEARD_TEXT = "the weather is lovely this afternoon"
+MODEL_TEXT = "reply with the single word ok"
+READY_TIMEOUT_S = 120
+REPLY_TIMEOUT_S = 60
+RELAY_TIMEOUT_S = 15
+MODEL_TIMEOUT_S = 120
+# the relay prefixes each log line with HH:MM:SS
+STAMP = re.compile(r"^\d\d:\d\d:\d\d ")
+# log lines that prove the relay ran something or spoke: none may follow a test session
+SPOKE = re.compile(
+    r"^(local \S+ \(\d+ ms\)|latency:|announce|error:|run run_|session \(|fast: route)"
+)
+
+
+def tool(name, default):
+    """A command that tests may replace through the environment."""
+    return os.environ.get(name, default)
+
+
+def home():
+    return pathlib.Path.home()
+
+
+@dataclass
+class Result:
+    name: str
+    status: str  # "pass", "fail" or "skip"
+    detail: str = ""
+
+
+def sh(cmd, timeout=20):
+    """(exit status, stdout) of cmd; 127 and the exception name when it cannot run."""
+    try:
+        p = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=timeout, check=False
+        )
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 127, type(e).__name__
+    return p.returncode, p.stdout
+
+
+# ---- units -----------------------------------------------------------------------------
+
+
+def parse_show(text):
+    """The `key=value` lines of `systemctl show` as a dict."""
+    props = {}
+    for line in text.splitlines():
+        key, sep, value = line.partition("=")
+        if sep:
+            props[key] = value
+    return props
+
+
+def judge_unit(props):
+    """(ok, detail) for one unit's `systemctl show` properties."""
+    if props.get("LoadState") == "not-found":
+        return False, "not installed"
+    state = props.get("ActiveState", "unknown")
+    return state == "active", f"{state}/{props.get('SubState', '?')}"
+
+
+def check_units(units):
+    out = []
+    for unit in units:
+        rc, text = sh(
+            [tool("DEPLOY_CHECK_SYSTEMCTL", "systemctl"), "--user", "show", unit]
+            + ["-p", "LoadState", "-p", "ActiveState", "-p", "SubState"]
+        )
+        ok, detail = judge_unit(parse_show(text)) if rc == 0 else (False, f"exit {rc}")
+        out.append(Result(f"unit {unit}", "pass" if ok else "fail", detail))
+    return out
+
+
+def judge_ready_log(text):
+    """(ok, detail) for the READY and HOTWORDS lines a listener logged since its start."""
+    lines = text.splitlines()
+    if not any(line.startswith("READY ") for line in lines):
+        return False, "no READY line since the last start"
+    if any(line.startswith("HOTWORDS off") for line in lines):
+        return False, "hotword boosting is off"
+    if not any(line.startswith("HOTWORDS on ") for line in lines):
+        return False, "no HOTWORDS on line since the last start"
+    return True, "READY and HOTWORDS on logged since the last start"
+
+
+def check_listener_log():
+    name = "listener READY and HOTWORDS on"
+    rc, text = sh(
+        [tool("DEPLOY_CHECK_SYSTEMCTL", "systemctl"), "--user", "show", LISTENER_UNIT]
+        + ["-p", "InvocationID", "--value"]
+    )
+    invocation = text.strip()
+    if rc != 0 or not invocation:
+        return Result(name, "fail", "the listener has no invocation id")
+    rc, text = sh(
+        [tool("DEPLOY_CHECK_JOURNALCTL", "journalctl"), "--user", "--no-pager"]
+        + [f"_SYSTEMD_INVOCATION_ID={invocation}", "-o", "cat"]
+        + ["-g", "^(READY|HOTWORDS)"],
+        timeout=30,
+    )
+    ok, detail = judge_ready_log(text)
+    return Result(name, "pass" if ok else "fail", detail)
+
+
+def find_listener(procs):
+    """The listener's model directory from (argv, cgroup text) pairs of running processes:
+    the iris-listen of the listener unit, started as `iris-listen <kws> <keywords> <model>`
+    (the `--transcribe` children and the phone's transcriber have other arguments)."""
+    for argv, cgroup in procs:
+        named = argv and os.path.basename(argv[0]) == "iris-listen"
+        if named and len(argv) == 4 and LISTENER_UNIT in cgroup:
+            return argv[3]
+    return None
+
+
+def read_proc(entry):
+    """(argv, cgroup text) of one /proc entry, or None when it cannot be read."""
+    try:
+        argv = (entry / "cmdline").read_bytes().decode().rstrip("\0").split("\0")
+        return argv, (entry / "cgroup").read_text()
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def read_procs():
+    root = pathlib.Path(tool("DEPLOY_CHECK_PROC", "/proc"))
+    found = (read_proc(e) for e in root.iterdir() if e.name.isdigit())
+    return [p for p in found if p is not None]
+
+
+def check_model_dir():
+    """(Result, model dir or None): the directory in the running listener's arguments."""
+    name = "listener model dir"
+    model = find_listener(read_procs())
+    if model is None:
+        return Result(name, "fail", "no running iris-listen process in its unit"), None
+    if not pathlib.Path(model).is_dir():
+        return Result(name, "fail", f"{model} does not exist"), None
+    return Result(name, "pass", model), model
+
+
+# ---- listener path ---------------------------------------------------------------------
+
+
+def unit_environment(unit):
+    """The unit's Environment= settings as a dict (systemd quotes a value that has spaces)."""
+    rc, text = sh(
+        [tool("DEPLOY_CHECK_SYSTEMCTL", "systemctl"), "--user", "show", unit]
+        + ["-p", "Environment", "--value"]
+    )
+    env = {}
+    if rc != 0:
+        return env
+    for item in shlex.split(text.strip()):
+        key, sep, value = item.partition("=")
+        if sep:
+            env[key] = value
+    return env
+
+
+def transcriber_env(unit_env):
+    """The environment of the `--transcribe` child: ours, plus the hotword settings of the
+    listener unit (HOTWORDS_* and BPE_VOCAB), so it boosts the same words."""
+    env = dict(os.environ)
+    for key, value in unit_env.items():
+        if key.startswith("HOTWORDS") or key == "BPE_VOCAB":
+            env[key] = value
+    return env
+
+
+def words(text):
+    return re.findall(r"[a-z0-9']+", text.lower())
+
+
+def missing_words(text, expected):
+    """The expected words that the transcript does not hold."""
+    have = set(words(text))
+    return [w for w in expected if w not in have]
+
+
+def judge_transcript(text, expected):
+    """(ok, detail) for one transcript."""
+    if not text.strip():
+        return False, "empty transcript"
+    lost = missing_words(text, expected)
+    if lost:
+        return False, f"missing {', '.join(lost)} in: {text.strip()}"
+    return True, text.strip()
+
+
+def read_reply(conn):
+    """One newline-terminated reply from the socket (less when the server closes first)."""
+    reply = b""
+    while not reply.endswith(b"\n"):
+        chunk = conn.recv(4096)
+        if not chunk:
+            break
+        reply += chunk
+    return reply
+
+
+def tts_roundtrip(sock_path, request):
+    with socket.socket(socket.AF_UNIX) as conn:
+        conn.settimeout(REPLY_TIMEOUT_S)
+        conn.connect(sock_path)  # nosafe: SAFE401
+        conn.sendall(request)
+        return read_reply(conn)
+
+
+def synthesize(text, out, sock_path):
+    """Render text to the WAV `out` through the running iris-tts; None on success, else why."""
+    request = json.dumps({"text": text, "out": str(out)}).encode() + b"\n"
+    try:
+        answer = json.loads(tts_roundtrip(sock_path, request))
+    except (OSError, ValueError) as e:
+        return f"iris-tts: {type(e).__name__}"
+    if not answer.get("ok"):
+        return "iris-tts refused the request"
+    return None
+
+
+def to_pcm(wav):
+    """The WAV as s16le mono 16 kHz bytes (what --transcribe takes), or None."""
+    try:
+        p = subprocess.run(
+            [tool("DEPLOY_CHECK_FFMPEG", "ffmpeg"), "-nostdin", "-loglevel", "error"]
+            + ["-i", str(wav), "-ar", "16000", "-ac", "1", "-f", "s16le", "-"],
+            capture_output=True,
+            timeout=60,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return p.stdout if p.returncode == 0 and p.stdout else None
+
+
+class TranscribeError(Exception):
+    """The `--transcribe` child failed; the message is safe to show."""
+
+
+class Transcriber:
+    """One `iris-listen --transcribe <dir>` child: it prints `READY <hotwords>`, then per
+    request a byte-count line and that many PCM bytes go in and one `TEXT <words>` line
+    comes out."""
+
+    def __init__(self, cmd, env):
+        try:
+            self.proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                env=env,
+                bufsize=0,
+            )
+        except OSError as e:
+            raise TranscribeError(f"cannot start {cmd[0]}: {type(e).__name__}") from e
+        self.buf = b""
+
+    def fill(self, deadline, timeout):
+        """The next bytes the child wrote, waiting until the deadline."""
+        left = deadline - time.monotonic()
+        with selectors.DefaultSelector() as sel:
+            sel.register(self.proc.stdout, selectors.EVENT_READ)
+            if left <= 0 or not sel.select(left):
+                raise TranscribeError(f"no answer within {timeout} s")
+        chunk = os.read(self.proc.stdout.fileno(), 65536)
+        if not chunk:
+            raise TranscribeError("the transcriber exited")
+        return chunk
+
+    def read_line(self, timeout):
+        deadline = time.monotonic() + timeout
+        while b"\n" not in self.buf:
+            self.buf += self.fill(deadline, timeout)
+        line, _, self.buf = self.buf.partition(b"\n")
+        return line.decode(errors="replace")
+
+    def write(self, data, timeout):
+        """Write all of data to the child's stdin within timeout seconds."""
+
+        failed = []
+
+        def push():
+            view = memoryview(data)
+            try:
+                while view:
+                    view = view[os.write(self.proc.stdin.fileno(), view) :]
+            except OSError as e:
+                failed.append(type(e).__name__)
+
+        writer = threading.Thread(target=push, daemon=True)
+        writer.start()
+        writer.join(timeout)
+        if writer.is_alive():
+            raise TranscribeError(f"the audio was not taken within {timeout} s")
+        if failed:
+            raise TranscribeError(f"the transcriber stopped reading: {failed[0]}")
+
+    def ready(self):
+        line = self.read_line(READY_TIMEOUT_S)
+        if not line.startswith("READY"):
+            raise TranscribeError("no READY line")
+        return line
+
+    def transcribe(self, pcm):
+        self.write(f"{len(pcm)}\n".encode() + pcm, REPLY_TIMEOUT_S)
+        line = self.read_line(REPLY_TIMEOUT_S)
+        if line == "TEXT":
+            return ""
+        if not line.startswith("TEXT "):
+            raise TranscribeError("bad reply")
+        return line[5:].strip()
+
+    def close(self):
+        try:
+            self.proc.stdin.close()
+            self.proc.wait(timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            self.proc.kill()
+            self.proc.wait()
+        finally:
+            self.proc.stdout.close()
+
+
+def render_phrases(workdir):
+    """[(text, expected words, pcm or None, why)] for the PHRASES, through iris-tts."""
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    sock = os.path.join(runtime, "iris-tts.sock")
+    out = []
+    for n, (text, expected) in enumerate(PHRASES):
+        wav = pathlib.Path(workdir) / f"phrase{n}.wav"
+        why = synthesize(text, wav, sock)
+        pcm = None if why else to_pcm(wav)
+        out.append((text, expected, pcm, why or (None if pcm else "ffmpeg failed")))
+    return out
+
+
+def check_transcripts(model, unit_env):
+    """One Result per phrase (and one for the hotword READY) through --transcribe."""
+    names = [f"transcribe {n + 1}" for n in range(len(PHRASES))]
+    with tempfile.TemporaryDirectory(prefix="iris-deploy-check-") as work:
+        rendered = render_phrases(work)
+    if model is None:
+        return [Result(n, "fail", "the listener's model dir is unknown") for n in names]
+    results = []
+    cmd = [
+        "nice",
+        "-n",
+        "10",
+        tool("DEPLOY_CHECK_LISTEN", str(home() / ".local/bin/iris-listen")),
+        "--transcribe",
+        model,
+    ]
+    try:
+        child = Transcriber(cmd, transcriber_env(unit_env))
+        ready = child.ready()
+    except TranscribeError as e:
+        return [Result(n, "fail", str(e)) for n in names]
+    try:
+        hot = "HOTWORDS on" in ready
+        results.append(
+            Result(
+                "transcriber hotwords",
+                "pass" if hot else "fail",
+                "READY with HOTWORDS on" if hot else f"READY without hotwords: {ready}",
+            )
+        )
+        for name, (text, expected, pcm, why) in zip(names, rendered):
+            results.append(one_transcript(child, name, text, expected, pcm, why))
+    finally:
+        child.close()
+    return results
+
+
+def one_transcript(child, name, text, expected, pcm, why):
+    if why:
+        return Result(name, "fail", f"{text!r}: {why}")
+    try:
+        ok, detail = judge_transcript(child.transcribe(pcm), expected)
+    except TranscribeError as e:
+        return Result(name, "fail", f"{text!r}: {e}")
+    return Result(name, "pass" if ok else "fail", f"{text!r} -> {detail}")
+
+
+# ---- relay path ------------------------------------------------------------------------
+
+
+def data_dir():
+    return pathlib.Path(os.environ.get("IRIS_DATA_DIR", home() / ".local/share/iris"))
+
+
+def write_test_session(spool, text, origin):
+    """Spool one `"test": true` session the way the listener does (temporary file, then a
+    rename); returns the final path."""
+    ms = int(time.time() * 1000)
+    while (spool / f"{ms}.json").exists():
+        ms += 1
+    tmp = spool / f".{ms}.json.tmp"
+    tmp.write_text(json.dumps({"text": text, "origin": origin, "test": True}))
+    final = spool / f"{ms}.json"
+    tmp.rename(final)
+    return final
+
+
+def log_lines(text):
+    return [STAMP.sub("", line) for line in text.splitlines()]
+
+
+def judge_local_test(text):
+    """(ok, detail): the relay matched a local intent for a test session and ran nothing."""
+    lines = log_lines(text)
+    if "test session" not in lines:
+        return False, "the relay did not log the test session"
+    matches = [re.match(r"test: local (\S+) would run", x) for x in lines]
+    found = next((m for m in matches if m), None)
+    if found is None:
+        return False, "no `test: local <intent> would run` line"
+    spoke = [x for x in lines if SPOKE.match(x)]
+    if spoke:
+        return False, f"a test run acted: {spoke[0]}"
+    return True, f"matched local intent {found.group(1)}, not run, nothing spoken"
+
+
+def judge_heard_test(text):
+    """(ok, detail): a heard test session was set aside with no run and no speech."""
+    lines = log_lines(text)
+    if "test session" not in lines:
+        return False, "the relay did not log the test session"
+    if "test: heard session would be dropped" not in lines:
+        return False, "no `test: heard session would be dropped` line"
+    spoke = [x for x in lines if SPOKE.match(x)]
+    if spoke:
+        return False, f"a test run acted: {spoke[0]}"
+    return True, "set aside as a test, no run, nothing spoken"
+
+
+def judge_model_test(text):
+    """(ok, detail): a test session that went to Hermes ended in a silent `test reply:`."""
+    lines = log_lines(text)
+    if "test session" not in lines:
+        return False, "the relay did not log the test session"
+    if not any(x.startswith("test reply:") for x in lines):
+        return False, "no `test reply:` line"
+    spoke = [x for x in lines if x.startswith(("latency:", "announce", "error:"))]
+    if spoke:
+        return False, f"a test run acted: {spoke[0]}"
+    return True, "model run logged as a test reply, nothing spoken"
+
+
+def relay_log_since(start):
+    rc, text = sh(
+        [tool("DEPLOY_CHECK_JOURNALCTL", "journalctl"), "--user", "--no-pager"]
+        + ["-u", RELAY_UNIT, "--since", f"@{int(start)}", "-o", "cat"],
+        timeout=30,
+    )
+    return text if rc == 0 else ""
+
+
+def run_relay_case(name, text, origin, wait_for, judge, timeout):
+    """Spool one test session, wait for the relay's `wait_for` line, judge the journal since
+    the write. The session files are removed again, whichever way the case ends."""
+    spool = data_dir() / "voice-spool"
+    start = time.time() - 1
+    try:
+        session = write_test_session(spool, text, origin)
+    except OSError as e:
+        return Result(name, "fail", f"cannot write to {spool}: {type(e).__name__}")
+    try:
+        deadline = time.monotonic() + timeout
+        log = relay_log_since(start)
+        while wait_for not in log and time.monotonic() < deadline:
+            time.sleep(0.5)
+            log = relay_log_since(start)
+    finally:
+        session.unlink(missing_ok=True)
+        (data_dir() / "voice-notes" / session.name).unlink(missing_ok=True)
+    ok, detail = judge(log)
+    return Result(name, "pass" if ok else "fail", detail)
+
+
+def check_relay(with_model):
+    out = [
+        run_relay_case(
+            "relay local intent",
+            LOCAL_TEXT,
+            "wake",
+            "test: local",
+            judge_local_test,
+            RELAY_TIMEOUT_S,
+        ),
+        run_relay_case(
+            "relay heard session",
+            HEARD_TEXT,
+            "heard",
+            "test: heard",
+            judge_heard_test,
+            RELAY_TIMEOUT_S,
+        ),
+    ]
+    if with_model:
+        out.append(
+            run_relay_case(
+                "relay model run",
+                MODEL_TEXT,
+                "wake",
+                "test reply:",
+                judge_model_test,
+                MODEL_TIMEOUT_S,
+            )
+        )
+    else:
+        out.append(
+            Result(
+                "relay model run",
+                "skip",
+                "costs a real Hermes call; --with-model runs it",
+            )
+        )
+    return out
+
+
+# ---- report ----------------------------------------------------------------------------
+
+
+def summary_line(results):
+    """The one line posted to Matrix (and printed last)."""
+    counted = [r for r in results if r.status != "skip"]
+    failed = [r.name for r in counted if r.status == "fail"]
+    skipped = len(results) - len(counted)
+    extra = f", {skipped} skipped" if skipped else ""
+    if not failed:
+        return f"deploy check: pass ({len(counted)} checks{extra})"
+    return (
+        f"deploy check: fail ({len(counted)} checks{extra}) | fail: {', '.join(failed)}"
+    )
+
+
+def post_matrix(line):
+    """None when posted, else why not."""
+    send = tool("IRIS_MATRIX_SEND", str(home() / ".local/bin/iris-matrix-send"))
+    rc, _ = sh([send, "--", line], timeout=60)
+    return None if rc == 0 else f"iris-matrix-send exited {rc}"
+
+
+def plan(units, with_model, quiet):
+    """What a real run would do, one line each (for --dry-run)."""
+    steps = [f"check unit is active: {u}" for u in units]
+    steps += [
+        f"read the {LISTENER_UNIT} journal since its last start for READY and HOTWORDS on",
+        "find the model dir in the running iris-listen process and check it exists",
+        f"render {len(PHRASES)} phrases with the running iris-tts (files in a temporary dir)",
+        "run them through `iris-listen --transcribe <model dir>` with the unit's hotwords",
+        f'spool a test session "{LOCAL_TEXT}" (origin wake) and read the relay journal',
+        f'spool a test session "{HEARD_TEXT}" (origin heard) and read the relay journal',
+    ]
+    if with_model:
+        steps.append(f'spool a test session "{MODEL_TEXT}": one real Hermes call')
+    else:
+        steps.append("skip the test session that would cost a real Hermes call")
+    if quiet:
+        steps.append("post nothing to Matrix (--quiet)")
+    else:
+        steps.append("post the summary line to Matrix with iris-matrix-send")
+    return steps
+
+
+def parse_args(argv):
+    p = argparse.ArgumentParser(
+        prog="iris-deploy-check",
+        description="End-to-end check of the live voice loop after a deploy.",
+    )
+    p.add_argument("--quiet", action="store_true", help="do not post to Matrix")
+    p.add_argument(
+        "--dry-run", action="store_true", help="print the plan and do nothing"
+    )
+    p.add_argument(
+        "--with-model",
+        action="store_true",
+        help="also send one test session through Hermes (a real model call)",
+    )
+    p.add_argument(
+        "--units",
+        default=",".join(DEFAULT_UNITS),
+        help="comma-separated units to require (default: %(default)s)",
+    )
+    args = p.parse_args(argv)
+    args.unit_list = [
+        u if "." in u else f"{u}.service" for u in args.units.split(",") if u
+    ]
+    return args
+
+
+def run_checks(args):
+    results = check_units(args.unit_list)
+    results.append(check_listener_log())
+    model_result, model = check_model_dir()
+    results.append(model_result)
+    results += check_transcripts(model, unit_environment(LISTENER_UNIT))
+    results += check_relay(args.with_model)
+    return results
+
+
+def main(argv=None):
+    args = parse_args(sys.argv[1:] if argv is None else argv)
+    if args.dry_run:
+        for step in plan(args.unit_list, args.with_model, args.quiet):
+            print(f"would: {step}")
+        return 0
+    results = run_checks(args)
+    for r in results:
+        print(f"{r.status.upper()} {r.name}: {r.detail}")
+    line = summary_line(results)
+    print(line)
+    code = 1 if any(r.status == "fail" for r in results) else 0
+    if not args.quiet:
+        why = post_matrix(line)
+        if why:
+            print(f"matrix post failed: {why}", file=sys.stderr)
+            code = 1
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
