@@ -141,6 +141,19 @@ else
     grep -qF -- "$text" deploy/voice/smoke-test.sh || { echo "smoke-test.sh does not default to the spotter the unit names: $text"; fail=1; }
   done
 fi
+# The optional command recogniser: the unit names the model (commented out), install.sh pins the
+# tarball sha256, and the doc gives the same download, sha256 and setting.
+cmd_name="$(grep -o 'sherpa-onnx-nemo-parakeet-unified-[A-Za-z0-9._-]*' "$unit" | head -1)"
+cmd_sha="$(sed -n 's/^cmd_asr_sha256="\([0-9a-f]\{64\}\)"$/\1/p' deploy/voice/install.sh)"
+if [ -z "$cmd_name" ] || [ -z "$cmd_sha" ]; then
+  echo "found no command recogniser name in $unit or no cmd_asr_sha256 in deploy/voice/install.sh"; fail=1
+else
+  grep -qF "$cmd_sha" "$voice_doc" || { echo "$voice_doc does not give the command recogniser sha256 that install.sh prints"; fail=1; }
+  grep -qF "asr-models/$cmd_name.tar.bz2" "$voice_doc" || { echo "$voice_doc does not download the command recogniser the unit names ($cmd_name)"; fail=1; }
+fi
+grep -qE '^#Environment=COMMAND_ASR_DIR=' "$unit" || { echo "$unit must carry COMMAND_ASR_DIR commented out"; fail=1; }
+grep -qE '^Environment=COMMAND_ASR_DIR=' "$unit" && { echo "$unit enables COMMAND_ASR_DIR; it is meant to stay commented out until the model is fetched"; fail=1; }
+
 mapfile -t unit_data_files < <(grep -oE '%h/\.local/share/iris/[A-Za-z0-9._-]+\.(txt|vocab)' "$unit" | sed 's|.*/||' | sort -u)
 [ "${#unit_data_files[@]}" -gt 0 ] || { echo "found no data files read by $unit"; fail=1; }
 for f in "${unit_data_files[@]}"; do

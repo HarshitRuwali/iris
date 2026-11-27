@@ -26,6 +26,13 @@ Environment=VAD_MODEL=%h/Developer/feasibility/models/silero_vad.onnx
 Environment=HOTWORDS_FILE=%h/.local/share/iris/hotwords-iris.txt
 Environment=BPE_VOCAB=%h/.local/share/iris/parakeet-tdt-0.6b-v3.bpe.vocab
 Environment=KWS_MODE=shadow
+# A second recogniser for commands (off: the line is commented out). Every utterance is still
+# decoded by Parakeet v3 with the hotwords, which decides wake and routing; a wake command, a
+# follow-up and a lone media command are then decoded again by this model, padded with
+# COMMAND_PAD_S (default 0.5) seconds of silence on both ends. It has no bpe.vocab, so no
+# hotwords. Fetch the model first (docs/voice-loop.md, "A second recogniser for commands"), then
+# uncomment the line and restart the listener once.
+#Environment=COMMAND_ASR_DIR=%h/Developer/feasibility/models/sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming
 Environment=DISPATCH_S=0.6
 # A lone media command with no wake word ("stop the song"): at most this many words and seconds.
 Environment=HEARD_MAX_WORDS=6

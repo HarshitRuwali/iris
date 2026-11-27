@@ -4,6 +4,7 @@
 //! and dispatch decisions, the running noise floor and the digital-silence watch. Nothing
 //! here touches the audio stack, so it is unit tested; the audio pipeline lives in `main.rs`.
 
+pub mod command_asr;
 pub mod duck;
 pub mod intents;
 pub mod room;

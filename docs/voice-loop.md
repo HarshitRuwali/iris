@@ -141,6 +141,79 @@ in the int8 model's `tokens.txt`; `services/iris-listen/tests/bpe_vocab.rs` chec
 `IRIS_TEST_PARAKEET_DIR` names the model directory (it always checks the line count), and
 `cargo test` runs it.
 
+### A second recogniser for commands
+
+Parakeet TDT v3 with the hotword boost is the best wake detector (it finds the name in more
+saved wake clips than any other setup tried), but on commands it garbles words: "turn off the
+lamp" comes out as "Turn out the", "change the lamp to party mode" as "Change the lamb to
+party more." The `parakeet-unified-en-0.6b-int8-non-streaming` model (same transducer type,
+same sherpa-onnx version) reads those commands correctly. `COMMAND_ASR_DIR` adds it as an
+optional second recogniser for the command part; unset, the listener behaves exactly as
+before and logs nothing about it.
+
+How the two share the work (`services/iris-listen/src/command_asr.rs`):
+
+1. The main recogniser (v3, hotwords) decodes every utterance and the router decides on that
+   transcript: wake with a command, bare wake, follow-up, lone media command, or ignored.
+   The wake itself, the wake strength, the keyword gate and the busy count are never
+   decided by the command recogniser.
+2. Only a wake command, a follow-up and a lone media command are decoded again, by the
+   command recogniser. A bare wake and ignored room speech are not, so the shared CPU is
+   not spent twice on speech that is dropped.
+3. A **follow-up** takes the command recogniser's text (an empty text leaves the main
+   one). A **lone media command** takes it too while it still is one (`HEARD_MAX_WORDS`,
+   `HEARD_MAX_S` and a media word), else the main text stands. A **wake command**
+   ("Iris, turn off the lamp") has its wake phrase stripped from the new text with the same
+   matcher as the main text (`wake_command`: "Iris", "Irish", "Hey Iris", "Okay Iris", the
+   sound-alikes such as "here it is" and "alice", and the slow "It is," or "Yeah it is,"
+   before a comma), and what follows is the command. When the new text holds no wake
+   phrase, or nothing after it, the main recogniser's command stands.
+4. The partial decodes of the early close in a wake or follow conversation use the command
+   recogniser too. Barge-in and the wake-phrase probe of a capture outside a conversation
+   stay on the main one, because they look for her name.
+5. Each decode by the command recogniser is padded with `COMMAND_PAD_S` (default 0.5 s) of
+   digital silence on both ends. Without it the Unified model returns empty text for some
+   very short clips ("Good night.", "Yeah."); with it they come back right. The padding is
+   added to the copy that is decoded; the audio spooled and saved is untouched.
+
+The journal marks what ran. At start, with `COMMAND_ASR_DIR` set, one line: `COMMAND_ASR on
+dir=<dir> pad_s=<secs>`, or `COMMAND_ASR off (<reason>), main recogniser only` when the
+directory lacks one of `encoder.int8.onnx`, `decoder.int8.onnx`, `joiner.int8.onnx` and
+`tokens.txt` or does not load (the voice loop keeps running on the main recogniser). The
+`WAKE`, `COMMAND` and `HEARD` lines of an utterance it decoded carry ` asr=cmd cmd_decode_s=<secs>`
+after ` decode_s=` (after `audio_s=` on `HEARD`; ` asr=main` when it ran but its text was not usable and the main text
+stood), and the `SESSION` line ends with the same two fields for the last command.
+`decode_s=` stays the main recogniser's decode time. Nothing is added when the command
+recogniser did not decode the utterance. The relay and the tools read these lines by their
+fields, so the new ones come last on `SESSION` and in the middle of `WAKE` and `COMMAND`,
+after `decode_s=`.
+
+**Hotwords.** The command recogniser has no hotword boost: the Unified model ships without a
+`bpe.vocab`, which the boost needs, so it decodes greedy. The name is not its job (the main
+recogniser finds it). A vocabulary can be generated later the way the v3 one was (see
+[Hotword boosting in Parakeet](#hotword-boosting-in-parakeet)): sherpa-onnx's
+`scripts/nemo/generate_bpe_vocab.py` (`generate_bpe_vocab_from_tokenizer()`) on the
+SentencePiece tokenizer inside the model's `.nemo` archive, with piece `i` equal to the entry
+with id `i` in the model's `tokens.txt`. Not done yet.
+
+**The model.** It is a separate download, pinned and checked like the keyword spotter:
+
+```
+curl -L -o /tmp/sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming.tar.bz2
+echo "99f63605b3a85a54c250c0869670a687b7d6598a47bf2421515e1f839a76e150  /tmp/sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming.tar.bz2" | sha256sum -c -
+tar -xjf /tmp/sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming.tar.bz2 -C ~/Developer/feasibility/models
+```
+
+Then enable it by uncommenting the `COMMAND_ASR_DIR` line in `iris-listen.service` (or
+`systemctl --user edit iris-listen`) and restart the listener once. It loads a second 0.6B
+model (about 650 MB of files) and decodes each wake command, follow-up and
+lone media command once more, so watch the decode time in the `cmd_decode_s=` field.
+
+**The phone endpoint.** The branch that adds `iris-listen --transcribe <parakeet-dir>`
+(`serve_transcripts`) decodes through one recogniser. It can take the command recogniser the
+same way: decode with the padded audio and no routing, because there is nothing to route
+there. Nothing in `command_asr.rs` assumes a microphone.
+
 ### The keyword spotter
 
 `iris-listen` also runs the sherpa-onnx keyword spotter on the audio. The model is
@@ -1305,6 +1378,8 @@ settings are environment variables; the production values are in
 | `HOTWORDS_FILE` | unset | Hotwords file for Parakeet, one phrase per line (the shipped one holds `Iris`). Needs `BPE_VOCAB` too. |
 | `BPE_VOCAB` | unset | `bpe.vocab` of the Parakeet model. With both files present Parakeet decodes with `modified_beam_search`, `max_active_paths` 1 and `HOTWORDS_SCORE`; otherwise it decodes greedy. |
 | `HOTWORDS_SCORE` | `2.5` | Boost for the hotwords. Must be above 0. |
+| `COMMAND_ASR_DIR` | unset (the unit has it commented out) | A second Parakeet transducer directory (the Unified English model) that decodes commands: a wake command, a follow-up and a lone media command are decoded again by it after the main recogniser has routed them, ignored speech never is. No hotwords. Unset: nothing changes. A directory without the four model files, or one that does not load, logs `COMMAND_ASR off (<reason>)` and runs on the main recogniser. See [A second recogniser for commands](#a-second-recogniser-for-commands). |
+| `COMMAND_PAD_S` | `0.5` | With `COMMAND_ASR_DIR`: seconds of digital silence put before and after the audio for each decode by it. A number of 0 or more; anything else stops the listener at start. |
 
 The unit also sets two shell variables that are not read by the program: `SRC` (the
 PipeWire source `pw-record` captures) and `M` (the model directory, `~/Developer/feasibility/models`
@@ -1318,20 +1393,21 @@ lines up with the `SHADOW` and `WAKE` lines:
 |---|---|
 | `READY` | Models loaded, with the spotter threshold, score and model stem, and `KWS_MODE`. |
 | `HOTWORDS` | Once at start: `HOTWORDS on ...` (the files, score and `max_active_paths`) or `HOTWORDS off (<reason>), greedy decoding`. |
+| `COMMAND_ASR` | Once at start, only with `COMMAND_ASR_DIR` set: `COMMAND_ASR on dir=... pad_s=...` or `COMMAND_ASR off (<reason>), main recogniser only`. |
 | `LISTENING` | A capture ended; waiting for the next. |
 | `KWS` | The spotter fired: `KWS keyword=<label>`, at the audio time of the chunk that completed the hit (for the last word of a capture, up to 0.8 s after its end). Starts no capture. |
 | `WAKE` | A wake phrase, with `command=...`, or `(waiting for command)` for a bare wake. |
 | `SHADOW` | `KWS_MODE=shadow`: `SHADOW name wake kws=yes\|no` or `SHADOW weak wake kws=yes\|no`, one per wake, before its `WAKE` line. No transcript. |
 | `ENFORCE` | `KWS_MODE=enforce`: `ENFORCE weak wake dropped kws=no`, a weak wake with no keyword hit that was not taken as a wake. |
 | `COMMAND` | A follow-up: speech without a wake phrase that joined or opened a session (inside the follow or answer window, or the next phrase of a wake or follow session still open). |
-| `SESSION` | A session written to the spool, with its transcript (`text=...`), then ` origin=wake`, ` origin=follow` or ` origin=armed`, then ` bare=yes` for a session opened by an acknowledged bare name wake (not a sound-alike, ack clip played) whose command came after it (no ` bare=` otherwise), then ` early=yes` for a session closed early (no ` early=` otherwise), and ending ` silence_s=... decode_s=... wait_s=...`: the `END_SILENCE_S` in use (the `EARLY_CONFIRM_S` silence for an early close), the Parakeet decode time of the last utterance, and the seconds from the end of his speech to the spool write (silence, decode and the `DISPATCH_S` pause); or `SESSION empty (wake only)`. |
+| `SESSION` | A session written to the spool, with its transcript (`text=...`), then ` origin=wake`, ` origin=follow` or ` origin=armed`, then ` bare=yes` for a session opened by an acknowledged bare name wake (not a sound-alike, ack clip played) whose command came after it (no ` bare=` otherwise), then ` early=yes` for a session closed early (no ` early=` otherwise), and ending ` silence_s=... decode_s=... wait_s=...`: the `END_SILENCE_S` in use (the `EARLY_CONFIRM_S` silence for an early close), the Parakeet decode time of the last utterance, and the seconds from the end of his speech to the spool write (silence, decode and the `DISPATCH_S` pause), then ` asr=cmd cmd_decode_s=...` when the [command recogniser](#a-second-recogniser-for-commands) decoded the last command (` asr=main` when its text was not usable); or `SESSION empty (wake only)`. |
 | `VAD` | Once at start, when `VAD_MODEL` loaded. |
 | `ARMED` | The relay touched `.arm` (it just asked a yes/no question). `ARMED (answer without wake word)`: the answer window is open and the next utterance needs no wake word. `ARMED (follow window kept ...)`: his own wake or follow window was open and only got longer. |
 | `FOLLOW` | The relay touched `.follow` (a reply was spoken to the end). `FOLLOW (reply spoken, window ends t=...)`: his follow window is open until then. `FOLLOW (answer window kept)`: an answer window was open and stays. |
 | `EARLY` | `EARLY intent=<name> after_s=<capture seconds>`: a finished command was followed by `EARLY_CONFIRM_S` of silence and the capture was closed at once. No transcript. `EARLY unconfirmed (...)`: the final transcript was not a finished command after all, so the session waits for `DISPATCH_S`. See [Early close](#early-close). |
 | `BARGE-IN` | Her name (Iris), a "Friday" wake at the start of the utterance or a stop word heard while Iris was speaking. |
 | `ignored` | Speech without a wake phrase that is neither a follow-up nor a media command, dropped (`WAKE_DEBUG` adds the text); or, with `VAD_MODEL`, `ignored (no speech)`: a capture the VAD never heard speech in, dropped without a Parakeet decode. |
-| `HEARD` | A lone media command with no wake phrase, spooled at once as its own session (`audio_s`, `text=...`, ` origin=heard`). |
+| `HEARD` | A lone media command with no wake phrase, spooled at once as its own session (`audio_s`, then ` asr=cmd cmd_decode_s=...` when the [command recogniser](#a-second-recogniser-for-commands) decoded it, `text=...`, ` origin=heard`). |
 | `SPEECH` | An utterance and its text when `WAKE_TEXT` is unset (a `LISTEN_ALL` loud capture). |
 | `sound` | The per-second level line (`LEVELS`). |
 | `dbg` | Partial transcripts (barge-in and the early close) and the spotter's token timestamps (`LISTEN_DEBUG`). |
@@ -1577,7 +1653,11 @@ On the box, from a checkout of this repo (needs a Rust toolchain on the box):
    official sherpa-onnx release (commands and sha256 under
    [The keyword spotter](#the-keyword-spotter); `install.sh` warns when the directory is
    missing and prints the same commands, and `iris-listen` will not start without it). The
-   old `sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01` is no longer used. The voice activity model is a separate
+   old `sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01` is no longer used. The optional
+   command recogniser (`sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming`, only
+   read when `COMMAND_ASR_DIR` is set) is another download; commands and sha256 under
+   [A second recogniser for commands](#a-second-recogniser-for-commands), and `install.sh`
+   prints them in its next steps. The voice activity model is a separate
    file (`VAD_MODEL` in the unit): `curl -L -o ~/Developer/feasibility/models/silero_vad.onnx
    https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx`.
    `install.sh` warns when it is missing, and `iris-listen` will not start without it.

@@ -76,10 +76,13 @@
 //! | `HOTWORDS_FILE` | unset | Hotwords file for Parakeet (one phrase per line; the shipped file holds `Iris`, casing matters). Needs `BPE_VOCAB` too. |
 //! | `BPE_VOCAB` | unset | `bpe.vocab` of the Parakeet model, for encoding the hotwords. With both files present the recognizer uses `modified_beam_search`, `max_active_paths` 1 and `HOTWORDS_SCORE`; if either is unset or missing it decodes greedy and logs one `HOTWORDS off` line. |
 //! | `HOTWORDS_SCORE` | `2.5` | Boost for the hotwords. Must be above 0 (the sherpa-onnx Rust default of 0 boosts nothing); 6 and above start turning other words into "Iris". |
+//! | `COMMAND_ASR_DIR` | unset | A second Parakeet transducer directory (`encoder.int8.onnx`, `decoder.int8.onnx`, `joiner.int8.onnx`, `tokens.txt`, for example `sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming`) that decodes commands. Every utterance is still decoded by the main recogniser first, which routes it (wake, follow-up, lone media command, ignored); only an utterance routed as a wake command, a follow-up or a lone media command is decoded again by this one, so ignored speech never costs a second decode. A follow-up and a lone media command take its text (an empty one, or a lone media command that lost its media word, leaves the main text); for a wake command the wake phrase is stripped from its text with the same matcher as for the main one and the rest is the command (the main command stands when it holds no wake phrase or nothing after it). The wake itself, a bare wake and the keyword gate are decided on the main transcript only. The early-close partials of a wake or follow conversation use it too; barge-in and the wake probe stay on the main recogniser. Greedy decoding, no hotwords (it has no `bpe.vocab`; one for the Unified model can be generated later with sherpa-onnx's `generate_bpe_vocab.py` from the `.nemo` tokenizer). A directory without the four files, or one that does not load, is logged once as `COMMAND_ASR off (<reason>)` and the listener runs on the main recogniser alone. Unset: nothing changes, no extra line is logged. |
+//! | `COMMAND_PAD_S` | `0.5` | With `COMMAND_ASR_DIR`: seconds of digital silence put before and after the audio for every decode by the command recogniser (the Unified model returns nothing for some very short clips, such as "Good night.", without it). A number of 0 or more (`0`: none); anything else stops the listener at start; not read when `COMMAND_ASR_DIR` is unset. |
 //!
 //! Event lines on stdout (all start with `t=<seconds>` except `READY`, `HOTWORDS`, `VAD`,
 //! `LISTENING`, `EOF` and `dbg`): `READY` (once, with the spotter settings and `KWS_MODE`),
-//! `HOTWORDS` (once: `on` or `off (reason)`), `LISTENING` (after each capture), `EOF`, `KWS` (the
+//! `HOTWORDS` (once: `on` or `off (reason)`), `COMMAND_ASR` (once, only with `COMMAND_ASR_DIR`
+//! set: `COMMAND_ASR on dir=... pad_s=...` or `COMMAND_ASR off (<reason>), main recogniser only`), `LISTENING` (after each capture), `EOF`, `KWS` (the
 //! spotter fired: `keyword=<label>`, at the audio time of the chunk that completed it), `WAKE`
 //! (a wake phrase, with or without a command), `SHADOW` (`KWS_MODE=shadow`: the strength of a
 //! wake and whether a hit fell in its window), `ENFORCE` (`KWS_MODE=enforce`: a weak wake with
@@ -88,7 +91,10 @@
 //! ` bare=yes` after it when a bare name wake (not a sound-alike) whose acknowledgement clip
 //! played opened the session and the command came after it, then ` silence_s=` (`END_SILENCE_S`),
 //! ` decode_s=` (the last utterance's Parakeet decode) and ` wait_s=` (the end of his speech to the
-//! spool write, so silence, decode and the `DISPATCH_S` pause), or `SESSION empty (wake only)` for a bare wake or an answer window
+//! spool write, so silence, decode and the `DISPATCH_S` pause), then ` asr=cmd cmd_decode_s=` (the
+//! command recogniser's decode seconds; ` asr=main` when it ran but its text was not usable; both only
+//! with `COMMAND_ASR_DIR`; the same two fields follow ` decode_s=` on the `WAKE` and `COMMAND` lines of an utterance it decoded, and ` audio_s=` on `HEARD`),
+//! or `SESSION empty (wake only)` for a bare wake or an answer window
 //! nobody spoke in; ` early=yes` follows `origin` (and `bare=yes`) for an early close, and then ` silence_s=` is the
 //! `EARLY_CONFIRM_S` silence that closed it), `EARLY` (`EARLY intent=<name> after_s=<capture seconds>`: a finished
 //! command was followed by `EARLY_CONFIRM_S` of silence and the capture was closed; no transcript. `EARLY unconfirmed
@@ -150,16 +156,18 @@
 //! and puts the volume back from a `.duck` a previous run left, at start, and at `EOF`.
 
 use anyhow::{anyhow, bail, Result};
+use iris_listen::command_asr::{
+    self, hear, note_fields, partial_plan, CmdNote, CommandAsr, Ctx, Decode,
+};
 use iris_listen::duck::{self, DuckCfg, Ducking};
 use iris_listen::room::{self, Busy, MissBuf, MissWriter};
 use iris_listen::{
     bare_wake_counts, barge_words, checked_num, db, early_enabled, heard_at_ms, hotwords_score,
-    non_negative, now_ms, pick_ack, plan_hotwords, positive, quiet_chunks, relay_intent,
-    route_utterance_kws, save_wav, session_due, session_origin, skip_decode, spool_body,
-    switch_enabled, wav_bytes, Decision, EarlyAction, EarlyCfg, EarlyState, Endpoint, Hotwords,
-    Intent, KwsGate, KwsHits, KwsMode, NoiseFloor, OpenSession, Origin, Route, RouteLimits,
-    SilenceEvent, SilenceWatch, SpoolExtra, WakeInfo, WakeStrength, Window, CHUNK_S,
-    HOTWORDS_PATHS, KWS_STEM, KWS_TAIL_S, SR,
+    non_negative, now_ms, pick_ack, plan_hotwords, positive, quiet_chunks, relay_intent, save_wav,
+    session_due, session_origin, skip_decode, spool_body, switch_enabled, wav_bytes, Decision,
+    EarlyAction, EarlyCfg, EarlyState, Endpoint, Hotwords, Intent, KwsGate, KwsHits, KwsMode,
+    NoiseFloor, OpenSession, Origin, Route, RouteLimits, SilenceEvent, SilenceWatch, SpoolExtra,
+    WakeInfo, WakeStrength, Window, CHUNK_S, HOTWORDS_PATHS, KWS_STEM, KWS_TAIL_S, SR,
 };
 use sherpa_onnx::{
     KeywordResult, KeywordSpotter, KeywordSpotterConfig, OfflineRecognizer,
@@ -227,6 +235,8 @@ struct Config {
     kws_mode: KwsMode,
     /// Early close: `EARLY` (needs `WAKE_TEXT`), `EARLY_POLL_S`, `EARLY_CONFIRM_S`, `EARLY_MAX_S`.
     early: EarlyCfg,
+    /// The second recogniser for commands: `COMMAND_ASR_DIR` and `COMMAND_PAD_S`.
+    command_asr: command_asr::Plan,
 }
 
 /// The commands and audio of the session that is open: opened by a wake phrase, by speech
@@ -250,8 +260,10 @@ struct Session {
     bare: bool,
     /// Unix ms at which the last command's speech ended (see [`Listener::utt_heard_ms`]).
     heard_ms: u64,
-    /// Parakeet decode seconds of the last command.
+    /// Parakeet decode seconds of the last command (the main recogniser's).
     decode_s: f64,
+    /// The command recogniser's decode of the last command, when it ran.
+    cmd: Option<CmdNote>,
     /// Commands and bare-wake audio pushed so far, to tell whether an utterance joined it.
     pushes: u32,
     /// Spooled at once after an early close (`"early": true`).
@@ -325,10 +337,12 @@ impl Session {
         self.wake = Some(WakeInfo::merged(self.wake, wake));
     }
 
-    /// Record when the command just pushed was heard (unix ms) and how long it took to decode.
-    fn timed(&mut self, heard_ms: u64, decode_s: f64) {
+    /// Record when the command just pushed was heard (unix ms), how long the main recogniser
+    /// took to decode it and, when the command recogniser decoded it too, what that took.
+    fn timed(&mut self, heard_ms: u64, decode_s: f64, cmd: Option<CmdNote>) {
         self.heard_ms = heard_ms;
         self.decode_s = decode_s;
+        self.cmd = cmd;
     }
 
     /// True once the session holds a command (a bare wake or an answer window does not).
@@ -449,6 +463,15 @@ fn room_settings(get: Get) -> Result<RoomNums, String> {
     })
 }
 
+/// `COMMAND_ASR_DIR` and `COMMAND_PAD_S` from `get` ([`command_asr::plan`]).
+fn command_asr_settings(get: Get) -> Result<command_asr::Plan, String> {
+    command_asr::plan(
+        get("COMMAND_ASR_DIR").as_deref(),
+        get("COMMAND_PAD_S").as_deref(),
+        |p| Path::new(p).is_file(),
+    )
+}
+
 /// Read every setting from the environment and create the output directories.
 /// Create each directory that is set (the spool, sample and miss directories).
 fn make_dirs(dirs: &[&Option<String>]) -> Result<()> {
@@ -513,6 +536,7 @@ fn load_config() -> Result<Config> {
             env_num("EARLY_CONFIRM_S", EarlyCfg::CONFIRM_S),
             env_num("EARLY_MAX_S", EarlyCfg::MAX_S),
         ),
+        command_asr: command_asr_settings(&env_get).map_err(|e| anyhow!(e))?,
         save_dir,
         spool_dir,
     })
@@ -633,6 +657,41 @@ fn transcribe(rec: &OfflineRecognizer, audio: &[f32]) -> String {
     st.accept_waveform(SR, audio);
     rec.decode(&st);
     st.get_result().map(|r| r.text).unwrap_or_default()
+}
+
+/// A sherpa-onnx recogniser, as the pure logic in `command_asr` sees one. Borrowed for the main
+/// recogniser (the listener keeps it), owned by the command recogniser.
+struct Asr<R: std::borrow::Borrow<OfflineRecognizer>>(R);
+
+impl<R: std::borrow::Borrow<OfflineRecognizer>> Decode for Asr<R> {
+    fn decode(&self, audio: &[f32]) -> String {
+        transcribe(self.0.borrow(), audio)
+    }
+}
+
+/// Build the command recogniser the plan asks for: the same Parakeet transducer files, greedy
+/// decoding (it has no `bpe.vocab`, so no hotwords). With [`command_asr::Plan::Unset`] there is
+/// none and nothing is logged. A model that is missing or does not load is logged once as
+/// `COMMAND_ASR off (...)` and the listener goes on with the main recogniser alone.
+fn build_command_asr(plan: &command_asr::Plan) -> Option<CommandAsr<Asr<OfflineRecognizer>>> {
+    let command_asr::Plan::On { dir, pad_s } = plan else {
+        if let Some(line) = plan.log_line() {
+            log_event(&line);
+        }
+        return None;
+    };
+    let why = "the command recogniser has no bpe.vocab";
+    match build_recognizer(dir, &Hotwords::Off(why.into())) {
+        Ok(rec) => {
+            log_event(&plan.log_line().unwrap_or_default());
+            Some(CommandAsr::new(Asr(rec), *pad_s))
+        }
+        Err(e) => {
+            let line = command_asr::Plan::Off(format!("{dir} did not load: {e}")).log_line();
+            log_event(&line.unwrap_or_default());
+            None
+        }
+    }
 }
 
 /// Convert s16le bytes to samples in -1.0 to 1.0.
@@ -761,7 +820,9 @@ fn write_spool(
 /// spoke in) is not written at all. ` early=yes` follows when the capture was closed early.
 /// The line then ends ` silence_s=` (`silence_s`, the `END_SILENCE_S` in use, or the shorter
 /// silence that closed the capture early), ` decode_s=` and ` wait_s=` (end of his speech to
-/// the write). `early_on` is `EARLY`: off, the json is the old one, with no `intent` either.
+/// the write), then ` asr=cmd cmd_decode_s=` when the command recogniser decoded the last command
+/// (` asr=main` when its text was not usable). `early_on` is `EARLY`: off, the json is the old one,
+/// with no `intent` either.
 fn spool_session(
     dir: Option<&str>,
     sess: &Session,
@@ -797,12 +858,13 @@ fn spool_session(
     let wait_s = spooled_ms.saturating_sub(sess.heard_ms) as f64 / 1000.0;
     let silence_s = sess.silence_s.unwrap_or(silence_s);
     format!(
-        "t={now:.1} SESSION audio_s={:.1} text={text:?} origin={}{}{} silence_s={silence_s:.2} decode_s={:.2} wait_s={wait_s:.2}",
+        "t={now:.1} SESSION audio_s={:.1} text={text:?} origin={}{}{} silence_s={silence_s:.2} decode_s={:.2} wait_s={wait_s:.2}{}",
         sess.audio.len() as f32 / SR as f32,
         origin.as_str(),
         if sess.bare { " bare=yes" } else { "" },
         if sess.early { " early=yes" } else { "" },
-        sess.decode_s
+        sess.decode_s,
+        note_fields(sess.cmd)
     )
 }
 
@@ -903,7 +965,10 @@ fn spawn_player(sink: &str, wav: &str) -> bool {
 /// The listener: audio pipeline state plus the models.
 struct Listener {
     cfg: Config,
+    /// The main recogniser (hotwords): decodes every utterance, decides wake and routing.
     rec: OfflineRecognizer,
+    /// The command recogniser (`COMMAND_ASR_DIR`), when there is one.
+    cmd: Option<CommandAsr<Asr<OfflineRecognizer>>>,
     kws: KeywordSpotter,
     vad: Option<VoiceActivityDetector>,
     stream: OnlineStream,
@@ -926,6 +991,8 @@ struct Listener {
     /// closed it) and its decode seconds, for the session it joins.
     utt_heard_ms: u64,
     utt_decode_s: f64,
+    /// What the command recogniser did with that utterance, when it decoded it.
+    utt_cmd: Option<CmdNote>,
     /// Where speech needs no wake word: opened by a wake phrase or the relay's `.arm` (which
     /// only lengthens a wake or follow window that is already open).
     window: Window,
@@ -985,6 +1052,7 @@ impl Listener {
     fn new(
         cfg: Config,
         rec: OfflineRecognizer,
+        cmd: Option<CommandAsr<Asr<OfflineRecognizer>>>,
         kws: KeywordSpotter,
         vad: Option<VoiceActivityDetector>,
     ) -> Self {
@@ -1005,6 +1073,7 @@ impl Listener {
         Listener {
             cfg,
             rec,
+            cmd,
             kws,
             vad,
             stream,
@@ -1019,6 +1088,7 @@ impl Listener {
             session: None,
             utt_heard_ms: 0,
             utt_decode_s: 0.0,
+            utt_cmd: None,
             window: Window::closed(),
             deaf_until: 0.0,
             barge_checks: 0,
@@ -1191,26 +1261,40 @@ impl Listener {
         let barge = self.barge_due(secs);
         let early = self.early_due(secs);
         if barge || early {
-            let partial = self.partial_decode();
+            // barge-in needs the main recogniser; the early close of his own conversation takes
+            // the command recogniser when there is one ([`partial_plan`])
+            let conversation = self.in_conversation();
+            let plan = partial_plan(barge, early, conversation, self.cmd.is_some());
+            let main = plan.main.then(|| self.partial_decode(false));
+            let cmd = plan.cmd.then(|| self.partial_decode(true));
             if barge {
-                self.try_barge_in(&partial);
+                self.try_barge_in(main.as_deref().unwrap_or_default());
             }
-            if self.cfg.early.on {
-                let conversation = self.in_conversation();
+            if let (true, Some(partial)) = (self.cfg.early.on, cmd.or(main)) {
                 self.early.record(secs as f64, &partial, conversation);
             }
         }
         self.early_verdict(secs)
     }
 
-    /// The partial transcript of the open capture, lower case; under `LISTEN_DEBUG` it is logged.
-    fn partial_decode(&self) -> String {
-        let Some(c) = &self.capture else {
+    /// The partial transcript of the open capture, lower case, from the command recogniser
+    /// (`cmd`, padded like a final decode) or the main one; under `LISTEN_DEBUG` it is logged.
+    fn partial_decode(&self, cmd: bool) -> String {
+        let (Some(c), recogniser) = (&self.capture, &self.cmd) else {
             return String::new();
         };
-        let partial = transcribe(&self.rec, c).to_lowercase();
+        let (text, who) = match recogniser {
+            Some(r) if cmd => (r.decode(c), "cmd"),
+            _ => (transcribe(&self.rec, c), "main"),
+        };
+        let partial = text.to_lowercase();
         if self.cfg.debug {
-            log_event(&format!("dbg partial={partial:?}"));
+            let asr = if recogniser.is_some() {
+                format!(" asr={who}")
+            } else {
+                String::new()
+            };
+            log_event(&format!("dbg partial={partial:?}{asr}"));
         }
         partial
     }
@@ -1337,31 +1421,40 @@ impl Listener {
     /// Transcribe a finished utterance and route it by what it says. `hit` says whether the
     /// spotter fired inside the utterance's window.
     fn handle_utterance(&mut self, c: &[f32], secs: f32, hit: bool, heard_ms: u64) {
-        let t1 = Instant::now();
-        let text = transcribe(&self.rec, c);
         let now = self.now_s();
-        let decode_s = t1.elapsed().as_secs_f64();
-        self.utt_decode_s = decode_s;
         self.utt_heard_ms = heard_ms;
         if !self.cfg.wake_text {
+            let t1 = Instant::now();
+            let text = transcribe(&self.rec, c);
+            let decode_s = t1.elapsed().as_secs_f64();
+            self.utt_decode_s = decode_s;
             log_event(&format!(
                 "t={now:.1} SPEECH audio_s={secs:.1} decode_s={decode_s:.2} text={:?}",
                 text.trim()
             ));
             return;
         }
-        let dec = format!("audio_s={secs:.1} decode_s={decode_s:.2}");
-        let decision = route_utterance_kws(
-            &text,
-            secs as f64,
-            now - secs as f64,
-            &self.window,
-            self.session.as_ref().map(Session::view),
-            &self.cfg.limits,
-            KwsGate {
+        // the main recogniser decodes and routes; only a wake command, a follow-up or a lone media
+        // command is decoded again by the command recogniser (never ignored speech)
+        let ctx = Ctx {
+            audio_s: secs as f64,
+            started_at: now - secs as f64,
+            window: &self.window,
+            open: self.session.as_ref().map(Session::view),
+            limits: &self.cfg.limits,
+            gate: KwsGate {
                 mode: self.cfg.kws_mode,
                 hit,
             },
+        };
+        let heard = hear(&Asr(&self.rec), self.cmd.as_ref(), c, &ctx);
+        let (text, decision, refined) = (heard.text, heard.decision, heard.refined);
+        let decode_s = heard.main_s;
+        self.utt_decode_s = decode_s;
+        self.utt_cmd = refined.note;
+        let dec = format!(
+            "audio_s={secs:.1} decode_s={decode_s:.2}{}",
+            note_fields(refined.note)
         );
         self.log_gate(&decision, hit, now);
         // the only place a wake phrase opens or extends the follow window
@@ -1370,7 +1463,7 @@ impl Listener {
         if let Some(spoken) = room::busy_entry(&decision.route, &text) {
             self.busy.record(now, spoken);
         }
-        match decision.route {
+        match refined.route {
             Route::WakeCommand(cmd) => {
                 let wake = self.wake_seen(decision.strength, start, now);
                 self.on_wake_command(&text, c, now, &dec, cmd, wake);
@@ -1379,8 +1472,8 @@ impl Listener {
                 let wake = self.wake_seen(decision.strength, start, now);
                 self.on_bare_wake(&text, c, now, &dec, wake);
             }
-            Route::FollowUp => self.on_follow_up(&text, c, now, &dec),
-            Route::Heard => self.on_heard(&text, c, now),
+            Route::FollowUp => self.on_follow_up(&refined.text, c, now, &dec),
+            Route::Heard => self.on_heard(&refined.text, c, now),
             Route::Ignored => self.on_ignored(&text, c, now, &dec),
         }
     }
@@ -1456,11 +1549,11 @@ impl Listener {
         wake: WakeInfo,
     ) {
         self.save_conversation("wake", text, c);
-        let (heard_ms, decode_s) = (self.utt_heard_ms, self.utt_decode_s);
+        let (heard_ms, decode_s, note) = (self.utt_heard_ms, self.utt_decode_s, self.utt_cmd);
         let ss = self.wake_session();
         ss.note_wake(wake);
         ss.push(cmd.clone(), c, now);
-        ss.timed(heard_ms, decode_s);
+        ss.timed(heard_ms, decode_s, note);
         log_event(&format!("t={now:.1} WAKE {dec} command={cmd:?}"));
     }
 
@@ -1509,10 +1602,10 @@ impl Listener {
     fn on_follow_up(&mut self, text: &str, c: &[f32], now: f64, dec: &str) {
         // the window keeps its kind: a follow-up to an armed session is still armed-only
         let in_follow = !self.window.armed();
-        let (heard_ms, decode_s) = (self.utt_heard_ms, self.utt_decode_s);
+        let (heard_ms, decode_s, note) = (self.utt_heard_ms, self.utt_decode_s, self.utt_cmd);
         let ss = self.open_session(in_follow);
         ss.push(text.trim().to_string(), c, now);
-        ss.timed(heard_ms, decode_s);
+        ss.timed(heard_ms, decode_s, note);
         let conversation = ss.view().is_conversation();
         if conversation {
             self.save_conversation("command", text, c);
@@ -1544,8 +1637,9 @@ impl Listener {
             );
         }
         log_event(&format!(
-            "t={now:.1} HEARD audio_s={:.1} text={text:?} origin={}",
+            "t={now:.1} HEARD audio_s={:.1}{} text={text:?} origin={}",
             c.len() as f32 / SR as f32,
+            note_fields(self.utt_cmd),
             Origin::Heard.as_str()
         ));
     }
@@ -1782,11 +1876,12 @@ fn main() -> Result<()> {
     let rec = build_recognizer(&a[3], &hotwords)?;
     log_event(&ready);
     log_event(&hotwords.log_line());
+    let cmd = build_command_asr(&cfg.command_asr);
     let vad = cfg.vad_model.as_deref().map(build_vad).transpose()?;
     if vad.is_some() {
         log_event(&format!("VAD silero end_silence_chunks={}", cfg.end_quiet));
     }
-    Listener::new(cfg, rec, kws, vad).run();
+    Listener::new(cfg, rec, cmd, kws, vad).run();
     Ok(())
 }
 
@@ -1971,7 +2066,7 @@ mod tests {
         for (i, t) in texts.iter().enumerate() {
             sess.push(t.to_string(), &[0.1f32; 1600], 12.0 + i as f64);
         }
-        sess.timed(1000, 0.11);
+        sess.timed(1000, 0.11, None);
         sess
     }
 
@@ -2040,7 +2135,7 @@ mod tests {
             Origin::Armed | Origin::Heard => {}
         }
         sess.push(text.to_string(), &[0.1f32; 1600], 12.0);
-        sess.timed(1000, 0.11);
+        sess.timed(1000, 0.11, None);
         assert!(origin == Origin::Heard || sess.origin() == origin);
         sess
     }
@@ -2513,7 +2608,7 @@ mod tests {
         s.push("play some jazz".into(), &audio, 12.0);
         // his speech ended 5 s ago (wall clock), the decode took 0.43 s
         let heard = now_ms() as u64 - 5000;
-        s.timed(heard, 0.43);
+        s.timed(heard, 0.43, None);
         let (line, json) = spooled("timing", &s);
         let json = json.expect("the session is written");
         let (head, wait) = line.split_once(" wait_s=").expect("wait_s field");
@@ -2533,12 +2628,92 @@ mod tests {
         let mut b = wake_session();
         b.bare_wake(&audio, acked_name());
         b.push("play some jazz".into(), &audio, 12.0);
-        b.timed(heard, 0.43);
+        b.timed(heard, 0.43, None);
         let (line, _) = spooled("timing-bare", &b);
         assert!(
             line.contains(" bare=yes silence_s=0.60 decode_s=0.43 wait_s="),
             "{line}"
         );
+    }
+
+    #[test]
+    fn the_session_line_names_the_command_recogniser_only_when_it_ran() {
+        let audio = [0.1f32; 1600];
+        let line_for = |note: Option<CmdNote>| {
+            let mut s = wake_session();
+            s.push("turn off the lamp".into(), &audio, 12.0);
+            s.timed(now_ms() as u64 - 1000, 0.43, note);
+            spooled("asr-note", &s).0
+        };
+        let plain = line_for(None);
+        assert!(!plain.contains("asr="), "{plain}");
+        assert!(plain.contains(" decode_s=0.43 wait_s="), "{plain}");
+        assert!(plain.ends_with(|c: char| c.is_ascii_digit()), "{plain}");
+        let used = line_for(Some(CmdNote {
+            secs: 0.31,
+            used: true,
+        }));
+        assert!(used.ends_with(" asr=cmd cmd_decode_s=0.31"), "{used}");
+        assert!(used.contains(" decode_s=0.43 wait_s="), "{used}");
+        let kept = line_for(Some(CmdNote {
+            secs: 0.31,
+            used: false,
+        }));
+        assert!(kept.ends_with(" asr=main cmd_decode_s=0.31"), "{kept}");
+        // the line without the note is the one the relay and the tools already parse
+        assert_eq!(
+            used.replace(" asr=cmd cmd_decode_s=0.31", "")
+                .split(" wait_s=")
+                .next(),
+            plain.split(" wait_s=").next()
+        );
+    }
+
+    #[test]
+    fn the_command_recogniser_settings_come_from_the_environment() {
+        let table = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| {
+                pairs
+                    .iter()
+                    .find(|(name, _)| *name == k)
+                    .map(|(_, v)| v.to_string())
+            }
+        };
+        // unset: the listener is as it was, and prints nothing about it
+        let unset = command_asr_settings(&table(&[])).unwrap();
+        assert_eq!(unset, command_asr::Plan::Unset);
+        assert_eq!(unset.log_line(), None);
+        // a bad pad stops the start only when the directory is set
+        assert!(command_asr_settings(&table(&[("COMMAND_PAD_S", "x")])).is_ok());
+        let err = command_asr_settings(&table(&[
+            ("COMMAND_ASR_DIR", "/nonexistent-iris-model"),
+            ("COMMAND_PAD_S", "x"),
+        ]))
+        .unwrap_err();
+        assert!(err.contains("COMMAND_PAD_S"), "{err}");
+        // a directory without the model files is reported, not fatal
+        let plan = command_asr_settings(&table(&[("COMMAND_ASR_DIR", "/nonexistent-iris-model")]))
+            .unwrap();
+        assert!(matches!(plan, command_asr::Plan::Off(_)), "{plan:?}");
+    }
+
+    #[test]
+    fn the_command_recogniser_loads_the_same_files_without_hotwords() {
+        // its config is the main one with hotwords off: greedy, no vocabulary
+        let rc = recognizer_config("/m/unified", &Hotwords::Off("no bpe.vocab".into()));
+        assert_eq!(rc.decoding_method, None);
+        assert_eq!(rc.hotwords_file, None);
+        assert_eq!(rc.model_config.bpe_vocab, None);
+        // every file the plan checks for is one the config loads
+        let t = &rc.model_config.transducer;
+        let loaded = [&t.encoder, &t.decoder, &t.joiner, &rc.model_config.tokens];
+        for file in command_asr::MODEL_FILES {
+            let path = format!("/m/unified/{file}");
+            assert!(
+                loaded.iter().any(|p| p.as_deref() == Some(path.as_str())),
+                "{file}"
+            );
+        }
     }
 
     #[test]

@@ -113,6 +113,11 @@ models_dir="$(sed -n "s|^Environment=M=%h|$HOME|p" "$unit")"
 kws_name="$(grep -o 'sherpa-onnx-kws-[A-Za-z0-9._-]*' "$unit" | head -1)"
 kws_url="https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/$kws_name.tar.bz2"
 kws_sha256="68447f4fbc67e70eee3a93961f36e81e98f47aef73ce7e7ca00885c6cd3616a6"
+# The optional command recogniser (COMMAND_ASR_DIR, commented out in the unit) is a separate
+# download too; the unit names the model, the sha256 is the one of the tarball.
+cmd_asr_name="$(grep -o 'sherpa-onnx-nemo-parakeet-unified-[A-Za-z0-9._-]*' "$unit" | head -1)"
+cmd_asr_url="https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/$cmd_asr_name.tar.bz2"
+cmd_asr_sha256="99f63605b3a85a54c250c0869670a687b7d6598a47bf2421515e1f839a76e150"
 if [ -n "$models_dir" ] && [ -n "$kws_name" ] && [ ! -d "$models_dir/$kws_name" ]; then
   echo "warning: $models_dir/$kws_name is missing; iris-listen will not start without it."
   echo "  (download steps are under 'Next steps' below)"
@@ -206,6 +211,11 @@ Next steps (the same order as docs/voice-loop.md):
        curl -L -o /tmp/$kws_name.tar.bz2 $kws_url
        echo "$kws_sha256  /tmp/$kws_name.tar.bz2" | sha256sum -c -
        tar -xjf /tmp/$kws_name.tar.bz2 -C $models_dir
+     Optional, a second recogniser for commands (off until COMMAND_ASR_DIR is uncommented
+     in iris-listen.service); the same kind of download, checked against its sha256:
+       curl -L -o /tmp/$cmd_asr_name.tar.bz2 $cmd_asr_url
+       echo "$cmd_asr_sha256  /tmp/$cmd_asr_name.tar.bz2" | sha256sum -c -
+       tar -xjf /tmp/$cmd_asr_name.tar.bz2 -C $models_dir
      Hotword boosting and KWS_MODE=shadow are on in the unit; see "Wake detection" in
      docs/voice-loop.md for what to read in the journal and when to switch to enforce.
      iris-tts keeps the Kokoro model loaded (Environment=IRIS_TTS_MODEL in
