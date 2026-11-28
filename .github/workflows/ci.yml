@@ -37,8 +37,12 @@ jobs:
         run: tests/hermes-autoupdate-test.sh
       - name: soloist-update against stub commands
         run: tests/soloist-update-test.sh
+      - name: soloist-watchdog against stub commands
+        run: tests/soloist-watchdog-test.sh
       - name: hermes-t3-login against stub commands
         run: tests/hermes-t3-login-test.sh
+      - name: t3-links-renew against stub commands
+        run: tests/t3-links-renew-test.sh
   release-config:
     name: release config
     runs-on: ubuntu-latest
@@ -84,6 +88,8 @@ jobs:
           for t in services/iris-memory/tests/test_*.py; do
             python3 -I "$t" || exit 1
           done
+      - name: Voice evaluation scorer test
+        run: python3 -I tools/voice-eval/test_score.py
       - name: Sudo approval gate test
         run: python3 -I hermes/plugins/sudo-approval-gate/test_gate.py
       - name: Background helper skill test
@@ -92,6 +98,8 @@ jobs:
         run: python3 -I hermes/plugins/a2a-handoff/test_handoff.py
       - name: Matrix outbox plugin and client test
         run: python3 -I hermes/plugins/matrix-outbox/test_outbox.py
+      - name: Wake recorder segmentation test
+        run: python3 -I deploy/voice/test_record_wake_session.py
   duplicates:
     name: duplicate code
     runs-on: ubuntu-latest

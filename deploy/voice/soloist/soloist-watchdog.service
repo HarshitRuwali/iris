@@ -1,0 +1,9 @@
+[Unit]
+Description=Restart Spotify Soloist when it stops answering
+After=soloist.service
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/soloist-watchdog
+# A restart waits for a hung Soloist to be killed (TimeoutStopSec in soloist.service).
+TimeoutStartSec=3min
