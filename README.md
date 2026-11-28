@@ -22,12 +22,13 @@ docs/        approval-bridge.md, fleet-reshape.md, tailscale-policy.md,
 services/    programs that run as services, one folder per program, named after it
   iris-listen/       the voice listener, runs on the box; data/ holds its wake-word files
   iris-tts/          her speech, a resident Kokoro server on the box
+  iris-lamp/         the desk RGB floor lamp over Bluetooth LE: the iris-lamp command and daemon (Python)
   iris-voice-relay/  the voice loop relay (Python); phrases/ holds the clip texts
 hermes/      what runs inside Hermes or as its jobs on the box
   plugins/           Hermes plugins (a2a-handoff, sudo-approval-gate)
   config/            Hermes configuration fragments the plugins read
   jobs/              scheduled jobs that run through Hermes (iris-mail)
-  skills/            Hermes skills (iris-background, iris-mail, t3-code)
+  skills/            Hermes skills (iris-background, iris-lamp, iris-mail, t3-code)
 deploy/      how the programs are installed and run (see deploy/README.md)
   voice/             voice loop units and install scripts; soloist/ is the music speaker
   hermes/            Hermes-side setup on the box (the T3 Code MCP sign-in)
