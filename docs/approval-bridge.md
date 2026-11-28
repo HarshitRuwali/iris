@@ -10,12 +10,12 @@ into `~/.hermes/hermes-agent`.
 **Runs started through the API server do raise approvals.** The plan's
 earlier reading ("API-server sessions deny dangerous commands instantly")
 was too broad. The code keeps `is_ask` on for the `api_server` platform on
-purpose: `tools/approval.py:941-945` says api_server "relies on it for the
+purpose: `hermes-agent/tools/approval.py:941-945` says api_server "relies on it for the
 `/v1/runs` approval bridge (`approval.request` -> `POST /v1/runs/{id}/approval`)".
 So for terminal commands and the other flagged-action gates, a run emits an
 `approval.request` event and waits. `unattended_mode` (default `deny`) applies
 only to `execute_code`, which is denied instantly with no event
-(`tools/approval.py:1273-1280`).
+(`hermes-agent/tools/approval.py:1273-1280`).
 
 Run events on `GET /v1/runs/{id}/events` (`gateway/platforms/api_server_runs.py:176`):
 `tool.started`, `tool.completed`, `reasoning.available`, `message.delta`,
@@ -23,7 +23,7 @@ Run events on `GET /v1/runs/{id}/events` (`gateway/platforms/api_server_runs.py:
 `approval.responded`, `run.steered`, `run.completed|failed|cancelled|interrupted`.
 Every event carries `event`, `run_id`, `timestamp`.
 
-`approval.request` payload (`api_server.py:113-126`, `tools/approval.py:861-868`):
+`approval.request` payload (`api_server.py:113-126`, `hermes-agent/tools/approval.py:861-868`):
 `command` (redacted), `pattern_key`, `pattern_keys`, `description`,
 `allow_permanent`, `allow_session`, optional `smart_denied`, `request_id`,
 `choices` (one of `["once","deny"]`, `["once","session","deny"]`,
@@ -38,7 +38,7 @@ Errors: 400 `invalid_approval_choice`, 409 `approval_not_active`,
 
 **Timeout.** `approvals.timeout`, default 300 s (`tools/approval_context.py:241-250`).
 Unanswered means denied: the agent gets "BLOCKED: Command timed out without
-user response. Silence is not consent." (`tools/approval.py:883-886`).
+user response. Silence is not consent." (`hermes-agent/tools/approval.py:883-886`).
 
 **Hard deny list.** `approvals.deny`: fnmatch globs matched case-insensitively
 against the whole command and each sub-command, applied before any mode or
@@ -115,7 +115,7 @@ the box:
   `hermes/plugins/sudo-approval-gate` returns `{"action": "approve"}` from a
   `pre_tool_call` hook when a `terminal`, `execute_code` or `process_manage`
   call uses `sudo`, `pkexec`, `doas` or `su`. Hermes routes that to
-  `request_tool_approval` (`tools/approval.py`), the same human gate as
+  `request_tool_approval` (`hermes-agent/tools/approval.py`), the same human gate as
   dangerous commands: the smart guardian never decides it; only `--yolo` or
   `approvals.mode: off` skip it; with nobody to answer (cron, `-q`, A2A,
   unattended) it is refused. The plugin checks the deny globs first and
