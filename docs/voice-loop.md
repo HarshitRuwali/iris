@@ -643,6 +643,14 @@ skit, skid, skim, skin, spin) followed within two words by "song", "songs", "tra
 track playing (`soloist ctl now`), for any origin. The log says `local: a bent skip while
 music plays`. With nothing playing such a sentence is matched as usual.
 
+It loses the p of "pause the songs" the same way ("Or the songs.", "Yeah it is all songs.",
+"What are the songs for me?", "Why'd the songs for me?", "All this songs for me."). When no
+command matched and the whole utterance is one of "or", "all", "for", "are", "what are",
+"why'd", "paws", "pose" or "pours", then an optional "the", "this" or "these", then "song",
+"songs" or "music", with an optional "for me", "please" or "now" after and at most three
+filler words before (`PAUSE_SLIP`), it pauses, again only while Soloist plays. The log says
+`local: a bent pause while music plays`.
+
 Handled locally, as the whole utterance (a leading "Iris", "Friday", "okay", "can you",
 "please" and a trailing "please", "for me" or "Iris" are ignored; a trailing "Friday" is
 not, because it is an everyday word):
