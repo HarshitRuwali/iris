@@ -328,7 +328,16 @@ def build_wake_rule(cache_dir, lib=LISTENER_LIB):
     cache.mkdir(mode=0o700, parents=True, exist_ok=True)
     rlib = cache / f"libiris_listen-{digest}.rlib"
     # wake_rule_only leaves out the parts of lib.rs that need the sherpa-onnx crate
-    common = [rustc, "--edition", "2021", "-O", "--cap-lints", "allow", "--cfg", "wake_rule_only"]
+    common = [
+        rustc,
+        "--edition",
+        "2021",
+        "-O",
+        "--cap-lints",
+        "allow",
+        "--cfg",
+        "wake_rule_only",
+    ]
     for cmd in (
         common
         + ["--crate-type", "rlib", "--crate-name", "iris_listen", "-o", rlib, lib],
