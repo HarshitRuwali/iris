@@ -1,0 +1,4 @@
+# `tools` is Hermes's own package (deploy/fleet/hermes-autoupdate imports it from
+# ~/.hermes/hermes-agent), not this repo's top-level tools/ folder.
+[lint.isort]
+known-third-party = ["tools"]
