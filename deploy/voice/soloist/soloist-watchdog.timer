@@ -1,0 +1,10 @@
+[Unit]
+Description=Check every 2 minutes that Spotify Soloist answers
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=2min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,20 @@
+[Unit]
+Description=Iris voiceprint scorer (tells the voice relay whether a request was the owner's voice)
+
+[Service]
+# Installed by deploy/voice/install.sh from services/iris-listen (bin iris-corpus, --serve).
+# Loads the voiceprint once and answers one WAV path per connection on the socket below with
+# its score; the relay drops a request in a busy room that does not score as his voice. See
+# docs/voice-loop.md, "The voiceprint gate". Reads only WAV files under VOICEPRINT_ROOT
+# (default ~/.local/share/iris); keeps and logs nothing.
+Environment=M=%h/Developer/feasibility/models
+Environment=ENROLL_DIR=%h/.local/share/iris/voiceprint/enroll-free
+Environment=COHORT_MEAN=%h/.local/share/iris/voiceprint/cohort-mean.txt
+ExecStart=%h/.local/bin/iris-corpus --serve ${M}/nemo_en_speakerverification_speakernet.onnx %t/iris-voiceprint.sock
+Restart=on-failure
+RestartSec=5
+UMask=0077
+Nice=5
+
+[Install]
+WantedBy=default.target
