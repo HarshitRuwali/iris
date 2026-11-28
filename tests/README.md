@@ -79,6 +79,15 @@ refused approval fails, revokes the token and stops the login, that nothing
 secret is printed, and that `--dry-run` calls nothing. Prints `FAIL <check>`
 per problem and `hermes-t3-login ok` when there is none.
 
+## tools/voice-eval/test_score.py
+
+The scorer for `tools/voice-eval/` is tested next to it, in CI's `python` job:
+
+    python3 -I tools/voice-eval/test_score.py
+
+It runs `score.py` on hand-written event logs and scripts (a perfect take, a missed wake, a
+false wake on a mention, a misheard command, a re-read line); no audio is used.
+
 ## hosts/
 
 Hand-run checks against real hosts, not part of CI. See `tests/hosts/README.md`.

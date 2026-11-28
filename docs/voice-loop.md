@@ -325,6 +325,17 @@ guided session, and `labels.csv`, where `take` is the number of the take a clip 
 clips, or run them through Whisper, before they train anything. A `long` clip may need
 splitting or dropping, and so may any clip with the wrong word in it.
 
+## Evaluation
+
+`tools/voice-eval/` judges a change to the wake word, the speech model or the matcher by
+numbers. `replay.sh` runs a recorded take through the installed `iris-listen` with nothing
+wired to act (no acknowledgement clip, no saved audio, no relay, no music), and `score.py`
+compares its events with a ground-truth script: wake recall, false wakes on talk and on
+mentions of her name, the relay matcher's intent for each woken command, and WER per kind of
+line. The recordings, scripts and outputs stay in `~/.local/share/iris/eval/` (mode 0700),
+never in the repository. Commands, script format and method are in
+[tools/voice-eval/README.md](../tools/voice-eval/README.md).
+
 ## Pieces
 
 | Piece | Path | Job |
@@ -1212,7 +1223,7 @@ Why: the running gateway (`hermes gateway run`) holds one Matrix end-to-end encr
 separate process that builds its own Matrix adapter on the same store and device. It advances
 olm ratchets the gateway also holds in memory, and parallel sends race each other, so the phone
 shows "Waiting for this message" and the text never decrypts. Hermes documents the same in
-`_send_matrix_via_adapter` (`tools/send_message_senders.py`): one-shot sends are meant for cron
+`_send_matrix_via_adapter` (`hermes-agent/tools/send_message_senders.py`): one-shot sends are meant for cron
 only.
 
 How: the `matrix-outbox` Hermes plugin (`hermes/plugins/matrix-outbox/`) runs in the gateway
