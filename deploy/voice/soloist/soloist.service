@@ -13,6 +13,9 @@ ExecStartPre=/bin/sh -c 'for i in $$(seq 60); do getent hosts apresolve.spotify.
 TimeoutStartSec=180
 ExecStart=%h/.local/bin/soloist --device-name Iris --api-key ${SOLOIST_API_KEY} --initial-volume 60 --ws 127.0.0.1:0
 Restart=on-failure
+# A deadlocked Soloist ignores SIGTERM; kill it after 20 s instead of the default 90 s
+# (soloist-watchdog restarts it when it stops answering).
+TimeoutStopSec=20
 RestartSec=10
 # exit 10: the build expired (builds last 90 days); restarting will not help
 RestartPreventExitStatus=10

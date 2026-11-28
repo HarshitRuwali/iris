@@ -9,6 +9,10 @@ publish.workspace = true
 name = "iris-listen"
 path = "src/main.rs"
 
+[[bin]]
+name = "iris-corpus"
+path = "src/bin/iris-corpus.rs"
+
 [dependencies]
 anyhow = "1"
 sherpa-onnx = { version = "=1.13.8", default-features = false, features = ["static"] }
