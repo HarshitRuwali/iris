@@ -1074,29 +1074,11 @@ def test_a_bent_skip_plays_the_next_track_while_music_plays():
 
 
 def test_a_bent_pause_pauses_while_music_plays():
-    """Over the music the recogniser loses the p of "pause the songs" ("Or the songs.",
-    "Yeah it is all songs."). The relay matches that whole utterance as a pause through the
-    alias table (iris_intents.match), only while Soloist plays; the matching rules are in
-    test_intents.py."""
-    slips = (("heard", "Yeah it is all songs."), ("wake", "Or the songs."))
-    for origin, text, playing in [(o, t, p) for o, t in slips for p in (True, False)]:
-        r = new_relay(FakePost(FakeStream(["=> answer\nOne moment."])))
-        ran = []
-        r.local.dispatch = lambda i, req, started, ran=ran: ran.append(i.name)
-        r.local.soloist_playing = lambda playing=playing: playing
-        del LOGS[:]
-        say_to(r, text, origin=origin)
-        check((ran == ["pause"]) == playing, f"{origin} {playing}: {ran} {LOGS}")
-        check(("local: a bent pause while music plays" in LOGS) == playing, f"{LOGS}")
-        quiet = hermes_inputs() == [] and queued(r) == []
-        check(quiet or not playing, f"{API_CALLS}")
-
-
-def test_a_bent_pause_pauses_while_music_plays():
     """Over the music the recogniser loses the p of "pause the songs": "Or the songs.",
     "Yeah it is all songs.", "What are the songs for me?", "Why'd the songs for me?", "All
     this songs for me." With exactly that shape it is a pause, but only while Soloist plays;
-    anything longer or with other words in it is matched as usual."""
+    anything longer or with other words in it is matched as usual. The relay tries the alias
+    table's "bent" list first (iris_intents.match, rules in test_intents.py), then pause_slip."""
     for text in (
         "Or the songs.",
         "for the songs.",
