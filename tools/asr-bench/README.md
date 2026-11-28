@@ -78,7 +78,9 @@ line `TEXT <transcript>`. Other lines (a `READY` banner, logs) are skipped. Adap
 `--intents-dir` chooses the `iris_intents.py` to import (default: this checkout's relay; use
 the installed copy to score what is deployed). The wake rule is the listener's own
 `wake_match`: `wake_rule.rs` is linked against `services/iris-listen/src/lib.rs` with
-`rustc` on first use and cached under `<dir>/.build`.
+`rustc` on first use and cached under `<dir>/.build`. It is built with `--cfg wake_rule_only`,
+which leaves out the parts of `lib.rs` that need the sherpa-onnx crate; mark any new one the same
+way (`#[cfg(not(wake_rule_only))]`).
 
 ## Limits
 

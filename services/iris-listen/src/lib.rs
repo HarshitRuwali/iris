@@ -412,6 +412,9 @@ pub fn save_wav(dir: &str, kind: &str, audio: &[f32]) -> Option<String> {
 
 /// The Silero VAD settings both binaries use (16 kHz, one CPU thread, 512-sample windows,
 /// threshold 0.5); only the silence hold, the shortest speech and the longest segment differ.
+/// Left out of asr-bench's wake-rule build (`--cfg wake_rule_only`), which compiles this file
+/// with rustc alone, without the sherpa-onnx crate.
+#[cfg(not(wake_rule_only))]
 pub fn silero_vad_config(
     model: &str,
     min_silence_s: f32,

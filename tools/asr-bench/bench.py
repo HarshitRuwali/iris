@@ -18,7 +18,8 @@ can be dropped into `<out>/hyp/` directly.
 
 Scoring uses the real code paths: the relay's `iris_intents.match` (imported from
 `--intents-dir`) and the listener's `wake_match` (`wake_rule.rs`, linked against
-`services/iris-listen/src/lib.rs` and built with rustc on first use).
+`services/iris-listen/src/lib.rs` and built with rustc on first use, with `--cfg wake_rule_only`
+so the parts that need the sherpa-onnx crate are left out).
 
 Privacy: clips and transcripts are the owner's voice and room. `<out>` is created mode 0700
 and must not be inside this repository; nothing here sends data anywhere.
@@ -326,7 +327,8 @@ def build_wake_rule(cache_dir, lib=LISTENER_LIB):
         )
     cache.mkdir(mode=0o700, parents=True, exist_ok=True)
     rlib = cache / f"libiris_listen-{digest}.rlib"
-    common = [rustc, "--edition", "2021", "-O", "--cap-lints", "allow"]
+    # wake_rule_only leaves out the parts of lib.rs that need the sherpa-onnx crate
+    common = [rustc, "--edition", "2021", "-O", "--cap-lints", "allow", "--cfg", "wake_rule_only"]
     for cmd in (
         common
         + ["--crate-type", "rlib", "--crate-name", "iris_listen", "-o", rlib, lib],
