@@ -425,7 +425,8 @@ touch <take dir>/stop                                # ends the take
 A script is the voice-eval JSONL (`text`, `kind`, `expect`, optional `cmd` and `lang`); the
 take goes to `<script dir>/takes/<UTC stamp>-<condition>/` as `take.wav` and `meta.json`.
 `eval/read-v1/` holds the held-out test script, never trained on; `train/read-t<N>/` hold
-the training scripts. Score a take with the voice-eval harness (its `replay.sh`, then `score.py`; on the feature/voice-eval branch until it merges).
+the training scripts. Score a take with the voice-eval harness
+(`tools/voice-eval/replay.sh`, then `tools/voice-eval/score.py`).
 
 `tools/reading/cut_lines.py <take dir> <script.jsonl>` cuts a take into training clips with
 exact labels: it splits the take at its pauses, transcribes each piece with
