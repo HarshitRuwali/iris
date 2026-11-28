@@ -18,6 +18,7 @@ usage: deploy/voice/install.sh [--dry-run] [--restart] [--help]
 
 Installs, for the current user:
   ~/.local/bin/iris-listen             (cargo build --release -p iris-listen)
+  ~/.local/bin/iris-corpus             (the same build, bin iris-corpus: the speech corpus collector)
   ~/.local/bin/iris-tts                (cargo build --release -p iris-tts, the Kokoro speech server)
   ~/.local/bin/iris-voice-relay        (services/iris-voice-relay/iris_voice_relay.py)
   ~/.local/bin/iris_intents.py         (services/iris-voice-relay/iris_intents.py, the relay loads it from beside itself)
@@ -29,6 +30,8 @@ Installs, for the current user:
   ~/.local/share/iris/parakeet-tdt-0.6b-v3.bpe.vocab  (BPE vocabulary the hotwords are encoded with)
   ~/.config/systemd/user/iris-tts.service
   ~/.config/systemd/user/iris-listen.service
+  ~/.config/systemd/user/iris-corpus.service  (installed, never enabled here)
+  ~/.config/systemd/user/iris-voiceprint.service  (installed, never enabled here; the relay's voiceprint scorer)
   ~/.config/systemd/user/iris-voice-relay.service
   ~/.config/systemd/user/iris-morning.service, iris-morning.timer  (installed, never enabled here)
   ~/.local/bin/soloist-set-key         (deploy/voice/soloist/soloist-set-key.sh)
@@ -142,6 +145,7 @@ run install -d "$bin_dir" "$unit_dir"
 # Recordings of his voice live under the data dir: private to this user.
 run install -d -m 0700 "$data_dir" "$data_dir/voice-samples" "$data_dir/wake-misses"
 run install -m 0755 "$target_dir/release/iris-listen" "$bin_dir/iris-listen"
+run install -m 0755 "$target_dir/release/iris-corpus" "$bin_dir/iris-corpus"
 run install -m 0755 "$target_dir/release/iris-tts" "$bin_dir/iris-tts"
 run install -m 0755 services/iris-voice-relay/iris_voice_relay.py "$bin_dir/iris-voice-relay"
 run install -m 0644 services/iris-voice-relay/iris_intents.py "$bin_dir/iris_intents.py"
@@ -154,6 +158,10 @@ run install -m 0644 services/iris-listen/data/hotwords-iris.txt "$data_dir/hotwo
 run install -m 0644 services/iris-listen/data/parakeet-tdt-0.6b-v3.bpe.vocab "$data_dir/parakeet-tdt-0.6b-v3.bpe.vocab"
 run install -m 0644 deploy/voice/iris-tts.service "$unit_dir/iris-tts.service"
 run install -m 0644 deploy/voice/iris-listen.service "$unit_dir/iris-listen.service"
+# The speech corpus collector: installed, never enabled here (see "Speech corpus" in docs/voice-loop.md).
+run install -m 0644 deploy/voice/iris-corpus.service "$unit_dir/iris-corpus.service"
+# The voiceprint scorer the relay asks in a busy room (see "The voiceprint gate").
+run install -m 0644 deploy/voice/iris-voiceprint.service "$unit_dir/iris-voiceprint.service"
 run install -m 0644 deploy/voice/iris-voice-relay.service "$unit_dir/iris-voice-relay.service"
 run install -m 0644 deploy/voice/iris-morning.service "$unit_dir/iris-morning.service"
 run install -m 0644 deploy/voice/iris-morning.timer "$unit_dir/iris-morning.timer"
