@@ -155,16 +155,15 @@ use iris_listen::room::{self, Busy, MissBuf, MissWriter};
 use iris_listen::{
     bare_wake_counts, barge_words, checked_num, db, early_enabled, heard_at_ms, hotwords_score,
     non_negative, now_ms, pick_ack, plan_hotwords, positive, quiet_chunks, relay_intent,
-    route_utterance_kws, save_wav, session_due, session_origin, skip_decode, spool_body,
-    switch_enabled, wav_bytes, Decision, EarlyAction, EarlyCfg, EarlyState, Endpoint, Hotwords,
-    Intent, KwsGate, KwsHits, KwsMode, NoiseFloor, OpenSession, Origin, Route, RouteLimits,
-    SilenceEvent, SilenceWatch, SpoolExtra, WakeInfo, WakeStrength, Window, CHUNK_S,
+    route_utterance_kws, save_wav, session_due, session_origin, silero_vad_config, skip_decode,
+    spool_body, switch_enabled, wav_bytes, Decision, EarlyAction, EarlyCfg, EarlyState, Endpoint,
+    Hotwords, Intent, KwsGate, KwsHits, KwsMode, NoiseFloor, OpenSession, Origin, Route,
+    RouteLimits, SilenceEvent, SilenceWatch, SpoolExtra, WakeInfo, WakeStrength, Window, CHUNK_S,
     HOTWORDS_PATHS, KWS_STEM, KWS_TAIL_S, SR,
 };
 use sherpa_onnx::{
     KeywordResult, KeywordSpotter, KeywordSpotterConfig, OfflineRecognizer,
-    OfflineRecognizerConfig, OfflineTransducerModelConfig, OnlineStream, SileroVadModelConfig,
-    VadModelConfig, VoiceActivityDetector,
+    OfflineRecognizerConfig, OfflineTransducerModelConfig, OnlineStream, VoiceActivityDetector,
 };
 use std::collections::VecDeque;
 use std::io::{Read, Write};
@@ -608,22 +607,7 @@ fn build_recognizer(dir: &str, hotwords: &Hotwords) -> Result<OfflineRecognizer>
 /// is going on right now, so the silence hold is short and the end-of-utterance wait is
 /// counted by the listener (`END_SILENCE_S`).
 fn build_vad(model: &str) -> Result<VoiceActivityDetector> {
-    let vc = VadModelConfig {
-        silero_vad: SileroVadModelConfig {
-            model: Some(model.to_string()),
-            threshold: 0.5,
-            min_silence_duration: 0.1,
-            min_speech_duration: 0.1,
-            window_size: 512,
-            max_speech_duration: 60.0,
-        },
-        sample_rate: SR,
-        num_threads: 1,
-        provider: Some("cpu".into()),
-        debug: false,
-        ..Default::default()
-    };
-    VoiceActivityDetector::create(&vc, 30.0)
+    VoiceActivityDetector::create(&silero_vad_config(model, 0.1, 0.1, 60.0), 30.0)
         .ok_or_else(|| anyhow!("VoiceActivityDetector::create failed for {model}"))
 }
 
