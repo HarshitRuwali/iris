@@ -280,8 +280,132 @@ deploy/voice/record-wake-session.py --condition tv-on  # a full session, labelle
 
 It needs `iris-tts --serve` running (for the spoken instructions). A session goes to
 `~/.local/share/iris/wake-sessions/<UTC stamp>/` (`--out` changes the parent): `session.wav`,
-`clips/*.wav` and `labels.csv` (`id,file,label,phrase,condition,start_s,end_s`). Run it
-twice on different days: one session to tune or train on, the other as the held-out test.
+`clips/*.wav` and `labels.csv` (`id,file,label,phrase,condition,start_s,end_s,take,note`; the
+last two stay empty in a guided session). Run it twice on different days: one session to tune
+or train on, the other as the held-out test.
+
+#### Free-running takes
+
+A beep before every clip is slow: the guided session gets about a hundred clips in six minutes.
+`--free` records a few long takes instead and cuts them into clips afterwards, for the wake word
+and for a speaker-verification model, which both need many more recordings of the owner's voice.
+
+```
+deploy/voice/record-wake-session.py --free --dry-run          # the takes and the total minutes
+deploy/voice/record-wake-session.py --free --quick            # 15 s takes, a test run
+deploy/voice/record-wake-session.py --free --condition tv-on  # a full free session, labelled
+```
+
+Each take is one block: Iris speaks the instruction, one beep starts the take, the mic records
+for the take's length and a double beep ends it. The takes are the list `FREE_BLOCKS` in the
+script (the plan itself is in `--free --dry-run`): "Iris" at the desk (the owner varies it:
+normal, louder, tired, quick, drawn out), "Hey Iris" at the desk, "Iris" while walking around
+the room, then normal talk without the name, which is the `negative` take. `--quick` makes
+every take 15 s and `--condition` labels every clip as in a guided session. The first 0.4 s
+after the starting beep is left out of the take, so the beep and the playback delay never
+count as speech.
+
+The clips are cut by an energy detector over 20 ms frames, not by known times. Its threshold is
+the noise floor plus 10 dB, never below -50 dBFS. The floor is the lower of two readings: the
+20th percentile of the take's own frame levels, and the median level of the 2 s of silence
+before the take's starting beep (the instruction ends with "Wait for the beep.", and the
+first 0.5 s of that silence is skipped for the instruction's echo). The percentile alone fails
+on steady talk, where pauses fill under a fifth of the frames and the floor lands on speech;
+the silence alone fails if the room was loud before the beep. A burst ends after 0.35 s
+below the threshold, bursts under 0.15 s are dropped, and each clip gets 0.25 s of padding on
+both sides. In the positive takes every burst is one clip, and a burst over 2.5 s is kept but
+gets `long` in the `note` column (probably two calls run together). The normal-talk take is cut
+at the pauses into chunks of about 2 to 4 s of speech, none over 5 s with the padding; a chunk
+that no pause lets reach 2 s is noted `short`.
+
+A free session writes the same folder as a guided one plus `takes/`: `session.wav`,
+`takes/<n>-<label>-<condition>-<phrase>.wav` (each whole take), `clips/*.wav` named as in a
+guided session, and `labels.csv`, where `take` is the number of the take a clip came from and
+`note` is `long`, `short` or empty. The cuts are not checked: someone has to listen to the
+clips, or run them through Whisper, before they train anything. A `long` clip may need
+splitting or dropping, and so may any clip with the wrong word in it.
+
+## Evaluation
+
+`tools/voice-eval/` judges a change to the wake word, the speech model or the matcher by
+numbers. `replay.sh` runs a recorded take through the installed `iris-listen` with nothing
+wired to act (no acknowledgement clip, no saved audio, no relay, no music), and `score.py`
+compares its events with a ground-truth script: wake recall, false wakes on talk and on
+mentions of her name, the relay matcher's intent for each woken command, and WER per kind of
+line. The recordings, scripts and outputs stay in `~/.local/share/iris/eval/` (mode 0700),
+never in the repository. Commands, script format and method are in
+[tools/voice-eval/README.md](../tools/voice-eval/README.md).
+
+### Speech corpus
+
+`iris-corpus` (a second binary of `services/iris-listen`, unit `iris-corpus.service`) keeps
+his own everyday speech from the desk mic as training audio for the speech recogniser. It
+reads the same microphone as `iris-listen`, next to it, and touches nothing in the voice loop.
+
+- The Silero VAD cuts the stream into stretches of speech (at most 20 s each). A stretch
+  shorter than `CORPUS_MIN_S` (1.5 s) is dropped.
+- Every other stretch gets a NeMo speakernet embedding (sherpa-onnx), L2-normalised, minus
+  the cohort mean in `COHORT_MEAN` (the mean embedding of LibriSpeech and room captures),
+  normalised again, and is compared (cosine) with the voiceprint: the same centred mean of
+  the `.wav` files in `ENROLL_DIR`. Above `CORPUS_THRESHOLD` (0.55) it is written to
+  `CORPUS_DIR/clips/<unix ms>.wav` (mode 0600) with a line in `CORPUS_DIR/index.jsonl`
+  (`ms`, `s`, `score`). Anything else (other people, the far end of a call on the speaker,
+  the TV, music, Iris herself) is dropped in memory and never written.
+- No transcript is made. Once an hour it logs counts only (`HOUR kept= kept_s= other=
+  short= paused= full= hist=`, the histogram of scores in tenths), so the threshold can be
+  tuned without keeping rejected audio.
+- Clips older than `CORPUS_KEEP_DAYS` (30) are deleted at start and hourly; above
+  `CORPUS_MAX_GB` (5) nothing new is kept. While `CORPUS_PAUSE_FILE`
+  (`~/.config/iris/corpus-paused`) exists nothing is kept either.
+- `iris-corpus --score <model.onnx> <file.wav>...` prints the score of whole files with the
+  same voiceprint (needs `ENROLL_DIR` and `COHORT_MEAN`), for tuning.
+- `iris-corpus --serve <model.onnx> <socket>` loads the voiceprint once and answers on a Unix
+  socket (mode 0600): one absolute WAV path under `VOICEPRINT_ROOT` (default
+  `~/.local/share/iris`) per connection, one line back with the score, `none` (too short to
+  embed) or `error <reason>`. Unit `iris-voiceprint.service`, socket
+  `$XDG_RUNTIME_DIR/iris-voiceprint.sock`; about 20 to 100 ms a clip once loaded. The voice
+  relay uses it to drop requests that are not his voice in a busy room.
+
+The voiceprint is a free-running take of him just talking (3 minutes, 31 stretches, 145 s of
+speech, recorded on the desk mic on 2026-11-26), in `voiceprint/enroll-free/`. Built from half
+of those stretches, it scored the other half 0.56 to 0.86, five of his earlier follow-ups 0.56
+to 0.68 and Kokoro voices about 0. A 5-minute take of the TV alone on the desk mic (2026-11-26, nobody talking; 36 stretches
+of 1.5 s or more, in `voiceprint/tv/`) scored 0 or below on every stretch. The threshold is
+0.55: far above the TV, and kept there rather than lower because other people in the room or
+the far end of a call may score closer to him than the TV does.
+
+Two more 3-minute takes the same night, him talking over music (Soloist) and over the TV
+(`voiceprint/music-talk/`, `voiceprint/tv-talk/`): with the free-take voiceprint 24 of 31 and
+9 of 23 stretches passed 0.55. Their stretches above 0.55 (34) were added to `enroll-free/`, so
+the voiceprint covers music and TV in the background. Checked on a split (half of the noisy
+stretches enrolled, the other half scored): mean score 0.59 to 0.62, the same 18 of 26 above
+0.55; every stretch of the TV-only take still scores below 0.1.
+
+What was learnt on the way, so it is not repeated:
+
+- A voiceprint from name clips only (the 75 "Iris" / "Hey Iris" clips of the 2026-11-23
+  session, `voiceprint/enroll/`) matches his wake calls (0.54 to 0.60) but not his ordinary
+  sentences (0.31 to 0.41, and 0.10 to 0.45 on the free take): it kept nothing in its first
+  hour live.
+- The 76 "room" captures of the speaker-verification baseline are not all other voices: with
+  the free-take voiceprint about 13 score above 0.5, and those score 0.40 to 0.73 against each
+  other and against his take while the rest score about 0 against them, so they are him
+  talking near the TV. They cannot calibrate a threshold.
+- `voice-samples/` follow-ups also hold TV and other voices: adding them to the voiceprint made
+  it worse. Enrollment must be audio known to be his alone.
+
+Some of his speech is lost below the threshold; that is the intended trade, because only the
+owner's voice may be kept. The `HOUR` histograms are the live check.
+
+Install: `deploy/voice/install.sh` copies the binary and the unit, never enables it. The
+model is `nemo_en_speakerverification_speakernet.onnx` from the sherpa-onnx
+`speaker-recongition-models` release (sha256 `d204dc8aac0014b8543f05fc8e310510c7022bc65b6452c203ec205ef7a66b23`)
+in the models directory `M`. Then:
+
+```
+systemctl --user enable --now iris-corpus.service
+journalctl --user -u iris-corpus -f        # READY, LISTENING, then an HOUR line every hour
+```
 
 ## Pieces
 
@@ -305,6 +429,7 @@ twice on different days: one session to tune or train on, the other as the held-
 | installer | `deploy/voice/install.sh` | Builds and installs everything above. |
 | clips | `deploy/voice/make-clips.sh` | Regenerates the acknowledgement clips, the "on it" clips and one clip per kind of tool from the phrases in `services/iris-voice-relay/phrases/ack.txt`, `services/iris-voice-relay/phrases/working.txt` (one per line) and `services/iris-voice-relay/phrases/progress.txt` (one `kind|Spoken text.` per line; the clip is named for the kind). The relay owns them. |
 | music | `deploy/voice/soloist/soloist.service` | The Spotify Soloist Connect speaker "Iris" on the EMEET (see [Music](#music)). |
+| music watchdog | `deploy/voice/soloist/soloist-watchdog.sh`, `deploy/voice/soloist/soloist-watchdog.timer` | Restarts Soloist when `soloist ctl status` stops answering or shows it logged out (see [Music](#music)). |
 | smoke test | `deploy/voice/smoke-test.sh` | Runs rendered speech through the listener with the real models and checks what reaches a temporary spool (a wake, "Iris" or a leading "Friday", is spooled once, "Friday" inside a sentence is not a wake, a short pause does not split a request, noise is dropped, a short media command is spooled alone as `heard`, background speech is dropped and does not chain the follow window, hotword boosting is on, the spotter logs a `KWS` hit for the spoken name, and a name wake survives `KWS_MODE=enforce`). Plays nothing and never touches the live spool. |
 | room | `deploy/voice/create-voice-notes-room.py` | Creates the encrypted Matrix room once. |
 | runbook | `docs/voice-loop.md` | This document. `install.sh` copies it to `~/.hermes/docs/voice-loop.md`, Iris's runbook on the box, so edit it here and re-run the installer, never the copy. |
@@ -588,6 +713,14 @@ skit, skid, skim, skin, spin) followed within two words by "song", "songs", "tra
 "tune", "music", "this", "that" or "it" is the next track, but only while Soloist has a
 track playing (`soloist ctl now`), for any origin. The log says `local: a bent skip while
 music plays`. With nothing playing such a sentence is matched as usual.
+
+It loses the p of "pause the songs" the same way ("Or the songs.", "Yeah it is all songs.",
+"What are the songs for me?", "Why'd the songs for me?", "All this songs for me."). When no
+command matched and the whole utterance is one of "or", "all", "for", "are", "what are",
+"why'd", "paws", "pose" or "pours", then an optional "the", "this" or "these", then "song",
+"songs" or "music", with an optional "for me", "please" or "now" after and at most three
+filler words before (`PAUSE_SLIP`), it pauses, again only while Soloist plays. The log says
+`local: a bent pause while music plays`.
 
 Handled locally, as the whole utterance (a leading "Iris", "Friday", "okay", "can you",
 "please" and a trailing "please", "for me" or "Iris" are ignored; a trailing "Friday" is
@@ -1646,7 +1779,7 @@ Once per machine:
    dashboard in `~/.config/soloist/soloist.env` as `SOLOIST_API_KEY=...`, mode 0600.
    The `soloist-set-key` helper writes it without showing the key, or create the file
    by hand. The unit does not start without that file.
-4. `systemctl --user enable --now soloist soloist-update.timer`.
+4. `systemctl --user enable --now soloist soloist-update.timer soloist-watchdog.timer`.
 5. Pair once: in a Spotify app on the same network, pick the device **Iris**.
 6. `hermes plugins install spotify --enable`, then `hermes tools enable spotify
    --platform api_server` (and `matrix`, `cli`).
@@ -1662,6 +1795,18 @@ Soloist restores its login once, at start, and stays running logged out when tha
 so `soloist.service` first waits (up to 120 s) for Spotify's name to resolve: without
 that wait, a reboot left it logged out and Hermes got "no active playback device". If
 `soloist ctl status` shows `logged in: no`, `systemctl --user restart soloist`.
+
+Soloist can also hang while its process stays alive: after a Wi-Fi drop it deadlocked,
+`soloist ctl status` stopped answering, Spotify dropped the device **Iris** from the
+account's device list, and `Restart=on-failure` never fired. `soloist-watchdog.timer`
+runs `soloist-watchdog` (`deploy/voice/soloist/soloist-watchdog.sh`) every 2 minutes. It
+asks `soloist ctl status`, killed after `SOLOIST_WATCHDOG_TIMEOUT_S` (10 s); no answer, an
+error or `logged in: no` is a failed check, and `SOLOIST_WATCHDOG_FAILS` (2) failed checks
+in a row restart `soloist.service`. It checks nothing while the service is not active or
+during the first `SOLOIST_WATCHDOG_GRACE_S` (90) seconds after it started. A hung Soloist
+ignores SIGTERM, so `soloist.service` sets `TimeoutStopSec=20` to kill it sooner. Read what
+it did with `journalctl --user -u soloist-watchdog`; `soloist-watchdog --dry-run` checks
+without restarting. `tests/soloist-watchdog-test.sh` checks it against stub commands.
 
 Every run also carries the local time and date (`NOW_NOTE`: "It is now <day date year,
 hh:mm zone>", with an instruction to answer questions about the time, the date or the day
@@ -1743,9 +1888,11 @@ Under `~/.local/share/iris/`:
 | `ack/`, `working/`, `progress/` | the generated clips | Regenerate with `make-clips.sh`; the texts are in `services/iris-voice-relay/phrases/`. |
 | `wake-misses/` | `<ms>-miss.wav`: the empty captures (they transcribed to nothing) that came up to `MISS_WINDOW_S` before a wake, written only when a wake follows (`MISS_DIR`, [Missed wakes](#missed-wakes-and-the-busy-count)). At most `MISS_KEEP` files, the oldest pruned. No transcript, no index. | To study what the recognizer made of a wake that was missed, and to train on it. |
 | `wake-sessions/` | guided recording sessions from `record-wake-session.py`: `session.wav`, `clips/`, `labels.csv` | Wake-word training and a held-out test on his voice. Mode 0700; never copied into a repo or the vault. |
+| `corpus/` | `clips/<ms>.wav` and `index.jsonl` (`ms`, `s`, `score`, no text) from `iris-corpus`: only stretches that match his voiceprint ([Speech corpus](#speech-corpus)). Deleted after `CORPUS_KEEP_DAYS` (30). | Training the speech recogniser on his voice. Mode 0700, files 0600; never copied into a repo or the vault. |
+| `voiceprint/` | `enroll-free/*.wav` (the voiceprint: stretches of his free take and of his talk over music and over the TV), `free/`, `music-talk/`, `tv-talk/` (those takes, with `*-seg/` cuts), `tv/` and `tv-seg/` (a take of the TV alone, the impostor check), `enroll/*.wav` (name clips, no longer used) and `cohort-mean.txt` | Read by `iris-corpus`; the TV take checks the threshold. Mode 0700. |
 | `voice-notes-room` | the room id | Read by the relay. |
 
-Privacy: speech is transcribed on the box. On the box, audio is kept in five places
+Privacy: speech is transcribed on the box. On the box, audio is kept in six places
 only:
 
 - `voice-spool/`, briefly: a session waits there for the relay. A lone `heard` command and
@@ -1762,6 +1909,8 @@ only:
 - `wake-misses/`, for studying missed wakes: up to three empty captures held in memory
   (never on disk) are written there only when a wake follows within `MISS_WINDOW_S`; at most
   `MISS_KEEP` files stay. The directory is `MISS_DIR`, off when it is unset.
+- `corpus/`, while `iris-corpus` runs: stretches of speech that match his voiceprint, for up
+  to `CORPUS_KEEP_DAYS`. Other voices are scored in memory and never written.
 
 Everything else (speech without a wake phrase that is neither a follow-up nor a media
 command) is transcribed in memory and dropped, except for the `EMPTY_DIR` debug switch,

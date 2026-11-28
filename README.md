@@ -33,6 +33,7 @@ deploy/      how the programs are installed and run (see deploy/README.md)
   hermes/            Hermes-side setup on the box (the T3 Code MCP sign-in)
   fleet/             Matrix failover script and the nightly Hermes update
 tools/       offline developer tools; asr-bench compares speech recognisers on saved clips
+tools/       offline developer tools; voice-eval replays a recorded take and scores it
 tests/       checks over the repo (see tests/README.md)
   hosts/             hand-run checks against real hosts (Part A)
 ```
