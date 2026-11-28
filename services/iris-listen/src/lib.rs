@@ -411,6 +411,31 @@ pub fn save_wav(dir: &str, kind: &str, audio: &[f32]) -> Option<String> {
     Some(name)
 }
 
+/// The Silero VAD settings both binaries use (16 kHz, one CPU thread, 512-sample windows,
+/// threshold 0.5); only the silence hold, the shortest speech and the longest segment differ.
+pub fn silero_vad_config(
+    model: &str,
+    min_silence_s: f32,
+    min_speech_s: f32,
+    max_speech_s: f32,
+) -> sherpa_onnx::VadModelConfig {
+    sherpa_onnx::VadModelConfig {
+        silero_vad: sherpa_onnx::SileroVadModelConfig {
+            model: Some(model.to_string()),
+            threshold: 0.5,
+            min_silence_duration: min_silence_s,
+            min_speech_duration: min_speech_s,
+            window_size: 512,
+            max_speech_duration: max_speech_s,
+        },
+        sample_rate: SR,
+        num_threads: 1,
+        provider: Some("cpu".into()),
+        debug: false,
+        ..Default::default()
+    }
+}
+
 /// Level of a linear amplitude in dBFS, floored at -120 dB so silence does not give -inf.
 pub fn db(x: f32) -> f32 {
     20.0 * x.max(1e-6).log10()
