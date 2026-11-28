@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily check that Iris's T3 Code links and sign-in have a week or more left
+
+[Timer]
+OnCalendar=*-*-* 04:30:00
+RandomizedDelaySec=20min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
