@@ -157,7 +157,7 @@ runtime and code path that decoded Parakeet TDT v3 before. It replaced v3 becaus
 words of his commands where v3 wrote sound-alikes ("Sponifier" for "Spotify", "default warmlet"
 for "warm light") and its sound-alikes of the name wake her less often. English only, like v3.
 The measurement behind the choice (a committee of five other recognisers as the reference, no
-transcripts are kept in the repository) is `tools/asr-bench`.
+transcripts are kept in the repository) is the asr-bench tool, PR #43.
 
 - **Download** (official sherpa-onnx release, 501 MB, the sha256 is the one GitHub lists for it):
 
