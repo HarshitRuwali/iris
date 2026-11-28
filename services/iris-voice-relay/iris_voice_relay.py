@@ -2355,6 +2355,30 @@ def skip_slip(text):
     return False
 
 
+# A pause the recogniser bent, heard over the music: the p of "pause" is lost and the rest
+# becomes "or", "all", "for", "are", "what are" or "why'd" ("Or the songs.", "All this songs
+# for me.", "What are the songs for me?"). The whole utterance must have that shape, after at
+# most three leading filler words ("Yeah it is" is "Iris" bent), and only while Soloist plays
+# (pause_slip), so "add this to all songs" or a question about the songs never pauses.
+# how the recogniser has bent "pause" over the music (journal 2026-11-25 to 27)
+PAUSE_SOUNDS = (
+    r"(?:or|all|for|are|what are|whyd|paws|pose|pours|position|positions|was|pass|post"
+    r"|posts|pauses|paused|pulse|polls)"
+)
+PAUSE_SLIP = re.compile(
+    r"(?:(?:yeah|yes|it|is|iris|hey|okay|ok|uh|um|so) ){0,3}"
+    + PAUSE_SOUNDS
+    + r" (?:(?:all )?(?:the |this |these |that )?(?:songs?|music|track)"
+    r"(?: for me| please| now)?|all(?: the songs?)?)"
+)
+PAUSE_PHRASE = "pause the music"  # what a bent pause runs as
+
+
+def pause_slip(text):
+    """True when `text` reads as a pause the recogniser bent (see PAUSE_SLIP)."""
+    return PAUSE_SLIP.fullmatch(" ".join(plain_words(text))) is not None
+
+
 # Intents a repaired request may run locally (FastTier.local_repair): music and volume, the
 # time and date, and timers, so a repair never starts any other command.
 REPAIR_LOCAL = iris_intents.HEARD_OK | {
@@ -5269,7 +5293,8 @@ class Relay:
     def matched_intent(self, req):
         """The Intent the relay's own matcher finds in `req`, or None. Failing that, a short
         skip that the recogniser bent ("Ski the song.", "I'm spin the song", "skip this on")
-        is the next track while Soloist is playing (skip_slip)."""
+        is the next track while Soloist is playing (skip_slip), and a bent pause ("Or the
+        songs.", "All this songs for me.") pauses it (pause_slip)."""
         if req.origin not in WAKE_ORIGINS:
             found = iris_intents.heard_command(req.text)
         else:
@@ -5277,6 +5302,9 @@ class Relay:
         if found is None and skip_slip(req.text) and self.local.soloist_playing():
             log("local: a bent skip while music plays")
             return iris_intents.match(SKIP_PHRASE, "wake")
+        if found is None and pause_slip(req.text) and self.local.soloist_playing():
+            log("local: a bent pause while music plays")
+            return iris_intents.match(PAUSE_PHRASE, "wake")
         return found
 
     def listener_intent(self, req):
