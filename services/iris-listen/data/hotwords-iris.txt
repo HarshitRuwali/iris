@@ -1,1 +1,13 @@
 Iris
+lamp :1.5
+party :1.5
+chill :1.5
+disco :1.5
+breathe :1.5
+rainbow :1.5
+warm :1.5
+cozy :1.5
+candle :1.5
+sunset :1.5
+brighter :1.5
+dimmer :1.5
