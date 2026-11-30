@@ -11,6 +11,8 @@ forgets to fake runs a stub or fails at once instead of touching the real thing:
                                               synthesiser, no Spotify, no `playerctl`
                                               command to a running player)
   IRIS_TTS_SOCKET                              a socket that does not exist
+  IRIS_LAMP_STATE                              a file in that directory that does not exist
+                                              (no focus from the real lamp's last command)
   IRIS_DATA_DIR                                a fresh temporary directory (spool, notes,
                                               clips and the room id are not the live ones)
   IRIS_BG_DIR                                  a directory inside it (the background-job
@@ -71,6 +73,7 @@ def guard_speaker():
     os.environ["IRIS_TTS_SOCKET"] = str(stubs / "no-such-tts.sock")
     os.environ["IRIS_DATA_DIR"] = str(data)
     os.environ["IRIS_BG_DIR"] = str(data / "background")
+    os.environ["IRIS_LAMP_STATE"] = str(data / "lamp-state.json")  # not the live lamp's
     os.environ["HERMES_API"] = DEAD_API
     os.environ["HERMES_ENV_FILE"] = str(stubs / "no-such.env")
     os.environ["IRIS_MEMORY_URL"] = ""
