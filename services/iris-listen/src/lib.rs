@@ -195,7 +195,7 @@ fn friday_lead(text: &str) -> Option<(bool, &str)> {
 const REQUEST_STARTS: &[&str] = &[
     "what", "what's", "whats", "when", "where", "who", "how", "why", "which", "play", "pause",
     "stop", "resume", "skip", "turn", "set", "tell", "remind", "add", "send", "give", "find",
-    "search", "put", "mute", "unmute", "volume", "please",
+    "search", "put", "mute", "unmute", "volume", "please", "lamp", "brighten",
 ];
 
 /// Whether `rest`, the text after a leading "Friday", opens a request: its first word is one of
@@ -1642,6 +1642,8 @@ mod wake_tests {
             ("Friday what's the weather", "what's the weather"),
             ("Friday what’s on today", "what’s on today"),
             ("Friday volume down", "volume down"),
+            ("Friday lamp on", "lamp on"),
+            ("Friday turn off the lights", "turn off the lights"),
         ] {
             assert_eq!(wake_command(t).as_deref(), Some(command), "{t:?}");
             assert_eq!(friday_wake(t).as_deref(), Some(command), "{t:?}");

@@ -10,6 +10,7 @@ Checks over the repository itself. CI runs the scripts below; each one
     bash tests/soloist-update-test.sh
     bash tests/soloist-watchdog-test.sh
     bash tests/hermes-t3-login-test.sh
+    bash tests/lamp-vocab-test.sh
     bash tests/t3-links-renew-test.sh
 
 ## docs-consistency-test.sh
@@ -88,6 +89,17 @@ The ASR bench in `tools/asr-bench/` is tested next to it, in CI's `python` job:
 It samples, decodes (with a fake recogniser speaking the `--transcribe` protocol), builds
 silver labels and scores hand-written transcripts over generated silent WAVs; the wake checks
 build the listener's own wake rule with `rustc`. No recordings are used.
+
+## lamp-vocab-test.sh
+
+The lamp's names must agree wherever they are written: the lamp's own tables
+(`services/iris-lamp/iris_lamp.py`), the relay's voice vocabulary (`iris_intents.py`), the
+listener's copy (`intents.rs`), the look and party tables in `docs/voice-loop.md` (brightness,
+colour, firmware mode and speed) and the Hermes skill. It also checks that every
+`iris-lamp <command>` the docs and the skill show is a command the lamp has, and that the
+lamp words in the listener's hotwords file are words of the lamp's vocabulary, boosted below
+the name. Standard library only. Prints `FAIL <check>: <message>` per problem and `lamp vocab ok` when there is
+none.
 
 ## tools/voice-eval/test_score.py
 
