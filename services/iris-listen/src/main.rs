@@ -73,7 +73,7 @@
 //! | `KWS_SCORE` | `1.0` (sherpa-onnx) | Keyword spotter boosting score for a keywords line without its own `:score`. |
 //! | `KWS_STEM` | `epoch-13-avg-2-chunk-8-left-64` | The spotter model files are `encoder-<stem>.onnx`, `decoder-<stem>.onnx` and `joiner-<stem>.onnx` in `<kws-dir>`. The old gigaspeech model is `epoch-12-avg-2-chunk-16-left-64`. |
 //! | `KWS_MODE` | `off` (the unit sets `shadow`) | What the spotter does with a weak wake: `off` nothing, `shadow` log `SHADOW <name\|weak> wake kws=yes\|no` for every wake and change nothing, `enforce` a weak wake without a keyword hit is not a wake (the utterance is routed as if it had no wake phrase). A name wake is never affected. Any other value stops the listener at start. |
-//! | `HOTWORDS_FILE` | unset | Hotwords file for Parakeet (one phrase per line; the shipped file holds `Iris`, casing matters). Needs `BPE_VOCAB` too. |
+//! | `HOTWORDS_FILE` | unset | Hotwords file for Parakeet (one phrase per line, optional ` :score`; the shipped file holds `Iris`, casing matters, and the lamp's words at a lower boost). Needs `BPE_VOCAB` too. |
 //! | `BPE_VOCAB` | unset | `bpe.vocab` of the Parakeet model, for encoding the hotwords. With both files present the recognizer uses `modified_beam_search`, `max_active_paths` 1 and `HOTWORDS_SCORE`; if either is unset or missing it decodes greedy and logs one `HOTWORDS off` line. |
 //! | `HOTWORDS_SCORE` | `2.5` | Boost for the hotwords. Must be above 0 (the sherpa-onnx Rust default of 0 boosts nothing); 6 and above start turning other words into "Iris". |
 //!
