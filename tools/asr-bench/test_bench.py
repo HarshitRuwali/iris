@@ -212,8 +212,9 @@ class EndToEnd(unittest.TestCase):
 
     def test_sample(self):
         strata = sorted(r["stratum"] for r in self.rows)
+        # "turn off the lamp" is a local intent since the lamp commands landed
         want = [
-            "command-mid-model",
+            "command-mid-intent",
             "command-short-intent",
             "miss",
             "take-free",
@@ -305,7 +306,7 @@ class EndToEnd(unittest.TestCase):
     BAD = MappingProxyType(
         {
             "1-command.wav": "Or the songs.",  # loses the pause intent
-            "2-command.wav": "Turn off the lamb.",  # loses a command word
+            "2-command.wav": "Turn off the land.",  # loses a command word
             "3-wake.wav": "What time is it?",  # misses the wake, so the intent is lost
             "4-wake.wav": "It is",  # a weak wake still wakes
             "5-miss.wav": "",
@@ -326,7 +327,7 @@ class EndToEnd(unittest.TestCase):
         rep, out = self.score("--candidates", "good,bad")
         good, bad = rep["good"]["all"], rep["bad"]["all"]
         self.assertEqual(good["wer"], 0.0)
-        self.assertEqual((good["intent_ref"], good["intent_acc"]), (2, 1.0))
+        self.assertEqual((good["intent_ref"], good["intent_acc"]), (3, 1.0))
         self.assertEqual((good["wake_ref"], good["wake_recall"]), (3, 1.0))
         self.assertEqual(bad["intent_acc"], 0.0)
         self.assertEqual(bad["wake_recall"], 1 / 3)
