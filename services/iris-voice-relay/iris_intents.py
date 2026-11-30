@@ -28,6 +28,22 @@ holds a media word (MEDIA_WORDS), so a bare "pause" or "next" never runs. `allow
 origin)` is that set check and `heard_command(text)` the whole rule. Nothing else from
 these origins is acted on.
 
+The lamp commands (lamp_*: "lamp on", "turn off the lights", "make the lamp warm", "party mode")
+need the words "lamp", "light(s)" or a party name in the sentence and are not in HEARD_OK: a
+session without a wake phrase may be the TV ("turn off the lights" is a line in a film), so
+the lamp answers only to wake and follow sessions, whoever is speaking; "party" and the other
+mode names never reach the music commands (every music pattern needs a play, pause or similar
+verb), and "stop" alone still stops speech.
+
+Follow-ups that depend on what was just done ("chill", "brighter", "next", "add five
+minutes", "again", and a "stop" that means the party or the music) are not in INTENTS: they
+live in CONTEXT_ROWS and run only through `context_match(text, origin, subject, ...)`, which
+the relay calls while its focus (the subject of the last action: lamp, music or timer) has
+not expired. A mishearing of a lamp phrase ("lamb", "party more", "chilly", a one-letter slip in
+a look name) is repaired only for lamp rows, see `repair_lamp`. Neither is mirrored in the
+listener (it never needs the focus), so the cross-check against the relay's phrase lists
+does not see them.
+
 To add an intent, add one row to INTENTS (name, patterns, handler) and a `do_<handler>`
 method on `Local` in iris_voice_relay.py. Patterns run against the normalised text: lower
 case, no punctuation or apostrophes, "what's" written "what is", "%" written " percent".
@@ -141,6 +157,43 @@ MEDIA_WORDS = frozenset(
         "softer",
     }
 )
+# The lamp's looks and party modes the voice commands name: the preset and mode names of
+# `iris-lamp list` (services/iris-lamp), one word each. "dim" is left out of LOOKS on purpose:
+# "lamp dim" is a request for dimmer. A repo-level test compares these with the lamp's own names.
+LOOKS = [
+    "warm",
+    "cozy",
+    "cosy",
+    "night",
+    "candle",
+    "white",
+    "neutral",
+    "daylight",
+    "cool",
+    "reading",
+    "focus",
+    "sunset",
+    "ocean",
+    "forest",
+    "rose",
+    "lavender",
+    "red",
+    "green",
+    "blue",
+    "purple",
+    "pink",
+    "orange",
+    "yellow",
+    "cyan",
+    "default",
+]
+PARTY_MODES = ("party", "disco", "chill", "rainbow", "breathe")
+LOOK = "(?P<look>" + "|".join(LOOKS) + ")"
+PMODE_ANY = "(?:" + "|".join(PARTY_MODES) + ")"
+PMODE = "(?P<mode>" + "|".join(PARTY_MODES) + ")"
+LAMP = r"(?:lamp|lights?)"
+LAMP_WORD = r"(?:the |my )?" + LAMP
+LITTLE = r"(?:a bit |a little |a little bit )?"
 
 
 class Intent(NamedTuple):
@@ -316,6 +369,90 @@ INTENTS = [
         "timer_left",
     ),
     (
+        "lamp_on",
+        rows(
+            rf"{LAMP_WORD} on",
+            rf"(?:turn|switch|put) on {LAMP_WORD}",
+            rf"(?:turn|switch|put) {LAMP_WORD} on",
+        ),
+        "lamp_on",
+    ),
+    (
+        "lamp_off",
+        rows(
+            rf"{LAMP_WORD} off",
+            rf"(?:turn|switch|put) off {LAMP_WORD}",
+            rf"(?:turn|switch|put) {LAMP_WORD} off",
+        ),
+        "lamp_off",
+    ),
+    (
+        "lamp_brighter",
+        rows(
+            rf"{LAMP_WORD} {LITTLE}brighter",
+            rf"(?:make|turn) {LAMP_WORD} {LITTLE}brighter",
+            rf"(?:turn up|brighten|raise|increase) {LAMP_WORD}(?: brightness)?",
+        ),
+        "lamp_brighter",
+    ),
+    (
+        "lamp_dimmer",
+        rows(
+            rf"{LAMP_WORD} {LITTLE}dimmer",
+            rf"(?:make|turn) {LAMP_WORD} {LITTLE}dimmer",
+            rf"(?:turn down|dim|lower|decrease|reduce) {LAMP_WORD}(?: brightness)?",
+            rf"{LAMP_WORD} dim",
+        ),
+        "lamp_dimmer",
+    ),
+    (
+        "lamp_level",
+        rows(
+            rf"(?:set )?{LAMP_WORD}(?: brightness)? (?:to |at )?{PCT}(?: percent)?",
+            rf"(?:turn|put|bring|set) {LAMP_WORD}(?: brightness)? (?:to|at) {PCT}(?: percent)?",
+        ),
+        "lamp_level",
+    ),
+    (
+        "lamp_look",
+        rows(
+            rf"{LAMP_WORD} (?:to )?{LOOK}",
+            rf"(?:make|turn|set|change|switch) {LAMP_WORD} (?:to |to be )?(?:a )?{LOOK}"
+            r"(?: colou?r)?",
+            r"(?:turn on |switch on |put on )?(?:the )?(?P<look>night|reading|candle) (?:light|lamp)",
+        ),
+        "lamp_look",
+    ),
+    (
+        "lamp_party",
+        rows(
+            r"(?:lets )?(?:start |begin |turn on )?(?:the )?party(?: mode)?(?: on)?",
+            r"(?:start |begin |turn on |put the lamp in )?(?:the )?"
+            rf"{PMODE} mode(?: on)?(?: on the lamp)?",
+            rf"{LAMP_WORD} {PMODE}(?: mode)?",
+        ),
+        "lamp_party",
+    ),
+    (
+        "lamp_party_stop",
+        rows(
+            rf"(?:stop|end|finish) (?:the )?{PMODE_ANY}(?: mode)?",
+            rf"{PMODE_ANY} (?:mode )?(?:is )?(?:off|over)",
+            rf"(?:stop|end) (?:the )?{LAMP} music(?: mode)?",
+            rf"{LAMP_WORD} music(?: mode)? off",
+        ),
+        "lamp_party_stop",
+    ),
+    (
+        "lamp_music",
+        rows(
+            rf"music mode(?: on)?(?: the)? {LAMP}",
+            rf"{LAMP_WORD} music(?: mode)?",
+            rf"(?:make )?{LAMP_WORD} (?:react|respond|listen) to (?:the )?(?:music|sound)",
+        ),
+        "lamp_music",
+    ),
+    (
         "thanks",
         rows(r"(?:thanks|thank you|cheers|many thanks)(?: a lot| so much| very much)?"),
         "thanks",
@@ -324,6 +461,11 @@ INTENTS = [
         "goodbye",
         rows(r"bye(?: bye)?", r"goodbye", r"good night", r"see you(?: later)?"),
         "goodbye",
+    ),
+    (
+        "good_morning",
+        rows(r"(?:a )?(?:very )?good morning", r"morning"),
+        "good_morning",
     ),
     (
         "stop_speech",
@@ -393,6 +535,432 @@ def first_match(core, patterns):
         if m:
             return m
     return None
+
+
+# ---- lamp mishearings and the focus follow-ups ---------------------------------------------
+# What the speech model writes for the words of a lamp command. Applied only to lamp phrases:
+# `match_repaired_lamp` retries the lamp rows alone on the repaired text, and the context rows
+# below read the repaired text too. Everything else is matched as it was said.
+MISHEARD = (
+    (re.compile(r"\b(?:lamb|lump|lamps)\b"), "lamp"),
+    (re.compile(r"\b(?:chilled|chilly|shill)\b"), "chill"),
+    (re.compile(rf"\b({PMODE_ANY}) more\b"), r"\1 mode"),
+)
+FUZZY_NAMES = tuple(
+    n for n in (*LOOKS, *PARTY_MODES, "brighter", "dimmer") if len(n) >= 5
+)
+# Words one edit away from a lamp name that are plain words: never read as that name.
+NOT_A_LOOK = frozenset(
+    {
+        "light",
+        "lights",
+        "right",
+        "might",
+        "sight",
+        "tight",
+        "fight",
+        "while",
+        "write",
+        "whine",
+        "there",
+        "where",
+        "these",
+        "those",
+        "three",
+        "other",
+        "about",
+        "music",
+        "songs",
+        "track",
+        "volume",
+        "pause",
+        "child",
+        "parts",
+        "leading",
+        "heading",
+        "discs",
+        "greet",
+    }
+)
+LAMP_WORDS = re.compile(r"\b(?:lamp|lights?)\b")
+# Relay-only phrasings the lamp rows do not have: "change the lamp to party mode" (the
+# listener's grammar has no row for it, so only the relay, with a lamp word in the text,
+# reads it).
+LAMP_EXTRA = rows(
+    rf"(?:make|turn|set|change|switch|put) {LAMP_WORD} (?:to |in |into |on )?(?:the )?{PMODE}"
+    r"(?: mode)?",
+)
+
+
+def within_one_edit(a, b):
+    """True when `a` and `b` differ by at most one insertion, deletion or substitution."""
+    if a == b:
+        return True
+    if abs(len(a) - len(b)) > 1:
+        return False
+    if len(a) > len(b):
+        a, b = b, a
+    i = 0
+    while i < len(a) and a[i] == b[i]:
+        i += 1
+    if len(a) == len(b):
+        return a[i + 1 :] == b[i + 1 :]
+    return a[i:] == b[i + 1 :]
+
+
+def fuzzy_name(word):
+    """The one lamp name (FUZZY_NAMES) `word` is a one-edit slip of, or `word` itself: only
+    words of five or more letters, never a name or a plain word, and only when exactly one
+    name fits."""
+    if len(word) < 5 or word in FUZZY_NAMES or word in NOT_A_LOOK:
+        return word
+    near = [n for n in FUZZY_NAMES if within_one_edit(word, n)]
+    return near[0] if len(near) == 1 else word
+
+
+def repair_lamp(core, fuzzy=False):
+    """`core` (normalised) with the lamp mishearings corrected; with `fuzzy` a word one
+    edit from a look or party mode name is corrected too. The caller decides when that is
+    safe: a lamp word in the text, or an active lamp focus."""
+    for pattern, fix in MISHEARD:
+        core = pattern.sub(fix, core)
+    if fuzzy:
+        core = " ".join(fuzzy_name(w) for w in core.split())
+    return core
+
+
+def lamp_intent(core, patterns_by_row):
+    for name, patterns, handler in patterns_by_row:
+        m = first_match(core, patterns)
+        if m:
+            return Intent(name, handler, m.groupdict(), core)
+    return None
+
+
+LAMP_ROWS = [row for row in INTENTS if row[0].startswith("lamp_")]
+
+
+def match_repaired_lamp(core):
+    """The lamp Intent for `core` once its mishearings are repaired, or None. Only the lamp
+    rows are tried, and the one-edit repair of a look name only when the text holds the word
+    lamp or light(s)."""
+    fixed = repair_lamp(core)
+    if LAMP_WORDS.search(fixed):
+        fixed = repair_lamp(fixed, fuzzy=True)
+    if fixed == core:
+        return None
+    found = lamp_intent(fixed, LAMP_ROWS)
+    if found:
+        return found
+    extra = first_match(fixed, LAMP_EXTRA) if LAMP_WORDS.search(fixed) else None
+    if extra:
+        return Intent("lamp_party", "lamp_party", extra.groupdict(), fixed)
+    return None
+
+
+LAMP_SUBJECT, MUSIC_SUBJECT, TIMER_SUBJECT = "lamp", "music", "timer"
+# The subject an intent acts on: what the relay's focus becomes when a local handler ran.
+SUBJECTS = {
+    **{name: LAMP_SUBJECT for name, _, _ in LAMP_ROWS},
+    **{
+        name: MUSIC_SUBJECT
+        for name in (
+            "pause",
+            "resume",
+            "play_music",
+            "play_named",
+            "play_artist",
+            "next",
+            "previous",
+            "now_playing",
+            "volume_up",
+            "volume_down",
+            "set_volume",
+            "mute",
+            "unmute",
+        )
+    },
+    **{
+        name: TIMER_SUBJECT
+        for name in ("timer_set", "timer_cancel", "timer_left", "timer_add")
+    },
+}
+# What "again", "more" and "a bit more" repeat: the last directional step of the same subject.
+REPEATABLE = {
+    "volume_up": MUSIC_SUBJECT,
+    "volume_down": MUSIC_SUBJECT,
+    "next": MUSIC_SUBJECT,
+    "previous": MUSIC_SUBJECT,
+    "lamp_brighter": LAMP_SUBJECT,
+    "lamp_dimmer": LAMP_SUBJECT,
+}
+# One short question per subject, for a garbled follow-up (see short_unmatched).
+FOCUS_PROMPTS = {
+    LAMP_SUBJECT: "Which light setting?",
+    MUSIC_SUBJECT: "Louder or quieter?",
+    TIMER_SUBJECT: "Sorry, what about the timer?",
+}
+CONTEXT_ORIGINS = frozenset({"wake", "follow"})
+SHORT_MAX_WORDS = 3
+# A look said alone is a command in the lamp focus, except the ones that are also what he
+# says about a result ("cool", "focus"): those need "make it ..." in front.
+BARE_LOOK = "(?P<look>" + "|".join(w for w in LOOKS if w not in ("cool", "focus")) + ")"
+NOW = r"(?:(?:now|and|then) )*"
+VERB = r"(?:make it|set it to|set it|change it to|change to|switch it to|switch to|go to|go) "
+REPEAT = r"(?:again|more|even more|once more|one more time|(?:a )?(?:bit|little)(?: bit)? more)"
+
+
+class Row(NamedTuple):
+    subject: str
+    name: str  # the intent name the row produces
+    patterns: list  # each must cover the whole text
+    fixed: dict  # arguments the row supplies
+    needs: str = ""  # "party": only while the lamp is in a party or music mode
+
+
+def row(subject, name, bare=(), verbed=(), plain=(), fixed=None, needs=""):
+    """A context row. `bare` patterns are a command said alone or after "make it", "set it
+    to", "go", ... (and after "now", "and", "then"); `verbed` ones only after such a verb;
+    `plain` ones only alone, because with a verb in front they would mean something else
+    ("go on")."""
+    patterns = [re.compile(NOW + p) for p in (*bare, *plain)]
+    patterns += [re.compile(NOW + VERB + p) for p in (*bare, *verbed)]
+    return Row(subject, name, patterns, fixed or {}, needs)
+
+
+CONTEXT_ROWS = [
+    # the lamp: a look, a party mode, brightness, power, "normal"
+    row(LAMP_SUBJECT, "lamp_look", bare=[rf"(?:back to )?{BARE_LOOK}"], verbed=[LOOK]),
+    row(
+        LAMP_SUBJECT,
+        "lamp_look",
+        plain=[
+            r"(?:back to |go back to |return to |reset to )?(?:the )?(?:normal|default|usual)",
+            r"reset(?: it)?",
+        ],
+        fixed={"look": "default"},
+    ),
+    row(LAMP_SUBJECT, "lamp_party", bare=[rf"(?:the )?{PMODE}(?: mode)?"]),
+    row(
+        LAMP_SUBJECT,
+        "lamp_brighter",
+        bare=[rf"{LITTLE}(?:much )?brighter(?: it)?", r"brighten(?: it)?(?: up)?"],
+    ),
+    row(
+        LAMP_SUBJECT,
+        "lamp_dimmer",
+        bare=[
+            rf"{LITTLE}(?:much )?(?:dimmer|darker)(?: it)?",
+            r"dim(?: it)?(?: down)?",
+        ],
+    ),
+    row(
+        LAMP_SUBJECT,
+        "lamp_level",
+        bare=[rf"{PCT} percent"],
+        verbed=[rf"{PCT}"],
+        plain=[rf"(?:brightness )?(?:to |at )?{PCT} percent", rf"brightness {PCT}"],
+    ),
+    row(
+        LAMP_SUBJECT,
+        "lamp_on",
+        plain=[r"(?:turn |switch |put )?(?:it )?on", r"(?:turn|switch|put) on"],
+    ),
+    row(
+        LAMP_SUBJECT,
+        "lamp_off",
+        plain=[r"(?:turn |switch |put )?(?:it )?off", r"(?:turn|switch|put) off"],
+    ),
+    row(LAMP_SUBJECT, "lamp_music", plain=[r"music mode(?: on)?"]),
+    # the music: more of the same, or the neighbouring track
+    row(
+        MUSIC_SUBJECT,
+        "next",
+        plain=[
+            r"another(?: one)?",
+            r"next(?: one)?",
+            r"skip(?: it)?",
+            r"something else",
+        ],
+    ),
+    row(
+        MUSIC_SUBJECT,
+        "previous",
+        plain=[r"back", r"go back", r"previous(?: one)?", r"(?:the )?last one"],
+    ),
+    row(
+        MUSIC_SUBJECT,
+        "volume_up",
+        plain=[r"up", r"much louder", r"turn it up (?:more|again)"],
+    ),
+    row(
+        MUSIC_SUBJECT,
+        "volume_down",
+        plain=[r"down", r"much quieter", r"turn it down (?:more|again)"],
+    ),
+    # the timer: add time, cancel it, how long is left
+    row(
+        TIMER_SUBJECT,
+        "timer_add",
+        plain=[
+            rf"(?:add|plus|give it|extend it by|extend by|another) {DUR}(?: more| extra| longer)?",
+            rf"{DUR} (?:more|extra|longer)",
+        ],
+    ),
+    row(
+        TIMER_SUBJECT,
+        "timer_cancel",
+        plain=[r"(?:cancel|delete|clear|stop|forget)(?: it| that| them)?"],
+    ),
+    row(
+        TIMER_SUBJECT,
+        "timer_left",
+        plain=[
+            r"how (?:long|much longer|much time)(?: is)?(?: left| remaining| to go)?",
+            r"time (?:left|remaining)",
+            r"how long to go",
+        ],
+    ),
+]
+HANDLERS = {name: handler for name, _, handler in INTENTS}
+HANDLERS["timer_add"] = "timer_add"
+STOP = re.compile(NOW + r"(?:stop|stop it|stop that)")
+REPEAT_ASK = re.compile(NOW + REPEAT)
+
+
+def stop_intent(core, subject, lamp_party):
+    """What "stop" means in the focus: end the lamp's party or music mode (only while it is
+    in one), pause the music; None leaves it to the global rows (cut off speech)."""
+    name = {LAMP_SUBJECT: "lamp_party_stop", MUSIC_SUBJECT: "pause"}.get(subject)
+    if name is None or (name == "lamp_party_stop" and not lamp_party):
+        return None
+    return Intent(name, HANDLERS[name], {}, core)
+
+
+def repeat_intent(core, subject, last_step):
+    """The last directional step again, for "again", "more", "a bit more": only a step of the
+    same subject."""
+    if last_step and REPEATABLE.get(last_step) == subject:
+        return Intent(last_step, HANDLERS[last_step], {}, core)
+    return None
+
+
+def row_intent(core, subject, lamp_party):
+    """The first context row of `subject` whose pattern covers `core`, as an Intent, or None;
+    a row that needs a party mode is skipped while the lamp is not in one."""
+    for r in CONTEXT_ROWS:
+        m = first_match(core, r.patterns) if r.subject == subject else None
+        if m and (r.needs != "party" or lamp_party):
+            args = {k: v for k, v in m.groupdict().items() if v is not None}
+            return Intent(r.name, HANDLERS[r.name], {**args, **r.fixed}, core)
+    return None
+
+
+def context_match(text, origin, subject, lamp_party=False, last_step=None):
+    """The Intent for a short follow-up that only means something after the last action,
+    or None. `subject` is the relay's active focus (LAMP_SUBJECT, MUSIC_SUBJECT or
+    TIMER_SUBJECT; anything else gives None), `lamp_party` whether the lamp is in a party
+    or music mode, `last_step` the name of the relay's last directional intent ("again",
+    "more" and "a bit more" repeat it when it is of the same subject). Only wake and follow
+    sessions: one without a wake phrase may be the TV. While the lamp is the focus a lamp
+    phrase is read with its mishearings repaired and its look names matched one edit away."""
+    core = (
+        normalize(text)
+        if origin in CONTEXT_ORIGINS and subject in FOCUS_PROMPTS
+        else ""
+    )
+    if subject == LAMP_SUBJECT:
+        core = repair_lamp(core, fuzzy=True)
+    if not core:
+        return None
+    if STOP.fullmatch(core):
+        return stop_intent(core, subject, lamp_party)
+    if REPEAT_ASK.fullmatch(core):
+        return repeat_intent(core, subject, last_step)
+    return row_intent(core, subject, lamp_party)
+
+
+def subject_of(intent):
+    """The focus subject an intent acts on (LAMP_SUBJECT ...), or None."""
+    return SUBJECTS.get(intent.name)
+
+
+def short_unmatched(text, subject):
+    """The one short question to ask for a garbled follow-up while `subject` is the focus,
+    or None: the text is one to three words that look like a mishearing, not a request
+    (REQUEST_WORDS), and the subject has a question (FOCUS_PROMPTS)."""
+    words = normalize(text).split()
+    if subject not in FOCUS_PROMPTS or not 1 <= len(words) <= SHORT_MAX_WORDS:
+        return None
+    return None if words[0] in REQUEST_WORDS else FOCUS_PROMPTS[subject]
+
+
+# A first word that makes a short text a request or a question of its own: it goes to Hermes.
+REQUEST_WORDS = frozenset(
+    {
+        "what",
+        "whats",
+        "who",
+        "whose",
+        "when",
+        "where",
+        "why",
+        "how",
+        "which",
+        "is",
+        "are",
+        "was",
+        "can",
+        "could",
+        "would",
+        "will",
+        "do",
+        "does",
+        "did",
+        "tell",
+        "show",
+        "give",
+        "read",
+        "check",
+        "search",
+        "find",
+        "look",
+        "open",
+        "remind",
+        "call",
+        "send",
+        "text",
+        "email",
+        "play",
+        "weather",
+        "news",
+        "set",
+        "add",
+        "remove",
+        "delete",
+        "create",
+        "write",
+        "turn",
+        "switch",
+        "put",
+        "make",
+        "start",
+        "stop",
+        "pause",
+        "resume",
+        "thanks",
+        "thank",
+        "bye",
+        "goodbye",
+        "yes",
+        "no",
+        "yeah",
+        "yep",
+        "nope",
+        "okay",
+        "sure",
+    }
+)
 
 
 def allowed(intent, origin):
@@ -472,7 +1040,7 @@ def first_intent(core, origin):
         m = first_match(core, patterns)
         if m:
             return Intent(name, handler, m.groupdict(), core)
-    return None
+    return match_repaired_lamp(core)
 
 
 def match(text, origin="wake", playing=None, aliases=None):
@@ -521,11 +1089,21 @@ def missing_arg(name, args):
     if name in ("play_named", "play_artist"):
         q = args.get("q", "").strip()
         return "" if 0 < len(q) <= Q_MAX else "bad q"
-    if name == "set_volume":
+    if name in ("set_volume", "lamp_level"):
         n = args.get("n", "")
         return "" if DIGITS.fullmatch(n) and int(n) <= 100 else "bad n"
-    if name == "timer_set":
+    if name in ("timer_set", "timer_add"):
         return bad_duration(args)
+    return bad_lamp_arg(name, args)
+
+
+def bad_lamp_arg(name, args):
+    """Why a lamp intent's look or party mode is not one the lamp patterns produce (LOOKS,
+    PARTY_MODES), or "" when it is or the intent has neither."""
+    if name == "lamp_look":
+        return "" if args.get("look") in LOOKS else "bad look"
+    if name == "lamp_party":
+        return "" if args.get("mode", "party") in PARTY_MODES else "bad mode"
     return ""
 
 

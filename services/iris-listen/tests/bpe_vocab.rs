@@ -90,7 +90,49 @@ fn every_piece_is_the_token_with_the_same_id_in_tokens_txt() {
 #[test]
 fn the_hotwords_file_is_the_name_in_its_own_casing() {
     // "IRIS" would be split into the common token "▁I" and break ordinary transcripts
-    assert_eq!(read("hotwords-iris.txt"), "Iris\n");
+    let text = read("hotwords-iris.txt");
+    assert_eq!(
+        text.lines().next(),
+        Some("Iris"),
+        "the name, with the default boost"
+    );
+}
+
+/// The lamp's words, one per line as `word :score` (sherpa-onnx's per-hotword boost): lower
+/// case, as they come out mid-sentence, and a boost below the name's `HOTWORDS_SCORE` (2.5), so
+/// a mishearing of "lamp" or "chill" is pulled toward the word without turning other speech
+/// into one. The repo's lamp vocabulary check also tests that each is a word the lamp knows.
+#[test]
+fn the_lamp_words_are_boosted_below_the_name() {
+    let text = read("hotwords-iris.txt");
+    let words: Vec<(&str, f64)> = text
+        .lines()
+        .skip(1)
+        .map(|l| {
+            let (w, score) = l.rsplit_once(" :").expect("word :score");
+            (w, score.parse().expect("numeric score"))
+        })
+        .collect();
+    assert!(text.ends_with('\n'));
+    for want in [
+        "lamp", "party", "chill", "disco", "breathe", "rainbow", "warm", "cozy", "candle",
+        "sunset", "brighter", "dimmer",
+    ] {
+        assert!(
+            words.iter().any(|(w, _)| *w == want),
+            "{want} is not a hotword"
+        );
+    }
+    for (w, score) in &words {
+        assert!(
+            w.chars().all(|c| c.is_ascii_lowercase()),
+            "{w}: one lower case word"
+        );
+        assert!(
+            *score > 0.0 && *score < 2.5,
+            "{w}: boost {score} not in (0, 2.5)"
+        );
+    }
 }
 
 // Parakeet Unified EN 0.6B: the same checks for the second vocabulary, written by
