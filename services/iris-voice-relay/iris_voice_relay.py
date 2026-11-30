@@ -22,6 +22,12 @@ What changes from request to request (the list of other requests in flight, the 
 background jobs, the exchanges handled without the desk session) goes into the run's input,
 in square brackets before his words, never into its instructions.
 
+Focus. The relay remembers the subject of the last action (lamp, music, timer or hermes; see
+Focus) for IRIS_CONTEXT_S seconds. In a wake or follow session a short follow-up ("chill",
+"louder", "add five minutes", "again", "stop") is read against it (iris_intents.context_match),
+and a garbled one of one to three words gets one short question (Relay.ask_again) instead of
+an [IGNORE]d Hermes run. docs/voice-loop.md "Follow-ups and focus".
+
 Basic mode. The microphone is not an open conversation: the listener tags every session
 with where it came from, and only a wake phrase ("Iris" or "Friday") makes it a request.
   - "wake" (a wake phrase) and "follow" (speech in the window right after one, or right
@@ -219,6 +225,8 @@ Environment variables (all optional):
   IRIS_TTS_MODEL   Kokoro model directory, default ~/Developer/feasibility/models/kokoro-multi-lang-v1_0
   IRIS_SINK        PipeWire sink replies are played on, default the EMEET speaker
   SOLOIST_BIN      the `soloist` binary, default ~/.local/bin/soloist
+  IRIS_LAMP_BIN    the `iris-lamp` command the lamp voice commands run, default
+                   ~/.local/bin/iris-lamp
   IRIS_DAYLIST_URI what "play music" starts on Soloist when nothing is loaded anywhere,
                    default spotify:playlist:37i9dQZF1EP6YuccBxUcC1 (Spotify's daylist link,
                    which Soloist resolves to the listener's own daylist); empty: Hermes picks
@@ -262,6 +270,9 @@ Environment variables (all optional):
   IRIS_PARALLEL_HERMES
                    "0" turns off the Hermes run held beside the fast tier (see Parallel
                    Hermes above); any other value or unset: on
+  IRIS_CONTEXT_S   seconds a follow-up ("chill", "louder", "add five minutes") still means the
+                   last action's subject (the focus, see Focus), default 120 (a value that
+                   is no positive number gets the default)
   IRIS_BUSY_WAKE_MIN
                    ignored utterances before a weak wake that make the room busy, default 2
                    (a value that is no positive number gets the default)
@@ -2304,6 +2315,17 @@ DECLINE = object()  # a handler could not do it locally: the request goes to Her
 SPOTIFY_PLAYER = "spotify"  # the MPRIS player (by name prefix) playerctl prefers
 PLAYER_CMD_S = 3  # timeout of one player command (playerctl or soloist ctl)
 SEARCH_CMD_S = 8  # timeout of the Spotify track search for "play <name>"
+# Timeout of one iris-lamp command. With its daemon running the command returns at once; with
+# none it connects to the lamp itself, which takes up to about 25 s.
+LAMP_CMD_S = 45
+LAMP_FAILED = "The lamp didn't answer."
+CONTEXT_DEFAULT_S = 120  # IRIS_CONTEXT_S: how long the focus lasts
+# A lamp command run by anyone changes the state file the lamp daemon keeps: its mtime is
+# the moment the lamp was last commanded. IRIS_LAMP_STATE is the lamp's own override.
+LAMP_STATE_DEFAULT = "~/.local/share/iris/lamp-state.json"
+# The relay's last directional step is that of its own focus; a lamp state file newer than it
+# by more than this was changed by someone else (Hermes, the shell), so the step is stale.
+STEP_SLACK_S = 5
 SPOOL_POLL_S = 0.1  # how long the serve loop waits when the spool is empty
 SOLOIST_STEP = 10  # "louder" and "quieter" on Soloist, in volume percent
 VOLUME_STEP = 0.1  # "louder" and "quieter", as a fraction of full volume
@@ -2404,6 +2426,15 @@ QUIET = frozenset(
         "call_start",
         # CallMode.release says its own words
         "call_end",
+        "lamp_on",
+        "lamp_off",
+        "lamp_brighter",
+        "lamp_dimmer",
+        "lamp_level",
+        "lamp_look",
+        "lamp_party",
+        "lamp_party_stop",
+        "lamp_music",
     }
 )
 # Spoken replies must match no intent (iris_intents.match), or her own voice would trigger her.
@@ -2412,6 +2443,10 @@ THANKS_REPLIES = ("Anytime.", "You're welcome.", "Happy to help.")
 
 class PlayerError(Exception):
     """playerctl failed: no player, or the player refused."""
+
+
+class LampError(Exception):
+    """`iris-lamp` failed, was not found or timed out: the lamp did not answer."""
 
 
 class SoloistError(PlayerError):
@@ -2512,6 +2547,8 @@ def volume_reply(percent):
 
 def failure_reply(exc):
     """What is said when a local handler raised."""
+    if isinstance(exc, LampError):
+        return LAMP_FAILED
     if isinstance(exc, FileNotFoundError):
         return "playerctl isn't installed."
     if isinstance(exc, subprocess.TimeoutExpired):
@@ -2521,6 +2558,13 @@ def failure_reply(exc):
     if isinstance(exc, PlayerError):
         return "No music player is running."
     return "Sorry, that didn't work."
+
+
+def lamp_bin():
+    """The iris-lamp command: env IRIS_LAMP_BIN, default ~/.local/bin/iris-lamp."""
+    return os.path.expanduser(
+        os.environ.get("IRIS_LAMP_BIN") or "~/.local/bin/iris-lamp"
+    )
 
 
 def soloist_bin():
@@ -2772,17 +2816,20 @@ class Local:
 
     def run(self, intent, req, started):
         quiet = intent.handler in QUIET
+        failed = False
         try:
             reply = getattr(self, "do_" + intent.handler)(intent)
         except Exception as e:  # noqa: BLE001  # a failed command is spoken, never fatal
             log(f"local {intent.name} failed: {type(e).__name__}: {e}")
-            reply, quiet = failure_reply(e), False
+            reply, quiet, failed = failure_reply(e), False, True
         if reply is DECLINE:
             log(f"local {intent.name} declined")
             if req.spec == "stopped":  # the held run was stopped for this repair
                 req = req._replace(spec="restarted")
             self.relay.hand_to_hermes(req)
             return
+        if not failed:
+            self.relay.focus_after(intent)
         self.finish(req, reply, started, not quiet)
         log(f"local {intent.name} ({(time.monotonic() - started) * 1000:.0f} ms)")
 
@@ -2868,6 +2915,20 @@ class Local:
         self.relay.timers.add(seconds, what)
         span = duration_words(seconds)
         return f"Reminder in {span}: {what}." if what else f"Timer set for {span}."
+
+    def do_timer_add(self, intent):
+        """ "Add five minutes": the timer set last runs that much longer. A count this does
+        not know, or a total past a day, is Hermes's; with none running it says so."""
+        seconds = iris_intents.duration_seconds(intent.args)
+        if not seconds:
+            return DECLINE
+        new = self.relay.timers.extend_latest(seconds, TIMER_MAX_S)
+        if new is None:
+            return "No timer is running."
+        if new is False:
+            return DECLINE
+        left = max(0, round(new["due"] - time.time()))
+        return f"Timer extended: {duration_words(left)} left."
 
     def do_timer_cancel(self, intent):
         gone = self.relay.timers.cancel_latest()
@@ -3028,11 +3089,81 @@ class Local:
         self.relay.call.release("Okay.")
         return "Call mode off."
 
+    def run_lamp(self, *args):
+        """`iris-lamp <args>`. Success is silent (the light is the confirmation); a missing
+        command, a timeout or a non-zero exit raises LampError, which is spoken as one short
+        sentence. The arguments are words from iris_intents (LOOKS, PARTY_MODES, digits). The
+        handlers return a plain statement of what was set: posted and remembered in the
+        history (so a later free-form request can build on it), never spoken (QUIET)."""
+        try:
+            r = self.run_cmd([lamp_bin(), *args], timeout=LAMP_CMD_S)
+        except (OSError, subprocess.SubprocessError) as e:
+            raise LampError(type(e).__name__) from e
+        if r.returncode:
+            raise LampError((r.stderr or "").strip()[:200] or f"exit {r.returncode}")
+
+    def do_lamp_on(self, intent):
+        self.run_lamp("on")
+        return "Lamp on."
+
+    def do_lamp_off(self, intent):
+        self.run_lamp("off")
+        return "Lamp off."
+
+    def do_lamp_brighter(self, intent):
+        self.run_lamp("brightness", "up")
+        return "Lamp brighter."
+
+    def do_lamp_dimmer(self, intent):
+        self.run_lamp("brightness", "down")
+        return "Lamp dimmer."
+
+    def do_lamp_level(self, intent):
+        n = str(int(intent.args["n"]))
+        self.run_lamp("brightness", n)
+        return f"Lamp at {n} percent."
+
+    def do_lamp_look(self, intent):
+        self.run_lamp("preset", intent.args["look"])
+        return f"Lamp set to {intent.args['look']}."
+
+    def do_lamp_party(self, intent):
+        mode = intent.args.get("mode") or "party"
+        self.run_lamp("party", mode)
+        return f"Lamp in {mode} mode."
+
+    def do_lamp_party_stop(self, intent):
+        self.run_lamp("party", "off")
+        return "Lamp party mode off."
+
+    def do_lamp_music(self, intent):
+        self.run_lamp("music")
+        return "Lamp in music mode."
+
     def do_thanks(self, intent):
         return random.choice(THANKS_REPLIES)
 
+    def do_good_morning(self, intent):
+        """ "Good morning" switches the lamp on in its default look (warm); a lamp that does
+        not answer is said after the greeting."""
+        try:
+            self.run_lamp("preset", "default")
+        except LampError as e:
+            log(f"good morning: lamp on failed: {e}")
+            return "Good morning, sir. The lamp didn't answer."
+        return "Good morning, sir."
+
     def do_goodbye(self, intent):
-        return "Sleep well." if "night" in intent.text.lower() else "Talk soon."
+        """ "Good night" also switches the lamp off (said 2026-11-27: the lamp stayed on);
+        a lamp that does not answer is said after the goodnight, never instead of it."""
+        if "night" not in intent.text.lower():
+            return "Talk soon."
+        try:
+            self.run_lamp("off")
+        except LampError as e:
+            log(f"good night: lamp off failed: {e}")
+            return "Sleep well. The lamp didn't answer."
+        return "Sleep well."
 
     def do_stop_speech(self, intent):
         self.relay.voice.stop()
@@ -3132,6 +3263,32 @@ class Timers:
             item = self.items.pop() if self.items else None
         if item is not None:
             item["timer"].cancel()
+        return item
+
+    def extend_latest(self, seconds, cap):
+        """Run the one set last `seconds` longer (a fresh timer with the same text and the
+        new due time replaces it); returns the new item, None when none is running, or False
+        (nothing changed) when the total would pass `cap` seconds."""
+        with self.lock:
+            old = self.items[-1] if self.items else None
+            if old is None:
+                return None
+            if old["seconds"] + seconds > cap:
+                return False
+            self.items.pop()
+        old["timer"].cancel()
+        left = max(0.0, old["due"] - time.time()) + seconds
+        item = {
+            "due": time.time() + left,
+            "seconds": old["seconds"] + seconds,
+            "what": old["what"],
+        }
+        clock = self.timer(left, self.fire, args=(item,))
+        clock.daemon = True
+        item["timer"] = clock
+        with self.lock:
+            self.items.append(item)
+        clock.start()
         return item
 
     def soonest(self):
@@ -4253,6 +4410,84 @@ def call_default_min():
     return CALL_MAX_MIN_DEFAULT
 
 
+def context_window_s():
+    """Seconds the focus lasts: env IRIS_CONTEXT_S, default CONTEXT_DEFAULT_S. Read on each
+    call."""
+    return env_int("IRIS_CONTEXT_S", CONTEXT_DEFAULT_S)
+
+
+def lamp_state_file():
+    """The lamp daemon's state file: env IRIS_LAMP_STATE, default LAMP_STATE_DEFAULT."""
+    return pathlib.Path(
+        os.environ.get("IRIS_LAMP_STATE") or LAMP_STATE_DEFAULT
+    ).expanduser()
+
+
+class Focus:
+    """The subject of the last action and when it happened: "lamp", "music", "timer" or
+    "hermes" (anything Hermes was asked; its shared history carries the rest). One focus at
+    a time, the most recent action wins, and it lapses context_window_s() after it. The lamp
+    is also moved by whoever else commands it (Hermes with the iris-lamp skill, the shell), so
+    the mtime of the lamp's state file counts as a lamp action. `clock` is replaced in tests."""
+
+    def __init__(self, clock=time.time):
+        self.clock = clock
+        self.subject = None  # what the relay itself last did
+        self.at = 0.0
+        self.step = (
+            None  # its last directional intent ("volume_up"), what "again" repeats
+        )
+        # Process-lifetime lock owned by this object: nothing to close or release.
+        self.lock = threading.Lock()  # nosafe: SAFE401
+
+    def note(self, subject, step=None):
+        """An action on `subject` just ran; `step` is its intent name when it is one "again"
+        can repeat."""
+        with self.lock:
+            self.subject, self.at, self.step = subject, self.clock(), step
+
+    def lamp_at(self):
+        """When the lamp was last commanded (its state file's mtime), 0.0 when never."""
+        try:
+            return lamp_state_file().stat().st_mtime
+        except OSError:
+            return 0.0
+
+    def active(self):
+        """(subject, at) of the focus still in force, or (None, 0.0): the newer of the
+        relay's own last action and the lamp's last command, when within the window."""
+        with self.lock:
+            subject, at = self.subject, self.at
+        lamp_at = self.lamp_at()
+        if lamp_at > at:
+            subject, at = "lamp", lamp_at
+        if subject is None or self.clock() - at > context_window_s():
+            return None, 0.0
+        return subject, at
+
+    def last_step(self, subject, at):
+        """The intent name "again" repeats for the active `subject`, or None when the last
+        step is of another subject or the lamp was commanded by someone else since."""
+        with self.lock:
+            step, own_at = self.step, self.at
+        if step is None or iris_intents.REPEATABLE.get(step) != subject:
+            return None
+        return step if at - own_at <= STEP_SLACK_S else None
+
+    def lamp_in_party(self):
+        """True when the lamp's last commanded state is a party or music mode (the state
+        file's "mode" is set and the lamp is on)."""
+        try:
+            state = json.loads(lamp_state_file().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        return (
+            isinstance(state, dict)
+            and bool(state.get("mode"))
+            and bool(state.get("power"))
+        )
+
+
 def busy_wake_min():
     """Ignored utterances before a weak wake that make the room busy (Utterance.weak_busy):
     env IRIS_BUSY_WAKE_MIN, default BUSY_WAKE_MIN_DEFAULT. Read on each call."""
@@ -4448,6 +4683,7 @@ class Relay:
         self.in_call = False
         # when the last "still in call mode" notice went to the room
         self.call_notice_at = 0.0
+        self.focus = Focus()
         self.mic_notice_at = 0.0  # when the last mic notice was posted, see check_mic
         self.mic_retry_at = (
             0.0  # a control file that cannot be removed waits until then
@@ -4904,6 +5140,8 @@ class Relay:
         """Post the run for `req` and watch it in a thread (caller holds the lock): Hermes
         is asked `text` when the fast tier repaired the transcript, else his words; `model`
         overrides the model when set (post_run falls back to the default once)."""
+        if session is None and not test:
+            self.focus.note("hermes")  # what Hermes was asked is the subject now
         ask = self.asked_of(req, session, test, text)
         memory = self.memory_text(req, session, test)
         body = self.request_body(ask, session, test, model, memory)
@@ -5292,8 +5530,13 @@ class Relay:
         command that holds a media word (iris_intents.heard_command); the rest of what
         iris_intents knows needs a wake or follow session."""
         started = time.monotonic()
-        intent = self.listener_intent(req)
-        listened = intent is not None
+        intent = self.context_intent(
+            req
+        )  # what the last action makes of a short follow-up
+        listened = False
+        if intent is None:
+            intent = self.listener_intent(req)
+            listened = intent is not None
         if intent is None:
             intent = self.matched_intent(req)
         if intent is None:
@@ -5305,6 +5548,42 @@ class Relay:
         if listened:
             self.note_drift(req, intent)
         return True
+
+    def focus_after(self, intent):
+        """A local handler ran `intent`: its subject is the focus now (the step "again"
+        repeats is kept for the directional ones)."""
+        subject = iris_intents.subject_of(intent)
+        if subject:
+            step = intent.name if intent.name in iris_intents.REPEATABLE else None
+            self.focus.note(subject, step)
+
+    def context_intent(self, req):
+        """The Intent a follow-up means given the focus (iris_intents.context_match), or
+        None: wake and follow sessions only, and only while the focus is in force."""
+        if req.origin not in WAKE_ORIGINS:
+            return None
+        subject, at = self.focus.active()
+        if subject is None:
+            return None
+        found = iris_intents.context_match(
+            req.text,
+            req.origin,
+            subject,
+            lamp_party=self.focus.lamp_in_party(),
+            last_step=self.focus.last_step(subject, at),
+        )
+        if found:
+            log(f"focus {subject}: {found.name}")
+        return found
+
+    def focus_prompt(self, req):
+        """The one short question for a garbled follow-up (a text of one to three words that
+        matched nothing) while the lamp, the music or a timer is the focus, or None: Hermes
+        gets it as before. Wake and follow sessions only."""
+        if req.origin not in WAKE_ORIGINS:
+            return None
+        subject, _ = self.focus.active()
+        return iris_intents.short_unmatched(req.text, subject) if subject else None
 
     def matched_intent(self, req):
         """The Intent the relay's own matcher finds in `req`, or None. Failing that, a short
@@ -5362,8 +5641,22 @@ class Relay:
         log(f"session ({len(req.text)} chars)")
         if self.try_local(req):
             return
+        if self.ask_again(req):
+            return
         # its own run, in parallel with anything still going; the memory search starts now
         self.start_run(self.with_memory(req))
+
+    def ask_again(self, req):
+        """True when a garbled follow-up got one short question instead of going to Hermes
+        (which would answer [IGNORE]): see focus_prompt. The question is a local reply, so it
+        is posted and remembered like one."""
+        question = self.focus_prompt(req)
+        if question is None:
+            return False
+        log("focus: asked again")
+        started = time.monotonic()
+        self.local.spawn(lambda: self.local.finish(req, question, started))
+        return True
 
     def handle_conversation(self, req):
         """A wake or follow session (caller holds the lock): an answer to the open

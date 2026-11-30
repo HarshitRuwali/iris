@@ -136,8 +136,78 @@ POSITIVE = {
     ],
     "mute": ["mute", "Mute the music."],
     "unmute": ["unmute", "Unmute the music."],
+    "lamp_on": [
+        "lamp on",
+        "Lights on.",
+        "Turn on the lamp",
+        "turn the lights on please",
+        "Hey Iris, switch on the light",
+        "Put the lamp on.",
+    ],
+    "lamp_off": [
+        "lamp off",
+        "Lights off.",
+        "Turn off the lights",
+        "turn the lamp off",
+        "Iris, switch off the light for me",
+    ],
+    "lamp_brighter": [
+        "lamp brighter",
+        "Make the lights a bit brighter",
+        "brighten the lamp",
+        "turn up the lights",
+    ],
+    "lamp_dimmer": [
+        "lamp dimmer",
+        "dim the lights",
+        "Turn down the lights.",
+        "lamp dim",
+        "make the light a little dimmer",
+    ],
+    "lamp_level": [
+        "lamp 40 percent",
+        "Set the lamp to 40%",
+        "lights at 30 percent",
+        "lamp brightness 70",
+        "turn the light to 100 percent",
+    ],
+    "lamp_look": [
+        "lamp warm",
+        "Lamp, warm.",
+        "lamp default",
+        "make the light red",
+        "turn the lights blue",
+        "set the lamp to cozy",
+        "lights daylight",
+        "night light",
+        "turn on the reading light",
+        "make the lamp a purple colour",
+    ],
+    "lamp_party": [
+        "party mode",
+        "Start the party",
+        "party",
+        "lets party",
+        "disco mode",
+        "the lamp rainbow",
+        "put the lamp in chill mode",
+        "Iris, turn on party mode please",
+    ],
+    "lamp_party_stop": [
+        "stop the party",
+        "party over",
+        "party mode off",
+        "end the disco",
+        "stop the lamp music",
+    ],
+    "lamp_music": [
+        "music mode on the lamp",
+        "lamp music mode",
+        "make the lamp react to the music",
+    ],
     "thanks": ["thanks", "Thank you.", "Cheers!", "Thanks, Iris."],
     "goodbye": ["bye", "good night", "Goodbye."],
+    "good_morning": ["good morning", "Good morning, Iris.", "Morning."],
     "stop_speech": [
         "stop",
         "Never mind.",
@@ -223,6 +293,19 @@ NEGATIVE = [
     "Go back.",
     "Back.",
     "Continue with the report",
+    "Turn on the light switch in the kitchen",
+    "Turn off the lights and lock the door",
+    "Turn the lights off in ten minutes",
+    "Make it red",
+    "Make the lights great again",
+    "Lamp 150 percent",
+    "Start the party planning",
+    "Party at my house tonight",
+    "What is a party",
+    "Play party music from my playlist",
+    "Play the party playlist",
+    "Turn the lamp",
+    "Stop the lamp",
     "",
     "okay",
     "please",
@@ -291,6 +374,10 @@ class FakePlayerctl:
 
     def __call__(self, cmd, **kwargs):
         self.cmds.append(cmd)
+        if cmd[0].endswith(
+            "iris-lamp"
+        ):  # the lamp answers; its replies are tested apart
+            return subprocess.CompletedProcess(cmd, 0, "", "")
         if cmd[0] != "playerctl":  # soloist is not installed
             raise FileNotFoundError(cmd[0])
         args = [a for a in cmd[1:] if a not in ("-p",)]
@@ -1008,8 +1095,28 @@ def test_replies():
         local.runner.cmds[-1][-2:] == ["volume", "0.55"],
         f"unmute restored {local.runner.cmds[-1]}",
     )
+    before = len(local.runner.cmds)
     check(local.do_goodbye(intents.match("good night")) == "Sleep well.", "night")
+    check(
+        any(
+            c[-1:] == ["off"] and "iris-lamp" in c[0]
+            for c in local.runner.cmds[before:]
+        ),
+        f"good night turns the lamp off: {local.runner.cmds[before:]}",
+    )
+    before = len(local.runner.cmds)
+    got = local.do_good_morning(intents.match("good morning"))
+    check(got == "Good morning, sir.", f"morning: {got}")
+    check(
+        local.runner.cmds[before:][-1][1:] == ["preset", "default"],
+        f"good morning turns the lamp on warm: {local.runner.cmds[before:]}",
+    )
+    before = len(local.runner.cmds)
     check(local.do_goodbye(intents.match("bye")) == "Talk soon.", "goodbye")
+    check(
+        not any("iris-lamp" in c[0] for c in local.runner.cmds[before:]),
+        "bye leaves the lamp alone",
+    )
 
 
 def test_volume_step_announces_the_target():
@@ -1165,7 +1272,7 @@ def test_origin_comes_from_the_session_file():
 
 def local_replies():
     """Every string a local handler can speak, from the real handlers and tables."""
-    replies = set(m.THANKS_REPLIES) | {m.LOST_REPLY, "Done."}
+    replies = set(m.THANKS_REPLIES) | {m.LOST_REPLY, "Done.", m.LAMP_FAILED}
     for exc in (OSError(), FileNotFoundError(), m.PlayerError(), m.SoloistError()):
         replies.add(m.failure_reply(exc))
     replies.add(m.failure_reply(subprocess.TimeoutExpired("x", 1)))
@@ -1296,6 +1403,184 @@ def test_iris_does_not_trigger_herself():
         check(got is None, f"her own words {phrase!r} match as heard: {got}")
 
 
+LAMP = "/home/test/.local/bin/iris-lamp"
+
+
+class FakeLamp:
+    """A fake `iris-lamp`: records the argv, answers with `code` (and `err` on stderr), can be
+    missing or hang. Every other command is a failure of the test."""
+
+    def __init__(self, code=0, err="", missing=False, hang=False):
+        self.code, self.err, self.missing, self.hang = code, err, missing, hang
+        self.cmds, self.timeouts = [], []
+
+    def __call__(self, cmd, **kwargs):
+        check(cmd[0] == LAMP, f"a lamp command ran {cmd}")
+        self.cmds.append(cmd[1:])
+        self.timeouts.append(kwargs.get("timeout"))
+        if self.missing:
+            raise FileNotFoundError(cmd[0])
+        if self.hang:
+            raise subprocess.TimeoutExpired(cmd, kwargs.get("timeout"))
+        return subprocess.CompletedProcess(cmd, self.code, "", self.err)
+
+
+LAMP_COMMANDS = {
+    "lamp on": ["on"],
+    "turn off the lights": ["off"],
+    "lamp brighter": ["brightness", "up"],
+    "dim the lights": ["brightness", "down"],
+    "lamp 40 percent": ["brightness", "40"],
+    "lamp warm": ["preset", "warm"],
+    "lamp default": ["preset", "default"],
+    "make the light red": ["preset", "red"],
+    "night light": ["preset", "night"],
+    "party mode": ["party", "party"],
+    "disco mode": ["party", "disco"],
+    "the lamp rainbow": ["party", "rainbow"],
+    "stop the party": ["party", "off"],
+    "music mode on the lamp": ["music"],
+}
+
+
+def test_lamp_commands_run_the_cli_silently():
+    os.environ["IRIS_LAMP_BIN"] = LAMP
+    try:
+        for text, argv in LAMP_COMMANDS.items():
+            fake = FakeLamp()
+            r = new_relay(fake)
+            say_to(r, text)
+            check(r.started == [], f"{text!r} started a Hermes run")
+            check(fake.cmds == [argv], f"{text!r}: want {argv}, got {fake.cmds}")
+            check(fake.timeouts == [m.LAMP_CMD_S], f"{text!r}: timeout {fake.timeouts}")
+            check(queued(r) == [], f"{text!r} spoke on success: {queued(r)}")
+    finally:
+        os.environ.pop("IRIS_LAMP_BIN")
+
+
+def test_a_lamp_that_does_not_answer_is_one_short_sentence():
+    os.environ["IRIS_LAMP_BIN"] = LAMP
+    try:
+        for fake in (
+            FakeLamp(code=1, err="The lamp didn't answer"),
+            FakeLamp(code=2, err="bad"),
+            FakeLamp(missing=True),
+            FakeLamp(hang=True),
+        ):
+            r = new_relay(fake)
+            say_to(r, "lamp on")
+            check(queued(r) == ["The lamp didn't answer."], f"{queued(r)}")
+            check(r.started == [], "a lamp failure went to Hermes")
+    finally:
+        os.environ.pop("IRIS_LAMP_BIN")
+
+
+def test_the_lamp_command_comes_from_the_environment():
+    check(m.lamp_bin().endswith("/.local/bin/iris-lamp"), m.lamp_bin())
+    os.environ["IRIS_LAMP_BIN"] = "/opt/x/lamp"
+    check(m.lamp_bin() == "/opt/x/lamp", "IRIS_LAMP_BIN")
+    os.environ.pop("IRIS_LAMP_BIN")
+
+
+def refused_for_the_tv(text, origin):
+    """The lamp command `text` is never run for a session without a wake phrase."""
+    got = intents.match(text, origin)
+    check(
+        got is None or not intents.allowed(got, origin), f"{text!r} allowed: {origin}"
+    )
+    check(intents.heard_command(text) is None, f"{text!r} is a heard command")
+    raw = {"name": got.name, "args": {k: v for k, v in got.args.items() if v}}
+    _, why = intents.listener_intent(raw, text, origin)
+    check(why == "origin", f"{text!r} from {origin}: {why!r}")
+
+
+def test_the_lamp_answers_wake_and_follow_but_never_the_tv():
+    for text in LAMP_COMMANDS:
+        for origin in ("wake", "follow"):
+            got = intents.match(text, origin)
+            check(got is not None and got.name.startswith("lamp_"), f"{text} {origin}")
+        for origin in ("heard", "armed"):
+            refused_for_the_tv(text, origin)
+    check(
+        not any(n.startswith("lamp_") for n in intents.HEARD_OK),
+        "HEARD_OK has a lamp row",
+    )
+    check(
+        not any(n.startswith("lamp_") for n in m.REPAIR_LOCAL), "a repair runs the lamp"
+    )
+    fake = FakeLamp()
+    r = new_relay(fake)
+    say_to(r, "turn off the lights", origin="heard")
+    check(fake.cmds == [], "the TV switched the lamp off")
+
+
+def test_lamp_words_do_not_collide_with_the_music_commands():
+    for text, want in (
+        ("stop", "stop_speech"),
+        ("stop the music", "pause"),
+        ("stop music", "pause"),
+        ("pause", "pause"),
+        ("play", "play_music"),
+        ("play music", "play_music"),
+        ("play some music", "play_music"),
+        ("music", None),
+        ("turn it up", "volume_up"),
+        ("turn it down", "volume_down"),
+        ("volume 40", "set_volume"),
+        ("mute", "mute"),
+        ("play party music", "play_named"),
+        ("play the party playlist", None),
+        ("stop the timer", "timer_cancel"),
+        ("party", "lamp_party"),
+        ("stop the party", "lamp_party_stop"),
+    ):
+        got = intents.match(text)
+        check((got.name if got else None) == want, f"{text!r}: want {want}, got {got}")
+    for text in ("party", "party mode", "start the party", "disco mode"):
+        got = intents.match(text)
+        check(got.handler == "lamp_party", f"{text!r} is not a music command: {got}")
+
+
+def test_the_listener_may_send_lamp_intents_with_checked_arguments():
+    ok = {"name": "lamp_look", "args": {"look": "warm"}}
+    got, why = intents.listener_intent(ok, "lamp warm", "wake")
+    check(got is not None and got.handler == "lamp_look" and why == "", f"{got} {why}")
+    for raw in (
+        {"name": "lamp_look", "args": {"look": "rm -rf"}},
+        {"name": "lamp_look", "args": {}},
+        {"name": "lamp_look", "args": {"look": "dim"}},
+        {"name": "lamp_level", "args": {"n": "150"}},
+        {"name": "lamp_level", "args": {"n": "x"}},
+        {"name": "lamp_party", "args": {"mode": "off"}},
+        {"name": "lamp_on", "args": {"look": "red"}},
+    ):
+        got, why = intents.listener_intent(raw, "lamp warm", "wake")
+        check(got is None and why, f"{raw} was accepted")
+    for raw in (
+        {"name": "lamp_party", "args": {}},
+        {"name": "lamp_party", "args": {"mode": "disco"}},
+        {"name": "lamp_level", "args": {"n": "40"}},
+        {"name": "lamp_on", "args": {}},
+    ):
+        got, why = intents.listener_intent(raw, "x", "follow")
+        check(got is not None, f"{raw}: {why}")
+
+
+def test_the_lamp_vocabulary():
+    check(
+        intents.PARTY_MODES == ("party", "disco", "chill", "rainbow", "breathe"),
+        "modes",
+    )
+    check("warm" in intents.LOOKS and "default" in intents.LOOKS, "looks")
+    check("dim" not in intents.LOOKS, '"lamp dim" is a request for dimmer')
+    for look in intents.LOOKS:
+        got = intents.match(f"lamp {look}")
+        check(got and got.args == {"look": look}, f"lamp {look}: {got}")
+    for mode in intents.PARTY_MODES:
+        got = intents.match(f"{mode} mode")
+        check(got and got.name == "lamp_party", f"{mode} mode: {got}")
+
+
 def test_env():
     env = m.local_env()
     check(
@@ -1339,6 +1624,13 @@ test_follow_runs_local_commands_but_not_bare_play()
 test_origin_comes_from_the_session_file()
 test_progress_phrases_are_well_formed_and_match_the_kinds()
 test_iris_does_not_trigger_herself()
+test_lamp_commands_run_the_cli_silently()
+test_a_lamp_that_does_not_answer_is_one_short_sentence()
+test_the_lamp_command_comes_from_the_environment()
+test_the_lamp_answers_wake_and_follow_but_never_the_tv()
+test_lamp_words_do_not_collide_with_the_music_commands()
+test_the_listener_may_send_lamp_intents_with_checked_arguments()
+test_the_lamp_vocabulary()
 test_env()
 n = sum(len(v) for v in POSITIVE.values()) + len(NEGATIVE)
 print(f"ok: {n} phrases and the relay fast path")

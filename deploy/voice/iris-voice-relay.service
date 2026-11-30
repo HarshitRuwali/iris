@@ -8,7 +8,7 @@ Wants=hermes-gateway.service
 # Paths, the Hermes API URL, the speech binary and the audio sink can be overridden with
 # Environment= lines (systemctl --user edit iris-voice-relay): IRIS_DATA_DIR, HERMES_API,
 # HERMES_ENV_FILE, IRIS_MATRIX_SEND, IRIS_TTS_BIN, IRIS_TTS_MODEL, IRIS_TTS_SOCKET, IRIS_SINK,
-# SOLOIST_BIN, SOLOIST_DEVICE_ID_FILE, IRIS_DAYLIST_URI, HERMES_HOME, HERMES_PYTHON, IRIS_SPOTIFY_SEARCH,
+# SOLOIST_BIN, IRIS_LAMP_BIN, SOLOIST_DEVICE_ID_FILE, IRIS_DAYLIST_URI, HERMES_HOME, HERMES_PYTHON, IRIS_SPOTIFY_SEARCH,
 # IRIS_FAST, IRIS_FAST_URL, IRIS_FAST_MODEL, FAST_KEEPALIVE_S (0 turns the fast tier's
 # keepalive off), IRIS_WEATHER_LATLON (set it for weather answers from the fast tier),
 # IRIS_PLACE, IRIS_ROUTE (0 gives the fast tier its old answer-or-escalate prompt), IRIS_LOOKUP_MODEL and
@@ -23,7 +23,9 @@ Wants=hermes-gateway.service
 # real hits before turning the pre-fetch on) and IRIS_MEMORY_AGENTS (the agent ids searched,
 # default hermes), IRIS_PARALLEL_HERMES (0 turns off the Hermes run the fast tier holds
 # beside it; on by default), IRIS_BUSY_WAKE_MIN (utterances before a weak wake that make
-# the room busy, default 2) and IRIS_CALL_MAX_MIN (minutes call mode lasts when he says no
+# the room busy, default 2), IRIS_CONTEXT_S (seconds a follow-up such as "chill" or "louder"
+# still means the last lamp, music or timer action, default 120; IRIS_LAMP_STATE must match
+# the lamp's own setting) and IRIS_CALL_MAX_MIN (minutes call mode lasts when he says no
 # length, default 30; call mode writes SPOOL_DIR/.call).
 # Changing IRIS_DATA_DIR also needs SPOOL_DIR, SAVE_DIR, ACK_WAV and the keywords path in
 # iris-listen.service changed to match, or the two programs stop sharing a spool.
