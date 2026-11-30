@@ -11,6 +11,7 @@ Checks over the repository itself. CI runs the scripts below; each one
     bash tests/soloist-watchdog-test.sh
     bash tests/hermes-t3-login-test.sh
     bash tests/deploy-check-test.sh
+    bash tests/lamp-vocab-test.sh
     bash tests/t3-links-renew-test.sh
 
 ## docs-consistency-test.sh
@@ -93,6 +94,17 @@ session), that `--quiet` posts nothing, that a failed post fails the run, that `
 narrows the list, that `--dry-run` changes nothing and that no file is left in the spool.
 Prints the unittest result and exits non-zero on a failure. Nothing real is started,
 spoken, spooled or posted.
+
+## lamp-vocab-test.sh
+
+The lamp's names must agree wherever they are written: the lamp's own tables
+(`services/iris-lamp/iris_lamp.py`), the relay's voice vocabulary (`iris_intents.py`), the
+listener's copy (`intents.rs`), the look and party tables in `docs/voice-loop.md` (brightness,
+colour, firmware mode and speed) and the Hermes skill. It also checks that every
+`iris-lamp <command>` the docs and the skill show is a command the lamp has, and that the
+lamp words in the listener's hotwords file are words of the lamp's vocabulary, boosted below
+the name. Standard library only. Prints `FAIL <check>: <message>` per problem and `lamp vocab ok` when there is
+none.
 
 ## tools/voice-eval/test_score.py
 
