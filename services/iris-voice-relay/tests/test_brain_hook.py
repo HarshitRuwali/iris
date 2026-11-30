@@ -242,18 +242,18 @@ def test_off_by_default_never_loads_the_brain():
 
 def test_brain_not_installed_leaves_the_path_alone():
     r = setup(None)
-    hear(r, "dim the lamp")
-    check(r.started == [("dim the lamp", "wake", False)], f"{r.started}")
+    hear(r, "book a table for two")
+    check(r.started == [("book a table for two", "wake", False)], f"{r.started}")
 
 
 def test_a_request_the_patterns_do_not_take_is_offered_with_context_and_history():
     brain = FakeBrain(FakeRoute("agent", tier=2, skill="-"))
     r = setup(brain)
     r.add_exchange("hello", "Hi.")
-    hear(r, "dim the lamp")
+    hear(r, "book a table for two")
     check(len(brain.calls) == 1, f"calls {brain.calls}")
     text, origin, _focus, history, kw = brain.calls[0]
-    check(text == "dim the lamp" and origin == "wake", f"{text!r} {origin!r}")
+    check(text == "book a table for two" and origin == "wake", f"{text!r} {origin!r}")
     check("intents" not in kw, "tier 0 ran twice: the relay already ran the patterns")
     check(kw["router"][0] == "router", "no router passed")
     check(
@@ -283,12 +283,12 @@ def test_agent_outcome_starts_the_run_as_before():
 
 def test_a_failing_brain_starts_the_run():
     r = setup(FakeBrain(boom=True))
-    hear(r, "dim the lamp")
-    check(r.started == [("dim the lamp", "wake", False)], f"{r.started}")
+    hear(r, "book a table for two")
+    check(r.started == [("book a table for two", "wake", False)], f"{r.started}")
     check("brain error: RuntimeError" in LOGS, f"{LOGS}")
     r = setup(FakeBrain(FakeRoute("skill", Result("ok", intent={"name": "x"}))))
-    hear(r, "dim the lamp")  # a malformed intent: refused, then the agent
-    check(r.started == [("dim the lamp", "wake", False)], f"{r.started}")
+    hear(r, "book a table for two")  # a malformed intent: refused, then the agent
+    check(r.started == [("book a table for two", "wake", False)], f"{r.started}")
     check(any("brain intent refused" in x for x in LOGS), f"{LOGS}")
 
 
@@ -323,7 +323,7 @@ def test_the_brain_never_sees_a_work_exchange():
     r = setup(brain)
     r.add_exchange("how is the skills patrol", "Work: scanner running.", work=True)
     r.add_exchange("hello", "Hi.")
-    hear(r, "dim the lamp")
+    hear(r, "book a table for two")
     seen = [h["content"] for h in brain.calls[0][3]]
     check(seen == ["hello", "Hi."], f"the brain saw {seen}")
     kept = [h["content"] for h in r.recent_history()]
@@ -338,15 +338,18 @@ def test_a_weak_wake_in_a_busy_room_never_reaches_the_brain():
     )
     r = setup(brain)
     busy = m.Listened(weak=True, busy=m.busy_wake_min())
-    hear(r, "turn the lamp on", listened=busy)
+    hear(r, "make the lamp look like a sunset", listened=busy)
     check(
         brain.calls == [],
         f"a weak wake in a busy room reached the brain: {brain.calls}",
     )
-    check(r.started == [("turn the lamp on", "wake", False)], f"{r.started}")
+    check(
+        r.started == [("make the lamp look like a sunset", "wake", False)],
+        f"{r.started}",
+    )
     check(spoken(r) == [] and posts(r) == [], "a skill answered a weak busy wake")
     # a weak wake in a quiet room is offered, and told so
-    hear(r, "turn the lamp on", listened=m.Listened(weak=True, busy=0))
+    hear(r, "make the lamp look like a sunset", listened=m.Listened(weak=True, busy=0))
     check(len(brain.calls) == 1, "a weak wake in a quiet room was not offered")
     check(brain.contexts[-1][1]["weak"] is True, f"weak not passed: {brain.contexts}")
     hear(
@@ -452,11 +455,12 @@ def test_no_held_run_for_words_that_could_be_a_command():
         ("what is the weather", True),
     ):
         held.clear()
+        # a local lamp or music command sets the focus: start each request without one
+        r.focus = m.Focus()
         hear(r, said)
         check(bool(held) == expect, f"{said!r}: held={bool(held)}, expected {expect}")
-    r.focus = type(
-        "F", (), {"note": lambda *a: None, "active": lambda s: ("lamp", 0.0)}
-    )()
+    r.focus = m.Focus()
+    r.focus.note("lamp")
     held.clear()
     hear(r, "and now blue")
     check(held == [], "a held run beside a request in a lamp conversation")
@@ -657,16 +661,19 @@ def test_a_skill_focus_is_noted_where_the_relay_has_a_focus():
     r = setup(
         FakeBrain(FakeRoute("skill", Result("Lamp: on.", speak=False, focus="lamp")))
     )
-    r.focus = type(
-        "F",
-        (),
-        {
-            "note": lambda s, subject, step=None: noted.append(subject),
-            "active": lambda s: ("music", 0.0),
-        },
-    )()
+
+    class F(m.Focus):
+        """The relay's focus, recording what is noted and always on the music."""
+
+        def note(self, subject, step=None):
+            noted.append(subject)
+
+        def active(self):
+            return "music", 0.0
+
+    r.focus = F()
     brain = m.load_brain()
-    hear(r, "lights on")
+    hear(r, "make the lamp look like a sunset")
     check(noted == ["lamp"], f"{noted}")
     check(brain.calls[0][2] == "music", f"the focus was not passed: {brain.calls}")
 
@@ -694,11 +701,11 @@ def test_tier_zero_logs_its_line_and_never_asks_the_brain():
 def test_test_and_heard_sessions_never_reach_the_brain():
     brain = FakeBrain(FakeRoute("skill", Result("nope")))
     r = setup(brain)
-    hear(r, "dim the lamp", test=True)
+    hear(r, "book a table for two", test=True)
     check(brain.calls == [], "a test session reached the brain")
-    check(r.started == [("dim the lamp", "wake", True)], f"{r.started}")
+    check(r.started == [("book a table for two", "wake", True)], f"{r.started}")
     for origin in ("heard", "armed"):
-        hear(r, "dim the lamp", origin=origin)
+        hear(r, "book a table for two", origin=origin)
     check(brain.calls == [], "a no-wake session reached the brain")
     check(spoken(r) == [] and posts(r) == [], "a no-wake session was answered")
 
