@@ -3,9 +3,10 @@
 #
 # Builds iris-listen and iris-tts, then copies the binaries, the relay, the keywords, hotwords
 # and BPE vocabulary files, the Soloist helpers, the systemd user units, the Hermes skills
-# (iris-background, t3-code) and Iris's runbook (docs/voice-loop.md) into place and reloads
-# systemd. It never starts or restarts a service unless --restart is given, and never enables
-# one. See docs/voice-loop.md for the full setup.
+# (iris-background, t3-code, iris-lamp) and Iris's runbook (docs/voice-loop.md) into place and
+# reloads systemd. It never starts or restarts a service unless --restart is given (iris-lamp
+# only when it is already running), and never enables one. See docs/voice-loop.md for the full
+# setup.
 set -euo pipefail
 
 usage() {
@@ -13,7 +14,8 @@ usage() {
 usage: deploy/voice/install.sh [--dry-run] [--restart] [--help]
 
   --dry-run   print every command instead of running it
-  --restart   restart iris-tts, iris-listen and iris-voice-relay after installing
+  --restart   restart iris-tts, iris-listen and iris-voice-relay after installing (and
+              iris-lamp, when it is running)
   --help      show this text
 
 Installs, for the current user:
@@ -25,6 +27,7 @@ Installs, for the current user:
   ~/.local/bin/iris_weather.py         (services/iris-voice-relay/iris_weather.py, the weather for the relay and the brief)
   ~/.local/bin/iris-morning            (services/iris-voice-relay/iris_morning.py, the weekday morning brief)
   ~/.local/bin/iris-latency            (services/iris-voice-relay/iris_latency.py, the P50 and P95 report of the relay's latency lines)
+  ~/.local/bin/iris-lamp               (services/iris-lamp/iris_lamp.py, the desk lamp's command and daemon)
   ~/.local/share/iris/keywords-iris.txt  (the data dir, voice-samples/ and wake-misses/ are created 0700)
   ~/.local/share/iris/hotwords-iris.txt  (hotword for Parakeet, services/iris-listen/data/hotwords-iris.txt)
   ~/.local/share/iris/parakeet-tdt-0.6b-v3.bpe.vocab  (BPE vocabulary the hotwords are encoded with)
@@ -33,6 +36,7 @@ Installs, for the current user:
   ~/.config/systemd/user/iris-corpus.service  (installed, never enabled here)
   ~/.config/systemd/user/iris-voiceprint.service  (installed, never enabled here; the relay's voiceprint scorer)
   ~/.config/systemd/user/iris-voice-relay.service
+  ~/.config/systemd/user/iris-lamp.service  (installed, never enabled here)
   ~/.config/systemd/user/iris-morning.service, iris-morning.timer  (installed, never enabled here)
   ~/.local/bin/iris-dashboard          (services/iris-dashboard/iris_dashboard.py, the web dashboard)
   ~/.local/bin/iris_dash_*.py          (services/iris-dashboard/iris_dash_*.py, the dashboard loads them from beside itself)
@@ -48,6 +52,8 @@ Installs, for the current user:
                                        the Hermes skill for background helpers)
   ~/.hermes/skills/t3-code/            (hermes/skills/t3-code/SKILL.md; the Hermes skill that sends
                                        coding work to T3 Code, see docs/hermes-t3code.md)
+  ~/.hermes/skills/iris-lamp/          (hermes/skills/iris-lamp/SKILL.md; the Hermes skill for
+                                       free-form lamp requests, it runs iris-lamp)
   ~/.local/bin/t3-mcp-login            (deploy/hermes/t3-mcp-login.sh, signs Hermes in to T3 Code)
   ~/.local/bin/t3-links-renew          (deploy/hermes/t3-links-renew.py, renews T3 links to other
                                        machines and the Hermes sign-in before they lapse)
@@ -87,6 +93,7 @@ docs_dir="$HOME/.hermes/docs"
 skill_dir="$HOME/.hermes/skills/iris-background"
 outbox_dir="${HERMES_HOME:-$HOME/.hermes}/plugins/matrix-outbox"
 t3_skill_dir="$HOME/.hermes/skills/t3-code"
+lamp_skill_dir="$HOME/.hermes/skills/iris-lamp"
 target_dir="${CARGO_TARGET_DIR:-$root/target}"
 
 # Print the command in --dry-run, run it otherwise.
@@ -156,6 +163,7 @@ run install -m 0644 services/iris-voice-relay/iris_weather.py "$bin_dir/iris_wea
 run install -m 0755 services/iris-voice-relay/iris_morning.py "$bin_dir/iris-morning"
 run install -m 0755 services/iris-voice-relay/iris_latency.py "$bin_dir/iris-latency"
 run install -m 0755 services/iris-voice-relay/iris_spotify_search.py "$bin_dir/iris_spotify_search.py"
+run install -m 0755 services/iris-lamp/iris_lamp.py "$bin_dir/iris-lamp"
 run install -m 0644 services/iris-listen/data/keywords-iris.txt "$data_dir/keywords-iris.txt"
 run install -m 0644 services/iris-listen/data/hotwords-iris.txt "$data_dir/hotwords-iris.txt"
 run install -m 0644 services/iris-listen/data/parakeet-tdt-0.6b-v3.bpe.vocab "$data_dir/parakeet-tdt-0.6b-v3.bpe.vocab"
@@ -166,6 +174,7 @@ run install -m 0644 deploy/voice/iris-corpus.service "$unit_dir/iris-corpus.serv
 # The voiceprint scorer the relay asks in a busy room (see "The voiceprint gate").
 run install -m 0644 deploy/voice/iris-voiceprint.service "$unit_dir/iris-voiceprint.service"
 run install -m 0644 deploy/voice/iris-voice-relay.service "$unit_dir/iris-voice-relay.service"
+run install -m 0644 deploy/voice/iris-lamp.service "$unit_dir/iris-lamp.service"
 run install -m 0644 deploy/voice/iris-morning.service "$unit_dir/iris-morning.service"
 run install -m 0644 deploy/voice/iris-morning.timer "$unit_dir/iris-morning.timer"
 # The dashboard: the program and the modules it loads from beside itself, and its unit. Installed,
@@ -201,6 +210,10 @@ run install -m 0644 hermes/skills/iris-background/NOTICE "$skill_dir/NOTICE"
 # (docs/hermes-t3code.md explains the connection it uses).
 run install -d "$t3_skill_dir"
 run install -m 0644 hermes/skills/t3-code/SKILL.md "$t3_skill_dir/SKILL.md"
+# The lamp skill: free-form lamp requests ("make it look like a sunset") run the iris-lamp
+# command installed above.
+run install -d "$lamp_skill_dir"
+run install -m 0644 hermes/skills/iris-lamp/SKILL.md "$lamp_skill_dir/SKILL.md"
 # T3 access lasts 30 days: the sign-in helper and the daily renewal of links and sign-in
 # (docs/hermes-t3code.md, "Linked machines" and "Renew"). Installed, never enabled here.
 run install -m 0755 deploy/hermes/t3-mcp-login.sh "$bin_dir/t3-mcp-login"
@@ -221,6 +234,11 @@ run systemctl --user daemon-reload
 echo
 if [ "$restart" -eq 1 ]; then
   run systemctl --user restart iris-tts.service iris-listen.service iris-voice-relay.service
+  # The lamp daemon is only restarted when it runs: it holds the Bluetooth link, and a
+  # restart makes the next command wait for a reconnect (up to about 25 s).
+  if systemctl --user is-active --quiet iris-lamp.service 2>/dev/null; then
+    run systemctl --user restart iris-lamp.service
+  fi
 fi
 if [ "$dry" -eq 1 ]; then
   echo "Dry run: nothing was changed."
@@ -255,6 +273,11 @@ Next steps (the same order as docs/voice-loop.md):
   5. Check: systemctl --user status iris-tts iris-listen iris-voice-relay
      and the listener end to end (plays nothing, temporary spool only):
        deploy/voice/smoke-test.sh <tts-bin> <kokoro-model-dir>
+
+Lamp (once; see "Lamp" in docs/voice-loop.md):
+       systemctl --user enable --now iris-lamp       (holds the Bluetooth link; ready in about 25 s)
+       iris-lamp status                              (the last commanded state; the lamp cannot report)
+       iris-lamp preset warm                         (the lamp itself is the check)
 
 Music (once; see "Music" in docs/voice-loop.md):
        soloist-update               (installs the Soloist binary to $bin_dir/soloist)
