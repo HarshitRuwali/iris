@@ -22,6 +22,7 @@ docs/        approval-bridge.md, fleet-reshape.md, tailscale-policy.md,
 services/    programs that run as services, one folder per program, named after it
   iris-listen/       the voice listener, runs on the box; data/ holds its wake-word files
   iris-tts/          her speech, a resident Kokoro server on the box
+  iris-lamp/         the desk RGB floor lamp over Bluetooth LE: the iris-lamp command and daemon (Python)
   iris-voice-relay/  the voice loop relay (Python); phrases/ holds the clip texts
   iris-brain/        the native layer (Python): skills and a router that answer most voice
                      requests without an agent; the relay calls it when IRIS_BRAIN=1
@@ -29,11 +30,12 @@ hermes/      what runs inside Hermes or as its jobs on the box
   plugins/           Hermes plugins (a2a-handoff, sudo-approval-gate)
   config/            Hermes configuration fragments the plugins read
   jobs/              scheduled jobs that run through Hermes (iris-mail)
-  skills/            Hermes skills (iris-background, iris-mail, t3-code)
+  skills/            Hermes skills (iris-background, iris-lamp, iris-mail, t3-code)
 deploy/      how the programs are installed and run (see deploy/README.md)
   voice/             voice loop units and install scripts; soloist/ is the music speaker
   hermes/            Hermes-side setup on the box (the T3 Code MCP sign-in)
   fleet/             Matrix failover script and the nightly Hermes update
+tools/       offline developer tools; reading/ cuts reading takes into labelled clips, asr-finetune/ trains the speech model on them
 tools/       offline developer tools; voice-eval replays a recorded take and scores it
 tests/       checks over the repo (see tests/README.md)
   hosts/             hand-run checks against real hosts (Part A)

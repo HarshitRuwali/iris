@@ -417,9 +417,16 @@ def test_validation_matches_what_the_patterns_produce():
         got.text == intents.normalize("Good Night."),
         f"text not normalised: {got.text!r}",
     )
+
+    class LampOnly:  # the handler's only dependency for "good night"
+        def run_lamp(self, *args):
+            self.args = args
+
+    lamp = LampOnly()
     check(
-        m.Local.do_goodbye(None, got) == "Sleep well.", "goodbye on a listener intent"
+        m.Local.do_goodbye(lamp, got) == "Sleep well.", "goodbye on a listener intent"
     )
+    check(lamp.args == ("off",), "good night switches the lamp off")
 
 
 test_validation_matches_what_the_patterns_produce()
