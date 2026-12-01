@@ -6394,7 +6394,7 @@ class Relay:
         if test:
             self.handle_test(req)
             return
-        if origin in WAKE_ORIGINS and self.voiceprint.rejects(req):
+        if origin in WAKE_ORIGINS and self.gate_rejects(req):
             req.release()  # dropped unheard; the recording stays in voice-notes
             return
         self.follow_chain.heard(origin)
@@ -6405,6 +6405,15 @@ class Relay:
         except Exception:
             req.release()  # take_job reports it; the music must not stay ducked
             raise
+
+    def gate_rejects(self, req):
+        """True when the voiceprint gate drops the wake or follow session `req`. While call
+        mode is on, "call's over" is never judged: it is the one command that has to get
+        through, in a busy room too (the gate would drop it when the call, or the TV behind
+        it, scores low), and route_session drops every other session in call mode anyway."""
+        if self.call.until() is not None and self.is_call_end(req):
+            return False
+        return self.voiceprint.rejects(req)
 
     def call_command(self, req):
         """The call command `req` carries: "call_start" or "call_end" when it says
