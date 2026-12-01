@@ -35,14 +35,16 @@ nothing playing such a sentence is matched as usual.
 ## Spoken-word aliases
 
 `services/iris-voice-relay/aliases.json` is the one table of what the recogniser writes wrong,
-and `iris_intents.match` is the one place that applies it, before the patterns run (a spoken
-reply that must match no intent goes through the same function). Hermes always gets the
+and `iris_intents.alias` is the one function that applies it, before the patterns run: in
+`match` (a spoken reply that must match no intent goes through the same function) and, for a
+lamp follow-up, in `context_match`. Hermes always gets the
 transcript as heard. The file is read once at import, installed beside `iris_intents.py`, and a
 missing copy means no aliases.
 
 - `replace`: a word or short phrase and what was said, matched as whole words in any case on
   the normalised utterance: "lamb", "lump" and "laps" for "lamp", "party more" for "party
-  mode", and the spellings of Spotify, `hrc` and `ardia`. "lamb", "party more" and the Spotify
+  mode" (and the same for the other party modes), "chilled", "chilly" and "shill" for "chill",
+  and the spellings of Spotify, `hrc` and `ardia`. "lamb", "party more" and the Spotify
   spellings were seen in the journal and in v3's output on saved clips; the "h r c" and
   "are dia" entries are splits a recogniser typically makes of a coined name and are not yet
   seen in saved audio. "play lamb of god" stays a search for "lamb of god": a play by name or
@@ -299,13 +301,17 @@ Outside it nothing here applies and the sentence is handled as before.
   opens for the repeat. A text that starts like a question or a request ("what", "tell",
   "play", "set", "yes", ...) still goes to Hermes, and so does anything longer, or anything
   outside a focus.
-- **Lamp mishearings.** "Lamps" is a lamp name itself ("turn on the lamps" runs). For a lamp
-  phrase the matcher also reads "lamb", "lump" and "lamps" as lamp,
-  "party more" as party mode, and "chilled", "chilly" and "shill" as chill ("Change the lamb to
-  party more." runs). A word of five or more letters one edit away from a look or party mode name
+- **Lamp mishearings.** "Lamps" is a lamp name itself ("turn on the lamps" runs). The words
+  the recogniser writes for a lamp command are rows of [the alias table](#spoken-word-aliases),
+  like every other misheard word: "lamb", "lump" and "laps" for lamp, "party more" (and "disco
+  more", "chill more", "rainbow more", "breathe more") for the mode, and "chilled", "chilly" and
+  "shill" for chill ("Change the lamb to party more." runs). While the lamp is the focus the
+  follow-up is read through the same table. Two mishearings in one phrase ("chilly more") are
+  both repaired, because the table is applied twice. What the matcher does in code is only a
+  rule, not a list: a word of five or more letters one edit away from a look or party mode name
   ("sunsat", "lavander", "brightter") is read as that name only when exactly one name fits, and
-  only with the word lamp or light(s) in the text or while the lamp is the focus. Plain words
-  one edit from a name ("light", "right", "while", "child") are never turned into one, and
+  only with the word lamp, lamps or light(s) in the text or while the lamp is the focus. Plain
+  words one edit from a name ("light", "right", "while", "child") are never turned into one, and
   nothing is loosened for any other command.
 - **History.** Every local action, follow-ups and the questions above included, goes into the
   history the next Hermes runs receive (`record_local`). The lamp's handlers return a plain

@@ -15,8 +15,10 @@ is stripped only at the start ("Friday, pause the music", "hey friday ..."): at 
 an everyday word ("pause the music on Friday"), so it stays and the sentence goes to Hermes.
 
 Spoken-word aliases: `aliases.json` is the one table of what the recogniser writes wrong ("lamb"
-for "lamp", "party more", a lost first sound of "pause the music"); `match` applies it, and
-nothing else rewrites a transcript for matching. Hermes always gets the transcript as heard.
+for "lamp", "party more", a lost first sound of "pause the music"); `match` applies it (and
+`context_match` for a lamp follow-up), and nothing else rewrites a transcript for matching:
+the only other repair is the one-edit slip in a look name, a rule and not a word list. Hermes
+always gets the transcript as heard.
 `aliases.learned.json` is the machine-written twin (tools/iris-learn): whole misheard
 utterances that meant a known command. It lives in the data directory (IRIS_DATA_DIR, default
 ~/.local/share/iris), not beside this file; one left beside it by an earlier install is read
@@ -46,8 +48,9 @@ Follow-ups that depend on what was just done ("chill", "brighter", "next", "add 
 minutes", "again", and a "stop" that means the party or the music) are not in INTENTS: they
 live in CONTEXT_ROWS and run only through `context_match(text, origin, subject, ...)`, which
 the relay calls while its focus (the subject of the last action: lamp, music or timer) has
-not expired. A mishearing of a lamp phrase ("lamb", "party more", "chilly", a one-letter slip in
-a look name) is repaired only for lamp rows, see `repair_lamp`. Neither is mirrored in the
+not expired. A mishearing of a lamp phrase ("lamb", "party more", "chilly") is a row of
+aliases.json like any other; a one-letter slip in a look name is repaired only for lamp rows,
+see `fuzzy_lamp`. Neither is mirrored in the
 listener (it never needs the focus), so the cross-check against the relay's phrase lists
 does not see them.
 
@@ -580,14 +583,10 @@ def first_match(core, patterns):
 
 
 # ---- lamp mishearings and the focus follow-ups ---------------------------------------------
-# What the speech model writes for the words of a lamp command. Applied only to lamp phrases:
-# `match_repaired_lamp` retries the lamp rows alone on the repaired text, and the context rows
-# below read the repaired text too. Everything else is matched as it was said.
-MISHEARD = (
-    (re.compile(r"\b(?:lamb|lump|lamps)\b"), "lamp"),
-    (re.compile(r"\b(?:chilled|chilly|shill)\b"), "chill"),
-    (re.compile(rf"\b({PMODE_ANY}) more\b"), r"\1 mode"),
-)
+# Words the speech model writes for the words of a lamp command ("lamb", "chilly", "party
+# more") are rows of aliases.json, the one table; `alias` applies it, in `match` and to a lamp
+# focus follow-up. What stays in code is the one-edit repair of a look or party mode name
+# (`fuzzy_name`), which is a rule and not a list of words.
 FUZZY_NAMES = tuple(
     n for n in (*LOOKS, *PARTY_MODES, "brighter", "dimmer") if len(n) >= 5
 )
@@ -624,7 +623,9 @@ NOT_A_LOOK = frozenset(
         "greet",
     }
 )
-LAMP_WORDS = re.compile(r"\b(?:lamp|lights?)\b")
+# The words that make a sentence a lamp one (the gate of the one-edit repair and of
+# lamp_extra): the same words as LAMP, plural included ("set the lamps to rainbow").
+LAMP_WORDS = re.compile(r"\b(?:lamps?|lights?)\b")
 # Relay-only phrasings the lamp rows do not have: "change the lamp to party mode", "make the
 # lamp disco", "lamp to music" (the listener's grammar has no row for them, so only the relay,
 # with a lamp word in the text, reads them). Each is (intent name, patterns); they need no
@@ -673,15 +674,11 @@ def fuzzy_name(word):
     return near[0] if len(near) == 1 else word
 
 
-def repair_lamp(core, fuzzy=False):
-    """`core` (normalised) with the lamp mishearings corrected; with `fuzzy` a word one
-    edit from a look or party mode name is corrected too. The caller decides when that is
-    safe: a lamp word in the text, or an active lamp focus."""
-    for pattern, fix in MISHEARD:
-        core = pattern.sub(fix, core)
-    if fuzzy:
-        core = " ".join(fuzzy_name(w) for w in core.split())
-    return core
+def fuzzy_lamp(core):
+    """`core` (normalised) with every word one edit from a look or party mode name
+    corrected (fuzzy_name). The caller decides when that is safe: a lamp word in the text,
+    or an active lamp focus."""
+    return " ".join(fuzzy_name(w) for w in core.split())
 
 
 def lamp_intent(core, patterns_by_row):
@@ -708,13 +705,13 @@ def lamp_extra(core):
 
 
 def match_repaired_lamp(core):
-    """The lamp Intent for `core` once its mishearings are repaired, or None. Only the lamp
-    rows are tried on a text that was repaired, and the one-edit repair of a look name only
-    when the text holds the word lamp or light(s). The relay-only phrasings (lamp_extra)
-    are tried on the repaired text, or on the text as it was when nothing needed repair."""
-    fixed = repair_lamp(core)
-    if LAMP_WORDS.search(fixed):
-        fixed = repair_lamp(fixed, fuzzy=True)
+    """The lamp Intent for `core` once a look name is repaired, or None. `core` has had the
+    aliases applied already (match does that), so only the one-edit repair of a look or
+    party mode name is left, and only when the text holds the word lamp or light(s). Only
+    the lamp rows are tried on a text that was repaired. The relay-only phrasings
+    (lamp_extra) are tried on the repaired text, or on the text as it was when nothing
+    needed repair."""
+    fixed = fuzzy_lamp(core) if LAMP_WORDS.search(core) else core
     found = lamp_intent(fixed, LAMP_ROWS) if fixed != core else None
     return found or lamp_extra(fixed)
 
@@ -924,14 +921,14 @@ def context_match(text, origin, subject, lamp_party=False, last_step=None):
     or music mode, `last_step` the name of the relay's last directional intent ("again",
     "more" and "a bit more" repeat it when it is of the same subject). Only wake and follow
     sessions: one without a wake phrase may be the TV. While the lamp is the focus a lamp
-    phrase is read with its mishearings repaired and its look names matched one edit away."""
+    phrase is read with the aliases applied and its look names matched one edit away."""
     core = (
         normalize(text)
         if origin in CONTEXT_ORIGINS and subject in FOCUS_PROMPTS
         else ""
     )
     if subject == LAMP_SUBJECT:
-        core = repair_lamp(core, fuzzy=True)
+        core = fuzzy_lamp(alias(core))
     if not core:
         return None
     if STOP.fullmatch(core):
@@ -1086,11 +1083,24 @@ def load_aliases(path):
 ALIASES = load_aliases(ALIASES_PATH)
 
 
+# A replacement may itself hold an aliased phrase ("chilly more" is "chill more", which is
+# "chill mode"): the table is applied again to what it produced, this many times in all.
+ALIAS_PASSES = 2
+
+
 def alias(core, aliases=None):
     """`core` (a normalised utterance) with every aliased word or phrase replaced, whole words
-    only; the same text when none is in it."""
+    only; the same text when none is in it. The table is applied up to ALIAS_PASSES times, so
+    two mishearings in one phrase ("chilly more") are both repaired."""
     a = aliases or ALIASES
-    return a.replace.sub(lambda m: a.table[m.group(0)], core) if a.replace else core
+    if not a.replace:
+        return core
+    for _ in range(ALIAS_PASSES):
+        fixed = a.replace.sub(lambda m: a.table[m.group(0)], core)
+        if fixed == core:
+            break
+        core = fixed
+    return core
 
 
 def first_intent(core, origin):
