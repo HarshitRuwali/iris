@@ -196,7 +196,7 @@ PARTY_MODES = ("party", "disco", "chill", "rainbow", "breathe")
 LOOK = "(?P<look>" + "|".join(LOOKS) + ")"
 PMODE_ANY = "(?:" + "|".join(PARTY_MODES) + ")"
 PMODE = "(?P<mode>" + "|".join(PARTY_MODES) + ")"
-LAMP = r"(?:lamp|lights?)"
+LAMP = r"(?:lamps?|lights?)"
 LAMP_WORD = r"(?:the |my )?" + LAMP
 LITTLE = r"(?:a bit |a little |a little bit )?"
 
@@ -390,6 +390,12 @@ INTENTS = [
             rf"(?:turn|switch|put) {LAMP_WORD} off",
         ),
         "lamp_off",
+    ),
+    (
+        # "turn the lamp" with its last word lost: the lamp knows its own state
+        "lamp_toggle",
+        rows(rf"(?:turn|switch|toggle) {LAMP_WORD}"),
+        "lamp_toggle",
     ),
     (
         "lamp_brighter",
@@ -611,12 +617,25 @@ NOT_A_LOOK = frozenset(
     }
 )
 LAMP_WORDS = re.compile(r"\b(?:lamp|lights?)\b")
-# Relay-only phrasings the lamp rows do not have: "change the lamp to party mode" (the
-# listener's grammar has no row for it, so only the relay, with a lamp word in the text,
-# reads it).
-LAMP_EXTRA = rows(
-    rf"(?:make|turn|set|change|switch|put) {LAMP_WORD} (?:to |in |into |on )?(?:the )?{PMODE}"
-    r"(?: mode)?",
+# Relay-only phrasings the lamp rows do not have: "change the lamp to party mode", "make the
+# lamp disco", "lamp to music" (the listener's grammar has no row for them, so only the relay,
+# with a lamp word in the text, reads them). Each is (intent name, patterns); they need no
+# mishearing to be repaired first (lamp_extra).
+LAMP_EXTRA = (
+    (
+        "lamp_party",
+        rows(
+            rf"(?:make|turn|set|change|switch|put) {LAMP_WORD} (?:to |in |into |on )?(?:the )?{PMODE}"
+            r"(?: mode)?",
+        ),
+    ),
+    (
+        "lamp_music",
+        rows(
+            rf"{LAMP_WORD} to music(?: mode)?",
+            rf"(?:make|turn|set|change|switch) {LAMP_WORD} (?:to )?music(?: mode)?",
+        ),
+    ),
 )
 
 
@@ -668,22 +687,28 @@ def lamp_intent(core, patterns_by_row):
 LAMP_ROWS = [row for row in INTENTS if row[0].startswith("lamp_")]
 
 
+def lamp_extra(core):
+    """The Intent of a relay-only lamp phrasing (LAMP_EXTRA) that is all of `core`, or None.
+    The text must hold the word lamp or light(s)."""
+    if not LAMP_WORDS.search(core):
+        return None
+    for name, patterns in LAMP_EXTRA:
+        m = first_match(core, patterns)
+        if m:
+            return Intent(name, name, m.groupdict(), core)
+    return None
+
+
 def match_repaired_lamp(core):
     """The lamp Intent for `core` once its mishearings are repaired, or None. Only the lamp
-    rows are tried, and the one-edit repair of a look name only when the text holds the word
-    lamp or light(s)."""
+    rows are tried on a text that was repaired, and the one-edit repair of a look name only
+    when the text holds the word lamp or light(s). The relay-only phrasings (lamp_extra)
+    are tried on the repaired text, or on the text as it was when nothing needed repair."""
     fixed = repair_lamp(core)
     if LAMP_WORDS.search(fixed):
         fixed = repair_lamp(fixed, fuzzy=True)
-    if fixed == core:
-        return None
-    found = lamp_intent(fixed, LAMP_ROWS)
-    if found:
-        return found
-    extra = first_match(fixed, LAMP_EXTRA) if LAMP_WORDS.search(fixed) else None
-    if extra:
-        return Intent("lamp_party", "lamp_party", extra.groupdict(), fixed)
-    return None
+    found = lamp_intent(fixed, LAMP_ROWS) if fixed != core else None
+    return found or lamp_extra(fixed)
 
 
 LAMP_SUBJECT, MUSIC_SUBJECT, TIMER_SUBJECT = "lamp", "music", "timer"

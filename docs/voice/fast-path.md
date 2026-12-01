@@ -129,12 +129,16 @@ not, because it is an everyday word):
   minutes."); when it is due she says "Your 10 minute timer is done." or "Reminder: check
   the oven." right away, ahead of held-back replies, and posts it. Timers live in the
   relay's memory: a relay restart drops them;
-- the lamp ([Lamp](lamp.md#lamp)): "lamp on", "lights off", "turn off the lights", "lamp warm", "make
-  the light red", "lamp default", "lamp brighter", "dim the lights", "lamp 40 percent",
-  "party mode", "start the party", "disco mode", "stop the party", "music mode on the lamp".
-  Each needs the word lamp, light or lights, or a party name (party, disco, chill, rainbow,
-  breathe), in a sentence of its own, so nothing here touches the music commands: "party"
-  never starts a playlist, "stop" alone still stops speech and "stop the music" still pauses.
+- the lamp ([Lamp](lamp.md#lamp)): "lamp on", "lights off", "turn off the lights", "turn the
+  lamp" (`lamp_toggle`: the command with its last word lost; the lamp knows its own state),
+  "lamp warm", "make the light red", "lamp default", "lamp brighter", "dim the lights", "lamp 40
+  percent", "party mode", "start the party", "disco mode", "change the lamp to chill", "lamp to
+  music", "stop the party", "music mode on the lamp". Each needs the word lamp (or lamps),
+  light or lights, or a party name (party, disco, chill, rainbow, breathe), in a sentence of
+  its own, so nothing here touches the music commands: "party" never starts a playlist,
+  "stop" alone still stops speech and "stop the music" still pauses. The phrasings with a verb
+  and a mode ("change the lamp to chill", "make the lamp disco") and "lamp to music" are the
+  relay's alone (`LAMP_EXTRA`): the listener's grammar has no row for them.
   The relay runs `iris-lamp` (`IRIS_LAMP_BIN`) and says nothing when it works, because the
   light is the confirmation; when the command fails, times out or is missing it says "The
   lamp didn't answer." once. Anything freer ("make it look like a sunset") goes to Hermes,
@@ -201,7 +205,22 @@ when its effect is audible and its reply should only be posted. Add phrases that
 and near misses that must not to `services/iris-voice-relay/tests/test_intents.py`.
 The listener keeps a port of the same table in `services/iris-listen/src/intents.rs`
 (`TABLE`; see [Early close](data-flow.md#early-close)): add the row there too. `cargo test -p iris-listen`
-reads the phrase lists of `test_intents.py` and fails when the two grammars disagree.
+reads the phrase lists of `test_intents.py` and fails when the two grammars disagree. An intent
+that is the start of longer commands ("turn the lamp" begins "turn the lamp off") is never
+closed on early in the listener (`PREFIX_INTENT` in `intents.rs`): the relay still runs it from
+the finished session.
+
+## Several commands at once
+
+"Turn on the lamp and skip the song." runs both: a wake or follow request that joins two or
+three phrases with "and", "then", "also", "plus" or a comma (`split_compound`) runs every part
+locally, in the order said, when each part is a plain command on its own
+(`Relay.compound_intents`; the log says `local: 2 commands in one request`). When one part is
+not ("turn on the lamp and tell me a joke", "play rock and roll"), the whole sentence goes the
+usual way. A sentence with a joining word is never taken as a bent skip or pause: those rules
+once turned "turn on the lamp and skip the song" into a bare skip. A heard or armed session is
+never split, and a request that the focus or the listener already turned into one intent runs
+that intent.
 
 ## Follow-ups and focus
 
@@ -240,7 +259,8 @@ Outside it nothing here applies and the sentence is handled as before.
   opens for the repeat. A text that starts like a question or a request ("what", "tell",
   "play", "set", "yes", ...) still goes to Hermes, and so does anything longer, or anything
   outside a focus.
-- **Lamp mishearings.** For a lamp phrase the matcher reads "lamb", "lump" and "lamps" as lamp,
+- **Lamp mishearings.** "Lamps" is a lamp name itself ("turn on the lamps" runs). For a lamp
+  phrase the matcher also reads "lamb", "lump" and "lamps" as lamp,
   "party more" as party mode, and "chilled", "chilly" and "shill" as chill ("Change the lamb to
   party more." runs). A word of five or more letters one edit away from a look or party mode name
   ("sunsat", "lavander", "brightter") is read as that name only when exactly one name fits, and

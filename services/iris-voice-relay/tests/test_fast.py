@@ -1680,6 +1680,33 @@ def test_follow_up_sessions_are_counted_until_her_name_or_a_local_command():
         th.join(5)
 
 
+def test_two_commands_in_one_request_both_run():
+    """ "Turn on the lamp and skip the song." runs both, in the order said; a sentence whose
+    parts are not all commands is never cut short to one of them (the bent-skip rule once
+    took this sentence as a bare skip), and "play rock and roll" stays one request."""
+    r = new_relay(FakePost(*(FakeStream(["=> hermes\n"]) for _ in range(3))))
+    ran = []
+    r.local.dispatch = lambda intent, req, started: ran.append(intent.name)
+    r.local.soloist_playing = lambda: True
+    say_to(r, "Turn on the lamp and skip the song.")
+    check(ran == ["lamp_on", "next"], f"ran {ran}")
+    ran.clear()
+    say_to(r, "turn off the lamp, then pause the music", origin="follow")
+    check(ran == ["lamp_off", "pause"], f"ran {ran}")
+    ran.clear()
+    say_to(r, "turn on the lamp and tell me a joke")
+    check(ran == [], f"a half-command sentence ran {ran}")
+    say_to(r, "skip the song and tell me a joke")  # Hermes does both, never a bare skip
+    check(ran == [], f"a joined sentence became a bent skip: {ran}")
+    ran.clear()
+    say_to(r, "play rock and roll")
+    check(len(ran) == 1 and ran[0].startswith("play"), f"ran {ran}")
+    for th in r.threads:
+        th.join(5)
+    check(m.split_compound("what time is it") == [], "a plain request was split")
+    check(len(m.split_compound("a and b and c and d")) == 0, "more than three parts")
+
+
 test_a_plain_question_is_answered_without_hermes()
 test_escalate_goes_to_hermes_and_says_nothing()
 test_a_failure_hands_over_and_trips_the_breaker()
@@ -1705,6 +1732,7 @@ test_a_hermes_route_sends_the_repair_and_no_model()
 test_a_drop_says_nothing_and_deletes_only_the_recording()
 test_a_drop_is_refused_unless_it_hits_a_long_follow_up_without_her_name()
 test_follow_up_sessions_are_counted_until_her_name_or_a_local_command()
+test_two_commands_in_one_request_both_run()
 test_a_header_is_read_whatever_the_route_flag_says()
 test_a_header_line_is_never_spoken_posted_or_remembered_wherever_it_stands()
 test_a_stalling_answer_is_never_said()

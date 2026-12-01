@@ -257,7 +257,9 @@ the final text disagrees, `EARLY unconfirmed` is logged and the session waits fo
 `DISPATCH_S` like any other; its `SESSION` line still shows the silence the capture waited
 (`EARLY_CONFIRM_S`) as `silence_s`. Speech after the close starts a new utterance. A lone
 "play", "stop" or "cancel" is never closed on early: each opens a longer command that
-means something else ("play <name>", "stop the music", "cancel the timer").
+means something else ("play <name>", "stop the music", "cancel the timer"). Nor is "turn the
+lamp" (`lamp_toggle`), which begins "turn the lamp off": the relay runs it once the utterance
+has ended.
 
 `EARLY_CONFIRM_S` is 0.4 s so that a short pause inside a request does not cut it ("set a
 timer for an hour ... and a half"). A pause that long after words that already make a whole

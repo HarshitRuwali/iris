@@ -143,6 +143,7 @@ POSITIVE = {
         "turn the lights on please",
         "Hey Iris, switch on the light",
         "Put the lamp on.",
+        "Turn on the lamps",
     ],
     "lamp_off": [
         "lamp off",
@@ -150,6 +151,15 @@ POSITIVE = {
         "Turn off the lights",
         "turn the lamp off",
         "Iris, switch off the light for me",
+        "turn off the lamps",
+    ],
+    # the lamp command with its last word lost: the lamp knows its own state (no double
+    # quotes in comments here: the listener's Rust test reads this table as text)
+    "lamp_toggle": [
+        "turn the lamp",
+        "Switch the lights.",
+        "toggle the lamp",
+        "Iris, turn the lamps",
     ],
     "lamp_brighter": [
         "lamp brighter",
@@ -304,7 +314,6 @@ NEGATIVE = [
     "What is a party",
     "Play party music from my playlist",
     "Play the party playlist",
-    "Turn the lamp",
     "Stop the lamp",
     "",
     "okay",
@@ -1602,6 +1611,8 @@ class FakeLamp:
 LAMP_COMMANDS = {
     "lamp on": ["on"],
     "turn off the lights": ["off"],
+    "turn the lamp": ["toggle"],
+    "turn on the lamps": ["on"],
     "lamp brighter": ["brightness", "up"],
     "dim the lights": ["brightness", "down"],
     "lamp 40 percent": ["brightness", "40"],
@@ -1686,6 +1697,36 @@ def test_the_lamp_answers_wake_and_follow_but_never_the_tv():
     r = new_relay(fake)
     say_to(r, "turn off the lights", origin="heard")
     check(fake.cmds == [], "the TV switched the lamp off")
+
+
+def test_the_lamp_takes_a_verb_and_a_mode_without_a_repair():
+    """The relay-only phrasings (LAMP_EXTRA) need no mishearing to be repaired first: a verb
+    and a party mode, or music mode, with the lamp's name. Only wake and follow sessions."""
+    for text, name, args in (
+        ("change the lamp to party mode", "lamp_party", {"mode": "party"}),
+        ("Change the lamp to chill.", "lamp_party", {"mode": "chill"}),
+        ("make the lamp disco", "lamp_party", {"mode": "disco"}),
+        ("set the lamps to rainbow", "lamp_party", {"mode": "rainbow"}),
+        ("switch the lights to breathe mode", "lamp_party", {"mode": "breathe"}),
+        ("lamp to music", "lamp_music", {}),
+        ("change the lamp to music", "lamp_music", {}),
+        ("turn the lamp to music mode", "lamp_music", {}),
+    ):
+        for origin in ("wake", "follow"):
+            got = intents.match(text, origin)
+            check(got is not None and got.name == name, f"{text!r} {origin}: {got}")
+            check(got.args == args, f"{text!r}: {got.args}")
+        refused_for_the_tv(text, "heard")
+        refused_for_the_tv(text, "armed")
+    for text in (
+        "change the lamp",
+        "change the lamp to party at my house",
+        "make the lamp to music and lock the door",
+        "change the radio to music",
+        "turn the lamp to the moon",
+    ):
+        got = intents.match(text, "wake")
+        check(got is None or not got.name.startswith("lamp_"), f"{text!r}: {got}")
 
 
 def test_lamp_words_do_not_collide_with_the_music_commands():
@@ -1807,6 +1848,7 @@ test_lamp_commands_run_the_cli_silently()
 test_a_lamp_that_does_not_answer_is_one_short_sentence()
 test_the_lamp_command_comes_from_the_environment()
 test_the_lamp_answers_wake_and_follow_but_never_the_tv()
+test_the_lamp_takes_a_verb_and_a_mode_without_a_repair()
 test_lamp_words_do_not_collide_with_the_music_commands()
 test_the_listener_may_send_lamp_intents_with_checked_arguments()
 test_the_lamp_vocabulary()

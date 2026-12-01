@@ -31,7 +31,8 @@
 //!
 //! The lamp commands (`lamp_on` ... `lamp_music`) are in the relay's table too. Their slots take
 //! a closed list of words ([`LOOKS`], [`NIGHT_LOOKS`], [`PARTY_MODES`], the relay's `LOOKS` and
-//! `PARTY_MODES`), so they are never free-text and may be closed on. They are not in
+//! `PARTY_MODES`), so they are never free-text and may be closed on (all but `lamp_toggle`,
+//! "turn the lamp", which is the start of "turn the lamp off"). They are not in
 //! [`HEARD_OK`]: a session without a wake phrase may be the TV, so only a `Wake` or `Follow`
 //! session runs them.
 
@@ -73,9 +74,13 @@ impl Intent {
     /// Whether a capture holding exactly this may be closed on early: a finished command that
     /// the relay's matcher would produce too and that ends in no free-text slot. Never a
     /// call command: "call mode" is the start of "call mode off", and "for ten minutes" must
-    /// not be cut.
+    /// not be cut. Nor `lamp_toggle`: "turn the lamp" is the start of "turn the lamp off".
     pub fn closable(&self) -> bool {
-        self.complete && !self.fuzzy && !self.free && !CALL_INTENTS.contains(&self.name)
+        self.complete
+            && !self.fuzzy
+            && !self.free
+            && !CALL_INTENTS.contains(&self.name)
+            && self.name != PREFIX_INTENT
     }
 
     /// The intent as the spool json writes it: `{"name":"set_volume","args":{"n":"40"}}`.
@@ -95,6 +100,11 @@ impl Intent {
 
 /// The intents of call mode.
 const CALL_INTENTS: &[&str] = &["call_start", "call_end"];
+
+/// The intent that is the start of longer commands ("turn the lamp" begins "turn the lamp off"
+/// and "turn the lamp to 40 percent"): the relay runs it from a finished session, but a pause
+/// inside the longer command must not close the capture on it.
+const PREFIX_INTENT: &str = "lamp_toggle";
 
 // ---- normalising the text ---------------------------------------------------------------
 
@@ -525,8 +535,8 @@ fn parse(pattern: &str) -> Vec<Node> {
             "(music|song|songs|track|tracks|playback|spotify|player)",
         )
         .replace("$TRACK", "(song|track)")
-        .replace("$LAMPW", "(the|my)? (lamp|light|lights)")
-        .replace("$LAMP", "(lamp|light|lights)")
+        .replace("$LAMPW", "(the|my)? (lamp|lamps|light|lights)")
+        .replace("$LAMP", "(lamp|lamps|light|lights)")
         .replace("$LITTLE", "(a bit|a little|a little bit)?")
         .replace("$PMODE", "(party|disco|chill|rainbow|breathe)")
         .replace("$DUR", "({n} {u}|{half})")
@@ -703,6 +713,10 @@ const TABLE: &[(&str, &[&str])] = &[
             "(turn|switch|put) off $LAMPW",
             "(turn|switch|put) $LAMPW off",
         ],
+    ),
+    (
+        "lamp_toggle",
+        &["(turn|switch|toggle) $LAMPW"],
     ),
     (
         "lamp_brighter",
@@ -1678,6 +1692,33 @@ mod tests {
     }
 
     #[test]
+    fn the_lamp_toggle_takes_the_plural_and_is_never_closed_on_early() {
+        for t in [
+            "turn the lamp",
+            "switch the lights",
+            "toggle the lamp",
+            "turn the lamps",
+        ] {
+            let i = match_intent(t).expect(t);
+            assert_eq!(i.name, "lamp_toggle", "{t:?}");
+            assert!(i.complete && !i.fuzzy && !i.closable(), "{t:?}");
+        }
+        // the longer commands it begins are closed on as usual, the plural included
+        for (t, want) in [
+            ("turn the lamp off", "lamp_off"),
+            ("turn on the lamps", "lamp_on"),
+            ("switch the lights off", "lamp_off"),
+        ] {
+            let i = match_intent(t).expect(t);
+            assert_eq!(i.name, want, "{t:?}");
+            assert!(i.closable(), "{t:?}");
+        }
+        let n = |t: &str, o| relay_intent(t, o).map(|i| i.name);
+        assert_eq!(n("turn the lamp", Origin::Wake), Some("lamp_toggle"));
+        assert_eq!(n("turn the lamp", Origin::Heard), None, "it may be the TV");
+    }
+
+    #[test]
     fn the_lamp_takes_only_the_words_of_its_lists() {
         for t in [
             "lamp dim",
@@ -1686,7 +1727,6 @@ mod tests {
             "lamp 150 percent",
             "turn on the light switch",
             "turn off the lights and lock the door",
-            "turn the lamp",
             "stop the lamp",
             "red light",
             "party at my house",
