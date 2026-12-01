@@ -3,10 +3,12 @@
 import io
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path[:0] = [
     str(Path(__file__).resolve().parent),
@@ -147,6 +149,43 @@ class ProtocolTest(MemoryCase):
             )["isError"]
         )
         self.assertEqual(self.store.list_facts(), [])
+
+    def test_a_database_error_is_a_tool_error_and_the_server_keeps_serving(self):
+        self.memory.log_episode("voice", "lamp on", "done")
+        locked = sqlite3.OperationalError("database is locked")
+        with mock.patch.object(self.store, "recent_episodes", side_effect=locked):
+            failed = tool(self.server, "memory_episodes", n=3)
+        self.assertTrue(failed["isError"])
+        self.assertIn("database is locked", failed["content"][0]["text"])
+        after = tool(self.server, "memory_episodes", n=3)
+        self.assertFalse(after["isError"])
+        self.assertIn("lamp on", after["content"][0]["text"])
+
+    def test_the_serve_loop_survives_a_database_error(self):
+        self.memory.log_episode("voice", "lamp on", "done")
+        locked = sqlite3.OperationalError("database is locked")
+        lines = "".join(
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": i,
+                    "method": "tools/call",
+                    "params": {"name": "memory_episodes", "arguments": {"n": 3}},
+                }
+            )
+            + "\n"
+            for i in (1, 2)
+        )
+        out = io.StringIO()
+        real = self.store.recent_episodes
+        with mock.patch.object(
+            self.store, "recent_episodes", side_effect=[locked, real(3)]
+        ):
+            self.server.serve(io.StringIO(lines), out)
+        first, second = [json.loads(x) for x in out.getvalue().splitlines()]
+        self.assertTrue(first["result"]["isError"])
+        self.assertFalse(second["result"]["isError"])
+        self.assertIn("lamp on", second["result"]["content"][0]["text"])
 
     def test_protocol_errors(self):
         self.assertEqual(call(self.server, "nope")["error"]["code"], -32601)

@@ -4,7 +4,8 @@ Tools: memory_profile, memory_recall and memory_episodes always; memory_remember
 `IRIS_MEMORY_MCP_WRITE=1` (what it saves is loaded into every later prompt through `profile()`,
 so text injected from a page or a message must not be able to reach it by default). There is
 no tool that deletes: `memory_forget` is a CLI action and a correction keeps its history. A
-tool failure is a result with `isError: true`, a protocol failure a JSON-RPC error.
+tool failure, a database error included, is a result with `isError: true`, a protocol failure a
+JSON-RPC error.
 
 Every tool takes a `scope` argument, `personal` (the default) or `work`.
 Work content may be spoken and posted only to the work room, so a call that does not name the
@@ -16,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 from typing import IO
 
 from .guard import SensitiveText
@@ -196,6 +198,8 @@ class McpServer:
             text, failed = str(err), True
         except (TypeError, ValueError) as err:
             text, failed = f"bad arguments: {err}", True
+        except sqlite3.Error as err:
+            text, failed = f"database error: {err}", True
         return _result(
             ident, {"content": [{"type": "text", "text": text}], "isError": failed}
         )

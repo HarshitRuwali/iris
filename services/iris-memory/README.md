@@ -271,8 +271,9 @@ from a web page or a chat message must not be able to write by default:
   correction over MCP is `memory_remember` with the same name, which keeps the old fact as
   history. A call to `memory_forget` is an unknown tool.
 
-A tool failure (a refused secret, a bad type, a bad scope) is a result with `isError: true`; a
-protocol failure is a JSON-RPC error.
+A tool failure (a refused secret, a bad type, a bad scope, a database error such as `database
+is locked`) is a result with `isError: true` and the server keeps serving; a protocol failure
+is a JSON-RPC error.
 
 For Hermes, add a stdio entry to `mcp_servers` in `~/.hermes/config.yaml` (this repo never
 writes that file; the gateway reconciles `mcp_servers` within a minute of a change):
