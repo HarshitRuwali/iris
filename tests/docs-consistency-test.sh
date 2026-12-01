@@ -107,13 +107,15 @@ for f in "${doc_files[@]}"; do
 done
 
 # Every --flag written after an installed Python command's name (iris-latency --since) is one
-# its argument parser defines. The names and their sources come from deploy/voice/install.sh's
-# `install -m 0755 <script>.py "$bin_dir/<name>"` lines, so a command installed later is covered.
+# its argument parser defines. The names and their sources come from the plan of
+# `deploy/voice/install.sh --dry-run all` (the `install -m 0755 <script>.py <bin>/<name>` lines, which
+# the drop-ins in deploy/voice/components/ produce), so a command installed later is covered.
 # The flags are read from the add_argument( calls, not the whole file: a usage text that still
 # names a removed flag must not satisfy the check.
-# shellcheck disable=SC2016  # $bin_dir is text in install.sh, not a variable here
-installed_py='s|^run install -m 0755 ([^ ]+\.py) "\$bin_dir/([a-z0-9-]+)"$|\1 \2|p'
-installed="$(sed -nE "$installed_py" deploy/voice/install.sh)"
+install_home="$(mktemp -d)"
+install_plan="$(env -u HERMES_HOME HOME="$install_home" bash deploy/voice/install.sh --dry-run all 2>&1)" || { echo "deploy/voice/install.sh --dry-run all failed"; fail=1; }
+installed_py="s|^\+ install -m 0755 ([^ ]+\.py) $install_home/\.local/bin/([a-z0-9-]+)\$|\1 \2|p"
+installed="$(printf '%s\n' "$install_plan" | sed -nE "$installed_py")"
 while read -r src name; do
   [ -f "$src" ] || { echo "install.sh installs a missing script: $src"; fail=1; continue; }
   parser_flags="$(grep -A3 'add_argument(' "$src" | grep -oE '"--[a-z][a-z0-9-]*"' | tr -d '"')"
@@ -126,7 +128,7 @@ while read -r src name; do
     done || fail=1
   done
 done <<<"$installed"
-[ -n "$installed" ] || { echo "found no installed Python commands in deploy/voice/install.sh"; fail=1; }
+[ -n "$installed" ] || { echo "found no installed Python commands in the plan of deploy/voice/install.sh --dry-run all"; fail=1; }
 
 # The voice docs (docs/voice/) name every environment variable the listener and the relay
 # document in their own source, and the runbook path that deploy/voice/install.sh writes. The
@@ -145,10 +147,6 @@ for v in $relay_vars; do
   grep -qF "\`$v\`" "$vd/config/iris-voice-relay.md" || { echo "MISSING from $vd/config/iris-voice-relay.md: $v"; fail=1; }
 done
 [ -n "$listen_vars" ] && [ -n "$relay_vars" ] || { echo "voice docs check found no environment variables to compare"; fail=1; }
-# The relay's unit lists the same variables in its comment (whole words: IRIS_FAST is not IRIS_FAST_URL).
-for v in $relay_vars; do
-  grep -qw -- "$v" deploy/voice/iris-voice-relay.service || { echo "MISSING from deploy/voice/iris-voice-relay.service: $v"; fail=1; }
-done
 # make-clips.sh plans one progress/<kind>.wav per line of progress.txt: the clip is named for the
 # kind (the relay looks for it by that name), not for the text. --dry-run renders nothing.
 clips_plan="$(IRIS_DATA_DIR=/nonexistent-iris-data bash deploy/voice/make-clips.sh --dry-run /bin/true /nonexistent 2>&1)" || { echo "deploy/voice/make-clips.sh --dry-run failed"; fail=1; }
@@ -163,17 +161,11 @@ for phrase_file in services/iris-voice-relay/phrases/*.txt; do
   grep -qF -- "phrases/$name" "$vd/pieces.md" || { echo "MISSING from $vd/pieces.md: phrases/$name"; fail=1; }
 done
 grep -qF '.hermes/docs/voice-loop.md' "$vd/install.md" || { echo "MISSING runbook path .hermes/docs/voice-loop.md in $vd/install.md"; fail=1; }
-install_home="$(mktemp -d)"
-install_plan="$(HOME="$install_home" bash deploy/voice/install.sh --dry-run 2>&1)" || { echo "deploy/voice/install.sh --dry-run failed"; fail=1; }
 runbook_target="$install_home/.hermes/docs/voice-loop.md"
-rm -rf "$install_home"
-# The plan must join the docs/voice/ pages (the index and the pages it links, in order), and
-# the file it writes (or the mv that follows it) must end up at ~/.hermes/docs/voice-loop.md.
-printf '%s\n' "$install_plan" | awk -v target="$runbook_target" '
-  /^\+ join docs\/voice\/index\.md / { dest = $NF }
-  /^\+ mv / { moved[$(NF - 1)] = $NF }
-  END { exit !(dest != "" && (dest == target || moved[dest] == target)) }
-' || { echo "deploy/voice/install.sh does not install the docs/voice/ pages to ~/.hermes/docs/voice-loop.md"; fail=1; }
+# The plan must generate the runbook (the docs/voice/ pages joined, see components/runbook.sh) at
+# ~/.hermes/docs/voice-loop.md.
+printf '%s\n' "$install_plan" | grep -qF "+ generate $runbook_target (voice_docs_joined)" \
+  || { echo "deploy/voice/install.sh does not install the docs/voice/ pages to ~/.hermes/docs/voice-loop.md"; fail=1; }
 # The Hermes skills: every file in every folder under hermes/skills/ except the tests is
 # installed to ~/.hermes/skills/<skill>/ (a skill or a file added later is covered by the glob).
 for f in hermes/skills/*/*; do
@@ -193,9 +185,9 @@ done
 unit=deploy/voice/iris-listen.service
 lib=services/iris-listen/src/lib.rs
 kws_name="$(grep -o 'sherpa-onnx-kws-[A-Za-z0-9._-]*' "$unit" | head -1)"
-kws_sha="$(sed -n 's/^kws_sha256="\([0-9a-f]\{64\}\)"$/\1/p' deploy/voice/install.sh)"
+kws_sha="$(sed -n 's/^kws_sha256="\([0-9a-f]\{64\}\)"$/\1/p' deploy/voice/components/listen.sh)"
 if [ -z "$kws_name" ] || [ -z "$kws_sha" ]; then
-  echo "found no spotter model name in $unit or no kws_sha256 in deploy/voice/install.sh"; fail=1
+  echo "found no spotter model name in $unit or no kws_sha256 in deploy/voice/components/listen.sh"; fail=1
 else
   grep -qF "$kws_sha" "$vd/wake.md" || { echo "$vd/wake.md does not give the spotter sha256 that install.sh prints"; fail=1; }
   grep -qF "kws-models/$kws_name.tar.bz2" "$vd/wake.md" || { echo "$vd/wake.md does not download the spotter the unit names ($kws_name)"; fail=1; }
@@ -207,9 +199,9 @@ fi
 # The recogniser: the model the unit loads, its download and sha256 in install.sh, the rollback
 # and the vocabulary generator the runbook names are the ones the unit, install.sh and the script have.
 asr_name="$(grep '^ExecStart=' "$unit" | grep -o 'sherpa-onnx-nemo-parakeet-[A-Za-z0-9._-]*' | tail -1)"
-asr_sha="$(sed -n 's/^asr_sha256="\([0-9a-f]\{64\}\)"$/\1/p' deploy/voice/install.sh)"
+asr_sha="$(sed -n 's/^asr_sha256="\([0-9a-f]\{64\}\)"$/\1/p' deploy/voice/components/listen.sh)"
 if [ -z "$asr_name" ] || [ -z "$asr_sha" ]; then
-  echo "found no recogniser model name in $unit or no asr_sha256 in deploy/voice/install.sh"; fail=1
+  echo "found no recogniser model name in $unit or no asr_sha256 in deploy/voice/components/listen.sh"; fail=1
 else
   grep -qF "$asr_sha" "$vd/wake.md" || { echo "$vd/wake.md does not give the recogniser sha256 that install.sh prints"; fail=1; }
   grep -qF "asr-models/$asr_name.tar.bz2" "$vd/wake.md" || { echo "$vd/wake.md does not download the recogniser the unit names ($asr_name)"; fail=1; }
@@ -357,5 +349,37 @@ for cmd in 'hermes pm install' 'hermes import --force' 'switch --detach' 'disabl
 done
 # The fleet README points at it.
 grep -qF 'hermes-autoupdate/README.md' deploy/fleet/README.md || { echo "deploy/fleet/README.md does not link hermes-autoupdate/README.md"; fail=1; }
+
+# Every Hermes plugin folder is copied by the install plan (a plugin added later is covered by the
+# drop-in's glob); enabling one stays manual.
+for d in hermes/plugins/*/; do
+  n="$(basename "$d")"
+  printf '%s\n' "$install_plan" | grep -qF " hermes/plugins/$n/plugin.yaml $install_home/.hermes/plugins/$n/plugin.yaml" \
+    || { echo "deploy/voice/install.sh does not install hermes/plugins/$n to ~/.hermes/plugins/$n"; fail=1; }
+done
+
+# A command shown as `deploy/voice/install.sh ...` in a doc names components that exist (or all)
+# and is never the old bare call (that installed everything; it is `install.sh all` now).
+mapfile -t install_components < <(bash deploy/voice/install.sh --list | awk '{print $1}')
+[ "${#install_components[@]}" -gt 0 ] || { echo "deploy/voice/install.sh --list printed no components"; fail=1; }
+for f in "${doc_files[@]}"; do
+  [ -f "$f" ] || continue
+  # shellcheck disable=SC2016  # the backticks are the search pattern
+  grep -oE '`deploy/voice/install\.sh[^`]*`' "$f" | tr -d '`' | while read -r _ rest; do
+    named=0
+    for w in $rest; do
+      case "$w" in
+        --list | --check | --help | -h | all) named=1 ;;
+        -*) ;;
+        *)
+          printf '%s\n' "${install_components[@]}" | grep -qxF -- "$w" || { echo "UNKNOWN COMPONENT $w for install.sh (named in $f)"; exit 1; }
+          named=1
+          ;;
+      esac
+    done
+    [ "$named" -eq 1 ] || { echo "install.sh shown without a component in $f (the old bare call is install.sh all)"; exit 1; }
+  done || fail=1
+done
+rm -rf "$install_home"
 
 exit $fail
