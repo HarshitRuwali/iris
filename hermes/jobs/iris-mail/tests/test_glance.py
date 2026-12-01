@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import unittest
 
 from iris_mail.glance import (
@@ -101,12 +102,12 @@ MEDIA_TAGS = (
 
 class MediaTagTests(unittest.TestCase):
     def test_tags_are_removed_wherever_they_sit_in_a_line(self) -> None:
-        for tag in MEDIA_TAGS:
-            for template in ("{}", "see {} now", "before{}after", "a {}"):
-                with self.subTest(tag=tag, template=template):
-                    out = strip_media_tags(template.format(tag))
-                    self.assertNotIn("media:", out.lower())
-                    self.assertNotRegex(out, r"(?i)media\s*:")
+        templates = ("{}", "see {} now", "before{}after", "a {}")
+        for tag, template in itertools.product(MEDIA_TAGS, templates):
+            with self.subTest(tag=tag, template=template):
+                out = strip_media_tags(template.format(tag))
+                self.assertNotIn("media:", out.lower())
+                self.assertNotRegex(out, r"(?i)media\s*:")
 
     def test_text_around_a_tag_stays(self) -> None:
         out = strip_media_tags("Invoice attached MEDIA:/home/u/inv.pdf, pay by Friday")
