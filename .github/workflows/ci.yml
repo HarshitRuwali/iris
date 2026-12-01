@@ -85,6 +85,11 @@ jobs:
           for t in services/iris-voice-relay/tests/test_*.py; do
             python3 -I "$t" || exit 1
           done
+      - name: Iris memory tests
+        run: |
+          for t in services/iris-memory/tests/test_*.py; do
+            python3 -I "$t" || exit 1
+          done
       - name: Lamp tests (a fake link and a fake gatttool, no Bluetooth)
         run: python3 -I services/iris-lamp/tests/test_lamp.py
       - name: Voice evaluation scorer test

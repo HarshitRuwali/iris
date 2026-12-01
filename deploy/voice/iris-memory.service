@@ -1,0 +1,17 @@
+[Unit]
+Description=Iris memory writer (one model pass over the recent exchanges; saves the durable facts)
+
+[Service]
+# Installed by deploy/voice/install.sh from services/iris-memory; see "Iris memory" in
+# docs/voice-loop.md. Started by iris-memory.timer every 30 minutes, never enabled by the
+# installer. It shares the box with the voice loop, so it runs at low priority. Overridable
+# with Environment= lines (systemctl --user edit iris-memory): IRIS_MEMORY_DB,
+# IRIS_MEMORY_SEMANTIC_URL (empty turns semantic search off), IRIS_MEMORY_MODEL_URL,
+# IRIS_MEMORY_MODEL, IRIS_MEMORY_MODEL_TIMEOUT, IRIS_MEMORY_ANTHROPIC_KEY_FILE and
+# IRIS_MEMORY_ANTHROPIC_MODEL (a key file with mode 0600 makes the writer call Anthropic).
+Type=oneshot
+Nice=15
+CPUWeight=20
+IOSchedulingClass=idle
+EnvironmentFile=-%h/.config/iris/env
+ExecStart=/usr/bin/python3 -u %h/.local/bin/iris-memory distill

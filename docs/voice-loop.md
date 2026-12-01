@@ -521,6 +521,7 @@ vocabulary and the "Iris" hotword stay valid; check `tokens.txt` matches before 
 | latency report | `services/iris-voice-relay/iris_latency.py` | `iris-latency`: reads the relay's `latency:` journal lines and prints the count and P50 and P95 per path (see [Reading the latency lines](#reading-the-latency-lines)). Installed as `~/.local/bin/iris-latency`; stdlib only. |
 | place | `deploy/voice/iris.env.example` | Template of `~/.config/iris/env`, which the relay and the brief read: the place for the weather. |
 | track search | `services/iris-voice-relay/iris_spotify_search.py` | Finds one Spotify track by name (or, with `--artist`, one artist) through Hermes's own `spotify` plugin, for the local "play <name>" and "play songs by <name>" (see [The local fast path](#the-local-fast-path)). The relay runs it with Hermes's Python (`HERMES_PYTHON`), so the plugin's login and token refresh are reused, never copied. Installed beside the relay as `~/.local/bin/iris_spotify_search.py`. |
+| `iris-memory` | `services/iris-memory`, `deploy/voice/iris-memory.service`, `deploy/voice/iris-memory.timer`, `deploy/voice/iris-memory-summarise.service`, `deploy/voice/iris-memory-summarise.timer` | Iris's own memory (Python, stdlib only): a SQLite store of typed facts and episodes that belongs to her, not to any agent, a library, the `iris-memory` command, a writer that saves durable facts from recent exchanges and an MCP server. Installed as `~/.local/bin/iris-memory` and `~/.local/bin/iris_memory/`; the timers are installed, never enabled (see [Iris memory](#iris-memory)). |
 | `iris-tts` | `services/iris-tts` | Rust speech server: Kokoro through sherpa-onnx. `iris-tts --serve` keeps the model loaded and answers one JSON line per request on a private Unix socket, so a reply does not pay a model load. Without `--serve` it is the one-shot command line the old `iris-spike-tts` spike had, used by `make-clips.sh`, `smoke-test.sh` and as the relay's fallback. See [iris-tts](#iris-tts). |
 | `iris-tts.service` | `deploy/voice/iris-tts.service` | systemd user unit that runs `iris-tts --serve` on `%t/iris-tts.sock` (in the runtime directory) with the Kokoro model from `IRIS_TTS_MODEL`, speaker 21 and six threads (a sentence of a dozen words synthesises in about half a second on the box; two threads took twice that). It starts before the relay. `install.sh` installs it but does not enable it (see [Install](#install)). |
 | units | `deploy/voice/iris-listen.service`, `deploy/voice/iris-voice-relay.service` | The listener's and the relay's systemd user units as installed on the box. |
@@ -1379,6 +1380,37 @@ The default score is not measured: similarities of the bge embeddings are said t
 between 0.6 and 1, so a lower threshold would pass hits that have little to do with the request. Look
 at real hits (what the service returns for the requests he actually makes, and which of them he
 would call relevant) and set `IRIS_MEMORY_MIN_SCORE` from that before setting `IRIS_MEMORY_URL`.
+
+### Iris memory
+
+The open-memory pre-fetch above reads a store that belongs to Hermes. Iris has a store of her
+own, `services/iris-memory`, that belongs to no agent: the router, Hermes and a later Claude
+backend all read and write the same facts through one library, one command (`iris-memory`) and
+one MCP server (`iris-memory mcp`). Nothing in the relay calls it yet. What it holds, how it
+searches, what it refuses to store, the writer and the Hermes `mcp_servers` entry are described
+in [services/iris-memory/README.md](../services/iris-memory/README.md); this section covers
+what runs on the box.
+
+- **Store.** `~/.local/share/iris/memory/memory.db` (the directory 0700, the file 0600, WAL),
+  created on first use. It holds typed facts (`user`, `preference`, `project`, `device`,
+  `reference`), episodes (every exchange and local action) and daily summaries, each in a
+  scope: `personal` (the default) or `work`. Work content (the `optimuslabs` T3 environment
+  and its projects, the Google `work` account) may be spoken and posted only to the work room,
+  so every reader and the writer timer use the personal scope unless asked for `work`; the
+  rules are in the [Scopes](../services/iris-memory/README.md#scopes) section of the README.
+- **Install.** `deploy/voice/install.sh` installs the command, the package and four units:
+  `iris-memory.service` with `iris-memory.timer` (the writer, `iris-memory distill`, every 30
+  minutes) and `iris-memory-summarise.service` with `iris-memory-summarise.timer` (yesterday's
+  summary at 03:30, a personal and a work summary kept apart; the writer timer reads personal
+  exchanges only). All four run at low priority (`Nice=15`, `CPUWeight=20`, idle I/O), the
+  timers are not persistent, and the installer never enables them.
+- **First use.** `iris-memory seed` and `iris-memory import-hermes` print a plan and write
+  nothing; add `--apply` after reading it. Then `systemctl --user enable --now
+  iris-memory.timer iris-memory-summarise.timer` when the model queue (or an Anthropic key
+  file) is set up.
+- **Model.** The writer and the summary use the model-queue proxy by default and Anthropic when
+  `~/.config/iris/anthropic.key` exists with mode 0600. A proxy that is down fails the unit
+  with one clear line in the journal; the next run tries again from where the last one stopped.
 
 ## Morning brief
 
