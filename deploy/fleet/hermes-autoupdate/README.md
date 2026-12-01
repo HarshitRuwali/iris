@@ -56,19 +56,28 @@ the installer there, then remove the copy.
 5. Waits for the gateway to settle after its restart, then runs the checks
    below. Every check runs even when an earlier one failed, so one report
    names all of them.
-6. Reports to the home room (the host's own bot) with `iris-matrix-send -t matrix` when
-   the client is installed and the gateway's `matrix-outbox` socket exists, else with
-   `hermes send -t matrix` (a host without the plugin, with the risk it always had there).
-   When the client finds nothing answering on the socket (exit 3: the gateway is down or
-   the plugin did not start), the report is sent with `hermes send` instead. See "Matrix
-   sends" in `docs/voice/matrix-sends.md`.
+6. Reports to the home room (the host's own bot) with `iris-matrix-send -q -t matrix
+   --text-only -`, the report on stdin. First it runs `iris-matrix-send --ping`, which
+   succeeds only when the gateway could send right now (the `matrix-outbox` plugin
+   serving, the Matrix adapter connected). The gateway restarts after an update, so the
+   ping is retried every 5 s for about 60 s. The report is **never** sent with
+   `hermes send`: a one-shot Hermes process corrupts the gateway's Matrix encryption
+   device, and the moment an update may have broken the plugin is the worst time for it.
+   See "Matrix sends" in `docs/voice/matrix-sends.md`.
+   When the ping never succeeds, or the send itself fails, the report is printed to the
+   journal and the run log, with the reason, and saved in
+   `~/.local/state/hermes-autoupdate/unsent-report.txt` (mode 0600, overwritten by each
+   unsent report). The run exits 4, so the systemd unit shows as failed. The next run that
+   can send posts one line saying an earlier report could not be sent and deletes the
+   file; a run that finds nothing to update does this before it exits.
    Success is one short line: host, old version, new version, "all checks
    pass". Failure lists the failed checks, the update outcome, the old SHA, the
    log path and the manual rollback.
 
 Exit status: 0 up to date, or updated and every check passed; 1 a step or
-check failed (or the report could not be sent); 2 usage error; 3 update
-skipped by a precondition.
+check failed; 2 usage error; 3 update skipped by a precondition; 4 the report
+could not be sent (it takes precedence over 1 and 3; the report is in the journal
+and in `unsent-report.txt`).
 
 ## Checks
 
@@ -137,6 +146,9 @@ checks can be broken on purpose.
 | `HERMES_AUTOUPDATE_GATEWAY_WAIT` | `180` | seconds to wait for the gateway to come back after the update |
 | `HERMES_AUTOUPDATE_RETRY_SLEEP` | `20` | seconds between update-check attempts |
 | `HERMES_AUTOUPDATE_UPDATE_TIMEOUT` | `3600` | seconds before `hermes update` is stopped |
+| `HERMES_AUTOUPDATE_PING_WAIT` | `60` | seconds to keep retrying `iris-matrix-send --ping` before the report is treated as unsent |
+| `HERMES_AUTOUPDATE_PING_INTERVAL` | `5` | seconds between pings (at least 1) |
+| `HERMES_AUTOUPDATE_STATE_DIR` | `~/.local/state/hermes-autoupdate` | where `unsent-report.txt` is kept |
 | `HERMES_AUTOUPDATE_CHANNEL` | empty | passed as `--channel` to `hermes update --check` and `hermes update`; empty uses the channel recorded for the install |
 | `HERMES_AUTOUPDATE_EXTRA_PLUGINS` | empty | space-separated names added to the expected `plugins.enabled` list (a name that does not exist makes `plugins-enabled` fail) |
 | `HERMES_AUTOUPDATE_DENY_TEST` | `~/.local/share/hermes-autoupdate/deny_test.py`, else next to the script | path of the deny-rule check |
@@ -209,6 +221,7 @@ install` after the checkout, and the full sequence end to end.
 
 `tests/hermes-autoupdate-test.sh` runs the script against stub commands in a
 throwaway `HOME`: no update, a good update on each role, every way the update or
-a check can fail, the disk precondition, `--dry-run`, the lock, `--send-test` and
-the flag errors. CI runs it in the `docs` job. `tests/docs-consistency-test.sh`
+a check can fail, the disk precondition, `--dry-run`, the lock, `--send-test`, the
+Matrix delivery (ping ok, ping failing and then ok, ping never ok with the unsent
+file, the later note, and that `hermes send` is never run) and the flag errors. CI runs it in the `docs` job. `tests/docs-consistency-test.sh`
 checks this README against the script, the units and the installer.

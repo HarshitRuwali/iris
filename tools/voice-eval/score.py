@@ -33,6 +33,9 @@ from array import array
 from collections import Counter
 from pathlib import Path
 
+sys.path.append(str(Path(__file__).resolve().parent.parent))  # tools/textmetrics.py
+from textmetrics import edit_distance, normalize  # shared with ft.py and cut_lines.py
+
 ADDRESSING = ("command", "question", "hinglish")
 KINDS = ADDRESSING + ("talk", "mention")
 REQUIRED = ("id", "kind", "text", "expect")
@@ -48,42 +51,7 @@ GAP, SUB, SUB_OPTIONAL = 2, 2, 3  # alignment costs; see align()
 EVENT = re.compile(r"^t=(\d+(?:\.\d+)?) (\S+)(.*)$")
 QUOTED = re.compile(r'(?:text|command)=("(?:[^"\\]|\\.)*")')
 ESCAPE = re.compile(r"\\(u\{[0-9a-fA-F]+\}|.)")
-MARKER = re.compile(r"\[[^\]]*\]")
 RUST_ESCAPES = {"n": "\n", "r": "\r", "t": "\t", "0": "\0"}
-ONES = [
-    "zero",
-    "one",
-    "two",
-    "three",
-    "four",
-    "five",
-    "six",
-    "seven",
-    "eight",
-    "nine",
-    "ten",
-    "eleven",
-    "twelve",
-    "thirteen",
-    "fourteen",
-    "fifteen",
-    "sixteen",
-    "seventeen",
-    "eighteen",
-    "nineteen",
-]
-TENS = [
-    "_",
-    "_",
-    "twenty",
-    "thirty",
-    "forty",
-    "fifty",
-    "sixty",
-    "seventy",
-    "eighty",
-    "ninety",
-]
 
 
 class InputError(Exception):
@@ -115,37 +83,6 @@ def unescape(quoted):
         return RUST_ESCAPES.get(g, g)
 
     return ESCAPE.sub(one, quoted[1:-1])
-
-
-def number_words(n):
-    """English words for 0 to 99, else the digits."""
-    if n < 20:
-        return ONES[n]
-    if n < 100:
-        tens, ones = divmod(n, 10)
-        return TENS[tens] + (" " + ONES[ones] if ones else "")
-    return str(n)
-
-
-def words(text):
-    """Normalised words: lower case, no punctuation or apostrophes, digits spelled out."""
-    t = MARKER.sub(" ", text).lower().replace("\u2019", "'").replace("'", "")
-    t = re.sub(r"[^\w\s]|_", " ", t)
-    out = []
-    for w in t.split():
-        out.extend(number_words(int(w)).split() if w.isdigit() else [w])
-    return out
-
-
-def edit_distance(a, b):
-    """Word-level Levenshtein distance."""
-    prev = list(range(len(b) + 1))
-    for i, x in enumerate(a, 1):
-        cur = [i]
-        for j, y in enumerate(b, 1):
-            cur.append(min(prev[j - 1] + (x != y), prev[j] + 1, cur[j - 1] + 1))
-        prev = cur
-    return prev[-1]
 
 
 # ---- the script -----------------------------------------------------------------------
@@ -379,8 +316,8 @@ def find_run(text, cmd):
 def reference_words(line):
     """[(word, optional)] for a script line. For an addressing line the words outside the
     command part are optional (the listener drops what comes before a leading wake phrase)."""
-    text = words(line["text"])
-    cmd = words(line["cmd"])
+    text = normalize(line["text"])
+    cmd = normalize(line["cmd"])
     start = find_run(text, cmd) if line["addressing"] and cmd else -1
     if start < 0:
         return [(w, False) for w in text]
@@ -440,7 +377,7 @@ def place_empty_wakes(units, attached, primary):
     """A bare wake has no words: it belongs to the line of the next unit that has, if that
     comes within the follow window."""
     for u, unit in enumerate(units):
-        if unit["kind"] != "wake" or words(unit["text"]):
+        if unit["kind"] != "wake" or normalize(unit["text"]):
             continue
         v = next_worded(units, u, primary)
         if v is not None:
@@ -457,7 +394,7 @@ def align_units(lines, units):
         for w, opt in reference_words(line):
             ref.append((w, k))
             optional.append(opt)
-    hyp = [(w, u) for u, unit in enumerate(units) for w in words(unit["text"])]
+    hyp = [(w, u) for u, unit in enumerate(units) for w in normalize(unit["text"])]
     ops = align([w for w, _ in ref], [w for w, _ in hyp], optional)
     hits, placed, inserted = tally(ops, ref, hyp)
     primary, attached = attach_units(hits, hyp, len(units))
@@ -466,7 +403,9 @@ def align_units(lines, units):
             placed.setdefault(primary[u], []).append((j, hyp[j][0]))
     place_empty_wakes(units, attached, primary)
     extras = [
-        u for u, unit in enumerate(units) if words(unit["text"]) and u not in primary
+        u
+        for u, unit in enumerate(units)
+        if normalize(unit["text"]) and u not in primary
     ]
     return attached, placed, extras
 
@@ -496,7 +435,9 @@ def session_for(mine, units, sessions):
     the listener never closed that session."""
     for u in mine:
         unit = units[u]
-        if unit["kind"] not in ("wake", "command", "heard") or not words(unit["text"]):
+        if unit["kind"] not in ("wake", "command", "heard") or not normalize(
+            unit["text"]
+        ):
             continue
         if unit["kind"] == "heard":
             return unit["text"], "heard", None
@@ -507,7 +448,7 @@ def session_for(mine, units, sessions):
 
 def resolve_intent(intents, text, origin):
     """What the relay does with a session: an intent name, or 'model' (it goes to Hermes)."""
-    if not words(text):
+    if not normalize(text):
         return "none"
     hit = intents.match(text, origin)
     if hit is not None and intents.allowed(hit, origin):
@@ -519,9 +460,9 @@ def line_wer(line, outcome, hyp_words):
     """(errors, reference word count): a woken line is judged against the command part or the
     whole text, whichever the listener's words fit better (a name inside a sentence makes the
     listener keep the whole sentence)."""
-    refs = [words(line["text"])]
+    refs = [normalize(line["text"])]
     if outcome == "woke" and line["addressing"]:
-        refs.append(words(line["cmd"]))
+        refs.append(normalize(line["cmd"]))
     best = min(refs, key=lambda r: edit_distance(r, hyp_words))
     return edit_distance(best, hyp_words), len(best)
 

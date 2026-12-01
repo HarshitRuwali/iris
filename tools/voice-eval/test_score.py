@@ -318,7 +318,7 @@ class ScoreTest(unittest.TestCase):
 
     def test_digits_and_number_words_agree(self):
         self.assertEqual(
-            score.words("Set a 10-minute timer, 25 seconds."),
+            score.normalize("Set a 10-minute timer, 25 seconds."),
             ["set", "a", "ten", "minute", "timer", "twenty", "five", "seconds"],
         )
         res = self.run_take(perfect())

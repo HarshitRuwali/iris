@@ -9,6 +9,7 @@ import os
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path[:0] = [
     str(Path(__file__).resolve().parent),
@@ -169,6 +170,37 @@ class CliTest(HermesFixture):
         self.assertIn("warm look", out_file.read_text())
         self.run_cli("forget", "999", expect=1)
         self.run_cli("forget", "1")
+
+    def remember_lamp(self):
+        self.run_cli(
+            "remember",
+            *("--type", "device", "--name", "lamp"),
+            *("--description", "the lamp", "--body", "warm look"),
+        )
+
+    def test_export_over_a_readable_file_replaces_it_privately(self):
+        self.remember_lamp()
+        out_file = self.dir / "export.md"
+        out_file.write_text("old export")
+        os.chmod(out_file, 0o644)
+        before = os.stat(out_file).st_ino
+        self.run_cli("export", "--out", str(out_file))
+        self.assertEqual(os.stat(out_file).st_mode & 0o777, 0o600)
+        self.assertIn("warm look", out_file.read_text())
+        self.assertNotEqual(os.stat(out_file).st_ino, before)  # replaced, not rewritten
+        self.assertEqual([p.name for p in self.dir.glob("*export*")], ["export.md"])
+
+    def test_a_failed_export_leaves_the_old_file_and_no_temp_file(self):
+        self.remember_lamp()
+        out_file = self.dir / "export.md"
+        out_file.write_text("old export")
+        with mock.patch.object(
+            self.cli.os, "replace", side_effect=OSError("disk full")
+        ):
+            _, err = self.run_cli("export", "--out", str(out_file), expect=1)
+        self.assertIn("disk full", err)
+        self.assertEqual(out_file.read_text(), "old export")
+        self.assertEqual([p.name for p in self.dir.glob("*export*")], ["export.md"])
 
     def test_refusals_exit_1_with_a_message(self):
         _, err = self.run_cli(
