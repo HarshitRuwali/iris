@@ -23,27 +23,16 @@ import argparse
 import json
 import logging
 import pathlib
-import re
+import sys
 import tempfile
 
+_HERE = pathlib.Path(__file__).resolve().parent
+sys.path.extend(
+    str(d) for d in (_HERE.parent, _HERE)
+)  # tools/ here; this folder once copied
+import textmetrics  # one definition of a word error, shared with score.py and cut_lines.py
+
 LOG = logging.getLogger("asr-finetune")
-ONES = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"]
-
-
-def norm(text):
-    """Lower case, punctuation dropped, lone digits spelled out, for WER."""
-    text = re.sub(r"[^a-z0-9' ]", " ", text.lower().replace("-", " "))
-    return [ONES[int(w)] if w.isdigit() and len(w) == 1 else w for w in text.split()]
-
-
-def edits(a, b):
-    d = list(range(len(b) + 1))
-    for i in range(1, len(a) + 1):
-        prev, d[0] = d[0], i
-        for j in range(1, len(b) + 1):
-            cur = min(d[j] + 1, d[j - 1] + 1, prev + (a[i - 1] != b[j - 1]))
-            prev, d[j] = d[j], cur
-    return d[len(b)]
 
 
 def rows_of(stage, part, dev_script=None):
@@ -97,19 +86,19 @@ def score(m, rows):
     total = {"all": [0, 0], "en": [0, 0], "hi-en": [0, 0]}
     per = []
     for r, h in zip(rows, hyps):
-        ref, hyp = norm(r["text"]), norm(h)
-        e = edits(ref, hyp)
+        ref, hyp = textmetrics.normalize(r["text"]), textmetrics.normalize(h)
+        e, n = textmetrics.word_errors(ref, hyp)
         keys = ["all"] + (["hi-en"] if "hi-en" in r.get("lang", ["en"]) else ["en"])
         for k in keys:
             total[k][0] += e
-            total[k][1] += len(ref)
+            total[k][1] += n
         per.append(
             {
                 "file": pathlib.Path(r["audio_filepath"]).name,
                 "ref": r["text"],
                 "hyp": h,
                 "errors": e,
-                "words": len(ref),
+                "words": n,
             }
         )
     wer = {k: round(100 * e / n, 2) for k, (e, n) in total.items() if n}

@@ -73,8 +73,10 @@ voice loop shares, so run it when the desk is quiet.
 
 The listener's per-utterance events (`ignored ... text=`, `WAKE`, `COMMAND`, `HEARD`) are
 aligned to the script in order with one word-level edit-distance alignment over the whole
-take (lower case, no punctuation, digits spelled out). A `SESSION` line closes the wake and
-follow-up events before it and gives the text the relay would receive. Consequences:
+take (lower case, no punctuation, numbers up to 99 spelled out, as `tools/textmetrics.py`
+defines it for every tool, so the error rates of `score.py`, `asr-finetune/ft.py` and
+`reading/cut_lines.py` can be compared). A `SESSION` line closes the wake and follow-up
+events before it and gives the text the relay would receive. Consequences:
 
 - A line read twice (a stumble, then the whole line) aligns its last copy. The stumble is
   reported as an extra utterance and left out of the WER; a stray wake in it is counted as
