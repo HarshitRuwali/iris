@@ -931,17 +931,13 @@ def classify_yes_no(text):
 
 
 def speech_text(text):
-    """What is read aloud: markup stripped, no sentence starting with the wake word "Friday"
-    (if the echo canceller leaks her voice, "Friday, ..." would wake or interrupt her; it
-    is read as "On Friday, ..."), and long replies cut to three sentences."""
+    """What is read aloud: markup stripped, and no sentence starting with the wake word
+    "Friday" (if the echo canceller leaks her voice, "Friday, ..." would wake or interrupt
+    her; it is read as "On Friday, ..."). It never shortens a text or adds a sentence: the
+    cap on a reply is ReplyStream's (MAX_SPOKEN_SENTENCES), which says where the rest went,
+    the work room's or the voice notes room's, only when it cut something."""
     text = re.sub(r"[*_`#>\[\]]", "", text).strip()
-    text = re.sub(r"(^|[.!?]\s+)(friday)\b", r"\1On \2", text, flags=re.IGNORECASE)
-    if len(text) > 600:  # keep it short out loud; the full reply is in the room
-        text = (
-            " ".join(re.split(r"(?<=[.!?])\s+", text)[:3])
-            + " The rest is in the voice notes room."
-        )
-    return text
+    return re.sub(r"(^|[.!?]\s+)(friday)\b", r"\1On \2", text, flags=re.IGNORECASE)
 
 
 def tts_socket_path():

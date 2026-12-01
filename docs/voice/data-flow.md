@@ -110,7 +110,10 @@ EMEET mic -> pw-record -> iris-listen -> voice-spool/<ms>.wav + <ms>.json
    read out), and a closing "Yes or no?" (it goes out with the last piece, so the mic is
    armed only after the question has been spoken). At most three sentences of a Hermes
    reply are read out, then "The rest is in the voice notes room." (the work room, for a work
-   reply, see [Work room](work-room.md#work-room)); the room always gets the whole reply. Talking over her drops the rest of that reply, queued or still
+   reply, see [Work room](work-room.md#work-room)) when something was left out, and never
+   otherwise: a long reply of three sentences or fewer is read whole, and nothing else
+   (`speech_text`) shortens or adds to what is said. The room always gets the whole reply.
+   Talking over her drops the rest of that reply, queued or still
    streaming in; a "Yes or no?" it ends with is still put. A reply that contains
    `[IGNORE]` anywhere is background audio: nothing more is spoken, posted or remembered
    (a sentence streamed before the token was seen has already been said). Two exceptions,
