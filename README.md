@@ -9,7 +9,7 @@ skills and jobs, policy files, deploy files, tests.
 Reusable infrastructure lives in the public `homelab-infra` repo instead.
 
 Status: the desk voice loop runs on the box as `services/iris-listen`,
-`services/iris-tts` and `services/iris-voice-relay` (see `docs/voice-loop.md`). Iris's own
+`services/iris-tts` and `services/iris-voice-relay` (see `docs/voice/index.md`). Iris's own
 memory, shared by every agent behind her, is `services/iris-memory`.
 
 ## Layout
@@ -18,27 +18,12 @@ Every folder is named for what it holds.
 
 ```
 policy/      git-policy.yaml, tiers.yaml (data; no program reads them yet)
-docs/        approval-bridge.md, fleet-reshape.md, tailscale-policy.md,
-             feasibility-rust-audio.md, voice-loop.md, hermes-t3code.md, releasing.md, ...
-services/    programs that run as services, one folder per program, named after it
-  iris-listen/       the voice listener, runs on the box; data/ holds its wake-word files
-  iris-tts/          her speech, a resident Kokoro server on the box
-  iris-lamp/         the desk RGB floor lamp over Bluetooth LE: the iris-lamp command and daemon (Python)
-  iris-voice-relay/  the voice loop relay (Python); phrases/ holds the clip texts
-  iris-memory/       Iris's own memory (Python): store, writer, CLI and MCP server
-hermes/      what runs inside Hermes or as its jobs on the box
-  plugins/           Hermes plugins (a2a-handoff, sudo-approval-gate)
-  config/            Hermes configuration fragments the plugins read
-  jobs/              scheduled jobs that run through Hermes (iris-mail)
-  skills/            Hermes skills (iris-background, iris-lamp, iris-mail, t3-code)
+docs/        design notes and runbooks; docs/voice/ is the voice loop, docs/history/ is not maintained
+services/    programs that run as services, one folder per program, each with a README.md
+hermes/      what runs inside Hermes or as its jobs on the box: plugins, config, jobs, skills
 deploy/      how the programs are installed and run (see deploy/README.md)
-  voice/             voice loop units and install scripts; soloist/ is the music speaker
-  hermes/            Hermes-side setup on the box (the T3 Code MCP sign-in)
-  fleet/             Matrix failover script and the nightly Hermes update
-tools/       offline developer tools; reading/ cuts reading takes into labelled clips, asr-finetune/ trains the speech model on them
-tools/       offline developer tools; voice-eval replays a recorded take and scores it
+tools/       offline developer tools
 tests/       checks over the repo (see tests/README.md)
-  hosts/             hand-run checks against real hosts (Part A)
 ```
 
 At the root: `release-please-config.json` and `.release-please-manifest.json`
@@ -80,8 +65,10 @@ Its tests run in CI's `iris-mail` job.
 - Pre-commit hooks (`.pre-commit-config.yaml`): whitespace and YAML checks,
   `gitleaks`, `safelint` (Python and Rust safety rules), `ruff` and
   `ruff-format`, `shellcheck`, `yamllint`. CI runs the same hooks. Rust
-  `fmt`, `clippy`, `test` and `build` run in CI's `rust` job and locally
-  through the `rust:1-slim` container (no toolchain on the host). Run the
+  `fmt`, `clippy`, `test` and `build` run in CI's `rust` job and, for development,
+  through the `rust:1-slim` container, so nothing is installed on the host for them.
+  `deploy/voice/install.sh` is the exception: it calls `cargo build --release` itself, so
+  installing the voice loop on the box needs a Rust toolchain there. Run the
   hooks without installing anything:
   `docker run --rm -u "$(id -u):$(id -g)" -v "$PWD":/w -w /w -e HOME=/tmp -e PRE_COMMIT_HOME=/w/.pre-commit-cache python:3.12 bash -c 'pip install -q pre-commit && python -m pre_commit run --all-files'`
   `pre-commit run --all-files` only checks git-tracked files, so `git add` new files

@@ -4,21 +4,21 @@ After=pipewire.service wireplumber.service
 Wants=pipewire.service wireplumber.service
 
 [Service]
-# Installed by deploy/voice/install.sh from services/iris-listen; see docs/voice-loop.md.
+# Installed by deploy/voice/install.sh from services/iris-listen; see docs/voice/config/iris-listen.md.
 # M is the speech model directory (keyword spotter, Parakeet and the VAD); override it with:
 # systemctl --user edit iris-listen
 # The recogniser is Parakeet Unified EN 0.6B; BPE_VOCAB is its own vocabulary (the vocabulary
 # and the model directory change together: rollback to Parakeet TDT v3 is those two lines,
 # sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8 and parakeet-tdt-0.6b-v3.bpe.vocab, and one
-# restart; see docs/voice-loop.md, "Parakeet Unified").
+# restart; see docs/voice/wake.md, "Parakeet Unified").
 # HOTWORDS_FILE and BPE_VOCAB turn on hotword boosting for "Iris" in Parakeet (HOTWORDS_SCORE
 # defaults to 2.5 in the program). KWS_MODE=shadow logs what the keyword spotter would decide
 # about a weak wake without changing it; "enforce" requires a spotter hit for those. See
-# docs/voice-loop.md, "Wake detection".
+# docs/voice/wake.md, "Wake detection".
 # EARLY (default on; EARLY=0 turns it off) closes a capture and spools the session as soon as a
 # plain command (not a name or a reminder text) is complete and EARLY_CONFIRM_S of silence
 # follows, skipping DISPATCH_S. EARLY_POLL_S, EARLY_CONFIRM_S and EARLY_MAX_S take their
-# defaults here; see docs/voice-loop.md, "Early close".
+# defaults here; see docs/voice/data-flow.md, "Early close".
 Environment=WAKE_TEXT=1
 Environment=SAVE_DIR=%h/.local/share/iris/voice-samples
 Environment=SPOOL_DIR=%h/.local/share/iris/voice-spool
@@ -40,16 +40,16 @@ Environment=HEARD_MAX_S=4.0
 # The EMEET's touch mute button (its HID consumer-control key) mutes the default source, which
 # then delivers digital silence. After MIC_SILENT_S seconds of it the listener logs MIC SILENT
 # and tells the relay through .mic-silent. MIC_UNMUTE_CMD is deliberately not set: he mutes the
-# EMEET on purpose during calls, so nothing unmutes it unasked (see docs/voice-loop.md).
+# EMEET on purpose during calls, so nothing unmutes it unasked (see docs/voice/behaviour.md).
 Environment=MIC_SILENT_S=10
 # Missed wake tries: the empty captures just before a wake are written here, and only when a wake
-# follows (MISS_KEEP files at most, MISS_WINDOW_S before the wake). See docs/voice-loop.md,
+# follows (MISS_KEEP files at most, MISS_WINDOW_S before the wake). See docs/voice/wake.md,
 # "Missed wakes and the busy count".
 Environment=MISS_DIR=%h/.local/share/iris/wake-misses
 # DUCK (default on; DUCK=0 makes no new duck, a duck left by an earlier run is still put back)
 # turns Soloist down to DUCK_LEVEL (default 20 percent) on a wake and back after DUCK_HOLD_S of
 # calm (DUCK_MAX_S at the latest). DUCK_LEVEL, DUCK_HOLD_S, DUCK_MAX_S and SOLOIST_BIN take their
-# defaults here; a value that is out of range stops the listener at start. See docs/voice-loop.md,
+# defaults here; a value that is out of range stops the listener at start. See docs/voice/music.md,
 # "Ducking the music".
 ExecStart=/bin/bash -c 'set -o pipefail; pw-record --target "$SRC" --raw --rate 16000 --channels 1 --format s16 - | exec %h/.local/bin/iris-listen "$M/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20" %h/.local/share/iris/keywords-iris.txt "$M/sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming"'
 # slow restarts: the EMEET firmware hangs on rapid stream open/close

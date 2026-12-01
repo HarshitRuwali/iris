@@ -2,7 +2,7 @@
 """Mark a Hermes session as work when it used a work tool.
 
 The voice relay posts a session that holds work content to the work room instead of the
-voice notes room (docs/voice-loop.md, "Work room"). The model is asked to start such a reply
+voice notes room (docs/voice/work-room.md). The model is asked to start such a reply
 with ``=> work``, and a model can forget. This plugin is the sign that does not depend on it:
 a ``pre_tool_call`` hook that writes an empty marker file, named after the Hermes session id,
 into ``<IRIS_DATA_DIR or ~/.local/share/iris>/work-runs/`` when a call is one of
