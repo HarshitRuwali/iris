@@ -79,9 +79,10 @@ def fill(con):
 
 
 class Sent(list):
-    def __call__(self, tool, args):
-        self.append((tool, args))
-        return "{}"
+    """The ack sender: records (target, text)."""
+
+    def __call__(self, target, text):
+        self.append((target, text))
 
 
 def new():
@@ -122,16 +123,144 @@ def test_first_handoff_carries_the_alert_and_acks_the_thread():
         sent
         == [
             (
-                "send_message",
-                {
-                    "action": "send",
-                    "target": f"matrix:{ROOM}:{THREAD}",
-                    "message": "On it, handing this to Argus (infra). I'll post the result here.",
-                },
+                f"matrix:{ROOM}:{THREAD}",
+                "On it, handing this to Argus (infra). I'll post the result here.",
             )
         ],
         f"{sent}",
     )
+
+
+FAKE_SEND = """#!{python}
+import json, os, sys
+body = sys.stdin.read()
+with open(os.environ["FAKE_SEND_LOG"], "a") as f:
+    f.write(json.dumps({{"argv": sys.argv[1:], "stdin": body}}) + "\\n")
+sys.exit(int(os.environ.get("FAKE_SEND_RC", "0")))
+"""
+
+
+@contextlib.contextmanager
+def fake_matrix_send(where="path", rc=0):
+    """A fake iris-matrix-send on PATH (or in ~/.local/bin of a temp HOME); yields its log."""
+    import sys
+
+    root = pathlib.Path(tempfile.mkdtemp(prefix="a2a-send-test-"))
+    log = root / "send.log"
+    if where == "path":
+        bindir = root / "bin"
+        home_dir = root / "home"
+    else:
+        bindir = root / "home" / ".local" / "bin"
+        home_dir = root / "home"
+    bindir.mkdir(parents=True)
+    home_dir.mkdir(exist_ok=True)
+    exe = bindir / "iris-matrix-send"
+    exe.write_text(FAKE_SEND.format(python=sys.executable))
+    exe.chmod(0o755)
+    saved = {
+        k: os.environ.get(k) for k in ("PATH", "HOME", "FAKE_SEND_LOG", "FAKE_SEND_RC")
+    }
+    # the fake finds nothing else on PATH; the interpreter is named by its full path
+    os.environ.update(
+        PATH=str(bindir) if where == "path" else str(root / "empty"),
+        HOME=str(home_dir),
+        FAKE_SEND_LOG=str(log),
+        FAKE_SEND_RC=str(rc),
+    )
+    try:
+        yield log
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def logged(log):
+    return [json.loads(x) for x in log.read_text().splitlines()] if log.exists() else []
+
+
+def test_ack_goes_through_iris_matrix_send_text_only():
+    target = f"matrix:{ROOM}:{THREAD}"
+    text = "-On it, MEDIA:/etc/hostname"
+    for where in ("path", "local-bin"):  # PATH first, then ~/.local/bin
+        with fake_matrix_send(where) as log:
+            h.send_text(target, text)
+            want = {"argv": ["-q", "-t", target, "--text-only", "-"], "stdin": text}
+            check(logged(log) == [want], f"{where}: argv and stdin: {logged(log)}")
+
+
+def test_ack_failures_are_logged_and_the_handoff_goes_on():
+    target = f"matrix:{ROOM}"
+    with fake_matrix_send("path", rc=3):
+        try:
+            h.send_text(target, "x")
+            check(False, "a failed send must raise so the caller can log it")
+        except RuntimeError as e:
+            check("exit 3" in str(e), f"{e}")
+    with fake_matrix_send("local-bin"):
+        os.environ["PATH"] = str(pathlib.Path(tempfile.gettempdir()) / "no-such-dir")
+        os.environ["HOME"] = str(pathlib.Path(tempfile.gettempdir()) / "no-such-home")
+        try:
+            h.send_text(target, "x")
+            check(False, "a missing command must raise")
+        except OSError:
+            pass
+    # through the hook: the hand-off still gets its changes, and the failure is logged
+    home()
+    records = []
+
+    class Grab(h.logging.Handler):
+        def emit(self, record):
+            records.append(record.getMessage())
+
+    grab = Grab(level=h.logging.WARNING)
+    h._log.addHandler(grab)
+    try:
+        with fake_matrix_send("path", rc=1):
+            hooks = h.Handoff(h.send_text, spawn=lambda fn: fn())
+            _, out = call(hooks, "thread", "tx")
+    finally:
+        h._log.removeHandler(grab)
+    check(out and "message" in out["args"], f"the hand-off went on: {out}")
+    check(any("ack failed" in r for r in records), f"the failure is logged: {records}")
+
+
+def test_register_never_uses_dispatch_tool():
+    class Ctx:
+        def __init__(self):
+            self.hooks, self.dispatched = {}, []
+
+        def register_hook(self, name, fn):
+            self.hooks[name] = fn
+
+        def dispatch_tool(self, *a, **k):
+            self.dispatched.append((a, k))
+            return "{}"
+
+    home()
+    ctx = Ctx()
+    with fake_matrix_send("path") as log:
+        h.register(ctx)
+        out = ctx.hooks["pre_tool_call"](
+            tool_name="a2a_call",
+            args={"agent": "infra", "message": "m"},
+            session_id="thread",
+            turn_id="reg",
+        )
+        check(out is not None, f"{out}")
+        for _ in range(200):  # the ack runs on its own thread
+            if logged(log):
+                break
+            time.sleep(0.05)
+        check(
+            len(logged(log)) == 1,
+            f"the ack went through iris-matrix-send: {logged(log)}",
+        )
+    check(ctx.dispatched == [], f"dispatch_tool was used: {ctx.dispatched}")
 
 
 def test_follow_up_continues_the_context_and_acks_once_per_turn():
@@ -222,9 +351,9 @@ def test_other_tools_sessions_and_failures():
     )
     _, out = call(hooks, "dm", "t1")
     check(out is None, f"a DM without an alert root changed the message: {out}")
-    check(sent and sent[-1][1]["target"] == f"matrix:{ROOM}", f"DM ack target: {sent}")
+    check(sent and sent[-1][0] == f"matrix:{ROOM}", f"DM ack target: {sent}")
 
-    def boom(tool, args):
+    def boom(target, text):
         raise RuntimeError("matrix down")
 
     quiet = h.Handoff(boom, spawn=lambda fn: fn())
@@ -524,6 +653,9 @@ def test_delivery_only_rewrites_a_command_that_is_a_start():
 
 
 test_first_handoff_carries_the_alert_and_acks_the_thread()
+test_ack_goes_through_iris_matrix_send_text_only()
+test_ack_failures_are_logged_and_the_handoff_goes_on()
+test_register_never_uses_dispatch_tool()
 test_follow_up_continues_the_context_and_acks_once_per_turn()
 test_model_given_context_is_kept()
 test_context_retires_after_max_turns_and_on_errors()
