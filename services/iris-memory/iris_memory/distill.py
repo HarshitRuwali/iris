@@ -187,6 +187,21 @@ def build_prompt(memory: Memory, episodes: list[Episode], scope: str = PERSONAL)
     )
 
 
+def _take_shown(page: list[Episode], room: int) -> tuple[list[Episode], int]:
+    """From `page` (oldest first, not empty): the episodes that may be shown to a model, at most
+    `room` of them, and the id of the last episode looked at."""
+    shown: list[Episode] = []
+    last_id = page[0].id
+    for e in page:
+        last_id = e.id
+        if guard.private_origin(e.origin, e.actions):
+            continue
+        shown.append(e)
+        if len(shown) == room:
+            break
+    return shown, last_id
+
+
 def pick_episodes(
     memory: Memory, last_id: int, scope: str = PERSONAL
 ) -> tuple[list[Episode], int]:
@@ -202,12 +217,8 @@ def pick_episodes(
         page = memory.store.episodes_after(last_id, MAX_EPISODES * 3, scopes)
         if not page:
             break
-        for e in page:
-            last_id = e.id
-            if not guard.private_origin(e.origin, e.actions):
-                keep.append(e)
-                if len(keep) == MAX_EPISODES:
-                    break
+        shown, last_id = _take_shown(page, MAX_EPISODES - len(keep))
+        keep += shown
     return keep, last_id
 
 
