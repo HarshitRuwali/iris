@@ -39,7 +39,8 @@ reads nothing else in the repo. `docs/` and `policy/` are read, never depend
 on code. `tests/layout-test.sh` enforces the layout above and checks that code
 under `services/` and `libs/` does not name `deploy/`, `.github/`,
 `tests/` or another service, and does not climb with a literal `../..` or
-`parents[N]` (N >= 2).
+`parents[N]` (N >= 2); a component's own `tests/` folder may climb, to read a
+lib's fixtures and the build output.
 
 Cargo workspace: the crates under `services/` and `libs/`,
 listed in `Cargo.toml`. CI runs `tests/duplicate-code-test.sh` over `services/` and `libs/`
