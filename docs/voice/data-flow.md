@@ -295,6 +295,16 @@ two programs.
 | `.barge` | listener | Her name (Iris), a "Friday" wake at the start of the utterance or a stop word was heard while `.speaking` existed. The relay stops talking and deletes it. |
 | `.mic-silent` | listener | The microphone delivered digital silence for `MIC_SILENT_S` seconds. One line: `unmuted` when `MIC_UNMUTE_CMD` ran and exited 0 (the mute is lifted), `silent` otherwise (no command set, or it failed). Written via `.mic-silent.tmp` and a rename; the relay reads and deletes it. |
 
+The listener writes the two session files through temp files of its own, `.<pid>-<n>.wav.tmp`
+and `.<pid>-<n>.json.tmp` (other writers in the directory use `.<ms>.json.tmp`, and two that
+picked the same millisecond would write the same temp file). Each is then given its name with a
+hard link, which fails when the name is taken and never replaces a file that has it: the
+recording first, the json last, so the relay sees the json only when it is whole and the
+recording is already there. When a name is taken (another writer's `<ms>.json`, say) the session
+moves to the next millisecond, so `<ms>` is not always the millisecond the session was
+dispatched in. A failure is logged as `SPOOL failed (<what>: <error>)`, see
+[the listener's event lines](config/iris-listen.md).
+
 The relay answers `.mic-silent` itself, in the room only: it reads the word, deletes the file
 (also when it cannot be read; a file it cannot remove is looked at again after 60 s) and
 posts `Iris (mic): my microphone went quiet and the listener unmuted it` (`unmuted`) or

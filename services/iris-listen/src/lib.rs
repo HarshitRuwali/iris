@@ -8,6 +8,7 @@
 pub mod duck;
 pub mod intents;
 pub mod room;
+pub mod spool;
 pub mod wake;
 pub use intents::{bare_opener, closable_prefix, live_prefix, match_intent, relay_intent, Intent};
 pub use wake::{
