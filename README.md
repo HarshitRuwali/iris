@@ -19,7 +19,8 @@ Every folder is named for what it holds.
 ```
 policy/      git-policy.yaml, tiers.yaml (data; no program reads them yet)
 docs/        design notes and runbooks; docs/voice/ is the voice loop, docs/history/ is not maintained
-services/    programs that run as services, one folder per program, each with a README.md
+services/    programs that run as services or commands, one folder per program, each with a README.md
+libs/        shared Rust crates, one folder per crate, each with a README.md
 hermes/      what runs inside Hermes or as its jobs on the box: plugins, config, jobs, skills
 deploy/      how the programs are installed and run (see deploy/README.md)
 tools/       command-line tools: offline developer tools, and iris-learn, the weekly learning job installed on the box
@@ -29,8 +30,8 @@ tests/       checks over the repo (see tests/README.md)
 At the root: `release-please-config.json` and `.release-please-manifest.json`
 configure releases (see `docs/releasing.md`).
 
-Dependencies run one way. A shared crate would go in `libs/` (none today) and
-depend on nothing in the repo but other `libs/`; `services/` use `libs/` only,
+Dependencies run one way. A shared crate goes in `libs/` and
+depends on nothing in the repo but other `libs/`; `services/` use `libs/` only,
 and a service never depends on another service. `deploy/` installs `services/`,
 and nothing reads `deploy/`. `tests/` and `.github/` may read
 anything, and nothing reads them. `hermes/` holds code that runs inside Hermes and
@@ -40,8 +41,8 @@ under `services/` and `libs/` does not name `deploy/`, `.github/`,
 `tests/` or another service, and does not climb with a literal `../..` or
 `parents[N]` (N >= 2).
 
-Cargo workspace: the crates under `services/` (and `libs/`, if one is added),
-listed in `Cargo.toml`. CI runs `tests/duplicate-code-test.sh` over `services/`
+Cargo workspace: the crates under `services/` and `libs/`,
+listed in `Cargo.toml`. CI runs `tests/duplicate-code-test.sh` over `services/` and `libs/`
 and fails on duplicates.
 
 Read-only mail access for Iris (Gmail, Proton Mail Bridge, newsletter digest, to-do

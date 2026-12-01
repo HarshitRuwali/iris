@@ -78,7 +78,7 @@ and that code under `services/` and `libs/` does not reach into
 ## duplicate-code-test.sh
 
 Shared-code rule: fails when `jscpd` finds duplicated Rust code under
-`services/` (thresholds in `.jscpd.json`). It re-runs itself in
+`services/` and `libs/` (thresholds in `.jscpd.json`). It re-runs itself in
 `node:lts-slim` when `npx` is not installed.
 
 ## soloist-update-test.sh

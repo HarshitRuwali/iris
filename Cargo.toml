@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "libs/iris-core",
     "services/iris-listen",
     "services/iris-tts",
 ]
@@ -12,6 +13,7 @@ publish = false
 version = "0.1.0"
 
 [workspace.dependencies]
+iris-core = { path = "libs/iris-core" }
 serde_json = "1"
 
 [profile.release]
