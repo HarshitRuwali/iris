@@ -20,6 +20,7 @@ the code here is its home in the repo.
 - [matrix-sends.md](matrix-sends.md): Everything that posts to Matrix and how it goes through the gateway.
 - [music.md](music.md): Music on the Spotify Connect speaker, and ducking it.
 - [lamp.md](lamp.md): The desk lamp.
+- [voiceprint-gate.md](voiceprint-gate.md): The voiceprint gate: in a busy room a request that is not his voice is dropped before anything runs.
 - [call-mode.md](call-mode.md): Call mode: nothing is spoken and no wake is taken while he is on a phone call.
 - [corpus-and-eval.md](corpus-and-eval.md): Evaluating a change by numbers, the speech corpus and reading takes.
 - [config/index.md](config/index.md): Configuration: one page per program.

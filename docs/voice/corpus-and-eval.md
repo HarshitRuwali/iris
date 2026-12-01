@@ -37,7 +37,8 @@ reads the same microphone as `iris-listen`, next to it, and touches nothing in t
   `~/.local/share/iris`) per connection, one line back with the score, `none` (too short to
   embed) or `error <reason>`. Unit `iris-voiceprint.service`, socket
   `$XDG_RUNTIME_DIR/iris-voiceprint.sock`; about 20 to 100 ms a clip once loaded. The voice
-  relay uses it to drop requests that are not his voice in a busy room.
+  relay uses it to drop requests that are not his voice in a busy room, see
+  [The voiceprint gate](voiceprint-gate.md).
 
 The voiceprint is a free-running take of him just talking (3 minutes, 31 stretches, 145 s of
 speech, recorded on the desk mic on 2026-11-26), in `voiceprint/enroll-free/`. Built from half

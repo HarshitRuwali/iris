@@ -38,6 +38,8 @@ Every test file that loads the relay first calls `guard_speaker()` from
 sets `IRIS_DATA_DIR` to a fresh temporary directory, `HERMES_API` to `http://127.0.0.1:9/`
 (nothing listens there) and `HERMES_ENV_FILE` to a file that does not exist, all before the
 relay loads. It also pins `IRIS_PARALLEL_HERMES=0`, so a held Hermes run does not put a call
-in front of every test that counts them (`test_parallel.py` turns it on). A test that
+in front of every test that counts them (`test_parallel.py` turns it on), and
+`IRIS_VOICEPRINT_SOCKET=off`, so the voiceprint gate never asks the live scorer (the gate
+tests pass their own). A test that
 forgets a fake can therefore never play through the desk speaker, post to the room, call
 Hermes with the real key, drive the music player or touch the live state directory.

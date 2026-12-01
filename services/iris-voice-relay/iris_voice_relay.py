@@ -293,6 +293,19 @@ Environment variables (all optional):
                    follow-up sessions in a row, gone to the model without her name in
                    between, after which a model reply no longer reopens the follow window,
                    default 2 (a value that is no positive number gets the default)
+  IRIS_VOICEPRINT_SOCKET
+                   the voiceprint scorer's socket (iris-corpus --serve), default
+                   $XDG_RUNTIME_DIR/iris-voiceprint.sock; "off" turns the voiceprint gate
+                   off
+  IRIS_VOICEPRINT_MIN
+                   in a busy room a wake or follow-up whose recording scores below this is
+                   not his voice and is dropped, default 0.12
+  IRIS_VOICEPRINT_BUSY
+                   a wake's busy count from which the room is busy and the gate applies,
+                   default 3 (a value that is no positive number gets the default)
+  IRIS_VOICEPRINT_HOLD_S
+                   seconds the room stays busy after a busy wake or a dropped request,
+                   default 600 (a value that is no positive number gets the default)
   IRIS_ROUTE       "0" picks the fast tier prompt that does not mention the route header:
                    the model answers or replies ESCALATE; a header it writes anyway is
                    still read; any other value or unset keeps the header prompt
@@ -937,6 +950,110 @@ def tts_socket_path():
         return explicit
     runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
     return os.path.join(runtime, "iris-tts.sock")
+
+
+# The voiceprint gate (VoiceprintGate): in a busy room (a TV on), a wake or follow-up whose
+# recording does not score as his voice is dropped before anything runs. Measured 2026-11-27:
+# five minutes of TV alone scored at most 0.10 in 2.5 s pieces, the TV sessions that woke her
+# at most 0.06, his own short commands 0.16 and up (his far-away "Good morning." -0.10, in a
+# quiet room, which the gate leaves alone).
+VOICEPRINT_MIN_DEFAULT = (
+    0.12  # IRIS_VOICEPRINT_MIN: below this the recording is not his
+)
+VOICEPRINT_BUSY_DEFAULT = (
+    3  # IRIS_VOICEPRINT_BUSY: a wake's "busy" from which the gate applies
+)
+# IRIS_VOICEPRINT_HOLD_S: how long a busy room stays busy
+VOICEPRINT_HOLD_S_DEFAULT = 600
+VOICEPRINT_TIMEOUT_S = (
+    0.5  # the scorer answers in under 0.1 s; slower means it is not there
+)
+
+
+def voiceprint_socket_path():
+    """The voiceprint scorer's socket (iris-corpus --serve): env IRIS_VOICEPRINT_SOCKET,
+    default $XDG_RUNTIME_DIR/iris-voiceprint.sock. Set to "off" to turn the gate off. Read on
+    each call."""
+    explicit = os.environ.get("IRIS_VOICEPRINT_SOCKET")
+    if explicit:
+        return explicit
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    return os.path.join(runtime, "iris-voiceprint.sock")
+
+
+def env_float(name, default):
+    """The number in env `name`, `default` when it is unset or no number. Read on each call."""
+    try:
+        return float(os.environ.get(name, default))
+    except ValueError:
+        return default
+
+
+def voiceprint_score(wav):
+    """His voiceprint's score for the recording `wav` from the scorer on
+    voiceprint_socket_path(), or None when there is no answer (gate off, no scorer, timeout,
+    audio too short, any error). Logs why by kind only, never the audio or the words."""
+    path = voiceprint_socket_path()
+    if path == "off" or wav is None or not os.path.exists(path):
+        return None
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+            conn.settimeout(VOICEPRINT_TIMEOUT_S)
+            # inside the with block above, which closes the socket
+            conn.connect(path)  # nosafe: SAFE401
+            conn.sendall(f"{pathlib.Path(wav).resolve()}\n".encode())
+            answer = read_line(conn, 256).decode(errors="replace").strip()
+    except OSError as e:
+        log(f"voiceprint: no answer ({type(e).__name__})")
+        return None
+    try:
+        return float(answer)
+    except ValueError:
+        log(f"voiceprint: no score ({answer.split(' ')[0] or 'empty'})")
+        return None
+
+
+class VoiceprintGate:
+    """Drops a request that is not his voice in a busy room. The room turns busy with a wake
+    whose "busy" count (utterances without a wake phrase in the 15 s before it) reaches
+    IRIS_VOICEPRINT_BUSY, and stays busy for IRIS_VOICEPRINT_HOLD_S after that wake or after
+    any request the gate dropped: a TV keeps talking, and the speech a dropped wake took up
+    no longer counts toward the next wake's "busy". In a busy room a wake or follow-up whose
+    recording scores below IRIS_VOICEPRINT_MIN is not his: the caller drops it. No answer from
+    the scorer lets the request through (fail open)."""
+
+    def __init__(self, score=None, clock=time.monotonic):
+        self.score = score or voiceprint_score
+        self.clock = clock
+        self.busy_until = 0.0  # the room counts as busy until this clock time
+
+    def hold(self):
+        """Keep the room busy for IRIS_VOICEPRINT_HOLD_S from now."""
+        self.busy_until = self.clock() + env_int(
+            "IRIS_VOICEPRINT_HOLD_S", VOICEPRINT_HOLD_S_DEFAULT
+        )
+
+    def rejects(self, req):
+        """True when `req` (a wake or follow session) should be dropped as not his voice."""
+        if req.origin not in WAKE_ORIGINS:
+            return False
+        if req.origin == "wake" and req.busy >= env_int(
+            "IRIS_VOICEPRINT_BUSY", VOICEPRINT_BUSY_DEFAULT
+        ):
+            self.hold()
+        if self.clock() >= self.busy_until:
+            return False
+        score = self.score(req.wav)
+        if score is None:
+            return False
+        low = score < env_float("IRIS_VOICEPRINT_MIN", VOICEPRINT_MIN_DEFAULT)
+        log(
+            f"voiceprint: {req.origin} score {score:.2f} busy room: "
+            + ("dropped, not his voice" if low else "his voice")
+        )
+        if low:
+            self.hold()
+        return low
 
 
 def read_line(conn, limit=65536):
@@ -4900,6 +5017,9 @@ class Relay:
 
     def __init__(self):
         self.follow_chain = FollowChain()  # follow-ups in a row, see FollowChain
+        self.voiceprint = (
+            VoiceprintGate()
+        )  # drops a request in a busy room not in his voice
         # Process-lifetime lock owned by this object: nothing to close or release.
         self.lock = threading.Lock()  # nosafe: SAFE401
         # run_id -> {"session", "text", "seq", "started", "t0", "you"} (and "spoke") for runs in
@@ -6058,6 +6178,9 @@ class Relay:
         )
         if test:
             self.handle_test(req)
+            return
+        if origin in WAKE_ORIGINS and self.voiceprint.rejects(req):
+            req.release()  # dropped unheard; the recording stays in voice-notes
             return
         self.follow_chain.heard(origin)
         try:

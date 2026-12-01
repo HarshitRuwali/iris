@@ -27,7 +27,11 @@ Wants=hermes-gateway.service
 # still means the last lamp, music or timer action, default 120; IRIS_LAMP_STATE must match
 # the lamp's own setting), IRIS_CALL_MAX_MIN (minutes call mode lasts when he says no
 # length, default 30; call mode writes SPOOL_DIR/.call) and IRIS_FOLLOW_CHAIN (follow-ups in a
-# row after which a model reply no longer reopens the follow window, default 2).
+# row after which a model reply no longer reopens the follow window, default 2), then
+# IRIS_VOICEPRINT_SOCKET (the voiceprint scorer's socket; off turns the gate off),
+# IRIS_VOICEPRINT_MIN (the score below which a busy room's request is not his, default 0.12),
+# IRIS_VOICEPRINT_BUSY (a wake's busy count that makes the room busy, default 3) and
+# IRIS_VOICEPRINT_HOLD_S (seconds the room stays busy, default 600).
 # Changing IRIS_DATA_DIR also needs SPOOL_DIR, SAVE_DIR, ACK_WAV and the keywords path in
 # iris-listen.service changed to match, or the two programs stop sharing a spool.
 # The place for the weather (IRIS_WEATHER_LATLON, IRIS_PLACE) comes from ~/.config/iris/env,

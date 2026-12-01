@@ -24,6 +24,7 @@ topic. The old section names map to the new pages as follows.
 - Install: [voice/install.md](voice/install.md)
 - Music: [voice/music.md](voice/music.md)
 - Lamp: [voice/lamp.md](voice/lamp.md)
+- The voiceprint gate: [voice/voiceprint-gate.md](voice/voiceprint-gate.md)
 - Call mode: [voice/call-mode.md](voice/call-mode.md)
 - What is kept, and where: [voice/operations.md](voice/operations.md)
 - Reading the latency lines: [voice/operations.md](voice/operations.md)
