@@ -22,8 +22,13 @@ Usage: hermes-autoupdate --role worker|box [--dry-run] [--notify none|matrix] [-
   --send-test           send one test message through --notify and exit
   -h, --help            show this help
 
+The report is sent with iris-matrix-send, after `iris-matrix-send --ping` says the
+gateway can send. It is never sent with `hermes send`. A report that could not be sent
+is printed to the journal and saved in ~/.local/state/hermes-autoupdate/unsent-report.txt.
+
 Exit status: 0 up to date, or updated and every check passed; 1 a step or check
-failed; 2 usage error; 3 update skipped by a precondition.
+failed; 2 usage error; 3 update skipped by a precondition; 4 the report could not be
+sent (takes precedence over 1 and 3).
 EOF
 }
 
@@ -89,6 +94,11 @@ CHANNEL="${HERMES_AUTOUPDATE_CHANNEL:-}"
 EXTRA_PLUGINS="${HERMES_AUTOUPDATE_EXTRA_PLUGINS:-}"
 DENY_TEST="${HERMES_AUTOUPDATE_DENY_TEST:-}"
 LOG_DIR="${HERMES_AUTOUPDATE_LOG_DIR:-$HERMES_HOME_DIR/logs/autoupdate}"
+PING_WAIT_SECONDS="${HERMES_AUTOUPDATE_PING_WAIT:-60}"
+PING_INTERVAL_SECONDS="${HERMES_AUTOUPDATE_PING_INTERVAL:-5}"
+STATE_DIR="${HERMES_AUTOUPDATE_STATE_DIR:-$HOME/.local/state/hermes-autoupdate}"
+UNSENT_FILE="$STATE_DIR/unsent-report.txt"
+EXIT_UNSENT=4
 LOG_KEEP_DAYS=30
 GATEWAY_UNIT=hermes-gateway.service
 MODEL_QUEUE_UNIT=hermes-model-queue.service
@@ -99,9 +109,10 @@ CHECKS_COMMON="gateway-active gateway-journal plugins-enabled"
 CHECKS_WORKER="model-queue fleet-status a2a-iris"
 CHECKS_BOX="gate-deny-rules gate-deny-live gate-approval-live gate-plain-live gate-sudo-journal computer-use-doctor stt-local a2a-argus"
 
-for _n in MIN_FREE_GB SETTLE_SECONDS GATEWAY_WAIT_SECONDS RETRY_SLEEP UPDATE_TIMEOUT_SECONDS; do
+for _n in MIN_FREE_GB SETTLE_SECONDS GATEWAY_WAIT_SECONDS RETRY_SLEEP UPDATE_TIMEOUT_SECONDS PING_WAIT_SECONDS PING_INTERVAL_SECONDS; do
   [[ ${!_n} =~ ^[0-9]+$ ]] || die_usage "HERMES_AUTOUPDATE_* value for $_n must be a whole number"
 done
+((PING_INTERVAL_SECONDS > 0)) || die_usage "HERMES_AUTOUPDATE_PING_INTERVAL must be at least 1"
 
 # A systemd user service starts with a minimal PATH; the inherited PATH stays first.
 export PATH="$HOME/.local/bin:${PATH:-/usr/bin:/bin}:/usr/local/bin:/usr/bin:/bin"
@@ -191,29 +202,77 @@ unit_enter_epoch() {
 
 # ---------------------------------------------------------------- delivery
 
-# Where the matrix-outbox plugin of this host's gateway listens (same rule as the plugin).
-outbox_socket() {
-  printf '%s\n' "${HERMES_MATRIX_OUTBOX:-${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/hermes-matrix-outbox.sock}"
-}
-
-# Sets MATRIX_SEND to the command that posts stdin to the home room. A gateway that runs the
-# matrix-outbox plugin owns the Matrix encryption device, and a one-shot `hermes send` beside
-# it corrupts that device, so the client is used when its socket exists. A host without the
-# plugin keeps `hermes send`, with the same risk it always had while its gateway runs Matrix.
-pick_matrix_send() {
-  local client
-  client="$(command -v iris-matrix-send 2>/dev/null || true)"
-  if [[ -z $client && -x $HOME/.local/bin/iris-matrix-send ]]; then client="$HOME/.local/bin/iris-matrix-send"; fi
-  if [[ -n $client && -S $(outbox_socket) ]]; then
-    MATRIX_SEND=("$client" -t matrix)
-  else
-    MATRIX_SEND=(hermes send -t matrix)
+# Sets MATRIX_CLIENT to iris-matrix-send (PATH, then ~/.local/bin), "" when it is not installed.
+# A gateway that runs the matrix-outbox plugin owns the Matrix encryption device, and a
+# one-shot `hermes send` beside it corrupts that device, so a report is never sent that way,
+# least of all right after an update that may have broken the plugin.
+find_matrix_client() {
+  MATRIX_CLIENT="$(command -v iris-matrix-send 2>/dev/null || true)"
+  if [[ -z $MATRIX_CLIENT && -x $HOME/.local/bin/iris-matrix-send ]]; then
+    MATRIX_CLIENT="$HOME/.local/bin/iris-matrix-send"
   fi
 }
 
+# Succeeds when `iris-matrix-send --ping` says the gateway could send right now. The gateway
+# restarts after an update, so it is retried for PING_WAIT_SECONDS. Sets PING_REASON on failure.
+wait_for_outbox() {
+  local attempts=$((PING_WAIT_SECONDS / PING_INTERVAL_SECONDS + 1)) i out
+  PING_REASON=""
+  find_matrix_client
+  if [[ -z $MATRIX_CLIENT ]]; then
+    PING_REASON="iris-matrix-send is not installed (not on PATH, not in ~/.local/bin)"
+    return 1
+  fi
+  for ((i = 1; i <= attempts; i++)); do
+    if out="$(timeout 30 "$MATRIX_CLIENT" --ping --timeout 20 2>&1 </dev/null)"; then
+      PING_REASON=""
+      return 0
+    fi
+    PING_REASON="$(printf '%s' "$out" | oneline 300)"
+    ((i < attempts)) && sleep "$PING_INTERVAL_SECONDS"
+  done
+  return 1
+}
+
+# A report that could not be sent goes to the journal and the log, and (not for --send-test) to
+# UNSENT_FILE, mode 0600, overwritten each time. The next run that can send says so in the room.
+save_unsent() {
+  local text=$1 reason=$2 block
+  log "report NOT sent: $reason"
+  block="$(printf '%s\n' "---- report (NOT sent: $reason) ----" "$text" "---------------------------")"
+  printf '%s\n' "$block"
+  if [[ -n $LOGFILE ]]; then printf '%s\n' "$block" >>"$LOGFILE"; fi
+  ((SEND_TEST)) && return 0
+  if (
+    umask 077
+    mkdir -p "$STATE_DIR" && chmod 700 "$STATE_DIR" &&
+      printf 'hermes-autoupdate report not sent, %s\nreason: %s\n\n%s\n' "$(date -u +%FT%TZ)" "$reason" "$text" >"$UNSENT_FILE" &&
+      chmod 600 "$UNSENT_FILE"
+  ); then
+    log "report saved in $UNSENT_FILE"
+  else
+    log "could not write $UNSENT_FILE"
+  fi
+}
+
+# After a send went through: one line to the room that an earlier report was lost, then the
+# file goes. Needs MATRIX_CLIENT from wait_for_outbox.
+flush_unsent_note() {
+  local when out
+  [[ -f $UNSENT_FILE ]] || return 0
+  when="$(sed -n '1s/^hermes-autoupdate report not sent, //p' "$UNSENT_FILE")"
+  if out="$(printf '%s\n' "hermes-autoupdate on $HOST: an earlier report${when:+ ($when)} could not be sent; it is in the journal of hermes-autoupdate@$ROLE.service." | timeout 120 "$MATRIX_CLIENT" -q -t matrix --text-only - 2>&1)"; then
+    rm -f "$UNSENT_FILE"
+    log "told the room about the earlier unsent report"
+  else
+    log "note about the earlier unsent report FAILED: $(printf '%s' "$out" | oneline 200)"
+  fi
+}
+
+# Returns 0 when the report went out (or was printed, for --dry-run and --notify none) and
+# EXIT_UNSENT when it did not: then it is in the journal and in UNSENT_FILE.
 deliver() {
   local text=$1 out rc block
-  local -a MATRIX_SEND
   if ((DRY_RUN)) || [[ $NOTIFY == none ]]; then
     # Printed by the shell itself: a short-lived child (tee, cat) writing to the
     # journal loses its unit, so `journalctl -u` would not show the report.
@@ -222,21 +281,19 @@ deliver() {
     if [[ -n $LOGFILE ]]; then printf '%s\n' "$block" >>"$LOGFILE"; fi
     return 0
   fi
-  pick_matrix_send
-  out="$(printf '%s\n' "$text" | timeout 120 "${MATRIX_SEND[@]}" 2>&1)"
-  rc=$?
-  if ((rc == 3)) && [[ ${MATRIX_SEND[0]} != hermes ]]; then
-    # 3: nothing answers on the socket (a stale file: the gateway is down, or the plugin did
-    # not start). The report matters most then, and a dead gateway holds no device to race.
-    log "matrix-outbox not answering; sending the report with hermes send"
-    out="$(printf '%s\n' "$text" | timeout 120 hermes send -t matrix 2>&1)"
-    rc=$?
+  if ! wait_for_outbox; then
+    save_unsent "$text" "the matrix outbox is not ready: $PING_REASON"
+    return "$EXIT_UNSENT"
   fi
+  out="$(printf '%s\n' "$text" | timeout 120 "$MATRIX_CLIENT" -q -t matrix --text-only - 2>&1)"
+  rc=$?
   if ((rc != 0)); then
     log "matrix send FAILED (exit $rc): $(printf '%s' "$out" | oneline 300)"
-    return 1
+    save_unsent "$text" "iris-matrix-send exited $rc: $(printf '%s' "$out" | oneline 200)"
+    return "$EXIT_UNSENT"
   fi
   log "matrix report sent"
+  ((SEND_TEST)) || flush_unsent_note
   return 0
 }
 
@@ -323,7 +380,7 @@ finish() {
   local code=0 report
   ((FAILED)) && code=1
   report="$(build_report)"
-  deliver "$report" || code=1
+  deliver "$report" || code=$EXIT_UNSENT
   exit "$code"
 }
 
@@ -832,6 +889,15 @@ if ! flock -n 9; then
 fi
 WORK="$(mktemp -d)"
 
+# An earlier report that could not be sent: say so as soon as the outbox answers.
+if ((!DRY_RUN)) && [[ $NOTIFY == matrix && -f $UNSENT_FILE ]]; then
+  if wait_for_outbox; then
+    flush_unsent_note
+  else
+    log "an earlier report is still unsent ($UNSENT_FILE): $PING_REASON"
+  fi
+fi
+
 detect_install
 VERDICT=error
 if ! check_for_update; then
@@ -861,7 +927,7 @@ if ((FAILED && !DRY_RUN)); then
   UPDATE_NOTE="skipped: an update is available but the preconditions failed"
   printf 'hermes-autoupdate SKIPPED on %s (%s): %s\nOld SHA: %s (%s)\nLog: %s\nNothing was changed on this host. Free the space, then run: systemctl --user start hermes-autoupdate@%s.service\n' \
     "$HOST" "$ROLE" "$(failed_summary)" "$OLD_SHA" "$OLD_VERSION" "$LOGFILE" "$ROLE" >"$WORK/skip.txt"
-  deliver "$(cat "$WORK/skip.txt")"
+  deliver "$(cat "$WORK/skip.txt")" || exit "$EXIT_UNSENT"
   exit 3
 fi
 

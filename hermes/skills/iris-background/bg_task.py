@@ -26,8 +26,9 @@ got. A record carries `budget_s` (the helper's time budget), `model` and `provid
 the worker runs in a systemd scope, `unit` (the scope's name, for `systemctl --user stop`).
 
 When a job ends nothing is spoken. The worker posts the outcome to Matrix with
-`iris-matrix-send -q -t TARGET` (the gateway's live Matrix session; never `hermes send`,
-which shares the gateway's encryption device): first line the one-sentence outcome, led by
+`iris-matrix-send -q -t TARGET --text-only -` with the text on stdin (the gateway's live
+Matrix session; never `hermes send`, which shares the gateway's encryption device; text
+only, so a MEDIA: line in the answer uploads nothing): first line the one-sentence outcome, led by
 "Done:", "Stopped:" or, for a worker that vanished, "Lost:", then the helper's fuller answer
 (capped). TARGET is the job's `--deliver` target (only `matrix:` targets: a room, or a room
 and a thread; kept in the record as `deliver`), else the voice notes room named in
@@ -55,8 +56,9 @@ it, and only a `--deliver` target also gets the sentence and the answer, without
 word. `start` stores the mode in the record as `result`; a record with no `result` (made
 before the setting existed) counts as `speak`.
 
-Environment (IRIS_BG_* keys are also read from ~/.hermes/.env, no other key is):
-    IRIS_BG_DIR          job records (default ~/.hermes/background)
+Environment (IRIS_BG_* keys are also read from $HERMES_HOME/.env, no other key is; HERMES_HOME
+defaults to ~/.hermes):
+    IRIS_BG_DIR          job records (default $HERMES_HOME/background)
     IRIS_BG_MAX_RUNNING  jobs running at once (default 3)
     IRIS_BG_BUDGET_S     time limit of a helper, in seconds (default 600)
     IRIS_BG_STEPS        step limit of a helper (default 60)
@@ -76,6 +78,8 @@ Adapted from the background-task skill of jarvis-desk-bot (MIT, see NOTICE).
 """
 
 import argparse
+import contextlib
+import fcntl
 import json
 import os
 import re
@@ -188,11 +192,16 @@ HELPER_INSTRUCTIONS = (
 # --- settings ----------------------------------------------------------------------------
 
 
+def _hermes_home() -> Path:
+    """Hermes's home: $HERMES_HOME, else ~/.hermes (the one place this file names it)."""
+    return Path(os.environ.get("HERMES_HOME") or HOME / ".hermes").expanduser()
+
+
 def _load_settings() -> None:
-    """IRIS_BG_* settings from ~/.hermes/.env, unless already set: the script may run from a
-    tool that does not pass the gateway's environment through. Other keys are never read."""
+    """IRIS_BG_* settings from $HERMES_HOME/.env, unless already set: the script may run from
+    a tool that does not pass the gateway's environment through. Other keys are never read."""
     try:
-        lines = (HOME / ".hermes/.env").read_text(errors="replace").splitlines()
+        lines = (_hermes_home() / ".env").read_text(errors="replace").splitlines()
     except OSError:
         return
     for line in lines:
@@ -216,7 +225,7 @@ def _int_setting(name: str, default: int) -> int:
 
 def _jobs_dir() -> Path:
     return Path(
-        os.environ.get("IRIS_BG_DIR") or HOME / ".hermes/background"
+        os.environ.get("IRIS_BG_DIR") or _hermes_home() / "background"
     ).expanduser()
 
 
@@ -289,12 +298,35 @@ def _save(job: dict) -> None:
     tmp.replace(final)
 
 
+@contextlib.contextmanager
+def _record_lock(job_id: str):
+    """An exclusive lock on one job's record, for a read-modify-write. It is an flock on the
+    sidecar JOB_ID.lock (the record itself is replaced on every save, so it cannot carry the
+    lock), released when the block ends or the process dies."""
+    if not JOB_ID.fullmatch(job_id):  # the id becomes part of a path
+        raise FileNotFoundError(job_id)
+    _jobs_dir().mkdir(parents=True, exist_ok=True)
+    with (_jobs_dir() / f"{job_id}.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def _update_if(job_id: str, allow, **fields) -> dict | None:
+    """Merge fields into the stored record (the worker, `cancel` and the relay all write it),
+    under the record's lock and only when `allow(record)` is true. Returns the new record, or
+    None when `allow` refused and nothing was written."""
+    with _record_lock(job_id):
+        job = _load(job_id)
+        if not allow(job):
+            return None
+        job.update(fields)
+        _save(job)
+        return job
+
+
 def _update(job_id: str, **fields) -> dict:
-    """Merge fields into the stored record (other processes write it too)."""
-    job = _load(job_id)
-    job.update(fields)
-    _save(job)
-    return job
+    """Merge fields into the stored record, under its lock."""
+    return _update_if(job_id, lambda _job: True, **fields)
 
 
 def _alive(pid: int) -> bool:
@@ -541,12 +573,14 @@ def _deliver(job: dict) -> None:
     if _mode(job) == "matrix":
         spoken = f"{_lead(job)} {spoken}".strip()
     text = _deliver_text(spoken, job.get("answer", ""))
-    # `--` ends the options: the text may start with a dash
-    command = [_matrix_send(), "-q", "-t", target, "--", text]
+    # The answer is model output: --text-only keeps a MEDIA:<path> in it from uploading a local
+    # file. The text goes on stdin ("-"), not argv: it is not visible in `ps`, has no length
+    # limit, and a leading dash cannot be read as a flag.
+    command = [_matrix_send(), "-q", "-t", target, "--text-only", "-"]
     try:
         done = subprocess.run(
             command,
-            stdin=subprocess.DEVNULL,
+            input=text,
             capture_output=True,
             text=True,
             timeout=DELIVER_TIMEOUT_S,
@@ -716,7 +750,7 @@ class Progress:
 
 def _turn_end_reason(session_id: str | None) -> str | None:
     """Why Hermes ended the run, from its agent log ("max_iterations_reached", "text_response", ...)."""
-    log = HOME / ".hermes/logs/agent.log"
+    log = _hermes_home() / "logs" / "agent.log"
     if not session_id or not log.exists():
         return None
     with log.open("rb") as f:
@@ -958,8 +992,19 @@ def _cancelled(job_id: str) -> bool:
 
 def _finish(job_id: str, status: str, spoken: str, **fields) -> None:
     """Record how a job ended and report it: posted to Matrix, or in a spoken job announced
-    (and sent to its --deliver target). `mentioned` stays false until the relay sets it."""
-    job = _update(job_id, status=status, spoken=spoken, mentioned=False, **fields)
+    (and sent to its --deliver target). `mentioned` stays false until the relay sets it.
+    The cancelled check and the write are one step under the record's lock: a cancel that
+    lands first stands, and nothing is reported."""
+    job = _update_if(
+        job_id,
+        lambda current: current.get("status") != "cancelled",
+        status=status,
+        spoken=spoken,
+        mentioned=False,
+        **fields,
+    )
+    if job is None:
+        return
     if _mode(job) == "speak":
         _announce(spoken)
     _deliver(job)
@@ -1123,13 +1168,18 @@ def cmd_cancel(args) -> None:
     if job.get("status") not in ACTIVE:
         print(f"{job['id']} is already {job.get('status')}")
         return
-    # The model cancelled it, so it needs no note about this job: mentioned is true.
-    _update(
+    # The model cancelled it, so it needs no note about this job: mentioned is true. Only a
+    # job that is still running is marked: one that ended since the check above keeps its end.
+    marked = _update_if(
         job["id"],
+        lambda current: current.get("status") in ACTIVE,
         status="cancelled",
         mentioned=True,
         seconds=round(time.time() - job.get("started_ts", time.time())),
     )
+    if marked is None:
+        print(f"{job['id']} already ended")
+        return
     print(f"cancelled {job['id']}: {job['title']}")
     if not _stop_worker(job):
         print("no running worker was found for it")
