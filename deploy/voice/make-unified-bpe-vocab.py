@@ -15,7 +15,7 @@ protobuf is read here. Standard library only.
 `--check FILE` regenerates and compares with FILE instead of writing it (exit 1 on a
 difference). The output must have the sha256 pinned below; a different one means the pinned
 revision, the method or the model changed, and the committed vocabulary must be re-checked
-against `tokens.txt` before the pin is moved. See docs/voice-loop.md, "Parakeet Unified".
+against `tokens.txt` before the pin is moved. See docs/voice/wake.md, "Parakeet Unified".
 """
 
 import argparse

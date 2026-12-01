@@ -16,7 +16,7 @@ It is modelled on how Claude Code's file memory works, made retrievable by a mod
 
 This is not wired into the relay yet. Today it is a library, a command, a writer on a timer and
 an MCP server; how it is installed and run on the box is in
-[Iris memory](../../docs/voice-loop.md#iris-memory).
+[Iris memory](../../docs/voice/memory.md#iris-memory).
 
 ## Layout
 
