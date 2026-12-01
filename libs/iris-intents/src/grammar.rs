@@ -1,7 +1,7 @@
 //! The listener's small-things grammar: the same plain commands the relay runs locally in
 //! `iris_intents.py` of iris-voice-relay (time, date, music transport and volume, play
 //! by name or artist, timers, thanks, goodbye, stop talking), matched on the transcript so the
-//! listener can close a capture early ([`crate::early_decision`]) and tell the relay what it
+//! listener can close a capture early (`early_decision` in iris-listen) and tell the relay what it
 //! heard (`"intent"` in the spool json).
 //!
 //! The patterns are a port of the relay's: the same intent names, the same argument names
@@ -15,8 +15,8 @@
 //! (numbers, units, names) stay exact. Such a match is `fuzzy` ([`Intent::fuzzy`]): it keeps a
 //! partial transcript alive but is never closed on and never written as `"intent"`, because a
 //! slip can turn one command into another ("play sons of anarchy" would be `play_artist`,
-//! "stop the time" `timer_cancel`). The exact matcher is tried first and is the relay's. A test
-//! reads the relay's `POSITIVE` and `NEGATIVE` phrase lists and holds both grammars to them.
+//! "stop the time" `timer_cancel`). The exact matcher is tried first and is the relay's. The
+//! phrase tables in the fixture file `cases.json` hold both grammars to the same answers.
 //!
 //! A match that fills a free-text slot (`play_named`, `play_artist`, the `what` of a reminder)
 //! is never closed on early either: the slot takes any words, so a pause inside the name ("play
@@ -819,6 +819,11 @@ const TABLE: &[(&str, &[&str])] = &[
     ),
 ];
 
+/// The intent names of the grammar's rows, in the relay's order.
+pub fn intent_names() -> Vec<&'static str> {
+    TABLE.iter().map(|(name, _)| *name).collect()
+}
+
 /// One intent with its parsed patterns.
 struct Rule {
     name: &'static str,
@@ -1163,39 +1168,6 @@ mod tests {
         match_intent(text).map(|i| i.name)
     }
 
-    /// Every double-quoted string in `block`, with whether a `:` follows it (a dict key).
-    fn quoted(block: &str) -> Vec<(String, bool)> {
-        let parts: Vec<&str> = block.split('"').collect();
-        let odd = parts.iter().enumerate().filter(|(i, _)| i % 2 == 1);
-        odd.map(|(i, s)| (s.to_string(), parts[i + 1].trim_start().starts_with(':')))
-            .collect()
-    }
-
-    /// The relay's `POSITIVE` (intent name, phrases) and `NEGATIVE` lists from its test file.
-    fn relay_lists() -> (Vec<(String, Vec<String>)>, Vec<String>) {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../iris-voice-relay/tests/test_intents.py"
-        );
-        let src = std::fs::read_to_string(path).expect("the relay's test_intents.py");
-        let between = |from: &str, to: &str| {
-            let start = src.find(from).expect(from);
-            let len = src[start..].find(to).expect(to);
-            src[start + from.len()..start + len].to_string()
-        };
-        let positive = between("POSITIVE = {", "NEGATIVE = [");
-        let negative = between("NEGATIVE = [", "def check(");
-        let mut groups: Vec<(String, Vec<String>)> = Vec::new();
-        for (s, is_key) in quoted(&positive) {
-            match is_key {
-                true => groups.push((s, Vec::new())),
-                false => groups.last_mut().expect("a key first").1.push(s),
-            }
-        }
-        let negative = quoted(&negative).into_iter().map(|(s, _)| s).collect();
-        (groups, negative)
-    }
-
     #[test]
     fn every_pattern_in_the_table_parses() {
         assert_eq!(rules().len(), TABLE.len());
@@ -1203,43 +1175,13 @@ mod tests {
     }
 
     #[test]
-    fn the_grammar_has_the_relays_intents_in_the_relays_order() {
-        let (positive, _) = relay_lists();
-        let mut want: Vec<&str> = positive.iter().map(|(n, _)| n.as_str()).collect();
-        let mut have: Vec<&str> = TABLE.iter().map(|(n, _)| *n).collect();
-        want.sort_unstable();
-        have.sort_unstable();
-        assert_eq!(have, want);
+    fn the_grammar_keeps_the_relays_order_of_the_play_commands() {
         let table: Vec<&str> = TABLE.iter().map(|(n, _)| *n).collect();
         let before = |a: &str, b: &str| {
             table.iter().position(|n| *n == a) < table.iter().position(|n| *n == b)
         };
         assert!(before("play_music", "play_artist") && before("play_artist", "play_named"));
         assert!(before("play_music", "next") && before("next", "play_named"));
-    }
-
-    #[test]
-    fn every_relay_positive_phrase_gives_the_same_intent() {
-        let (positive, _) = relay_lists();
-        let phrases: usize = positive.iter().map(|(_, p)| p.len()).sum();
-        assert!(phrases > 100, "the relay's list was not read: {phrases}");
-        for (want, texts) in &positive {
-            for t in texts {
-                let got = match_intent(t).unwrap_or_else(|| panic!("{t:?} gave no intent"));
-                assert_eq!(got.name, want.as_str(), "{t:?}");
-                assert!(got.complete, "{t:?} is a finished command");
-                assert!(!got.fuzzy, "{t:?} is the relay's exact match");
-            }
-        }
-    }
-
-    #[test]
-    fn every_relay_negative_phrase_gives_no_intent() {
-        let (_, negative) = relay_lists();
-        assert!(negative.len() > 20, "the relay's list was not read");
-        for t in &negative {
-            assert_eq!(match_intent(t), None, "{t:?}");
-        }
     }
 
     #[test]
@@ -1546,14 +1488,6 @@ mod tests {
         ];
         for t in dead {
             assert!(!live_prefix(t), "{t:?} should be dead");
-        }
-    }
-
-    #[test]
-    fn a_complete_match_is_a_live_prefix() {
-        let (positive, _) = relay_lists();
-        for (_, texts) in &positive {
-            assert!(texts.iter().all(|t| live_prefix(t)), "{texts:?}");
         }
     }
 

@@ -2,7 +2,7 @@
 # The lamp's names live in four places that must agree: the lamp's own tables
 # (services/iris-lamp/iris_lamp.py), the relay's voice vocabulary
 # (services/iris-voice-relay/iris_intents.py), the listener's copy
-# (services/iris-listen/src/intents.rs) and the docs and Hermes skill that name them. Standard
+# (libs/iris-intents/src/grammar.rs) and the docs and Hermes skill that name them. Standard
 # library only. Prints one "FAIL <check>: <message>" line per problem and exits 1, or prints
 # "lamp vocab ok".
 #   a. every relay look resolves to a lamp look, every lamp look can be said (itself or an
@@ -40,7 +40,7 @@ def load(name, path):
 
 lamp = load("iris_lamp", "services/iris-lamp/iris_lamp.py")
 intents = load("iris_intents", "services/iris-voice-relay/iris_intents.py")
-rust = Path("services/iris-listen/src/intents.rs").read_text(encoding="utf-8")
+rust = Path("libs/iris-intents/src/grammar.rs").read_text(encoding="utf-8")
 doc = Path("docs/voice/lamp.md").read_text(encoding="utf-8")
 wake_doc = Path("docs/voice/wake.md").read_text(encoding="utf-8")
 voice_pages = sorted(Path("docs/voice").rglob("*.md"))

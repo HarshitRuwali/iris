@@ -465,11 +465,19 @@ name = "iris-core"
 version = "0.1.0"
 
 [[package]]
+name = "iris-intents"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "iris-listen"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "iris-core",
+ "iris-intents",
  "sherpa-onnx",
 ]
 
