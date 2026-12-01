@@ -1,0 +1,87 @@
+# iris-listen
+
+Arguments: `<kws-dir> <keywords.txt> <parakeet-dir>`, stdin is the PCM stream. All
+settings are environment variables; the production values are in
+`deploy/voice/iris-listen.service`. "Set" means present with any value.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `WAKE_TEXT` | unset | Wake on the transcript. An utterance without a wake phrase is dropped, unless it is a follow-up (inside an open window, or the next phrase of a wake or follow session still open) or a lone short media command (`heard`). Implies `LISTEN_ALL`. Unset, nothing is spooled (debug): with `LISTEN_ALL` it logs transcripts as `SPEECH`, without it only `KWS` hits. |
+| `LISTEN_ALL` | unset | Debug: also transcribe any loud sound, no wake word needed. |
+| `LEVELS` | unset | Print a per-second sound level line when above the noise floor. |
+| `LISTEN_DEBUG` | unset | Print partial transcripts (barge-in and the early close) and spotter timestamps. |
+| `WAKE_DEBUG` | unset | Debug only: also print the transcript of utterances without a wake phrase, which puts whatever the TV said into the journal. Leave it unset. |
+| `EMPTY_DIR` | unset | Debug only: keep utterances that transcribed to nothing here (audio of whatever the mic heard). Leave it unset. |
+| `SAVE_DIR` | unset | Keep audio and transcript of every utterance that woke Iris and of the follow-ups in his own wake or follow conversation (the command after a bare wake, the rest of a long request; see "What is kept"). Speech heard only in the answer window, a lone `heard` command and everything dropped are never saved. |
+| `MISS_DIR` | unset (the unit sets `%h/.local/share/iris/wake-misses`) | Keep the audio of missed wake tries here, see [Missed wakes](../wake.md#missed-wakes-and-the-busy-count). Unset: off. |
+| `MISS_KEEP` | `200` | Most `*-miss.wav` files left in `MISS_DIR`; the oldest go first. Other files in the directory are never touched. A whole number of 1 or more; anything else stops the listener at start. |
+| `MISS_WINDOW_S` | `10.0` | How many seconds before the start of a wake's capture an empty capture must have ended to be kept as a missed try at that wake. A number above 0; anything else stops the listener at start. |
+| `SPOOL_DIR` | unset | The spool directory. Without it no sessions are written. |
+| `ACK_WAV` | unset | A clip, or a directory of clips, played after a bare wake phrase. Needs `ACK_SINK`. |
+| `ACK_SINK` | unset | PipeWire sink for the acknowledgement clip. |
+| `ACK_TAIL_S` | `0.4` | Seconds after the clip ends in which sound still counts as overlapping it (the player's start-up, the room's echo). The mic is never deaf while the clip plays, see [The acknowledgement](../data-flow.md#the-acknowledgement-and-speech-over-it). Replaces `ACK_DEAF_S`. |
+| `ARM_S` | `15.0` | Answer window, in seconds, after `.arm` is touched, in which speech needs no wake word. A short media command in it is still spooled alone as `heard`. If his own wake or follow window is already open, `.arm` only lengthens it (to this many seconds from the touch, if later) and it stays a follow window, so his speech keeps the origin `follow`. |
+| `DISPATCH_S` | `1.0` (the unit sets `0.6`) | Seconds after the end of a session's last utterance at which it is written to the spool (an early close skips it), never while he is still talking. With `END_SILENCE_S` this is the silence a request costs before anything happens, so the unit keeps it short. Until then, speech without a wake phrase joins a wake or follow session even after its window has ended (see `SESSION_MAX_S`). |
+| `FOLLOW_S` | `8.0` | Seconds after a wake phrase (bare or with a command), or after a reply the relay has finished speaking (its `.follow`), in which speech needs no wake word; speech there after a dispatch starts a new session. Only a wake phrase, `.follow` or `.arm` opens or extends the window; a follow-up does not, so background speech cannot keep it open. `.follow` never touches an open answer window. Nothing is a follow-up before the first wake, follow or arm. |
+| `SESSION_MAX_S` | `30.0` | Most seconds of audio a wake or follow session may hold and still take more speech without a wake phrase after its window has ended, so the end of a long request is not cut off while the session waits for `DISPATCH_S`. A session that holds this much stops joining (further speech is routed as if no session were open) and is written out as usual; a session opened only by the answer window never joins this way. `0` turns it off. |
+| `HEARD_MAX_WORDS` | `6` | Most words in a lone media command that needs no wake word (origin `heard`). |
+| `HEARD_MAX_S` | `4.0` | Longest audio, in seconds, of such a media command. |
+| `WAKE_BUSY_S` | `15.0` | The `busy` count of a wake session covers the utterances that ended this many seconds or less before the start of the wake's capture, see [Missed wakes](../wake.md#missed-wakes-and-the-busy-count). A number above 0; anything else stops the listener at start. |
+| `VAD_MODEL` | unset | Path to `silero_vad.onnx`. When set, the VAD decides whether he is still speaking; otherwise a level 8 dB above the noise floor does. The listener exits at start if the file cannot be loaded. |
+| `END_SILENCE_S` | `0.6` with `VAD_MODEL`, else `0.8` | Seconds without speech that end an utterance. |
+| `MAX_UTTERANCE_S` | `20.0` | Longest single utterance. |
+| `EARLY` | `1` | Early close ([Early close](../data-flow.md#early-close)); needs `WAKE_TEXT`. `0`, `off`, `false` or `no` turn it off: nothing is decoded early and the listener behaves as without it. `1`, `on`, `true` or `yes` leave it on; any other value stops the listener at start. |
+| `EARLY_POLL_S` | `0.3` | Seconds of audio between two partial decodes of an open capture. The decode is shared with barge-in. |
+| `EARLY_CONFIRM_S` | `0.4` | Seconds without speech (at least one 100 ms chunk) that confirm a finished command is complete. A pause inside a request shorter than this does not cut it; see [Early close](../data-flow.md#early-close). |
+| `EARLY_MAX_S` | `8.0` | A capture this long or longer is no longer decoded for the early close. |
+| `DUCK` | `1` | Turn the music down on a wake, see [Ducking the music](../music.md#ducking-the-music). `0`, `off`, `false` or `no` turn it off, `1`, `on`, `true` or `yes` leave it on; any other value stops the listener at start. Needs `SPOOL_DIR`: the record of a duck, `.duck`, lives there. With `DUCK` off and `SPOOL_DIR` set a `.duck` left by the previous run is still put back at start. |
+| `DUCK_LEVEL` | `20` | The volume, in percent, the music is turned down to: a whole number from 0 to 99; anything else stops the listener at start. |
+| `DUCK_HOLD_S` | `1.0` | Seconds of calm, in a row, after which the volume is given back. A number of 0 or more; anything else stops the listener at start. |
+| `DUCK_MAX_S` | `90.0` | A duck older than this many seconds is given back whatever is going on. A number above 0; anything else stops the listener at start. |
+| `SOLOIST_BIN` | `~/.local/bin/soloist` | The Soloist binary the listener calls as `soloist ctl ...`; the relay reads the same variable. |
+| `MIC_SILENT_S` | `10.0` (the unit sets `10`) | Seconds of digital silence (every sample exactly zero, which is what a muted or dead microphone delivers) after which the listener logs `MIC SILENT`, runs `MIC_UNMUTE_CMD` and writes `.mic-silent` in `SPOOL_DIR`. `0` turns the watchdog off. |
+| `MIC_UNMUTE_CMD` | unset (the unit leaves it unset) | Opt-in: a command run with `sh -c` (no stdin, output discarded, killed after 5 s) when the microphone goes silent, to unmute it, for example `wpctl set-mute @DEFAULT_AUDIO_SOURCE@ 0` (the EMEET's touch mute button mutes the default source). Off by default because a mute may be deliberate: he mutes the EMEET with its button during calls, so the listener only detects and reports and nothing unmutes it unasked. `.mic-silent` says `unmuted` if the command exited 0, else `silent`. The relay only posts a notice about it to the room and never speaks it. |
+| `KWS_THRESHOLD` | `0.25` | Keyword spotter threshold (sherpa-onnx default) for a keywords line without its own `#threshold`. The shipped file sets one on every line. |
+| `KWS_SCORE` | `1.0` | Keyword spotter boosting score (sherpa-onnx default) for a keywords line without its own `:score`. The shipped file sets one on every line. |
+| `KWS_STEM` | `epoch-13-avg-2-chunk-8-left-64` | The spotter model files are `encoder-<stem>.onnx`, `decoder-<stem>.onnx` and `joiner-<stem>.onnx` in `<kws-dir>`. The old gigaspeech model is `epoch-12-avg-2-chunk-16-left-64`. |
+| `KWS_MODE` | `off` (the unit sets `shadow`) | What the spotter does with a weak wake: `off` nothing, `shadow` log it, `enforce` a weak wake needs a keyword hit. See [Wake detection](../wake.md#wake-detection). Any other value stops the listener at start. |
+| `HOTWORDS_FILE` | unset | Hotwords file for Parakeet, one phrase per line, with an optional ` :score` (the shipped one holds `Iris` and the lamp's words). Needs `BPE_VOCAB` too. |
+| `BPE_VOCAB` | unset (the unit sets the Unified vocabulary) | `bpe.vocab` of the Parakeet model that is loaded. With both files present Parakeet decodes with `modified_beam_search`, `max_active_paths` 1 and `HOTWORDS_SCORE`; otherwise it decodes greedy. |
+| `HOTWORDS_SCORE` | `2.5` | Boost for the hotwords. Must be above 0. |
+
+The unit also sets two shell variables that are not read by the program: `SRC` (the
+PipeWire source `pw-record` captures) and `M` (the model directory, `~/Developer/feasibility/models`
+today). Override either with `systemctl --user edit iris-listen`.
+
+Event lines (journal). `READY`, `HOTWORDS`, `LISTENING` and `EOF` have no timestamp; all
+others start with `t=<seconds>`, which is audio time (seconds of PCM read), so a `KWS` line
+lines up with the `SHADOW` and `WAKE` lines:
+
+| Line | Meaning |
+|---|---|
+| `READY` | Models loaded, with the spotter threshold, score and model stem, and `KWS_MODE`. |
+| `HOTWORDS` | Once at start: `HOTWORDS on ...` (the files, score and `max_active_paths`) or `HOTWORDS off (<reason>), greedy decoding`. |
+| `LISTENING` | A capture ended; waiting for the next. |
+| `KWS` | The spotter fired: `KWS keyword=<label>`, at the audio time of the chunk that completed the hit (for the last word of a capture, up to 0.8 s after its end). Starts no capture. |
+| `WAKE` | A wake phrase, with `command=...`, or `(waiting for command)` for a bare wake. |
+| `SHADOW` | `KWS_MODE=shadow`: `SHADOW name wake kws=yes\|no` or `SHADOW weak wake kws=yes\|no`, one per wake, before its `WAKE` line. No transcript. |
+| `ENFORCE` | `KWS_MODE=enforce`: `ENFORCE weak wake dropped kws=no`, a weak wake with no keyword hit that was not taken as a wake. |
+| `COMMAND` | A follow-up: speech without a wake phrase that joined or opened a session (inside the follow or answer window, or the next phrase of a wake or follow session still open). |
+| `SESSION` | A session written to the spool, with its transcript (`text=...`), then ` origin=wake`, ` origin=follow` or ` origin=armed`, then ` bare=yes` for a session opened by an acknowledged bare name wake (not a sound-alike, ack clip played) whose command came after it (no ` bare=` otherwise), then ` early=yes` for a session closed early (no ` early=` otherwise), and ending ` silence_s=... decode_s=... wait_s=...`: the `END_SILENCE_S` in use (the `EARLY_CONFIRM_S` silence for an early close), the Parakeet decode time of the last utterance, and the seconds from the end of his speech to the spool write (silence, decode and the `DISPATCH_S` pause); or `SESSION empty (wake only)`. |
+| `VAD` | Once at start, when `VAD_MODEL` loaded. |
+| `ARMED` | The relay touched `.arm` (it just asked a yes/no question). `ARMED (answer without wake word)`: the answer window is open and the next utterance needs no wake word. `ARMED (follow window kept ...)`: his own wake or follow window was open and only got longer. |
+| `FOLLOW` | The relay touched `.follow` (a reply was spoken to the end). `FOLLOW (reply spoken, window ends t=...)`: his follow window is open until then. `FOLLOW (answer window kept)`: an answer window was open and stays. |
+| `EARLY` | `EARLY intent=<name> after_s=<capture seconds>`: a finished command was followed by `EARLY_CONFIRM_S` of silence and the capture was closed at once. No transcript. `EARLY unconfirmed (...)`: the final transcript was not a finished command after all, so the session waits for `DISPATCH_S`. See [Early close](../data-flow.md#early-close). |
+| `BARGE-IN` | Her name (Iris), a "Friday" wake at the start of the utterance or a stop word heard while Iris was speaking. |
+| `ignored` | Speech without a wake phrase that is neither a follow-up nor a media command, dropped (`WAKE_DEBUG` adds the text); or, with `VAD_MODEL`, `ignored (no speech)`: a capture the VAD never heard speech in, dropped without a Parakeet decode; or `ignored (acknowledgement)`: a capture that overlapped the acknowledgement clip and held nothing but the clip's own words (see [The acknowledgement](../data-flow.md#the-acknowledgement-and-speech-over-it)). An empty transcript in an open window is `ignored (no wake phrase)` too, since only words make a follow-up. |
+| `HEARD` | A lone media command with no wake phrase, spooled at once as its own session (`audio_s`, `text=...`, ` origin=heard`). |
+| `SPEECH` | An utterance and its text when `WAKE_TEXT` is unset (a `LISTEN_ALL` loud capture). |
+| `sound` | The per-second level line (`LEVELS`). |
+| `dbg` | Partial transcripts (barge-in and the early close) and the spotter's token timestamps (`LISTEN_DEBUG`). |
+| `MIC SILENT` | `MIC SILENT (digital silence for <secs>s)`: the input was all zeros for `MIC_SILENT_S` seconds, so the microphone is muted or dead. Once per episode. |
+| `MIC UNMUTE` | Right after `MIC SILENT`, when `MIC_UNMUTE_CMD` is set: `MIC UNMUTE ran` (exit 0), or `MIC UNMUTE failed (exit <code>)`, `(could not start: <error>)`, `(timed out after 5s)` or `(killed by a signal)`. |
+| `MIC OK` | `MIC OK after <secs>s`: sound again after a `MIC SILENT`. Once per episode. |
+| `DUCK` | `DUCK from=<n> to=<level>`: the music was turned down from `n` percent. `DUCK failed (<reason>)`: a `soloist` call failed or timed out (2 s); logged once, then quiet until a call succeeds again. |
+| `UNDUCK` | `UNDUCK to=<n>`: the volume was given back. `UNDUCK skipped (volume changed)`: someone had changed it since, so it was left alone. `UNDUCK failed (<reason>)`: the player could not be reached; the record is kept and the restore tried again (logged once). `UNDUCK gave up (<reason>), .duck kept`: 6 failed tries. |
+| `MISS` | `MISS kept=<n>`: a wake followed `n` empty captures and they were written to `MISS_DIR`. Only logged when `n` is above 0. |
+| `EOF` | stdin closed. |

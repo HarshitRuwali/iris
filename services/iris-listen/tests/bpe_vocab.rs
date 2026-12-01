@@ -56,10 +56,12 @@ fn the_vocab_lists_the_8192_pieces_of_the_model() {
     assert_eq!(v[0].0, "<unk>");
 }
 
-#[test]
-fn every_piece_is_the_token_with_the_same_id_in_tokens_txt() {
-    let Ok(dir) = std::env::var("IRIS_TEST_PARAKEET_DIR") else {
-        eprintln!("skipped: IRIS_TEST_PARAKEET_DIR is not set");
+/// Piece `i` of `vocab` (one `<piece>\t<score>` per line) must be the token with id `i` in the
+/// `tokens.txt` of the model directory named by the environment variable `var`, which must
+/// hold `pieces` of them and then the blank. Without the variable the check says so and passes.
+fn assert_pieces_are_the_model_tokens(var: &str, vocab: &str, pieces: usize) {
+    let Ok(dir) = std::env::var(var) else {
+        eprintln!("skipped: {var} is not set");
         return;
     };
     let text = std::fs::read_to_string(Path::new(&dir).join("tokens.txt")).expect("tokens.txt");
@@ -70,16 +72,105 @@ fn every_piece_is_the_token_with_the_same_id_in_tokens_txt() {
             (token, id.parse().expect("numeric id"))
         })
         .collect();
-    assert_eq!(tokens.len(), PIECES + 1, "the pieces plus the blank");
-    let vocab = vocab_pieces();
-    for (i, (piece, _)) in vocab.iter().enumerate() {
-        assert_eq!(tokens[i], (piece.as_str(), i), "line {}", i + 1);
+    assert_eq!(tokens.len(), pieces + 1, "the pieces plus the blank");
+    assert_eq!(vocab.lines().count(), pieces);
+    for (i, line) in vocab.lines().enumerate() {
+        let piece = line.rsplit_once('\t').expect("piece<TAB>score").0;
+        assert_eq!(tokens[i], (piece, i), "line {}", i + 1);
     }
-    assert_eq!(tokens[PIECES], ("<blk>", PIECES));
+    assert_eq!(tokens[pieces], ("<blk>", pieces));
+}
+
+#[test]
+fn every_piece_is_the_token_with_the_same_id_in_tokens_txt() {
+    let vocab = read("parakeet-tdt-0.6b-v3.bpe.vocab");
+    assert_pieces_are_the_model_tokens("IRIS_TEST_PARAKEET_DIR", &vocab, PIECES);
 }
 
 #[test]
 fn the_hotwords_file_is_the_name_in_its_own_casing() {
     // "IRIS" would be split into the common token "▁I" and break ordinary transcripts
-    assert_eq!(read("hotwords-iris.txt"), "Iris\n");
+    let text = read("hotwords-iris.txt");
+    assert_eq!(
+        text.lines().next(),
+        Some("Iris"),
+        "the name, with the default boost"
+    );
+}
+
+/// The lamp's words, one per line as `word :score` (sherpa-onnx's per-hotword boost): lower
+/// case, as they come out mid-sentence, and a boost below the name's `HOTWORDS_SCORE` (2.5), so
+/// a mishearing of "lamp" or "chill" is pulled toward the word without turning other speech
+/// into one. The repo's lamp vocabulary check also tests that each is a word the lamp knows.
+#[test]
+fn the_lamp_words_are_boosted_below_the_name() {
+    let text = read("hotwords-iris.txt");
+    let words: Vec<(&str, f64)> = text
+        .lines()
+        .skip(1)
+        .map(|l| {
+            let (w, score) = l.rsplit_once(" :").expect("word :score");
+            (w, score.parse().expect("numeric score"))
+        })
+        .collect();
+    assert!(text.ends_with('\n'));
+    for want in [
+        "lamp", "party", "chill", "disco", "breathe", "rainbow", "warm", "cozy", "candle",
+        "sunset", "brighter", "dimmer",
+    ] {
+        assert!(
+            words.iter().any(|(w, _)| *w == want),
+            "{want} is not a hotword"
+        );
+    }
+    for (w, score) in &words {
+        assert!(
+            w.chars().all(|c| c.is_ascii_lowercase()),
+            "{w}: one lower case word"
+        );
+        assert!(
+            *score > 0.0 && *score < 2.5,
+            "{w}: boost {score} not in (0, 2.5)"
+        );
+    }
+}
+
+// Parakeet Unified EN 0.6B: the same checks for the second vocabulary, written by
+// the vocabulary generator script (docs/voice-loop.md, "Parakeet Unified") from the model's own tokenizer. The `tokens.txt`
+// comparison runs when `IRIS_TEST_UNIFIED_DIR` names the
+// `sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming` directory.
+
+const UNIFIED_VOCAB: &str = "parakeet-unified-en-0.6b.bpe.vocab";
+/// Pieces in the Unified SentencePiece model; `tokens.txt` adds the blank at 1024.
+const UNIFIED_PIECES: usize = 1024;
+/// FNV-1a of the committed Unified vocab (sha256 5b8cc3e6f5ed1a6642fe2fe0aed8708927fe43bc03c154a5e8c51b51b242204f,
+/// the sha256 the generator script pins).
+const UNIFIED_FNV1A: u64 = 0xeeb6_bbdc_b736_7706;
+
+#[test]
+fn the_unified_vocab_is_the_file_the_generator_pins() {
+    let bytes = std::fs::read(Path::new(DATA).join(UNIFIED_VOCAB)).expect("committed file");
+    assert_eq!(
+        fnv1a(&bytes),
+        UNIFIED_FNV1A,
+        "the vocab changed; regenerate it with the generator script (docs/voice-loop.md, Parakeet Unified)"
+    );
+}
+
+#[test]
+fn the_unified_vocab_lists_the_1024_pieces_of_the_model() {
+    let text = read(UNIFIED_VOCAB);
+    let pieces: Vec<&str> = text
+        .lines()
+        .map(|l| l.rsplit_once('\t').expect("piece<TAB>score").0)
+        .collect();
+    assert_eq!(pieces.len(), UNIFIED_PIECES);
+    assert_eq!(pieces[0], "<unk>");
+    assert!(pieces.iter().all(|p| !p.is_empty()));
+}
+
+#[test]
+fn every_unified_piece_is_the_token_with_the_same_id_in_tokens_txt() {
+    let vocab = read(UNIFIED_VOCAB);
+    assert_pieces_are_the_model_tokens("IRIS_TEST_UNIFIED_DIR", &vocab, UNIFIED_PIECES);
 }

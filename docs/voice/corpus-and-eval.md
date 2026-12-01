@@ -1,0 +1,115 @@
+# Evaluation
+
+`tools/voice-eval/` judges a change to the wake word, the speech model or the matcher by
+numbers. `replay.sh` runs a recorded take through the installed `iris-listen` with nothing
+wired to act (no acknowledgement clip, no saved audio, no relay, no music), and `score.py`
+compares its events with a ground-truth script: wake recall, false wakes on talk and on
+mentions of her name, the relay matcher's intent for each woken command, and WER per kind of
+line. The recordings, scripts and outputs stay in `~/.local/share/iris/eval/` (mode 0700),
+never in the repository. Commands, script format and method are in
+[tools/voice-eval/README.md](../../tools/voice-eval/README.md).
+
+## Speech corpus
+
+`iris-corpus` (a second binary of `services/iris-listen`, unit `iris-corpus.service`) keeps
+his own everyday speech from the desk mic as training audio for the speech recogniser. It
+reads the same microphone as `iris-listen`, next to it, and touches nothing in the voice loop.
+
+- The Silero VAD cuts the stream into stretches of speech (at most 20 s each). A stretch
+  shorter than `CORPUS_MIN_S` (1.5 s) is dropped.
+- Every other stretch gets a NeMo speakernet embedding (sherpa-onnx), L2-normalised, minus
+  the cohort mean in `COHORT_MEAN` (the mean embedding of LibriSpeech and room captures),
+  normalised again, and is compared (cosine) with the voiceprint: the same centred mean of
+  the `.wav` files in `ENROLL_DIR`. Above `CORPUS_THRESHOLD` (0.55) it is written to
+  `CORPUS_DIR/clips/<unix ms>.wav` (mode 0600) with a line in `CORPUS_DIR/index.jsonl`
+  (`ms`, `s`, `score`). Anything else (other people, the far end of a call on the speaker,
+  the TV, music, Iris herself) is dropped in memory and never written.
+- No transcript is made. Once an hour it logs counts only (`HOUR kept= kept_s= other=
+  short= paused= full= hist=`, the histogram of scores in tenths), so the threshold can be
+  tuned without keeping rejected audio.
+- Clips older than `CORPUS_KEEP_DAYS` (30) are deleted at start and hourly; above
+  `CORPUS_MAX_GB` (5) nothing new is kept. While `CORPUS_PAUSE_FILE`
+  (`~/.config/iris/corpus-paused`) exists nothing is kept either.
+- `iris-corpus --score <model.onnx> <file.wav>...` prints the score of whole files with the
+  same voiceprint (needs `ENROLL_DIR` and `COHORT_MEAN`), for tuning.
+- `iris-corpus --serve <model.onnx> <socket>` loads the voiceprint once and answers on a Unix
+  socket (mode 0600): one absolute WAV path under `VOICEPRINT_ROOT` (default
+  `~/.local/share/iris`) per connection, one line back with the score, `none` (too short to
+  embed) or `error <reason>`. Unit `iris-voiceprint.service`, socket
+  `$XDG_RUNTIME_DIR/iris-voiceprint.sock`; about 20 to 100 ms a clip once loaded. The voice
+  relay uses it to drop requests that are not his voice in a busy room.
+
+The voiceprint is a free-running take of him just talking (3 minutes, 31 stretches, 145 s of
+speech, recorded on the desk mic on 2026-11-26), in `voiceprint/enroll-free/`. Built from half
+of those stretches, it scored the other half 0.56 to 0.86, five of his earlier follow-ups 0.56
+to 0.68 and Kokoro voices about 0. A 5-minute take of the TV alone on the desk mic (2026-11-26, nobody talking; 36 stretches
+of 1.5 s or more, in `voiceprint/tv/`) scored 0 or below on every stretch. The threshold is
+0.55: far above the TV, and kept there rather than lower because other people in the room or
+the far end of a call may score closer to him than the TV does.
+
+Two more 3-minute takes the same night, him talking over music (Soloist) and over the TV
+(`voiceprint/music-talk/`, `voiceprint/tv-talk/`): with the free-take voiceprint 24 of 31 and
+9 of 23 stretches passed 0.55. Their stretches above 0.55 (34) were added to `enroll-free/`, so
+the voiceprint covers music and TV in the background. Checked on a split (half of the noisy
+stretches enrolled, the other half scored): mean score 0.59 to 0.62, the same 18 of 26 above
+0.55; every stretch of the TV-only take still scores below 0.1.
+
+What was learnt on the way, so it is not repeated:
+
+- A voiceprint from name clips only (the 75 "Iris" / "Hey Iris" clips of the 2026-11-23
+  session, `voiceprint/enroll/`) matches his wake calls (0.54 to 0.60) but not his ordinary
+  sentences (0.31 to 0.41, and 0.10 to 0.45 on the free take): it kept nothing in its first
+  hour live.
+- The 76 "room" captures of the speaker-verification baseline are not all other voices: with
+  the free-take voiceprint about 13 score above 0.5, and those score 0.40 to 0.73 against each
+  other and against his take while the rest score about 0 against them, so they are him
+  talking near the TV. They cannot calibrate a threshold.
+- `voice-samples/` follow-ups also hold TV and other voices: adding them to the voiceprint made
+  it worse. Enrollment must be audio known to be his alone.
+
+Some of his speech is lost below the threshold; that is the intended trade, because only the
+owner's voice may be kept. The `HOUR` histograms are the live check.
+
+Install: `deploy/voice/install.sh` copies the binary and the unit, never enables it. The
+model is `nemo_en_speakerverification_speakernet.onnx` from the sherpa-onnx
+`speaker-recongition-models` release (sha256 `d204dc8aac0014b8543f05fc8e310510c7022bc65b6452c203ec205ef7a66b23`)
+in the models directory `M`. Then:
+
+```
+systemctl --user enable --now iris-corpus.service
+journalctl --user -u iris-corpus -f        # READY, LISTENING, then an HOUR line every hour
+```
+
+## Recording a reading take
+
+`deploy/voice/record-reading.py` records one continuous take of a reading script: Iris says
+the take is starting and beeps, he reads the script aloud at his own pace, and the take ends
+when `<take dir>/stop` is created (or on SIGTERM, or after `--max-min`). For the length of the
+take it stops `iris-listen` (every "Iris" in the script would wake her) and `iris-corpus` (a
+held-out take must never reach the training corpus), and starts both again at the end. Run it
+as a transient unit so it outlives the shell:
+
+```
+systemd-run --user --unit iris-read-take -p KillMode=mixed -p UMask=0077 \
+  python3 -I deploy/voice/record-reading.py --script <script.jsonl>
+touch <take dir>/stop                                # ends the take
+```
+
+A script is the voice-eval JSONL (`text`, `kind`, `expect`, optional `cmd` and `lang`); the
+take goes to `<script dir>/takes/<UTC stamp>-<condition>/` as `take.wav` and `meta.json`.
+`eval/read-v1/` holds the held-out test script, never trained on; `train/read-t<N>/` hold
+the training scripts. Score a take with the voice-eval harness
+(`tools/voice-eval/replay.sh`, then `tools/voice-eval/score.py`).
+
+`tools/reading/cut_lines.py <take dir> <script.jsonl>` cuts a take into training clips with
+exact labels: it splits the take at its pauses, transcribes each piece with
+`iris-listen --transcribe`, aligns the transcripts with the script in reading order, and
+keeps a clip only when it covers whole script lines, so the label is the script text and
+never the recogniser's guess. It writes `clips/*.wav` and `manifest.jsonl` into the take
+folder. `tools/asr-finetune/prep.py` stages those clips (and the read-v1 and asr-bench
+evaluation sets) for fine-tuning on the GPU host with `tools/asr-finetune/ft.py`, which
+`tools/asr-finetune/run-gpu.sh` drives: it stops `llama-server` for the GPU, trains a few
+settings of the top encoder layers, scores each against the held-out training script (`dev`)
+and the asr-bench clips, picks one, scores it once on read-v1, exports it to sherpa-onnx int8
+and always starts `llama-server` again. The tokenizer is unchanged, so `tokens.txt`, the BPE
+vocabulary and the "Iris" hotword stay valid; check `tokens.txt` matches before installing.

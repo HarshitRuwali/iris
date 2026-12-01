@@ -1,3 +1,5 @@
+> Historical: not maintained. Kept for the record.
+
 # Rust audio feasibility on the desk box (A4-S2)
 
 Measured 2026-10-10 on the desk box (Kali, AMD Ryzen 9 5900HX, 16 threads, 15 GB RAM, CPU only), between 13:26 and 13:43 IST. Test A4-T3 asks for wake word, STT and TTS each marked "works" or "sidecar" with timings. All three work from Rust. No component needs a Python sidecar.

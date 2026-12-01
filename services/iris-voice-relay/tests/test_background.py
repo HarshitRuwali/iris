@@ -400,6 +400,68 @@ def test_start_delivery_is_fire_and_forget():
     check(any("not started" in line for line in LOGS), f"{LOGS}")
 
 
+def test_a_job_posted_to_matrix_is_noted_as_posted_not_as_said():
+    folder = fresh_dir()
+    posted = job(
+        folder,
+        "p1",
+        "done",
+        title="Mail digest",
+        result="matrix",
+        spoken="Your helper finished the mail digest: four new items.",
+    )
+    job(folder, "p2", "done", title="Old one", spoken="Old sentence.")
+    note = m.background_note(folder, NOW)
+    check(
+        "Ended, result posted to Matrix and not spoken (say it only if asked): "
+        "Mail digest (p1, done): Your helper finished the mail digest: four new items."
+        in note,
+        f"{note}",
+    )
+    check(
+        "Ended, result already announced aloud: Old one (p2, done): Old sentence."
+        in note,
+        f"a record with no result mode is a spoken job: {note}",
+    )
+    check(
+        "announced aloud: Mail digest" not in note,
+        f"a posted job was described as said aloud: {note}",
+    )
+    check(
+        on_disk(posted)["mentioned"] is True, "the posted job was not marked mentioned"
+    )
+    check(m.background_note(folder, NOW) == "", "a posted job was noted twice")
+
+
+def test_a_dead_worker_of_a_posted_job_is_not_spoken_and_its_post_is_started():
+    folder = fresh_dir()
+    gone = job(folder, "m1", "running", pid=dead_pid(), result="matrix")
+    sent = job(folder, "m2", "running", pid=dead_pid(), result="matrix", delivered=True)
+    spoken = job(folder, "m3", "running", pid=dead_pid())
+    said, started = [], []
+    real = m.start_delivery
+    m.start_delivery = started.append
+    try:
+        note = m.background_note(folder, NOW, said.append)
+    finally:
+        m.start_delivery = real
+    check(
+        said == ["Your background job Title of m3 stopped without a result."],
+        f"only the spoken job's death is said: {said}",
+    )
+    check(
+        sorted(started) == ["m1"],
+        f"the post is started for the undelivered posted job only: {started}",
+    )
+    check(on_disk(gone)["status"] == "failed", "the dead posted job is failed")
+    check(on_disk(sent)["status"] == "failed", "the delivered one is failed too")
+    check(on_disk(spoken)["status"] == "failed", "the spoken job is failed")
+    check(
+        "Title of m1 (m1, failed)" in note and "posted to Matrix" in note,
+        f"the dead posted job is noted: {note}",
+    )
+
+
 def test_a_running_job_past_its_budget_is_dead_whatever_its_pid_says():
     folder = fresh_dir()
     late = job(
@@ -603,14 +665,19 @@ def test_the_long_work_instruction_names_the_skill_and_the_quoted_heredoc():
         "--goal - <<'EOF' with the self-contained goal on the lines after it and a line "
         "with only EOF, adding --model claude-sonnet-5-5 --provider anthropic when the "
         "work edits, installs, deploys or debugs anything (helpers run on Haiku "
-        "otherwise); the title holds no backticks, dollar signs or quotes. Start it in "
-        "this same turn, then reply with one plain sentence, like: Looking into it; I'll "
-        "tell you when it's done, and the summary goes to the voice notes room. It holds "
+        "otherwise); the title holds no backticks, dollar signs or quotes. When the job "
+        "is about his work (the same content that gets the => work line), add --work to "
+        "that command, so its result goes to the work room and never to the voice notes "
+        "room. Start it in this same turn, then reply with one plain sentence, like: On "
+        "it; the result will be in the voice notes room (a --work job: the work room). "
+        "It holds "
         'no "if", "but" or "not sure" and asks no question. Never wait, poll or ask what '
         "he means first: pick the most likely meaning and have the goal tell the helper "
         "to say which it chose. The helper investigates and proposes; it never applies a "
         "critical change, it reports the exact action and you ask yes or no. Answer "
-        "questions about running jobs from the background note when one is attached."
+        "questions about running jobs from the background note when one is attached. A "
+        "finished job is never spoken unprompted: its result is posted to the voice notes "
+        "room, and you say it aloud only when he asks."
     )
     check(want in text, "the long-work sentence is not in the instructions")
     # the recipe is a quoted heredoc: the goal never goes on the command line
@@ -629,7 +696,7 @@ def test_the_long_work_instruction_names_the_skill_and_the_quoted_heredoc():
             "He may give several requests at once; each runs separately, so handle "
             "only this one. Work of more than"
         ),
-        "attached. Music: use the Spotify tools on the Spotify Connect device",
+        "only when he asks. Music: use the Spotify tools on the Spotify Connect device",
     ):
         check(kept in text, f"the text around the sentence changed: {kept}")
     check(chr(0x2014) not in text + HEAD, "an em dash in the instructions")
@@ -649,7 +716,7 @@ def test_the_one_turn_hand_off_rule_keeps_the_critical_action_rule_first():
     for part in (
         "any request to look into, investigate, check why, or find a fix for something",
         "Start it in this same turn",
-        "Looking into it; I'll tell you when it's done, and the summary goes to the voice notes room",
+        "On it; the result will be in the voice notes room",
         'holds no "if", "but" or "not sure"',
         "asks no question",
         "Never wait, poll or ask what he means first",
@@ -669,6 +736,8 @@ test_an_unwritable_record_is_logged_and_mentioned_again()
 test_a_job_whose_worker_died_is_failed_announced_once_and_noted()
 test_a_dead_worker_with_a_target_gets_its_delivery_started_detached()
 test_start_delivery_is_fire_and_forget()
+test_a_job_posted_to_matrix_is_noted_as_posted_not_as_said()
+test_a_dead_worker_of_a_posted_job_is_not_spoken_and_its_post_is_started()
 test_a_running_job_past_its_budget_is_dead_whatever_its_pid_says()
 test_the_pid_check_is_signal_zero_and_never_signals_a_group()
 test_fresh_requests_carry_the_note_in_the_instructions_only()

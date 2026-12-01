@@ -1,0 +1,6 @@
+# Test files the CI runners (tests/run-tests.sh) do not
+# run, one per line: the path, then why. tests/release-config-test.sh fails when a test
+# file is neither found by a runner, run by its own workflow step, nor listed here.
+tests/duplicate-code-test.sh                    has its own CI job: it needs Node for jscpd
+deploy/voice/smoke-test.sh                      needs the real speech models and a sound card
+deploy/fleet/hermes-autoupdate/deny_test.py     runs on the host after each Hermes update

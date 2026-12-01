@@ -25,7 +25,14 @@
 //!
 //! The patterns are written in a tiny word-level notation: words separated by spaces,
 //! `(a|b c)` for a choice, `(...)?` for an optional part, `{n}` `{pct}` `{u}` `{half}` `{what}`
-//! `{artist}` `{name}` for slots, and `$PLAYER` `$TRACK` `$DUR` `$SUFFIX` for shared parts.
+//! `{artist}` `{name}` `{look}` `{nlook}` `{pmode}` for slots, and `$PLAYER` `$TRACK` `$DUR` `$SUFFIX`
+//! `$LAMP` `$LAMPW` `$LITTLE` `$PMODE` for shared parts.
+//!
+//! The lamp commands (`lamp_on` ... `lamp_music`) are in the relay's table too. Their slots take
+//! a closed list of words ([`LOOKS`], [`NIGHT_LOOKS`], [`PARTY_MODES`], the relay's `LOOKS` and
+//! `PARTY_MODES`), so they are never free-text and may be closed on. They are not in
+//! [`HEARD_OK`]: a session without a wake phrase may be the TV, so only a `Wake` or `Follow`
+//! session runs them.
 
 use std::sync::OnceLock;
 
@@ -38,7 +45,8 @@ pub struct Intent {
     /// The relay's row name: `time`, `date`, `pause`, `set_volume`, `timer_set`, ...
     pub name: &'static str,
     /// The slots that were filled, by the relay's group names: `n` (a count or a percent), `u`
-    /// (the unit), `half` (`half an hour`), `what` (a reminder), `q` (a track or artist name).
+    /// (the unit), `half` (`half an hour`), `what` (a reminder), `q` (a track or artist name),
+    /// `look` (a look of the lamp), `mode` (a party mode of the lamp).
     pub args: Vec<(&'static str, String)>,
     /// The terminal rule: every slot is filled and the text does not end in a continuation
     /// word (`and`, `then`, `also`, `but`, `or`) or an article that wants a noun (`the`, `a`,
@@ -308,6 +316,18 @@ const NOT_A_TRACK_REQUEST: &[&str] = &[
     "artist",
 ];
 
+/// The looks of the lamp a command may name: the relay's `LOOKS` (`dim` is left out: "lamp dim"
+/// is a request for dimmer).
+const LOOKS: &[&str] = &[
+    "warm", "cozy", "cosy", "night", "candle", "white", "neutral", "daylight", "cool", "reading",
+    "focus", "sunset", "ocean", "forest", "rose", "lavender", "red", "green", "blue", "purple",
+    "pink", "orange", "yellow", "cyan", "default",
+];
+/// The looks that may be said as "<look> light" ("night light"): `night`, `reading`, `candle`.
+const NIGHT_LOOKS: &[&str] = &["night", "reading", "candle"];
+/// The lamp's party modes: the relay's `PARTY_MODES`.
+const PARTY_MODES: &[&str] = &["party", "disco", "chill", "rainbow", "breathe"];
+
 /// Whether any of `rest` is one of `words`.
 fn any_word(rest: &[&str], words: &[&str], tolerant: bool) -> bool {
     rest.iter()
@@ -351,6 +371,12 @@ enum Slot {
     Artist,
     /// A track name: any words, under the `play_named` guards. Group `q`.
     Name,
+    /// A look of the lamp, one word of [`LOOKS`]. Group `look`.
+    Look,
+    /// `night`, `reading` or `candle`, as in "night light". Group `look`.
+    NightLook,
+    /// A party mode, one word of [`PARTY_MODES`]. Group `mode`.
+    PartyMode,
 }
 
 impl Slot {
@@ -362,21 +388,30 @@ impl Slot {
             Slot::Half => "half",
             Slot::What => "what",
             Slot::Artist | Slot::Name => "q",
+            Slot::Look | Slot::NightLook => "look",
+            Slot::PartyMode => "mode",
         }
     }
 
     /// The slot a `{name}` in a pattern stands for.
     fn from_name(name: &str) -> Slot {
-        match name {
-            "n" => Slot::Num,
-            "pct" => Slot::Pct,
-            "u" => Slot::Unit,
-            "half" => Slot::Half,
-            "what" => Slot::What,
-            "artist" => Slot::Artist,
-            "name" => Slot::Name,
-            other => panic!("unknown slot {{{other}}} in an intent pattern"),
-        }
+        const NAMES: &[(&str, Slot)] = &[
+            ("n", Slot::Num),
+            ("pct", Slot::Pct),
+            ("u", Slot::Unit),
+            ("half", Slot::Half),
+            ("what", Slot::What),
+            ("artist", Slot::Artist),
+            ("name", Slot::Name),
+            ("look", Slot::Look),
+            ("nlook", Slot::NightLook),
+            ("pmode", Slot::PartyMode),
+        ];
+        NAMES
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, slot)| *slot)
+            .unwrap_or_else(|| panic!("unknown slot {{{name}}} in an intent pattern"))
     }
 
     /// Whether a free-text slot may start at `rest` (its guards).
@@ -479,6 +514,10 @@ fn parse(pattern: &str) -> Vec<Node> {
             "(music|song|songs|track|tracks|playback|spotify|player)",
         )
         .replace("$TRACK", "(song|track)")
+        .replace("$LAMPW", "(the|my)? (lamp|light|lights)")
+        .replace("$LAMP", "(lamp|light|lights)")
+        .replace("$LITTLE", "(a bit|a little|a little bit)?")
+        .replace("$PMODE", "(party|disco|chill|rainbow|breathe)")
         .replace("$DUR", "({n} {u}|{half})")
         .replace(
             "$SUFFIX",
@@ -637,6 +676,79 @@ const TABLE: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "lamp_on",
+        &[
+            "$LAMPW on",
+            "(turn|switch|put) on $LAMPW",
+            "(turn|switch|put) $LAMPW on",
+        ],
+    ),
+    (
+        "lamp_off",
+        &[
+            "$LAMPW off",
+            "(turn|switch|put) off $LAMPW",
+            "(turn|switch|put) $LAMPW off",
+        ],
+    ),
+    (
+        "lamp_brighter",
+        &[
+            "$LAMPW $LITTLE brighter",
+            "(make|turn) $LAMPW $LITTLE brighter",
+            "(turn up|brighten|raise|increase) $LAMPW (brightness)?",
+        ],
+    ),
+    (
+        "lamp_dimmer",
+        &[
+            "$LAMPW $LITTLE dimmer",
+            "(make|turn) $LAMPW $LITTLE dimmer",
+            "(turn down|dim|lower|decrease|reduce) $LAMPW (brightness)?",
+            "$LAMPW dim",
+        ],
+    ),
+    (
+        "lamp_level",
+        &[
+            "(set)? $LAMPW (brightness)? (to|at)? {pct} (percent)?",
+            "(turn|put|bring|set) $LAMPW (brightness)? (to|at) {pct} (percent)?",
+        ],
+    ),
+    (
+        "lamp_look",
+        &[
+            "$LAMPW (to)? {look}",
+            "(make|turn|set|change|switch) $LAMPW (to|to be)? (a)? {look} (colour|color)?",
+            "(turn on|switch on|put on)? (the)? {nlook} (light|lamp)",
+        ],
+    ),
+    (
+        "lamp_party",
+        &[
+            "(lets)? (start|begin|turn on)? (the)? party (mode)? (on)?",
+            "(start|begin|turn on|put the lamp in)? (the)? {pmode} mode (on)? (on the lamp)?",
+            "$LAMPW {pmode} (mode)?",
+        ],
+    ),
+    (
+        "lamp_party_stop",
+        &[
+            "(stop|end|finish) (the)? $PMODE (mode)?",
+            "$PMODE (mode)? (is)? (off|over)",
+            "(stop|end) (the)? $LAMP music (mode)?",
+            "$LAMPW music (mode)? off",
+        ],
+    ),
+    (
+        "lamp_music",
+        &[
+            "music mode (on)? (the)? $LAMP",
+            "$LAMPW music (mode)?",
+            "(make)? $LAMPW (react|respond|listen) to (the)? (music|sound)",
+        ],
+    ),
+    (
         "thanks",
         &["(thanks|thank you|cheers|many thanks) (a lot|so much|very much)?"],
     ),
@@ -644,6 +756,7 @@ const TABLE: &[(&str, &[&str])] = &[
         "goodbye",
         &["bye (bye)?", "goodbye", "good night", "see you (later)?"],
     ),
+    ("good_morning", &["(a)? (very)? good morning", "morning"]),
     (
         "stop_speech",
         &[
@@ -763,6 +876,13 @@ impl Run<'_> {
             Slot::Pct => self.one_word(s, is_pct, &[], pos, caps, k),
             Slot::Unit => self.one_word(s, |t| UNITS.contains(&t), UNITS, pos, caps, k),
             Slot::Half => self.half(pos, caps, k),
+            Slot::Look => self.one_word(s, |t| LOOKS.contains(&t), LOOKS, pos, caps, k),
+            Slot::NightLook => {
+                self.one_word(s, |t| NIGHT_LOOKS.contains(&t), NIGHT_LOOKS, pos, caps, k)
+            }
+            Slot::PartyMode => {
+                self.one_word(s, |t| PARTY_MODES.contains(&t), PARTY_MODES, pos, caps, k)
+            }
             Slot::What | Slot::Artist | Slot::Name => self.free(s, pos, caps, k),
         }
     }
@@ -1372,7 +1492,7 @@ mod tests {
             "play the chill playlist",
             "volume 150",
             "set a timer for 5 minutes and",
-            "good morning",
+            "good evening",
             "turn the tv up",
         ];
         for t in dead {
@@ -1399,6 +1519,111 @@ mod tests {
             i.json(),
             r#"{"name":"play_named","args":{"q":"love story"}}"#
         );
+    }
+
+    /// Lamp phrases (from the relay's `POSITIVE` list) with the intent and arguments its patterns
+    /// fill: a look, a party mode or a percent.
+    type LampCase = (
+        &'static str,
+        &'static str,
+        &'static [(&'static str, &'static str)],
+    );
+    const LAMP_ARGS: &[LampCase] = &[
+        ("lamp on", "lamp_on", &[]),
+        ("Turn off the lights", "lamp_off", &[]),
+        ("lamp brighter", "lamp_brighter", &[]),
+        ("dim the lights", "lamp_dimmer", &[]),
+        ("lamp 40 percent", "lamp_level", &[("n", "40")]),
+        ("Set the lamp to 40%", "lamp_level", &[("n", "40")]),
+        ("lamp warm", "lamp_look", &[("look", "warm")]),
+        ("lamp default", "lamp_look", &[("look", "default")]),
+        ("make the light red", "lamp_look", &[("look", "red")]),
+        ("night light", "lamp_look", &[("look", "night")]),
+        (
+            "turn on the reading light",
+            "lamp_look",
+            &[("look", "reading")],
+        ),
+        ("party mode", "lamp_party", &[]),
+        ("Start the party", "lamp_party", &[]),
+        ("disco mode", "lamp_party", &[("mode", "disco")]),
+        ("the lamp rainbow", "lamp_party", &[("mode", "rainbow")]),
+        ("stop the party", "lamp_party_stop", &[]),
+        ("music mode on the lamp", "lamp_music", &[]),
+    ];
+
+    #[test]
+    fn the_lamp_commands_fill_the_relays_arguments() {
+        for (text, want, args) in LAMP_ARGS {
+            let got = match_intent(text).unwrap_or_else(|| panic!("{text:?} gave no intent"));
+            assert_eq!(got.name, *want, "{text:?}");
+            let slots: Vec<(&str, &str)> = got.args.iter().map(|(k, v)| (*k, v.as_str())).collect();
+            assert_eq!(&slots, args, "{text:?}");
+            assert!(
+                got.closable(),
+                "{text:?} may be closed on: no free-text slot"
+            );
+        }
+        let i = match_intent("lamp warm").expect("an intent");
+        assert_eq!(i.json(), r#"{"name":"lamp_look","args":{"look":"warm"}}"#);
+    }
+
+    #[test]
+    fn the_lamp_takes_only_the_words_of_its_lists() {
+        for t in [
+            "lamp dim",
+            "make it red",
+            "make the lights great again",
+            "lamp 150 percent",
+            "turn on the light switch",
+            "turn off the lights and lock the door",
+            "turn the lamp",
+            "stop the lamp",
+            "red light",
+            "party at my house",
+            "play party music from my playlist",
+        ] {
+            let got = match_intent(t).map(|i| i.name);
+            assert!(
+                !got.is_some_and(|n| n != "lamp_dimmer" && n.starts_with("lamp_")),
+                "{t:?} matched {got:?}"
+            );
+        }
+        assert_eq!(name("lamp dim"), Some("lamp_dimmer"));
+        assert_eq!(name("play party music"), Some("play_named"));
+        assert_eq!(name("stop"), Some("stop_speech"));
+        assert_eq!(name("stop the music"), Some("pause"));
+        assert_eq!(name("party"), Some("lamp_party"));
+        assert_eq!(name("music"), None);
+    }
+
+    #[test]
+    fn the_lamp_answers_a_wake_or_follow_session_and_never_the_tv() {
+        let n = |t: &str, o| relay_intent(t, o).map(|i| i.name);
+        for (text, want, _) in LAMP_ARGS {
+            for o in [Origin::Wake, Origin::Follow] {
+                assert_eq!(n(text, o), Some(*want), "{text:?} {o:?}");
+            }
+            for o in [Origin::Armed, Origin::Heard] {
+                assert_eq!(n(text, o), None, "{text:?} {o:?}: it may be the TV");
+            }
+        }
+        assert!(!HEARD_OK.iter().any(|n| n.starts_with("lamp_")));
+    }
+
+    #[test]
+    fn a_half_said_lamp_command_is_live_until_it_cannot_grow() {
+        for t in [
+            "turn off the",
+            "lamp",
+            "make the lights a bit",
+            "party m",
+            "lamp 4",
+        ] {
+            assert!(live_prefix(t), "{t:?}");
+        }
+        assert!(!live_prefix("turn off the tv"), "not the lamp");
+        assert!(closable_prefix("lamp warm") && closable_prefix("make the lights"));
     }
 
     #[test]

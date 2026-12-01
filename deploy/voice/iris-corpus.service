@@ -5,7 +5,7 @@ Wants=pipewire.service wireplumber.service
 
 [Service]
 # Installed by deploy/voice/install.sh from services/iris-listen (bin iris-corpus); never enabled
-# by the installer. See docs/voice-loop.md, "Speech corpus".
+# by the installer. See docs/voice/corpus-and-eval.md, "Speech corpus".
 # A second reader of the same microphone as iris-listen. Each stretch of speech is scored
 # against the voiceprint in ENROLL_DIR (centred on COHORT_MEAN); only stretches above
 # CORPUS_THRESHOLD (default 0.55) are written, everything else is dropped in memory.

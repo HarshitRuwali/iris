@@ -321,9 +321,16 @@ class LauncherAndHygieneTests(unittest.TestCase):
         self.assertEqual(offenders, [])
 
     def test_ci_runs_this_suite(self) -> None:
+        """CI runs the repo's test runner, and the runner finds this package."""
         ci = (REPO / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-        self.assertIn("unittest discover -s tests -t .", ci)
-        self.assertIn("hermes/jobs/iris-mail", ci)
+        self.assertIn("run: tests/run-tests.sh python", ci)
+        listed = subprocess.run(
+            [str(REPO / "tests" / "run-tests.sh"), "python", "--list"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertIn("hermes/jobs/iris-mail/tests", listed.stdout.split())
 
 
 if __name__ == "__main__":
