@@ -28,7 +28,7 @@ a thread other than the gateway loop it cannot use the live adapter at all, so t
 not call it. Exit status: 0 sent, 1 refused or failed, 2 usage, 3 no socket (gateway down or
 plugin not loaded). The client never falls back to `hermes send`.
 
-Setup: `deploy/voice/install.sh` copies the plugin and the client. It cannot enable the
+Setup: `deploy/voice/install.sh hermes-plugins` copies the plugin and the client. It cannot enable the
 plugin, because that is a Hermes config edit: run `hermes plugins enable matrix-outbox` once,
 then restart `hermes-gateway`. The server waits for the gateway runner to exist; an unload
 (a plugin reload) closes its socket, a dead socket left by a stopped gateway is replaced, and

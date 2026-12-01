@@ -19,8 +19,8 @@ on (`iris-listen.service` sets the two files):
   `rainbow`, `warm`, `cozy`, `candle`, `sunset`, `brighter` and `dimmer`. They pull a
   mishearing such as "lamb" or "chilled" toward the word without turning other speech into
   it; "Change the lamb to party more." was written that way before. The file is copied by hand
-  into `~/.local/share/iris/` by `install.sh`, and the recognizer reads it once at start, so
-  `iris-listen` needs a restart (`deploy/voice/install.sh --restart`, or
+  into `~/.local/share/iris/` by `install.sh listen`, and the recognizer reads it once at start, so
+  `iris-listen` needs a restart (`deploy/voice/install.sh --restart listen`, or
   `systemctl --user restart iris-listen`) to load a change; the line `HOTWORDS on ...` in
   the journal confirms boosting is on. `tests/lamp-vocab-test.sh` checks that each lamp word
   is in the lamp's vocabulary and below the name's score. The boost is not measured on real
@@ -82,7 +82,7 @@ transcripts are kept in the repository) is the asr-bench tool, PR #43.
   tar -xjf /tmp/sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming.tar.bz2 -C ~/Developer/feasibility/models
   ```
 
-  `install.sh` warns when the directory is missing and prints the same commands. The model card
+  `install.sh listen` warns when the directory is missing and prints the same commands. The model card
   (`nvidia/parakeet-unified-en-0.6b`) names NVIDIA's open model licence; read its current terms
   before relying on it beyond personal use.
 - **Vocabulary.** `deploy/voice/make-unified-bpe-vocab.py --tokens <model dir>/tokens.txt --out
@@ -105,9 +105,9 @@ transcripts are kept in the repository) is the asr-bench tool, PR #43.
   back empty, mostly noise, and is harmless with v3.
 - **Rollback.** Put the two lines of `iris-listen.service` back: the model directory in
   `ExecStart` to `$M/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8` and `BPE_VOCAB` to
-  `%h/.local/share/iris/parakeet-tdt-0.6b-v3.bpe.vocab`, reinstall the unit (`install.sh`, or copy
+  `%h/.local/share/iris/parakeet-tdt-0.6b-v3.bpe.vocab`, reinstall the unit (`install.sh listen`, or copy
   it and `systemctl --user daemon-reload`) and restart `iris-listen` once. The v3 model stays on
-  disk and `install.sh` keeps installing its vocabulary. The retry can stay.
+  disk and `install.sh listen` keeps installing its vocabulary. The retry can stay.
 - **Wake rule.** Unchanged (name anywhere, sound-alikes weak, spotter in shadow). Unified writes
   fewer of the sound-alikes in `WAKE` and `SLOW_WAKES`; review that list after a week of journal.
 

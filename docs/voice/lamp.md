@@ -88,7 +88,7 @@ brightness, and `music` reacts to sound (sensitivity 50 was too low, 90 is right
 **Tuning a look.** Edit its row in `PRESETS` (or a mode's row in `PARTY_MODES`) in
 `services/iris-lamp/iris_lamp.py`, update the table above to match
 (`tests/lamp-vocab-test.sh` fails when they differ), run
-`python3 -I services/iris-lamp/tests/test_lamp.py`, then `deploy/voice/install.sh` and
+`python3 -I services/iris-lamp/tests/test_lamp.py`, then `deploy/voice/install.sh lamp` and
 `systemctl --user restart iris-lamp`. Look at the lamp, not at the numbers.
 
 **Voice.** The commands are in [The local fast path](fast-path.md#the-local-fast-path), with the
@@ -103,7 +103,7 @@ free-form requests. After a lamp command, whoever sent it, a bare "chill", "disc
 [Follow-ups and focus](fast-path.md#follow-ups-and-focus). The lamp's state file mtime is what tells the
 relay the lamp was commanded.
 
-**Setup (once).** `deploy/voice/install.sh`, then `systemctl --user enable --now iris-lamp`.
+**Setup (once).** `deploy/voice/install.sh lamp`, then `systemctl --user enable --now iris-lamp`.
 The address (`C7:F7:25:30:DB:48`, address type public) and the handle are the defaults of
 `IRIS_LAMP_MAC` and `IRIS_LAMP_HANDLE`; the other overrides (`IRIS_LAMP_SOCKET`,
 `IRIS_LAMP_STATE`, `IRIS_LAMP_GATTTOOL`, `IRIS_LAMP_SCRIPT`) are listed in the unit and in

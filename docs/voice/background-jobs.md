@@ -72,7 +72,7 @@ run that can act. It sends each request as a run of its own with the relay's ins
 collects the reply and the `bg_task.py start` tool event, writes `replies.json` and runs the
 checker on it. Stop what it started with `bg_task.py list` and `bg_task.py cancel JOB_ID`.
 
-The skill is in `hermes/skills/iris-background/`; `install.sh` copies it to
+The skill is in `hermes/skills/iris-background/`; `install.sh hermes-skills` copies it to
 `~/.hermes/skills/iris-background/`. It keeps one record per job, `<id>.json`, in
 `IRIS_BG_DIR` (default `~/.hermes/background`; the skill reads the same variable). The relay
 reads the records and writes only `mentioned` and, for a job whose worker died, `status`,

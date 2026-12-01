@@ -35,7 +35,7 @@ nothing removes it, and a session with none of them is personal.
    (`work terms file missing: only the built-in terms apply`) and only the built-in terms
    apply; the journal never holds the words matched.
 3. *Tool use.* The `work-mark` Hermes plugin (`hermes/plugins/work-mark/`, installed by
-   `deploy/voice/install.sh`, enabled with `hermes plugins enable work-mark` and a gateway
+   `deploy/voice/install.sh hermes-plugins`, enabled with `hermes plugins enable work-mark` and a gateway
    restart) writes an empty marker file `~/.local/share/iris/work-runs/<session id>` when a
    run makes a tool call whose arguments carry the environment id of a work T3 environment
    (or a key naming an environment whose value is a work environment's label), or a
@@ -108,7 +108,7 @@ room. Hermes passes `--work` to `bg_task.py start` for a job about work, and `st
 record as `work`. A job is also work, flag or not, when its title, goal or answer carries the same
 signs the relay reads: a header line whose first word after `=>` is `work` and a term of
 `context/work-terms.json` or `optimuslabs`. The rules live in `services/iris-voice-relay/iris_work.py`,
-which the relay and `bg_task.py` both load, and `install.sh` copies into both places. The target is
+which the relay and `bg_task.py` both load, and `install.sh relay` and `install.sh hermes-skills` copy into both places. The target is
 `matrix:` plus the id in the work-room file. When that file is missing, empty or names the voice notes
 room, nothing is posted: the reason goes to the job's `<id>.stderr` and the result stays in
 `bg_task.py show JOB_ID`, and the voice notes room is never used instead. A work job's `--deliver`
