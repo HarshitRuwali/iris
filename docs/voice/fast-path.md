@@ -210,6 +210,48 @@ that is the start of longer commands ("turn the lamp" begins "turn the lamp off"
 closed on early in the listener (`PREFIX_INTENT` in `intents.rs`): the relay still runs it from
 the finished session.
 
+## Learned aliases
+
+`aliases.learned.json` is the machine-written twin of `aliases.json`: whole utterances the
+weekly `iris-learn` job found to mean a local command. It is checked last, after every
+pattern and the curated aliases have failed, and an entry applies only when its `heard`
+equals the whole normalised utterance. The relay stats the file on use and reloads it when
+its mtime or size changes, so new entries need no restart. A missing file means no entries;
+a malformed one is logged once to stderr (`iris_intents: ignoring ...`) and ignored.
+
+The file lives in the data directory (`IRIS_DATA_DIR`, default `~/.local/share/iris`), not
+beside `iris_intents.py`: the commands' directory (`~/.local/bin`) is on `PATH` and holds
+programs only. An `aliases.learned.json` that an earlier install left in `~/.local/bin` is
+read only while the data directory has none, and `iris-learn` carries its entries into the
+data directory the first time it adds or forgets one; the old file is never written, and is
+ignored once the new one exists, so it can be deleted.
+
+```json
+{"about": "text", "learned": [
+  {"heard": "scoop the soul", "to": "skip the song", "while_playing": true,
+   "count": 2, "added": "2026-11-27"}]}
+```
+
+- `heard`: the normalised utterance (`iris_intents.normalize`: lower case, no punctuation, no
+  wake or filler words at either end).
+- `to`: a command phrase that `iris_intents.match(to, "wake")` resolves to an intent; an entry
+  whose `to` matches nothing is skipped.
+- `while_playing`: when true the entry applies only while music plays (the relay's probe is
+  called at most once, and only when an entry matched), for any origin; when false it applies
+  to `wake` and `follow` sessions only.
+- `count` and `added` are for people; the relay ignores them.
+
+`iris-learn` (`tools/iris-learn/`, see its README) writes the file; `iris-learn forget
+"<heard>"` removes an entry. `install.sh` never writes or overwrites it.
+
+The weekly job is `iris-learn.timer` (Fridays at 22:00 Asia/Kolkata, installed and never
+enabled by `install.sh`: `systemctl --user enable --now iris-learn.timer`), which runs
+`iris-learn weekly --post`: it reads the week's spooled sessions and the relay journal, finds
+the sessions where a wake or follow utterance went nowhere (a clarifying question from
+Hermes, an `[IGNORE]`, a drop) and was followed within 90 seconds by a local command, adds
+the short ones that recur (two or more times) to `aliases.learned.json`, and posts a
+plain-text report to the Matrix room through `IRIS_MATRIX_SEND`. Nothing leaves the box.
+
 ## Several commands at once
 
 "Turn on the lamp and skip the song." runs both: a wake or follow request that joins two or

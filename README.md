@@ -22,7 +22,7 @@ docs/        design notes and runbooks; docs/voice/ is the voice loop, docs/hist
 services/    programs that run as services, one folder per program, each with a README.md
 hermes/      what runs inside Hermes or as its jobs on the box: plugins, config, jobs, skills
 deploy/      how the programs are installed and run (see deploy/README.md)
-tools/       offline developer tools
+tools/       command-line tools: offline developer tools, and iris-learn, the weekly learning job installed on the box
 tests/       checks over the repo (see tests/README.md)
 ```
 

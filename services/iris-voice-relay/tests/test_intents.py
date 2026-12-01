@@ -6,8 +6,10 @@ to Hermes, and a test session never runs a handler. Everything is stubbed: playe
 fake runner (and a fake `soloist ctl`), and subprocess.run / Popen raise if anything real is reached.
 """
 
+import contextlib
 import datetime
 import importlib.util
+import io
 import json
 import os
 import pathlib
@@ -1796,6 +1798,163 @@ def test_the_lamp_vocabulary():
         check(got and got.name == "lamp_party", f"{mode} mode: {got}")
 
 
+def write_learned(path, entries):
+    """Write a learned-aliases file and move its mtime forward so a cache keyed on it sees
+    a change even when the size is the same."""
+    body = json.dumps({"about": "test", "learned": entries})
+    path.write_text(body, encoding="utf-8")
+    st = path.stat()
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+
+
+class LearnedRig:
+    """A learned-aliases file in a temp dir, the cache reading it and a counted playing probe."""
+
+    def __init__(self, directory):
+        self.path = pathlib.Path(directory) / "aliases.learned.json"
+        self.learned = intents.LearnedAliases(str(self.path))
+        self.calls = []
+
+    def playing_yes(self):
+        self.calls.append(1)
+        return True
+
+    def match(self, text, origin="wake", playing=None):
+        return intents.match(text, origin, playing, learned=self.learned)
+
+
+def check_learned_matching(rig):
+    check(rig.match("Zork the bar.") is None, "no file: no learned match")
+    write_learned(
+        rig.path,
+        [
+            {
+                "heard": "zork the bar",
+                "to": "skip the song",
+                "while_playing": True,
+                "count": 2,
+                "added": "2026-11-27",
+            },
+            {"heard": "lights please now", "to": "louder", "while_playing": False},
+            {"heard": "bad one", "to": "no such command", "while_playing": False},
+            "junk",
+        ],
+    )
+    got = rig.match("Zork the bar.", "wake", rig.playing_yes)
+    check(got is not None and got.name == "next", f"learned match: {got}")
+    check(len(rig.calls) == 1, f"playing called once: {len(rig.calls)}")
+    check(rig.match("Zork the bar.") is None, "while_playing needs a playing probe")
+    check(
+        rig.match("Zork the bar.", "wake", lambda: False) is None,
+        "while_playing needs music playing",
+    )
+    check(
+        rig.match("Zork the bar and more", "wake", rig.playing_yes) is None,
+        "learned entries cover the whole utterance",
+    )
+    rig.calls.clear()
+    check(rig.match("something else", "wake", rig.playing_yes) is None, "unrelated")
+    check(not rig.calls, "playing is not called when no entry matched")
+    check(rig.match("bad one") is None, "an entry whose command is unknown is skipped")
+    check(rig.match("zork the bar", "wake", rig.playing_yes) is not None, "again")
+    check(len(rig.calls) == 1, "one playing call per match")
+
+
+def check_learned_origins(rig):
+    got = rig.match("Lights please now!", "follow")
+    check(got is not None and got.name == "volume_up", f"not tied to playing: {got}")
+    for origin in ("heard", "armed"):
+        check(
+            rig.match("lights please now", origin) is None,
+            f"an entry not tied to playing skips origin {origin}",
+        )
+
+
+def check_learned_reload(rig):
+    write_learned(rig.path, [{"heard": "zork the bar", "to": "pause the music"}])
+    check(rig.match("zork the bar", "heard") is None, "not tied to playing: no heard")
+    got = rig.match("zork the bar", "wake")
+    check(got is not None and got.name == "pause", f"reloaded entry: {got}")
+    write_learned(rig.path, [])
+    check(rig.match("zork the bar") is None, "reloaded to empty")
+
+
+def check_learned_malformed(rig):
+    for bad in ("{not json", '{"learned": 5}', "[]", '{"learned": [1, null]}'):
+        rig.path.write_text(bad, encoding="utf-8")
+        st = rig.path.stat()
+        os.utime(rig.path, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            check(rig.match("zork the bar") is None, f"malformed {bad!r} ignored")
+            check(rig.match("zork the bar") is None, "still ignored")
+        want = 0 if bad == '{"learned": [1, null]}' else 1
+        check(
+            err.getvalue().count("ignoring") == want,
+            f"malformed {bad!r} logged once: {err.getvalue()!r}",
+        )
+    write_learned(rig.path, [{"heard": "zork the bar", "to": "pause the music"}])
+    check(rig.match("zork the bar") is not None, "recovers after a bad file")
+    rig.path.unlink()
+    check(rig.match("zork the bar") is None, "a removed file means no entries")
+
+
+def check_learned_never_overrides(rig):
+    write_learned(
+        rig.path,
+        [
+            {"heard": "play lamb of god", "to": "pause the music"},
+            {"heard": "pause the music", "to": "louder"},
+        ],
+    )
+    got = rig.match("play lamb of god")
+    check(got is not None and got.name == "play_named", f"free text play: {got}")
+    got = rig.match("pause the music")
+    check(got is not None and got.name == "pause", f"curated first: {got}")
+
+
+def check_learned_location():
+    """The learned file is in the data directory, never beside the commands (a PATH
+    directory); one left beside the module by an earlier install is read only while the data
+    directory has none."""
+    data = pathlib.Path(os.environ["IRIS_DATA_DIR"])
+    check(
+        pathlib.Path(intents.LEARNED_PATH) == data / "aliases.learned.json",
+        f"learned path {intents.LEARNED_PATH}",
+    )
+    here = pathlib.Path(intents.__file__).resolve().parent
+    check(
+        pathlib.Path(intents.LEARNED_PATH).parent != here,
+        "learned file beside the module",
+    )
+    check(
+        intents.LEARNED.paths == (intents.LEARNED_PATH, intents.LEGACY_LEARNED_PATH),
+        f"{intents.LEARNED.paths}",
+    )
+    with tempfile.TemporaryDirectory() as d:
+        new, old = pathlib.Path(d, "data.json"), pathlib.Path(d, "old.json")
+        cache = intents.LearnedAliases(str(new), str(old))
+        check(cache.current() == (), "neither file: no entries")
+        write_learned(old, [{"heard": "zork the bar", "to": "pause the music"}])
+        check([e.heard for e in cache.current()] == ["zork the bar"], "legacy fallback")
+        write_learned(new, [{"heard": "blip the bar", "to": "skip the song"}])
+        check([e.heard for e in cache.current()] == ["blip the bar"], "data dir wins")
+        new.unlink()
+        check([e.heard for e in cache.current()] == ["zork the bar"], "back to legacy")
+
+
+def test_learned_aliases():
+    with tempfile.TemporaryDirectory() as d:
+        rig = LearnedRig(d)
+        check_learned_matching(rig)
+        check_learned_origins(rig)
+        check_learned_reload(rig)
+        check_learned_malformed(rig)
+        check_learned_never_overrides(rig)
+    check_learned_location()
+    check(intents.match("Zork the bar.") is None, "the live learned file is not read")
+
+
 def test_env():
     env = m.local_env()
     check(
@@ -1852,6 +2011,7 @@ test_the_lamp_takes_a_verb_and_a_mode_without_a_repair()
 test_lamp_words_do_not_collide_with_the_music_commands()
 test_the_listener_may_send_lamp_intents_with_checked_arguments()
 test_the_lamp_vocabulary()
+test_learned_aliases()
 test_env()
 n = sum(len(v) for v in POSITIVE.values()) + len(NEGATIVE)
 print(f"ok: {n} phrases and the relay fast path")

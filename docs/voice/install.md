@@ -26,9 +26,10 @@ The relay talks to Hermes, so Hermes needs:
 On the box, from a checkout of this repo (needs a Rust toolchain on the box):
 
 1. `deploy/voice/install.sh` (`--dry-run` first to see the commands). It builds
-   `iris-listen` and `iris-tts`, installs them, the relay, `iris_weather.py`, `iris-morning` and `iris-latency`
+   `iris-listen` and `iris-tts`, installs them, the relay, `iris_weather.py`, `iris-morning`, `iris-latency` and `iris-learn`
    to `~/.local/bin/` (with `iris_work.py`), the keywords, hotwords and BPE vocabulary files to `~/.local/share/iris/`,
-   the units (including `iris-tts.service`, `iris-morning.service` and its timer) to
+   the units (including `iris-tts.service`, `iris-morning.service` and its timer, and `iris-learn.service` and
+   its timer) to
    `~/.config/systemd/user/`, `iris-lamp` (the desk lamp, see [Lamp](lamp.md#lamp)) and its unit, the
    Hermes skills `iris-background` (`bg_task.py`, `SKILL.md`,
    `NOTICE` and a copy of `iris_work.py`), `t3-code` (`SKILL.md`, see `docs/hermes-t3code.md`)

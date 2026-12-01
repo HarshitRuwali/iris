@@ -20,6 +20,7 @@ Under `~/.local/share/iris/`:
 | `context/work-terms.json` | the words that mark a session as work, written by the t3-digest job | Read by the relay when it changes; absent, only the built-in terms apply. See [Work room](work-room.md#work-room). |
 | `work-runs/` | one empty marker file per Hermes session that used a work tool | Written by the `work-mark` plugin, read and deleted by the relay when the run ends. |
 | `work-environments.json` | the ids of the work T3 environments (ids only) | Written by the `work-mark` plugin from `t3_environment_links` results. |
+| `aliases.learned.json` | the whole misheard utterances `iris-learn` found to mean a local command (`heard`, `to`, `while_playing`, `count`, `added`; no audio) | Read by `iris_intents.py`, which reloads it when it changes; written only by `iris-learn`, never by `install.sh`. See [Learned aliases](fast-path.md#learned-aliases). |
 | `lamp-state.json` | the lamp's last commanded power, look, mode and brightness (mode 0600) | The lamp cannot report its state, so `iris-lamp on` and `status` read it back. |
 
 Privacy: speech is transcribed on the box. On the box, audio is kept in seven places
