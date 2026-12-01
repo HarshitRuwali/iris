@@ -12,6 +12,7 @@ Checks over the repository itself. CI runs the scripts below; each one
     bash tests/hermes-t3-login-test.sh
     bash tests/lamp-vocab-test.sh
     bash tests/t3-links-renew-test.sh
+    python3 -I tests/make-work-room-test.py
 
 ## docs-consistency-test.sh
 
@@ -114,3 +115,13 @@ missing link is created, that an unreachable machine keeps its old link and rais
 alert, that a due Hermes session is signed in again and the older one revoked while other
 clients are left alone, that a bad config line is reported, and that `--dry-run` changes
 nothing. Prints `FAIL <check>` per problem and `t3-links-renew ok` when there is none.
+
+## make-work-room-test.py
+
+Runs `deploy/hermes/make-work-room.py` against a fake homeserver in a temporary home. It
+checks that a dry run sends and writes nothing, that `--apply` creates one private,
+encrypted room with only the owner invited and writes the id with mode 0600, that an
+existing id file is kept without `--force`, that the voice notes room's id is never
+written, that `--adopt` takes the joined room of that name only when it is encrypted and
+holds nobody else, and that the token is never printed. Nothing real is contacted. Prints
+`FAIL <check>` or `make-work-room ok`.

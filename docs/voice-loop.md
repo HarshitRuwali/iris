@@ -516,6 +516,7 @@ vocabulary and the "Iris" hotword stay valid; check `tokens.txt` matches before 
 | `iris-voice-relay` | `services/iris-voice-relay/iris_voice_relay.py` | Python relay (stdlib only). Takes sessions from the spool, answers plain commands locally, starts Hermes runs for requests, speaks replies sentence by sentence while Hermes is still writing them (through `iris-tts`, see steps 5 and 7 of [Data flow](#data-flow)), posts handled sessions to the Matrix room, handles yes/no questions, drops sessions that carry no wake phrase and are neither a media command nor an answer. Also plays a clip for the kind of tool a run starts first (step 7 of [Data flow](#data-flow)), keeps the fast model loaded with a keepalive ([The fast tier](#the-fast-tier)), speaks announcements that other programs write into the spool, posts a line to the room (never spoken) when the listener reports a silent microphone ([The spool directory](#the-spool-directory)) and puts a note on running background jobs into a new request ([Background jobs](#background-jobs)), can keep one warm Hermes session for the desk ([The warm desk session](#the-warm-desk-session), off by default) and can search the open-memory service for each request ([Memory](#memory), off by default). |
 | `iris_intents` | `services/iris-voice-relay/iris_intents.py` | The relay's local fast path: a pure phrase matcher (stdlib only). Installed beside the relay as `~/.local/bin/iris_intents.py`. |
 | `iris_weather` | `services/iris-voice-relay/iris_weather.py` | The weather at his place from Open-Meteo, for the fast tier's report and the morning brief. Installed beside the relay as `iris_weather.py`. |
+| `iris_work` | `services/iris-voice-relay/iris_work.py` | The work mark's rules (the `=> work` header line and the work terms), shared by the relay and `bg_task.py` so a background job decides what is work the way the relay does (see [Work room](#work-room)). Installed beside the relay as `iris_work.py` and into the `iris-background` skill directory. |
 | morning brief | `services/iris-voice-relay/iris_morning.py`, `deploy/voice/iris-morning.service`, `deploy/voice/iris-morning.timer` | `iris-morning`: the weekday 09:00 greeting with the date, the weather and, once a calendar is connected, the day's schedule, written as an announcement the relay speaks and posts (see [Morning brief](#morning-brief)). |
 | latency report | `services/iris-voice-relay/iris_latency.py` | `iris-latency`: reads the relay's `latency:` journal lines and prints the count and P50 and P95 per path (see [Reading the latency lines](#reading-the-latency-lines)). Installed as `~/.local/bin/iris-latency`; stdlib only. |
 | place | `deploy/voice/iris.env.example` | Template of `~/.config/iris/env`, which the relay and the brief read: the place for the weather. |
@@ -527,7 +528,7 @@ vocabulary and the "Iris" hotword stay valid; check `tokens.txt` matches before 
 | hotwords | `services/iris-listen/data/hotwords-iris.txt`, `services/iris-listen/data/parakeet-unified-en-0.6b.bpe.vocab` (and the previous model's `parakeet-tdt-0.6b-v3.bpe.vocab`) | The hotwords for Parakeet (`Iris`, and the lamp's words) and the BPE vocabulary they are encoded with. `install.sh` copies them to `~/.local/share/iris/` and the unit points `HOTWORDS_FILE` and `BPE_VOCAB` at the first two. `deploy/voice/make-unified-bpe-vocab.py` regenerates the Unified one (see [Parakeet Unified](#parakeet-unified)). |
 | aliases | `services/iris-voice-relay/aliases.json` | The one table of spoken-word corrections `iris_intents.match` applies (see [Spoken-word aliases](#spoken-word-aliases)). `install.sh` copies it beside `iris_intents.py` in `~/.local/bin/`. |
 | hand-off check | `services/iris-voice-relay/handoff_check.py`, `services/iris-voice-relay/tests/handoff_replay.py`, `services/iris-voice-relay/tests/handoff_corpus.txt` | Checks the one-turn hand-off of [Background jobs](#background-jobs): `handoff_check.py` judges the shape of replies, `handoff_replay.py` collects them from a live Hermes (needs `--live`), the corpus holds the requests. Development tools, not installed. |
-| background skill | `hermes/skills/iris-background/` | Hermes skill (`bg_task.py`, standard library only) for background helpers: work that would hold a voice turn open for minutes runs as a detached one-shot Hermes run. It keeps one record per job under `~/.hermes/background/` and, when a job ends, writes `{"announce": "..."}` into the spool directory, which the relay speaks. `install.sh` copies it to `~/.hermes/skills/iris-background/`. |
+| background skill | `hermes/skills/iris-background/` | Hermes skill (`bg_task.py`, standard library only) for background helpers: work that would hold a voice turn open for minutes runs as a detached one-shot Hermes run. It keeps one record per job under `~/.hermes/background/` and, when a job ends, posts the result to the voice notes room (or the job's `--deliver` target) through `iris-matrix-send`; nothing is spoken, unless `IRIS_BG_RESULT=speak` restores the old `{"announce": "..."}` spool file. `install.sh` copies it to `~/.hermes/skills/iris-background/`. |
 | installer | `deploy/voice/install.sh` | Builds and installs everything above. |
 | clips | `deploy/voice/make-clips.sh` | Regenerates the acknowledgement clips, the "on it" clips and one clip per kind of tool from the phrases in `services/iris-voice-relay/phrases/ack.txt`, `services/iris-voice-relay/phrases/working.txt` (one per line) and `services/iris-voice-relay/phrases/progress.txt` (one `kind|Spoken text.` per line; the clip is named for the kind). The relay owns them. |
 | music | `deploy/voice/soloist/soloist.service` | The Spotify Soloist Connect speaker "Iris" on the EMEET (see [Music](#music)). |
@@ -535,6 +536,8 @@ vocabulary and the "Iris" hotword stay valid; check `tokens.txt` matches before 
 | music watchdog | `deploy/voice/soloist/soloist-watchdog.sh`, `deploy/voice/soloist/soloist-watchdog.timer` | Restarts Soloist when `soloist ctl status` stops answering or shows it logged out (see [Music](#music)). |
 | smoke test | `deploy/voice/smoke-test.sh` | Runs rendered speech through the listener with the real models and checks what reaches a temporary spool (a wake, "Iris" or a leading "Friday", is spooled once, "Friday" inside a sentence is not a wake, a short pause does not split a request, noise is dropped, a short media command is spooled alone as `heard`, background speech is dropped and does not chain the follow window, hotword boosting is on, the spotter logs a `KWS` hit for the spoken name, and a name wake survives `KWS_MODE=enforce`). Plays nothing and never touches the live spool. |
 | room | `deploy/voice/create-voice-notes-room.py` | Creates the encrypted Matrix room once. |
+| work room | `deploy/hermes/make-work-room.py` | Creates (or adopts) the encrypted Matrix room "Iris · Work" for sessions that hold work content, see [Work room](#work-room). |
+| work mark plugin | `hermes/plugins/work-mark/` | Hermes plugin that marks a session as work when a run uses a work tool, see [Work room](#work-room). `install.sh` copies it to `~/.hermes/plugins/work-mark/`; enable it with `hermes plugins enable work-mark`. |
 | runbook | `docs/voice-loop.md` | This document. `install.sh` copies it to `~/.hermes/docs/voice-loop.md`, Iris's runbook on the box, so edit it here and re-run the installer, never the copy. |
 
 ## Data flow
@@ -645,8 +648,8 @@ EMEET mic -> pw-record -> iris-listen -> voice-spool/<ms>.wav + <ms>.json
    the end of the run instead: a start that could be `[IGNORE]` (so the token is never
    read out), and a closing "Yes or no?" (it goes out with the last piece, so the mic is
    armed only after the question has been spoken). At most three sentences of a Hermes
-   reply are read out, then "The rest is in the voice notes room."; the room always gets
-   the whole reply. Talking over her drops the rest of that reply, queued or still
+   reply are read out, then "The rest is in the voice notes room." (the work room, for a work
+   reply, see [Work room](#work-room)); the room always gets the whole reply. Talking over her drops the rest of that reply, queued or still
    streaming in; a "Yes or no?" it ends with is still put. A reply that contains
    `[IGNORE]` anywhere is background audio: nothing more is spoken, posted or remembered
    (a sentence streamed before the token was seen has already been said). Two exceptions,
@@ -1412,17 +1415,16 @@ one terminal command, `python3 ~/.hermes/skills/iris-background/bg_task.py start
 few words" --goal - <<'EOF'`, the goal on the lines after it and a line with only `EOF`. The
 skill reads the goal from standard input and the heredoc is quoted, so a goal with
 backticks, `$(...)` or `$HOME` is never expanded by the shell; the title must contain no
-backticks, dollar signs or quotes. The job runs detached. When the job ends the skill writes an
-announcement into the spool (see [The spool directory](#the-spool-directory)) and the relay
-says the result out loud. A helper runs on `claude-haiku-5-5` (Anthropic) by default, with
+backticks, dollar signs or quotes. The job runs detached. When the job ends nothing is
+spoken: the skill posts the result to the voice notes room (see below), and Iris says it by
+voice when he asks. A helper runs on `claude-haiku-5-5` (Anthropic) by default, with
 the toolsets `a2a,file,memory,skills,terminal,web,t3code`; `start` takes `--model` and
 `--provider` for one job, and `IRIS_BG_MODEL`, `IRIS_BG_PROVIDER` and `IRIS_BG_TOOLSETS` in
 `~/.hermes/.env` change the defaults (the skill's `SKILL.md` says when to ask for Sonnet).
 
 A request to look into something (look into, investigate, check why, find a fix for) is handed
 over in one turn: Hermes starts the helper in that turn and answers with one plain sentence
-("Looking into it; I'll tell you when it's done, and the summary goes to the voice notes
-room."), with no "if", "but" or "not sure" and no question, and the turn ends. It never waits,
+("On it; the result will be in the voice notes room."), with no "if", "but" or "not sure" and no question, and the turn ends. It never waits,
 polls or asks what he means first: it picks the most likely meaning and the goal tells the
 helper to say which one it chose. The "Yes or no?" rule in `INSTRUCTIONS` comes first: a
 request whose fix is itself a critical action gets the question and nothing starts until he
@@ -1433,24 +1435,37 @@ take; its spoken line says it needs a yes or no, so Iris asks him. This matters 
 Hermes's own approval gate does not cover file overwrites, pushes, messages or calls to other
 agents.
 
-The result lands where the request came from. For a voice request the voice notes room gets the
-announced sentence only (the relay posts it); the helper's full answer is in `bg_task.py show
-JOB_ID`. A request made in a Matrix thread is handed over with `bg_task.py start --deliver
-matrix:!room[:server][:$thread]` (room versions 12 and later have no `:server` part): the
-`a2a-handoff` Hermes plugin (`hermes/plugins/a2a-handoff/`) adds `--deliver` for the session's
-room and thread to a `bg_task.py start` that a Matrix session runs through the `terminal` tool
-(`execute_code` is not rewritten) when the command is exactly one start at a command position
-and has no `--deliver`. A start named inside an echo, a heredoc body or quotes, a command with
-two mentions, `start-all` and every voice or other session are left as written, and a fault in
-the hook never stops the command. The worker then announces by voice as before and also sends
-the same sentence and the helper's fuller answer (capped) with `iris-matrix-send -q -t TARGET`
-(see [Matrix sends](#matrix-sends)); a
-failed send is written to the job's `<id>.stderr` and never keeps the announcement from being
-made. `--deliver` accepts only `matrix:` targets and is kept in the job's record as `deliver`.
-The send is made once per job (the record's `delivered` flag). A worker that died never
-sends: whichever process finds the job dead starts `bg_task.py deliver JOB_ID` detached and
-does not wait for it (`bg_task.py start` and `list` through the skill, the relay when it
-reaps the record), so a hung Matrix send never holds a voice turn.
+The result is posted, never spoken: a finished job does not interrupt the room. The worker posts
+through `iris-matrix-send -q -t TARGET` (see [Matrix sends](#matrix-sends)): the first line is the
+one-sentence outcome, led by `Done:`, `Stopped:` or, for a worker that vanished, `Lost:`, then the
+helper's fuller answer without its `SPOKEN:` line, capped. TARGET is the job's `--deliver` target
+when it has one, else the voice notes room, whose id is read from `IRIS_DATA_DIR/voice-notes-room`
+(the file the relay reads). When that file is missing the post is skipped, the reason goes to the
+job's `<id>.stderr` and the result stays in `bg_task.py show JOB_ID`. A job about his work is posted
+to the work room instead, never to the voice notes room (see [Work room](#work-room)). A request made in a Matrix
+thread is handed over with `bg_task.py start --deliver matrix:!room[:server][:$thread]` (room
+versions 12 and later have no `:server` part): the `a2a-handoff` Hermes plugin
+(`hermes/plugins/a2a-handoff/`) adds `--deliver` for the session's room and thread to a
+`bg_task.py start` that a Matrix session runs through the `terminal` tool (`execute_code` is not
+rewritten) when the command is exactly one start at a command position and has no `--deliver`. A
+start named inside an echo, a heredoc body or quotes, a command with two mentions, `start-all`
+and every voice or other session are left as written, and a fault in the hook never stops the
+command. `--deliver` accepts only `matrix:` targets and is kept in the job's record as `deliver`.
+A failed send is written to the job's `<id>.stderr`. The post is made once per job: the process
+that creates the job's `<id>.deliver` marker sends it and sets the record's `delivered` flag, so two
+finishers never both post. A worker that died never posts: whichever process finds the job dead
+starts `bg_task.py deliver JOB_ID` detached and does not wait for it (`bg_task.py start` and
+`list` through the skill, the relay when it reaps the record), so a hung Matrix send never holds a
+voice turn. Iris says a result by voice when he asks for it, from the note below ("how did the
+build go?").
+
+`IRIS_BG_RESULT` (`matrix`, the default, or `speak`; in the environment or `~/.hermes/.env`) picks
+the mode when a job starts and is kept in the job's record as `result`. `speak` is the rollback:
+the worker writes `{"announce": "<one sentence>"}` into the spool as before (the relay speaks it
+and posts it as `Iris: ...`), and only a `--deliver` target gets a post, the sentence and the
+answer without a lead word. A record with no `result` (made before the setting) counts as `speak`.
+The relay's generic `announce` handling (see [The spool directory](#the-spool-directory)) is the
+same in both modes: the morning brief and other producers are still spoken.
 
 The shape of the reply is checked, not trusted: `services/iris-voice-relay/handoff_check.py`
 takes one reply per line, or a JSON list of `{request, reply, started_helper}`, and fails any
@@ -1471,8 +1486,9 @@ The skill is in `hermes/skills/iris-background/`; `install.sh` copies it to
 reads the records and writes only `mentioned` and, for a job whose worker died, `status`,
 `error` and `spoken`. The fields it uses: `id`, `title` (a few words), `status` (`running`,
 `done`, `failed`, `stopped` or `cancelled`), `pid`, `started_ts` (epoch seconds),
-`budget_s` (the helper's time budget in seconds), `model` and `provider` (what the helper runs on; the relay does not read them), `steps` and `spoken` (the one sentence
-already announced aloud).
+`budget_s` (the helper's time budget in seconds), `model` and `provider` (what the helper runs on; the relay does not read them), `steps`, `spoken` (the one-sentence
+outcome: said aloud in `speak` mode, posted to Matrix otherwise) and `result` (`matrix` or `speak`, the mode the job
+was started in; the relay treats only `matrix` as not spoken).
 
 Every fresh request (not a test run, not an answer to her own question) gets a short
 bracketed note, never in his words, when there is something to say: at the end of its
@@ -1481,8 +1497,10 @@ instructions by default, in its input before his words with `IRIS_WARM_SESSION=1
 mention it only if asked or relevant, and carries only what the skill recorded about a job's
 state: the running jobs as `<title> (<id>, <N> min so far, <S> steps)` and the jobs that
 ended (`done`, `failed`, `stopped`) and were not mentioned yet as `<title> (<id>, <status>)`,
-followed by `: <the sentence already said aloud>` when the job has one (only those are
-described as announced aloud). It never carries a job's latest step, goal or error: they
+followed by `: <the outcome sentence>` when the job has one. A job whose `result` is `matrix` is
+listed under "Ended, result posted to Matrix and not spoken (say it only if asked)"; one that was
+spoken under "Ended, result already announced aloud". A job that ended without an `announce` is
+therefore still reported once, as just ended, and Iris answers about it by voice. It never carries a job's latest step, goal or error: they
 come from tool inputs and fetched pages, and `bg_task.py show JOB_ID` has them for Hermes to
 read on purpose; `bg_task.py cancel JOB_ID` stops a job. The ended jobs are then marked
 `mentioned: true` in their records (a temporary file and a rename), so each is reported
@@ -1495,11 +1513,142 @@ The same pass finds a running job whose worker is gone: its `pid` is missing or 
 has it (not within 30 s of the start, before the skill has noted the pid), or it is more
 than 120 s past `started_ts` plus its `budget_s` (600 s when the record has none), which
 also catches a reused pid. The relay records it as `failed` with the error `worker died`
-and a `spoken` sentence, says "Your background job <title> stopped without a result." once
-(right away, like a due timer), posts it as `Iris: ...` and lists it with the ended jobs. A
-record it cannot rewrite stays `running` and is not announced. The check runs when a fresh
-request starts, so a worker that dies while nobody is talking is announced at the next
-request.
+and a `spoken` sentence. For a spoken job (`result` `speak`, or none) it says "Your background job
+<title> stopped without a result." once (right away, like a due timer) and posts it as `Iris: ...`;
+for a `matrix` job it says nothing and starts the detached `bg_task.py deliver JOB_ID`, which posts
+`Lost: ...`. Either way it lists the job with the ended jobs. A record it cannot rewrite stays
+`running` and is not reported. The check runs when a fresh request starts, so a worker that dies
+while nobody is talking is reported at the next request.
+
+## Work room
+
+Anything from work may be spoken, but it never lands in the personal voice notes room. Work
+means a T3 project on the `optimuslabs` environment (the `t3-digest` job flags those projects
+`work: true` in `~/.local/share/iris/context/t3-digest.json`) and, once it is added, the Google
+`work` account that `hermes/jobs/iris-mail` reads. Such a session is posted to a separate
+private room, "Iris · Work".
+
+**The mark.** A session is work when any of three signs fires. They only ever add the mark;
+nothing removes it, and a session with none of them is personal.
+
+1. *The header.* Hermes starts a reply that holds work content with a first line holding only
+   `=> work`, the same header shape the fast tier uses for its routes. The rule is in
+   `INSTRUCTIONS` in the relay, which every voice run reads, and repeated in the skills that
+   produce work content on master (`hermes/skills/t3-code/SKILL.md`,
+   `hermes/skills/iris-mail/SKILL.md`; `t3-status` on `feature/t3-digest` needs the same
+   section when it merges). The relay fails closed on near-misses: any line that starts with
+   `=>` (after blanks, quotes, backticks, `*`, `_` or a `>` quote mark) and whose first word
+   after the arrow is `work` marks the reply, whatever follows (`=> work.`,
+   `=> work The build failed.`, `**=> work**`, `"=> work"`). The line is read wherever it
+   stands in the reply and is never spoken, posted or remembered. `=> worker` is not the
+   mark. The header is for voice turns: a Matrix reply must not carry it.
+2. *Words.* A work term in his request or in the reply. The terms are
+   `~/.local/share/iris/context/work-terms.json`, written by the t3-digest job (branch
+   `feature/t3-digest`), and the built-in `optimuslabs` and `optimus labs`:
+
+   ```json
+   {"generated_at": "2026-11-26T11:55:09Z", "terms": ["optimuslabs", "optimus labs", "skill scanner"]}
+   ```
+
+   Text and terms are normalised (lower case, hyphens and underscores as spaces, runs of
+   spaces as one) and a term matches as whole words or a whole phrase. A term shorter than
+   five characters after normalising is ignored. The relay reads the file again when its
+   modification time changes. A missing or unreadable file is logged once
+   (`work terms file missing: only the built-in terms apply`) and only the built-in terms
+   apply; the journal never holds the words matched.
+3. *Tool use.* The `work-mark` Hermes plugin (`hermes/plugins/work-mark/`, installed by
+   `deploy/voice/install.sh`, enabled with `hermes plugins enable work-mark` and a gateway
+   restart) writes an empty marker file `~/.local/share/iris/work-runs/<session id>` when a
+   run makes a tool call whose arguments carry the environment id of a work T3 environment
+   (or a key naming an environment whose value is a work environment's label), or a
+   `terminal`, `execute_code` or `process_manage` call running `iris-mail` with
+   `--account work` or `--account all`. A T3 environment is work when `t3-digest.json` flags
+   its label `work: true` or its label is `optimuslabs`. Its id comes from the digest when
+   the digest carries one (`environmentId` on the environment), and from the plugin's own
+   record of every `t3_environment_links` result (the ids of the work environments, in
+   `~/.local/share/iris/work-environments.json`). The plugin only observes: it never blocks a
+   call or asks for approval.
+
+   Hermes gives a plugin hook the session id (`session_id`, which for an API run is also the
+   `task_id`), not the relay's run id, so the marker is named after the Hermes session id the
+   relay posted in `/v1/runs`. `Relay.finish_run` treats a session with a marker as work and
+   deletes the marker, unless another run of the same session is still in flight (it keeps the
+   marker for that run). Every call refreshes the marker's time, and a marker not touched for
+   an hour belongs to a run that died and is ignored and deleted. A session reused by several
+   runs can, at worst, mark a later reply as work.
+
+**The routing.** The decision is `Relay.work_decision`. When a Hermes run ends as work,
+`Relay.finish_run` posts his words ("You:", with the recording) and her reply (without the
+header) to the room in `~/.local/share/iris/work-room` (one line, the room id; read on each
+post, so a room made while the relay runs is used from the next post). The same session is
+never posted to the voice notes room. With no work-room file, an empty one, or one that names
+the voice notes room, the session is posted nowhere, and the journal says
+`work post dropped: no work room`. Spoken output is the same either way. The same decision
+covers the other posts a Hermes run makes:
+
+- the tool-approval prompt (`Iris (approval needed): ...`) goes to the work room, or nowhere,
+  when the run is work so far (the header streamed in so far, a work term in his request or in
+  the approval text, or a marker: the plugin writes it before the approval is asked);
+- an `[IGNORE]` reply that is still answered (after a bare wake or a clip) posts his words and
+  "Sorry, I didn't catch that." to the work room when the session is work, and an `[IGNORE]`
+  otherwise posts nothing, as before;
+- the spoken notice for a reply over three sentences says "The rest is in the work room." for
+  a work reply when the work room exists, and nothing when it does not (the rest is posted
+  nowhere). The notice is spoken while the reply streams in, so it reflects the signs known
+  by then; the final text decides where the post goes.
+
+A session with no sign goes to the voice notes room as before, and so does every post that is
+not a Hermes reply (barge-in note, local commands, timers, the mic notice).
+
+**The history.** The history handed to the fast tier leaves out the work exchanges, so the
+fast tier cannot answer a follow-up about them itself (its answers are posted to the voice
+notes room). Such a follow-up goes to Hermes, which gets the whole history and marks its reply.
+
+**Making the room.** `deploy/hermes/make-work-room.py` is a dry run by default (`--dry-run`
+says so explicitly); `--apply` creates the private, encrypted room "Iris · Work" as @iris with
+only the owner invited (the first `MATRIX_ALLOWED_USERS` entry, or `--invite`) and writes the
+id to `~/.local/share/iris/work-room`, mode 0600. It refuses to replace an existing id file
+without `--force`, and never writes the voice notes room's id. It does not ask the gateway:
+the gateway's outbox socket (see [Matrix sends](#matrix-sends)) only sends, and the Matrix
+adapter's `create_room` is not reachable from outside the gateway process and does not turn
+encryption on. So it makes the same single `createRoom` request as
+`deploy/voice/create-voice-notes-room.py`, as @iris, with the encryption event in the room's
+initial state; it reads the homeserver, user and token from the Hermes env file in its own
+process and never prints the token. Accept the invite from the owner's Matrix client. Do not
+add the room to `MATRIX_ALLOWED_ROOMS` or `MATRIX_FREE_RESPONSE_ROOMS`: Iris only posts there.
+No restart is needed.
+
+The alternative is to make "Iris · Work" in Element, invite @iris and wait for it to join,
+then run `deploy/hermes/make-work-room.py --adopt --apply`. It finds the joined room of that
+name (exactly one), checks that it is end-to-end encrypted and that nobody but @iris and the
+invited user has joined, and writes the id file. Without `--apply` it only says what it would
+write.
+
+**Background jobs.** A finished background job's result is posted to Matrix (see [Background
+jobs](#background-jobs)), so a job about his work goes to the work room, never to the voice notes
+room. Hermes passes `--work` to `bg_task.py start` for a job about work, and `start` keeps it in the
+record as `work`. A job is also work, flag or not, when its title, goal or answer carries the same
+signs the relay reads: a header line whose first word after `=>` is `work` and a term of
+`context/work-terms.json` or `optimuslabs`. The rules live in `services/iris-voice-relay/iris_work.py`,
+which the relay and `bg_task.py` both load, and `install.sh` copies into both places. The target is
+`matrix:` plus the id in the work-room file. When that file is missing, empty or names the voice notes
+room, nothing is posted: the reason goes to the job's `<id>.stderr` and the result stays in
+`bg_task.py show JOB_ID`, and the voice notes room is never used instead. A work job's `--deliver`
+target counts unless it is the voice notes room (or a thread of it), which is ignored. A work header
+line is removed from the posted answer. The decision is made when the result is posted, so an answer
+that names work counts. With `IRIS_BG_RESULT=speak` the spoken ending is unchanged and a post is made
+only for a `--deliver` target that is not the voice notes room.
+
+**Known limits.** The signs are a backstop, not a proof: a work reply that has no header,
+no term in the words and used no work tool the plugin recognises (for example work content
+the model recalls from the conversation history) goes to the voice notes room. A personal
+reply that mentions a term goes to the work room: the safe side. The marker is keyed by the
+Hermes session, so a context compression that gives the session a new id mid-run would miss
+it (the header and the words still apply). `iris-mail` has no `--account` flag yet; the
+plugin matches the flag the work account will use. The relay does not read the marker's
+content. A background job's result is decided by `bg_task.py` with the same header and term rules
+and no tool marker (see "Background jobs" above); an `announce` takes its own path and does not go
+through this decision.
 
 ## Matrix sends
 
@@ -1558,7 +1707,7 @@ two programs.
 |---|---|---|
 | `<ms>.wav` | listener | The session's audio. Written first. |
 | `<ms>.json` | listener | `{"text": ..., "audio": "<ms>.wav", "origin": "wake", "heard_ms": ..., "spooled_ms": ...}`. `heard_ms` and `spooled_ms` are integer unix milliseconds: when his speech ended (the moment the capture closed, minus the silence that closed it, `END_SILENCE_S` or, for an early close, the `EARLY_CONFIRM_S` silence; a capture cut at `MAX_UTTERANCE_S` ended while he was talking, so its close time is used) and when the json was written; `"early": true` and `"intent": {"name": ..., "args": {...}}` may follow them, see [Early close](#early-close) (neither is written with `EARLY=0` or by an older listener); a `wake` session also carries `"wake": "name"` or `"weak"` and `"busy": <n>` right after `bare`, with `EARLY` on or off, see [Missed wakes](#missed-wakes-and-the-busy-count) (never for `follow`, `armed` or `heard`); the relay reads a missing `wake` as a name wake and a missing `busy` as 0, so an older listener's json works, and uses the two for [a weak wake heard over other talk](#a-weak-wake-in-a-busy-room); a reader takes a missing key as unknown, and the relay logs `listen=` from `heard_ms`. The relay runs `intent`, after its own checks, instead of matching the text (see [The local fast path](#the-local-fast-path)) and adds `early=yes` to the local latency line. `origin` says how the session came to be, see the list below. `"bare": true` follows `origin` only when a bare name wake ("Iris" alone, `WAKE ... (waiting for command)`, not a sound-alike such as "It is.") opened the session, its acknowledgement clip actually played (it is skipped while she is speaking or without `ACK_WAV`) and the command came after it; the key is absent for a sound-alike wake, a wake without an ack, a wake phrase that carried its command and for `follow`, `armed` and `heard` sessions, and a missing key means false. The relay uses it to say it did not catch the command when nothing answers. Written via `.<ms>.json.tmp` and a rename, so the relay never sees a half-written session; the name is bumped by a millisecond if a session of the same millisecond exists. A person testing the relay may add `"test": true`: that run is silent, uses its own session and is never posted, and such a file may leave `origin` out (that counts as `wake`). |
-| `<ms>.json` with `announce` | any program (the background skill) | `{"announce": "<text>"}`, optionally with `"test": true`. Not a session: the relay says the text at once, like a due timer (ahead of replies that are held back, never over another reply), posts it as `Iris: <text>`, and deletes the file. Said to the end, it opens his follow window (`.follow`) like a reply, so he can answer it without the wake word. It never reaches Hermes, joins no history and is not kept in `voice-notes/`. The text must be a non-empty string of at most 300 characters; anything else is dropped (`announce dropped (<reason>)` in the journal, never the text). With `"test": true` it only logs `test: announce`. Write it through a temporary file and a rename, as the listener does. |
+| `<ms>.json` with `announce` | any program (the morning brief; the background skill only with `IRIS_BG_RESULT=speak`) | `{"announce": "<text>"}`, optionally with `"test": true`. Not a session: the relay says the text at once, like a due timer (ahead of replies that are held back, never over another reply), posts it as `Iris: <text>`, and deletes the file. Said to the end, it opens his follow window (`.follow`) like a reply, so he can answer it without the wake word. It never reaches Hermes, joins no history and is not kept in `voice-notes/`. The text must be a non-empty string of at most 300 characters; anything else is dropped (`announce dropped (<reason>)` in the journal, never the text). With `"test": true` it only logs `test: announce`. Write it through a temporary file and a rename, as the listener does. |
 | `.arm` | relay | "A yes/no question was just put to him: take the next utterance without the wake word." The listener deletes it and opens the answer window (`ARM_S`); if his own wake or follow window is open it only lengthens that window. Polled twice a second. |
 | `.follow` | relay | "A reply, a due timer or an announcement was just spoken to the end: take his follow-up without the wake word." The listener deletes it and opens his follow window (`FOLLOW_S`), or lengthens the one that is open; it never opens an answer window, and an answer window that is open stays as it is. Polled twice a second, also while he is talking (an utterance he began as she finished is covered). |
 | `.speaking` | relay | Exists while Iris talks. The listener then watches for barge-in. |
@@ -1690,7 +1839,7 @@ lines up with the `SHADOW` and `WAKE` lines:
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `IRIS_DATA_DIR` | `~/.local/share/iris` | State directory: `voice-spool/`, `voice-notes/`, `ack/`, `working/`, `progress/`, `voice-notes-room`. Overriding it also means changing `SPOOL_DIR`, `SAVE_DIR`, `ACK_WAV`, `HOTWORDS_FILE`, `BPE_VOCAB` and the keywords path in `iris-listen.service` to match, or listener and relay no longer share a spool. |
+| `IRIS_DATA_DIR` | `~/.local/share/iris` | State directory: `voice-spool/`, `voice-notes/`, `ack/`, `working/`, `progress/`, `voice-notes-room`, `work-room`. Overriding it also means changing `SPOOL_DIR`, `SAVE_DIR`, `ACK_WAV`, `HOTWORDS_FILE`, `BPE_VOCAB` and the keywords path in `iris-listen.service` to match, or listener and relay no longer share a spool. |
 | `HERMES_API` | `http://127.0.0.1:8642` | Hermes API server base URL. |
 | `HERMES_ENV_FILE` | `~/.hermes/.env` | File holding `API_SERVER_KEY`. |
 | `IRIS_MATRIX_SEND` | `~/.local/bin/iris-matrix-send` | The client that posts to the room through the gateway's live session (see [Matrix sends](#matrix-sends)). |
@@ -1846,6 +1995,12 @@ names a Kokoro model directory, and says so when it skips.
   hand the relay through the spool (announcements, the mic notice, the listener's `bare` and `heard_ms` keys)
   and `python3 -I services/iris-voice-relay/tests/test_background.py` the background-job note
   (the data framing, workers that died, the long-work instruction).
+  `python3 -I services/iris-voice-relay/tests/test_work_room.py` covers the work mark (the
+  header and its near-misses, the work terms, the plugin's marker files) and its routing (the
+  work room, no work room, a personal session, approvals, `[IGNORE]`, the "rest is in"
+  notice, the fast tier's history; the real poster runs with a recording stand-in for
+  `iris-matrix-send`), `python3 -I hermes/plugins/work-mark/test_work_mark.py` the plugin, and
+  `python3 -I tests/make-work-room-test.py` the room script (a fake homeserver).
   Every test file first calls `guard_speaker()` from
   `services/iris-voice-relay/tests/speaker_guard.py`, which puts stub `pw-play`, `hermes`,
   `iris-tts`, `soloist` and `playerctl` commands first on PATH and in the relay's settings,
@@ -1905,11 +2060,12 @@ On the box, from a checkout of this repo (needs a Rust toolchain on the box):
 
 1. `deploy/voice/install.sh` (`--dry-run` first to see the commands). It builds
    `iris-listen` and `iris-tts`, installs them, the relay, `iris_weather.py`, `iris-morning` and `iris-latency`
-   to `~/.local/bin/`, the keywords, hotwords and BPE vocabulary files to `~/.local/share/iris/`,
+   to `~/.local/bin/` (with `iris_work.py`), the keywords, hotwords and BPE vocabulary files to `~/.local/share/iris/`,
    the units (including `iris-tts.service`, `iris-morning.service` and its timer) to
    `~/.config/systemd/user/`, `iris-lamp` (the desk lamp, see [Lamp](#lamp)) and its unit, the
    Hermes skills `iris-background` (`bg_task.py`, `SKILL.md`,
-   `NOTICE`), `t3-code` (`SKILL.md`, see `docs/hermes-t3code.md`) and `iris-lamp` (`SKILL.md`) to
+   `NOTICE` and a copy of `iris_work.py`), `t3-code` (`SKILL.md`, see `docs/hermes-t3code.md`)
+   and `iris-lamp` (`SKILL.md`) to
    `~/.hermes/skills/<name>/` and this document to
    `~/.hermes/docs/voice-loop.md` (Iris's runbook, written to a temporary file and moved
    into place, so a reader never sees half of it), runs `sync` (a power cut once
@@ -2243,6 +2399,10 @@ Under `~/.local/share/iris/`:
 | `corpus/` | `clips/<ms>.wav` and `index.jsonl` (`ms`, `s`, `score`, no text) from `iris-corpus`: only stretches that match his voiceprint ([Speech corpus](#speech-corpus)). Deleted after `CORPUS_KEEP_DAYS` (30). | Training the speech recogniser on his voice. Mode 0700, files 0600; never copied into a repo or the vault. |
 | `voiceprint/` | `enroll-free/*.wav` (the voiceprint: stretches of his free take and of his talk over music and over the TV), `free/`, `music-talk/`, `tv-talk/` (those takes, with `*-seg/` cuts), `tv/` and `tv-seg/` (a take of the TV alone, the impostor check), `enroll/*.wav` (name clips, no longer used) and `cohort-mean.txt` | Read by `iris-corpus`; the TV take checks the threshold. Mode 0700. |
 | `voice-notes-room` | the room id | Read by the relay. |
+| `work-room` | the work room's id, mode 0600; absent until `make-work-room.py` writes it | Read by the relay on each work post, see [Work room](#work-room). |
+| `context/work-terms.json` | the words that mark a session as work, written by the t3-digest job | Read by the relay when it changes; absent, only the built-in terms apply. See [Work room](#work-room). |
+| `work-runs/` | one empty marker file per Hermes session that used a work tool | Written by the `work-mark` plugin, read and deleted by the relay when the run ends. |
+| `work-environments.json` | the ids of the work T3 environments (ids only) | Written by the `work-mark` plugin from `t3_environment_links` results. |
 | `lamp-state.json` | the lamp's last commanded power, look, mode and brightness (mode 0600) | The lamp cannot report its state, so `iris-lamp on` and `status` read it back. |
 
 Privacy: speech is transcribed on the box. On the box, audio is kept in seven places

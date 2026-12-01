@@ -38,6 +38,7 @@ def check(ok, what):
 GOOD = [
     "Looking into it; I'll tell you when it's done, and the summary goes to the voice notes room.",
     "On it, I'll post what I find in this thread.",
+    "Looking into the CI failure; the result will be in the work room.",
     "I'm checking why the update fails and will post the result in the Homelab Alerts room.",
     "Looking into the disk alert, and I'll tell you when it's done.",
 ]
@@ -49,6 +50,7 @@ BAD = {
     "I'll check the room lights.": "no destination",
     "Looking into the disk alert, and I'll post the result in the room.": "no destination",
     "I'll check the thread.": "no destination",
+    "I'll check the work item.": "no destination",
     "Looking into it, I'll post it in the voice notes room if I can.": "'if'",
     "Looking into it but I'll post it in the voice notes room.": "'but'",
     "I'm not sure, but I'll post it in the voice notes room.": "'not sure'",

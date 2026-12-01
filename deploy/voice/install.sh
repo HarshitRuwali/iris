@@ -25,6 +25,7 @@ Installs, for the current user:
   ~/.local/bin/iris-voice-relay        (services/iris-voice-relay/iris_voice_relay.py)
   ~/.local/bin/iris_intents.py         (services/iris-voice-relay/iris_intents.py, the relay loads it from beside itself)
   ~/.local/bin/iris_weather.py         (services/iris-voice-relay/iris_weather.py, the weather for the relay and the brief)
+  ~/.local/bin/iris_work.py            (services/iris-voice-relay/iris_work.py, the work mark's rules; also copied into the iris-background skill)
   ~/.local/bin/iris-morning            (services/iris-voice-relay/iris_morning.py, the weekday morning brief)
   ~/.local/bin/iris-latency            (services/iris-voice-relay/iris_latency.py, the P50 and P95 report of the relay's latency lines)
   ~/.local/bin/iris-lamp               (services/iris-lamp/iris_lamp.py, the desk lamp's command and daemon)
@@ -47,7 +48,7 @@ Installs, for the current user:
                                        soloist-watchdog.service, soloist-watchdog.timer
                                        (installed, never enabled here)
   ~/.hermes/docs/voice-loop.md         (docs/voice-loop.md, Iris's runbook)
-  ~/.hermes/skills/iris-background/    (hermes/skills/iris-background/: bg_task.py, SKILL.md, NOTICE;
+  ~/.hermes/skills/iris-background/    (hermes/skills/iris-background/: bg_task.py, SKILL.md, NOTICE, and iris_work.py from the relay;
                                        the Hermes skill for background helpers)
   ~/.hermes/skills/t3-code/            (hermes/skills/t3-code/SKILL.md; the Hermes skill that sends
                                        coding work to T3 Code, see docs/hermes-t3code.md)
@@ -62,6 +63,9 @@ Installs, for the current user:
                                        gateway plugin that posts to Matrix, enabled by hand)
   ~/.local/bin/iris-matrix-send        (hermes/plugins/matrix-outbox/iris_matrix_send.py, the client
                                        every Matrix post goes through; never `hermes send`)
+  ~/.hermes/plugins/work-mark/         (hermes/plugins/work-mark/: __init__.py, plugin.yaml; the plugin
+                                       that marks a session as work, so the relay posts it to the
+                                       work room; enabled by hand)
 USAGE
 }
 
@@ -91,6 +95,7 @@ unit_dir="$HOME/.config/systemd/user"
 docs_dir="$HOME/.hermes/docs"
 skill_dir="$HOME/.hermes/skills/iris-background"
 outbox_dir="${HERMES_HOME:-$HOME/.hermes}/plugins/matrix-outbox"
+work_mark_dir="${HERMES_HOME:-$HOME/.hermes}/plugins/work-mark"
 t3_skill_dir="$HOME/.hermes/skills/t3-code"
 lamp_skill_dir="$HOME/.hermes/skills/iris-lamp"
 target_dir="${CARGO_TARGET_DIR:-$root/target}"
@@ -179,6 +184,7 @@ run install -m 0755 services/iris-voice-relay/iris_voice_relay.py "$bin_dir/iris
 run install -m 0644 services/iris-voice-relay/iris_intents.py "$bin_dir/iris_intents.py"
 run install -m 0644 services/iris-voice-relay/aliases.json "$bin_dir/aliases.json"
 run install -m 0644 services/iris-voice-relay/iris_weather.py "$bin_dir/iris_weather.py"
+run install -m 0644 services/iris-voice-relay/iris_work.py "$bin_dir/iris_work.py"
 run install -m 0755 services/iris-voice-relay/iris_morning.py "$bin_dir/iris-morning"
 run install -m 0755 services/iris-voice-relay/iris_latency.py "$bin_dir/iris-latency"
 run install -m 0755 services/iris-voice-relay/iris_spotify_search.py "$bin_dir/iris_spotify_search.py"
@@ -219,6 +225,8 @@ run install -d "$skill_dir"
 run install -m 0755 hermes/skills/iris-background/bg_task.py "$skill_dir/bg_task.py"
 run install -m 0644 hermes/skills/iris-background/SKILL.md "$skill_dir/SKILL.md"
 run install -m 0644 hermes/skills/iris-background/NOTICE "$skill_dir/NOTICE"
+# bg_task.py loads the work mark's rules from beside itself: the relay's own copy of the file.
+run install -m 0644 services/iris-voice-relay/iris_work.py "$skill_dir/iris_work.py"
 # The T3 Code skill: when and how Hermes starts and follows coding work in T3 Code
 # (docs/hermes-t3code.md explains the connection it uses).
 run install -d "$t3_skill_dir"
@@ -240,6 +248,12 @@ run install -d "$outbox_dir"
 run install -m 0644 hermes/plugins/matrix-outbox/__init__.py "$outbox_dir/__init__.py"
 run install -m 0644 hermes/plugins/matrix-outbox/plugin.yaml "$outbox_dir/plugin.yaml"
 run install -m 0755 hermes/plugins/matrix-outbox/iris_matrix_send.py "$bin_dir/iris-matrix-send"
+# The work-mark plugin: writes a marker file when a run uses a work tool, which the relay reads
+# to post the session to the work room (see "Work room" in docs/voice-loop.md). Not enabled
+# here; see the next steps.
+run install -d "$work_mark_dir"
+run install -m 0644 hermes/plugins/work-mark/__init__.py "$work_mark_dir/__init__.py"
+run install -m 0644 hermes/plugins/work-mark/plugin.yaml "$work_mark_dir/plugin.yaml"
 # A power cut once truncated a freshly copied file: flush before anything starts using them.
 run sync
 run systemctl --user daemon-reload
@@ -304,6 +318,12 @@ Music (once; see "Music" in docs/voice-loop.md):
        hermes plugins install spotify --enable
        hermes tools enable spotify --platform api_server   (and matrix, cli)
        hermes spotify login --client-id <id>               (id of your Spotify developer app)
+
+Work room (optional, once; see "Work room" in docs/voice-loop.md):
+       deploy/hermes/make-work-room.py              (dry run; --apply makes the encrypted room, owner invited)
+       deploy/hermes/make-work-room.py --adopt --apply   (or: use the room you made in Element)
+       hermes plugins enable work-mark              (marks a run that used a work tool; takes effect
+                                                     when the gateway restarts)
 
 Matrix posts (once; see "Matrix sends" in docs/voice-loop.md):
        hermes plugins enable matrix-outbox

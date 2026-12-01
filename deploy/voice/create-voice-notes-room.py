@@ -58,11 +58,12 @@ def pick_invitee(env, invite):
     return allowed[0]
 
 
-def room_request(invitee):
-    """The createRoom body: private, invite-only, end-to-end encrypted."""
+def room_request(invitee, name=ROOM_NAME, topic=ROOM_TOPIC):
+    """The createRoom body: private, invite-only, end-to-end encrypted. `name` and `topic`
+    default to the voice notes room's (deploy/hermes/make-work-room.py makes another)."""
     return {
-        "name": ROOM_NAME,
-        "topic": ROOM_TOPIC,
+        "name": name,
+        "topic": topic,
         "preset": "private_chat",
         "invite": [invitee],
         "initial_state": [
