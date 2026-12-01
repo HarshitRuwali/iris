@@ -1743,6 +1743,9 @@ def test_two_commands_in_one_request_both_run():
     r = new_relay(FakePost(*(FakeStream(["=> hermes\n"]) for _ in range(3))))
     ran = []
     r.local.dispatch = lambda intent, req, started: ran.append(intent.name)
+    r.local.dispatch_several = lambda parts, req, started: ran.extend(
+        intent.name for _, intent in parts
+    )
     r.local.soloist_playing = lambda: True
     say_to(r, "Turn on the lamp and skip the song.")
     check(ran == ["lamp_on", "next"], f"ran {ran}")

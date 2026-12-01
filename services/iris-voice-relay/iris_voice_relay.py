@@ -357,6 +357,7 @@ import socket
 import subprocess
 import threading
 import time
+import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -673,6 +674,19 @@ END_EVENTS = (
     "relay.stream_error",
 )
 LOST_REPLY = "I lost track of that run. Check the voice notes room."
+APPROVAL_FAILED = (
+    "That did not go through."  # the gateway refused his answer to an approval
+)
+# said when a request or a serve-loop step fails: the first only for a gateway or network
+# error, the second for anything else (a bad spool file, a bug here)
+FAILED_AT_HERMES = "Sorry, something went wrong reaching Hermes."
+FAILED_HERE = "Sorry, something went wrong."
+GATEWAY_ERRORS = (
+    urllib.error.URLError,  # HTTPError too
+    http.client.HTTPException,
+    ConnectionError,
+    TimeoutError,
+)
 ANNOUNCE_MAX_CHARS = 300  # an announcement from another program is at most this long
 # What the room is told when iris-listen reports a silent microphone (MIC_SILENT), by the
 # word it wrote. Posted, never spoken: he mutes the EMEET with its own button during calls,
@@ -1537,11 +1551,18 @@ class Voice:
 
     def synthesize(self, text):
         """Text to speech into a fresh file: (path, seconds), or (None, seconds) when the
-        synthesiser failed. The resident synthesiser answers on its socket; when that is
-        missing or fails, IRIS_TTS_BIN is spawned (and loads the model each time)."""
+        synthesiser failed (no file is left behind then). The resident synthesiser answers
+        on its socket; when that is missing or fails, IRIS_TTS_BIN is spawned (and loads
+        the model each time)."""
         wav = f"/dev/shm/iris-say-{os.getpid()}-{next(self._wav_ids)}.wav"
         started = time.monotonic()
-        ok = tts_via_socket(text, wav) or tts_via_spawn(text, wav)
+        ok = False
+        try:
+            ok = tts_via_socket(text, wav) or tts_via_spawn(text, wav)
+        finally:
+            # a synthesiser that failed or timed out may have left a partial file behind
+            if not ok:
+                pathlib.Path(wav).unlink(missing_ok=True)
         return (wav if ok else None), time.monotonic() - started
 
     def _audio(self, text, clip):
@@ -1841,6 +1862,10 @@ class Utterance(NamedTuple):
     # This request's PendingToken, None for a test session or one that is no request; shared
     # by every copy, released once (see Relay.pending).
     pend: object = None
+    # True once his words were posted to the room (Local.run_parts posts them before the parts
+    # of a request said together run): post_you then does nothing, so a part handed on to
+    # Hermes does not post them a second time.
+    posted: bool = False
 
     def weak_busy(self):
         """True for a weak wake heard in a busy room: a wake session whose wake was a
@@ -1856,7 +1881,9 @@ class Utterance(NamedTuple):
     def post_you(self, voice, room=NOTES_ROOM):
         """Post his words with the recording to `room` (NOTES_ROOM or WORK_ROOM); `voice`
         is the Voice that posts. The recording goes to the work room with them: it holds
-        the same words."""
+        the same words. Nothing when they were posted already (`posted`)."""
+        if self.posted:
+            return
         wav = self.wav
         voice.post(
             f"You: {self.text}" if self.text else "You: (no words)",
@@ -2700,6 +2727,9 @@ COMPOUND_JOIN = re.compile(
     r"\s*[,;]?\s+(?:and then|and also|and|then|also|plus)\s+|\s*[,;]\s*", re.IGNORECASE
 )
 COMPOUND_MAX = 3
+# Before the declined part of a request said together, when the others already ran
+# (Local.hand_declined); the commands that ran follow it.
+COMPOUND_DONE_NOTE = "Part of the same request already ran locally: "
 # A joining word: a sentence with one is never taken as a bent one-word slip ("turn on the
 # lamp and skip the song" is not a bare skip). A comma alone does not count ("I'm spin the
 # song, sorry." is a bent skip).
@@ -3153,14 +3183,19 @@ class Local:
         self.relay.follow_chain.local()
         self.spawn(lambda: self.run(intent, req, started))
 
-    def run(self, intent, req, started):
-        quiet = intent.handler in QUIET
-        failed = False
+    def attempt(self, intent):
+        """Run the handler of `intent`: (reply, quiet, failed). The reply is DECLINE when
+        the handler hands the request to Hermes; a handler that raises is a failure, spoken
+        (never quiet) and never fatal."""
         try:
             reply = getattr(self, "do_" + intent.handler)(intent)
         except Exception as e:  # noqa: BLE001  # a failed command is spoken, never fatal
             log(f"local {intent.name} failed: {type(e).__name__}: {e}")
-            reply, quiet, failed = failure_reply(e), False, True
+            return failure_reply(e), False, True
+        return reply, intent.handler in QUIET, False
+
+    def run(self, intent, req, started):
+        reply, quiet, failed = self.attempt(intent)
         if reply is DECLINE:
             log(f"local {intent.name} declined")
             if req.spec == "stopped":  # the held run was stopped for this repair
@@ -3187,6 +3222,68 @@ class Local:
             self.relay.voice.say(reply, 0, None, LocalMark(started, req))
         else:
             req.release()  # nothing to wait for: the request is over
+
+    def dispatch_several(self, parts, req, started):
+        """Run the commands of one request said together: `parts` are (his words for it,
+        Intent) pairs. They run one after the other, in the order said, in one thread."""
+        self.relay.follow_chain.local()
+        self.spawn(lambda: self.run_parts(parts, req, started))
+
+    def run_parts(self, parts, req, started):
+        """The thread of dispatch_several. His words and the recording are posted once,
+        before anything runs. A part whose handler declines is left for Hermes (see
+        finish_parts); the others still run."""
+        req.post_you(self.relay.voice)
+        ran, declined = [], []
+        for words, intent in parts:
+            reply, quiet, failed = self.attempt(intent)
+            if reply is DECLINE:
+                log(f"local {intent.name} declined")
+                declined.append(words)
+                continue
+            ran.append((words, reply, quiet))
+            if not failed:
+                self.relay.focus_after(intent)
+        self.finish_parts(req, started, ran, declined)
+        log(
+            f"local: {len(parts)} commands done ({(time.monotonic() - started) * 1000:.0f} ms)"
+        )
+
+    def finish_parts(self, req, started, ran, declined):
+        """The parts ran: remember the exchange once (his sentence, the replies together),
+        post the replies as one line and speak each that is not quiet, in order. The claim
+        on .pending goes with the last spoken reply, or to the Hermes run when a part
+        declined, or is released when nothing is spoken. The latency line is the first
+        reply's."""
+        replies = [reply for _, reply, _ in ran if reply]
+        if ran:
+            said = " and ".join(w for w, _, _ in ran) if declined else req.text
+            self.relay.record_local(said, " ".join(replies) or "(stopped talking)")
+        if replies:
+            self.relay.voice.post(f"Iris: {' '.join(replies)}")
+        spoken = [reply for _, reply, quiet in ran if reply and not quiet]
+        for i, reply in enumerate(spoken):
+            holds = i == len(spoken) - 1 and not declined
+            mark_req = req if holds else req._replace(pend=None)
+            mark = LocalMark(started if i == 0 else None, mark_req)
+            self.relay.voice.say(reply, 0, None, mark)
+        if declined:
+            self.hand_declined(req, [words for words, _, _ in ran], declined)
+        elif not spoken:
+            req.release()  # nothing to wait for: the request is over
+
+    def hand_declined(self, req, done, declined):
+        """Part of a request said together is Hermes's after all (its handler declined).
+        Only that part goes, as his words for the request, behind a note of the commands that
+        already ran; with none run it is the whole sentence as said. His words were posted
+        already, so the run does not post them again (`posted`)."""
+        req = req._replace(posted=True)
+        if not done:
+            self.relay.hand_to_hermes(req)
+            return
+        words = " and ".join(declined)
+        note = f"[{COMPOUND_DONE_NOTE}{'; '.join(done)}.]"
+        self.relay.hand_to_hermes(req._replace(text=words), f"{note}\n\n{words}")
 
     def run_cmd(self, cmd, timeout=PLAYER_CMD_S):
         return self.runner(
@@ -4288,9 +4385,24 @@ class FastTier:
             )  # a reply already speaking is the answer
         try:
             if not handled:
-                self.hand_over(req, answer)
+                self.hand_over_kept(req, answer)
         finally:
             self.relay.stop_held(req)  # no-op once adopted or stopped
+
+    def hand_over_kept(self, req, answer):
+        """hand_over, with the request kept when it raises (a bug, or a local handler that
+        fails on a repair): the thread would die and the request with it, its claim on
+        .pending held until the sweep. It goes to Hermes as he said it, and a hand-off that
+        fails too releases the claim at once."""
+        try:
+            self.hand_over(req, answer)
+        except Exception as e:  # noqa: BLE001  # the request must not die with the thread
+            log(f"fast: hand over failed: {type(e).__name__}")
+            try:
+                self.relay.hand_to_hermes(req)
+            except Exception as e2:  # noqa: BLE001  # nothing left but to free the claim
+                log(f"fast: hand to Hermes failed: {type(e2).__name__}")
+                req.release()
 
     def decide(self, req, history, answer):
         """True when the model answered; a failure of any kind is `failed`."""
@@ -5828,10 +5940,35 @@ class Relay:
         self.voice.say(f"Also, {q['prompt']}", 0, q)
 
     def answer_approval(self, run_id, choice):
+        """POST `choice` for the approval of run `run_id`. None when the gateway took it,
+        else the HTTP status it refused it with (logged). Any other failure (the gateway is
+        unreachable) is raised."""
         try:
             api("POST", f"/v1/runs/{run_id}/approval", {"choice": choice})
         except urllib.error.HTTPError as e:
             log(f"approval post failed: {e.code}")
+            return e.code
+        return None
+
+    def deliver_approval(self, q, ans):
+        """Give the gateway his "yes" or "no" for the approval question `q` (caller holds
+        the lock). When it refuses, he is told in one line (APPROVAL_FAILED) and the question
+        follows what the gateway holds. After a 4xx (409 approval_not_pending or
+        approval_not_active: it lapsed as a deny or was answered; 404: the run is gone) it
+        holds no approval, so the question stays closed, since a second answer could do
+        nothing. After any other refusal of a "yes" the approval still waits there, so the
+        question is asked again (the line carries it, so the mic is armed) and his next
+        "yes" is tried again. A refused "no" only says the line: the approval lapses as a
+        deny at the gateway on its own."""
+        code = self.answer_approval(q["run_id"], "once" if ans == "yes" else "deny")
+        if code is None:
+            return
+        again = ans == "yes" and code >= 500
+        if again:
+            q["closed"] = False
+            q["announced"] = True
+            self.questions.insert(0, q)
+        self.voice.say(APPROVAL_FAILED, 0, q if again else None)
 
     def expire_questions(self):
         """Questions left unanswered for YESNO_LAPSE_S lapse as "no" (caller holds the
@@ -5878,7 +6015,7 @@ class Relay:
         log(f"answer {ans} to {q['kind']}")
         try:
             if q["kind"] == "approval":
-                self.answer_approval(q["run_id"], "once" if ans == "yes" else "deny")
+                self.deliver_approval(q, ans)
             else:  # back into the session that asked, which holds that context
                 self.confirm_run(q, ans, pend)
         finally:
@@ -5919,8 +6056,20 @@ class Relay:
             with self.lock:
                 step()
         except Exception as e:  # noqa: BLE001  # the serve loop must not die; say so out loud
+            self.say_failure(e)
+
+    def say_failure(self, e):
+        """A request or a serve-loop step failed with `e` (called from the handler): log it
+        and say so. Only a gateway or network error (GATEWAY_ERRORS) says it went wrong
+        reaching Hermes; anything else, a bad spool file or a bug here, is logged with its
+        traceback and said as FAILED_HERE."""
+        if isinstance(e, GATEWAY_ERRORS):
             log(f"error: {type(e).__name__}: {e}")
-            self.voice.say("Sorry, something went wrong reaching Hermes.")
+            self.voice.say(FAILED_AT_HERMES)
+            return
+        trace = "".join(traceback.format_exception(e)).rstrip()
+        log(f"error: {type(e).__name__}: {e}\n{trace}")
+        self.voice.say(FAILED_HERE)
 
     def flush_pending(self):
         """Deliver a pending "yes" whose grace window has passed. Called by the serve loop,
@@ -5940,12 +6089,12 @@ class Relay:
             self.add_exchange(text, reply)
 
     def hand_to_hermes(self, req, text=None, model=None):
-        # a request the fast tier repaired keeps its repair (Utterance.ask)
-        text = text or req.ask or None
         """A local handler declined, or the fast tier could not answer (called from its
         thread): start the Hermes run now, with `text` as its input when the fast tier
         repaired the transcript (his words otherwise) and on `model` when it is a lookup.
         A session with no wake phrase may be the TV, so it is dropped instead."""
+        # a request the fast tier repaired keeps its repair (Utterance.ask)
+        text = text or req.ask or None
         if req.origin not in WAKE_ORIGINS:
             self.drop(req, "declined")
             return
@@ -5956,8 +6105,7 @@ class Relay:
             with self.lock:
                 self.start_run(req, fast=False, **lane)
         except Exception as e:  # noqa: BLE001  # same as take_job: say so out loud
-            log(f"error: {type(e).__name__}: {e}")
-            self.voice.say("Sorry, something went wrong reaching Hermes.")
+            self.say_failure(e)
             req.release()
 
     def drop(self, req, why="no media command"):
@@ -6035,25 +6183,26 @@ class Relay:
         return iris_intents.short_unmatched(req.text, subject) if subject else None
 
     def compound_intents(self, req):
-        """The Intents of a wake or follow request that is two or three plain commands
-        joined by "and", "then" or a comma (split_compound), each one a command on its own
-        (matched_intent, slips included); None when it is not that."""
+        """The (part, Intent) pairs of a wake or follow request that is two or three plain
+        commands joined by "and", "then" or a comma (split_compound), each one a command on
+        its own (matched_intent, slips included); None when it is not that."""
         if req.origin not in WAKE_ORIGINS:
             return None
         parts = split_compound(req.text)
         found = [self.matched_intent(req._replace(text=p, intent=None)) for p in parts]
         if not found or None in found:
             return None
-        return found
+        return list(zip(parts, found))
 
-    def run_several(self, intents, req, started, test):
-        """Run each of `intents` (one request said them together) in the order said."""
-        log(f"local: {len(intents)} commands in one request")
-        for intent in intents:
-            if test:
-                log(f"test: local {intent.name} would run do_{intent.handler}, not run")
-            else:
-                self.local.dispatch(intent, req, started)
+    def run_several(self, parts, req, started, test):
+        """Run the commands of `parts` ((part, Intent) pairs; one request said them
+        together) in the order said, see Local.run_parts."""
+        log(f"local: {len(parts)} commands in one request")
+        if not test:
+            self.local.dispatch_several(parts, req, started)
+            return
+        for _, intent in parts:
+            log(f"test: local {intent.name} would run do_{intent.handler}, not run")
 
     def matched_intent(self, req):
         """The Intent the relay's own matcher finds in `req`, or None. Failing that, a short
@@ -6308,9 +6457,8 @@ class Relay:
                 listened=listened_keys(data),
             )
         except Exception as e:  # noqa: BLE001  # keep the relay alive; say so out loud
-            log(f"error: {type(e).__name__}: {e}")
+            self.say_failure(e)
             self.quarantine(j)
-            self.voice.say("Sorry, something went wrong reaching Hermes.")
 
     def take_announcement(self, j, data):
         """A spool file {"announce": text} written by another program (the background-job
