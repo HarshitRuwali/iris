@@ -22,6 +22,7 @@ import time
 import traceback
 import types
 from datetime import datetime
+from unittest import mock
 
 HERE = pathlib.Path(__file__).resolve().parent
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="bg-task-test-"))
@@ -46,7 +47,9 @@ SYSBIN.mkdir()
 os.environ["HOME"] = str(HOME)
 os.environ["PATH"] = str(BIN)
 for _key in [
-    k for k in os.environ if k.startswith(("IRIS_BG_", "FAKE_")) or k == "IRIS_DATA_DIR"
+    k
+    for k in os.environ
+    if k.startswith(("IRIS_BG_", "FAKE_")) or k in ("IRIS_DATA_DIR", "HERMES_HOME")
 ]:
     del os.environ[_key]
 
@@ -57,10 +60,11 @@ spec.loader.exec_module(bg)
 FAKE_SEND = r"""#!__PYTHON__
 import json, os, sys, time
 
-# `iris-matrix-send`: log the call, then answer as told
+# `iris-matrix-send`: log the call (argv and the message on stdin), then answer as told
+stdin_text = sys.stdin.read()
 if os.environ.get("FAKE_SEND_LOG"):
     with open(os.environ["FAKE_SEND_LOG"], "a") as f:
-        f.write(json.dumps(sys.argv[1:]) + "\n")
+        f.write(json.dumps({"argv": sys.argv[1:], "stdin": stdin_text}) + "\n")
 time.sleep(float(os.environ.get("FAKE_SEND_SLEEP", "0")))
 if os.environ.get("FAKE_SEND_RC", "0") != "0":
     print("send refused: no such room", file=sys.stderr)
@@ -1138,12 +1142,30 @@ def t_cancel_leaves_other_programs_alone():
     )  # bg_task.py, but another job
     make_job(jobs, JOB, pid=other.pid)
     make_job(jobs, "20261019-100001-cccc", pid=other_job.pid)
-    for job_id in (JOB, "20261019-100001-cccc"):
-        out, _, _ = capture(bg.cmd_cancel, ns(job_id=job_id))
-        check(
-            "no running worker was found" in out, "cancel says nothing was stopped", out
-        )
-    time.sleep(0.3)
+    sent = []  # every signal bg_task.py sends while cancelling: kill is synchronous, so
+    real_kill, real_killpg = (
+        os.kill,
+        os.killpg,
+    )  # no wait is needed to know none went out
+    with (
+        mock.patch.object(
+            os, "kill", lambda pid, sig: sent.append((pid, sig)) or real_kill(pid, sig)
+        ),
+        mock.patch.object(
+            os,
+            "killpg",
+            lambda pgid, sig: sent.append((pgid, sig)) or real_killpg(pgid, sig),
+        ),
+    ):
+        for job_id in (JOB, "20261019-100001-cccc"):
+            out, _, _ = capture(bg.cmd_cancel, ns(job_id=job_id))
+            check(
+                "no running worker was found" in out,
+                "cancel says nothing was stopped",
+                out,
+            )
+    terms = [(pid, sig) for pid, sig in sent if sig != 0]
+    check(terms == [], "no signal was sent to either process", terms)
     check(other.poll() is None, "a program that is not a worker is left alone")
     check(other_job.poll() is None, "another job's worker is left alone")
     check(
@@ -1954,11 +1976,13 @@ THREAD_TARGET = ROOM_TARGET + ":$KRl2by-CZLSQU3YG3zBeBzn8yZHZ9EjYOXFkZkMxtJo"
 
 
 def send_calls():
-    """The `iris-matrix-send` calls the fake logged, as argv lists."""
+    """The `iris-matrix-send` calls the fake logged: each is its argv followed by the text it
+    read on stdin."""
     log = pathlib.Path(os.environ["FAKE_SEND_LOG"])
     if not log.exists():
         return []
-    return [json.loads(line) for line in log.read_text().splitlines()]
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    return [c["argv"] + [c["stdin"]] for c in calls]
 
 
 # --- where a job's result goes: Matrix (default) or the speaker ----------------------------
@@ -1988,7 +2012,8 @@ def t_result_default_posts_to_the_room():
             "-q",
             "-t",
             room,
-            "--",
+            "--text-only",
+            "-",
             f"Done: Your helper finished {TITLE}: {SPOKEN_OK}\n\nChecked it.",
         ]
     ]
@@ -2024,8 +2049,8 @@ def t_result_leads_stopped_and_lost():
     calls = wait_for(send_calls) or [[]]
     check(record["status"] == "stopped", "the job stopped", record)
     check(
-        calls[0][:4] == ["-q", "-t", room, "--"]
-        and calls[0][4].startswith("Stopped: Your helper stopped before finishing"),
+        calls[0][:5] == ["-q", "-t", room, "--text-only", "-"]
+        and calls[0][5].startswith("Stopped: Your helper stopped before finishing"),
         "a stopped job is posted with Stopped:",
         calls,
     )
@@ -2036,15 +2061,21 @@ def t_result_leads_stopped_and_lost():
     make_job(jobs, "20261019-100000-dead", pid=dead.pid, result="matrix")
     bg._jobs()
     spoken = "Your background job a title stopped without a result."
-    want = ["-q", "-t", room, "--", f"Lost: {spoken}"]
+    want = ["-q", "-t", room, "--text-only", "-", f"Lost: {spoken}"]
     check(
         wait_for(lambda: want in send_calls()),
         "a vanished worker is posted with Lost:",
         send_calls(),
     )
     check(announcements(spool) == [], "a vanished worker is not spoken either")
-    bg._jobs()
-    time.sleep(0.5)
+    check(
+        wait_for(lambda: read_record(jobs, "20261019-100000-dead").get("delivered")),
+        "the first post is recorded as delivered",
+    )
+    started = []  # a second sighting must not start another delivery, and the record says
+    with mock.patch.object(bg, "_deliver_detached", lambda job: started.append(job)):
+        bg._jobs()
+    check(started == [], "a second look does not start another delivery", started)
     check(
         send_calls().count(want) == 1, "a vanished worker is posted once", send_calls()
     )
@@ -2070,7 +2101,7 @@ def t_result_speak_restores_the_old_ending():
     # with a target the old message goes there, without a lead word
     out, _, _ = capture(bg.cmd_start, start_args(deliver=ROOM_TARGET))
     job_id = out.split(":")[0].split()[-1]
-    want = [["-q", "-t", ROOM_TARGET, "--", f"{spoken}\n\nChecked it."]]
+    want = [["-q", "-t", ROOM_TARGET, "--text-only", "-", f"{spoken}\n\nChecked it."]]
     check(
         wait_for(send_calls) == want, "speak mode with a target as before", send_calls()
     )
@@ -2090,7 +2121,7 @@ def t_result_deliver_target_wins_over_the_room():
     job_id = out.split(":")[0].split()[-1]
     finished(jobs, job_id)
     spoken = f"Done: Your helper finished {TITLE}: {SPOKEN_OK}"
-    want = [["-q", "-t", THREAD_TARGET, "--", f"{spoken}\n\nChecked it."]]
+    want = [["-q", "-t", THREAD_TARGET, "--text-only", "-", f"{spoken}\n\nChecked it."]]
     check(
         wait_for(send_calls) == want,
         "the --deliver target gets the result",
@@ -2170,7 +2201,7 @@ def t_result_is_posted_once_by_concurrent_finishers():
         thread.start()
     for thread in threads:
         thread.join()
-    want = [["-q", "-t", room, "--", "Done: Done sentence.\n\nBody."]]
+    want = [["-q", "-t", room, "--text-only", "-", "Done: Done sentence.\n\nBody."]]
     check(
         send_calls() == want, "four processes and two threads post once", send_calls()
     )
@@ -2223,7 +2254,8 @@ def t_work_flag_is_stored_and_posts_to_the_work_room():
             "-q",
             "-t",
             work_room,
-            "--",
+            "--text-only",
+            "-",
             f"Done: Your helper finished {TITLE}: {SPOKEN_OK}\n\nChecked it.",
         ]
     ]
@@ -2405,7 +2437,7 @@ def t_unflagged_job_is_work_by_its_header():
             spoken="It is done.",
         )
         bg._deliver(bg._load(job_id))
-        text = send_calls()[-1][4]
+        text = send_calls()[-1][-1]
         check(send_calls()[-1][2] == work_room, f"{mark!r} marks work", send_calls())
         check(
             text == "Done: It is done.\n\nThe CI cache is stale.",
@@ -2432,7 +2464,9 @@ def t_personal_job_still_goes_to_the_personal_room():
     sends_after(name)
     calls = post_ended(jobs, "20261126-100004-aaaa", goal="find a recipe for dal")
     check(calls and calls[0][:3] == ["-q", "-t", room], "personal room", calls)
-    check(calls[0][4] == "Done: Your helper finished it.\n\nChecked it.", "text", calls)
+    check(
+        calls[0][-1] == "Done: Your helper finished it.\n\nChecked it.", "text", calls
+    )
 
 
 def t_work_job_speak_mode_is_unchanged():
@@ -2455,7 +2489,7 @@ def t_work_job_speak_mode_is_unchanged():
     # with a target that is not the personal room it is posted there, as before
     out, _, _ = capture(bg.cmd_start, start_args(work=True, deliver=ROOM_TARGET))
     job_id = out.split(":")[0].split()[-1]
-    want = [["-q", "-t", ROOM_TARGET, "--", f"{spoken}\n\nChecked it."]]
+    want = [["-q", "-t", ROOM_TARGET, "--text-only", "-", f"{spoken}\n\nChecked it."]]
     check(wait_for(send_calls) == want, "a target is honoured", send_calls())
 
 
@@ -2520,7 +2554,7 @@ def t_deliver_sends_once():
         calls = wait_for(send_calls)
         record = finished(jobs, job_id) or {}
         spoken = f"Your helper finished {TITLE}: {SPOKEN_OK}"
-        want = ["-q", "-t", target, "--", f"{spoken}\n\nChecked it."]
+        want = ["-q", "-t", target, "--text-only", "-", f"{spoken}\n\nChecked it."]
         check(calls == [want], "one send, with the right argv", calls)
         check(
             wait_for(
@@ -2656,7 +2690,7 @@ def t_deliver_dead_worker():
     # the send takes 5 s (the fake's sleep): the caller, a voice turn, must not wait for it
     check(took < 3, "burying a dead worker does not wait for the send", took)
     spoken = "Your background job a title stopped without a result."
-    want = [["-q", "-t", ROOM_TARGET, "--", spoken]]
+    want = [["-q", "-t", ROOM_TARGET, "--text-only", "-", spoken]]
     check(
         wait_for(send_calls) == want,
         "a dead worker is sent to its target",
@@ -2674,7 +2708,7 @@ def t_deliver_command_is_idempotent():
     make_job(jobs, job_id, status="failed", spoken="It stopped.", deliver=THREAD_TARGET)
     first = cli("deliver", job_id)
     check(first.returncode == 0, "deliver works", first.stderr[-120:])
-    want = [["-q", "-t", THREAD_TARGET, "--", "It stopped."]]
+    want = [["-q", "-t", THREAD_TARGET, "--text-only", "-", "It stopped."]]
     check(send_calls() == want, "deliver sends the record's sentence", send_calls())
     check(read_record(jobs, job_id).get("delivered") is True, "marked delivered")
     check(cli("deliver", job_id).returncode == 0, "a second deliver is not an error")
@@ -2877,6 +2911,151 @@ def t_skill_hygiene():
         check(em_dash not in (HERE / name).read_text(), f"no em dash in {name}")
 
 
+def delivery_argv_and_text(name, answer, spoken="It is done."):
+    """Deliver one finished job through the fake `iris-matrix-send`; (argv, stdin text)."""
+    jobs, _spool = fresh(name, IRIS_BG_RESULT=None)
+    room = write_room(name)
+    sends_after(name)
+    job_id = "20261201-100000-a001"
+    make_job(jobs, job_id, status="done", result="matrix", answer=answer, spoken=spoken)
+    bg._deliver(bg._load(job_id))
+    calls = send_calls()
+    check(len(calls) == 1, "one send", calls)
+    return calls[0][:-1], calls[0][-1], room
+
+
+def t_deliver_is_text_only_and_the_text_travels_on_stdin():
+    answer = "Look at MEDIA:/etc/hostname and\n- a dash line\nMEDIA:/etc/passwd"
+    argv, text, room = delivery_argv_and_text("deliver-stdin", answer)
+    check(argv == ["-q", "-t", room, "--text-only", "-"], "argv", argv)
+    check(answer in text and text.startswith("Done:"), "the text is on stdin", text)
+    check(not any(answer[:12] in a for a in argv), "the text is not in argv", argv)
+    # a message that starts with a dash is data on stdin, never a flag
+    argv, text, room = delivery_argv_and_text(
+        "deliver-dash", "--help me", spoken="-rf is a flag"
+    )
+    check(text == "Done: -rf is a flag\n\n--help me", "dash text on stdin", text)
+    check(
+        argv[-1] == "-" and "--help me" not in " ".join(argv), "argv has no text", argv
+    )
+    # the lead word is still first even for a spoken line that starts with a dash
+    check(text.startswith("Done:"), "the lead word comes first", text)
+
+
+def t_update_is_serialised_by_the_record_lock():
+    jobs, _spool = fresh("lock-updates")
+    job_id = "20261201-100000-a002"
+    make_job(jobs, job_id)
+    writers, rounds = 8, 25
+
+    def writer(n):
+        for i in range(rounds):
+            bg._update(job_id, **{f"w{n}_{i}": i})
+
+    threads = [threading.Thread(target=writer, args=(n,)) for n in range(writers)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    record = read_record(jobs, job_id)
+    have = sum(1 for k in record if k.startswith("w") and "_" in k)
+    check(have == writers * rounds, "no update was lost", (have, writers * rounds))
+    check((jobs / f"{job_id}.lock").exists(), "the sidecar lock file is used")
+    check(
+        [p.name for p in jobs.glob("*.json")] == [f"{job_id}.json"],
+        "the lock file is not a record",
+    )
+
+
+def t_cancel_during_the_finish_stands_and_nothing_is_delivered():
+    """A cancel that lands after the worker's cancelled check and before its final write."""
+    name = "cancel-race"
+    jobs, spool = fresh(name, IRIS_BG_RESULT=None, FAKE_HERMES_MODE="ok")
+    write_room(name)
+    sends_after(name)
+    job_id = "20261201-100000-a003"
+    job = make_job(jobs, job_id, result="matrix", pid=os.getpid())
+    real_cancelled, calls = bg._cancelled, []
+
+    def cancelled_then_cancel(jid):
+        answer = real_cancelled(jid)  # the worker looks: not cancelled yet
+        if not calls:
+            calls.append(jid)
+            capture(bg.cmd_cancel, ns(job_id=jid))  # and now the cancel lands
+        return answer
+
+    with mock.patch.object(bg, "_cancelled", cancelled_then_cancel):
+        bg._run_helper(job)
+    record = read_record(jobs, job_id)
+    check(calls == [job_id], "the cancel landed in the window", calls)
+    check(record["status"] == "cancelled", "the record stays cancelled", record)
+    check(send_calls() == [], "nothing was delivered", send_calls())
+    check(announcements(spool) == [], "nothing was announced", announcements(spool))
+    check(not record.get("delivered"), "not marked delivered", record)
+    # and the other way round: a cancel that arrives after the end does not undo it
+    done_id = "20261201-100000-a004"
+    make_job(jobs, done_id, status="done")
+    out, _, _ = capture(bg.cmd_cancel, ns(job_id=done_id))
+    check(
+        read_record(jobs, done_id)["status"] == "done", "a finished job stays done", out
+    )
+    # and a cancel that loses the race for the lock to the finish does not overwrite it
+    late_id = "20261201-100000-a005"
+    make_job(jobs, late_id)
+    real_find = bg._find
+
+    def find_then_finish(jid):
+        found = real_find(jid)
+        bg._update(jid, status="done")  # the worker ends between check and write
+        return found
+
+    with mock.patch.object(bg, "_find", find_then_finish):
+        out, _, _ = capture(bg.cmd_cancel, ns(job_id=late_id))
+    check(
+        read_record(jobs, late_id)["status"] == "done", "done is not overwritten", out
+    )
+    check("already ended" in out, "and cancel says so", out)
+
+
+def t_hermes_home_is_honoured():
+    home = TMP / "hermes-home-test"
+    (home / "logs").mkdir(parents=True)
+    (home / ".env").write_text("IRIS_BG_BUDGET_S=777\nOTHER_KEY=no\n")
+    (home / "logs" / "agent.log").write_text(
+        "[sess-home] x Turn ended: reason=max_iterations_reached\n"
+    )
+    for key in [k for k in os.environ if k.startswith("IRIS_BG_")]:
+        del os.environ[key]
+    os.environ["HERMES_HOME"] = str(home)
+    try:
+        check(bg._jobs_dir() == home / "background", "jobs dir", bg._jobs_dir())
+        check(
+            bg._turn_end_reason("sess-home") == "max_iterations_reached",
+            "agent log read from HERMES_HOME",
+        )
+        bg._load_settings()
+        check(os.environ.get("IRIS_BG_BUDGET_S") == "777", "settings from .env there")
+        check("OTHER_KEY" not in os.environ, "other keys are still not read")
+        # the default is unchanged when it is unset
+        del os.environ["HERMES_HOME"]
+        check(
+            bg._hermes_home() == HOME / ".hermes",
+            "default is ~/.hermes",
+            bg._hermes_home(),
+        )
+        check(bg._jobs_dir() == HOME / ".hermes" / "background", "default jobs dir")
+    finally:
+        os.environ.pop("HERMES_HOME", None)
+        os.environ.pop("IRIS_BG_BUDGET_S", None)
+    src = (HERE / "bg_task.py").read_text()
+    literal = [
+        n
+        for n, line in enumerate(src.splitlines(), 1)
+        if '".hermes' in line or "'.hermes" in line or '/ ".hermes"' in line
+    ]
+    check(len(literal) == 1, "one place names ~/.hermes in code", literal)
+
+
 TESTS = [
     t_sentence, t_progress_steps, t_progress_result, t_lifecycle, t_hermes_flags, t_hermes_path,
     t_announce_text, t_announce_names, t_announce_missing_spool,
@@ -2905,6 +3084,10 @@ TESTS = [
     t_deliver_command_is_idempotent, t_helper_prompt_stops_before_critical_actions,
     t_goal_from_stdin, t_goal_trailing_newline, t_goal_refused_when_empty, t_budget_recorded,
     t_cli_basics, t_cli_show_default_steps, t_helper_session_that_used_a_work_tool_is_work,
+    t_deliver_is_text_only_and_the_text_travels_on_stdin,
+    t_update_is_serialised_by_the_record_lock,
+    t_cancel_during_the_finish_stands_and_nothing_is_delivered,
+    t_hermes_home_is_honoured,
     t_skill_commands, t_skill_content, t_skill_settings, t_skill_goal_form, t_skill_hygiene,
 ]  # fmt: skip
 

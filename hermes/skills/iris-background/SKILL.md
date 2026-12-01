@@ -76,9 +76,9 @@ unprompted: a result is posted, not spoken, when a job ends; say it when he asks
 
 At most 3 jobs run at once; `start` answers "busy" at the limit. A helper cannot ask
 questions, so the goal must settle anything it would need to ask. Settings come from the
-environment, and the `IRIS_BG_` ones also from `~/.hermes/.env`:
+environment, and the `IRIS_BG_` ones also from `$HERMES_HOME/.env` (`~/.hermes` by default):
 
-- `IRIS_BG_DIR`: where the job records live (`~/.hermes/background`).
+- `IRIS_BG_DIR`: where the job records live (`$HERMES_HOME/background`).
 - `IRIS_DATA_DIR`: Iris's data directory (`~/.local/share/iris`): its `voice-notes-room` file
   names the room, its `voice-spool` takes `speak` announcements. Process environment only.
 - `IRIS_BG_RESULT`: `matrix` (default) posts the result, speaks nothing; `speak` is the
