@@ -6,16 +6,20 @@ The mic is always open, but it is not an open conversation: a TV, a video or oth
 must not move the player or reach Hermes. So what a spoken sentence does depends on how it
 started (the relay's source calls the same rules "basic mode"):
 
-- **With "Iris"** (first word, or anywhere in the sentence), **or "Friday" at the very start
-  of the utterance** (see [The Friday rule](#the-friday-rule)), it is a request,
+- **With "Iris"** (alone, as the first word, or as the last word, never in the middle of a
+  sentence: [Where her name stands](wake.md#where-her-name-stands)), **or "Friday" at the very
+  start of the utterance** (see [The Friday rule](#the-friday-rule)), it is a request,
   and everything works: the local commands, music, anything for Hermes. For `FOLLOW_S`
   after that wake, and again for `FOLLOW_S` after a reply of hers has been spoken to the
   end, speech needs no wake word. Only a new wake or a spoken reply restarts that window;
   a follow-up does not extend it. A request with pauses in it stays one session: speech
   with no wake word still joins a wake or follow session that has not been written out
   yet, even after its window has ended, up to `SESSION_MAX_S` of audio in the session.
-  A sound-alike of her name ("here it is", "alice") is only a weak wake; what the keyword
-  spotter adds to it is in [Wake detection](wake.md#wake-detection).
+  A sound-alike of her name ("here it is", "alice") is only a weak wake, and a silent one: no
+  acknowledgement and no music ducking, though a bare one still opens the window; what the
+  keyword spotter adds to it is in [Wake detection](wake.md#wake-detection). A sentence that
+  only mentions her ("did you ask Iris about it") is no wake: it is ordinary speech without a
+  wake word.
 - **Without a wake word, a short music command still works**: "stop the song", "next
   song", "volume down", "louder", "pause the music". It must be one utterance of at most
   `HEARD_MAX_WORDS` words and `HEARD_MAX_S` seconds, hold a media word (song, songs,

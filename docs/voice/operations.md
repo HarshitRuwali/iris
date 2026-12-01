@@ -129,9 +129,10 @@ pause with the `EARLY_CONFIRM_S` silence), and the `SESSION` line splits it as
 ## Known limits
 
 - TV or other speech can still wake her: the transcript has to start with a wake phrase
-  or hold her name (Iris) anywhere, or start with "Friday" under the start-only rule, and
-  a loose spelling of a bare "Iris" counts; a false hit on a sound-alike costs one
-  acknowledgement, and a false hit on the name itself followed by speech that Hermes
+  or have her name (Iris) alone, first or last (not in the middle of a sentence), or start
+  with "Friday" under the start-only rule, and a loose spelling (one edit) of a bare "Iris"
+  counts; a false hit on a sound-alike is silent (no acknowledgement, no music ducking, it
+  only opens the follow window), and a false hit on the name itself followed by speech that Hermes
   ignores also costs a spoken "Sorry, I didn't catch that." and a post of that recording
   (so does, with `IRIS_WAIT_CLIPS=1`, any false wake whose run lasted long enough for the
   "on it" clip). The

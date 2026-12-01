@@ -12,6 +12,8 @@ bytes of s16le mono 16 kHz PCM, at most one minute) with one `TEXT <words>` line
 decode is retried once with 0.5 s of silence on each side (`retry=1` on stderr). A bad header
 ends the process, since the stream cannot be framed after it. Nothing is written to disk.
 
+`iris-listen --match` is a third mode, for measuring the wake rule: see [Match mode](#match-mode).
+
 | Variable | Default | Meaning |
 |---|---|---|
 | `WAKE_TEXT` | unset | Wake on the transcript. An utterance without a wake phrase is dropped, unless it is a follow-up (inside an open window, or the next phrase of a wake or follow session still open) or a lone short media command (`heard`). Implies `LISTEN_ALL`. Unset, nothing is spooled (debug): with `LISTEN_ALL` it logs transcripts as `SPEECH`, without it only `KWS` hits. |
@@ -25,7 +27,7 @@ ends the process, since the stream cannot be framed after it. Nothing is written
 | `MISS_KEEP` | `200` | Most `*-miss.wav` files left in `MISS_DIR`; the oldest go first. Other files in the directory are never touched. A whole number of 1 or more; anything else stops the listener at start. |
 | `MISS_WINDOW_S` | `10.0` | How many seconds before the start of a wake's capture an empty capture must have ended to be kept as a missed try at that wake. A number above 0; anything else stops the listener at start. |
 | `SPOOL_DIR` | unset | The spool directory. Without it no sessions are written, and there is no [call mode](../call-mode.md) (`.call` lives here). |
-| `ACK_WAV` | unset | A clip, or a directory of clips, played after a bare wake phrase. Needs `ACK_SINK`. |
+| `ACK_WAV` | unset | A clip, or a directory of clips, played after a bare name wake ("Iris" alone, or "Friday"); a sound-alike wake plays none. Needs `ACK_SINK`. |
 | `ACK_SINK` | unset | PipeWire sink for the acknowledgement clip. |
 | `ACK_TAIL_S` | `0.4` | Seconds after the clip ends in which sound still counts as overlapping it (the player's start-up, the room's echo). The mic is never deaf while the clip plays, see [The acknowledgement](../data-flow.md#the-acknowledgement-and-speech-over-it). Replaces `ACK_DEAF_S`. |
 | `ARM_S` | `15.0` | Answer window, in seconds, after `.arm` is touched, in which speech needs no wake word. A short media command in it is still spooled alone as `heard`. If his own wake or follow window is already open, `.arm` only lengthens it (to this many seconds from the touch, if later) and it stays a follow window, so his speech keeps the origin `follow`. |
@@ -42,7 +44,7 @@ ends the process, since the stream cannot be framed after it. Nothing is written
 | `EARLY_POLL_S` | `0.3` | Seconds of audio between two partial decodes of an open capture. The decode is shared with barge-in. |
 | `EARLY_CONFIRM_S` | `0.4` | Seconds without speech (at least one 100 ms chunk) that confirm a finished command is complete. A pause inside a request shorter than this does not cut it; see [Early close](../data-flow.md#early-close). |
 | `EARLY_MAX_S` | `8.0` | A capture this long or longer is no longer decoded for the early close. |
-| `DUCK` | `1` | Turn the music down on a wake, see [Ducking the music](../music.md#ducking-the-music). `0`, `off`, `false` or `no` turn it off, `1`, `on`, `true` or `yes` leave it on; any other value stops the listener at start. Needs `SPOOL_DIR`: the record of a duck, `.duck`, lives there. With `DUCK` off and `SPOOL_DIR` set a `.duck` left by the previous run is still put back at start. |
+| `DUCK` | `1` | Turn the music down on a name wake (never on a weak one, a sound-alike), see [Ducking the music](../music.md#ducking-the-music). `0`, `off`, `false` or `no` turn it off, `1`, `on`, `true` or `yes` leave it on; any other value stops the listener at start. Needs `SPOOL_DIR`: the record of a duck, `.duck`, lives there. With `DUCK` off and `SPOOL_DIR` set a `.duck` left by the previous run is still put back at start. |
 | `DUCK_LEVEL` | `20` | The volume, in percent, the music is turned down to: a whole number from 0 to 99; anything else stops the listener at start. |
 | `DUCK_HOLD_S` | `1.0` | Seconds of calm, in a row, after which the volume is given back. A number of 0 or more; anything else stops the listener at start. |
 | `DUCK_MAX_S` | `90.0` | A duck older than this many seconds is given back whatever is going on. A number above 0; anything else stops the listener at start. |
@@ -71,9 +73,9 @@ lines up with the `SHADOW` and `WAKE` lines:
 | `HOTWORDS` | Once at start: `HOTWORDS on ...` (the files, score and `max_active_paths`) or `HOTWORDS off (<reason>), greedy decoding`. |
 | `LISTENING` | A capture ended; waiting for the next. |
 | `KWS` | The spotter fired: `KWS keyword=<label>`, at the audio time of the chunk that completed the hit (for the last word of a capture, up to 0.8 s after its end). Starts no capture. |
-| `WAKE` | A wake phrase, with `command=...`, or `(waiting for command)` for a bare wake. |
-| `SHADOW` | `KWS_MODE=shadow`: `SHADOW name wake kws=yes\|no rule=<rule>` or `SHADOW weak wake kws=yes\|no rule=<rule>`, one per wake, before its `WAKE` line. `<rule>` is the wake rule that matched: `slow_it_is`, `loose_bare`, `phrase`, `name_anywhere` or `friday` (see [Which rule matched](../wake.md#which-rule-matched)). No transcript. |
-| `ENFORCE` | `KWS_MODE=enforce`: `ENFORCE weak wake dropped kws=no rule=<rule>`, a weak wake with no keyword hit that was not taken as a wake. |
+| `WAKE` | A wake phrase, with `command=...`, or `(waiting for command)` for a bare wake; for a wake by her name it ends ` name_at=<pos>` (`alone`, `first` or `last`, see [Where her name stands](../wake.md#where-her-name-stands)), which a sound-alike and "Friday" do not carry. |
+| `SHADOW` | `KWS_MODE=shadow`: `SHADOW name wake kws=yes\|no rule=<rule>` or `SHADOW weak wake kws=yes\|no rule=<rule>`, one per wake, before its `WAKE` line, with ` name_at=<pos>` after the rule for a wake by her name. `<rule>` is the wake rule that matched: `slow_it_is`, `loose_bare`, `phrase`, `name_anywhere` or `friday` (see [Which rule matched](../wake.md#which-rule-matched)). No transcript. |
+| `ENFORCE` | `KWS_MODE=enforce`: `ENFORCE weak wake dropped kws=no rule=<rule>`, a weak wake with no keyword hit that was not taken as a wake (a weak wake has no ` name_at=`). |
 | `SPOOL` | `SPOOL failed (<what>: <error>)`: a spool file could not be written. `<what>` is `wav` (the recording; the session is still handed to the relay, without it) or `json` (the session itself: it did not reach the relay, and no `SESSION` or `HEARD` line follows). `<error>` is what the file system said, such as `No space left on device (os error 28)`. |
 | `COMMAND` | A follow-up: speech without a wake phrase that joined or opened a session (inside the follow or answer window, or the next phrase of a wake or follow session still open). |
 | `SESSION` | A session written to the spool, with its transcript (`text=...`), then ` origin=wake`, ` origin=follow` or ` origin=armed`, then ` bare=yes` for a session opened by an acknowledged bare name wake (not a sound-alike, ack clip played) whose command came after it (no ` bare=` otherwise), then ` early=yes` for a session closed early (no ` early=` otherwise), and ending ` silence_s=... decode_s=... wait_s=...`: the `END_SILENCE_S` in use (the `EARLY_CONFIRM_S` silence for an early close), the Parakeet decode time of the last utterance, and the seconds from the end of his speech to the spool write (silence, decode and the `DISPATCH_S` pause); or `SESSION empty (wake only)`. |
@@ -82,7 +84,7 @@ lines up with the `SHADOW` and `WAKE` lines:
 | `FOLLOW` | The relay touched `.follow` (a reply was spoken to the end). `FOLLOW (reply spoken, window ends t=...)`: his follow window is open until then. `FOLLOW (answer window kept)`: an answer window was open and stays. |
 | `EARLY` | `EARLY intent=<name> after_s=<capture seconds>`: a finished command was followed by `EARLY_CONFIRM_S` of silence and the capture was closed at once. No transcript. `EARLY unconfirmed (...)`: the final transcript was not a finished command after all, so the session waits for `DISPATCH_S`. See [Early close](../data-flow.md#early-close). |
 | `BARGE-IN` | Her name (Iris), a "Friday" wake at the start of the utterance or a stop word heard while Iris was speaking. |
-| `ignored` | Speech without a wake phrase that is neither a follow-up nor a media command, dropped (`WAKE_DEBUG` adds the text); or, with `VAD_MODEL`, `ignored (no speech)`: a capture the VAD never heard speech in, dropped without a Parakeet decode; or `ignored (acknowledgement)`: a capture that overlapped the acknowledgement clip and held nothing but the clip's own words (see [The acknowledgement](../data-flow.md#the-acknowledgement-and-speech-over-it)). An empty transcript in an open window is `ignored (no wake phrase)` too, since only words make a follow-up. |
+| `ignored` | Speech without a wake phrase that is neither a follow-up nor a media command, dropped (`WAKE_DEBUG` adds the text); `ignored (name mid-sentence)` instead of `ignored (no wake phrase)` when her name stood in the middle of the sentence, which does not wake her (`WAKE_DEBUG` adds the text to that line too); or, with `VAD_MODEL`, `ignored (no speech)`: a capture the VAD never heard speech in, dropped without a Parakeet decode; or `ignored (acknowledgement)`: a capture that overlapped the acknowledgement clip and held nothing but the clip's own words (see [The acknowledgement](../data-flow.md#the-acknowledgement-and-speech-over-it)). An empty transcript in an open window is `ignored (no wake phrase)` too, since only words make a follow-up. |
 | `HEARD` | A lone media command with no wake phrase, spooled at once as its own session (`audio_s`, `text=...`, ` origin=heard`). |
 | `SPEECH` | An utterance and its text when `WAKE_TEXT` is unset (a `LISTEN_ALL` loud capture). |
 | `sound` | The per-second level line (`LEVELS`). |
@@ -94,3 +96,30 @@ lines up with the `SHADOW` and `WAKE` lines:
 | `UNDUCK` | `UNDUCK to=<n>`: the volume was given back. `UNDUCK skipped (volume changed)`: someone had changed it since, so it was left alone. `UNDUCK failed (<reason>)`: the player could not be reached; the record is kept and the restore tried again (logged once). `UNDUCK gave up (<reason>), .duck kept`: 6 failed tries. |
 | `MISS` | `MISS kept=<n>`: a wake followed `n` empty captures and they were written to `MISS_DIR`. Only logged when `n` is above 0. |
 | `EOF` | stdin closed. |
+
+## Match mode
+
+`iris-listen --match` reads transcripts from stdin, one per line, and prints one line per
+transcript: the wake matcher's answer, for measuring a change to the wake rule against a list of
+transcripts. It loads no models, reads no audio and needs no environment variables, so it runs
+anywhere, and it ends when stdin does (or stdout closes). An empty line is a transcript with no
+wake. A trailing carriage return is dropped, and bytes that are not UTF-8 are replaced.
+
+Each output line has five tab-separated fields, with `-` for an empty one:
+
+| Field | Value |
+|---|---|
+| 1 | `wake` or `none` |
+| 2 | the rule: `slow_it_is`, `loose_bare`, `phrase`, `name_anywhere` or `friday` ([Which rule matched](../wake.md#which-rule-matched)) |
+| 3 | the strength: `name` or `weak` |
+| 4 | where her name stood: `alone`, `first` or `last` for a wake by name ([Where her name stands](../wake.md#where-her-name-stands)), `-` for a sound-alike or "Friday"; a `none` line says `mid` when her name stood in the middle of the sentence, which is why it did not wake |
+| 5 | the command, empty (`-`) for a bare wake |
+
+```
+$ printf '%s\n' 'Iris, what time is it' 'Can you hear me, Iris?' 'Did you ask Iris about it?' | iris-listen --match
+wake	phrase	name	first	what time is it
+wake	name_anywhere	name	last	Can you hear me
+none	-	-	mid	-
+```
+
+Save the output before and after a change and compare the two files line by line.
