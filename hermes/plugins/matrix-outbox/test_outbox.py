@@ -461,8 +461,106 @@ def test_gives_up_quietly():
     def no_import():
         raise ImportError("no gateway")
 
-    plugin._serve_when_ready(FakeSend(), path, no_import, 5, 0.05)
+    plugin._serve_when_ready(FakeSend(), path, no_import, 0.3, 0.05)
     check(not os.path.exists(path), "no socket when gateway.run cannot be imported")
+
+
+class Records:
+    """Collects the plugin logger's records for one block."""
+
+    def __enter__(self):
+        self.records = []
+        outer = self
+
+        class H(plugin.logging.Handler):
+            def emit(self, record):
+                outer.records.append(record)
+
+        self.handler = H(level=plugin.logging.DEBUG)
+        self.old_level = plugin._log.level
+        plugin._log.addHandler(self.handler)
+        plugin._log.setLevel(plugin.logging.DEBUG)
+        return self
+
+    def __exit__(self, *exc):
+        plugin._log.removeHandler(self.handler)
+        plugin._log.setLevel(self.old_level)
+
+    def with_traceback(self):
+        return [r for r in self.records if r.exc_info and r.exc_info[0]]
+
+
+def test_readiness_errors_are_logged_with_a_traceback_and_polling_continues():
+    """A renamed private Hermes attribute must not end the wait silently."""
+    path = str(TMP / "renamed.sock")
+    script = [
+        AttributeError("module 'gateway.run' has no attribute '_gateway_runner_ref'")
+    ] * 3 + [ImportError("no gateway yet"), True]
+    state = {"n": 0}
+
+    def ready():
+        item = script[min(state["n"], len(script) - 1)]
+        state["n"] += 1
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    holder = {}
+    with Records() as rec:
+        t = threading.Thread(
+            target=plugin._serve_when_ready,
+            args=(FakeSend(), path, ready, 5, 0.02, LIVE, holder),
+            daemon=True,
+        )
+        t.start()
+        for _ in range(200):
+            if os.path.exists(path):
+                break
+            time.sleep(0.02)
+    try:
+        check(os.path.exists(path), "serves after the errors clear", state)
+        traced = rec.with_traceback()
+        texts = [r.getMessage() for r in traced]
+        check(
+            len(traced) == 2,
+            "one traceback per distinct error, not per poll",
+            texts,
+        )
+        check(
+            any(
+                "AttributeError" in r.getMessage()
+                and "_gateway_runner_ref" in r.getMessage()
+                for r in traced
+            ),
+            "the type and message are in the log line",
+            texts,
+        )
+        check(
+            all(r.exc_info[0] in (AttributeError, ImportError) for r in traced),
+            "the traceback is attached",
+        )
+    finally:
+        plugin.stop(holder, path)
+        t.join(5)
+
+
+def test_a_never_ready_gateway_is_logged_not_raised():
+    path = str(TMP / "never2.sock")
+
+    def broken():
+        raise AttributeError("renamed")
+
+    with Records() as rec:
+        plugin._serve_when_ready(FakeSend(), path, broken, 0.3, 0.02)
+    check(not os.path.exists(path), "no socket when every poll fails")
+    texts = [r.getMessage() for r in rec.records]
+    check(
+        any("renamed" in x for x in texts)
+        and any("never became ready" in x for x in texts),
+        "the error and the give-up are logged",
+        texts,
+    )
+    check(len(rec.with_traceback()) == 1, "once", texts)
 
 
 def test_parse_target():

@@ -362,23 +362,39 @@ def _runner_ready() -> bool:
     return gateway_run._gateway_runner_ref() is not None
 
 
-def _check_ready(ready: Callable[[], bool]) -> bool | None:
-    """True when the runner exists, False when not yet, None when it can never be checked."""
+def _check_ready(ready: Callable[[], bool], seen: set | None = None) -> bool:
+    """True when the runner exists, False when not yet or when the check itself fails.
+
+    A failure (a Hermes update renaming a private name raises AttributeError, a half
+    started gateway raises ImportError) is logged with its type, message and traceback
+    once per distinct error, recorded in `seen`, and the caller keeps polling."""
+    seen = set() if seen is None else seen
     try:
-        return ready()
-    except ImportError as e:
-        _log.warning("matrix-outbox: gateway.run not importable, not serving: %s", e)
-        return None
+        return bool(ready())
+    except Exception as e:  # noqa: BLE001  # nothing here may take the gateway down
+        key = (type(e).__name__, str(e))
+        if key not in seen:
+            seen.add(key)
+            _log.warning(
+                "matrix-outbox: readiness check failed, will keep trying: %s: %s",
+                type(e).__name__,
+                e,
+                exc_info=e,
+            )
+        return False
 
 
 def _wait_for_runner(ready: Callable[[], bool], wait_s: float, poll_s: float) -> bool:
     deadline = time.monotonic() + wait_s
+    seen: set = set()
     while True:
-        state = _check_ready(ready)
-        if state is not False:
-            return bool(state)
+        if _check_ready(ready, seen):
+            return True
         if time.monotonic() >= deadline:
-            _log.warning("matrix-outbox: the gateway never became ready, not serving")
+            _log.warning(
+                "matrix-outbox: the gateway never became ready, not serving%s",
+                " (readiness errors above)" if seen else "",
+            )
             return False
         time.sleep(poll_s)
 
@@ -400,7 +416,9 @@ def _serve_when_ready(
         _log.info("matrix-outbox: listening on %s", path)
         server.serve_forever()
     except Exception as e:  # noqa: BLE001  # never take the gateway down
-        _log.warning("matrix-outbox: server stopped: %s", e)
+        _log.warning(
+            "matrix-outbox: server stopped: %s: %s", type(e).__name__, e, exc_info=e
+        )
 
 
 def stop(holder: dict, path: str) -> None:
