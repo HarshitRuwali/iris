@@ -15,6 +15,12 @@ for cron only).
     <- {"ok": true, "result": {"success": true, "message_id": "$event"}}
     <- {"ok": false, "error": "short reason"}
 
+An optional ``"text_only": true`` skips media extraction: the message is posted verbatim
+as one text, so a ``MEDIA:<path>`` in forwarded model or mail text uploads nothing. A
+request ``{"type": "ping"}`` sends nothing and answers ``{"ok": true}`` only when a send
+could go out right now (gateway runner present, its loop running, a connected Matrix
+adapter), else ``{"ok": false, "error": "reason"}``. A request without ``type`` is a send.
+
 The target must be exactly ``matrix`` or start with ``matrix:``; an empty message, bad
 JSON and a request over 256 KiB are refused without sending. ``matrix`` is the gateway's
 Matrix home room; ``matrix:<room>:$<event>`` posts in that thread. ``MEDIA:<path>`` lines
@@ -95,10 +101,19 @@ class Outbox:
     """Turns one request line into one reply; `send` is gateway_send (a fake in tests)."""
 
     def __init__(
-        self, send: Callable[[str, dict], Any], live: Callable[[], bool] | None = None
+        self,
+        send: Callable[[str, dict], Any],
+        live: Callable[[], bool] | None = None,
+        ping: Callable[[], str] | None = None,
     ):
         self.send = send
         self.live = live or _matrix_live
+        if ping is not None:
+            self.ping = ping
+        elif live is None:
+            self.ping = gateway_ping_reason
+        else:  # a custom liveness check (tests): ready exactly when it says live
+            self.ping = lambda: "" if _safe_live(live) else _NOT_CONNECTED
         self.lock = threading.Lock()  # nosafe: SAFE401
 
     def handle(self, raw: bytes) -> dict:
@@ -112,17 +127,26 @@ class Outbox:
                 return _fail("bad JSON")
             if not isinstance(req, dict):
                 return _fail("request must be a JSON object")
+            if req.get("type") == "ping":
+                return self._ping()
             target, message = req.get("target"), req.get("message")
             if not valid_target(target):
                 return _fail("target must be 'matrix' or start with 'matrix:'")
             if not isinstance(message, str) or not message.strip():
                 return _fail("message is empty")
-            return self._send(target, message)
+            return self._send(target, message, req.get("text_only") is True)
         except Exception as e:  # noqa: BLE001  # a request must never kill the server
             _log.warning("matrix-outbox: request failed: %s", e)
             return _fail(f"internal error: {type(e).__name__}")
 
-    def _send(self, target: str, message: str) -> dict:
+    def _ping(self) -> dict:
+        try:
+            reason = self.ping()
+        except Exception as e:  # noqa: BLE001
+            reason = f"{type(e).__name__}: {e}"[:300]
+        return {"ok": True} if not reason else _fail(reason)
+
+    def _send(self, target: str, message: str, text_only: bool = False) -> dict:
         if not self.lock.acquire(timeout=LOCK_WAIT_S):
             return _fail(
                 f"busy: another send is still running after {LOCK_WAIT_S:.0f}s"
@@ -133,12 +157,12 @@ class Outbox:
                     "matrix-outbox: no live Matrix adapter, refused a send to %s",
                     target,
                 )
-                return _fail("the gateway's Matrix adapter is not connected")
+                return _fail(_NOT_CONNECTED)
+            args = {"action": "send", "target": target, "message": message}
+            if text_only:
+                args["text_only"] = True
             try:
-                out = self.send(
-                    "send_message",
-                    {"action": "send", "target": target, "message": message},
-                )
+                out = self.send("send_message", args)
             except Exception as e:  # noqa: BLE001
                 _log.warning("matrix-outbox: send to %s failed: %s", target, e)
                 return _fail(f"send failed: {type(e).__name__}: {e}"[:300])
@@ -164,6 +188,9 @@ SEND_TIMEOUT_S = (
     60.0  # with LOCK_WAIT_S, under the shortest caller timeout (iris-mail, 90 s)
 )
 LOCK_WAIT_S = 20.0  # a request queued behind a slow upload is refused rather than left to time out
+
+
+_NOT_CONNECTED = "the gateway's Matrix adapter is not connected"
 
 
 def parse_target(target: str) -> tuple[str | None, str | None]:
@@ -196,6 +223,22 @@ def live_matrix(runner: Any) -> Any:
     return adapter if adapter is not None and adapter.is_connected else None
 
 
+def gateway_ping_reason() -> str:
+    """ "" when a send could go out now, else why not. Never raises."""
+    try:
+        runner = _runner()
+        if runner is None:
+            return "the gateway runner is not up yet"
+        loop = getattr(runner, "_gateway_loop", None)
+        if loop is None or not loop.is_running():
+            return "the gateway event loop is not running"
+        if live_matrix(runner) is None:
+            return _NOT_CONNECTED
+        return ""
+    except Exception as e:  # noqa: BLE001  # e.g. a Hermes update renamed a private name
+        return f"cannot check the gateway: {type(e).__name__}: {e}"[:300]
+
+
 def _matrix_live() -> bool:
     return live_matrix(_runner()) is not None
 
@@ -210,9 +253,16 @@ def split_media(message: str) -> tuple[list[str], str, list]:
     return [path for path, _voice in media], text, dropped
 
 
-async def deliver(adapter: Any, room: str, thread: str | None, message: str) -> dict:
-    """Post the text, then each MEDIA: file, with the live adapter (on the gateway loop)."""
-    paths, text, dropped = split_media(message)
+async def deliver(
+    adapter: Any,
+    room: str,
+    thread: str | None,
+    message: str,
+    text_only: bool = False,
+) -> dict:
+    """Post the text, then each MEDIA: file, with the live adapter (on the gateway loop).
+    With `text_only` the message is posted verbatim and no MEDIA: tag is read."""
+    paths, text, dropped = ([], message, []) if text_only else split_media(message)
     if dropped:
         return {"error": f"media refused by Hermes's delivery filter: {dropped}"}
     metadata = {"thread_id": thread} if thread else None
@@ -250,7 +300,8 @@ def gateway_send(_tool: str, args: dict, timeout: float = SEND_TIMEOUT_S) -> dic
             return {"error": "no Matrix home room is configured"}
         room = home.chat_id
     future = asyncio.run_coroutine_threadsafe(
-        deliver(adapter, room, thread, args["message"]), loop
+        deliver(adapter, room, thread, args["message"], bool(args.get("text_only"))),
+        loop,
     )
     try:
         result = future.result(timeout)
@@ -258,17 +309,19 @@ def gateway_send(_tool: str, args: dict, timeout: float = SEND_TIMEOUT_S) -> dic
         # not cancelled: it may still go out, and a retry could post it twice
         return {"error": f"send still running after {timeout:.0f}s"}
     if result.get("success"):
-        mirror(room, thread, args["message"])
+        mirror(room, thread, args["message"], bool(args.get("text_only")))
     return result
 
 
-def mirror(room: str, thread: str | None, message: str) -> None:
+def mirror(
+    room: str, thread: str | None, message: str, text_only: bool = False
+) -> None:
     """Copy the posted text into the room's (or thread's) gateway session, as Hermes's
     send_message does, so a reply there can see what was posted. Best effort."""
     try:
         from gateway.mirror import mirror_to_session
 
-        _, text, _ = split_media(message)
+        text = message if text_only else split_media(message)[1]
         if text.strip():
             mirror_to_session(
                 "matrix", room, text, thread_id=thread, source_label="iris-matrix-send"
