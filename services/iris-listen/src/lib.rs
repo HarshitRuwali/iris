@@ -12,8 +12,9 @@ pub mod spool;
 pub mod wake;
 pub use intents::{bare_opener, closable_prefix, live_prefix, match_intent, relay_intent, Intent};
 pub use wake::{
-    barge_words, friday_wake, loose_bare_wake, match_wake, wake_command, wake_strength, WakeMatch,
-    WakeRule, WakeStrength, FILLER, NAMES, SLOW_WAKES, STOP_WORDS, WAKE,
+    barge_words, friday_wake, loose_bare_wake, match_wake, name_position, wake_command,
+    wake_strength, NamePos, WakeMatch, WakeRule, WakeStrength, FILLER, LEAD_WORDS, NAMES,
+    SLOW_WAKES, STOP_WORDS, WAKE,
 };
 
 /// Sample rate of the PCM stream and of every WAV written, in Hz.
@@ -632,6 +633,27 @@ pub fn bare_wake_counts(strength: Option<WakeStrength>, acked: bool) -> bool {
     strength == Some(WakeStrength::Name) && acked
 }
 
+/// What a bare wake phrase does out loud.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BareWakePlan {
+    /// Start the acknowledgement clip (it still needs a clip set, and she must not be speaking).
+    pub ack: bool,
+    /// Turn the music down.
+    pub duck: bool,
+}
+
+/// What a bare `wake` does out loud: in call mode nothing, and for a weak wake
+/// ([`WakeInfo::silent`]) nothing either, in a quiet room or a busy one. Only her name gets the
+/// clip and the duck. Every wake opens the follow window and waits for the command, whatever
+/// this says.
+pub fn plan_bare_wake(call_on: bool, wake: &WakeInfo) -> BareWakePlan {
+    let aloud = !call_on && !wake.silent();
+    BareWakePlan {
+        ack: aloud,
+        duck: aloud,
+    }
+}
+
 /// Unix ms at which his speech ended, for a capture that closed at `close_ms`. When silence
 /// closed it (`by_silence`), the `end_silence_s` of quiet that did so (`END_SILENCE_S`) is
 /// taken off; a capture cut at `MAX_UTTERANCE_S` closed while he was still talking, so its
@@ -653,18 +675,23 @@ pub struct WakeInfo {
     /// Utterances without a wake phrase that ended in the `WAKE_BUSY_S` before the wake.
     pub busy: u32,
     /// Of those, the ones with words in them. Not spooled: it decides whether the wake keeps
-    /// missed captures and ducks the music ([`WakeInfo::over_other_talk`]).
+    /// missed captures ([`WakeInfo::over_other_talk`]).
     pub spoken: u32,
+    /// Where her name stood in the wake ([`NamePos`]); `None` for "Friday" and for a
+    /// sound-alike wake.
+    pub name_at: Option<NamePos>,
 }
 
 impl WakeInfo {
-    /// The info of a wake with `busy` utterances before it, none of them known to have words.
-    /// A match with no strength (it cannot happen for a wake route) counts as weak.
+    /// The info of a wake with `busy` utterances before it, none of them known to have words and
+    /// no name position. A match with no strength (it cannot happen for a wake route) counts as
+    /// weak.
     pub fn of(strength: Option<WakeStrength>, busy: u32) -> WakeInfo {
         WakeInfo {
             strength: strength.unwrap_or(WakeStrength::Weak),
             busy,
             spoken: 0,
+            name_at: None,
         }
     }
 
@@ -673,9 +700,16 @@ impl WakeInfo {
         WakeInfo { spoken, ..self }
     }
 
+    /// The same, with her name at `name_at`.
+    pub fn with_name_at(self, name_at: Option<NamePos>) -> WakeInfo {
+        WakeInfo { name_at, ..self }
+    }
+
     /// The info of a session that has seen one more wake, `new`, after `prev`: the first
     /// wake's counts stay (they are what the room was like when the session opened), and a
     /// name wake outranks a weak one, so a "yeah it is" followed by "Iris, ..." is a name wake.
+    /// The name position is the first one given: a session that began with a bare name keeps
+    /// `alone` when its command comes later, as a follow-up.
     pub fn merged(prev: Option<WakeInfo>, new: WakeInfo) -> WakeInfo {
         match prev {
             None => new,
@@ -685,6 +719,7 @@ impl WakeInfo {
                 } else {
                     new.strength
                 },
+                name_at: p.name_at.or(new.name_at),
                 ..p
             },
         }
@@ -692,12 +727,53 @@ impl WakeInfo {
 
     /// Whether this is a weak wake with other people talking ([`room::NOISY_WAKE_MIN`] or more
     /// utterances with words in them just before it): most likely the TV or a call, which the
-    /// relay drops. Such a wake keeps no missed captures and does not turn the music down. His
-    /// own failed tries are empty captures and never count, and a name wake is never over other
-    /// talk.
+    /// relay drops. Such a wake keeps no missed captures. His own failed tries are empty
+    /// captures and never count, and a name wake is never over other talk.
     pub fn over_other_talk(&self) -> bool {
         self.strength == WakeStrength::Weak && self.spoken >= room::NOISY_WAKE_MIN
     }
+
+    /// Whether this wake is silent: a weak one (a sound-alike, a loose spelling, "it is") plays no
+    /// acknowledgement clip and turns no music down, in a quiet room or a busy one. Only her name
+    /// ([`WakeStrength::Name`]) is answered out loud.
+    pub fn silent(&self) -> bool {
+        self.strength == WakeStrength::Weak
+    }
+}
+
+/// The ` name_at=<pos>` field the `WAKE`, `SHADOW` and `ENFORCE` lines end with for a wake by her
+/// name ([`NamePos::as_str`]); empty for "Friday" and for a sound-alike wake, which has none.
+pub fn name_at_field(name_at: Option<NamePos>) -> String {
+    name_at
+        .map(|p| format!(" name_at={}", p.as_str()))
+        .unwrap_or_default()
+}
+
+/// The line `iris-listen --match` prints for the transcript `text`: tab separated `wake` or
+/// `none`, the rule ([`WakeRule::as_str`]), the strength ([`WakeStrength::as_str`]), where her
+/// name stood ([`NamePos::as_str`]) and the command, each `-` when empty. A transcript that does
+/// not wake because her name stands in the middle of a sentence gives `none` with `mid` in the
+/// name column.
+pub fn match_line(text: &str) -> String {
+    let dash = |s: &str| {
+        if s.is_empty() {
+            "-".to_string()
+        } else {
+            s.to_string()
+        }
+    };
+    let Some(m) = match_wake(text) else {
+        let mid = name_position(text).filter(|p| *p == NamePos::Mid);
+        let at = mid.map_or("-", NamePos::as_str);
+        return format!("none\t-\t-\t{at}\t-");
+    };
+    let at = m.name_at.map_or("-", NamePos::as_str);
+    let command = dash(&m.command.replace('\t', " "));
+    format!(
+        "wake\t{}\t{}\t{at}\t{command}",
+        m.rule.as_str(),
+        m.strength.as_str()
+    )
 }
 
 /// What the early-close work and the wake report add to the json of a spooled session
@@ -724,7 +800,9 @@ pub struct SpoolExtra<'a> {
 /// otherwise) and `"intent":{"name":...,"args":{...}}` when the relay's matcher would run the
 /// text for this origin ([`relay_intent`]; left out otherwise, and with `EARLY=0` always).
 /// A `wake` session also carries `"wake":"name"|"weak"` and `"busy":<n>` ([`WakeInfo`]) right
-/// after `bare`, with `EARLY` on or off; the keys are left out for the other origins.
+/// after `bare`, with `EARLY` on or off, and `"name_at":"alone"|"first"|"last"` after them when
+/// the wake was by her name ([`NamePos`]; left out for "Friday" and for a sound-alike); the keys
+/// are left out for the other origins.
 pub fn spool_body(
     text: &str,
     audio: &str,
@@ -738,7 +816,17 @@ pub fn spool_body(
     let wake = extra
         .wake
         .filter(|_| origin == Origin::Wake)
-        .map(|w| format!(",\"wake\":\"{}\",\"busy\":{}", w.strength.as_str(), w.busy))
+        .map(|w| {
+            let at = w
+                .name_at
+                .map(|p| format!(",\"name_at\":\"{}\"", p.as_str()))
+                .unwrap_or_default();
+            format!(
+                ",\"wake\":\"{}\",\"busy\":{}{at}",
+                w.strength.as_str(),
+                w.busy
+            )
+        })
         .unwrap_or_default();
     let early = if extra.early { ",\"early\":true" } else { "" };
     let intent = extra
@@ -983,9 +1071,15 @@ pub struct Decision {
     pub strength: Option<WakeStrength>,
     /// The rule that matched the wake in the transcript, `None` when it holds no wake phrase.
     pub rule: Option<WakeRule>,
+    /// Where her name stood in the wake ([`NamePos`]), `None` for "Friday", a sound-alike or no
+    /// wake phrase.
+    pub name_at: Option<NamePos>,
     /// A wake match was set aside by the gate (`enforce`, weak, no hit): `route` is then what
     /// the utterance would be without a wake phrase.
     pub dropped: bool,
+    /// Her name stands in the middle of a sentence ([`NamePos::Mid`]): the transcript does not
+    /// wake her, and `route` is what any speech without a wake phrase gets.
+    pub name_mid: bool,
 }
 
 /// [`route_utterance`] with the keyword gate: a wake match that `gate` does not let through
@@ -1002,6 +1096,8 @@ pub fn route_utterance_kws(
     let found = match_wake(text);
     let strength = found.as_ref().map(|w| w.strength);
     let rule = found.as_ref().map(|w| w.rule);
+    let name_at = found.as_ref().and_then(|w| w.name_at);
+    let name_mid = found.is_none() && name_position(text) == Some(NamePos::Mid);
     let standing = found.filter(|w| gate.lets_through(w.strength));
     let dropped = strength.is_some() && standing.is_none();
     let route = match standing.map(|w| w.command) {
@@ -1013,7 +1109,9 @@ pub fn route_utterance_kws(
         route,
         strength,
         rule,
+        name_at,
         dropped,
+        name_mid,
     }
 }
 
@@ -2469,12 +2567,11 @@ mod kws_gate_tests {
                 "Alice, play some songs for a moment, will you?",
                 Some(WakeRule::Phrase),
             ),
-            (
-                "Okay, but Iris, what time is it?",
-                Some(WakeRule::NameAnywhere),
-            ),
+            ("Can you hear me, Iris?", Some(WakeRule::NameAnywhere)),
+            ("Uh, Iris, play some music.", Some(WakeRule::NameAnywhere)),
             ("Friday, pause the music.", Some(WakeRule::Friday)),
             ("What time is it?", None),
+            ("Okay, but Iris, what time is it?", None),
         ] {
             let d = plain(text, KwsMode::Shadow, false);
             assert_eq!(d.rule, rule, "{text:?}");
@@ -2517,7 +2614,7 @@ mod kws_gate_tests {
         for t in [
             "Iris.",
             "Hey Iris",
-            "Okay, but Iris, what time is it?",
+            "Can you hear me, Iris?",
             "Friday, pause the music.",
         ] {
             let with = plain(t, KwsMode::Enforce, true);
@@ -3570,6 +3667,59 @@ mod early_tests {
     }
 
     #[test]
+    fn a_partial_with_the_name_mid_sentence_is_not_a_wake() {
+        let mut st = EarlyState::new(0.6);
+        st.record(1.3, "did you ask iris about it", false);
+        assert!(!st.poll_due(&cfg(), 1.7, 0, false, true, false));
+        assert_eq!(st.decide(&cfg(), 1.7, 5), EarlyAction::Stop);
+        let mut talk = EarlyState::new(0.6);
+        talk.record(1.3, "tell iris to pause the music", false);
+        assert_eq!(talk.decide(&cfg(), 1.7, 5), EarlyAction::Stop);
+    }
+
+    #[test]
+    fn a_name_last_so_far_closes_on_the_words_before_it_after_the_silence() {
+        let mut st = EarlyState::new(0.6);
+        st.record(1.9, "pause the music iris", false);
+        assert_eq!(st.decide(&cfg(), 1.9, 3), EarlyAction::Keep);
+        let mut st = EarlyState::new(0.6);
+        st.record(1.9, "pause the music iris", false);
+        assert_eq!(closes_on(&st.decide(&cfg(), 2.3, 4)), Some("pause"));
+    }
+
+    #[test]
+    fn a_name_last_so_far_that_becomes_mid_as_words_arrive_is_not_closed_on() {
+        let mut st = EarlyState::new(0.6);
+        st.record(1.9, "pause the music iris", false);
+        assert_eq!(st.decide(&cfg(), 1.9, 3), EarlyAction::Keep);
+        st.record(2.7, "pause the music iris and play jazz", false);
+        for quiet in 0..8 {
+            let action = st.decide(&cfg(), 2.7, quiet);
+            assert_eq!(closes_on(&action), None, "quiet={quiet}: {action:?}");
+        }
+    }
+
+    #[test]
+    fn a_scripted_name_last_then_more_words_is_never_closed_early() {
+        let said = [
+            ("pause", 0.8, 1.0),
+            ("the", 1.1, 1.2),
+            ("music", 1.3, 1.6),
+            ("iris", 1.7, 1.9),
+            ("and", 2.2, 2.3),
+            ("play", 2.4, 2.6),
+            ("jazz", 2.7, 3.0),
+        ];
+        let run = simulate(&said, &cfg(), true, false);
+        assert_eq!(run.closed, None, "{:?}", run.decodes);
+        let stop = simulate(&said[..4], &cfg(), true, false);
+        let (_, name) = stop
+            .closed
+            .expect("without the rest she closes on the first part");
+        assert_eq!(name, "pause");
+    }
+
+    #[test]
     fn the_spool_json_carries_early_and_the_intent_after_the_timing() {
         let intent = relay_intent("set the volume to 40%", Origin::Wake).expect("an intent");
         let extra = SpoolExtra {
@@ -4020,5 +4170,256 @@ mod transcribe_tests {
             transcribe_length(&TRANSCRIBE_MAX_BYTES.to_string()),
             Ok(TRANSCRIBE_MAX_BYTES)
         );
+    }
+}
+
+#[cfg(test)]
+mod name_position_tests {
+    use super::{
+        bare_wake_counts, match_line, name_at_field, plan_bare_wake, route_utterance_kws,
+        spool_body, BareWakePlan, Decision, KwsGate, NamePos, Origin, Route, RouteLimits,
+        SpoolExtra, WakeInfo, WakeStrength, Window,
+    };
+
+    const LIMITS: RouteLimits = RouteLimits {
+        heard_max_words: 6,
+        heard_max_s: 4.0,
+        session_max_s: 30.0,
+    };
+
+    const NAME: Option<WakeStrength> = Some(WakeStrength::Name);
+    const WEAK: Option<WakeStrength> = Some(WakeStrength::Weak);
+    const SILENT: BareWakePlan = BareWakePlan {
+        ack: false,
+        duck: false,
+    };
+    const ALOUD: BareWakePlan = BareWakePlan {
+        ack: true,
+        duck: true,
+    };
+
+    fn decide(text: &str, window: &Window) -> Decision {
+        route_utterance_kws(text, 2.0, 10.0, window, None, &LIMITS, KwsGate::OFF)
+    }
+
+    fn follow_window() -> Window {
+        let mut w = Window::closed();
+        w.wake(9.0, 8.0);
+        w
+    }
+
+    #[test]
+    fn a_name_mid_sentence_inside_a_follow_window_is_a_follow_up() {
+        let d = decide("did you ask Iris about it", &follow_window());
+        assert_eq!(d.route, Route::FollowUp);
+        assert!(d.name_mid && !d.dropped);
+        assert_eq!((d.strength, d.rule, d.name_at), (None, None, None));
+    }
+
+    #[test]
+    fn a_name_mid_sentence_outside_a_window_is_ignored_or_heard() {
+        let d = decide("did you ask Iris about it", &Window::closed());
+        assert_eq!(d.route, Route::Ignored);
+        assert!(d.name_mid);
+        let d = decide("tell Iris to stop the song", &Window::closed());
+        assert_eq!(
+            d.route,
+            Route::Heard,
+            "a short media command is still heard"
+        );
+        assert!(d.name_mid);
+        let d = decide("did you ask her about it", &Window::closed());
+        assert_eq!(d.route, Route::Ignored);
+        assert!(!d.name_mid, "no name, so nothing to say about it");
+    }
+
+    #[test]
+    fn a_name_mid_sentence_opens_no_window() {
+        let d = decide("did you ask Iris about it", &Window::closed());
+        let mut w = Window::closed();
+        w.after(&d.route, 10.0, 8.0);
+        assert!(!w.covers(11.0));
+    }
+
+    #[test]
+    fn a_name_first_or_last_still_routes_as_a_wake() {
+        let d = decide("Iris, skip the song", &Window::closed());
+        assert_eq!(d.route, Route::WakeCommand("skip the song".into()));
+        assert_eq!(
+            (d.strength, d.name_at, d.name_mid),
+            (NAME, Some(NamePos::First), false)
+        );
+        let d = decide("skip the song, Iris", &Window::closed());
+        assert_eq!(d.route, Route::WakeCommand("skip the song".into()));
+        assert_eq!((d.strength, d.name_at), (NAME, Some(NamePos::Last)));
+        let d = decide("Hey Iris", &Window::closed());
+        assert_eq!(d.route, Route::BareWake);
+        assert_eq!((d.strength, d.name_at), (NAME, Some(NamePos::Alone)));
+    }
+
+    #[test]
+    fn a_weak_bare_wake_opens_the_window_plays_no_clip_and_ducks_nothing() {
+        for text in ["Eris.", "It is.", "Hey Iri", "Alice."] {
+            let d = decide(text, &Window::closed());
+            assert_eq!(
+                (d.route.clone(), d.strength),
+                (Route::BareWake, WEAK),
+                "{text:?}"
+            );
+            assert_eq!(d.name_at, None, "{text:?}");
+            let mut w = Window::closed();
+            w.after(&d.route, 10.0, 8.0);
+            assert!(w.covers(12.0), "{text:?} opens the follow window");
+            let wake = WakeInfo::of(d.strength, 0).with_name_at(d.name_at);
+            let plan = plan_bare_wake(false, &wake);
+            assert_eq!(plan, SILENT, "{text:?}");
+            assert!(
+                !bare_wake_counts(d.strength, plan.ack),
+                "{text:?} is never bare"
+            );
+        }
+    }
+
+    #[test]
+    fn a_weak_wake_is_silent_in_a_busy_room_as_well_as_a_quiet_one() {
+        for (busy, spoken) in [(0, 0), (1, 1), (2, 2), (9, 9), (9, 0)] {
+            let wake = WakeInfo::of(WEAK, busy).with_spoken(spoken);
+            assert_eq!(
+                plan_bare_wake(false, &wake),
+                SILENT,
+                "busy={busy} spoken={spoken}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_name_bare_wake_still_plays_the_clip_and_ducks() {
+        for text in ["Iris.", "Hey Iris", "Okay, Iris?", "Friday.", "Hey Friday"] {
+            let d = decide(text, &Window::closed());
+            assert_eq!(
+                (d.route.clone(), d.strength),
+                (Route::BareWake, NAME),
+                "{text:?}"
+            );
+            let wake = WakeInfo::of(d.strength, 0).with_name_at(d.name_at);
+            let plan = plan_bare_wake(false, &wake);
+            assert_eq!(plan, ALOUD, "{text:?}");
+            assert!(
+                bare_wake_counts(d.strength, plan.ack),
+                "{text:?} is bare once acked"
+            );
+        }
+        assert_eq!(
+            decide("Iris.", &Window::closed()).name_at,
+            Some(NamePos::Alone)
+        );
+    }
+
+    #[test]
+    fn call_mode_plays_no_clip_and_ducks_nothing_for_any_wake() {
+        for strength in [NAME, WEAK] {
+            assert_eq!(plan_bare_wake(true, &WakeInfo::of(strength, 0)), SILENT);
+        }
+    }
+
+    fn json(wake: WakeInfo, origin: Origin) -> String {
+        let extra = SpoolExtra {
+            wake: Some(wake),
+            ..SpoolExtra::default()
+        };
+        spool_body("stop", "7.wav", origin, false, 1000, 2500, &extra)
+    }
+
+    #[test]
+    fn the_spool_json_carries_where_her_name_stood_next_to_wake_and_busy() {
+        for (at, word) in [
+            (NamePos::Alone, "alone"),
+            (NamePos::First, "first"),
+            (NamePos::Last, "last"),
+        ] {
+            let j = json(WakeInfo::of(NAME, 2).with_name_at(Some(at)), Origin::Wake);
+            let want =
+                format!(",\"wake\":\"name\",\"busy\":2,\"name_at\":\"{word}\",\"heard_ms\":1000");
+            assert!(j.contains(&want), "{j}");
+        }
+    }
+
+    #[test]
+    fn the_spool_json_has_no_name_at_without_a_name_position_or_a_wake_origin() {
+        let weak = json(WakeInfo::of(WEAK, 3), Origin::Wake);
+        assert!(
+            weak.contains(",\"wake\":\"weak\",\"busy\":3,\"heard_ms\":"),
+            "{weak}"
+        );
+        let friday = json(WakeInfo::of(NAME, 0), Origin::Wake);
+        assert!(
+            friday.contains(",\"wake\":\"name\",\"busy\":0,\"heard_ms\":"),
+            "{friday}"
+        );
+        for j in [&weak, &friday] {
+            assert!(!j.contains("name_at"), "{j}");
+        }
+        let at = WakeInfo::of(NAME, 0).with_name_at(Some(NamePos::First));
+        for origin in [Origin::Follow, Origin::Armed, Origin::Heard] {
+            assert!(!json(at, origin).contains("name_at"), "{origin:?}");
+        }
+    }
+
+    #[test]
+    fn a_session_keeps_the_first_name_position_a_later_command_does_not_change_it() {
+        let alone = WakeInfo::of(NAME, 0).with_name_at(Some(NamePos::Alone));
+        let weak = WakeInfo::of(WEAK, 4);
+        let first = WakeInfo::of(NAME, 0).with_name_at(Some(NamePos::First));
+        assert_eq!(
+            WakeInfo::merged(Some(alone), weak).name_at,
+            Some(NamePos::Alone)
+        );
+        assert_eq!(
+            WakeInfo::merged(Some(alone), first).name_at,
+            Some(NamePos::Alone)
+        );
+        let merged = WakeInfo::merged(Some(weak), first);
+        assert_eq!(
+            (merged.strength, merged.name_at),
+            (WakeStrength::Name, Some(NamePos::First))
+        );
+        assert_eq!(WakeInfo::merged(None, first).name_at, Some(NamePos::First));
+        assert_eq!(WakeInfo::merged(Some(weak), weak).name_at, None);
+    }
+
+    #[test]
+    fn the_log_field_names_the_position_and_is_empty_without_one() {
+        assert_eq!(name_at_field(Some(NamePos::Alone)), " name_at=alone");
+        assert_eq!(name_at_field(Some(NamePos::First)), " name_at=first");
+        assert_eq!(name_at_field(Some(NamePos::Last)), " name_at=last");
+        assert_eq!(name_at_field(None), "");
+    }
+
+    #[test]
+    fn the_match_line_has_five_tab_separated_fields() {
+        for (text, line) in [
+            (
+                "Iris, what time is it",
+                "wake\tphrase\tname\tfirst\twhat time is it",
+            ),
+            ("Iris.", "wake\tloose_bare\tname\talone\t-"),
+            (
+                "Can you hear me, Iris?",
+                "wake\tname_anywhere\tname\tlast\tCan you hear me",
+            ),
+            ("Did you ask Iris about it?", "none\t-\t-\tmid\t-"),
+            ("Eris.", "wake\tloose_bare\tweak\t-\t-"),
+            ("It is,\tplay", "wake\tslow_it_is\tweak\t-\tplay"),
+            (
+                "Friday, pause the music.",
+                "wake\tfriday\tname\t-\tpause the music.",
+            ),
+            ("What time is it?", "none\t-\t-\t-\t-"),
+            ("This.", "none\t-\t-\t-\t-"),
+            ("", "none\t-\t-\t-\t-"),
+        ] {
+            assert_eq!(match_line(text), line, "{text:?}");
+            assert_eq!(match_line(text).matches('\t').count(), 4, "{text:?}");
+        }
     }
 }

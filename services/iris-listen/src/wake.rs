@@ -3,10 +3,12 @@
 //!
 //! [`match_wake`] is the one entry point; [`wake_command`] and [`wake_strength`] are thin
 //! wrappers over it, and [`barge_words`] is the same word lists applied to a partial transcript
-//! while she speaks. The rules are tried in this order and the first that matches decides
-//! ([`WakeRule`]): the slow "It is", the loose spelling of a short utterance, a [`WAKE`] phrase
-//! at the start, her name anywhere, and "Friday" at the start. The strength is decided apart
-//! from the rule ([`WakeStrength`]).
+//! while she speaks. Her name decides first: where it stands in the utterance ([`NamePos`])
+//! says whether it wakes her at all (never in the middle of a sentence) and what the command
+//! is. The rules are tried in this order and the first that matches decides ([`WakeRule`]): the
+//! slow "It is", the loose spelling of a short utterance, a [`WAKE`] phrase at the start, her
+//! name first or last, and "Friday" at the start. The strength is decided apart from the rule
+//! ([`WakeStrength`]).
 //!
 //! The words are found once by [`words`], which lower-cases the transcript, keeps letters,
 //! digits and apostrophes and remembers where each word stood in the original text. The Friday
@@ -45,22 +47,32 @@ pub const WAKE: &[&str] = &[
 /// alone or before a comma (see [`match_wake`]), because both start everyday sentences.
 pub const SLOW_WAKES: &[&str] = &["it is", "yeah it is"];
 
-/// Her name as single words. Said anywhere in a sentence it wakes her, and in a partial
-/// transcript while she speaks it interrupts her. "Friday" is not here: it only counts at the
-/// start of an utterance ([`friday_wake`]).
+/// Her name as single words. It wakes her when it stands first or last in the utterance
+/// ([`NamePos`]), never in the middle of a sentence; in a partial transcript while she speaks it
+/// interrupts her wherever it stands. "Friday" is not here: it only counts at the start of an
+/// utterance ([`friday_wake`]).
 pub const NAMES: &[&str] = &["iris", "iris's"];
+
+/// Address and filler words skipped in front of her name when its place in the utterance is
+/// decided ([`name_position`]): the union of what the matcher skips in front of a wake phrase
+/// ([`FILLER`], the start of the Friday rule) and the usual openers "yeah", "oh", "well" and
+/// "please".
+pub const LEAD_WORDS: &[&str] = &[
+    "hey", "hi", "ok", "okay", "so", "um", "uh", "hmm", "and", "yeah", "oh", "well", "please",
+];
 
 /// Words that interrupt Iris while she speaks, even without her name (see [`barge_words`]).
 pub const STOP_WORDS: &[&str] = &["stop", "wait", "quiet", "enough", "cancel", "pause"];
 
-/// Words skipped in front of a wake phrase, and in front of the words the loose spelling and her
-/// name are looked for in. "uh" is not here, although [`friday_wake`] skips it (and [`WAKE`] holds
-/// "uh it is"): "Uh, Iris, play" is a wake by her name anywhere, not by a phrase at the start.
+/// Words skipped in front of a wake phrase, and in front of the words the loose spelling is looked
+/// for in. "uh" is not here, although [`friday_wake`] skips it (and [`WAKE`] holds "uh it is"):
+/// "Uh, Iris, play" is a wake by her name standing first ([`LEAD_WORDS`]), not by a phrase at the
+/// start.
 pub const FILLER: &[&str] = &["okay", "ok", "so", "um", "hmm", "and"];
 
 /// Edit distance within which a short utterance still counts as "iris", "hey iris" or "hi iris"
-/// (see [`loose_bare_wake`]).
-const IRIS_EDITS: usize = 2;
+/// (see [`loose_bare_wake`]): one wrong, missing or extra letter ("iri", "eris", "irs").
+const IRIS_EDITS: usize = 1;
 
 /// A word of a transcript: its lower-case letters, digits and apostrophes, and where it stood in
 /// the original text.
@@ -115,12 +127,11 @@ pub fn words(text: &str) -> Vec<Word> {
     out
 }
 
-/// Any 1 to 3 words (after the leading fillers) whose letters are within two edits of "iris",
+/// Any 1 to 3 words (after the leading fillers) whose letters are within one edit of "iris",
 /// "hey iris" or "hi iris" count as a bare wake: the name said on its own, then a pause, however
-/// the recogniser spelled it. The length limit is all that keeps a sentence from waking, so
-/// ordinary short words that happen to be spelled close to it ("This.", "His.", "Paris.", "Is
-/// it?") wake as well; a false hit costs one "Yes?". Only Iris is matched loosely; "Friday" is
-/// never matched by spelling ([`friday_wake`]).
+/// the recogniser spelled it. One edit keeps near-spellings ("Iri.", "Eris.", "Irs.", "Hey Iri")
+/// and drops ordinary short words two edits away ("This.", "His.", "Paris.", "Is it?"). Only
+/// Iris is matched loosely; "Friday" is never matched by spelling ([`friday_wake`]).
 pub fn loose_bare_wake(words: &[&str]) -> bool {
     if words.is_empty() || words.len() > 3 {
         return false;
@@ -135,6 +146,86 @@ pub fn loose_bare_wake(words: &[&str]) -> bool {
     }
     const TARGETS: [&str; 3] = ["iris", "heyiris", "hiiris"];
     TARGETS.iter().any(|t| lev(&joined, t) <= IRIS_EDITS)
+}
+
+/// Where her name ([`NAMES`]) stands in an utterance, after the leading [`LEAD_WORDS`] are
+/// dropped (see [`name_position`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NamePos {
+    /// Nothing but the name is left: a bare call, "Iris." or "Hey, Iris?".
+    Alone,
+    /// The name is the first word left and words follow it: "Iris, play some music."
+    First,
+    /// The name is the last word and words come before it: "Play some music, Iris."
+    Last,
+    /// Anywhere else, a sentence that only mentions her: "Did you ask Iris about it?" It never
+    /// wakes her, so it never appears in a [`WakeMatch`].
+    Mid,
+}
+
+impl NamePos {
+    /// The word used for the position in the log lines (`name_at=<pos>`) and in the spool
+    /// json (`"name_at"`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            NamePos::Alone => "alone",
+            NamePos::First => "first",
+            NamePos::Last => "last",
+            NamePos::Mid => "mid",
+        }
+    }
+}
+
+/// How many words at the start of `all` are address or filler: the [`LEAD_WORDS`], and the "a"
+/// of the sound-alike phrase "a iris" ("Hey Iris" as it is sometimes written).
+fn lead_len(all: &[Word]) -> usize {
+    let is_lead = |w: &Word| LEAD_WORDS.contains(&w.text.as_str());
+    let n = all.iter().take_while(|w| is_lead(w)).count();
+    let a_iris = matches!(
+        (all.get(n), all.get(n + 1)),
+        (Some(a), Some(b)) if a.text == "a" && NAMES.contains(&b.text.as_str())
+    );
+    n + usize::from(a_iris)
+}
+
+/// Where her name stands in `all` ([`words`] of a transcript) and the index of the word that
+/// decides it: the first word left after the leading words for [`NamePos::Alone`] and
+/// [`NamePos::First`], the last word for [`NamePos::Last`], the first occurrence for
+/// [`NamePos::Mid`]. `None` when the transcript does not hold her name as a word. Only a single
+/// name is `Alone`: "Iris, Iris" has words after its first name and is `First`.
+fn locate(all: &[Word]) -> Option<(NamePos, usize)> {
+    let is_name = |w: &Word| NAMES.contains(&w.text.as_str());
+    let first_name = all.iter().position(is_name)?;
+    let lead = lead_len(all);
+    if all.len() == lead + 1 {
+        return Some((NamePos::Alone, lead));
+    }
+    if first_name == lead {
+        return Some((NamePos::First, first_name));
+    }
+    match all.iter().rposition(is_name) {
+        Some(last) if last + 1 == all.len() => Some((NamePos::Last, last)),
+        _ => Some((NamePos::Mid, first_name)),
+    }
+}
+
+/// Where her name stands in `text`: after dropping the leading [`LEAD_WORDS`], [`NamePos::Alone`]
+/// when only the name is left, [`NamePos::First`] when it is the first word left and words
+/// follow, [`NamePos::Last`] when it is the last word and words come before it, else
+/// [`NamePos::Mid`] (also when the name stands twice and neither the first nor the last word is
+/// it; a name that is both first and last is `First`). `None` when the transcript does not hold
+/// her name as a word ([`NAMES`]).
+pub fn name_position(text: &str) -> Option<NamePos> {
+    locate(&words(text)).map(|(pos, _)| pos)
+}
+
+/// The text before the word at index `at`, with the separators in front of that word ("," ";"
+/// ":" "-" and spaces) cut off and its whitespace squeezed to single spaces.
+fn before_word(text: &str, all: &[Word], at: usize) -> String {
+    let end = all.get(at).map_or(0, |w| w.span.start);
+    let before = text.get(..end).unwrap_or_default();
+    let before = before.trim_end_matches(|c: char| c.is_whitespace() || ",;:-".contains(c));
+    before.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Whether `c` belongs to a word for [`friday_wake`]: a letter, a digit or an apostrophe.
@@ -266,11 +357,12 @@ fn starts_with(low: &[Lower], prefix: &str) -> bool {
 /// that the keyword spotter can confirm (see [`crate::KwsMode`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WakeStrength {
-    /// Her name "iris" or "iris's" as a word anywhere in the transcript, or a leading
-    /// "Friday" ([`friday_wake`]).
+    /// Her name "iris" or "iris's" as a word that stands alone, first or last in the utterance
+    /// ([`NamePos`]), or a leading "Friday" ([`friday_wake`]).
     Name,
     /// Every other wake: a sound-alike from [`WAKE`] ("here it is", "alice", "eris", "irish"),
-    /// a loose spelling of a short utterance ([`loose_bare_wake`]) or the special "It is".
+    /// a loose spelling of a short utterance ([`loose_bare_wake`]) or the special "It is". The
+    /// listener plays no acknowledgement for it and does not turn the music down.
     Weak,
 }
 
@@ -298,8 +390,8 @@ pub enum WakeRule {
     LooseBare,
     /// A [`WAKE`] phrase at the start, after leading [`FILLER`] words; the command follows it.
     Phrase,
-    /// Her name ([`NAMES`]) as a word anywhere in the transcript; the whole transcript is the
-    /// command.
+    /// Her name ([`NAMES`]) as a word that stands first after leading [`LEAD_WORDS`] other than
+    /// a [`WAKE`] phrase, or last: the command is the text after it (first) or before it (last).
     NameAnywhere,
     /// "Friday" at the start of the utterance ([`friday_wake`]).
     Friday,
@@ -318,15 +410,19 @@ impl WakeRule {
     }
 }
 
-/// A wake match: the command after the wake phrase, how firm the match is and which rule made it.
+/// A wake match: the command, how firm the match is, which rule made it and where her name stood.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WakeMatch {
-    /// The command after the wake phrase; empty for a bare wake.
+    /// The command: the text after the wake phrase or her name, or the text before her name when
+    /// it comes last; empty for a bare wake.
     pub command: String,
     /// How firm the match is.
     pub strength: WakeStrength,
     /// Which rule matched.
     pub rule: WakeRule,
+    /// Where her name stood ([`NamePos::Alone`], [`NamePos::First`] or [`NamePos::Last`]) for a
+    /// wake by name; `None` for "Friday" and for a sound-alike wake.
+    pub name_at: Option<NamePos>,
 }
 
 /// The number of words in `phrase` when `words` starts with all of them.
@@ -397,10 +493,8 @@ fn match_rule(text: &str, all: &[Word]) -> Option<(String, WakeRule)> {
     if let Some(n) = WAKE.iter().find_map(|p| starts_with_phrase(&strs, p)) {
         return Some((phrase_command(text, ws, n), WakeRule::Phrase));
     }
-    // Her name anywhere in the sentence ("Okay, but Iris, what time is it?"): as the
-    // first word his "Iris" is often heard as a common phrase, mid-sentence it comes
-    // through. The whole sentence is the command; the relay's Hermes instructions answer
-    // [IGNORE] when he was talking about her rather than to her.
+    // Her name outside a leading phrase: match_wake has already ruled out a name in the
+    // middle of a sentence and takes the command from where the name stands.
     if strs.iter().any(|w| NAMES.contains(w)) {
         return Some((text.trim().to_string(), WakeRule::NameAnywhere));
     }
@@ -408,31 +502,57 @@ fn match_rule(text: &str, all: &[Word]) -> Option<(String, WakeRule)> {
     friday_wake(text).map(|command| (command, WakeRule::Friday))
 }
 
-/// The strength of a wake in `text`, whose [`words`] are `all`: [`WakeStrength::Name`] when they
-/// hold her name or [`friday_wake`] matches, else [`WakeStrength::Weak`]. It does not depend on
-/// the rule: a transcript with her name in it wakes by some rule, and so does one that starts with
-/// "Friday" in the way [`friday_wake`] accepts.
-fn strength_of(text: &str, all: &[Word]) -> WakeStrength {
-    let named = all.iter().any(|w| NAMES.contains(&w.text.as_str()));
-    if named || friday_wake(text).is_some() {
-        WakeStrength::Name
-    } else {
-        WakeStrength::Weak
+/// The match for a transcript whose name stands at `pos` (the word at index `at` of `all`, see
+/// [`locate`]) and which `rule` matched. The name decides the command: nothing for
+/// [`NamePos::Alone`], the text after it for [`NamePos::First`], the text before it for
+/// [`NamePos::Last`]. A short utterance the loose rule took for the bare name stays a bare wake
+/// whatever its spelling ("A iris", "I iris"), and a name last is always the name rule.
+fn name_match(text: &str, all: &[Word], (pos, at): (NamePos, usize), rule: WakeRule) -> WakeMatch {
+    let (pos, rule) = match (pos, rule) {
+        (_, WakeRule::LooseBare) => (NamePos::Alone, rule),
+        (NamePos::Last, _) => (pos, WakeRule::NameAnywhere),
+        _ => (pos, rule),
+    };
+    let command = match pos {
+        NamePos::First => phrase_command(text, all, at + 1),
+        NamePos::Last => before_word(text, all, at),
+        NamePos::Alone | NamePos::Mid => String::new(),
+    };
+    WakeMatch {
+        command,
+        strength: WakeStrength::Name,
+        rule,
+        name_at: Some(pos),
     }
 }
 
 /// Match a transcript against the wake rules ([`WakeRule`]). `None` when it does not start with a
-/// wake phrase and does not hold her name "Iris"; otherwise the command after the wake phrase
-/// (empty for a bare wake; the original casing and punctuation, with the words of a [`WAKE`]
-/// phrase's command joined by single spaces), how firm the match is, and the rule that made it.
-/// "Friday" counts only at the start of the utterance, under the rule in [`friday_wake`].
+/// wake phrase and her name "Iris" is not in it, and also when her name stands in the middle of a
+/// sentence ([`NamePos::Mid`]), whatever else the utterance starts with. Otherwise the command
+/// (empty for a bare wake; the original casing and punctuation, with whitespace squeezed to single
+/// spaces for a command taken after a phrase or name or before a name), how firm the match is,
+/// the rule that made it and where her name stood. "Friday" counts only at the start of the
+/// utterance, under the rule in [`friday_wake`].
 pub fn match_wake(text: &str) -> Option<WakeMatch> {
     let all = words(text);
+    let named = locate(&all);
+    if matches!(named, Some((NamePos::Mid, _))) {
+        return None;
+    }
     let (command, rule) = match_rule(text, &all)?;
+    if let Some(at) = named {
+        return Some(name_match(text, &all, at, rule));
+    }
+    let friday = friday_wake(text).is_some();
     Some(WakeMatch {
         command,
-        strength: strength_of(text, &all),
+        strength: if friday {
+            WakeStrength::Name
+        } else {
+            WakeStrength::Weak
+        },
         rule,
+        name_at: None,
     })
 }
 
@@ -442,11 +562,11 @@ pub fn wake_command(text: &str) -> Option<String> {
     match_wake(text).map(|m| m.command)
 }
 
-/// The strength [`match_wake`] gives a wake in `text`: [`WakeStrength::Name`] when the transcript
-/// holds her name as a word or [`friday_wake`] matches, else [`WakeStrength::Weak`] (also for a
+/// The strength [`match_wake`] gives a wake in `text`: [`WakeStrength::Name`] for her name
+/// standing alone, first or last or a leading "Friday", else [`WakeStrength::Weak`] (also for a
 /// transcript that does not wake).
 pub fn wake_strength(text: &str) -> WakeStrength {
-    strength_of(text, &words(text))
+    match_wake(text).map_or(WakeStrength::Weak, |m| m.strength)
 }
 
 /// Whether a partial transcript, heard while Iris is speaking, is worth cutting her off for:
@@ -464,7 +584,7 @@ pub fn barge_words(partial: &str) -> bool {
 
 #[cfg(test)]
 mod wake_tests {
-    use super::{friday_wake, wake_command};
+    use super::{friday_wake, name_position, wake_command, NamePos};
     #[test]
     fn yeah_it_is_wakes_alone_or_before_a_comma() {
         assert_eq!(wake_command("Yeah it is."), Some(String::new()));
@@ -530,13 +650,95 @@ mod wake_tests {
         );
     }
     #[test]
-    fn name_mid_sentence_wakes_with_whole_sentence() {
+    fn a_name_first_or_last_wakes_with_the_command_next_to_it() {
+        for (t, command) in [
+            ("Well, Iris, what time is it?", "what time is it?"),
+            ("Uh, Iris, play some music.", "play some music."),
+            ("Can you hear me, Iris?", "Can you hear me"),
+            ("Thanks IRIS", "Thanks"),
+        ] {
+            assert_eq!(wake_command(t).as_deref(), Some(command), "{t:?}");
+        }
+    }
+    #[test]
+    fn a_name_mid_sentence_does_not_wake() {
         for t in [
             "Okay, but Iris, what time is it?",
-            "Well, Iris is kind of difficult for you to catch on.",
-            "Can you hear me, Iris?",
+            "Did you ask Iris about it?",
+            "I asked Iris's opinion",
+            "Alice, ask Iris to play some music.",
         ] {
-            assert_eq!(wake_command(t).as_deref(), Some(t), "{t:?} should wake");
+            assert_eq!(wake_command(t), None, "{t:?} must not wake");
+            assert_eq!(name_position(t), Some(NamePos::Mid), "{t:?}");
+        }
+    }
+    #[test]
+    fn a_name_first_so_far_stays_first_as_more_words_arrive() {
+        for sentence in [
+            "iris play the next song",
+            "hey iris what time is it",
+            "well iris, set a timer for five minutes",
+            "a iris what is the weather",
+            "oh please iris lamp on and iris",
+        ] {
+            let seen: Vec<NamePos> = positions_by_prefix(sentence)
+                .into_iter()
+                .flatten()
+                .collect();
+            assert!(
+                matches!(seen.first(), Some(NamePos::Alone | NamePos::First)),
+                "{sentence:?}: {seen:?}"
+            );
+            let rest = seen.get(1..).unwrap_or_default();
+            assert!(
+                rest.iter().all(|p| *p == NamePos::First),
+                "{sentence:?}: {seen:?}"
+            );
+        }
+    }
+
+    /// The name position of each prefix of `sentence`, one more word at a time.
+    fn positions_by_prefix(sentence: &str) -> Vec<Option<NamePos>> {
+        let words: Vec<&str> = sentence.split(' ').collect();
+        (1..=words.len())
+            .map(|n| name_position(&words[..n].join(" ")))
+            .collect()
+    }
+
+    #[test]
+    fn a_name_last_so_far_becomes_mid_when_more_words_arrive() {
+        assert_eq!(name_position("pause the music iris"), Some(NamePos::Last));
+        assert_eq!(
+            name_position("pause the music iris and"),
+            Some(NamePos::Mid)
+        );
+        assert_eq!(
+            wake_command("pause the music iris").as_deref(),
+            Some("pause the music")
+        );
+        assert_eq!(wake_command("pause the music iris and play jazz"), None);
+    }
+
+    #[test]
+    fn the_name_position_ignores_leading_address_and_filler_words() {
+        for (t, pos) in [
+            ("Iris", Some(NamePos::Alone)),
+            (
+                "Hey, hey, okay so um uh hmm and yeah oh well please Iris.",
+                Some(NamePos::Alone),
+            ),
+            ("A iris", Some(NamePos::Alone)),
+            ("Well, Iris, play", Some(NamePos::First)),
+            ("Iris, play Iris", Some(NamePos::First)),
+            ("Hey, play, Iris", Some(NamePos::Last)),
+            ("Play Iris by the Goo Goo Dolls, Iris", Some(NamePos::Last)),
+            ("Play Iris by the Goo Goo Dolls", Some(NamePos::Mid)),
+            ("Tell Iris and Iris to go", Some(NamePos::Mid)),
+            ("Alice, Iris", Some(NamePos::Last)),
+            ("Irish, play", None),
+            ("", None),
+        ] {
+            assert_eq!(name_position(t), pos, "{t:?}");
         }
     }
     #[test]
@@ -643,15 +845,15 @@ mod wake_tests {
             wake_command("Iris, what is on for Friday?").as_deref(),
             Some("what is on for Friday?")
         );
-        // her name anywhere sends the whole sentence, with the Friday wording untouched
+        // her name last sends the words before it, with the Friday wording untouched
         assert_eq!(
             wake_command("See you Friday, Iris.").as_deref(),
-            Some("See you Friday, Iris.")
+            Some("See you Friday")
         );
     }
     #[test]
     fn names_that_sound_like_iris_do_not_wake() {
-        // the loose wake allows two edits from "iris": "travis" is three, "davis" and
+        // the loose wake allows one edit from "iris": "travis" is three, "davis" and
         // "marvin" are further, so ordinary names on TV stay asleep
         for t in [
             "Travis",
@@ -688,7 +890,7 @@ mod wake_tests {
 
 #[cfg(test)]
 mod barge_tests {
-    use super::barge_words;
+    use super::{barge_words, match_wake, name_position, NamePos};
 
     #[test]
     fn her_name_or_a_stop_word_interrupts() {
@@ -709,6 +911,20 @@ mod barge_tests {
             "Iris's turn",
         ] {
             assert!(barge_words(t), "{t:?} should interrupt");
+        }
+    }
+
+    #[test]
+    fn her_name_interrupts_wherever_it_stands() {
+        for t in [
+            "did you ask iris about it",
+            "tell iris to stop",
+            "i was talking to iris's friend",
+            "she said iris and then left",
+        ] {
+            assert!(barge_words(t), "{t:?} should interrupt");
+            assert_eq!(name_position(t), Some(NamePos::Mid), "{t:?}");
+            assert_eq!(match_wake(t), None, "{t:?}");
         }
     }
 
@@ -736,7 +952,7 @@ mod barge_tests {
 
 #[cfg(test)]
 mod strength_tests {
-    use super::{match_wake, wake_command, wake_strength, WakeStrength};
+    use super::{match_wake, wake_command, wake_strength, NamePos, WakeStrength};
 
     /// Every transcript the wake tests above expect to wake, with the strength it should have.
     const NAME: &[&str] = &[
@@ -748,13 +964,11 @@ mod strength_tests {
         "Okay, Iris.",
         "Iris, play some music.",
         "Okay Iris, set a timer for 10 minutes.",
-        "Okay, but Iris, what time is it?",
         "Well, Iris is kind of difficult for you to catch on.",
         "Can you hear me, Iris?",
         "Iris's turn",
         "See you Friday, Iris.",
         "Iris, what is on for Friday?",
-        "Alice, ask Iris to play some music.",
         "Here it is, Iris.",
         "Friday, pause the music.",
         "Hey Friday pause the music",
@@ -837,14 +1051,36 @@ mod strength_tests {
     }
 
     #[test]
-    fn a_name_anywhere_outranks_a_sound_alike_at_the_start() {
-        // "Alice" would be weak on its own; the word "Iris" makes the utterance a name wake
-        let t = "Alice, tell Iris to stop the song.";
-        assert_eq!(wake_strength(t), WakeStrength::Name);
+    fn a_name_last_outranks_a_sound_alike_at_the_start_and_a_name_mid_sentence_is_no_wake() {
+        // "Alice" would be weak on its own; the word "Iris" last makes the utterance a name wake
+        assert_eq!(
+            wake_strength("Alice, stop the song, Iris."),
+            WakeStrength::Name
+        );
         assert_eq!(
             wake_strength("Alice, tell her to stop the song."),
             WakeStrength::Weak
         );
+        // in the middle of the sentence the name is only a mention: no wake at all
+        let t = "Alice, tell Iris to stop the song.";
+        assert_eq!(match_wake(t), None);
+        assert_eq!(wake_strength(t), WakeStrength::Weak);
+    }
+
+    #[test]
+    fn the_name_position_is_set_for_a_wake_by_name_only() {
+        for (t, at) in [
+            ("Iris.", Some(NamePos::Alone)),
+            ("Iris, play some music.", Some(NamePos::First)),
+            ("Play some music, Iris.", Some(NamePos::Last)),
+            ("Friday, pause the music.", None),
+            ("Alice, play some music.", None),
+            ("Eris.", None),
+            ("It is.", None),
+        ] {
+            let m = match_wake(t).unwrap_or_else(|| panic!("{t:?} should wake"));
+            assert_eq!(m.name_at, at, "{t:?}");
+        }
     }
 
     #[test]
@@ -866,6 +1102,35 @@ mod loose_tests {
     }
 
     #[test]
+    fn loose_wake_is_one_edit_from_iris() {
+        for w in [
+            &["iri"][..],
+            &["eris"],
+            &["irs"],
+            &["hey", "iri"],
+            &["hi", "iri"],
+            &["i", "ris"],
+        ] {
+            assert!(loose_bare_wake(w), "{w:?} is one edit away");
+        }
+        for w in [
+            &["this"][..],
+            &["his"],
+            &["paris"],
+            &["chris"],
+            &["virus"],
+            &["fries"],
+            &["is", "it"],
+            &["hey", "sis"],
+            &["iron"],
+            &["tries"],
+            &["i", "was"],
+        ] {
+            assert!(!loose_bare_wake(w), "{w:?} is two edits away");
+        }
+    }
+
+    #[test]
     fn loose_wake_is_for_iris_only() {
         assert!(loose_bare_wake(&["iris"]));
         assert!(loose_bare_wake(&["hey", "irus"]));
@@ -880,152 +1145,168 @@ mod loose_tests {
 
 #[cfg(test)]
 mod table_tests {
+    use super::NamePos::{Alone, First, Last};
     use super::WakeRule::{Friday, LooseBare, NameAnywhere, Phrase, SlowItIs};
-    use super::{match_wake, wake_command, wake_strength, WakeRule, WakeStrength};
+    use super::{
+        match_wake, name_position, wake_command, wake_strength, NamePos, WakeRule, WakeStrength,
+    };
 
     const NAME: WakeStrength = WakeStrength::Name;
     const WEAK: WakeStrength = WakeStrength::Weak;
 
-    /// What a transcript is expected to match: the command, the strength and the rule, or
-    /// `None` when it does not wake.
-    type Want = Option<(&'static str, WakeStrength, WakeRule)>;
+    /// What a transcript is expected to match: the command, the strength, the rule and where her
+    /// name stood, or `None` when it does not wake.
+    type Want = Option<(&'static str, WakeStrength, WakeRule, Option<NamePos>)>;
 
+    /// A wake with no name position: a sound-alike, the slow "it is" or "Friday".
     const fn wakes(command: &'static str, strength: WakeStrength, rule: WakeRule) -> Want {
-        Some((command, strength, rule))
+        Some((command, strength, rule, None))
     }
 
-    /// One row per transcript: how [`match_wake`] treats it. The rows record the behaviour of
-    /// the matcher as it is, rule included.
+    /// A wake by her name, standing at `at`.
+    const fn by_name(command: &'static str, rule: WakeRule, at: NamePos) -> Want {
+        Some((command, NAME, rule, Some(at)))
+    }
+
+    /// One row per transcript: how [`match_wake`] treats it. The table is the one place that
+    /// states which transcripts wake her, by which rule and with which command; rows with a name
+    /// that does not wake (`None`) say what the owner does not want to wake her.
     const TABLE: &[(&str, Want)] = &[
         // name phrase with a command
         (
             "Iris, play some music.",
-            wakes("play some music.", NAME, Phrase),
+            by_name("play some music.", Phrase, First),
         ),
         (
             "Hey Iris, what time is it?",
-            wakes("what time is it?", NAME, Phrase),
+            by_name("what time is it?", Phrase, First),
         ),
         (
             "hi iris set a timer for ten minutes",
-            wakes("set a timer for ten minutes", NAME, Phrase),
+            by_name("set a timer for ten minutes", Phrase, First),
         ),
         (
             "IRIS, STOP THE MUSIC",
-            wakes("STOP THE MUSIC", NAME, Phrase),
+            by_name("STOP THE MUSIC", Phrase, First),
         ),
         (
             "iris   play   some   music",
-            wakes("play some music", NAME, Phrase),
+            by_name("play some music", Phrase, First),
         ),
         (
             "Okay Iris, set a timer for 10 minutes.",
-            wakes("set a timer for 10 minutes.", NAME, Phrase),
+            by_name("set a timer for 10 minutes.", Phrase, First),
         ),
         (
             "Okay, Iris, what's the weather?",
-            wakes("what's the weather?", NAME, Phrase),
+            by_name("what's the weather?", Phrase, First),
         ),
-        ("So, hey Iris, lamp on", wakes("lamp on", NAME, Phrase)),
-        ("Um, Iris, next song", wakes("next song", NAME, Phrase)),
+        ("So, hey Iris, lamp on", by_name("lamp on", Phrase, First)),
+        ("Um, Iris, next song", by_name("next song", Phrase, First)),
         (
             "Hmm Iris what time is it",
-            wakes("what time is it", NAME, Phrase),
+            by_name("what time is it", Phrase, First),
         ),
-        ("And Iris, how are you", wakes("how are you", NAME, Phrase)),
-        ("Ok iris volume down", wakes("volume down", NAME, Phrase)),
-        ("iRiS, PLAY", wakes("PLAY", NAME, Phrase)),
+        (
+            "And Iris, how are you",
+            by_name("how are you", Phrase, First),
+        ),
+        ("Ok iris volume down", by_name("volume down", Phrase, First)),
+        ("iRiS, PLAY", by_name("PLAY", Phrase, First)),
         (
             "Iris,\tplay\nsome music",
-            wakes("play some music", NAME, Phrase),
+            by_name("play some music", Phrase, First),
         ),
         (
             "Iris,\u{a0}play some music",
-            wakes("play some music", NAME, Phrase),
+            by_name("play some music", Phrase, First),
         ),
-        ("Iris, \u{212A}elvin", wakes("\u{212a}elvin", NAME, Phrase)),
+        (
+            "Iris, \u{212A}elvin",
+            by_name("\u{212a}elvin", Phrase, First),
+        ),
         (
             "Iris, caf\u{e9} au lait",
-            wakes("caf\u{e9} au lait", NAME, Phrase),
+            by_name("caf\u{e9} au lait", Phrase, First),
         ),
-        ("Iris \u{1f3b5} play", wakes("play", NAME, Phrase)),
-        ("Iris - play AC", wakes("play AC", NAME, Phrase)),
-        ("Iris ... play", wakes("play", NAME, Phrase)),
+        ("Iris \u{1f3b5} play", by_name("play", Phrase, First)),
+        ("Iris - play AC", by_name("play AC", Phrase, First)),
+        ("Iris ... play", by_name("play", Phrase, First)),
         (
             "Iris, \"play\" the song",
-            wakes("\"play\" the song", NAME, Phrase),
+            by_name("\"play\" the song", Phrase, First),
         ),
         (
             "Iris, (play) the song",
-            wakes("(play) the song", NAME, Phrase),
+            by_name("(play) the song", Phrase, First),
         ),
-        ("Iris, -play", wakes("-play", NAME, Phrase)),
-        ("Iris, play AC/DC", wakes("play AC/DC", NAME, Phrase)),
+        ("Iris, -play", by_name("-play", Phrase, First)),
+        ("Iris, play AC/DC", by_name("play AC/DC", Phrase, First)),
         (
             "Okay so um Iris, what's up",
-            wakes("what's up", NAME, Phrase),
+            by_name("what's up", Phrase, First),
         ),
-        ("Okay. Iris, lamp off", wakes("lamp off", NAME, Phrase)),
+        ("Okay. Iris, lamp off", by_name("lamp off", Phrase, First)),
         // the command starts at the first word after the wake phrase
         (
             "Hey Iris,what time is it",
-            wakes("what time is it", NAME, Phrase),
+            by_name("what time is it", Phrase, First),
         ),
-        ("Iris, play AC - DC", wakes("play AC - DC", NAME, Phrase)),
+        ("Iris, play AC - DC", by_name("play AC - DC", Phrase, First)),
         (
             "Iris, set a timer - 5 minutes",
-            wakes("set a timer - 5 minutes", NAME, Phrase),
+            by_name("set a timer - 5 minutes", Phrase, First),
         ),
         (
             "Okay Iris, set a 5-minute timer",
-            wakes("set a 5-minute timer", NAME, Phrase),
+            by_name("set a 5-minute timer", Phrase, First),
         ),
         (
             "Hey-Iris what time is it",
-            wakes("what time is it", NAME, Phrase),
+            by_name("what time is it", Phrase, First),
         ),
         (
             "OK-Iris what time is it",
-            wakes("what time is it", NAME, Phrase),
+            by_name("what time is it", Phrase, First),
         ),
         (
             "Iris, play \u{1f3b5} music",
-            wakes("play \u{1f3b5} music", NAME, Phrase),
+            by_name("play \u{1f3b5} music", Phrase, First),
         ),
         (
             "Iris,what time is it",
-            wakes("what time is it", NAME, Phrase),
+            by_name("what time is it", Phrase, First),
         ),
         (
             "Iris;what time is it",
-            wakes("what time is it", NAME, Phrase),
+            by_name("what time is it", Phrase, First),
         ),
         (
             "Iris,(what) time is it",
-            wakes("(what) time is it", NAME, Phrase),
+            by_name("(what) time is it", Phrase, First),
         ),
-        ("Iris-ish", wakes("ish", NAME, Phrase)),
-        ("Okay-so Iris, lamp on", wakes("lamp on", NAME, Phrase)),
+        ("Iris-ish", by_name("ish", Phrase, First)),
+        ("Okay-so Iris, lamp on", by_name("lamp on", Phrase, First)),
         (
             "- Iris, what time is it",
-            wakes("what time is it", NAME, Phrase),
+            by_name("what time is it", Phrase, First),
         ),
         (
             "Alice,play some music",
             wakes("play some music", WEAK, Phrase),
         ),
         // bare name wakes
-        ("Iris.", wakes("", NAME, LooseBare)),
-        ("Iris?", wakes("", NAME, LooseBare)),
-        ("IRIS!", wakes("", NAME, LooseBare)),
-        ("iris", wakes("", NAME, LooseBare)),
-        ("Hey Iris", wakes("", NAME, LooseBare)),
-        ("Hey, Iris?", wakes("", NAME, LooseBare)),
-        ("Hi Iris", wakes("", NAME, LooseBare)),
-        ("Okay, Iris.", wakes("", NAME, LooseBare)),
-        ("Iris,", wakes("", NAME, LooseBare)),
-        ("  Iris  ", wakes("", NAME, LooseBare)),
-        ("Iris's", wakes("", NAME, LooseBare)),
+        ("Iris.", by_name("", LooseBare, Alone)),
+        ("Iris?", by_name("", LooseBare, Alone)),
+        ("IRIS!", by_name("", LooseBare, Alone)),
+        ("iris", by_name("", LooseBare, Alone)),
+        ("Hey Iris", by_name("", LooseBare, Alone)),
+        ("Hey, Iris?", by_name("", LooseBare, Alone)),
+        ("Hi Iris", by_name("", LooseBare, Alone)),
+        ("Okay, Iris.", by_name("", LooseBare, Alone)),
+        ("Iris,", by_name("", LooseBare, Alone)),
+        ("  Iris  ", by_name("", LooseBare, Alone)),
+        ("Iris's", by_name("", LooseBare, Alone)),
         // sound-alike phrases
         (
             "Alice, play some songs for a moment, will you?",
@@ -1037,7 +1318,10 @@ mod table_tests {
         ),
         ("Alice.", wakes("", WEAK, Phrase)),
         ("Here it is.", wakes("", WEAK, Phrase)),
-        ("Here it is, Iris.", wakes("Iris.", NAME, Phrase)),
+        (
+            "Here it is, Iris.",
+            by_name("Here it is", NameAnywhere, Last),
+        ),
         (
             "Here it is, the report you wanted",
             wakes("the report you wanted", WEAK, Phrase),
@@ -1055,17 +1339,19 @@ mod table_tests {
             wakes("what time is it?", WEAK, Phrase),
         ),
         ("Aires, play music", wakes("play music", WEAK, Phrase)),
-        ("Aires", wakes("", WEAK, LooseBare)),
+        ("Aires", wakes("", WEAK, Phrase)),
         ("Ayres, lamp on", wakes("lamp on", WEAK, Phrase)),
         ("Ires.", wakes("", WEAK, LooseBare)),
         ("Eris, next song", wakes("next song", WEAK, Phrase)),
         ("Iras", wakes("", WEAK, LooseBare)),
-        ("Ayris", wakes("", WEAK, LooseBare)),
-        ("Eyeris", wakes("", WEAK, LooseBare)),
+        ("Ayris", wakes("", WEAK, Phrase)),
+        ("Eyeris", wakes("", WEAK, Phrase)),
         (
             "A iris, what time is it",
-            wakes("what time is it", NAME, Phrase),
+            by_name("what time is it", Phrase, First),
         ),
+        ("A iris.", by_name("", LooseBare, Alone)),
+        ("I iris.", by_name("", LooseBare, Alone)),
         ("I ris.", wakes("", WEAK, LooseBare)),
         ("Irus.", wakes("", WEAK, LooseBare)),
         ("Airis?", wakes("", WEAK, LooseBare)),
@@ -1117,44 +1403,104 @@ mod table_tests {
             "Yeah it is, \u{130}stanbul rocks",
             wakes("\u{130}stanbul rocks", WEAK, SlowItIs),
         ),
-        // name anywhere
-        (
-            "Okay, but Iris, what time is it?",
-            wakes("Okay, but Iris, what time is it?", NAME, NameAnywhere),
-        ),
+        // name first after a lead word that is not a phrase filler: the command follows it
         (
             "Well, Iris is kind of difficult for you to catch on.",
-            wakes(
-                "Well, Iris is kind of difficult for you to catch on.",
-                NAME,
+            by_name(
+                "is kind of difficult for you to catch on.",
                 NameAnywhere,
+                First,
             ),
         ),
         (
+            "Uh, Iris, play some music.",
+            by_name("play some music.", NameAnywhere, First),
+        ),
+        (
+            "Well, Iris, what time is it?",
+            by_name("what time is it?", NameAnywhere, First),
+        ),
+        ("Yeah Iris play", by_name("play", NameAnywhere, First)),
+        (
+            "Oh, please, Iris, lamp on",
+            by_name("lamp on", NameAnywhere, First),
+        ),
+        (
+            "Iris's skip the song",
+            by_name("skip the song", NameAnywhere, First),
+        ),
+        (
+            "Iris, tell Iris to stop",
+            by_name("tell Iris to stop", Phrase, First),
+        ),
+        ("Iris, play Iris", by_name("play Iris", Phrase, First)),
+        ("Iris, Iris", by_name("Iris", Phrase, First)),
+        // name alone: nothing but the name is left once the lead words are dropped
+        ("Oh, well Iris.", by_name("", NameAnywhere, Alone)),
+        ("Please, Iris?", by_name("", NameAnywhere, Alone)),
+        ("Yeah, okay, Iris!", by_name("", NameAnywhere, Alone)),
+        ("Uh, Iris,", by_name("", NameAnywhere, Alone)),
+        ("Hey, hey Iris's...", by_name("", NameAnywhere, Alone)),
+        // name last: the command is the text before it
+        (
             "Can you hear me, Iris?",
-            wakes("Can you hear me, Iris?", NAME, NameAnywhere),
+            by_name("Can you hear me", NameAnywhere, Last),
+        ),
+        (
+            "Play some music, Iris.",
+            by_name("Play some music", NameAnywhere, Last),
+        ),
+        (
+            "play the next song iris",
+            by_name("play the next song", NameAnywhere, Last),
         ),
         (
             "See you Friday, Iris.",
-            wakes("See you Friday, Iris.", NAME, NameAnywhere),
+            by_name("See you Friday", NameAnywhere, Last),
+        ),
+        ("Thanks IRIS", by_name("Thanks", NameAnywhere, Last)),
+        (
+            "Skip the song, um, Iris",
+            by_name("Skip the song, um", NameAnywhere, Last),
         ),
         (
-            "Tell Iris to play something",
-            wakes("Tell Iris to play something", NAME, NameAnywhere),
-        ),
-        ("Thanks IRIS", wakes("Thanks IRIS", NAME, NameAnywhere)),
-        (
-            "I asked Iris's opinion",
-            wakes("I asked Iris's opinion", NAME, NameAnywhere),
+            "What time is it - Iris?",
+            by_name("What time is it", NameAnywhere, Last),
         ),
         (
-            "Uh, Iris, play some music.",
-            wakes("Uh, Iris, play some music.", NAME, NameAnywhere),
+            "Tell me a joke, Iris's",
+            by_name("Tell me a joke", NameAnywhere, Last),
         ),
         (
-            "Alice, ask Iris to play some music.",
-            wakes("ask Iris to play some music.", NAME, Phrase),
+            "  Can   you  hear\tme ,  Iris  ",
+            by_name("Can you hear me", NameAnywhere, Last),
         ),
+        (
+            "Okay, can you hear me, Iris?",
+            by_name("Okay, can you hear me", NameAnywhere, Last),
+        ),
+        (
+            "Play Iris by the Goo Goo Dolls, Iris",
+            by_name("Play Iris by the Goo Goo Dolls", NameAnywhere, Last),
+        ),
+        (
+            "Tell me a joke Iris, Iris",
+            by_name("Tell me a joke Iris", NameAnywhere, Last),
+        ),
+        // name mid-sentence: only a mention, no wake
+        ("Okay, but Iris, what time is it?", None),
+        ("Did you ask Iris about it?", None),
+        ("Tell Iris to play something", None),
+        ("I asked Iris's opinion", None),
+        ("Alice, ask Iris to play some music.", None),
+        ("Hey, did Iris say anything?", None),
+        ("What do you think of Iris, really?", None),
+        ("Can you hear me, Iris, please?", None),
+        ("Play Iris by the Goo Goo Dolls", None),
+        ("Tell Iris and Iris to stop", None),
+        ("Um, tell Iris, um, to stop", None),
+        ("Hmm, I think Iris, I mean, Iris would know", None),
+        ("friday, tell Iris to stop", None),
         // friday
         (
             "Friday, pause the music.",
@@ -1251,35 +1597,55 @@ mod table_tests {
         ("\u{130}ris, play", None),
         ("\u{ed}ris, play", None),
         ("\u{ff29}\u{ff52}\u{ff49}\u{ff53}", None),
-        // known false wakes, pinned as-is; the wake rule change removes them
-        ("This.", wakes("", WEAK, LooseBare)),
-        ("His.", wakes("", WEAK, LooseBare)),
-        ("Paris.", wakes("", WEAK, LooseBare)),
-        ("Chris.", wakes("", WEAK, LooseBare)),
-        ("Virus.", wakes("", WEAK, LooseBare)),
-        ("Fries.", wakes("", WEAK, LooseBare)),
-        ("Is it?", wakes("", WEAK, LooseBare)),
-        ("So it is.", wakes("", WEAK, LooseBare)),
-        ("Hey, sis.", wakes("", WEAK, LooseBare)),
-        ("Iron.", wakes("", WEAK, LooseBare)),
-        ("Tries.", wakes("", WEAK, LooseBare)),
+        // sound-alikes two edits from "iris" are not a wake
+        ("This.", None),
+        ("His.", None),
+        ("Paris.", None),
+        ("Chris.", None),
+        ("Virus.", None),
+        ("Fries.", None),
+        ("Is it?", None),
+        ("Hey, sis.", None),
+        ("Iron.", None),
+        ("Tries.", None),
         ("Hiss.", None),
-        ("Kris.", wakes("", WEAK, LooseBare)),
         ("Us.", None),
         ("Ice.", None),
         ("Rice?", None),
-        ("Risk.", wakes("", WEAK, LooseBare)),
-        ("Hey, is it?", wakes("", WEAK, LooseBare)),
+        ("Risk.", None),
+        ("Hey, is it?", None),
+        ("I was.", None),
+        ("Um this", None),
+        ("Irk.", None),
+        ("Irises.", None),
+        ("Arisa.", None),
+        ("Hey Arisa", None),
+        ("Ir.", None),
+        // near-spellings one edit from "iris" still wake, weakly and silently
+        ("Iri.", wakes("", WEAK, LooseBare)),
+        ("Eris.", wakes("", WEAK, LooseBare)),
+        ("Irs.", wakes("", WEAK, LooseBare)),
+        ("Hey Iri", wakes("", WEAK, LooseBare)),
+        ("Hey Irs", wakes("", WEAK, LooseBare)),
+        ("Aris.", wakes("", WEAK, LooseBare)),
+        ("Hey Aris", wakes("", WEAK, LooseBare)),
+        ("Hi Iri.", wakes("", WEAK, LooseBare)),
+        // known false wakes that remain: one edit from "iris" ("itis", "kris")
+        ("So it is.", wakes("", WEAK, LooseBare)),
+        ("Kris.", wakes("", WEAK, LooseBare)),
     ];
 
+    /// A table row's wake as `match_wake` gives it: command, strength, rule and name position.
+    type Got = Option<(String, WakeStrength, WakeRule, Option<NamePos>)>;
+
     /// What `match_wake` gives for `text`, in the shape of a table row.
-    fn got(text: &str) -> Option<(String, WakeStrength, WakeRule)> {
-        match_wake(text).map(|m| (m.command, m.strength, m.rule))
+    fn got(text: &str) -> Got {
+        match_wake(text).map(|m| (m.command, m.strength, m.rule, m.name_at))
     }
 
     /// A table row's expectation, with the command owned.
-    fn owned(want: Want) -> Option<(String, WakeStrength, WakeRule)> {
-        want.map(|(command, strength, rule)| (command.to_string(), strength, rule))
+    fn owned(want: Want) -> Got {
+        want.map(|(command, strength, rule, at)| (command.to_string(), strength, rule, at))
     }
 
     #[test]
@@ -1297,16 +1663,41 @@ mod table_tests {
         for rule in [SlowItIs, LooseBare, Phrase, NameAnywhere, Friday] {
             let seen = TABLE
                 .iter()
-                .any(|(_, w)| w.is_some_and(|(_, _, r)| r == rule));
+                .any(|(_, w)| w.is_some_and(|(_, _, r, _)| r == rule));
             assert!(seen, "no row for {rule:?}");
         }
         for strength in [NAME, WEAK] {
             let seen = TABLE
                 .iter()
-                .any(|(_, w)| w.is_some_and(|(_, s, _)| s == strength));
+                .any(|(_, w)| w.is_some_and(|(_, s, _, _)| s == strength));
             assert!(seen, "no row for {strength:?}");
         }
         assert!(TABLE.iter().any(|(_, w)| w.is_none()));
+    }
+
+    #[test]
+    fn the_table_has_a_row_for_every_name_position_and_a_name_mid_sentence() {
+        for at in [Alone, First, Last] {
+            let seen = TABLE
+                .iter()
+                .any(|(_, w)| w.is_some_and(|(_, _, _, a)| a == Some(at)));
+            assert!(seen, "no row for a name {at:?}");
+        }
+        let mid = TABLE
+            .iter()
+            .any(|(t, w)| w.is_none() && name_position(t) == Some(NamePos::Mid));
+        assert!(mid, "no row for a name mid-sentence");
+    }
+
+    #[test]
+    fn only_a_wake_by_name_has_a_name_position() {
+        for (text, want) in TABLE {
+            let Some((_, strength, rule, at)) = want else {
+                continue;
+            };
+            let by_name = *strength == NAME && *rule != Friday;
+            assert_eq!(at.is_some(), by_name, "{text:?}");
+        }
     }
 
     #[test]
