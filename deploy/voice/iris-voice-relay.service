@@ -5,31 +5,8 @@ Wants=hermes-gateway.service
 
 [Service]
 # Installed by deploy/voice/install.sh from services/iris-voice-relay; see docs/voice/config/iris-voice-relay.md.
-# Paths, the Hermes API URL, the speech binary and the audio sink can be overridden with
-# Environment= lines (systemctl --user edit iris-voice-relay): IRIS_DATA_DIR, HERMES_API,
-# HERMES_ENV_FILE, IRIS_MATRIX_SEND, IRIS_TTS_BIN, IRIS_TTS_MODEL, IRIS_TTS_SOCKET, IRIS_SINK,
-# SOLOIST_BIN, IRIS_LAMP_BIN, SOLOIST_DEVICE_ID_FILE, IRIS_DAYLIST_URI, HERMES_HOME, HERMES_PYTHON, IRIS_SPOTIFY_SEARCH,
-# IRIS_FAST, IRIS_FAST_URL, IRIS_FAST_MODEL, FAST_KEEPALIVE_S (0 turns the fast tier's
-# keepalive off), IRIS_WEATHER_LATLON (set it for weather answers from the fast tier),
-# IRIS_PLACE, IRIS_ROUTE (0 gives the fast tier its old answer-or-escalate prompt), IRIS_LOOKUP_MODEL and
-# IRIS_LOOKUP_PROVIDER (the model a web lookup runs on), IRIS_BG_DIR (where the
-# iris-background skill keeps its job records), IRIS_WAIT_CLIPS (1 brings back the "on it"
-# and per-tool clips said while a run works; off by default), IRIS_WARM_SESSION (1 turns on the warm desk
-# session; off by default until it is measured at real desk gaps), IRIS_WARM_MAX_TURNS and
-# IRIS_WARM_MAX_CHARS (when the desk session is rolled over, default 12 turns and 40000
-# characters), IRIS_VOICE_REASONING (the reasoning effort of a voice run, default
-# low; empty sends none), IRIS_MEMORY_URL (the open-memory service; empty, the default, turns the
-# memory pre-fetch off), IRIS_MEMORY_MIN_SCORE (the score a hit needs, default 0.75; measure it on
-# real hits before turning the pre-fetch on) and IRIS_MEMORY_AGENTS (the agent ids searched,
-# default hermes), IRIS_PARALLEL_HERMES (0 turns off the Hermes run the fast tier holds
-# beside it; on by default), IRIS_BUSY_WAKE_MIN (utterances before a weak wake that make
-# the room busy, default 2) and IRIS_CONTEXT_S (seconds a follow-up such as "chill" or "louder"
-# still means the last lamp, music or timer action, default 120; IRIS_LAMP_STATE must match
-# the lamp's own setting).
-# Changing IRIS_DATA_DIR also needs SPOOL_DIR, SAVE_DIR, ACK_WAV and the keywords path in
-# iris-listen.service changed to match, or the two programs stop sharing a spool.
-# The place for the weather (IRIS_WEATHER_LATLON, IRIS_PLACE) comes from ~/.config/iris/env,
-# which iris-morning.service reads too; the template is deploy/voice/iris.env.example.
+# Every setting and its default: docs/voice/config/iris-voice-relay.md (override with systemctl --user edit).
+# The place for the weather comes from ~/.config/iris/env (deploy/voice/iris.env.example), shared with iris-morning.service.
 EnvironmentFile=-%h/.config/iris/env
 ExecStart=/usr/bin/python3 -u %h/.local/bin/iris-voice-relay
 Restart=on-failure
