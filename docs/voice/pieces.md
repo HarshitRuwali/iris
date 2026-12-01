@@ -29,4 +29,4 @@
 | room | `deploy/voice/create-voice-notes-room.py` | Creates the encrypted Matrix room once. |
 | work room | `deploy/hermes/make-work-room.py` | Creates (or adopts) the encrypted Matrix room "Iris · Work" for sessions that hold work content, see [Work room](work-room.md#work-room). |
 | work mark plugin | `hermes/plugins/work-mark/` | Hermes plugin that marks a session as work when a run uses a work tool, see [Work room](work-room.md#work-room). `install.sh` copies it to `~/.hermes/plugins/work-mark/`; enable it with `hermes plugins enable work-mark`. |
-| runbook | `docs/voice-loop.md` | This document. `install.sh` copies it to `~/.hermes/docs/voice-loop.md`, Iris's runbook on the box, so edit it here and re-run the installer, never the copy. |
+| runbook | `docs/voice/` | These pages. `install.sh` joins them, in the order of `docs/voice/index.md`, into `~/.hermes/docs/voice-loop.md`, Iris's runbook on the box, so edit them here and re-run the installer, never the copy. |

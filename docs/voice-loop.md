@@ -1,5 +1,8 @@
 # The voice loop
 
+This page moved: the voice loop is documented under [voice/](voice/index.md), one page per
+topic. The old section names map to the new pages as follows.
+
 - The voice loop (intro): [voice/index.md](voice/index.md)
 - Hybrid mode: [voice/behaviour.md](voice/behaviour.md)
 - Wake detection: [voice/wake.md](voice/wake.md)
