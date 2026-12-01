@@ -24,65 +24,15 @@ import re
 import shutil
 import sys
 
-ONES = [
-    "zero",
-    "one",
-    "two",
-    "three",
-    "four",
-    "five",
-    "six",
-    "seven",
-    "eight",
-    "nine",
-    "ten",
-    "eleven",
-    "twelve",
-    "thirteen",
-    "fourteen",
-    "fifteen",
-    "sixteen",
-    "seventeen",
-    "eighteen",
-    "nineteen",
-]
-TENS = [
-    "_",
-    "_",
-    "twenty",
-    "thirty",
-    "forty",
-    "fifty",
-    "sixty",
-    "seventy",
-    "eighty",
-    "ninety",
-]
+_HERE = pathlib.Path(__file__).resolve().parent
+sys.path.extend(
+    str(d) for d in (_HERE.parent, _HERE)
+)  # tools/ here; this folder once copied
+from textmetrics import (
+    spell as words_for,
+)  # shared with score.py: the number-word tables
+
 SPOKEN = {"T3": "T three", "A5000": "A five thousand"}
-
-
-def under_thousand(n):
-    """English words for 0 < n < 1000."""
-    parts = []
-    if n >= 100:
-        parts.append(ONES[n // 100] + " hundred")
-        n %= 100
-    if n >= 20:
-        parts.append(TENS[n // 10] + ("" if n % 10 == 0 else " " + ONES[n % 10]))
-    elif n:
-        parts.append(ONES[n])
-    return " ".join(parts)
-
-
-def words_for(n):
-    """English words for 0 <= n < 1,000,000."""
-    if n == 0:
-        return ONES[0]
-    high, low = divmod(n, 1000)
-    parts = [under_thousand(high) + " thousand"] if high else []
-    if low:
-        parts.append(under_thousand(low))
-    return " ".join(parts)
 
 
 def spoken(text):
