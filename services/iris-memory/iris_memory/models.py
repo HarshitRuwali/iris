@@ -26,6 +26,9 @@ QUEUE_MODEL = "qwen3.8-27b"
 ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
 ANTHROPIC_MODEL = "claude-haiku-5-5"
 KEY_FILE = "~/.config/iris/anthropic.key"
+THINKING_HEADROOM = (
+    2048  # tokens added to the caller's cap for the model's own thinking
+)
 log = logging.getLogger("iris-memory")
 
 
@@ -97,10 +100,13 @@ class AnthropicClient:
         return key
 
     def complete(self, system: str, user: str, max_tokens: int = 800) -> str:
+        # No sampling parameters: Claude Haiku 5.5 answers HTTP 400 to a non-default
+        # temperature, top_p or top_k. It thinks by default and the thinking counts toward
+        # max_tokens, so the cap leaves room for it and effort stays low.
         payload = {
             "model": self.model,
-            "max_tokens": max_tokens,
-            "temperature": 0,
+            "max_tokens": max_tokens + THINKING_HEADROOM,
+            "output_config": {"effort": "low"},
             "system": system,
             "messages": [{"role": "user", "content": user}],
         }
@@ -108,12 +114,26 @@ class AnthropicClient:
         try:
             reply = request_json("POST", self.url, payload, headers, self.timeout)
             blocks = reply["content"]
+            stop = reply.get("stop_reason")
         except HttpError as err:
             raise ModelError(f"Anthropic API unavailable: {err}") from None
-        except (KeyError, TypeError):
+        except (KeyError, TypeError, AttributeError):
             raise ModelError("Anthropic reply has no content") from None
-        text = "".join(b.get("text", "") for b in blocks if isinstance(b, dict))
+        if stop == "refusal":
+            details = reply.get("stop_details")
+            category = details.get("category") if isinstance(details, dict) else None
+            raise ModelError(
+                f"Anthropic declined the request ({category or 'no category'})"
+            )
+        # A reply can start with thinking blocks: only the text blocks are the answer.
+        text = "".join(
+            b.get("text", "")
+            for b in blocks
+            if isinstance(b, dict) and b.get("type") == "text"
+        )
         if not text.strip():
+            if stop == "max_tokens":
+                raise ModelError("Anthropic ran out of max_tokens before any text")
             raise ModelError("Anthropic returned an empty message")
         return text.strip()
 

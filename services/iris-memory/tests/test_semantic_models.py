@@ -12,6 +12,7 @@ sys.path[:0] = [
 ]
 from iris_memory import Store
 from iris_memory.models import (
+    THINKING_HEADROOM,
     AnthropicClient,
     ModelError,
     QueueClient,
@@ -180,10 +181,67 @@ class AnthropicClientTest(unittest.TestCase):
         _, path, headers, body = stub.requests[0]
         self.assertEqual(headers["x-api-key"], self.KEY)
         self.assertEqual(headers["anthropic-version"], "2023-06-01")
+        self.assertEqual(path, "/v1/messages")
+        # The whole body, so a stray parameter fails here. Claude Haiku 5.5 answers HTTP 400 to
+        # a non-default temperature, top_p or top_k; it thinks by default and thinking counts
+        # toward max_tokens, so the cap leaves room for it and effort is kept low.
         self.assertEqual(
-            (path, body["system"], body["messages"][0]["content"]),
-            ("/v1/messages", "sys", "usr"),
+            body,
+            {
+                "model": "claude-haiku-5-5",
+                "max_tokens": 40 + THINKING_HEADROOM,
+                "output_config": {"effort": "low"},
+                "system": "sys",
+                "messages": [{"role": "user", "content": "usr"}],
+            },
         )
+
+    def reply_with(self, reply):
+        stub = StubServer(lambda *a: (200, reply))
+        self.addCleanup(stub.close)
+        return AnthropicClient(str(self.key_file), url=stub.url + "/v1/messages")
+
+    def test_the_answer_is_the_text_blocks_after_thinking_blocks(self):
+        client = self.reply_with(
+            {
+                "stop_reason": "end_turn",
+                "content": [
+                    {"type": "thinking", "thinking": "", "signature": "sig"},
+                    {"type": "text", "text": " first "},
+                    {"type": "text", "text": "second "},
+                ],
+            }
+        )
+        self.assertEqual(client.complete("s", "u"), "first second")
+
+    def test_thinking_text_is_never_the_answer(self):
+        client = self.reply_with(
+            {
+                "stop_reason": "end_turn",
+                "content": [{"type": "thinking", "text": "private", "signature": "x"}],
+            }
+        )
+        with self.assertRaisesRegex(ModelError, "empty"):
+            client.complete("s", "u")
+
+    def test_a_reply_cut_off_or_declined_says_so(self):
+        cut = self.reply_with(
+            {
+                "stop_reason": "max_tokens",
+                "content": [{"type": "thinking", "thinking": "", "signature": "x"}],
+            }
+        )
+        with self.assertRaisesRegex(ModelError, "max_tokens"):
+            cut.complete("s", "u")
+        declined = self.reply_with(
+            {
+                "stop_reason": "refusal",
+                "stop_details": {"type": "refusal", "category": "general_harms"},
+                "content": [],
+            }
+        )
+        with self.assertRaisesRegex(ModelError, "declined.*general_harms"):
+            declined.complete("s", "u")
 
     def test_the_key_is_never_in_an_error_or_a_log(self):
         stub = StubServer(lambda *a: (401, {"error": "invalid x-api-key"}))
