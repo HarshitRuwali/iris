@@ -15,7 +15,7 @@ These files in this repo carry it:
 - `deploy/hermes/t3-links-renew.py`, with `t3-links-renew.service` and `.timer`, keeps the
   links to other machines and the Hermes sign-in from lapsing (see Linked machines and Renew).
 - `hermes/skills/t3-code/SKILL.md` tells Hermes when a request is coding work and how to
-  run it through T3 (see The skill). `deploy/voice/install.sh` installs it to
+  run it through T3 (see The skill). `deploy/voice/install.sh hermes-skills` installs it to
   `~/.hermes/skills/t3-code/`.
 
 ## The pieces

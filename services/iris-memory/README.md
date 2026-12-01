@@ -247,7 +247,7 @@ header and never printed, logged or put in an error message.
 **Timers.** `deploy/voice/iris-memory.timer` runs `iris-memory distill` (personal scope) every 30 minutes and
 `deploy/voice/iris-memory-summarise.timer` runs `iris-memory summarise` (yesterday) at 03:30.
 Both are not persistent, run at `Nice=15` with `CPUWeight=20` and idle I/O, are installed by
-`deploy/voice/install.sh` and are never enabled by it.
+`deploy/voice/install.sh memory` and are never enabled by it.
 
 ## MCP server
 

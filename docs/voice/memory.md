@@ -45,7 +45,7 @@ what runs on the box.
   and its projects, the Google `work` account) may be spoken and posted only to the work room,
   so every reader and the writer timer use the personal scope unless asked for `work`; the
   rules are in the [Scopes](../../services/iris-memory/README.md#scopes) section of the README.
-- **Install.** `deploy/voice/install.sh` installs the command, the package and four units:
+- **Install.** `deploy/voice/install.sh memory` installs the command, the package and four units:
   `iris-memory.service` with `iris-memory.timer` (the writer, `iris-memory distill`, every 30
   minutes) and `iris-memory-summarise.service` with `iris-memory-summarise.timer` (yesterday's
   summary at 03:30, a personal and a work summary kept apart; the writer timer reads personal

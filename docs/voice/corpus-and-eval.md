@@ -71,7 +71,7 @@ What was learnt on the way, so it is not repeated:
 Some of his speech is lost below the threshold; that is the intended trade, because only the
 owner's voice may be kept. The `HOUR` histograms are the live check.
 
-Install: `deploy/voice/install.sh` copies the binary and the unit, never enables it. The
+Install: `deploy/voice/install.sh corpus` copies the binary and the two units (the collector and the voiceprint scorer), never enables them. The
 model is `nemo_en_speakerverification_speakernet.onnx` from the sherpa-onnx
 `speaker-recongition-models` release (sha256 `d204dc8aac0014b8543f05fc8e310510c7022bc65b6452c203ec205ef7a66b23`)
 in the models directory `M`. Then:

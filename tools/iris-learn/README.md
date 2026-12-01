@@ -5,7 +5,7 @@ meant which local command ("Scoop the soul." for "skip the song"), applies the s
 and posts a plain-text report. Standard library only. Nothing leaves the box except the
 report, which goes to Matrix through `iris-matrix-send`.
 
-Installed by `deploy/voice/install.sh` as `~/.local/bin/iris-learn`, run by
+Installed by `deploy/voice/install.sh learn` as `~/.local/bin/iris-learn`, run by
 `iris-learn.timer` (Fridays at 22:00 Asia/Kolkata, not persistent). The learned entries live
 in `aliases.learned.json` in the data directory (`IRIS_DATA_DIR`, default
 `~/.local/share/iris`), which `iris_intents.py` reloads when it changes (see "Learned

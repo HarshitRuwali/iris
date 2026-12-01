@@ -21,7 +21,7 @@ need, so playback fails with "Audio key response timeout" (librespot issue #1649
 
 Once per machine:
 
-1. Install the binary. `soloist-update` (installed by `deploy/voice/install.sh`) does
+1. Install the binary. `soloist-update` (installed by `deploy/voice/install.sh soloist`) does
    this, or by hand:
    `curl --fail --location -o soloist.tar.gz https://soloist-builds.spotifycdn.com/soloist_release_x86_64.tar.gz`,
    `tar -xzf soloist.tar.gz`, `install -m 755 soloist ~/.local/bin/soloist`. A Soloist
@@ -31,7 +31,7 @@ Once per machine:
    the running service only when nothing is playing (it reads `soloist ctl now`); while
    a track plays the restart waits for the next daily run, so an update never cuts a
    song. `tests/soloist-update-test.sh` checks that against stub commands.
-2. `deploy/voice/install.sh` installs the units and helpers; it never enables them.
+2. `deploy/voice/install.sh soloist` installs the units and helpers; it never enables them.
 3. Store the API key from the "Soloist API Key" page of the Spotify for Developers
    dashboard in `~/.config/soloist/soloist.env` as `SOLOIST_API_KEY=...`, mode 0600.
    The `soloist-set-key` helper writes it without showing the key, or create the file

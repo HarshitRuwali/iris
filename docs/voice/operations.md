@@ -102,7 +102,7 @@ pause with the `EARLY_CONFIRM_S` silence), and the `SESSION` line splits it as
 - A session that is not spoken or answered: look in `voice-notes/` for `<ms>.json.bad`, a
   spool file the relay could not read; the journal has the reason.
 - `HOTWORDS off (...)` at start: hotword boosting is not on and Parakeet decodes greedy. The
-  reason names the unset variable or the missing file; `install.sh` copies both files to
+  reason names the unset variable or the missing file; `install.sh listen` copies both files to
   `~/.local/share/iris/` and the unit points at them.
 - The listener dies at start with a sherpa-onnx error about tokens or model files: a line in
   the keywords file holds a token that is not in the spotter's `tokens.txt` (the old BPE

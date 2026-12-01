@@ -25,40 +25,48 @@ The relay talks to Hermes, so Hermes needs:
 
 On the box, from a checkout of this repo (needs a Rust toolchain on the box):
 
-1. `deploy/voice/install.sh` (`--dry-run` first to see the commands). It builds
-   `iris-listen` and `iris-tts`, installs them, the relay, `iris_weather.py`, `iris-morning`, `iris-latency` and `iris-learn`
-   to `~/.local/bin/` (with `iris_work.py`), the keywords, hotwords and BPE vocabulary files to `~/.local/share/iris/`,
-   the units (including `iris-tts.service`, `iris-morning.service` and its timer, and `iris-learn.service` and
-   its timer) to
-   `~/.config/systemd/user/`, `iris-lamp` (the desk lamp, see [Lamp](lamp.md#lamp)) and its unit, the
-   Hermes skills `iris-background` (`bg_task.py`, `SKILL.md`,
-   `NOTICE` and a copy of `iris_work.py`), `t3-code` (`SKILL.md`, see `docs/hermes-t3code.md`)
-   and `iris-lamp` (`SKILL.md`) to
-   `~/.hermes/skills/<name>/` and this document to
-   `~/.hermes/docs/voice-loop.md` (Iris's runbook, written to a temporary file and moved
-   into place, so a reader never sees half of it), runs `sync` (a power cut once
-   truncated a freshly copied file) and `systemctl --user daemon-reload`. The
-   data directory, `voice-samples/` and `wake-misses/` are created private (mode 0700), because they hold
-   recordings. It never enables a unit, and starts or restarts nothing unless you pass
-   `--restart` (which restarts `iris-lamp` only when it is already running).
+1. `deploy/voice/install.sh --list` names the components (the listener, the speech server,
+   the relay, the lamp, memory, weekly learning, Soloist, the Hermes skills and plugins, the T3 helpers and
+   Iris's runbook), and `deploy/voice/install.sh --dry-run all` prints every command a full
+   install would run, with the destination of each file. Then `deploy/voice/install.sh all`
+   installs everything, or, for one part, `deploy/voice/install.sh lamp` (several can be named together).
+   Each
+   component is one drop-in in `deploy/voice/components/`, the one place that says what it
+   installs. A run builds only the Rust packages the chosen components need (a Rust
+   toolchain on the box), copies a file only when it differs from the installed one (one
+   `installed` or `unchanged` line per file; the runbook is written to a temporary file and
+   moved into place, so a reader never sees half of it), and runs `sync` (a power cut once
+   truncated a freshly copied file) and `systemctl --user daemon-reload` when anything
+   changed. The data directory, `voice-samples/` and `wake-misses/` are created private (mode
+   0700), because they hold recordings. Hermes files go under `$HERMES_HOME` (default
+   `~/.hermes`), among them this document, joined with the pages it links, as
+   `~/.hermes/docs/voice-loop.md` (Iris's runbook). It never enables a unit, and starts or restarts nothing unless you pass
+   `--restart`, which restarts only the services of the chosen components whose files changed
+   in that run (`iris-lamp`, `iris-corpus` and `iris-voiceprint` only when they are already
+   running). A real run stops unless the checkout is on `master` with a clean tree
+   (`--force-branch` overrides that) and records the commit it installed, per component, in
+   `~/.local/share/iris/deployed.json`; `deploy/voice/install.sh --check` compares what is
+   installed with this checkout and prints `same`, `differs` or `missing` per file, without
+   writing anything. Hermes plugins are only copied: enabling one is a manual step (see
+   [Matrix sends](matrix-sends.md#matrix-sends) and [Work room](work-room.md#work-room)).
 2. The speech models: `~/Developer/feasibility/models` holds Parakeet Unified
    (`sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming`, a separate download with
-   its sha256 under [Parakeet Unified](wake.md#parakeet-unified); `install.sh` warns when it is
+   its sha256 under [Parakeet Unified](wake.md#parakeet-unified); `install.sh listen` warns when it is
    missing, prints the commands, and stops if the unit's `BPE_VOCAB` file is not committed),
    Parakeet TDT v3 (`sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8`, kept for the rollback) and
    Kokoro (`kokoro-multi-lang-v1_0`), which came from the A4-S2 feasibility download, and
    the keyword spotter
    `sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20`, which is a separate download from the
    official sherpa-onnx release (commands and sha256 under
-   [The keyword spotter](wake.md#the-keyword-spotter); `install.sh` warns when the directory is
+   [The keyword spotter](wake.md#the-keyword-spotter); `install.sh listen` warns when the directory is
    missing and prints the same commands, and `iris-listen` will not start without it). The
    old `sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01` is no longer used. The voice activity model is a separate
    file (`VAD_MODEL` in the unit): `curl -L -o ~/Developer/feasibility/models/silero_vad.onnx
    https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx`.
-   `install.sh` warns when it is missing, and `iris-listen` will not start without it.
+   `install.sh listen` warns when it is missing, and `iris-listen` will not start without it.
    The Kokoro binary is `~/.local/bin/iris-tts`, built from `services/iris-tts` by
-   `install.sh`. `iris-tts.service` keeps the Kokoro model loaded (`IRIS_TTS_MODEL` in the
-   unit); `install.sh` warns when that directory is missing, because `iris-tts` exits at
+   `install.sh tts`. `iris-tts.service` keeps the Kokoro model loaded (`IRIS_TTS_MODEL` in the
+   unit); `install.sh tts` warns when that directory is missing, because `iris-tts` exits at
    start without it and systemd keeps retrying. Point the units elsewhere with
    `systemctl --user edit` (`M` for the listener, `IRIS_TTS_MODEL` for `iris-tts`; the
    relay's `IRIS_TTS_MODEL` and `IRIS_TTS_BIN` matter only for its fallback).
@@ -74,9 +82,9 @@ On the box, from a checkout of this repo (needs a Rust toolchain on the box):
    `--invite`), and save the room id to `~/.local/share/iris/voice-notes-room`. Then add
    the id to Hermes as described above.
 5. `systemctl --user enable --now iris-tts iris-listen iris-voice-relay` starts the three
-   services (once). `install.sh` installs `iris-tts.service` but never enables it, so this
-   is the step that does. To upgrade later, run `deploy/voice/install.sh --restart`, which
-   restarts the three services once. The Soloist units are enabled separately, see
+   services (once). `install.sh tts` installs `iris-tts.service` but never enables it, so this
+   is the step that does. To upgrade later, run `deploy/voice/install.sh --restart all`, which
+   restarts the services whose files changed, once each. The Soloist units are enabled separately, see
    [Music](music.md#music). Never restart `iris-listen` twice in a row: the EMEET firmware hangs on
    rapid stream open/close.
 6. Check: `systemctl --user status iris-tts iris-listen iris-voice-relay`, and

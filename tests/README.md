@@ -39,14 +39,29 @@ file under `docs/`:
   directory must exist.
 - Every relative Markdown link must resolve to an existing file.
 - Every `.sh` named in a doc under `tests/` or `deploy/` must be executable.
+- A doc that shows the installer command line names components that exist, or `all`, `--list` or
+  `--check`; the old bare call (which installed everything) is flagged.
 
-It also compares the voice loop doc, the install plan, the units and the sources
+It also compares the voice loop doc, the plan of `deploy/voice/install.sh --dry-run all`, the units and the sources
 of `services/iris-listen` and `services/iris-voice-relay`, and the
 `hermes-autoupdate` README, units and script. Every folder under `services/`
 must be deployed as a systemd unit.
 
 Prints `MISSING ...`, `BROKEN link ...` or a sentence naming the drift, and exits
 non-zero if any is found.
+
+## install-test.sh
+
+Runs `deploy/voice/install.sh all` (and single components) against stub commands (a fake `systemctl` that records its calls and
+answers `is-active` from a list, a fake `cargo` that writes fake binaries) in a temporary home,
+from a throwaway git repository holding a copy of this tree. It checks that no argument lists the
+components and exits 2, `--list`, an unknown component, that one component installs only its own
+files and builds only its own packages, that a second run copies and restarts nothing, that a
+changed file restarts only its component's services (a new `iris-corpus` binary restarts
+`iris-corpus` and `iris-voiceprint`, only while they run), the record in `deployed.json`, the
+branch and dirty-tree guard, `--check`, `HERMES_HOME`, the plugin folders, a bad drop-in, a new
+drop-in found by `all`, and that `--dry-run` writes and runs nothing. Prints `FAIL <check>` per
+problem and `install ok` when there is none.
 
 ## layout-test.sh
 
