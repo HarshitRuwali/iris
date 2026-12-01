@@ -167,6 +167,35 @@ class EpisodesTest(MemoryCase):
         )
         self.assertEqual(len(self.store.episodes_since("2026-11-26T10:30:00Z")), 1)
 
+    def test_episodes_after_is_oldest_first_by_id_and_limited(self):
+        ids = []
+        for i in range(5):  # one clock tick: only the id tells them apart
+            ids.append(self.store.add_episode("voice", f"said {i}"))
+        work = self.store.add_episode("voice", "work said", scope="work")
+        got = self.store.episodes_after(ids[1], 2)
+        self.assertEqual([e.id for e in got], ids[2:4])
+        self.assertEqual([e.id for e in self.store.episodes_after(0, 50)], ids)
+        self.assertEqual(self.store.episodes_after(work, 50, ("work", "personal")), [])
+        self.assertEqual(
+            [e.id for e in self.store.episodes_after(0, 50, ("work",))], [work]
+        )
+
+    def test_episode_id_before_a_time_rereads_the_second_it_names(self):
+        self.store.now = lambda: "2026-11-26T09:00:00Z"
+        a = self.store.add_episode("voice", "a")
+        b = self.store.add_episode("voice", "b")
+        self.store.now = lambda: "2026-11-26T10:00:00Z"
+        c = self.store.add_episode("voice", "c")
+        self.assertEqual(self.store.episode_id_before("2026-11-26T09:00:00Z"), a - 1)
+        self.assertEqual(self.store.episode_id_before("2026-11-26T09:00:01Z"), c - 1)
+        self.assertEqual(self.store.episode_id_before("2026-11-26T10:00:00Z"), c - 1)
+        self.assertEqual(self.store.episode_id_before("2026-11-27T00:00:00Z"), c)
+        self.assertEqual(self.store.episode_id_before("2020-01-01T00:00:00Z"), a - 1)
+        self.assertEqual(
+            self.store.episode_id_before("2026-11-26T09:00:00Z", ("work",)), 0
+        )
+        self.assertLess(a, b)
+
     def test_summaries_and_meta(self):
         self.store.put_summary("2026-11-25", "a quiet day", 3, "fake")
         self.assertEqual(self.store.get_summary("2026-11-25"), "a quiet day")

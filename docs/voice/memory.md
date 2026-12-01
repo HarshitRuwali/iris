@@ -54,7 +54,8 @@ what runs on the box.
 - **First use.** `iris-memory seed` and `iris-memory import-hermes` print a plan and write
   nothing; add `--apply` after reading it. Then `systemctl --user enable --now
   iris-memory.timer iris-memory-summarise.timer` when the model queue (or an Anthropic key
-  file) is set up.
-- **Model.** The writer and the summary use the model-queue proxy by default and Anthropic when
-  `~/.config/iris/anthropic.key` exists with mode 0600. A proxy that is down fails the unit
+  file and `IRIS_MEMORY_REMOTE_MODEL=1`) is set up.
+- **Model.** The writer and the summary use the model-queue proxy by default, and Anthropic only
+  when `IRIS_MEMORY_REMOTE_MODEL=1` is set and `~/.config/iris/anthropic.key` exists with mode
+  0600: a key file alone never sends an exchange to a hosted model. A proxy that is down fails the unit
   with one clear line in the journal; the next run tries again from where the last one stopped.
