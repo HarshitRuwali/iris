@@ -63,7 +63,7 @@ the installer there, then remove the copy.
    ping is retried every 5 s for about 60 s. The report is **never** sent with
    `hermes send`: a one-shot Hermes process corrupts the gateway's Matrix encryption
    device, and the moment an update may have broken the plugin is the worst time for it.
-   See "Matrix sends" in `docs/voice-loop.md`.
+   See "Matrix sends" in `docs/voice/matrix-sends.md`.
    When the ping never succeeds, or the send itself fails, the report is printed to the
    journal and the run log, with the reason, and saved in
    `~/.local/state/hermes-autoupdate/unsent-report.txt` (mode 0600, overwritten by each
