@@ -79,7 +79,7 @@
 //! | `DUCK_MAX_S` | `90.0` | A duck older than this many seconds is given back whatever is going on. A number above 0; anything else stops the listener at start. |
 //! | `SOLOIST_BIN` | `~/.local/bin/soloist` | The Soloist binary, called as `soloist ctl ...`; the relay reads the same variable. To give the volume back the listener reads the original from `.duck`, reads the volume again and runs `soloist ctl volume <original>` only if the current volume is still `DUCK_LEVEL` (within one point, which covers the player's rounding) and `.duck` still exists; if someone changed the volume it is left alone and logged as `UNDUCK skipped (volume changed)`. If `.duck` has gone (the relay applied a volume command of its own and deleted it) the duck is just forgotten. `.duck` is removed once the duck is over, never before: if the player cannot be reached the restore is tried again after 1, 2, 4, 8 and 16 s (`UNDUCK failed (<reason>)`, logged once), and after 6 tries it is given up (`UNDUCK gave up (<reason>), .duck kept`) and the record stays; the next wake that finds the music still at `DUCK_LEVEL` takes it over. A `.duck` found at start is handled the same way before anything else, with `DUCK` on or off. When the input ends (`EOF`) the volume is given back before the process exits, waiting at most 2 s; a crash or a kill leaves the record for the next start. |
 //! | `MIC_SILENT_S` | `10.0` | Seconds of digital silence (every sample exactly zero, what a muted or dead microphone delivers) after which the listener logs `MIC SILENT`, runs `MIC_UNMUTE_CMD` and writes `.mic-silent` in `SPOOL_DIR`. `0` turns the watchdog off. |
-//! | `MIC_UNMUTE_CMD` | unset | Opt-in: a command run with `sh -c` (no stdin, output discarded, killed after 5 s) when the microphone goes silent, to unmute it, for example `wpctl set-mute @DEFAULT_AUDIO_SOURCE@ 0`. Unset or empty, the default and what the unit sets, the listener only detects and reports: a mute may be deliberate (he mutes the EMEET with its button during calls), so nothing unmutes it unasked. `.mic-silent` says `unmuted` if the command exited 0, else `silent`. The relay only posts a notice about it to the room and never speaks it. |
+//! | `MIC_UNMUTE_CMD` | unset | Opt-in: a command run with `sh -c` (no stdin, output discarded, killed after 5 s) on a thread of its own, so the audio loop keeps reading, when the microphone goes silent, to unmute it, for example `wpctl set-mute @DEFAULT_AUDIO_SOURCE@ 0`. Unset or empty, the default and what the unit sets, the listener only detects and reports: a mute may be deliberate (he mutes the EMEET with its button during calls), so nothing unmutes it unasked. `.mic-silent` says `unmuted` if the command exited 0, else `silent`, and is written when the command ends. The relay only posts a notice about it to the room and never speaks it. |
 //! | `KWS_THRESHOLD` | `0.25` (sherpa-onnx) | Keyword spotter trigger threshold for a keywords line without its own `#threshold`. |
 //! | `KWS_SCORE` | `1.0` (sherpa-onnx) | Keyword spotter boosting score for a keywords line without its own `:score`. |
 //! | `KWS_STEM` | `epoch-13-avg-2-chunk-8-left-64` | The spotter model files are `encoder-<stem>.onnx`, `decoder-<stem>.onnx` and `joiner-<stem>.onnx` in `<kws-dir>`. The old gigaspeech model is `epoch-12-avg-2-chunk-16-left-64`. |
@@ -115,7 +115,7 @@
 //! transcribed), `sound` (`LEVELS`), `dbg` (`LISTEN_DEBUG`), `VAD` (once at start when
 //! `VAD_MODEL` loaded), `MIC SILENT` (digital silence for `MIC_SILENT_S`, once per episode),
 //! `SPOOL failed (<what>: <error>)` (`<what>` is `wav` or `json`: a spool file could not be written, see `SPOOL_DIR`),
-//! `MIC UNMUTE ran` or `MIC UNMUTE failed (<reason>)` (`MIC_UNMUTE_CMD`, right after it),
+//! `MIC UNMUTE ran` or `MIC UNMUTE failed (<reason>)` (`MIC_UNMUTE_CMD`, when its command has ended, with the `t=` of `MIC SILENT`),
 //! `MIC OK after <secs>s` (sound again), `DUCK from=<n> to=<level>` (the music was turned down),
 //! `UNDUCK to=<n>` or `UNDUCK skipped (volume changed)` (it was given back, or left alone because
 //! someone had changed it), `DUCK failed (<reason>)` or `UNDUCK failed (<reason>)` (a `soloist` call
@@ -871,8 +871,9 @@ fn spool_session(
     })
 }
 
-/// Longest a `MIC_UNMUTE_CMD` may run before it is killed, so a stuck `wpctl` cannot stop the
-/// listener from reading the microphone.
+/// Longest a `MIC_UNMUTE_CMD` may run before it is killed, so a stuck `wpctl` cannot keep a
+/// thread busy for good. It runs on a thread of its own ([`unmute_in_background`]), never in the
+/// audio loop.
 const UNMUTE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Run `cmd` with `sh -c`, with no stdin and its output thrown away. `Ok` when it exits 0,
@@ -921,29 +922,75 @@ fn write_mic_silent(path: &str, unmuted: bool) {
     }
 }
 
-/// Act on a [`SilenceEvent`] and return the event lines to log. On `Silent`: the `MIC SILENT`
-/// line, then, if `MIC_UNMUTE_CMD` is set, run it and add `MIC UNMUTE ran` or `MIC UNMUTE
-/// failed (<reason>)`, then write `.mic-silent` (when there is a spool directory) for the
-/// relay. On `Recovered`: the `MIC OK` line.
-fn on_mic_event(event: SilenceEvent, now: f64, cfg: &Config) -> Vec<String> {
-    match event {
-        SilenceEvent::None => Vec::new(),
-        SilenceEvent::Silent { secs } => {
-            let mut lines = vec![format!(
-                "t={now:.1} MIC SILENT (digital silence for {secs:.0}s)"
-            )];
-            let unmuted = cfg.mic_unmute_cmd.as_deref().map(run_unmute);
-            match &unmuted {
-                None => {}
-                Some(Ok(())) => lines.push(format!("t={now:.1} MIC UNMUTE ran")),
-                Some(Err(why)) => lines.push(format!("t={now:.1} MIC UNMUTE failed ({why})")),
-            }
-            if let Some(f) = &cfg.mic_silent_file {
-                write_mic_silent(f, matches!(unmuted, Some(Ok(()))));
-            }
-            lines
+/// Run `cmd` ([`run_unmute`]) on a short-lived thread, then give `log` the `MIC UNMUTE ran` or
+/// `MIC UNMUTE failed (<reason>)` line (with the audio time `now` of the silence) and write
+/// `.mic-silent` (`unmuted` or `silent`) when there is a `silent_file`. The audio loop is not
+/// held: it reads the microphone while the command runs, for as long as [`UNMUTE_TIMEOUT`]. When
+/// no thread can be started the command is not run and the failure is logged the same way.
+fn unmute_in_background<L>(
+    cmd: String,
+    now: f64,
+    silent_file: Option<String>,
+    log: L,
+) -> Option<std::thread::JoinHandle<()>>
+where
+    L: Fn(&str) + Clone + Send + 'static,
+{
+    let report = move |log: &L, outcome: Result<(), String>| {
+        let line = match &outcome {
+            Ok(()) => format!("t={now:.1} MIC UNMUTE ran"),
+            Err(why) => format!("t={now:.1} MIC UNMUTE failed ({why})"),
+        };
+        log(&line);
+        if let Some(f) = &silent_file {
+            write_mic_silent(f, outcome.is_ok());
         }
-        SilenceEvent::Recovered { secs } => vec![format!("t={now:.1} MIC OK after {secs:.0}s")],
+    };
+    let (worker_log, worker_report) = (log.clone(), report.clone());
+    let started = std::thread::Builder::new()
+        .name("mic-unmute".to_string())
+        .spawn(move || worker_report(&worker_log, run_unmute(&cmd)));
+    match started {
+        Ok(handle) => Some(handle),
+        Err(e) => {
+            report(&log, Err(format!("could not start a thread: {e}")));
+            None
+        }
+    }
+}
+
+/// Act on a [`SilenceEvent`], giving the event lines to `log`. On `Silent`: the `MIC SILENT`
+/// line, then, if `MIC_UNMUTE_CMD` is set, the command is started on a thread of its own and
+/// that thread adds `MIC UNMUTE ran` or `MIC UNMUTE failed (<reason>)` and writes `.mic-silent`
+/// (when there is a spool directory) for the relay once the command is over; without a command
+/// `.mic-silent` says `silent` at once. On `Recovered`: the `MIC OK` line. Returns the thread,
+/// if one was started.
+fn on_mic_event<L>(
+    event: SilenceEvent,
+    now: f64,
+    cfg: &Config,
+    log: L,
+) -> Option<std::thread::JoinHandle<()>>
+where
+    L: Fn(&str) + Clone + Send + 'static,
+{
+    match event {
+        SilenceEvent::None => None,
+        SilenceEvent::Recovered { secs } => {
+            log(&format!("t={now:.1} MIC OK after {secs:.0}s"));
+            None
+        }
+        SilenceEvent::Silent { secs } => {
+            log(&format!(
+                "t={now:.1} MIC SILENT (digital silence for {secs:.0}s)"
+            ));
+            let file = cfg.mic_silent_file.clone();
+            let Some(cmd) = cfg.mic_unmute_cmd.clone() else {
+                file.iter().for_each(|f| write_mic_silent(f, false));
+                return None;
+            };
+            unmute_in_background(cmd, now, file, log)
+        }
     }
 }
 
@@ -1162,9 +1209,8 @@ impl Listener {
     fn watch_mic(&mut self, s: &[f32]) {
         let now = self.now_s();
         let event = self.silence.feed(s.iter().all(|&x| x == 0.0), now);
-        for line in on_mic_event(event, now, &self.cfg) {
-            log_event(&line);
-        }
+        // the unmute command runs on a thread of its own: the loop keeps reading
+        let _ = on_mic_event(event, now, &self.cfg, log_event);
     }
 
     /// Keep a chunk in the ring buffer, from which a later capture takes its lead-in.
@@ -2120,6 +2166,62 @@ mod tests {
         cfg
     }
 
+    /// A log that collects its lines, to give `on_mic_event` and to read afterwards.
+    fn collecting_log() -> (
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        impl Fn(&str) + Clone + Send + 'static,
+    ) {
+        let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = std::sync::Arc::clone(&lines);
+        (lines, move |line: &str| {
+            sink.lock().unwrap().push(line.to_string())
+        })
+    }
+
+    /// The lines `on_mic_event` logs for `event` at audio time `now`, once its thread is done.
+    fn mic_lines(event: SilenceEvent, now: f64, cfg: &Config) -> Vec<String> {
+        let (lines, log) = collecting_log();
+        if let Some(worker) = on_mic_event(event, now, cfg, log) {
+            worker.join().unwrap();
+        }
+        let got = lines.lock().unwrap().clone();
+        got
+    }
+
+    #[test]
+    fn a_slow_unmute_command_does_not_hold_up_the_audio_loop() {
+        let dir = std::env::temp_dir().join(format!("iris-listen-slow-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = format!("{}/.mic-silent", dir.display());
+        let _ = std::fs::remove_file(&file);
+        let (lines, log) = collecting_log();
+        let silent = SilenceEvent::Silent { secs: 10.0 };
+        let start = Instant::now();
+        let worker = on_mic_event(silent, 1.0, &mic_cfg(Some("sleep 0.6"), Some(&file)), log)
+            .expect("the command runs on a thread");
+        let waited = start.elapsed();
+        assert!(
+            waited < Duration::from_millis(300),
+            "the audio loop waited {waited:?} for the unmute command"
+        );
+        // the loop has the silence line at once; the outcome and the file wait for the command
+        assert_eq!(
+            *lines.lock().unwrap(),
+            ["t=1.0 MIC SILENT (digital silence for 10s)"]
+        );
+        assert!(!Path::new(&file).exists());
+        worker.join().unwrap();
+        assert_eq!(
+            *lines.lock().unwrap(),
+            [
+                "t=1.0 MIC SILENT (digital silence for 10s)",
+                "t=1.0 MIC UNMUTE ran"
+            ]
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "unmuted\n");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn a_silent_mic_is_logged_unmuted_and_reported_to_the_relay() {
         let dir = std::env::temp_dir().join(format!("iris-listen-ev-{}", std::process::id()));
@@ -2130,12 +2232,12 @@ mod tests {
         let _ = std::fs::remove_file(&file);
 
         // detect and report only: no command, the relay is told `silent`
-        let lines = on_mic_event(silent, 42.04, &mic_cfg(None, Some(&file)));
+        let lines = mic_lines(silent, 42.04, &mic_cfg(None, Some(&file)));
         assert_eq!(lines, ["t=42.0 MIC SILENT (digital silence for 10s)"]);
         assert_eq!(word(), "silent\n");
 
         // the command ran: `unmuted`
-        let lines = on_mic_event(silent, 42.04, &mic_cfg(Some("true"), Some(&file)));
+        let lines = mic_lines(silent, 42.04, &mic_cfg(Some("true"), Some(&file)));
         assert_eq!(
             lines,
             [
@@ -2146,26 +2248,24 @@ mod tests {
         assert_eq!(word(), "unmuted\n");
 
         // the command failed: back to `silent`
-        let lines = on_mic_event(silent, 42.04, &mic_cfg(Some("exit 2"), Some(&file)));
+        let lines = mic_lines(silent, 42.04, &mic_cfg(Some("exit 2"), Some(&file)));
         assert_eq!(lines[1], "t=42.0 MIC UNMUTE failed (exit 2)");
         assert_eq!(word(), "silent\n");
 
         // no spool directory: the lines only, nothing written
         let _ = std::fs::remove_file(&file);
-        let lines = on_mic_event(silent, 42.04, &mic_cfg(Some("true"), None));
+        let lines = mic_lines(silent, 42.04, &mic_cfg(Some("true"), None));
         assert_eq!(lines.len(), 2);
         assert!(!Path::new(&file).exists());
 
         // sound again, and the idle event, write nothing
-        let lines = on_mic_event(
+        let lines = mic_lines(
             SilenceEvent::Recovered { secs: 7200.4 },
             7300.0,
             &mic_cfg(Some("true"), Some(&file)),
         );
         assert_eq!(lines, ["t=7300.0 MIC OK after 7200s"]);
-        assert!(
-            on_mic_event(SilenceEvent::None, 1.0, &mic_cfg(Some("true"), Some(&file))).is_empty()
-        );
+        assert!(mic_lines(SilenceEvent::None, 1.0, &mic_cfg(Some("true"), Some(&file))).is_empty());
         assert!(!Path::new(&file).exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
