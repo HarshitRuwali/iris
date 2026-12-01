@@ -1,18 +1,34 @@
 # tests/
 
-Checks over the repository itself. CI runs the scripts below; each one
-`cd`s to the repo root, so run them from anywhere:
+Checks over the repository itself, and the runner CI uses for every test in the repo.
 
-    bash tests/docs-consistency-test.sh
-    bash tests/layout-test.sh
-    bash tests/duplicate-code-test.sh
-    bash tests/hermes-autoupdate-test.sh
-    bash tests/soloist-update-test.sh
-    bash tests/soloist-watchdog-test.sh
-    bash tests/hermes-t3-login-test.sh
-    bash tests/lamp-vocab-test.sh
-    bash tests/t3-links-renew-test.sh
-    python3 -I tests/make-work-room-test.py
+## Running tests
+
+    tests/run-tests.sh shell      # every tests/*-test.sh
+    tests/run-tests.sh python     # every Python test in the repo
+    tests/run-tests.sh python --list
+
+CI runs exactly these two commands (`.github/workflows/ci.yml`), so a new test needs no
+workflow change, only the right name:
+
+- a shell test is `tests/<name>-test.sh`. It `cd`s to the repo root itself and exits 0
+  on a pass.
+- a Python test is `test_<name>.py` next to the code it tests (or in that component's
+  `tests/` folder), or `tests/<name>-test.py` for a repo-level check. It runs as
+  `python3 -I <file>` and exits 0 on a pass.
+- a component whose `tests/` folder holds an `__init__.py` is a unittest package and runs as
+  `python3 -m unittest discover -s tests -t .` from that directory.
+
+Each test runs from anywhere and can be run alone the same way, for example
+`bash tests/layout-test.sh` or `python3 -I tools/voice-eval/test_score.py`.
+
+A test that cannot run in CI (it needs hardware, a model or a live host) is listed in
+`tests/not-in-ci.txt` with the reason. `tests/release-config-test.sh` fails when a file
+named like a test is neither found by the runner, run by its own workflow step, nor
+listed there. `duplicate-code-test.sh` has its own CI job because it needs Node.
+
+The sections below describe the repo-level checks. A component's own tests are
+described next to the component.
 
 ## docs-consistency-test.sh
 
@@ -94,7 +110,7 @@ none.
 
 ## tools/voice-eval/test_score.py
 
-The scorer for `tools/voice-eval/` is tested next to it, in CI's `python` job:
+The scorer for `tools/voice-eval/` is tested next to it:
 
     python3 -I tools/voice-eval/test_score.py
 
