@@ -204,11 +204,12 @@ def test_ack_failures_are_logged_and_the_handoff_goes_on():
     with fake_matrix_send("local-bin"):
         os.environ["PATH"] = str(pathlib.Path(tempfile.gettempdir()) / "no-such-dir")
         os.environ["HOME"] = str(pathlib.Path(tempfile.gettempdir()) / "no-such-home")
+        raised = False
         try:
             h.send_text(target, "x")
-            check(False, "a missing command must raise")
         except OSError:
-            pass
+            raised = True
+        check(raised, "a missing command must raise")
     # through the hook: the hand-off still gets its changes, and the failure is logged
     home()
     records = []
