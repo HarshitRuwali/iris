@@ -121,7 +121,8 @@ with "Friday" as "On Friday" (`speech_text` in `iris_voice_relay.py`). The rule 
   a long sentence can reach the relay in two sessions ("Yes." then "But don't restart
   it."): a no-marker in a session that arrives inside that window turns the yes into a
   deny, and a "yes" nobody contradicts goes through once, when the serve loop next ticks
-  after the window. Nothing waits or holds a lock during the window. When the gateway
+  after the window. Nothing waits or holds a lock during the window, or while the approval
+  is posted, and a second answer for the same question sends nothing more. When the gateway
   refuses his answer to an approval (an HTTP error from `POST /v1/runs/<id>/approval`), she
   says "That did not go through." and the log has `approval post failed: <status>`. After a
   4xx (409: the approval lapsed or was answered already; 404: the run is gone) nothing is

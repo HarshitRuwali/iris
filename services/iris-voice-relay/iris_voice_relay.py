@@ -5179,6 +5179,106 @@ def exchange_text(entry, limit):
     return f'he said "{cut(said, limit)}", Iris replied "{cut(reply, limit)}"'
 
 
+class RelayLock:
+    """The relay's lock: a plain mutual-exclusion lock that also knows which thread holds it
+    and runs the work queued under it (`later`) on that thread, right after it is released.
+    The relay lock guards memory only (the run registry, the pending requests, the history,
+    the questions) and the speaker takes it for every item it is about to say, so nothing
+    that waits on the network or on a child process may run while it is held: such work is
+    decided under the lock, queued here, and done once the lock is free. Errors of the queued
+    work are raised from the release (the `with` block's exit), the same place a call made
+    inside the block would have raised, unless the block was already raising: then they are
+    logged, so the block's own error is not hidden."""
+
+    def __init__(self):
+        # Process-lifetime lock owned by this object: nothing to close or release.
+        self._lock = threading.Lock()  # nosafe: SAFE401
+        self._owner = None
+        self._queued = threading.local()
+
+    def held_here(self):
+        """True when the calling thread holds the lock."""
+        return self._owner == threading.get_ident()
+
+    def acquire(self, blocking=True, timeout=-1):
+        got = self._lock.acquire(blocking, timeout)
+        if got:
+            self._owner = threading.get_ident()
+        return got
+
+    def release(self):
+        self._owner = None
+        self._lock.release()
+        self.run_queued()
+
+    def locked(self):
+        return self._lock.locked()
+
+    def __enter__(self):
+        self.acquire()
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self._owner = None
+        self._lock.release()
+        self.run_queued(masking=exc_type is not None)
+        return False
+
+    def later(self, work):
+        """Run `work()` once this thread has released the lock: now, when it does not hold
+        it."""
+        if not self.held_here():
+            work()
+            return
+        if not hasattr(self._queued, "items"):
+            self._queued.items = []
+        self._queued.items.append(work)
+
+    def run_queued(self, masking=False):
+        """Run the work this thread queued, oldest first, with no lock held. Work that
+        queues more is run too. The first error is raised after all of it ran (logged
+        instead when `masking`)."""
+        errors = []
+        while getattr(self._queued, "items", None):
+            work = self._queued.items.pop(0)
+            try:
+                work()
+            except Exception as e:  # noqa: BLE001  # the rest of the queued work still runs
+                errors.append(e)
+        for later_error in errors[1:] if not masking else errors:
+            log(f"queued work failed: {type(later_error).__name__}: {later_error}")
+        if errors and not masking:
+            raise errors[0]
+
+
+class BodyDraft(NamedTuple):
+    """A /v1/runs body built under the relay lock (Relay.draft_body), minus the background
+    note: `head` and `tail` are the notes of its input before and after that note, `text` the
+    words, `fresh` True for a new request, which carries the note."""
+
+    body: dict
+    text: str
+    head: list
+    tail: list
+    fresh: bool
+
+
+class Launch(NamedTuple):
+    """A run whose slot is reserved and whose POST is queued (Relay.launch_run). `key` is the
+    registry key of the reservation (None for a test run, which holds no slot); `how` how the
+    request got its session, for the run's log line; `fail`, when set, is called with the
+    request and the error of a POST that failed and returns True when it dealt with the
+    failure (the error is then not raised)."""
+
+    key: object
+    req: object
+    session: object
+    test: bool
+    draft: BodyDraft
+    how: str
+    fail: object = None
+
+
 class LocalCommand(NamedTuple):
     """What a session means as a local command (Relay.resolve_local): the `intent` that runs,
     or `several` ((part, Intent) pairs, one request said as several commands), or neither.
@@ -5223,13 +5323,18 @@ class Relay:
         self.voiceprint = (
             VoiceprintGate()
         )  # drops a request in a busy room not in his voice
-        # Process-lifetime lock owned by this object: nothing to close or release.
-        self.lock = threading.Lock()  # nosafe: SAFE401
+        # Guards memory only; what waits on the network or a child process is queued under it
+        # and done after it is released (RelayLock.later). Never held across such a call.
+        self.lock = RelayLock()
         # run_id -> {"session", "text", "seq", "started", "t0", "you"} (and "spoke") for runs in
         # progress; "you" is the Utterance to post as "You:" when the run finishes, None if
-        # already posted
+        # already posted. A run whose POST is not sent yet (a reservation, see reserve_run) has
+        # its entry under a key "starting-<seq>" and "starting": True, until the gateway
+        # answers: it counts as a slot and as a run in progress, and has no run id.
         self.runs = {}
         self.waiting = []  # Sessions waiting for a free slot, each with its origin
+        # the queued request drain_waiting is starting: a failed POST is then logged, not said
+        self.draining = None
         # HeldRuns started beside the fast tier and not decided yet; each holds a slot
         self.held = []
         self.pending = Pending()  # the requests in flight, see PENDING
@@ -5362,10 +5467,21 @@ class Relay:
         warm mode the notes that change from request to request go into the input, so the
         instructions stay the same bytes (and in Hermes's prompt cache); `memory` is the
         "What you remember:" block of a new request, in the input either way. Every run
-        carries the time now (now_note)."""
+        carries the time now (now_note). This reads the background jobs (files, and a
+        process for a dead worker): never call it with the relay lock held, build the body
+        in two steps there (draft_body under the lock, complete_body after)."""
+        draft = self.draft_body(text, session, test, model, memory)
+        note, ended = self.background_text() if draft.fresh else ("", [])
+        self.background_ended = ended
+        return self.complete_body(draft, note)
+
+    def draft_body(self, text, session, test, model=None, memory=""):
+        """The part of request_body that needs the relay's state and nothing else (caller
+        holds the lock): the session, the history, the notes of the state. The background
+        note is not in it, since reading the jobs is file and process work: complete_body adds
+        it, outside the lock, when `fresh` (a new request) says the body carries one."""
         notes = []
         self.session_how = ""
-        self.background_ended = []
         body = {"input": text, "instructions": instructions()}
         if model:
             body["model"] = model
@@ -5379,14 +5495,29 @@ class Relay:
         if others:
             self.add_note(body, notes, PARALLEL_LINE + " | ".join(others))
         stamp = self.new_stamp()
+        fresh = False
         if test:  # own session per test run, never his history
             body["session_id"] = f"{SESSION}-test-{stamp}"
         elif session:
             body["session_id"] = session
         else:
-            self.fresh_request(body, notes, stamp, model, memory)
+            self.fresh_request(body, notes, stamp, model)
+            fresh = True
+        return BodyDraft(body, text, notes, [memory] if fresh and memory else [], fresh)
+
+    @staticmethod
+    def complete_body(draft, note=""):
+        """The /v1/runs body of `draft` with the background `note` (background_text) in its
+        place: after the notes of the state and before the memory block, in the input in the
+        warm mode and in the instructions otherwise."""
+        body, notes = draft.body, list(draft.head)
+        if note and warm_session():
+            notes.append(note)
+        elif note:
+            body["instructions"] += " " + note
+        notes += draft.tail
         if notes:
-            body["input"] = "\n\n".join([*notes, text])
+            body["input"] = "\n\n".join([*notes, draft.text])
         return body
 
     def add_note(self, body, notes, line):
@@ -5397,8 +5528,9 @@ class Relay:
         else:
             body["instructions"] += " " + line
 
-    def fresh_request(self, body, notes, stamp, model, memory):
-        """Session, history and notes of a new request (see request_body)."""
+    def fresh_request(self, body, notes, stamp, model):
+        """Session, history and notes of a new request (see draft_body); the background
+        note and the memory block follow them, see complete_body."""
         sid, how = self.pick_session(stamp, model)
         body["session_id"] = sid
         self.session_how = how
@@ -5410,18 +5542,13 @@ class Relay:
         note = self.session_note(how)
         if note:
             notes.append(note)
-        note, self.background_ended = self.background_text()
-        if note and warm_session():  # the input (the instructions stay the same bytes)
-            notes.append(note)
-        elif note:  # the instructions, as before the warm session; never his words
-            body["instructions"] += " " + note
-        if memory:
-            notes.append(memory)
 
     def background_text(self):
         """(note, ended): the note on the background jobs, "" when there is none, and the
         ended jobs it names, which mark_mentioned marks once a run carries the note (the
-        caller does that, see launch_run and adopt_held)."""
+        caller does that, see send_launch and adopt_held). It reads the job files and
+        starts a process for a dead worker: never call it with the relay lock held (the
+        phone endpoint's own copy of this still does)."""
         try:
             return background_report(
                 background_dir(), time.time(), self.background_died
@@ -5590,8 +5717,9 @@ class Relay:
     def start_run(
         self, req, session=None, test=False, fast=True, text=None, model=None
     ):
-        """Start a Hermes run for the Utterance `req` in a worker thread (caller holds the
-        lock). With `session` it answers her own question in the session that asked; his
+        """Start a Hermes run for the Utterance `req` (caller holds the lock; the POST goes
+        out after the lock is released, see launch_run). With `session` it answers her own
+        question in the session that asked; his
         answer was posted when he gave it, so the run posts no "You:" of its own. A request
         with no wake phrase (heard, armed, unknown) never starts a run of its own: it may be
         the TV, so it is dropped here, whoever called. A fresh request is first offered to
@@ -5661,11 +5789,22 @@ class Relay:
         if not self.holds_run(req):
             return req
         held = HeldRun()
-        body = self.request_body(req.text, None, False)
-        held.ended = self.background_ended  # marked only if the run is adopted
+        draft = self.draft_body(req.text, None, False)
         self.held.append(held)
-        self.fast.spawn(lambda: held.launch(self, body))
+        self.fast.spawn(lambda: self.start_held(held, draft))
         return req._replace(held=held)
+
+    def start_held(self, held, draft):
+        """Thread body of a held run's start (no lock): read the background jobs, finish the
+        body, POST it. The jobs the note names are marked only if the run is adopted."""
+        try:
+            note, held.ended = self.background_text() if draft.fresh else ("", [])
+            body = self.complete_body(draft, note)
+        except Exception as e:  # noqa: BLE001  # a held run must never cost the request
+            log(f"held run not started: {type(e).__name__}")
+            held.ready.set()
+            return
+        held.launch(self, body)
 
     def claim_held(self, held, state):
         """Settle `held` as `state` (caller holds the lock) and free its slot; False when
@@ -5707,15 +5846,19 @@ class Relay:
         if held is None:
             return False
         running = held.running()  # waits for the start: not under the lock
+        adopted = False
         with self.lock:
             if running and self.claim_held(held, "adopted"):
-                mark_mentioned(held.ended)  # the run is Hermes's: it has the note
                 self.resume_held(held, req)
-                return True
-            if self.claim_held(held, "stopped"):  # it failed to start, or is too slow
+                adopted = True
+            elif self.claim_held(held, "stopped"):  # it failed to start, or is too slow
                 self.drain_waiting()
                 self.fast.spawn(held.stop)  # a slow start stops itself when it lands
-        return False
+        if adopted:
+            mark_mentioned(
+                held.ended
+            )  # the run is Hermes's: it has the note (a file write)
+        return adopted
 
     def resume_held(self, held, req):
         """Register the adopted run of `req` and start its watcher on the held buffer
@@ -5737,33 +5880,99 @@ class Relay:
         return follow_note(req, req.text)
 
     def launch_run(self, req, session, test, text, model):
-        """Post the run for `req` and watch it in a thread (caller holds the lock): Hermes
-        is asked `text` when the fast tier repaired the transcript, else his words; `model`
-        overrides the model when set (post_run falls back to the default once)."""
+        """Start the run for `req` (caller holds the lock): Hermes is asked `text` when the
+        fast tier repaired the transcript, else his words; `model` overrides the model when
+        set (post_run falls back to the default once). Under the lock this reserves the
+        run's slot (reserve_run) and builds what has to be consistent with the relay's state
+        (draft_body); the POST and the watcher follow in send_launch, once the lock is
+        released: a slow gateway must not hold it."""
         if session is None and not test:
             self.focus.note("hermes")  # what Hermes was asked is the subject now
         ask = self.asked_of(req, session, test, text)
         memory = self.memory_text(req, session, test)
-        body = self.request_body(ask, session, test, model, memory)
-        ended = self.background_ended
-        rid, model, session_id = self.post_run(body)
+        draft = self.draft_body(ask, session, test, model, memory)
+        key = None
+        if not test:
+            key = self.reserve_run(draft.body["session_id"], req, session, model, ask)
+        fail = self.queued_failed if self.draining else None
+        launch = Launch(key, req, session, test, draft, self.session_how, fail)
+        try:
+            self.lock.later(lambda: self.send_launch(launch))
+        except Exception:
+            self.runs.pop(
+                key, None
+            )  # never leave a slot reserved for a POST nobody sends
+            raise
+
+    def reserve_run(self, session_id, req, session, model, ask):
+        """Take a slot for a run whose POST is not sent yet (caller holds the lock): an entry
+        in `runs` like a started run's, under the key "starting-<seq>" (no run id exists yet)
+        and marked "starting". It counts toward MAX_PARALLEL, is listed by active_runs (so a
+        later reply waits behind it as it would behind the run), is named in the parallel
+        note of the requests that come next and holds its session, so the warm desk session
+        is not handed out twice. send_launch moves it to the run's id or removes it.
+        Returns the key."""
+        key = f"starting-{self.seq + 1}"
+        self.register_run(key, session_id, req, session is None, model, ask)
+        self.runs[key]["starting"] = True
+        return key
+
+    def send_launch(self, launch):
+        """Send a queued run start (see launch_run) with no lock held: finish the body (read
+        the background jobs, file and process work), POST it, and then register the run and
+        start its watcher. A POST that fails frees the reserved slot (so a request waiting
+        for it starts) and is raised, unless launch.fail dealt with it."""
+        note, ended = (
+            self.background_text() if launch.draft.fresh else ("", [])
+        )  # files, a process for a dead worker
+        body = self.complete_body(launch.draft, note)
+        try:
+            rid, model, session_id = self.post_run(body)  # the gateway
+        except Exception as e:  # noqa: BLE001  # launch_failed raises it unless dealt with
+            self.launch_failed(launch, e)
+            return
         mark_mentioned(ended)  # the run exists, so Hermes has the note
-        if session is None and not test:
-            self.desk_started(session_id, len(body["input"]))
-        seq = (
-            0
-            if test
-            else self.register_run(rid, session_id, req, session is None, model, ask)
-        )
-        on = f" on {model}" if model else ""
-        how = (
-            f" (session {self.session_how})"
-            if self.session_how and session is None
-            else ""
-        )
-        log(f"run {rid} ({len(self.runs)} in parallel){on}{how}")
-        watcher = RunWatcher(self, rid, session_id, test, seq)
+        seq = self.launch_done(launch, rid, model, session_id, len(body["input"]))
+        watcher = RunWatcher(self, rid, session_id, launch.test, seq)
         threading.Thread(target=watcher.run, daemon=True).start()
+
+    def launch_done(self, launch, rid, model, session_id, sent):
+        """The gateway started run `rid` (for a reservation: move its entry to the run id,
+        the session and model the run really has, and the time it started). Returns the
+        run's order number, 0 for a test run."""
+        with self.lock:
+            if launch.session is None and not launch.test:
+                self.desk_started(session_id, sent)
+            seq = 0
+            if launch.key is not None:
+                run = self.runs.pop(launch.key)
+                run.update(session=session_id, model=model, started=time.time())
+                del run["starting"]
+                self.runs[rid] = run
+                seq = run["seq"]
+            on = f" on {model}" if model else ""
+            how = (
+                f" (session {launch.how})"
+                if launch.how and launch.session is None
+                else ""
+            )
+            log(f"run {rid} ({len(self.runs)} in parallel){on}{how}")
+        return seq
+
+    def launch_failed(self, launch, error):
+        """The POST of a reserved run failed: release the slot, let a waiting request
+        have it, and raise `error` (the caller reports it: say_failure) unless the launch's
+        own handler dealt with it."""
+        with self.lock:
+            if launch.key is not None:
+                self.runs.pop(launch.key, None)
+            self.drain_waiting()  # the slot is free again; its start is sent after this
+        if (
+            launch.session is not None
+        ):  # an answer to her own question: no caller owns it
+            launch.req.release()
+        if not (launch.fail and launch.fail(launch.req, error)):
+            raise error
 
     def post_run(self, body):
         """POST the /v1/runs body; returns (run id, the model it runs on or None, the
@@ -5785,8 +5994,15 @@ class Relay:
             )
         plain = {k: v for k, v in body.items() if k not in ("model", "provider")}
         if "conversation_history" in plain:  # a new request, see request_body
-            plain["session_id"] = f"{SESSION}-{self.new_stamp()}"
+            plain["session_id"] = f"{SESSION}-{self.stamp_now()}"
         return api("POST", "/v1/runs", plain)["run_id"], None, plain["session_id"]
+
+    def stamp_now(self):
+        """new_stamp for a caller that holds the lock or none (post_run runs with none)."""
+        if self.lock.held_here():
+            return self.new_stamp()
+        with self.lock:
+            return self.new_stamp()
 
     def register_fast(self, req):
         """The fast tier is answering `req`: give it a run entry like a Hermes run's (its
@@ -5878,20 +6094,24 @@ class Relay:
         it cannot use and fails the run later (auth, an outage), which post_run cannot see.
         The retried run carries no model, so it never comes back here. When it cannot be
         started the failure is reported as for any run (False)."""
-        with self.lock:
-            run = self.runs.get(rid) or {}
-            if test or not run.get("model") or run.get("you") is None:
-                return False
-            if stream is not None and stream.handed:
-                return False
-            del self.runs[rid]
-            log(f"lookup: run on {run['model']} failed, default model")
-            try:
+        run = {}
+        try:
+            with self.lock:
+                run = self.runs.get(rid) or {}
+                if test or not run.get("model") or run.get("you") is None:
+                    return False
+                if stream is not None and stream.handed:
+                    return False
+                del self.runs[rid]
+                log(f"lookup: run on {run['model']} failed, default model")
                 self.start_run(run["you"], fast=False, text=run.get("ask"), model=None)
-            except Exception as e:  # noqa: BLE001  # the failure is then reported as usual
-                log(f"lookup: default model run not started: {type(e).__name__}")
-                self.runs[rid] = run
-                return False
+            # the retry's POST went out as the lock was released: its failure is raised here
+        except Exception as e:  # noqa: BLE001  # the failure is then reported as usual
+            log(f"lookup: default model run not started: {type(e).__name__}")
+            with self.lock:
+                if run and rid not in self.runs:
+                    self.runs[rid] = run
+            return False
         if stream is not None:
             stream.barged()  # nothing more of the failed run is said
         return True
@@ -5977,12 +6197,25 @@ class Relay:
         the others still get their turn."""
         while self.waiting and self.slots_used() < MAX_PARALLEL:
             req = self.waiting.pop(0)
-            lane = {"fast": False, "text": req.ask or None, "model": req.model or None}
+            lane = {
+                "fast": False,
+                "text": req.ask or None,
+                "model": req.model or None,
+            }
+            self.draining = req
             try:
                 self.start_run(req, **lane)
             except Exception as e:  # noqa: BLE001  # one bad request must not strand the rest
-                log(f"queued request not started: {type(e).__name__}: {e}")
-                req.release()
+                self.queued_failed(req, e)
+            finally:
+                self.draining = None
+
+    def queued_failed(self, req, error):
+        """A request that waited for a slot could not be started (the POST failed, or the
+        start itself did): logged, never said, and it is released. True: dealt with."""
+        log(f"queued request not started: {type(error).__name__}: {error}")
+        req.release()
+        return True
 
     # ---- yes/no questions ----
 
@@ -6023,25 +6256,56 @@ class Relay:
             return e.code
         return None
 
-    def deliver_approval(self, q, ans):
-        """Give the gateway his "yes" or "no" for the approval question `q` (caller holds
-        the lock). When it refuses, he is told in one line (APPROVAL_FAILED) and the question
-        follows what the gateway holds. After a 4xx (409 approval_not_pending or
-        approval_not_active: it lapsed as a deny or was answered; 404: the run is gone) it
-        holds no approval, so the question stays closed, since a second answer could do
-        nothing. After any other refusal of a "yes" the approval still waits there, so the
-        question is asked again (the line carries it, so the mic is armed) and his next
-        "yes" is tried again. A refused "no" only says the line: the approval lapses as a
-        deny at the gateway on its own."""
-        code = self.answer_approval(q["run_id"], "once" if ans == "yes" else "deny")
-        if code is None:
+    def deliver_approval(self, q, ans, lapsed=False):
+        """Decide to give the gateway his "yes" or "no" for the approval question `q`
+        (caller holds the lock). The POST is queued and goes out once the lock is released
+        (send_approval), so a gateway that does not answer holds nothing; the question is
+        marked ("posted") so a second answer for it, arriving before the POST is done, is
+        ignored and nothing is sent twice. See approval_sent for what follows the answer.
+        `lapsed`: the question ran out of time and is denied in silence."""
+        if q.get("posted"):
+            log("approval answer ignored: already on its way")
             return
-        again = ans == "yes" and code >= 500
-        if again:
-            q["closed"] = False
-            q["announced"] = True
-            self.questions.insert(0, q)
-        self.voice.say(APPROVAL_FAILED, 0, q if again else None)
+        q["posted"] = True
+        self.lock.later(lambda: self.send_approval(q, ans, lapsed))
+
+    def send_approval(self, q, ans, lapsed=False):
+        """Send a queued approval answer with no lock held, then settle it under the lock
+        (approval_sent). A gateway that cannot be reached is raised, after the settling:
+        the caller says so (say_failure)."""
+        code, error = None, None
+        try:
+            code = self.answer_approval(q["run_id"], "once" if ans == "yes" else "deny")
+        except Exception as e:  # noqa: BLE001  # raised below, once the question is settled
+            error = e
+        with self.lock:
+            self.approval_sent(q, ans, code, error, lapsed)
+        if error is not None:
+            raise error
+
+    def approval_sent(self, q, ans, code, error, lapsed):
+        """The gateway answered the approval POST (caller holds the lock): `code` is None
+        when it took it, else the HTTP status it refused it with; `error` is a failure to
+        reach it. A lapsed question says nothing more. When it refuses, he is told in one
+        line (APPROVAL_FAILED) and the question follows what the gateway holds. After a 4xx
+        (409 approval_not_pending or approval_not_active: it lapsed as a deny or was
+        answered; 404: the run is gone) it holds no approval, so the question stays closed,
+        since a second answer could do nothing. After any other refusal of a "yes" the
+        approval still waits there, so the question is asked again (the line carries it, so
+        the mic is armed) and his next "yes" is tried again. A refused "no" only says the
+        line: the approval lapses as a deny at the gateway on its own. Then the next
+        question is asked."""
+        try:
+            if lapsed or error is not None or code is None:
+                return
+            again = ans == "yes" and code >= 500
+            if again:
+                q["closed"], q["announced"], q["posted"] = False, True, False
+                self.questions.insert(0, q)
+            self.voice.say(APPROVAL_FAILED, 0, q if again else None)
+        finally:
+            if not lapsed:
+                self.announce_head()
 
     def expire_questions(self):
         """Questions left unanswered for YESNO_LAPSE_S lapse as "no" (caller holds the
@@ -6064,7 +6328,7 @@ class Relay:
             q["closed"] = True
             log("yes/no question lapsed (no)")
             if q["kind"] == "approval":
-                self.answer_approval(q["run_id"], "deny")
+                self.deliver_approval(q, "no", lapsed=True)
         self.announce_head()
 
     def answer_question(self, ans):
@@ -6086,11 +6350,13 @@ class Relay:
         ask the next question. `pend` is the claim on .pending a "yes" took for the
         confirm run during its grace window (answer_question)."""
         log(f"answer {ans} to {q['kind']}")
-        try:
-            if q["kind"] == "approval":
-                self.deliver_approval(q, ans)
-            else:  # back into the session that asked, which holds that context
-                self.confirm_run(q, ans, pend)
+        if q["kind"] == "approval":
+            self.deliver_approval(
+                q, ans
+            )  # the next question is asked once it is settled
+            return
+        try:  # back into the session that asked, which holds that context
+            self.confirm_run(q, ans, pend)
         finally:
             self.announce_head()
 
@@ -6208,13 +6474,15 @@ class Relay:
         else:
             self.local.dispatch(intent, req, started)
         if found.listened:
-            self.note_drift(req, intent)
+            # the matcher may ask Soloist: after the lock is released, and after the dispatch
+            self.lock.later(lambda: self.note_drift(req, intent))
         return True
 
     def local_plan(self, req):
         """The LocalCommand of `req`: from the plan its session carries when it covers `req`
-        (resolved once, however many ask: the voiceprint gate and try_local), else resolved
-        now."""
+        (resolved once, however many ask: the voiceprint gate and on_session, which does it
+        before taking the lock because matching may run `soloist ctl now`, and try_local),
+        else resolved now."""
         plan = req.plan
         if plan is None or not plan.covers(req):
             return self.resolve_local(req)
@@ -6483,11 +6751,15 @@ class Relay:
             plan=LocalPlan(text, origin),
         )
         if test:
+            self.local_plan(
+                req
+            )  # before the lock: it may ask Soloist whether music plays
             self.handle_test(req)
             return
         if origin in WAKE_ORIGINS and self.gate_rejects(req):
             req.release()  # dropped unheard; the recording stays in voice-notes
             return
+        self.local_plan(req)  # before the lock, as above; try_local reads the answer
         self.follow_chain.heard(origin)
         try:
             with self.lock:

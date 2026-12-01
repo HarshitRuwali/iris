@@ -91,7 +91,8 @@ EMEET mic -> pw-record -> iris-listen -> voice-spool/<ms>.wav + <ms>.json
    that was clearly not meant for her, and hands the rest to Hermes. A Hermes run starts at once
    (`POST /v1/runs`, its own session `iris-voice-<ms>`, or the warm desk session when
    `IRIS_WARM_SESSION=1`, see [The warm desk session](fast-tier.md#the-warm-desk-session)), in parallel with
-   runs still going (up to 4; more wait for a slot). A `heard` or `armed`
+   runs still going (up to 4; more wait for a slot, and a run holds its slot from the moment it
+   is decided, while its POST is still in flight, see [The relay lock](development.md#the-relay-lock)). A `heard` or `armed`
    session may be the TV, so it never starts a request of its own: an `armed` one can
    answer a question of Iris's own that has been spoken (which tells Hermes the answer),
    either may run a media command locally, and anything else is dropped. The run start
