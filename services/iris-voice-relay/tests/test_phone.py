@@ -1333,7 +1333,7 @@ def test_http_audio_is_null_when_speech_fails_and_logs_hold_no_secrets():
 def test_the_background_note_is_read_with_the_relay_lock_held():
     r, brain = sandbox()
     seen = []
-    r.background_text = lambda: seen.append(r.lock.locked()) or ""
+    r.background_text = lambda: seen.append(r.lock.locked()) or ("", [])
     SCRIPT.append({"output": "Fine."})
     brain.ask("pixel", "how is the weather")
     check(seen == [True], f"background_text ran with the lock held? {seen}")
@@ -1342,6 +1342,27 @@ def test_the_background_note_is_read_with_the_relay_lock_held():
     seen.clear()
     brain.run_body("yes", None, "iris-voice-phone-1")
     check(seen == [True], f"with a session: {seen}")
+
+
+def test_a_finished_job_is_marked_mentioned_only_when_the_run_has_started():
+    r, brain = sandbox()
+    job = ("path", {"id": "job1"})
+    r.background_text = lambda: ("[job1 finished]", [job])
+    marked = []
+    m.mark_mentioned, real = marked.extend, m.mark_mentioned
+    try:
+        START_ERRORS.append(OSError("refused"))
+        brain.ask("pixel", "do a thing")
+        check(marked == [], f"a run that never started marked {marked}")
+        SCRIPT.append({"output": "Done."})
+        brain.ask("pixel", "do a thing")
+        check(marked == [job], f"a started run marked {marked}")
+        check(
+            "[job1 finished]" in hermes_bodies()[-1]["instructions"],
+            "the note was not sent",
+        )
+    finally:
+        m.mark_mentioned = real
 
 
 def test_a_declined_command_goes_straight_to_hermes_with_his_words():

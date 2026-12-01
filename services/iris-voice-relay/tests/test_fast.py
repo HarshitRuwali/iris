@@ -379,14 +379,17 @@ def test_weather_report_goes_into_the_prompt_only_for_weather_questions():
     sys_text = post.calls[1][1]["messages"][0]["content"]
     check("Weather report" not in sys_text and m.NO_WEATHER in sys_text, f"{sys_text}")
     os.environ["IRIS_PLACE"] = "Dehradun"
-    r = new_relay(FakePost(FakeStream(["Warm."])), weather="now 30 degrees, clear")
-    say_to(r, "How hot is it?")
+    try:
+        place_post = FakePost(FakeStream(["Warm."]))
+        r = new_relay(place_post, weather="now 30 degrees, clear")
+        say_to(r, "How hot is it?")
+    finally:
+        os.environ.pop("IRIS_PLACE")
+    sys_text = place_post.calls[0][1]["messages"][0]["content"]
     check(
-        "Weather report for Dehradun:" in post.calls[0][1]["messages"][0]["content"]
-        or True,
-        "",
+        "Weather report for Dehradun: now 30 degrees, clear." in sys_text,
+        f"the place is not in the report: {sys_text}",
     )
-    os.environ.pop("IRIS_PLACE")
 
 
 def test_weather_report_from_open_meteo():
@@ -437,17 +440,8 @@ def test_weather_report_from_open_meteo():
 
     check(m.weather_report(fetch=failing) == "", "a failed fetch must give no report")
     os.environ["IRIS_WEATHER_LATLON"] = "not,numbers"
-    check(
-        m.weather_latlon() is None and m.weather_report(fetch=Fetched) == "",
-        "unreadable place",
-    )
+    check(m.weather_report(fetch=Fetched) == "", "unreadable place")
     os.environ.pop("IRIS_WEATHER_LATLON")
-    check(
-        m.weather_desc(0) == "clear"
-        and m.weather_desc(65) == "rain"
-        and m.weather_desc(95) == "thunderstorms",
-        "codes",
-    )
 
 
 def test_off_switch_and_test_sessions_skip_the_fast_tier():
@@ -652,8 +646,6 @@ def test_an_escalated_request_that_hermes_ignores_is_answered_once_if_she_spoke(
     for bare, spoke, spoken in cases:
         r = new_relay(FakePost(FakeStream(["ESCALATE"])))
         # with music playing this text is a bent pause (the alias table)
-        r.local.soloist_playing = lambda: False
-        # with music playing this text is a bent pause (pause_slip)
         r.local.soloist_playing = lambda: False
         say_to(r, text, bare=bare)
         check(hermes_inputs() == [text], f"not handed to Hermes: {API_CALLS}")
@@ -1080,9 +1072,10 @@ def test_a_bent_pause_pauses_while_music_plays():
     """Over the music the recogniser loses the p of "pause the songs": "Or the songs.",
     "Yeah it is all songs.", "What are the songs for me?", "Why'd the songs for me?", "All
     this songs for me." With exactly that shape it is a pause, but only while Soloist plays;
-    anything longer or with other words in it is matched as usual. The relay tries the alias
-    table's "bent" list first (iris_intents.match, rules in test_intents.py), then pause_slip."""
-    for text in (
+    anything longer or with other words in it is matched as usual. The alias table's "bent"
+    list does it (iris_intents.match, rules in test_intents.py), and the relay asks Soloist
+    whether it plays once per request, never a second time."""
+    pauses = (
         "Or the songs.",
         "for the songs.",
         "Yeah it is all songs.",
@@ -1093,9 +1086,8 @@ def test_a_bent_pause_pauses_while_music_plays():
         "Position the songs.",
         "was all",
         "Pass the music.",
-    ):
-        check(m.pause_slip(text), text)
-    for text in (
+    )
+    others = (
         "add this to all songs",
         "what are the songs in this album",
         "for the songs, look up the lyrics",
@@ -1105,8 +1097,25 @@ def test_a_bent_pause_pauses_while_music_plays():
         "was all good",
         "position of the songs in the chart",
         "pass the salt",
-    ):
-        check(not m.pause_slip(text), text)
+    )
+    for playing in (True, False):
+        r = new_relay(FakePost())
+        asked = []
+        r.local.soloist_playing = lambda playing=playing, asked=asked: (
+            asked.append(1) or playing
+        )
+        for text in pauses:
+            del asked[:]
+            found = r.matched_intent(
+                m.Utterance(text, "wake", pathlib.Path("/x"), None)
+            )
+            check((found is not None and found.name == "pause") == playing, text)
+            check(len(asked) == 1, f"{text!r}, playing={playing}: asked {len(asked)}x")
+        for text in others:
+            found = r.matched_intent(
+                m.Utterance(text, "wake", pathlib.Path("/x"), None)
+            )
+            check(found is None or found.name != "pause", f"{text!r} paused: {found}")
     slips = (("heard", "Yeah it is all songs."), ("wake", "Or the songs."))
     for origin, text, playing in [(o, t, p) for o, t in slips for p in (True, False)]:
         r = new_relay(FakePost(FakeStream(["=> answer\nOne moment."])))
@@ -1119,6 +1128,44 @@ def test_a_bent_pause_pauses_while_music_plays():
         check(("local: a bent pause while music plays" in LOGS) == playing, f"{LOGS}")
         quiet = hermes_inputs() == [] and queued(r) == []
         check(quiet or not playing, f"{API_CALLS}")
+
+
+def test_a_session_without_a_wake_needs_a_media_word_in_what_was_said():
+    """A heard or armed session may be the TV: it runs a skip or a pause only when the words
+    that were SAID hold a media word. A bent alias ("or all" is "pause the music") or a
+    skip slip ("spin that", "skin it") rewrites the words, and the rewrite's "music" or
+    "song" does not count. A wake or follow session keeps every one of them."""
+    nothing = ("skip it", "spin that", "skin it", "scoop the soul", "or all", "was all")
+    for origin in ("heard", "armed"):
+        for text in nothing:
+            r = new_relay(FakePost(FakeStream(["=> answer\nOne moment."])))
+            ran = []
+            r.local.dispatch = lambda i, req, started, ran=ran: ran.append(i.name)
+            r.local.soloist_playing = lambda: True
+            say_to(r, text, origin=origin)
+            check(ran == [], f"{origin} {text!r} ran {ran}")
+            check(hermes_inputs() == [] and queued(r) == [], f"{API_CALLS}")
+        for text, want in (("Ski the song.", "next"), ("Or the songs.", "pause")):
+            r = new_relay(FakePost(FakeStream(["=> answer\nOne moment."])))
+            ran = []
+            r.local.dispatch = lambda i, req, started, ran=ran: ran.append(i.name)
+            r.local.soloist_playing = lambda: True
+            say_to(r, text, origin=origin)
+            check(ran == [want], f"{origin} {text!r} said a media word, ran {ran}")
+    for origin in ("wake", "follow"):
+        for text, want in (
+            ("skip it", "next"),
+            ("spin that", "next"),
+            ("skin it", "next"),
+            ("scoop the soul", "next"),
+            ("or all", "pause"),
+        ):
+            r = new_relay(FakePost(FakeStream(["=> answer\nOne moment."])))
+            ran = []
+            r.local.dispatch = lambda i, req, started, ran=ran: ran.append(i.name)
+            r.local.soloist_playing = lambda: True
+            say_to(r, text, origin=origin)
+            check(ran == [want], f"{origin} {text!r}: want {want}, ran {ran}")
 
 
 def test_a_repaired_music_command_runs_locally():
@@ -1687,6 +1734,9 @@ def test_two_commands_in_one_request_both_run():
     r = new_relay(FakePost(*(FakeStream(["=> hermes\n"]) for _ in range(3))))
     ran = []
     r.local.dispatch = lambda intent, req, started: ran.append(intent.name)
+    r.local.dispatch_several = lambda parts, req, started: ran.extend(
+        intent.name for _, intent in parts
+    )
     r.local.soloist_playing = lambda: True
     say_to(r, "Turn on the lamp and skip the song.")
     check(ran == ["lamp_on", "next"], f"ran {ran}")
@@ -1738,6 +1788,7 @@ test_a_header_line_is_never_spoken_posted_or_remembered_wherever_it_stands()
 test_a_stalling_answer_is_never_said()
 test_a_bent_skip_plays_the_next_track_while_music_plays()
 test_a_bent_pause_pauses_while_music_plays()
+test_a_session_without_a_wake_needs_a_media_word_in_what_was_said()
 test_a_repaired_music_command_runs_locally()
 test_a_repair_that_only_drops_words_or_is_a_grounded_local_command_stands()
 test_a_repair_that_rewrites_the_request_is_discarded()

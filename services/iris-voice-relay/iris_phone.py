@@ -960,15 +960,21 @@ class PhoneBrain:
     # ---- Hermes ----
 
     def run_body(self, ask, model, session):
+        """The /v1/runs body alone, see built_run."""
+        return self.built_run(ask, model, session)[0]
+
+    def built_run(self, ask, model, session):
         """The /v1/runs body. A new request has a session of its own and the recent
         conversation; an answer to a question (`session`) goes back into the session that
         asked, which has that context already. A lookup names the lookup model and
-        provider, as Relay.request_body does."""
+        provider, as Relay.request_body does. Returns (body, ended): building it marks no
+        background job as mentioned; `ended` holds the jobs its note names, and hermes() marks
+        them once the run has really started."""
         m, relay = self.m, self.relay
         instructions = phone_instructions(m)
-        # Under the lock, as at the desk: the note reaps dead jobs and rewrites records.
+        # Under the lock, as at the desk: the note reaps dead jobs.
         with relay.lock:
-            background = relay.background_text()
+            background, ended = relay.background_text()
             if not session:
                 stamp, history = relay.new_stamp(), relay.recent_history()
         for note in (m.now_note(), background):
@@ -986,17 +992,22 @@ class PhoneBrain:
                 body["provider"] = m.lookup_provider()
         if m.voice_reasoning():
             body["model_options"] = {"reasoning": {"effort": m.voice_reasoning()}}
-        return body
+        return body, ended
 
     def hermes(self, device, ask, model, session=None):
         """Run the request on Hermes and wait for its reply (at most run_s). A run still
         going then gets the "still working" line, and its reply goes to the room later."""
         deadline = time.monotonic() + self.run_s
         try:
-            rid, body = self.post_run(self.run_body(ask, model, session))
+            built, ended = self.built_run(ask, model, session)
+            rid, body = self.post_run(built)
         except API_START_ERRORS as e:
             self.m.log(f"phone: Hermes run not started: {type(e).__name__}")
             return Reply(HERMES_DOWN, "hermes")
+        with (
+            self.relay.lock
+        ):  # Hermes has the note now: each ended job is reported once
+            self.m.mark_mentioned(ended)
         run = self.follow(rid)
         reply, run, body = self.settle(run, body, deadline)
         if reply is None:
