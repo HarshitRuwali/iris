@@ -212,9 +212,10 @@ mod tests {
 
     /// A fresh, empty directory for a test.
     fn dir(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("iris-spool-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
+        let tag = format!("iris-spool-{name}-{}", std::process::id());
+        let d = std::env::temp_dir().join(tag);
+        std::fs::remove_dir_all(&d).ok();
+        std::fs::create_dir_all(&d).expect("a scratch directory");
         d
     }
 
