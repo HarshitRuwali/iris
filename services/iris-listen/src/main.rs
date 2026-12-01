@@ -55,7 +55,7 @@
 //! | `MISS_DIR` | unset (the unit sets `%h/.local/share/iris/wake-misses`) | Keep the audio of missed wake tries here. Captures that transcribed to nothing (text empty after trimming; a capture the VAD heard no speech in is not decoded and not counted) are held in memory only, the last 3 of them with the time they ended: a fourth pushes the oldest out, and a wake empties the memory. When a wake follows (bare, or with a command), those that ended within `MISS_WINDOW_S` before the wake's capture began are written here as `<unix ms>-miss.wav`, then the directory is pruned to the newest `MISS_KEEP` `*-miss.wav` files; the writing and pruning run on a small writer thread, never in the audio loop. Nothing is written when no wake follows, and none for a weak wake (a sound-alike or "it is") with 2 or more non-empty utterances without a wake phrase in the `WAKE_BUSY_S` before it, which is most likely the TV or a call and not his own try (empty captures do not count toward that); the memory is still emptied. Room audio is never stored otherwise. Unset: off. |
 //! | `MISS_KEEP` | `200` | Most `*-miss.wav` files left in `MISS_DIR`; the oldest go first. Other files in the directory are never touched. A whole number of 1 or more; anything else stops the listener at start. |
 //! | `MISS_WINDOW_S` | `10.0` | How many seconds before the start of a wake's capture an empty capture must have ended to be kept as a missed try at that wake. A number above 0; anything else stops the listener at start. |
-//! | `SPOOL_DIR` | unset | Write each finished session here as `<ms>.wav` then `<ms>.json` (`text`, `audio`, `origin`: `wake`, `follow`, `armed` or `heard`, and `bare`: `true` only for a session opened by a bare name wake ("Iris" alone, not a sound-alike) whose acknowledgement clip played and whose command came after it; the key is absent otherwise; then, for a `wake` session only, `wake`: `"name"` or `"weak"` (how firm the wake match was, as in the `SHADOW` line) and `busy`: the number of utterances without a wake phrase that ended in the `WAKE_BUSY_S` before the wake's capture began (the first wake of the session; a name wake in the session outranks a weak one), written with `EARLY` on or off and never for `follow`, `armed` or `heard`; then `heard_ms` and `spooled_ms`, unix milliseconds when his speech ended and when the file was written; then `early`: `true` only for a session spooled at once after an early close (`EARLY`), and `intent`: `{"name": ..., "args": {...}}` when the relay's own matcher would run the text locally for this session's origin (its intent and argument names; an exact match only, and with a bare "play" only for `wake`, with only the music and volume commands that carry a media word for `armed` and `heard`), early or not; with `EARLY=0` neither `early` nor `intent` is written, but a `wake` session still carries `wake` and `busy`); also holds the `.arm`, `.follow`, `.speaking`, `.barge`, `.mic-silent` and `.duck` and `.call-wake` control files, and the relay's `.pending` (read, see `DUCK`) and `.call` (read, see Call mode below). |
+//! | `SPOOL_DIR` | unset | Write each finished session here as `<ms>.wav` then `<ms>.json`, the json last and whole (through a temp file and a rename); a recording that cannot be written does not stop the json, a json that cannot be written is logged as `SPOOL failed (<what>: <error>)` and no `SESSION` line follows (`text`, `audio`, `origin`: `wake`, `follow`, `armed` or `heard`, and `bare`: `true` only for a session opened by a bare name wake ("Iris" alone, not a sound-alike) whose acknowledgement clip played and whose command came after it; the key is absent otherwise; then, for a `wake` session only, `wake`: `"name"` or `"weak"` (how firm the wake match was, as in the `SHADOW` line) and `busy`: the number of utterances without a wake phrase that ended in the `WAKE_BUSY_S` before the wake's capture began (the first wake of the session; a name wake in the session outranks a weak one), written with `EARLY` on or off and never for `follow`, `armed` or `heard`; then `heard_ms` and `spooled_ms`, unix milliseconds when his speech ended and when the file was written; then `early`: `true` only for a session spooled at once after an early close (`EARLY`), and `intent`: `{"name": ..., "args": {...}}` when the relay's own matcher would run the text locally for this session's origin (its intent and argument names; an exact match only, and with a bare "play" only for `wake`, with only the music and volume commands that carry a media word for `armed` and `heard`), early or not; with `EARLY=0` neither `early` nor `intent` is written, but a `wake` session still carries `wake` and `busy`); also holds the `.arm`, `.follow`, `.speaking`, `.barge`, `.mic-silent` and `.duck` and `.call-wake` control files, and the relay's `.pending` (read, see `DUCK`) and `.call` (read, see Call mode below). |
 //! | `ACK_WAV` | unset | A short clip, or a directory of clips, played after a bare wake phrase. Needs `ACK_SINK` too. |
 //! | `ACK_SINK` | unset | PipeWire sink the acknowledgement clip is played on. |
 //! | `ACK_TAIL_S` | `0.4` | Seconds after the acknowledgement clip ends in which sound still counts as overlapping it (the player's start-up, the room's echo). The mic is never deaf while the clip plays: speech he starts over the clip or just after it is the command, and the clip's own words at the start of such a capture's transcript ("Yeah?", "Sup?", ...) are cut off; a capture with nothing left is the clip itself and is dropped (`ignored (acknowledgement)`). Replaces `ACK_DEAF_S`, which made the mic ignore sound after the clip and so cut the start off a command said without waiting for it. |
@@ -114,6 +114,7 @@
 //! not a media command; or with `VAD_MODEL` no speech in the capture, which is not even
 //! transcribed), `sound` (`LEVELS`), `dbg` (`LISTEN_DEBUG`), `VAD` (once at start when
 //! `VAD_MODEL` loaded), `MIC SILENT` (digital silence for `MIC_SILENT_S`, once per episode),
+//! `SPOOL failed (<what>: <error>)` (`<what>` is `wav` or `json`: a spool file could not be written, see `SPOOL_DIR`),
 //! `MIC UNMUTE ran` or `MIC UNMUTE failed (<reason>)` (`MIC_UNMUTE_CMD`, right after it),
 //! `MIC OK after <secs>s` (sound again), `DUCK from=<n> to=<level>` (the music was turned down),
 //! `UNDUCK to=<n>` or `UNDUCK skipped (volume changed)` (it was given back, or left alone because
@@ -724,6 +725,40 @@ struct SpoolMeta {
     wake: Option<WakeInfo>,
 }
 
+/// A spool file that was not written: which one (`wav` or `json`) and why.
+#[derive(Debug)]
+struct SpoolError {
+    /// `wav` for the recording, `json` for the session itself.
+    what: &'static str,
+    /// What the file system said.
+    error: std::io::Error,
+}
+
+impl std::fmt::Display for SpoolError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.what, self.error)
+    }
+}
+
+/// A session handed to the relay, and when its json was written.
+#[derive(Debug)]
+struct Spooled {
+    /// Unix ms at which the json was written.
+    spooled_ms: u64,
+    /// Why the recording is missing, when it is: the relay acts on the json without it.
+    wav_error: Option<SpoolError>,
+}
+
+impl Spooled {
+    /// What a session is when there is no `SPOOL_DIR` to write it to: nothing is missing.
+    fn unwritten() -> Spooled {
+        Spooled {
+            spooled_ms: now_ms() as u64,
+            wav_error: None,
+        }
+    }
+}
+
 /// SPOOL_DIR: when a session is dispatched (DISPATCH_S after its last command), write
 /// `<ms>.wav` and then `<ms>.json` (`{"text": ..., "audio": ..., "origin": ...}`, plus
 /// `"bare": true` for a session opened by an acknowledged bare name wake, see [`Session::bare`],
@@ -733,7 +768,9 @@ struct SpoolMeta {
 /// iris-voice-relay. The .json is written last, via rename, so the relay never sees a
 /// half-written session. A lone `heard` command can be written in the same millisecond as a
 /// session, so the name is bumped until neither file exists. `heard_ms` is when his speech
-/// ended; the json also records the unix ms of the write, which is returned.
+/// ended; the json also records the unix ms of the write, which is returned. A recording that
+/// cannot be written does not stop the json (the relay acts without it); a json that cannot be
+/// written is an error, and then the recording is not left behind.
 fn write_spool(
     dir: &str,
     text: &str,
@@ -741,7 +778,7 @@ fn write_spool(
     origin: Origin,
     meta: &SpoolMeta,
     extras: Extras,
-) -> u64 {
+) -> Result<Spooled, SpoolError> {
     let mut ts = now_ms();
     while ["wav", "json"]
         .iter()
@@ -749,7 +786,10 @@ fn write_spool(
     {
         ts += 1;
     }
-    let _ = std::fs::write(format!("{dir}/{ts}.wav"), wav_bytes(audio));
+    let wav = format!("{dir}/{ts}.wav");
+    let wav_error = std::fs::write(&wav, wav_bytes(audio))
+        .err()
+        .map(|error| SpoolError { what: "wav", error });
     let tmp = format!("{dir}/.{ts}.json.tmp");
     let spooled_ms = now_ms() as u64;
     let intent = (extras != Extras::Off)
@@ -769,29 +809,70 @@ fn write_spool(
         spooled_ms,
         &extra,
     );
-    if std::fs::write(&tmp, body).is_ok() {
-        let _ = std::fs::rename(&tmp, format!("{dir}/{ts}.json"));
+    let json =
+        std::fs::write(&tmp, body).and_then(|()| std::fs::rename(&tmp, format!("{dir}/{ts}.json")));
+    if let Err(error) = json {
+        let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::remove_file(&wav);
+        return Err(SpoolError {
+            what: "json",
+            error,
+        });
     }
-    spooled_ms
+    Ok(Spooled {
+        spooled_ms,
+        wav_error,
+    })
 }
 
-/// Write a due session to the spool (when there is a spool directory) and return its `SESSION`
-/// event line: ` bare=yes` is appended for a session opened by an acknowledged bare name wake, and
-/// a session with no command in it (a bare wake nobody followed, an answer window nobody
-/// spoke in) is not written at all. ` early=yes` follows when the capture was closed early.
-/// The line then ends ` silence_s=` (`silence_s`, the `END_SILENCE_S` in use, or the shorter
-/// silence that closed the capture early), ` decode_s=` and ` wait_s=` (end of his speech to
-/// the write). `early_on` is `EARLY`: off, the json is the old one, with no `intent` either.
+/// The event line for a spool file that could not be written, at audio time `now`:
+/// `SPOOL failed (<what>: <error>)`, `what` being `wav` or `json`.
+fn spool_failed(now: f64, error: &SpoolError) -> String {
+    format!("t={now:.1} SPOOL failed ({error})")
+}
+
+/// The event lines for writing a session: the `SPOOL failed` line of a recording that is
+/// missing, if it is, and then `done_line(spooled_ms)`, the line that says the session was
+/// handed over (`SESSION`, `HEARD`); when the json could not be written there is only the
+/// `SPOOL failed` line, because nothing was handed over.
+fn spool_report(
+    now: f64,
+    written: Result<Spooled, SpoolError>,
+    done_line: impl FnOnce(u64) -> String,
+) -> Vec<String> {
+    match written {
+        Err(error) => vec![spool_failed(now, &error)],
+        Ok(done) => {
+            let mut lines: Vec<String> = done
+                .wav_error
+                .iter()
+                .map(|e| spool_failed(now, e))
+                .collect();
+            lines.push(done_line(done.spooled_ms));
+            lines
+        }
+    }
+}
+
+/// Write a due session to the spool (when there is a spool directory) and return the event
+/// lines for it ([`spool_report`]), the last of them its `SESSION` line: ` bare=yes` is appended
+/// for a session opened by an acknowledged bare name wake, and a session with no command in it
+/// (a bare wake nobody followed, an answer window nobody spoke in) is not written at all.
+/// ` early=yes` follows when the capture was closed early. The line then ends ` silence_s=`
+/// (`silence_s`, the `END_SILENCE_S` in use, or the shorter silence that closed the capture
+/// early), ` decode_s=` and ` wait_s=` (end of his speech to the write). `early_on` is `EARLY`:
+/// off, the json is the old one, with no `intent` either. A session that could not be written
+/// has a `SPOOL failed` line and no `SESSION` line.
 fn spool_session(
     dir: Option<&str>,
     sess: &Session,
     now: f64,
     silence_s: f64,
     early_on: bool,
-) -> String {
+) -> Vec<String> {
     let text = sess.text();
     if text.trim().is_empty() {
-        return format!("t={now:.1} SESSION empty (wake only)");
+        return vec![format!("t={now:.1} SESSION empty (wake only)")];
     }
     let origin = sess.origin();
     let extras = if sess.early {
@@ -799,31 +880,27 @@ fn spool_session(
     } else {
         Extras::of(early_on)
     };
-    let spooled_ms = match dir {
-        Some(d) => write_spool(
-            d,
-            &text,
-            &sess.audio,
-            origin,
-            &SpoolMeta {
-                bare: sess.bare,
-                heard_ms: sess.heard_ms,
-                wake: sess.wake,
-            },
-            extras,
-        ),
-        None => now_ms() as u64,
+    let meta = SpoolMeta {
+        bare: sess.bare,
+        heard_ms: sess.heard_ms,
+        wake: sess.wake,
     };
-    let wait_s = spooled_ms.saturating_sub(sess.heard_ms) as f64 / 1000.0;
+    let written = match dir {
+        Some(d) => write_spool(d, &text, &sess.audio, origin, &meta, extras),
+        None => Ok(Spooled::unwritten()),
+    };
     let silence_s = sess.silence_s.unwrap_or(silence_s);
-    format!(
-        "t={now:.1} SESSION audio_s={:.1} text={text:?} origin={}{}{} silence_s={silence_s:.2} decode_s={:.2} wait_s={wait_s:.2}",
-        sess.audio.len() as f32 / SR as f32,
-        origin.as_str(),
-        if sess.bare { " bare=yes" } else { "" },
-        if sess.early { " early=yes" } else { "" },
-        sess.decode_s
-    )
+    spool_report(now, written, |spooled_ms| {
+        let wait_s = spooled_ms.saturating_sub(sess.heard_ms) as f64 / 1000.0;
+        format!(
+            "t={now:.1} SESSION audio_s={:.1} text={text:?} origin={}{}{} silence_s={silence_s:.2} decode_s={:.2} wait_s={wait_s:.2}",
+            sess.audio.len() as f32 / SR as f32,
+            origin.as_str(),
+            if sess.bare { " bare=yes" } else { "" },
+            if sess.early { " early=yes" } else { "" },
+            sess.decode_s
+        )
+    })
 }
 
 /// Longest a `MIC_UNMUTE_CMD` may run before it is killed, so a stuck `wpctl` cannot stop the
@@ -1619,25 +1696,23 @@ impl Listener {
     /// does not touch the window.
     fn on_heard(&self, text: &str, c: &[f32], now: f64) {
         let text = text.trim();
-        if let Some(d) = &self.cfg.spool_dir {
-            let meta = SpoolMeta {
-                heard_ms: self.utt_heard_ms,
-                ..SpoolMeta::default()
-            };
-            write_spool(
-                d,
-                text,
-                c,
-                Origin::Heard,
-                &meta,
-                Extras::of(self.cfg.early.on),
-            );
-        }
-        log_event(&format!(
-            "t={now:.1} HEARD audio_s={:.1} text={text:?} origin={}",
-            c.len() as f32 / SR as f32,
-            Origin::Heard.as_str()
-        ));
+        let meta = SpoolMeta {
+            heard_ms: self.utt_heard_ms,
+            ..SpoolMeta::default()
+        };
+        let extras = Extras::of(self.cfg.early.on);
+        let written = match &self.cfg.spool_dir {
+            Some(d) => write_spool(d, text, c, Origin::Heard, &meta, extras),
+            None => Ok(Spooled::unwritten()),
+        };
+        let lines = spool_report(now, written, |_| {
+            format!(
+                "t={now:.1} HEARD audio_s={:.1} text={text:?} origin={}",
+                c.len() as f32 / SR as f32,
+                Origin::Heard.as_str()
+            )
+        });
+        lines.iter().for_each(|line| log_event(line));
     }
 
     /// Speech without a wake phrase that is in no window, joins no session and is not a
@@ -1867,13 +1942,14 @@ impl Listener {
         if sess.ducks() && !self.call.on() {
             self.duck(now);
         }
-        log_event(&spool_session(
+        let lines = spool_session(
             self.cfg.spool_dir.as_deref(),
             &sess,
             now,
             self.cfg.end_silence_s,
             self.cfg.early.on,
-        ));
+        );
+        lines.iter().for_each(|line| log_event(line));
     }
 
     /// LISTEN_ALL / WAKE_TEXT: any loud sound starts a capture, with half a second of lead-in.
@@ -2160,7 +2236,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("iris-listen-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let line = spool_session(dir.to_str(), sess, 12.0, 0.6, early_on);
+        let line = spool_session(dir.to_str(), sess, 12.0, 0.6, early_on).join("\n");
         let json = take_json(&dir);
         (line, json)
     }
@@ -2231,6 +2307,57 @@ mod tests {
         assert_eq!(command_session(&["Pause", "the music", "and"]).pushes, 3);
     }
 
+    /// The lines logged for spooling `sess` (at audio time 12.0) into `dir`, joined by newlines.
+    fn spool_lines(dir: &str, sess: &Session) -> String {
+        spool_session(Some(dir), sess, 12.0, 0.6, true).join("\n")
+    }
+
+    #[test]
+    fn a_spool_that_cannot_be_written_is_logged_and_not_called_a_session() {
+        let sess = command_session(&["What time is it?"]);
+        let lines = spool_lines("/nonexistent-dir/iris-listen-spool", &sess);
+        assert!(
+            lines.starts_with("t=12.0 SPOOL failed (json: "),
+            "the line is {lines:?}"
+        );
+        assert!(!lines.contains("SESSION"), "{lines}");
+        assert_eq!(lines.lines().count(), 1, "{lines}");
+    }
+
+    #[test]
+    fn a_missing_recording_is_logged_and_the_session_is_still_handed_over() {
+        let error = SpoolError {
+            what: "wav",
+            error: std::io::Error::other("no space left on device"),
+        };
+        let done = Spooled {
+            spooled_ms: 5000,
+            wav_error: Some(error),
+        };
+        let lines = spool_report(12.0, Ok(done), |ms| format!("t=12.0 SESSION spooled {ms}"));
+        assert_eq!(
+            lines,
+            [
+                "t=12.0 SPOOL failed (wav: no space left on device)",
+                "t=12.0 SESSION spooled 5000"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_session_that_was_not_written_has_only_the_failure_line() {
+        let error = SpoolError {
+            what: "json",
+            error: std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+        };
+        let lines = spool_report(12.0, Err(error), |_| {
+            unreachable!("nothing was handed over")
+        });
+        assert_eq!(lines, ["t=12.0 SPOOL failed (json: permission denied)"]);
+        let ok = spool_report(12.0, Ok(Spooled::unwritten()), |_| "done".to_string());
+        assert_eq!(ok, ["done"]);
+    }
+
     /// A session of the given origin holding `text`.
     fn origin_session(origin: Origin, text: &str) -> Session {
         let mut sess = Session::default();
@@ -2255,7 +2382,8 @@ mod tests {
             heard_ms: 1000,
             ..SpoolMeta::default()
         };
-        write_spool(d, text, &[0.1; 1600], Origin::Heard, &meta, extras);
+        write_spool(d, text, &[0.1; 1600], Origin::Heard, &meta, extras)
+            .expect("the heard json is written");
         let json = take_json(&dir);
         json.expect("the json is written")
     }
