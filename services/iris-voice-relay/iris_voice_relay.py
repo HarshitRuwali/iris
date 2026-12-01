@@ -2729,30 +2729,6 @@ def skip_slip(text):
     return False
 
 
-# A pause the recogniser bent, heard over the music: the p of "pause" is lost and the rest
-# becomes "or", "all", "for", "are", "what are" or "why'd" ("Or the songs.", "All this songs
-# for me.", "What are the songs for me?"). The whole utterance must have that shape, after at
-# most three leading filler words ("Yeah it is" is "Iris" bent), and only while Soloist plays
-# (pause_slip), so "add this to all songs" or a question about the songs never pauses.
-# how the recogniser has bent "pause" over the music (journal 2026-11-25 to 27)
-PAUSE_SOUNDS = (
-    r"(?:or|all|for|are|what are|whyd|paws|pose|pours|position|positions|was|pass|post"
-    r"|posts|pauses|paused|pulse|polls)"
-)
-PAUSE_SLIP = re.compile(
-    r"(?:(?:yeah|yes|it|is|iris|hey|okay|ok|uh|um|so) ){0,3}"
-    + PAUSE_SOUNDS
-    + r" (?:(?:all )?(?:the |this |these |that )?(?:songs?|music|track)"
-    r"(?: for me| please| now)?|all(?: the songs?)?)"
-)
-PAUSE_PHRASE = "pause the music"  # what a bent pause runs as
-
-
-def pause_slip(text):
-    """True when `text` reads as a pause the recogniser bent (see PAUSE_SLIP)."""
-    return PAUSE_SLIP.fullmatch(" ".join(plain_words(text))) is not None
-
-
 # Intents a repaired request may run locally (FastTier.local_repair): music and volume, the
 # time and date, and timers, so a repair never starts any other command.
 REPAIR_LOCAL = iris_intents.HEARD_OK | {
@@ -6086,9 +6062,9 @@ class Relay:
     def matched_intent(self, req):
         """The Intent the relay's own matcher finds in `req`, or None. Failing that, a short
         skip that the recogniser bent ("Ski the song.", "I'm spin the song", "skip this on")
-        is the next track while Soloist is playing (skip_slip), and a bent pause ("Or the
-        songs.", "All this songs for me.") pauses it (pause_slip). The spoken-word aliases
-        (aliases.json) apply inside the matcher; a bent command from its "bent" list counts
+        is the next track while Soloist is playing (skip_slip). The spoken-word aliases
+        (aliases.json) apply inside the matcher; a bent command from its "bent" list (a
+        pause that lost its first sound: "Or the songs.", "All this songs for me.") counts
         only while Soloist plays."""
         asked = []
 
@@ -6105,8 +6081,8 @@ class Relay:
         return found if found is not None else self.slip_intent(req)
 
     def slip_intent(self, req):
-        """The skip or pause the recogniser bent in what `req` said while Soloist plays
-        (skip_slip, pause_slip), or None. Never for a sentence that joins phrases with "and"
+        """The skip the recogniser bent in what `req` said while Soloist plays (skip_slip),
+        or None. Never for a sentence that joins phrases with "and"
         or "then" (COMPOUND_WORD): that is compound_intents' case, not a bent one-word
         command. A session with no wake phrase (heard, armed) may be the TV: it gets a repair
         only when the words it said hold a media word, as for any command it runs
@@ -6120,9 +6096,6 @@ class Relay:
         if skip_slip(text) and self.local.soloist_playing():
             log("local: a bent skip while music plays")
             return iris_intents.match(SKIP_PHRASE, "wake")
-        if pause_slip(text) and self.local.soloist_playing():
-            log("local: a bent pause while music plays")
-            return iris_intents.match(PAUSE_PHRASE, "wake")
         return None
 
     def listener_intent(self, req):

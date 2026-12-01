@@ -653,8 +653,6 @@ def test_an_escalated_request_that_hermes_ignores_is_answered_once_if_she_spoke(
         r = new_relay(FakePost(FakeStream(["ESCALATE"])))
         # with music playing this text is a bent pause (the alias table)
         r.local.soloist_playing = lambda: False
-        # with music playing this text is a bent pause (pause_slip)
-        r.local.soloist_playing = lambda: False
         say_to(r, text, bare=bare)
         check(hermes_inputs() == [text], f"not handed to Hermes: {API_CALLS}")
         check(any(l == "fast: escalated" for l in LOGS), f"{LOGS}")
@@ -1080,9 +1078,10 @@ def test_a_bent_pause_pauses_while_music_plays():
     """Over the music the recogniser loses the p of "pause the songs": "Or the songs.",
     "Yeah it is all songs.", "What are the songs for me?", "Why'd the songs for me?", "All
     this songs for me." With exactly that shape it is a pause, but only while Soloist plays;
-    anything longer or with other words in it is matched as usual. The relay tries the alias
-    table's "bent" list first (iris_intents.match, rules in test_intents.py), then pause_slip."""
-    for text in (
+    anything longer or with other words in it is matched as usual. The alias table's "bent"
+    list does it (iris_intents.match, rules in test_intents.py), and the relay asks Soloist
+    whether it plays once per request, never a second time."""
+    pauses = (
         "Or the songs.",
         "for the songs.",
         "Yeah it is all songs.",
@@ -1093,9 +1092,8 @@ def test_a_bent_pause_pauses_while_music_plays():
         "Position the songs.",
         "was all",
         "Pass the music.",
-    ):
-        check(m.pause_slip(text), text)
-    for text in (
+    )
+    others = (
         "add this to all songs",
         "what are the songs in this album",
         "for the songs, look up the lyrics",
@@ -1105,8 +1103,25 @@ def test_a_bent_pause_pauses_while_music_plays():
         "was all good",
         "position of the songs in the chart",
         "pass the salt",
-    ):
-        check(not m.pause_slip(text), text)
+    )
+    for playing in (True, False):
+        r = new_relay(FakePost())
+        asked = []
+        r.local.soloist_playing = lambda playing=playing, asked=asked: (
+            asked.append(1) or playing
+        )
+        for text in pauses:
+            del asked[:]
+            found = r.matched_intent(
+                m.Utterance(text, "wake", pathlib.Path("/x"), None)
+            )
+            check((found is not None and found.name == "pause") == playing, text)
+            check(len(asked) == 1, f"{text!r}, playing={playing}: asked {len(asked)}x")
+        for text in others:
+            found = r.matched_intent(
+                m.Utterance(text, "wake", pathlib.Path("/x"), None)
+            )
+            check(found is None or found.name != "pause", f"{text!r} paused: {found}")
     slips = (("heard", "Yeah it is all songs."), ("wake", "Or the songs."))
     for origin, text, playing in [(o, t, p) for o, t in slips for p in (True, False)]:
         r = new_relay(FakePost(FakeStream(["=> answer\nOne moment."])))

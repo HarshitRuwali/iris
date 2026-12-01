@@ -64,17 +64,11 @@ missing copy means no aliases.
 
 The listener's own intent matching (`intents.rs`) does not read the table: for an aliased phrase
 it finds no intent, the relay's matcher decides, and the listener only misses the early close for it.
-The bent-skip rule (`skip_slip` in `iris_voice_relay.py`) is not in the table yet. Another open
-change adds a regular expression for the bent pause (`PAUSE_SLIP`); once both merge that
-expression is redundant, since this table is applied first and matches the same utterances.
-
-It loses the p of "pause the songs" the same way ("Or the songs.", "Yeah it is all songs.",
-"What are the songs for me?", "Why'd the songs for me?", "All this songs for me."). When no
-command matched and the whole utterance is one of "or", "all", "for", "are", "what are",
-"why'd", "paws", "pose" or "pours", then an optional "the", "this" or "these", then "song",
-"songs" or "music", with an optional "for me", "please" or "now" after and at most three
-filler words before (`PAUSE_SLIP`), it pauses, again only while Soloist plays. The log says
-`local: a bent pause while music plays`.
+The bent-skip rule (`skip_slip` in `iris_voice_relay.py`) is not in the table: it is a word
+list with a window, not a whole-utterance pattern. The bent pause ("Or the songs.", "Yeah it is
+all songs.", "What are the songs for me?", "Why'd the songs for me?", "All this songs for me.")
+is only the `bent` entry above; the relay has no second rule for it, so Soloist is asked
+whether it plays once per request.
 
 Handled locally, as the whole utterance (a leading "Iris", "Friday", "okay", "can you",
 "please" and a trailing "please", "for me" or "Iris" are ignored; a trailing "Friday" is
@@ -263,10 +257,10 @@ three phrases with "and", "then", "also", "plus" or a comma (`split_compound`) r
 locally, in the order said, when each part is a plain command on its own
 (`Relay.compound_intents`; the log says `local: 2 commands in one request`). When one part is
 not ("turn on the lamp and tell me a joke", "play rock and roll"), the whole sentence goes the
-usual way. A sentence with a joining word is never taken as a bent skip or pause: those rules
-once turned "turn on the lamp and skip the song" into a bare skip. A heard or armed session is
-never split, and a request that the focus or the listener already turned into one intent runs
-that intent.
+usual way. A sentence with a joining word is never taken as a bent skip (the bent pause
+matches a whole utterance only): that rule once turned "turn on the lamp and skip the song"
+into a bare skip. A heard or armed session is never split, and a request that the focus or the
+listener already turned into one intent runs that intent.
 
 ## Follow-ups and focus
 
