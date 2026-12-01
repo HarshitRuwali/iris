@@ -22,6 +22,7 @@ the code here is its home in the repo.
 - [lamp.md](lamp.md): The desk lamp.
 - [voiceprint-gate.md](voiceprint-gate.md): The voiceprint gate: in a busy room a request that is not his voice is dropped before anything runs.
 - [call-mode.md](call-mode.md): Call mode: nothing is spoken and no wake is taken while he is on a phone call.
+- [phone.md](phone.md): The phone and watch endpoint: push-to-talk requests over the tailnet, device tokens and the HTTP API.
 - [corpus-and-eval.md](corpus-and-eval.md): Evaluating a change by numbers, the speech corpus and reading takes.
 - [config/index.md](config/index.md): Configuration: one page per program.
 - [config/iris-listen.md](config/iris-listen.md): Environment variables of iris-listen.

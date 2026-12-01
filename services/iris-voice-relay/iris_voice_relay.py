@@ -189,6 +189,11 @@ remember:" and the first MEMORY_HITS hits scoring at least IRIS_MEMORY_MIN_SCORE
 each. A failure or a late search is one log line without content and the request goes on
 without a block; the next MEMORY_BACKOFF_S seconds no search is made. The relay never logs his
 words or a hit.
+Phone and watch. main() starts iris_phone.py (see its docstring and docs/voice/phone.md;
+IRIS_PHONE_PORT, default 8651, 0 turns it off): an HTTP endpoint on 127.0.0.1 for the
+push-to-talk app that runs one request through the local commands, the fast tier and Hermes
+in the request's own thread and returns the reply (and her voice as audio) over HTTP instead
+of speaking it at the desk.
 Other programs. A spool json file {"announce": "<text>"} (not a session: never a Hermes run,
 never in the history, deleted once taken) is said at once like a due timer and posted as
 "Iris: <text>"; the text is a non-empty string of at most ANNOUNCE_MAX_CHARS characters, else
@@ -353,6 +358,7 @@ import random
 import re
 import socket
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -6421,6 +6427,15 @@ class Relay:
             self.serve_once()
 
 
+def start_phone(relay):
+    """Start the phone and watch endpoint (iris_phone.py). It must never keep the desk
+    relay from running: any failure is logged and the relay goes on without it."""
+    try:
+        load_sibling("iris_phone.py").start(relay, sys.modules[__name__])
+    except Exception as e:  # noqa: BLE001  # the desk relay runs without the phone endpoint
+        log(f"phone endpoint failed to start: {type(e).__name__}: {e}")
+
+
 def main():
     api_key()  # fail at start, not on the first session, when the key or the room is missing
     room_id()
@@ -6431,6 +6446,7 @@ def main():
         stale.unlink(missing_ok=True)
     relay = Relay()
     relay.start()
+    start_phone(relay)
     found = (
         "found"
         if device_id()

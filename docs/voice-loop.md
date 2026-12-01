@@ -26,6 +26,7 @@ topic. The old section names map to the new pages as follows.
 - Lamp: [voice/lamp.md](voice/lamp.md)
 - The voiceprint gate: [voice/voiceprint-gate.md](voice/voiceprint-gate.md)
 - Call mode: [voice/call-mode.md](voice/call-mode.md)
+- Phone and watch: [voice/phone.md](voice/phone.md)
 - What is kept, and where: [voice/operations.md](voice/operations.md)
 - Reading the latency lines: [voice/operations.md](voice/operations.md)
 - Troubleshooting: [voice/operations.md](voice/operations.md)
