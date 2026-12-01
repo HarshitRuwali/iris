@@ -305,8 +305,13 @@ Environment variables (all optional):
                    $XDG_RUNTIME_DIR/iris-voiceprint.sock; "off" turns the voiceprint gate
                    off
   IRIS_VOICEPRINT_MIN
-                   in a busy room a wake or follow-up whose recording scores below this is
-                   not his voice and is dropped, default 0.12
+                   a wake or follow-up the voiceprint gate judges (a busy room, a weak wake,
+                   a name first or last) whose recording scores below this is not his voice
+                   and is dropped, default 0.12
+  IRIS_VOICEPRINT_NAME
+                   "0" turns off the gate's name rule only: a wake by her name that stands
+                   first or last is judged in any room, except a first one that is a local
+                   command; any other value or unset: on
   IRIS_VOICEPRINT_BUSY
                    a wake's busy count from which the room is busy and the gate applies,
                    default 3 (a value that is no positive number gets the default)
@@ -1024,15 +1029,25 @@ def voiceprint_score(wav):
         return None
 
 
+def voiceprint_name_on():
+    """True unless IRIS_VOICEPRINT_NAME=0: a wake by her name that stands first or last is
+    judged by the voiceprint in any room (VoiceprintGate.reason). Read on each call."""
+    return os.environ.get("IRIS_VOICEPRINT_NAME", "1") != "0"
+
+
 class VoiceprintGate:
-    """Drops a request that is not his voice in a busy room. The room turns busy with a wake
-    whose "busy" count (utterances without a wake phrase in the 15 s before it) reaches
-    IRIS_VOICEPRINT_BUSY, and stays busy for IRIS_VOICEPRINT_HOLD_S after that wake or after
-    any request the gate dropped: a TV keeps talking, and the speech a dropped wake took up
-    no longer counts toward the next wake's "busy". In a busy room a wake or follow-up whose
-    recording scores below IRIS_VOICEPRINT_MIN is not his: the caller drops it. A weak wake (a
-    sound-alike of her name) is judged in any room, and dropping one makes the room busy. No
-    answer from the scorer lets the request through (fail open)."""
+    """Drops a request that is not his voice. Every reason a session is judged is in
+    `reason`; a judged session whose recording scores below IRIS_VOICEPRINT_MIN is not his and
+    the caller drops it. The room turns busy with a wake whose "busy" count (utterances
+    without a wake phrase in the 15 s before it) reaches IRIS_VOICEPRINT_BUSY, and stays busy
+    for IRIS_VOICEPRINT_HOLD_S after that wake or after any request dropped for a reason that
+    points at a TV: a TV keeps talking, and the speech a dropped wake took up no longer counts
+    toward the next wake's "busy". No answer from the scorer lets the request through (fail
+    open, decided in `rejects` only)."""
+
+    # Reasons whose drop keeps the room busy. A name drop does not: another voice saying her
+    # name in a quiet room (a guest, a call) is no evidence of a TV.
+    HOLDS = ("busy", "weak")
 
     def __init__(self, score=None, clock=time.monotonic):
         self.score = score or voiceprint_score
@@ -1045,28 +1060,49 @@ class VoiceprintGate:
             "IRIS_VOICEPRINT_HOLD_S", VOICEPRINT_HOLD_S_DEFAULT
         )
 
-    def rejects(self, req):
-        """True when `req` (a wake or follow session) should be dropped as not his voice."""
+    def reason(self, req, local=None):
+        """Why `req` is judged, or None when it is not. The first that applies:
+        "busy" (the room is busy: any wake or follow-up), "weak" (a sound-alike wake, in any
+        room: it is how a TV wakes her when little else was said just before), "name-first"
+        or "name-last" (a wake by her name that stands first or last, in any room; a name
+        that stands alone is never judged for its position, and a session with no `name_at`
+        has no position). A first-position name is let through when `local()` says the
+        request is a local command (skip, pause, lamp, timers): anyone may run those, and
+        they stay fast. `local` is asked only then."""
+        if self.clock() < self.busy_until:
+            return "busy"
+        if req.origin != "wake":
+            return None
+        if req.weak:
+            return "weak"
+        if req.name_at not in ("first", "last") or not voiceprint_name_on():
+            return None
+        if req.name_at == "first" and local is not None and local():
+            return None
+        return f"name-{req.name_at}"
+
+    def rejects(self, req, local=None):
+        """True when `req` (a wake or follow session) should be dropped as not his voice.
+        `local` is a function that says whether the request is a local command, see reason."""
         if req.origin not in WAKE_ORIGINS:
             return False
         if req.origin == "wake" and req.busy >= env_int(
             "IRIS_VOICEPRINT_BUSY", VOICEPRINT_BUSY_DEFAULT
         ):
             self.hold()
-        # a sound-alike wake ("it is", "Brown") is judged in any room: it is how the TV wakes
-        # her when little else was said just before
-        weak_wake = req.origin == "wake" and req.weak
-        if not weak_wake and self.clock() >= self.busy_until:
+        why = self.reason(req, local)
+        if why is None:
             return False
         score = self.score(req.wav)
-        if score is None:
+        if score is None:  # the one place that lets a session through without an answer
             return False
         low = score < env_float("IRIS_VOICEPRINT_MIN", VOICEPRINT_MIN_DEFAULT)
         log(
             f"voiceprint: {req.origin} score {score:.2f} busy room: "
             + ("dropped, not his voice" if low else "his voice")
+            + f" reason={why}"
         )
-        if low:
+        if low and why in self.HOLDS:
             self.hold()
         return low
 
@@ -1865,6 +1901,13 @@ class Utterance(NamedTuple):
     # of a request said together run): post_you then does nothing, so a part handed on to
     # Hermes does not post them a second time.
     posted: bool = False
+    # The spool json's "name_at" ("alone", "first" or "last": where her name stood in a wake
+    # by name; "" for a sound-alike, "Friday", an older listener or no wake): the voiceprint
+    # gate's name rule reads it, see VoiceprintGate.reason.
+    name_at: str = ""
+    # The LocalPlan of this session (None for a caller that makes none), shared by every copy:
+    # what it means as a local command, resolved once, see Relay.local_plan.
+    plan: object = None
 
     def weak_busy(self):
         """True for a weak wake heard in a busy room: a wake session whose wake was a
@@ -2096,6 +2139,16 @@ class Listened(NamedTuple):
     early: bool = False
     weak: bool = False
     busy: int = 0
+    name_at: str = ""
+
+
+NAME_POSITIONS = ("alone", "first", "last")  # the values of the spool json's "name_at"
+
+
+def name_at_of(value):
+    """The spool json's "name_at" when it is one of NAME_POSITIONS, else "" (absent, an older
+    listener, a sound-alike, "Friday", or a value this relay does not know)."""
+    return value if isinstance(value, str) and value in NAME_POSITIONS else ""
 
 
 def busy_of(value):
@@ -2111,7 +2164,8 @@ def listened_keys(data):
     sent (None when absent: an old listener, or EARLY=0), "early" (True only for a
     JSON true; the listener can close early on a text it then sends no intent for, and
     the latency line still says so), "wake" (weak only for the string "weak": "name", any
-    other value and an absent key are a name wake) and "busy" (busy_of)."""
+    other value and an absent key are a name wake), "busy" (busy_of) and "name_at"
+    (name_at_of)."""
     early = data.get("early") is True
     return Listened(
         heard_ms_of(data.get("heard_ms")),
@@ -2119,6 +2173,7 @@ def listened_keys(data):
         early,
         data.get("wake") == "weak",
         busy_of(data.get("busy")),
+        name_at_of(data.get("name_at")),
     )
 
 
@@ -5124,6 +5179,42 @@ def exchange_text(entry, limit):
     return f'he said "{cut(said, limit)}", Iris replied "{cut(reply, limit)}"'
 
 
+class LocalCommand(NamedTuple):
+    """What a session means as a local command (Relay.resolve_local): the `intent` that runs,
+    or `several` ((part, Intent) pairs, one request said as several commands), or neither.
+    `listened` is True when the intent is the listener's own."""
+
+    intent: object = None
+    several: tuple = ()
+    listened: bool = False
+
+    @property
+    def is_local(self):
+        """True when a local handler takes the session, whatever it then does with it."""
+        return self.intent is not None or bool(self.several)
+
+
+class LocalPlan:
+    """The LocalCommand of one session, resolved at most once. It rides on the Utterance
+    (shared by every copy), so the voiceprint gate, which has to know whether a request is a
+    local command, and the dispatch ask the matcher once between them. A copy whose text or
+    origin changed is not covered (`covers`): it is resolved afresh."""
+
+    def __init__(self, text, origin):
+        self.text, self.origin = text, origin
+        self.found = None
+
+    def covers(self, req):
+        """True when `req` is the session this plan was made for."""
+        return req.text == self.text and req.origin == self.origin
+
+    def get(self, resolve):
+        """The LocalCommand: `resolve()` on the first call, remembered after."""
+        if self.found is None:
+            self.found = resolve()
+        return self.found
+
+
 class Relay:
     """The relay's shared state (runs, queue, history, open questions) behind `lock`."""
 
@@ -6105,28 +6196,44 @@ class Relay:
         command that holds a media word (iris_intents.heard_command); the rest of what
         iris_intents knows needs a wake or follow session."""
         started = time.monotonic()
-        intent = self.context_intent(
-            req
-        )  # what the last action makes of a short follow-up
-        listened = False
-        if intent is None:
-            intent = self.listener_intent(req)
-            listened = intent is not None
-        if intent is None:
-            several = self.compound_intents(req)
-            if several:
-                self.run_several(several, req, started, test)
-                return True
-            intent = self.matched_intent(req)
+        found = self.local_plan(req)
+        if found.several:
+            self.run_several(list(found.several), req, started, test)
+            return True
+        intent = found.intent
         if intent is None:
             return False
         if test:
             log(f"test: local {intent.name} would run do_{intent.handler}, not run")
         else:
             self.local.dispatch(intent, req, started)
-        if listened:
+        if found.listened:
             self.note_drift(req, intent)
         return True
+
+    def local_plan(self, req):
+        """The LocalCommand of `req`: from the plan its session carries when it covers `req`
+        (resolved once, however many ask: the voiceprint gate and try_local), else resolved
+        now."""
+        plan = req.plan
+        if plan is None or not plan.covers(req):
+            return self.resolve_local(req)
+        return plan.get(lambda: self.resolve_local(req))
+
+    def resolve_local(self, req):
+        """What `req` means as a local command, in the order the relay decides: the focus
+        (context_intent: what the last action makes of a short follow-up), the listener's
+        intent, one request said as several commands, the relay's own matcher."""
+        intent = self.context_intent(req)
+        if intent is not None:
+            return LocalCommand(intent)
+        intent = self.listener_intent(req)
+        if intent is not None:
+            return LocalCommand(intent, listened=True)
+        several = self.compound_intents(req)
+        if several:
+            return LocalCommand(several=tuple(several))
+        return LocalCommand(self.matched_intent(req))
 
     def focus_after(self, intent):
         """A local handler ran `intent`: its subject is the focus now (the step "again"
@@ -6354,10 +6461,10 @@ class Relay:
         the room only once the session is handled, see Utterance.post_you(). `bare` is the
         listener's "bare" key: the command after an acknowledged bare wake. `listened` is the
         json's other listener keys (Listened: "heard_ms", "intent", "early", "wake",
-        "busy"), see listened_keys; None for a session without them. A wake or follow
-        session counts as a request in flight (Pending, SPOOL/.pending) until its
+        "busy", "name_at"), see listened_keys; None for a session without them. A wake or
+        follow session counts as a request in flight (Pending, SPOOL/.pending) until its
         reply is spoken or it ends otherwise; a test session never does."""
-        heard_ms, intent, early, weak, busy = listened or Listened()
+        heard_ms, intent, early, weak, busy, name_at = listened or Listened()
         pend = self.pending.claim() if origin in WAKE_ORIGINS and not test else None
         req = Utterance(
             text,
@@ -6372,6 +6479,8 @@ class Relay:
             weak=weak,
             busy=busy,
             pend=pend,
+            name_at=name_at,
+            plan=LocalPlan(text, origin),
         )
         if test:
             self.handle_test(req)
@@ -6392,10 +6501,12 @@ class Relay:
         """True when the voiceprint gate drops the wake or follow session `req`. While call
         mode is on, "call's over" is never judged: it is the one command that has to get
         through, in a busy room too (the gate would drop it when the call, or the TV behind
-        it, scores low), and route_session drops every other session in call mode anyway."""
+        it, scores low), and route_session drops every other session in call mode anyway.
+        Whether a first-position name's request is a local command is the session's
+        LocalPlan: asked only then, and try_local reuses the answer."""
         if self.call.until() is not None and self.is_call_end(req):
             return False
-        return self.voiceprint.rejects(req)
+        return self.voiceprint.rejects(req, lambda: self.local_plan(req).is_local)
 
     def call_command(self, req):
         """The call command `req` carries: "call_start" or "call_end" when it says
