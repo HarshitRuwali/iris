@@ -101,20 +101,18 @@ pub fn pick_ack(path: &str) -> Option<(String, f64)> {
 
 /// The acknowledgement clips' texts, as in the relay's `phrases/ack.txt` (a test keeps the two
 /// in step).
-pub const ACK_PHRASES: [&str; 9] = [
+pub const ACK_PHRASES: [&str; 7] = [
     "Yeah?",
     "Sup?",
     "Here.",
     "Yep?",
     "What's up?",
-    "Mm-hm?",
-    "Hmm?",
     "I'm here.",
     "Go ahead.",
 ];
 
 /// Other ways the recogniser writes what the short clips say.
-const ACK_VARIANTS: [&str; 5] = ["Mm hmm", "Mhm", "Hm", "Mm", "Um"];
+const ACK_VARIANTS: [&str; 6] = ["Mm hmm", "Mhm", "Hmm", "Hm", "Mm", "Um"];
 
 /// Words the recogniser swaps for one another when it hears a clip: "Yeah?" and "Yep?", and
 /// "Here." (two edits from "hear", so the edit rule does not reach it).
