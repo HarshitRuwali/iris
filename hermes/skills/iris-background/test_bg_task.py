@@ -2836,7 +2836,7 @@ def t_skill_settings():
     for name in sorted(set(re.findall(r"\bIRIS_(?:BG_[A-Z_]+|DATA_DIR)\b", source))):
         check(name in skill, f"SKILL.md lists {name}")
     defaults = {
-        "IRIS_BG_DIR": "~/.hermes/background",
+        "IRIS_BG_DIR": "$HERMES_HOME/background",
         "IRIS_DATA_DIR": "~/.local/share/iris",
         "IRIS_BG_MAX_RUNNING": str(bg._max_running()),
         "IRIS_BG_BUDGET_S": str(bg._budget_s()),
