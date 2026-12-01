@@ -826,3 +826,401 @@ mod loose_tests {
         assert!(!loose_bare_wake(&["marvin"]));
     }
 }
+
+#[cfg(test)]
+mod table_tests {
+    use super::WakeRule::{Friday, LooseBare, NameAnywhere, Phrase, SlowItIs};
+    use super::{match_wake, wake_command, wake_strength, WakeRule, WakeStrength};
+
+    const NAME: WakeStrength = WakeStrength::Name;
+    const WEAK: WakeStrength = WakeStrength::Weak;
+
+    /// What a transcript is expected to match: the command, the strength and the rule, or
+    /// `None` when it does not wake.
+    type Want = Option<(&'static str, WakeStrength, WakeRule)>;
+
+    const fn wakes(command: &'static str, strength: WakeStrength, rule: WakeRule) -> Want {
+        Some((command, strength, rule))
+    }
+
+    /// One row per transcript: how [`match_wake`] treats it. The rows record the behaviour of
+    /// the matcher as it is, rule included.
+    const TABLE: &[(&str, Want)] = &[
+        // name phrase with a command
+        (
+            "Iris, play some music.",
+            wakes("play some music.", NAME, Phrase),
+        ),
+        (
+            "Hey Iris, what time is it?",
+            wakes("what time is it?", NAME, Phrase),
+        ),
+        (
+            "hi iris set a timer for ten minutes",
+            wakes("set a timer for ten minutes", NAME, Phrase),
+        ),
+        (
+            "IRIS, STOP THE MUSIC",
+            wakes("STOP THE MUSIC", NAME, Phrase),
+        ),
+        (
+            "iris   play   some   music",
+            wakes("play some music", NAME, Phrase),
+        ),
+        (
+            "Okay Iris, set a timer for 10 minutes.",
+            wakes("set a timer for 10 minutes.", NAME, Phrase),
+        ),
+        (
+            "Okay, Iris, what's the weather?",
+            wakes("what's the weather?", NAME, Phrase),
+        ),
+        ("So, hey Iris, lamp on", wakes("lamp on", NAME, Phrase)),
+        ("Um, Iris, next song", wakes("next song", NAME, Phrase)),
+        (
+            "Hmm Iris what time is it",
+            wakes("what time is it", NAME, Phrase),
+        ),
+        ("And Iris, how are you", wakes("how are you", NAME, Phrase)),
+        ("Ok iris volume down", wakes("volume down", NAME, Phrase)),
+        ("iRiS, PLAY", wakes("PLAY", NAME, Phrase)),
+        (
+            "Iris,\tplay\nsome music",
+            wakes("play some music", NAME, Phrase),
+        ),
+        (
+            "Iris,\u{a0}play some music",
+            wakes("play some music", NAME, Phrase),
+        ),
+        ("Iris, \u{212A}elvin", wakes("\u{212a}elvin", NAME, Phrase)),
+        (
+            "Iris, caf\u{e9} au lait",
+            wakes("caf\u{e9} au lait", NAME, Phrase),
+        ),
+        ("Iris \u{1f3b5} play", wakes("play", NAME, Phrase)),
+        ("Iris - play AC", wakes("play AC", NAME, Phrase)),
+        ("Iris ... play", wakes("play", NAME, Phrase)),
+        (
+            "Iris, \"play\" the song",
+            wakes("\"play\" the song", NAME, Phrase),
+        ),
+        (
+            "Iris, (play) the song",
+            wakes("(play) the song", NAME, Phrase),
+        ),
+        ("Iris, -play", wakes("-play", NAME, Phrase)),
+        ("Iris, play AC/DC", wakes("play AC/DC", NAME, Phrase)),
+        (
+            "Okay so um Iris, what's up",
+            wakes("what's up", NAME, Phrase),
+        ),
+        ("Okay. Iris, lamp off", wakes("lamp off", NAME, Phrase)),
+        // bare name wakes
+        ("Iris.", wakes("", NAME, LooseBare)),
+        ("Iris?", wakes("", NAME, LooseBare)),
+        ("IRIS!", wakes("", NAME, LooseBare)),
+        ("iris", wakes("", NAME, LooseBare)),
+        ("Hey Iris", wakes("", NAME, LooseBare)),
+        ("Hey, Iris?", wakes("", NAME, LooseBare)),
+        ("Hi Iris", wakes("", NAME, LooseBare)),
+        ("Okay, Iris.", wakes("", NAME, LooseBare)),
+        ("Iris,", wakes("", NAME, LooseBare)),
+        ("  Iris  ", wakes("", NAME, LooseBare)),
+        ("Iris's", wakes("", NAME, LooseBare)),
+        // sound-alike phrases
+        (
+            "Alice, play some songs for a moment, will you?",
+            wakes("play some songs for a moment, will you?", WEAK, Phrase),
+        ),
+        (
+            "Hey Alice, stop the music.",
+            wakes("stop the music.", WEAK, Phrase),
+        ),
+        ("Alice.", wakes("", WEAK, Phrase)),
+        ("Here it is.", wakes("", WEAK, Phrase)),
+        ("Here it is, Iris.", wakes("Iris.", NAME, Phrase)),
+        (
+            "Here it is, the report you wanted",
+            wakes("the report you wanted", WEAK, Phrase),
+        ),
+        ("Hey it is time to go", wakes("time to go", WEAK, Phrase)),
+        ("Hey it is.", wakes("", WEAK, LooseBare)),
+        ("Uh it is.", wakes("", WEAK, Phrase)),
+        (
+            "Uh it is, what time is it?",
+            wakes("what time is it?", WEAK, Phrase),
+        ),
+        ("Irish.", wakes("", WEAK, LooseBare)),
+        (
+            "Hey Irish, what time is it?",
+            wakes("what time is it?", WEAK, Phrase),
+        ),
+        ("Aires, play music", wakes("play music", WEAK, Phrase)),
+        ("Aires", wakes("", WEAK, LooseBare)),
+        ("Ayres, lamp on", wakes("lamp on", WEAK, Phrase)),
+        ("Ires.", wakes("", WEAK, LooseBare)),
+        ("Eris, next song", wakes("next song", WEAK, Phrase)),
+        ("Iras", wakes("", WEAK, LooseBare)),
+        ("Ayris", wakes("", WEAK, LooseBare)),
+        ("Eyeris", wakes("", WEAK, LooseBare)),
+        (
+            "A iris, what time is it",
+            wakes("what time is it", NAME, Phrase),
+        ),
+        ("I ris.", wakes("", WEAK, LooseBare)),
+        ("Irus.", wakes("", WEAK, LooseBare)),
+        ("Airis?", wakes("", WEAK, LooseBare)),
+        ("Hey Irus.", wakes("", WEAK, LooseBare)),
+        ("Iriss", wakes("", WEAK, LooseBare)),
+        // slow wake
+        ("It is.", wakes("", WEAK, SlowItIs)),
+        (
+            "It is, what time is it?",
+            wakes("what time is it?", WEAK, SlowItIs),
+        ),
+        ("Yeah it is.", wakes("", WEAK, SlowItIs)),
+        ("Yeah, it is.", wakes("", WEAK, SlowItIs)),
+        (
+            "Yeah it is, play some music.",
+            wakes("play some music.", WEAK, SlowItIs),
+        ),
+        (
+            "Yeah, it is, what time is it?",
+            wakes("what time is it?", WEAK, SlowItIs),
+        ),
+        ("IT IS, PLAY", wakes("PLAY", WEAK, SlowItIs)),
+        ("It is,play", wakes("play", WEAK, SlowItIs)),
+        (
+            "  It is, play some music  ",
+            wakes("play some music", WEAK, SlowItIs),
+        ),
+        ("It is raining outside today.", None),
+        ("Yeah it is the same.", None),
+        ("It is fine", None),
+        ("It is  ,  what", None),
+        ("Yeah it is what it is.", None),
+        ("I mean, yeah, it is saying that.", None),
+        ("...It is, play", None),
+        ("Yeah,it is, play", None),
+        // name anywhere
+        (
+            "Okay, but Iris, what time is it?",
+            wakes("Okay, but Iris, what time is it?", NAME, NameAnywhere),
+        ),
+        (
+            "Well, Iris is kind of difficult for you to catch on.",
+            wakes(
+                "Well, Iris is kind of difficult for you to catch on.",
+                NAME,
+                NameAnywhere,
+            ),
+        ),
+        (
+            "Can you hear me, Iris?",
+            wakes("Can you hear me, Iris?", NAME, NameAnywhere),
+        ),
+        (
+            "See you Friday, Iris.",
+            wakes("See you Friday, Iris.", NAME, NameAnywhere),
+        ),
+        (
+            "Tell Iris to play something",
+            wakes("Tell Iris to play something", NAME, NameAnywhere),
+        ),
+        ("Thanks IRIS", wakes("Thanks IRIS", NAME, NameAnywhere)),
+        (
+            "I asked Iris's opinion",
+            wakes("I asked Iris's opinion", NAME, NameAnywhere),
+        ),
+        (
+            "Uh, Iris, play some music.",
+            wakes("Uh, Iris, play some music.", NAME, NameAnywhere),
+        ),
+        (
+            "Alice, ask Iris to play some music.",
+            wakes("ask Iris to play some music.", NAME, Phrase),
+        ),
+        // friday
+        (
+            "Friday, pause the music.",
+            wakes("pause the music.", NAME, Friday),
+        ),
+        (
+            "Hey Friday pause the music",
+            wakes("pause the music", NAME, Friday),
+        ),
+        (
+            "Okay Friday what time is it?",
+            wakes("what time is it?", NAME, Friday),
+        ),
+        ("OK, Friday, next song.", wakes("next song.", NAME, Friday)),
+        (
+            "Um, Friday, what's the weather?",
+            wakes("what's the weather?", NAME, Friday),
+        ),
+        (
+            "friday, STOP the song",
+            wakes("STOP the song", NAME, Friday),
+        ),
+        (
+            "Hi Friday: set a timer.",
+            wakes("set a timer.", NAME, Friday),
+        ),
+        (
+            "Uh hey Friday play some jazz",
+            wakes("play some jazz", NAME, Friday),
+        ),
+        (
+            "Hey, hey Friday, volume down.",
+            wakes("volume down.", NAME, Friday),
+        ),
+        (
+            "Friday!pause the music",
+            wakes("pause the music", NAME, Friday),
+        ),
+        (
+            "Friday what time is it?",
+            wakes("what time is it?", NAME, Friday),
+        ),
+        (
+            "Friday What time is it?",
+            wakes("What time is it?", NAME, Friday),
+        ),
+        (
+            "Friday can you pause the music",
+            wakes("can you pause the music", NAME, Friday),
+        ),
+        (
+            "Friday what\u{2019}s on today",
+            wakes("what\u{2019}s on today", NAME, Friday),
+        ),
+        ("Friday lamp on", wakes("lamp on", NAME, Friday)),
+        ("Friday.", wakes("", NAME, Friday)),
+        ("Friday", wakes("", NAME, Friday)),
+        ("Hey Friday", wakes("", NAME, Friday)),
+        ("friday?", wakes("", NAME, Friday)),
+        ("  Friday  ", wakes("", NAME, Friday)),
+        ("See you Friday.", None),
+        ("Friday is the deadline for the report.", None),
+        ("So Friday night we went out.", None),
+        ("Fridays are busy.", None),
+        ("Friday\u{2019}s meeting was cancelled.", None),
+        ("Friday next week we fly.", None),
+        ("Friday works for me.", None),
+        ("Hey Fryday", None),
+        ("Fryday.", None),
+        ("Hey Fridays", None),
+        // no wake
+        ("", None),
+        ("   ", None),
+        ("\n\t", None),
+        ("...", None),
+        ("?!", None),
+        ("'", None),
+        ("What time is it?", None),
+        ("Play some music.", None),
+        ("Is it done?", None),
+        ("That's fine.", None),
+        ("This is fun.", None),
+        ("Okay, so", None),
+        ("Yes.", None),
+        ("Travis", None),
+        ("Hey Travis", None),
+        ("Davis", None),
+        ("Marvin?", None),
+        ("Harvest", None),
+        ("Travis Scott is on tour", None),
+        ("Irises are blooming", None),
+        ("the irish pub on the corner", None),
+        ("I\u{307}ris, play", None),
+        ("\u{130}ris, play", None),
+        ("\u{ed}ris, play", None),
+        ("\u{ff29}\u{ff52}\u{ff49}\u{ff53}", None),
+        // known false wakes, pinned as-is; the wake rule change removes them
+        ("This.", wakes("", WEAK, LooseBare)),
+        ("His.", wakes("", WEAK, LooseBare)),
+        ("Paris.", wakes("", WEAK, LooseBare)),
+        ("Chris.", wakes("", WEAK, LooseBare)),
+        ("Virus.", wakes("", WEAK, LooseBare)),
+        ("Fries.", wakes("", WEAK, LooseBare)),
+        ("Is it?", wakes("", WEAK, LooseBare)),
+        ("So it is.", wakes("", WEAK, LooseBare)),
+        ("Hey, sis.", wakes("", WEAK, LooseBare)),
+        ("Iron.", wakes("", WEAK, LooseBare)),
+        ("Tries.", wakes("", WEAK, LooseBare)),
+        ("Hiss.", None),
+        ("Kris.", wakes("", WEAK, LooseBare)),
+        ("Us.", None),
+        ("Ice.", None),
+        ("Rice?", None),
+        ("Risk.", wakes("", WEAK, LooseBare)),
+        ("Hey, is it?", wakes("", WEAK, LooseBare)),
+    ];
+
+    /// What `match_wake` gives for `text`, in the shape of a table row.
+    fn got(text: &str) -> Option<(String, WakeStrength, WakeRule)> {
+        match_wake(text).map(|m| (m.command, m.strength, m.rule))
+    }
+
+    /// A table row's expectation, with the command owned.
+    fn owned(want: Want) -> Option<(String, WakeStrength, WakeRule)> {
+        want.map(|(command, strength, rule)| (command.to_string(), strength, rule))
+    }
+
+    #[test]
+    fn every_transcript_matches_as_the_table_says() {
+        let wrong: Vec<String> = TABLE
+            .iter()
+            .filter(|(text, want)| got(text) != owned(*want))
+            .map(|(text, want)| format!("{text:?}: want {want:?}, got {:?}", got(text)))
+            .collect();
+        assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn the_table_covers_every_rule_both_strengths_and_the_no_wake_case() {
+        for rule in [SlowItIs, LooseBare, Phrase, NameAnywhere, Friday] {
+            let seen = TABLE
+                .iter()
+                .any(|(_, w)| w.is_some_and(|(_, _, r)| r == rule));
+            assert!(seen, "no row for {rule:?}");
+        }
+        for strength in [NAME, WEAK] {
+            let seen = TABLE
+                .iter()
+                .any(|(_, w)| w.is_some_and(|(_, s, _)| s == strength));
+            assert!(seen, "no row for {strength:?}");
+        }
+        assert!(TABLE.iter().any(|(_, w)| w.is_none()));
+    }
+
+    #[test]
+    fn no_transcript_is_listed_twice() {
+        let mut seen = std::collections::HashSet::new();
+        for (text, _) in TABLE {
+            assert!(seen.insert(*text), "{text:?} is listed twice");
+        }
+    }
+
+    #[test]
+    fn the_wrappers_agree_with_the_entry_point_on_every_row() {
+        for (text, want) in TABLE {
+            assert_eq!(wake_command(text).as_deref(), want.map(|w| w.0), "{text:?}");
+            let strength = want.map_or(WEAK, |w| w.1);
+            assert_eq!(wake_strength(text), strength, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn the_rules_are_labelled_for_the_event_lines() {
+        for (rule, word) in [
+            (SlowItIs, "slow_it_is"),
+            (LooseBare, "loose_bare"),
+            (Phrase, "phrase"),
+            (NameAnywhere, "name_anywhere"),
+            (Friday, "friday"),
+        ] {
+            assert_eq!(rule.as_str(), word);
+        }
+    }
+}
