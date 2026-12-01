@@ -277,7 +277,8 @@ def queued(r):
 
 
 def posts(r):
-    return [r.voice._posts.get_nowait() for _ in range(r.voice._posts.qsize())]
+    # (text, media): the room a post goes to is checked in test_work_room.py
+    return [r.voice._posts.get_nowait()[:2] for _ in range(r.voice._posts.qsize())]
 
 
 def say_all(r):

@@ -7,6 +7,14 @@
 //!
 //! stdin is s16le mono 16 kHz. Prints one line per event on stdout.
 //!
+//! `iris-listen --transcribe <parakeet-dir>` is the other mode: no microphone, no spotter,
+//! only Parakeet (with the same hotword settings as below), for a caller that already has
+//! the audio.
+//! It prints `READY <hotwords line>` once the model is loaded, then answers each request on
+//! stdin (a byte count line, then that much s16le mono 16 kHz PCM) with one `TEXT <words>`
+//! line; see `serve_transcripts` in `lib.rs`. An empty decode is retried once with 0.5 s of
+//! silence on each side (`retry=1` on stderr). Nothing is written to disk.
+//!
 //! Two detectors run side by side. The keyword spotter (`<kws-dir>`, `<keywords.txt>`) is
 //! always built and fed every chunk, during captures too; a hit logs a `KWS` line and is
 //! remembered with its audio time, but never starts a capture. With `WAKE_TEXT` (the
@@ -14,7 +22,10 @@
 //! starts a capture (the floor stays between -75 and -50 dBFS, so the trigger is between -60 and
 //! -35 dBFS, and it drifts up 0.5 dB per second of audio while the level stays up, on every chunk
 //! without speech, inside a capture too), which is transcribed (Parakeet, with
-//! hotword boosting for "Iris" when `HOTWORDS_FILE` and `BPE_VOCAB` are set). Without
+//! hotword boosting for "Iris" when `HOTWORDS_FILE` and `BPE_VOCAB` are set; a capture the VAD
+//! heard speech in whose decode comes back empty is decoded once more with 0.5 s of digital
+//! silence on each side, and the `WAKE`, `COMMAND`, `ignored` and `SPEECH` lines then carry
+//! ` retry=1`). Without
 //! `WAKE_TEXT` that only logs the transcript (a debug mode, loud sounds only with `LISTEN_ALL`),
 //! with it the transcript decides: a wake phrase opens a session; speech without one is a
 //! follow-up when it comes inside the window a wake (or the relay's `.follow` or `.arm`) opened, or is the
@@ -47,7 +58,7 @@
 //! | `SPOOL_DIR` | unset | Write each finished session here as `<ms>.wav` then `<ms>.json` (`text`, `audio`, `origin`: `wake`, `follow`, `armed` or `heard`, and `bare`: `true` only for a session opened by a bare name wake ("Iris" alone, not a sound-alike) whose acknowledgement clip played and whose command came after it; the key is absent otherwise; then, for a `wake` session only, `wake`: `"name"` or `"weak"` (how firm the wake match was, as in the `SHADOW` line) and `busy`: the number of utterances without a wake phrase that ended in the `WAKE_BUSY_S` before the wake's capture began (the first wake of the session; a name wake in the session outranks a weak one), written with `EARLY` on or off and never for `follow`, `armed` or `heard`; then `heard_ms` and `spooled_ms`, unix milliseconds when his speech ended and when the file was written; then `early`: `true` only for a session spooled at once after an early close (`EARLY`), and `intent`: `{"name": ..., "args": {...}}` when the relay's own matcher would run the text locally for this session's origin (its intent and argument names; an exact match only, and with a bare "play" only for `wake`, with only the music and volume commands that carry a media word for `armed` and `heard`), early or not; with `EARLY=0` neither `early` nor `intent` is written, but a `wake` session still carries `wake` and `busy`); also holds the `.arm`, `.follow`, `.speaking`, `.barge`, `.mic-silent` and `.duck` and `.call-wake` control files, and the relay's `.pending` (read, see `DUCK`) and `.call` (read, see Call mode below). |
 //! | `ACK_WAV` | unset | A short clip, or a directory of clips, played after a bare wake phrase. Needs `ACK_SINK` too. |
 //! | `ACK_SINK` | unset | PipeWire sink the acknowledgement clip is played on. |
-//! | `ACK_DEAF_S` | `0.4` | Seconds the mic ignores sound after the acknowledgement clip ends. |
+//! | `ACK_TAIL_S` | `0.4` | Seconds after the acknowledgement clip ends in which sound still counts as overlapping it (the player's start-up, the room's echo). The mic is never deaf while the clip plays: speech he starts over the clip or just after it is the command, and the clip's own words at the start of such a capture's transcript ("Yeah?", "Sup?", ...) are cut off; a capture with nothing left is the clip itself and is dropped (`ignored (acknowledgement)`). Replaces `ACK_DEAF_S`, which made the mic ignore sound after the clip and so cut the start off a command said without waiting for it. |
 //! | `ARM_S` | `15.0` | Answer window in seconds after the relay touches `.arm`, in which speech needs no wake word. A short media command in it is still spooled alone as `heard`. If his own wake or follow window is already open, `.arm` only lengthens it (to this many seconds from the touch, if later) and it stays a follow window, so his follow-up keeps its `follow` origin. |
 //! | `DISPATCH_S` | `1.0` | Seconds after the end of a session's last utterance at which it is written to the spool (an early close skips it, see `EARLY`), never while he is still talking. Until then, speech without a wake phrase joins a wake or follow session even after its window has ended (see `SESSION_MAX_S`). |
 //! | `FOLLOW_S` | `8.0` | Seconds after a wake phrase (bare or with a command), or after a reply the relay has finished speaking (its `.follow`), in which speech needs no wake word; speech in that window after a dispatch starts a new session. Only a wake phrase, `.follow` or `.arm` opens or extends the window; a follow-up does not, so background speech cannot keep it open. `.follow` never touches an open answer window. Nothing is a follow-up before the first wake, follow or arm. |
@@ -74,7 +85,7 @@
 //! | `KWS_STEM` | `epoch-13-avg-2-chunk-8-left-64` | The spotter model files are `encoder-<stem>.onnx`, `decoder-<stem>.onnx` and `joiner-<stem>.onnx` in `<kws-dir>`. The old gigaspeech model is `epoch-12-avg-2-chunk-16-left-64`. |
 //! | `KWS_MODE` | `off` (the unit sets `shadow`) | What the spotter does with a weak wake: `off` nothing, `shadow` log `SHADOW <name\|weak> wake kws=yes\|no` for every wake and change nothing, `enforce` a weak wake without a keyword hit is not a wake (the utterance is routed as if it had no wake phrase). A name wake is never affected. Any other value stops the listener at start. |
 //! | `HOTWORDS_FILE` | unset | Hotwords file for Parakeet (one phrase per line, optional ` :score`; the shipped file holds `Iris`, casing matters, and the lamp's words at a lower boost). Needs `BPE_VOCAB` too. |
-//! | `BPE_VOCAB` | unset | `bpe.vocab` of the Parakeet model, for encoding the hotwords. With both files present the recognizer uses `modified_beam_search`, `max_active_paths` 1 and `HOTWORDS_SCORE`; if either is unset or missing it decodes greedy and logs one `HOTWORDS off` line. |
+//! | `BPE_VOCAB` | unset | `bpe.vocab` of the Parakeet model that is loaded (the unit sets the Unified one), for encoding the hotwords. With both files present the recognizer uses `modified_beam_search`, `max_active_paths` 1 and `HOTWORDS_SCORE`; if either is unset or missing it decodes greedy and logs one `HOTWORDS off` line. |
 //! | `HOTWORDS_SCORE` | `2.5` | Boost for the hotwords. Must be above 0 (the sherpa-onnx Rust default of 0 boosts nothing); 6 and above start turning other words into "Iris". |
 //!
 //! Event lines on stdout (all start with `t=<seconds>` except `READY`, `HOTWORDS`, `VAD`,
@@ -175,14 +186,14 @@ use anyhow::{anyhow, bail, Result};
 use iris_listen::duck::{self, DuckCfg, Ducking};
 use iris_listen::room::{self, Busy, MissBuf, MissWriter};
 use iris_listen::{
-    bare_wake_counts, barge_words, call_passes, checked_num, db, early_enabled, heard_at_ms,
-    hotwords_score, is_call_start, non_negative, now_ms, pick_ack, plan_hotwords, positive,
-    quiet_chunks, relay_intent, route_utterance_kws, save_wav, session_due, session_origin,
-    silero_vad_config, skip_decode, spool_body, switch_enabled, wav_bytes, CallChange, CallState,
-    Decision, EarlyAction, EarlyCfg, EarlyState, Endpoint, Hotwords, Intent, KwsGate, KwsHits,
-    KwsMode, NoiseFloor, OpenSession, Origin, Route, RouteLimits, SilenceEvent, SilenceWatch,
-    SpoolExtra, WakeInfo, WakeStrength, Window, CALL_FILE, CALL_WAKE_FILE, CHUNK_S, HOTWORDS_PATHS,
-    KWS_STEM, KWS_TAIL_S, SR,
+    bare_wake_counts, barge_words, call_passes, checked_num, db, decode_retrying, early_enabled,
+    heard_at_ms, hotwords_score, is_call_start, non_negative, now_ms, pick_ack, plan_hotwords,
+    positive, quiet_chunks, relay_intent, route_utterance_kws, save_wav, serve_transcripts,
+    session_due, session_origin, silero_vad_config, skip_decode, spool_body, switch_enabled,
+    wav_bytes, AckPlay, CallChange, CallState, Decision, EarlyAction, EarlyCfg, EarlyState,
+    Endpoint, Hotwords, Intent, KwsGate, KwsHits, KwsMode, NoiseFloor, OpenSession, Origin, Route,
+    RouteLimits, SilenceEvent, SilenceWatch, SpoolExtra, WakeInfo, WakeStrength, Window, CALL_FILE,
+    CALL_WAKE_FILE, CHUNK_S, HOTWORDS_PATHS, KWS_STEM, KWS_TAIL_S, SR,
 };
 use sherpa_onnx::{
     KeywordResult, KeywordSpotter, KeywordSpotterConfig, OfflineRecognizer,
@@ -233,7 +244,8 @@ struct Config {
     /// `MIC_UNMUTE_CMD`: run with `sh -c` when the microphone goes silent.
     mic_unmute_cmd: Option<String>,
     ack: Option<(String, String)>,
-    ack_deaf: f64,
+    /// `ACK_TAIL_S`: how long after the clip a sound still counts as overlapping it.
+    ack_tail: f64,
     arm_s: f64,
     follow_s: f64,
     dispatch_s: f64,
@@ -515,7 +527,7 @@ fn load_config() -> Result<Config> {
         ack: std::env::var("ACK_WAV")
             .ok()
             .zip(std::env::var("ACK_SINK").ok()),
-        ack_deaf: env_num("ACK_DEAF_S", 0.4),
+        ack_tail: env_num("ACK_TAIL_S", 0.4),
         arm_s: env_num("ARM_S", 15.0),
         follow_s: env_num("FOLLOW_S", 8.0),
         dispatch_s: env_num("DISPATCH_S", 1.0),
@@ -936,7 +948,10 @@ struct Listener {
     /// Where speech needs no wake word: opened by a wake phrase or the relay's `.arm` (which
     /// only lengthens a wake or follow window that is already open).
     window: Window,
-    deaf_until: f64,
+    /// The acknowledgement clip last played, to tell a capture that overlaps it.
+    ack_play: Option<AckPlay>,
+    /// Audio time of the first sound of the open capture (the chunk that started it).
+    capture_sound: f64,
     /// Barge-in checkpoints passed for this utterance (at 1.2 s and 2.4 s).
     barge_checks: u8,
     /// Early close state of the open capture.
@@ -1029,7 +1044,8 @@ impl Listener {
             utt_heard_ms: 0,
             utt_decode_s: 0.0,
             window: Window::closed(),
-            deaf_until: 0.0,
+            ack_play: None,
+            capture_sound: 0.0,
             barge_checks: 0,
             early: EarlyState::new(0.0),
             capture_start: 0.0,
@@ -1219,7 +1235,10 @@ impl Listener {
         let Some(c) = &self.capture else {
             return String::new();
         };
-        let partial = transcribe(&self.rec, c).to_lowercase();
+        let partial = self
+            .without_ack(transcribe(&self.rec, c))
+            .unwrap_or_default()
+            .to_lowercase();
         if self.cfg.debug {
             log_event(&format!("dbg partial={partial:?}"));
         }
@@ -1321,6 +1340,15 @@ impl Listener {
         log_event("LISTENING");
     }
 
+    /// `text` of the open capture with the acknowledgement clip's words cut off when the
+    /// capture overlaps the clip ([`AckPlay::command_in`]); `None` when only the clip is left.
+    fn without_ack(&self, text: String) -> Option<String> {
+        match self.ack_play {
+            Some(ack) => ack.command_in(&text, self.capture_sound, self.cfg.ack_tail),
+            None => Some(text),
+        }
+    }
+
     /// Commands pushed into the open session so far (0 with none open).
     fn pushes(&self) -> u32 {
         self.session.as_ref().map_or(0, |s| s.pushes)
@@ -1349,19 +1377,28 @@ impl Listener {
     /// spotter fired inside the utterance's window.
     fn handle_utterance(&mut self, c: &[f32], secs: f32, hit: bool, heard_ms: u64) {
         let t1 = Instant::now();
-        let text = transcribe(&self.rec, c);
+        // this is only reached for a capture the VAD heard speech in (or with no VAD at all)
+        let (text, retried) = decode_retrying(|a| transcribe(&self.rec, a), c, self.vad.is_some());
         let now = self.now_s();
         let decode_s = t1.elapsed().as_secs_f64();
+        let Some(text) = self.without_ack(text) else {
+            log_event(&format!(
+                "t={now:.1} ignored (acknowledgement) audio_s={secs:.1} decode_s={decode_s:.2}"
+            ));
+            return;
+        };
         self.utt_decode_s = decode_s;
         self.utt_heard_ms = heard_ms;
         if !self.cfg.wake_text {
             log_event(&format!(
-                "t={now:.1} SPEECH audio_s={secs:.1} decode_s={decode_s:.2} text={:?}",
+                "t={now:.1} SPEECH audio_s={secs:.1} decode_s={decode_s:.2}{} text={:?}",
+                if retried { " retry=1" } else { "" },
                 text.trim()
             ));
             return;
         }
-        let dec = format!("audio_s={secs:.1} decode_s={decode_s:.2}");
+        let retry = if retried { " retry=1" } else { "" };
+        let dec = format!("audio_s={secs:.1} decode_s={decode_s:.2}{retry}");
         let decision = route_utterance_kws(
             &text,
             secs as f64,
@@ -1512,8 +1549,10 @@ impl Listener {
         }
     }
 
-    /// ACK_WAV + ACK_SINK: after a bare wake phrase, say a short "Yes?" so he knows she heard;
-    /// the mic ignores sound for ACK_DEAF_S so the ack itself is never taken as a command.
+    /// ACK_WAV + ACK_SINK: after a bare wake phrase, say a short "Yes?" so he knows she heard.
+    /// The mic stays open: the clip is remembered ([`AckPlay`]) and a capture that overlaps it
+    /// has the clip's words cut off its transcript ([`Listener::without_ack`]), so the ack is
+    /// never taken as a command and speech he starts over it is not lost.
     /// True when the clip was started; false when it was skipped (she is speaking, no clip is
     /// set or readable) or the player could not start.
     fn play_ack(&mut self, now: f64) -> bool {
@@ -1530,7 +1569,10 @@ impl Listener {
             return false;
         };
         let started = spawn_player(sink, &wav);
-        self.deaf_until = now + ack_len + self.cfg.ack_deaf;
+        self.ack_play = started.then_some(AckPlay {
+            start: now,
+            len: ack_len,
+        });
         started
     }
 
@@ -1824,8 +1866,7 @@ impl Listener {
     /// LISTEN_ALL / WAKE_TEXT: any loud sound starts a capture, with half a second of lead-in.
     /// Returns true when a capture began.
     fn begin_loud_capture(&mut self, s: &[f32], rdb: f32) -> bool {
-        let loud = self.floor.triggers(rdb) && self.now_s() >= self.deaf_until;
-        if !(self.cfg.all && loud) {
+        if !(self.cfg.all && self.floor.triggers(rdb)) {
             return false;
         }
         let skip = self.ring.len().saturating_sub(SR as usize / 2);
@@ -1835,6 +1876,7 @@ impl Listener {
         let heard = self.seed_vad(&c) || self.vad.is_none();
         let start_s = c.len() as f64 / SR as f64;
         self.capture_start = self.now_s() - start_s;
+        self.capture_sound = self.now_s() - CHUNK_S;
         self.early = EarlyState::new(start_s);
         self.capture = Some(c);
         self.end = Endpoint::new(true);
@@ -1890,10 +1932,36 @@ impl Listener {
     }
 }
 
+/// `--transcribe <parakeet-dir>`: Parakeet over stdin and stdout until stdin ends.
+fn transcribe_mode(dir: &str) -> Result<()> {
+    let hotwords = hotwords_from_env()?;
+    let rec = build_recognizer(dir, &hotwords)?;
+    let mut out = std::io::stdout().lock();
+    writeln!(out, "READY {}", hotwords.log_line())?;
+    out.flush()?;
+    let mut input = std::io::stdin().lock();
+    // the caller sends speech (a held button, a saved capture the VAD heard speech in), so an
+    // empty decode is retried once with silence around the audio, as in the listener
+    serve_transcripts(&mut input, &mut out, |pcm| {
+        let (text, retried) = decode_retrying(|a| transcribe(&rec, a), &decode_pcm(pcm), true);
+        if retried {
+            eprintln!("retry=1");
+        }
+        text
+    })
+    .map_err(|e| anyhow!(e))
+}
+
 fn main() -> Result<()> {
     let a: Vec<String> = std::env::args().collect();
+    if a.len() == 3 && a[1] == "--transcribe" {
+        return transcribe_mode(&a[2]);
+    }
     if a.len() != 4 {
-        bail!("usage: {} <kws-dir> <keywords.txt> <parakeet-dir>", a[0]);
+        bail!(
+            "usage: {0} <kws-dir> <keywords.txt> <parakeet-dir>\n       {0} --transcribe <parakeet-dir>",
+            a[0]
+        );
     }
     let cfg = load_config()?;
     let (kws, ready) = build_spotter(&a[1], &a[2], cfg.kws_mode)?;

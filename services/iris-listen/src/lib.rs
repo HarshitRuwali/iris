@@ -216,6 +216,127 @@ pub fn pick_ack(path: &str) -> Option<(String, f64)> {
     Some((f, secs))
 }
 
+/// The acknowledgement clips' texts, as in the relay's `phrases/ack.txt` (a test keeps the two
+/// in step).
+pub const ACK_PHRASES: [&str; 7] = [
+    "Yeah?",
+    "Sup?",
+    "Here.",
+    "Yep?",
+    "What's up?",
+    "I'm here.",
+    "Go ahead.",
+];
+
+/// Other ways the recogniser writes what the short clips say.
+const ACK_VARIANTS: [&str; 6] = ["Mm hmm", "Mhm", "Hmm", "Hm", "Mm", "Um"];
+
+/// Words the recogniser swaps for one another when it hears a clip: "Yeah?" and "Yep?", and
+/// "Here." (two edits from "hear", so the edit rule does not reach it).
+const ACK_SAME: [&[&str]; 2] = [
+    &["yeah", "yea", "ya", "yeh", "yes", "yep", "yup"],
+    &["here", "hear"],
+];
+
+/// A word of a transcript: its byte range and its lower-case letters and digits.
+fn words_of(text: &str) -> Vec<(usize, usize, String)> {
+    let mut out = Vec::new();
+    let mut start = None;
+    let mut close = |s: usize, e: usize| {
+        let w: String = text[s..e]
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect();
+        if !w.is_empty() {
+            out.push((s, e, w));
+        }
+    };
+    for (i, c) in text.char_indices() {
+        let in_word = c.is_alphanumeric() || c == '\'';
+        match (in_word, start) {
+            (true, None) => start = Some(i),
+            (false, Some(s)) => {
+                close(s, i);
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(s) = start {
+        close(s, text.len());
+    }
+    out
+}
+
+/// Whether the recogniser's `heard` word is the `said` word of a clip: the same word, one of
+/// a group of words it swaps ([`ACK_SAME`]), or (both at least three letters) one edit away.
+fn ack_word_matches(heard: &str, said: &str) -> bool {
+    heard == said
+        || ACK_SAME
+            .iter()
+            .any(|g| g.contains(&heard) && g.contains(&said))
+        || (heard.len() >= 3 && said.len() >= 3 && lev(heard, said) <= 1)
+}
+
+/// The text after an acknowledgement clip's own words at the start of `text`, trimmed, or
+/// `None` when `text` does not start with one. The clip is a short fixed phrase, so only a
+/// leading match counts, and the longest phrase that fits wins ("I'm here" before "here").
+pub fn strip_leading_ack(text: &str) -> Option<String> {
+    let words = words_of(text);
+    let mut phrases: Vec<Vec<String>> = ACK_PHRASES
+        .iter()
+        .chain(&ACK_VARIANTS)
+        .map(|p| words_of(p).into_iter().map(|(_, _, w)| w).collect())
+        .collect();
+    phrases.sort_by_key(|p| std::cmp::Reverse(p.len()));
+    let k = phrases
+        .iter()
+        .find(|p| {
+            p.len() <= words.len()
+                && words
+                    .iter()
+                    .zip(p.iter())
+                    .all(|((_, _, h), s)| ack_word_matches(h, s))
+        })?
+        .len();
+    let rest = words.get(k).map_or("", |&(s, _, _)| &text[s..]);
+    Some(rest.trim().to_string())
+}
+
+/// An acknowledgement clip that was started: when (audio time) and how long it is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AckPlay {
+    /// Audio time at which the clip was started.
+    pub start: f64,
+    /// Length of the clip in seconds.
+    pub len: f64,
+}
+
+impl AckPlay {
+    /// Whether sound that began at audio time `first_sound` can be the clip itself or speech
+    /// over it: it began before the clip ended plus `tail` seconds (`ACK_TAIL_S`: the player's
+    /// start-up and the room's echo).
+    pub fn overlaps(&self, first_sound: f64, tail: f64) -> bool {
+        first_sound < self.start + self.len + tail
+    }
+
+    /// What an utterance whose first sound was at `first_sound` says once the clip is taken
+    /// out of it. The mic is never deaf while the clip plays, so a capture can hold the clip
+    /// alone, his command alone, or the clip followed by his command. When the sound began
+    /// while the clip played (or just after, [`AckPlay::overlaps`]) the clip's own words at the
+    /// start of the transcript are cut off ([`strip_leading_ack`]) and what is left is the
+    /// command; `None` when nothing is left, which is the clip itself and no command. A
+    /// capture that began later is returned as it is.
+    pub fn command_in(&self, text: &str, first_sound: f64, tail: f64) -> Option<String> {
+        if !self.overlaps(first_sound, tail) {
+            return Some(text.to_string());
+        }
+        let rest = strip_leading_ack(text).unwrap_or_else(|| text.trim().to_string());
+        (!words_of(&rest).is_empty()).then_some(rest)
+    }
+}
+
 /// Edit distance within which a short utterance still counts as "iris", "hey iris" or "hi iris"
 /// (see [`loose_bare_wake`]).
 const IRIS_EDITS: usize = 2;
@@ -1260,6 +1381,38 @@ pub fn skip_decode(has_vad: bool, heard_speech: bool) -> bool {
     has_vad && !heard_speech
 }
 
+/// Seconds of digital silence the retry puts on each side of a capture whose first decode came
+/// back empty.
+pub const RETRY_PAD_S: f64 = 0.5;
+
+/// `audio` with `pad_s` seconds of digital silence before and after it (none for a negative or
+/// zero `pad_s`).
+pub fn padded(audio: &[f32], pad_s: f64) -> Vec<f32> {
+    let pad = (pad_s.max(0.0) * f64::from(SR)).round() as usize;
+    let mut out = vec![0.0; pad];
+    out.extend_from_slice(audio);
+    out.resize(out.len() + pad, 0.0);
+    out
+}
+
+/// The final decode of a capture: `decode(audio)`, and when that is empty (blank after trimming)
+/// and the VAD confirmed speech in the capture, one more decode of the audio with
+/// [`RETRY_PAD_S`] of silence on each side. Returns the text and whether the retry ran. A model
+/// that reads a short, tight capture as nothing often reads the same words once they are padded.
+/// With `speech_confirmed` false (no VAD model, so the level cannot say whether it was speech)
+/// there is no retry.
+pub fn decode_retrying<F: Fn(&[f32]) -> String>(
+    decode: F,
+    audio: &[f32],
+    speech_confirmed: bool,
+) -> (String, bool) {
+    let text = decode(audio);
+    if !text.trim().is_empty() || !speech_confirmed {
+        return (text, false);
+    }
+    (decode(&padded(audio, RETRY_PAD_S)), true)
+}
+
 /// Tracks whether the speaker has started and for how long they have been quiet since.
 /// Fed one flag per chunk, from the VAD or from the energy threshold.
 #[derive(Default)]
@@ -1988,9 +2141,10 @@ mod endpoint_tests {
 #[cfg(test)]
 mod session_meta_tests {
     use super::{
-        bare_wake_counts, heard_at_ms, session_origin, skip_decode, spool_body, Origin, SpoolExtra,
-        WakeInfo, WakeStrength,
+        bare_wake_counts, decode_retrying, heard_at_ms, padded, session_origin, skip_decode,
+        spool_body, Origin, SpoolExtra, WakeInfo, WakeStrength, RETRY_PAD_S, SR,
     };
+    use std::cell::RefCell;
 
     #[test]
     fn speech_ends_one_silence_before_a_silent_close_and_at_a_cut_one() {
@@ -2171,6 +2325,75 @@ mod session_meta_tests {
         assert!(!skip_decode(true, true));
         assert!(!skip_decode(false, false));
         assert!(!skip_decode(false, true));
+    }
+
+    /// A decoder that answers from `replies` in order and keeps the audio lengths it was given.
+    struct Fake {
+        replies: RefCell<Vec<&'static str>>,
+        lens: RefCell<Vec<usize>>,
+    }
+
+    impl Fake {
+        fn new(replies: &[&'static str]) -> Fake {
+            let mut r = replies.to_vec();
+            r.reverse();
+            Fake {
+                replies: RefCell::new(r),
+                lens: RefCell::new(Vec::new()),
+            }
+        }
+
+        fn decode(&self, audio: &[f32]) -> String {
+            self.lens.borrow_mut().push(audio.len());
+            self.replies.borrow_mut().pop().unwrap_or("").to_string()
+        }
+    }
+
+    #[test]
+    fn padding_puts_silence_on_both_ends_and_keeps_the_audio() {
+        let audio = [0.5_f32, -0.5, 0.25];
+        let out = padded(&audio, 0.5);
+        let pad = SR as usize / 2;
+        assert_eq!(out.len(), audio.len() + 2 * pad);
+        assert!(out[..pad].iter().all(|x| *x == 0.0));
+        assert_eq!(&out[pad..pad + 3], &audio);
+        assert!(out[pad + 3..].iter().all(|x| *x == 0.0));
+        assert_eq!(padded(&audio, 0.0), audio);
+        assert_eq!(padded(&audio, -1.0), audio, "a negative pad is none");
+    }
+
+    #[test]
+    fn a_text_is_never_decoded_twice() {
+        let fake = Fake::new(&["turn on the lamp"]);
+        let (text, retried) = decode_retrying(|a| fake.decode(a), &[0.1; 1600], true);
+        assert_eq!((text.as_str(), retried), ("turn on the lamp", false));
+        assert_eq!(fake.lens.borrow().len(), 1);
+    }
+
+    #[test]
+    fn an_empty_decode_of_a_capture_with_speech_is_retried_once_padded() {
+        let fake = Fake::new(&["", "pause the music"]);
+        let audio = [0.1_f32; 1600];
+        let (text, retried) = decode_retrying(|a| fake.decode(a), &audio, true);
+        assert_eq!((text.as_str(), retried), ("pause the music", true));
+        let pad = (RETRY_PAD_S * f64::from(SR)).round() as usize;
+        assert_eq!(*fake.lens.borrow(), vec![1600, 1600 + 2 * pad]);
+    }
+
+    #[test]
+    fn a_blank_decode_counts_as_empty_and_the_retry_is_the_last_word() {
+        let fake = Fake::new(&["  ", ""]);
+        let (text, retried) = decode_retrying(|a| fake.decode(a), &[0.1; 1600], true);
+        assert_eq!((text.as_str(), retried), ("", true));
+        assert_eq!(fake.lens.borrow().len(), 2, "one retry and no more");
+    }
+
+    #[test]
+    fn without_a_vad_confirmed_speech_an_empty_decode_is_left_alone() {
+        let fake = Fake::new(&["", "never read"]);
+        let (text, retried) = decode_retrying(|a| fake.decode(a), &[0.1; 1600], false);
+        assert_eq!((text.as_str(), retried), ("", false));
+        assert_eq!(fake.lens.borrow().len(), 1);
     }
 }
 
@@ -4190,5 +4413,277 @@ mod call_mode_tests {
         for t in ["call mom", "call's over", "what time is it", ""] {
             assert!(!is_call_start(t), "{t:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod ack_tests {
+    use super::{route_utterance, AckPlay, OpenSession, Route, RouteLimits, Window, ACK_PHRASES};
+
+    /// Seconds the mic's player and the room add after the clip (`ACK_TAIL_S`).
+    const TAIL: f64 = 0.4;
+    /// Audio time of the bare wake: the clip starts then and the follow window opens.
+    const WAKE: f64 = 100.0;
+    const LIMITS: RouteLimits = RouteLimits {
+        heard_max_words: 6,
+        heard_max_s: 4.0,
+        session_max_s: 30.0,
+    };
+
+    fn clip() -> AckPlay {
+        AckPlay {
+            start: WAKE,
+            len: 0.6,
+        }
+    }
+
+    /// What the listener does with an utterance whose first sound came `after` seconds after
+    /// the bare wake and that Parakeet read as `text`: the clip is cut off, then the result
+    /// is routed in the window and session the bare wake left open.
+    fn after_bare_wake(text: &str, after: f64) -> Option<(Route, String)> {
+        let mut window = Window::closed();
+        window.wake(WAKE, 8.0);
+        let open = Some(OpenSession {
+            woke: true,
+            opened_in_follow: false,
+            audio_s: 1.9,
+        });
+        let said = clip().command_in(text, WAKE + after, TAIL)?;
+        // the capture began 0.5 s before its first sound, as the listener's lead-in does
+        let route = route_utterance(&said, 2.4, WAKE + after - 0.5, &window, open, &LIMITS);
+        Some((route, said))
+    }
+
+    #[test]
+    fn speech_that_starts_over_or_just_after_the_clip_is_the_command() {
+        // the live case: "Iris", then "change the lamp to music mode" with no wait for the clip
+        for after in [0.3, 0.8, 1.5] {
+            let (route, said) = after_bare_wake("Change the lamp to music mode.", after)
+                .unwrap_or_else(|| panic!("dropped at {after} s"));
+            assert_eq!(route, Route::FollowUp, "at {after} s");
+            assert_eq!(said, "Change the lamp to music mode.", "at {after} s");
+        }
+    }
+
+    #[test]
+    fn the_clip_before_the_command_is_cut_off() {
+        for after in [0.3, 0.8] {
+            let (route, said) = after_bare_wake("Yeah? Change the lamp to music mode.", after)
+                .expect("the command is left");
+            assert_eq!(route, Route::FollowUp);
+            assert_eq!(said, "Change the lamp to music mode.", "at {after} s");
+        }
+        // the clip's longest phrase wins, and the rest keeps its own spelling
+        assert_eq!(
+            super::strip_leading_ack("I'm here. Play Love Story").as_deref(),
+            Some("Play Love Story")
+        );
+        assert_eq!(
+            super::strip_leading_ack("What's up? set a timer for 5 minutes").as_deref(),
+            Some("set a timer for 5 minutes")
+        );
+    }
+
+    #[test]
+    fn the_clip_alone_is_never_a_command() {
+        for line in ACK_PHRASES {
+            assert_eq!(
+                clip().command_in(line, WAKE + 0.1, TAIL),
+                None,
+                "{line} was taken as a command"
+            );
+        }
+        // what the recogniser makes of the short clips
+        for heard in [
+            "Yeah",
+            "yes",
+            "Yup.",
+            "Yea?",
+            "Soup?",
+            "Sup",
+            "Hear.",
+            "Here",
+            "Yep",
+            "Whats up",
+            "What's up?",
+            "Mm hmm",
+            "Mhm.",
+            "Hm",
+            "Hmm",
+            "Im here",
+            "Go ahead",
+            "Go ahead?",
+            "",
+            "  ",
+        ] {
+            assert_eq!(
+                clip().command_in(heard, WAKE + 0.1, TAIL),
+                None,
+                "{heard:?} was taken as a command"
+            );
+        }
+    }
+
+    #[test]
+    fn a_bare_wake_then_a_real_pause_then_the_command_is_unchanged() {
+        // first sound 3 s after the wake: far past the clip and its tail
+        for text in [
+            "Change the lamp to music mode.",
+            "Yeah, change the lamp to music mode.",
+            "Here is the list",
+        ] {
+            let (route, said) = after_bare_wake(text, 3.0).expect("kept");
+            assert_eq!(route, Route::FollowUp, "{text}");
+            assert_eq!(said, text, "a late capture is never cut");
+        }
+    }
+
+    #[test]
+    fn the_clip_window_ends_at_the_clip_plus_its_tail() {
+        let c = clip();
+        assert!(c.overlaps(WAKE, TAIL));
+        assert!(c.overlaps(WAKE + 0.99, TAIL));
+        assert!(!c.overlaps(WAKE + 1.0, TAIL));
+        assert!(!c.overlaps(WAKE + 5.0, TAIL));
+        // a longer tail reaches further
+        assert!(c.overlaps(WAKE + 1.2, 0.8));
+    }
+
+    #[test]
+    fn only_a_leading_clip_is_cut() {
+        for said in [
+            "turn it up, yeah?",
+            "set a timer. here it is",
+            "play something else",
+        ] {
+            assert_eq!(super::strip_leading_ack(said), None, "{said}");
+            assert_eq!(
+                clip().command_in(said, WAKE + 0.2, TAIL).as_deref(),
+                Some(said)
+            );
+        }
+    }
+
+    #[test]
+    fn the_clip_list_is_the_relays_phrase_file() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../iris-voice-relay/phrases/ack.txt"
+        );
+        let file = std::fs::read_to_string(path).expect("the relay's ack phrases");
+        let lines: Vec<&str> = file.lines().filter(|l| !l.trim().is_empty()).collect();
+        assert_eq!(lines, ACK_PHRASES, "ACK_PHRASES drifted from {path}");
+    }
+}
+
+/// The longest recording `iris-listen --transcribe` takes: a minute of s16le mono at
+/// [`SR`], in bytes.
+pub const TRANSCRIBE_MAX_BYTES: usize = 60 * SR as usize * 2;
+
+/// The `--transcribe` protocol, one request after another until stdin ends. A request is a
+/// line holding the byte count of the PCM that follows (s16le mono 16 kHz, an even count
+/// from 2 to [`TRANSCRIBE_MAX_BYTES`]), then exactly that many bytes. The reply is one line,
+/// `TEXT <transcript>` (newlines in the transcript become spaces), flushed at once. A header
+/// that is not such a count, or a stream that ends inside the audio, is an error: the bytes
+/// after it cannot be framed any more, so the caller starts a new process. `transcribe` turns the PCM bytes into text.
+pub fn serve_transcripts<R, W, F>(
+    input: &mut R,
+    out: &mut W,
+    mut transcribe: F,
+) -> Result<(), String>
+where
+    R: std::io::BufRead,
+    W: std::io::Write,
+    F: FnMut(&[u8]) -> String,
+{
+    let mut header = String::new();
+    loop {
+        header.clear();
+        let n = input
+            .read_line(&mut header)
+            .map_err(|e| format!("read: {e}"))?;
+        if n == 0 {
+            return Ok(());
+        }
+        let len = transcribe_length(header.trim_end_matches(['\n', '\r']))?;
+        let mut pcm = vec![0u8; len];
+        input
+            .read_exact(&mut pcm)
+            .map_err(|e| format!("audio cut short: {e}"))?;
+        let text = transcribe(&pcm).replace(['\n', '\r'], " ");
+        writeln!(out, "TEXT {}", text.trim()).map_err(|e| format!("write: {e}"))?;
+        out.flush().map_err(|e| format!("write: {e}"))?;
+    }
+}
+
+/// The byte count in a `--transcribe` header line, or why it is refused.
+pub fn transcribe_length(line: &str) -> Result<usize, String> {
+    let len: usize = line
+        .parse()
+        .map_err(|_| "header is not a byte count".to_string())?;
+    if len == 0 || !len.is_multiple_of(2) || len > TRANSCRIBE_MAX_BYTES {
+        return Err(format!(
+            "byte count {len} is not an even number from 2 to {TRANSCRIBE_MAX_BYTES}"
+        ));
+    }
+    Ok(len)
+}
+
+#[cfg(test)]
+mod transcribe_tests {
+    use super::*;
+    use std::io::Cursor;
+
+    fn run(input: &[u8]) -> (Result<(), String>, String, Vec<usize>) {
+        let mut seen = Vec::new();
+        let mut out = Vec::new();
+        let r = serve_transcripts(&mut Cursor::new(input.to_vec()), &mut out, |pcm| {
+            seen.push(pcm.len());
+            format!("heard {} bytes\nover two lines", pcm.len())
+        });
+        (r, String::from_utf8(out).unwrap(), seen)
+    }
+
+    #[test]
+    fn each_request_gets_one_text_line_in_order() {
+        let mut input = b"4\n".to_vec();
+        input.extend([0u8; 4]);
+        input.extend(b"2\n");
+        input.extend([1u8, 2]);
+        let (r, out, seen) = run(&input);
+        assert_eq!(r, Ok(()));
+        assert_eq!(seen, vec![4, 2]);
+        assert_eq!(
+            out,
+            "TEXT heard 4 bytes over two lines\nTEXT heard 2 bytes over two lines\n"
+        );
+    }
+
+    #[test]
+    fn audio_bytes_that_look_like_newlines_stay_audio() {
+        let mut input = b"4\n".to_vec();
+        input.extend(b"\n\n\n\n");
+        let (r, _, seen) = run(&input);
+        assert_eq!(r, Ok(()));
+        assert_eq!(seen, vec![4]);
+    }
+
+    #[test]
+    fn end_of_input_between_requests_is_a_clean_stop() {
+        assert_eq!(run(b"").0, Ok(()));
+    }
+
+    #[test]
+    fn a_bad_header_or_short_audio_is_an_error() {
+        assert!(run(b"abc\n").0.is_err());
+        assert!(run(b"3\n\0\0\0").0.is_err(), "odd byte count");
+        assert!(run(b"0\n").0.is_err());
+        assert!(run(b"8\n\0\0").0.is_err(), "the audio ends early");
+        let too_long = format!("{}\n", TRANSCRIBE_MAX_BYTES + 2);
+        assert!(run(too_long.as_bytes()).0.is_err());
+        assert_eq!(
+            transcribe_length(&TRANSCRIBE_MAX_BYTES.to_string()),
+            Ok(TRANSCRIBE_MAX_BYTES)
+        );
     }
 }
