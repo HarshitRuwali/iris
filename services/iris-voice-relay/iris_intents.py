@@ -29,8 +29,9 @@ after one) are conversation. The two origins without a wake phrase may be the TV
   - "heard": one short utterance with a media word, said outside any conversation window;
   - "armed": speech in the short answer window the relay opens after it asks a yes/no
     question (the relay itself decides whether it answers that question).
-Both may run only the music and volume commands in HEARD_OK, and only when the text also
-holds a media word (MEDIA_WORDS), so a bare "pause" or "next" never runs. `allowed(intent,
+Both may run only the music and volume commands in HEARD_OK, and only when the words that
+were said hold a media word (MEDIA_WORDS), so a bare "pause" or "next" never runs; an alias
+that rewrites the words ("or all" to "pause the music") does not supply one. `allowed(intent,
 origin)` is that set check and `heard_command(text)` the whole rule. Nothing else from
 these origins is acted on.
 
@@ -1387,9 +1388,10 @@ def listener_intent(raw, text, origin):
 
 def heard_command(text, playing=None):
     """The Intent a session without a wake phrase ("heard", "armed") may run, or None
-    (drop it): a HEARD_OK intent whose text also holds a media word. `playing` is as for
-    `match`."""
+    (drop it): a HEARD_OK intent when the words that were said hold a media word. The test
+    is on what was said, not on the Intent's text: an alias rewrites "or all" into "pause the
+    music", and that "music" is not something he said. `playing` is as for `match`."""
     intent = match(text, "heard", playing)
-    if intent and allowed(intent, "heard") and has_media_word(intent.text):
+    if intent and allowed(intent, "heard") and has_media_word(normalize(text)):
         return intent
     return None

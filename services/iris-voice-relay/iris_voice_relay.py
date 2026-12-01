@@ -37,8 +37,10 @@ with where it came from, and only a wake phrase ("Iris" or "Friday") makes it a 
     handlers answer in well under a second; a play request with nothing loaded to play
     goes to Hermes after all. Everything else is a Hermes run.
   - "heard" (one short utterance with a media word and no wake phrase, said outside a
-    conversation): runs locally only when it is a music or volume command that also holds a
-    media word ("stop the song", "next song", "louder"); a bare "pause" never runs.
+    conversation): runs locally only when it is a music or volume command and the words that
+    were said hold a media word ("stop the song", "next song", "louder"); a bare "pause"
+    never runs, and neither does a bent one ("or all", "skip it") whose repair brings the
+    media word in.
   - "armed" (speech in the ANSWER_WINDOW_S window after a question was put to him): answers
     a question of Iris's own when it is a short yes or no, else is handled like "heard". It
     never answers a Hermes approval: that takes "Iris, yes" (a wake or follow session).
@@ -6100,13 +6102,20 @@ class Relay:
             found = iris_intents.match(req.text, req.origin, playing)
         if found is not None and any(asked):
             log(f"local: a bent {found.name} while music plays")
-        return found if found is not None else self.slip_intent(req.text)
+        return found if found is not None else self.slip_intent(req)
 
-    def slip_intent(self, text):
-        """The skip or pause the recogniser bent in `text` while Soloist plays (skip_slip,
-        pause_slip), or None. Never for a sentence that joins phrases with "and" or "then"
-        (COMPOUND_WORD): that is compound_intents' case, not a bent one-word command."""
+    def slip_intent(self, req):
+        """The skip or pause the recogniser bent in what `req` said while Soloist plays
+        (skip_slip, pause_slip), or None. Never for a sentence that joins phrases with "and"
+        or "then" (COMPOUND_WORD): that is compound_intents' case, not a bent one-word
+        command. A session with no wake phrase (heard, armed) may be the TV: it gets a repair
+        only when the words it said hold a media word, as for any command it runs
+        (iris_intents.heard_command)."""
+        text = req.text
         if COMPOUND_WORD.search(text):
+            return None
+        said_media = iris_intents.has_media_word(iris_intents.normalize(text))
+        if req.origin not in WAKE_ORIGINS and not said_media:
             return None
         if skip_slip(text) and self.local.soloist_playing():
             log("local: a bent skip while music plays")

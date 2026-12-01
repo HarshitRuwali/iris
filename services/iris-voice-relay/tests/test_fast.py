@@ -1121,6 +1121,44 @@ def test_a_bent_pause_pauses_while_music_plays():
         check(quiet or not playing, f"{API_CALLS}")
 
 
+def test_a_session_without_a_wake_needs_a_media_word_in_what_was_said():
+    """A heard or armed session may be the TV: it runs a skip or a pause only when the words
+    that were SAID hold a media word. A bent alias ("or all" is "pause the music") or a
+    skip slip ("spin that", "skin it") rewrites the words, and the rewrite's "music" or
+    "song" does not count. A wake or follow session keeps every one of them."""
+    nothing = ("skip it", "spin that", "skin it", "scoop the soul", "or all", "was all")
+    for origin in ("heard", "armed"):
+        for text in nothing:
+            r = new_relay(FakePost(FakeStream(["=> answer\nOne moment."])))
+            ran = []
+            r.local.dispatch = lambda i, req, started, ran=ran: ran.append(i.name)
+            r.local.soloist_playing = lambda: True
+            say_to(r, text, origin=origin)
+            check(ran == [], f"{origin} {text!r} ran {ran}")
+            check(hermes_inputs() == [] and queued(r) == [], f"{API_CALLS}")
+        for text, want in (("Ski the song.", "next"), ("Or the songs.", "pause")):
+            r = new_relay(FakePost(FakeStream(["=> answer\nOne moment."])))
+            ran = []
+            r.local.dispatch = lambda i, req, started, ran=ran: ran.append(i.name)
+            r.local.soloist_playing = lambda: True
+            say_to(r, text, origin=origin)
+            check(ran == [want], f"{origin} {text!r} said a media word, ran {ran}")
+    for origin in ("wake", "follow"):
+        for text, want in (
+            ("skip it", "next"),
+            ("spin that", "next"),
+            ("skin it", "next"),
+            ("scoop the soul", "next"),
+            ("or all", "pause"),
+        ):
+            r = new_relay(FakePost(FakeStream(["=> answer\nOne moment."])))
+            ran = []
+            r.local.dispatch = lambda i, req, started, ran=ran: ran.append(i.name)
+            r.local.soloist_playing = lambda: True
+            say_to(r, text, origin=origin)
+            check(ran == [want], f"{origin} {text!r}: want {want}, ran {ran}")
+
+
 def test_a_repaired_music_command_runs_locally():
     """ "Leave from a chelsea" repaired to "Play music by Chelsea" is a music command: it
     runs on the local fast path, not on Hermes; so does a repair into the time, the date or
@@ -1738,6 +1776,7 @@ test_a_header_line_is_never_spoken_posted_or_remembered_wherever_it_stands()
 test_a_stalling_answer_is_never_said()
 test_a_bent_skip_plays_the_next_track_while_music_plays()
 test_a_bent_pause_pauses_while_music_plays()
+test_a_session_without_a_wake_needs_a_media_word_in_what_was_said()
 test_a_repaired_music_command_runs_locally()
 test_a_repair_that_only_drops_words_or_is_a_grounded_local_command_stands()
 test_a_repair_that_rewrites_the_request_is_discarded()

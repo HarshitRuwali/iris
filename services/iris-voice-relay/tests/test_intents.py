@@ -1202,6 +1202,28 @@ def test_heard_command_rule():
         check(any(row[0] == name for row in intents.INTENTS), f"unknown intent {name}")
 
 
+def test_heard_command_tests_the_media_word_on_what_was_said():
+    """A bent alias runs a command whose text holds a media word ("or all" is "pause the
+    music"), but a session without a wake phrase needs the media word in the words it SAID:
+    the rewritten text must not satisfy it."""
+    playing = lambda: True
+    for text in ("or all", "was all", "paws all", "pose all"):
+        got = intents.match(text, "heard", playing)
+        check(got is not None and got.name == "pause", f"{text!r}: the alias is {got}")
+        check(intents.heard_command(text, playing) is None, f"{text!r} said no media")
+    for text, name in (
+        ("Or the songs.", "pause"),
+        ("all this music", "pause"),
+        ("Pause the music", "pause"),
+        ("next song", "next"),
+        ("louder", "volume_up"),
+    ):
+        got = intents.heard_command(text, playing)
+        check(
+            got is not None and got.name == name, f"{text!r} said a media word: {got}"
+        )
+
+
 def test_friday_is_a_wake_word_at_the_start():
     for text, want in (
         ("Friday, pause the music", "pause"),
@@ -1993,6 +2015,7 @@ test_replies()
 test_volume_step_announces_the_target()
 test_bare_play_needs_a_wake_phrase()
 test_heard_command_rule()
+test_heard_command_tests_the_media_word_on_what_was_said()
 test_friday_is_a_wake_word_at_the_start()
 test_follow_runs_local_commands_but_not_bare_play()
 test_origin_comes_from_the_session_file()

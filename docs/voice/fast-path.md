@@ -26,9 +26,11 @@ song, sorry.", "I would have to skip this on."). When no command matched, a shor
 utterance (at most 8 words) with a skip-like word (`SKIP_SLIPS`: skip and its forms, ski,
 skit, skid, skim, skin, spin, scoop, scoops, skoop) followed within two words by "song",
 "songs", "track", "tune", "music", "this", "that", "it", "soul" or "sole" ("Scoop the
-soul.") is the next track, but only while Soloist has a track playing (`soloist ctl now`),
-for any origin. The log says `local: a bent skip while music plays`. With nothing playing
-such a sentence is matched as usual.
+soul.") is the next track, but only while Soloist has a track playing (`soloist ctl now`).
+A `wake` or `follow` session gets it always; a `heard` or `armed` one (it may be the TV) only
+when the words that were said hold a media word, so "Ski the song." skips and "skip it",
+"spin that" or "skin it" do nothing. The log says `local: a bent skip while music plays`. With
+nothing playing such a sentence is matched as usual.
 
 ## Spoken-word aliases
 
@@ -54,8 +56,10 @@ missing copy means no aliases.
   then an optional "the", "this", "these" or "that" and "song", "songs", "music" or "track" with
   an optional "for me", "please" or "now", or "all", "all the song", "all the songs". It
   matches the whole utterance only, and only while Soloist plays: `match` calls its `playing`
-  argument (the relay passes `soloist ctl now`) at most once and only for such an utterance. The
-  log says `local: a bent pause while music plays`. Nothing else in a longer sentence changes
+  argument (the relay passes `soloist ctl now`) at most once and only for such an utterance. A
+  `heard` or `armed` session runs it only when the words that were said hold a media word
+  ("Or the songs." pauses, "or all" does not), not the "music" of the command it was rewritten
+  to. The log says `local: a bent pause while music plays`. Nothing else in a longer sentence changes
   ("was all good", "pass the salt", "add this to all songs" go on as before).
 
 The listener's own intent matching (`intents.rs`) does not read the table: for an aliased phrase
