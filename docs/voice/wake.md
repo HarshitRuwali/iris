@@ -147,8 +147,9 @@ percent of one core, and a hit 0.4 to 0.8 s after the word.
 
 ## Name and weak wakes
 
-The wake matcher (`wake_command` in `services/iris-listen/src/lib.rs`) is unchanged. Each wake
-it finds is classified:
+The wake matcher (`match_wake` in `services/iris-listen/src/wake.rs`) is unchanged by the
+spotter. Each wake it finds is classified, and the rule that found it is named (see
+[Which rule matched](#which-rule-matched)):
 
 | Strength | When | Examples |
 |---|---|---|
@@ -158,6 +159,22 @@ it finds is classified:
 A name wake never needs the spotter. A weak wake is the kind that a TV or a stray phrase can
 produce (5 of the 10 recorded sound-alike false wakes still woke with boosting on), so it is
 the one the spotter can confirm.
+
+### Which rule matched
+
+The rules are tried in this order and the first that matches decides. The `SHADOW` and
+`ENFORCE` lines end with `rule=<name>`:
+
+| `rule=` | Matches |
+|---|---|
+| `slow_it_is` | "It is" or "Yeah it is", alone or before a comma. Nothing may come before it. |
+| `loose_bare` | One to three words, after leading fillers, spelled within two edits of "iris", "hey iris" or "hi iris", unless a `WAKE` phrase is followed by more words. A lone "Iris." or "Hey Iris" is matched by this rule, because it comes before the phrase list; so are short ordinary words such as "This.", "His." and "Paris.". |
+| `phrase` | A `WAKE` phrase at the start, after leading fillers (`okay`, `ok`, `so`, `um`, `hmm`, `and`). The command is the text after it. |
+| `name_anywhere` | "iris" or "iris's" as a word anywhere. The whole transcript is the command. |
+| `friday` | "Friday" at the start, under the rule above. |
+
+The strength does not depend on the rule: a transcript with her name in it, or a Friday
+start, is a name wake, whatever matched it.
 
 ## Missed wakes and the busy count
 
@@ -202,11 +219,12 @@ files are for studying what the recognizer made of the missed try.
 - `off` (the program's default): the spotter is not consulted; every wake behaves as before.
 - `shadow` (what `iris-listen.service` sets): behaviour as in `off`, and for every wake the
   listener logs `SHADOW weak wake kws=yes|no` or `SHADOW name wake kws=yes|no`, with the
-  audio time and no transcript.
+  audio time and no transcript, and ` rule=<name>` after `kws=` ([Which rule
+  matched](#which-rule-matched)).
 - `enforce`: a weak wake without a keyword hit is not a wake. The utterance is routed as if
   it held no wake phrase (a follow-up inside a window or open session, a lone media command,
-  or ignored), and the listener logs `ENFORCE weak wake dropped kws=no`. Name wakes are
-  unchanged.
+  or ignored), and the listener logs `ENFORCE weak wake dropped kws=no rule=<name>`. Name
+  wakes are unchanged.
 
 Any other value stops the listener at start. An utterance has a keyword hit when a hit falls
 between 0.3 s before the start of its audio and 0.8 s after its end (`KWS_LEAD_S` and

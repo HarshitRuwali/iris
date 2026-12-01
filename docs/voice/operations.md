@@ -111,8 +111,8 @@ pause with the `EARLY_CONFIRM_S` silence), and the `SESSION` line splits it as
   it as below. A `WAKE` with `SHADOW ... kws=no`: the spotter missed it, which only matters
   for weak wakes under `enforce`.
 - No `WAKE` lines for a spoken "Iris": set `WAKE_DEBUG=1` to see the transcript Parakeet
-  produced, and add the spelling to `WAKE` in `services/iris-listen/src/lib.rs` (with a
-  test). Unset it afterwards: it writes whatever the TV said into the journal.
+  produced, and add the spelling to `WAKE` in `services/iris-listen/src/wake.rs` (with a
+  row in its transcript table). Unset it afterwards: it writes whatever the TV said into the journal.
 - A short music command with no wake word does nothing: the listener needs a media word
   (song, songs, music, track, spotify, player, playback, volume, louder, quieter, softer),
   at most `HEARD_MAX_WORDS` words and `HEARD_MAX_S` seconds, and no open wake window or

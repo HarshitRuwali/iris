@@ -83,7 +83,7 @@
 //! | `KWS_THRESHOLD` | `0.25` (sherpa-onnx) | Keyword spotter trigger threshold for a keywords line without its own `#threshold`. |
 //! | `KWS_SCORE` | `1.0` (sherpa-onnx) | Keyword spotter boosting score for a keywords line without its own `:score`. |
 //! | `KWS_STEM` | `epoch-13-avg-2-chunk-8-left-64` | The spotter model files are `encoder-<stem>.onnx`, `decoder-<stem>.onnx` and `joiner-<stem>.onnx` in `<kws-dir>`. The old gigaspeech model is `epoch-12-avg-2-chunk-16-left-64`. |
-//! | `KWS_MODE` | `off` (the unit sets `shadow`) | What the spotter does with a weak wake: `off` nothing, `shadow` log `SHADOW <name\|weak> wake kws=yes\|no` for every wake and change nothing, `enforce` a weak wake without a keyword hit is not a wake (the utterance is routed as if it had no wake phrase). A name wake is never affected. Any other value stops the listener at start. |
+//! | `KWS_MODE` | `off` (the unit sets `shadow`) | What the spotter does with a weak wake: `off` nothing, `shadow` log `SHADOW <name\|weak> wake kws=yes\|no rule=<rule>` for every wake and change nothing, `enforce` a weak wake without a keyword hit is not a wake (the utterance is routed as if it had no wake phrase). A name wake is never affected. Any other value stops the listener at start. |
 //! | `HOTWORDS_FILE` | unset | Hotwords file for Parakeet (one phrase per line, optional ` :score`; the shipped file holds `Iris`, casing matters, and the lamp's words at a lower boost). Needs `BPE_VOCAB` too. |
 //! | `BPE_VOCAB` | unset | `bpe.vocab` of the Parakeet model that is loaded (the unit sets the Unified one), for encoding the hotwords. With both files present the recognizer uses `modified_beam_search`, `max_active_paths` 1 and `HOTWORDS_SCORE`; if either is unset or missing it decodes greedy and logs one `HOTWORDS off` line. |
 //! | `HOTWORDS_SCORE` | `2.5` | Boost for the hotwords. Must be above 0 (the sherpa-onnx Rust default of 0 boosts nothing); 6 and above start turning other words into "Iris". |
@@ -93,8 +93,9 @@
 //! `HOTWORDS` (once: `on` or `off (reason)`), `LISTENING` (after each capture), `EOF`, `KWS` (the
 //! spotter fired: `keyword=<label>`, at the audio time of the chunk that completed it), `WAKE`
 //! (a wake phrase, with or without a command), `SHADOW` (`KWS_MODE=shadow`: the strength of a
-//! wake and whether a hit fell in its window), `ENFORCE` (`KWS_MODE=enforce`: a weak wake with
-//! no hit was set aside), `COMMAND` (speech without a wake phrase that joined or opened a
+//! wake, whether a hit fell in its window and, last, ` rule=<rule>`, the wake rule that matched:
+//! `slow_it_is`, `loose_bare`, `phrase`, `name_anywhere` or `friday`), `ENFORCE`
+//! (`KWS_MODE=enforce`: a weak wake with no hit was set aside, ending ` rule=<rule>` too), `COMMAND` (speech without a wake phrase that joined or opened a
 //! session), `SESSION` (a session written to the spool, ` origin=wake|follow|armed`, with
 //! ` bare=yes` after it when a bare name wake (not a sound-alike) whose acknowledgement clip
 //! played opened the session and the command came after it, then ` silence_s=` (`END_SILENCE_S`),
@@ -1478,18 +1479,17 @@ impl Listener {
     /// so recall and false wakes can be compared with and without the gate. `enforce`: one line
     /// per weak wake it set aside. No transcript in either.
     fn log_gate(&self, d: &Decision, hit: bool, now: f64) {
-        let Some(strength) = d.strength else {
+        let (Some(strength), Some(rule)) = (d.strength, d.rule) else {
             return;
         };
         let kws = if hit { "yes" } else { "no" };
+        let (strength, rule) = (strength.as_str(), rule.as_str());
         match self.cfg.kws_mode {
             KwsMode::Shadow => log_event(&format!(
-                "t={now:.1} SHADOW {} wake kws={kws}",
-                strength.as_str()
+                "t={now:.1} SHADOW {strength} wake kws={kws} rule={rule}"
             )),
             KwsMode::Enforce if d.dropped => log_event(&format!(
-                "t={now:.1} ENFORCE {} wake dropped kws={kws}",
-                strength.as_str()
+                "t={now:.1} ENFORCE {strength} wake dropped kws={kws} rule={rule}"
             )),
             _ => {}
         }

@@ -71,7 +71,7 @@ reads the original transcript, punctuation included, and skips any leading addre
   send, give, find, search, put, mute, unmute, volume, please), or "can", "could", "would"
   or "will" followed by "you" ("Friday what time is it?", "Friday can you pause the
   music"). Parakeet drops the comma after a leading "Friday", even when he pauses, so this
-  is the case that matters in practice. The list is `REQUEST_STARTS` in `lib.rs`.
+  is the case that matters in practice. The list is `REQUEST_STARTS` in `wake.rs`.
 
 The command is the text after it, with the leading punctuation removed ("pause the
 music."); a bare "Friday" is a bare wake.
@@ -88,7 +88,7 @@ The relay accepts a leading "Friday" in a local command ("Friday, pause the musi
 not a trailing one. Her own voice must never wake her: Hermes is told not to start a reply
 with the word, and the relay enforces it when speaking, reading any sentence that starts
 with "Friday" as "On Friday" (`speech_text` in `iris_voice_relay.py`). The rule is
-`friday_wake` in `services/iris-listen/src/lib.rs`.
+`friday_wake` in `services/iris-listen/src/wake.rs`.
 
 ## The rules Harshit set
 

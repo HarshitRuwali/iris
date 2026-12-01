@@ -1,0 +1,828 @@
+//! The wake decision: whether a transcript wakes Iris, by which rule, how firmly, and what the
+//! command after the wake phrase is. Every function is a pure function of the transcript.
+//!
+//! [`match_wake`] is the one entry point; [`wake_command`] and [`wake_strength`] are thin
+//! wrappers over it, and [`barge_words`] is the same word lists applied to a partial transcript
+//! while she speaks. The rules are tried in this order and the first that matches decides
+//! ([`WakeRule`]): the slow "It is", the loose spelling of a short utterance, a [`WAKE`] phrase
+//! at the start, her name anywhere, and "Friday" at the start. The strength is decided apart
+//! from the rule ([`WakeStrength`]).
+//!
+//! The words are found once by [`words`], which lower-cases the transcript, keeps letters,
+//! digits and apostrophes and remembers where each word stood in the original text. The Friday
+//! rule is the exception: it reads the original text, because the punctuation after the name
+//! matters, and has its own word splitter.
+
+use crate::lev;
+use std::ops::Range;
+
+/// Wake phrases as Parakeet writes them for Harshit's voice ("Hey Iris" often comes out
+/// as "here it is" or "uh it is"). Leading [`FILLER`] words are skipped first. "Friday" is a
+/// second name for the same assistant, but an everyday word, so it is not in this list: it wakes
+/// her only at the start of an utterance, by [`friday_wake`].
+pub const WAKE: &[&str] = &[
+    "hey iris",
+    "hi iris",
+    "hey irish",
+    "iris",
+    "irish",
+    "alice",
+    "hey alice",
+    "eyeris",
+    "ayris",
+    "aires",
+    "ayres",
+    "ires",
+    "eris",
+    "iras",
+    "here it is",
+    "hey it is",
+    "uh it is",
+    "a iris",
+];
+
+/// How Parakeet writes a slow "Iris" ("It is") and his "Hey Iris" ("Yeah it is"): wakes only
+/// alone or before a comma (see [`slow_wake`]), because both start everyday sentences.
+pub const SLOW_WAKES: &[&str] = &["it is", "yeah it is"];
+
+/// Her name as single words. Said anywhere in a sentence it wakes her, and in a partial
+/// transcript while she speaks it interrupts her. "Friday" is not here: it only counts at the
+/// start of an utterance ([`friday_wake`]).
+pub const NAMES: &[&str] = &["iris", "iris's"];
+
+/// Words that interrupt Iris while she speaks, even without her name (see [`barge_words`]).
+pub const STOP_WORDS: &[&str] = &["stop", "wait", "quiet", "enough", "cancel", "pause"];
+
+/// Words skipped in front of a wake phrase, and in front of the words the loose spelling and her
+/// name are looked for in. "uh" is not here, although [`friday_wake`] skips it (and [`WAKE`] holds
+/// "uh it is"): "Uh, Iris, play" is a wake by her name anywhere, not by a phrase at the start.
+pub const FILLER: &[&str] = &["okay", "ok", "so", "um", "hmm", "and"];
+
+/// Edit distance within which a short utterance still counts as "iris", "hey iris" or "hi iris"
+/// (see [`loose_bare_wake`]).
+const IRIS_EDITS: usize = 2;
+
+/// A word of a transcript: its lower-case letters, digits and apostrophes, and where it stood in
+/// the original text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Word {
+    /// The word, lower-cased.
+    pub text: String,
+    /// Byte range of the word in the original text. Both ends are character boundaries.
+    pub span: Range<usize>,
+}
+
+/// One lower-case character of a transcript and the byte range of the original character it was
+/// made from. A character that lower-cases to several ("İ" becomes "i" and a combining dot) gives
+/// several of these with the same range.
+struct Lower {
+    c: char,
+    from: usize,
+    to: usize,
+}
+
+/// `text` as lower-case characters, each with the original character it came from.
+fn lowered(text: &str) -> Vec<Lower> {
+    text.char_indices()
+        .flat_map(|(i, c)| {
+            let to = i + c.len_utf8();
+            c.to_lowercase().map(move |c| Lower { c, from: i, to })
+        })
+        .collect()
+}
+
+/// The words of `text`: runs of letters, digits and apostrophes in the lower-cased text, each
+/// with its byte range in the original. Anything else separates words, so "Hey-Iris,what" is
+/// four words, "hey", "iris", "what", and a word is never empty.
+pub fn words(text: &str) -> Vec<Word> {
+    let mut out: Vec<Word> = Vec::new();
+    let mut inside = false;
+    for l in lowered(text) {
+        let letter = l.c.is_alphanumeric() || l.c == '\'';
+        match (letter, inside, out.last_mut()) {
+            (true, true, Some(w)) => {
+                w.text.push(l.c);
+                w.span.end = l.to;
+            }
+            (true, _, _) => out.push(Word {
+                text: l.c.to_string(),
+                span: l.from..l.to,
+            }),
+            _ => {}
+        }
+        inside = letter;
+    }
+    out
+}
+
+/// Any 1 to 3 words (after the leading fillers) whose letters are within two edits of "iris",
+/// "hey iris" or "hi iris" count as a bare wake: the name said on its own, then a pause, however
+/// the recogniser spelled it. The length limit is all that keeps a sentence from waking, so
+/// ordinary short words that happen to be spelled close to it ("This.", "His.", "Paris.", "Is
+/// it?") wake as well; a false hit costs one "Yes?". Only Iris is matched loosely; "Friday" is
+/// never matched by spelling ([`friday_wake`]).
+pub fn loose_bare_wake(words: &[&str]) -> bool {
+    if words.is_empty() || words.len() > 3 {
+        return false;
+    }
+    let joined: String = words
+        .concat()
+        .chars()
+        .filter(|c| c.is_ascii_alphabetic())
+        .collect();
+    if joined.len() < 3 {
+        return false;
+    }
+    const TARGETS: [&str; 3] = ["iris", "heyiris", "hiiris"];
+    TARGETS.iter().any(|t| lev(&joined, t) <= IRIS_EDITS)
+}
+
+/// Whether `c` belongs to a word for [`friday_wake`]: a letter, a digit or an apostrophe.
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '\'' || c == '\u{2019}'
+}
+
+/// The next word of `s` and the text after it, punctuation untouched; `None` when `s` holds
+/// no more words.
+fn next_word(s: &str) -> Option<(&str, &str)> {
+    let s = s.trim_start_matches(|c: char| !is_word_char(c));
+    if s.is_empty() {
+        return None;
+    }
+    let end = s.find(|c: char| !is_word_char(c)).unwrap_or(s.len());
+    Some(s.split_at(end))
+}
+
+/// Skip the address words ("hey", "hi", "ok", "okay") and hesitations ("um", "uh", "hmm", "so")
+/// at the start of `text`. When the next word is "friday" (not "fridays"), returns whether an
+/// address word was skipped and the text after "friday", punctuation untouched.
+fn friday_lead(text: &str) -> Option<(bool, &str)> {
+    let (mut addressed, mut rest) = (false, text);
+    loop {
+        let (word, after) = next_word(rest)?;
+        rest = after;
+        match word.to_lowercase().as_str() {
+            "hey" | "hi" | "ok" | "okay" => addressed = true,
+            "um" | "uh" | "hmm" | "so" => {}
+            "friday" => return Some((addressed, rest)),
+            _ => return None,
+        }
+    }
+}
+
+/// First words that open a request after a leading "Friday". Parakeet drops the comma after a
+/// leading "Friday" ("Friday what time is it?", even for "Friday. What time is it?"), so
+/// punctuation alone would miss him; a question word or a command verb is the other sign that
+/// he is talking to her. Kept to words that rarely follow "Friday" in ordinary talk ("next",
+/// "call", "show" or "start" do: "Friday next week", "Friday call is at three").
+const REQUEST_STARTS: &[&str] = &[
+    "what", "what's", "whats", "when", "where", "who", "how", "why", "which", "play", "pause",
+    "stop", "resume", "skip", "turn", "set", "tell", "remind", "add", "send", "give", "find",
+    "search", "put", "mute", "unmute", "volume", "please", "lamp", "brighten",
+];
+
+/// Whether `rest`, the text after a leading "Friday", opens a request: its first word is one of
+/// [`REQUEST_STARTS`], or it is "can", "could", "would" or "will" followed by "you".
+fn opens_request(rest: &str) -> bool {
+    let Some((first, after)) = next_word(rest) else {
+        return false;
+    };
+    let first = first.to_lowercase().replace('\u{2019}', "'");
+    if REQUEST_STARTS.contains(&first.as_str()) {
+        return true;
+    }
+    let modal = matches!(first.as_str(), "can" | "could" | "would" | "will");
+    modal && next_word(after).is_some_and(|(w, _)| w.eq_ignore_ascii_case("you"))
+}
+
+/// "Friday" is her second name, but an everyday word ("see you Friday"), so it wakes her only
+/// at the very start of an utterance. Address words (`hey`, `hi`, `ok`, `okay`) and hesitations
+/// (`um`, `uh`, `hmm`, `so`) may come first; then "Friday" must be the next word, and it wakes
+/// when it was addressed (an address word came before it), or is the last word, or is
+/// immediately followed by `,` `.` `!` or `?` in the original text, or the words after it open
+/// a request ([`opens_request`]: "Friday what time is it"). It is matched on the
+/// original transcript (punctuation matters), never mid-sentence and never by loose spelling.
+/// Returns the command after it, with leading punctuation removed and the original casing
+/// (empty for a bare wake), or `None` when "Friday" does not wake her.
+pub fn friday_wake(text: &str) -> Option<String> {
+    let (addressed, rest) = friday_lead(text)?;
+    let is_last = next_word(rest).is_none();
+    let marked = rest.starts_with([',', '.', '!', '?']);
+    if !(addressed || is_last || marked || opens_request(rest)) {
+        return None;
+    }
+    let command = rest.trim_start_matches(|c: char| {
+        c.is_whitespace() || matches!(c, ',' | '.' | '!' | '?' | ';' | ':' | '-' | '\u{2026}')
+    });
+    Some(command.trim_end().to_string())
+}
+
+/// A [`SLOW_WAKES`] phrase alone (`Some("")`) or before a comma (`Some(command)`), else
+/// `None`. His slow "Iris" transcribes as "It is" and his "Hey Iris" as "Yeah it is"; only
+/// those two shapes count, with nothing in front of them. A longer sentence that starts "It is
+/// ..." or "Yeah it is ..." does not wake by this rule (a very short one may still wake by
+/// [`loose_bare_wake`]: "It is." is within one edit of "iris").
+fn slow_wake(text: &str) -> Option<String> {
+    let t = text.trim();
+    let mut tl = t.to_lowercase();
+    if tl.starts_with("yeah, it is") {
+        tl = tl.replacen("yeah, it is", "yeah it is", 1);
+    }
+    let bare = tl.trim_end_matches(|c: char| !c.is_alphanumeric());
+    for phrase in SLOW_WAKES {
+        if bare == *phrase {
+            return Some(String::new());
+        }
+        if let Some(rest) = tl.strip_prefix(&format!("{phrase},")) {
+            return Some(t[t.len() - rest.len()..].trim().to_string());
+        }
+    }
+    None
+}
+
+/// How firm a wake match is. The name is a wake on its own; a sound-alike is only a hint
+/// that the keyword spotter can confirm (see [`crate::KwsMode`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WakeStrength {
+    /// Her name "iris" or "iris's" as a word anywhere in the transcript, or a leading
+    /// "Friday" ([`friday_wake`]).
+    Name,
+    /// Every other wake: a sound-alike from [`WAKE`] ("here it is", "alice", "eris", "irish"),
+    /// a loose spelling of a short utterance ([`loose_bare_wake`]) or the special "It is".
+    Weak,
+}
+
+impl WakeStrength {
+    /// The word used in the `SHADOW` and `ENFORCE` event lines.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            WakeStrength::Name => "name",
+            WakeStrength::Weak => "weak",
+        }
+    }
+}
+
+/// Which rule of [`match_wake`] matched. The rules are tried in the order of this list, and the
+/// first that matches decides, so an earlier rule can take a transcript a later one would also
+/// match.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WakeRule {
+    /// "It is" or "Yeah it is" alone or before a comma ([`SLOW_WAKES`]).
+    SlowItIs,
+    /// One to three words spelled close to "iris", "hey iris" or "hi iris" ([`loose_bare_wake`]),
+    /// when no [`WAKE`] phrase is followed by more words. It comes before the phrase list, so a
+    /// lone "Iris." or "Hey Iris" is matched by this rule, and so are short ordinary words such
+    /// as "This." or "Paris.".
+    LooseBare,
+    /// A [`WAKE`] phrase at the start, after leading [`FILLER`] words; the command follows it.
+    Phrase,
+    /// Her name ([`NAMES`]) as a word anywhere in the transcript; the whole transcript is the
+    /// command.
+    NameAnywhere,
+    /// "Friday" at the start of the utterance ([`friday_wake`]).
+    Friday,
+}
+
+impl WakeRule {
+    /// The word used for the rule in the `SHADOW` and `ENFORCE` event lines (`rule=<name>`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            WakeRule::SlowItIs => "slow_it_is",
+            WakeRule::LooseBare => "loose_bare",
+            WakeRule::Phrase => "phrase",
+            WakeRule::NameAnywhere => "name_anywhere",
+            WakeRule::Friday => "friday",
+        }
+    }
+}
+
+/// A wake match: the command after the wake phrase, how firm the match is and which rule made it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WakeMatch {
+    /// The command after the wake phrase; empty for a bare wake.
+    pub command: String,
+    /// How firm the match is.
+    pub strength: WakeStrength,
+    /// Which rule matched.
+    pub rule: WakeRule,
+}
+
+/// The number of words in `phrase` when `words` starts with all of them.
+fn starts_with_phrase(words: &[&str], phrase: &str) -> Option<usize> {
+    let n = phrase.split(' ').count();
+    let same = words.len() >= n && words.iter().zip(phrase.split(' ')).all(|(a, b)| *a == b);
+    same.then_some(n)
+}
+
+/// Whether `words` starts with `phrase` and has more words after it.
+fn phrase_then_more(words: &[&str], phrase: &str) -> bool {
+    starts_with_phrase(words, phrase).is_some_and(|n| words.len() > n)
+}
+
+/// The command after the `n` wake words that start `ws` (the words after the leading fillers),
+/// from the original text: the whitespace-separated pieces of `text` after as many as the
+/// fillers and the wake phrase take, joined by single spaces.
+fn phrase_command(text: &str, ws: &[Word], n: usize) -> String {
+    // keep the original casing and punctuation of the command part
+    let orig: Vec<&str> = text.split_whitespace().collect();
+    let skip = orig.len().saturating_sub(ws.len()) + n;
+    orig.get(skip..).map(|r| r.join(" ")).unwrap_or_default()
+}
+
+/// The first rule that matches `text` and the command it gives. `all` is [`words`] of `text`.
+fn match_rule(text: &str, all: &[Word]) -> Option<(String, WakeRule)> {
+    if let Some(command) = slow_wake(text) {
+        return Some((command, WakeRule::SlowItIs));
+    }
+    let lead = all
+        .iter()
+        .take_while(|w| FILLER.contains(&w.text.as_str()))
+        .count();
+    let ws = all.get(lead..).unwrap_or_default();
+    let strs: Vec<&str> = ws.iter().map(|w| w.text.as_str()).collect();
+    if loose_bare_wake(&strs) && !WAKE.iter().any(|p| phrase_then_more(&strs, p)) {
+        return Some((String::new(), WakeRule::LooseBare));
+    }
+    if let Some(n) = WAKE.iter().find_map(|p| starts_with_phrase(&strs, p)) {
+        return Some((phrase_command(text, ws, n), WakeRule::Phrase));
+    }
+    // Her name anywhere in the sentence ("Okay, but Iris, what time is it?"): as the
+    // first word his "Iris" is often heard as a common phrase, mid-sentence it comes
+    // through. The whole sentence is the command; the relay's Hermes instructions answer
+    // [IGNORE] when he was talking about her rather than to her.
+    if strs.iter().any(|w| NAMES.contains(w)) {
+        return Some((text.trim().to_string(), WakeRule::NameAnywhere));
+    }
+    // "Friday" last and only at the start: it never changes how an Iris phrase matches
+    friday_wake(text).map(|command| (command, WakeRule::Friday))
+}
+
+/// The strength of a wake in `text`, whose [`words`] are `all`: [`WakeStrength::Name`] when they
+/// hold her name or [`friday_wake`] matches, else [`WakeStrength::Weak`]. It does not depend on
+/// the rule: a transcript with her name in it wakes by some rule, and so does one that starts with
+/// "Friday" in the way [`friday_wake`] accepts.
+fn strength_of(text: &str, all: &[Word]) -> WakeStrength {
+    let named = all.iter().any(|w| NAMES.contains(&w.text.as_str()));
+    if named || friday_wake(text).is_some() {
+        WakeStrength::Name
+    } else {
+        WakeStrength::Weak
+    }
+}
+
+/// Match a transcript against the wake rules ([`WakeRule`]). `None` when it does not start with a
+/// wake phrase and does not hold her name "Iris"; otherwise the command after the wake phrase
+/// (empty for a bare wake; the original casing and punctuation, with the words of a [`WAKE`]
+/// phrase's command joined by single spaces), how firm the match is, and the rule that made it.
+/// "Friday" counts only at the start of the utterance, under the rule in [`friday_wake`].
+pub fn match_wake(text: &str) -> Option<WakeMatch> {
+    let all = words(text);
+    let (command, rule) = match_rule(text, &all)?;
+    Some(WakeMatch {
+        command,
+        strength: strength_of(text, &all),
+        rule,
+    })
+}
+
+/// The command after the wake phrase in `text` ([`match_wake`]): `None` when it does not wake,
+/// `Some("")` for a bare wake phrase.
+pub fn wake_command(text: &str) -> Option<String> {
+    match_wake(text).map(|m| m.command)
+}
+
+/// The strength [`match_wake`] gives a wake in `text`: [`WakeStrength::Name`] when the transcript
+/// holds her name as a word or [`friday_wake`] matches, else [`WakeStrength::Weak`] (also for a
+/// transcript that does not wake).
+pub fn wake_strength(text: &str) -> WakeStrength {
+    strength_of(text, &words(text))
+}
+
+/// Whether a partial transcript, heard while Iris is speaking, is worth cutting her off for:
+/// it holds one of her [`NAMES`] or a [`STOP_WORDS`] word, as whole words, or it starts with
+/// a "Friday" wake ([`friday_wake`]: "Friday, stop" interrupts, a TV line "see you Friday"
+/// does not). Other speech, such as a TV in the room, does not interrupt her.
+pub fn barge_words(partial: &str) -> bool {
+    // Only her real names: the WAKE sound-alikes ("here it is", "irish") are everyday TV
+    // speech, and a barge-in cuts her off mid-reply.
+    words(partial).iter().any(|w| {
+        let w = w.text.as_str();
+        NAMES.contains(&w) || STOP_WORDS.contains(&w)
+    }) || friday_wake(partial).is_some()
+}
+
+#[cfg(test)]
+mod wake_tests {
+    use super::{friday_wake, wake_command};
+    #[test]
+    fn yeah_it_is_wakes_alone_or_before_a_comma() {
+        assert_eq!(wake_command("Yeah it is."), Some(String::new()));
+        assert_eq!(wake_command("Yeah, it is"), Some(String::new()));
+        assert_eq!(
+            wake_command("Yeah it is, play some music."),
+            Some("play some music.".to_string())
+        );
+        assert_eq!(
+            wake_command("Yeah, it is, what time is it?"),
+            Some("what time is it?".to_string())
+        );
+        assert_eq!(wake_command("Yeah it is the same."), None);
+    }
+
+    #[test]
+    fn bare_variants_wake() {
+        for t in [
+            "Iris.",
+            "Iris?",
+            "It is.",
+            "Aires",
+            "Alice.",
+            "Ires.",
+            "Eris.",
+            "Iras",
+            "Hey Iris.",
+            "Hi Iris",
+            "Here it is.",
+            "Uh it is.",
+            "Yeah it is.",
+            "Yeah, it is?",
+            "Irish.",
+            "I ris",
+            "Eyeris",
+            "Hey, Iris?",
+            "Okay, Iris.",
+            "Irus.",
+            "Airis?",
+            "Hey Irus.",
+            "Iriss",
+        ] {
+            assert_eq!(
+                wake_command(t),
+                Some(String::new()),
+                "{t:?} should be a bare wake"
+            );
+        }
+    }
+    #[test]
+    fn wake_with_command() {
+        assert_eq!(
+            wake_command("Iris, play some music.").as_deref(),
+            Some("play some music.")
+        );
+        assert_eq!(
+            wake_command("Alice, play some songs for a moment, will you?").as_deref(),
+            Some("play some songs for a moment, will you?")
+        );
+        assert_eq!(
+            wake_command("Okay Iris, set a timer for 10 minutes.").as_deref(),
+            Some("set a timer for 10 minutes.")
+        );
+    }
+    #[test]
+    fn name_mid_sentence_wakes_with_whole_sentence() {
+        for t in [
+            "Okay, but Iris, what time is it?",
+            "Well, Iris is kind of difficult for you to catch on.",
+            "Can you hear me, Iris?",
+        ] {
+            assert_eq!(wake_command(t).as_deref(), Some(t), "{t:?} should wake");
+        }
+    }
+    #[test]
+    fn friday_at_the_start_wakes_with_the_command_after_it() {
+        for (t, command) in [
+            ("Friday, pause the music.", "pause the music."),
+            ("Hey Friday pause the music", "pause the music"),
+            ("Okay Friday what time is it?", "what time is it?"),
+            ("OK, Friday, next song.", "next song."),
+            ("Um, Friday, what's the weather?", "what's the weather?"),
+            ("friday, STOP the song", "STOP the song"),
+            ("Hi Friday: set a timer.", "set a timer."),
+            ("Uh hey Friday play some jazz", "play some jazz"),
+            ("Hey, hey Friday, volume down.", "volume down."),
+            ("Friday!pause the music", "pause the music"),
+            // how Parakeet writes him: the comma after a leading "Friday" is dropped
+            ("Friday what time is it?", "what time is it?"),
+            ("Friday What time is it?", "What time is it?"),
+            ("Friday play some music", "play some music"),
+            ("Friday can you pause the music", "can you pause the music"),
+            ("Friday what's the weather", "what's the weather"),
+            ("Friday what’s on today", "what’s on today"),
+            ("Friday volume down", "volume down"),
+            ("Friday lamp on", "lamp on"),
+            ("Friday turn off the lights", "turn off the lights"),
+        ] {
+            assert_eq!(wake_command(t).as_deref(), Some(command), "{t:?}");
+            assert_eq!(friday_wake(t).as_deref(), Some(command), "{t:?}");
+        }
+    }
+    #[test]
+    fn friday_on_its_own_is_a_bare_wake() {
+        for t in [
+            "Friday.",
+            "Friday",
+            "Hey Friday",
+            "friday?",
+            "Friday!",
+            "Okay, Friday.",
+            "Um, Friday",
+            "  Friday  ",
+        ] {
+            assert_eq!(wake_command(t), Some(String::new()), "{t:?}");
+            assert_eq!(friday_wake(t), Some(String::new()), "{t:?}");
+        }
+    }
+    #[test]
+    fn friday_anywhere_else_does_not_wake() {
+        for t in [
+            "Friday is the deadline for the report.",
+            "See you Friday.",
+            "So Friday night we went out.",
+            "And Friday we'll go.",
+            "Fridays are busy.",
+            "The meeting moved to Friday, I think.",
+            "TGIF, Friday at last",
+            "Is Friday, Saturday or Sunday the day off?",
+            "Friday's meeting was cancelled.",
+            "Friday’s meeting was cancelled.",
+            "Um Friday is fine.",
+            "Um, so Friday we leave.",
+            "Hey, what about Friday?",
+            "Thank you Friday.",
+            "Friday night, Friday night",
+            "See you Friday, the report is due then.",
+            "Okay see you Friday.",
+            "Fry day.",
+            "Friday will be busy.",
+            "Friday next week we fly.",
+            "Friday call is at three.",
+            "Friday can't come soon enough.",
+            "Friday can be a holiday.",
+            "Friday works for me.",
+        ] {
+            assert_eq!(wake_command(t), None, "{t:?} must not wake");
+            assert_eq!(friday_wake(t), None, "{t:?} must not wake");
+        }
+    }
+    #[test]
+    fn friday_is_never_matched_by_spelling() {
+        // "Iris" has a loose bare wake; "Friday" is an everyday word and has none
+        for t in [
+            "Fryday.",
+            "Fri day",
+            "Freyday",
+            "Hey Fryday",
+            "Frida.",
+            "Friday-ish",
+            "Hey Fridays",
+        ] {
+            assert_eq!(wake_command(t), None, "{t:?} must not wake");
+        }
+    }
+    #[test]
+    fn iris_wakes_as_before_next_to_friday() {
+        for t in [
+            "See you Friday, Iris.",
+            "Is Friday okay, Iris?",
+            "Iris, what is on for Friday?",
+        ] {
+            assert!(wake_command(t).is_some(), "{t:?} should wake");
+        }
+        assert_eq!(
+            wake_command("Iris, what is on for Friday?").as_deref(),
+            Some("what is on for Friday?")
+        );
+        // her name anywhere sends the whole sentence, with the Friday wording untouched
+        assert_eq!(
+            wake_command("See you Friday, Iris.").as_deref(),
+            Some("See you Friday, Iris.")
+        );
+    }
+    #[test]
+    fn names_that_sound_like_iris_do_not_wake() {
+        // the loose wake allows two edits from "iris": "travis" is three, "davis" and
+        // "marvin" are further, so ordinary names on TV stay asleep
+        for t in [
+            "Travis",
+            "Travis.",
+            "Hey Travis",
+            "Davis",
+            "Marvin?",
+            "Harvest",
+            "Travis Scott is on tour",
+            "Marvin said it was fine",
+        ] {
+            assert_eq!(wake_command(t), None, "{t:?} must not wake");
+        }
+    }
+    #[test]
+    fn sentences_do_not_wake() {
+        for t in [
+            "It is raining outside today.",
+            "Is it done?",
+            "What time is it?",
+            "That's fine.",
+            "This is fun.",
+            "I was talking about lunch.",
+            "Okay, so",
+            "Yes.",
+            "No.",
+            "Play some music.",
+            "Why the hell then you're not able to listen to me?",
+        ] {
+            assert_eq!(wake_command(t), None, "{t:?} must not wake");
+        }
+    }
+}
+
+#[cfg(test)]
+mod barge_tests {
+    use super::barge_words;
+
+    #[test]
+    fn her_name_or_a_stop_word_interrupts() {
+        for t in [
+            "iris stop",
+            "Iris",
+            "wait wait",
+            "Friday, stop",
+            "Friday, tell me more about it",
+            "Hey Friday",
+            "friday",
+            "Okay Friday what time is it",
+            "stop",
+            "hold on, cancel that",
+            "that is enough",
+            "pause",
+            "quiet please",
+            "Iris's turn",
+        ] {
+            assert!(barge_words(t), "{t:?} should interrupt");
+        }
+    }
+
+    #[test]
+    fn other_speech_does_not() {
+        for t in [
+            "and then she said the box was",
+            "uh yeah",
+            "okay so",
+            "",
+            "the quietest room in the stopwatch",
+            "waiting for the bus",
+            "here it is", // a WAKE sound-alike, but everyday TV speech
+            "the irish pub on the corner",
+            "see you friday",
+            "Friday is the deadline for the report",
+            "so friday night we went out",
+            "the meeting moved to friday, i think",
+            "fridays are busy",
+        ] {
+            assert!(!barge_words(t), "{t:?} must not interrupt");
+        }
+    }
+}
+
+#[cfg(test)]
+mod strength_tests {
+    use super::{match_wake, wake_command, wake_strength, WakeStrength};
+
+    /// Every transcript the wake tests above expect to wake, with the strength it should have.
+    const NAME: &[&str] = &[
+        "Iris.",
+        "Iris?",
+        "Hey Iris.",
+        "Hi Iris",
+        "Hey, Iris?",
+        "Okay, Iris.",
+        "Iris, play some music.",
+        "Okay Iris, set a timer for 10 minutes.",
+        "Okay, but Iris, what time is it?",
+        "Well, Iris is kind of difficult for you to catch on.",
+        "Can you hear me, Iris?",
+        "Iris's turn",
+        "See you Friday, Iris.",
+        "Iris, what is on for Friday?",
+        "Alice, ask Iris to play some music.",
+        "Here it is, Iris.",
+        "Friday, pause the music.",
+        "Hey Friday pause the music",
+        "Okay Friday what time is it?",
+        "Friday what time is it?",
+        "Friday.",
+        "Hey Friday",
+    ];
+
+    const WEAK: &[&str] = &[
+        "It is.",
+        "It is, what time is it?",
+        "Yeah it is.",
+        "Yeah, it is.",
+        "Yeah it is",
+        "Yeah it is, play some music.",
+        "Aires",
+        "Alice.",
+        "Alice, play some songs for a moment, will you?",
+        "Hey Alice, stop the music.",
+        "Ires.",
+        "Eris.",
+        "Iras",
+        "Here it is.",
+        "Hey it is.",
+        "Uh it is.",
+        "Irish.",
+        "Hey Irish, what time is it?",
+        "I ris",
+        "Eyeris",
+        "Irus.",
+        "Airis?",
+        "Hey Irus.",
+        "Iriss",
+        "Ayris",
+    ];
+
+    #[test]
+    fn her_name_and_the_friday_start_are_name_wakes() {
+        for t in NAME {
+            let m = match_wake(t).unwrap_or_else(|| panic!("{t:?} should wake"));
+            assert_eq!(m.strength, WakeStrength::Name, "{t:?}");
+            assert_eq!(wake_strength(t), WakeStrength::Name, "{t:?}");
+        }
+    }
+
+    #[test]
+    fn the_sound_alikes_the_loose_match_and_it_is_are_weak_wakes() {
+        for t in WEAK {
+            let m = match_wake(t).unwrap_or_else(|| panic!("{t:?} should wake"));
+            assert_eq!(m.strength, WakeStrength::Weak, "{t:?}");
+            assert_eq!(wake_strength(t), WakeStrength::Weak, "{t:?}");
+        }
+    }
+
+    #[test]
+    fn the_command_is_what_wake_command_returns() {
+        for t in NAME.iter().chain(WEAK) {
+            assert_eq!(match_wake(t).map(|m| m.command), wake_command(t), "{t:?}");
+        }
+    }
+
+    #[test]
+    fn what_does_not_wake_has_no_match() {
+        for t in [
+            "What time is it?",
+            "Yeah it is the same.",
+            "I mean, yeah, it is saying that.",
+            "Yeah it is what it is.",
+            "It is raining outside today.",
+            "See you Friday.",
+            "Friday is the deadline for the report.",
+            "Travis",
+            "Play some music.",
+            "",
+        ] {
+            assert_eq!(match_wake(t), None, "{t:?}");
+            assert_eq!(wake_command(t), None, "{t:?}");
+        }
+    }
+
+    #[test]
+    fn a_name_anywhere_outranks_a_sound_alike_at_the_start() {
+        // "Alice" would be weak on its own; the word "Iris" makes the utterance a name wake
+        let t = "Alice, tell Iris to stop the song.";
+        assert_eq!(wake_strength(t), WakeStrength::Name);
+        assert_eq!(
+            wake_strength("Alice, tell her to stop the song."),
+            WakeStrength::Weak
+        );
+    }
+
+    #[test]
+    fn the_words_are_labelled_for_the_event_lines() {
+        assert_eq!(WakeStrength::Name.as_str(), "name");
+        assert_eq!(WakeStrength::Weak.as_str(), "weak");
+    }
+}
+
+#[cfg(test)]
+mod loose_tests {
+    use super::loose_bare_wake;
+
+    #[test]
+    fn loose_wake_only_for_short_utterances() {
+        assert!(loose_bare_wake(&["iriss"]));
+        assert!(!loose_bare_wake(&["iris", "is", "a", "name"]));
+        assert!(!loose_bare_wake(&[]));
+    }
+
+    #[test]
+    fn loose_wake_is_for_iris_only() {
+        assert!(loose_bare_wake(&["iris"]));
+        assert!(loose_bare_wake(&["hey", "irus"]));
+        assert!(!loose_bare_wake(&["friday"]));
+        assert!(!loose_bare_wake(&["hey", "friday"]));
+        assert!(!loose_bare_wake(&["fryday"]));
+        assert!(!loose_bare_wake(&["travis"]));
+        assert!(!loose_bare_wake(&["davis"]));
+        assert!(!loose_bare_wake(&["marvin"]));
+    }
+}
