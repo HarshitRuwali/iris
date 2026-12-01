@@ -1558,6 +1558,41 @@ def replacement_tables(tree):
     return found
 
 
+def test_aliases_never_rewrite_the_text_of_a_reminder():
+    """What a reminder is about is free text like a song name: "remind me in 5 minutes to
+    feed the lamb" is a reminder to feed the lamb, never the lamp. And every slot of every
+    intent is either free text, listed in FREE_TEXT, or a fixed alternation the aliases may
+    repair (a number, a unit, a look, a party mode): a free slot added without an entry in
+    FREE_TEXT fails here."""
+    for said, what in (
+        ("remind me in 5 minutes to feed the lamb", "feed the lamb"),
+        ("Remind me to feed the lamb in 5 minutes.", "feed the lamb"),
+        ("in an hour remind me to call lump", "call lump"),
+        ("remind me in 10 minutes to book party more", "book party more"),
+        ("remind me in 2 minutes to turn on the lamb", "turn on the lamb"),
+    ):
+        got = intents.match(said)
+        check(got is not None and got.name == "timer_set", f"{said!r}: {got}")
+        check(
+            got.args.get("what") == what, f"{said!r}: stored {got.args.get('what')!r}"
+        )
+    got = intents.match(
+        "remind me in 5 minutes to feed the lamb", aliases=intents.NO_ALIASES
+    )
+    check(got.args["what"] == "feed the lamb", f"{got}")
+    # the slots of every intent: free text (a dot-star body) against FREE_TEXT
+    free, fixed = set(), set()
+    for name, patterns, _ in intents.INTENTS:
+        for pattern in patterns:
+            for slot, body in re.findall(r"\(\?P<(\w+)>([^()]*)\)", pattern.pattern):
+                (free if ".+" in body or ".*" in body else fixed).add(slot)
+    check(
+        free == set(intents.FREE_TEXT),
+        f"free slots {sorted(free)}, FREE_TEXT {sorted(intents.FREE_TEXT)}",
+    )
+    check(fixed == {"n", "u", "half", "look", "mode"}, f"fixed slots {sorted(fixed)}")
+
+
 def test_no_table_of_misheard_words_lives_in_the_module():
     """aliases.json is the one table of what the recogniser writes wrong and nothing else
     rewrites a transcript for matching: no dict or list of word-for-word replacements may
@@ -2131,6 +2166,7 @@ test_progress_phrases_are_well_formed_and_match_the_kinds()
 test_iris_does_not_trigger_herself()
 test_aliases_fix_the_words_the_recogniser_gets_wrong()
 test_aliases_never_rewrite_a_play_request()
+test_aliases_never_rewrite_the_text_of_a_reminder()
 test_no_table_of_misheard_words_lives_in_the_module()
 test_aliases_json_holds_every_lamp_mishearing()
 test_a_bent_pause_needs_the_music_and_the_whole_utterance()

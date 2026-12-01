@@ -1256,8 +1256,9 @@ def match(text, origin="wake", playing=None, aliases=None, learned=None):
     the session's origin from the listener; a bare "play" needs "wake".
 
     The spoken-word aliases (aliases.json) are applied here, and only here: the aliased words
-    are matched first, but an intent that takes free text (`play_named`, `play_artist`) is
-    taken from the words as heard, so "play lamb of god" is never a search for "lamp of god".
+    are matched first, but an intent that takes free text (`play_named`, `play_artist`, and a
+    reminder's `what`) is taken from the words as heard, so "play lamb of god" is never a
+    search for "lamp of god" and "remind me to feed the lamb" never stores "feed the lamp".
     A whole utterance that is a command with its first sound lost ("or the songs") is that
     command only when `playing()` says music is playing; `playing` is called at most once and
     only for such an utterance. With no `playing` it never matches.
@@ -1292,8 +1293,10 @@ ROWS = {
     name: (handler, frozenset(g for p in patterns for g in p.groupindex))
     for name, patterns, handler in INTENTS
 }
-# the intents whose argument is free text (a song or artist name): never matched on aliased words
-FREE_TEXT = frozenset({"q"})
+# the arguments that are free text (a song or artist name, what a reminder is about): an intent
+# with one is never matched on aliased words, so the words are the ones that were said. Every
+# other argument is a fixed alternation (a number, a unit, a look, a party mode).
+FREE_TEXT = frozenset({"q", "what"})
 DIGITS = re.compile(r"[0-9]{1,3}")
 COUNT = re.compile(NUM)  # what the timer patterns accept as a count, and nothing else
 UNIT_WORD = re.compile(UNIT)

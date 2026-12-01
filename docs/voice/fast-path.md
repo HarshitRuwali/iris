@@ -48,8 +48,9 @@ missing copy means no aliases.
   spellings were seen in the journal and in v3's output on saved clips; the "h r c" and
   "are dia" entries are splits a recogniser typically makes of a coined name and are not yet
   seen in saved audio. "play lamb of god" stays a search for "lamb of god": a play by name or
-  by artist (an intent with free text) is always taken from the words as heard, and only an
-  aliased command that is not one of those wins ("play some music from sponifier" is play
+  by artist, and a reminder ("remind me in 5 minutes to feed the lamb" stores "feed the lamb"),
+  are intents with free text, always taken from the words as heard, and only an aliased
+  command that is not one of those wins ("play some music from sponifier" is play
   music from Spotify).
 - `bent`: a whole utterance that is one command with its first sound lost. The entry for "pause
   the music" lists up to three lead words ("yeah", "it", "is", ...), the sounds the recogniser
