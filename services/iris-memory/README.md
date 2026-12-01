@@ -239,10 +239,14 @@ The source of a written fact is `distill:<time of the first exchange>: <reason>`
 
 **Model.** The local model-queue proxy by default: `http://100.88.214.113:8099/v1/chat/completions`,
 model `qwen3.8-27b`, no key, `reasoning_effort: none`, a 90 s timeout. When it is down or slow
-the command exits 1 with `model queue unavailable: ...`. When `~/.config/iris/anthropic.key`
-exists with mode 0600 a direct Anthropic Messages API call is used instead (a key file others
-can read is ignored with a warning). The key is read from the file for each call, sent in one
-header and never printed, logged or put in an error message.
+the command exits 1 with `model queue unavailable: ...`. A hosted model is opt-in, because it
+sends the exchanges (voice transcripts) off the box: with `IRIS_MEMORY_REMOTE_MODEL=1` and a
+`~/.config/iris/anthropic.key` with mode 0600, a direct Anthropic Messages API call is used
+instead (a key file others can read is ignored with a warning). A key file without the variable
+never selects it. The key is read from the file for each call, sent in one header and never
+printed, logged or put in an error message. The request carries no sampling parameters
+(Claude Haiku 5.5 rejects `temperature`), asks for `effort: low` and adds 2048 tokens to the
+caller's `max_tokens` for the model's thinking; only the text blocks of the reply are used.
 
 **Timers.** `deploy/voice/iris-memory.timer` runs `iris-memory distill` (personal scope) every 30 minutes and
 `deploy/voice/iris-memory-summarise.timer` runs `iris-memory summarise` (yesterday) at 03:30.
@@ -283,7 +287,8 @@ variables below to change them. The tests exercise the protocol in process and t
 | `IRIS_MEMORY_MODEL_URL` | `http://100.88.214.113:8099/v1/chat/completions` | the model-queue proxy |
 | `IRIS_MEMORY_MODEL` | `qwen3.8-27b` | its model |
 | `IRIS_MEMORY_MODEL_TIMEOUT` | `90` | seconds before the call fails |
-| `IRIS_MEMORY_ANTHROPIC_KEY_FILE` | `~/.config/iris/anthropic.key` | the key file; a usable one selects Anthropic |
+| `IRIS_MEMORY_REMOTE_MODEL` | unset | `1` allows the hosted Anthropic model (it receives the exchanges); anything else keeps the local queue, key file or not |
+| `IRIS_MEMORY_ANTHROPIC_KEY_FILE` | `~/.config/iris/anthropic.key` | the key file, used only with `IRIS_MEMORY_REMOTE_MODEL=1` |
 | `IRIS_MEMORY_ANTHROPIC_MODEL` | `claude-haiku-5-5` | the Anthropic model |
 
 The relay's own `IRIS_MEMORY_URL`, `IRIS_MEMORY_MIN_SCORE` and `IRIS_MEMORY_AGENTS` belong to

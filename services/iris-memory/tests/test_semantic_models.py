@@ -261,16 +261,33 @@ class AnthropicClientTest(unittest.TestCase):
 
 
 class DefaultClientTest(unittest.TestCase):
-    def test_picks_anthropic_only_for_a_0600_key_file(self):
+    def test_picks_anthropic_only_when_opted_in_with_a_0600_key_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             key = Path(tmp) / "k"
             key.write_text("sk-x")
-            env = {"IRIS_MEMORY_ANTHROPIC_KEY_FILE": str(key)}
+            env = {
+                "IRIS_MEMORY_ANTHROPIC_KEY_FILE": str(key),
+                "IRIS_MEMORY_REMOTE_MODEL": "1",
+            }
             os.chmod(key, 0o600)
             self.assertIsInstance(default_client(env), AnthropicClient)
             os.chmod(key, 0o640)
             with self.assertLogs("iris-memory", "WARNING"):
                 self.assertIsInstance(default_client(env), QueueClient)
+
+    def test_a_key_file_alone_never_selects_the_hosted_model(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            key = Path(tmp) / "k"
+            key.write_text("sk-x")
+            os.chmod(key, 0o600)
+            base = {"IRIS_MEMORY_ANTHROPIC_KEY_FILE": str(key)}
+            for flag in (None, "", "0", "true", "yes", "2"):
+                env = (
+                    dict(base)
+                    if flag is None
+                    else {**base, "IRIS_MEMORY_REMOTE_MODEL": flag}
+                )
+                self.assertIsInstance(default_client(env), QueueClient, flag)
 
     def test_queue_when_there_is_no_key_file_and_env_overrides(self):
         env = {

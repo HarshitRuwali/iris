@@ -21,8 +21,9 @@ matches a work signal is filed as work whatever --scope says.
 
 The store is ~/.local/share/iris/memory/memory.db (IRIS_MEMORY_DB or --db). Semantic search
 uses the open-memory service (IRIS_MEMORY_SEMANTIC_URL, empty turns it off, --no-semantic
-skips it). The writer and the summary use the model queue, or Anthropic when
-~/.config/iris/anthropic.key exists (mode 0600). See services/iris-memory/README.md.
+skips it). The writer and the summary use the model queue, or Anthropic only when
+IRIS_MEMORY_REMOTE_MODEL=1 and ~/.config/iris/anthropic.key exists (mode 0600).
+See services/iris-memory/README.md.
 """
 
 from __future__ import annotations

@@ -4,11 +4,13 @@ Two clients, one method: `complete(system, user, max_tokens) -> str`.
 
 * `QueueClient`: the local model-queue proxy (OpenAI chat completions, no key, reasoning off).
   It can be down or slow: every failure is a `ModelError` with a sentence saying what happened.
-* `AnthropicClient`: a direct Messages API call, used when ~/.config/iris/anthropic.key exists
-  with mode 0600. The key is read from the file, sent in one header and never printed, logged
-  or put in an error message.
+* `AnthropicClient`: a direct Messages API call to a hosted model, so voice transcripts leave
+  the box. It is opt-in: `IRIS_MEMORY_REMOTE_MODEL=1` and a ~/.config/iris/anthropic.key with
+  mode 0600. The key is read from the file, sent in one header and never printed, logged or
+  put in an error message.
 
-`default_client()` picks the Anthropic client when the key file is usable, else the queue.
+`default_client()` picks the Anthropic client only when both hold, else the queue: a key file
+alone never selects the hosted model.
 """
 
 from __future__ import annotations
@@ -26,6 +28,7 @@ QUEUE_MODEL = "qwen3.8-27b"
 ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
 ANTHROPIC_MODEL = "claude-haiku-5-5"
 KEY_FILE = "~/.config/iris/anthropic.key"
+REMOTE_FLAG = "IRIS_MEMORY_REMOTE_MODEL"
 THINKING_HEADROOM = (
     2048  # tokens added to the caller's cap for the model's own thinking
 )
@@ -157,7 +160,7 @@ def default_client(env: dict | None = None) -> ModelClient:
     key_file = str(
         Path(env.get("IRIS_MEMORY_ANTHROPIC_KEY_FILE") or KEY_FILE).expanduser()
     )
-    if usable_key_file(key_file):
+    if env.get(REMOTE_FLAG) == "1" and usable_key_file(key_file):
         return AnthropicClient(
             key_file, env.get("IRIS_MEMORY_ANTHROPIC_MODEL") or ANTHROPIC_MODEL
         )
