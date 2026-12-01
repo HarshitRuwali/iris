@@ -379,14 +379,17 @@ def test_weather_report_goes_into_the_prompt_only_for_weather_questions():
     sys_text = post.calls[1][1]["messages"][0]["content"]
     check("Weather report" not in sys_text and m.NO_WEATHER in sys_text, f"{sys_text}")
     os.environ["IRIS_PLACE"] = "Dehradun"
-    r = new_relay(FakePost(FakeStream(["Warm."])), weather="now 30 degrees, clear")
-    say_to(r, "How hot is it?")
+    try:
+        place_post = FakePost(FakeStream(["Warm."]))
+        r = new_relay(place_post, weather="now 30 degrees, clear")
+        say_to(r, "How hot is it?")
+    finally:
+        os.environ.pop("IRIS_PLACE")
+    sys_text = place_post.calls[0][1]["messages"][0]["content"]
     check(
-        "Weather report for Dehradun:" in post.calls[0][1]["messages"][0]["content"]
-        or True,
-        "",
+        "Weather report for Dehradun: now 30 degrees, clear." in sys_text,
+        f"the place is not in the report: {sys_text}",
     )
-    os.environ.pop("IRIS_PLACE")
 
 
 def test_weather_report_from_open_meteo():
