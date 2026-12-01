@@ -773,17 +773,16 @@ class Row(NamedTuple):
     name: str  # the intent name the row produces
     patterns: list  # each must cover the whole text
     fixed: dict  # arguments the row supplies
-    needs: str = ""  # "party": only while the lamp is in a party or music mode
 
 
-def row(subject, name, bare=(), verbed=(), plain=(), fixed=None, needs=""):
+def row(subject, name, bare=(), verbed=(), plain=(), fixed=None):
     """A context row. `bare` patterns are a command said alone or after "make it", "set it
     to", "go", ... (and after "now", "and", "then"); `verbed` ones only after such a verb;
     `plain` ones only alone, because with a verb in front they would mean something else
     ("go on")."""
     patterns = [re.compile(NOW + p) for p in (*bare, *plain)]
     patterns += [re.compile(NOW + VERB + p) for p in (*bare, *verbed)]
-    return Row(subject, name, patterns, fixed or {}, needs)
+    return Row(subject, name, patterns, fixed or {})
 
 
 CONTEXT_ROWS = [
@@ -903,12 +902,12 @@ def repeat_intent(core, subject, last_step):
     return None
 
 
-def row_intent(core, subject, lamp_party):
-    """The first context row of `subject` whose pattern covers `core`, as an Intent, or None;
-    a row that needs a party mode is skipped while the lamp is not in one."""
+def row_intent(core, subject):
+    """The first context row of `subject` whose pattern covers `core`, as an Intent, or
+    None."""
     for r in CONTEXT_ROWS:
         m = first_match(core, r.patterns) if r.subject == subject else None
-        if m and (r.needs != "party" or lamp_party):
+        if m:
             args = {k: v for k, v in m.groupdict().items() if v is not None}
             return Intent(r.name, HANDLERS[r.name], {**args, **r.fixed}, core)
     return None
@@ -935,7 +934,7 @@ def context_match(text, origin, subject, lamp_party=False, last_step=None):
         return stop_intent(core, subject, lamp_party)
     if REPEAT_ASK.fullmatch(core):
         return repeat_intent(core, subject, last_step)
-    return row_intent(core, subject, lamp_party)
+    return row_intent(core, subject)
 
 
 def subject_of(intent):
@@ -1311,7 +1310,7 @@ def missing_arg(name, args):
     if name in ("set_volume", "lamp_level"):
         n = args.get("n", "")
         return "" if DIGITS.fullmatch(n) and int(n) <= 100 else "bad n"
-    if name in ("timer_set", "timer_add"):
+    if name == "timer_set":
         return bad_duration(args)
     if name == "call_start" and "n" in args:
         return "" if COUNT.fullmatch(args["n"]) else "bad n"

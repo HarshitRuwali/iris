@@ -128,6 +128,16 @@ def test_weather_renderings():
         "articles",
     )
     check(weather.spoken(None) == "" and weather.report(None) == "", "no data")
+    # the WMO codes in words, and a place that cannot be read
+    check(
+        [weather.desc(c) for c in (0, 2, 3, 61, 65, 95)]
+        == ["clear", "partly cloudy", "overcast", "rain", "rain", "thunderstorms"],
+        "codes",
+    )
+    os.environ["IRIS_WEATHER_LATLON"] = "not,numbers"
+    check(weather.latlon() is None, "an unreadable place")
+    os.environ["IRIS_WEATHER_LATLON"] = "30.32,78.03"
+    check(weather.latlon() == (30.32, 78.03), "a readable place")
     logged = []
     check(weather.forecast(fetch=failing, log=logged.append) is None, "a failed fetch")
     check(logged == ["weather unavailable: OSError"], f"{logged}")

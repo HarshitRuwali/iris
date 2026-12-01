@@ -174,7 +174,7 @@ def test_the_work_header_is_read_like_a_header_and_is_not_a_route():
         "=> work: T3 status",
         "=>work",
     ):
-        check(m.is_work_header(line), f"{line!r} is a work header")
+        check(m.iris_work.is_work_header(line), f"{line!r} is a work header")
     for line in (
         "work",
         "=> works",
@@ -184,7 +184,7 @@ def test_the_work_header_is_read_like_a_header_and_is_not_a_route():
         "Working on it => work",
         "",
     ):
-        check(not m.is_work_header(line), f"{line!r} is not a work header")
+        check(not m.iris_work.is_work_header(line), f"{line!r} is not a work header")
     check(m.is_work_reply("=> work\nTwo threads need a review."), "first line")
     check(m.is_work_reply("Two threads.\n`=> work`\nOne more."), "wherever it stands")
     check(m.is_work_reply("=> hermes\n=> work\nDone."), "beside another header")
@@ -398,7 +398,7 @@ def test_a_header_near_miss_still_marks_the_reply_as_work():
         "=> work-room",
         "=>\twork",
     ):
-        check(m.is_work_header(line), f"{line!r} is a work header")
+        check(m.iris_work.is_work_header(line), f"{line!r} is a work header")
         check(m.is_header_line(line), f"{line!r} is a header line")
         check(m.is_work_reply(f"{line}\nTwo threads."), f"{line!r} marks the reply")
     for line in (
@@ -411,7 +411,7 @@ def test_a_header_near_miss_still_marks_the_reply_as_work():
         "work =>",
         "Two threads => work",
     ):
-        check(not m.is_work_header(line), f"{line!r} is not a work header")
+        check(not m.iris_work.is_work_header(line), f"{line!r} is not a work header")
     # each near-miss routes to the work room and is never spoken or posted
     for line in ("=> work.", "=> work The build failed.", "**=> work**", '"=> work."'):
         r = setup()

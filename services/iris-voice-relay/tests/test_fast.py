@@ -440,17 +440,8 @@ def test_weather_report_from_open_meteo():
 
     check(m.weather_report(fetch=failing) == "", "a failed fetch must give no report")
     os.environ["IRIS_WEATHER_LATLON"] = "not,numbers"
-    check(
-        m.weather_latlon() is None and m.weather_report(fetch=Fetched) == "",
-        "unreadable place",
-    )
+    check(m.weather_report(fetch=Fetched) == "", "unreadable place")
     os.environ.pop("IRIS_WEATHER_LATLON")
-    check(
-        m.weather_desc(0) == "clear"
-        and m.weather_desc(65) == "rain"
-        and m.weather_desc(95) == "thunderstorms",
-        "codes",
-    )
 
 
 def test_off_switch_and_test_sessions_skip_the_fast_tier():

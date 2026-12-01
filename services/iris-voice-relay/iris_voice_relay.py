@@ -659,11 +659,9 @@ WARNING_MARK = "\u26a0"
 # What a model may put before or after a route header line (see ROUTE_HEADER): blanks,
 # quotes and backticks.
 HEADER_FRILLS = iris_work.HEADER_FRILLS
-# What may wrap or lead a header line the model wrote as markdown or a quote, on top of
-# HEADER_FRILLS (see iris_work.py). is_header_line (what is never spoken or posted) and the
-# work mark read headers through it, so "**=> work**" is both removed and counted.
-# parse_header keeps HEADER_FRILLS.
-MARK_FRILLS = iris_work.MARK_FRILLS
+# is_header_line (what is never spoken or posted) and the work mark read headers through the
+# wider iris_work.MARK_FRILLS (markdown, curly quotes), so "**=> work**" is both removed and
+# counted. parse_header keeps HEADER_FRILLS.
 QUIET_EVENTS = ("message.delta", "reasoning.available", "reasoning.delta")
 END_EVENTS = (
     "run.completed",
@@ -743,11 +741,6 @@ def work_room_id():
 # mark; nothing here removes it.
 
 _terms = {"mtime": False, "regex": None}  # work_terms_regex's cache
-
-
-def read_work_terms():
-    """The terms of WORK_TERMS_FILE and a note on its state (iris_work.read_work_terms)."""
-    return iris_work.read_work_terms(WORK_TERMS_FILE)
 
 
 def work_terms_regex():
@@ -2001,7 +1994,6 @@ def squash(text):
 
 
 is_header_line = iris_work.is_header_line
-is_work_header = iris_work.is_work_header
 is_work_reply = iris_work.is_work_reply
 without_headers = iris_work.without_headers
 
@@ -3857,11 +3849,9 @@ WEATHER_WORDS = re.compile(
     re.IGNORECASE,
 )
 # The weather lives in iris_weather.py beside this file, shared with the morning brief.
-WEATHER_URL = iris_weather.WEATHER_URL
 WEATHER_S = (
     iris_weather.WEATHER_S
 )  # the report must be in by then, or the question goes without it
-WMO_WEATHER = iris_weather.WMO_WEATHER
 
 
 def fast_url():
@@ -3906,20 +3896,6 @@ def fast_keepalive_s():
         )
     except ValueError:
         return float(FAST_KEEPALIVE_DEFAULT_S)
-
-
-def weather_latlon():
-    """(latitude, longitude) from IRIS_WEATHER_LATLON, or None when unset or unreadable."""
-    return iris_weather.latlon()
-
-
-def weather_desc(code):
-    """Words for a WMO weather code."""
-    return iris_weather.desc(code)
-
-
-def degrees(x):
-    return iris_weather.degrees(x)
 
 
 def weather_report(fetch=urllib.request.urlopen):

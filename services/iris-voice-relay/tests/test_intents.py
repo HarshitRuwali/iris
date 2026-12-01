@@ -1225,6 +1225,26 @@ def test_heard_command_tests_the_media_word_on_what_was_said():
         )
 
 
+def test_a_context_row_is_no_intent_the_listener_can_send():
+    """intent_problem refuses a name that is not a row of INTENTS before it looks at the
+    arguments, so the context row timer_add never reaches missing_arg: the timer check there
+    is for timer_set alone."""
+    args = {"n": "5", "u": "minutes"}
+    check(
+        intents.intent_problem({"name": "timer_add", "args": args}) == "unknown name",
+        "timer_add reached the argument check",
+    )
+    check(
+        intents.intent_problem({"name": "timer_set", "args": args}) == "",
+        "a valid timer_set was refused",
+    )
+    check(
+        intents.intent_problem({"name": "timer_set", "args": {"n": "5"}})
+        == "missing duration",
+        "timer_set without a unit was accepted",
+    )
+
+
 def test_friday_is_a_wake_word_at_the_start():
     for text, want in (
         ("Friday, pause the music", "pause"),
@@ -2159,6 +2179,7 @@ test_volume_step_announces_the_target()
 test_bare_play_needs_a_wake_phrase()
 test_heard_command_rule()
 test_heard_command_tests_the_media_word_on_what_was_said()
+test_a_context_row_is_no_intent_the_listener_can_send()
 test_friday_is_a_wake_word_at_the_start()
 test_follow_runs_local_commands_but_not_bare_play()
 test_origin_comes_from_the_session_file()
