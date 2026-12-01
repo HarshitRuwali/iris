@@ -1,0 +1,257 @@
+# The local fast path
+
+Not everything needs the brain. `iris_intents.match` (pure, no I/O) recognises a short list
+of plain commands, and the relay answers them itself in well under a second, with no
+Hermes run. It runs after the yes/no check, so "stop" or "cancel" still answers an open
+question first, unless the whole utterance is a music command ("stop the song"): that runs
+and the question stays open. Everything it does not recognise goes to Hermes as before (from a `wake`
+or `follow` session; a `heard` or `armed` one is dropped instead, see Origin gating below).
+
+When the session's json carries an `"intent"` (the listener matched the command exactly,
+see [The spool directory](data-flow.md#the-spool-directory)), the relay runs that one first and does
+not wait on the matcher: it builds the `Intent` from the name and arguments (the text is
+his words) and dispatches it. The relay still checks it. An intent with an unknown name,
+an argument the intent does not use, an argument that is not a string, or a missing
+required one (`q` for play by name or by artist, `n` for a volume level, a count and unit
+or `half` for a timer) is ignored, as is one the origin rules below refuse for that session
+(a `heard` or `armed` session needs a `HEARD_OK` intent and a media word, a bare "play"
+needs a `wake` session); the log says `listener intent ignored (<reason>)` and the matcher
+decides as it would without the key. When the matcher would not have found the same
+intent, the listener's still runs, and the log says `listener intent differs
+(listener=<name> relay=<name or none>)` (names only) so drift between the two sets of
+patterns shows in the journal. A session without an `"intent"` is matched as above.
+
+Over the music the recogniser often bends "skip the song" ("Ski the song.", "I'm spin the
+song, sorry.", "I would have to skip this on."). When no command matched, a short
+utterance (at most 8 words) with a skip-like word (`SKIP_SLIPS`: skip and its forms, ski,
+skit, skid, skim, skin, spin) followed within two words by "song", "songs", "track",
+"tune", "music", "this", "that" or "it" is the next track, but only while Soloist has a
+track playing (`soloist ctl now`), for any origin. The log says `local: a bent skip while
+music plays`. With nothing playing such a sentence is matched as usual.
+
+## Spoken-word aliases
+
+`services/iris-voice-relay/aliases.json` is the one table of what the recogniser writes wrong,
+and `iris_intents.match` is the one place that applies it, before the patterns run (a spoken
+reply that must match no intent goes through the same function). Hermes always gets the
+transcript as heard. The file is read once at import, installed beside `iris_intents.py`, and a
+missing copy means no aliases.
+
+- `replace`: a word or short phrase and what was said, matched as whole words in any case on
+  the normalised utterance: "lamb", "lump" and "laps" for "lamp", "party more" for "party
+  mode", and the spellings of Spotify, `hrc` and `ardia`. "lamb", "party more" and the Spotify
+  spellings were seen in the journal and in v3's output on saved clips; the "h r c" and
+  "are dia" entries are splits a recogniser typically makes of a coined name and are not yet
+  seen in saved audio. "play lamb of god" stays a search for "lamb of god": a play by name or
+  by artist (an intent with free text) is always taken from the words as heard, and only an
+  aliased command that is not one of those wins ("play some music from sponifier" is play
+  music from Spotify).
+- `bent`: a whole utterance that is one command with its first sound lost. The entry for "pause
+  the music" lists up to three lead words ("yeah", "it", "is", ...), the sounds the recogniser
+  wrote for "pause" ("or", "all", "for", "are", "what are", "whyd", "paws", "pose", "pours",
+  "position", "positions", "was", "pass", "post", "posts", "pauses", "paused", "pulse", "polls"),
+  then an optional "the", "this", "these" or "that" and "song", "songs", "music" or "track" with
+  an optional "for me", "please" or "now", or "all", "all the song", "all the songs". It
+  matches the whole utterance only, and only while Soloist plays: `match` calls its `playing`
+  argument (the relay passes `soloist ctl now`) at most once and only for such an utterance. The
+  log says `local: a bent pause while music plays`. Nothing else in a longer sentence changes
+  ("was all good", "pass the salt", "add this to all songs" go on as before).
+
+The listener's own intent matching (`intents.rs`) does not read the table: for an aliased phrase
+it finds no intent, the relay's matcher decides, and the listener only misses the early close for it.
+The bent-skip rule (`skip_slip` in `iris_voice_relay.py`) is not in the table yet. Another open
+change adds a regular expression for the bent pause (`PAUSE_SLIP`); once both merge that
+expression is redundant, since this table is applied first and matches the same utterances.
+
+It loses the p of "pause the songs" the same way ("Or the songs.", "Yeah it is all songs.",
+"What are the songs for me?", "Why'd the songs for me?", "All this songs for me."). When no
+command matched and the whole utterance is one of "or", "all", "for", "are", "what are",
+"why'd", "paws", "pose" or "pours", then an optional "the", "this" or "these", then "song",
+"songs" or "music", with an optional "for me", "please" or "now" after and at most three
+filler words before (`PAUSE_SLIP`), it pauses, again only while Soloist plays. The log says
+`local: a bent pause while music plays`.
+
+Handled locally, as the whole utterance (a leading "Iris", "Friday", "okay", "can you",
+"please" and a trailing "please", "for me" or "Iris" are ignored; a trailing "Friday" is
+not, because it is an everyday word):
+
+- the time ("what time is it") and the date ("what day is it");
+- the music player: pause, resume, next, previous, what is playing, volume up and down,
+  "volume 40", mute and unmute. When Spotify Soloist is the active Spotify Connect device
+  (`soloist ctl status` prints `active device: yes`; the binary is `~/.local/bin/soloist`,
+  or `SOLOIST_BIN`), the relay drives it with `soloist ctl` (pause, play, next, prev,
+  volume, now). Otherwise it falls back to `playerctl`: the first player whose name
+  starts with `spotify`, else playerctl's default. `playerctl` must be installed on the
+  box for that path; if it is not, Iris says so. "Louder" and "quieter" move the volume
+  by 10 points and post the computed target ("Volume set to 60."), clamped to 0-100.
+  Soloist's current volume is read from `soloist ctl now`; on the playerctl path the
+  target is computed from the volume before the step, because a player can update MPRIS
+  after the command returns. Mute sets the volume to 0 and unmute restores the volume
+  from before the mute (50 if none). While the listener has ducked Soloist's volume
+  (`.duck` exists, see [The spool directory](data-flow.md#the-spool-directory)) these Soloist commands
+  work from the volume it was ducked from: "louder" steps from that value, not from the
+  ducked level, an absolute level applies as asked, mute remembers that value for unmute,
+  and the relay deletes `.duck` once the command worked, so the listener does not restore
+  over his choice;
+- "play music", "play some songs from Spotify" and "play": played locally only when a
+  track is loaded, on Soloist (`soloist ctl now` shows one) or on a `spotify*` player.
+  When Soloist has a track loaded but another device is the active one, Soloist takes
+  over: `soloist ctl activate` (the track and its position stay), its own volume is set
+  back (activating can carry over the other device's) and then `play`. With no
+  track loaded anywhere, Soloist becomes the active device and starts the daylist
+  (`IRIS_DAYLIST_URI`, see [iris-voice-relay](config/iris-voice-relay.md#iris-voice-relay)) and the room gets
+  "Playing your daylist."; only when that cannot start (Soloist down, the setting empty)
+  does the request go to Hermes, whose Spotify tools choose something to play. "Resume" is a transport
+  command and may use playerctl's default player when it has a track loaded, and Soloist
+  takes over for it the same way;
+- "play <name>" ("play Bohemian Rhapsody", "play Yellow by Coldplay on Spotify", "play the
+  song Love Story"): the relay looks the name up as a track with `iris_spotify_search.py`,
+  run with Hermes's Python so Hermes's `spotify` plugin does the search with its own login,
+  takes the first of the top five whose title is the name (else the first; Spotify can rank
+  another song first for a bare title) and starts it with `soloist ctl play <uri>`, in about a second and a half
+  instead of the two model calls a Hermes run needs. When another device is the active
+  one, Soloist takes over first (`soloist ctl activate`, its own volume set back). The
+  reply ("Playing Love Story by Taylor Swift.") is posted, not spoken. A name that begins
+  with a player word or a choice ("play something", "play it again", "play my ...") or
+  that asks for a playlist, album, artist, podcast or radio goes to Hermes, and so does a
+  request when nothing matched, the search failed, Soloist is down or Hermes's Python
+  cannot be found (`track search ...` in the journal, never with the name);
+- "play songs by <name>" ("play some music by Queen", "play something by Coldplay", "play
+  songs from Portugal the Man on Spotify"): the same, with `iris_spotify_search.py
+  --artist`, and Soloist plays the artist (Spotify picks the artist's songs). "My ..." and
+  anything naming a playlist, album or radio stay Hermes's;
+- timers and reminders: "set a timer for 10 minutes", "a 20 second timer", "timer for an
+  hour", "remind me in 15 minutes to check the oven", "remind me to call mom in half an
+  hour" (digits or number words up to sixty, then ninety; seconds, minutes or hours; at most
+  a day, longer ones are Hermes's). "Cancel the timer" cancels the one set last, "how long
+  is left" reads the one due next. Setting one is confirmed aloud ("Timer set for 10
+  minutes."); when it is due she says "Your 10 minute timer is done." or "Reminder: check
+  the oven." right away, ahead of held-back replies, and posts it. Timers live in the
+  relay's memory: a relay restart drops them;
+- the lamp ([Lamp](lamp.md#lamp)): "lamp on", "lights off", "turn off the lights", "lamp warm", "make
+  the light red", "lamp default", "lamp brighter", "dim the lights", "lamp 40 percent",
+  "party mode", "start the party", "disco mode", "stop the party", "music mode on the lamp".
+  Each needs the word lamp, light or lights, or a party name (party, disco, chill, rainbow,
+  breathe), in a sentence of its own, so nothing here touches the music commands: "party"
+  never starts a playlist, "stop" alone still stops speech and "stop the music" still pauses.
+  The relay runs `iris-lamp` (`IRIS_LAMP_BIN`) and says nothing when it works, because the
+  light is the confirmation; when the command fails, times out or is missing it says "The
+  lamp didn't answer." once. Anything freer ("make it look like a sunset") goes to Hermes,
+  which has the `iris-lamp` skill. Right after any lamp, music or timer action a short
+  follow-up ("chill", "brighter", "louder", "add five minutes", "stop") needs no repeat of
+  the subject: see [Follow-ups and focus](#follow-ups-and-focus);
+- "good morning" switches the lamp on in its default look (`iris-lamp preset default`, warm)
+  and answers "Good morning, sir."
+- "thanks" and "goodbye" get a short spoken reply; "good night" also switches the lamp off
+  (`iris-lamp off`; if the lamp does not answer, the reply says so), and "stop", "never mind", "cancel", "shut
+  up" and "be quiet" cut off what Iris is saying (the same flag as a barge-in) and say nothing.
+
+Matching is anchored and conservative: a request that names a playlist, album or artist, or
+that does anything extra ("pause the music and check the alerts", "why is the music so
+loud") is left to Hermes. A local reply is posted to the room like a Hermes reply and
+added to the history later runs receive. Music and volume commands (the `QUIET` handlers in
+the relay: play, pause, resume, next, previous, volume, mute, unmute, and the lamp) are not spoken: the
+music changing says it worked, and only a failure is said aloud. Every other local reply is
+spoken at once (it does not wait behind a slow Hermes run, but never overlaps another
+reply). Hermes is told the same for music it handles itself (a playlist, or a named track the
+local path declined): when the action worked it replies exactly "Done.", which is posted
+and never spoken. The journal
+shows `local <intent> (<ms> ms)`, and `latency: local first_audio=... path=local ...` once she starts
+speaking a spoken reply. "Stop", "pause" and "resume" accept a plural player word ("stop the
+songs") and "sto" for "stop", which the speech model writes when the p runs into "the". A
+test session (`"test": true`) only logs what would have run and never touches the player.
+
+Two rules keep ordinary talk and background audio away from the player:
+
+- **Player word.** The bare words "continue", "next", "skip" and "go back" never match
+  alone. They count only with a player word: "continue the music", "next song", "skip this
+  track", "go back a song". A bare "play" is a command only in a session whose origin is
+  `wake` (a wake phrase was in it); in a `follow` session it goes to Hermes, in a `heard`
+  or `armed` one it is dropped. Bare "pause" and "stop the music" match in a `wake` or
+  `follow` session.
+- **Origin gating.** The listener tags each session with its `origin` (see the spool
+  table; a missing or unknown `origin` counts as `heard`, the most restricted, except in a
+  hand-written test file). A `wake` or `follow` session carries a wake phrase or came right after one,
+  so every local intent is open to it. A `heard` or `armed` session has no wake phrase and
+  may be a TV, so locally it runs only the music and volume intents (pause, resume, next,
+  previous, what is playing, volume up and down, "volume 40", mute and unmute), and only
+  when the text also holds a player or volume word (music, song, songs, track, spotify,
+  player, playback, volume, louder, quieter, softer). "Stop the song" and "volume down"
+  run; a bare "pause", "next" or "mute", "what is playing", the time, the date, thanks and
+  goodbye do not, and neither does a handler that declines (resume with nothing loaded).
+  The lamp commands are not in `HEARD_OK` on purpose: a film or a TV host says "turn off the
+  lights", so the lamp answers only to a `wake` or `follow` session, whoever is speaking
+  (the lamp is on the list of things other people in the room may do, like the music).
+  The session is then dropped: nothing is posted, spoken or remembered, and its json and
+  recording are deleted. It never goes to Hermes: the relay's run start refuses a request
+  with no wake phrase, also for one that was waiting for a free slot, and logs one line
+  without the transcript.
+
+Iris must not trigger herself, so no local reply or clip phrase may match an intent
+(the volume reply is "Volume set to 40.", never "Volume at 40."; going back says "Going
+back."). `test_intents.py` runs every local reply and the phrases in
+`services/iris-voice-relay/phrases/` through the matcher and fails if one matches.
+
+To add an intent, add one row to `INTENTS` in `iris_intents.py` (name, patterns, handler)
+and a `do_<handler>` method on `Local` in the relay; the method returns the reply,
+`None` for silence, or `DECLINE` to hand the request to Hermes. Add the handler to `QUIET`
+when its effect is audible and its reply should only be posted. Add phrases that must match
+and near misses that must not to `services/iris-voice-relay/tests/test_intents.py`.
+The listener keeps a port of the same table in `services/iris-listen/src/intents.rs`
+(`TABLE`; see [Early close](data-flow.md#early-close)): add the row there too. `cargo test -p iris-listen`
+reads the phrase lists of `test_intents.py` and fails when the two grammars disagree.
+
+## Follow-ups and focus
+
+A short follow-up only means something after the last action: "chill" after "change the lamp
+to party mode", "louder" after a song change, "add five minutes" after a timer. The relay
+keeps a **focus**: the subject of the last action and when it happened (`Focus` in the relay).
+
+| Focus | Set by | Local follow-ups while it is in force |
+|---|---|---|
+| `lamp` | any lamp command, whoever sent it: the relay's own, or Hermes with the `iris-lamp` skill, or the shell. The lamp daemon rewrites `~/.local/share/iris/lamp-state.json` on every command (`IRIS_LAMP_STATE`), so that file's mtime is "the lamp was last commanded". | a look ("red", "make it warm", "set it to cozy", "go blue"), a party mode ("chill", "disco", "now chill"), "brighter", "a bit dimmer", "dim", "50 percent", "on", "off", "turn it off", "music mode", "normal", "back to normal", "default"; "stop" when the lamp is in a party or music mode |
+| `music` | a local music or volume command (play, pause, next, previous, volume, mute, what is playing) | "another one", "next", "skip", "back", "previous", "up", "down", "much louder", "much quieter"; "stop" pauses |
+| `timer` | a timer set, extended, cancelled or asked about | "add five minutes", "five more minutes", "another ten minutes", "cancel it", "how long left" |
+| `hermes` | a request that went to Hermes (the shared history already carries what was said) | none; it only takes the focus from an older lamp, music or timer action |
+
+One focus at a time: the most recent action wins (the relay's own last action against the
+lamp state file's mtime). It lapses `IRIS_CONTEXT_S` seconds after that action (default 120).
+Outside it nothing here applies and the sentence is handled as before.
+
+- **Repeat.** "again", "more", "even more", "a bit more" repeat the last directional step of the
+  focus's subject: brighter, dimmer, louder, quieter, next, previous. They do nothing when the
+  last step belongs to another subject or the lamp was commanded by someone else since.
+- **Stop follows the focus.** In the lamp focus "stop" ends a party or music mode (and only
+  then: the state file's `mode` is set and the lamp is on); with a static look, with the lamp
+  focus gone, or in the timer focus it keeps its old meaning, cutting off speech. In the music
+  focus it pauses. The phrases "stop the party", "stop the music" and "stop the lamp music"
+  work anywhere, as before, and "stop" never reaches the lamp when the lamp focus has lapsed,
+  whatever else is playing. The follow-up rows run before the listener's early intent and the
+  global rows, so "cancel it" in the timer focus cancels the timer, while "cancel that" with no
+  focus is still the speech stop.
+- **Only wake and follow sessions.** A `heard` or `armed` session may be the TV and never runs a
+  follow-up, with or without a focus.
+- **A garbled follow-up is asked about, not dropped.** In the lamp, music or timer focus a wake
+  or follow session of one to three words that matches nothing ("I'm", "See it's it.") is not
+  sent to Hermes, which would answer `[IGNORE]`: Iris says one short line, "Which light
+  setting?", "Louder or quieter?" or "Sorry, what about the timer?", and the follow window
+  opens for the repeat. A text that starts like a question or a request ("what", "tell",
+  "play", "set", "yes", ...) still goes to Hermes, and so does anything longer, or anything
+  outside a focus.
+- **Lamp mishearings.** For a lamp phrase the matcher reads "lamb", "lump" and "lamps" as lamp,
+  "party more" as party mode, and "chilled", "chilly" and "shill" as chill ("Change the lamb to
+  party more." runs). A word of five or more letters one edit away from a look or party mode name
+  ("sunsat", "lavander", "brightter") is read as that name only when exactly one name fits, and
+  only with the word lamp or light(s) in the text or while the lamp is the focus. Plain words
+  one edit from a name ("light", "right", "while", "child") are never turned into one, and
+  nothing is loosened for any other command.
+- **History.** Every local action, follow-ups and the questions above included, goes into the
+  history the next Hermes runs receive (`record_local`). The lamp's handlers return a plain
+  statement ("Lamp in chill mode.", "Lamp brighter.", "Lamp party mode off.") that is posted and
+  remembered but not spoken, so a later free-form request ("set it back to what it was before
+  the party") has something to work from.
+
+The matching lives in the relay only (`CONTEXT_ROWS` and `context_match` in `iris_intents.py`):
+it needs the focus, which the listener does not have, so the listener's early close and its
+port of `INTENTS` are unchanged. The repaired lamp phrases are the same lamp rows read on the
+repaired text, and the listener's own exact match of an unrepaired phrase still works.

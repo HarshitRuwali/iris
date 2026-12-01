@@ -1,0 +1,64 @@
+# iris-voice-relay
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `IRIS_DATA_DIR` | `~/.local/share/iris` | State directory: `voice-spool/`, `voice-notes/`, `ack/`, `working/`, `progress/`, `voice-notes-room`, `work-room`. Overriding it also means changing `SPOOL_DIR`, `SAVE_DIR`, `ACK_WAV`, `HOTWORDS_FILE`, `BPE_VOCAB` and the keywords path in `iris-listen.service` to match, or listener and relay no longer share a spool. |
+| `HERMES_API` | `http://127.0.0.1:8642` | Hermes API server base URL. |
+| `HERMES_ENV_FILE` | `~/.hermes/.env` | File holding `API_SERVER_KEY`. |
+| `IRIS_MATRIX_SEND` | `~/.local/bin/iris-matrix-send` | The client that posts to the room through the gateway's live session (see [Matrix sends](../matrix-sends.md#matrix-sends)). |
+| `IRIS_TTS_BIN` | `~/.local/bin/iris-tts` if it exists, else `~/Developer/feasibility/target/release/iris-spike-tts` (same command line) | Kokoro text-to-speech binary. The relay spawns it, once per piece of speech, only when the resident server on `IRIS_TTS_SOCKET` cannot be used. |
+| `IRIS_TTS_SOCKET` | `$XDG_RUNTIME_DIR/iris-tts.sock` (`/run/user/<uid>/iris-tts.sock` when that is unset) | Unix socket of the resident `iris-tts` server (see [iris-tts](iris-tts.md#iris-tts)). The relay asks it first for every piece of speech. If the socket file is missing, the server fails, refuses the request or does not answer in time, the relay spawns `IRIS_TTS_BIN` for that piece instead. |
+| `IRIS_TTS_MODEL` | `~/Developer/feasibility/models/kokoro-multi-lang-v1_0` | Kokoro model directory handed to the spawned `IRIS_TTS_BIN`. The resident server takes its own from `iris-tts.service`. |
+| `IRIS_SINK` | the EMEET analog stereo sink | PipeWire sink replies are played on. |
+| `SOLOIST_BIN` | `~/.local/bin/soloist` | The `soloist` binary the local fast path drives with `soloist ctl`. |
+| `IRIS_LAMP_BIN` | `~/.local/bin/iris-lamp` | The `iris-lamp` command the lamp voice commands run (see [Lamp](../lamp.md#lamp)). |
+| `IRIS_DAYLIST_URI` | `spotify:playlist:37i9dQZF1EP6YuccBxUcC1` | What "play music" starts on Soloist when no track is loaded anywhere. The default is Spotify's daylist link, which Soloist resolves to the listener's own daylist (the Web API refuses it). Empty: the request goes to Hermes. |
+| `HERMES_HOME` | `~/.hermes` | Hermes's home: its `installs/*/facts.json` names the Python environment Hermes runs its plugins in, and the track search helper imports the `spotify` plugin from `plugins/` under it. |
+| `HERMES_PYTHON` | the newest environment named in `HERMES_HOME/installs/*/facts.json` | The Python that runs the track search for "play <name>". Read on every request, because a Hermes update writes a new environment. With none that can run, "play <name>" goes to Hermes. |
+| `IRIS_SPOTIFY_SEARCH` | `iris_spotify_search.py` next to the relay | The track search helper (one JSON line out: the track's `uri`, `name` and `artist`, or `{}`), given 8 s. |
+| `IRIS_WAIT_CLIPS` | unset (off) | `1` brings back the clips said while a Hermes run works: the "on it" clip after 3.5 s and the per-tool clips ("Checking your mail."). Anything else: nothing is said until the reply. |
+| `IRIS_WARM_SESSION` | unset (off) | `1` turns on [the warm desk session](../fast-tier.md#the-warm-desk-session). Anything else gives every request a Hermes session of its own, with the recent conversation as `conversation_history` and the changing notes in the instructions. |
+| `IRIS_WARM_MAX_TURNS` | `12` | Turns after which the desk session is rolled over. A value that is no positive number gets the default. |
+| `IRIS_WARM_MAX_CHARS` | `40000` | Characters of his inputs and her replies after which the desk session is rolled over. A value that is no positive number gets the default. |
+| `IRIS_VOICE_REASONING` | `low` | The reasoning effort sent with every voice run (`model_options.reasoning.effort`). Empty: nothing is sent and Hermes's own setting applies. |
+| `IRIS_MEMORY_URL` | empty (off) | The open-memory service the relay searches for each request, e.g. `http://100.114.215.78:8080` (see [Memory](../memory.md#memory)). Empty: no search. |
+| `IRIS_MEMORY_MIN_SCORE` | `0.75` | The score a memory hit needs to go into a request (the service's cosine score). A value that is no number gets the default. Not measured: look at real hits before turning the search on. |
+| `IRIS_MEMORY_AGENTS` | `hermes` | The agent ids a search is scoped to, comma separated. Empty gets the default. |
+| `IRIS_PARALLEL_HERMES` | unset (on) | `0` turns off the Hermes run held beside the fast tier (see [Parallel Hermes](../fast-tier.md#parallel-hermes)): the run then starts only after the fast tier decides, as before. Any other value: on. Read on every request. |
+| `IRIS_CONTEXT_S` | `120` | Seconds a follow-up ("chill", "louder", "add five minutes", "stop") still means the last lamp, music or timer action, see [Follow-ups and focus](../fast-path.md#follow-ups-and-focus). A value that is no positive number gets the default. |
+| `IRIS_LAMP_STATE` | `~/.local/share/iris/lamp-state.json` | The lamp daemon's state file; its mtime is when the lamp was last commanded. Must match the lamp's own setting. |
+| `IRIS_BUSY_WAKE_MIN` | `2` | Utterances without a wake phrase, ended in the 15 s before a weak wake, that make it [a weak wake in a busy room](../fast-tier.md#a-weak-wake-in-a-busy-room). A value that is no positive number gets the default. |
+| `IRIS_FAST` | unset | `0` turns [the fast tier](../fast-tier.md#the-fast-tier) off: every request the local commands do not take goes straight to Hermes. |
+| `IRIS_FAST_URL` | `http://100.88.214.113:8099/v1/chat/completions` | The fast tier's model endpoint (OpenAI chat completions, streamed): the AI box through the model queue. |
+| `IRIS_FAST_MODEL` | `qwen3.8-27b` | The fast tier's model. |
+| `IRIS_ROUTE` | unset | `0` picks the earlier fast tier prompt, which does not mention the route header (see [The fast tier](../fast-tier.md#the-fast-tier)): the model answers or replies `ESCALATE`. A header it writes anyway is still read. Any other value keeps the header prompt. |
+| `IRIS_LOOKUP_MODEL` | `claude-haiku-5-5` | The Hermes model a `=> lookup` request runs on (sent as `model` in the `/v1/runs` body). Empty: lookups run on Hermes's default model. |
+| `IRIS_LOOKUP_PROVIDER` | `anthropic` | That model's provider (sent as `provider`). Empty: the model is sent with no provider. |
+| `FAST_KEEPALIVE_S` | `240` | Seconds without a request to the fast tier's model after which the relay sends it one minimal request to keep it loaded (see [The fast tier](../fast-tier.md#the-fast-tier)). `0` turns the keepalive off. |
+| `IRIS_WEATHER_LATLON` | unset | "latitude,longitude" of his place for the fast tier's weather report (Open-Meteo, no key). Unset, a weather question goes to Hermes. |
+| `IRIS_PLACE` | `his place` | The name of that place in the report. |
+
+The relay's unit reads `~/.config/iris/env` (`EnvironmentFile=`); the place for the weather
+lives there, and the template is `deploy/voice/iris.env.example`.
+| `SOLOIST_DEVICE_ID_FILE` | `~/.local/share/soloist/.device_id` | File holding the Spotify Connect device id of the desk speaker. The relay reads it on every request, so an id that appears later is picked up, and puts it into the Hermes instructions; if the file is missing or holds anything but one plain token, the instructions name the device "Iris" instead. The id is never logged. |
+| `IRIS_BG_DIR` | `~/.hermes/background` | Where the `iris-background` skill keeps one `<id>.json` per background job (the skill reads the same variable). The relay reads them for the note on running and just-ended jobs in a new request, and records a job whose worker died as failed (see [Background jobs](../background-jobs.md#background-jobs)). |
+
+The API key and the room id are read on first use (at start, in `main`), never at import,
+and the key is never printed. Fixed in the code: at most 4 parallel runs, 24 messages of
+history per run, cut back to the newest 12 once it passes 24 (exchanges older than 15
+minutes are not sent), at most three sentences of a Hermes reply read out, with `IRIS_WAIT_CLIPS=1` the clip for the
+kind of tool a run starts first (or, failing that, the "on it" clip at 3.5 s of work), the "Hermes is slow" line after 40 s without text, a reply
+spoken only within 120 s of the request, a wait of 30 s for the `iris-tts` socket before
+the fallback is spawned, a yes/no question lapses
+as "no" 120 s after it was last spoken (a reminder says it again, which renews the time;
+a question whose prompt was never spoken lapses 120 s plus one 20 s hold after it was
+asked, and its queued prompt is then skipped), a later reply holds back for an earlier
+request only while that request is younger than 20 s (counted from its start, or from the
+last sentence it handed to the speaker), an `armed` session answers a
+question of Iris's own only if it has at most 6 words and arrives within 20 s of the
+question being spoken, and never answers a Hermes approval.
+
+The background threads survive failures: a failed Matrix post, text-to-speech or player
+start is logged and the next one proceeds; a run watcher that errors still frees its slot
+(Iris says she lost track of the run) and starts any waiting request; a spool file that
+cannot be read is moved to `voice-notes/` as `<name>.json.bad` and reported once.
