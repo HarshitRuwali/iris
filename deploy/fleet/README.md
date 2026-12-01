@@ -66,4 +66,4 @@ Known limit: if the box is unreachable during `to-ubuntu-dev`, its gateway
 cannot be stopped and will come back on boot as a second `@iris` poller. Run
 `to-box` as soon as the box answers.
 
-Rehearsed both ways on 2026-10-09; see `docs/fleet-reshape.md`.
+Rehearsed both ways on 2026-10-09; see `docs/history/fleet-reshape.md`.

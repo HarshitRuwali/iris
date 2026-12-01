@@ -1,3 +1,5 @@
+> Historical: not maintained. Kept for the record.
+
 # Gochi changes Iris needs (A0-S11; implemented in B1 as a PR on HarshitRuwali/gochi)
 
 The Gochi repo has issues disabled, so the list lives here. Protocol facts

@@ -1,3 +1,5 @@
+> Historical: not maintained. Kept for the record.
+
 # Measurements (A0-S9, A0-T7)
 
 All numbers from the LM Studio server log on the AI box

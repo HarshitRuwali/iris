@@ -3,10 +3,10 @@
 #
 # Builds iris-listen and iris-tts, then copies the binaries, the relay, the keywords, hotwords
 # and BPE vocabulary files, the Soloist helpers, the systemd user units, the Hermes skills
-# (iris-background, t3-code, iris-lamp) and Iris's runbook (docs/voice-loop.md) into place and
+# (iris-background, t3-code, iris-lamp) and Iris's runbook (the docs/voice/ pages joined) into place and
 # reloads systemd. It never starts or restarts a service unless --restart is given (iris-lamp
 # only when it is already running), and never enables one (the Iris memory timers included).
-# See docs/voice-loop.md for the full setup.
+# See docs/voice/install.md for the full setup.
 set -euo pipefail
 
 usage() {
@@ -52,7 +52,7 @@ Installs, for the current user:
   ~/.config/systemd/user/soloist.service, soloist-update.service, soloist-update.timer,
                                        soloist-watchdog.service, soloist-watchdog.timer
                                        (installed, never enabled here)
-  ~/.hermes/docs/voice-loop.md         (docs/voice-loop.md, Iris's runbook)
+  ~/.hermes/docs/voice-loop.md         (docs/voice/ joined, Iris's runbook)
   ~/.hermes/skills/iris-background/    (hermes/skills/iris-background/: bg_task.py, SKILL.md, NOTICE, and iris_work.py from the relay;
                                        the Hermes skill for background helpers)
   ~/.hermes/skills/t3-code/            (hermes/skills/t3-code/SKILL.md; the Hermes skill that sends
@@ -136,7 +136,7 @@ fi
 
 # The keyword spotter the unit points at is a separate download from the sherpa-onnx release.
 # The unit owns the model name and where models live (Environment=M); the sha256 is the one
-# GitHub lists for the tarball and is also written in docs/voice-loop.md (a test compares them).
+# GitHub lists for the tarball and is also written in docs/voice/wake.md (a test compares them).
 unit="$root/deploy/voice/iris-listen.service"
 models_dir="$(sed -n "s|^Environment=M=%h|$HOME|p" "$unit")"
 kws_name="$(grep -o 'sherpa-onnx-kws-[A-Za-z0-9._-]*' "$unit" | head -1)"
@@ -152,7 +152,7 @@ fi
 # listener starts without hotwords when it is missing, which silently drops the name recall. The
 # unit names the model directory and BPE_VOCAB; the vocabulary is committed in the repository
 # (services/iris-listen/data, written by deploy/voice/make-unified-bpe-vocab.py). The sha256 is
-# the one GitHub lists for the tarball and is also written in docs/voice-loop.md (a test compares).
+# the one GitHub lists for the tarball and is also written in docs/voice/wake.md (a test compares).
 asr_name="$(grep '^ExecStart=' "$unit" | grep -o 'sherpa-onnx-nemo-parakeet-[A-Za-z0-9._-]*' | tail -1)"
 asr_url="https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/$asr_name.tar.bz2"
 asr_sha256="99f63605b3a85a54c250c0869670a687b7d6598a47bf2421515e1f839a76e150"
@@ -200,7 +200,7 @@ run install -m 0644 services/iris-listen/data/parakeet-unified-en-0.6b.bpe.vocab
 run install -m 0644 services/iris-listen/data/parakeet-tdt-0.6b-v3.bpe.vocab "$data_dir/parakeet-tdt-0.6b-v3.bpe.vocab"
 run install -m 0644 deploy/voice/iris-tts.service "$unit_dir/iris-tts.service"
 run install -m 0644 deploy/voice/iris-listen.service "$unit_dir/iris-listen.service"
-# The speech corpus collector: installed, never enabled here (see "Speech corpus" in docs/voice-loop.md).
+# The speech corpus collector: installed, never enabled here (see "Speech corpus" in docs/voice/corpus-and-eval.md).
 run install -m 0644 deploy/voice/iris-corpus.service "$unit_dir/iris-corpus.service"
 # The voiceprint scorer the relay asks in a busy room (see "The voiceprint gate").
 run install -m 0644 deploy/voice/iris-voiceprint.service "$unit_dir/iris-voiceprint.service"
@@ -231,10 +231,24 @@ run install -m 0644 deploy/voice/soloist/soloist-update.service "$unit_dir/soloi
 run install -m 0644 deploy/voice/soloist/soloist-update.timer "$unit_dir/soloist-update.timer"
 run install -m 0644 deploy/voice/soloist/soloist-watchdog.service "$unit_dir/soloist-watchdog.service"
 run install -m 0644 deploy/voice/soloist/soloist-watchdog.timer "$unit_dir/soloist-watchdog.timer"
-# Iris's runbook on the box is this checkout's doc, never a hand copy that goes stale. It is
-# written beside the target and moved into place, so a reader never sees half of it.
+# Iris's runbook on the box is this checkout's docs/voice/ pages joined in the order
+# docs/voice/index.md links them, never a hand copy that goes stale. Links to another page
+# become in-page links, since the pages are one file here. It is written beside the target
+# and moved into place, so a reader never sees half of it.
+voice_docs_joined() {
+  cat docs/voice/index.md
+  grep -oE '\]\([a-z/-]+\.md\)' docs/voice/index.md | sed -E 's/^\]\(//; s/\)$//' | while read -r page; do
+    echo
+    cat "docs/voice/$page"
+  done | sed -E 's/\]\(([a-z-]+\/)?[a-z-]+\.md#/](#/g'
+}
 run install -d "$docs_dir"
-run install -m 0644 docs/voice-loop.md "$docs_dir/.voice-loop.md.tmp"
+if [ "$dry" -eq 1 ]; then
+  echo "+ join docs/voice/index.md and the pages it links, in order > $docs_dir/.voice-loop.md.tmp"
+else
+  voice_docs_joined >"$docs_dir/.voice-loop.md.tmp"
+  chmod 0644 "$docs_dir/.voice-loop.md.tmp"
+fi
 run mv -f "$docs_dir/.voice-loop.md.tmp" "$docs_dir/voice-loop.md"
 # The background-helper skill: Hermes reads SKILL.md, and the model runs bg_task.py from this
 # directory. NOTICE carries the licence of the code bg_task.py is adapted from.
@@ -260,13 +274,13 @@ run install -m 0644 deploy/hermes/t3-links-renew.service "$unit_dir/t3-links-ren
 run install -m 0644 deploy/hermes/t3-links-renew.timer "$unit_dir/t3-links-renew.timer"
 # The Matrix outbox: a gateway plugin that serves a socket, and the client that writes to it.
 # One-shot `hermes send` shares the gateway's encryption device and corrupts it (see
-# "Matrix sends" in docs/voice-loop.md). The plugin is not enabled here; see the next steps.
+# "Matrix sends" in docs/voice/matrix-sends.md). The plugin is not enabled here; see the next steps.
 run install -d "$outbox_dir"
 run install -m 0644 hermes/plugins/matrix-outbox/__init__.py "$outbox_dir/__init__.py"
 run install -m 0644 hermes/plugins/matrix-outbox/plugin.yaml "$outbox_dir/plugin.yaml"
 run install -m 0755 hermes/plugins/matrix-outbox/iris_matrix_send.py "$bin_dir/iris-matrix-send"
 # The work-mark plugin: writes a marker file when a run uses a work tool, which the relay reads
-# to post the session to the work room (see "Work room" in docs/voice-loop.md). Not enabled
+# to post the session to the work room (see "Work room" in docs/voice/work-room.md). Not enabled
 # here; see the next steps.
 run install -d "$work_mark_dir"
 run install -m 0644 hermes/plugins/work-mark/__init__.py "$work_mark_dir/__init__.py"
@@ -291,10 +305,10 @@ elif [ "$restart" -eq 1 ]; then
 else
   echo "Installed. Nothing was started or restarted (--restart does that)."
 fi
-echo "Runbook for Iris (a copy of docs/voice-loop.md): $docs_dir/voice-loop.md"
+echo "Runbook for Iris (the docs/voice/ pages joined): $docs_dir/voice-loop.md"
 
 cat <<NEXT
-Next steps (the same order as docs/voice-loop.md):
+Next steps (the same order as docs/voice/install.md):
   1. The speech models are read from $models_dir (Environment=M in
      iris-listen.service): Parakeet Unified ($asr_name), silero_vad.onnx for VAD_MODEL and the
      keyword spotter $kws_name. Override the directory with:
@@ -308,7 +322,7 @@ Next steps (the same order as docs/voice-loop.md):
        echo "$kws_sha256  /tmp/$kws_name.tar.bz2" | sha256sum -c -
        tar -xjf /tmp/$kws_name.tar.bz2 -C $models_dir
      Hotword boosting and KWS_MODE=shadow are on in the unit; see "Wake detection" in
-     docs/voice-loop.md for what to read in the journal and when to switch to enforce.
+     docs/voice/wake.md for what to read in the journal and when to switch to enforce.
      iris-tts keeps the Kokoro model loaded (Environment=IRIS_TTS_MODEL in
      iris-tts.service); override with: systemctl --user edit iris-tts
   2. Acknowledgement, "on it" and per-tool clips in $data_dir/ack, $data_dir/working and
@@ -322,12 +336,12 @@ Next steps (the same order as docs/voice-loop.md):
      and the listener end to end (plays nothing, temporary spool only):
        deploy/voice/smoke-test.sh <tts-bin> <kokoro-model-dir>
 
-Lamp (once; see "Lamp" in docs/voice-loop.md):
+Lamp (once; see "Lamp" in docs/voice/lamp.md):
        systemctl --user enable --now iris-lamp       (holds the Bluetooth link; ready in about 25 s)
        iris-lamp status                              (the last commanded state; the lamp cannot report)
        iris-lamp preset warm                         (the lamp itself is the check)
 
-Music (once; see "Music" in docs/voice-loop.md):
+Music (once; see "Music" in docs/voice/music.md):
        soloist-update               (installs the Soloist binary to $bin_dir/soloist)
        soloist-set-key              (paste the Soloist API key; nothing is shown)
        systemctl --user enable --now soloist soloist-update.timer soloist-watchdog.timer
@@ -336,13 +350,13 @@ Music (once; see "Music" in docs/voice-loop.md):
        hermes tools enable spotify --platform api_server   (and matrix, cli)
        hermes spotify login --client-id <id>               (id of your Spotify developer app)
 
-Work room (optional, once; see "Work room" in docs/voice-loop.md):
+Work room (optional, once; see "Work room" in docs/voice/work-room.md):
        deploy/hermes/make-work-room.py              (dry run; --apply makes the encrypted room, owner invited)
        deploy/hermes/make-work-room.py --adopt --apply   (or: use the room you made in Element)
        hermes plugins enable work-mark              (marks a run that used a work tool; takes effect
                                                      when the gateway restarts)
 
-Matrix posts (once; see "Matrix sends" in docs/voice-loop.md):
+Matrix posts (once; see "Matrix sends" in docs/voice/matrix-sends.md):
        hermes plugins enable matrix-outbox
        systemctl --user restart hermes-gateway
        iris-matrix-send -t matrix "test"           (needs the gateway running)
@@ -353,13 +367,13 @@ T3 links to other machines (see "Linked machines" in docs/hermes-t3code.md):
        t3-links-renew --days 31               (links them now)
        systemctl --user enable --now t3-links-renew.timer
 
-Morning brief (weekdays at 09:00; see "Morning brief" in docs/voice-loop.md):
+Morning brief (weekdays at 09:00; see "Morning brief" in docs/voice/morning-brief.md):
        install -d -m 0700 ~/.config/iris && cp deploy/voice/iris.env.example ~/.config/iris/env
        (put your place in it; the relay reads the same file for its weather report)
        systemctl --user enable --now iris-morning.timer
        iris-morning --dry-run       (prints today's brief)
 
-Iris memory (once; see "Iris memory" in docs/voice-loop.md and services/iris-memory/README.md):
+Iris memory (once; see "Iris memory" in docs/voice/memory.md and services/iris-memory/README.md):
        iris-memory seed             (the owner-stated facts, a dry run; add --apply to write them)
        iris-memory import-hermes    (Hermes's notes, a dry run; read it before adding --apply)
        iris-memory distill --dry-run   (what the writer would save from recent exchanges)
