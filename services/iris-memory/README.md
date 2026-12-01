@@ -179,7 +179,7 @@ default `all`; `log` takes `--work`. See [Scopes](#scopes).
 | `iris-memory log --origin voice --said S --reply R --actions '[...]'` | record one exchange (`--work` files it in the work scope) |
 | `iris-memory summarise --date 2026-11-25` | summarise a day with a model (default yesterday; `--force` redoes one); a personal and a work summary, or one with `--scope` |
 | `iris-memory distill --since TS` | the writer; `--dry-run` shows the operations and writes nothing; personal exchanges only unless `--scope work` |
-| `iris-memory export --out FILE` | everything as Markdown (file mode 0600); `--all` adds superseded facts; `--scope work` exports the work scope |
+| `iris-memory export --out FILE` | everything as Markdown (file mode 0600, written to a temp file and renamed over FILE, so a failure leaves the old file); `--all` adds superseded facts; `--scope work` exports the work scope |
 | `iris-memory seed` | the owner-stated facts in `iris_memory/seed.json`; a dry run until `--apply` |
 | `iris-memory import-hermes` | one-time seed from Hermes's notes; a dry run until `--apply` |
 | `iris-memory sync` | push every active fact to the semantic index |

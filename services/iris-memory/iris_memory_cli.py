@@ -29,10 +29,12 @@ See services/iris-memory/README.md.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import logging
 import os
 import sys
+import tempfile
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -217,12 +219,30 @@ def _cmd_export(memory: Memory, args) -> int:
     if not args.out:
         print(text, end="")
         return 0
-    out = Path(args.out)
-    out.touch(mode=0o600, exist_ok=True)
-    os.chmod(out, 0o600)
-    out.write_text(text, encoding="utf-8")
+    _write_private(Path(args.out), text)
     print(f"wrote {args.out}")
     return 0
+
+
+def _write_private(path: Path, text: str) -> None:
+    """Write `text` to `path` (mode 0600) so a reader sees the old file or the new, never half.
+
+    The text goes to a temp file in the same directory (so the rename stays on one filesystem),
+    created 0600, is flushed to disk and then renamed over `path`. On any failure the temp file
+    is removed and `path` is untouched.
+    """
+    fd, temp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(temp, 0o600)
+        os.replace(temp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(temp)
+        raise
 
 
 def _cmd_log(memory: Memory, args) -> int:
