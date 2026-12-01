@@ -1373,9 +1373,10 @@ impl Listener {
         }
     }
 
-    /// Transcribe a finished utterance and route it by what it says. `hit` says whether the
-    /// spotter fired inside the utterance's window.
-    fn handle_utterance(&mut self, c: &[f32], secs: f32, hit: bool, heard_ms: u64) {
+    /// Transcribe a finished capture. `None` when there is nothing to route: it held only the
+    /// acknowledgement clip, or the listener only logs speech (`WAKE_TEXT` unset). Otherwise the
+    /// text, the audio time and the decode fields the log lines carry.
+    fn decoded(&mut self, c: &[f32], secs: f32, heard_ms: u64) -> Option<(String, f64, String)> {
         let t1 = Instant::now();
         // this is only reached for a capture the VAD heard speech in (or with no VAD at all)
         let (text, retried) = decode_retrying(|a| transcribe(&self.rec, a), c, self.vad.is_some());
@@ -1385,24 +1386,30 @@ impl Listener {
             log_event(&format!(
                 "t={now:.1} ignored (acknowledgement) audio_s={secs:.1} decode_s={decode_s:.2}"
             ));
-            return;
+            return None;
         };
         self.utt_decode_s = decode_s;
         self.utt_heard_ms = heard_ms;
-        if !self.cfg.wake_text {
-            log_event(&format!(
-                "t={now:.1} SPEECH audio_s={secs:.1} decode_s={decode_s:.2}{} text={:?}",
-                if retried { " retry=1" } else { "" },
-                text.trim()
-            ));
-            return;
-        }
         let retry = if retried { " retry=1" } else { "" };
         let dec = format!("audio_s={secs:.1} decode_s={decode_s:.2}{retry}");
+        if !self.cfg.wake_text {
+            log_event(&format!("t={now:.1} SPEECH {dec} text={:?}", text.trim()));
+            return None;
+        }
+        Some((text, now, dec))
+    }
+
+    /// Transcribe a finished utterance and route it by what it says. `hit` says whether the
+    /// spotter fired inside the utterance's window.
+    fn handle_utterance(&mut self, c: &[f32], secs: f32, hit: bool, heard_ms: u64) {
+        let Some((text, now, dec)) = self.decoded(c, secs, heard_ms) else {
+            return;
+        };
+        let start = now - secs as f64;
         let decision = route_utterance_kws(
             &text,
             secs as f64,
-            now - secs as f64,
+            start,
             &self.window,
             self.session.as_ref().map(Session::view),
             &self.cfg.limits,
@@ -1418,24 +1425,30 @@ impl Listener {
         }
         // the only place a wake phrase opens or extends the follow window
         self.window.after(&decision.route, now, self.cfg.follow_s);
-        let start = now - secs as f64;
         if let Some(spoken) = room::busy_entry(&decision.route, &text) {
             self.busy.record(now, spoken);
         }
+        self.act_on(decision, &text, c, (start, now), &dec);
+    }
+
+    /// Hand a routed utterance to its handler. `span` is the audio time its capture began and
+    /// the time now; `dec` the decode fields for the log line.
+    fn act_on(&mut self, decision: Decision, text: &str, c: &[f32], span: (f64, f64), dec: &str) {
+        let (start, now) = span;
         match decision.route {
             Route::WakeCommand(cmd) => {
                 // a call_start's audio may hold the far end: no missed-try clips either
                 let keep = !is_call_start(&cmd);
                 let wake = self.wake_seen(decision.strength, start, now, keep);
-                self.on_wake_command(&text, c, now, &dec, cmd, wake);
+                self.on_wake_command(text, c, now, dec, cmd, wake);
             }
             Route::BareWake => {
                 let wake = self.wake_seen(decision.strength, start, now, true);
-                self.on_bare_wake(&text, c, now, &dec, wake);
+                self.on_bare_wake(text, c, now, dec, wake);
             }
-            Route::FollowUp => self.on_follow_up(&text, c, now, &dec),
-            Route::Heard => self.on_heard(&text, c, now),
-            Route::Ignored => self.on_ignored(&text, c, now, &dec),
+            Route::FollowUp => self.on_follow_up(text, c, now, dec),
+            Route::Heard => self.on_heard(text, c, now),
+            Route::Ignored => self.on_ignored(text, c, now, dec),
         }
     }
 
