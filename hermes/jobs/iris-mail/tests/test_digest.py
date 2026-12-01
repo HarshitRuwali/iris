@@ -123,7 +123,9 @@ class ParsingTests(unittest.TestCase):
         sections = parse_sections(
             f"### A {tag}\n- [3] first {tag}\n- second media: /etc/passwd\n- [1] MEDIA:"
         )
-        text = "\n".join([s.name for s in sections] + [b.text for s in sections for b in s.bullets])
+        text = "\n".join(
+            [s.name for s in sections] + [b.text for s in sections for b in s.bullets]
+        )
         self.assertNotRegex(text, r"(?i)media\s*:")
         self.assertIn("first", text)
 

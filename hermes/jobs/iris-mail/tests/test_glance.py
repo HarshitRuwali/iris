@@ -4,7 +4,13 @@ from __future__ import annotations
 
 import unittest
 
-from iris_mail.glance import clean_text, one_line, render, strip_contact_details, strip_media_tags
+from iris_mail.glance import (
+    clean_text,
+    one_line,
+    render,
+    strip_contact_details,
+    strip_media_tags,
+)
 
 # Lures in shapes a fixed TLD list and US-style phone patterns missed.
 LURES = {
@@ -86,7 +92,7 @@ MEDIA_TAGS = (
     "MEDIA:\t~/secret.txt",
     "MEDIA:",
     "MEDIA :",
-    "MEDIA:\"/home/user/my file.pdf\"",
+    'MEDIA:"/home/user/my file.pdf"',
     "MEDIA:`/home/user/x.pdf`",
     "MEDIA:MEDIA:/home/user/x.pdf",
     "MEMEDIA:DIA:/home/user/x.pdf",

@@ -310,7 +310,13 @@ def module_patterns() -> list[tuple[str, re.Pattern[str]]]:
 DOUBLED_CLASS = re.compile(r"(?<!\\)(?:\\\\)+[bBdDsSwW]")
 
 
-TAX_ATTACHMENTS = ("TDS_Q2_2025.pdf", "ITR-V_2025.pdf", "itr2.pdf", "ITR_2025.pdf", "Form26AS.pdf")
+TAX_ATTACHMENTS = (
+    "TDS_Q2_2025.pdf",
+    "ITR-V_2025.pdf",
+    "itr2.pdf",
+    "ITR_2025.pdf",
+    "Form26AS.pdf",
+)
 
 
 class AttachmentRuleTests(unittest.TestCase):
@@ -318,7 +324,9 @@ class AttachmentRuleTests(unittest.TestCase):
 
     @staticmethod
     def category(name: str) -> str | None:
-        return classify_parts(make_parts("A <a@x.example>", "Hello", "hi", attachments=name))
+        return classify_parts(
+            make_parts("A <a@x.example>", "Hello", "hi", attachments=name)
+        )
 
     def test_tax_file_names_are_caught_by_the_attachment_rule(self) -> None:
         for name in TAX_ATTACHMENTS:

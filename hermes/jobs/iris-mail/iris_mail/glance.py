@@ -39,7 +39,9 @@ _PHONE = re.compile(
 )
 _PHONE_MIN_DIGITS = 8
 # `MEDIA:`, any case, optional spaces, then an optional path (quoted, backticked or bare).
-_MEDIA = re.compile(r"""media\s*:\s*(?:"[^"\n]*"|'[^'\n]*'|`[^`\n]*`|\S+)?""", re.IGNORECASE)
+_MEDIA = re.compile(
+    r"""media\s*:\s*(?:"[^"\n]*"|'[^'\n]*'|`[^`\n]*`|\S+)?""", re.IGNORECASE
+)
 EM_DASH = chr(0x2014)
 
 
