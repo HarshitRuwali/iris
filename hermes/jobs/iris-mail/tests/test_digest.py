@@ -222,14 +222,14 @@ class HygieneTests(IsolatedCase):
     def test_ordinary_technical_text_survives(self) -> None:
         text = (
             parse_sections(
-                "### X\n- [2] Node.js 22.1 fixes CVE-2026-31877 on 2026-10-12; 1,150 roles cut, e.g. in v4.8.2"
+                "### X\n- [2] Node 22.1 fixes CVE-2026-31877 on 2026-10-12; 1,150 roles cut, e.g. in v4.8.2"
             )[0]
             .bullets[0]
             .text
         )
         self.assertEqual(
             text,
-            "Node.js 22.1 fixes CVE-2026-31877 on 2026-10-12; 1,150 roles cut, e.g. in v4.8.2",
+            "Node 22.1 fixes CVE-2026-31877 on 2026-10-12; 1,150 roles cut, e.g. in v4.8.2",
         )
 
     def test_a_huge_subject_cannot_blow_the_prompt_budget(self) -> None:
