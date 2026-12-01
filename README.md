@@ -68,8 +68,9 @@ Its tests run in CI's `iris-mail` job.
   `ruff-format`, `shellcheck`, `yamllint`. CI runs the same hooks. Rust
   `fmt`, `clippy`, `test` and `build` run in CI's `rust` job and, for development,
   through the `rust:1-slim` container, so nothing is installed on the host for them.
-  `deploy/voice/install.sh all` is the exception: its `listen`, `corpus` and `tts` components call `cargo build --release` themselves, so
-  installing the voice loop on the box needs a Rust toolchain there. Run the
+  `deploy/voice/install.sh all` is the exception: its `listen`, `corpus`, `tts` and `hermes-plugins` components call `cargo build --release` themselves
+  (`hermes-plugins` for the `iris-matrix-send` command), so
+  installing the voice loop or the Hermes plugins on the box needs a Rust toolchain there. Run the
   hooks without installing anything:
   `docker run --rm -u "$(id -u):$(id -g)" -v "$PWD":/w -w /w -e HOME=/tmp -e PRE_COMMIT_HOME=/w/.pre-commit-cache python:3.12 bash -c 'pip install -q pre-commit && python -m pre_commit run --all-files'`
   `pre-commit run --all-files` only checks git-tracked files, so `git add` new files

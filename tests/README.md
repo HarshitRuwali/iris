@@ -45,7 +45,9 @@ file under `docs/`:
 It also compares the voice loop doc, the plan of `deploy/voice/install.sh --dry-run all`, the units and the sources
 of `services/iris-listen` and `services/iris-voice-relay`, and the
 `hermes-autoupdate` README, units and script. Every folder under `services/`
-must be deployed as a systemd unit.
+must be deployed as a systemd unit or installed as a command by a drop-in, and
+every `--flag` a doc shows with an installed command (`iris-matrix-send`) must be
+one the command's parser defines (the option table in `src/cli.rs` for a Rust command).
 
 Prints `MISSING ...`, `BROKEN link ...` or a sentence naming the drift, and exits
 non-zero if any is found.

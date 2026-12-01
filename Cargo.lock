@@ -482,6 +482,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "iris-matrix-send"
+version = "0.1.0"
+dependencies = [
+ "iris-core",
+ "iris-matrix",
+]
+
+[[package]]
 name = "iris-tts"
 version = "0.1.0"
 dependencies = [

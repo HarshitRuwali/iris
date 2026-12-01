@@ -4,6 +4,7 @@ members = [
     "libs/iris-core",
     "libs/iris-matrix",
     "services/iris-listen",
+    "services/iris-matrix-send",
     "services/iris-tts",
 ]
 
