@@ -227,20 +227,39 @@ fn is_lead_in(c: char) -> bool {
 /// [`loose_bare_wake`]: "It is." is within one edit of "iris").
 fn slow_wake(text: &str) -> Option<String> {
     let t = text.trim();
-    let mut tl = t.to_lowercase();
-    if tl.starts_with("yeah, it is") {
-        tl = tl.replacen("yeah, it is", "yeah it is", 1);
-    }
-    let bare = tl.trim_end_matches(|c: char| !c.is_alphanumeric());
-    for phrase in SLOW_WAKES {
-        if bare == *phrase {
+    let low = slow_chars(t);
+    let bare = low
+        .iter()
+        .rposition(|l| l.c.is_alphanumeric())
+        .map_or(0, |i| i + 1);
+    SLOW_WAKES.iter().find_map(|phrase| {
+        let n = phrase.chars().count();
+        if !starts_with(&low, phrase) {
+            return None;
+        }
+        if bare == n {
             return Some(String::new());
         }
-        if let Some(rest) = tl.strip_prefix(&format!("{phrase},")) {
-            return Some(t[t.len() - rest.len()..].trim().to_string());
-        }
+        // the cut is where the original character of the comma ends, not a length of the
+        // lower-cased copy, which is not the length of the original
+        let comma = low.get(n).filter(|l| l.c == ',')?;
+        Some(t.get(comma.to..)?.trim().to_string())
+    })
+}
+
+/// The lower-case characters of the trimmed text `t`, with the comma of a leading "yeah, it is"
+/// taken out so that it reads "yeah it is". Every character still knows its place in `t`.
+fn slow_chars(t: &str) -> Vec<Lower> {
+    let mut low = lowered(t);
+    if starts_with(&low, "yeah, it is") {
+        low.remove(4);
     }
-    None
+    low
+}
+
+/// Whether the lower-case characters `low` start with the characters of `prefix`.
+fn starts_with(low: &[Lower], prefix: &str) -> bool {
+    prefix.chars().count() <= low.len() && low.iter().zip(prefix.chars()).all(|(l, c)| l.c == c)
 }
 
 /// How firm a wake match is. The name is a wake on its own; a sound-alike is only a hint
@@ -1082,6 +1101,22 @@ mod table_tests {
         ("I mean, yeah, it is saying that.", None),
         ("...It is, play", None),
         ("Yeah,it is, play", None),
+        (
+            "It is, \u{212A}elvin",
+            wakes("\u{212A}elvin", WEAK, SlowItIs),
+        ),
+        (
+            "It is, \u{130}stanbul",
+            wakes("\u{130}stanbul", WEAK, SlowItIs),
+        ),
+        (
+            "Yeah, it is, \u{212A}elvin",
+            wakes("\u{212A}elvin", WEAK, SlowItIs),
+        ),
+        (
+            "Yeah it is, \u{130}stanbul rocks",
+            wakes("\u{130}stanbul rocks", WEAK, SlowItIs),
+        ),
         // name anywhere
         (
             "Okay, but Iris, what time is it?",
@@ -1301,6 +1336,72 @@ mod table_tests {
             (Friday, "friday"),
         ] {
             assert_eq!(rule.as_str(), word);
+        }
+    }
+}
+
+#[cfg(test)]
+mod robustness_tests {
+    use super::{barge_words, friday_wake, match_wake, wake_strength};
+
+    /// Characters whose lower-case form differs in length from their own or is not one character
+    /// (the Kelvin sign, a dotted capital I, a capital Sigma, a digraph capital), the characters
+    /// the rules look at, and invisible or non-ASCII separators.
+    const TRICKY: &[char] = &[
+        '\u{212A}', '\u{130}', '\u{3a3}', '\u{1c5}', '\u{df}', 'i', 't', 's', 'y', 'e', ' ', ',',
+        '.', '-', '\'', '\u{2019}', '\u{a0}', '\u{200b}',
+    ];
+
+    /// Every string of up to `len` characters over [`TRICKY`], the empty one included.
+    fn strings(len: usize) -> Vec<String> {
+        let mut all = vec![String::new()];
+        let mut layer = vec![String::new()];
+        for _ in 0..len {
+            layer = layer
+                .iter()
+                .flat_map(|s| TRICKY.iter().map(move |c| format!("{s}{c}")))
+                .collect();
+            all.extend(layer.iter().cloned());
+        }
+        all
+    }
+
+    #[test]
+    fn no_short_transcript_makes_a_matcher_panic() {
+        for t in strings(4) {
+            let _ = (
+                match_wake(&t),
+                wake_strength(&t),
+                barge_words(&t),
+                friday_wake(&t),
+            );
+        }
+    }
+
+    /// `head` is a slow wake that ends in its comma: the command of `head` followed by `tail` is
+    /// the trimmed `tail`, or nothing when `tail` holds no letter or digit (a bare wake).
+    fn slow_command_follows_the_comma(head: &str, tail: &str) {
+        let text = format!("{head}{tail}");
+        let words = tail.to_lowercase().chars().any(char::is_alphanumeric);
+        let want = if words { tail.trim() } else { "" };
+        let m = match_wake(&text).unwrap_or_else(|| panic!("{text:?} should wake"));
+        assert_eq!(m.command, want, "{text:?}");
+    }
+
+    #[test]
+    fn the_slow_wake_command_is_the_text_after_its_comma_whatever_follows() {
+        let tails = strings(3);
+        for head in [
+            "It is,",
+            "it is,",
+            "IT IS,",
+            "Yeah it is,",
+            "Yeah, it is,",
+            " Yeah, it is,",
+        ] {
+            tails
+                .iter()
+                .for_each(|tail| slow_command_follows_the_comma(head, tail));
         }
     }
 }
