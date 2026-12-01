@@ -211,10 +211,13 @@ pub fn friday_wake(text: &str) -> Option<String> {
     if !(addressed || is_last || marked || opens_request(rest)) {
         return None;
     }
-    let command = rest.trim_start_matches(|c: char| {
-        c.is_whitespace() || matches!(c, ',' | '.' | '!' | '?' | ';' | ':' | '-' | '\u{2026}')
-    });
-    Some(command.trim_end().to_string())
+    Some(rest.trim_start_matches(is_lead_in).trim_end().to_string())
+}
+
+/// Whitespace and the punctuation that may stand between a wake word and the command that
+/// follows it: `, . ! ? ; : -` and the ellipsis.
+fn is_lead_in(c: char) -> bool {
+    c.is_whitespace() || matches!(c, ',' | '.' | '!' | '?' | ';' | ':' | '-' | '\u{2026}')
 }
 
 /// A [`SLOW_WAKES`] phrase alone (`Some("")`) or before a comma (`Some(command)`), else
@@ -319,14 +322,43 @@ fn phrase_then_more(words: &[&str], phrase: &str) -> bool {
     starts_with_phrase(words, phrase).is_some_and(|n| words.len() > n)
 }
 
-/// The command after the `n` wake words that start `ws` (the words after the leading fillers),
-/// from the original text: the whitespace-separated pieces of `text` after as many as the
-/// fillers and the wake phrase take, joined by single spaces.
+/// Where the command starts in `text`, given where the wake phrase ends (`wake_end`) and where
+/// the first word after it starts (`first`). Normally that is the start of the whitespace
+/// separated piece of text the word is in, so punctuation stuck to the front of it stays ("play"
+/// in quotes, a bracket). When the word is stuck to the wake phrase itself ("Iris,what", "Iris-ish")
+/// the command starts after the separator that follows the wake phrase.
+fn command_start(text: &str, wake_end: usize, first: usize) -> usize {
+    let piece = text
+        .get(..first)
+        .unwrap_or_default()
+        .char_indices()
+        .rev()
+        .find(|&(_, c)| c.is_whitespace())
+        .map_or(0, |(i, c)| i + c.len_utf8());
+    if piece >= wake_end {
+        return piece;
+    }
+    let between = text.get(wake_end..first).unwrap_or_default();
+    between
+        .char_indices()
+        .find(|&(_, c)| !is_lead_in(c))
+        .map_or(first, |(i, _)| wake_end + i)
+}
+
+/// The command after the `n` wake words that start `ws` (the words after the leading fillers):
+/// the original text from the first word after the wake phrase ([`command_start`]) on, with its
+/// whitespace squeezed to single spaces. Empty when no word follows the wake phrase.
 fn phrase_command(text: &str, ws: &[Word], n: usize) -> String {
-    // keep the original casing and punctuation of the command part
-    let orig: Vec<&str> = text.split_whitespace().collect();
-    let skip = orig.len().saturating_sub(ws.len()) + n;
-    orig.get(skip..).map(|r| r.join(" ")).unwrap_or_default()
+    let wake_end = n
+        .checked_sub(1)
+        .and_then(|i| ws.get(i))
+        .map_or(0, |w| w.span.end);
+    let Some(first) = ws.get(n) else {
+        return String::new();
+    };
+    let start = command_start(text, wake_end, first.span.start);
+    let command = text.get(start..).unwrap_or_default();
+    command.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// The first rule that matches `text` and the command it gives. `all` is [`words`] of `text`.
@@ -915,6 +947,54 @@ mod table_tests {
             wakes("what's up", NAME, Phrase),
         ),
         ("Okay. Iris, lamp off", wakes("lamp off", NAME, Phrase)),
+        // the command starts at the first word after the wake phrase
+        (
+            "Hey Iris,what time is it",
+            wakes("what time is it", NAME, Phrase),
+        ),
+        ("Iris, play AC - DC", wakes("play AC - DC", NAME, Phrase)),
+        (
+            "Iris, set a timer - 5 minutes",
+            wakes("set a timer - 5 minutes", NAME, Phrase),
+        ),
+        (
+            "Okay Iris, set a 5-minute timer",
+            wakes("set a 5-minute timer", NAME, Phrase),
+        ),
+        (
+            "Hey-Iris what time is it",
+            wakes("what time is it", NAME, Phrase),
+        ),
+        (
+            "OK-Iris what time is it",
+            wakes("what time is it", NAME, Phrase),
+        ),
+        (
+            "Iris, play \u{1f3b5} music",
+            wakes("play \u{1f3b5} music", NAME, Phrase),
+        ),
+        (
+            "Iris,what time is it",
+            wakes("what time is it", NAME, Phrase),
+        ),
+        (
+            "Iris;what time is it",
+            wakes("what time is it", NAME, Phrase),
+        ),
+        (
+            "Iris,(what) time is it",
+            wakes("(what) time is it", NAME, Phrase),
+        ),
+        ("Iris-ish", wakes("ish", NAME, Phrase)),
+        ("Okay-so Iris, lamp on", wakes("lamp on", NAME, Phrase)),
+        (
+            "- Iris, what time is it",
+            wakes("what time is it", NAME, Phrase),
+        ),
+        (
+            "Alice,play some music",
+            wakes("play some music", WEAK, Phrase),
+        ),
         // bare name wakes
         ("Iris.", wakes("", NAME, LooseBare)),
         ("Iris?", wakes("", NAME, LooseBare)),

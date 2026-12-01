@@ -169,7 +169,7 @@ The rules are tried in this order and the first that matches decides. The `SHADO
 |---|---|
 | `slow_it_is` | "It is" or "Yeah it is", alone or before a comma. Nothing may come before it. |
 | `loose_bare` | One to three words, after leading fillers, spelled within two edits of "iris", "hey iris" or "hi iris", unless a `WAKE` phrase is followed by more words. A lone "Iris." or "Hey Iris" is matched by this rule, because it comes before the phrase list; so are short ordinary words such as "This.", "His." and "Paris.". |
-| `phrase` | A `WAKE` phrase at the start, after leading fillers (`okay`, `ok`, `so`, `um`, `hmm`, `and`). The command is the text after it. |
+| `phrase` | A `WAKE` phrase at the start, after leading fillers (`okay`, `ok`, `so`, `um`, `hmm`, `and`). The command is the original text from the first word after the phrase on, with its whitespace squeezed to single spaces and the separator that follows the wake word left out: "Hey Iris,what time is it" and "Okay Iris, set a 5-minute timer" give `what time is it` and `set a 5-minute timer`. |
 | `name_anywhere` | "iris" or "iris's" as a word anywhere. The whole transcript is the command. |
 | `friday` | "Friday" at the start, under the rule above. |
 
