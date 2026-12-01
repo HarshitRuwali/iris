@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import importlib
 import json
+import pkgutil
 import re
 import unittest
 from unittest import mock
 
+import iris_mail
 from iris_mail import mailparse
 from iris_mail.cli import build_parser
 from iris_mail.mailparse import message_record, sender_label
@@ -285,6 +288,63 @@ class RuleTests(unittest.TestCase):
             self.assertTrue(phrase(category) and noun(category))
 
 
+def module_patterns() -> list[tuple[str, re.Pattern[str]]]:
+    """Every compiled pattern iris-mail has: the rule fields and each module-level regex."""
+    found = [
+        (f"RULES[{rule.category}].{field}", pattern)
+        for rule in RULES
+        for field, pattern in rule._asdict().items()
+        if isinstance(pattern, re.Pattern)
+    ]
+    for module in pkgutil.iter_modules(iris_mail.__path__):
+        loaded = importlib.import_module(f"iris_mail.{module.name}")
+        found += [
+            (f"{module.name}.{name}", value)
+            for name, value in vars(loaded).items()
+            if isinstance(value, re.Pattern)
+        ]
+    return found
+
+
+# An even run of backslashes (a literal backslash) followed by a letter that was meant as a class.
+DOUBLED_CLASS = re.compile(r"(?<!\\)(?:\\\\)+[bBdDsSwW]")
+
+
+TAX_ATTACHMENTS = ("TDS_Q2_2025.pdf", "ITR-V_2025.pdf", "itr2.pdf", "ITR_2025.pdf", "Form26AS.pdf")
+
+
+class AttachmentRuleTests(unittest.TestCase):
+    """The attachment pattern alone (no subject, body or sender signal) decides these."""
+
+    @staticmethod
+    def category(name: str) -> str | None:
+        return classify_parts(make_parts("A <a@x.example>", "Hello", "hi", attachments=name))
+
+    def test_tax_file_names_are_caught_by_the_attachment_rule(self) -> None:
+        for name in TAX_ATTACHMENTS:
+            with self.subTest(name):
+                self.assertEqual(self.category(name), "tax_document")
+
+    def test_words_that_merely_contain_itr_or_tds_are_not(self) -> None:
+        for name in ("altitude.pdf", "outdsource.pdf", "Fitrah_notes.pdf"):
+            with self.subTest(name):
+                self.assertIsNone(self.category(name))
+
+
+class PatternHygieneTests(unittest.TestCase):
+    def test_no_pattern_has_a_doubled_backslash_before_a_class_letter(self) -> None:
+        patterns = module_patterns()
+        self.assertGreater(len(patterns), len(RULES))
+        for name, pattern in patterns:
+            with self.subTest(name):
+                self.assertIsNone(DOUBLED_CLASS.search(pattern.pattern), name)
+
+    def test_the_hygiene_check_catches_the_mistake(self) -> None:
+        self.assertTrue(DOUBLED_CLASS.search(r"\\bitr\\b"))
+        self.assertIsNone(DOUBLED_CLASS.search(r"\bitr\b"))
+        self.assertIsNone(DOUBLED_CLASS.search(r"[^\x00-\x1f\"\\]{1,200}"))
+
+
 class GuardBehaviourTests(unittest.TestCase):
     def test_obfuscation_with_invisible_characters_does_not_help(self) -> None:
         zwsp = chr(0x200B)
@@ -502,6 +562,11 @@ NEAR_MISSES: dict[str, tuple[dict[str, object], str]] = {
         {"sender": "Dr Lal PathLabs <reports@lalpathlabs.example>"},
         "medical",
     ),
+    "TDS attachment with underscores": ({"attach": "TDS_Q2_2025.pdf"}, "tax_document"),
+    "ITR-V attachment": ({"attach": "ITR-V_2025.pdf"}, "tax_document"),
+    "ITR attachment with a form number": ({"attach": "itr2.pdf"}, "tax_document"),
+    "ITR attachment, plain": ({"attach": "ITR_2025.pdf"}, "tax_document"),
+    "Form 26AS attachment": ({"attach": "Form26AS.pdf"}, "tax_document"),
 }
 
 STILL_READABLE: dict[str, dict[str, object]] = {
@@ -519,6 +584,8 @@ STILL_READABLE: dict[str, dict[str, object]] = {
     "a signed in newsletter headline": {
         "subject": "Why most teams sign in the wrong way"
     },
+    "attachment with itr inside a word": {"attach": "altitude.pdf"},
+    "attachment with tds inside a word": {"attach": "outdsource.pdf"},
 }
 
 
