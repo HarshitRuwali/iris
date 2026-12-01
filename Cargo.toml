@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "libs/iris-core",
+    "libs/iris-matrix",
     "services/iris-listen",
     "services/iris-tts",
 ]
@@ -14,6 +15,7 @@ version = "0.1.0"
 
 [workspace.dependencies]
 iris-core = { path = "libs/iris-core" }
+iris-matrix = { path = "libs/iris-matrix" }
 serde_json = "1"
 
 [profile.release]
