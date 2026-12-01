@@ -651,6 +651,8 @@ def test_an_escalated_request_that_hermes_ignores_is_answered_once_if_she_spoke(
     )
     for bare, spoke, spoken in cases:
         r = new_relay(FakePost(FakeStream(["ESCALATE"])))
+        # with music playing this text is a bent pause (the alias table)
+        r.local.soloist_playing = lambda: False
         # with music playing this text is a bent pause (pause_slip)
         r.local.soloist_playing = lambda: False
         say_to(r, text, bare=bare)
@@ -1075,7 +1077,8 @@ def test_a_bent_pause_pauses_while_music_plays():
     """Over the music the recogniser loses the p of "pause the songs": "Or the songs.",
     "Yeah it is all songs.", "What are the songs for me?", "Why'd the songs for me?", "All
     this songs for me." With exactly that shape it is a pause, but only while Soloist plays;
-    anything longer or with other words in it is matched as usual."""
+    anything longer or with other words in it is matched as usual. The relay tries the alias
+    table's "bent" list first (iris_intents.match, rules in test_intents.py), then pause_slip."""
     for text in (
         "Or the songs.",
         "for the songs.",

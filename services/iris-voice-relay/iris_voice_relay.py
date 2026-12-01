@@ -5324,11 +5324,21 @@ class Relay:
         """The Intent the relay's own matcher finds in `req`, or None. Failing that, a short
         skip that the recogniser bent ("Ski the song.", "I'm spin the song", "skip this on")
         is the next track while Soloist is playing (skip_slip), and a bent pause ("Or the
-        songs.", "All this songs for me.") pauses it (pause_slip)."""
+        songs.", "All this songs for me.") pauses it (pause_slip). The spoken-word aliases
+        (aliases.json) apply inside the matcher; a bent command from its "bent" list counts
+        only while Soloist plays."""
+        asked = []
+
+        def playing():
+            asked.append(self.local.soloist_playing())
+            return asked[-1]
+
         if req.origin not in WAKE_ORIGINS:
-            found = iris_intents.heard_command(req.text)
+            found = iris_intents.heard_command(req.text, playing)
         else:
-            found = iris_intents.match(req.text, req.origin)
+            found = iris_intents.match(req.text, req.origin, playing)
+        if found is not None and any(asked):
+            log(f"local: a bent {found.name} while music plays")
         if found is None and skip_slip(req.text) and self.local.soloist_playing():
             log("local: a bent skip while music plays")
             return iris_intents.match(SKIP_PHRASE, "wake")

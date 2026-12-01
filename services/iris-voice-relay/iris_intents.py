@@ -1,4 +1,5 @@
-"""iris_intents: the voice relay's local fast path. Stdlib only, no I/O.
+"""iris_intents: the voice relay's local fast path. Stdlib only; the only I/O is reading
+`aliases.json` (beside this file) once at import.
 
 `match(text)` turns a transcript into an `Intent` when the whole utterance is one of a
 few plain commands (time, date, music transport and volume, "play some music", thanks,
@@ -12,6 +13,10 @@ count; a bare "play" counts only when the session had a wake phrase (origin "wak
 "Iris" and "Friday" (both names for her) are wake words and are stripped like fillers. "Friday"
 is stripped only at the start ("Friday, pause the music", "hey friday ..."): at the end it is
 an everyday word ("pause the music on Friday"), so it stays and the sentence goes to Hermes.
+
+Spoken-word aliases: `aliases.json` is the one table of what the recogniser writes wrong ("lamb"
+for "lamp", "party more", a lost first sound of "pause the music"); `match` applies it, and
+nothing else rewrites a transcript for matching. Hermes always gets the transcript as heard.
 
 Basic mode: only sessions that carried a wake phrase ("wake", or "follow", the speech right
 after one) are conversation. The two origins without a wake phrase may be the TV:
@@ -44,6 +49,8 @@ method on `Local` in iris_voice_relay.py. Patterns run against the normalised te
 case, no punctuation or apostrophes, "what's" written "what is", "%" written " percent".
 """
 
+import json
+import os
 import re
 from typing import NamedTuple
 
@@ -968,10 +975,65 @@ def has_media_word(core):
     return any(w in MEDIA_WORDS for w in core.split())
 
 
-def match(text, origin="wake"):
-    """The Intent for a whole-utterance command, or None (send it to Hermes). `origin` is
-    the session's origin from the listener; a bare "play" needs "wake"."""
-    core = normalize(text)
+ALIASES_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "aliases.json")
+
+
+class Aliases(NamedTuple):
+    replace: object  # compiled whole-word pattern of every "replace" key, or None
+    table: dict  # the "replace" table: written -> said
+    bent: tuple  # (compiled whole-utterance pattern, command text) per "bent" entry
+
+
+NO_ALIASES = Aliases(None, {}, ())
+
+
+def alt(words):
+    """A regex alternation of `words`, longest first so a longer phrase wins."""
+    return "|".join(re.escape(w) for w in sorted(words, key=len, reverse=True))
+
+
+def bent_pattern(entry):
+    """The whole-utterance pattern of one "bent" entry: up to three lead words, one of the
+    sounds the recogniser wrote for the command's first word, then an optional determiner and
+    an object with an optional tail, or one of the bare endings ("all", "all the songs")."""
+    lead = rf"(?:(?:{alt(entry['lead'])}) ){{0,3}}"
+    obj = (
+        rf"(?:(?:{alt(entry['determiners'])}) )?(?:{alt(entry['objects'])})"
+        rf"(?: (?:{alt(entry['tails'])}))?"
+    )
+    return re.compile(
+        rf"{lead}(?:{alt(entry['heard'])}) (?:(?:all )?{obj}|{alt(entry['bare'])})"
+    )
+
+
+def load_aliases(path):
+    """The compiled alias table in the JSON file `path`; no aliases when the file is absent
+    (the installed relay without it still runs), a ValueError on one that is malformed."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            raw = json.load(f)
+    except FileNotFoundError:
+        return NO_ALIASES
+    table = {k.lower(): v.lower() for k, v in raw.get("replace", {}).items()}
+    replace = (
+        re.compile(rf"(?<![a-z0-9])(?:{alt(table)})(?![a-z0-9])") if table else None
+    )
+    bent = tuple((bent_pattern(e), normalize(e["to"])) for e in raw.get("bent", []))
+    return Aliases(replace, table, bent)
+
+
+ALIASES = load_aliases(ALIASES_PATH)
+
+
+def alias(core, aliases=None):
+    """`core` (a normalised utterance) with every aliased word or phrase replaced, whole words
+    only; the same text when none is in it."""
+    a = aliases or ALIASES
+    return a.replace.sub(lambda m: a.table[m.group(0)], core) if a.replace else core
+
+
+def first_intent(core, origin):
+    """The first INTENTS row that covers all of `core`, as an Intent, or None."""
     if not core or (core in WAKE_ONLY and origin != "wake"):
         return None
     for name, patterns, handler in INTENTS:
@@ -981,11 +1043,41 @@ def match(text, origin="wake"):
     return match_repaired_lamp(core)
 
 
+def match(text, origin="wake", playing=None, aliases=None):
+    """The Intent for a whole-utterance command, or None (send it to Hermes). `origin` is
+    the session's origin from the listener; a bare "play" needs "wake".
+
+    The spoken-word aliases (aliases.json) are applied here, and only here: the aliased words
+    are matched first, but an intent that takes free text (`play_named`, `play_artist`) is
+    taken from the words as heard, so "play lamb of god" is never a search for "lamp of god".
+    A whole utterance that is a command with its first sound lost ("or the songs") is that
+    command only when `playing()` says music is playing; `playing` is called at most once and
+    only for such an utterance. With no `playing` it never matches."""
+    a = aliases or ALIASES
+    core = normalize(text)
+    found = first_intent(alias(core, a), origin)
+    if found and not FREE_TEXT & set(found.args):
+        return found
+    found = first_intent(core, origin)
+    return found or bent_intent(core, origin, playing, a)
+
+
+def bent_intent(core, origin, playing, aliases):
+    """The Intent of the "bent" command that is the whole of `core`, or None: only when
+    `playing` is given and says music is playing (it is called only when one matches)."""
+    if playing is None:
+        return None
+    command = next((c for pattern, c in aliases.bent if pattern.fullmatch(core)), None)
+    return first_intent(command, origin) if command and playing() else None
+
+
 # name -> (handler, the argument names its patterns fill), for the listener's intents.
 ROWS = {
     name: (handler, frozenset(g for p in patterns for g in p.groupindex))
     for name, patterns, handler in INTENTS
 }
+# the intents whose argument is free text (a song or artist name): never matched on aliased words
+FREE_TEXT = frozenset({"q"})
 DIGITS = re.compile(r"[0-9]{1,3}")
 COUNT = re.compile(NUM)  # what the timer patterns accept as a count, and nothing else
 UNIT_WORD = re.compile(UNIT)
@@ -1076,10 +1168,11 @@ def listener_intent(raw, text, origin):
     return (None, why) if why else (intent, "")
 
 
-def heard_command(text):
+def heard_command(text, playing=None):
     """The Intent a session without a wake phrase ("heard", "armed") may run, or None
-    (drop it): a HEARD_OK intent whose text also holds a media word."""
-    intent = match(text, "heard")
+    (drop it): a HEARD_OK intent whose text also holds a media word. `playing` is as for
+    `match`."""
+    intent = match(text, "heard", playing)
     if intent and allowed(intent, "heard") and has_media_word(intent.text):
         return intent
     return None

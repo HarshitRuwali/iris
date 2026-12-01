@@ -30,7 +30,9 @@ Installs, for the current user:
   ~/.local/bin/iris-lamp               (services/iris-lamp/iris_lamp.py, the desk lamp's command and daemon)
   ~/.local/share/iris/keywords-iris.txt  (the data dir, voice-samples/ and wake-misses/ are created 0700)
   ~/.local/share/iris/hotwords-iris.txt  (hotword for Parakeet, services/iris-listen/data/hotwords-iris.txt)
-  ~/.local/share/iris/parakeet-tdt-0.6b-v3.bpe.vocab  (BPE vocabulary the hotwords are encoded with)
+  ~/.local/share/iris/parakeet-unified-en-0.6b.bpe.vocab  (BPE vocabulary the hotwords are encoded with, the one the unit's BPE_VOCAB names)
+  ~/.local/share/iris/parakeet-tdt-0.6b-v3.bpe.vocab  (the previous model's vocabulary, kept for the rollback)
+  ~/.local/bin/aliases.json            (services/iris-voice-relay/aliases.json, the spoken-word corrections iris_intents.py reads from beside itself)
   ~/.config/systemd/user/iris-tts.service
   ~/.config/systemd/user/iris-listen.service
   ~/.config/systemd/user/iris-corpus.service  (installed, never enabled here)
@@ -136,6 +138,25 @@ if [ -n "$models_dir" ] && [ -n "$kws_name" ] && [ ! -d "$models_dir/$kws_name" 
   echo
 fi
 
+# The recogniser is a separate download too, and its hotword vocabulary has to be installed: the
+# listener starts without hotwords when it is missing, which silently drops the name recall. The
+# unit names the model directory and BPE_VOCAB; the vocabulary is committed in the repository
+# (services/iris-listen/data, written by deploy/voice/make-unified-bpe-vocab.py). The sha256 is
+# the one GitHub lists for the tarball and is also written in docs/voice-loop.md (a test compares).
+asr_name="$(grep '^ExecStart=' "$unit" | grep -o 'sherpa-onnx-nemo-parakeet-[A-Za-z0-9._-]*' | tail -1)"
+asr_url="https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/$asr_name.tar.bz2"
+asr_sha256="99f63605b3a85a54c250c0869670a687b7d6598a47bf2421515e1f839a76e150"
+bpe_vocab="$(sed -n 's|^Environment=BPE_VOCAB=%h/.local/share/iris/||p' "$unit")"
+if [ -z "$bpe_vocab" ] || [ ! -f "$root/services/iris-listen/data/$bpe_vocab" ]; then
+  echo "error: the unit's BPE_VOCAB (${bpe_vocab:-not set}) is not in services/iris-listen/data; run deploy/voice/make-unified-bpe-vocab.py"
+  exit 1
+fi
+if [ -n "$models_dir" ] && [ -n "$asr_name" ] && [ ! -d "$models_dir/$asr_name" ]; then
+  echo "warning: $models_dir/$asr_name is missing; iris-listen will not start without it."
+  echo "  (download steps are under 'Next steps' below)"
+  echo
+fi
+
 # The unit's Environment=IRIS_TTS_MODEL line is the one place the Kokoro model directory is
 # written; iris-tts exits at start without it and systemd keeps retrying, so say so before
 # anything is installed or restarted.
@@ -156,6 +177,7 @@ run install -m 0755 "$target_dir/release/iris-corpus" "$bin_dir/iris-corpus"
 run install -m 0755 "$target_dir/release/iris-tts" "$bin_dir/iris-tts"
 run install -m 0755 services/iris-voice-relay/iris_voice_relay.py "$bin_dir/iris-voice-relay"
 run install -m 0644 services/iris-voice-relay/iris_intents.py "$bin_dir/iris_intents.py"
+run install -m 0644 services/iris-voice-relay/aliases.json "$bin_dir/aliases.json"
 run install -m 0644 services/iris-voice-relay/iris_weather.py "$bin_dir/iris_weather.py"
 run install -m 0755 services/iris-voice-relay/iris_morning.py "$bin_dir/iris-morning"
 run install -m 0755 services/iris-voice-relay/iris_latency.py "$bin_dir/iris-latency"
@@ -163,6 +185,7 @@ run install -m 0755 services/iris-voice-relay/iris_spotify_search.py "$bin_dir/i
 run install -m 0755 services/iris-lamp/iris_lamp.py "$bin_dir/iris-lamp"
 run install -m 0644 services/iris-listen/data/keywords-iris.txt "$data_dir/keywords-iris.txt"
 run install -m 0644 services/iris-listen/data/hotwords-iris.txt "$data_dir/hotwords-iris.txt"
+run install -m 0644 services/iris-listen/data/parakeet-unified-en-0.6b.bpe.vocab "$data_dir/parakeet-unified-en-0.6b.bpe.vocab"
 run install -m 0644 services/iris-listen/data/parakeet-tdt-0.6b-v3.bpe.vocab "$data_dir/parakeet-tdt-0.6b-v3.bpe.vocab"
 run install -m 0644 deploy/voice/iris-tts.service "$unit_dir/iris-tts.service"
 run install -m 0644 deploy/voice/iris-listen.service "$unit_dir/iris-listen.service"
@@ -242,9 +265,13 @@ echo "Runbook for Iris (a copy of docs/voice-loop.md): $docs_dir/voice-loop.md"
 cat <<NEXT
 Next steps (the same order as docs/voice-loop.md):
   1. The speech models are read from $models_dir (Environment=M in
-     iris-listen.service): Parakeet, silero_vad.onnx for VAD_MODEL and the keyword spotter
-     $kws_name. Override the directory with:
+     iris-listen.service): Parakeet Unified ($asr_name), silero_vad.onnx for VAD_MODEL and the
+     keyword spotter $kws_name. Override the directory with:
      systemctl --user edit iris-listen
+     The recogniser, if it is not there yet (official sherpa-onnx release, checked against its sha256):
+       curl -L -o /tmp/$asr_name.tar.bz2 $asr_url
+       echo "$asr_sha256  /tmp/$asr_name.tar.bz2" | sha256sum -c -
+       tar -xjf /tmp/$asr_name.tar.bz2 -C $models_dir
      The spotter, if it is not there yet (official sherpa-onnx release, checked against its sha256):
        curl -L -o /tmp/$kws_name.tar.bz2 $kws_url
        echo "$kws_sha256  /tmp/$kws_name.tar.bz2" | sha256sum -c -
