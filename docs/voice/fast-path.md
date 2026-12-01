@@ -257,10 +257,20 @@ plain-text report to the Matrix room through `IRIS_MATRIX_SEND`. Nothing leaves 
 
 "Turn on the lamp and skip the song." runs both: a wake or follow request that joins two or
 three phrases with "and", "then", "also", "plus" or a comma (`split_compound`) runs every part
-locally, in the order said, when each part is a plain command on its own
-(`Relay.compound_intents`; the log says `local: 2 commands in one request`). When one part is
-not ("turn on the lamp and tell me a joke", "play rock and roll"), the whole sentence goes the
-usual way. A sentence with a joining word is never taken as a bent skip (the bent pause
+locally, when each part is a plain command on its own (`Relay.compound_intents`; the log says
+`local: 2 commands in one request`). The parts run one after the other, in the order said, in
+one thread. The room gets his words and the recording once, then one `Iris:` line with the
+replies together; the history gets one exchange (his sentence, the replies together); each
+reply that is not quiet is spoken, in order. When one part is not a command on its own ("turn on
+the lamp and tell me a joke", "play rock and roll"), the whole sentence goes the usual way.
+
+When a part's handler declines (a bare "play some music" with nothing loaded; the log says
+`local <name> declined`), the other parts still run and only the declined part goes to Hermes,
+as his words for that request, behind a note in brackets of the commands that already ran
+("Part of the same request already ran locally: turn on the lamp."). Hermes is not asked to do
+them again, and its run does not post his words a second time. When every part declines, the
+whole sentence goes to Hermes as it was said. The declined part runs after the others, whatever
+its place in the sentence. A sentence with a joining word is never taken as a bent skip (the bent pause
 matches a whole utterance only): that rule once turned "turn on the lamp and skip the song"
 into a bare skip. A heard or armed session is never split, and a request that the focus or the
 listener already turned into one intent runs that intent.
