@@ -1,10 +1,12 @@
 """The MCP server: `iris-memory mcp` speaks JSON-RPC over stdio, one JSON message per line.
 
-Tools: memory_profile, memory_recall, memory_remember, memory_forget, memory_episodes. Hermes
-(and later Claude) read and write the same memory as the router through it. A tool failure is
-a result with `isError: true`, a protocol failure a JSON-RPC error.
+Tools: memory_profile, memory_recall and memory_episodes always; memory_remember only when
+`IRIS_MEMORY_MCP_WRITE=1` (what it saves is loaded into every later prompt through `profile()`,
+so text injected from a page or a message must not be able to reach it by default). There is
+no tool that deletes: `memory_forget` is a CLI action and a correction keeps its history. A
+tool failure is a result with `isError: true`, a protocol failure a JSON-RPC error.
 
-Every tool but `memory_forget` takes a `scope` argument, `personal` (the default) or `work`.
+Every tool takes a `scope` argument, `personal` (the default) or `work`.
 Work content may be spoken and posted only to the work room, so a call that does not name the
 work scope never reads it, and a write whose text has a work signal lands in the work scope
 whatever was asked (see `scope.py`).
@@ -13,6 +15,7 @@ whatever was asked (see `scope.py`).
 from __future__ import annotations
 
 import json
+import os
 from typing import IO
 
 from .guard import SensitiveText
@@ -30,6 +33,9 @@ SCOPE_PROPERTY = {
     "default": PERSONAL,
     "description": "personal (default) or work; work content is never mixed into personal",
 }
+
+WRITE_FLAG = "IRIS_MEMORY_MCP_WRITE"
+WRITE_TOOLS = frozenset({"memory_remember"})
 
 TOOLS = [
     {
@@ -69,15 +75,6 @@ TOOLS = [
                 "scope": SCOPE_PROPERTY,
             },
             "required": ["type", "name", "description", "body"],
-        },
-    },
-    {
-        "name": "memory_forget",
-        "description": "Delete a remembered fact by id.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {"id": {"type": "integer"}},
-            "required": ["id"],
         },
     },
     {
@@ -136,18 +133,6 @@ def _remember(memory: Memory, args: dict) -> str:
     )
 
 
-def _forget(memory: Memory, args: dict) -> str:
-    try:
-        fact_id = int(args["id"])
-    except (KeyError, TypeError, ValueError):
-        raise ToolError("id must be an integer") from None
-    return (
-        f"forgot [{fact_id}]"
-        if memory.forget(fact_id)
-        else f"no fact with id {fact_id}"
-    )
-
-
 def _episodes(memory: Memory, args: dict) -> str:
     n = max(1, min(int(args.get("n", 10)), 50))
     query = str(args.get("query", "")).strip()
@@ -167,14 +152,16 @@ HANDLERS = {
     "memory_profile": lambda memory, args: memory.profile(scope=_scope(args)),
     "memory_recall": _recall,
     "memory_remember": _remember,
-    "memory_forget": _forget,
     "memory_episodes": _episodes,
 }
 
 
 class McpServer:
-    def __init__(self, memory: Memory):
+    def __init__(self, memory: Memory, env: dict | None = None):
         self.memory = memory
+        env = os.environ if env is None else env
+        self.writes = env.get(WRITE_FLAG) == "1"
+        self.tools = [t for t in TOOLS if self.writes or t["name"] not in WRITE_TOOLS]
 
     def handle(self, message: object) -> dict | None:
         """The reply to one JSON-RPC message, or None for a notification."""
@@ -188,17 +175,22 @@ class McpServer:
             return _error(ident, INVALID_REQUEST, "bad method or params")
         if method == "tools/call":
             return self._call(ident, params)
-        result = _simple(method, params)
+        result = _simple(method, params, self.tools)
         if result is None:
             return _error(ident, NO_METHOD, f"unknown method {method}")
         return _result(ident, result)
 
     def _call(self, ident, params: dict) -> dict:
-        handler = HANDLERS.get(str(params.get("name")))
+        name = str(params.get("name"))
+        handler = HANDLERS.get(name)
         args = params.get("arguments") or {}
         if handler is None or not isinstance(args, dict):
             return _error(ident, INVALID_PARAMS, "unknown tool or bad arguments")
         try:
+            if name in WRITE_TOOLS and not self.writes:
+                raise ToolError(
+                    f"{name} is off: start the server with {WRITE_FLAG}=1 to allow writes"
+                )
             text, failed = handler(self.memory, args), False
         except ToolError as err:
             text, failed = str(err), True
@@ -222,7 +214,7 @@ class McpServer:
                 sink.flush()
 
 
-def _simple(method: str, params: dict) -> dict | None:
+def _simple(method: str, params: dict, tools: list[dict]) -> dict | None:
     """The result of a method that needs no tool, or None when the method is unknown."""
     if method == "initialize":
         wanted = params.get("protocolVersion")
@@ -234,7 +226,7 @@ def _simple(method: str, params: dict) -> dict | None:
     if method == "ping":
         return {}
     if method == "tools/list":
-        return {"tools": TOOLS}
+        return {"tools": tools}
     return None
 
 

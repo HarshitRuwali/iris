@@ -255,13 +255,24 @@ Both are not persistent, run at `Nice=15` with `CPUWeight=20` and idle I/O, are 
 
 ## MCP server
 
-`iris-memory mcp` speaks JSON-RPC 2.0 over stdio, one JSON message per line, with the tools
-`memory_profile`, `memory_recall` (`query`, `k`), `memory_remember` (`type`, `name`,
-`description`, `body`; the source is `mcp`), `memory_forget` (`id`) and `memory_episodes` (`n`,
-`query`, `since`). Every tool but `memory_forget` takes `scope`, `personal` (the default) or
-`work`; a write with a work signal in its text lands in `work` whatever it asks. A tool failure
-(a refused secret, a bad type, a bad scope) is a result with `isError: true`; a protocol
-failure is a JSON-RPC error.
+`iris-memory mcp` speaks JSON-RPC 2.0 over stdio, one JSON message per line. The read tools are
+always listed: `memory_profile`, `memory_recall` (`query`, `k`) and `memory_episodes` (`n`,
+`query`, `since`). Every tool takes `scope`, `personal` (the default) or `work`.
+
+What an agent writes is loaded into every later prompt through `profile()`, so text injected
+from a web page or a chat message must not be able to write by default:
+
+- `memory_remember` (`type`, `name`, `description`, `body`; the source is `mcp`) is listed only
+  when the server runs with `IRIS_MEMORY_MCP_WRITE=1` (exactly `1`; add it to the `env:` block
+  of the entry below). Without it the tool is not offered to the client and a call returns a tool
+  error that names the variable. A write with a work signal in its text lands in `work`
+  whatever it asks.
+- There is no delete tool. Deleting is `iris-memory forget ID` on the command line; a
+  correction over MCP is `memory_remember` with the same name, which keeps the old fact as
+  history. A call to `memory_forget` is an unknown tool.
+
+A tool failure (a refused secret, a bad type, a bad scope) is a result with `isError: true`; a
+protocol failure is a JSON-RPC error.
 
 For Hermes, add a stdio entry to `mcp_servers` in `~/.hermes/config.yaml` (this repo never
 writes that file; the gateway reconciles `mcp_servers` within a minute of a change):
@@ -287,6 +298,7 @@ variables below to change them. The tests exercise the protocol in process and t
 | `IRIS_MEMORY_MODEL_URL` | `http://100.88.214.113:8099/v1/chat/completions` | the model-queue proxy |
 | `IRIS_MEMORY_MODEL` | `qwen3.8-27b` | its model |
 | `IRIS_MEMORY_MODEL_TIMEOUT` | `90` | seconds before the call fails |
+| `IRIS_MEMORY_MCP_WRITE` | unset | `1` lists `memory_remember` in the MCP server; otherwise the MCP server is read-only |
 | `IRIS_MEMORY_REMOTE_MODEL` | unset | `1` allows the hosted Anthropic model (it receives the exchanges); anything else keeps the local queue, key file or not |
 | `IRIS_MEMORY_ANTHROPIC_KEY_FILE` | `~/.config/iris/anthropic.key` | the key file, used only with `IRIS_MEMORY_REMOTE_MODEL=1` |
 | `IRIS_MEMORY_ANTHROPIC_MODEL` | `claude-haiku-5-5` | the Anthropic model |

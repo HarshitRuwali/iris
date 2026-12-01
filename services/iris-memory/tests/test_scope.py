@@ -563,7 +563,7 @@ class MigrationTest(unittest.TestCase):
 class McpScopeTest(MemoryCase):
     def setUp(self):
         super().setUp()
-        self.server = McpServer(self.memory)
+        self.server = McpServer(self.memory, env={"IRIS_MEMORY_MCP_WRITE": "1"})
         self.save("lamp-look", "warm lamp")
         self.memory.remember(
             "project", "lamp-rollout", "lamp rollout", "lamp stock", "t", scope="work"
@@ -580,8 +580,6 @@ class McpScopeTest(MemoryCase):
         from iris_memory.mcp import TOOLS
 
         for entry in TOOLS:
-            if entry["name"] == "memory_forget":
-                continue
             scope = entry["inputSchema"]["properties"]["scope"]
             self.assertEqual(scope["enum"], ["personal", "work"], entry["name"])
             self.assertEqual(scope["default"], "personal", entry["name"])

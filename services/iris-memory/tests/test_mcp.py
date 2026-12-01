@@ -2,6 +2,7 @@
 
 import io
 import json
+import os
 import subprocess
 import sys
 import unittest
@@ -13,6 +14,9 @@ sys.path[:0] = [
 ]
 from iris_memory.mcp import TOOLS, McpServer
 from support import ROOT, MemoryCase
+
+WRITE_ON = {"IRIS_MEMORY_MCP_WRITE": "1"}
+READ_TOOLS = ["memory_profile", "memory_recall", "memory_episodes"]
 
 
 def call(server, method, params=None, ident=1):
@@ -28,10 +32,18 @@ def tool(server, tool_name, /, **arguments):
     ]
 
 
+def listed(server):
+    return [t["name"] for t in call(server, "tools/list")["result"]["tools"]]
+
+
+LAMP = {"type": "device", "name": "lamp", "description": "the lamp", "body": "warm"}
+
+
 class ProtocolTest(MemoryCase):
     def setUp(self):
         super().setUp()
-        self.server = McpServer(self.memory)
+        self.server = McpServer(self.memory, env={})
+        self.writer = McpServer(self.memory, env=WRITE_ON)
 
     def test_initialize_negotiates_the_version(self):
         reply = call(
@@ -56,41 +68,53 @@ class ProtocolTest(MemoryCase):
             )
         )
 
-    def test_tools_list_names(self):
-        names = [t["name"] for t in call(self.server, "tools/list")["result"]["tools"]]
+    def test_tools_list_is_read_only_unless_writes_are_enabled(self):
+        self.assertEqual(listed(self.server), READ_TOOLS)
         self.assertEqual(
-            names,
-            [
-                "memory_profile",
-                "memory_recall",
-                "memory_remember",
-                "memory_forget",
-                "memory_episodes",
-            ],
+            listed(self.writer),
+            ["memory_profile", "memory_recall", "memory_remember", "memory_episodes"],
         )
         for entry in TOOLS:
             self.assertEqual(entry["inputSchema"]["type"], "object")
 
-    def test_remember_recall_profile_forget_episodes(self):
-        saved = tool(
-            self.server,
-            "memory_remember",
-            type="device",
-            name="lamp",
-            description="the lamp",
-            body="warm",
-        )
+    def test_only_the_exact_value_one_enables_writes(self):
+        for value in ("", "0", "true", "yes", "2", " 1"):
+            server = McpServer(self.memory, env={"IRIS_MEMORY_MCP_WRITE": value})
+            self.assertNotIn("memory_remember", listed(server), value)
+
+    def test_forget_is_never_exposed_over_mcp(self):
+        fact = self.save("lamp")
+        for server in (self.server, self.writer):
+            self.assertNotIn("memory_forget", listed(server))
+            reply = call(
+                server,
+                "tools/call",
+                {"name": "memory_forget", "arguments": {"id": fact.id}},
+            )
+            self.assertEqual(reply["error"]["code"], -32602)
+        self.assertTrue(self.store.get_fact(fact.id).active)
+        self.assertNotIn("memory_forget", [t["name"] for t in TOOLS])
+
+    def test_remember_is_refused_with_the_way_to_enable_it(self):
+        saved = tool(self.server, "memory_remember", **LAMP)
+        self.assertTrue(saved["isError"])
+        self.assertIn("IRIS_MEMORY_MCP_WRITE=1", saved["content"][0]["text"])
+        self.assertEqual(self.store.list_facts(), [])
+
+    def test_remember_recall_profile_episodes(self):
+        saved = tool(self.writer, "memory_remember", **LAMP)
         self.assertFalse(saved["isError"])
         fact = self.store.active_by_name("lamp")
         self.assertEqual(fact.source, "mcp")
         self.assertIn(f"[{fact.id}]", saved["content"][0]["text"])
-        self.assertIn(
-            "warm",
-            tool(self.server, "memory_recall", query="lamp")["content"][0]["text"],
-        )
-        self.assertIn(
-            "lamp: the lamp", tool(self.server, "memory_profile")["content"][0]["text"]
-        )
+        for server in (self.server, self.writer):
+            self.assertIn(
+                "warm",
+                tool(server, "memory_recall", query="lamp")["content"][0]["text"],
+            )
+            self.assertIn(
+                "lamp: the lamp", tool(server, "memory_profile")["content"][0]["text"]
+            )
         self.memory.log_episode("voice", "lamp on", "done")
         self.assertIn(
             "lamp on", tool(self.server, "memory_episodes", n=3)["content"][0]["text"]
@@ -99,17 +123,10 @@ class ProtocolTest(MemoryCase):
             "lamp on",
             tool(self.server, "memory_episodes", query="lamp")["content"][0]["text"],
         )
-        gone = tool(self.server, "memory_forget", id=fact.id)
-        self.assertFalse(gone["isError"])
-        self.assertIsNone(self.store.get_fact(fact.id))
-        self.assertIn(
-            "nothing remembered",
-            tool(self.server, "memory_recall", query="lamp")["content"][0]["text"],
-        )
 
     def test_tool_failures_are_results_not_protocol_errors(self):
         secret = tool(
-            self.server,
+            self.writer,
             "memory_remember",
             type="user",
             name="x",
@@ -121,7 +138,7 @@ class ProtocolTest(MemoryCase):
         self.assertNotIn("hunter2", secret["content"][0]["text"])
         self.assertTrue(
             tool(
-                self.server,
+                self.writer,
                 "memory_remember",
                 type="nope",
                 name="x",
@@ -129,7 +146,6 @@ class ProtocolTest(MemoryCase):
                 body="b",
             )["isError"]
         )
-        self.assertTrue(tool(self.server, "memory_forget", id="abc")["isError"])
         self.assertEqual(self.store.list_facts(), [])
 
     def test_protocol_errors(self):
@@ -165,58 +181,86 @@ class ProtocolTest(MemoryCase):
 
 
 class StdioTest(unittest.TestCase):
-    def test_real_process_round_trip(self):
+    def run_server(self, tmp, write):
+        messages = [
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {"protocolVersion": "2025-06-18"},
+            },
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            {"jsonrpc": "2.0", "id": 4, "method": "tools/list"},
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "memory_remember",
+                    "arguments": {
+                        "type": "user",
+                        "name": "pet",
+                        "description": "has a cat",
+                        "body": "a cat named Mo",
+                    },
+                },
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {"name": "memory_recall", "arguments": {"query": "cat"}},
+            },
+        ]
+        env = {k: v for k, v in os.environ.items() if k != "IRIS_MEMORY_MCP_WRITE"}
+        if write:
+            env["IRIS_MEMORY_MCP_WRITE"] = "1"
+        done = subprocess.run(
+            [
+                sys.executable,
+                str(ROOT / "iris_memory_cli.py"),
+                "--db",
+                f"{tmp}/m/m.db",
+                "--no-semantic",
+                "mcp",
+            ],
+            input="".join(json.dumps(m) + "\n" for m in messages),
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+            env=env,
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        replies = [json.loads(line) for line in done.stdout.splitlines()]
+        self.assertEqual([r["id"] for r in replies], [1, 4, 2, 3])
+        return {r["id"]: r for r in replies}
+
+    def test_real_process_round_trip_with_writes_enabled(self):
         import tempfile
 
         with tempfile.TemporaryDirectory() as tmp:
-            messages = [
-                {
-                    "jsonrpc": "2.0",
-                    "id": 1,
-                    "method": "initialize",
-                    "params": {"protocolVersion": "2025-06-18"},
-                },
-                {"jsonrpc": "2.0", "method": "notifications/initialized"},
-                {
-                    "jsonrpc": "2.0",
-                    "id": 2,
-                    "method": "tools/call",
-                    "params": {
-                        "name": "memory_remember",
-                        "arguments": {
-                            "type": "user",
-                            "name": "pet",
-                            "description": "has a cat",
-                            "body": "a cat named Mo",
-                        },
-                    },
-                },
-                {
-                    "jsonrpc": "2.0",
-                    "id": 3,
-                    "method": "tools/call",
-                    "params": {"name": "memory_recall", "arguments": {"query": "cat"}},
-                },
-            ]
-            done = subprocess.run(
-                [
-                    sys.executable,
-                    str(ROOT / "iris_memory_cli.py"),
-                    "--db",
-                    f"{tmp}/m/m.db",
-                    "--no-semantic",
-                    "mcp",
-                ],
-                input="".join(json.dumps(m) + "\n" for m in messages),
-                capture_output=True,
-                text=True,
-                timeout=30,
-                check=False,
+            replies = self.run_server(tmp, write=True)
+            names = [t["name"] for t in replies[4]["result"]["tools"]]
+            self.assertIn("memory_remember", names)
+            self.assertNotIn("memory_forget", names)
+            self.assertFalse(replies[2]["result"]["isError"])
+            self.assertIn("a cat named Mo", replies[3]["result"]["content"][0]["text"])
+
+    def test_real_process_is_read_only_by_default(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            replies = self.run_server(tmp, write=False)
+            names = [t["name"] for t in replies[4]["result"]["tools"]]
+            self.assertEqual(names, READ_TOOLS)
+            self.assertTrue(replies[2]["result"]["isError"])
+            self.assertIn(
+                "IRIS_MEMORY_MCP_WRITE=1", replies[2]["result"]["content"][0]["text"]
             )
-            self.assertEqual(done.returncode, 0, done.stderr)
-            replies = [json.loads(line) for line in done.stdout.splitlines()]
-            self.assertEqual([r["id"] for r in replies], [1, 2, 3])
-            self.assertIn("a cat named Mo", replies[2]["result"]["content"][0]["text"])
+            self.assertIn(
+                "nothing remembered", replies[3]["result"]["content"][0]["text"]
+            )
 
 
 if __name__ == "__main__":
