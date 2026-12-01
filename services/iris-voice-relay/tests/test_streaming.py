@@ -1799,6 +1799,10 @@ def test_a_follow_up_reaches_hermes_with_the_follow_note():
     check(repaired.count(m.FOLLOW_HERMES_NOTE) == 1, f"repair: {repaired!r}")
     check(m.Relay.asked_of(wake, None, False, None) == "and the other one", "wake")
     check("[IGNORE]" in m.FOLLOW_HERMES_NOTE, "the note does not name [IGNORE]")
+    for word in ("correction", "complaint", "challenge", "check again"):
+        check(
+            word in m.FOLLOW_HERMES_NOTE, f"the note does not answer pushback: {word}"
+        )
 
 
 def vp_scorer(scores, asked):
@@ -1812,10 +1816,12 @@ def vp_scorer(scores, asked):
     return score
 
 
-def vp_req(origin, busy=0):
+def vp_req(origin, busy=0, weak=False):
     """A session of `origin` with a real recording, for the voiceprint gate."""
     wav, note = files()
-    return m.Utterance("play the song", origin, wav, note, time.time(), busy=busy)
+    return m.Utterance(
+        "play the song", origin, wav, note, time.time(), busy=busy, weak=weak
+    )
 
 
 def test_the_voiceprint_gate_drops_other_voices_only_in_a_busy_room():
@@ -1863,6 +1869,21 @@ def test_a_busy_room_stays_busy_for_the_hold():
     now[0] += 601
     check(not gate.rejects(vp_req("wake")), "a wake after the hold was judged")
     check(len(asked) == 3, f"scored {len(asked)} (none after the hold)")
+
+
+def test_a_sound_alike_wake_is_judged_in_any_room():
+    """A weak wake (a sound-alike) is judged in a quiet room too, and dropping one makes the
+    room busy, so its follow-ups are judged; a name wake in a quiet room is not."""
+    now, asked = [5000.0], []
+    gate = m.VoiceprintGate(vp_scorer([-0.03, -0.1, 0.3], asked), clock=lambda: now[0])
+    check(
+        gate.rejects(vp_req("wake", busy=1, weak=True)), "a weak TV wake went through"
+    )
+    check(gate.rejects(vp_req("follow")), "its follow-up was not judged")
+    check(not gate.rejects(vp_req("wake", weak=True)), "his own weak wake was dropped")
+    now[0] += 700
+    check(not gate.rejects(vp_req("wake")), "a name wake in a quiet room was judged")
+    check(len(asked) == 3, f"scored {len(asked)}")
 
 
 def test_a_dropped_request_runs_nothing_and_says_nothing():
@@ -1965,6 +1986,7 @@ test_follow_ups_in_a_row_stop_reopening_the_window()
 test_a_follow_up_reaches_hermes_with_the_follow_note()
 test_the_voiceprint_gate_drops_other_voices_only_in_a_busy_room()
 test_a_busy_room_stays_busy_for_the_hold()
+test_a_sound_alike_wake_is_judged_in_any_room()
 test_a_dropped_request_runs_nothing_and_says_nothing()
 test_the_voiceprint_scorer_answers_over_its_socket()
 test_latency_lines()

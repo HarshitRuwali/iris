@@ -232,7 +232,8 @@ May." to Hermes (repaired), and she answered a stranger. For such a session:
   the model routed to Hermes goes without the note.
 
 A weak wake with fewer than `IRIS_BUSY_WAKE_MIN` utterances before it, and a name wake in
-a busy room, are handled as before.
+a busy room, are handled as before. Ahead of all of this, [the voiceprint
+gate](voiceprint-gate.md) judges every weak wake by its voice and drops one that is not his.
 
 ## The warm desk session
 

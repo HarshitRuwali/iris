@@ -15,7 +15,11 @@ Hermes or the call-mode checks see it.
   talking, and the speech a dropped wake took up no longer counts toward the next wake's
   `busy` (seen 2026-11-27: the second TV wake 30 s after a dropped one had `busy` 1). Wakes
   and follow-ups in that time are judged.
-- In a quiet room nothing is scored and nothing changes.
+- A weak wake (a sound-alike of her name, the spool json's `"wake": "weak"`) is judged in any
+  room, busy or not, and dropping one makes the room busy too: a TV woke her with "Brown"
+  with only one utterance before it, so the busy count never reached the threshold. His own
+  weak wakes that week scored 0.13 to 0.33.
+- In a quiet room a name wake is not scored and nothing changes.
 
 ## How a request is judged
 

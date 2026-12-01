@@ -141,9 +141,10 @@ EMEET mic -> pw-record -> iris-listen -> voice-spool/<ms>.wav + <ms>.json
    longer reopens the window (the log says `follow window not reopened`). A wake session
    or a follow-up that ran a local command starts the count again, and a local reply always
    reopens it. A follow-up on its way to Hermes carries a bracketed note before his words
-   (`FOLLOW_HERMES_NOTE`): it came without her name, so unless it is clearly a request to
-   Iris or an answer to her, the reply is `[IGNORE]`, never a question asking him to repeat
-   garbled words. The relay arms the mic only when it has put a yes/no question to him: it touches
+   (`FOLLOW_HERMES_NOTE`): it came without her name, so unless it is a request to Iris or
+   responds to her last reply (an answer, a correction, a complaint or a challenge, after
+   which she checks again with her tools), the reply is `[IGNORE]`, never a question asking
+   him to repeat garbled words. The relay arms the mic only when it has put a yes/no question to him: it touches
    `.arm` once the question has been spoken (a reply ending "Yes or no?", a Hermes
    approval request, the next queued question) and again when the "was that a yes or a
    no" reminder is spoken, so he can answer without the wake word for `ARM_S` (an approval
