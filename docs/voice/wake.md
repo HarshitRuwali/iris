@@ -184,6 +184,9 @@ The spool json of a wake by name carries `"name_at"` (`alone`, `first` or `last`
 `WAKE` line and the lines with `rule=` end with ` name_at=<pos>`; a session that begins with a
 bare name and gets its command as a follow-up keeps `alone`. Neither is written for a
 sound-alike or for "Friday". The relay reads the key; see [Data flow](data-flow.md#the-spool-directory).
+It uses the key for [the voiceprint gate](voiceprint-gate.md#when-a-session-is-judged), which judges a
+name that stands first or last against his voice in any room and leaves a name that stands alone
+unjudged for its position.
 
 Partial transcripts follow the same rule. The early close treats a partial with her name in the
 middle as no wake. A partial whose name stands `first` or `alone` stays so as words arrive

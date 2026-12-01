@@ -2,8 +2,13 @@
 //! commands whose first sound it lost. The crate embeds the file; the relay's Python reads the
 //! same file, so there is one table.
 //!
-//! - `replace`: a word or phrase the recogniser writes for another ("lamb" for "lamp"),
-//!   replaced wherever it stands as a whole word in the normalised text ([`Aliases::apply`]).
+//! - `replace`: a word or phrase the recogniser writes for another ("lamb" for "lamp", "chilly"
+//!   for "chill", "party more" for "party mode"), replaced wherever it stands as a whole word in
+//!   the normalised text ([`Aliases::apply`]). It is the one table of such words: nothing else
+//!   in the crate rewrites a transcript for matching, apart from the one-edit repair of a look
+//!   name (`lamp.rs`), which is a rule and not a list. The table is applied twice, so a
+//!   replacement that holds another aliased phrase is repaired too ("chilly more", "chill
+//!   more", "chill mode").
 //! - `bent`: whole utterances that are one command with its first sound lost ("or the songs"
 //!   for "pause the songs"): a lead of up to three filler words, one of the sounds heard, then
 //!   an object with an optional determiner and tail, or one of the bare endings
@@ -20,6 +25,10 @@ use crate::text::normalize;
 /// The table the crate embeds: the one file `aliases.json` of this crate, which the relay's
 /// Python module reads through a link beside it.
 const BUILTIN: &str = include_str!("../data/aliases.json");
+
+/// How many times [`Aliases::apply`] applies the table to a text (the relay's `ALIAS_PASSES`):
+/// a replacement may itself hold an aliased phrase, and a third pass is never made.
+const ALIAS_PASSES: usize = 2;
 
 /// Why an alias table could not be read.
 #[derive(Debug, PartialEq, Eq)]
@@ -182,10 +191,13 @@ impl Aliases {
 
     /// The table embedded in the crate: `aliases.json`.
     pub fn builtin() -> Aliases {
+        Aliases::embedded().clone()
+    }
+
+    /// The embedded table, parsed once and borrowed.
+    pub(crate) fn embedded() -> &'static Aliases {
         static TABLE: OnceLock<Aliases> = OnceLock::new();
-        TABLE
-            .get_or_init(|| Aliases::from_json(BUILTIN).unwrap_or_default())
-            .clone()
+        TABLE.get_or_init(|| Aliases::from_json(BUILTIN).unwrap_or_default())
     }
 
     /// The table in the JSON text `text`.
@@ -235,8 +247,24 @@ impl Aliases {
     }
 
     /// `core` (a normalised utterance) with every aliased word or phrase replaced, whole
-    /// words only: the relay's `alias`. The same text when none is in it.
+    /// words only: the relay's `alias`. The same text when none is in it. The table is applied
+    /// twice (the relay's `ALIAS_PASSES`), or once when the first pass changes nothing, so two
+    /// mishearings in one phrase ("chilly more") are both repaired.
     pub fn apply(&self, core: &str) -> String {
+        let mut text = core.to_string();
+        for _ in 0..ALIAS_PASSES {
+            let fixed = self.apply_once(&text);
+            if fixed == text {
+                break;
+            }
+            text = fixed;
+        }
+        text
+    }
+
+    /// One pass of the table over `core`: each key that stands as a whole word is replaced by
+    /// its value, and the values are not read again within the pass.
+    fn apply_once(&self, core: &str) -> String {
         let mut out = String::with_capacity(core.len());
         let mut rest = core;
         let mut word_before = false;
@@ -293,6 +321,45 @@ mod tests {
             Aliases::none().apply("turn on the lamb"),
             "turn on the lamb"
         );
+    }
+
+    #[test]
+    fn the_lamp_and_party_mishearings_are_rows_of_the_table() {
+        let table = Aliases::builtin();
+        for (said, meant) in [
+            ("make the lamp chilly", "make the lamp chill"),
+            ("chilled", "chill"),
+            ("a shill", "a chill"),
+            ("disco more", "disco mode"),
+            ("rainbow more", "rainbow mode"),
+            ("breathe more", "breathe mode"),
+            ("chill more", "chill mode"),
+        ] {
+            assert_eq!(table.apply(said), meant, "{said}");
+        }
+    }
+
+    #[test]
+    fn the_table_is_applied_twice_so_two_mishearings_in_one_phrase_are_repaired() {
+        let table = Aliases::builtin();
+        for said in ["chilly more", "shill more", "chilled more"] {
+            assert_eq!(table.apply(said), "chill mode", "{said}");
+        }
+        assert_eq!(Aliases::none().apply("chilly more"), "chilly more");
+    }
+
+    #[test]
+    fn a_third_pass_is_never_made_and_a_pass_that_changes_nothing_ends_the_run() {
+        let table = Aliases::from_json(
+            r#"{"replace": {"zig": "zag", "zag": "zog", "zog": "pause the music"}}"#,
+        )
+        .unwrap();
+        assert_eq!(table.apply("zog"), "pause the music");
+        assert_eq!(table.apply("zag"), "pause the music", "two passes");
+        assert_eq!(table.apply("zig"), "zog", "the third pass is not made");
+        assert_eq!(table.apply("zig zag"), "zog pause the music");
+        let grows = Aliases::from_json(r#"{"replace": {"a": "a a"}}"#).unwrap();
+        assert_eq!(grows.apply("a"), "a a a a", "two passes, however it grows");
     }
 
     #[test]

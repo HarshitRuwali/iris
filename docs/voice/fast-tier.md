@@ -204,6 +204,10 @@ while it is held queues if the others are busy, and starts when the held run is 
 A held run whose start fails is logged as `held run not started: <exception name>`, and
 the request goes the normal way.
 
+The held body carries the [background-job note](background-jobs.md) like any other, but the
+ended jobs it names are marked `mentioned` only when the run is adopted. A stopped held run
+never told Hermes, so those jobs are still there for the next run's note.
+
 Known risk: Hermes may start a tool (a command, a message, a change) in the time between
 the held run's start and its being stopped. That is why only an explicit wake phrase gets
 one, never a follow-up window or background audio, and the cost of a held run that is

@@ -14,8 +14,12 @@ pattern is covered the day it is written); every alias and bent phrase crossed w
 trail words; near misses (a word dropped, two swapped, a letter off by one edit); all four
 origins and playing or not; random recombinations of the grammar's words; case, punctuation,
 spacing, apostrophes and unicode; lamp mishearings and the follow-ups in each focus; the
-listener's intents with valid and invalid arguments; a learned-aliases file; an alias table of
-its own; and `normalize` on a text built around every assigned code point, which pins down the
+bent phrases as a session without a wake phrase hears them (the media word must be in what was
+said, not in the command it stands for); every alias key written where its replacement belongs,
+alone and in pairs (the table is applied twice); reminders whose text holds alias words; the
+plural lamp word; the listener's intents with valid and invalid arguments; a learned-aliases
+file; an alias table of its own (with a chain of three, so a third pass would show) and one with
+no rows; and `normalize` on a text built around every assigned code point, which pins down the
 Python `\\w` the "what's" rule depends on.
 
 The Rust command is found through $IRIS_INTENTS_MATCH, else the newest `iris-intents-match` in
@@ -338,6 +342,16 @@ def fixture_cases(corpus):
     for row in data["heard"]:
         for playing in (False, True):
             corpus.add("fixture", op="heard", text=row["text"], playing=playing)
+    for row in data["context"]:
+        corpus.add(
+            "fixture",
+            op="context",
+            text=row["text"],
+            origin=row.get("origin", "wake"),
+            subject=row["subject"],
+            lamp_party=row.get("lamp_party", False),
+            last_step=row.get("last_step"),
+        )
     return [r["text"] for r in data["cases"]]
 
 
@@ -476,6 +490,130 @@ def heard_cases(corpus, base):
     for text in rng.sample(base, min(len(base), 2500)):
         corpus.add("heard", op="heard", text=text, playing=rng.random() < 0.5)
         corpus.add("heard", op="heard", text=decorate(text), playing=rng.random() < 0.5)
+
+
+def bent_said(entry):
+    """What the recogniser may write for one `bent` entry of the alias file: each sound it
+    heard with each bare ending, and with every object, with and without a determiner, "all"
+    and a tail."""
+    out = []
+    for heard in entry["heard"]:
+        out += [f"{heard} {bare}" for bare in entry["bare"]]
+        shapes = itertools.product(
+            ("", "all "),
+            ("", *(f"{d} " for d in entry["determiners"])),
+            entry["objects"],
+            ("", *(f" {t}" for t in entry["tails"])),
+        )
+        out += [f"{heard} {a}{d}{o}{t}" for a, d, o, t in shapes]
+    return out
+
+
+def bent_heard_cases(corpus, texts):
+    """The bent phrases as a session without a wake phrase hears them: `match` and
+    `heard_command`, with the music playing or not. "or all" is the command "pause the music"
+    and is dropped (the media word is not in what was said); "or the songs" has its own."""
+    entries = json.loads((RELAY / "aliases.json").read_text(encoding="utf-8"))["bent"]
+    phrases = dedupe(texts["bent"] + [s for e in entries for s in bent_said(e)])
+    leads = ("", "yeah ", "it is ", "okay iris, ")
+    for text in phrases:
+        said = rng.choice(leads) + text
+        for variant, origin, playing in itertools.product(
+            (text, said), ("heard", "armed"), (False, True)
+        ):
+            corpus.match("bent-heard", variant, origin, playing)
+        for playing in (False, True):
+            corpus.add("bent-heard", op="heard", text=text, playing=playing)
+            corpus.add("bent-heard", op="heard", text=said, playing=playing)
+    for text in rng.sample(phrases, min(len(phrases), 1500)):
+        for playing in (False, True):
+            corpus.add("bent-heard", op="heard", text=decorate(text), playing=playing)
+
+
+def reverse_alias_cases(corpus, intents, base):
+    """Every phrase of the grammar with a replacement of the table written the way the
+    recogniser writes it (the key where the value was), for every origin and as a heard
+    command: "pause sponifier" is "pause spotify" and its media word is not one that was said."""
+    for key, value in intents.ALIASES.table.items():
+        word = re.compile(rf"\b{re.escape(value)}\b")
+        templates = [t for t in base if word.search(t)]
+        for template in rng.sample(templates, min(len(templates), 150)):
+            text = word.sub(key, template, count=1)
+            everywhere(corpus, "alias-reverse", text)
+            for playing in (False, True):
+                corpus.add("alias-reverse", op="heard", text=text, playing=playing)
+
+
+def alias_chain_cases(corpus, intents):
+    """The keys of the table in pairs and in random runs, so the second pass of `alias` has
+    text the first made to work on ("chilly more" is "chill more", then "chill mode"), and a
+    third pass, which is never made, would show."""
+    keys = list(intents.ALIASES.table)
+    for pair in itertools.product(keys, repeat=2):
+        text = " ".join(pair)
+        corpus.add("alias-chain", op="alias", text=text)
+        corpus.match("alias-chain", f"change the lamp to {text}", "wake")
+        corpus.match("alias-chain", text, rng.choice(ORIGINS), rng.random() < 0.5)
+    for _ in range(3000):
+        words = rng.choices(
+            [*keys, "more", "mode", "the", "lamp", "chill"], k=rng.randint(2, 5)
+        )
+        text = " ".join(words)
+        corpus.add("alias-chain", op="alias", text=text)
+        corpus.match("alias-chain", text, rng.choice(ORIGINS), rng.random() < 0.5)
+        corpus.add("alias-chain", op="heard", text=text, playing=rng.random() < 0.5)
+
+
+# what a reminder may be about: words the table would rewrite in a command, and plain ones
+REMINDER_WHAT = (
+    "feed the lamb",
+    "call lump",
+    "book party more",
+    "turn on the lamb",
+    "chilly",
+    "chilled more",
+    "play lamb of god",
+    "water the h r c plants",
+    "ask our dia",
+    "open the laps",
+    "swapy five",
+    "pause the music",
+    "x",
+)
+REMINDER_WHEN = ("5 minutes", "an hour", "half an hour", "twenty seconds", "1 minute")
+REMINDER_FRAMES = (
+    "remind me in {when} to {what}",
+    "remind me to {what} in {when}",
+    "in {when} remind me to {what}",
+    "set a timer for {when}",
+)
+
+
+def reminder_cases(corpus):
+    """Reminders whose text holds alias words: what a reminder is about is free text, taken
+    from the words as heard, like a song name."""
+    for frame, when, what in itertools.product(
+        REMINDER_FRAMES, REMINDER_WHEN, REMINDER_WHAT
+    ):
+        text = frame.format(when=when, what=what)
+        everywhere(corpus, "reminder", text)
+        corpus.match("reminder", decorate(text), "wake", False)
+
+
+def plural_lamp_cases(corpus, base):
+    """The lamp word in the plural, in every phrase of the grammar that has one, with a look
+    or party mode name that slipped by one edit and with "more" for "mode": the plural is a
+    lamp word like the singular."""
+    lamp = [t for t in base if re.search(r"\b(?:lamp|lights?)\b", t)]
+    for text in rng.sample(lamp, min(len(lamp), 3000)):
+        plural = re.sub(r"\blights?\b", "lights", re.sub(r"\blamp\b", "lamps", text))
+        words = plural.split()
+        i = rng.randrange(len(words))
+        slipped = " ".join(words[:i] + [one_edit(words[i])] + words[i + 1 :])
+        for variant in (plural, slipped, plural.replace(" mode", " more")):
+            corpus.match(
+                "lamp-plural", variant, rng.choice(ORIGINS), rng.random() < 0.5
+            )
 
 
 def context_cases(corpus, texts):
@@ -659,11 +797,16 @@ def default_corpus(intents):
     odd_text_cases(corpus, base)
     alias_cases(corpus, intents, base)
     heard_cases(corpus, base)
+    bent_heard_cases(corpus, texts)
+    reverse_alias_cases(corpus, intents, base)
+    alias_chain_cases(corpus, intents)
+    reminder_cases(corpus)
+    plural_lamp_cases(corpus, base)
     context_cases(corpus, texts)
     listener_cases(corpus, intents, base)
     vocabulary_cases(corpus, intents)
     code_point_sweep(corpus)
-    return corpus, base
+    return corpus, base, texts
 
 
 LEARNED = [
@@ -716,6 +859,11 @@ CUSTOM_ALIASES = {
         "Mixed CASE": "next song",
         "a b": "lamp",
         "lamb": "lamp",
+        # a chain: two passes reach "pause the music" from "zag", a third would from "zig"
+        "zig": "zag",
+        "zag": "zog",
+        "zog": "pause the music",
+        "wam": "warm",
     },
     "bent": [
         {
@@ -768,6 +916,10 @@ def custom_corpus(base):
         "please",
         "all",
         "for me",
+        "zig",
+        "zag",
+        "zog",
+        "wam",
     ]
     for _ in range(4000):
         text = " ".join(
@@ -785,11 +937,69 @@ def custom_corpus(base):
         "well resin the tune now",
         "moot it now",
         "moot all",
+        "zig",
+        "zag",
+        "zog",
+        "zig zag",
+        "zog zig zag",
+        "turn on the wam",
     ):
         everywhere(corpus, "custom", text)
         corpus.add("custom", op="alias", text=text)
+        corpus.add("custom", op="heard", text=text, playing=True)
     for text in rng.sample(base, min(len(base), 1500)):
         corpus.match("custom", text, rng.choice(ORIGINS), rng.random() < 0.5)
+    # the follow-ups read the table of the matcher, not the one built in
+    for text, subject in itertools.product(
+        ("wam", "make it wam", "wam wam", "zig", "zag", "chilly", "lamb", "foo"),
+        SUBJECTS,
+    ):
+        corpus.add(
+            "custom",
+            op="context",
+            text=text,
+            origin=rng.choice(ORIGINS[:2]),
+            subject=subject,
+            lamp_party=rng.random() < 0.5,
+            last_step=rng.choice(STEPS),
+        )
+    return corpus
+
+
+NO_ALIASES_FILE = {"replace": {}, "bent": []}
+
+
+def none_corpus(base, texts):
+    """An alias table with no rows: nothing is repaired but a look name one edit off."""
+    corpus = Corpus("an alias table with no rows")
+    for text in (
+        "turn on the lamb",
+        "turn on the lump",
+        "turn the laps off",
+        "change the lamp to party more",
+        "change the lamp to chilled",
+        "or the songs",
+        "play some music from sponifier",
+        "chilly more",
+    ):
+        everywhere(corpus, "none", text)
+        corpus.add("none", op="alias", text=text)
+    for text in rng.sample(base, min(len(base), 2000)):
+        corpus.match("none", with_lamp_slips(text), rng.choice(ORIGINS), True)
+        corpus.match("none", text, rng.choice(ORIGINS), rng.random() < 0.5)
+    for text, subject in itertools.product(
+        ("chilled", "lamb chilled", "chilly", "disco more", "chill more", "warm"),
+        SUBJECTS,
+    ):
+        corpus.add("none", op="context", text=text, origin="wake", subject=subject)
+    for text in rng.sample(texts["context"], min(len(texts["context"]), 400)):
+        corpus.add(
+            "none",
+            op="context",
+            text=with_lamp_slips(text),
+            origin="follow",
+            subject="lamp",
+        )
     return corpus
 
 
@@ -929,23 +1139,21 @@ def main():
         )
         custom_path = pathlib.Path(tmp, "custom-aliases.json")
         custom_path.write_text(json.dumps(CUSTOM_ALIASES), encoding="utf-8")
-        default, base = default_corpus(intents)
+        empty_path = pathlib.Path(tmp, "empty-aliases.json")
+        empty_path.write_text(json.dumps(NO_ALIASES_FILE), encoding="utf-8")
+        default, base, texts = default_corpus(intents)
         learned = learned_corpus(intents, base)
         learned.cli = ["--learned", str(learned_path)]
         custom = custom_corpus(base)
         custom.cli = ["--aliases", str(custom_path)]
+        empty = none_corpus(base, texts)
+        empty.cli = ["--aliases", str(empty_path)]
+        no_learned = intents.LearnedAliases(os.path.join(tmp, "none.json"))
         tables = (
-            (
-                default,
-                intents.ALIASES,
-                intents.LearnedAliases(os.path.join(tmp, "none.json")),
-            ),
+            (default, intents.ALIASES, no_learned),
             (learned, intents.ALIASES, intents.LearnedAliases(str(learned_path))),
-            (
-                custom,
-                intents.load_aliases(str(custom_path)),
-                intents.LearnedAliases(os.path.join(tmp, "none.json")),
-            ),
+            (custom, intents.load_aliases(str(custom_path)), no_learned),
+            (empty, intents.load_aliases(str(empty_path)), no_learned),
         )
         total, differences, groups = 0, [], {}
         for corpus, aliases, learned_aliases in tables:
@@ -962,6 +1170,11 @@ def main():
     for name, (count, answered) in groups.items():
         print(f"  {count:7} cases, {answered:7} with an answer: {name}")
     print(f"{total} cases, {len(differences)} differences, {seconds:.1f} s")
+    by_group = {}
+    for group, *_ in differences:
+        by_group[group] = by_group.get(group, 0) + 1
+    for group, count in sorted(by_group.items()):
+        print(f"  {count:7} differences in {group}")
     for group, req, want, got in differences[:20]:
         print(
             f"DIFF [{group}] {json.dumps(req, ensure_ascii=True)}\n  python: {want}\n  rust:   {got}"

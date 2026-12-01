@@ -154,6 +154,41 @@ fn learned_aliases_and_an_alias_table_come_from_the_files_named() {
 }
 
 #[test]
+fn the_context_request_reads_the_table_named_and_the_others_the_words_said() {
+    let dir = Scratch::new("intents-command-context").expect("a scratch directory");
+    let aliases = dir.join("aliases.json");
+    std::fs::write(&aliases, r#"{"replace": {"wam": "warm"}}"#).expect("an alias file");
+    let focus = r#"{"op": "context", "text": "wam", "subject": "lamp"}"#;
+    let (own, _) = run(&["--aliases", aliases.to_str().expect("a path")], focus);
+    assert!(own.contains(r#""name":"lamp_look""#), "{own}");
+    let (built_in, _) = run(&[], focus);
+    assert_eq!(built_in, "null\n", "the built-in table has no such row");
+    let input = concat!(
+        r#"{"op": "alias", "text": "chilly more"}"#,
+        "\n",
+        r#"{"op": "context", "text": "chilly more", "subject": "lamp"}"#,
+        "\n",
+        r#"{"op": "heard", "text": "or all", "playing": true}"#,
+        "\n",
+        r#"{"op": "heard", "text": "Or the songs.", "playing": true}"#,
+        "\n",
+        r#"{"text": "remind me in 5 minutes to feed the lamb"}"#,
+        "\n",
+    );
+    let (out, _) = run(&[], input);
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines[0], r#""chill mode""#, "the table is applied twice");
+    assert!(lines[1].contains(r#""mode":"chill""#), "{}", lines[1]);
+    assert_eq!(lines[2], "null", "no media word was said");
+    assert!(lines[3].contains(r#""name":"pause""#), "{}", lines[3]);
+    assert!(
+        lines[4].contains(r#""what":"feed the lamb""#),
+        "{}",
+        lines[4]
+    );
+}
+
+#[test]
 fn help_prints_the_usage_and_exits_zero() {
     for flag in ["--help", "-h"] {
         let (out, code) = run(&[flag], "");

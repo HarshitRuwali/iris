@@ -159,7 +159,7 @@ pub fn missing_arg(name: &str, args: &[(&str, &str)]) -> &'static str {
             unless((1..=Q_MAX).contains(&size), "bad q")
         }
         "set_volume" | "lamp_level" => unless(is_percent(get("n").unwrap_or("")), "bad n"),
-        "timer_set" | "timer_add" => bad_duration(args),
+        "timer_set" => bad_duration(args),
         "call_start" => get("n").map_or("", |n| unless(is_count(n), "bad n")),
         "lamp_look" => unless(get("look").is_some_and(|l| LOOKS.contains(&l)), "bad look"),
         "lamp_party" => unless(
@@ -276,6 +276,28 @@ mod tests {
             ""
         );
         assert_eq!(problem(json!({"name": "lamp_party", "args": {}})), "");
+    }
+
+    #[test]
+    fn a_context_row_is_no_intent_the_listener_can_send() {
+        // `timer_add` is only a follow-up: a name that is not a row of the grammar is refused
+        // before the arguments are looked at, so the duration check is for `timer_set` alone
+        let args = json!({"n": "5", "u": "minutes"});
+        assert_eq!(
+            problem(json!({"name": "timer_add", "args": args})),
+            "unknown name"
+        );
+        assert_eq!(problem(json!({"name": "timer_set", "args": args})), "");
+        assert_eq!(
+            problem(json!({"name": "timer_set", "args": {"n": "5"}})),
+            "missing duration"
+        );
+        assert_eq!(
+            missing_arg("timer_add", &[]),
+            "",
+            "no argument check of its own"
+        );
+        assert_eq!(missing_arg("timer_set", &[("n", "5")]), "missing duration");
     }
 
     #[test]

@@ -33,9 +33,9 @@ use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 
 use iris_intents::{
-    call_minutes, context_match, duration_seconds, listener_intent, normalize, short_unmatched,
-    Aliases, Intent, LearnedAliases, Matcher, Origin, Subject, HEARD_OK, LOOKS, MEDIA_WORDS,
-    NIGHT_LOOKS, NUMBER_WORDS, PARTY_MODES, UNITS,
+    call_minutes, duration_seconds, listener_intent, normalize, short_unmatched, Aliases, Intent,
+    LearnedAliases, Matcher, Origin, Subject, HEARD_OK, LOOKS, MEDIA_WORDS, NIGHT_LOOKS,
+    NUMBER_WORDS, PARTY_MODES, UNITS,
 };
 use serde_json::{json, Map, Value};
 
@@ -101,11 +101,12 @@ fn listener(req: &Value, text: &str) -> Answer {
     })
 }
 
-fn context(req: &Value, text: &str) -> Answer {
+fn context(req: &Value, text: &str, matcher: &Matcher) -> Answer {
     let origin = origin_of(req)?;
     let last = req.get("last_step").and_then(Value::as_str);
-    let found = subject_of(req)
-        .and_then(|subject| context_match(text, origin, subject, flag(req, "lamp_party"), last));
+    let found = subject_of(req).and_then(|subject| {
+        matcher.context_match(text, origin, subject, flag(req, "lamp_party"), last)
+    });
     Ok(intent_json(found))
 }
 
@@ -140,10 +141,10 @@ fn about_text(op: &str, req: &Value, matcher: &Matcher) -> Answer {
 }
 
 /// The requests that need the focus or the listener's intent.
-fn about_focus(op: &str, req: &Value) -> Answer {
+fn about_focus(op: &str, req: &Value, matcher: &Matcher) -> Answer {
     let text = text_of(req)?;
     match op {
-        "context" => context(req, text),
+        "context" => context(req, text, matcher),
         "short" => {
             let prompt = subject_of(req).and_then(|subject| short_unmatched(text, subject));
             Ok(prompt.map_or(Value::Null, |p| json!(p)))
@@ -171,7 +172,7 @@ fn answer(req: &Value, matcher: &Matcher) -> Answer {
     let op = req.get("op").and_then(Value::as_str).unwrap_or("match");
     match op {
         "match" | "heard" | "alias" | "normalize" => about_text(op, req, matcher),
-        "context" | "short" | "listener" => about_focus(op, req),
+        "context" | "short" | "listener" => about_focus(op, req, matcher),
         "vocabulary" | "duration" | "call_minutes" => about_lists(op, req),
         other => Err(format!("unknown op {other:?}")),
     }

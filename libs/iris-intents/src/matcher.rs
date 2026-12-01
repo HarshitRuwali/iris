@@ -4,18 +4,27 @@
 //! module adds is the relay's order of attempts:
 //!
 //! 1. the spoken-word aliases are applied and the result matched, but an intent that takes free
-//!    text (`play_named`, `play_artist`) is taken from the words as heard, so "play lamb of
-//!    god" is never a search for "lamp of god";
-//! 2. the words as heard are matched, then repaired as a lamp phrase (`lamp.rs`);
+//!    text (a song or artist name, what a reminder is about: [`FREE_TEXT`]) is taken from the
+//!    words as heard, so "play lamb of god" is never a search for "lamp of god" and "remind me
+//!    to feed the lamb" never stores "feed the lamp";
+//! 2. the words as heard are matched, then read as a lamp phrase with a look name one edit away
+//!    repaired (`lamp.rs`);
 //! 3. a "bent" command (a command with its first sound lost) counts only while music plays;
 //! 4. last, the learned aliases, which share that one `playing` answer.
 
 use crate::aliases::Aliases;
+use crate::context::{context_with, Subject};
 use crate::grammar::{exact_row, Args, HEARD_OK, WAKE_ONLY};
 use crate::lamp::match_repaired_lamp;
 use crate::learned::{LearnedAliases, LearnedEntry};
 use crate::text::normalize;
 use crate::{Origin, MEDIA_WORDS};
+
+/// The arguments that are free text (the relay's `FREE_TEXT`): a song or artist name (`q`), what
+/// a reminder is about (`what`). An intent with one is never matched on aliased words, so the
+/// words are the ones that were said. Every other argument is a fixed alternation (a number, a
+/// unit, a look, a party mode) that the aliases are meant to repair.
+pub const FREE_TEXT: &[&str] = &["q", "what"];
 
 /// A command the matcher recognised: the relay's `Intent`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,7 +34,8 @@ pub struct Intent {
     /// The named groups of the pattern that matched, as the relay's `groupdict()`: a group that
     /// took no part is present and `None`.
     pub args: Args,
-    /// The normalised utterance the pattern matched (aliased, or repaired for the lamp).
+    /// The normalised utterance the pattern matched (aliased, or with a look name repaired for
+    /// the lamp).
     pub text: String,
 }
 
@@ -66,7 +76,8 @@ impl Intent {
 
 /// The first row that covers all of `core`, as an intent (the relay's `first_intent`). A bare
 /// "play" needs a wake session and so does call mode ("room talk in a follow window must not
-/// start call mode"). When no row covers it the text is read as a repaired lamp phrase.
+/// start call mode"). When no row covers it the text is read as a lamp phrase whose look name
+/// may be one edit off.
 pub(crate) fn first_intent(core: &str, origin: Origin) -> Option<Intent> {
     if core.is_empty() || (WAKE_ONLY.contains(&core) && origin != Origin::Wake) {
         return None;
@@ -125,7 +136,7 @@ impl Matcher {
     pub fn matches(&self, text: &str, origin: Origin, playing: bool) -> Option<Intent> {
         let core = normalize(text);
         let aliased = first_intent(&self.aliases.apply(&core), origin);
-        if let Some(found) = aliased.filter(|i| !i.args.contains_key("q")) {
+        if let Some(found) = aliased.filter(|i| !FREE_TEXT.iter().any(|k| i.args.contains_key(k))) {
             return Some(found);
         }
         first_intent(&core, origin)
@@ -154,12 +165,26 @@ impl Matcher {
     }
 
     /// The intent a session without a wake phrase (`Heard`, `Armed`) may run, or `None` (drop
-    /// it): an intent of [`HEARD_OK`] whose text also holds a media word. The text is the
-    /// intent's own (aliased, or the command a bent or learned alias stands for), not the words
-    /// as heard.
+    /// it): an intent of [`HEARD_OK`] when the words that were said hold a media word. The test
+    /// is on what was said, not on the intent's text: an alias rewrites "or all" into "pause the
+    /// music", and that "music" is not something that was said.
     pub fn heard_command(&self, text: &str, playing: bool) -> Option<Intent> {
-        self.matches(text, Origin::Heard, playing)
-            .filter(|i| allowed(i, Origin::Heard) && has_media_word(&i.text))
+        let intent = self.matches(text, Origin::Heard, playing)?;
+        (allowed(&intent, Origin::Heard) && has_media_word(&normalize(text))).then_some(intent)
+    }
+
+    /// The relay's `context_match`: the follow-up a short utterance means after the last
+    /// action, or `None`. A lamp phrase is read through the alias table this matcher holds (the
+    /// free function [`context_match`](crate::context_match) reads the embedded one).
+    pub fn context_match(
+        &self,
+        text: &str,
+        origin: Origin,
+        subject: Subject,
+        lamp_party: bool,
+        last_step: Option<&str>,
+    ) -> Option<Intent> {
+        context_with(&self.aliases, text, origin, subject, lamp_party, last_step)
     }
 
     /// The text of the alias table as it applies to a normalised utterance (the relay's `alias`).
@@ -271,6 +296,106 @@ mod tests {
         ] {
             assert!(m.heard_command(said, false).is_none(), "{said}");
         }
+    }
+
+    #[test]
+    fn the_media_word_is_tested_on_the_words_that_were_said() {
+        let m = matcher();
+        for said in ["or all", "was all", "paws all", "pose all"] {
+            let found = m
+                .matches(said, Origin::Heard, true)
+                .expect("the alias is a pause");
+            assert_eq!(
+                (found.name, found.text.as_str()),
+                ("pause", "pause the music"),
+                "{said}"
+            );
+            assert!(
+                m.heard_command(said, true).is_none(),
+                "{said} said no media"
+            );
+        }
+        for (said, want) in [
+            ("Or the songs.", "pause"),
+            ("all this music", "pause"),
+            ("Pause the music", "pause"),
+            ("next song", "next"),
+            ("louder", "volume_up"),
+        ] {
+            let got = m.heard_command(said, true).map(|i| i.name);
+            assert_eq!(got, Some(want), "{said} said a media word");
+        }
+        // an alias can supply the media word as well: "pause sponifier" is "pause spotify"
+        assert!(m.matches("pause sponifier", Origin::Heard, false).is_some());
+        assert!(m.heard_command("pause sponifier", false).is_none());
+        assert!(m.heard_command("pause spotify", false).is_some());
+    }
+
+    #[test]
+    fn what_a_reminder_is_about_is_taken_from_the_words_as_heard() {
+        let m = matcher();
+        for (said, what) in [
+            ("remind me in 5 minutes to feed the lamb", "feed the lamb"),
+            ("Remind me to feed the lamb in 5 minutes.", "feed the lamb"),
+            ("in an hour remind me to call lump", "call lump"),
+            (
+                "remind me in 10 minutes to book party more",
+                "book party more",
+            ),
+            (
+                "remind me in 2 minutes to turn on the lamb",
+                "turn on the lamb",
+            ),
+        ] {
+            let found = m.matches(said, Origin::Wake, false).expect("a reminder");
+            assert_eq!(found.name, "timer_set", "{said}");
+            assert_eq!(found.arg("what"), Some(what), "{said}");
+        }
+        let none = Matcher::new(Aliases::none(), LearnedAliases::none());
+        let found = none.matches(
+            "remind me in 5 minutes to feed the lamb",
+            Origin::Wake,
+            false,
+        );
+        assert_eq!(
+            found
+                .and_then(|i| i.arg("what").map(str::to_string))
+                .as_deref(),
+            Some("feed the lamb")
+        );
+    }
+
+    #[test]
+    fn without_an_alias_table_nothing_is_repaired() {
+        let none = Matcher::new(Aliases::none(), LearnedAliases::none());
+        for said in [
+            "turn on the lamb",
+            "turn on the lump",
+            "turn the laps off",
+            "change the lamp to party more",
+            "change the lamp to chilled",
+        ] {
+            assert_eq!(none.matches(said, Origin::Wake, false), None, "{said}");
+        }
+        let lamps = none.matches("turn on the lamps", Origin::Wake, false);
+        assert_eq!(
+            lamps.map(|i| i.name),
+            Some("lamp_on"),
+            "a plural is a lamp name"
+        );
+    }
+
+    #[test]
+    fn the_matcher_reads_a_follow_up_through_its_own_table() {
+        let follow = |m: &Matcher, said| {
+            m.context_match(said, Origin::Wake, Subject::Lamp, false, None)
+                .map(|i| i.name)
+        };
+        let mine = Aliases::from_json(r#"{"replace": {"wam": "warm"}}"#).unwrap();
+        let mine = Matcher::new(mine, LearnedAliases::none());
+        assert_eq!(follow(&mine, "wam"), Some("lamp_look"));
+        assert_eq!(follow(&matcher(), "wam"), None);
+        assert_eq!(follow(&matcher(), "chilly more"), Some("lamp_party"));
     }
 
     #[test]

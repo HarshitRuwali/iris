@@ -3,13 +3,14 @@
 //! `context_match`. They are not in the grammar's table: they run only while the relay's focus
 //! (the subject of the last action: the lamp, the music or a timer) has not expired, and only
 //! in a wake or follow session, since one without a wake phrase may be the TV. While the lamp
-//! is the focus a lamp phrase is read with its mishearings repaired and its look names matched
-//! one edit away (`lamp.rs`).
+//! is the focus a lamp phrase is read with the aliases applied (`aliases.json`: "chilly",
+//! "disco more") and its look names matched one edit away (`lamp.rs`).
 
 use std::sync::OnceLock;
 
+use crate::aliases::Aliases;
 use crate::grammar::{first_pattern, parse, Args, Node};
-use crate::lamp::repair_lamp;
+use crate::lamp::fuzzy_lamp;
 use crate::matcher::Intent;
 use crate::text::normalize;
 use crate::Origin;
@@ -414,7 +415,29 @@ fn row_intent(core: &str, subject: Subject) -> Option<Intent> {
 /// `None`. `subject` is the relay's active focus, `lamp_party` whether the lamp is in a party
 /// or music mode, `last_step` the name of the relay's last directional intent ("again", "more"
 /// and "a bit more" repeat it when it is of the same subject). Only wake and follow sessions.
+/// While the lamp is the focus the aliases of the table embedded in the crate are applied to a
+/// lamp phrase ([`Matcher::context_match`](crate::Matcher::context_match) reads the table the
+/// matcher holds instead).
 pub fn context_match(
+    text: &str,
+    origin: Origin,
+    subject: Subject,
+    lamp_party: bool,
+    last_step: Option<&str>,
+) -> Option<Intent> {
+    context_with(
+        Aliases::embedded(),
+        text,
+        origin,
+        subject,
+        lamp_party,
+        last_step,
+    )
+}
+
+/// [`context_match`] with the alias table `aliases`, which a lamp phrase is read through.
+pub(crate) fn context_with(
+    aliases: &Aliases,
     text: &str,
     origin: Origin,
     subject: Subject,
@@ -426,7 +449,7 @@ pub fn context_match(
     }
     let mut core = normalize(text);
     if subject == Subject::Lamp {
-        core = repair_lamp(&core, true);
+        core = fuzzy_lamp(&aliases.apply(&core));
     }
     if core.is_empty() {
         return None;
@@ -519,6 +542,47 @@ mod tests {
         assert_eq!(
             follow("now and then brighter", Subject::Lamp).map(|f| f.0),
             Some("lamp_brighter")
+        );
+    }
+
+    #[test]
+    fn a_lamp_phrase_is_read_through_the_aliases_in_the_lamp_focus_only() {
+        let mode = |m: &str| Some(("lamp_party", vec![("mode".to_string(), m.to_string())]));
+        for said in [
+            "chilly",
+            "chilled",
+            "shill",
+            "chill more",
+            "chilly more",
+            "chilled more",
+        ] {
+            assert_eq!(follow(said, Subject::Lamp), mode("chill"), "{said}");
+        }
+        assert_eq!(follow("disco more", Subject::Lamp), mode("disco"));
+        assert_eq!(follow("chilly", Subject::Music), None);
+        assert_eq!(follow("chilly", Subject::Timer), None);
+    }
+
+    #[test]
+    fn the_table_the_caller_holds_decides_what_is_repaired() {
+        let ask = |aliases: &Aliases, said| {
+            context_with(aliases, said, Origin::Wake, Subject::Lamp, false, None).map(|i| i.name)
+        };
+        let none = Aliases::none();
+        for said in ["chilled", "lamb chilled", "disco more"] {
+            assert_eq!(ask(&none, said), None, "{said}: no table, no repair");
+        }
+        let mine = Aliases::from_json(r#"{"replace": {"wam": "warm"}}"#).unwrap();
+        assert_eq!(ask(&mine, "wam"), Some("lamp_look"));
+        assert_eq!(
+            ask(&mine, "chilled"),
+            None,
+            "the embedded rows are not mixed in"
+        );
+        assert_eq!(
+            context_match("wam", Origin::Wake, Subject::Lamp, false, None),
+            None,
+            "the free function reads the embedded table"
         );
     }
 

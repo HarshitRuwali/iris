@@ -6,10 +6,10 @@
 //!
 //! - exactly, as the relay's Python module `iris_intents.py` reads it: [`Matcher::matches`] is
 //!   its `match`, with the alias table ([`aliases`]), the learned aliases ([`learned`]), the
-//!   lamp repairs (`lamp.rs`), the follow-ups that depend on the last action ([`context`]) and
-//!   the origin rules and the check of the listener's intent ([`listener`]). A parity run
-//!   (`test_intents_parity.py` of the relay, against the `iris-intents-match` command) holds
-//!   every answer equal to the Python module's;
+//!   one-edit repair of a look name (`lamp.rs`), the follow-ups that depend on the last action
+//!   ([`context`]) and the origin rules and the check of the listener's intent ([`listener`]).
+//!   A parity run (`test_intents_parity.py` of the relay, against the `iris-intents-match`
+//!   command) holds every answer equal to the Python module's;
 //! - for a partial transcript, as the listener reads it to close a capture early
 //!   ([`match_intent`], [`relay_intent`], [`live_prefix`], [`closable_prefix`]), with a one-edit
 //!   slip allowed in a command word.

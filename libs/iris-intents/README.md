@@ -7,15 +7,19 @@ part today; the relay will use the rest when it moves to Rust.
 
 - `Matcher::matches(text, origin, playing)`: the relay's `match`. The text becomes an `Intent`
   (`name`, `args`, `text`; an argument that took no part in the match is `None`) or `None`, which
-  goes to Hermes. It applies the alias table, takes a free-text name from the words as heard,
-  repairs lamp mishearings, and reads "bent" commands and learned aliases, which need `playing`.
+  goes to Hermes. It applies the alias table (twice, so two mishearings in one phrase are both
+  repaired), takes free text (a song or artist name, what a reminder is about) from the words as
+  heard, repairs a look name one edit off in a lamp phrase, and reads "bent" commands and learned
+  aliases, which need `playing`.
 - `Matcher::heard_command(text, playing)`, `allowed`, `has_media_word`, `origin_refusal` and
   `listener_intent(raw, text, origin)`: the origin rules, and the check the relay makes of the
-  intent the listener sends. `duration_seconds` and `call_minutes` read a timer's or a call's
-  arguments.
-- `context_match(text, origin, subject, lamp_party, last_step)`, `short_unmatched`,
-  `subject_of` and `repeatable_subject`: the follow-ups that only mean something after the last
-  action ("chill", "add five minutes", "again").
+  intent the listener sends. A session without a wake phrase needs the media word in the words
+  that were said, not in the command an alias stands for. `duration_seconds` and `call_minutes`
+  read a timer's or a call's arguments.
+- `Matcher::context_match(text, origin, subject, lamp_party, last_step)` (and the free function
+  `context_match`, which reads the embedded alias table), `short_unmatched`, `subject_of` and
+  `repeatable_subject`: the follow-ups that only mean something after the last action ("chill",
+  "add five minutes", "again").
 - `Aliases` (`aliases.json`, embedded; `data/aliases.json` is the one file the relay's Python
   reads too) and `LearnedAliases` (`aliases.learned.json`, reloaded when it changes).
 - `normalize`: the text every matcher reads. `LOOKS`, `PARTY_MODES`, `HEARD_OK`, `MEDIA_WORDS`

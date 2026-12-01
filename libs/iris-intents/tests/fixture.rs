@@ -3,7 +3,7 @@
 
 use iris_intents::{
     intent_names, live_prefix, match_intent, normalize, EarlyIntent, Intent, LearnedAliases,
-    Matcher, Origin,
+    Matcher, Origin, Subject,
 };
 use serde_json::Value;
 
@@ -150,9 +150,39 @@ fn the_heard_rows_of_the_fixture_run_or_are_dropped() {
     let all = fixture();
     let rows = all["heard"].as_array().expect("a heard list");
     assert!(!rows.is_empty(), "the fixture was not read");
+    assert!(
+        rows.iter().any(|r| r["playing"] == true),
+        "the bent rows were not read"
+    );
     let m = matcher();
     for row in rows {
-        let runs = m.heard_command(text(row), false).is_some();
-        assert_eq!(runs, row["runs"].as_bool().expect("runs"), "{row}");
+        let playing = row["playing"].as_bool().unwrap_or(false);
+        let got = m.heard_command(text(row), playing);
+        assert_eq!(got.is_some(), row["runs"].as_bool().expect("runs"), "{row}");
+        if let (Some(got), Some(name)) = (&got, row["name"].as_str()) {
+            assert_eq!(got.name, name, "{row}");
+        }
+    }
+}
+
+#[test]
+fn the_context_rows_of_the_fixture_get_the_relays_follow_up() {
+    let all = fixture();
+    let rows = all["context"].as_array().expect("a context list");
+    assert!(rows.len() > 4, "the fixture was not read");
+    let m = matcher();
+    for row in rows {
+        let origin = Origin::parse(row["origin"].as_str().unwrap_or("wake")).expect("an origin");
+        let subject = row["subject"].as_str().and_then(Subject::parse);
+        let party = row["lamp_party"].as_bool().unwrap_or(false);
+        let got = m.context_match(
+            text(row),
+            origin,
+            subject.expect("a subject"),
+            party,
+            row["last_step"].as_str(),
+        );
+        let got = got.as_ref().map_or(Value::Null, as_fixture);
+        assert_eq!(got, row["want"], "{row}");
     }
 }

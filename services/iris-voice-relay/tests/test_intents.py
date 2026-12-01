@@ -6,6 +6,7 @@ to Hermes, and a test session never runs a handler. Everything is stubbed: playe
 fake runner (and a fake `soloist ctl`), and subprocess.run / Popen raise if anything real is reached.
 """
 
+import ast
 import contextlib
 import datetime
 import importlib.util
@@ -67,8 +68,23 @@ def run_case(row):
     return intents.match(row["text"], row.get("origin", "wake"), playing)
 
 
-HEARD_RUNS = [r["text"] for r in CASES["heard"] if r["runs"]]
-HEARD_DROPPED = [r["text"] for r in CASES["heard"] if not r["runs"]]
+def run_context(row):
+    """What context_match() answers for one row of the fixture's `context` list."""
+    return intents.context_match(
+        row["text"],
+        row.get("origin", "wake"),
+        row["subject"],
+        row.get("lamp_party", False),
+        row.get("last_step"),
+    )
+
+
+# The heard rows that need no music (a `playing` row is a bent phrase, see
+# test_heard_command_tests_the_media_word_on_what_was_said).
+HEARD_RUNS = [r["text"] for r in CASES["heard"] if r["runs"] and not r.get("playing")]
+HEARD_DROPPED = [
+    r["text"] for r in CASES["heard"] if not r["runs"] and not r.get("playing")
+]
 
 
 def check(ok, what):
@@ -911,6 +927,47 @@ def test_heard_command_rule():
         check(any(row[0] == name for row in intents.INTENTS), f"unknown intent {name}")
 
 
+def test_heard_command_tests_the_media_word_on_what_was_said():
+    """A bent alias runs a command whose text holds a media word ("or all" is "pause the
+    music"), but a session without a wake phrase needs the media word in the words it SAID:
+    the rewritten text must not satisfy it. The fixture's `heard` rows say which phrases run
+    (and as which intent), with `playing` for a bent one; a bent phrase that is dropped is
+    still the command for `match`, and the `bent-heard` rows hold that answer."""
+    playing = lambda: True
+    rows = [r for r in CASES["heard"] if r.get("playing") or "name" in r]
+    check(len(rows) >= 9, "the heard rows with music or a name were not read")
+    for row in rows:
+        text = row["text"]
+        got = intents.heard_command(text, playing if row.get("playing") else None)
+        if row["runs"]:
+            check(got is not None, f"{text!r} said a media word: {got}")
+            check("name" not in row or got.name == row["name"], f"{text!r}: {got}")
+            continue
+        check(got is None, f"{text!r} said no media: {got}")
+        alias = intents.match(text, "heard", playing)
+        check(alias is not None and alias.name == "pause", f"{text!r}: alias {alias}")
+
+
+def test_a_context_row_is_no_intent_the_listener_can_send():
+    """intent_problem refuses a name that is not a row of INTENTS before it looks at the
+    arguments, so the context row timer_add never reaches missing_arg: the timer check there
+    is for timer_set alone."""
+    args = {"n": "5", "u": "minutes"}
+    check(
+        intents.intent_problem({"name": "timer_add", "args": args}) == "unknown name",
+        "timer_add reached the argument check",
+    )
+    check(
+        intents.intent_problem({"name": "timer_set", "args": args}) == "",
+        "a valid timer_set was refused",
+    )
+    check(
+        intents.intent_problem({"name": "timer_set", "args": {"n": "5"}})
+        == "missing duration",
+        "timer_set without a unit was accepted",
+    )
+
+
 def test_friday_is_a_wake_word_at_the_start():
     """The fixture's `friday` rows: "Friday" is a wake word at the start of an utterance, and a
     trailing one is an everyday word that keeps the sentence from being a whole command."""
@@ -1142,6 +1199,135 @@ def test_aliases_never_rewrite_a_play_request():
         )
         check(got.args == row["want"]["args"], f"{row['text']}: the name was rewritten")
         check("lamp" not in got.text, f"{row['text']}: {got.text}")
+
+
+def replacement_tables(tree):
+    """The line of every literal word-for-word replacement table in the parsed module: a
+    dict of two or more string-to-string entries, or a tuple or list of two or more
+    (string or compiled pattern, replacement string) pairs."""
+
+    def is_str(node):
+        return isinstance(node, ast.Constant) and isinstance(node.value, str)
+
+    def is_pattern(node):
+        compiled = (
+            isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "compile"
+        )
+        return is_str(node) or compiled
+
+    def is_pair(node):
+        return (
+            isinstance(node, ast.Tuple)
+            and len(node.elts) == 2
+            and is_pattern(node.elts[0])
+            and is_str(node.elts[1])
+        )
+
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Dict):
+            pairs = list(zip(node.keys, node.values))
+            if len(pairs) >= 2 and all(k and is_str(k) and is_str(v) for k, v in pairs):
+                found.append(node.lineno)
+        elif isinstance(node, (ast.Tuple, ast.List)) and len(node.elts) >= 2:
+            if all(is_pair(e) for e in node.elts):
+                found.append(node.lineno)
+    return found
+
+
+def test_aliases_never_rewrite_the_text_of_a_reminder():
+    """What a reminder is about is free text like a song name: "remind me in 5 minutes to
+    feed the lamb" is a reminder to feed the lamb, never the lamp. And every slot of every
+    intent is either free text, listed in FREE_TEXT, or a fixed alternation the aliases may
+    repair (a number, a unit, a look, a party mode): a free slot added without an entry in
+    FREE_TEXT fails here. The `reminder` rows of the fixture hold the phrases."""
+    rows = case_rows("reminder")
+    check(len(rows) >= 5, "the reminder rows were not read")
+    for row in rows:
+        said, what = row["text"], row["want"]["args"]["what"]
+        got = run_case(row)
+        check(got is not None and got.name == "timer_set", f"{said!r}: {got}")
+        check(
+            got.args.get("what") == what, f"{said!r}: stored {got.args.get('what')!r}"
+        )
+    got = intents.match(
+        "remind me in 5 minutes to feed the lamb", aliases=intents.NO_ALIASES
+    )
+    check(got.args["what"] == "feed the lamb", f"{got}")
+    # the slots of every intent: free text (a dot-star body) against FREE_TEXT
+    free, fixed = set(), set()
+    for name, patterns, _ in intents.INTENTS:
+        for pattern in patterns:
+            for slot, body in re.findall(r"\(\?P<(\w+)>([^()]*)\)", pattern.pattern):
+                (free if ".+" in body or ".*" in body else fixed).add(slot)
+    check(
+        free == set(intents.FREE_TEXT),
+        f"free slots {sorted(free)}, FREE_TEXT {sorted(intents.FREE_TEXT)}",
+    )
+    check(fixed == {"n", "u", "half", "look", "mode"}, f"fixed slots {sorted(fixed)}")
+
+
+def test_no_table_of_misheard_words_lives_in_the_module():
+    """aliases.json is the one table of what the recogniser writes wrong and nothing else
+    rewrites a transcript for matching: no dict or list of word-for-word replacements may
+    sit in iris_intents.py (it once held a second one, MISHEARD, that disagreed with the
+    file), and without the table a misheard lamp word is not repaired anywhere. (What stays
+    in code is the one-edit repair of a look name, which is why "chilly" and "shill", one
+    edit from "chill", are not in this list.)"""
+    tree = ast.parse(pathlib.Path(intents.__file__).read_text())
+    check(replacement_tables(tree) == [], f"lines {replacement_tables(tree)}")
+    # the scan sees what it is meant to see
+    seen = ast.parse(
+        'X = (("a", "b"), (re.compile("c"), "d"))\nY = {"a": "b", "c": "d"}'
+    )
+    check(len(replacement_tables(seen)) == 2, f"{replacement_tables(seen)}")
+    check(replacement_tables(ast.parse('Z = {"a": 1, "b": 2}')) == [], "ints are fine")
+    # with no alias table nothing repairs a misheard word, in a command or in the lamp focus
+    for text in (
+        "turn on the lamb",
+        "turn on the lump",
+        "turn the laps off",
+        "change the lamp to party more",
+        "change the lamp to chilled",
+    ):
+        got = intents.match(text, "wake", aliases=intents.NO_ALIASES)
+        check(got is None, f"{text!r} was repaired without the table: {got}")
+    saved = intents.ALIASES
+    intents.ALIASES = intents.NO_ALIASES
+    try:
+        for word in ("chilled", "lamb chilled"):
+            got = intents.context_match(word, "wake", intents.LAMP_SUBJECT)
+            check(got is None, f"{word!r} in the lamp focus was repaired: {got}")
+    finally:
+        intents.ALIASES = saved
+
+
+def test_aliases_json_holds_every_lamp_mishearing():
+    """The lamp mishearings the code used to repair on its own are rows of aliases.json now,
+    and the lamp, party mode and chill words work through them."""
+    table = intents.ALIASES.table
+    want = {"lamb": "lamp", "lump": "lamp", "laps": "lamp"}
+    want.update({w: "chill" for w in ("chilled", "chilly", "shill")})
+    want.update({f"{mode} more": f"{mode} mode" for mode in intents.PARTY_MODES})
+    for said, meant in want.items():
+        check(
+            table.get(said) == meant, f"{said!r}: {table.get(said)!r}, want {meant!r}"
+        )
+    # the phrases are the fixture's `lamp-alias` rows (the lamp's plural included: a lamp name
+    # already, no mishearing) and its `context` rows, the follow-ups in a focus
+    rows = case_rows("lamp-alias")
+    check(len(rows) >= 10, "the lamp-alias rows were not read")
+    for row in rows:
+        text, want = row["text"], row["want"]
+        got = run_case(row)
+        check(
+            (got.name if got else None) == (want or {}).get("name"), f"{text!r}: {got}"
+        )
+    check(len(CASES["context"]) >= 5, "the context rows were not read")
+    for row in CASES["context"]:
+        got = run_context(row)
+        seen = None if got is None else {"name": got.name, "args": got.args}
+        check(seen == row["want"], f"{row}: want {row['want']}, got {seen}")
 
 
 def test_a_bent_pause_needs_the_music_and_the_whole_utterance():
@@ -1599,6 +1785,8 @@ test_replies()
 test_volume_step_announces_the_target()
 test_bare_play_needs_a_wake_phrase()
 test_heard_command_rule()
+test_heard_command_tests_the_media_word_on_what_was_said()
+test_a_context_row_is_no_intent_the_listener_can_send()
 test_friday_is_a_wake_word_at_the_start()
 test_follow_runs_local_commands_but_not_bare_play()
 test_origin_comes_from_the_session_file()
@@ -1606,6 +1794,9 @@ test_progress_phrases_are_well_formed_and_match_the_kinds()
 test_iris_does_not_trigger_herself()
 test_aliases_fix_the_words_the_recogniser_gets_wrong()
 test_aliases_never_rewrite_a_play_request()
+test_aliases_never_rewrite_the_text_of_a_reminder()
+test_no_table_of_misheard_words_lives_in_the_module()
+test_aliases_json_holds_every_lamp_mishearing()
 test_a_bent_pause_needs_the_music_and_the_whole_utterance()
 test_a_longer_sentence_is_not_a_bent_pause()
 test_a_malformed_or_missing_alias_file()
