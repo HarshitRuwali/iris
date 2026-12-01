@@ -2,7 +2,7 @@
 //!
 //! The relay takes a session when its `.json` shows up and reads the `.wav` the json names, so
 //! the `.json` must come last and must be whole. Both files are therefore written under a temp
-//! name and then given their real name with a hard link ([`link_new`]), which fails when the
+//! name and then given their real name with a hard link (`link_new`), which fails when the
 //! name is taken and never replaces the file that has it. Nothing asks "does this name exist?"
 //! first, so there is no gap for another writer to slip into: if the name is taken the session
 //! moves on to the next millisecond.

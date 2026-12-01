@@ -42,7 +42,7 @@ pub const WAKE: &[&str] = &[
 ];
 
 /// How Parakeet writes a slow "Iris" ("It is") and his "Hey Iris" ("Yeah it is"): wakes only
-/// alone or before a comma (see [`slow_wake`]), because both start everyday sentences.
+/// alone or before a comma (see [`match_wake`]), because both start everyday sentences.
 pub const SLOW_WAKES: &[&str] = &["it is", "yeah it is"];
 
 /// Her name as single words. Said anywhere in a sentence it wakes her, and in a partial
@@ -200,7 +200,7 @@ fn opens_request(rest: &str) -> bool {
 /// (`um`, `uh`, `hmm`, `so`) may come first; then "Friday" must be the next word, and it wakes
 /// when it was addressed (an address word came before it), or is the last word, or is
 /// immediately followed by `,` `.` `!` or `?` in the original text, or the words after it open
-/// a request ([`opens_request`]: "Friday what time is it"). It is matched on the
+/// a request (`opens_request`: "Friday what time is it"). It is matched on the
 /// original transcript (punctuation matters), never mid-sentence and never by loose spelling.
 /// Returns the command after it, with leading punctuation removed and the original casing
 /// (empty for a bare wake), or `None` when "Friday" does not wake her.
