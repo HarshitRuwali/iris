@@ -25,17 +25,20 @@ EMEET mic -> pw-record -> iris-listen -> voice-spool/<ms>.wav + <ms>.json
    level rose for good (up to -35 dBFS) stops starting captures within about a minute. A
    capture is transcribed, and the transcript decides:
    - **Wake.** The transcript starts with a wake phrase ("Iris", "Hey Iris" and the
-     spellings Parakeet produces for Harshit's voice), or the word "Iris" appears anywhere
-     in it, or it starts with "Friday" under the start-only rule below
-     ([The Friday rule](behaviour.md#the-friday-rule)): a session opens, origin `wake`. As the
-     first word his "Iris" is often heard as a common phrase ("I see", "I miss"),
-     mid-sentence it comes through, so a sentence that only names her is sent whole and
-     Hermes answers `[IGNORE]` if he was talking about her rather than to her. A short
-     utterance of one to three words spelled close to a bare name also counts as a bare
-     wake (within two edits of "iris", "hey iris" or "hi iris"); a false hit costs one
-     acknowledgement and nothing more (only a bare name wake can make a `bare` session, see
-     [The spool directory](#the-spool-directory)). "Friday" is never matched by spelling. A bare wake phrase plays a
-     short acknowledgement clip and waits for the command. "Friday" is matched on the
+     spellings Parakeet produces for Harshit's voice), or her name "Iris" stands alone, first or
+     last in it, or it starts with "Friday" under the start-only rule below
+     ([The Friday rule](behaviour.md#the-friday-rule)): a session opens, origin `wake`. Where the
+     name stands is decided after the leading address and filler words are dropped, and the
+     command is the text after the name (first) or before it (last); a name in the middle of a
+     sentence ("did you ask Iris about it") does not wake her, and that utterance is routed like
+     any speech without a wake phrase ([Where her name
+     stands](wake.md#where-her-name-stands)). A short utterance of one to three words spelled
+     close to a bare name also counts as a bare wake (within one edit of "iris", "hey iris" or
+     "hi iris"). Such a sound-alike wake is weak and silent: no acknowledgement clip and no duck,
+     though it opens the follow window and waits for the command (only a bare name wake can make
+     a `bare` session, see [The spool directory](#the-spool-directory)). "Friday" is never
+     matched by spelling. A bare name wake plays a short acknowledgement clip, turns the music
+     down and waits for the command. "Friday" is matched on the
      transcript only: the keyword spotter has no Friday entry. The mic stays open while the clip plays,
      so a command he starts over it or right after it is kept ([The acknowledgement](#the-acknowledgement-and-speech-over-it)). Each wake is a name wake
      or a weak one, and `KWS_MODE` decides whether the spotter has a say in a weak one
@@ -202,8 +205,9 @@ EMEET mic -> pw-record -> iris-listen -> voice-spool/<ms>.wav + <ms>.json
 
 ### The acknowledgement and speech over it
 
-The listener only learns that a bare "Iris" was said after its capture has closed
-(`END_SILENCE_S` of quiet, then the decode), so the acknowledgement clip starts about a second
+Only a bare name wake plays the clip; a sound-alike wake plays none, so nothing below is
+remembered or cut for it. The listener only learns that a bare "Iris" was said after its capture
+has closed (`END_SILENCE_S` of quiet, then the decode), so the acknowledgement clip starts about a second
 after the name, and a command said without waiting for it starts before or during the clip. The
 mic is therefore never deaf while the clip plays. The listener remembers when the clip started
 and how long it is, and a capture whose first sound came before the clip's end plus
@@ -292,8 +296,8 @@ two programs.
 
 | File | Written by | Meaning |
 |---|---|---|
-| `<ms>.wav` | listener | The session's audio. Written first. |
-| `<ms>.json` | listener | `{"text": ..., "audio": "<ms>.wav", "origin": "wake", "heard_ms": ..., "spooled_ms": ...}`. `heard_ms` and `spooled_ms` are integer unix milliseconds: when his speech ended (the moment the capture closed, minus the silence that closed it, `END_SILENCE_S` or, for an early close, the `EARLY_CONFIRM_S` silence; a capture cut at `MAX_UTTERANCE_S` ended while he was talking, so its close time is used) and when the json was written; `"early": true` and `"intent": {"name": ..., "args": {...}}` may follow them, see [Early close](#early-close) (neither is written with `EARLY=0` or by an older listener); a `wake` session also carries `"wake": "name"` or `"weak"` and `"busy": <n>` right after `bare`, with `EARLY` on or off, see [Missed wakes](wake.md#missed-wakes-and-the-busy-count) (never for `follow`, `armed` or `heard`); the relay reads a missing `wake` as a name wake and a missing `busy` as 0, so an older listener's json works, and uses the two for [a weak wake heard over other talk](fast-tier.md#a-weak-wake-in-a-busy-room); a reader takes a missing key as unknown, and the relay logs `listen=` from `heard_ms`. The relay runs `intent`, after its own checks, instead of matching the text (see [The local fast path](fast-path.md#the-local-fast-path)) and adds `early=yes` to the local latency line. `origin` says how the session came to be, see the list below. `"bare": true` follows `origin` only when a bare name wake ("Iris" alone, `WAKE ... (waiting for command)`, not a sound-alike such as "It is.") opened the session, its acknowledgement clip actually played (it is skipped while she is speaking or without `ACK_WAV`) and the command came after it; the key is absent for a sound-alike wake, a wake without an ack, a wake phrase that carried its command and for `follow`, `armed` and `heard` sessions, and a missing key means false. The relay uses it to say it did not catch the command when nothing answers. Written via `.<ms>.json.tmp` and a rename, so the relay never sees a half-written session; the name is bumped by a millisecond if a session of the same millisecond exists. A person testing the relay may add `"test": true`: that run is silent, uses its own session and is never posted, and such a file may leave `origin` out (that counts as `wake`). |
+| `<ms>.wav` | listener | The session's audio. Written first. If it cannot be written the json still is, and the relay acts without the recording (`SPOOL failed (wav: ...)` in the listener's journal). |
+| `<ms>.json` | listener | `{"text": ..., "audio": "<ms>.wav", "origin": "wake", "heard_ms": ..., "spooled_ms": ...}`. `heard_ms` and `spooled_ms` are integer unix milliseconds: when his speech ended (the moment the capture closed, minus the silence that closed it, `END_SILENCE_S` or, for an early close, the `EARLY_CONFIRM_S` silence; a capture cut at `MAX_UTTERANCE_S` ended while he was talking, so its close time is used) and when the json was written; `"early": true` and `"intent": {"name": ..., "args": {...}}` may follow them, see [Early close](#early-close) (neither is written with `EARLY=0` or by an older listener); a `wake` session also carries `"wake": "name"` or `"weak"` and `"busy": <n>` right after `bare`, with `EARLY` on or off, see [Missed wakes](wake.md#missed-wakes-and-the-busy-count) (never for `follow`, `armed` or `heard`); the relay reads a missing `wake` as a name wake and a missing `busy` as 0, so an older listener's json works, and uses the two for [a weak wake heard over other talk](fast-tier.md#a-weak-wake-in-a-busy-room); `"name_at": "alone"`, `"first"` or `"last"` follows `busy` when the wake was by her name ([Where her name stands](wake.md#where-her-name-stands): the name alone, the command after it, or the command before it), and is absent for a sound-alike wake, for "Friday" and for an older listener's json; a session that began with a bare name and got its command later, as a follow-up, keeps `alone`; a reader takes a missing key as unknown, and the relay logs `listen=` from `heard_ms`. The relay runs `intent`, after its own checks, instead of matching the text (see [The local fast path](fast-path.md#the-local-fast-path)) and adds `early=yes` to the local latency line. `origin` says how the session came to be, see the list below. `"bare": true` follows `origin` only when a bare name wake ("Iris" alone, `WAKE ... (waiting for command)`, not a sound-alike such as "It is.") opened the session, its acknowledgement clip actually played (it is skipped while she is speaking or without `ACK_WAV`) and the command came after it; the key is absent for a sound-alike wake, a wake without an ack, a wake phrase that carried its command and for `follow`, `armed` and `heard` sessions, and a missing key means false. The relay uses it to say it did not catch the command when nothing answers. Written last and whole, under a temp name of the listener's own and then given its name without replacing a file that has it (see below), so the relay never sees a half-written session; the name is bumped by a millisecond if a file of the same millisecond exists. A person testing the relay may add `"test": true`: that run is silent, uses its own session and is never posted, and such a file may leave `origin` out (that counts as `wake`). |
 | `<ms>.json` with `announce` | any program (the morning brief; the background skill only with `IRIS_BG_RESULT=speak`) | `{"announce": "<text>"}`, optionally with `"test": true`. Not a session: the relay says the text at once, like a due timer (ahead of replies that are held back, never over another reply), posts it as `Iris: <text>`, and deletes the file. Said to the end, it opens his follow window (`.follow`) like a reply, so he can answer it without the wake word. It never reaches Hermes, joins no history and is not kept in `voice-notes/`. The text must be a non-empty string of at most 300 characters; anything else is dropped (`announce dropped (<reason>)` in the journal, never the text). With `"test": true` it only logs `test: announce`. Write it through a temporary file and a rename, as the listener does. |
 | `.arm` | relay | "A yes/no question was just put to him: take the next utterance without the wake word." The listener deletes it and opens the answer window (`ARM_S`); if his own wake or follow window is open it only lengthens that window. Polled twice a second. |
 | `.follow` | relay | "A reply, a due timer or an announcement was just spoken to the end: take his follow-up without the wake word." The listener deletes it and opens his follow window (`FOLLOW_S`), or lengthens the one that is open; it never opens an answer window, and an answer window that is open stays as it is. Polled twice a second, also while he is talking (an utterance he began as she finished is covered). |
@@ -303,7 +307,17 @@ two programs.
 | `.call` | relay | Exists while [call mode](call-mode.md) is on. One line, the unix time in seconds (an integer or a float) at which call mode ends. Written only by the relay, through `.call.tmp` and a rename. Absent, unreadable, not a finite number or a time in the past means call mode is off; the relay deletes a stale or bad file (a file still in the future at start is honoured), the listener only reads it (cached for about a second, checked twice a second) and never deletes it. |
 | `.call-wake` | listener | Touched when the listener drops a wake that said her name (not a sound-alike) during [call mode](call-mode.md). The relay deletes it and, at most once per 2 minutes while call mode is on, posts `Iris: Still in call mode until HH:MM. Say: Iris, call's over.` to the room. Never spoken. |
 | `.barge` | listener | Her name (Iris), a "Friday" wake at the start of the utterance or a stop word was heard while `.speaking` existed. The relay stops talking and deletes it. |
-| `.mic-silent` | listener | The microphone delivered digital silence for `MIC_SILENT_S` seconds. One line: `unmuted` when `MIC_UNMUTE_CMD` ran and exited 0 (the mute is lifted), `silent` otherwise (no command set, or it failed). Written via `.mic-silent.tmp` and a rename; the relay reads and deletes it. |
+| `.mic-silent` | listener | The microphone delivered digital silence for `MIC_SILENT_S` seconds. One line: `unmuted` when `MIC_UNMUTE_CMD` ran and exited 0 (the mute is lifted), `silent` otherwise (no command set, or it failed). Written via `.mic-silent.tmp` and a rename, when `MIC_UNMUTE_CMD` has ended (at most 5 s after the silence is noticed; at once when no command is set); the relay reads and deletes it. |
+
+The listener writes the two session files through temp files of its own, `.<pid>-<n>.wav.tmp`
+and `.<pid>-<n>.json.tmp` (other writers in the directory use `.<ms>.json.tmp`, and two that
+picked the same millisecond would write the same temp file). Each is then given its name with a
+hard link, which fails when the name is taken and never replaces a file that has it: the
+recording first, the json last, so the relay sees the json only when it is whole and the
+recording is already there. When a name is taken (another writer's `<ms>.json`, say) the session
+moves to the next millisecond, so `<ms>` is not always the millisecond the session was
+dispatched in. A failure is logged as `SPOOL failed (<what>: <error>)`, see
+[the listener's event lines](config/iris-listen.md).
 
 The relay answers `.mic-silent` itself, in the room only: it reads the word, deletes the file
 (also when it cannot be read; a file it cannot remove is looked at again after 60 s) and

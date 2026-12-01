@@ -38,7 +38,7 @@
 
 use std::sync::OnceLock;
 
-use crate::Origin;
+use crate::{Origin, MEDIA_WORDS};
 
 /// A command the grammar recognised: the relay's intent name, its slot values in the order
 /// they were said, and whether the text is a finished command.
@@ -1103,18 +1103,14 @@ const HEARD_OK: &[&str] = &[
     "mute",
     "unmute",
 ];
-/// A session without a wake phrase runs a command only with one of these in the text.
-const MEDIA_WORDS: &[&str] = &[
-    "music", "song", "songs", "track", "spotify", "player", "playback", "volume", "louder",
-    "quieter", "softer",
-];
 
 /// What the relay's `match(text, origin)` plus its origin rules (`allowed`, `heard_command`)
 /// would run for a session of `origin`: the same intent and arguments, or `None` when the
 /// relay would send the text to Hermes or drop it. Only exact, finished matches count: a
 /// `fuzzy` one is the listener's guess and the relay's matcher would not make it. A bare
 /// "play" needs the `Wake` origin; an `Armed` or `Heard` session (maybe the TV) runs only the
-/// music and volume intents of `HEARD_OK`, and only with a media word in the text.
+/// music and volume intents of `HEARD_OK`, and only with a media word ([`MEDIA_WORDS`]) in the
+/// text.
 pub fn relay_intent(text: &str, origin: Origin) -> Option<Intent> {
     let words = tokens(text);
     if origin != Origin::Wake && words == WAKE_ONLY {
