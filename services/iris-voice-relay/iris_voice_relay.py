@@ -196,7 +196,7 @@ the file is dropped, and with "test": true it only logs. iris-listen's control f
 .mic-silent (one word, "unmuted" or "silent") makes the room get a line that her microphone
 went quiet, at most once per MIC_NOTICE_EVERY_S, and is deleted; it is posted, never spoken
 (he mutes the EMEET during calls). A new request carries a short note on the
-background jobs in IRIS_BG_DIR (see background_note); a running job whose worker died is
+background jobs in IRIS_BG_DIR (see background_report); a running job whose worker died is
 recorded as failed and, for a job whose ending is spoken, she says so once (a job whose result
 goes to Matrix is never spoken: its post is started instead).
 The "Iris voice notes" Matrix room only gets handled sessions: his words ("You:", with the
@@ -2580,10 +2580,12 @@ class HeldRun:
     its lock. `ready` is set once the start was tried; `rid` is None when it failed.
     `abandoned` is set by `stop`: a start still in flight (slower than HELD_START_S, so
     the request moved on) stops itself when it lands, so Hermes never runs the request
-    twice."""
+    twice. `ended` is the ended background jobs the body's note names: they are marked
+    mentioned only when the run is adopted, since a stopped run never tells Hermes."""
 
     def __init__(self):
         self.events = HeldEvents()
+        self.ended = []
         self.ready = threading.Event()
         self.abandoned = False
         self.stop_sent = False
@@ -4721,15 +4723,18 @@ def read_jobs(directory):
     return jobs
 
 
-def background_note(directory, now, died=None):
-    """One short bracketed note on the background jobs in `directory` for the Hermes
-    instructions, or "" when there is nothing to say. It is framed as data and carries only
+def background_report(directory, now, died=None):
+    """(note, ended): one short bracketed note on the background jobs in `directory` for the
+    Hermes instructions, "" when there is nothing to say, and the (path, record) pairs of
+    the jobs it reports as ended. The note is framed as data and carries only
     title, id, status, minutes, steps and, for a job that ended, its outcome sentence (said
     aloud, or posted to Matrix for a job that is not spoken): running jobs, then jobs that ended (done, failed, stopped) and were not mentioned
-    yet, which are marked "mentioned" in their records so each is reported once. A running
-    job whose worker died is first recorded as failed and, when its ending is spoken,
-    `died(sentence)` is called (the relay says the sentence aloud); a job posted to Matrix has
-    its post started instead. Unreadable files are skipped."""
+    yet. Building the note marks nothing: a note whose run is stopped before it reaches
+    Hermes (a held run) must not use up the jobs, so the caller passes `ended` to
+    mark_mentioned once a run that carries the note has really reached Hermes, and each job
+    is reported once. A running job whose worker died is first recorded as failed and, when
+    its ending is spoken, `died(sentence)` is called (the relay says the sentence aloud); a
+    job posted to Matrix has its post started instead. Unreadable files are skipped."""
     jobs = reap_dead(read_jobs(directory), now, died or (lambda sentence: None))
     running = [(p, j) for p, j in jobs if j.get("status") == "running"]
     ended = [
@@ -4742,10 +4747,16 @@ def background_note(directory, now, died=None):
         ended[:BACKGROUND_NOTE_MAX_JOBS],
     )
     if not running and not ended:
-        return ""
+        return "", []
+    return BACKGROUND_NOTE_HEAD + note_groups(running, ended, now) + "]", ended
+
+
+def mark_mentioned(ended):
+    """Mark the jobs of `ended` (background_report) "mentioned" in their records: Hermes has
+    been told of them. A record that cannot be rewritten is logged and left as it was, so
+    the next note reports that job again."""
     for path, job in ended:
         update_job(path, job, mentioned=True)
-    return BACKGROUND_NOTE_HEAD + note_groups(running, ended, now) + "]"
 
 
 def note_groups(running, ended, now):
@@ -5085,6 +5096,8 @@ class Relay:
         self.session_how = (
             ""  # how the last fresh request got its session, for the run's log line
         )
+        # the ended jobs the last request body's note names, to mark once a run carries it
+        self.background_ended = []
         self.memory_post = (
             memory_post  # replaced in tests: no test reaches the memory service
         )
@@ -5183,7 +5196,7 @@ class Relay:
     def request_body(self, text, session, test, model=None, memory=""):
         """The /v1/runs body. A new request gets a session plus the recent conversation (a
         session of its own, or the warm desk session, see pick_session) and a note on the
-        background jobs when there is one (background_note); an answer to her own question
+        background jobs when there is one (background_report); an answer to her own question
         goes back into the session that asked (session=...), which already holds that
         context, and a test run gets neither. With `model` the run is overridden to that
         Hermes model, with the lookup provider (lookup_provider) unless that is empty. In the
@@ -5193,6 +5206,7 @@ class Relay:
         carries the time now (now_note)."""
         notes = []
         self.session_how = ""
+        self.background_ended = []
         body = {"input": text, "instructions": instructions()}
         if model:
             body["model"] = model
@@ -5237,7 +5251,7 @@ class Relay:
         note = self.session_note(how)
         if note:
             notes.append(note)
-        note = self.background_text()
+        note, self.background_ended = self.background_text()
         if note and warm_session():  # the input (the instructions stay the same bytes)
             notes.append(note)
         elif note:  # the instructions, as before the warm session; never his words
@@ -5246,12 +5260,16 @@ class Relay:
             notes.append(memory)
 
     def background_text(self):
-        """The note on the background jobs, "" when there is none."""
+        """(note, ended): the note on the background jobs, "" when there is none, and the
+        ended jobs it names, which mark_mentioned marks once a run carries the note (the
+        caller does that, see launch_run and adopt_held)."""
         try:
-            return background_note(background_dir(), time.time(), self.background_died)
+            return background_report(
+                background_dir(), time.time(), self.background_died
+            )
         except Exception as e:  # noqa: BLE001  # a note must never keep a request from Hermes
             log(f"background note failed: {type(e).__name__}")
-            return ""
+            return "", []
 
     def pick_session(self, stamp, model):
         """(session id, how) for a new request. By default (IRIS_WARM_SESSION unset) every
@@ -5403,7 +5421,7 @@ class Relay:
             req.memory.wait()
 
     def background_died(self, sentence):
-        """A background job's worker died (found by background_note while a request is being
+        """A background job's worker died (found by background_report while a request is being
         started): say so at once, like a due timer, and post it. Takes only the speaker's own
         lock, so it is safe under the relay's."""
         log("background job died")
@@ -5485,6 +5503,7 @@ class Relay:
             return req
         held = HeldRun()
         body = self.request_body(req.text, None, False)
+        held.ended = self.background_ended  # marked only if the run is adopted
         self.held.append(held)
         self.fast.spawn(lambda: held.launch(self, body))
         return req._replace(held=held)
@@ -5531,6 +5550,7 @@ class Relay:
         running = held.running()  # waits for the start: not under the lock
         with self.lock:
             if running and self.claim_held(held, "adopted"):
+                mark_mentioned(held.ended)  # the run is Hermes's: it has the note
                 self.resume_held(held, req)
                 return True
             if self.claim_held(held, "stopped"):  # it failed to start, or is too slow
@@ -5566,7 +5586,9 @@ class Relay:
         ask = self.asked_of(req, session, test, text)
         memory = self.memory_text(req, session, test)
         body = self.request_body(ask, session, test, model, memory)
+        ended = self.background_ended
         rid, model, session_id = self.post_run(body)
+        mark_mentioned(ended)  # the run exists, so Hermes has the note
         if session is None and not test:
             self.desk_started(session_id, len(body["input"]))
         seq = (

@@ -94,9 +94,13 @@ listed under "Ended, result posted to Matrix and not spoken (say it only if aske
 spoken under "Ended, result already announced aloud". A job that ended without an `announce` is
 therefore still reported once, as just ended, and Iris answers about it by voice. It never carries a job's latest step, goal or error: they
 come from tool inputs and fetched pages, and `bg_task.py show JOB_ID` has them for Hermes to
-read on purpose; `bg_task.py cancel JOB_ID` stops a job. The ended jobs are then marked
-`mentioned: true` in their records (a temporary file and a rename), so each is reported
-once; a cancelled job is never reported. At most five jobs of each kind go into one note,
+read on purpose; `bg_task.py cancel JOB_ID` stops a job. Building the note changes nothing:
+the ended jobs are marked `mentioned: true` in their records (a temporary file and a rename)
+only once a run that carries the note has reached Hermes (a run that started, or a [held
+run](fast-tier.md#parallel-hermes) that was adopted), so each is
+reported once. A held run that is stopped (the fast tier answered) never told Hermes, so its
+note is built again for the next request and the jobs are still reported. A cancelled job is
+never reported. At most five jobs of each kind go into one note,
 an unreadable record is skipped, and a note that fails is logged and left out: it never keeps
 a request from Hermes. The fast tier does not get the note, so a question about a job
 reaches Hermes through the `=> hermes` route.
