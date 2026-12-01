@@ -1,6 +1,6 @@
 """The writer: one cheap model pass over recent episodes that extracts durable facts.
 
-`distill(memory, client, since)` sends the recent exchanges (mail and calendar ones left out)
+`distill(memory, client, since)` sends the next exchanges (mail and calendar ones left out)
 with the current profile to a model and expects strict JSON back:
 
     {"operations": [{"op": "create" | "update" | "supersede", "type": ..., "name": ...,
@@ -10,12 +10,17 @@ with the current profile to a model and expects strict JSON back:
 The reply is validated field by field (an invalid reply raises `DistillError` and changes
 nothing; an invalid operation is rejected and reported, the others go on), deduplicated against
 the facts that exist by name and by recall, refused when it holds a secret, and only then
-written. The watermark (`distill_since` in the store) moves on only after a pass succeeds.
+written. The watermark is the id of the last episode processed (`distill_last_id` in the
+store); it moves on only after a pass succeeds, and only as far as the last episode that pass
+looked at. A pass takes the oldest batch of at most MAX_EPISODES after it, so a longer backlog
+drains over several passes and no episode is skipped, even one logged in the second of the
+previous pass. A store that only has the old timestamp watermark (`distill_since`) is read
+once: the first pass starts at the first episode with ts >= that time.
 
 A pass has one scope. The default, personal, reads personal episodes only: work episodes are
 never shown to the model and never become facts in the personal scope. `scope="work"` is the
 opt-in pass over work episodes; it reads and writes the work scope only, with a watermark of
-its own (`distill_since:work`).
+its own (`distill_last_id:work`).
 """
 
 from __future__ import annotations
@@ -45,7 +50,8 @@ MAX_OPS = 10
 MAX_DISTILL_DESCRIPTION = 160
 MAX_REASON = 200
 MAX_EPISODES = 60
-WATERMARK = "distill_since"
+WATERMARK = "distill_since"  # the timestamp watermark of older versions, read once
+ID_WATERMARK = "distill_last_id"
 JACCARD_DUPLICATE = 0.8
 
 SYSTEM = f"""You maintain the long-term memory of a voice assistant. You read recent exchanges
@@ -181,11 +187,28 @@ def build_prompt(memory: Memory, episodes: list[Episode], scope: str = PERSONAL)
     )
 
 
-def pick_episodes(memory: Memory, since: str, scope: str = PERSONAL) -> list[Episode]:
-    """Episodes of `scope` after `since` that may be shown to a model, oldest first."""
-    found = memory.store.episodes_since(since, MAX_EPISODES * 3, (check_scope(scope),))
-    keep = [e for e in found if not guard.private_origin(e.origin, e.actions)]
-    return keep[-MAX_EPISODES:]
+def pick_episodes(
+    memory: Memory, last_id: int, scope: str = PERSONAL
+) -> tuple[list[Episode], int]:
+    """The oldest batch of up to MAX_EPISODES episodes of `scope` with id > `last_id`.
+
+    Returns the ones that may be shown to a model, oldest first, and the id the watermark moves
+    to once they are processed: the id of the last episode looked at, so a private one in
+    between (left out of the batch) is passed and a backlog drains over several runs.
+    """
+    scopes = (check_scope(scope),)
+    keep: list[Episode] = []
+    while len(keep) < MAX_EPISODES:
+        page = memory.store.episodes_after(last_id, MAX_EPISODES * 3, scopes)
+        if not page:
+            break
+        for e in page:
+            last_id = e.id
+            if not guard.private_origin(e.origin, e.actions):
+                keep.append(e)
+                if len(keep) == MAX_EPISODES:
+                    break
+    return keep, last_id
 
 
 def _apply_one(memory: Memory, op: Op, source: str, scope: str = PERSONAL) -> Outcome:
@@ -241,7 +264,30 @@ class Result:
 
 
 def watermark_key(scope: str) -> str:
+    """The meta key of the id watermark: the id of the last episode processed."""
+    return ID_WATERMARK if scope == PERSONAL else f"{ID_WATERMARK}:{scope}"
+
+
+def legacy_watermark_key(scope: str) -> str:
+    """The meta key of the timestamp watermark that older versions wrote."""
     return WATERMARK if scope == PERSONAL else f"{WATERMARK}:{scope}"
+
+
+def start_id(memory: Memory, since: str | None, scope: str) -> int:
+    """The episode id a pass starts after.
+
+    `since` (the command's `--since`) and an old timestamp watermark are turned into an id once:
+    the first episode with ts >= the time is read, so a second shared with it is read again
+    rather than lost. With neither, the id watermark, else the last 24 hours.
+    """
+    scopes = (scope,)
+    if since:
+        return memory.store.episode_id_before(since, scopes)
+    saved = memory.store.get_meta(watermark_key(scope))
+    if saved is not None and saved.isdigit():
+        return int(saved)
+    old = memory.store.get_meta(legacy_watermark_key(scope)) or _day_ago(memory)
+    return memory.store.episode_id_before(old, scopes)
 
 
 def distill(
@@ -251,11 +297,19 @@ def distill(
     dry_run: bool = False,
     scope: str = PERSONAL,
 ) -> Result:
-    """One pass over one scope. `since` defaults to the watermark, else the last 24 hours."""
+    """One pass over one scope: the oldest batch of episodes after the watermark.
+
+    A backlog of more than MAX_EPISODES drains over several passes, none skipped. `since`
+    replaces the watermark for this pass; with no watermark either, the last 24 hours.
+    """
     check_scope(scope)
-    since = since or memory.store.get_meta(watermark_key(scope)) or _day_ago(memory)
-    episodes = pick_episodes(memory, since, scope)
+    begin = start_id(memory, since, scope)
+    episodes, last_id = pick_episodes(memory, begin, scope)
     if not episodes:
+        if (
+            not dry_run and last_id != begin
+        ):  # only private episodes: pass them for good
+            memory.store.set_meta(watermark_key(scope), str(last_id))
         return Result(0, [])
     client = client or memory.client
     reply = client.complete(SYSTEM, build_prompt(memory, episodes, scope), 1200)
@@ -263,7 +317,7 @@ def distill(
         memory, parse_reply(reply), f"distill:{episodes[0].ts}", dry_run, scope
     )
     if not dry_run:
-        memory.store.set_meta(watermark_key(scope), max(e.ts for e in episodes))
+        memory.store.set_meta(watermark_key(scope), str(last_id))
     return Result(len(episodes), outcomes, client.name)
 
 

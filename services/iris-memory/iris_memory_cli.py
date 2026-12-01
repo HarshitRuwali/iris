@@ -79,7 +79,10 @@ def _add_job_commands(sub) -> None:
     )
     _add_scope(summarise, "all", (*SCOPES, "all"), "summarise")
     dist = sub.add_parser("distill", help="extract durable facts from recent exchanges")
-    dist.add_argument("--since", help="ISO time, default where the last pass stopped")
+    dist.add_argument(
+        "--since",
+        help="ISO time, from the first exchange at or after it; default where the last pass stopped",
+    )
     dist.add_argument(
         "--dry-run", action="store_true", help="show the operations, write nothing"
     )

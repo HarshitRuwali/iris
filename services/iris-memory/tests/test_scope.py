@@ -441,8 +441,8 @@ class DistillScopeTest(MemoryCase):
         self.assertIn("known", prompt)  # the work profile, not the personal one
         self.assertEqual(self.store.active_by_name("release", "work").scope, "work")
         self.assertIsNone(self.store.active_by_name("release"))
-        self.assertIsNotNone(self.store.get_meta("distill_since:work"))
-        self.assertIsNone(self.store.get_meta("distill_since"))
+        self.assertIsNotNone(self.store.get_meta("distill_last_id:work"))
+        self.assertIsNone(self.store.get_meta("distill_last_id"))
 
     def test_work_pass_prompt_has_no_personal_profile(self):
         self.save("coffee", "flat white")

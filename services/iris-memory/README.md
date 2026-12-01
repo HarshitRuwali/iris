@@ -50,7 +50,7 @@ too). Tables:
 - `episodes`: `id`, `ts`, `scope`, `origin`, `said`, `reply`, `actions` (JSON). An FTS5 index
   covers `said` and `reply`.
 - `daily_summaries`: one text per local day and scope.
-- `meta`: the writer's watermark.
+- `meta`: the writer's watermark (`distill_last_id`, the id of the last episode processed).
 
 A database written before scopes is migrated when it is opened: the `scope` columns are
 added with every existing row `personal`, the unique index on names becomes one per scope and
@@ -101,7 +101,7 @@ everything that feeds a personal prompt reads the personal scope only.
   shown to the model and never become personal facts, and a created fact whose text has a work
   signal is filed as work, not personal. `iris-memory distill --scope work` is the opt-in pass
   over work episodes; it sees the work profile only, writes the work scope only and has its own
-  watermark (`distill_since:work`). Nothing runs it on a timer.
+  watermark (`distill_last_id:work`). Nothing runs it on a timer.
 - **Summaries.** `summarise_day` makes one summary per scope, each by its own model call over
   that scope's exchanges, so a personal summary never mentions work and the reverse.
   `iris-memory summarise` writes both (it prints the personal one); `--scope personal` or
@@ -207,10 +207,12 @@ older notes may no longer be true.
 
 ## The writer
 
-`iris-memory distill` runs one model pass over the exchanges since the last successful pass
-(`--since` overrides the watermark; with no watermark, the last 24 hours). It sends the current
-profile and at most 60 recent exchanges, without mail and calendar ones and without work
-exchanges (see [Scopes](#scopes)), and expects JSON only:
+`iris-memory distill` runs one model pass over the next exchanges after the last successful
+pass (`--since` overrides the watermark; with no watermark, the last 24 hours). It sends the
+current profile and the oldest at most 60 of those exchanges, without mail and calendar ones and
+without work exchanges (see [Scopes](#scopes)), and expects JSON only. The watermark is an
+episode id, not a time, so exchanges logged in the same second are never lost, and a backlog of
+more than 60 drains over several passes (30 minutes apart on the timer) with none skipped:
 
 ```json
 {"operations": [{"op": "create", "type": "preference", "name": "coffee-order",
@@ -232,8 +234,11 @@ secret, from mail or calendar, or about other people.
   skipped as a duplicate; a `create` with the name of an active fact whose text differs
   supersedes it.
 - An operation that holds a secret is refused.
-- The watermark moves only after a pass succeeds. With no new exchanges there is no model
-  call.
+- The watermark moves only after a pass succeeds, and only to the last exchange that pass
+  looked at. With no new exchanges there is no model call. A database that only has the old
+  time watermark (`distill_since`) is converted on its first pass: it starts at the first
+  exchange whose time is the same as or later than that time, so it may read a few again but
+  never skips one. `--since TS` is converted the same way.
 
 The source of a written fact is `distill:<time of the first exchange>: <reason>`.
 
