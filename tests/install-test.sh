@@ -75,7 +75,8 @@ chmod +x "$stubs/systemctl" "$stubs/cargo"
 export PATH="$stubs:$PATH"
 
 # The repository the script runs from: this tree's files (tracked or new, not ignored), committed.
-(cd "$orig" && git ls-files -z --cached --others --exclude-standard -- deploy docs services hermes tools |
+# libs/ comes too: services/iris-voice-relay/aliases.json is a link into it.
+(cd "$orig" && git ls-files -z --cached --others --exclude-standard -- deploy docs libs services hermes tools |
   tar --null --ignore-failed-read -T - -cf -) 2>/dev/null | tar -C "$repo" -xf -
 git -C "$repo" init -q -b master
 commit_all() {

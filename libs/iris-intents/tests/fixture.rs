@@ -1,7 +1,10 @@
 //! The phrase tables in the fixture file `cases.json`, which the Python relay's tests read too, held
 //! against the Rust grammar.
 
-use iris_intents::{intent_names, live_prefix, match_intent, Intent};
+use iris_intents::{
+    intent_names, live_prefix, match_intent, normalize, EarlyIntent, Intent, LearnedAliases,
+    Matcher, Origin,
+};
 use serde_json::Value;
 
 const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/cases.json");
@@ -38,7 +41,7 @@ fn filled(want: &Value) -> Vec<(String, String)> {
     slots
 }
 
-fn heard(intent: &Intent) -> Vec<(String, String)> {
+fn heard(intent: &EarlyIntent) -> Vec<(String, String)> {
     let mut slots: Vec<(String, String)> = intent
         .args
         .iter()
@@ -92,5 +95,64 @@ fn every_negative_phrase_gives_no_intent() {
 fn a_complete_match_is_a_live_prefix() {
     for row in rows("positive") {
         assert!(live_prefix(text(&row)), "{:?}", text(&row));
+    }
+}
+
+fn matcher() -> Matcher {
+    Matcher::builtin(LearnedAliases::none())
+}
+
+/// An intent as the fixture writes it: its name and every argument, `null` for a group that
+/// took no part.
+fn as_fixture(intent: &Intent) -> Value {
+    let args: serde_json::Map<String, Value> = intent
+        .args
+        .iter()
+        .map(|(k, v)| {
+            (
+                k.to_string(),
+                v.as_ref().map_or(Value::Null, |s| Value::from(s.as_str())),
+            )
+        })
+        .collect();
+    serde_json::json!({"name": intent.name, "args": args})
+}
+
+#[test]
+fn every_row_of_the_fixture_gets_the_relays_answer() {
+    let all = fixture();
+    let cases = all["cases"].as_array().expect("a cases list");
+    assert!(cases.len() > 300, "the fixture was not read");
+    let m = matcher();
+    for row in cases {
+        let origin = Origin::parse(row["origin"].as_str().unwrap_or("wake")).expect("an origin");
+        let playing = row["playing"].as_bool().unwrap_or(false);
+        let got = m.matches(text(row), origin, playing);
+        let got = got.as_ref().map_or(Value::Null, as_fixture);
+        assert_eq!(got, row["want"], "{row}");
+    }
+}
+
+#[test]
+fn the_aliases_of_the_fixture_are_applied_to_the_normalised_text() {
+    let all = fixture();
+    let rows = all["aliases"].as_array().expect("an aliases list");
+    assert!(!rows.is_empty(), "the fixture was not read");
+    let m = matcher();
+    for row in rows {
+        let said = m.alias(&normalize(text(row)));
+        assert_eq!(said, row["want"].as_str().expect("a want"), "{row}");
+    }
+}
+
+#[test]
+fn the_heard_rows_of_the_fixture_run_or_are_dropped() {
+    let all = fixture();
+    let rows = all["heard"].as_array().expect("a heard list");
+    assert!(!rows.is_empty(), "the fixture was not read");
+    let m = matcher();
+    for row in rows {
+        let runs = m.heard_command(text(row), false).is_some();
+        assert_eq!(runs, row["runs"].as_bool().expect("runs"), "{row}");
     }
 }

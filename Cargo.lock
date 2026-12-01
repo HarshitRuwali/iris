@@ -468,6 +468,7 @@ version = "0.1.0"
 name = "iris-intents"
 version = "0.1.0"
 dependencies = [
+ "iris-core",
  "serde_json",
 ]
 

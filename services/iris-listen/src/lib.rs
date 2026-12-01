@@ -10,8 +10,8 @@ pub mod room;
 pub mod spool;
 pub mod wake;
 pub use iris_intents::{
-    bare_opener, closable_prefix, live_prefix, match_intent, relay_intent, Intent, Origin,
-    MEDIA_WORDS,
+    bare_opener, closable_prefix, live_prefix, match_intent, relay_intent, EarlyIntent as Intent,
+    Origin, MEDIA_WORDS,
 };
 pub use wake::{
     barge_words, friday_wake, loose_bare_wake, match_wake, name_position, wake_command,
@@ -72,7 +72,7 @@ pub fn is_call_end(command: &str) -> bool {
 }
 
 /// Whether `command` starts with a `call_start` phrase (a wake session's command; the rest of
-/// the words do not matter, see `intents.rs`).
+/// the words do not matter, see the `iris-intents` crate).
 pub fn is_call_start(command: &str) -> bool {
     relay_intent(command, Origin::Wake).is_some_and(|i| i.name == "call_start")
 }

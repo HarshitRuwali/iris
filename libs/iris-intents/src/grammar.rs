@@ -38,6 +38,7 @@
 
 use std::sync::OnceLock;
 
+use crate::text::{normalize, TRAIL};
 use crate::{Origin, MEDIA_WORDS};
 
 /// A command the grammar recognised: the relay's intent name, its slot values in the order
@@ -108,32 +109,6 @@ const PREFIX_INTENT: &str = "lamp_toggle";
 
 // ---- normalising the text ---------------------------------------------------------------
 
-/// Stripped from the front of the text, repeatedly, in this order (the relay's `LEAD`).
-const LEAD: &[&str] = &[
-    "hey iris",
-    "hi iris",
-    "okay iris",
-    "hey friday",
-    "hi friday",
-    "okay friday",
-    "ok friday",
-    "can you",
-    "could you",
-    "would you",
-    "will you",
-    "iris",
-    "friday",
-    "hey",
-    "okay",
-    "ok",
-    "please",
-    "just",
-    "um",
-    "uh",
-    "so",
-];
-/// Stripped from the back of the text. "friday" is not here: a trailing one is not a wake.
-const TRAIL: &[&str] = &["for me", "please", "iris"];
 /// A text that ends in one of these is still going.
 const CONTINUATION: &[&str] = &["and", "then", "also", "but", "or"];
 /// A last word that always has a noun to come ("pause the", "play my"). The relay's patterns
@@ -145,63 +120,9 @@ const ARTICLES: &[&str] = &["the", "a", "an", "my", "some"];
 /// is only one of these is never closed early ([`bare_opener`]).
 const OPENERS: &[&str] = &["play", "stop", "cancel"];
 
-/// The words one run of letters and digits stands for: "what's" is "what is", apostrophes
-/// are dropped, and a run of nothing but apostrophes is no word.
-fn words_of(raw: &str) -> Vec<String> {
-    if raw == "what's" || raw == "whats" {
-        return vec!["what".to_string(), "is".to_string()];
-    }
-    let word = raw.replace('\'', "");
-    if word.is_empty() {
-        Vec::new()
-    } else {
-        vec![word]
-    }
-}
-
-/// The words of `text` as the relay's `normalize` leaves them: lower case, no punctuation or
-/// apostrophes, "what's" as "what is", "%" as "percent".
-fn raw_words(text: &str) -> Vec<String> {
-    let t = text
-        .to_lowercase()
-        .replace('\u{2019}', "'")
-        .replace('%', " percent ");
-    t.split(|c: char| !(c.is_ascii_alphanumeric() || c == '\''))
-        .flat_map(words_of)
-        .collect()
-}
-
-/// `s` without one leading (or trailing) phrase from `words`, or `None` when it has none.
-fn strip_edge(s: &str, words: &[&str], at_start: bool) -> Option<String> {
-    for w in words {
-        if s == *w {
-            return Some(String::new());
-        }
-        if at_start && s.starts_with(&format!("{w} ")) {
-            return Some(s[w.len() + 1..].to_string());
-        }
-        if !at_start && s.ends_with(&format!(" {w}")) {
-            return Some(s[..s.len() - w.len() - 1].to_string());
-        }
-    }
-    None
-}
-
-/// Drop wake and filler words from both ends until none is left.
-fn strip_edges(mut s: String) -> String {
-    while !s.is_empty() {
-        let shorter = strip_edge(&s, LEAD, true).or_else(|| strip_edge(&s, TRAIL, false));
-        match shorter {
-            Some(x) => s = x,
-            None => break,
-        }
-    }
-    s
-}
-
 /// The words of the command in `text`, wake and filler words stripped.
 fn tokens(text: &str) -> Vec<String> {
-    strip_edges(raw_words(text).join(" "))
+    normalize(text)
         .split_whitespace()
         .map(String::from)
         .collect()
@@ -251,19 +172,19 @@ fn word_eq(pat: &str, tok: &str, tolerant: bool) -> bool {
 }
 
 /// A count of one to three digits.
-fn is_count(t: &str) -> bool {
+pub(crate) fn is_count(t: &str) -> bool {
     (1..=3).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// A percent from 0 to 100 without a leading zero: the relay's `100|[1-9]?\d`.
-fn is_pct(t: &str) -> bool {
+pub(crate) fn is_pct(t: &str) -> bool {
     let b = t.as_bytes();
     let digits = b.iter().all(u8::is_ascii_digit);
     digits && (t == "100" || b.len() == 1 || (b.len() == 2 && b[0] != b'0'))
 }
 
 /// The count words a timer takes, with the relay's list (`NUMBER_WORDS`).
-const NUMBER_WORDS: &[&str] = &[
+pub const NUMBER_WORDS: &[&str] = &[
     "a",
     "an",
     "one",
@@ -289,7 +210,7 @@ const NUMBER_WORDS: &[&str] = &[
     "ninety",
 ];
 /// The units a timer takes.
-const UNITS: &[&str] = &[
+pub const UNITS: &[&str] = &[
     "second", "seconds", "sec", "secs", "minute", "minutes", "min", "mins", "hour", "hours", "hr",
     "hrs",
 ];
@@ -334,15 +255,20 @@ const NOT_A_TRACK_REQUEST: &[&str] = &[
 
 /// The looks of the lamp a command may name: the relay's `LOOKS` (`dim` is left out: "lamp dim"
 /// is a request for dimmer).
-const LOOKS: &[&str] = &[
+pub const LOOKS: &[&str] = &[
     "warm", "cozy", "cosy", "night", "candle", "white", "neutral", "daylight", "cool", "reading",
     "focus", "sunset", "ocean", "forest", "rose", "lavender", "red", "green", "blue", "purple",
     "pink", "orange", "yellow", "cyan", "default",
 ];
-/// The looks that may be said as "<look> light" ("night light"): `night`, `reading`, `candle`.
-const NIGHT_LOOKS: &[&str] = &["night", "reading", "candle"];
+/// The looks that may be said as `<look> light` ("night light"): `night`, `reading`, `candle`.
+pub const NIGHT_LOOKS: &[&str] = &["night", "reading", "candle"];
+/// A look that may be said alone to the lamp in focus (the relay's `BARE_LOOK`): every look
+/// but the two that are also plain words about a result.
+fn is_bare_look(word: &str) -> bool {
+    LOOKS.contains(&word) && word != "cool" && word != "focus"
+}
 /// The lamp's party modes: the relay's `PARTY_MODES`.
-const PARTY_MODES: &[&str] = &["party", "disco", "chill", "rainbow", "breathe"];
+pub const PARTY_MODES: &[&str] = &["party", "disco", "chill", "rainbow", "breathe"];
 
 /// Whether any of `rest` is one of `words`.
 fn any_word(rest: &[&str], words: &[&str], tolerant: bool) -> bool {
@@ -372,7 +298,7 @@ fn not_my_playlist(rest: &[&str], tolerant: bool) -> bool {
 
 /// A slot in a pattern: where a value is taken from the text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Slot {
+pub(crate) enum Slot {
     /// A timer count: digits or a count word. Group `n`.
     Num,
     /// A volume percent. Group `n`.
@@ -394,6 +320,9 @@ enum Slot {
     Look,
     /// `night`, `reading` or `candle`, as in "night light". Group `look`.
     NightLook,
+    /// A look that may be said alone to the lamp in focus: [`LOOKS`] but `cool` and `focus`,
+    /// which are also what is said about a result. Group `look`.
+    BareLook,
     /// A party mode, one word of [`PARTY_MODES`]. Group `mode`.
     PartyMode,
 }
@@ -408,7 +337,7 @@ impl Slot {
             Slot::What => "what",
             Slot::Artist | Slot::Name => "q",
             Slot::Rest => "rest",
-            Slot::Look | Slot::NightLook => "look",
+            Slot::Look | Slot::NightLook | Slot::BareLook => "look",
             Slot::PartyMode => "mode",
         }
     }
@@ -426,6 +355,7 @@ impl Slot {
             ("rest", Slot::Rest),
             ("look", Slot::Look),
             ("nlook", Slot::NightLook),
+            ("blook", Slot::BareLook),
             ("pmode", Slot::PartyMode),
         ];
         NAMES
@@ -449,7 +379,7 @@ impl Slot {
 
 /// A parsed pattern part.
 #[derive(Clone, Debug)]
-enum Node {
+pub(crate) enum Node {
     Word(String),
     Slot(Slot),
     /// A choice between sequences, optional when followed by `?` in the pattern.
@@ -528,7 +458,7 @@ impl Parser<'_> {
 
 /// The nodes of one pattern, with the shared parts (`$PLAYER`, `$TRACK`, `$DUR`, `$MINS`, `$ENDS`, `$SUFFIX`)
 /// written out.
-fn parse(pattern: &str) -> Vec<Node> {
+pub(crate) fn parse(pattern: &str) -> Vec<Node> {
     let text = pattern
         .replace(
             "$PLAYER",
@@ -825,13 +755,13 @@ pub fn intent_names() -> Vec<&'static str> {
 }
 
 /// One intent with its parsed patterns.
-struct Rule {
-    name: &'static str,
-    patterns: Vec<Vec<Node>>,
+pub(crate) struct Rule {
+    pub(crate) name: &'static str,
+    pub(crate) patterns: Vec<Vec<Node>>,
 }
 
 /// The parsed [`TABLE`], built once.
-fn rules() -> &'static [Rule] {
+pub(crate) fn rules() -> &'static [Rule] {
     static RULES: OnceLock<Vec<Rule>> = OnceLock::new();
     RULES.get_or_init(|| {
         TABLE
@@ -844,16 +774,61 @@ fn rules() -> &'static [Rule] {
     })
 }
 
+/// The slot values of a match, by the relay's group names. The relay's `groupdict()`: every
+/// named group of the pattern that matched is a key, and a group that took no part (the `half`
+/// of "5 minutes", the `n` of "I'm on a call") is `None`.
+pub(crate) type Args = std::collections::BTreeMap<&'static str, Option<String>>;
+
+/// The group names of a pattern, each once, in the order they are written.
+fn groups_of(nodes: &[Node]) -> Vec<&'static str> {
+    let mut found: Vec<&'static str> = Vec::new();
+    for node in nodes {
+        let inner = match node {
+            Node::Word(_) => Vec::new(),
+            Node::Slot(Slot::Rest) => Vec::new(),
+            Node::Slot(slot) => vec![slot.key()],
+            Node::Group { alts, .. } => alts.iter().flat_map(|a| groups_of(a)).collect(),
+        };
+        for key in inner {
+            if !found.contains(&key) {
+                found.push(key);
+            }
+        }
+    }
+    found
+}
+
+/// The [`Args`] of `pattern` when it matched with the slot values `caps`.
+pub(crate) fn args_of(pattern: &[Node], caps: Caps) -> Args {
+    let mut args: Args = groups_of(pattern).into_iter().map(|g| (g, None)).collect();
+    for (key, value) in caps {
+        args.insert(key, Some(value));
+    }
+    args
+}
+
+/// Every group name a row's patterns can fill, once each (the relay's `ROWS`).
+pub(crate) fn row_groups(name: &str) -> Option<Vec<&'static str>> {
+    let rule = rules().iter().find(|r| r.name == name)?;
+    let mut found: Vec<&'static str> = Vec::new();
+    for key in rule.patterns.iter().flat_map(|p| groups_of(p)) {
+        if !found.contains(&key) {
+            found.push(key);
+        }
+    }
+    Some(found)
+}
+
 // ---- matching ---------------------------------------------------------------------------
 
 /// Slot values taken so far.
-type Caps = Vec<(&'static str, String)>;
+pub(crate) type Caps = Vec<(&'static str, String)>;
 /// What comes after a part: given the position it ended at, whether the rest matches.
 type Next<'k> = &'k mut dyn FnMut(usize, &mut Caps) -> bool;
 
 /// How a [`Run`] reads the words.
 #[derive(Clone, Copy, Debug)]
-struct Mode {
+pub(crate) struct Mode {
     /// Running out of words in the middle of the pattern counts as a match: the text could
     /// still grow into one.
     prefix: bool,
@@ -933,6 +908,7 @@ impl Run<'_> {
             Slot::NightLook => {
                 self.one_word(s, |t| NIGHT_LOOKS.contains(&t), NIGHT_LOOKS, pos, caps, k)
             }
+            Slot::BareLook => self.one_word(s, is_bare_look, LOOKS, pos, caps, k),
             Slot::PartyMode => {
                 self.one_word(s, |t| PARTY_MODES.contains(&t), PARTY_MODES, pos, caps, k)
             }
@@ -1016,7 +992,7 @@ fn trail_prefix(rest: &[&str]) -> bool {
 
 /// The slot values when `pattern` matches `toks` (or, with `mode.prefix`, could still; the
 /// values are then only those of a full match, if there is one).
-fn run(pattern: &[Node], toks: &[&str], mode: Mode) -> Option<Caps> {
+pub(crate) fn run(pattern: &[Node], toks: &[&str], mode: Mode) -> Option<Caps> {
     let r = Run { toks, mode };
     let mut found = Vec::new();
     let ok = r.seq(pattern, 0, &mut Vec::new(), &mut |pos, caps| {
@@ -1029,7 +1005,7 @@ fn run(pattern: &[Node], toks: &[&str], mode: Mode) -> Option<Caps> {
     ok.then_some(found)
 }
 
-const EXACT: Mode = Mode {
+pub(crate) const EXACT: Mode = Mode {
     prefix: false,
     tolerant: false,
     free: true,
@@ -1048,6 +1024,26 @@ const CLOSABLE_LIVE: Mode = Mode {
     free: false,
     ..LIVE
 };
+
+/// The [`Args`] of the first of `patterns` that covers all of `toks` exactly (the relay's
+/// `first_match`).
+pub(crate) fn first_pattern(patterns: &[Vec<Node>], toks: &[&str]) -> Option<Args> {
+    patterns
+        .iter()
+        .find_map(|p| run(p, toks, EXACT).map(|caps| args_of(p, caps)))
+}
+
+/// The first row whose name `wanted` accepts and that has a pattern covering all of `toks`
+/// exactly: its name and the [`Args`] of that pattern.
+pub(crate) fn exact_row(
+    toks: &[&str],
+    wanted: impl Fn(&str) -> bool,
+) -> Option<(&'static str, Args)> {
+    rules()
+        .iter()
+        .filter(|r| wanted(r.name))
+        .find_map(|r| first_pattern(&r.patterns, toks).map(|args| (r.name, args)))
+}
 
 /// The first rule with a pattern that matches `toks` under `mode`. `open`: the text goes on.
 fn find(toks: &[&str], mode: Mode, open: bool) -> Option<Intent> {
@@ -1094,9 +1090,9 @@ pub fn match_intent(text: &str) -> Option<Intent> {
 
 /// The relay's `WAKE_ONLY`: a bare "play" is the start of a longer request unless the session
 /// carried a wake phrase.
-const WAKE_ONLY: &[&str] = &["play"];
+pub(crate) const WAKE_ONLY: &[&str] = &["play"];
 /// The only intents a session without a wake phrase (`armed`, `heard`) may run.
-const HEARD_OK: &[&str] = &[
+pub const HEARD_OK: &[&str] = &[
     "pause",
     "resume",
     "next",
