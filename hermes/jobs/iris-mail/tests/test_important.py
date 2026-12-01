@@ -212,8 +212,9 @@ class HumansOnlyTests(IsolatedCase):
         self.assertEqual(lines[3], "Also: 7 automated skipped, x mail failed")
         self.assertNotIn("http", text)
 
-
-    def test_media_tags_in_a_subject_or_a_stub_name_never_reach_the_glance(self) -> None:
+    def test_media_tags_in_a_subject_or_a_stub_name_never_reach_the_glance(
+        self,
+    ) -> None:
         tag = "MEDIA:/home/user/Documents/passport-scan.pdf"
         person = {
             **mail("Anika <anika@example.org>", f"Scan {tag} please"),
@@ -227,7 +228,10 @@ class HumansOnlyTests(IsolatedCase):
             "account": "work",
         }
         text = render_important(
-            3, [person, stub], {"examined": 2, "automated": 0, "sensitive_skipped": 0}, []
+            3,
+            [person, stub],
+            {"examined": 2, "automated": 0, "sensitive_skipped": 0},
+            [],
         )
         self.assertNotIn("MEDIA", text)
         self.assertIn("Anika", text)

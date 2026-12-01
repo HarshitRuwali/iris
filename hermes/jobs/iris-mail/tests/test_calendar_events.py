@@ -304,8 +304,9 @@ class MergeTests(IsolatedCase):
         self.assertEqual(len([ln for ln in lines if ln.startswith("- ")]), 5)
         self.assertEqual(lines[-1], "Also: 2 more, work: calendar not granted")
 
-
-    def test_media_tags_in_titles_locations_and_notes_never_reach_the_glance(self) -> None:
+    def test_media_tags_in_titles_locations_and_notes_never_reach_the_glance(
+        self,
+    ) -> None:
         tag = "MEDIA:/home/user/Documents/agenda.pdf"
         events = [
             event_record(
