@@ -9,23 +9,18 @@
 //!
 //! The temp name is `.<pid>-<n>.<ext>.tmp`, this process's alone. The other programs that write
 //! in the spool use `.<ms>.json.tmp`, and two writers that pick the same millisecond would
-//! otherwise write the same temp file and send each other's text.
+//! otherwise write the same temp file and send each other's text. The temp names, the create-new
+//! write and the hard link are `iris_core::atomic`'s, shared with every other Iris program.
 
 use crate::now_ms;
-use std::fs::OpenOptions;
-use std::io::{self, Write};
+use iris_core::atomic::{link_new, publish_new_with, temp_path};
+pub use iris_core::atomic::{write_new, WriteFile};
+use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Most milliseconds tried for one session before giving up. A thousand names taken in a row is
 /// not another writer, it is a spool that does not work.
 const MAX_TRIES: u64 = 1000;
-
-/// Counts the temp files of this process, so that two writes in one millisecond never share a name.
-static TEMP_COUNT: AtomicU64 = AtomicU64::new(0);
-
-/// How a temp file is written: `write_new` in the listener, something that fails in a test.
-pub type WriteFile = fn(&Path, &[u8]) -> io::Result<()>;
 
 /// A spool file that was not written: which one (`wav` or `json`) and why.
 #[derive(Debug)]
@@ -69,34 +64,6 @@ enum Claim {
     Absent,
 }
 
-/// The temp name of a file with extension `ext` in `dir`: `.<pid>-<n>.<ext>.tmp`.
-fn temp_path(dir: &str, ext: &str) -> PathBuf {
-    let n = TEMP_COUNT.fetch_add(1, Ordering::Relaxed);
-    PathBuf::from(format!("{dir}/.{}-{n}.{ext}.tmp", std::process::id()))
-}
-
-/// Write `bytes` to the new file `path`. It fails when the file exists, so a temp name that is
-/// somehow taken is never written over; a file that could not be written whole is removed.
-pub fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
-    let written = file.write_all(bytes);
-    if written.is_err() {
-        let _ = std::fs::remove_file(path);
-    }
-    written
-}
-
-/// Give the file `tmp` the name `dest` unless a file has it: a hard link, which fails when `dest`
-/// exists instead of replacing it. `Ok(true)` when `dest` is now `tmp`'s file, `Ok(false)` when
-/// the name is taken.
-fn link_new(tmp: &Path, dest: &str) -> io::Result<bool> {
-    match std::fs::hard_link(tmp, dest) {
-        Ok(()) => Ok(true),
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
-        Err(e) => Err(e),
-    }
-}
-
 /// Claim `dest` for the recording. A recording that cannot be given its name is lost: the
 /// session goes on without it.
 fn claim_wav(recording: &mut Wav, dest: &str) -> Claim {
@@ -115,12 +82,8 @@ fn claim_wav(recording: &mut Wav, dest: &str) -> Claim {
 
 /// Write `body` as the json for `dest`, under a temp name of its own that is gone again when this
 /// returns. `Ok(false)` when the name is taken.
-fn publish_json(dir: &str, dest: &str, body: &str, write: WriteFile) -> io::Result<bool> {
-    let tmp = temp_path(dir, "json");
-    write(&tmp, body.as_bytes())?;
-    let linked = link_new(&tmp, dest);
-    let _ = std::fs::remove_file(&tmp);
-    linked
+fn publish_json(dest: &str, body: &str, write: WriteFile) -> io::Result<bool> {
+    publish_new_with(Path::new(dest), body.as_bytes(), write)
 }
 
 /// One try at the names for `ms`: the recording first, then the json. `Ok(true)` when the json is
@@ -139,7 +102,7 @@ fn try_ms(
         Claim::Held => true,
         Claim::Absent => false,
     };
-    let json = publish_json(dir, &format!("{dir}/{ms}.json"), &render(ms), write);
+    let json = publish_json(&format!("{dir}/{ms}.json"), &render(ms), write);
     if held && !matches!(json, Ok(true)) {
         let _ = std::fs::remove_file(&wav_dest);
     }
