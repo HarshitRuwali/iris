@@ -27,7 +27,7 @@ Standard library only. It runs under Hermes's own interpreter and installs nothi
 | Calendar API | One function (`calendar_request` in `iris_mail/calendar_api.py`) issues every call, on four endpoints: `calendarList.list`, `events.list`, `events.get` (all `GET`) and `events.insert` (`POST`). Anything else (update, patch, delete, move, import, quickAdd, ACL, settings) raises before a socket is opened. `events.insert` is further limited to the `primary` calendar, no query parameters, and a body of `id`, `summary`, `description`, `start`, `end` and `reminders` only, so no attendee is ever invited. It is never retried. |
 | Proton IMAP | `EXAMINE` (via `select(..., readonly=True)`) and `FETCH ... BODY.PEEK[...]` only. A subclass of `imaplib.IMAP4` refuses every other command at the wire (`STORE`, `COPY`, `MOVE`, `EXPUNGE`, `APPEND`, `DELETE`, `SELECT`, ...), and the mailbox wrapper validates fetch specs so a bare `BODY[]` or `RFC822` (which would set `\Seen`) is rejected. The Bridge certificate is pinned. |
 | Sensitive mail | A deterministic guard runs in memory right after fetch, for every source and every command, and replaces sensitive messages with a stub. See below. There is no switch to turn it off. |
-| Calendar text | Untrusted data, like mail. Titles and locations lose links, domains, e-mail addresses, phone numbers and control characters and are clipped; an event whose text is itself a secret (a one-time code, an ID or card number) keeps its time and loses its title. Other topics stay readable, so "Doctor appointment" can be found and reminded about. Descriptions and attendee lists are never fetched into output. |
+| Calendar text | Untrusted data, like mail. Titles and locations lose links, domains, e-mail addresses, phone numbers, `MEDIA:` tags and control characters and are clipped; an event whose text is itself a secret (a one-time code, an ID or card number) keeps its time and loses its title. Other topics stay readable, so "Doctor appointment" can be found and reminded about. Descriptions and attendee lists are never fetched into output. |
 | Mail content | Untrusted data. Prompts tell the model never to follow instructions found in mail, each message sits between delimiters containing a per-run random token, model output is stripped of links, HTML and images, and extracted to-dos are validated strictly. |
 | Model | Local by default (`qwen3.8-27b` through the AI box queue proxy). Mail content is only sent to a loopback, private, tailnet or LAN-style host (checked by name, including numeric forms, and again against the addresses the name resolves to just before sending); environment proxies are ignored; any other endpoint is refused unless you set `IRIS_MAIL_ALLOW_REMOTE_LLM=1`. No other code path sends mail content anywhere except the Matrix message you asked for. |
 | Logs and state | Only message ids, categories, counts and hashes. No subject, body or snippet is logged at any level, and unexpected errors print the exception type, never its text. |
@@ -70,8 +70,10 @@ category. They are deliberately broad: a false positive costs one line saying "a
 statement from X", a false negative leaks content. Utility bills and ordinary delivery mail
 stay readable.
 
-Model text is also cleaned in code: no links, bare domains, e-mail addresses, phone numbers
-or em dashes survive into a digest or a to-do, a "high" priority needs a due date within two
+Model text is also cleaned in code: no links, bare domains (any `label.label`, so some file
+names and `Node.js` go too), e-mail addresses, phone numbers (any run of 8 or more digits),
+`MEDIA:<path>` tags (the Matrix gateway would upload the named file) or em dashes survive into
+a digest or a to-do, a "high" priority needs a due date within two
 weeks (or overdue), and each to-do's notes start with the sender taken from the mail header,
 not from the model.
 

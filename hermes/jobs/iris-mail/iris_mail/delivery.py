@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 
 from .common import IrisMailError, Settings
+from .glance import strip_media_tags
 
 log = logging.getLogger("iris_mail")
 
@@ -43,6 +44,7 @@ def matrix_argv(settings: Settings) -> list[str]:
 
 def send_matrix(text: str, settings: Settings) -> None:
     """Send `text` to Matrix through `iris-matrix-send` (the gateway posts it)."""
+    text = strip_media_tags(text)
     if len(text) > MAX_MESSAGE_CHARS:
         text = text[:MAX_MESSAGE_CHARS].rstrip() + "\n\n[message truncated]"
     try:
@@ -62,7 +64,12 @@ def send_matrix(text: str, settings: Settings) -> None:
 
 
 def deliver(text: str, mode: str, settings: Settings) -> None:
-    """Deliver `text` to stdout or Matrix. The text starts with its headline; nothing precedes it."""
+    """Deliver `text` to stdout or Matrix. The text starts with its headline; nothing precedes it.
+
+    Every message passes through here last, so this is where `MEDIA:<path>` tags are removed:
+    the Matrix gateway would upload the named local file.
+    """
+    text = strip_media_tags(text)
     if mode == "matrix":
         send_matrix(text, settings)
         return

@@ -39,6 +39,8 @@ _PHONE = re.compile(
     r"|\+?\(?\d[\d ().-]{6,}\d)"
 )
 _PHONE_MIN_DIGITS = 8
+# `MEDIA:`, any case, optional spaces, then an optional path (quoted, backticked or bare).
+_MEDIA = re.compile(r"""media\s*:\s*(?:"[^"\n]*"|'[^'\n]*'|`[^`\n]*`|\S+)?""", re.IGNORECASE)
 EM_DASH = chr(0x2014)
 
 
@@ -50,12 +52,27 @@ def _phone_or_keep(match: re.Match[str]) -> str:
     return ""
 
 
+def strip_media_tags(text: str) -> str:
+    """Remove every `MEDIA:<path>` tag, wherever it sits in the text.
+
+    The Matrix gateway reads `MEDIA:<path>` anywhere in a message as "upload this local file",
+    so mail text, or model output steered by it, must never carry one. Repeats until nothing is
+    left, so a tag assembled from pieces (`MEMEDIA:DIA:/x`) cannot survive one pass.
+    """
+    while True:
+        cleaned = _MEDIA.sub("", text)
+        if cleaned == text:
+            return text
+        text = cleaned
+
+
 def strip_contact_details(text: str) -> str:
     """Model text carries no links, domains, e-mail addresses or phone numbers, and no em dashes.
 
     A hostile newsletter can steer a summary or a to-do into "re-verify at bank-login.example"
     or "call +1 800 555 0100"; none of that is ever passed on.
     """
+    text = strip_media_tags(text)
     for pattern in (_URL, _WWW, _EMAIL, _DOMAIN):
         text = pattern.sub("", text)
     return _PHONE.sub(_phone_or_keep, text).replace(EM_DASH, " - ")
@@ -63,7 +80,7 @@ def strip_contact_details(text: str) -> str:
 
 def one_line(text: str, limit: int = MAX_LINE) -> str:
     """Collapse to a single line and trim to `limit` characters."""
-    flat = " ".join(_CONTROL.sub(" ", text).split())
+    flat = " ".join(strip_media_tags(_CONTROL.sub(" ", text)).split())
     return flat if len(flat) <= limit else flat[: limit - 3].rstrip() + "..."
 
 

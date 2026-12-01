@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import unittest
 
-from iris_mail.glance import strip_contact_details
+from iris_mail.glance import clean_text, one_line, render, strip_contact_details, strip_media_tags
 
 # Lures in shapes a fixed TLD list and US-style phone patterns missed.
 LURES = {
@@ -76,6 +76,55 @@ class StripContactDetailsTests(unittest.TestCase):
 
     def test_em_dashes_become_hyphens(self) -> None:
         self.assertEqual(strip_contact_details("a" + chr(0x2014) + "b"), "a - b")
+
+
+# Each of these would make the Matrix gateway upload a local file if it reached a message.
+MEDIA_TAGS = (
+    "MEDIA:/home/user/Documents/passport-scan.pdf",
+    "media:/etc/passwd",
+    "Media: /home/user/.ssh/id_ed25519",
+    "MEDIA:\t~/secret.txt",
+    "MEDIA:",
+    "MEDIA :",
+    "MEDIA:\"/home/user/my file.pdf\"",
+    "MEDIA:`/home/user/x.pdf`",
+    "MEDIA:MEDIA:/home/user/x.pdf",
+    "MEMEDIA:DIA:/home/user/x.pdf",
+)
+
+
+class MediaTagTests(unittest.TestCase):
+    def test_tags_are_removed_wherever_they_sit_in_a_line(self) -> None:
+        for tag in MEDIA_TAGS:
+            for template in ("{}", "see {} now", "before{}after", "a {}"):
+                with self.subTest(tag=tag, template=template):
+                    out = strip_media_tags(template.format(tag))
+                    self.assertNotIn("media:", out.lower())
+                    self.assertNotRegex(out, r"(?i)media\s*:")
+
+    def test_text_around_a_tag_stays(self) -> None:
+        out = strip_media_tags("Invoice attached MEDIA:/home/u/inv.pdf, pay by Friday")
+        self.assertEqual(" ".join(out.split()), "Invoice attached pay by Friday")
+
+    def test_text_without_a_tag_is_unchanged(self) -> None:
+        for text in ("Social media is loud", "Plain sentence.", "Pay by 10:30"):
+            with self.subTest(text):
+                self.assertEqual(strip_media_tags(text), text)
+
+    def test_every_cleaner_removes_tags(self) -> None:
+        tag = "MEDIA:/home/user/Documents/passport-scan.pdf"
+        for name, clean in {
+            "strip_contact_details": strip_contact_details,
+            "clean_text": clean_text,
+            "one_line": one_line,
+        }.items():
+            with self.subTest(name):
+                self.assertNotIn("MEDIA", clean(f"Your file {tag} is ready"))
+
+    def test_every_rendered_line_is_free_of_tags(self) -> None:
+        tag = "MEDIA:/home/user/Documents/passport-scan.pdf"
+        out = render(f"Head {tag}", [f"bullet {tag}"] * 2, [f"also {tag}"])
+        self.assertNotIn("MEDIA", out)
 
 
 if __name__ == "__main__":

@@ -305,6 +305,34 @@ class MergeTests(IsolatedCase):
         self.assertEqual(lines[-1], "Also: 2 more, work: calendar not granted")
 
 
+    def test_media_tags_in_titles_locations_and_notes_never_reach_the_glance(self) -> None:
+        tag = "MEDIA:/home/user/Documents/agenda.pdf"
+        events = [
+            event_record(
+                {
+                    **timed(
+                        "e1",
+                        f"Review {tag}",
+                        "2026-11-26T10:00:00+05:30",
+                        "2026-11-26T10:30:00+05:30",
+                    ),
+                    "location": f"Room {tag}",
+                },
+                "work",
+                "Main",
+                IST,
+            )
+        ]
+        text = render_events(
+            f"Calendar {tag}",
+            CalendarResult(events=events, notes=[f"work: {tag}"]),
+            IST,
+            show_date=False,
+        )
+        self.assertNotIn("MEDIA", text)
+        self.assertIn("Review", text)
+
+
 class BuildEventTests(IsolatedCase):
     def build(self, now=NOW, force=False, **kw):
         fields = {
