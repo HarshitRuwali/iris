@@ -174,7 +174,7 @@ def test_the_work_header_is_read_like_a_header_and_is_not_a_route():
         "=> work: T3 status",
         "=>work",
     ):
-        check(m.is_work_header(line), f"{line!r} is a work header")
+        check(m.iris_work.is_work_header(line), f"{line!r} is a work header")
     for line in (
         "work",
         "=> works",
@@ -184,7 +184,7 @@ def test_the_work_header_is_read_like_a_header_and_is_not_a_route():
         "Working on it => work",
         "",
     ):
-        check(not m.is_work_header(line), f"{line!r} is not a work header")
+        check(not m.iris_work.is_work_header(line), f"{line!r} is not a work header")
     check(m.is_work_reply("=> work\nTwo threads need a review."), "first line")
     check(m.is_work_reply("Two threads.\n`=> work`\nOne more."), "wherever it stands")
     check(m.is_work_reply("=> hermes\n=> work\nDone."), "beside another header")
@@ -398,7 +398,7 @@ def test_a_header_near_miss_still_marks_the_reply_as_work():
         "=> work-room",
         "=>\twork",
     ):
-        check(m.is_work_header(line), f"{line!r} is a work header")
+        check(m.iris_work.is_work_header(line), f"{line!r} is a work header")
         check(m.is_header_line(line), f"{line!r} is a header line")
         check(m.is_work_reply(f"{line}\nTwo threads."), f"{line!r} marks the reply")
     for line in (
@@ -411,7 +411,7 @@ def test_a_header_near_miss_still_marks_the_reply_as_work():
         "work =>",
         "Two threads => work",
     ):
-        check(not m.is_work_header(line), f"{line!r} is not a work header")
+        check(not m.iris_work.is_work_header(line), f"{line!r} is not a work header")
     # each near-miss routes to the work room and is never spoken or posted
     for line in ("=> work.", "=> work The build failed.", "**=> work**", '"=> work."'):
         r = setup()
@@ -674,6 +674,27 @@ def test_the_rest_notice_names_the_room_the_rest_is_posted_to():
     check(said[-1].endswith("Three things."), f"no room, final reply: {said}")
 
 
+def test_the_speaker_keeps_the_rest_notice_of_the_room_the_reply_went_to():
+    """The reply stream caps a reply at three sentences and says where the rest is. What the
+    speaker then says (speech_text) must be that item as it is: a long final reply is one
+    item of three sentences and the notice, and it once came out with the voice notes
+    room's notice, whatever room the reply was posted to."""
+    sentences = " ".join(
+        f"Part {n} " + "goes on and on here " * 12 + "end." for n in "ABCD"
+    )
+    for feed, notice in (("", m.REST_NOTICE), ("=> work\n", m.WORK_REST_NOTICE)):
+        r = setup()
+        said = say_long(r, "r1", "", final=feed + sentences)
+        check(len(said) == 1 and said[0].endswith(notice), f"{feed!r}: {said}")
+        check(len(said[0]) > 600, "the item must be long enough to hit the old cap")
+        out = [m.speech_text(x) for x in said]
+        check(out == said, f"{feed!r}: the speaker changed {said} into {out}")
+    r = setup(work_room=None)
+    said = say_long(r, "r1", "", final="=> work\n" + sentences)
+    out = [m.speech_text(x) for x in said]
+    check(out == said and "room" not in out[0], f"no work room: {out}")
+
+
 def test_the_environment_is_the_guards_not_the_live_one():
     check(m.WORK_ROOM_FILE.parent == TMP, f"WORK_ROOM_FILE {m.WORK_ROOM_FILE}")
     stub = pathlib.Path(m.IRIS_MATRIX_SEND)
@@ -700,5 +721,6 @@ test_the_backstops_only_add_the_mark()
 test_an_ignored_reply_is_posted_to_the_room_its_session_belongs_to()
 test_an_approval_prompt_goes_to_the_room_its_session_belongs_to()
 test_the_rest_notice_names_the_room_the_rest_is_posted_to()
+test_the_speaker_keeps_the_rest_notice_of_the_room_the_reply_went_to()
 test_the_environment_is_the_guards_not_the_live_one()
 print("ok: the work mark (header, words, tool marker, approvals, notice, rooms)")

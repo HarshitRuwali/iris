@@ -26,6 +26,8 @@ All under `services/iris-voice-relay/tests/`:
 | `test_announce.py` | what other programs hand the relay through the spool (announcements, the mic notice, the listener's `bare` and `heard_ms` keys) |
 | `test_background.py` | the background-job note (the data framing, workers that died, the long-work instruction) |
 | `test_work_room.py` | the work mark (the header and its near-misses, the work terms, the plugin's marker files) and its routing (the work room, no work room, a personal session, approvals, `[IGNORE]`, the "rest is in" notice, the fast tier's history; the real poster runs with a recording stand-in for `iris-matrix-send`) |
+| `test_compound.py` | commands said together in one request (his words posted once, the parts in order, a declined part alone to Hermes with a note of what ran) |
+| `test_failures.py` | failures said once and by their kind (a refused approval answer, the gateway line against the plain one, a hand-over that raises, a failed synthesis leaving no file, misplaced docstrings) |
 
 `hermes/plugins/work-mark/test_work_mark.py` covers the work-mark plugin and
 `tests/make-work-room-test.py` the room script (a fake homeserver).

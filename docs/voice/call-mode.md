@@ -55,7 +55,9 @@ announcements into it.
   "thank you" or "please") from a wake or follow session, or the end time, which the relay
   checks on every pass of its serve loop (so with no new speech). It deletes `.call`, then
   says "While you were on the call:" and the held items, in the order they arrived. With
-  nothing held, "call's over" says "Okay." and an expiry says nothing. A stale or bad
+  nothing held, "call's over" says "Okay." and an expiry says nothing. The
+  [voiceprint gate](voiceprint-gate.md) does not judge "call's over" while call mode is on, so
+  it gets through whatever the room sounds like. A stale or bad
   `.call` is deleted by the relay; one that is still in the future when the relay starts is
   honoured.
 

@@ -4,7 +4,11 @@ A TV in the next room says "Iris" often enough to wake her, and the follow-up wi
 takes whatever it says next. In a busy room the relay asks whether a request was his voice
 before anything runs. The check is `VoiceprintGate`, called from `on_session` as soon as a
 session arrives: before the session is routed, so before a local command, the fast tier,
-Hermes or the call-mode checks see it.
+Hermes or the call-mode checks see it. One command is let through unjudged: while
+[call mode](call-mode.md) is on, "call's over" (from a `wake` or `follow` session) is never
+scored, so a busy room or a low score cannot keep her stuck in call mode. Every other session
+is judged as usual, and is then dropped by call mode as before; outside call mode "call's over"
+is judged like any other session.
 
 ## When the room is busy
 

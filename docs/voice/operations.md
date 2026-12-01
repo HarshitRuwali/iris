@@ -101,6 +101,11 @@ pause with the `EARLY_CONFIRM_S` silence), and the `SESSION` line splits it as
   start.
 - A session that is not spoken or answered: look in `voice-notes/` for `<ms>.json.bad`, a
   spool file the relay could not read; the journal has the reason.
+- She says "Sorry, something went wrong reaching Hermes.": a gateway or network error (the
+  journal's `error:` line names it: the Hermes API is down or slow). "Sorry, something went
+  wrong." is a failure on the relay's side, a bad spool file or a bug: the `error:` line is
+  followed by the traceback. A fast tier hand-over that fails logs `fast: hand over failed:
+  <exception name>` and the request goes to Hermes as he said it.
 - `HOTWORDS off (...)` at start: hotword boosting is not on and Parakeet decodes greedy. The
   reason names the unset variable or the missing file; `install.sh listen` copies both files to
   `~/.local/share/iris/` and the unit points at them.

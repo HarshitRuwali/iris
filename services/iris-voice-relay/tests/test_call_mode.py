@@ -124,13 +124,14 @@ def serve(r):
         r.threads.pop().join(timeout=10)
 
 
-def spool_session(text, origin="wake", wav=False):
-    """A spool json named like the listener's, with a recording when `wav`."""
+def spool_session(text, origin="wake", wav=False, **extra):
+    """A spool json named like the listener's, with a recording when `wav`; `extra` are
+    more of the listener's keys ("busy", "wake")."""
     COUNTER[0] += 1
     stamp = 1_700_000_000_000 + COUNTER[0]
     if wav:
         (m.SPOOL / f"{stamp}.wav").write_bytes(b"RIFF")
-    body = {"text": text, "audio": f"{stamp}.wav", "origin": origin}
+    body = {"text": text, "audio": f"{stamp}.wav", "origin": origin, **extra}
     path = m.SPOOL / f"{stamp}.json"
     path.write_text(json.dumps(body))
     return path
@@ -609,6 +610,52 @@ def test_a_dropped_firm_wake_posts_one_notice_every_two_minutes():
     check(posts(r) == [] and not m.CALL_WAKE.exists(), "a notice outside call mode")
 
 
+def test_call_end_gets_past_the_voiceprint_gate_in_call_mode():
+    """In a busy room a wake that does not score as his voice is dropped before anything
+    runs. In call mode "call's over" is the one command that must get through, so the gate
+    does not judge it; everything else is dropped in call mode as before, and outside call
+    mode the gate judges "call's over" like any other session."""
+    r = new_relay()
+    start_call(r)
+    scores = []
+
+    def not_his_voice(wav):
+        scores.append(wav)
+        return -0.3
+
+    r.voiceprint = m.VoiceprintGate(not_his_voice)
+    for origin in ("wake", "follow"):
+        spool_session("what time is it", origin, wav=True, busy=5)
+        serve(r)
+        check(m.CALL.exists() and queued(r) == [], f"{origin}: another command ran")
+    check(
+        len(scores) == 2, f"other sessions were not judged by the gate: {len(scores)}"
+    )
+    scores.clear()
+    spool_session("Iris, call's over", "wake", wav=True, busy=5)
+    serve(r)
+    check(not m.CALL.exists(), f"the gate dropped call's over: {LOGS[-4:]}")
+    check(scores == [], "the gate judged call's over")
+    check(queued(r) == ["Okay."], f"{queued(r)}")
+    # a follow-up "call's over" in a busy room gets through too
+    r.voiceprint = m.VoiceprintGate(
+        lambda wav: 0.5
+    )  # his voice, to start the next call
+    start_call(r)
+    r.voiceprint = m.VoiceprintGate(not_his_voice)
+    spool_session("call's over", "follow", wav=True, busy=5)
+    serve(r)
+    check(not m.CALL.exists(), f"a follow-up call's over was dropped: {LOGS[-4:]}")
+    # outside call mode the gate judges it like any other session
+    del r.voice._q[:]
+    spool_session("Iris, call's over", "wake", wav=True, busy=5)
+    serve(r)
+    check(
+        len(scores) == 1 and queued(r) == [], f"scored {len(scores)}, said {queued(r)}"
+    )
+    check(any("dropped, not his voice" in line for line in LOGS), f"{LOGS[-4:]}")
+
+
 def test_the_call_start_phrase_wins_over_what_the_far_end_says_next():
     r = new_relay()
     t0 = time.time()
@@ -658,6 +705,7 @@ test_held_items_come_back_in_arrival_order_ahead_of_new_speech()
 test_an_item_arriving_while_the_call_ends_is_never_stranded()
 test_a_call_start_that_cannot_write_its_file_is_posted_not_spoken()
 test_a_dropped_firm_wake_posts_one_notice_every_two_minutes()
+test_call_end_gets_past_the_voiceprint_gate_in_call_mode()
 test_the_call_start_phrase_wins_over_what_the_far_end_says_next()
 test_the_announced_end_is_the_minute_in_the_call_file()
 print("ok: call mode (start, hold, release, expiry, stale file, dropped requests)")
