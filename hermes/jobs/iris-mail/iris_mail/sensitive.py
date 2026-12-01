@@ -297,7 +297,7 @@ RULES: tuple[Rule, ...] = (
         r"|tax (?:return|refund|notice|statement|certificate|assessment)"
         r"|form 26as|tds (?:certificate|return)|gst (?:return|notice|invoice)|advance tax|intimation under section)\b",
         body=r"\b(?:assessment year|income tax department)\b",
-        attach=r"\\bitr\\b|form ?26as|tax (?:return|refund|certificate|notice)|\\btds\\b",
+        attach=r"\bitr[0-9]*v?\b|form ?26as|tax (?:return|refund|certificate|notice)|\btds[0-9]*\b",
     ),
     _rule(
         "medical",
