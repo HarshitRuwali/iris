@@ -111,7 +111,7 @@ def rebase(value, unit_models, models):
     return value
 
 
-def resolve(unit_path, outdir, environ, home):
+def read_settings(unit_path, outdir, environ, home):
     try:
         with open(unit_path, encoding="utf-8") as f:
             lines = [ln.strip() for ln in f]
@@ -159,7 +159,7 @@ def main(argv):
         fail("usage: replay_config.py <iris-listen.service> [<outdir>]")
     home = os.environ.get("HOME") or fail("HOME is not set")
     outdir = argv[2] if len(argv) == 3 else "<outdir>"
-    settings, skipped = resolve(argv[1], outdir, os.environ, home)
+    settings, skipped = read_settings(argv[1], outdir, os.environ, home)
     for name, value, source in settings:
         if SEP in value or "\n" in value:
             fail(f"{name} has a newline or separator in its value")

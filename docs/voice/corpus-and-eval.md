@@ -2,7 +2,10 @@
 
 `tools/voice-eval/` judges a change to the wake word, the speech model or the matcher by
 numbers. `replay.sh` runs a recorded take through the installed `iris-listen` with nothing
-wired to act (no acknowledgement clip, no saved audio, no relay, no music), and `score.py`
+wired to act (no acknowledgement clip, no saved audio, no relay, no music). It takes the
+models, the vocabulary and every other listener setting from `deploy/voice/iris-listen.service`,
+so it measures what the unit runs; `replay.sh --print-config` shows each setting and where it
+came from. `score.py`
 compares its events with a ground-truth script: wake recall, false wakes on talk and on
 mentions of her name, the relay matcher's intent for each woken command, and WER per kind of
 line. The recordings, scripts and outputs stay in `~/.local/share/iris/eval/` (mode 0700),
@@ -113,3 +116,5 @@ settings of the top encoder layers, scores each against the held-out training sc
 and the asr-bench clips, picks one, scores it once on read-v1, exports it to sherpa-onnx int8
 and always starts `llama-server` again. The tokenizer is unchanged, so `tokens.txt`, the BPE
 vocabulary and the "Iris" hotword stay valid; check `tokens.txt` matches before installing.
+`run-gpu.sh` expects `tools/textmetrics.py` beside `ft.py` in its work directory: every tool
+normalises text and counts word errors with that one module, so their numbers compare.
