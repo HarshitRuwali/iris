@@ -148,7 +148,7 @@
 //!
 //! Early close (`EARLY`): a small command in a wake or follow conversation ("what time is it",
 //! "pause the music", "set a timer for 5 minutes") does not wait for `END_SILENCE_S` and
-//! `DISPATCH_S`. The grammar lives in `intents.rs` (the relay's intent and argument names and
+//! `DISPATCH_S`. The grammar lives in the `iris-intents` crate (the relay's intent and argument names and
 //! guards; a command word of five letters or more may be one edit off, which keeps a partial
 //! alive but is never closed on nor written as `intent`); `lib.rs` holds the decision
 //! (`early_decision`, `EarlyState`). The partial decode is shared with barge-in. The capture
@@ -161,7 +161,7 @@
 //! Call mode: while the relay's `.call` (`SPOOL_DIR`; one line, the unix time in seconds at
 //! which call mode ends) holds a time in the future, the room may be a phone call on the desk
 //! speaker, so the listener acts on nothing but the command `call_end` ("call's over", see
-//! `intents.rs`). The file is read at most once a second and twice a second even without
+//! the `iris-intents` crate). The file is read at most once a second and twice a second even without
 //! speech; absent, unreadable, not a finite number or in the past it is off, and the listener
 //! never deletes it. In call mode a wake with any other command, a follow-up, a lone media
 //! command and `.arm` or `.follow` are dropped (`CALL dropped wake|follow-up|heard`, never

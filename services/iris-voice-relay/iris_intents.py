@@ -17,6 +17,8 @@ an everyday word ("pause the music on Friday"), so it stays and the sentence goe
 Spoken-word aliases: `aliases.json` is the one table of what the recogniser writes wrong ("lamb"
 for "lamp", "party more", a lost first sound of "pause the music"); `match` applies it, and
 nothing else rewrites a transcript for matching. Hermes always gets the transcript as heard.
+The file is libs/iris-intents/data/aliases.json, which the Rust grammar embeds; beside this
+module it is a link to that one file.
 `aliases.learned.json` is the machine-written twin (tools/iris-learn): whole misheard
 utterances that meant a known command. It lives in the data directory (IRIS_DATA_DIR, default
 ~/.local/share/iris), not beside this file; one left beside it by an earlier install is read
@@ -46,9 +48,9 @@ minutes", "again", and a "stop" that means the party or the music) are not in IN
 live in CONTEXT_ROWS and run only through `context_match(text, origin, subject, ...)`, which
 the relay calls while its focus (the subject of the last action: lamp, music or timer) has
 not expired. A mishearing of a lamp phrase ("lamb", "party more", "chilly", a one-letter slip in
-a look name) is repaired only for lamp rows, see `repair_lamp`. Neither is mirrored in the
-listener (it never needs the focus), so the cross-check against the relay's phrase lists
-does not see them.
+a look name) is repaired only for lamp rows, see `repair_lamp`. The listener's early close does
+not use either (it never needs the focus); the Rust grammar of libs/iris-intents has both, and
+the parity run (test_intents_parity.py, next to this relay's tests) holds it to this module.
 
 To add an intent, add one row to INTENTS (name, patterns, handler) and a `do_<handler>`
 method on `Local` in iris_voice_relay.py. Patterns run against the normalised text: lower
