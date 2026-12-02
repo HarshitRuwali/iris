@@ -602,6 +602,36 @@ class Store:
         )
         return [_episode(row) for row in reversed(rows)]
 
+    def episodes_after(
+        self, last_id: int, limit: int = 500, scopes: Iterable[str] = (PERSONAL,)
+    ) -> list[Episode]:
+        """The oldest `limit` episodes of the scopes with id > last_id, oldest first."""
+        marks, wanted = _marks(scopes)
+        rows = self._query(
+            f"SELECT * FROM episodes WHERE id>? AND scope IN ({marks}) ORDER BY id LIMIT ?",
+            (int(last_id), *wanted, int(limit)),
+        )
+        return [_episode(row) for row in rows]
+
+    def episode_id_before(self, ts: str, scopes: Iterable[str] = (PERSONAL,)) -> int:
+        """The id just before the first episode of the scopes with ts >= `ts`.
+
+        Turns a timestamp into an id watermark, erring on the side of re-reading: an episode
+        logged in the same second as `ts` is after it. With no such episode, the newest id of
+        the scopes (0 when there are none), so what is logged later is after it.
+        """
+        marks, wanted = _marks(scopes)
+        first = self._query(
+            f"SELECT MIN(id) AS id FROM episodes WHERE ts>=? AND scope IN ({marks})",
+            (ts, *wanted),
+        )[0]["id"]
+        if first is not None:
+            return int(first) - 1
+        newest = self._query(
+            f"SELECT MAX(id) AS id FROM episodes WHERE scope IN ({marks})", wanted
+        )[0]["id"]
+        return int(newest or 0)
+
     def search_episodes(
         self,
         text: str,

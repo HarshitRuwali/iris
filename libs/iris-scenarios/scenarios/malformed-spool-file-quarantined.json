@@ -1,0 +1,25 @@
+{
+  "about": "A spool file that is not JSON is moved to voice-notes as .bad, reported once and said aloud as a failure; the relay carries on.",
+  "steps": [
+    {"drop_raw": {"name": "1700000001000.json", "content": "{not json"}},
+    {"wait": {"lane": "audio", "contains": "Sorry, something went wrong.", "timeout_s": 10}},
+    {"wait": {"file": ".speaking", "exists": false, "timeout_s": 10}}
+  ],
+  "expect": {
+    "audio": [
+      {"say":"Sorry, something went wrong.","speaking":true}
+    ],
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json.bad"]}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "error: <exception>",
+      "unreadable session moved to $SANDBOX/data/voice-notes/1700000001000.json.bad"
+    ],
+    "tts": [
+      {"result":"ok","text":"Sorry, something went wrong.","via":"socket"}
+    ]
+  }
+}

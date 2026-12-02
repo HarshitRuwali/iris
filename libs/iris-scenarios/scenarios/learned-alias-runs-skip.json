@@ -1,0 +1,29 @@
+{
+  "about": "A whole utterance the weekly job learned to mean a command runs that command.",
+  "files": {"aliases.learned.json": {"json": {"about": "scenario", "learned": [{"heard": "kick it forward", "to": "skip the song", "while_playing": false, "count": 2, "added": "2026-11-27"}]}}},
+  "commands": {"soloist": [{"match": "ctl status", "stdout": "active device: yes\n"}, {"match": "ctl now", "stdout": "Song - Artist\n  playing | 0:10 / 3:00 | vol 50% | shuffle:off\n"}]},
+  "steps": [
+    {"drop": {"session": {"text": "kick it forward", "origin": "wake", "heard_ms": "auto"}}},
+    {"wait": {"lane": "matrix", "contains": "Iris: Skipped.", "timeout_s": 10}}
+  ],
+  "expect": {
+    "cmd": [
+      {"argv":["ctl","status"],"cmd":"soloist"},
+      {"argv":["ctl","next"],"cmd":"soloist"}
+    ],
+    "fs": [
+      {"data":["aliases.learned.json","context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav"]}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "session (15 chars)",
+      "local next (<ms> ms)"
+    ],
+    "matrix": [
+      {"flags":["-q"],"text":"You: kick it forward","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"Iris: Skipped.","to":"matrix:!notes:sandbox.test"}
+    ]
+  }
+}

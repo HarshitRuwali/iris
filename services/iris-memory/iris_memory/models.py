@@ -4,11 +4,13 @@ Two clients, one method: `complete(system, user, max_tokens) -> str`.
 
 * `QueueClient`: the local model-queue proxy (OpenAI chat completions, no key, reasoning off).
   It can be down or slow: every failure is a `ModelError` with a sentence saying what happened.
-* `AnthropicClient`: a direct Messages API call, used when ~/.config/iris/anthropic.key exists
-  with mode 0600. The key is read from the file, sent in one header and never printed, logged
-  or put in an error message.
+* `AnthropicClient`: a direct Messages API call to a hosted model, so voice transcripts leave
+  the box. It is opt-in: `IRIS_MEMORY_REMOTE_MODEL=1` and a ~/.config/iris/anthropic.key with
+  mode 0600. The key is read from the file, sent in one header and never printed, logged or
+  put in an error message.
 
-`default_client()` picks the Anthropic client when the key file is usable, else the queue.
+`default_client()` picks the Anthropic client only when both hold, else the queue: a key file
+alone never selects the hosted model.
 """
 
 from __future__ import annotations
@@ -26,6 +28,10 @@ QUEUE_MODEL = "qwen3.8-27b"
 ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
 ANTHROPIC_MODEL = "claude-haiku-5-5"
 KEY_FILE = "~/.config/iris/anthropic.key"
+REMOTE_FLAG = "IRIS_MEMORY_REMOTE_MODEL"
+THINKING_HEADROOM = (
+    2048  # tokens added to the caller's cap for the model's own thinking
+)
 log = logging.getLogger("iris-memory")
 
 
@@ -97,10 +103,13 @@ class AnthropicClient:
         return key
 
     def complete(self, system: str, user: str, max_tokens: int = 800) -> str:
+        # No sampling parameters: Claude Haiku 5.5 answers HTTP 400 to a non-default
+        # temperature, top_p or top_k. It thinks by default and the thinking counts toward
+        # max_tokens, so the cap leaves room for it and effort stays low.
         payload = {
             "model": self.model,
-            "max_tokens": max_tokens,
-            "temperature": 0,
+            "max_tokens": max_tokens + THINKING_HEADROOM,
+            "output_config": {"effort": "low"},
             "system": system,
             "messages": [{"role": "user", "content": user}],
         }
@@ -108,12 +117,26 @@ class AnthropicClient:
         try:
             reply = request_json("POST", self.url, payload, headers, self.timeout)
             blocks = reply["content"]
+            stop = reply.get("stop_reason")
         except HttpError as err:
             raise ModelError(f"Anthropic API unavailable: {err}") from None
-        except (KeyError, TypeError):
+        except (KeyError, TypeError, AttributeError):
             raise ModelError("Anthropic reply has no content") from None
-        text = "".join(b.get("text", "") for b in blocks if isinstance(b, dict))
+        if stop == "refusal":
+            details = reply.get("stop_details")
+            category = details.get("category") if isinstance(details, dict) else None
+            raise ModelError(
+                f"Anthropic declined the request ({category or 'no category'})"
+            )
+        # A reply can start with thinking blocks: only the text blocks are the answer.
+        text = "".join(
+            b.get("text", "")
+            for b in blocks
+            if isinstance(b, dict) and b.get("type") == "text"
+        )
         if not text.strip():
+            if stop == "max_tokens":
+                raise ModelError("Anthropic ran out of max_tokens before any text")
             raise ModelError("Anthropic returned an empty message")
         return text.strip()
 
@@ -137,7 +160,7 @@ def default_client(env: dict | None = None) -> ModelClient:
     key_file = str(
         Path(env.get("IRIS_MEMORY_ANTHROPIC_KEY_FILE") or KEY_FILE).expanduser()
     )
-    if usable_key_file(key_file):
+    if env.get(REMOTE_FLAG) == "1" and usable_key_file(key_file):
         return AnthropicClient(
             key_file, env.get("IRIS_MEMORY_ANTHROPIC_MODEL") or ANTHROPIC_MODEL
         )

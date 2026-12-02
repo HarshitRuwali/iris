@@ -39,288 +39,51 @@ def load(name):
 intents = load("iris_intents")
 m = load("iris_voice_relay")
 
-POSITIVE = {
-    "time": [
-        "What time is it?",
-        "What's the time?",
-        "time",
-        "Hey Iris what time is it?",
-        "Iris, what's the time right now?",
-        "Can you tell me the time please?",
-    ],
-    "date": [
-        "What's the date?",
-        "What day is it?",
-        "What's today's date?",
-        "What is today's date",
-    ],
-    "pause": [
-        "pause",
-        "Iris, pause the music.",
-        "Pause the music",
-        "stop the music",
-        "Stop the song.",
-        "Could you pause the music for me?",
-        "Sto the songs.",
-        "stop the songs",
-        "stop music",
-        "Pause the songs.",
-    ],
-    "resume": [
-        "resume",
-        "continue the music",
-        "continue playing the song",
-        "Okay, continue it.",
-        "unpause",
-        "Resume the music.",
-    ],
-    "play_music": [
-        "Play some songs from Spotify for me.",
-        "play music",
-        "play some songs",
-        "Play songs from Spotify",
-        "play Spotify",
-        "play",
-        "Play the music.",
-        "Play my music.",
-        "Can you play some music please?",
-    ],
-    "next": [
-        "Okay, next song please.",
-        "next song",
-        "next track",
-        "skip the song",
-        "Skip this song.",
-    ],
-    "previous": ["previous", "previous song", "go back a song", "last song"],
-    "now_playing": [
-        "What's playing?",
-        "what song is this",
-        "What is playing right now",
-    ],
-    "volume_up": ["volume up", "louder", "Turn it up.", "a bit louder"],
-    "volume_down": ["volume down", "quieter", "Turn it down", "Please turn it down."],
-    "set_volume": [
-        "volume 40",
-        "Set volume to 40 percent",
-        "Volume to 30 percent.",
-        "Set the volume to 40%",
-        "volume 100",
-        "volume 0",
-    ],
-    "play_artist": [
-        "Play some music by Queen",
-        "Play something by Coldplay",
-        "Play songs by Queen",
-        "play some songs from Portugal the Man on Spotify",
-    ],
-    "play_named": [
-        "Play Bohemian Rhapsody.",
-        "Iris, play Blinding Lights by The Weeknd.",
-        "play the song Love Story",
-        "Play Yellow by Coldplay on Spotify.",
-        "play me Hotel California please",
-        "Play Love Story on the desk speaker.",
-    ],
-    "timer_set": [
-        "Set a timer for 10 minutes.",
-        "Iris, timer for five minutes.",
-        "a 20 second timer",
-        "set a timer for an hour",
-        "Remind me in 15 minutes to check the oven.",
-        "remind me to call mom in half an hour",
-        "In 2 hours remind me to stretch.",
-    ],
-    "timer_cancel": ["cancel the timer", "Stop the timer.", "cancel my reminder"],
-    "timer_left": [
-        "how long is left on the timer",
-        "What's left on the timer?",
-        "how much time is left",
-    ],
-    "mute": ["mute", "Mute the music."],
-    "unmute": ["unmute", "Unmute the music."],
-    "lamp_on": [
-        "lamp on",
-        "Lights on.",
-        "Turn on the lamp",
-        "turn the lights on please",
-        "Hey Iris, switch on the light",
-        "Put the lamp on.",
-        "Turn on the lamps",
-    ],
-    "lamp_off": [
-        "lamp off",
-        "Lights off.",
-        "Turn off the lights",
-        "turn the lamp off",
-        "Iris, switch off the light for me",
-        "turn off the lamps",
-    ],
-    # the lamp command with its last word lost: the lamp knows its own state (no double
-    # quotes in comments here: the listener's Rust test reads this table as text)
-    "lamp_toggle": [
-        "turn the lamp",
-        "Switch the lights.",
-        "toggle the lamp",
-        "Iris, turn the lamps",
-    ],
-    "lamp_brighter": [
-        "lamp brighter",
-        "Make the lights a bit brighter",
-        "brighten the lamp",
-        "turn up the lights",
-    ],
-    "lamp_dimmer": [
-        "lamp dimmer",
-        "dim the lights",
-        "Turn down the lights.",
-        "lamp dim",
-        "make the light a little dimmer",
-    ],
-    "lamp_level": [
-        "lamp 40 percent",
-        "Set the lamp to 40%",
-        "lights at 30 percent",
-        "lamp brightness 70",
-        "turn the light to 100 percent",
-    ],
-    "lamp_look": [
-        "lamp warm",
-        "Lamp, warm.",
-        "lamp default",
-        "make the light red",
-        "turn the lights blue",
-        "set the lamp to cozy",
-        "lights daylight",
-        "night light",
-        "turn on the reading light",
-        "make the lamp a purple colour",
-    ],
-    "lamp_party": [
-        "party mode",
-        "Start the party",
-        "party",
-        "lets party",
-        "disco mode",
-        "the lamp rainbow",
-        "put the lamp in chill mode",
-        "Iris, turn on party mode please",
-    ],
-    "lamp_party_stop": [
-        "stop the party",
-        "party over",
-        "party mode off",
-        "end the disco",
-        "stop the lamp music",
-    ],
-    "lamp_music": [
-        "music mode on the lamp",
-        "lamp music mode",
-        "make the lamp react to the music",
-    ],
-    "thanks": ["thanks", "Thank you.", "Cheers!", "Thanks, Iris."],
-    "goodbye": ["bye", "good night", "Goodbye."],
-    "good_morning": ["good morning", "Good morning, Iris.", "Morning."],
-    "stop_speech": [
-        "stop",
-        "Never mind.",
-        "cancel",
-        "shut up",
-        "be quiet",
-        "Hey Iris, stop.",
-    ],
-    "call_start": [
-        "I'm on a call",
-        "I am on a call.",
-        "On a call",
-        "I'm on the phone",
-        "I am on the phone",
-        "on the phone",
-        "call mode on",
-        "Taking a call",
-        "I'm taking a call",
-        "Iris, I'm on a call for 10 minutes",
-        "call mode on for twenty five minutes",
-        "I'm on a call yeah so anyway",
-        "I'm on a call with John",
-        "on the phone for 10 minutes yeah",
-        "I'm on the phone for a minute",
-    ],
-    "call_end": [
-        "Call's over",
-        "call is over",
-        "call over",
-        "call ended",
-        "The call ended.",
-        "I'm off the call",
-        "off the call",
-        "I'm off the phone.",
-        "off the phone",
-        "call mode off",
-        "end call mode",
-        "Hey Iris, call's over.",
-        "The call is over",
-        "the call's over now",
-        "Call's over, thanks.",
-        "call is over thank you",
-    ],
-}
-NEGATIVE = [
-    "call mom",
-    "Call John",
-    "call me later",
-    "call me back in an hour",
-    "call mode",
-    "the call is over there",
-    "end the call",
-    "call mode please stop",
-    "I'm not on a call",
-    "Pause the music and check the alerts.",
-    "pause the music and check alerts",
-    "Play some songs from my workout playlist",
-    "Play my discover weekly",
-    "Play the chill playlist",
-    "Play songs from the chill playlist",
-    "Play music from the Coldplay album",
-    "Play it again",
-    "set a timer",
-    "How long is the movie?",
-    "Remind me tomorrow to call mom.",
-    "Play that song again",
-    "Play the Coldplay album",
-    "Why is the music so loud?",
-    "What time is the meeting tomorrow?",
-    "What time is it in Tokyo?",
-    "Next week remind me to call mom.",
-    "There's some sort of me.",
-    "Stop the gateway.",
-    "Volume 150",
-    "Turn the TV up",
-    "What's the weather?",
-    "Thanks for checking the alerts",
-    "Good night to the kids",
-    "Continue.",
-    "Okay, continue.",
-    "Next.",
-    "Skip.",
-    "Go back.",
-    "Back.",
-    "Continue with the report",
-    "Turn on the light switch in the kitchen",
-    "Turn off the lights and lock the door",
-    "Turn the lights off in ten minutes",
-    "Make it red",
-    "Make the lights great again",
-    "Lamp 150 percent",
-    "Start the party planning",
-    "Party at my house tonight",
-    "What is a party",
-    "Play party music from my playlist",
-    "Play the party playlist",
-    "Stop the lamp",
-    "",
-    "okay",
-    "please",
+# The phrase tables are data shared with the Rust crate (libs/iris-intents, which reads the same
+# file): see "about" in the file for the layout.
+FIXTURE = (
+    pathlib.Path(__file__).resolve().parents[3]
+    / "libs"
+    / "iris-intents"
+    / "tests"
+    / "fixtures"
+    / "cases.json"
+)
+CASES = json.loads(FIXTURE.read_text(encoding="utf-8"))
+
+
+def case_rows(*groups):
+    """The fixture's `cases` rows of these groups."""
+    return [r for r in CASES["cases"] if r["group"] in groups]
+
+
+def case_texts(*groups):
+    """The texts of those rows, each once, in order."""
+    return list(dict.fromkeys(r["text"] for r in case_rows(*groups)))
+
+
+def run_case(row):
+    """What match() answers for one fixture row."""
+    playing = (lambda: True) if row.get("playing") else None
+    return intents.match(row["text"], row.get("origin", "wake"), playing)
+
+
+def run_context(row):
+    """What context_match() answers for one row of the fixture's `context` list."""
+    return intents.context_match(
+        row["text"],
+        row.get("origin", "wake"),
+        row["subject"],
+        row.get("lamp_party", False),
+        row.get("last_step"),
+    )
+
+
+# The heard rows that need no music (a `playing` row is a bent phrase, see
+# test_heard_command_tests_the_media_word_on_what_was_said).
+HEARD_RUNS = [r["text"] for r in CASES["heard"] if r["runs"] and not r.get("playing")]
+HEARD_DROPPED = [
+    r["text"] for r in CASES["heard"] if not r["runs"] and not r.get("playing")
 ]
 
 
@@ -344,16 +107,11 @@ def test_bare_play_needs_a_wake_phrase():
 
 
 def test_matching():
-    for name, texts in POSITIVE.items():
-        for t in texts:
-            got = intents.match(t)
-            check(
-                got is not None and got.name == name, f"{t!r}: want {name}, got {got}"
-            )
-    for t in NEGATIVE:
-        check(
-            intents.match(t) is None, f"{t!r} must go to Hermes, got {intents.match(t)}"
-        )
+    for row in CASES["cases"]:
+        got = run_case(row)
+        want = row["want"]
+        seen = None if got is None else {"name": got.name, "args": got.args}
+        check(seen == want, f"{row}: want {want}, got {seen}")
     check(intents.match("Set volume to 40 percent").args == {"n": "40"}, "volume arg")
     check(intents.match("volume 40%").args == {"n": "40"}, "volume % arg")
     got = intents.match("Iris, play Yellow by Coldplay on Spotify, please.")
@@ -1146,40 +904,6 @@ def test_volume_step_announces_the_target():
     check(local.do_volume_up(None) == "Done.", "unreadable volume")
 
 
-HEARD_RUNS = [  # a media command with a media word: runs for heard and armed
-    "stop the song",
-    "stop the songs",
-    "next song",
-    "previous track",
-    "louder",
-    "volume down",
-    "volume 40",
-    "pause the music",
-    "resume the music",
-    "mute the music",
-    "unmute the music",
-    "what song is this",
-]
-HEARD_DROPPED = [  # no media word, or an intent heard sessions never run
-    "pause",
-    "next",
-    "mute",
-    "unmute",
-    "resume",
-    "turn it up",
-    "what is playing",
-    "stop",
-    "stop playing",
-    "play",
-    "play some music",
-    "thanks",
-    "good night",
-    "what time is it",
-    "what is the date",
-    "She was supposed to talk about the box",
-]
-
-
 def armed_relay():
     fake = FakePlayerctl()
     return new_relay(fake), fake
@@ -1206,23 +930,22 @@ def test_heard_command_rule():
 def test_heard_command_tests_the_media_word_on_what_was_said():
     """A bent alias runs a command whose text holds a media word ("or all" is "pause the
     music"), but a session without a wake phrase needs the media word in the words it SAID:
-    the rewritten text must not satisfy it."""
+    the rewritten text must not satisfy it. The fixture's `heard` rows say which phrases run
+    (and as which intent), with `playing` for a bent one; a bent phrase that is dropped is
+    still the command for `match`, and the `bent-heard` rows hold that answer."""
     playing = lambda: True
-    for text in ("or all", "was all", "paws all", "pose all"):
-        got = intents.match(text, "heard", playing)
-        check(got is not None and got.name == "pause", f"{text!r}: the alias is {got}")
-        check(intents.heard_command(text, playing) is None, f"{text!r} said no media")
-    for text, name in (
-        ("Or the songs.", "pause"),
-        ("all this music", "pause"),
-        ("Pause the music", "pause"),
-        ("next song", "next"),
-        ("louder", "volume_up"),
-    ):
-        got = intents.heard_command(text, playing)
-        check(
-            got is not None and got.name == name, f"{text!r} said a media word: {got}"
-        )
+    rows = [r for r in CASES["heard"] if r.get("playing") or "name" in r]
+    check(len(rows) >= 9, "the heard rows with music or a name were not read")
+    for row in rows:
+        text = row["text"]
+        got = intents.heard_command(text, playing if row.get("playing") else None)
+        if row["runs"]:
+            check(got is not None, f"{text!r} said a media word: {got}")
+            check("name" not in row or got.name == row["name"], f"{text!r}: {got}")
+            continue
+        check(got is None, f"{text!r} said no media: {got}")
+        alias = intents.match(text, "heard", playing)
+        check(alias is not None and alias.name == "pause", f"{text!r}: alias {alias}")
 
 
 def test_a_context_row_is_no_intent_the_listener_can_send():
@@ -1246,29 +969,15 @@ def test_a_context_row_is_no_intent_the_listener_can_send():
 
 
 def test_friday_is_a_wake_word_at_the_start():
-    for text, want in (
-        ("Friday, pause the music", "pause"),
-        ("Hey Friday, pause the music.", "pause"),
-        ("Hi Friday what time is it", "time"),
-        ("Okay Friday, next song", "next"),
-        ("OK Friday, next song", "next"),
-        ("Pause the music, Iris", "pause"),
-        ("friday can you turn it up", "volume_up"),
-        ("Hey Iris, Friday, mute", "mute"),
-    ):
-        got = intents.match(text)
-        check(got is not None and got.name == want, f"{text!r}: want {want}, got {got}")
-    check(intents.match("Friday") is None, "a bare name is not a command")
-    check(intents.match("Friday, why is the music so loud") is None, "compound")
-    # a trailing "Friday" is an everyday word, not a wake: it is not stripped, so the
-    # sentence is no longer a whole-utterance command
-    for text in (
-        "Pause the music, Friday",
-        "Pause the music on Friday",
-        "Next song Friday",
-        "What time is it Friday",
-    ):
-        check(intents.match(text) is None, f"{text!r} matched locally")
+    """The fixture's `friday` rows: "Friday" is a wake word at the start of an utterance, and a
+    trailing one is an everyday word that keeps the sentence from being a whole command."""
+    for row in case_rows("friday"):
+        got = run_case(row)
+        want = row["want"]
+        check(
+            (got.name if got else None) == (want["name"] if want else None),
+            f"{row['text']!r}: want {want}, got {got}",
+        )
     check("friday" not in intents.TRAIL, "friday must not be a trailing wake word")
     check("friday" in intents.LEAD, "friday must be a leading wake word")
 
@@ -1459,89 +1168,37 @@ def test_iris_does_not_trigger_herself():
 
 def test_aliases_fix_the_words_the_recogniser_gets_wrong():
     """aliases.json: each "replace" entry turns a misheard word into the one said, whole
-    words only and in any case, before the patterns run. Names that no intent knows (the
-    lamp, party mode, hrc, ardia) are checked through `alias`, the one function that applies
-    the table; the music and volume ones through `match`."""
+    words only and in any case, before the patterns run. The fixture's `aliases` rows give
+    what `alias` makes of each phrase (the one function that applies the table), `alias-play`
+    rows what `match` reads from a play request."""
     table = intents.ALIASES.table
     check(len(table) > 0, "the alias table did not load")
-    seen = {
-        "turn on the lamb": "turn on the lamp",
-        "Turn on the LUMP.": "turn on the lamp",
-        "turn the laps off": "turn the lamp off",
-        "change the lamp to party more": "change the lamp to party mode",
-        "Party More!": "party mode",
-        "open the h r c board": "open the hrc board",
-        "open the hr c board": "open the hrc board",
-        "open are dia": "open ardia",
-        "open our dia": "open ardia",
-        "make the lamp chilly": "make the lamp chill",
-        "Chilled": "chill",
-        "a shill": "a chill",
-        "disco more": "disco mode",
-        "Rainbow More": "rainbow mode",
-        "chilly more": "chill mode",  # two mishearings in one phrase
-        "shill more": "chill mode",
-        "chilled more!": "chill mode",
-    }
-    for said, want in seen.items():
-        got = intents.alias(intents.normalize(said))
-        check(got == want, f"{said!r}: want {want!r}, got {got!r}")
-    # every entry of the table is exercised by some phrase above or below
-    covered = {
-        "lamb",
-        "lump",
-        "laps",
-        "party more",
-        "h r c",
-        "hr c",
-        "are dia",
-        "our dia",
-        "chilled",
-        "chilly",
-        "shill",
-        "disco more",
-        "chill more",
-        "rainbow more",
-        "breathe more",
-    }
-    music = {"sponifier": "spotify", "swapy five": "spotify", "swapy": "spotify"}
-    for said, want in music.items():
-        check(intents.alias(said) == want, f"{said!r}")
-        got = intents.match(f"play some music from {said}")
-        check(got is not None and got.name == "play_music", f"play from {said}: {got}")
-    check(
-        set(table) == covered | set(music),
-        f"an alias without a test: {sorted(set(table) - covered - set(music))}",
-    )
-    # whole words only: a word that merely contains an alias is left alone
-    for text in ("plumper clapsed", "partyless more"):
-        check(intents.alias(text) == text, text)
-    check(intents.alias("a clump of lumps") == "a clump of lumps", "lumps is not lump")
-    check(intents.alias("the lambda function") == "the lambda function", "lambda")
-    check(intents.alias("") == "", "empty text")
+    for row in CASES["aliases"]:
+        got = intents.alias(intents.normalize(row["text"]))
+        check(got == row["want"], f"{row['text']!r}: want {row['want']!r}, got {got!r}")
+    # every entry of the table is exercised by some phrase of the fixture
+    said = " ".join(f" {intents.normalize(r['text'])} " for r in CASES["aliases"])
+    untested = sorted(k for k in table if f" {k} " not in said)
+    check(not untested, f"an alias without a test: {untested}")
+    for row in case_rows("alias-play"):
+        if row["want"]["name"] == "play_music":
+            got = run_case(row)
+            check(got is not None and got.name == "play_music", f"{row['text']}: {got}")
 
 
 def test_aliases_never_rewrite_a_play_request():
     """A song or artist name is free text: "play lamb of god" stays a search for "lamb of god"
     (and so do "laps" and "lump" in a title), while the same word in a command is aliased."""
-    for text, q in (
-        ("play lamb of god", "lamb of god"),
-        (
-            "Play Lump by Presidents of the United States",
-            "lump by presidents of the united states",
-        ),
-        ("play the song laps", "laps"),
-        ("play songs by lamb", "lamb"),
-    ):
-        got = intents.match(text)
+    for row in case_rows("alias-play"):
+        got = run_case(row)
+        if row["want"]["name"] == "play_music":
+            check(got.name == "play_music", f"the service name is aliased: {got}")
+            continue
         check(
-            got is not None and got.name in ("play_named", "play_artist"),
-            f"{text}: {got}",
+            got is not None and got.name == row["want"]["name"], f"{row['text']}: {got}"
         )
-        check(q in got.args.get("q", ""), f"{text}: the name was rewritten: {got.args}")
-        check("lamp" not in got.text, f"{text}: {got.text}")
-    got = intents.match("play some music from sponifier")
-    check(got.name == "play_music", f"the service name is aliased: {got}")
+        check(got.args == row["want"]["args"], f"{row['text']}: the name was rewritten")
+        check("lamp" not in got.text, f"{row['text']}: {got.text}")
 
 
 def replacement_tables(tree):
@@ -1583,15 +1240,12 @@ def test_aliases_never_rewrite_the_text_of_a_reminder():
     feed the lamb" is a reminder to feed the lamb, never the lamp. And every slot of every
     intent is either free text, listed in FREE_TEXT, or a fixed alternation the aliases may
     repair (a number, a unit, a look, a party mode): a free slot added without an entry in
-    FREE_TEXT fails here."""
-    for said, what in (
-        ("remind me in 5 minutes to feed the lamb", "feed the lamb"),
-        ("Remind me to feed the lamb in 5 minutes.", "feed the lamb"),
-        ("in an hour remind me to call lump", "call lump"),
-        ("remind me in 10 minutes to book party more", "book party more"),
-        ("remind me in 2 minutes to turn on the lamb", "turn on the lamb"),
-    ):
-        got = intents.match(said)
+    FREE_TEXT fails here. The `reminder` rows of the fixture hold the phrases."""
+    rows = case_rows("reminder")
+    check(len(rows) >= 5, "the reminder rows were not read")
+    for row in rows:
+        said, what = row["text"], row["want"]["args"]["what"]
+        got = run_case(row)
         check(got is not None and got.name == "timer_set", f"{said!r}: {got}")
         check(
             got.args.get("what") == what, f"{said!r}: stored {got.args.get('what')!r}"
@@ -1659,45 +1313,39 @@ def test_aliases_json_holds_every_lamp_mishearing():
         check(
             table.get(said) == meant, f"{said!r}: {table.get(said)!r}, want {meant!r}"
         )
-    for text, name in (
-        ("turn on the lamb", "lamp_on"),
-        ("change the lamp to chilly", "lamp_party"),
-        ("change the lamp to disco more", "lamp_party"),
-        ("turn on the lamps", "lamp_on"),  # a lamp name already, no mishearing
-    ):
-        got = intents.match(text)
-        check(got is not None and got.name == name, f"{text!r}: {got}")
-    got = intents.context_match("chilly", "wake", intents.LAMP_SUBJECT)
-    check(got is not None and got.args.get("mode") == "chill", f"{got}")
+    # the phrases are the fixture's `lamp-alias` rows (the lamp's plural included: a lamp name
+    # already, no mishearing) and its `context` rows, the follow-ups in a focus
+    rows = case_rows("lamp-alias")
+    check(len(rows) >= 10, "the lamp-alias rows were not read")
+    for row in rows:
+        text, want = row["text"], row["want"]
+        got = run_case(row)
+        check(
+            (got.name if got else None) == (want or {}).get("name"), f"{text!r}: {got}"
+        )
+    check(len(CASES["context"]) >= 5, "the context rows were not read")
+    for row in CASES["context"]:
+        got = run_context(row)
+        seen = None if got is None else {"name": got.name, "args": got.args}
+        check(seen == row["want"], f"{row}: want {row['want']}, got {seen}")
 
 
 def test_a_bent_pause_needs_the_music_and_the_whole_utterance():
     """ "Or the songs." is a pause with the music playing and nothing else: it does not
     match without `playing`, when `playing` says no, or inside a longer sentence."""
-    slips = (
-        "Or the songs.",
-        "for the songs.",
-        "Yeah it is all songs.",
-        "What are the songs for me?",
-        "Why'd the songs for me?",
-        "All this songs for me.",
-        "position songs",
-        "Position the songs.",
-        "was all",
-        "Pass the music.",
-        "paws the music",
-        "pose the songs",
-        "pours the music",
-        "posts the track now",
-        "pulse the music",
-        "polls the songs",
-        "pauses the music",
-        "paused the songs",
-        "post the music",
-        "positions the songs",
-        "all this music",
-    )
-    for text in slips:
+    slips = [r["text"] for r in case_rows("bent") if r.get("playing")]
+    check(len(slips) > 10, "the bent rows were not read")
+    for row in case_rows("bent"):
+        text = row["text"]
+        if not row.get("playing"):
+            check(
+                intents.match(text, "wake") is None, f"{text!r} matched without playing"
+            )
+            check(
+                intents.match(text, "wake", lambda: False) is None,
+                f"{text!r}: music is off",
+            )
+            continue
         calls = []
 
         def yes(calls=calls):
@@ -1707,11 +1355,6 @@ def test_a_bent_pause_needs_the_music_and_the_whole_utterance():
         got = intents.match(text, "wake", yes)
         check(got is not None and got.name == "pause", f"{text!r}: {got}")
         check(calls == [1], f"{text!r}: playing() asked {len(calls)} times")
-        check(intents.match(text, "wake") is None, f"{text!r} matched without playing")
-        check(
-            intents.match(text, "wake", lambda: False) is None,
-            f"{text!r}: music is off",
-        )
     heard = intents.heard_command("Yeah it is all songs.", lambda: True)
     check(heard is not None and heard.name == "pause", f"heard origin: {heard}")
     check(
@@ -1720,18 +1363,7 @@ def test_a_bent_pause_needs_the_music_and_the_whole_utterance():
 
 
 def test_a_longer_sentence_is_not_a_bent_pause():
-    for text in (
-        "add this to all songs",
-        "what are the songs in this album",
-        "for the songs, look up the lyrics",
-        "all songs by Coldplay",
-        "good songs",
-        "Ski the song.",
-        "was all good",
-        "position of the songs in the chart",
-        "pass the salt",
-        "or the weather",
-    ):
+    for text in case_texts("bent-longer"):
         calls = []
         got = intents.match(text, "wake", lambda calls=calls: calls.append(1) or True)
         check(got is None, f"{text!r} must not pause: {got}")
@@ -1889,55 +1521,30 @@ def test_the_lamp_answers_wake_and_follow_but_never_the_tv():
 def test_the_lamp_takes_a_verb_and_a_mode_without_a_repair():
     """The relay-only phrasings (LAMP_EXTRA) need no mishearing to be repaired first: a verb
     and a party mode, or music mode, with the lamp's name. Only wake and follow sessions."""
-    for text, name, args in (
-        ("change the lamp to party mode", "lamp_party", {"mode": "party"}),
-        ("Change the lamp to chill.", "lamp_party", {"mode": "chill"}),
-        ("make the lamp disco", "lamp_party", {"mode": "disco"}),
-        ("set the lamps to rainbow", "lamp_party", {"mode": "rainbow"}),
-        ("switch the lights to breathe mode", "lamp_party", {"mode": "breathe"}),
-        ("lamp to music", "lamp_music", {}),
-        ("change the lamp to music", "lamp_music", {}),
-        ("turn the lamp to music mode", "lamp_music", {}),
-    ):
-        for origin in ("wake", "follow"):
-            got = intents.match(text, origin)
-            check(got is not None and got.name == name, f"{text!r} {origin}: {got}")
-            check(got.args == args, f"{text!r}: {got.args}")
-        refused_for_the_tv(text, "heard")
-        refused_for_the_tv(text, "armed")
-    for text in (
-        "change the lamp",
-        "change the lamp to party at my house",
-        "make the lamp to music and lock the door",
-        "change the radio to music",
-        "turn the lamp to the moon",
-    ):
-        got = intents.match(text, "wake")
-        check(got is None or not got.name.startswith("lamp_"), f"{text!r}: {got}")
+    for row in case_rows("lamp-extra"):
+        text, origin, want = row["text"], row.get("origin", "wake"), row["want"]
+        if want is None:
+            got = intents.match(text, "wake")
+            check(got is None or not got.name.startswith("lamp_"), f"{text!r}: {got}")
+        elif origin in ("wake", "follow"):
+            got = run_case(row)
+            check(
+                got is not None and got.name == want["name"],
+                f"{text!r} {origin}: {got}",
+            )
+            check(got.args == want["args"], f"{text!r}: {got.args}")
+        else:
+            refused_for_the_tv(text, origin)
 
 
 def test_lamp_words_do_not_collide_with_the_music_commands():
-    for text, want in (
-        ("stop", "stop_speech"),
-        ("stop the music", "pause"),
-        ("stop music", "pause"),
-        ("pause", "pause"),
-        ("play", "play_music"),
-        ("play music", "play_music"),
-        ("play some music", "play_music"),
-        ("music", None),
-        ("turn it up", "volume_up"),
-        ("turn it down", "volume_down"),
-        ("volume 40", "set_volume"),
-        ("mute", "mute"),
-        ("play party music", "play_named"),
-        ("play the party playlist", None),
-        ("stop the timer", "timer_cancel"),
-        ("party", "lamp_party"),
-        ("stop the party", "lamp_party_stop"),
-    ):
-        got = intents.match(text)
-        check((got.name if got else None) == want, f"{text!r}: want {want}, got {got}")
+    for row in case_rows("lamp-vs-music"):
+        got = run_case(row)
+        want = row["want"]
+        check(
+            (got.name if got else None) == (want["name"] if want else None),
+            f"{row['text']!r}: want {want}, got {got}",
+        )
     for text in ("party", "party mode", "start the party", "disco mode"):
         got = intents.match(text)
         check(got.handler == "lamp_party", f"{text!r} is not a music command: {got}")
@@ -2203,5 +1810,5 @@ test_the_listener_may_send_lamp_intents_with_checked_arguments()
 test_the_lamp_vocabulary()
 test_learned_aliases()
 test_env()
-n = sum(len(v) for v in POSITIVE.values()) + len(NEGATIVE)
+n = len(CASES["cases"])
 print(f"ok: {n} phrases and the relay fast path")

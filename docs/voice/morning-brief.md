@@ -23,3 +23,11 @@ announcement limit (300 characters): the schedule is dropped first, then the wea
 `systemctl --user enable --now iris-morning.timer`; `systemctl --user list-timers
 iris-morning.timer` shows the next run. The weather code is shared with the fast tier
 (`services/iris-voice-relay/iris_weather.py`).
+
+While `iris-presence` says he is away (see [Presence](presence.md#presence)) the brief is not
+spoken: `iris-morning` posts the same text to the voice notes room through
+`iris-matrix-send` (the text on its stdin) and writes nothing to the spool; the spool file it writes
+when he is home is still published with a hard link, as before. A failed post is logged and the unit
+exits 1; nothing is spoken either way. With the state `home` or `unknown`, no
+`presence.json`, an unreadable one, or an `away` that was last checked more than 6 hours
+ago (the timer is dead), the brief is spoken as above.

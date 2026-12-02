@@ -1,0 +1,42 @@
+# iris-notify
+
+Proactive notices for Iris: the heads-up before a meeting, a T3 thread that finished, a new
+infrastructure alert, the evening wrap and the weekly summary. A notice is spoken when the
+owner is home and posted to Matrix when he is away; results of long background work and the
+two summaries are Matrix only, and work content goes to the work room or nowhere.
+
+Standard library only, Python 3.11 or later. One short pass a minute, run by
+`deploy/voice/iris-notify.timer`.
+
+```
+iris-notify status
+iris-notify dry-run
+```
+
+The routing rules, the sources, every setting and how to turn it on are in
+[Notifications](../../docs/voice/notifications.md#notifications) in the voice loop runbook and
+[its settings](../../docs/voice/config/iris-notify.md), which are the one place they are written down.
+
+| File | Job |
+|---|---|
+| `iris_notify.py` | The command line (`tick`, `status`, `test`, `dry-run`) and the pass over the sources. |
+| `iris_notify_core.py` | Notices, the state file, `route` (where a notice goes) and `relay_module`, which loads the relay's `iris_morning.py` (the announce writer) and `iris_work.py` (the work rules) so there is one copy of each. |
+| `iris_notify_config.py` | Settings from the environment and `~/.config/iris/env` (the one loader; a hand-run command needs it, the unit also has `EnvironmentFile=`). |
+| `iris_notify_deps.py` | Everything outside the program: the clock, presence, the voice spool, Matrix, iris-mail, the T3 digest, the journals. |
+| `iris_notify_meetings.py`, `iris_notify_t3.py`, `iris_notify_wrap.py`, `iris_notify_weekly.py`, `iris_notify_alerts.py` | One source each. |
+| `iris_notify_journal.py` | Counts from the listener's and the relay's journals, for the wrap and the weekly summary. |
+
+## Tests
+
+Standard library only; every program the notifier talks to is a fake (the `fakes.py` beside the tests),
+and nothing touches the live data directory, the voice spool or the gateway's Matrix socket.
+From the repository root:
+
+```
+python3 -I services/iris-notify/tests/test_routing.py
+python3 -I services/iris-notify/tests/test_sources.py
+python3 -I services/iris-notify/tests/test_cli.py
+python3 -I hermes/plugins/alerts-log/test_alerts_log.py
+```
+
+They are found by name, so `tests/run-tests.sh python` (and CI) runs them.

@@ -10,7 +10,9 @@
 #   d. path dependencies point into libs/ only (nothing depends on a service)
 #   e. code under services/ and libs/ does not reach deploy/, .github/ or
 #      tests/, and does not climb out of its folder with a literal ../.. or parents[N]
-#      (N >= 2); libs/ do not name services/; a service does not name another
+#      (N >= 2), except in a component's own tests/ folder, which may climb to read a
+#      lib's fixtures and the build output; libs/ do not name services/; a service does
+#      not name another
 #   f. files under deploy/ do not read tests/ or .github/
 # Markdown is exempt from e and f: a prose pointer is not a dependency.
 set -u
@@ -154,6 +156,8 @@ def code_files(prefixes):
 # e. code reads nothing from deploy/ or .github/ and does not reach the repo root
 deploy_ref = re.compile(r"(^|[^A-Za-z0-9_-])(\.\./)*(deploy|\.github)/")
 up_ref = re.compile(r"\.\./\.\.")
+# A component's own tests/ folder: it may climb to the repo root (a lib's fixtures, target/).
+own_tests = re.compile(r"(services|libs)/[^/]+/tests/")
 parents_ref = re.compile(r"parents\[\s*(\d+)\s*\]")
 lib_up_ref = re.compile(r"(^|[^A-Za-z0-9_-])(\.\./)*(services)/")
 # A repo-root tests/ path; a component's own tests/ (./tests, x/tests, parent / "tests") is fine.
@@ -170,10 +174,10 @@ for p in code_files(parents):
         scan = line
         if os.path.basename(p) == "Cargo.toml":
             scan = scan.replace('"../../libs/', '"libs/')
-        if up_ref.search(scan):
+        if up_ref.search(scan) and not own_tests.match(p):
             fail("e", f"{where}: '../..' reaches the repo root")
         for n in parents_ref.findall(line):
-            if int(n) >= 2:
+            if int(n) >= 2 and not own_tests.match(p):
                 fail("e", f"{where}: parents[{n}] reaches the repo root")
         hit = tests_ref.search(line)
         if hit:

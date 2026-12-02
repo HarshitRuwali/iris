@@ -1,0 +1,43 @@
+{
+  "about": "Call mode starts on a wake command, drops every other session while it lasts, and posts the still-in-call notice when the listener drops her name.",
+  "commands": {"soloist": [{"match": "ctl status", "stdout": "active device: yes\n"}, {"match": "ctl now", "stdout": "Song - Artist\n  playing | 0:10 / 3:00 | vol 50% | shuffle:off\n"}]},
+  "steps": [
+    {"drop": {"session": {"text": "I'm on a call", "origin": "wake", "heard_ms": "auto"}}},
+    {"wait": {"lane": "ctl:.call", "contains": "created", "timeout_s": 10}},
+    {"wait": {"lane": "matrix", "contains": "Iris: Call mode on", "timeout_s": 10}},
+    {"drop": {"session": {"text": "what is the weather like", "origin": "wake", "heard_ms": "auto"}}},
+    {"wait": {"journal": "call mode: wake session dropped", "timeout_s": 10}},
+    {"write": {"file": ".call-wake", "content": ""}},
+    {"wait": {"lane": "matrix", "contains": "Still in call mode", "timeout_s": 10}}
+  ],
+  "expect": {
+    "cmd": [
+      {"argv":["ctl","now"],"cmd":"soloist"},
+      {"argv":["ctl","pause"],"cmd":"soloist"}
+    ],
+    "ctl:.call": [
+      {"created":"<unix-time>"}
+    ],
+    "ctl:.call-wake": [
+      "created",
+      "removed"
+    ],
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[".call"],"voice-notes":["1700000001000.json","1700000001000.wav"]}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "session (13 chars)",
+      "call mode on for 30 min",
+      "local call_start (<ms> ms)",
+      "call mode: wake session dropped (5 words)"
+    ],
+    "matrix": [
+      {"flags":["-q"],"text":"You: I'm on a call","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"Iris: Call mode on until <HH:MM>.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"Iris: Still in call mode until <HH:MM>. Say: Iris, call's over.","to":"matrix:!notes:sandbox.test"}
+    ]
+  }
+}

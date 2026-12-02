@@ -64,6 +64,9 @@ while [ $# -gt 0 ]; do
         echo "corpus ${CORPUS_ID:-1}" >"$rel/iris-corpus"
         ;;
       iris-tts) echo "tts ${TTS_ID:-1}" >"$rel/iris-tts" ;;
+      iris-matrix-send) echo "matrix-send ${MATRIX_SEND_ID:-1}" >"$rel/iris-matrix-send" ;;
+      iris-google) echo "google ${GOOGLE_ID:-1}" >"$rel/iris-google" ;;
+      iris-relay) echo "relay ${RELAY_ID:-1}" >"$rel/iris-relay" ;;
     esac
     shift
   fi
@@ -74,7 +77,8 @@ chmod +x "$stubs/systemctl" "$stubs/cargo"
 export PATH="$stubs:$PATH"
 
 # The repository the script runs from: this tree's files (tracked or new, not ignored), committed.
-(cd "$orig" && git ls-files -z --cached --others --exclude-standard -- deploy docs services hermes tools |
+# libs/ comes too: services/iris-voice-relay/aliases.json is a link into it.
+(cd "$orig" && git ls-files -z --cached --others --exclude-standard -- deploy docs libs services hermes tools |
   tar --null --ignore-failed-read -T - -cf -) 2>/dev/null | tar -C "$repo" -xf -
 git -C "$repo" init -q -b master
 commit_all() {
@@ -298,9 +302,37 @@ for d in "$repo"/hermes/plugins/*/; do
 done
 [ -z "$(find "$HOME/.hermes/plugins" -name 'test_*')" ] || fail "plugin tests are not installed"
 [ -x "$HOME/.local/bin/iris-matrix-send" ] || fail "iris-matrix-send is installed as a command"
+[ "$(cat "$HOME/.local/bin/iris-matrix-send")" = "matrix-send 1" ] || fail "the command is the binary cargo built, not the Python client"
 [ ! -e "$HOME/.hermes/plugins/matrix-outbox/iris_matrix_send.py" ] || fail "the client is not copied into the plugin folder"
+[ "$(count_lines "$CALLS/cargo" 'build --release -p iris-matrix-send$')" -eq 1 ] || fail "hermes-plugins builds only iris-matrix-send"
+lacks "$(cat "$CALLS/cargo")" "iris-listen" || fail "hermes-plugins does not build iris-listen"
 contains "$out" "copied, not enabled" || fail "the next steps say plugins are not enabled"
 lacks "$(cat "$CALLS/systemctl" 2>/dev/null)" "enable" || fail "nothing is enabled"
+
+# 13b. The relay shadow installs its binary and its unit and nothing else: it never starts, enables
+# or restarts anything, and never touches the voice relay.
+reset_state
+inst relay-shadow
+[ "$rc" -eq 0 ] || fail "relay-shadow exits 0 (got $rc): $out"
+{ [ -x "$HOME/.local/bin/iris-relay" ] && [ -f "$HOME/.config/systemd/user/iris-relay-shadow.service" ]; } || fail "relay-shadow installs its binary and unit"
+[ "$(cat "$HOME/.local/bin/iris-relay")" = "relay 1" ] || fail "the command is the binary cargo built"
+[ "$(count_lines "$CALLS/cargo" 'build --release -p iris-relay$')" -eq 1 ] || fail "relay-shadow builds only iris-relay"
+lacks "$(cat "$CALLS/cargo")" "iris-listen" || fail "relay-shadow does not build iris-listen"
+[ "$(find "$HOME" -type f | wc -l)" -le 3 ] || fail "relay-shadow installs only the binary and the unit (and the record of what is deployed)"
+[ ! -e "$HOME/.local/bin/iris-voice-relay" ] && [ ! -e "$HOME/.config/systemd/user/iris-voice-relay.service" ] || fail "relay-shadow leaves the voice relay alone"
+[ ! -e "$HOME/.local/share/iris/voice-spool" ] && [ ! -e "$HOME/.local/share/iris/voice-notes" ] || fail "relay-shadow makes no spool or notes directory"
+lacks "$(cat "$CALLS/systemctl" 2>/dev/null | grep -v 'is-active\|daemon-reload')" "--user" || fail "relay-shadow starts, enables and restarts nothing"
+contains "$out" "iris-relay --shadow --once --from 0" || fail "the next steps say to look first"
+# the voice relay is running too: a restart of it would be a restart of the live loop, which a
+# watcher must never cause, so it is marked active to give the check something to catch
+RELAY_ID=2 ACTIVE_UNITS="iris-relay-shadow.service iris-voice-relay.service iris-listen.service" inst --restart relay-shadow
+[ "$(restarts)" = "--user restart iris-relay-shadow.service" ] || fail "a new binary restarts only the running shadow, never the voice relay or the listener ($(restarts))"
+reset_state
+RELAY_ID=1 inst relay-shadow
+RELAY_ID=2 ACTIVE_UNITS="iris-voice-relay.service" inst --restart relay-shadow
+[ -z "$(restarts)" ] || fail "a shadow that is not running is not started by an install ($(restarts))"
+inst --dry-run relay-shadow
+{ [ "$rc" -eq 0 ] && contains "$out" "+ cargo build --release -p iris-relay" && contains "$out" "$HOME/.local/bin/iris-relay"; } || fail "--dry-run relay-shadow plans the build and the binary"
 
 # 14. A pre-install check can stop a run: a unit naming a vocabulary that is not committed.
 reset_state
@@ -381,8 +413,12 @@ inst --dry-run --restart all
 [ -z "$(find "$HOME" -type f)" ] || fail "--dry-run wrote files"
 [ ! -e "$CALLS/cargo" ] || fail "--dry-run ran cargo"
 lacks "$(cat "$CALLS/systemctl" 2>/dev/null | grep -v is-active)" "--user" || fail "--dry-run ran systemctl"
-contains "$out" "+ cargo build --release -p iris-listen -p iris-tts" || fail "--dry-run plans one build of both packages"
+contains "$out" "+ cargo build --release -p iris-listen -p iris-google -p iris-matrix-send -p iris-relay -p iris-tts" || fail "--dry-run plans one build of every package"
+contains "$out" "+ install -m 0755 $CARGO_TARGET_DIR/release/iris-matrix-send $HOME/.local/bin/iris-matrix-send" || fail "--dry-run plans the iris-matrix-send binary"
+lacks "$out" "iris_matrix_send.py" || fail "--dry-run no longer installs the Python client"
 contains "$out" "+ generate $HOME/.hermes/docs/voice-loop.md" || fail "--dry-run plans the runbook"
+inst --dry-run hermes-plugins
+{ [ "$rc" -eq 0 ] && contains "$out" "+ cargo build --release -p iris-matrix-send" && contains "$out" "$HOME/.local/bin/iris-matrix-send"; } || fail "--dry-run hermes-plugins plans the build and the binary"
 inst all
 inst --dry-run all
 lacks "$out" "+ install" || fail "a dry run after an install plans no copy"

@@ -1,0 +1,36 @@
+{
+  "about": "A short follow-up right after a lamp command means the lamp, with no repeat of the subject.",
+  "steps": [
+    {"drop": {"session": {"text": "turn on the lamp", "origin": "wake", "heard_ms": "auto"}}},
+    {"wait": {"lane": "matrix", "contains": "Iris: Lamp on.", "timeout_s": 10}},
+    {"drop": {"session": {"text": "make it red", "origin": "follow", "heard_ms": "auto"}}},
+    {"wait": {"journal": "focus lamp:", "timeout_s": 10}},
+    {"wait": {"lane": "matrix", "contains": "Iris: Lamp ", "n": 2, "timeout_s": 10}}
+  ],
+  "expect": {
+    "cmd": [
+      {"argv":["on"],"cmd":"iris-lamp"},
+      {"argv":["preset","red"],"cmd":"iris-lamp"}
+    ],
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav","1700000002000.json","1700000002000.wav"]}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "session (16 chars)",
+      "local lamp_on (<ms> ms)",
+      "focus lamp: lamp_look",
+      "session (11 chars)",
+      "local lamp_look (<ms> ms)"
+    ],
+    "matrix": [
+      {"flags":["-q"],"text":"You: turn on the lamp","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"Iris: Lamp on.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"You: make it red","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000002000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"Iris: Lamp set to red.","to":"matrix:!notes:sandbox.test"}
+    ]
+  }
+}

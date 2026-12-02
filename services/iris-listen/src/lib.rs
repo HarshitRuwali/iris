@@ -6,11 +6,13 @@
 //! stack, so it is unit tested; the audio pipeline lives in `main.rs`.
 
 pub mod duck;
-pub mod intents;
 pub mod room;
 pub mod spool;
 pub mod wake;
-pub use intents::{bare_opener, closable_prefix, live_prefix, match_intent, relay_intent, Intent};
+pub use iris_intents::{
+    bare_opener, closable_prefix, live_prefix, match_intent, relay_intent, EarlyIntent as Intent,
+    Origin, MEDIA_WORDS,
+};
 pub use wake::{
     barge_words, friday_wake, loose_bare_wake, match_wake, name_position, wake_command,
     wake_strength, NamePos, WakeMatch, WakeRule, WakeStrength, FILLER, LEAD_WORDS, NAMES,
@@ -19,14 +21,6 @@ pub use wake::{
 
 /// Sample rate of the PCM stream and of every WAV written, in Hz.
 pub const SR: i32 = 16000;
-
-/// Words that make a lone utterance with no wake phrase a media command worth acting on
-/// (see [`heard_command`]). The same set as `MEDIA_WORDS` in the relay's `iris_intents.py`,
-/// so a command the relay would accept is never dropped here first.
-pub const MEDIA_WORDS: &[&str] = &[
-    "song", "songs", "music", "track", "spotify", "player", "playback", "volume", "louder",
-    "quieter", "softer",
-];
 
 /// Milliseconds since the Unix epoch (0 if the clock is before it).
 pub fn now_ms() -> u128 {
@@ -78,7 +72,7 @@ pub fn is_call_end(command: &str) -> bool {
 }
 
 /// Whether `command` starts with a `call_start` phrase (a wake session's command; the rest of
-/// the words do not matter, see `intents.rs`).
+/// the words do not matter, see the `iris-intents` crate).
 pub fn is_call_start(command: &str) -> bool {
     relay_intent(command, Origin::Wake).is_some_and(|i| i.name == "call_start")
 }
@@ -580,34 +574,6 @@ pub fn session_due(
         now >= last_end + dispatch_s
     } else {
         now > window_end
-    }
-}
-
-/// How a spooled session came about. `Armed` and `Heard` sessions can be nothing but
-/// background audio (a TV), so the relay trusts them less than `Wake` and `Follow`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Origin {
-    /// An utterance in the session held a wake phrase.
-    Wake,
-    /// Opened by speech in the follow window that came after a wake or follow session.
-    Follow,
-    /// Opened only because the relay's answer window was open.
-    Armed,
-    /// One lone utterance with no wake phrase, outside any wake or follow window, that is a
-    /// short media command (see [`heard_command`]). Spooled at once as its own session; it
-    /// never joins another session and never opens, extends or closes a window.
-    Heard,
-}
-
-impl Origin {
-    /// The word written to the spool JSON and the SESSION event line.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Origin::Wake => "wake",
-            Origin::Follow => "follow",
-            Origin::Armed => "armed",
-            Origin::Heard => "heard",
-        }
     }
 }
 

@@ -14,8 +14,8 @@ announcements into it.
   is clamped) counts only when it directly follows the phrase. "call mom", "call John", "call
   me later" and a bare "call mode" do not start it (a bare "call mode" is the start of "call
   mode off"). Neither call command is ever closed on early. Both programs match it as a
-  local intent (`call_start`; the listener's grammar is `services/iris-listen/src/intents.rs`,
-  the relay's `iris_intents.py`, kept in step by a test). The relay writes `.call` (see
+  local intent (`call_start`; the listener's grammar is the `iris-intents` crate, the relay's
+  `iris_intents.py`, kept in step by a shared phrase fixture and a parity run). The relay writes `.call` (see
   [The spool directory](data-flow.md#the-spool-directory)) with now plus the spoken length, else
   `IRIS_CALL_MAX_MIN` minutes (default 30), says nothing, posts `Iris: Call mode on until
   14:32.` to the room, stops what is being said, holds what was already queued, and pauses

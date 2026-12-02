@@ -288,10 +288,9 @@ letters ("pasue the music"), only to keep a partial transcript alive; such a mat
 closed on and never written as `intent`, because a slip can change the command ("play sons
 of anarchy" would be an artist request, "stop the time" a timer cancel). Slot values
 (numbers, units, names) stay exact, and "skip this off" is not "skip this song".
-`services/iris-listen/src/intents.rs` is held to the relay's
-`POSITIVE` and `NEGATIVE` phrase lists by a test that reads
-`services/iris-voice-relay/tests/test_intents.py`, so a pattern changed on one side shows
-up on the other.
+The grammar is `libs/iris-intents`, which is held to the relay's `iris_intents.py` by one shared
+phrase fixture and a parity run (see [One grammar, two readers](fast-path.md#one-grammar-two-readers)),
+so a pattern changed on one side shows up on the other.
 
 ## The spool directory
 

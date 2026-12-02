@@ -65,8 +65,9 @@ missing copy means no aliases.
   to. The log says `local: a bent pause while music plays`. Nothing else in a longer sentence changes
   ("was all good", "pass the salt", "add this to all songs" go on as before).
 
-The listener's own intent matching (`intents.rs`) does not read the table: for an aliased phrase
-it finds no intent, the relay's matcher decides, and the listener only misses the early close for it.
+The listener's own intent matching (`match_intent` of the `iris-intents` crate) does not read the
+table: for an aliased phrase it finds no intent, the relay's matcher decides, and the listener only
+misses the early close for it.
 The bent-skip rule (`skip_slip` in `iris_voice_relay.py`) is not in the table: it is a word
 list with a window, not a whole-utterance pattern. The bent pause ("Or the songs.", "Yeah it is
 all songs.", "What are the songs for me?", "Why'd the songs for me?", "All this songs for me.")
@@ -139,7 +140,7 @@ not, because it is an everyday word):
   its own, so nothing here touches the music commands: "party" never starts a playlist,
   "stop" alone still stops speech and "stop the music" still pauses. The phrasings with a verb
   and a mode ("change the lamp to chill", "make the lamp disco") and "lamp to music" are the
-  relay's alone (`LAMP_EXTRA`): the listener's grammar has no row for them.
+  relay's alone (`LAMP_EXTRA`): the listener's early-close grammar has no row for them.
   The relay runs `iris-lamp` (`IRIS_LAMP_BIN`) and says nothing when it works, because the
   light is the confirmation; when the command fails, times out or is missing it says "The
   lamp didn't answer." once. Anything freer ("make it look like a sunset") goes to Hermes,
@@ -204,12 +205,57 @@ and a `do_<handler>` method on `Local` in the relay; the method returns the repl
 `None` for silence, or `DECLINE` to hand the request to Hermes. Add the handler to `QUIET`
 when its effect is audible and its reply should only be posted. Add phrases that must match
 and near misses that must not to `services/iris-voice-relay/tests/test_intents.py`.
-The listener keeps a port of the same table in `services/iris-listen/src/intents.rs`
-(`TABLE`; see [Early close](data-flow.md#early-close)): add the row there too. `cargo test -p iris-listen`
-reads the phrase lists of `test_intents.py` and fails when the two grammars disagree. An intent
-that is the start of longer commands ("turn the lamp" begins "turn the lamp off") is never
-closed on early in the listener (`PREFIX_INTENT` in `intents.rs`): the relay still runs it from
-the finished session.
+The same table is written once more, in Rust, in `libs/iris-intents/src/grammar.rs` (`TABLE`; see
+[Early close](data-flow.md#early-close) and [One grammar, two readers](#one-grammar-two-readers)):
+add the row there too. An intent that is the start of longer commands ("turn the lamp" begins
+"turn the lamp off") is never closed on early in the listener (`PREFIX_INTENT` in `grammar.rs`):
+the relay still runs it from the finished session.
+
+## One grammar, two readers
+
+The phrase grammar is written twice, and the two copies are held equal by running them against
+each other. The Python module `iris_intents.py` is what the relay runs today and is the
+authority. The Rust crate `libs/iris-intents` is the same grammar for the program that will
+replace it; the listener already uses its early-close part to decide that a capture holds a
+finished command. The crate has the whole of `iris_intents.py`: the normalisation (`normalize`),
+every row with every slot, the alias table (applied twice), the learned aliases (the same file,
+reloaded when it changes), `while_playing`, the one-edit repair of a look name and the relay-only
+lamp phrasings, the origin rules (`allowed`, `heard_command`, which tests the media word on the
+words that were said, the checks of the listener's intent), the follow-ups of
+[Follow-ups and focus](#follow-ups-and-focus), `duration_seconds` and `call_minutes`. What is not
+in it is what the relay does with an intent: the handlers, the focus bookkeeping and the clock.
+
+- **One alias table.** `aliases.json` is the file `libs/iris-intents/data/aliases.json`. The crate
+  embeds it; `services/iris-voice-relay/aliases.json` is a link to it, so the Python module reads
+  the same file from the source tree, and the installer's `relay` component copies it from there
+  to `~/.local/bin/aliases.json`, as before.
+- **One set of phrases.** `libs/iris-intents/tests/fixtures/cases.json` holds the phrase tables:
+  what `POSITIVE`, `NEGATIVE`, the heard lists and the other tables of `test_intents.py` used to
+  hold, with the expected intent name and arguments of every row, the origin and whether music is
+  playing; the rewrites the alias table makes (`aliases`); the phrases a `heard` session runs or
+  drops (`heard`, with `playing` for a bent phrase and the intent that runs); and the follow-ups
+  of a focus (`context`). `test_intents.py` and `cargo test -p iris-intents` read the same file.
+  A phrase that must match, or must not, is added there once, with the answer the Python
+  module gives.
+- **A parity run.** `services/iris-voice-relay/tests/test_intents_parity.py` generates a corpus
+  (every fixture row, every pattern expanded over its alternations, the aliases and bent phrases
+  between lead and trail words, near misses, all four origins, random recombinations, case,
+  punctuation and unicode, the follow-ups in each focus, the bent phrases heard without a wake
+  phrase, every alias key written where its replacement belongs and in pairs, reminders with
+  alias words in them, the plural lamp word, the listener's intents, a learned file, an alias
+  table of its own and one with no rows, and every assigned code point) and sends it to the
+  Python module and
+  to `iris-intents-match`, the crate's command, which reads one JSON request per line and prints
+  one JSON answer per line. Every answer is compared field by field: name, arguments (an unmatched
+  group is null) and the text matched. It skips with a message when the command is not built; CI's
+  `rust` job builds it and runs the test after `cargo test`. Run it by hand with
+  `cargo build -p iris-intents --bin iris-intents-match` and
+  `python3 -I services/iris-voice-relay/tests/test_intents_parity.py`.
+
+A change to either grammar that the other does not follow shows up as a difference in the parity
+run. When a pattern changes, change both and add the phrase to the fixture. `iris-intents-match`
+is also the quick way to ask what a phrase means:
+`echo '{"text": "set a timer for 5 minutes", "origin": "wake", "playing": false}' | iris-intents-match`.
 
 ## Learned aliases
 
@@ -330,7 +376,8 @@ Outside it nothing here applies and the sentence is handled as before.
   remembered but not spoken, so a later free-form request ("set it back to what it was before
   the party") has something to work from.
 
-The matching lives in the relay only (`CONTEXT_ROWS` and `context_match` in `iris_intents.py`):
-it needs the focus, which the listener does not have, so the listener's early close and its
-port of `INTENTS` are unchanged. The repaired lamp phrases are the same lamp rows read on the
+The matching lives in the relay (`CONTEXT_ROWS` and `context_match` in `iris_intents.py`, and
+`context_match` in `libs/iris-intents/src/context.rs`, held equal by the parity run): it needs the
+focus, which the listener does not have, so the listener's early close and its port of `INTENTS`
+are unchanged. The repaired lamp phrases are the same lamp rows read on the
 repaired text, and the listener's own exact match of an unrepaired phrase still works.

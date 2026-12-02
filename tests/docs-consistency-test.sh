@@ -4,7 +4,9 @@
 #   exists
 # - every relative markdown link resolves, and its #fragment names a heading of the target
 # - every script under tests/ or deploy/ named in a doc exists and is executable
-# - every folder under services/ is deployed by a systemd unit
+# - every folder under services/ is deployed by a systemd unit or installed as a command
+# - every --flag shown with an installed command is one its parser defines (Python commands:
+#   add_argument calls; Rust commands: the option table in services/<name>/src/cli.rs)
 set -u
 cd "$(dirname "$0")/.." || exit 1
 fail=0
@@ -129,6 +131,29 @@ while read -r src name; do
   done
 done <<<"$installed"
 [ -n "$installed" ] || { echo "found no installed Python commands in the plan of deploy/voice/install.sh --dry-run all"; fail=1; }
+
+# The same for an installed Rust command whose crate has a command line of its own: every
+# --flag written after its name in a doc is one of the long options in the string literals of
+# services/<name>/src/cli.rs. The names come from the same plan (`install -m 0755
+# <target>/release/<binary> <bin>/<name>`); a binary with no such cli.rs has no flags to check.
+installed_rs_re="s|^\+ install -m 0755 [^ ]*/release/[a-z0-9-]+ $install_home/\.local/bin/([a-z0-9-]+)\$|\1|p"
+installed_rs="$(printf '%s\n' "$install_plan" | sed -nE "$installed_rs_re")"
+checked_rs=0
+while read -r name; do
+  [ -f "services/$name/src/cli.rs" ] || continue
+  checked_rs=$((checked_rs + 1))
+  parser_flags="$(grep -oE '"--[a-z][a-z0-9-]*"' "services/$name/src/cli.rs" | tr -d '"' | sort -u)"
+  [ -n "$parser_flags" ] || { echo "services/$name/src/cli.rs has no long options"; fail=1; continue; }
+  for f in "${doc_files[@]}"; do
+    [ -f "$f" ] || continue
+    grep -oE "(^|[^a-z_/-])$name( [^\`#|]*)?" "$f" | while read -r rest; do
+      grep -oE '(^| )--[a-z][a-z0-9-]*' <<<"$rest" | while read -r flag; do
+        grep -qxF -- "$flag" <<<"$parser_flags" || { echo "UNKNOWN FLAG $flag for $name (services/$name/src/cli.rs, named in $f)"; exit 1; }
+      done || exit 1
+    done || fail=1
+  done
+done <<<"$installed_rs"
+[ "$checked_rs" -gt 0 ] || { echo "found no installed Rust command with a cli.rs in the plan of deploy/voice/install.sh --dry-run all"; fail=1; }
 
 # The voice docs (docs/voice/) name every environment variable the listener and the relay
 # document in their own source, and the runbook path that deploy/voice/install.sh writes. The
@@ -267,12 +292,14 @@ for pair in POLL_S:EARLY_POLL_S CONFIRM_S:EARLY_CONFIRM_S MAX_S:EARLY_MAX_S; do
   done
 done
 
-# Every program under services/ is deployed by a systemd unit.
+# Every program under services/ is deployed: by a systemd unit, or, for a command with no unit,
+# as a command a drop-in of deploy/voice/components/ installs (a `bin/<name>` destination).
 for dir in services/*/; do
   [ -d "$dir" ] || continue
   c="$(basename "$dir")"
-  compgen -G "deploy/*/$c.service" >/dev/null \
-    || { echo "services/$c is not deployed: no unit deploy/*/$c.service"; fail=1; }
+  compgen -G "deploy/*/$c.service" >/dev/null && continue
+  grep -qE " bin/$c\"" deploy/voice/components/*.sh \
+    || { echo "services/$c is not deployed: no unit deploy/*/$c.service and no drop-in installing bin/$c"; fail=1; }
 done
 
 # iris-claude-runs: every environment variable its settings read is in its README table and
@@ -408,5 +435,15 @@ for f in "${doc_files[@]}"; do
   done || fail=1
 done
 rm -rf "$install_home"
+
+# A retired installer stays as a stub that names its replacement and exits non-zero; the command
+# lines it prints must still be real: each `deploy/voice/install.sh <component>` names a component.
+stub=deploy/hermes/install-t3-digest.sh
+stub_out="$(bash "$stub" 2>&1)" && { echo "$stub exits 0, a retired entry point must fail"; fail=1; }
+stub_names="$(grep -oE 'deploy/voice/install\.sh( --dry-run)? [a-z0-9-]+' <<<"$stub_out" | awk '{print $NF}')"
+[ -n "$stub_names" ] || { echo "$stub names no replacement component"; fail=1; }
+for c in $stub_names; do
+  printf '%s\n' "${install_components[@]}" | grep -qxF -- "$c" || { echo "$stub names a component that does not exist: $c"; fail=1; }
+done
 
 exit $fail
