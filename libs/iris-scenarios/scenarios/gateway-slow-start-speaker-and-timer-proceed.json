@@ -1,0 +1,71 @@
+{
+  "about": "While a run's start is slow, the speaker and a timer set earlier carry on; the next session is taken when the start answers.",
+  "gateway": {"runs": [{"start": {"delay_ms": 5000}, "events": [{"event": "message.delta", "delta": "Hermes took a while to start."}, {"event": "run.completed", "delay_ms": 50}]}]},
+  "commands": {"soloist": [{"match": "ctl status", "stdout": "active device: yes\n"}, {"match": "ctl now", "stdout": "Song - Artist\n  playing | 0:10 / 3:00 | vol 50% | shuffle:off\n"}]},
+  "steps": [
+    {"drop": {"session": {"text": "set a timer for 2 seconds", "origin": "wake", "heard_ms": "auto"}}},
+    {"wait": {"lane": "matrix", "contains": "Iris: Timer set for 2 seconds.", "timeout_s": 10}},
+    {"drop": {"session": {"text": "tell me about the weather today", "origin": "wake", "heard_ms": "auto"}}},
+    {"wait": {"lane": "gateway:run-1", "contains": "POST", "timeout_s": 10}},
+    {"drop": {"session": {"text": "skip the song", "origin": "wake", "heard_ms": "auto"}}},
+    {"wait": {"lane": "audio", "contains": "Your 2 second timer is done.", "timeout_s": 15}},
+    {"wait": {"lane": "audio", "contains": "Hermes took a while", "timeout_s": 15}},
+    {"wait": {"lane": "matrix", "contains": "Iris: Skipped.", "timeout_s": 10}}
+  ],
+  "expect": {
+    "audio": [
+      {"say":"Timer set for 2 seconds.","speaking":true},
+      {"say":"Your 2 second timer is done.","speaking":true},
+      {"say":"Hermes took a while to start.","speaking":true}
+    ],
+    "cmd": [
+      {"argv":["ctl","status"],"cmd":"soloist"},
+      {"argv":["ctl","next"],"cmd":"soloist"}
+    ],
+    "ctl:.follow": [
+      "touched",
+      "touched",
+      "touched"
+    ],
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav","1700000002000.json","1700000002000.wav","1700000003000.json","1700000003000.wav"]}
+    ],
+    "gateway:run-1": [
+      {"POST":"/v1/runs","body":{"conversation_history":[{"content":"set a timer for 2 seconds","role":"user"},{"content":"Timer set for 2 seconds.","role":"assistant"}],"input":"tell me about the weather today","instructions":{"base":"fnv:d8bd11db27","tail":"It is now <time>. Answer a question about the time, the date or the day from this, without a tool."},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-<stamp>"}},
+      {"GET":"/v1/runs/run-1/events"},
+      {"GET":"/v1/runs/run-1"}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "session (25 chars)",
+      "local timer_set (<ms> ms)",
+      "latency: local first_audio=<s> path=local listen=<s>",
+      "session (31 chars)",
+      "timer due",
+      "run run-1 (1 in parallel)",
+      "session (13 chars)",
+      "local next (<ms> ms)",
+      "event run.completed",
+      "work terms file missing: only the built-in terms apply",
+      "latency: first_text=<s> first_audio=<s> synth=<s> run=<s> path=hermes listen=<s>"
+    ],
+    "matrix": [
+      {"flags":["-q"],"text":"You: set a timer for 2 seconds","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"Iris: Timer set for 2 seconds.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"Iris: Your 2 second timer is done.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"You: skip the song","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000003000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"Iris: Skipped.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"You: tell me about the weather today","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000002000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"Iris: Hermes took a while to start.","to":"matrix:!notes:sandbox.test"}
+    ],
+    "tts": [
+      {"result":"ok","text":"Timer set for 2 seconds.","via":"socket"},
+      {"result":"ok","text":"Your 2 second timer is done.","via":"socket"},
+      {"result":"ok","text":"Hermes took a while to start.","via":"socket"}
+    ]
+  }
+}

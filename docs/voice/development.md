@@ -5,6 +5,8 @@
 `tests/run-tests.sh python` runs every Python test in the repository and
 `tests/run-tests.sh shell` every repo-level check; CI runs the same two commands. Each test
 also runs alone as `python3 -I <file>`. The naming rules are in `tests/README.md`.
+`cargo test --workspace` runs the Rust tests, among them the black-box scenarios of the relay
+([The relay scenarios](#the-relay-scenarios)).
 
 ## The relay's tests
 
@@ -88,3 +90,240 @@ in front of every test that counts them (`test_parallel.py` turns it on), and
 tests pass their own). A test that
 forgets a fake can therefore never play through the desk speaker, post to the room, call
 Hermes with the real key, drive the music player or touch the live state directory.
+
+## The relay scenarios
+
+The tests above load the relay's Python module and patch its internals, so none of them can drive
+another implementation. The scenarios in `libs/iris-scenarios` can. A scenario runs a relay
+**process** in a sandbox, feeds it what the listener, the agent gateway and the fast tier would,
+records everything it does and compares that with a transcript recorded from the Python relay.
+The Rust relay that replaces the Python one must pass the same scenarios without a change to them.
+
+What a run is made of ([the crate's README](../../libs/iris-scenarios/README.md) has the map):
+
+- **A sandbox per run.** A temporary home holds the data, spool, background-job, runtime and
+  command directories. The relay starts with an environment built from nothing: every variable it
+  reads is set (to its default or to a path inside the sandbox), every address is `127.0.0.1` on a
+  port of the sandbox's own fake, `PATH` holds only the sandbox's shims and `IRIS_PHONE_PORT` is
+  `0`. The directory is removed afterwards, also when the scenario fails.
+- **Fakes for everything the relay touches.** The gateway's runs API (scripted events, output,
+  status, failures, a start that is slow, an approval the run waits for), the fast tier's streamed
+  chat completions, the speech socket and the voiceprint socket, and a shim for each command the
+  relay runs (`pw-play`, `soloist`, `playerctl`, `iris-lamp`, `iris-matrix-send`, the synthesiser
+  binary, and tripwires for `hermes`, `iris-listen` and `python3`). A fake listener consumes `.arm`
+  and `.follow` and writes the control files a scenario asks for (`.barge`, `.mic-silent`,
+  `.call-wake`, `.duck`).
+- **One record of effects.** Matrix posts, what was synthesised and what was played (and cut),
+  gateway and fast-tier requests, child commands, control files and the journal, each on a lane
+  and normalised: times, durations, ids made from the clock and the sandbox path become
+  placeholders, and the long fixed prompts become a hash (the rules and their reasons are in
+  `libs/iris-scenarios/src/normalise.rs`, with a test each). The fields other programs parse in
+  the journal (`latency:`, `fast:` and the rest) are kept apart from their numbers.
+- **Comparison by lane.** The order of events inside a lane is part of the contract; the order
+  between lanes is not, because the relay's threads race (a post and a spoken reply have no
+  order), and the journal is compared as a set of lines for the same reason. A scenario that must
+  say more lists lanes under `ordered` or `unordered`.
+- **Time is real.** There is no fake clock: a scenario waits for effects ("until X or fail after
+  N s", never a sleep longer than 500 ms) and ends when nothing has been recorded for its settle
+  time, 500 ms by default. The one scenario that needs real minutes, an approval that lapses after
+  120 s, is marked `"slow": true`; `iris-scenarios run --skip-slow` and
+  `IRIS_SCENARIOS_SKIP_SLOW=1` leave it out.
+
+Running them:
+
+    cargo test -p iris-scenarios                       # all of them, against the Python relay
+    cargo build -p iris-scenarios
+    target/debug/iris-scenarios run [name...]          # with a diff on a mismatch
+    target/debug/iris-scenarios run --repeat 20        # each scenario 20 times: proof it is repeatable
+    target/debug/iris-scenarios run --relay-cmd 'CMD'  # another relay: CMD starts it
+    target/debug/iris-scenarios record [name...]       # write the transcript the relay under test makes
+    target/debug/iris-scenarios list
+
+`cargo test -p iris-scenarios` skips with a message when `python3` is missing. CI's `rust` job sets
+up Python 3.14 before `cargo test`, so the scenarios run on the version the box runs.
+
+**The rule: a change to the relay's behaviour updates a scenario in the same change.** A
+behaviour is anything a scenario records: what is spoken, posted, run or asked of the gateway and
+the fast tier, the control files, the journal lines. Change the relay, run the scenarios, read each
+diff (it is the behaviour change, written out), and `record` the scenarios that moved; add a scenario
+for a behaviour none covers. Never `record` to make a red run green without reading what changed.
+`record` is for the reference relay: a transcript recorded from a new implementation proves
+nothing about it.
+
+To add a scenario, write `libs/iris-scenarios/scenarios/<name>.json` (name it for the behaviour;
+the format is described in `libs/iris-scenarios/src/scenario.rs`), run `iris-scenarios record <name>`,
+read the transcript against the docs (where it contradicts them, the relay is the reference: say so in the
+commit), then run `iris-scenarios run --repeat 20 <name>` while the machine is busy. A scenario that
+cannot be made repeatable does not go in: wait for the last effect of each lane before the scenario
+ends, and normalise only what measures the machine.
+
+The sandbox is held to its promise by `libs/iris-scenarios/tests/confinement.rs`: the relay's
+own `/proc/<pid>/environ` must be exactly the sandbox's list; the relay started with only a home and
+the XDG directories must find every command, socket and port at a tripwire inside that home; and the
+relay's source is read for every environment variable it asks for, each of which must be set by the
+sandbox (a new variable in the relay fails that test until the sandbox sets it).
+
+## Watching the relay with iris-relay
+
+`iris-relay` (`services/iris-relay`) is the Rust relay as far as it has got, and so far it only
+watches. In shadow mode it reads the sessions the live Python relay handled, decides what a Rust
+relay would do with each, and prints one line per session, so the decisions can be compared with
+what the Python relay really did. It speaks, plays, posts and calls nothing, links no network code
+and starts no process; the only file it writes is its own state, outside the data directory. Run
+with neither `--shadow` nor `compare` it prints the usage and exits 2 (`--help` prints it and
+exits 0), so no mode that acts exists to be started by accident.
+
+### How it sees sessions, and what it cannot
+
+The Python relay takes a session file from the spool within a tenth of a second (`SPOOL_POLL_S`)
+and moves it to `voice-notes/` with a rename (`take_job`). A rename keeps the content, so the file
+in `voice-notes/` is byte for byte what the listener spooled, under the same name (`<ms>.json`),
+and its change time is the moment the relay took it. The shadow reads `voice-notes/`, oldest
+session first, after the fact. It never opens the spool, so it cannot race the relay for a file and
+cannot interfere with it, and it opens every file read-only. A session that arrives while it is
+down is processed when it starts again (its state file says where it stopped); with no state it
+starts after the newest session present (`--from 0` replays everything kept, `--once` processes
+what is there and exits).
+
+What `voice-notes/` does not keep, the shadow cannot see: a session the relay **drops** (a `heard`
+or `armed` session that is no command, any session in call mode, a session the fast tier hands
+back to a handler that declines it) is deleted with its recording, and an **announcement** is
+deleted, as [What is kept, and where](operations.md#what-is-kept-and-where) says. For those the
+shadow has no line (or `route=gone` when the file vanished between its listing and its read), and
+`compare` lists the journal's drop lines as journal-only. The decisions where a wrong shadow would
+matter most (a session it would run that the relay dropped) are therefore the ones it cannot yet
+check. The smallest change to the Python relay that would give a complete view, not made here:
+log `session=<ms>` (the name of the file) on the line that opens each session, which makes the
+pairing exact instead of positional; and, for the length of a trial only, keep the json of a
+dropped session (`Utterance.discard(audio_only=True)` in `drop` and `drop_in_call`, as the
+`[IGNORE]` path already does), which keeps transcripts of dropped speech on disk against the
+promise above and so wants a switch that is off by default.
+
+### Build, install, start
+
+```
+nice -n 15 deploy/voice/install.sh relay-shadow
+```
+
+builds `iris-relay` and installs it as `~/.local/bin/iris-relay` with the unit
+`deploy/voice/iris-relay-shadow.service` (`deploy/voice/install.sh --dry-run relay-shadow` shows the
+plan first). It never enables the unit and never touches the voice relay. Look at it once before
+starting it:
+
+```
+iris-relay --shadow --once --from 0
+```
+
+prints the decision for every session `voice-notes/` holds, then `shadow: done ...`, and changes
+nothing; its state goes to `$XDG_STATE_HOME/iris-relay-shadow/state.json` (`~/.local/state/...` when
+unset), and it refuses to start when that would be inside the data directory. Then:
+
+```
+systemctl --user daemon-reload
+systemctl --user enable --now iris-relay-shadow
+journalctl --user -u iris-relay-shadow -o cat -f
+```
+
+The unit runs at `Nice=15` with a low CPU weight and idle I/O, like the memory units, and reads
+`~/.config/iris/env`, so it sees the voice relay's settings. `ProtectHome=read-only` is not
+available to user units in general, so the unit relies on the program's own guarantees (the tests
+prove them, see below) and asks for `ReadOnlyPaths=` on the data directory, which a user manager
+honours where it can set up a mount namespace; if it cannot, the unit fails at start with
+`status=226/NAMESPACE` and the line can be reset with `systemctl --user edit iris-relay-shadow`.
+Settings are the relay's own variables (see [the relay's configuration](config/iris-voice-relay.md)):
+`IRIS_DATA_DIR`, `IRIS_VOICEPRINT_SOCKET`, `IRIS_VOICEPRINT_NAME`, `IRIS_VOICEPRINT_BUSY`,
+`IRIS_VOICEPRINT_HOLD_S`, `IRIS_CALL_MAX_MIN`, `IRIS_FOLLOW_CHAIN`, `IRIS_CONTEXT_S`,
+`IRIS_LAMP_STATE`, `IRIS_FAST` and `IRIS_FAST_URL`, plus `XDG_STATE_HOME`; the learned aliases are
+read from `aliases.learned.json` in the data directory. `--env-file <path>` fills in what the
+process environment lacks from a `KEY=value` file, and `--interval <seconds>` sets how often it
+looks (default 2).
+
+### Reading the lines
+
+One line per session on standard output, every field always present, in this order and with no
+transcript text in it (lengths, command names and arguments with free text shown as its length):
+
+| Field | Meaning |
+|---|---|
+| `session` | the milliseconds in the file name, which is the session's id |
+| `taken` | unix seconds at which the relay took the file (its change time), `0` when unknown |
+| `origin` | `wake`, `follow`, `armed` or `heard`; `-` for a file that is no session |
+| `test` | the json said `"test": true` (or any truthy value) |
+| `wake` | `name` or `weak` for a `wake` session, `-` for any other origin |
+| `name_at` | where her name stood: `alone`, `first`, `last`, or `none` |
+| `busy` | the json's `busy` count |
+| `call` | call mode as the shadow models it at that moment: `on` or `off` |
+| `gate` | why the voiceprint gate would judge the session: `busy`, `weak`, `name-first`, `name-last`, `none` (not judged) or `off` (the gate is switched off); it never scores |
+| `chain` | follow-ups in a row that went to the model, after this session |
+| `route` | what the relay does with it, see below |
+| `intent` | the local command or commands (joined by `+`), `none` |
+| `args` | their arguments as JSON (an object for one command, a list for several), `-` for none |
+| `if_playing` | `same`, or `<route>:<intent>` when the answer differs while music plays |
+| `listener` | the listener's own `intent`: `none`, its name, `ignored:<why>`, or `skipped` (the focus decided first) |
+| `agree` | whether the relay's own matcher finds the listener's intent: `yes`, `no`, `-` when not asked |
+| `answer` | `yes` or `no` when the words would answer an open question, else `none` |
+| `text_len`, `words` | the length in characters and the number of words |
+
+`route` is one of `local` (one command), `compound` (several), `ask` (a garbled follow-up gets one
+short question), `fast` (handed to the fast tier; what that model replies decides what follows, and
+the shadow stops there), `gateway` (the fast tier is off: straight to Hermes), `dropped:call`,
+`dropped:no-command`, `skipped:filler`, `announce` (`announce:dropped:<why>`, `announce:test`),
+`unreadable:<why>` or `gone`; a test file has `test:` before its route. The shadow cannot ask the
+player whether music plays, so it gives both answers: `intent` and `route` are for no music and
+`if_playing` is what changes with music. What it cannot know and so models from the sessions it has
+seen: the focus, call mode, the follow chain and the voiceprint gate's busy hold. What it cannot
+model, and so a source of a later `differ`: a command that failed, the voiceprint score (a request
+dropped for `busy` or `weak` holds the room busy longer), the fast tier's own decision and the
+breaker that switches it off after a failure, and an open yes/no question.
+
+### Comparing a day of journal
+
+```
+journalctl --user -u iris-relay-shadow -u iris-voice-relay -o cat | iris-relay compare
+```
+
+(add journalctl's own time window, for example one starting a day ago, to bound it) reads both programs' lines (or `iris-relay compare --lines <file> --journal <file>`; `-` is
+standard input for one of them) and pairs them by session. Nothing in the Python relay's journal
+carries a session id, so it pairs in order: by the kind of the line that opens a session, the
+length it gives (characters, or words on a drop) and the origin on a drop line, with a short
+look-ahead to step over a session one side lacks. The relay resolves a session before it routes it,
+so the voiceprint line, `listener intent ignored` and `focus <subject>: <name>` come before the
+opening line and are read as the next session's; `local <name>`, the fast tier's lines and `run`
+come after, and are written by handler threads, so one can land after the next session's lines
+(then the next session may show a route it did not have, or a lone `local <name>` after a session
+for the model is called unchecked rather than different). The result, per session:
+
+- `agree`, with `unchecked=<fields>` for what the journal gave no evidence about (no voiceprint
+  line because the scorer was silent or off, no route line, an older relay's missing drift note);
+- `differ fields=<list>` with the route, command and gate each side shows;
+- `cannot-compare reason=...`, and `journal-only event=...` for a journal event with no shadow
+  session (a dropped session, see above).
+
+A line the parser does not know is counted, never fatal, so a relay older than this repository
+(the machine may run one) gives `unchecked` and `cannot-compare`, not errors. The totals end the
+report: `agree`, `differ`, `cannot-compare`, `journal-only`, and `unknown-lines`. `--only-differ`
+leaves the agreeing sessions out.
+
+### Stop and remove
+
+```
+systemctl --user disable --now iris-relay-shadow
+rm ~/.config/systemd/user/iris-relay-shadow.service ~/.local/bin/iris-relay
+rm -r ~/.local/state/iris-relay-shadow
+```
+
+Nothing else was ever written, and the voice relay is untouched throughout.
+
+### Its tests
+
+All under `services/iris-relay/tests/` and `libs/iris-spool/tests/`; `cargo test -p iris-spool -p
+iris-relay` runs them, and the ones that run the Python relay print why and pass when `python3` is
+missing.
+
+| Test | Covers |
+|---|---|
+| `libs/iris-spool/tests/python_parity.rs` | a few thousand generated spool files through the relay's real `take_job` and through the Rust reader: the same accept or reject, the same fields |
+| `services/iris-relay/tests/engine_parity.rs` | every phrase of the shared fixture in each origin, with and without music, and random sequences with the focus, call mode, the gate, the follow chain and listener intents, through the real `on_session` and through the engine; the real relay's log lines are then fed to `compare` |
+| `services/iris-relay/tests/phrases_parity.rs` | `split_compound`, `COMPOUND_WORD`, `skip_slip`, `classify_yes_no` and the filler check against the Python originals |
+| `services/iris-relay/tests/safety.rs` | a read-only data directory with every file byte-identical and nothing created afterwards, tripwire programs and sockets none of which is touched, the dependency closure, a scan for any call that writes, spawns or connects outside the state module, and the usage exit |
+| `services/iris-relay/tests/docs.rs` | this section names every field, route and option the program has |

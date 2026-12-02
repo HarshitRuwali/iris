@@ -1,0 +1,23 @@
+{
+  "about": "A follow-up the fast tier recognises as other people talking is dropped without a word.",
+  "env": {"IRIS_PARALLEL_HERMES": "0"},
+  "fast": {"replies": [{"deltas": ["=> drop\n"]}]},
+  "steps": [
+    {"drop": {"session": {"text": "so what do you think about that one", "origin": "follow", "heard_ms": "auto"}}},
+    {"wait": {"journal": "fast: dropped", "timeout_s": 10}}
+  ],
+  "expect": {
+    "fast": [
+      {"request":{"max_tokens":200,"messages":[{"prompt":"fnv:9480dd706e","report":"No weather report is available: a weather question is => hermes.","role":"system"},{"content":"so what do you think about that one","role":"user"}],"model":"qwen3.8-27b","reasoning_effort":"none","stream":true}}
+    ],
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json"]}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "session (35 chars)",
+      "fast: dropped"
+    ]
+  }
+}

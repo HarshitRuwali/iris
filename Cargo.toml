@@ -5,9 +5,13 @@ members = [
     "libs/iris-google",
     "libs/iris-intents",
     "libs/iris-matrix",
+    "libs/iris-pyjson",
+    "libs/iris-scenarios",
+    "libs/iris-spool",
     "services/iris-google",
     "services/iris-listen",
     "services/iris-matrix-send",
+    "services/iris-relay",
     "services/iris-tts",
 ]
 
@@ -22,6 +26,8 @@ iris-core = { path = "libs/iris-core" }
 iris-google-access = { path = "libs/iris-google" }
 iris-intents = { path = "libs/iris-intents" }
 iris-matrix = { path = "libs/iris-matrix" }
+iris-pyjson = { path = "libs/iris-pyjson" }
+iris-spool = { path = "libs/iris-spool" }
 ring = "0.17"
 serde_json = "1"
 ureq = { version = "3", default-features = false, features = ["rustls"] }

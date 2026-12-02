@@ -1,0 +1,29 @@
+{
+  "about": "When the gateway answers nothing to a start, Iris says once that something went wrong reaching Hermes.",
+  "gateway": {"runs": [{"start": {"drop": true}}]},
+  "steps": [
+    {"drop": {"session": {"text": "tell me about the weather today", "origin": "wake", "heard_ms": "auto"}}},
+    {"wait": {"lane": "audio", "contains": "reaching Hermes", "timeout_s": 10}},
+    {"wait": {"file": ".speaking", "exists": false, "timeout_s": 10}}
+  ],
+  "expect": {
+    "audio": [
+      {"say":"Sorry, something went wrong reaching Hermes.","speaking":true}
+    ],
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav"]}
+    ],
+    "gateway:run-1": [
+      {"POST":"/v1/runs","body":{"conversation_history":[],"input":"tell me about the weather today","instructions":{"base":"fnv:d8bd11db27","tail":"It is now <time>. Answer a question about the time, the date or the day from this, without a tool."},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-<stamp>"}}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "session (31 chars)",
+      "error: <exception>"
+    ],
+    "tts": [
+      {"result":"ok","text":"Sorry, something went wrong reaching Hermes.","via":"socket"}
+    ]
+  }
+}

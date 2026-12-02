@@ -1,0 +1,43 @@
+{
+  "about": "An [IGNORE] for the command that followed an acknowledged bare wake is answered with the not-caught line.",
+  "gateway": {"runs": [{"events": [{"event": "message.delta", "delta": "[IGNORE]"}, {"event": "run.completed", "delay_ms": 50}]}]},
+  "steps": [
+    {"drop": {"session": {"text": "so then he said the thing about the weather today", "origin": "wake", "heard_ms": "auto", "bare": true}}},
+    {"wait": {"lane": "audio", "contains": "Sorry, I didn't catch that.", "timeout_s": 10}},
+    {"wait": {"lane": "matrix", "contains": "Iris: Sorry, I didn't catch that.", "timeout_s": 10}},
+    {"wait": {"lane": "ctl:.follow", "contains": "touched", "timeout_s": 10}}
+  ],
+  "expect": {
+    "audio": [
+      {"say":"Sorry, I didn't catch that.","speaking":true}
+    ],
+    "ctl:.follow": [
+      "touched"
+    ],
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav"]}
+    ],
+    "gateway:run-1": [
+      {"POST":"/v1/runs","body":{"conversation_history":[],"input":"so then he said the thing about the weather today","instructions":{"base":"fnv:d8bd11db27","tail":"It is now <time>. Answer a question about the time, the date or the day from this, without a tool."},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-<stamp>"}},
+      {"GET":"/v1/runs/run-1/events"},
+      {"GET":"/v1/runs/run-1"}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "session (49 chars)",
+      "run run-1 (1 in parallel)",
+      "event run.completed",
+      "work terms file missing: only the built-in terms apply",
+      "ignored after a bare wake: said not caught"
+    ],
+    "matrix": [
+      {"flags":["-q"],"text":"You: so then he said the thing about the weather today","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"Iris: Sorry, I didn't catch that.","to":"matrix:!notes:sandbox.test"}
+    ],
+    "tts": [
+      {"result":"ok","text":"Sorry, I didn't catch that.","via":"socket"}
+    ]
+  }
+}
