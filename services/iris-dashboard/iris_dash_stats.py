@@ -1,7 +1,7 @@
 """Counts and latency percentiles from the voice units' journals and the corpus index.
 
 Only counts and numbers come out of here: no transcript is ever kept. Line formats are the
-ones in docs/voice-loop.md (the relay's `latency:` line, the listener's SHADOW and WAKE lines).
+ones in docs/voice/operations.md and docs/voice/wake.md (the relay's `latency:` line, the listener's SHADOW and WAKE lines).
 """
 
 import json

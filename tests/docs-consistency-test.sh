@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # A0-T6: docs must not drift from the repo.
-# - every repo-relative path named in backticks in every tracked README and in docs/*.md
+# - every repo-relative path named in backticks in every tracked README and in docs/**/*.md
 #   exists
-# - every relative markdown link resolves
+# - every relative markdown link resolves, and its #fragment names a heading of the target
 # - every script under tests/ or deploy/ named in a doc exists and is executable
 # - every folder under services/ is deployed by a systemd unit
 set -u
@@ -13,8 +13,8 @@ fail=0
 top_dirs="$(git ls-files | awk -F/ 'NF > 1 && $1 !~ /^\./ {print $1}' | sort -u | paste -sd'|')"
 # Retired folders: a stale path to one is still reported MISSING.
 top_dirs="$top_dirs|bins|crates|python"
-# Every tracked README, wherever it lives, plus the docs.
-mapfile -t doc_files < <({ git ls-files -- README.md '*/README.md'; printf '%s\n' docs/*.md; } | sort -u)
+# Every tracked README, wherever it lives, plus every page under docs/ (docs/voice/ and docs/history/ included).
+mapfile -t doc_files < <({ git ls-files -- README.md '*/README.md'; find docs -name '*.md'; } | sort -u)
 for f in "${doc_files[@]}"; do
   [ -f "$f" ] || continue
   # repo-relative paths in backticks: start with a tracked top-level dir and contain a slash or a dot
@@ -27,6 +27,64 @@ for f in "${doc_files[@]}"; do
     if [ ! -e "$(dirname "$f")/$l" ] && [ ! -e "$l" ]; then echo "BROKEN link in $f: $l"; exit 1; fi
   done || fail=1
 done
+
+# Every relative markdown link with a #fragment (and every in-page #fragment) resolves to a
+# heading of the target page. Slugs follow GitHub: lower case, spaces to hyphens, punctuation
+# dropped, a repeated heading gets -1, -2. The loop above checks the path and drops the fragment.
+python3 -I - "${doc_files[@]}" <<'PY' || fail=1
+import re
+import sys
+from pathlib import Path
+from urllib.parse import unquote
+
+link_re = re.compile(r"\]\(([^)\s]*)\)")
+cache = {}
+
+
+def slugs_of(path):
+    if path in cache:
+        return cache[path]
+    found, seen, fenced = set(), {}, False
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if re.match(r"^\s*(```|~~~)", line):
+            fenced = not fenced
+        m = None if fenced else re.match(r"^ {0,3}#{1,6}\s+(.*?)\s*#*\s*$", line)
+        if not m:
+            continue
+        text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", m.group(1)).lower()
+        slug = re.sub(r"[^\w\- ]", "", text).replace(" ", "-")
+        n = seen.get(slug, 0)
+        seen[slug] = n + 1
+        found.add(slug if n == 0 else f"{slug}-{n}")
+    cache[path] = found
+    return found
+
+
+bad = 0
+for name in sys.argv[1:]:
+    f = Path(name)
+    if not f.is_file():
+        continue
+    fenced = False
+    for number, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
+        if re.match(r"^\s*(```|~~~)", line):
+            fenced = not fenced
+        if fenced:
+            continue
+        for target in link_re.findall(line):
+            if "#" not in target or re.match(r"^[a-z][a-z0-9+.-]*:", target):
+                continue
+            path, frag = target.split("#", 1)
+            if path and not path.endswith(".md"):
+                continue  # an anchor into code is not a heading
+            dest = f if not path else (f.parent / path)
+            if not dest.is_file():
+                continue  # a missing file is reported by the link check above
+            if unquote(frag).lower() not in slugs_of(dest):
+                print(f"BROKEN anchor in {name}:{number}: {target}")
+                bad = 1
+sys.exit(bad)
+PY
 
 # Scripts named in backticks must be executable.
 for f in "${doc_files[@]}"; do
@@ -49,13 +107,15 @@ for f in "${doc_files[@]}"; do
 done
 
 # Every --flag written after an installed Python command's name (iris-latency --since) is one
-# its argument parser defines. The names and their sources come from deploy/voice/install.sh's
-# `install -m 0755 <script>.py "$bin_dir/<name>"` lines, so a command installed later is covered.
+# its argument parser defines. The names and their sources come from the plan of
+# `deploy/voice/install.sh --dry-run all` (the `install -m 0755 <script>.py <bin>/<name>` lines, which
+# the drop-ins in deploy/voice/components/ produce), so a command installed later is covered.
 # The flags are read from the add_argument( calls, not the whole file: a usage text that still
 # names a removed flag must not satisfy the check.
-# shellcheck disable=SC2016  # $bin_dir is text in install.sh, not a variable here
-installed_py='s|^run install -m 0755 ([^ ]+\.py) "\$bin_dir/([a-z0-9-]+)"$|\1 \2|p'
-installed="$(sed -nE "$installed_py" deploy/voice/install.sh)"
+install_home="$(mktemp -d)"
+install_plan="$(env -u HERMES_HOME HOME="$install_home" bash deploy/voice/install.sh --dry-run all 2>&1)" || { echo "deploy/voice/install.sh --dry-run all failed"; fail=1; }
+installed_py="s|^\+ install -m 0755 ([^ ]+\.py) $install_home/\.local/bin/([a-z0-9-]+)\$|\1 \2|p"
+installed="$(printf '%s\n' "$install_plan" | sed -nE "$installed_py")"
 while read -r src name; do
   [ -f "$src" ] || { echo "install.sh installs a missing script: $src"; fail=1; continue; }
   parser_flags="$(grep -A3 'add_argument(' "$src" | grep -oE '"--[a-z][a-z0-9-]*"' | tr -d '"')"
@@ -68,24 +128,25 @@ while read -r src name; do
     done || fail=1
   done
 done <<<"$installed"
-[ -n "$installed" ] || { echo "found no installed Python commands in deploy/voice/install.sh"; fail=1; }
+[ -n "$installed" ] || { echo "found no installed Python commands in the plan of deploy/voice/install.sh --dry-run all"; fail=1; }
 
-# The voice-loop doc names every environment variable the listener and the relay document
-# in their own source, and the runbook path that deploy/voice/install.sh writes. The install
-# step is checked by what `install.sh --dry-run` would run (it needs no cargo or systemctl),
-# not by a grep that its usage text alone would satisfy.
-voice_doc=docs/voice-loop.md
+# The voice docs (docs/voice/) name every environment variable the listener and the relay
+# document in their own source, and the runbook path that deploy/voice/install.sh writes. The
+# install step is checked by what `install.sh --dry-run` would run (it needs no cargo or
+# systemctl), not by a grep that its usage text alone would satisfy. Each check reads the
+# page that owns the fact; `voice_docs` (every page) is for facts that live in several.
+vd=docs/voice
+voice_docs=("$vd"/*.md "$vd"/config/*.md)
 # shellcheck disable=SC2016  # the backticks are the search pattern, not expansion
 listen_vars="$(grep -oE '^//! \| `[A-Z_]+`' services/iris-listen/src/main.rs | grep -oE '[A-Z_]+')"
 relay_vars="$(sed -n '/^Environment variables/,/^Secrets/p' services/iris-voice-relay/iris_voice_relay.py | grep -oE '^  [A-Z][A-Z_]+' | tr -d ' ')"
-for v in $listen_vars $relay_vars; do
-  grep -qF "\`$v\`" "$voice_doc" || { echo "MISSING from $voice_doc: $v"; fail=1; }
+for v in $listen_vars; do
+  grep -qF "\`$v\`" "$vd/config/iris-listen.md" || { echo "MISSING from $vd/config/iris-listen.md: $v"; fail=1; }
 done
-[ -n "$listen_vars" ] && [ -n "$relay_vars" ] || { echo "voice-loop check found no environment variables to compare"; fail=1; }
-# The relay's unit lists the same variables in its comment (whole words: IRIS_FAST is not IRIS_FAST_URL).
 for v in $relay_vars; do
-  grep -qw -- "$v" deploy/voice/iris-voice-relay.service || { echo "MISSING from deploy/voice/iris-voice-relay.service: $v"; fail=1; }
+  grep -qF "\`$v\`" "$vd/config/iris-voice-relay.md" || { echo "MISSING from $vd/config/iris-voice-relay.md: $v"; fail=1; }
 done
+[ -n "$listen_vars" ] && [ -n "$relay_vars" ] || { echo "voice docs check found no environment variables to compare"; fail=1; }
 # make-clips.sh plans one progress/<kind>.wav per line of progress.txt: the clip is named for the
 # kind (the relay looks for it by that name), not for the text. --dry-run renders nothing.
 clips_plan="$(IRIS_DATA_DIR=/nonexistent-iris-data bash deploy/voice/make-clips.sh --dry-run /bin/true /nonexistent 2>&1)" || { echo "deploy/voice/make-clips.sh --dry-run failed"; fail=1; }
@@ -97,20 +158,14 @@ done <services/iris-voice-relay/phrases/progress.txt
 for phrase_file in services/iris-voice-relay/phrases/*.txt; do
   name="$(basename "$phrase_file")"
   bash deploy/voice/make-clips.sh --help | grep -qF -- "$name" || { echo "MISSING from deploy/voice/make-clips.sh --help: $name"; fail=1; }
-  grep -qF -- "phrases/$name" "$voice_doc" || { echo "MISSING from $voice_doc: phrases/$name"; fail=1; }
+  grep -qF -- "phrases/$name" "$vd/pieces.md" || { echo "MISSING from $vd/pieces.md: phrases/$name"; fail=1; }
 done
-grep -qF '.hermes/docs/voice-loop.md' "$voice_doc" || { echo "MISSING runbook path .hermes/docs/voice-loop.md in $voice_doc"; fail=1; }
-install_home="$(mktemp -d)"
-install_plan="$(HOME="$install_home" bash deploy/voice/install.sh --dry-run 2>&1)" || { echo "deploy/voice/install.sh --dry-run failed"; fail=1; }
+grep -qF '.hermes/docs/voice-loop.md' "$vd/install.md" || { echo "MISSING runbook path .hermes/docs/voice-loop.md in $vd/install.md"; fail=1; }
 runbook_target="$install_home/.hermes/docs/voice-loop.md"
-rm -rf "$install_home"
-# The plan must copy docs/voice-loop.md, and the file it writes (or the mv that follows it)
-# must end up at ~/.hermes/docs/voice-loop.md.
-printf '%s\n' "$install_plan" | awk -v target="$runbook_target" '
-  /^\+ install / && index($0, " docs/voice-loop.md ") { dest = $NF }
-  /^\+ mv / { moved[$(NF - 1)] = $NF }
-  END { exit !(dest != "" && (dest == target || moved[dest] == target)) }
-' || { echo "deploy/voice/install.sh does not install docs/voice-loop.md to ~/.hermes/docs/voice-loop.md"; fail=1; }
+# The plan must generate the runbook (the docs/voice/ pages joined, see components/runbook.sh) at
+# ~/.hermes/docs/voice-loop.md.
+printf '%s\n' "$install_plan" | grep -qF "+ generate $runbook_target (voice_docs_joined)" \
+  || { echo "deploy/voice/install.sh does not install the docs/voice/ pages to ~/.hermes/docs/voice-loop.md"; fail=1; }
 # The Hermes skills: every file in every folder under hermes/skills/ except the tests is
 # installed to ~/.hermes/skills/<skill>/ (a skill or a file added later is covered by the glob).
 for f in hermes/skills/*/*; do
@@ -130,17 +185,46 @@ done
 unit=deploy/voice/iris-listen.service
 lib=services/iris-listen/src/lib.rs
 kws_name="$(grep -o 'sherpa-onnx-kws-[A-Za-z0-9._-]*' "$unit" | head -1)"
-kws_sha="$(sed -n 's/^kws_sha256="\([0-9a-f]\{64\}\)"$/\1/p' deploy/voice/install.sh)"
+kws_sha="$(sed -n 's/^kws_sha256="\([0-9a-f]\{64\}\)"$/\1/p' deploy/voice/components/listen.sh)"
 if [ -z "$kws_name" ] || [ -z "$kws_sha" ]; then
-  echo "found no spotter model name in $unit or no kws_sha256 in deploy/voice/install.sh"; fail=1
+  echo "found no spotter model name in $unit or no kws_sha256 in deploy/voice/components/listen.sh"; fail=1
 else
-  grep -qF "$kws_sha" "$voice_doc" || { echo "$voice_doc does not give the spotter sha256 that install.sh prints"; fail=1; }
-  grep -qF "kws-models/$kws_name.tar.bz2" "$voice_doc" || { echo "$voice_doc does not download the spotter the unit names ($kws_name)"; fail=1; }
+  grep -qF "$kws_sha" "$vd/wake.md" || { echo "$vd/wake.md does not give the spotter sha256 that install.sh prints"; fail=1; }
+  grep -qF "kws-models/$kws_name.tar.bz2" "$vd/wake.md" || { echo "$vd/wake.md does not download the spotter the unit names ($kws_name)"; fail=1; }
   # shellcheck disable=SC2016  # the $ are literal: they are in the script's text
   for text in "kws_dir=\${KWS_DIR:-\$M/$kws_name}" "(default \$M/$kws_name)"; do
     grep -qF -- "$text" deploy/voice/smoke-test.sh || { echo "smoke-test.sh does not default to the spotter the unit names: $text"; fail=1; }
   done
 fi
+# The recogniser: the model the unit loads, its download and sha256 in install.sh, the rollback
+# and the vocabulary generator the runbook names are the ones the unit, install.sh and the script have.
+asr_name="$(grep '^ExecStart=' "$unit" | grep -o 'sherpa-onnx-nemo-parakeet-[A-Za-z0-9._-]*' | tail -1)"
+asr_sha="$(sed -n 's/^asr_sha256="\([0-9a-f]\{64\}\)"$/\1/p' deploy/voice/components/listen.sh)"
+if [ -z "$asr_name" ] || [ -z "$asr_sha" ]; then
+  echo "found no recogniser model name in $unit or no asr_sha256 in deploy/voice/components/listen.sh"; fail=1
+else
+  grep -qF "$asr_sha" "$vd/wake.md" || { echo "$vd/wake.md does not give the recogniser sha256 that install.sh prints"; fail=1; }
+  grep -qF "asr-models/$asr_name.tar.bz2" "$vd/wake.md" || { echo "$vd/wake.md does not download the recogniser the unit names ($asr_name)"; fail=1; }
+  grep -qF "\$M/$asr_name" deploy/voice/smoke-test.sh || grep -qF "$asr_name" deploy/voice/smoke-test.sh \
+    || { echo "smoke-test.sh does not default to the recogniser the unit names ($asr_name)"; fail=1; }
+fi
+bpe_vocab="$(sed -n 's|^Environment=BPE_VOCAB=%h/.local/share/iris/||p' "$unit")"
+grep -qF "\`$bpe_vocab\`" "$vd/wake.md" || { echo "$vd/wake.md does not name the vocabulary the unit sets BPE_VOCAB to ($bpe_vocab)"; fail=1; }
+grep -qF "$bpe_vocab" deploy/voice/smoke-test.sh || { echo "smoke-test.sh does not use the vocabulary the unit sets ($bpe_vocab)"; fail=1; }
+for flag in --tokens --out --check; do
+  grep -qF -- "\"$flag\"" deploy/voice/make-unified-bpe-vocab.py || { echo "make-unified-bpe-vocab.py has no $flag"; fail=1; }
+  grep -qF -- "$flag" "$vd/wake.md" || { echo "MISSING from $vd/wake.md: the vocabulary script's $flag"; fail=1; }
+done
+grep -qF "retry=1" services/iris-listen/src/main.rs || { echo "main.rs does not log retry=1"; fail=1; }
+grep -qF "retry=1" "$vd/wake.md" || { echo "MISSING from $vd/wake.md: the retry=1 log field"; fail=1; }
+grep -qF "RETRY_PAD_S" "$vd/wake.md" || { echo "MISSING from $vd/wake.md: RETRY_PAD_S"; fail=1; }
+# the alias table: installed beside iris_intents.py, read by it, named in the runbook
+[ -f services/iris-voice-relay/aliases.json ] || { echo "services/iris-voice-relay/aliases.json does not exist"; fail=1; }
+printf '%s\n' "$install_plan" | grep -qF "+ install -m 0644 services/iris-voice-relay/aliases.json $install_home/.local/bin/aliases.json" \
+  || { echo "deploy/voice/install.sh does not install aliases.json beside iris_intents.py"; fail=1; }
+grep -qF 'aliases.json' services/iris-voice-relay/iris_intents.py || { echo "iris_intents.py does not read aliases.json"; fail=1; }
+grep -qF '(fast-path.md#spoken-word-aliases)' "$vd/pieces.md" || { echo "$vd/pieces.md does not link the Spoken-word aliases section"; fail=1; }
+grep -qF '## Spoken-word aliases' "$vd/fast-path.md" || { echo "$vd/fast-path.md lacks the Spoken-word aliases section"; fail=1; }
 mapfile -t unit_data_files < <(grep -oE '%h/\.local/share/iris/[A-Za-z0-9._-]+\.(txt|vocab)' "$unit" | sed 's|.*/||' | sort -u)
 [ "${#unit_data_files[@]}" -gt 0 ] || { echo "found no data files read by $unit"; fail=1; }
 for f in "${unit_data_files[@]}"; do
@@ -155,30 +239,30 @@ kws_tail="$(sed -n 's/^pub const KWS_TAIL_S: f64 = \(.*\);$/\1/p' "$lib")"
 kws_mode="$(sed -n 's/^Environment=KWS_MODE=\(.*\)$/\1/p' "$unit")"
 for want in "| \`HOTWORDS_SCORE\` | \`$hotwords_score\` |" "| \`KWS_STEM\` | \`$kws_stem\` |" \
   "between $kws_lead s before the start of its audio and $kws_tail s after its end" "the unit sets \`$kws_mode\`"; do
-  grep -qF -- "$want" "$voice_doc" || { echo "MISSING from $voice_doc (a default in $lib or $unit): $want"; fail=1; }
+  grep -qF -- "$want" "${voice_docs[@]}" || { echo "MISSING from $vd/ (a default in $lib or $unit): $want"; fail=1; }
 done
 grep -qF "| \`KWS_STEM\` | \`$kws_stem\` |" services/iris-listen/src/main.rs || { echo "main.rs header does not give the KWS_STEM default $kws_stem"; fail=1; }
 grep -qF "| \`HOTWORDS_SCORE\` | \`$hotwords_score\` |" services/iris-listen/src/main.rs || { echo "main.rs header does not give the HOTWORDS_SCORE default $hotwords_score"; fail=1; }
 
-# Early close: the spool json keys, the journal events and the defaults that docs/voice-loop.md
+# Early close: the spool json keys, the journal events and the defaults that docs/voice/
 # and the main.rs header name are the ones lib.rs and main.rs write and read.
 main=services/iris-listen/src/main.rs
 for key in early intent; do
   # lib.rs writes the key (spool_body, with escaped quotes in the format string)
   grep -qF -- "\\\"$key\\\":" "$lib" || { echo "$lib does not write the \"$key\" spool key"; fail=1; }
-  grep -qF -- "\"$key\"" "$voice_doc" || { echo "MISSING from $voice_doc: the \"$key\" spool key"; fail=1; }
+  grep -qF -- "\"$key\"" "$vd/data-flow.md" || { echo "MISSING from $vd/data-flow.md: the \"$key\" spool key"; fail=1; }
   grep -qF -- "\`$key\`:" "$main" || { echo "main.rs header does not document the $key spool key"; fail=1; }
 done
 for event in 'EARLY intent=' 'EARLY unconfirmed'; do
   grep -qF -- "$event" "$main" || { echo "main.rs does not log: $event"; fail=1; }
-  grep -qF -- "$event" "$voice_doc" || { echo "MISSING from $voice_doc: the journal event $event"; fail=1; }
+  grep -qF -- "$event" "$vd/data-flow.md" || { echo "MISSING from $vd/data-flow.md: the journal event $event"; fail=1; }
 done
 for pair in POLL_S:EARLY_POLL_S CONFIRM_S:EARLY_CONFIRM_S MAX_S:EARLY_MAX_S; do
   const="${pair%%:*}"
   var="${pair#*:}"
   val="$(sed -n "s/^    pub const $const: f64 = \(.*\);\$/\1/p" "$lib")"
   [ -n "$val" ] || { echo "found no $const default in $lib"; fail=1; continue; }
-  for file in "$voice_doc" "$main"; do
+  for file in "$vd/config/iris-listen.md" "$main"; do
     grep -qF -- "| \`$var\` | \`$val\` |" "$file" || { echo "MISSING from $file (a default in $lib): | \`$var\` | \`$val\` |"; fail=1; }
   done
 done
@@ -265,5 +349,37 @@ for cmd in 'hermes pm install' 'hermes import --force' 'switch --detach' 'disabl
 done
 # The fleet README points at it.
 grep -qF 'hermes-autoupdate/README.md' deploy/fleet/README.md || { echo "deploy/fleet/README.md does not link hermes-autoupdate/README.md"; fail=1; }
+
+# Every Hermes plugin folder is copied by the install plan (a plugin added later is covered by the
+# drop-in's glob); enabling one stays manual.
+for d in hermes/plugins/*/; do
+  n="$(basename "$d")"
+  printf '%s\n' "$install_plan" | grep -qF " hermes/plugins/$n/plugin.yaml $install_home/.hermes/plugins/$n/plugin.yaml" \
+    || { echo "deploy/voice/install.sh does not install hermes/plugins/$n to ~/.hermes/plugins/$n"; fail=1; }
+done
+
+# A command shown as `deploy/voice/install.sh ...` in a doc names components that exist (or all)
+# and is never the old bare call (that installed everything; it is `install.sh all` now).
+mapfile -t install_components < <(bash deploy/voice/install.sh --list | awk '{print $1}')
+[ "${#install_components[@]}" -gt 0 ] || { echo "deploy/voice/install.sh --list printed no components"; fail=1; }
+for f in "${doc_files[@]}"; do
+  [ -f "$f" ] || continue
+  # shellcheck disable=SC2016  # the backticks are the search pattern
+  grep -oE '`deploy/voice/install\.sh[^`]*`' "$f" | tr -d '`' | while read -r _ rest; do
+    named=0
+    for w in $rest; do
+      case "$w" in
+        --list | --check | --help | -h | all) named=1 ;;
+        -*) ;;
+        *)
+          printf '%s\n' "${install_components[@]}" | grep -qxF -- "$w" || { echo "UNKNOWN COMPONENT $w for install.sh (named in $f)"; exit 1; }
+          named=1
+          ;;
+      esac
+    done
+    [ "$named" -eq 1 ] || { echo "install.sh shown without a component in $f (the old bare call is install.sh all)"; exit 1; }
+  done || fail=1
+done
+rm -rf "$install_home"
 
 exit $fail

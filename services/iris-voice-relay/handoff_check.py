@@ -5,8 +5,8 @@
     handoff_check.py --json replies.json  # a list of {"request", "reply", "started_helper"}
 
 A good answer is exactly one sentence that says when or where the result comes ("I'll tell
-you", "in the voice notes room", "to the voice notes room", "in this thread", "in Homelab
-Alerts"; a bare "the room" is not enough), holds no "if", "but", "not sure" or question
+you", "in the voice notes room", "to the voice notes room", "in the work room", "in this thread",
+"in Homelab Alerts"; a bare "the room" is not enough), holds no "if", "but", "not sure" or question
 mark, and comes with a recorded helper start (the iris-background skill's `bg_task.py start`
 ran in the same turn). A plain-text file has no helper record, so that check is skipped and
 said so; in a JSON entry `started_helper` must be the JSON value true.
@@ -25,7 +25,7 @@ SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
 CONDITION = re.compile(r"\b(if|but)\b|\bnot sure\b", re.IGNORECASE)
 # A promise with a destination or a time, not just a noun: "check the room lights" is not one.
 DESTINATION = re.compile(
-    r"\b(?:in|to) (?:the )?(?:voice notes|homelab alerts)(?: room)?\b"
+    r"\b(?:in|to) (?:the )?(?:(?:voice notes|homelab alerts)(?: room)?|work room)\b"
     r"|\bin this thread\b|\bI(?:'ll| will) tell you\b",
     re.IGNORECASE,
 )

@@ -4,7 +4,7 @@
 Serves status, stats, logs and a few controls on 127.0.0.1 only (default port 8660). It is
 reached through `tailscale serve`, which adds the Tailscale-User-Login header; only the owner
 login in ~/.config/iris/dashboard.json gets in, everything else is 403. Controls are POST with
-a same-origin check. Standard library only. See docs/voice-loop.md, "Dashboard".
+a same-origin check. Standard library only. See docs/voice/dashboard.md.
 
 Usage: iris-dashboard [--config PATH] [--check | --init [--force]]
   --config PATH   the JSON config (default ~/.config/iris/dashboard.json, or $IRIS_DASH_CONFIG)

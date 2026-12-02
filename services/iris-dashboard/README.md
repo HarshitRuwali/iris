@@ -20,6 +20,6 @@ Run the tests from the repository root:
 
     python3 -I services/iris-dashboard/tests/test_dashboard.py
 
-Install, access model, what each tab shows and what each control runs are in the
-"Dashboard" section of [docs/voice-loop.md](../../docs/voice-loop.md). The unit is
-`deploy/voice/iris-dashboard.service`; `deploy/voice/install.sh` installs it and enables nothing.
+Install, access model, what each tab shows and what each control runs are in
+[docs/voice/dashboard.md](../../docs/voice/dashboard.md). The unit is
+`deploy/voice/iris-dashboard.service`; `deploy/voice/install.sh dashboard` installs it and enables nothing.

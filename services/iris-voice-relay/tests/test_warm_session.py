@@ -501,7 +501,7 @@ def test_with_only_the_warm_switch_off_the_body_is_what_it_was_before():
         '{"id": "j1", "title": "Build the thing", "status": "running", '
         f'"started_ts": {time.time() - 120}, "pid": {os.getpid()}, "steps": 2}}'
     )
-    note = m.background_note(str(folder), time.time(), lambda s: None)
+    note, _ = m.background_report(str(folder), time.time(), lambda s: None)
     check("Build the thing" in note, f"{note!r}")
     # nothing else set: the memory pre-fetch and the other warm settings at their defaults
     memory = ("IRIS_MEMORY_URL", "IRIS_MEMORY_MIN_SCORE", "IRIS_MEMORY_AGENTS")
