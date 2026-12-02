@@ -57,7 +57,10 @@ case "$*" in
 esac
 """
 MATRIX_STUB = """#!/usr/bin/env bash
-printf '%s\\n' "$*" >>"$STATE/matrix.log"
+# the text comes on stdin, never as an argument
+[ "$#" -eq 0 ] || { echo "unexpected arguments: $*" >&2; exit 2; }
+cat >>"$STATE/matrix.log"
+echo >>"$STATE/matrix.log"
 exit "${MATRIX_EXIT:-0}"
 """
 FFMPEG_STUB = """#!/usr/bin/env bash
@@ -292,6 +295,13 @@ class Pure(unittest.TestCase):
     def test_units_option_adds_the_suffix(self):
         args = dc.parse_args(["--units", "iris-tts,iris-presence.timer"])
         self.assertEqual(args.unit_list, ["iris-tts.service", "iris-presence.timer"])
+        self.assertEqual(args.optional_units, ())
+
+    def test_default_units_make_the_other_features_optional(self):
+        args = dc.parse_args([])
+        self.assertEqual(args.unit_list, list(dc.DEFAULT_UNITS))
+        self.assertEqual(args.optional_units, dc.OPTIONAL_UNITS)
+        self.assertEqual(set(dc.OPTIONAL_UNITS) & set(dc.REQUIRED_UNITS), set())
 
 
 class Transcribing(Fakes):
@@ -335,7 +345,7 @@ class Whole(Fakes):
         # the units, the listener log and model dir, the hotwords, three phrases, two relay cases
         checks = len(dc.DEFAULT_UNITS) + 8
         self.assertEqual(
-            self.matrix().strip(), f"-- deploy check: pass ({checks} checks, 1 skipped)"
+            self.matrix().strip(), f"deploy check: pass ({checks} checks, 1 skipped)"
         )
         # nothing is left behind in the spool or in voice-notes
         self.assertEqual(list((self.data / "voice-spool").iterdir()), [])
@@ -355,16 +365,48 @@ class Whole(Fakes):
         self.assertIn("FAIL unit iris-lamp.service: inactive/running", out)
         self.assertEqual(
             self.matrix().strip(),
-            f"-- deploy check: fail ({len(dc.DEFAULT_UNITS) + 8} checks, 1 skipped)"
+            f"deploy check: fail ({len(dc.DEFAULT_UNITS) + 8} checks, 1 skipped)"
             " | fail: unit iris-lamp.service",
         )
 
-    def test_uninstalled_unit_fails(self):
+    def test_uninstalled_required_unit_fails(self):
         self.start_relay()
-        (self.state / "iris-dashboard.service.state").unlink()
+        (self.state / "hermes-gateway.service.state").unlink()
         code, out, _ = self.run_main("--quiet")
         self.assertEqual(code, 1)
-        self.assertIn("FAIL unit iris-dashboard.service: not installed", out)
+        self.assertIn("FAIL unit hermes-gateway.service: not installed", out)
+
+    def test_uninstalled_optional_units_are_skipped_not_failed(self):
+        self.start_relay()
+        for unit in dc.OPTIONAL_UNITS:
+            (self.state / f"{unit}.state").unlink()
+        code, out, _ = self.run_main()
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("FAIL", out)
+        for unit in dc.OPTIONAL_UNITS:
+            self.assertIn(f"SKIP unit {unit}: not installed", out)
+        checks = len(dc.REQUIRED_UNITS) + 8
+        self.assertEqual(
+            self.matrix().strip(),
+            f"deploy check: pass ({checks} checks, {len(dc.OPTIONAL_UNITS) + 1} skipped)",
+        )
+
+    def test_installed_but_inactive_optional_unit_fails(self):
+        self.start_relay()
+        (self.state / "iris-dashboard.service.state").write_text("inactive")
+        code, out, _ = self.run_main("--quiet")
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL unit iris-dashboard.service: inactive/running", out)
+
+    def test_naming_an_optional_unit_makes_it_required(self):
+        self.start_relay()
+        (self.state / "iris-presence.timer.state").unlink()
+        code, out, _ = self.run_main(
+            "--quiet", "--units", "iris-tts,iris-presence.timer"
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL unit iris-presence.timer: not installed", out)
+        self.assertIn("PASS unit iris-tts.service", out)
 
     def test_units_option_limits_the_list(self):
         self.start_relay()

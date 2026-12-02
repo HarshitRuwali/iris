@@ -5,9 +5,11 @@ secret. It reports each check as PASS, FAIL or SKIP and, unless --quiet, posts o
 Matrix with iris-matrix-send. Exit status 0 when nothing failed, 1 otherwise, 2 for a usage
 error.
 
-Checks (see "Deploy check" in docs/voice-loop.md):
+Checks (see docs/voice/deploy-check.md):
 
-1. units: every unit in DEFAULT_UNITS is active; the listener logged READY and `HOTWORDS on`
+1. units: every unit in REQUIRED_UNITS is active, and so is each unit in OPTIONAL_UNITS that
+   is installed (one that is not installed is reported as "not installed" and skipped, unless
+   `--units` names it); the listener logged READY and `HOTWORDS on`
    since its last start; the model directory in the running listener process exists.
 2. listener: three phrases rendered by the running iris-tts (synthetic speech, never a
    recording of anyone) go through `iris-listen --transcribe <that model dir>` with the
@@ -38,15 +40,20 @@ import threading
 import time
 from dataclasses import dataclass
 
-DEFAULT_UNITS = (
+REQUIRED_UNITS = (
     "iris-listen.service",
     "iris-voice-relay.service",
     "iris-tts.service",
     "iris-lamp.service",
     "hermes-gateway.service",
+)
+# Units of features a box may not have: skipped when not installed, unless the caller names them.
+OPTIONAL_UNITS = (
     "iris-presence.timer",
     "iris-dashboard.service",
 )
+DEFAULT_UNITS = REQUIRED_UNITS + OPTIONAL_UNITS
+NOT_INSTALLED = "not installed"
 LISTENER_UNIT = "iris-listen.service"
 RELAY_UNIT = "iris-voice-relay.service"
 # (text for iris-tts, words the transcript must hold). Synthetic speech only.
@@ -86,11 +93,18 @@ class Result:
     detail: str = ""
 
 
-def sh(cmd, timeout=20):
-    """(exit status, stdout) of cmd; 127 and the exception name when it cannot run."""
+def sh(cmd, timeout=20, stdin=None):
+    """(exit status, stdout) of cmd, which gets `stdin` as its input; 127 and the exception
+    name when it cannot run."""
     try:
         p = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=timeout, check=False
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+            input=stdin,
+            stdin=None if stdin is not None else subprocess.DEVNULL,
         )
     except (OSError, subprocess.TimeoutExpired) as e:
         return 127, type(e).__name__
@@ -113,12 +127,13 @@ def parse_show(text):
 def judge_unit(props):
     """(ok, detail) for one unit's `systemctl show` properties."""
     if props.get("LoadState") == "not-found":
-        return False, "not installed"
+        return False, NOT_INSTALLED
     state = props.get("ActiveState", "unknown")
     return state == "active", f"{state}/{props.get('SubState', '?')}"
 
 
-def check_units(units):
+def check_units(units, optional=()):
+    """One Result per unit; a unit in `optional` that is not installed is skipped."""
     out = []
     for unit in units:
         rc, text = sh(
@@ -126,7 +141,10 @@ def check_units(units):
             + ["-p", "LoadState", "-p", "ActiveState", "-p", "SubState"]
         )
         ok, detail = judge_unit(parse_show(text)) if rc == 0 else (False, f"exit {rc}")
-        out.append(Result(f"unit {unit}", "pass" if ok else "fail", detail))
+        status = "pass" if ok else "fail"
+        if detail == NOT_INSTALLED and unit in optional:
+            status = "skip"
+        out.append(Result(f"unit {unit}", status, detail))
     return out
 
 
@@ -598,13 +616,16 @@ def summary_line(results):
 def post_matrix(line):
     """None when posted, else why not."""
     send = tool("IRIS_MATRIX_SEND", str(home() / ".local/bin/iris-matrix-send"))
-    rc, _ = sh([send, "--", line], timeout=60)
+    rc, _ = sh([send], timeout=60, stdin=line)
     return None if rc == 0 else f"iris-matrix-send exited {rc}"
 
 
-def plan(units, with_model, quiet):
+def plan(units, with_model, quiet, optional=()):
     """What a real run would do, one line each (for --dry-run)."""
-    steps = [f"check unit is active: {u}" for u in units]
+    steps = [
+        f"check unit is active ({'if installed' if u in optional else 'required'}): {u}"
+        for u in units
+    ]
     steps += [
         f"read the {LISTENER_UNIT} journal since its last start for READY and HOTWORDS on",
         "find the model dir in the running iris-listen process and check it exists",
@@ -640,18 +661,26 @@ def parse_args(argv):
     )
     p.add_argument(
         "--units",
-        default=",".join(DEFAULT_UNITS),
-        help="comma-separated units to require (default: %(default)s)",
+        default=None,
+        help="comma-separated units to require, each of them installed (default: "
+        + ",".join(REQUIRED_UNITS)
+        + "; and, when installed, "
+        + ",".join(OPTIONAL_UNITS)
+        + ")",
     )
     args = p.parse_args(argv)
+    named = args.units is not None
     args.unit_list = [
-        u if "." in u else f"{u}.service" for u in args.units.split(",") if u
+        u if "." in u else f"{u}.service"
+        for u in (args.units if named else ",".join(DEFAULT_UNITS)).split(",")
+        if u
     ]
+    args.optional_units = () if named else OPTIONAL_UNITS
     return args
 
 
 def run_checks(args):
-    results = check_units(args.unit_list)
+    results = check_units(args.unit_list, args.optional_units)
     results.append(check_listener_log())
     model_result, model = check_model_dir()
     results.append(model_result)
@@ -663,7 +692,9 @@ def run_checks(args):
 def main(argv=None):
     args = parse_args(sys.argv[1:] if argv is None else argv)
     if args.dry_run:
-        for step in plan(args.unit_list, args.with_model, args.quiet):
+        for step in plan(
+            args.unit_list, args.with_model, args.quiet, args.optional_units
+        ):
             print(f"would: {step}")
         return 0
     results = run_checks(args)
