@@ -4,6 +4,12 @@
     iris-matrix-send [-q] [-t|--to TARGET] [--text-only] [--] [MESSAGE]
     iris-matrix-send --ping
 
+**This file is no longer installed.** The command `iris-matrix-send` is the Rust program in
+services/iris-matrix-send (the protocol is in libs/iris-matrix). This Python client stays as the
+reference: test_send_parity.py runs it and the Rust command against the same fake outbox and
+requires the same exit status, request bytes, stdout and stderr, and test_outbox.py runs it
+against the plugin. Change the two together.
+
 A drop-in for the part of `hermes send` Iris's scripts use. TARGET defaults to "matrix"
 (the home room); it is "matrix" or "matrix:<room>[:<thread>]". MESSAGE is the argument or,
 without one (or when it is `-`), stdin; pass text that may start with `-` on stdin or after

@@ -1,11 +1,15 @@
 # shellcheck shell=bash disable=SC2034,SC2154  # fields and variables are shared with install.sh, which sources this file
 # The Hermes gateway plugins: every folder under hermes/plugins/ (the tests excluded) to
-# $HERMES_HOME/plugins/<plugin>/, and the Matrix outbox client to ~/.local/bin. Installing a
-# plugin only copies files; enabling it stays a manual step (see next_steps). Sourced by
-# deploy/voice/install.sh; the format is in deploy/voice/components/README.md.
-summary="the Hermes plugins under hermes/plugins/ in \$HERMES_HOME/plugins/ and the iris-matrix-send client (copied, never enabled)"
-# The client every Matrix post goes through is installed as a command, not inside the plugin folder.
-files=("0755 hermes/plugins/matrix-outbox/iris_matrix_send.py bin/iris-matrix-send")
+# $HERMES_HOME/plugins/<plugin>/, and the Matrix outbox client, built from the iris-matrix-send
+# package, to ~/.local/bin. Installing a plugin only copies files; enabling it stays a manual
+# step (see next_steps). Sourced by deploy/voice/install.sh; the format is in
+# deploy/voice/components/README.md.
+summary="the Hermes plugins under hermes/plugins/ in \$HERMES_HOME/plugins/ (copied, never enabled) and the iris-matrix-send binary"
+# The client every Matrix post goes through is a Rust binary installed as a command, not a file
+# inside the plugin folder. The Python client beside the plugin is the reference its tests run
+# against; it is not installed.
+cargo=(iris-matrix-send)
+files=("0755 @target/release/iris-matrix-send bin/iris-matrix-send")
 for plugin_dir in hermes/plugins/*/; do
   plugin="$(basename "$plugin_dir")"
   while IFS= read -r f; do

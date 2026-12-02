@@ -1,0 +1,17 @@
+[package]
+name = "iris-google-access"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# The fake OAuth and MCP servers the tests of this crate and of the iris-google command run against.
+# Never enabled in a release build.
+testkit = []
+
+[dependencies]
+iris-core.workspace = true
+ring.workspace = true
+serde_json.workspace = true
+ureq.workspace = true

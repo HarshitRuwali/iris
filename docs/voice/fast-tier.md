@@ -204,6 +204,10 @@ while it is held queues if the others are busy, and starts when the held run is 
 A held run whose start fails is logged as `held run not started: <exception name>`, and
 the request goes the normal way.
 
+The held body carries the [background-job note](background-jobs.md) like any other, but the
+ended jobs it names are marked `mentioned` only when the run is adopted. A stopped held run
+never told Hermes, so those jobs are still there for the next run's note.
+
 Known risk: Hermes may start a tool (a command, a message, a change) in the time between
 the held run's start and its being stopped. That is why only an explicit wake phrase gets
 one, never a follow-up window or background audio, and the cost of a held run that is
@@ -232,7 +236,8 @@ May." to Hermes (repaired), and she answered a stranger. For such a session:
   the model routed to Hermes goes without the note.
 
 A weak wake with fewer than `IRIS_BUSY_WAKE_MIN` utterances before it, and a name wake in
-a busy room, are handled as before.
+a busy room, are handled as before. Ahead of all of this, [the voiceprint
+gate](voiceprint-gate.md) judges every weak wake by its voice and drops one that is not his.
 
 ## The warm desk session
 

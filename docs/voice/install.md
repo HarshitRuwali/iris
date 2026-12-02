@@ -26,7 +26,7 @@ The relay talks to Hermes, so Hermes needs:
 On the box, from a checkout of this repo (needs a Rust toolchain on the box):
 
 1. `deploy/voice/install.sh --list` names the components (the listener, the speech server,
-   the relay, the lamp, memory, Soloist, the Hermes skills and plugins, the T3 helpers and
+   the relay, the lamp, memory, weekly learning, Soloist, the Hermes skills and plugins, the T3 helpers and
    Iris's runbook), and `deploy/voice/install.sh --dry-run all` prints every command a full
    install would run, with the destination of each file. Then `deploy/voice/install.sh all`
    installs everything, or, for one part, `deploy/voice/install.sh lamp` (several can be named together).

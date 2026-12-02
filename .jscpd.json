@@ -1,5 +1,5 @@
 {
-  "path": ["services"],
+  "path": ["services", "libs"],
   "format": ["rust"],
   "minTokens": 40,
   "minLines": 6,

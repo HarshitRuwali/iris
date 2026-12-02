@@ -60,6 +60,17 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
+      # The Python reference client and the Rust iris-matrix-send must agree on exit status,
+      # request bytes, stdout and stderr. The test runs the debug binary cargo test just built
+      # (the Python job builds no Rust, so there it is skipped) and follows Python 3.14's argparse.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - run: python3 -I hermes/plugins/matrix-outbox/test_send_parity.py
+      # The Python relay's matcher (iris_intents.py) and the Rust grammar of libs/iris-intents must
+      # answer every request the same way. The test runs the debug iris-intents-match that cargo
+      # test just built (the Python job builds no Rust, so there it is skipped).
+      - run: python3 -I services/iris-voice-relay/tests/test_intents_parity.py
   python:
     name: python
     runs-on: ubuntu-latest

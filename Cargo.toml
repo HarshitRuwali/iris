@@ -1,7 +1,13 @@
 [workspace]
 resolver = "2"
 members = [
+    "libs/iris-core",
+    "libs/iris-google",
+    "libs/iris-intents",
+    "libs/iris-matrix",
+    "services/iris-google",
     "services/iris-listen",
+    "services/iris-matrix-send",
     "services/iris-tts",
 ]
 
@@ -12,7 +18,13 @@ publish = false
 version = "0.1.0"
 
 [workspace.dependencies]
+iris-core = { path = "libs/iris-core" }
+iris-google-access = { path = "libs/iris-google" }
+iris-intents = { path = "libs/iris-intents" }
+iris-matrix = { path = "libs/iris-matrix" }
+ring = "0.17"
 serde_json = "1"
+ureq = { version = "3", default-features = false, features = ["rustls"] }
 
 [profile.release]
 lto = true

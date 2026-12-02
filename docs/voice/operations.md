@@ -20,6 +20,7 @@ Under `~/.local/share/iris/`:
 | `context/work-terms.json` | the words that mark a session as work, written by the t3-digest job | Read by the relay when it changes; absent, only the built-in terms apply. See [Work room](work-room.md#work-room). |
 | `work-runs/` | one empty marker file per Hermes session that used a work tool | Written by the `work-mark` plugin, read and deleted by the relay when the run ends. |
 | `work-environments.json` | the ids of the work T3 environments (ids only) | Written by the `work-mark` plugin from `t3_environment_links` results. |
+| `aliases.learned.json` | the whole misheard utterances `iris-learn` found to mean a local command (`heard`, `to`, `while_playing`, `count`, `added`; no audio) | Read by `iris_intents.py`, which reloads it when it changes; written only by `iris-learn`, never by `install.sh`. See [Learned aliases](fast-path.md#learned-aliases). |
 | `lamp-state.json` | the lamp's last commanded power, look, mode and brightness (mode 0600) | The lamp cannot report its state, so `iris-lamp on` and `status` read it back. |
 
 Privacy: speech is transcribed on the box. On the box, audio is kept in seven places
@@ -33,7 +34,7 @@ only:
   (other than one that followed an acknowledged bare wake), are deleted.
 - `voice-samples/`, for training: utterances that woke Iris and follow-ups in his own wake
   or follow conversation (`SAVE_DIR`). Speech heard only in the answer window is never
-  saved there.
+  saved there, and nothing is saved while [call mode](call-mode.md) is on.
 - `wake-sessions/`, for training: the guided sessions he records on purpose with
   `record-wake-session.py`.
 - `eval/` and `train/`, for measuring and training the speech model: the reading takes he
@@ -100,6 +101,11 @@ pause with the `EARLY_CONFIRM_S` silence), and the `SESSION` line splits it as
   start.
 - A session that is not spoken or answered: look in `voice-notes/` for `<ms>.json.bad`, a
   spool file the relay could not read; the journal has the reason.
+- She says "Sorry, something went wrong reaching Hermes.": a gateway or network error (the
+  journal's `error:` line names it: the Hermes API is down or slow). "Sorry, something went
+  wrong." is a failure on the relay's side, a bad spool file or a bug: the `error:` line is
+  followed by the traceback. A fast tier hand-over that fails logs `fast: hand over failed:
+  <exception name>` and the request goes to Hermes as he said it.
 - `HOTWORDS off (...)` at start: hotword boosting is not on and Parakeet decodes greedy. The
   reason names the unset variable or the missing file; `install.sh listen` copies both files to
   `~/.local/share/iris/` and the unit points at them.
@@ -111,8 +117,8 @@ pause with the `EARLY_CONFIRM_S` silence), and the `SESSION` line splits it as
   it as below. A `WAKE` with `SHADOW ... kws=no`: the spotter missed it, which only matters
   for weak wakes under `enforce`.
 - No `WAKE` lines for a spoken "Iris": set `WAKE_DEBUG=1` to see the transcript Parakeet
-  produced, and add the spelling to `WAKE` in `services/iris-listen/src/lib.rs` (with a
-  test). Unset it afterwards: it writes whatever the TV said into the journal.
+  produced, and add the spelling to `WAKE` in `services/iris-listen/src/wake.rs` (with a
+  row in its transcript table). Unset it afterwards: it writes whatever the TV said into the journal.
 - A short music command with no wake word does nothing: the listener needs a media word
   (song, songs, music, track, spotify, player, playback, volume, louder, quieter, softer),
   at most `HEARD_MAX_WORDS` words and `HEARD_MAX_S` seconds, and no open wake window or
@@ -129,9 +135,10 @@ pause with the `EARLY_CONFIRM_S` silence), and the `SESSION` line splits it as
 ## Known limits
 
 - TV or other speech can still wake her: the transcript has to start with a wake phrase
-  or hold her name (Iris) anywhere, or start with "Friday" under the start-only rule, and
-  a loose spelling of a bare "Iris" counts; a false hit on a sound-alike costs one
-  acknowledgement, and a false hit on the name itself followed by speech that Hermes
+  or have her name (Iris) alone, first or last (not in the middle of a sentence), or start
+  with "Friday" under the start-only rule, and a loose spelling (one edit) of a bare "Iris"
+  counts; a false hit on a sound-alike is silent (no acknowledgement, no music ducking, it
+  only opens the follow window), and a false hit on the name itself followed by speech that Hermes
   ignores also costs a spoken "Sorry, I didn't catch that." and a post of that recording
   (so does, with `IRIS_WAIT_CLIPS=1`, any false wake whose run lasted long enough for the
   "on it" clip). The
@@ -142,6 +149,10 @@ pause with the `EARLY_CONFIRM_S` silence), and the `SESSION` line splits it as
   short "yes" or "no" from the TV in the 20 s after one of her own questions can answer
   it (a Hermes approval needs "Iris, yes" and cannot be answered that way). Speaker
   identification, to accept only Harshit's voice, is not built.
+- The acknowledgement is cut from a transcript by its words. A clip the recogniser reads as
+  something that is not on the list (a word more than one edit from the clip's), or a command
+  said while the clip plays so that the two blur together, comes through as the command, or as
+  a wrong one.
 - A barge-in needs her name or a stop word in the partial transcript, so a TV that says
   "stop" or "wait" over her reply, or Parakeet hearing one of those words in noise, still
   stops her; talking over her without them does not.

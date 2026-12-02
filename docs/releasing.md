@@ -66,9 +66,9 @@ hidden type (`chore!: ...`) does cut a release: it is listed under BREAKING
 CHANGES. A commit that does not follow the format never appears.
 
 Suggested scopes, taken from the repo layout (not enforced beyond being
-lowercase): `fleet` (`deploy/fleet`), `listen`, `tts`, `voice-relay`, `hermes`,
-`policy`, `tests`, `ci`, `docs`. Drop the `iris-` prefix of a crate or service
-name. Examples:
+lowercase): `fleet` (`deploy/fleet`), `listen`, `tts`, `voice-relay`, `matrix-send`,
+`core`, `matrix`, `hermes`, `policy`, `tests`, `ci`, `docs`. Drop the `iris-` prefix of a
+crate or service name. Examples:
 
 ```
 feat(hermes): parse approval.request events

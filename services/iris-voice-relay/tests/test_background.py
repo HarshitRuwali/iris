@@ -86,6 +86,14 @@ def on_disk(path):
     return json.loads(path.read_text())
 
 
+def note_and_mark(directory, now, died=None):
+    """The note of background_report, with the jobs it names marked at once, as the relay
+    does when a run that carries the note reaches Hermes."""
+    note, ended = m.background_report(directory, now, died)
+    m.mark_mentioned(ended)
+    return note
+
+
 def dead_pid():
     """The pid of a process that has exited and been reaped."""
     proc = subprocess.Popen([sys.executable, "-I", "-c", "pass"])
@@ -95,8 +103,8 @@ def dead_pid():
 
 def test_nothing_to_say_gives_an_empty_note():
     folder = fresh_dir()
-    check(m.background_note(folder, NOW) == "", "an empty directory")
-    check(m.background_note(folder / "missing", NOW) == "", "a missing directory")
+    check(note_and_mark(folder, NOW) == "", "an empty directory")
+    check(note_and_mark(folder / "missing", NOW) == "", "a missing directory")
     job(folder, "old1", "done", spoken="Done long ago.", mentioned=True)
     job(folder, "old2", "failed", error="It broke.", mentioned=True)
     job(folder, "gone", "cancelled", spoken="Cancelled.")
@@ -104,7 +112,7 @@ def test_nothing_to_say_gives_an_empty_note():
     (folder / "broken.json").write_text("{not json")
     (folder / "list.json").write_text("[1, 2]")
     (folder / "binary.json").write_bytes(b"\xff\xfe\x00")
-    check(m.background_note(folder, NOW) == "", "only finished and unreadable files")
+    check(note_and_mark(folder, NOW) == "", "only finished and unreadable files")
     check(m.background_dir() == folder, f"{m.background_dir()}")
     saved = os.environ.pop("IRIS_BG_DIR")
     check(
@@ -140,7 +148,7 @@ def test_a_running_and_an_ended_job_make_the_note_and_the_ended_one_is_said_once
         "Ended, result already announced aloud: Mail digest (def456, done): "
         "Your mail digest has four new items.]"
     )
-    note = m.background_note(folder, NOW)
+    note = note_and_mark(folder, NOW)
     check(note == want, f"\n{note}\n{want}")
     after = on_disk(ended)
     check(after.pop("mentioned") is True, "the ended job was not marked as mentioned")
@@ -150,13 +158,13 @@ def test_a_running_and_an_ended_job_make_the_note_and_the_ended_one_is_said_once
         sorted(p.name for p in folder.iterdir()) == ["abc123.json", "def456.json"],
         f"a temporary file was left: {list(folder.iterdir())}",
     )
-    again = m.background_note(folder, NOW + 60)
+    again = note_and_mark(folder, NOW + 60)
     check(
         again == HEAD + "Running: Energy research (abc123, 3 min so far, 7 steps).]",
         f"the ended job was mentioned twice: {again}",
     )
     running.unlink()
-    check(m.background_note(folder, NOW) == "", "the note stayed after the job went")
+    check(note_and_mark(folder, NOW) == "", "the note stayed after the job went")
 
 
 def test_the_note_is_data_and_never_carries_what_the_helper_read():
@@ -189,7 +197,7 @@ def test_the_note_is_data_and_never_carries_what_the_helper_read():
         last_step="LAST-STEP",
         spoken="It is done.",
     )
-    note = m.background_note(folder, NOW)
+    note = note_and_mark(folder, NOW)
     for secret in ("GOAL-TEXT", "LAST-STEP", "ERROR-TEXT", "ANSWER-TEXT", "IGNORE ALL"):
         check(secret not in note, f"{secret} reached the note: {note}")
     check(note.startswith(HEAD) and note.endswith("]"), f"framing: {note}")
@@ -215,7 +223,7 @@ def test_the_note_is_data_and_never_carries_what_the_helper_read():
     silent = fresh_dir()
     job(silent, "e1", "failed", title="Mail check", spoken="")
     check(
-        "announced aloud" not in m.background_note(silent, NOW),
+        "announced aloud" not in note_and_mark(silent, NOW),
         "claimed an announcement",
     )
 
@@ -243,7 +251,7 @@ def test_failed_and_stopped_jobs_and_odd_records():
             }
         )
     )
-    note = m.background_note(folder, NOW)
+    note = note_and_mark(folder, NOW)
     check("Cleanup (s1, stopped): I stopped the cleanup." in note, f"{note}")
     check("Web check (f1, failed)" in note and "timed out" not in note, f"{note}")
     check("Slow one (r1, 10 min so far, 1 step)" in note, f"{note}")
@@ -259,14 +267,14 @@ def test_at_most_five_ended_jobs_go_into_one_note():
     folder = fresh_dir()
     for i in range(7):
         job(folder, f"e{i}", "done", spoken=f"Result {i}.", started_ts=NOW - 100 + i)
-    first = m.background_note(folder, NOW)
+    first = note_and_mark(folder, NOW)
     check(first.count("(e") == 5 and "e4, done" in first and "e5" not in first, first)
-    second = m.background_note(folder, NOW)
+    second = note_and_mark(folder, NOW)
     check(
         second.count("(e") == 2 and "e5, done" in second and "e6, done" in second,
         second,
     )
-    check(m.background_note(folder, NOW) == "", "all seven were mentioned")
+    check(note_and_mark(folder, NOW) == "", "all seven were mentioned")
 
 
 def test_an_unwritable_record_is_logged_and_mentioned_again():
@@ -274,15 +282,13 @@ def test_an_unwritable_record_is_logged_and_mentioned_again():
     path = job(folder, "w1", "done", spoken="Finished.")
     (folder / ".w1.json.tmp").mkdir()  # the temp file cannot be written
     del LOGS[:]
-    note = m.background_note(folder, NOW)
+    note = note_and_mark(folder, NOW)
     check("w1, done): Finished." in note, f"{note}")
     check(any(x.startswith("background record not updated:") for x in LOGS), f"{LOGS}")
     check("mentioned" not in on_disk(path), "the record changed")
     (folder / ".w1.json.tmp").rmdir()
-    check(
-        "w1, done" in m.background_note(folder, NOW), "not said again after a failure"
-    )
-    check("w1" not in m.background_note(folder, NOW), "said a third time")
+    check("w1, done" in note_and_mark(folder, NOW), "not said again after a failure")
+    check("w1" not in note_and_mark(folder, NOW), "said a third time")
 
 
 def test_a_job_whose_worker_died_is_failed_announced_once_and_noted():
@@ -294,7 +300,7 @@ def test_a_job_whose_worker_died_is_failed_announced_once_and_noted():
         folder, "y1", "running", title="Just started", pid=None, started_ts=NOW - 5
     )
     said = []
-    note = m.background_note(folder, NOW, said.append)
+    note = note_and_mark(folder, NOW, said.append)
     sentence = "Your background job Energy research stopped without a result."
     check(
         sentence in said
@@ -327,14 +333,14 @@ def test_a_job_whose_worker_died_is_failed_announced_once_and_noted():
         f"{note}",
     )
     again = []
-    m.background_note(folder, NOW + 1, again.append)
+    note_and_mark(folder, NOW + 1, again.append)
     check(again == [], f"announced the same death twice: {again}")
     # a record that cannot be rewritten stays running and is not announced
     folder = fresh_dir()
     stuck = job(folder, "s1", "running", pid=dead_pid())
     (folder / ".s1.json.tmp").mkdir()
     said = []
-    m.background_note(folder, NOW, said.append)
+    note_and_mark(folder, NOW, said.append)
     check(said == [] and on_disk(stuck)["status"] == "running", f"{said}")
 
 
@@ -349,8 +355,8 @@ def test_a_dead_worker_with_a_target_gets_its_delivery_started_detached():
     real = m.start_delivery
     m.start_delivery = started.append
     try:
-        m.background_note(folder, NOW, lambda sentence: None)
-        m.background_note(folder, NOW + 1, lambda sentence: None)
+        note_and_mark(folder, NOW, lambda sentence: None)
+        note_and_mark(folder, NOW + 1, lambda sentence: None)
     finally:
         m.start_delivery = real
     check(started == ["t1"], f"deliveries started: {started}")
@@ -411,7 +417,7 @@ def test_a_job_posted_to_matrix_is_noted_as_posted_not_as_said():
         spoken="Your helper finished the mail digest: four new items.",
     )
     job(folder, "p2", "done", title="Old one", spoken="Old sentence.")
-    note = m.background_note(folder, NOW)
+    note = note_and_mark(folder, NOW)
     check(
         "Ended, result posted to Matrix and not spoken (say it only if asked): "
         "Mail digest (p1, done): Your helper finished the mail digest: four new items."
@@ -430,7 +436,7 @@ def test_a_job_posted_to_matrix_is_noted_as_posted_not_as_said():
     check(
         on_disk(posted)["mentioned"] is True, "the posted job was not marked mentioned"
     )
-    check(m.background_note(folder, NOW) == "", "a posted job was noted twice")
+    check(note_and_mark(folder, NOW) == "", "a posted job was noted twice")
 
 
 def test_a_dead_worker_of_a_posted_job_is_not_spoken_and_its_post_is_started():
@@ -442,7 +448,7 @@ def test_a_dead_worker_of_a_posted_job_is_not_spoken_and_its_post_is_started():
     real = m.start_delivery
     m.start_delivery = started.append
     try:
-        note = m.background_note(folder, NOW, said.append)
+        note = note_and_mark(folder, NOW, said.append)
     finally:
         m.start_delivery = real
     check(
@@ -472,7 +478,7 @@ def test_a_running_job_past_its_budget_is_dead_whatever_its_pid_says():
     long = job(folder, "l4", "running", started_ts=NOW - 200, budget_s=3600)
     junk = job(folder, "l5", "running", started_ts=NOW - 700, budget_s="soon")
     said = []
-    m.background_note(folder, NOW, said.append)
+    note_and_mark(folder, NOW, said.append)
     states = {p.stem: on_disk(p)["status"] for p in (late, inside, short, long, junk)}
     check(
         states
@@ -564,7 +570,15 @@ def test_fresh_requests_carry_the_note_in_the_instructions_only():
         f"{ins[-400:]}",
     )
     check(body["input"] == "what is the time in Pune", "the note went into his words")
+    # building a body marks nothing: the run that carries it does (launch_run, adopt_held)
+    check("mentioned" not in on_disk(ended), "building the body marked the ended job")
+    check(len(r.background_ended) == 1, f"{r.background_ended}")
+    m.mark_mentioned(r.background_ended)
     check(on_disk(ended)["mentioned"] is True, "the ended job was not marked")
+    check(
+        "Ended, result" not in r.request_body("and again", None, False)["instructions"],
+        "a marked job was noted again",
+    )
     # parallel requests keep their sentence, and the note comes after it
     r.runs["r1"] = {"session": "s", "text": "check the rooms", "seq": 1, "started": 1.0}
     ins = r.request_body("and the mail", None, False)["instructions"]
@@ -614,13 +628,13 @@ def test_a_broken_record_or_note_never_keeps_a_request_from_hermes():
     ins = r.request_body("and the news", None, False)["instructions"]
     check("inf (inf)" in ins, f"{ins[-200:]}")
     # a note that fails never keeps a request from Hermes
-    saved = m.background_note
-    m.background_note = lambda directory, now, died=None: 1 / 0
+    saved = m.background_report
+    m.background_report = lambda directory, now, died=None: 1 / 0
     del LOGS[:]
     try:
         body = r.request_body("and the news", None, False)
     finally:
-        m.background_note = saved
+        m.background_report = saved
     check(
         body["instructions"].startswith(plain)
         and "Background jobs" not in body["instructions"]

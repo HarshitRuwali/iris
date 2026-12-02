@@ -1,7 +1,7 @@
 //! The listener's small-things grammar: the same plain commands the relay runs locally in
 //! `iris_intents.py` of iris-voice-relay (time, date, music transport and volume, play
 //! by name or artist, timers, thanks, goodbye, stop talking), matched on the transcript so the
-//! listener can close a capture early ([`crate::early_decision`]) and tell the relay what it
+//! listener can close a capture early (`early_decision` in iris-listen) and tell the relay what it
 //! heard (`"intent"` in the spool json).
 //!
 //! The patterns are a port of the relay's: the same intent names, the same argument names
@@ -15,8 +15,8 @@
 //! (numbers, units, names) stay exact. Such a match is `fuzzy` ([`Intent::fuzzy`]): it keeps a
 //! partial transcript alive but is never closed on and never written as `"intent"`, because a
 //! slip can turn one command into another ("play sons of anarchy" would be `play_artist`,
-//! "stop the time" `timer_cancel`). The exact matcher is tried first and is the relay's. A test
-//! reads the relay's `POSITIVE` and `NEGATIVE` phrase lists and holds both grammars to them.
+//! "stop the time" `timer_cancel`). The exact matcher is tried first and is the relay's. The
+//! phrase tables in the fixture file `cases.json` hold both grammars to the same answers.
 //!
 //! A match that fills a free-text slot (`play_named`, `play_artist`, the `what` of a reminder)
 //! is never closed on early either: the slot takes any words, so a pause inside the name ("play
@@ -25,18 +25,21 @@
 //!
 //! The patterns are written in a tiny word-level notation: words separated by spaces,
 //! `(a|b c)` for a choice, `(...)?` for an optional part, `{n}` `{pct}` `{u}` `{half}` `{what}`
-//! `{artist}` `{name}` `{look}` `{nlook}` `{pmode}` for slots, and `$PLAYER` `$TRACK` `$DUR` `$SUFFIX`
-//! `$LAMP` `$LAMPW` `$LITTLE` `$PMODE` for shared parts.
+//! `{artist}` `{name}` `{look}` `{nlook}` `{pmode}` for slots, and `$PLAYER` `$TRACK` `$DUR`
+//! `$MINS` `$ENDS` `$SUFFIX` `$LAMP` `$LAMPW` `$LITTLE` `$PMODE` for shared parts (`{rest}` takes
+//! any words after a command's start and fills no group).
 //!
 //! The lamp commands (`lamp_on` ... `lamp_music`) are in the relay's table too. Their slots take
 //! a closed list of words ([`LOOKS`], [`NIGHT_LOOKS`], [`PARTY_MODES`], the relay's `LOOKS` and
-//! `PARTY_MODES`), so they are never free-text and may be closed on. They are not in
+//! `PARTY_MODES`), so they are never free-text and may be closed on (all but `lamp_toggle`,
+//! "turn the lamp", which is the start of "turn the lamp off"). They are not in
 //! [`HEARD_OK`]: a session without a wake phrase may be the TV, so only a `Wake` or `Follow`
 //! session runs them.
 
 use std::sync::OnceLock;
 
-use crate::Origin;
+use crate::text::{normalize, TRAIL};
+use crate::{Origin, MEDIA_WORDS};
 
 /// A command the grammar recognised: the relay's intent name, its slot values in the order
 /// they were said, and whether the text is a finished command.
@@ -70,9 +73,15 @@ impl Intent {
     }
 
     /// Whether a capture holding exactly this may be closed on early: a finished command that
-    /// the relay's matcher would produce too and that ends in no free-text slot.
+    /// the relay's matcher would produce too and that ends in no free-text slot. Never a
+    /// call command: "call mode" is the start of "call mode off", and "for ten minutes" must
+    /// not be cut. Nor `lamp_toggle`: "turn the lamp" is the start of "turn the lamp off".
     pub fn closable(&self) -> bool {
-        self.complete && !self.fuzzy && !self.free
+        self.complete
+            && !self.fuzzy
+            && !self.free
+            && !CALL_INTENTS.contains(&self.name)
+            && self.name != PREFIX_INTENT
     }
 
     /// The intent as the spool json writes it: `{"name":"set_volume","args":{"n":"40"}}`.
@@ -90,34 +99,16 @@ impl Intent {
     }
 }
 
+/// The intents of call mode.
+const CALL_INTENTS: &[&str] = &["call_start", "call_end"];
+
+/// The intent that is the start of longer commands ("turn the lamp" begins "turn the lamp off"
+/// and "turn the lamp to 40 percent"): the relay runs it from a finished session, but a pause
+/// inside the longer command must not close the capture on it.
+const PREFIX_INTENT: &str = "lamp_toggle";
+
 // ---- normalising the text ---------------------------------------------------------------
 
-/// Stripped from the front of the text, repeatedly, in this order (the relay's `LEAD`).
-const LEAD: &[&str] = &[
-    "hey iris",
-    "hi iris",
-    "okay iris",
-    "hey friday",
-    "hi friday",
-    "okay friday",
-    "ok friday",
-    "can you",
-    "could you",
-    "would you",
-    "will you",
-    "iris",
-    "friday",
-    "hey",
-    "okay",
-    "ok",
-    "please",
-    "just",
-    "um",
-    "uh",
-    "so",
-];
-/// Stripped from the back of the text. "friday" is not here: a trailing one is not a wake.
-const TRAIL: &[&str] = &["for me", "please", "iris"];
 /// A text that ends in one of these is still going.
 const CONTINUATION: &[&str] = &["and", "then", "also", "but", "or"];
 /// A last word that always has a noun to come ("pause the", "play my"). The relay's patterns
@@ -129,63 +120,9 @@ const ARTICLES: &[&str] = &["the", "a", "an", "my", "some"];
 /// is only one of these is never closed early ([`bare_opener`]).
 const OPENERS: &[&str] = &["play", "stop", "cancel"];
 
-/// The words one run of letters and digits stands for: "what's" is "what is", apostrophes
-/// are dropped, and a run of nothing but apostrophes is no word.
-fn words_of(raw: &str) -> Vec<String> {
-    if raw == "what's" || raw == "whats" {
-        return vec!["what".to_string(), "is".to_string()];
-    }
-    let word = raw.replace('\'', "");
-    if word.is_empty() {
-        Vec::new()
-    } else {
-        vec![word]
-    }
-}
-
-/// The words of `text` as the relay's `normalize` leaves them: lower case, no punctuation or
-/// apostrophes, "what's" as "what is", "%" as "percent".
-fn raw_words(text: &str) -> Vec<String> {
-    let t = text
-        .to_lowercase()
-        .replace('\u{2019}', "'")
-        .replace('%', " percent ");
-    t.split(|c: char| !(c.is_ascii_alphanumeric() || c == '\''))
-        .flat_map(words_of)
-        .collect()
-}
-
-/// `s` without one leading (or trailing) phrase from `words`, or `None` when it has none.
-fn strip_edge(s: &str, words: &[&str], at_start: bool) -> Option<String> {
-    for w in words {
-        if s == *w {
-            return Some(String::new());
-        }
-        if at_start && s.starts_with(&format!("{w} ")) {
-            return Some(s[w.len() + 1..].to_string());
-        }
-        if !at_start && s.ends_with(&format!(" {w}")) {
-            return Some(s[..s.len() - w.len() - 1].to_string());
-        }
-    }
-    None
-}
-
-/// Drop wake and filler words from both ends until none is left.
-fn strip_edges(mut s: String) -> String {
-    while !s.is_empty() {
-        let shorter = strip_edge(&s, LEAD, true).or_else(|| strip_edge(&s, TRAIL, false));
-        match shorter {
-            Some(x) => s = x,
-            None => break,
-        }
-    }
-    s
-}
-
 /// The words of the command in `text`, wake and filler words stripped.
 fn tokens(text: &str) -> Vec<String> {
-    strip_edges(raw_words(text).join(" "))
+    normalize(text)
         .split_whitespace()
         .map(String::from)
         .collect()
@@ -235,19 +172,19 @@ fn word_eq(pat: &str, tok: &str, tolerant: bool) -> bool {
 }
 
 /// A count of one to three digits.
-fn is_count(t: &str) -> bool {
+pub(crate) fn is_count(t: &str) -> bool {
     (1..=3).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// A percent from 0 to 100 without a leading zero: the relay's `100|[1-9]?\d`.
-fn is_pct(t: &str) -> bool {
+pub(crate) fn is_pct(t: &str) -> bool {
     let b = t.as_bytes();
     let digits = b.iter().all(u8::is_ascii_digit);
     digits && (t == "100" || b.len() == 1 || (b.len() == 2 && b[0] != b'0'))
 }
 
 /// The count words a timer takes, with the relay's list (`NUMBER_WORDS`).
-const NUMBER_WORDS: &[&str] = &[
+pub const NUMBER_WORDS: &[&str] = &[
     "a",
     "an",
     "one",
@@ -273,7 +210,7 @@ const NUMBER_WORDS: &[&str] = &[
     "ninety",
 ];
 /// The units a timer takes.
-const UNITS: &[&str] = &[
+pub const UNITS: &[&str] = &[
     "second", "seconds", "sec", "secs", "minute", "minutes", "min", "mins", "hour", "hours", "hr",
     "hrs",
 ];
@@ -318,15 +255,20 @@ const NOT_A_TRACK_REQUEST: &[&str] = &[
 
 /// The looks of the lamp a command may name: the relay's `LOOKS` (`dim` is left out: "lamp dim"
 /// is a request for dimmer).
-const LOOKS: &[&str] = &[
+pub const LOOKS: &[&str] = &[
     "warm", "cozy", "cosy", "night", "candle", "white", "neutral", "daylight", "cool", "reading",
     "focus", "sunset", "ocean", "forest", "rose", "lavender", "red", "green", "blue", "purple",
     "pink", "orange", "yellow", "cyan", "default",
 ];
-/// The looks that may be said as "<look> light" ("night light"): `night`, `reading`, `candle`.
-const NIGHT_LOOKS: &[&str] = &["night", "reading", "candle"];
+/// The looks that may be said as `<look> light` ("night light"): `night`, `reading`, `candle`.
+pub const NIGHT_LOOKS: &[&str] = &["night", "reading", "candle"];
+/// A look that may be said alone to the lamp in focus (the relay's `BARE_LOOK`): every look
+/// but the two that are also plain words about a result.
+fn is_bare_look(word: &str) -> bool {
+    LOOKS.contains(&word) && word != "cool" && word != "focus"
+}
 /// The lamp's party modes: the relay's `PARTY_MODES`.
-const PARTY_MODES: &[&str] = &["party", "disco", "chill", "rainbow", "breathe"];
+pub const PARTY_MODES: &[&str] = &["party", "disco", "chill", "rainbow", "breathe"];
 
 /// Whether any of `rest` is one of `words`.
 fn any_word(rest: &[&str], words: &[&str], tolerant: bool) -> bool {
@@ -356,7 +298,7 @@ fn not_my_playlist(rest: &[&str], tolerant: bool) -> bool {
 
 /// A slot in a pattern: where a value is taken from the text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Slot {
+pub(crate) enum Slot {
     /// A timer count: digits or a count word. Group `n`.
     Num,
     /// A volume percent. Group `n`.
@@ -371,10 +313,16 @@ enum Slot {
     Artist,
     /// A track name: any words, under the `play_named` guards. Group `q`.
     Name,
+    /// Whatever words are left, none included, taken by no group: the tail of a command that
+    /// is recognised by how it starts (`call_start`).
+    Rest,
     /// A look of the lamp, one word of [`LOOKS`]. Group `look`.
     Look,
     /// `night`, `reading` or `candle`, as in "night light". Group `look`.
     NightLook,
+    /// A look that may be said alone to the lamp in focus: [`LOOKS`] but `cool` and `focus`,
+    /// which are also what is said about a result. Group `look`.
+    BareLook,
     /// A party mode, one word of [`PARTY_MODES`]. Group `mode`.
     PartyMode,
 }
@@ -388,7 +336,8 @@ impl Slot {
             Slot::Half => "half",
             Slot::What => "what",
             Slot::Artist | Slot::Name => "q",
-            Slot::Look | Slot::NightLook => "look",
+            Slot::Rest => "rest",
+            Slot::Look | Slot::NightLook | Slot::BareLook => "look",
             Slot::PartyMode => "mode",
         }
     }
@@ -403,8 +352,10 @@ impl Slot {
             ("what", Slot::What),
             ("artist", Slot::Artist),
             ("name", Slot::Name),
+            ("rest", Slot::Rest),
             ("look", Slot::Look),
             ("nlook", Slot::NightLook),
+            ("blook", Slot::BareLook),
             ("pmode", Slot::PartyMode),
         ];
         NAMES
@@ -428,7 +379,7 @@ impl Slot {
 
 /// A parsed pattern part.
 #[derive(Clone, Debug)]
-enum Node {
+pub(crate) enum Node {
     Word(String),
     Slot(Slot),
     /// A choice between sequences, optional when followed by `?` in the pattern.
@@ -505,20 +456,22 @@ impl Parser<'_> {
     }
 }
 
-/// The nodes of one pattern, with the shared parts (`$PLAYER`, `$TRACK`, `$DUR`, `$SUFFIX`)
+/// The nodes of one pattern, with the shared parts (`$PLAYER`, `$TRACK`, `$DUR`, `$MINS`, `$ENDS`, `$SUFFIX`)
 /// written out.
-fn parse(pattern: &str) -> Vec<Node> {
+pub(crate) fn parse(pattern: &str) -> Vec<Node> {
     let text = pattern
         .replace(
             "$PLAYER",
             "(music|song|songs|track|tracks|playback|spotify|player)",
         )
         .replace("$TRACK", "(song|track)")
-        .replace("$LAMPW", "(the|my)? (lamp|light|lights)")
-        .replace("$LAMP", "(lamp|light|lights)")
+        .replace("$LAMPW", "(the|my)? (lamp|lamps|light|lights)")
+        .replace("$LAMP", "(lamp|lamps|light|lights)")
         .replace("$LITTLE", "(a bit|a little|a little bit)?")
         .replace("$PMODE", "(party|disco|chill|rainbow|breathe)")
         .replace("$DUR", "({n} {u}|{half})")
+        .replace("$MINS", "(for {n} (minute|minutes|min|mins))?")
+        .replace("$ENDS", "(now|thanks|thank you|please)?")
         .replace(
             "$SUFFIX",
             "((on|from|in|with|using) (my)? spotify)? (on the (desk)? speaker)?",
@@ -692,6 +645,10 @@ const TABLE: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "lamp_toggle",
+        &["(turn|switch|toggle) $LAMPW"],
+    ),
+    (
         "lamp_brighter",
         &[
             "$LAMPW $LITTLE brighter",
@@ -769,16 +726,42 @@ const TABLE: &[(&str, &[&str])] = &[
             "enough",
         ],
     ),
+    (
+        // call mode (the relay holds its speech until the call ends). A command that STARTS
+        // with one of these is call_start, whatever follows: the far end keeps talking.
+        "call_start",
+        &[
+            "(i am|im)? on (a call|the phone) $MINS {rest}",
+            "call mode on $MINS {rest}",
+            "(im)? taking a call $MINS {rest}",
+        ],
+    ),
+    (
+        "call_end",
+        &[
+            "(the)? (calls|call is) over $ENDS",
+            "call over $ENDS",
+            "(the)? call ended $ENDS",
+            "(im)? off the (call|phone) $ENDS",
+            "call mode off $ENDS",
+            "end call mode $ENDS",
+        ],
+    ),
 ];
 
+/// The intent names of the grammar's rows, in the relay's order.
+pub fn intent_names() -> Vec<&'static str> {
+    TABLE.iter().map(|(name, _)| *name).collect()
+}
+
 /// One intent with its parsed patterns.
-struct Rule {
-    name: &'static str,
-    patterns: Vec<Vec<Node>>,
+pub(crate) struct Rule {
+    pub(crate) name: &'static str,
+    pub(crate) patterns: Vec<Vec<Node>>,
 }
 
 /// The parsed [`TABLE`], built once.
-fn rules() -> &'static [Rule] {
+pub(crate) fn rules() -> &'static [Rule] {
     static RULES: OnceLock<Vec<Rule>> = OnceLock::new();
     RULES.get_or_init(|| {
         TABLE
@@ -791,16 +774,61 @@ fn rules() -> &'static [Rule] {
     })
 }
 
+/// The slot values of a match, by the relay's group names. The relay's `groupdict()`: every
+/// named group of the pattern that matched is a key, and a group that took no part (the `half`
+/// of "5 minutes", the `n` of "I'm on a call") is `None`.
+pub(crate) type Args = std::collections::BTreeMap<&'static str, Option<String>>;
+
+/// The group names of a pattern, each once, in the order they are written.
+fn groups_of(nodes: &[Node]) -> Vec<&'static str> {
+    let mut found: Vec<&'static str> = Vec::new();
+    for node in nodes {
+        let inner = match node {
+            Node::Word(_) => Vec::new(),
+            Node::Slot(Slot::Rest) => Vec::new(),
+            Node::Slot(slot) => vec![slot.key()],
+            Node::Group { alts, .. } => alts.iter().flat_map(|a| groups_of(a)).collect(),
+        };
+        for key in inner {
+            if !found.contains(&key) {
+                found.push(key);
+            }
+        }
+    }
+    found
+}
+
+/// The [`Args`] of `pattern` when it matched with the slot values `caps`.
+pub(crate) fn args_of(pattern: &[Node], caps: Caps) -> Args {
+    let mut args: Args = groups_of(pattern).into_iter().map(|g| (g, None)).collect();
+    for (key, value) in caps {
+        args.insert(key, Some(value));
+    }
+    args
+}
+
+/// Every group name a row's patterns can fill, once each (the relay's `ROWS`).
+pub(crate) fn row_groups(name: &str) -> Option<Vec<&'static str>> {
+    let rule = rules().iter().find(|r| r.name == name)?;
+    let mut found: Vec<&'static str> = Vec::new();
+    for key in rule.patterns.iter().flat_map(|p| groups_of(p)) {
+        if !found.contains(&key) {
+            found.push(key);
+        }
+    }
+    Some(found)
+}
+
 // ---- matching ---------------------------------------------------------------------------
 
 /// Slot values taken so far.
-type Caps = Vec<(&'static str, String)>;
+pub(crate) type Caps = Vec<(&'static str, String)>;
 /// What comes after a part: given the position it ended at, whether the rest matches.
 type Next<'k> = &'k mut dyn FnMut(usize, &mut Caps) -> bool;
 
 /// How a [`Run`] reads the words.
 #[derive(Clone, Copy, Debug)]
-struct Mode {
+pub(crate) struct Mode {
     /// Running out of words in the middle of the pattern counts as a match: the text could
     /// still grow into one.
     prefix: bool,
@@ -880,10 +908,12 @@ impl Run<'_> {
             Slot::NightLook => {
                 self.one_word(s, |t| NIGHT_LOOKS.contains(&t), NIGHT_LOOKS, pos, caps, k)
             }
+            Slot::BareLook => self.one_word(s, is_bare_look, LOOKS, pos, caps, k),
             Slot::PartyMode => {
                 self.one_word(s, |t| PARTY_MODES.contains(&t), PARTY_MODES, pos, caps, k)
             }
             Slot::What | Slot::Artist | Slot::Name => self.free(s, pos, caps, k),
+            Slot::Rest => (pos..=self.toks.len()).any(|end| k(end, caps)),
         }
     }
 
@@ -962,7 +992,7 @@ fn trail_prefix(rest: &[&str]) -> bool {
 
 /// The slot values when `pattern` matches `toks` (or, with `mode.prefix`, could still; the
 /// values are then only those of a full match, if there is one).
-fn run(pattern: &[Node], toks: &[&str], mode: Mode) -> Option<Caps> {
+pub(crate) fn run(pattern: &[Node], toks: &[&str], mode: Mode) -> Option<Caps> {
     let r = Run { toks, mode };
     let mut found = Vec::new();
     let ok = r.seq(pattern, 0, &mut Vec::new(), &mut |pos, caps| {
@@ -975,7 +1005,7 @@ fn run(pattern: &[Node], toks: &[&str], mode: Mode) -> Option<Caps> {
     ok.then_some(found)
 }
 
-const EXACT: Mode = Mode {
+pub(crate) const EXACT: Mode = Mode {
     prefix: false,
     tolerant: false,
     free: true,
@@ -994,6 +1024,26 @@ const CLOSABLE_LIVE: Mode = Mode {
     free: false,
     ..LIVE
 };
+
+/// The [`Args`] of the first of `patterns` that covers all of `toks` exactly (the relay's
+/// `first_match`).
+pub(crate) fn first_pattern(patterns: &[Vec<Node>], toks: &[&str]) -> Option<Args> {
+    patterns
+        .iter()
+        .find_map(|p| run(p, toks, EXACT).map(|caps| args_of(p, caps)))
+}
+
+/// The first row whose name `wanted` accepts and that has a pattern covering all of `toks`
+/// exactly: its name and the [`Args`] of that pattern.
+pub(crate) fn exact_row(
+    toks: &[&str],
+    wanted: impl Fn(&str) -> bool,
+) -> Option<(&'static str, Args)> {
+    rules()
+        .iter()
+        .filter(|r| wanted(r.name))
+        .find_map(|r| first_pattern(&r.patterns, toks).map(|args| (r.name, args)))
+}
 
 /// The first rule with a pattern that matches `toks` under `mode`. `open`: the text goes on.
 fn find(toks: &[&str], mode: Mode, open: bool) -> Option<Intent> {
@@ -1040,9 +1090,9 @@ pub fn match_intent(text: &str) -> Option<Intent> {
 
 /// The relay's `WAKE_ONLY`: a bare "play" is the start of a longer request unless the session
 /// carried a wake phrase.
-const WAKE_ONLY: &[&str] = &["play"];
+pub(crate) const WAKE_ONLY: &[&str] = &["play"];
 /// The only intents a session without a wake phrase (`armed`, `heard`) may run.
-const HEARD_OK: &[&str] = &[
+pub const HEARD_OK: &[&str] = &[
     "pause",
     "resume",
     "next",
@@ -1054,24 +1104,24 @@ const HEARD_OK: &[&str] = &[
     "mute",
     "unmute",
 ];
-/// A session without a wake phrase runs a command only with one of these in the text.
-const MEDIA_WORDS: &[&str] = &[
-    "music", "song", "songs", "track", "spotify", "player", "playback", "volume", "louder",
-    "quieter", "softer",
-];
 
 /// What the relay's `match(text, origin)` plus its origin rules (`allowed`, `heard_command`)
 /// would run for a session of `origin`: the same intent and arguments, or `None` when the
 /// relay would send the text to Hermes or drop it. Only exact, finished matches count: a
 /// `fuzzy` one is the listener's guess and the relay's matcher would not make it. A bare
 /// "play" needs the `Wake` origin; an `Armed` or `Heard` session (maybe the TV) runs only the
-/// music and volume intents of `HEARD_OK`, and only with a media word in the text.
+/// music and volume intents of `HEARD_OK`, and only with a media word ([`MEDIA_WORDS`]) in the
+/// text.
 pub fn relay_intent(text: &str, origin: Origin) -> Option<Intent> {
     let words = tokens(text);
     if origin != Origin::Wake && words == WAKE_ONLY {
         return None;
     }
     let intent = match_intent(text).filter(|i| i.complete && !i.fuzzy)?;
+    // room talk in a follow window must not start call mode
+    if intent.name == "call_start" && origin != Origin::Wake {
+        return None;
+    }
     let no_wake = matches!(origin, Origin::Armed | Origin::Heard);
     let media = words.iter().any(|w| MEDIA_WORDS.contains(&w.as_str()));
     (!no_wake || (HEARD_OK.contains(&intent.name) && media)).then_some(intent)
@@ -1114,39 +1164,6 @@ mod tests {
         match_intent(text).map(|i| i.name)
     }
 
-    /// Every double-quoted string in `block`, with whether a `:` follows it (a dict key).
-    fn quoted(block: &str) -> Vec<(String, bool)> {
-        let parts: Vec<&str> = block.split('"').collect();
-        let odd = parts.iter().enumerate().filter(|(i, _)| i % 2 == 1);
-        odd.map(|(i, s)| (s.to_string(), parts[i + 1].trim_start().starts_with(':')))
-            .collect()
-    }
-
-    /// The relay's `POSITIVE` (intent name, phrases) and `NEGATIVE` lists from its test file.
-    fn relay_lists() -> (Vec<(String, Vec<String>)>, Vec<String>) {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../iris-voice-relay/tests/test_intents.py"
-        );
-        let src = std::fs::read_to_string(path).expect("the relay's test_intents.py");
-        let between = |from: &str, to: &str| {
-            let start = src.find(from).expect(from);
-            let len = src[start..].find(to).expect(to);
-            src[start + from.len()..start + len].to_string()
-        };
-        let positive = between("POSITIVE = {", "NEGATIVE = [");
-        let negative = between("NEGATIVE = [", "def check(");
-        let mut groups: Vec<(String, Vec<String>)> = Vec::new();
-        for (s, is_key) in quoted(&positive) {
-            match is_key {
-                true => groups.push((s, Vec::new())),
-                false => groups.last_mut().expect("a key first").1.push(s),
-            }
-        }
-        let negative = quoted(&negative).into_iter().map(|(s, _)| s).collect();
-        (groups, negative)
-    }
-
     #[test]
     fn every_pattern_in_the_table_parses() {
         assert_eq!(rules().len(), TABLE.len());
@@ -1154,43 +1171,13 @@ mod tests {
     }
 
     #[test]
-    fn the_grammar_has_the_relays_intents_in_the_relays_order() {
-        let (positive, _) = relay_lists();
-        let mut want: Vec<&str> = positive.iter().map(|(n, _)| n.as_str()).collect();
-        let mut have: Vec<&str> = TABLE.iter().map(|(n, _)| *n).collect();
-        want.sort_unstable();
-        have.sort_unstable();
-        assert_eq!(have, want);
+    fn the_grammar_keeps_the_relays_order_of_the_play_commands() {
         let table: Vec<&str> = TABLE.iter().map(|(n, _)| *n).collect();
         let before = |a: &str, b: &str| {
             table.iter().position(|n| *n == a) < table.iter().position(|n| *n == b)
         };
         assert!(before("play_music", "play_artist") && before("play_artist", "play_named"));
         assert!(before("play_music", "next") && before("next", "play_named"));
-    }
-
-    #[test]
-    fn every_relay_positive_phrase_gives_the_same_intent() {
-        let (positive, _) = relay_lists();
-        let phrases: usize = positive.iter().map(|(_, p)| p.len()).sum();
-        assert!(phrases > 100, "the relay's list was not read: {phrases}");
-        for (want, texts) in &positive {
-            for t in texts {
-                let got = match_intent(t).unwrap_or_else(|| panic!("{t:?} gave no intent"));
-                assert_eq!(got.name, want.as_str(), "{t:?}");
-                assert!(got.complete, "{t:?} is a finished command");
-                assert!(!got.fuzzy, "{t:?} is the relay's exact match");
-            }
-        }
-    }
-
-    #[test]
-    fn every_relay_negative_phrase_gives_no_intent() {
-        let (_, negative) = relay_lists();
-        assert!(negative.len() > 20, "the relay's list was not read");
-        for t in &negative {
-            assert_eq!(match_intent(t), None, "{t:?}");
-        }
     }
 
     #[test]
@@ -1501,11 +1488,73 @@ mod tests {
     }
 
     #[test]
-    fn a_complete_match_is_a_live_prefix() {
-        let (positive, _) = relay_lists();
-        for (_, texts) in &positive {
-            assert!(texts.iter().all(|t| live_prefix(t)), "{texts:?}");
+    fn the_call_commands_are_recognised_by_how_they_start() {
+        for t in [
+            "I'm on a call",
+            "I am on the phone.",
+            "Call mode on",
+            "Taking a call",
+            "I'm on a call for 10 minutes",
+            "I'm on a call yeah so anyway",
+            "I'm on a call with John",
+            "on the phone for 10 minutes yeah",
+            "I'm on a call for John",
+        ] {
+            assert_eq!(name(t), Some("call_start"), "{t:?}");
         }
+        for t in [
+            "Call's over.",
+            "call is over",
+            "I'm off the phone",
+            "end call mode",
+            "The call is over",
+            "the call's over now",
+            "call's over, thanks",
+            "call is over thank you",
+        ] {
+            assert_eq!(name(t), Some("call_end"), "{t:?}");
+        }
+        for t in [
+            "call mom",
+            "Call John",
+            "call me later",
+            "call mode",
+            "the call is over there",
+        ] {
+            assert_eq!(name(t), None, "{t:?}");
+        }
+        let i = match_intent("I'm on a call for 10 minutes yeah").expect("a call");
+        assert_eq!(i.arg("n"), Some("10"));
+        let i = match_intent("I'm on a call for John").expect("a call");
+        assert_eq!(i.json(), r#"{"name":"call_start","args":{}}"#);
+        let i = match_intent("on the phone for twenty five minutes").expect("a call");
+        assert_eq!(
+            i.json(),
+            r#"{"name":"call_start","args":{"n":"twenty five"}}"#
+        );
+        let i = match_intent("call's over").expect("an end");
+        assert_eq!(i.json(), r#"{"name":"call_end","args":{}}"#);
+    }
+
+    #[test]
+    fn call_commands_are_never_closed_on_early_and_only_a_wake_starts_a_call() {
+        for t in [
+            "call mode on",
+            "I'm on a call for ten minutes",
+            "call's over",
+            "end call mode",
+        ] {
+            let i = match_intent(t).expect(t);
+            assert!(i.complete && !i.closable(), "{t:?}");
+        }
+        assert!(match_intent("what time is it").is_some_and(|i| i.closable()));
+        let n = |t: &str, o| relay_intent(t, o).map(|i| i.name);
+        assert_eq!(n("I'm on the phone", Origin::Wake), Some("call_start"));
+        for o in [Origin::Follow, Origin::Armed, Origin::Heard] {
+            assert_eq!(n("I'm on the phone", o), None, "{o:?}");
+        }
+        assert_eq!(n("call's over", Origin::Follow), Some("call_end"));
+        assert!(live_prefix("I'm on a call and then"));
     }
 
     #[test]
@@ -1569,6 +1618,33 @@ mod tests {
     }
 
     #[test]
+    fn the_lamp_toggle_takes_the_plural_and_is_never_closed_on_early() {
+        for t in [
+            "turn the lamp",
+            "switch the lights",
+            "toggle the lamp",
+            "turn the lamps",
+        ] {
+            let i = match_intent(t).expect(t);
+            assert_eq!(i.name, "lamp_toggle", "{t:?}");
+            assert!(i.complete && !i.fuzzy && !i.closable(), "{t:?}");
+        }
+        // the longer commands it begins are closed on as usual, the plural included
+        for (t, want) in [
+            ("turn the lamp off", "lamp_off"),
+            ("turn on the lamps", "lamp_on"),
+            ("switch the lights off", "lamp_off"),
+        ] {
+            let i = match_intent(t).expect(t);
+            assert_eq!(i.name, want, "{t:?}");
+            assert!(i.closable(), "{t:?}");
+        }
+        let n = |t: &str, o| relay_intent(t, o).map(|i| i.name);
+        assert_eq!(n("turn the lamp", Origin::Wake), Some("lamp_toggle"));
+        assert_eq!(n("turn the lamp", Origin::Heard), None, "it may be the TV");
+    }
+
+    #[test]
     fn the_lamp_takes_only_the_words_of_its_lists() {
         for t in [
             "lamp dim",
@@ -1577,7 +1653,6 @@ mod tests {
             "lamp 150 percent",
             "turn on the light switch",
             "turn off the lights and lock the door",
-            "turn the lamp",
             "stop the lamp",
             "red light",
             "party at my house",
