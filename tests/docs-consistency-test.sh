@@ -382,4 +382,14 @@ for f in "${doc_files[@]}"; do
 done
 rm -rf "$install_home"
 
+# A retired installer stays as a stub that names its replacement and exits non-zero; the command
+# lines it prints must still be real: each `deploy/voice/install.sh <component>` names a component.
+stub=deploy/hermes/install-t3-digest.sh
+stub_out="$(bash "$stub" 2>&1)" && { echo "$stub exits 0, a retired entry point must fail"; fail=1; }
+stub_names="$(grep -oE 'deploy/voice/install\.sh( --dry-run)? [a-z0-9-]+' <<<"$stub_out" | awk '{print $NF}')"
+[ -n "$stub_names" ] || { echo "$stub names no replacement component"; fail=1; }
+for c in $stub_names; do
+  printf '%s\n' "${install_components[@]}" | grep -qxF -- "$c" || { echo "$stub names a component that does not exist: $c"; fail=1; }
+done
+
 exit $fail

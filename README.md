@@ -49,6 +49,11 @@ extraction) lives in `hermes/jobs/iris-mail/`; setup, credentials and tests are 
 [README](hermes/jobs/iris-mail/README.md); the Hermes skill is `hermes/skills/iris-mail/`.
 Its tests run in CI's `iris-mail` job.
 
+The T3 project digest (a background refresh of every T3 Code project's state, so "where are we
+on <project>" is answered from one file) lives in `hermes/jobs/t3-digest/`; setup and limits
+are in its [README](hermes/jobs/t3-digest/README.md); the Hermes skill is
+`hermes/skills/t3-status/`. Its test is found by name and runs in CI's `python` job.
+
 ## Working rules
 
 - Branch from `master`, commit, push the branch, open a PR. Harshit merges.

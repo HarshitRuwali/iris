@@ -1,0 +1,15 @@
+[Unit]
+Description=Refresh Iris's digest of the T3 Code projects on every linked environment
+Documentation=https://github.com/HarshitRuwali/iris/tree/master/hermes/jobs/t3-digest
+After=t3code.service network-online.target
+
+[Service]
+Type=oneshot
+# User units do not get ~/.local/bin on PATH.
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.local/bin/t3-digest
+# Below the voice loop on the shared CPU.
+Nice=15
+CPUWeight=20
+TimeoutStartSec=3min
+NoNewPrivileges=yes

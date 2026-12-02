@@ -14,6 +14,9 @@ The relay talks to Hermes, so Hermes needs:
 - the `t3code` MCP server (`mcp_servers.t3code`, OAuth) when coding work asked for by
   voice should start a T3 Code thread; the sign-in, its renewal and the `t3-code` skill are
   in `docs/hermes-t3code.md`;
+- the `t3-status` skill and the `t3-digest` timer for "where are we on <project>" questions,
+  answered from a file refreshed every five minutes (`hermes/jobs/t3-digest/README.md`);
+  `install.sh hermes-skills` and `install.sh t3-digest` install them, and the timer is enabled by hand;
 - the `matrix-outbox` plugin enabled (`hermes plugins enable matrix-outbox`, then restart
   `hermes-gateway`), so every Matrix post goes through the gateway's live session, see
   [Matrix sends](matrix-sends.md#matrix-sends);
@@ -26,7 +29,7 @@ The relay talks to Hermes, so Hermes needs:
 On the box, from a checkout of this repo (needs a Rust toolchain on the box):
 
 1. `deploy/voice/install.sh --list` names the components (the listener, the speech server,
-   the relay, the lamp, memory, weekly learning, Soloist, the Hermes skills and plugins, the T3 helpers and
+   the relay, the lamp, memory, weekly learning, Soloist, the Hermes skills and plugins, the T3 helpers, the T3 digest, presence, notifications and
    Iris's runbook), and `deploy/voice/install.sh --dry-run all` prints every command a full
    install would run, with the destination of each file. Then `deploy/voice/install.sh all`
    installs everything, or, for one part, `deploy/voice/install.sh lamp` (several can be named together).

@@ -15,6 +15,8 @@ the code here is its home in the repo.
 - [data-flow.md](data-flow.md): Data flow from speech to reply, early close and the spool directory.
 - [memory.md](memory.md): Memory: what the relay asks Iris's memory and when.
 - [morning-brief.md](morning-brief.md): The weekday morning brief.
+- [presence.md](presence.md): Presence: home or away from the phone and his voice, the overrides and what changes when he leaves.
+- [notifications.md](notifications.md): Notifications: meeting heads-ups, T3 results, alerts and summaries, spoken at home and posted to Matrix when away.
 - [background-jobs.md](background-jobs.md): Background jobs for work that would hold a voice turn open.
 - [work-room.md](work-room.md): The work room and the work mark.
 - [matrix-sends.md](matrix-sends.md): Everything that posts to Matrix and how it goes through the gateway.
@@ -29,6 +31,7 @@ the code here is its home in the repo.
 - [config/iris-listen.md](config/iris-listen.md): Environment variables of iris-listen.
 - [config/iris-voice-relay.md](config/iris-voice-relay.md): Environment variables of iris-voice-relay.
 - [config/iris-tts.md](config/iris-tts.md): The iris-tts server and its socket protocol.
+- [config/iris-notify.md](config/iris-notify.md): Environment variables of iris-notify.
 - [install.md](install.md): Hermes configuration and the install steps.
 - [deploy-check.md](deploy-check.md): The deploy check: an end-to-end check of the running loop after a deploy.
 - [operations.md](operations.md): What is kept, the latency lines, troubleshooting and known limits.
