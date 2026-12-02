@@ -5,13 +5,20 @@ brightness stays in 0 to 100, no packet ever carries a dangerous opcode), the lo
 tables, the state file, the daemon's socket protocol and its connection queue against a fake
 link, the direct path used when no daemon runs, and the gatttool session itself against a fake
 `gatttool` (a small script run under the real `script`), so the pty plumbing is exercised
-without Bluetooth. Nothing here opens a Bluetooth socket or touches the real state file.
+without Bluetooth. Nothing here opens a Bluetooth socket or touches the real state file:
+the module replaces `lamp.Gatt` with a class that fails the run when anything builds it, and
+refuses to start a gatttool session unless the program is a fake inside the temporary
+directory and the address is the fake one. The temporary directory is removed on exit.
 """
 
+import atexit
+import contextlib
 import importlib.util
 import json
 import os
 import pathlib
+import shutil
+import signal
 import stat
 import tempfile
 import threading
@@ -26,8 +33,53 @@ spec.loader.exec_module(lamp)
 lamp.SETTLE_S = 0
 lamp.GAP_S = 0
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="iris-lamp-test-"))
+
+
+def remove_tmp():
+    """Delete the temporary directory, also when a check failed. A daemon thread that is
+    still writing can put a file back mid-delete, so try a few times."""
+    for _ in range(5):
+        shutil.rmtree(TMP, ignore_errors=True)
+        if not TMP.exists():
+            return
+        time.sleep(0.05)
+
+
+atexit.register(remove_tmp)
+FAKE_MAC = "AA:BB:CC:00:00:01"
 os.environ["IRIS_LAMP_STATE"] = str(TMP / "state.json")
 os.environ["IRIS_LAMP_SOCKET"] = str(TMP / "none.sock")
+os.environ["IRIS_LAMP_MAC"] = FAKE_MAC
+os.environ["IRIS_LAMP_GATTTOOL"] = str(TMP / "no-gatttool")
+
+# No test may reach a real gatttool. Code that builds `lamp.Gatt` (the daemon's default
+# link, the CLI's direct path) gets this class and the run fails; the session tests use
+# REAL_GATT, whose start() refuses anything but a fake program and the fake address.
+REAL_GATT = lamp.Gatt
+REAL_START = REAL_GATT.start
+VIOLATIONS = []
+
+
+def violation(what):
+    """Record it (a worker thread's SystemExit would vanish) and fail the run."""
+    VIOLATIONS.append(what)
+    raise SystemExit(f"FAIL {what}")
+
+
+class ForbiddenGatt:
+    def __init__(self, *args, **kwargs):
+        violation("a test built the real Gatt (it would open a Bluetooth connection)")
+
+
+def guarded_start(self):
+    tool = pathlib.Path(os.environ.get("IRIS_LAMP_GATTTOOL", ""))
+    if TMP not in tool.parents or self.mac != FAKE_MAC:
+        violation(f"gatttool session for {self.mac!r} with {str(tool)!r}, not a fake")
+    REAL_START(self)
+
+
+REAL_GATT.start = guarded_start
+lamp.Gatt = ForbiddenGatt
 WARM = ["0101", "0264", "03ff7e1e000000"]
 UNIX_STREAM = (lamp.socket.AF_UNIX, lamp.socket.SOCK_STREAM)
 
@@ -35,6 +87,25 @@ UNIX_STREAM = (lamp.socket.AF_UNIX, lamp.socket.SOCK_STREAM)
 def check(ok, what):
     if not ok:
         raise SystemExit(f"FAIL {what}")
+
+
+@contextlib.contextmanager
+def env(**changes):
+    """Set (or, with None, remove) environment variables for the block, then restore."""
+    saved = {k: os.environ.get(k) for k in changes}
+    try:
+        for key, value in changes.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        yield
+    finally:
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
 
 
 def refused(fn, *args):
@@ -473,9 +544,18 @@ def test_the_connection_loop_reconnects_with_backoff():
 
 
 def serve(daemon, sock):
+    """Start the daemon's socket and return once it answers a request (a file that exists
+    is not enough: a client that connects before listen() is refused)."""
     t = threading.Thread(target=daemon.listen, args=(sock,), daemon=True)
     t.start()
-    wait_for(sock.exists, "the socket")
+    wait_for(
+        lambda: (
+            lamp.client_call(["status"], sock, probe=True) is not None
+            or not t.is_alive()
+        ),
+        "the daemon to answer",
+    )
+    check(t.is_alive(), "the daemon stopped before it served")
     return t
 
 
@@ -507,6 +587,7 @@ def test_socket_protocol():
     raw.sendall(b"not json\n")
     check(json.loads(raw.makefile("rb").readline())["ok"] is False, "not json")
     raw.close()
+    check(not [p.name for p in TMP.glob(".*.sock")], "no temporary socket name is left")
     second = new_daemon("sock2")
     e = refused(second.listen, sock)
     check("another" in str(e), str(e))
@@ -536,13 +617,19 @@ def test_the_cli_goes_through_the_daemon_when_one_runs():
     d.adopt(link)
     sock = TMP / "cli.sock"
     t = serve(d, sock)
+    direct = []
+
+    def no_direct(argv, *args, **kwargs):
+        direct.append(argv)
+        raise SystemExit(f"FAIL {argv} took the direct path with a daemon running")
+
+    real_direct, lamp.run_direct = lamp.run_direct, no_direct
     os.environ["IRIS_LAMP_SOCKET"] = str(sock)
     try:
-        started = time.monotonic()
         status, text = lamp.run(["preset", "warm"])
         check(status == 0 and text == "warm", f"{status} {text}")
-        check(time.monotonic() - started < 1, "the CLI returns at once")
         check(link.writes == WARM, "the daemon wrote it")
+        check(direct == [] and len(FakeLink.links) == 1, "no direct connection")
         d.failures = lamp.DOWN_AFTER
         link.close()
         status, text = lamp.run(["preset", "red"])
@@ -552,7 +639,9 @@ def test_the_cli_goes_through_the_daemon_when_one_runs():
             status == 1 and "unknown command" in text,
             "the daemon's refusal is status 1",
         )
+        check(direct == [] and len(FakeLink.links) == 1, "the daemon answered all")
     finally:
+        lamp.run_direct = real_direct
         os.environ["IRIS_LAMP_SOCKET"] = str(TMP / "none.sock")
         d.stop.set()
         t.join(5)
@@ -560,7 +649,7 @@ def test_the_cli_goes_through_the_daemon_when_one_runs():
 
 def test_fallback_connects_directly_without_a_daemon():
     FakeLink.links, FakeLink.fail = [], False
-    lamp.Gatt, real = FakeLink, lamp.Gatt
+    lamp.Gatt, guard = FakeLink, lamp.Gatt
     try:
         status, text = lamp.run(["preset", "cozy"])
         check(status == 0 and text == "cozy", f"{status} {text}")
@@ -593,7 +682,7 @@ def test_fallback_connects_directly_without_a_daemon():
         status, text = lamp.run(["--help"])
         check(status == 0 and "party" in text, "help")
     finally:
-        lamp.Gatt = real
+        lamp.Gatt = guard
 
 
 FAKE_GATTTOOL = """#!/usr/bin/env python3
@@ -632,17 +721,17 @@ def fake_gatttool(mode="ok"):
         IRIS_LAMP_GATTTOOL=str(path),
         FAKE_LOG=str(log),
         FAKE_MODE=mode,
-        IRIS_LAMP_MAC="AA:BB:CC:00:00:01",
+        IRIS_LAMP_MAC=FAKE_MAC,
     )
     return log
 
 
 def test_the_gatttool_session_in_a_pty():
     log = fake_gatttool()
-    g = lamp.Gatt(timeout=15)
+    g = REAL_GATT(timeout=15)
     argv = g.command()
     check(argv[:2] == ["script", "-qfc"] and argv[3] == "/dev/null", f"{argv}")
-    check(argv[2].endswith("-t public -b AA:BB:CC:00:00:01 -I"), f"{argv[2]}")
+    check(argv[2].endswith(f"-t public -b {FAKE_MAC} -I"), f"{argv[2]}")
     up(g)
     check(g.alive(), "connected")
     g.write(bytes.fromhex("0264"))
@@ -653,7 +742,7 @@ def test_the_gatttool_session_in_a_pty():
     g.close()
     text = log.read_text()
     check(
-        "-t public -b AA:BB:CC:00:00:01 -I" in text,
+        f"-t public -b {FAKE_MAC} -I" in text,
         "gatttool got the public address type",
     )
     check("connect\n" in text and "char-write-cmd 0x0006 0264\n" in text, text)
@@ -664,12 +753,12 @@ def test_the_gatttool_session_in_a_pty():
 
 def test_a_failed_connect_and_a_drop_are_noticed():
     fake_gatttool("fail")
-    g = lamp.Gatt(timeout=15)
+    g = REAL_GATT(timeout=15)
     e = refused(up, g)
     check(str(e) == "The lamp didn't answer" and e.code == 1, str(e))
     check(g.proc.poll() is not None, "the failed session was stopped")
     fake_gatttool("ok")
-    g = lamp.Gatt(timeout=15)
+    g = REAL_GATT(timeout=15)
     up(g)
     g.send_line("drop")
     wait_for(g.lost.is_set, "the drop")
@@ -678,7 +767,7 @@ def test_a_failed_connect_and_a_drop_are_noticed():
 
 
 def test_feed_reads_the_output_the_way_gatttool_prints_it():
-    g = lamp.Gatt()
+    g = REAL_GATT()
     g.feed("Attempting to connect to C7:F7:25:30:DB:48\r\n")
     check(not g.up.is_set() and not g.lost.is_set(), "attempting is not success")
     g.feed("\x1b[1m[C7:F7][LE]>\x1b[0m Connection succ")
@@ -689,22 +778,82 @@ def test_feed_reads_the_output_the_way_gatttool_prints_it():
     )
     g.feed("[C7:F7][LE]> Disconnected\r\n")
     check(g.lost.is_set() and not g.alive(), "a disconnect")
-    g = lamp.Gatt()
+    g = REAL_GATT()
     g.feed("connect error: Transport endpoint is not connected (107)")
     check(g.lost.is_set(), "a connect error")
 
 
 def test_the_environment_overrides_the_address():
-    os.environ.pop("IRIS_LAMP_MAC", None)
-    os.environ.pop("IRIS_LAMP_GATTTOOL", None)
-    g = lamp.Gatt()
-    check(g.mac == "C7:F7:25:30:DB:48" and g.handle == "0x0006", f"{g.mac} {g.handle}")
-    check("gatttool -t public -b C7:F7:25:30:DB:48 -I" in g.command()[2], g.command())
-    os.environ["IRIS_LAMP_MAC"] = "11:22:33:44:55:66"
-    check(lamp.Gatt().mac == "11:22:33:44:55:66", "IRIS_LAMP_MAC")
-    os.environ["IRIS_LAMP_MAC"] = "x; rm -rf /"
-    check("'x; rm -rf /'" in lamp.Gatt().command()[2], "the address is quoted")
-    os.environ.pop("IRIS_LAMP_MAC")
+    # Only objects are built and command() is read: nothing here is started.
+    with env(IRIS_LAMP_MAC=None, IRIS_LAMP_GATTTOOL=None):
+        g = REAL_GATT()
+        check(
+            g.mac == "C7:F7:25:30:DB:48" and g.handle == "0x0006", f"{g.mac} {g.handle}"
+        )
+        check(
+            "gatttool -t public -b C7:F7:25:30:DB:48 -I" in g.command()[2], g.command()
+        )
+    with env(IRIS_LAMP_MAC="11:22:33:44:55:66"):
+        check(REAL_GATT().mac == "11:22:33:44:55:66", "IRIS_LAMP_MAC")
+    with env(IRIS_LAMP_MAC="x; rm -rf /"):
+        check("'x; rm -rf /'" in REAL_GATT().command()[2], "the address is quoted")
+
+
+def test_the_guard_refuses_a_real_gatttool():
+    """The guard itself: building Gatt through the module fails, and so does a session
+    with a program outside the temporary directory or with another address."""
+    for build in (lamp.Gatt, lamp.Daemon().factory):
+        try:
+            build()
+        except SystemExit as e:
+            check("built the real Gatt" in str(e), str(e))
+        else:
+            raise SystemExit("FAIL the guard let a Gatt be built")
+    VIOLATIONS.clear()
+    for tool, mac in (
+        ("/usr/bin/gatttool", FAKE_MAC),
+        (str(TMP / "x"), "C7:F7:25:30:DB:48"),
+    ):
+        with env(IRIS_LAMP_GATTTOOL=tool):
+            try:
+                REAL_GATT(mac=mac).start()
+            except SystemExit as e:
+                check("not a fake" in str(e), str(e))
+            else:
+                raise SystemExit(f"FAIL the guard let {tool} {mac} start")
+    check(len(VIOLATIONS) == 2, f"each refusal was recorded: {VIOLATIONS}")
+    VIOLATIONS.clear()
+
+
+STUBBORN = """#!/usr/bin/env python3
+import signal, sys, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+print("up", flush=True)
+time.sleep(60)
+"""
+
+
+def test_stop_session_reaps_what_ignores_term():
+    path = TMP / "stubborn"
+    path.write_text(STUBBORN, encoding="utf-8")
+    path.chmod(0o755)
+    saved = (lamp.EXIT_S, lamp.TERM_S, lamp.KILL_S)
+    lamp.EXIT_S, lamp.TERM_S, lamp.KILL_S = 0.2, 0.2, 3
+    try:
+        g = REAL_GATT()
+        g.proc = lamp.subprocess.Popen(
+            [str(path)], stdout=lamp.subprocess.PIPE, start_new_session=True
+        )
+        check(g.proc.stdout.readline() == b"up\n", "the stubborn process started")
+        g.stop_session()
+        check(
+            g.proc.poll() is not None,
+            "KILL was followed by a wait: the leader is reaped",
+        )
+        check(g.proc.returncode == -signal.SIGKILL, f"killed: {g.proc.returncode}")
+        g.proc.stdout.close()
+    finally:
+        lamp.EXIT_S, lamp.TERM_S, lamp.KILL_S = saved
 
 
 test_warm_is_exact()
@@ -730,6 +879,9 @@ test_the_gatttool_session_in_a_pty()
 test_a_failed_connect_and_a_drop_are_noticed()
 test_feed_reads_the_output_the_way_gatttool_prints_it()
 test_the_environment_overrides_the_address()
+test_the_guard_refuses_a_real_gatttool()
+test_stop_session_reaps_what_ignores_term()
+check(not VIOLATIONS, f"a test reached for a real gatttool: {VIOLATIONS}")
 print(
     "ok: iris-lamp packets, looks, state, daemon socket, fallback and the gatttool session"
 )

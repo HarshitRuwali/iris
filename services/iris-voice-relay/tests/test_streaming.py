@@ -1734,6 +1734,217 @@ def test_module_docstring_documents_the_socket():
 
 
 sandbox()
+
+
+def test_follow_ups_in_a_row_stop_reopening_the_window():
+    """Speech that keeps landing in the follow window (him dictating or talking to someone)
+    must not chain forever: once IRIS_FOLLOW_CHAIN follow-ups in a row went to the model,
+    a model reply no longer reopens the window. A wake session or a local command starts
+    the count again, and a local reply always reopens it."""
+
+    def reply_opens(r, rid):
+        m.FOLLOW.unlink(missing_ok=True)
+        w, _ = start(r, rid)
+        done(r, w, "One sentence here.")
+        say_all(r)
+        return m.FOLLOW.exists()
+
+    r = new_relay()
+    check(r.follow_chain.limit == m.FOLLOW_CHAIN_DEFAULT, "default limit")
+    r.follow_chain.heard("wake")
+    check(reply_opens(r, "r1"), "a reply to a wake did not open the window")
+    r.follow_chain.heard("follow")
+    check(reply_opens(r, "r2"), "the first follow-up's reply did not open it")
+    r.follow_chain.heard("follow")
+    check(not reply_opens(r, "r3"), "the second follow-up in a row still reopened it")
+    r.follow_chain.heard("follow")
+    check(not reply_opens(r, "r4"), "a third follow-up reopened it")
+    # a local reply always reopens it, and a local command starts the count again
+    m.FOLLOW.unlink(missing_ok=True)
+    mark = m.LocalMark()
+    mark.spoken()
+    check(m.FOLLOW.exists(), "a local reply did not reopen the window")
+    r.local.spawn = lambda fn: None  # dispatch only, the handler does not run
+    r.local.dispatch(m.iris_intents.match("what time is it"), None, None)
+    check(reply_opens(r, "r5"), "a local command did not start the count again")
+    # her name starts it again too
+    r.follow_chain.heard("follow")
+    r.follow_chain.heard("follow")
+    r.follow_chain.heard("wake")
+    check(reply_opens(r, "r6"), "a wake did not start the count again")
+    # armed and heard sessions do not count
+    r.follow_chain.heard("armed")
+    r.follow_chain.heard("heard")
+    r.follow_chain.heard("follow")
+    check(reply_opens(r, "r7"), "armed or heard sessions were counted")
+    # the limit comes from IRIS_FOLLOW_CHAIN
+    os.environ["IRIS_FOLLOW_CHAIN"] = "4"
+    try:
+        check(m.FollowChain().limit == 4, "IRIS_FOLLOW_CHAIN was not read")
+    finally:
+        del os.environ["IRIS_FOLLOW_CHAIN"]
+
+
+def test_a_follow_up_reaches_hermes_with_the_follow_note():
+    """A follow-up (no name, in the window after her reply) is often not for her: Hermes
+    gets FOLLOW_HERMES_NOTE before the words, whether it gets his words or a repair. A wake
+    session gets his words alone."""
+    wav, note = files()
+    follow = m.Utterance("and the other one", "follow", wav, note, time.time())
+    wake = follow._replace(origin="wake")
+    asked = m.Relay.asked_of(follow, None, False, None)
+    check(asked.startswith("[" + m.FOLLOW_HERMES_NOTE), f"follow: {asked!r}")
+    check(asked.endswith("and the other one"), f"follow words: {asked!r}")
+    repaired = m.Relay.asked_of(follow, None, False, "and the other song")
+    check(repaired.count(m.FOLLOW_HERMES_NOTE) == 1, f"repair: {repaired!r}")
+    check(m.Relay.asked_of(wake, None, False, None) == "and the other one", "wake")
+    check("[IGNORE]" in m.FOLLOW_HERMES_NOTE, "the note does not name [IGNORE]")
+    for word in ("correction", "complaint", "challenge", "check again"):
+        check(
+            word in m.FOLLOW_HERMES_NOTE, f"the note does not answer pushback: {word}"
+        )
+
+
+def vp_scorer(scores, asked):
+    """A voiceprint scorer for VoiceprintGate that answers `scores` in turn and records
+    each recording it was asked about in `asked`."""
+
+    def score(wav):
+        asked.append(wav)
+        return scores.pop(0)
+
+    return score
+
+
+def vp_req(origin, busy=0, weak=False):
+    """A session of `origin` with a real recording, for the voiceprint gate."""
+    wav, note = files()
+    return m.Utterance(
+        "play the song", origin, wav, note, time.time(), busy=busy, weak=weak
+    )
+
+
+def test_the_voiceprint_gate_drops_other_voices_only_in_a_busy_room():
+    """In a busy room (a wake with busy >= IRIS_VOICEPRINT_BUSY) a wake or its follow-ups
+    that do not score as his voice are dropped before anything runs; in a quiet room nothing
+    is scored; no score lets the request through."""
+    asked = []
+    gate = m.VoiceprintGate(vp_scorer([-0.22, 0.05, 0.40, None, 0.12], asked))
+    check(gate.rejects(vp_req("wake", busy=3)), "a TV wake in a busy room went through")
+    check(gate.rejects(vp_req("follow")), "a TV follow-up after it went through")
+    check(not gate.rejects(vp_req("follow")), "his own follow-up was dropped")
+    check(not gate.rejects(vp_req("follow")), "no score must let it through")
+    check(not gate.rejects(vp_req("follow")), "a score at the threshold is his")
+    check(len(asked) == 5, f"scored {len(asked)}")
+    # a quiet room: nothing scored, nothing dropped, follow-ups included
+    asked.clear()
+    gate = m.VoiceprintGate(vp_scorer([-0.5, -0.5], asked))
+    check(not gate.rejects(vp_req("wake", busy=2)), "a quiet-room wake was dropped")
+    check(not gate.rejects(vp_req("follow")), "a quiet-room follow-up was dropped")
+    check(not gate.rejects(vp_req("heard")), "a heard session was judged")
+    check(asked == [], f"scored in a quiet room: {asked}")
+    # the settings
+    os.environ["IRIS_VOICEPRINT_BUSY"] = "2"
+    os.environ["IRIS_VOICEPRINT_MIN"] = "0.5"
+    try:
+        gate = m.VoiceprintGate(vp_scorer([0.4], asked))
+        check(gate.rejects(vp_req("wake", busy=2)), "IRIS_VOICEPRINT_BUSY/MIN not read")
+    finally:
+        del os.environ["IRIS_VOICEPRINT_BUSY"], os.environ["IRIS_VOICEPRINT_MIN"]
+
+
+def test_a_busy_room_stays_busy_for_the_hold():
+    """The room stays busy for IRIS_VOICEPRINT_HOLD_S after a busy wake or a drop, so the
+    next TV wake with a small busy count is judged too; after the hold it is quiet again."""
+    now, asked = [100.0], []
+    gate = m.VoiceprintGate(vp_scorer([-0.3, -0.1, 0.5], asked), clock=lambda: now[0])
+    check(gate.rejects(vp_req("wake", busy=5)), "a busy TV wake went through")
+    now[0] += 30
+    check(
+        gate.rejects(vp_req("wake", busy=1)),
+        "the next TV wake in the hold went through",
+    )
+    now[0] += 590  # the drop above renewed the hold: still busy
+    check(not gate.rejects(vp_req("wake")), "his own wake in the hold was dropped")
+    now[0] += 601
+    check(not gate.rejects(vp_req("wake")), "a wake after the hold was judged")
+    check(len(asked) == 3, f"scored {len(asked)} (none after the hold)")
+
+
+def test_a_sound_alike_wake_is_judged_in_any_room():
+    """A weak wake (a sound-alike) is judged in a quiet room too, and dropping one makes the
+    room busy, so its follow-ups are judged; a name wake in a quiet room is not."""
+    now, asked = [5000.0], []
+    gate = m.VoiceprintGate(vp_scorer([-0.03, -0.1, 0.3], asked), clock=lambda: now[0])
+    check(
+        gate.rejects(vp_req("wake", busy=1, weak=True)), "a weak TV wake went through"
+    )
+    check(gate.rejects(vp_req("follow")), "its follow-up was not judged")
+    check(not gate.rejects(vp_req("wake", weak=True)), "his own weak wake was dropped")
+    now[0] += 700
+    check(not gate.rejects(vp_req("wake")), "a name wake in a quiet room was judged")
+    check(len(asked) == 3, f"scored {len(asked)}")
+
+
+def test_a_dropped_request_runs_nothing_and_says_nothing():
+    """A session the gate drops reaches neither a local command nor Hermes, and its
+    pending claim is released so the music comes back."""
+    r = new_relay()
+    r.voiceprint = m.VoiceprintGate(lambda wav: -0.3)
+    ran = []
+    r.local.dispatch = lambda *a: ran.append(a)
+    r.route_session = lambda req: ran.append(req)
+    wav, note = files()
+    r.on_session(
+        "play the song",
+        wav,
+        origin="wake",
+        note=note,
+        listened=m.Listened(0, None, False, False, 4),
+    )
+    check(ran == [], f"ran: {ran}")
+    check(not m.PENDING.exists(), "the pending claim was kept")
+    check(any("voiceprint: wake score -0.30" in l for l in LOGS), f"{LOGS[-3:]}")
+
+
+def test_the_voiceprint_scorer_answers_over_its_socket():
+    """voiceprint_score asks the socket with the recording's absolute path and reads the
+    score; no socket, "off", a refusal or a dead server give None."""
+    import socket as so
+    import threading
+
+    path = pathlib.Path(tempfile.mkdtemp()) / "vp.sock"
+    # closed below: the test closes it to stop the server
+    srv = so.socket(so.AF_UNIX, so.SOCK_STREAM)  # nosafe: SAFE401
+    srv.bind(str(path))
+    srv.listen(4)
+    answers = ["0.731\n", "error outside VOICEPRINT_ROOT\n"]
+    got = []
+
+    def serve():
+        for answer in answers:
+            c, _ = srv.accept()
+            got.append(c.makefile().readline().strip())
+            c.sendall(answer.encode())
+            c.close()
+
+    th = threading.Thread(target=serve, daemon=True)
+    th.start()
+    wav, _ = files()
+    os.environ["IRIS_VOICEPRINT_SOCKET"] = str(path)
+    try:
+        check(m.voiceprint_score(wav) == 0.731, "score not read")
+        check(m.voiceprint_score(wav) is None, "a refusal gave a score")
+        th.join(5)
+        check(got[0] == str(pathlib.Path(wav).resolve()), f"asked {got}")
+        srv.close()
+        check(m.voiceprint_score(wav) is None, "a dead server gave a score")
+        os.environ["IRIS_VOICEPRINT_SOCKET"] = "off"
+        check(m.voiceprint_score(wav) is None, "off still asked")
+    finally:
+        os.environ["IRIS_VOICEPRINT_SOCKET"] = "off"
+
+
 test_sentence_one_is_spoken_before_the_run_ends()
 test_the_speaker_gets_pieces_in_order_and_each_once()
 test_ignore_streamed_in_pieces_is_never_spoken_or_posted()
@@ -1771,6 +1982,13 @@ test_the_next_sentence_is_made_while_the_last_one_plays()
 test_talking_over_a_reply_stops_the_rest_of_it()
 test_a_spoken_reply_opens_the_follow_window()
 test_no_follow_window_after_a_cut_late_or_asking_reply_or_a_timer()
+test_follow_ups_in_a_row_stop_reopening_the_window()
+test_a_follow_up_reaches_hermes_with_the_follow_note()
+test_the_voiceprint_gate_drops_other_voices_only_in_a_busy_room()
+test_a_busy_room_stays_busy_for_the_hold()
+test_a_sound_alike_wake_is_judged_in_any_room()
+test_a_dropped_request_runs_nothing_and_says_nothing()
+test_the_voiceprint_scorer_answers_over_its_socket()
 test_latency_lines()
 test_latency_lines_carry_the_listen_time()
 test_the_music_recipe_in_the_instructions()

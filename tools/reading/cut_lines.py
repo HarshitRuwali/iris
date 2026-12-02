@@ -19,10 +19,15 @@ import array
 import json
 import os
 import pathlib
-import re
 import subprocess
 import sys
 import wave
+
+_HERE = pathlib.Path(__file__).resolve().parent
+sys.path.extend(
+    str(d) for d in (_HERE.parent, _HERE)
+)  # tools/ here; this folder once copied
+import textmetrics  # shared with score.py and ft.py
 
 RATE = 16000
 FRAME_S = 0.02
@@ -41,13 +46,6 @@ DEFAULT_MODEL = (
     HOME
     / "Developer/feasibility/models/sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming"
 )
-WORD = re.compile(r"[a-z0-9']+")
-
-
-def norm_words(text):
-    """Lower-case words, punctuation and stage directions dropped."""
-    text = re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", text.lower())
-    return WORD.findall(text.replace("’", "'"))
 
 
 def frame_levels(pcm):
@@ -173,12 +171,11 @@ def groups(spans, hyps, owned, layout, why):
 
 
 def cer(a, b):
-    a, b = " ".join(norm_words(a)), " ".join(norm_words(b))
+    a = " ".join(textmetrics.normalize(a))
+    b = " ".join(textmetrics.normalize(b))
     if not b:
         return 1.0
-    return sum(
-        1 for i, j in align(list(a), list(b)) if i is None or j is None or a[i] != b[j]
-    ) / len(b)
+    return textmetrics.edit_distance(a, b) / len(b)
 
 
 class Recogniser:
@@ -236,7 +233,7 @@ def word_layout(texts):
     one-past-last word index."""
     words, of, starts, ends = [], [], [], []
     for n, text in enumerate(texts):
-        ws = norm_words(text)
+        ws = textmetrics.normalize(text)
         starts.append(len(words))
         words += ws
         of += [n] * len(ws)

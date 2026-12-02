@@ -93,8 +93,9 @@ brightness, and `music` reacts to sound (sensitivity 50 was too low, 90 is right
 
 **Voice.** The commands are in [The local fast path](fast-path.md#the-local-fast-path), with the
 origin rule: the lamp answers a `wake` or `follow` session, never a `heard` or `armed` one.
-The relay's list of look names (`LOOKS` in `iris_intents.py`) and the listener's copy
-(`LOOKS` in `intents.rs`) are checked against the lamp's table by `tests/lamp-vocab-test.sh`.
+The relay's list of look names (`LOOKS` in `iris_intents.py`) is checked against the lamp's table
+by `tests/lamp-vocab-test.sh`, and the Rust grammar's lists (`libs/iris-intents`) against the relay's
+by the parity run.
 "Lamp dim" means dimmer, not the `dim` alias. The Hermes skill `iris-lamp` handles the
 free-form requests. After a lamp command, whoever sent it, a bare "chill", "disco", "brighter",
 "red", "make it warm", "50 percent", "off", "back to normal" or "stop" acts on the lamp for

@@ -45,7 +45,9 @@ file under `docs/`:
 It also compares the voice loop doc, the plan of `deploy/voice/install.sh --dry-run all`, the units and the sources
 of `services/iris-listen` and `services/iris-voice-relay`, and the
 `hermes-autoupdate` README, units and script. Every folder under `services/`
-must be deployed as a systemd unit.
+must be deployed as a systemd unit or installed as a command by a drop-in, and
+every `--flag` a doc shows with an installed command (`iris-matrix-send`) must be
+one the command's parser defines (the option table in `src/cli.rs` for a Rust command).
 
 Prints `MISSING ...`, `BROKEN link ...` or a sentence naming the drift, and exits
 non-zero if any is found.
@@ -78,7 +80,7 @@ and that code under `services/` and `libs/` does not reach into
 ## duplicate-code-test.sh
 
 Shared-code rule: fails when `jscpd` finds duplicated Rust code under
-`services/` (thresholds in `.jscpd.json`). It re-runs itself in
+`services/` and `libs/` (thresholds in `.jscpd.json`). It re-runs itself in
 `node:lts-slim` when `npx` is not installed.
 
 ## soloist-update-test.sh
@@ -116,7 +118,7 @@ per problem and `hermes-t3-login ok` when there is none.
 
 The lamp's names must agree wherever they are written: the lamp's own tables
 (`services/iris-lamp/iris_lamp.py`), the relay's voice vocabulary (`iris_intents.py`), the
-listener's copy (`intents.rs`), the look and party tables in `docs/voice/lamp.md` (brightness,
+look and party tables in `docs/voice/lamp.md` (brightness,
 colour, firmware mode and speed) and the Hermes skill. It also checks that every
 `iris-lamp <command>` the docs and the skill show is a command the lamp has, and that the
 lamp words in the listener's hotwords file are words of the lamp's vocabulary, boosted below

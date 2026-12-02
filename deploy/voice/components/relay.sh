@@ -1,7 +1,7 @@
 # shellcheck shell=bash disable=SC2034,SC2154  # fields and variables are shared with install.sh, which sources this file
 # The voice relay and everything it loads from beside itself. Sourced by deploy/voice/install.sh;
 # the format is in deploy/voice/components/README.md.
-summary="iris-voice-relay and its Python modules, aliases, morning brief, latency report, Spotify search, their units and timer"
+summary="iris-voice-relay and its Python modules, aliases, morning brief, latency report, Spotify search, phone endpoint, their units and timer"
 r=services/iris-voice-relay
 files=(
   "0755 $r/iris_voice_relay.py bin/iris-voice-relay"
@@ -13,6 +13,10 @@ files=(
   "0755 $r/iris_morning.py bin/iris-morning"
   "0755 $r/iris_latency.py bin/iris-latency"
   "0755 $r/iris_spotify_search.py bin/iris_spotify_search.py"
+  # The phone endpoint: the relay loads iris_phone.py from beside itself, and iris-phone (the
+  # same file, run by name) manages the device tokens.
+  "0644 $r/iris_phone.py bin/iris_phone.py"
+  "0755 $r/iris_phone.py bin/iris-phone"
   "0644 deploy/voice/iris-voice-relay.service units/iris-voice-relay.service"
   # The weekday morning brief: installed, never enabled here.
   "0644 deploy/voice/iris-morning.service units/iris-morning.service"
@@ -37,5 +41,9 @@ next_steps() {
     (put your place in it; the relay reads the same file for its weather report)
     systemctl --user enable --now iris-morning.timer
     iris-morning --dry-run       (prints today's brief)
+
+  Phone endpoint (127.0.0.1:8651, off with IRIS_PHONE_PORT=0; see docs/voice/phone.md):
+    iris-phone add <device-name>    (prints the device's token once; only its hash is kept)
+    systemctl --user restart iris-voice-relay    (loads iris_phone.py and starts the recogniser)
 NEXT
 }

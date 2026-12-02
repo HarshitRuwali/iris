@@ -22,12 +22,13 @@ rr = load("record_reading", "deploy/voice/record-reading.py")
 cl = load("cut_lines", "tools/reading/cut_lines.py")
 prep = load("prep", "tools/asr-finetune/prep.py")
 ft = load("ft", "tools/asr-finetune/ft.py")
+textmetrics = ft.textmetrics
 
 
 def layout(lines):
     words, of, starts, ends = [], [], [], []
     for n, text in enumerate(lines):
-        ws = cl.norm_words(text)
+        ws = textmetrics.normalize(text)
         starts.append(len(words))
         words += ws
         of += [n] * len(ws)
@@ -66,7 +67,7 @@ def test_a_clip_is_kept_only_when_it_covers_whole_lines():
     hyps = ["Iris turn on the", "lamp", "the proxmox node", "needs an assistive"]
     hyp_words, hyp_piece = [], []
     for k, h in enumerate(hyps):
-        ws = cl.norm_words(h)
+        ws = textmetrics.normalize(h)
         hyp_words += ws
         hyp_piece += [k] * len(ws)
     owned = cl.assign_ref(hyp_words, hyp_piece, words, len(hyps))
@@ -97,9 +98,12 @@ def test_training_text_spells_numbers_and_known_tokens():
 
 
 def test_wer_ignores_case_and_punctuation():
-    assert ft.norm("Iris, set a Timer!") == ["iris", "set", "a", "timer"]
-    assert ft.edits(ft.norm("set a timer"), ft.norm("said a timer")) == 1
-    assert ft.edits([], ["a"]) == 1
+    norm = textmetrics.normalize
+    assert norm("Iris, set a Timer!") == ["iris", "set", "a", "timer"]
+    assert textmetrics.edit_distance(norm("set a timer"), norm("said a timer")) == 1
+    assert textmetrics.edit_distance([], ["a"]) == 1
+    # ft.py scores with the shared function (it was imported without a torch install)
+    assert ft.textmetrics is textmetrics
 
 
 tests = [

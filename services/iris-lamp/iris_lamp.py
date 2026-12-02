@@ -71,8 +71,11 @@ STEP = 20
 CONNECT_S = 45
 # A write has no response: closing straight after it loses it.
 SETTLE_S = 1.0
-# How long gatttool gets to leave after "disconnect" and "exit".
+# How long gatttool gets to leave after "disconnect" and "exit", then after TERM, then
+# after KILL (each wait is bounded, so close() always returns).
 EXIT_S = 2.0
+TERM_S = 3.0
+KILL_S = 3.0
 # Between two writes of one command.
 GAP_S = 0.05
 # Waits between reconnect attempts; the last one repeats.
@@ -561,12 +564,17 @@ class Gatt:
             return
         except subprocess.TimeoutExpired:
             log("gatttool did not leave on exit, stopping it")
-        try:
-            os.killpg(self.proc.pid, signal.SIGTERM)
-            self.proc.wait(timeout=3)
-        except (OSError, subprocess.TimeoutExpired) as e:
-            log(f"gatttool did not stop on TERM ({type(e).__name__}), killing it")
-            os.killpg(self.proc.pid, signal.SIGKILL)
+        for sig, grace in ((signal.SIGTERM, TERM_S), (signal.SIGKILL, KILL_S)):
+            try:
+                os.killpg(self.proc.pid, sig)
+                self.proc.wait(timeout=grace)
+                return
+            except ProcessLookupError:
+                self.proc.poll()  # the group is already gone; reap the leader
+                return
+            except (OSError, subprocess.TimeoutExpired) as e:
+                log(f"gatttool did not stop on {sig.name} ({type(e).__name__})")
+        log("gatttool is still running after KILL")
 
 
 def send_direct(packets, transport_factory=None):
@@ -721,20 +729,34 @@ class Daemon:
             conn.close()
 
     def bind(self, path):
-        """The listening socket at `path`, mode 0600; LampError when a daemon has it."""
+        """The listening socket at `path`, mode 0600; LampError when a daemon has it.
+        The socket is made under a temporary name in the same directory and renamed to
+        `path` once it listens, so `path` never names a socket that refuses a client
+        (a file that exists is a daemon that accepts). The rename also replaces a stale
+        file left by a daemon that died."""
         path.parent.mkdir(parents=True, exist_ok=True)
         if path.exists() and client_call(["status"], path, probe=True) is not None:
             raise LampError("another iris-lamp daemon is running", 1)
-        path.unlink(missing_ok=True)
+        temp = path.with_name(f".{os.getpid()}.sock")
+        temp.unlink(missing_ok=True)
         old = os.umask(0o177)
         srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)  # nosafe: SAFE401
         try:
-            srv.bind(str(path))
+            srv.bind(str(temp))
+        except BaseException:
+            srv.close()
+            raise
         finally:
             os.umask(old)
-        os.chmod(path, 0o600)
-        srv.listen(8)
-        srv.settimeout(1.0)
+        try:
+            os.chmod(temp, 0o600)
+            srv.listen(8)
+            srv.settimeout(1.0)
+            os.rename(temp, path)
+        except BaseException:
+            srv.close()
+            temp.unlink(missing_ok=True)
+            raise
         return srv
 
     def listen(self, path):

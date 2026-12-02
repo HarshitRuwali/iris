@@ -2,7 +2,8 @@
 # Runs on the GPU host as root (sudo systemd-run --unit iris-asr-ft-<run> bash run-gpu.sh): stops
 # llama-server to free the GPU, scores the base model, trains and scores each config, picks one,
 # scores it once on read-v1, exports it to sherpa-onnx int8, and always starts llama-server again.
-# Expects in $W: ft.py, export_onnx.py (sherpa-onnx, pinned), venv/ (uv), model/<base>.nemo and
+# Expects in $W: ft.py and textmetrics.py (tools/textmetrics.py: ft.py imports it from its own
+# folder), export_onnx.py (sherpa-onnx, pinned), venv/ (uv), model/<base>.nemo and
 # data/stage-1 (prep.py). Results in $W/out/$RUN: base.json, <config>.pt/.json, choice.txt,
 # read-v1-*.json, export-<config>/, log. RUN and CONFIGS can be set in the environment.
 set -uo pipefail
@@ -13,6 +14,11 @@ STAGE=/w/data/stage-1
 mkdir -p "$OUT"
 exec >>"$OUT/log" 2>&1
 log() { echo "$(date -u +%H:%M:%S) $*"; }
+
+# Before llama-server is stopped: a missing file would fail every job after the GPU is taken.
+for f in ft.py textmetrics.py; do
+  [ -f "$W/$f" ] || { log "missing $W/$f (copy tools/asr-finetune/* and tools/textmetrics.py into $W)"; exit 1; }
+done
 
 restore() {
   docker rm -f iris-asr-ft-job >/dev/null 2>&1

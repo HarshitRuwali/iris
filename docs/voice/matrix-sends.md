@@ -16,19 +16,41 @@ How: the `matrix-outbox` Hermes plugin (`hermes/plugins/matrix-outbox/`) runs in
 process only (`sys.argv` holds `gateway run`) and serves a Unix socket,
 `$HERMES_MATRIX_OUTBOX`, else `$XDG_RUNTIME_DIR/hermes-matrix-outbox.sock`, else
 `/run/user/<uid>/hermes-matrix-outbox.sock` (mode 0600). `iris-matrix-send [-q] [-t TARGET]
-[--] [MESSAGE]` (message from stdin when absent; `--socket PATH`, `--timeout SECONDS`) writes
-one JSON line `{"target", "message"}`. The plugin runs the send on the gateway's event loop
+[--text-only] [--] [MESSAGE]` (message from stdin when absent or `-`; `--socket PATH`,
+`--timeout SECONDS`) writes one JSON line `{"target", "message"}`, with `"text_only": true`
+when asked. The plugin runs the send on the gateway's event loop
 with the gateway's own connected Matrix adapter, one send at a time: the text first, then each
 `MEDIA:<path>` line as an upload (audio as a voice message), through Hermes's media path
-filter. `matrix` is the home room, `matrix:<room>:$<event>` a thread. A target other than
+filter. With `--text-only` the text is sent as it is and nothing is uploaded: a caller that
+forwards model or mail text uses it, so a `MEDIA:` line in that text cannot make the gateway
+upload a local file. `matrix` is the home room, `matrix:<room>:$<event>` a thread. A target other than
 `matrix` or `matrix:<room>[:<thread>]`, an empty message and a request over 256 KiB are
 refused, and so is every request while the Matrix adapter is not connected (a restart or a
 reconnect): Hermes's `send_message` tool would fall back to a one-shot connect then, and from
 a thread other than the gateway loop it cannot use the live adapter at all, so the plugin does
-not call it. Exit status: 0 sent, 1 refused or failed, 2 usage, 3 no socket (gateway down or
-plugin not loaded). The client never falls back to `hermes send`.
+not call it. `iris-matrix-send --ping` sends nothing: it asks the plugin whether it could send
+right now (the gateway runner is up, its loop is running, the Matrix adapter is connected) and
+prints the reason when it could not. Exit status: 0 sent (or ready), 1 refused, failed or not
+ready, 2 usage, 3 no socket (gateway down or plugin not loaded). The client never falls back
+to `hermes send`.
 
-Setup: `deploy/voice/install.sh hermes-plugins` copies the plugin and the client. It cannot enable the
+The client: `iris-matrix-send` is a Rust binary (`services/iris-matrix-send`, on the
+`libs/iris-matrix` client library and `libs/iris-core`). It replaced a Python script and behaves
+the same: the options are read the way argparse read them (shortened long options, `-qt`,
+`--opt=value`), the request goes out byte for byte as Python's `json.dumps` wrote it, and the
+256 KiB limit is measured on those bytes. The Python script stays in
+`hermes/plugins/matrix-outbox/iris_matrix_send.py` as the reference and is not installed:
+`hermes/plugins/matrix-outbox/test_send_parity.py` runs both clients against one fake outbox and
+requires the same exit status, request, stdout and stderr (it is skipped when the Rust binary is
+not built), and the Rust command's own tests run it against a fake outbox on a temporary
+socket. It differs on purpose in a few places: the timeout is one deadline for connect, write
+and read together (Python waits up to the timeout at each step), a timeout of zero, below zero,
+infinite or not a number is a usage error (Python crashes or never waits), stdin that is not
+valid UTF-8 is a usage error, stdin is read only as far as the size limit, and a reply over
+1 MiB is refused.
+
+Setup: `deploy/voice/install.sh hermes-plugins` copies the plugin, builds the `iris-matrix-send`
+package and installs the binary as `~/.local/bin/iris-matrix-send`. It cannot enable the
 plugin, because that is a Hermes config edit: run `hermes plugins enable matrix-outbox` once,
 then restart `hermes-gateway`. The server waits for the gateway runner to exist; an unload
 (a plugin reload) closes its socket, a dead socket left by a stopped gateway is replaced, and
@@ -40,8 +62,10 @@ send waits at most 20 s behind another one and 60 s for itself, so every caller'
 later. Text is copied into the room's (or thread's) gateway session, as `send_message`
 does, so a reply in that thread sees what was posted.
 
-`hermes-autoupdate` uses the client on a host where the socket exists, and `hermes send -t
-matrix` on a host without the plugin (with the risk it always had there while that gateway
-runs Matrix). When the client finds nothing answering on the socket (exit 3: the gateway is
-down or the plugin did not start), the report goes out with `hermes send` instead, because
-that report matters most then and a dead gateway holds no device to race.
+`hermes-autoupdate` sends its report with `iris-matrix-send --text-only` after
+`iris-matrix-send --ping` succeeds (retried for about 60 s, since the gateway restarts after an
+update). It never uses `hermes send`. When the ping never succeeds, the report goes to the
+journal and to `~/.local/state/hermes-autoupdate/unsent-report.txt`, the run exits 4 so the
+unit shows as failed, and the next run that can send says that an earlier report was not
+sent. A host whose gateway does not load the plugin therefore cannot report: install and
+enable the plugin there first.

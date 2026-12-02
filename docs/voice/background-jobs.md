@@ -12,7 +12,7 @@ spoken: the skill posts the result to the voice notes room (see below), and Iris
 voice when he asks. A helper runs on `claude-haiku-5-5` (Anthropic) by default, with
 the toolsets `a2a,file,memory,skills,terminal,web,t3code`; `start` takes `--model` and
 `--provider` for one job, and `IRIS_BG_MODEL`, `IRIS_BG_PROVIDER` and `IRIS_BG_TOOLSETS` in
-`~/.hermes/.env` change the defaults (the skill's `SKILL.md` says when to ask for Sonnet).
+`$HERMES_HOME/.env` (default `~/.hermes/.env`) change the defaults (the skill's `SKILL.md` says when to ask for Sonnet).
 
 A request to look into something (look into, investigate, check why, find a fix for) is handed
 over in one turn: Hermes starts the helper in that turn and answers with one plain sentence
@@ -28,7 +28,7 @@ Hermes's own approval gate does not cover file overwrites, pushes, messages or c
 agents.
 
 The result is posted, never spoken: a finished job does not interrupt the room. The worker posts
-through `iris-matrix-send -q -t TARGET` (see [Matrix sends](matrix-sends.md#matrix-sends)): the first line is the
+through `iris-matrix-send -q -t TARGET --text-only -`, the text on stdin (see [Matrix sends](matrix-sends.md#matrix-sends)): the first line is the
 one-sentence outcome, led by `Done:`, `Stopped:` or, for a worker that vanished, `Lost:`, then the
 helper's fuller answer without its `SPOKEN:` line, capped. TARGET is the job's `--deliver` target
 when it has one, else the voice notes room, whose id is read from `IRIS_DATA_DIR/voice-notes-room`
@@ -74,7 +74,7 @@ checker on it. Stop what it started with `bg_task.py list` and `bg_task.py cance
 
 The skill is in `hermes/skills/iris-background/`; `install.sh hermes-skills` copies it to
 `~/.hermes/skills/iris-background/`. It keeps one record per job, `<id>.json`, in
-`IRIS_BG_DIR` (default `~/.hermes/background`; the skill reads the same variable). The relay
+`IRIS_BG_DIR` (default `$HERMES_HOME/background`, that is `~/.hermes/background`; the skill reads the same variable). The relay
 reads the records and writes only `mentioned` and, for a job whose worker died, `status`,
 `error` and `spoken`. The fields it uses: `id`, `title` (a few words), `status` (`running`,
 `done`, `failed`, `stopped` or `cancelled`), `pid`, `started_ts` (epoch seconds),
@@ -94,9 +94,13 @@ listed under "Ended, result posted to Matrix and not spoken (say it only if aske
 spoken under "Ended, result already announced aloud". A job that ended without an `announce` is
 therefore still reported once, as just ended, and Iris answers about it by voice. It never carries a job's latest step, goal or error: they
 come from tool inputs and fetched pages, and `bg_task.py show JOB_ID` has them for Hermes to
-read on purpose; `bg_task.py cancel JOB_ID` stops a job. The ended jobs are then marked
-`mentioned: true` in their records (a temporary file and a rename), so each is reported
-once; a cancelled job is never reported. At most five jobs of each kind go into one note,
+read on purpose; `bg_task.py cancel JOB_ID` stops a job. Building the note changes nothing:
+the ended jobs are marked `mentioned: true` in their records (a temporary file and a rename)
+only once a run that carries the note has reached Hermes (a run that started, or a [held
+run](fast-tier.md#parallel-hermes) that was adopted), so each is
+reported once. A held run that is stopped (the fast tier answered) never told Hermes, so its
+note is built again for the next request and the jobs are still reported. A cancelled job is
+never reported. At most five jobs of each kind go into one note,
 an unreadable record is skipped, and a note that fails is logged and left out: it never keeps
 a request from Hermes. The fast tier does not get the note, so a question about a job
 reaches Hermes through the `=> hermes` route.

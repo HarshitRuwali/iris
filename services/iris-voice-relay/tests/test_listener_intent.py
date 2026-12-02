@@ -33,25 +33,49 @@ def load(name):
     return mod
 
 
-intents = load("iris_intents")
 m = load("iris_voice_relay")
+# The module the relay itself uses (load_sibling makes its own copy): the spies below must sit
+# on this one, or they never see a call the relay makes.
+intents = m.iris_intents
 LOGS = []
 m.log = LOGS.append
 EVENTS = []  # "dispatch", "match" in the order they happened
+GATE = []  # non-empty while the yes/no gate (spoken_answer) is looking at a text
 REAL_MATCH, REAL_HEARD = intents.match, intents.heard_command
+REAL_ANSWER = m.spoken_answer
 
 
 def spy_match(*args, **kwargs):
-    EVENTS.append("match")
+    if not GATE:
+        EVENTS.append("match")
     return REAL_MATCH(*args, **kwargs)
 
 
 def spy_heard(*args, **kwargs):
-    EVENTS.append("match")
+    if not GATE:
+        EVENTS.append("match")
     return REAL_HEARD(*args, **kwargs)
 
 
+def spy_answer(text):
+    """The yes/no gate asks heard_command whether a text is a music command, so that one is
+    never taken as an answer. That look is not the matcher deciding the request, so it is
+    not an event."""
+    GATE.append(1)
+    try:
+        return REAL_ANSWER(text)
+    finally:
+        GATE.pop()
+
+
 intents.match, intents.heard_command = spy_match, spy_heard
+m.spoken_answer = spy_answer
+
+
+def matched_before_dispatch():
+    """True when the relay's matcher ran before the listener's intent was dispatched."""
+    check("dispatch" in EVENTS, f"nothing was dispatched: {EVENTS}")
+    return "match" in EVENTS[: EVENTS.index("dispatch")]
 
 
 def check(ok, what):
@@ -146,7 +170,7 @@ def test_a_valid_intent_is_dispatched_as_sent():
             f"{name}: dispatched {got}",
         )
         check(req.intent == {"name": name, "args": args}, f"{name}: req.intent")
-        check(EVENTS[0] == "dispatch", f"{name}: the matcher ran first: {EVENTS}")
+        check(not matched_before_dispatch(), f"{name}: the matcher ran first: {EVENTS}")
         check(ignored_lines() == [], f"{name}: ignored: {LOGS}")
         check(differs_lines() == [], f"{name}: differs: {LOGS}")
     check(r.started == [], "a local intent reached Hermes")
@@ -261,7 +285,7 @@ def test_a_disagreeing_intent_runs_and_is_logged_by_name():
         differs_lines() == ["listener intent differs (listener=next relay=pause)"],
         f"{LOGS}",
     )
-    check(EVENTS[0] == "dispatch", f"the matcher decided before the dispatch: {EVENTS}")
+    check(not matched_before_dispatch(), f"matcher decided before dispatch: {EVENTS}")
     check(
         not any("alerts" in x or "pause the music" in x for x in LOGS),
         f"transcript in the log: {LOGS}",

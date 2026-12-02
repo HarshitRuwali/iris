@@ -202,7 +202,7 @@ class DistillTest(MemoryCase):
         with self.assertRaises(DistillError):
             distill(self.memory, FakeClient("not json"), since="2026-11-26T00:00:00Z")
         self.assertEqual(self.store.list_facts(), [])
-        self.assertIsNone(self.store.get_meta("distill_since"))
+        self.assertIsNone(self.store.get_meta("distill_last_id"))
 
     def test_model_failure_is_a_clear_error_and_keeps_the_watermark(self):
         with self.assertRaisesRegex(ModelError, "queue down"):
@@ -211,13 +211,16 @@ class DistillTest(MemoryCase):
                 FakeClient(ModelError("queue down")),
                 since="2026-11-26T00:00:00Z",
             )
-        self.assertIsNone(self.store.get_meta("distill_since"))
+        self.assertIsNone(self.store.get_meta("distill_last_id"))
 
     def test_watermark_advances_and_no_new_episodes_means_no_model_call(self):
         client = FakeClient(reply())
         first = distill(self.memory, client)
         self.assertEqual(first.episodes, 2)
-        self.assertEqual(self.store.get_meta("distill_since"), "2026-11-26T09:05:00Z")
+        self.assertEqual(
+            self.store.get_meta("distill_last_id"),
+            str(self.store.recent_episodes(1)[0].id),
+        )
         second = distill(self.memory, client)
         self.assertEqual(second.episodes, 0)
         self.assertEqual(len(client.calls), 1)
@@ -230,7 +233,7 @@ class DistillTest(MemoryCase):
         result, _ = self.run_distill(reply(op()), dry_run=True)
         self.assertEqual(result.outcomes[0].status, "would apply")
         self.assertEqual(self.store.list_facts(), [])
-        self.assertIsNone(self.store.get_meta("distill_since"))
+        self.assertIsNone(self.store.get_meta("distill_last_id"))
 
     def test_only_private_episodes_means_no_model_call(self):
         fresh = Memory(type(self.store)(self.dir / "other" / "m.db", now=self.clock))
@@ -240,6 +243,96 @@ class DistillTest(MemoryCase):
             distill(fresh, client, since="2020-01-01T00:00:00Z").episodes, 0
         )
         self.assertEqual(client.calls, [])
+
+
+class WatermarkTest(MemoryCase):
+    """The writer reads every episode exactly once, oldest first, whatever the clock says."""
+
+    def setUp(self):
+        super().setUp()
+        self.clock.stamp = "2026-11-26T09:00:00Z"
+
+    def shown(self, client):
+        """The exchanges each model call was shown, as the set of `ep-NNN` tags."""
+        return [
+            {tag for tag in (f"ep-{i:03d}" for i in range(200)) if tag in user}
+            for _, user in client.calls
+        ]
+
+    def test_an_episode_in_the_same_second_as_the_watermark_is_read(self):
+        self.memory.log_episode("voice", "ep-001 first", "ok")
+        client = FakeClient(reply(), reply())
+        self.assertEqual(distill(self.memory, client).episodes, 1)
+        self.memory.log_episode("voice", "ep-002 same second", "ok")  # same clock tick
+        second = distill(self.memory, client)
+        self.assertEqual(second.episodes, 1)
+        self.assertEqual(self.shown(client), [{"ep-001"}, {"ep-002"}])
+
+    def test_a_backlog_drains_oldest_first_over_several_runs(self):
+        for i in range(130):
+            self.memory.log_episode("voice", f"ep-{i:03d} said", "ok")
+        client = FakeClient(reply(), reply(), reply(), reply())
+        counts = [distill(self.memory, client).episodes for _ in range(4)]
+        self.assertEqual(counts, [60, 60, 10, 0])
+        shown = self.shown(client)
+        self.assertEqual(shown[0], {f"ep-{i:03d}" for i in range(60)})
+        self.assertEqual(shown[1], {f"ep-{i:03d}" for i in range(60, 120)})
+        self.assertEqual(shown[2], {f"ep-{i:03d}" for i in range(120, 130)})
+        self.assertEqual(len(client.calls), 3)
+
+    def test_a_failed_pass_leaves_the_backlog_where_it_was(self):
+        for i in range(70):
+            self.memory.log_episode("voice", f"ep-{i:03d} said", "ok")
+        with self.assertRaises(DistillError):
+            distill(self.memory, FakeClient("not json"))
+        client = FakeClient(reply())
+        self.assertEqual(distill(self.memory, client).episodes, 60)
+        self.assertEqual(self.shown(client), [{f"ep-{i:03d}" for i in range(60)}])
+
+    def test_an_old_timestamp_watermark_is_read_and_converted_once(self):
+        self.clock.stamp = "2026-11-26T08:00:00Z"
+        self.memory.log_episode("voice", "ep-001 before", "ok")
+        self.clock.stamp = "2026-11-26T09:00:00Z"
+        self.memory.log_episode("voice", "ep-002 at the mark", "ok")
+        self.memory.log_episode("voice", "ep-003 at the mark", "ok")
+        self.clock.stamp = "2026-11-26T10:00:00Z"
+        self.memory.log_episode("voice", "ep-004 after", "ok")
+        self.store.set_meta("distill_since", "2026-11-26T09:00:00Z")  # the old state
+        client = FakeClient(reply(), reply())
+        self.assertEqual(distill(self.memory, client).episodes, 3)
+        self.assertEqual(self.shown(client), [{"ep-002", "ep-003", "ep-004"}])
+        self.clock.stamp = "2026-11-26T10:00:00Z"
+        self.memory.log_episode("voice", "ep-005 later", "ok")
+        self.assertEqual(distill(self.memory, client).episodes, 1)
+        self.assertEqual(self.shown(client)[1], {"ep-005"})
+
+    def test_private_episodes_are_skipped_but_the_watermark_passes_them(self):
+        self.memory.log_episode("voice", "ep-001 said", "ok")
+        for i in range(2, 5):
+            self.memory.log_episode("skill:calendar", f"ep-{i:03d} meeting", "private")
+        client = FakeClient(reply(), reply())
+        self.assertEqual(distill(self.memory, client).episodes, 1)
+        self.assertEqual(distill(self.memory, client).episodes, 0)
+        self.assertEqual(len(client.calls), 1)
+
+    def test_only_private_episodes_still_advance_the_watermark(self):
+        for i in range(1, 4):
+            self.memory.log_episode("skill:mail", f"ep-{i:03d} mail", "private")
+        client = FakeClient(reply())
+        self.assertEqual(distill(self.memory, client).episodes, 0)
+        self.memory.log_episode("voice", "ep-004 said", "ok")
+        self.assertEqual(distill(self.memory, client).episodes, 1)
+        self.assertEqual(self.shown(client), [{"ep-004"}])
+
+    def test_the_work_scope_has_its_own_watermark(self):
+        self.memory.log_episode("voice", "ep-001 personal", "ok")
+        self.memory.log_episode("voice", "ep-002 work", "ok", work=True)
+        client = FakeClient(reply(), reply(), reply())
+        self.assertEqual(distill(self.memory, client).episodes, 1)
+        self.assertEqual(distill(self.memory, client, scope="work").episodes, 1)
+        self.assertEqual(distill(self.memory, client).episodes, 0)
+        self.assertEqual(distill(self.memory, client, scope="work").episodes, 0)
+        self.assertEqual(self.shown(client), [{"ep-001"}, {"ep-002"}])
 
 
 if __name__ == "__main__":

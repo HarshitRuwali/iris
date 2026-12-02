@@ -2,7 +2,10 @@
 
 `tools/voice-eval/` judges a change to the wake word, the speech model or the matcher by
 numbers. `replay.sh` runs a recorded take through the installed `iris-listen` with nothing
-wired to act (no acknowledgement clip, no saved audio, no relay, no music), and `score.py`
+wired to act (no acknowledgement clip, no saved audio, no relay, no music). It takes the
+models, the vocabulary and every other listener setting from `deploy/voice/iris-listen.service`,
+so it measures what the unit runs; `replay.sh --print-config` shows each setting and where it
+came from. `score.py`
 compares its events with a ground-truth script: wake recall, false wakes on talk and on
 mentions of her name, the relay matcher's intent for each woken command, and WER per kind of
 line. The recordings, scripts and outputs stay in `~/.local/share/iris/eval/` (mode 0700),
@@ -35,9 +38,15 @@ reads the same microphone as `iris-listen`, next to it, and touches nothing in t
 - `iris-corpus --serve <model.onnx> <socket>` loads the voiceprint once and answers on a Unix
   socket (mode 0600): one absolute WAV path under `VOICEPRINT_ROOT` (default
   `~/.local/share/iris`) per connection, one line back with the score, `none` (too short to
-  embed) or `error <reason>`. Unit `iris-voiceprint.service`, socket
+  embed) or `error <reason>`. Clients are served one at a time, each with 2 s to send its
+  line (the whole line, not each byte) and 2 s to take the answer; one that does not is
+  closed with no reply and the next is served, so a client that connects and says nothing
+  cannot hold up the relay's voiceprint check. The socket is bound under a hidden name, made
+  0600 and renamed into place; a stale socket is replaced, and a path that is anything else
+  (a file, a directory, a symlink) is left alone and the server exits. Unit `iris-voiceprint.service`, socket
   `$XDG_RUNTIME_DIR/iris-voiceprint.sock`; about 20 to 100 ms a clip once loaded. The voice
-  relay uses it to drop requests that are not his voice in a busy room.
+  relay uses it to drop requests that are not his voice in a busy room, see
+  [The voiceprint gate](voiceprint-gate.md).
 
 The voiceprint is a free-running take of him just talking (3 minutes, 31 stretches, 145 s of
 speech, recorded on the desk mic on 2026-11-26), in `voiceprint/enroll-free/`. Built from half
@@ -113,3 +122,5 @@ settings of the top encoder layers, scores each against the held-out training sc
 and the asr-bench clips, picks one, scores it once on read-v1, exports it to sherpa-onnx int8
 and always starts `llama-server` again. The tokenizer is unchanged, so `tokens.txt`, the BPE
 vocabulary and the "Iris" hotword stay valid; check `tokens.txt` matches before installing.
+`run-gpu.sh` expects `tools/textmetrics.py` beside `ft.py` in its work directory: every tool
+normalises text and counts word errors with that one module, so their numbers compare.
