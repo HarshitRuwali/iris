@@ -112,7 +112,7 @@ The alias table is built from every project's title and folder name (the words s
 run together: `open-memory-stack` is heard as "open memory stack"), plus the manual table.
 Misheard spellings cannot be guessed, so they are added by hand:
 
-- `aliases.json` next to this file is the shipped table (`install-t3-digest.sh` copies it to
+- `aliases.json` next to this file is the shipped table (`deploy/voice/install.sh t3-digest` copies it to
   `~/.local/share/iris/t3-digest/aliases.json`).
 - `~/.config/iris/t3-aliases.json` holds your own additions, in the same format, and survives
   an install. Both are merged.
@@ -150,15 +150,20 @@ recognised badly.
 ## Install
 
 ```
-deploy/hermes/install-t3-digest.sh --dry-run
-deploy/hermes/install-t3-digest.sh --enable
+deploy/voice/install.sh --dry-run t3-digest
+deploy/voice/install.sh t3-digest
+deploy/voice/install.sh hermes-skills
+systemctl --user enable --now t3-digest.timer
 ```
 
-The script copies `t3-digest` to `~/.local/bin/`, the alias table, `t3-digest.service` and
-`t3-digest.timer` (from `deploy/hermes/`) to `~/.config/systemd/user/`, and the `t3-status`
-skill to `~/.hermes/skills/t3-status/`. Without `--enable` it enables nothing; `deploy/voice/install.sh`
-runs it that way. It restarts nothing: Hermes rebuilds its skills index for every gateway run,
-so the skill needs no gateway restart (see docs/hermes-t3code.md).
+The `t3-digest` component (one drop-in in `deploy/voice/components/`) copies `t3-digest` to
+`~/.local/bin/`, the alias table to `~/.local/share/iris/t3-digest/`, and `t3-digest.service` and
+`t3-digest.timer` (from `deploy/hermes/`) to `~/.config/systemd/user/`. The `hermes-skills`
+component copies the `t3-status` skill to `~/.hermes/skills/t3-status/`. The installer never
+enables a unit, so the last line is yours, and it restarts nothing unless `--restart` is given
+(the timer is never restarted): Hermes rebuilds its skills index for every gateway run, so the
+skill needs no gateway restart (see docs/hermes-t3code.md). `deploy/hermes/install-t3-digest.sh`,
+which used to do this, only prints this replacement and exits non-zero.
 
 The unit runs at `Nice=15` and `CPUWeight=20`, below the voice services. The timer fires on
 every five-minute mark and two minutes after boot, with `Persistent=false`, so a missed run is
