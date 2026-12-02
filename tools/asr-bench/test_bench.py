@@ -4,8 +4,10 @@ WAVs are generated silence and the transcripts are hand-written.
 
     python3 -I tools/asr-bench/test_bench.py
 
-The wake-rule checks build the listener's library with rustc; without rustc they are
-skipped and say so."""
+The wake rule is asked of `iris-listen --match`. Most tests use a stub that speaks that
+protocol for a few fixed transcripts; the checks against the real wake rule run when
+IRIS_LISTEN_BIN names a built `iris-listen` (`cargo build -p iris-listen`) and are skipped,
+and say so, otherwise."""
 
 import contextlib
 import io
@@ -27,7 +29,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import bench
 
-HAVE_RUSTC = shutil.which("rustc") is not None
+REAL_LISTEN = os.environ.get("IRIS_LISTEN_BIN", "")
 ROOT = Path(tempfile.mkdtemp(prefix="asr-bench-test-"))
 
 
@@ -42,6 +44,40 @@ def silent_wav(path, secs):
         w.setsampwidth(2)
         w.setframerate(16000)
         w.writeframes(b"\0\0" * int(secs * 16000))
+
+
+# An `iris-listen --match` for the transcripts the tests use: five tab-separated fields, `-`
+# for an empty one (docs/voice/config/iris-listen.md, "Match mode").
+FAKE_LISTEN = textwrap.dedent(
+    f"""\
+    #!{sys.executable}
+    import re, sys
+    if sys.argv[1:] != ["--match"]:
+        sys.exit("usage: iris-listen --match")
+    for line in sys.stdin:
+        text = line.rstrip("\\n")
+        low = text.lower()
+        m = re.match(r"iris\\W*(.*)$", low) or re.match(r"friday\\W+(.+)$", low)
+        slow = re.match(r"it is\\W*(.*)$", low)
+        if m:
+            cmd = text[len(text) - len(m.group(1)):] if m.group(1) else "-"
+            print("wake", "phrase", "name", "first", cmd, sep="\\t")
+        elif slow:
+            cmd = text[len(text) - len(slow.group(1)):] if slow.group(1) else "-"
+            print("wake", "slow_it_is", "weak", "-", cmd, sep="\\t")
+        elif re.search(r"\\biris\\W*$", low):
+            cmd = re.sub(r"\\W*iris\\W*$", "", text, flags=re.I)
+            print("wake", "name_anywhere", "name", "last", cmd, sep="\\t")
+        elif re.search(r"\\biris\\b", low):
+            print("none", "-", "-", "mid", "-", sep="\\t")
+        else:
+            print("none", "-", "-", "-", "-", sep="\\t")
+        sys.stdout.flush()
+    """
+)
+STUB_LISTEN = ROOT / "iris-listen"
+STUB_LISTEN.write_text(FAKE_LISTEN)
+STUB_LISTEN.chmod(0o755)
 
 
 def quiet(fn, *a):
@@ -177,9 +213,6 @@ FAKE = textwrap.dedent(
 )
 
 
-@unittest.skipUnless(
-    HAVE_RUSTC, "rustc not found: the wake rule is built from the listener"
-)
 class EndToEnd(unittest.TestCase):
     """sample, decode with a fake recogniser, then silver and score on hand-written text."""
 
@@ -205,7 +238,9 @@ class EndToEnd(unittest.TestCase):
         silent_wav(cls.data / "voiceprint" / "free-seg" / "clips" / "6.wav", 3.0)
         cls.out = ROOT / "out"
         rc, cls.sample_out = quiet(
-            bench.main, ["sample", "--out", str(cls.out), "--data", str(cls.data)]
+            bench.main,
+            ["sample", "--out", str(cls.out), "--data", str(cls.data)]
+            + ["--listen", str(STUB_LISTEN)],
         )
         assert rc == 0, cls.sample_out
         cls.rows = bench.read_jsonl(cls.out / "manifest.jsonl")
@@ -254,8 +289,25 @@ class EndToEnd(unittest.TestCase):
         meta = bench.read_jsonl(self.out / "hyp" / "fake.meta.jsonl")[0]
         self.assertEqual(meta["ready"], "READY fake")
 
+    def test_missing_listener_is_one_line_error(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rc = bench.main(
+                ["sample", "--out", str(ROOT / "nolisten"), "--listen", "/nonexistent"]
+            )
+        self.assertEqual(rc, 2)
+        self.assertIn("no iris-listen at /nonexistent", err.getvalue())
+
+    def test_wake_rule_through_the_stub(self):
+        self.check_wake_rule(STUB_LISTEN)
+
+    @unittest.skipUnless(
+        REAL_LISTEN, "IRIS_LISTEN_BIN not set: the real wake rule is not checked"
+    )
     def test_wake_rule_is_the_listeners(self):
-        exe = bench.build_wake_rule(self.out / ".build")
+        self.check_wake_rule(bench.find_listener(REAL_LISTEN))
+
+    def check_wake_rule(self, exe):
         got = bench.wake_rule(
             exe,
             [
@@ -264,16 +316,20 @@ class EndToEnd(unittest.TestCase):
                 "pause the songs",
                 "so basically Iris is great",
                 "Friday, stop",
+                "Can you hear me, Iris?",
             ],
         )
         self.assertEqual(got[0], (True, "name", "what time is it?"))
         self.assertEqual(got[1], (True, "weak", ""))
         self.assertEqual(got[2], (False, "", ""))
-        self.assertEqual(got[3][:2], (True, "name"))  # the name anywhere wakes
+        self.assertEqual(
+            got[3], (False, "", "")
+        )  # the name in the middle wakes nothing
         self.assertEqual(got[4], (True, "name", "stop"))
+        self.assertEqual(got[5], (True, "name", "Can you hear me"))  # the name last
 
     def test_intent_uses_the_command_after_the_wake(self):
-        exe = bench.build_wake_rule(self.out / ".build")
+        exe = STUB_LISTEN
         match = bench.load_matcher(bench.DEFAULT_INTENTS)
         text = "It is, pause the music."  # a slow "Iris": only the wake rule strips it
         wake = bench.wake_rule(exe, [text])[0]
@@ -319,6 +375,7 @@ class EndToEnd(unittest.TestCase):
             self.write_hyps(name, self.TRUTH)
         self.write_hyps("bad", self.BAD)
         args = ["score", "--out", str(self.out), "--committee", "ref1,ref2"]
+        args += ["--listen", str(STUB_LISTEN)]
         rc, out = quiet(bench.main, args + list(extra))
         self.assertEqual(rc, 0, out)
         return json.loads((self.out / "score.json").read_text())["report"], out
@@ -342,6 +399,7 @@ class EndToEnd(unittest.TestCase):
         self.write_hyps("d3", {"1-command.wav": "was all"})
         self.write_hyps("cand", {"1-command.wav": "or the songs"})
         args = ["score", "--out", str(self.out), "--committee", "d1,d2,d3"]
+        args += ["--listen", str(STUB_LISTEN)]
         rc, out = quiet(bench.main, args + ["--candidates", "cand"])
         self.assertEqual(rc, 0, out)
         rep = json.loads((self.out / "score.json").read_text())["report"]["cand"][
@@ -371,6 +429,45 @@ class EndToEnd(unittest.TestCase):
         self.assertIsNone(rows[0]["label"])
 
 
+class MatchProtocol(unittest.TestCase):
+    def test_parse_match_line(self):
+        self.assertEqual(
+            bench.parse_match_line("wake\tphrase\tname\tfirst\twhat time is it"),
+            (True, "name", "what time is it"),
+        )
+        self.assertEqual(
+            bench.parse_match_line("wake\tslow_it_is\tweak\t-\t-"), (True, "weak", "")
+        )
+        self.assertEqual(bench.parse_match_line("none\t-\t-\tmid\t-"), (False, "", ""))
+
+    def test_parse_refuses_another_shape(self):
+        for line in ("", "1\tname\tstop", "wake\tphrase\tname", "maybe\t-\t-\t-\t-"):
+            with self.assertRaises(bench.BenchError, msg=line):
+                bench.parse_match_line(line)
+
+    def test_a_listener_without_the_mode_is_one_error(self):
+        old = ROOT / "old-listen"
+        old.write_text("#!/bin/sh\necho usage >&2\nexit 1\n")
+        old.chmod(0o755)
+        with self.assertRaises(bench.BenchError) as cm:
+            bench.wake_rule(old, ["Iris, stop"])
+        self.assertIn("--match", str(cm.exception))
+
+    def test_fewer_lines_than_transcripts_is_an_error(self):
+        short = ROOT / "short-listen"
+        short.write_text(
+            "#!/bin/sh\ncat >/dev/null\nprintf 'none\\t-\\t-\\t-\\t-\\n'\n"
+        )
+        short.chmod(0o755)
+        with self.assertRaises(bench.BenchError):
+            bench.wake_rule(short, ["a", "b"])
+
+    def test_a_newline_in_a_transcript_does_not_shift_the_lines(self):
+        got = bench.wake_rule(STUB_LISTEN, ["Iris, one\ntwo", "pause"])
+        self.assertEqual([g[0] for g in got], [True, False])
+        self.assertEqual(got[0][2], "one two")
+
+
 class Cli(unittest.TestCase):
     def test_missing_hyp_is_one_line_error(self):
         err = io.StringIO()
@@ -383,7 +480,7 @@ class Cli(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    if not HAVE_RUSTC:
-        print("SKIP wake-rule tests: rustc not found", file=sys.stderr)
+    if not REAL_LISTEN:
+        print("SKIP real wake-rule test: IRIS_LISTEN_BIN not set", file=sys.stderr)
     os.environ.pop("HOTWORDS_FILE", None)
     unittest.main(verbosity=1)

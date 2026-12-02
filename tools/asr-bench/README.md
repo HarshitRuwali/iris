@@ -72,15 +72,17 @@ line `TEXT <transcript>`. Other lines (a `READY` banner, logs) are skipped. Adap
 | lost, invent | clips with speech that came back empty; clips without speech that came back with text |
 | intent, intent= | of the clips whose label is not `disputed` and matches a local intent in the relay's `iris_intents.match`, the share where the candidate's text matches the same intent (by name; `=` also needs the same arguments). The text matched is what the relay would get: the command after the wake phrase when the listener's wake rule fires. A wake or missed-wake clip whose wake the candidate misses counts as wrong. |
 | spurious | clips (not `disputed`) whose label matches no local intent but the candidate's text does (an action nobody asked for) |
-| wake, name, false wk | the listener's `wake_match` on the label and on the candidate: recall where the label wakes, recall where the label holds the name itself (not a sound-alike), and wakes where the label does not wake |
+| wake, name, false wk | the listener's wake rule (`iris-listen --match`) on the label and on the candidate: recall where the label wakes, recall where the label holds the name itself (not a sound-alike), and wakes where the label does not wake |
 | p50 s, p95 s, cpu s | wall seconds per clip from request to `TEXT`, and CPU seconds used by the recogniser per clip |
 
 `--intents-dir` chooses the `iris_intents.py` to import (default: this checkout's relay; use
-the installed copy to score what is deployed). The wake rule is the listener's own
-`wake_match`: `wake_rule.rs` is linked against `services/iris-listen/src/lib.rs` with
-`rustc` on first use and cached under `<dir>/.build`. It is built with `--cfg wake_rule_only`,
-which leaves out the parts of `lib.rs` that need the sherpa-onnx crate; mark any new one the same
-way (`#[cfg(not(wake_rule_only))]`).
+the installed copy to score what is deployed). The wake rule is the listener's own, asked
+through `iris-listen --match` (transcripts on stdin, one decision per line; see
+[Match mode](../../docs/voice/config/iris-listen.md#match-mode)): `--listen` names the binary
+(default `~/.local/bin/iris-listen`, the deployed one; for the rule in this checkout build it
+with `cargo build --release -p iris-listen` and pass `target/release/iris-listen`). The mode
+loads no model, so scoring needs no recogniser and no environment. `--listen` is also the
+binary `decode --model` runs for `--transcribe`.
 
 ## Limits
 
@@ -109,4 +111,6 @@ or a log. The tests use generated silence and hand-written text only.
 python3 -I tools/asr-bench/test_bench.py
 ```
 
-CI runs it in the `python` job. The wake-rule tests need `rustc` and are skipped without it.
+CI runs it in the `python` job, found by its name. The wake-rule tests use a stub that speaks
+the `--match` protocol; to check the real rule as well, build `iris-listen` and run
+`IRIS_LISTEN_BIN=<path to iris-listen> python3 -I tools/asr-bench/test_bench.py`.

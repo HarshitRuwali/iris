@@ -17,9 +17,8 @@ stdout: one line with a byte count, then that many bytes of 16 kHz mono s16le PC
 can be dropped into `<out>/hyp/` directly.
 
 Scoring uses the real code paths: the relay's `iris_intents.match` (imported from
-`--intents-dir`) and the listener's `wake_match` (`wake_rule.rs`, linked against
-`services/iris-listen/src/lib.rs` and built with rustc on first use, with `--cfg wake_rule_only`
-so the parts that need the sherpa-onnx crate are left out).
+`--intents-dir`) and the listener's wake rule, asked through `iris-listen --match` (the binary
+given by `--listen`; it loads no model).
 
 Privacy: clips and transcripts are the owner's voice and room. `<out>` is created mode 0700
 and must not be inside this repository; nothing here sends data anywhere.
@@ -32,7 +31,6 @@ import math
 import os
 import random
 import re
-import shutil
 import subprocess
 import sys
 import time
@@ -44,7 +42,7 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 DEFAULT_DATA = Path.home() / ".local/share/iris"
 DEFAULT_INTENTS = REPO / "services/iris-voice-relay"
-LISTENER_LIB = REPO / "services/iris-listen/src/lib.rs"
+DEFAULT_LISTEN = Path.home() / ".local/bin/iris-listen"
 SR = 16000
 
 # Words that carry a command's meaning. Scored as a bag: a "lamp" heard as "lamb" or a
@@ -311,59 +309,56 @@ def load_matcher(intents_dir):
     return iris_intents.match
 
 
-def build_wake_rule(cache_dir, lib=LISTENER_LIB):
-    """Path of the wake-rule filter, built with rustc from the listener's lib.rs when it is
-    missing or the sources changed."""
-    src = HERE / "wake_rule.rs"
-    digest = hashlib.sha256(Path(lib).read_bytes() + src.read_bytes()).hexdigest()[:16]
-    cache = Path(cache_dir)
-    exe = cache / f"wake_rule-{digest}"
-    if exe.is_file():
-        return exe
-    rustc = shutil.which("rustc")
-    if not rustc:
+def find_listener(listen):
+    """The `iris-listen` binary at `listen`, which answers the wake rule (`--match`)."""
+    path = Path(listen).expanduser()
+    if not (path.is_file() and os.access(path, os.X_OK)):
         raise BenchError(
-            "rustc not found; it builds the listener's wake rule for scoring"
+            f"no iris-listen at {path}: it answers the wake rule (--match); build it "
+            "with `cargo build --release -p iris-listen` and pass --listen"
         )
-    cache.mkdir(mode=0o700, parents=True, exist_ok=True)
-    rlib = cache / f"libiris_listen-{digest}.rlib"
-    # wake_rule_only leaves out the parts of lib.rs that need the sherpa-onnx crate
-    common = [
-        rustc,
-        "--edition",
-        "2021",
-        "-O",
-        "--cap-lints",
-        "allow",
-        "--cfg",
-        "wake_rule_only",
-    ]
-    for cmd in (
-        common
-        + ["--crate-type", "rlib", "--crate-name", "iris_listen", "-o", rlib, lib],
-        common + ["--extern", f"iris_listen={rlib}", "-o", exe, src],
-    ):
-        r = subprocess.run(
-            [str(c) for c in cmd], capture_output=True, text=True, check=False
-        )
-        if r.returncode:
-            raise BenchError("building the wake rule failed:\n" + r.stderr[-2000:])
-    return exe
+    return path
+
+
+def parse_match_line(line):
+    """(woke, strength, command) from one `iris-listen --match` line: five tab-separated
+    fields, `wake` or `none`, the rule, the strength, where the name stood and the command,
+    each `-` when empty."""
+    fields = line.split("\t")
+    if len(fields) != 5 or fields[0] not in ("wake", "none"):
+        raise BenchError(f"unexpected `iris-listen --match` line: {line[:80]!r}")
+    woke, _, strength, _, command = fields
+    return (
+        woke == "wake",
+        "" if strength == "-" else strength,
+        ("" if command == "-" else command),
+    )
 
 
 def wake_rule(exe, texts):
-    """For each transcript, (woke, strength, command) by the listener's `wake_match`."""
+    """For each transcript, (woke, strength, command) by the listener's wake rule, which
+    `iris-listen --match` (the binary `exe`) answers one line per transcript."""
     data = "".join(t.replace("\n", " ").replace("\r", " ") + "\n" for t in texts)
-    r = subprocess.run(
-        [str(exe)], input=data, capture_output=True, text=True, check=True
-    )
-    out = []
-    for line in r.stdout.split("\n")[: len(texts)]:
-        woke, strength, command = (line.split("\t", 2) + ["", ""])[:3]
-        out.append((woke == "1", strength, command))
-    if len(out) != len(texts):
+    try:
+        r = subprocess.run(
+            [str(exe), "--match"],
+            input=data,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=120,
+        )
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise BenchError(f"running {exe} --match failed: {type(e).__name__}") from e
+    if r.returncode:
+        raise BenchError(
+            f"{exe} --match exited {r.returncode}; is it a build with the match mode?\n"
+            + r.stderr[-500:]
+        )
+    lines = r.stdout.split("\n")[: len(texts)]
+    if len(lines) != len(texts):
         raise BenchError("the wake rule returned fewer lines than it was given")
-    return out
+    return [parse_match_line(line) for line in lines]
 
 
 # ---------------------------------------------------------------- sample
@@ -439,9 +434,7 @@ def cmd_sample(a):
     data = Path(a.data).expanduser()
     out = private_dir(a.out)
     rng = random.Random(a.seed)
-    groups = saved_groups(
-        data, load_matcher(a.intents_dir), build_wake_rule(out / ".build")
-    )
+    groups = saved_groups(data, load_matcher(a.intents_dir), find_listener(a.listen))
     picked = allocate(groups["command"], a.commands, rng)
     picked += allocate(groups["wake"], a.wakes, rng)
     rows = [{**item, "stratum": k, "source": k.split("-")[0]} for k, item in picked]
@@ -875,7 +868,7 @@ def cmd_score(a):
         "leave_out": a.leave_out,
         "confirmed": confirmed_labels(a.labels),
         "match": load_matcher(a.intents_dir),
-        "exe": build_wake_rule(out / ".build"),
+        "exe": find_listener(a.listen),
         "groups": groups,
     }
     report = {c: candidate_report(c, ctx) for c in candidates}
@@ -932,12 +925,18 @@ def cmd_confirm(a):
 
 
 def common_args(sp):
-    """--out and --intents-dir, shared by every subcommand."""
+    """--out, --intents-dir and --listen, shared by every subcommand."""
     sp.add_argument("--out", required=True, help="private work directory (mode 0700)")
     sp.add_argument(
         "--intents-dir",
         default=str(DEFAULT_INTENTS),
         help="directory holding the relay's iris_intents.py",
+    )
+    sp.add_argument(
+        "--listen",
+        default=str(DEFAULT_LISTEN),
+        help="the iris-listen binary: `--match` scores the wake rule, `--transcribe` "
+        "decodes (default: %(default)s)",
     )
 
 
@@ -963,7 +962,6 @@ def add_decode(sub):
     d = sub.add_parser("decode", help="transcribe the manifest with one recogniser")
     common_args(d)
     d.add_argument("--name", required=True, help="name of the hypothesis file")
-    d.add_argument("--listen", default=str(Path.home() / ".local/bin/iris-listen"))
     d.add_argument("--model", help="model directory for `iris-listen --transcribe`")
     d.add_argument(
         "--env",

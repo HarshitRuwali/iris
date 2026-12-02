@@ -119,8 +119,9 @@ The ASR bench in `tools/asr-bench/` is tested next to it, in CI's `python` job:
     python3 -I tools/asr-bench/test_bench.py
 
 It samples, decodes (with a fake recogniser speaking the `--transcribe` protocol), builds
-silver labels and scores hand-written transcripts over generated silent WAVs; the wake checks
-build the listener's own wake rule with `rustc`. No recordings are used.
+silver labels and scores hand-written transcripts over generated silent WAVs; the wake rule
+comes from a stub speaking the `iris-listen --match` protocol, and from a built `iris-listen`
+as well when `IRIS_LISTEN_BIN` names one. No recordings are used.
 
 ## lamp-vocab-test.sh
 
