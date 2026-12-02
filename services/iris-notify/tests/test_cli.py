@@ -263,10 +263,11 @@ class RealDeps(unittest.TestCase):
 
     def test_matrix_goes_through_iris_matrix_send(self):
         self.assertTrue(self.deps.matrix("matrix:!r:example.org", "--hello"))
-        # the text is on stdin, so a line that starts with a dash is not an option
+        # the text is on stdin, so a line that starts with a dash is not an option, and
+        # --text-only keeps a MEDIA: tag in an alert from uploading a file
         self.assertEqual(
             self.args.read_text().split("\n")[:-1],
-            ["-q", "--to", "matrix:!r:example.org"],
+            ["-q", "--to", "matrix:!r:example.org", "--text-only", "-"],
         )
         self.assertEqual(self.stdin.read_text(), "--hello")
 
