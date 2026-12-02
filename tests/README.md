@@ -128,6 +128,17 @@ left in the spool.
 Prints the unittest result and exits non-zero on a failure. Nothing real is started,
 spoken, spooled or posted.
 
+## tools/asr-bench/test_bench.py
+
+The ASR bench in `tools/asr-bench/` is tested next to it, in CI's `python` job:
+
+    python3 -I tools/asr-bench/test_bench.py
+
+It samples, decodes (with a fake recogniser speaking the `--transcribe` protocol), builds
+silver labels and scores hand-written transcripts over generated silent WAVs; the wake rule
+comes from a stub speaking the `iris-listen --match` protocol, and from a built `iris-listen`
+as well when `IRIS_LISTEN_BIN` names one. No recordings are used.
+
 ## lamp-vocab-test.sh
 
 The lamp's names must agree wherever they are written: the lamp's own tables
