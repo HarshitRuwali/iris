@@ -409,10 +409,11 @@ def test_nothing_reaches_him_while_a_run_is_held_and_an_approval_waits_for_adopt
     join(r)
     wait_for(lambda: len(r.questions) == 1, "the approval to be asked on adoption")
     check(r.questions[0]["kind"] == "approval", f"{r.questions}")
-    check(
-        any("systemctl restart proxy" in t and "Yes or no?" in t for t in queued(r)),
-        f"{queued(r)}",
+    # the question is recorded before it is queued for speech, so wait for the speech too
+    asked = lambda: any(
+        "systemctl restart proxy" in t and "Yes or no?" in t for t in queued(r)
     )
+    wait_for(asked, "the approval question to be queued for speech")
     check(queued(r)[0] == "I need to run a command.", f"in order: {queued(r)}")
 
 
@@ -736,7 +737,11 @@ def test_a_crash_in_the_fast_tier_adopts_the_held_run():
         say_to(r, "check the alerts in the homelab")
     finally:
         threading.excepthook = plain_hook
-    check(r.held == [] and H.stops == ["h1"], f"hand_over crash: {r.held} {H.stops}")
+    # the request also goes to Hermes as a normal run, and either start may land first:
+    # the run that must be stopped is the one the relay logged as held
+    held = [line.split()[2] for line in LOGS if line.startswith("held run h")]
+    check(len(held) == 1 and len(H.posts) == 2, f"hand_over crash: {held} {H.posts}")
+    check(r.held == [] and H.stops == held, f"hand_over crash: {r.held} {H.stops}")
 
 
 def test_a_held_run_is_not_started_unless_every_condition_holds():
