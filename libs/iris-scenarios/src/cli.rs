@@ -344,16 +344,17 @@ fn write_expect(scenario: &Scenario, outcome: &Outcome) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+mod cli_tests {
     use super::*;
 
-    fn args(list: &[&str]) -> Vec<String> {
-        list.iter().map(|s| (*s).to_string()).collect()
+    /// The words of a command line as owned strings.
+    fn words(list: &[&str]) -> Vec<String> {
+        list.iter().copied().map(String::from).collect()
     }
 
     #[test]
     fn options_and_names_are_told_apart() {
-        let a = parse_args(&args(&[
+        let a = parse_args(&words(&[
             "run", "--jobs", "3", "--repeat", "20", "--trace", "skip", "timer",
         ]))
         .unwrap();
@@ -367,18 +368,18 @@ mod tests {
     fn every_listed_flag_is_accepted_by_the_parser_and_no_other() {
         for flag in FLAGS {
             assert!(
-                parse_args(&args(&["run", flag, "1"])).is_ok(),
+                parse_args(&words(&["run", flag, "1"])).is_ok(),
                 "{flag} is listed but not parsed"
             );
         }
-        assert!(parse_args(&args(&["run", "--not-a-flag"])).is_err());
+        assert!(parse_args(&words(&["run", "--not-a-flag"])).is_err());
     }
 
     #[test]
     fn bad_options_are_usage_errors() {
-        assert!(parse_args(&args(&["run", "--jobs"])).is_err());
-        assert!(parse_args(&args(&["run", "--jobs", "x"])).is_err());
-        assert!(parse_args(&args(&["run", "--nope"])).is_err());
+        assert!(parse_args(&words(&["run", "--jobs"])).is_err());
+        assert!(parse_args(&words(&["run", "--jobs", "x"])).is_err());
+        assert!(parse_args(&words(&["run", "--nope"])).is_err());
     }
 
     #[test]
@@ -391,6 +392,6 @@ mod tests {
     #[test]
     fn no_arguments_is_a_usage_error_and_help_is_not() {
         assert_eq!(main(&[]), 2);
-        assert_eq!(main(&args(&["help"])), 0);
+        assert_eq!(main(&words(&["help"])), 0);
     }
 }

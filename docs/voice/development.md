@@ -327,4 +327,3 @@ missing.
 | `services/iris-relay/tests/phrases_parity.rs` | `split_compound`, `COMPOUND_WORD`, `skip_slip`, `classify_yes_no` and the filler check against the Python originals |
 | `services/iris-relay/tests/safety.rs` | a read-only data directory with every file byte-identical and nothing created afterwards, tripwire programs and sockets none of which is touched, the dependency closure, a scan for any call that writes, spawns or connects outside the state module, and the usage exit |
 | `services/iris-relay/tests/docs.rs` | this section names every field, route and option the program has |
-
