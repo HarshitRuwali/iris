@@ -5,6 +5,8 @@
 `tests/run-tests.sh python` runs every Python test in the repository and
 `tests/run-tests.sh shell` every repo-level check; CI runs the same two commands. Each test
 also runs alone as `python3 -I <file>`. The naming rules are in `tests/README.md`.
+`cargo test --workspace` runs the Rust tests, among them the black-box scenarios of the relay
+([The relay scenarios](#the-relay-scenarios)).
 
 ## The relay's tests
 
@@ -88,3 +90,75 @@ in front of every test that counts them (`test_parallel.py` turns it on), and
 tests pass their own). A test that
 forgets a fake can therefore never play through the desk speaker, post to the room, call
 Hermes with the real key, drive the music player or touch the live state directory.
+
+## The relay scenarios
+
+The tests above load the relay's Python module and patch its internals, so none of them can drive
+another implementation. The scenarios in `libs/iris-scenarios` can. A scenario runs a relay
+**process** in a sandbox, feeds it what the listener, the agent gateway and the fast tier would,
+records everything it does and compares that with a transcript recorded from the Python relay.
+The Rust relay that replaces the Python one must pass the same scenarios without a change to them.
+
+What a run is made of ([the crate's README](../../libs/iris-scenarios/README.md) has the map):
+
+- **A sandbox per run.** A temporary home holds the data, spool, background-job, runtime and
+  command directories. The relay starts with an environment built from nothing: every variable it
+  reads is set (to its default or to a path inside the sandbox), every address is `127.0.0.1` on a
+  port of the sandbox's own fake, `PATH` holds only the sandbox's shims and `IRIS_PHONE_PORT` is
+  `0`. The directory is removed afterwards, also when the scenario fails.
+- **Fakes for everything the relay touches.** The gateway's runs API (scripted events, output,
+  status, failures, a start that is slow, an approval the run waits for), the fast tier's streamed
+  chat completions, the speech socket and the voiceprint socket, and a shim for each command the
+  relay runs (`pw-play`, `soloist`, `playerctl`, `iris-lamp`, `iris-matrix-send`, the synthesiser
+  binary, and tripwires for `hermes`, `iris-listen` and `python3`). A fake listener consumes `.arm`
+  and `.follow` and writes the control files a scenario asks for (`.barge`, `.mic-silent`,
+  `.call-wake`, `.duck`).
+- **One record of effects.** Matrix posts, what was synthesised and what was played (and cut),
+  gateway and fast-tier requests, child commands, control files and the journal, each on a lane
+  and normalised: times, durations, ids made from the clock and the sandbox path become
+  placeholders, and the long fixed prompts become a hash (the rules and their reasons are in
+  `libs/iris-scenarios/src/normalise.rs`, with a test each). The fields other programs parse in
+  the journal (`latency:`, `fast:` and the rest) are kept apart from their numbers.
+- **Comparison by lane.** The order of events inside a lane is part of the contract; the order
+  between lanes is not, because the relay's threads race (a post and a spoken reply have no
+  order), and the journal is compared as a set of lines for the same reason. A scenario that must
+  say more lists lanes under `ordered` or `unordered`.
+- **Time is real.** There is no fake clock: a scenario waits for effects ("until X or fail after
+  N s", never a sleep longer than 500 ms) and ends when nothing has been recorded for its settle
+  time, 500 ms by default. The one scenario that needs real minutes, an approval that lapses after
+  120 s, is marked `"slow": true`; `iris-scenarios run --skip-slow` and
+  `IRIS_SCENARIOS_SKIP_SLOW=1` leave it out.
+
+Running them:
+
+    cargo test -p iris-scenarios                       # all of them, against the Python relay
+    cargo build -p iris-scenarios
+    target/debug/iris-scenarios run [name...]          # with a diff on a mismatch
+    target/debug/iris-scenarios run --repeat 20        # each scenario 20 times: proof it is repeatable
+    target/debug/iris-scenarios run --relay-cmd 'CMD'  # another relay: CMD starts it
+    target/debug/iris-scenarios record [name...]       # write the transcript the relay under test makes
+    target/debug/iris-scenarios list
+
+`cargo test -p iris-scenarios` skips with a message when `python3` is missing. CI's `rust` job sets
+up Python 3.14 before `cargo test`, so the scenarios run on the version the box runs.
+
+**The rule: a change to the relay's behaviour updates a scenario in the same change.** A
+behaviour is anything a scenario records: what is spoken, posted, run or asked of the gateway and
+the fast tier, the control files, the journal lines. Change the relay, run the scenarios, read each
+diff (it is the behaviour change, written out), and `record` the scenarios that moved; add a scenario
+for a behaviour none covers. Never `record` to make a red run green without reading what changed.
+`record` is for the reference relay: a transcript recorded from a new implementation proves
+nothing about it.
+
+To add a scenario, write `libs/iris-scenarios/scenarios/<name>.json` (name it for the behaviour;
+the format is described in `libs/iris-scenarios/src/scenario.rs`), run `iris-scenarios record <name>`,
+read the transcript against the docs (where it contradicts them, the relay is the reference: say so in the
+commit), then run `iris-scenarios run --repeat 20 <name>` while the machine is busy. A scenario that
+cannot be made repeatable does not go in: wait for the last effect of each lane before the scenario
+ends, and normalise only what measures the machine.
+
+The sandbox is held to its promise by `libs/iris-scenarios/tests/confinement.rs`: the relay's
+own `/proc/<pid>/environ` must be exactly the sandbox's list; the relay started with only a home and
+the XDG directories must find every command, socket and port at a tripwire inside that home; and the
+relay's source is read for every environment variable it asks for, each of which must be set by the
+sandbox (a new variable in the relay fails that test until the sandbox sets it).
