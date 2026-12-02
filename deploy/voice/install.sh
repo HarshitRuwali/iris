@@ -1,102 +1,185 @@
 #!/usr/bin/env bash
-# Install the Iris voice loop on the box from this checkout.
+# Install parts of the Iris voice loop on the box from this checkout.
 #
-# Builds iris-listen and iris-tts, then copies the binaries, the relay, the keywords, hotwords
-# and BPE vocabulary files, the Soloist helpers, the systemd user units, the Hermes skills
-# (iris-background, iris-presence, t3-code, iris-lamp) and Iris's runbook (docs/voice-loop.md)
-# into place and reloads systemd. It never starts or restarts a service unless --restart is given
-# (iris-lamp only when it is already running), and never enables one. See docs/voice-loop.md for
-# the full setup.
+# What a part ("component") installs lives in one drop-in each, deploy/voice/components/<name>.sh
+# (its format is in deploy/voice/components/README.md); this script is the engine. It builds only
+# the Rust packages the selected components name, copies a file only when it differs from the
+# installed one, restarts a service only when asked and only when one of its files changed, and
+# records what is deployed in ~/.local/share/iris/deployed.json. It never enables a unit.
+# See docs/voice/install.md for the full setup.
 set -euo pipefail
-
-usage() {
-  cat <<'USAGE'
-usage: deploy/voice/install.sh [--dry-run] [--restart] [--help]
-
-  --dry-run   print every command instead of running it
-  --restart   restart iris-tts, iris-listen and iris-voice-relay after installing (and
-              iris-lamp, when it is running)
-  --help      show this text
-
-Installs, for the current user:
-  ~/.local/bin/iris-listen             (cargo build --release -p iris-listen)
-  ~/.local/bin/iris-corpus             (the same build, bin iris-corpus: the speech corpus collector)
-  ~/.local/bin/iris-tts                (cargo build --release -p iris-tts, the Kokoro speech server)
-  ~/.local/bin/iris-voice-relay        (services/iris-voice-relay/iris_voice_relay.py)
-  ~/.local/bin/iris_intents.py         (services/iris-voice-relay/iris_intents.py, the relay loads it from beside itself)
-  ~/.local/bin/iris_weather.py         (services/iris-voice-relay/iris_weather.py, the weather for the relay and the brief)
-  ~/.local/bin/iris-morning            (services/iris-voice-relay/iris_morning.py, the weekday morning brief)
-  ~/.local/bin/iris-latency            (services/iris-voice-relay/iris_latency.py, the P50 and P95 report of the relay's latency lines)
-  ~/.local/bin/iris-presence           (services/iris-presence/iris_presence.py, home or away from the phone and his voice)
-  ~/.local/bin/iris-lamp               (services/iris-lamp/iris_lamp.py, the desk lamp's command and daemon)
-  ~/.local/share/iris/keywords-iris.txt  (the data dir, voice-samples/ and wake-misses/ are created 0700)
-  ~/.local/share/iris/hotwords-iris.txt  (hotword for Parakeet, services/iris-listen/data/hotwords-iris.txt)
-  ~/.local/share/iris/parakeet-tdt-0.6b-v3.bpe.vocab  (BPE vocabulary the hotwords are encoded with)
-  ~/.config/systemd/user/iris-tts.service
-  ~/.config/systemd/user/iris-listen.service
-  ~/.config/systemd/user/iris-corpus.service  (installed, never enabled here)
-  ~/.config/systemd/user/iris-voiceprint.service  (installed, never enabled here; the relay's voiceprint scorer)
-  ~/.config/systemd/user/iris-voice-relay.service
-  ~/.config/systemd/user/iris-lamp.service  (installed, never enabled here)
-  ~/.config/systemd/user/iris-morning.service, iris-morning.timer  (installed, never enabled here)
-  ~/.config/systemd/user/iris-presence.service, iris-presence.timer  (installed, never enabled here)
-  ~/.local/bin/soloist-set-key         (deploy/voice/soloist/soloist-set-key.sh)
-  ~/.local/bin/soloist-update          (deploy/voice/soloist/soloist-update.sh)
-  ~/.local/bin/soloist-watchdog        (deploy/voice/soloist/soloist-watchdog.sh)
-  ~/.config/systemd/user/soloist.service, soloist-update.service, soloist-update.timer,
-                                       soloist-watchdog.service, soloist-watchdog.timer
-                                       (installed, never enabled here)
-  ~/.hermes/docs/voice-loop.md         (docs/voice-loop.md, Iris's runbook)
-  ~/.hermes/skills/iris-background/    (hermes/skills/iris-background/: bg_task.py, SKILL.md, NOTICE;
-                                       the Hermes skill for background helpers)
-  ~/.hermes/skills/iris-presence/      (hermes/skills/iris-presence/SKILL.md; "I'm away until
-                                       Tuesday", "I'm back": the Hermes skill that runs iris-presence)
-  ~/.hermes/skills/t3-code/            (hermes/skills/t3-code/SKILL.md; the Hermes skill that sends
-                                       coding work to T3 Code, see docs/hermes-t3code.md)
-  ~/.hermes/skills/iris-lamp/          (hermes/skills/iris-lamp/SKILL.md; the Hermes skill for
-                                       free-form lamp requests, it runs iris-lamp)
-  ~/.local/bin/t3-mcp-login            (deploy/hermes/t3-mcp-login.sh, signs Hermes in to T3 Code)
-  ~/.local/bin/t3-links-renew          (deploy/hermes/t3-links-renew.py, renews T3 links to other
-                                       machines and the Hermes sign-in before they lapse)
-  ~/.config/systemd/user/t3-links-renew.service, t3-links-renew.timer
-                                       (installed, never enabled here)
-  ~/.hermes/plugins/matrix-outbox/     (hermes/plugins/matrix-outbox/: __init__.py, plugin.yaml; the
-                                       gateway plugin that posts to Matrix, enabled by hand)
-  ~/.local/bin/iris-matrix-send        (hermes/plugins/matrix-outbox/iris_matrix_send.py, the client
-                                       every Matrix post goes through; never `hermes send`)
-USAGE
-}
-
-dry=0
-restart=0
-while [ $# -gt 0 ]; do
-  case "$1" in
-    --dry-run) dry=1 ;;
-    --restart) restart=1 ;;
-    -h | --help)
-      usage
-      exit 0
-      ;;
-    *)
-      echo "unknown option: $1" >&2
-      usage >&2
-      exit 2
-      ;;
-  esac
-  shift
-done
+export LC_ALL=C
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
+# Drop-ins glob their sources relative to the repository root.
+cd "$root"
+comp_dir="$root/deploy/voice/components"
 bin_dir="$HOME/.local/bin"
 data_dir="$HOME/.local/share/iris"
 unit_dir="$HOME/.config/systemd/user"
-docs_dir="$HOME/.hermes/docs"
-skill_dir="$HOME/.hermes/skills/iris-background"
-outbox_dir="${HERMES_HOME:-$HOME/.hermes}/plugins/matrix-outbox"
-t3_skill_dir="$HOME/.hermes/skills/t3-code"
-presence_skill_dir="$HOME/.hermes/skills/iris-presence"
-lamp_skill_dir="$HOME/.hermes/skills/iris-lamp"
+hermes_dir="${HERMES_HOME:-$HOME/.hermes}"
 target_dir="${CARGO_TARGET_DIR:-$root/target}"
+deployed_file="$data_dir/deployed.json"
+
+all_components=()
+for f in "$comp_dir"/*.sh; do
+  [ -e "$f" ] || continue
+  all_components+=("$(basename "$f" .sh)")
+done
+
+# Fields a drop-in sets (see load_component) and the hooks it may define.
+summary=""
+cargo=() files=() dirs=() gen=() restart=() restart_if_active=()
+
+die() {
+  echo "error: $*" >&2
+  exit 1
+}
+
+# print_components: one line per drop-in, its name and summary.
+print_components() {
+  local name
+  for name in "${all_components[@]}"; do
+    if load_component "$name" 2>/dev/null; then
+      printf '  %-16s %s\n' "$name" "$summary"
+    else
+      printf '  %-16s (invalid drop-in: run install.sh --list for the reason)\n' "$name"
+    fi
+  done
+}
+
+usage() {
+  cat <<'USAGE'
+usage: deploy/voice/install.sh [--dry-run] [--restart] [--force-branch] <component>... | all
+       deploy/voice/install.sh --list
+       deploy/voice/install.sh --check [<component>... | all]
+
+  --dry-run       print every command instead of running it (always allowed)
+  --restart       restart the services of the selected components whose files changed in this
+                  run; without it the services that need a restart are only listed
+  --force-branch  install from a branch other than master, or from a dirty tree (a real run
+                  stops without it)
+  --list          list the components and their summaries
+  --check         compare what the components would install with what is installed, print
+                  same, differs or missing per file and the commit recorded in deployed.json;
+                  exits 1 unless everything is the same; writes nothing
+  --help          show this text
+
+A file is copied only when it differs from the installed one. Cargo builds only the packages
+the selected components name. Nothing is enabled. A real run records the commit, branch, tree
+state and time per component in ~/.local/share/iris/deployed.json.
+
+Components (one drop-in each in deploy/voice/components/; all selects every one):
+USAGE
+  print_components
+}
+
+# load_component <name>: source the drop-in with every field and hook reset, then check it.
+# Runs in the current shell, from the repository root, so a drop-in can glob its sources.
+load_component() {
+  local name=$1 f
+  summary=""
+  cargo=() files=() dirs=() gen=() restart=() restart_if_active=()
+  unset -f pre post next_steps
+  f="$comp_dir/$name.sh"
+  [ -f "$f" ] || die "no component $name"
+  # shellcheck source=/dev/null
+  if ! source "$f"; then
+    echo "error: components/$name.sh: failed while being sourced" >&2
+    return 1
+  fi
+  validate_component "$name"
+}
+
+# validate_component <name>: a clear message for a field that is missing or malformed.
+validate_component() {
+  local name=$1 bad=0 e mode src dest extra fn pkg u
+  complain() {
+    echo "error: components/$name.sh: $*" >&2
+    bad=1
+  }
+  case "$summary" in
+    "") complain "summary is not set (one line for --list)" ;;
+    *$'\n'*) complain "summary must be one line" ;;
+  esac
+  for pkg in "${cargo[@]}"; do
+    [[ $pkg =~ ^[a-z0-9_-]+$ ]] || complain "cargo entry '$pkg' is not a package name"
+  done
+  for e in "${files[@]}"; do
+    read -r mode src dest extra <<<"$e"
+    if [ -z "$dest" ] || [ -n "$extra" ]; then
+      complain "files entry '$e': expected 'MODE SRC DEST'"
+      continue
+    fi
+    [[ $mode =~ ^[0-7]{4}$ ]] || complain "files entry '$e': MODE must be four octal digits, like 0644"
+    dest_path "$dest" >/dev/null || complain "files entry '$e': DEST must start with bin/, data/, units/ or hermes/"
+    case "$src" in
+      @target/*) ;;
+      *) [ -f "$src" ] || complain "files entry '$e': source $src does not exist" ;;
+    esac
+  done
+  for e in "${dirs[@]}"; do
+    read -r mode dest extra <<<"$e"
+    if [ -z "$dest" ] || [ -n "$extra" ]; then
+      complain "dirs entry '$e': expected 'MODE DIR'"
+      continue
+    fi
+    [[ $mode =~ ^[0-7]{4}$ ]] || complain "dirs entry '$e': MODE must be four octal digits, like 0700"
+    dest_path "$dest" >/dev/null || complain "dirs entry '$e': DIR must start with bin, data, units or hermes"
+  done
+  for e in "${gen[@]}"; do
+    read -r mode dest fn extra <<<"$e"
+    if [ -z "$fn" ] || [ -n "$extra" ]; then
+      complain "gen entry '$e': expected 'MODE DEST FUNCTION'"
+      continue
+    fi
+    [[ $mode =~ ^[0-7]{4}$ ]] || complain "gen entry '$e': MODE must be four octal digits, like 0644"
+    dest_path "$dest" >/dev/null || complain "gen entry '$e': DEST must start with bin/, data/, units/ or hermes/"
+    declare -F "$fn" >/dev/null || complain "gen entry '$e': function $fn is not defined"
+  done
+  for u in "${restart[@]}" "${restart_if_active[@]}"; do
+    [[ $u =~ ^[A-Za-z0-9@._-]+\.(service|socket)$ ]] || complain "restart entry '$u' is not a .service or .socket unit"
+  done
+  [ "$bad" -eq 0 ]
+}
+
+# dest_path <root-relative path>: the absolute path under bin, data, units or hermes.
+dest_path() {
+  local rel=$1 top=${1%%/*} base sub=""
+  case "$top" in
+    bin) base=$bin_dir ;;
+    data) base=$data_dir ;;
+    units) base=$unit_dir ;;
+    hermes) base=$hermes_dir ;;
+    *) return 1 ;;
+  esac
+  [ "$rel" = "$top" ] || sub="/${rel#*/}"
+  echo "$base$sub"
+}
+
+# src_path <source>: @target/x is the cargo target directory, anything else is repo-relative.
+src_path() {
+  case "$1" in
+    @target/*) echo "$target_dir/${1#@target/}" ;;
+    *) echo "$1" ;;
+  esac
+}
+
+octal() { printf '%o' "$((8#$1))"; }
+
+# file_state <mode> <source> <dest>: same, differs, missing or nosource (a binary not built yet).
+file_state() {
+  local mode=$1 src=$2 dest=$3
+  if [ ! -f "$src" ]; then
+    echo nosource
+  elif [ ! -f "$dest" ]; then
+    echo missing
+  elif ! cmp -s "$src" "$dest" || [ "$(stat -c %a "$dest")" != "$(octal "$mode")" ]; then
+    echo differs
+  else
+    echo same
+  fi
+}
 
 # Print the command in --dry-run, run it otherwise.
 run() {
@@ -108,209 +191,402 @@ run() {
 }
 
 need() {
-  if [ "$dry" -eq 0 ] && ! command -v "$1" >/dev/null 2>&1; then
-    echo "missing required command: $1" >&2
-    exit 1
-  fi
+  command -v "$1" >/dev/null 2>&1 || die "missing required command: $1"
 }
 
-need cargo
-need systemctl
+# ensure_dir <mode> <dir>: create the directory, or fix its mode, only when it needs it.
+ensure_dir() {
+  local mode=$1 dir=$2
+  if [ -d "$dir" ] && [ "$(stat -c %a "$dir")" = "$(octal "$mode")" ]; then
+    return
+  fi
+  made[$dir]=1
+  run install -d -m "$mode" "$dir"
+}
+
+# ensure_parent <file>: create the directory a file goes into (mode 0755) when it is missing.
+ensure_parent() {
+  local dir
+  dir="$(dirname "$1")"
+  if [ -d "$dir" ] || [ -n "${made[$dir]:-}" ]; then
+    return
+  fi
+  made[$dir]=1
+  run install -d "$dir"
+}
+
+# note_change <dest>: count a changed file for the component and remember unit changes.
+note_change() {
+  changed=$((changed + 1))
+  case "$1" in "$unit_dir"/*) units_changed=1 ;; esac
+}
+
+install_file() {
+  local mode=$1 srcrel=$2 destrel=$3 src dest state
+  src="$(src_path "$srcrel")"
+  dest="$(dest_path "$destrel")"
+  state="$(file_state "$mode" "$src" "$dest")"
+  if [ "$state" = same ]; then
+    echo "unchanged  $dest"
+    return
+  fi
+  if [ "$dry" -eq 0 ] && [ "$state" = nosource ]; then
+    die "$srcrel is missing (was the build run?)"
+  fi
+  ensure_parent "$dest"
+  run install -m "$mode" "$src" "$dest"
+  [ "$dry" -eq 1 ] || echo "installed  $dest"
+  note_change "$dest"
+}
+
+# install_generated <mode> <dest> <function>: the function writes the file's text to stdout.
+install_generated() {
+  local mode=$1 destrel=$2 fn=$3 dest tmp state
+  dest="$(dest_path "$destrel")"
+  tmp="$(mktemp)"
+  "$fn" >"$tmp" || {
+    rm -f "$tmp"
+    die "$fn failed"
+  }
+  state="$(file_state "$mode" "$tmp" "$dest")"
+  if [ "$state" = same ]; then
+    echo "unchanged  $dest"
+    rm -f "$tmp"
+    return
+  fi
+  ensure_parent "$dest"
+  if [ "$dry" -eq 1 ]; then
+    echo "+ generate $dest ($fn)"
+  else
+    # Written beside the target and moved into place, so a reader never sees half of it.
+    install -m "$mode" "$tmp" "$(dirname "$dest")/.$(basename "$dest").tmp"
+    mv -f "$(dirname "$dest")/.$(basename "$dest").tmp" "$dest"
+    echo "installed  $dest"
+  fi
+  rm -f "$tmp"
+  note_change "$dest"
+}
+
+# add_unique <array name> <value>...: append values not already in the array.
+add_unique() {
+  local -n arr=$1
+  local v w seen
+  shift
+  for v in "$@"; do
+    seen=0
+    for w in "${arr[@]}"; do
+      [ "$w" = "$v" ] && seen=1
+    done
+    [ "$seen" -eq 1 ] || arr+=("$v")
+  done
+}
+
+git_state() {
+  git_commit="$(git -C "$root" rev-parse HEAD 2>/dev/null || echo unknown)"
+  git_branch="$(git -C "$root" rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"
+  if [ -n "$(git -C "$root" status --porcelain 2>/dev/null)" ]; then git_dirty=1; else git_dirty=0; fi
+}
+
+# recorded <component>: the entry deployed.json holds for it, as "commit branch dirty time".
+recorded() {
+  [ -f "$deployed_file" ] || return 0
+  python3 -I - "$deployed_file" "$1" <<'PY' || true
+import json
+import sys
+
+path, name = sys.argv[1:3]
+try:
+    with open(path, encoding="utf-8") as fh:
+        entry = json.load(fh).get("components", {}).get(name)
+except (OSError, ValueError):
+    entry = None
+if entry:
+    state = "dirty" if entry.get("dirty") else "clean"
+    print(entry.get("commit", "?"), entry.get("branch", "?"), state, entry.get("installed_at", "?"))
+PY
+}
+
+# record_deployed <component>...: write deployed.json atomically; entries of other components stay.
+record_deployed() {
+  local now
+  now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  install -d -m 0700 "$data_dir"
+  python3 -I - "$deployed_file" "$git_commit" "$git_branch" "$git_dirty" "$now" "$@" <<'PY'
+import json
+import os
+import sys
+import tempfile
+
+path, commit, branch, dirty, now, *names = sys.argv[1:]
+try:
+    with open(path, encoding="utf-8") as fh:
+        data = json.load(fh)
+except FileNotFoundError:
+    data = {}
+except ValueError:
+    print("warning: " + path + " was not valid JSON; starting a new record", file=sys.stderr)
+    data = {}
+components = data.setdefault("components", {})
+for name in names:
+    components[name] = {
+        "commit": commit,
+        "branch": branch,
+        "dirty": dirty == "1",
+        "installed_at": now,
+    }
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".deployed.", suffix=".tmp")
+with os.fdopen(fd, "w", encoding="utf-8") as fh:
+    json.dump(data, fh, indent=2, sort_keys=True)
+    fh.write("\n")
+    fh.flush()
+    os.fsync(fh.fileno())
+os.chmod(tmp, 0o644)
+os.replace(tmp, path)
+PY
+}
+
+dry=0
+restart_flag=0
+force=0
+mode=install
+args=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dry-run) dry=1 ;;
+    --restart) restart_flag=1 ;;
+    --force-branch) force=1 ;;
+    --list) mode=list ;;
+    --check) mode=check ;;
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    -*)
+      echo "unknown option: $1" >&2
+      usage >&2
+      exit 2
+      ;;
+    *) args+=("$1") ;;
+  esac
+  shift
+done
+
+if [ "$mode" = list ]; then
+  bad=0
+  for name in "${all_components[@]}"; do
+    if load_component "$name"; then
+      printf '%-16s %s\n' "$name" "$summary"
+    else
+      bad=1
+    fi
+  done
+  exit "$bad"
+fi
+if [ "$mode" != install ] && [ "$restart_flag" -eq 1 ]; then
+  echo "error: --restart does not apply to --list or --check" >&2
+  exit 2
+fi
+
+# Resolve the selection: `all` is every drop-in, in name order; anything else must be one.
+selected=()
+for a in "${args[@]}"; do
+  if [ "$a" = all ]; then
+    add_unique selected "${all_components[@]}"
+    continue
+  fi
+  found=0
+  for name in "${all_components[@]}"; do
+    [ "$name" = "$a" ] && found=1
+  done
+  if [ "$found" -eq 0 ]; then
+    echo "unknown component: $a" >&2
+    echo "valid components: ${all_components[*]} (or all)" >&2
+    exit 2
+  fi
+  add_unique selected "$a"
+done
+if [ "${#selected[@]}" -eq 0 ] && [ "$mode" = check ]; then
+  selected=("${all_components[@]}")
+fi
+if [ "${#selected[@]}" -eq 0 ]; then
+  {
+    echo "install.sh needs a component. The old bare call, which installed everything, is: install.sh all"
+    echo
+    echo "Components:"
+    print_components
+    echo
+    echo "usage: deploy/voice/install.sh [--dry-run] [--restart] [--force-branch] <component>... | all"
+    echo "       (--list and --check [<component>... | all]; --help for the options)"
+  } >&2
+  exit 2
+fi
+
+# Every selected drop-in must load before anything is touched.
+for name in "${selected[@]}"; do
+  load_component "$name" || exit 1
+done
+
+declare -A made=()
+git_state
+
+if [ "$mode" = check ]; then
+  need cmp
+  need stat
+  need python3
+  differing=0
+  for name in "${selected[@]}"; do
+    load_component "$name"
+    rec="$(recorded "$name")"
+    echo "== $name (recorded: ${rec:-nothing in deployed.json}; checkout: $git_commit)"
+    for e in "${files[@]}"; do
+      read -r fmode srcrel destrel <<<"$e"
+      dest="$(dest_path "$destrel")"
+      state="$(file_state "$fmode" "$(src_path "$srcrel")" "$dest")"
+      case "$state" in
+        same) echo "same      $dest" ;;
+        missing) echo "missing   $dest" ;;
+        nosource) echo "unbuilt   $dest ($srcrel is not built, cannot compare)" ;;
+        *) echo "differs   $dest" ;;
+      esac
+      [ "$state" = same ] || differing=1
+    done
+    for e in "${gen[@]}"; do
+      read -r fmode destrel fn <<<"$e"
+      dest="$(dest_path "$destrel")"
+      tmp="$(mktemp)"
+      "$fn" >"$tmp"
+      state="$(file_state "$fmode" "$tmp" "$dest")"
+      rm -f "$tmp"
+      case "$state" in
+        same) echo "same      $dest" ;;
+        missing) echo "missing   $dest" ;;
+        *) echo "differs   $dest" ;;
+      esac
+      [ "$state" = same ] || differing=1
+    done
+  done
+  exit "$differing"
+fi
+
 need install
-
-# The unit points VAD_MODEL at this file and the listener exits at start without it, so
-# say so before anything is installed or restarted.
-vad_model="$HOME/Developer/feasibility/models/silero_vad.onnx"
-if [ ! -f "$vad_model" ]; then
-  echo "warning: $vad_model is missing; iris-listen will not start without it."
-  echo "  curl -L -o $vad_model https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx"
-  echo
-fi
-
-# The keyword spotter the unit points at is a separate download from the sherpa-onnx release.
-# The unit owns the model name and where models live (Environment=M); the sha256 is the one
-# GitHub lists for the tarball and is also written in docs/voice-loop.md (a test compares them).
-unit="$root/deploy/voice/iris-listen.service"
-models_dir="$(sed -n "s|^Environment=M=%h|$HOME|p" "$unit")"
-kws_name="$(grep -o 'sherpa-onnx-kws-[A-Za-z0-9._-]*' "$unit" | head -1)"
-kws_url="https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/$kws_name.tar.bz2"
-kws_sha256="68447f4fbc67e70eee3a93961f36e81e98f47aef73ce7e7ca00885c6cd3616a6"
-if [ -n "$models_dir" ] && [ -n "$kws_name" ] && [ ! -d "$models_dir/$kws_name" ]; then
-  echo "warning: $models_dir/$kws_name is missing; iris-listen will not start without it."
-  echo "  (download steps are under 'Next steps' below)"
-  echo
-fi
-
-# The unit's Environment=IRIS_TTS_MODEL line is the one place the Kokoro model directory is
-# written; iris-tts exits at start without it and systemd keeps retrying, so say so before
-# anything is installed or restarted.
-tts_model="$(sed -n "s|^Environment=IRIS_TTS_MODEL=%h|$HOME|p" "$root/deploy/voice/iris-tts.service")"
-if [ -n "$tts_model" ] && [ ! -d "$tts_model" ]; then
-  echo "warning: $tts_model is missing; iris-tts will not start without the Kokoro model."
-  echo "  (or point the unit at another copy: systemctl --user edit iris-tts)"
-  echo
-fi
-
-cd "$root"
-run cargo build --release -p iris-listen -p iris-tts
-run install -d "$bin_dir" "$unit_dir"
-# Recordings of his voice live under the data dir: private to this user.
-run install -d -m 0700 "$data_dir" "$data_dir/voice-samples" "$data_dir/wake-misses"
-run install -m 0755 "$target_dir/release/iris-listen" "$bin_dir/iris-listen"
-run install -m 0755 "$target_dir/release/iris-corpus" "$bin_dir/iris-corpus"
-run install -m 0755 "$target_dir/release/iris-tts" "$bin_dir/iris-tts"
-run install -m 0755 services/iris-voice-relay/iris_voice_relay.py "$bin_dir/iris-voice-relay"
-run install -m 0644 services/iris-voice-relay/iris_intents.py "$bin_dir/iris_intents.py"
-run install -m 0644 services/iris-voice-relay/iris_weather.py "$bin_dir/iris_weather.py"
-run install -m 0755 services/iris-voice-relay/iris_morning.py "$bin_dir/iris-morning"
-run install -m 0755 services/iris-voice-relay/iris_latency.py "$bin_dir/iris-latency"
-run install -m 0755 services/iris-presence/iris_presence.py "$bin_dir/iris-presence"
-run install -m 0755 services/iris-voice-relay/iris_spotify_search.py "$bin_dir/iris_spotify_search.py"
-run install -m 0755 services/iris-lamp/iris_lamp.py "$bin_dir/iris-lamp"
-run install -m 0644 services/iris-listen/data/keywords-iris.txt "$data_dir/keywords-iris.txt"
-run install -m 0644 services/iris-listen/data/hotwords-iris.txt "$data_dir/hotwords-iris.txt"
-run install -m 0644 services/iris-listen/data/parakeet-tdt-0.6b-v3.bpe.vocab "$data_dir/parakeet-tdt-0.6b-v3.bpe.vocab"
-run install -m 0644 deploy/voice/iris-tts.service "$unit_dir/iris-tts.service"
-run install -m 0644 deploy/voice/iris-listen.service "$unit_dir/iris-listen.service"
-# The speech corpus collector: installed, never enabled here (see "Speech corpus" in docs/voice-loop.md).
-run install -m 0644 deploy/voice/iris-corpus.service "$unit_dir/iris-corpus.service"
-# The voiceprint scorer the relay asks in a busy room (see "The voiceprint gate").
-run install -m 0644 deploy/voice/iris-voiceprint.service "$unit_dir/iris-voiceprint.service"
-run install -m 0644 deploy/voice/iris-voice-relay.service "$unit_dir/iris-voice-relay.service"
-run install -m 0644 deploy/voice/iris-lamp.service "$unit_dir/iris-lamp.service"
-run install -m 0644 deploy/voice/iris-morning.service "$unit_dir/iris-morning.service"
-run install -m 0644 deploy/voice/iris-morning.timer "$unit_dir/iris-morning.timer"
-# Presence: installed, never enabled here (see the next steps).
-run install -m 0644 deploy/voice/iris-presence.service "$unit_dir/iris-presence.service"
-run install -m 0644 deploy/voice/iris-presence.timer "$unit_dir/iris-presence.timer"
-# Music: the Spotify Soloist speaker, its key helper, its daily updater (the restart waits while a track plays) and its
-# watchdog (restarts it when it stops answering). Installed, never
-# enabled here; the speaker needs its API key and a one-time pairing first.
-run install -m 0755 deploy/voice/soloist/soloist-set-key.sh "$bin_dir/soloist-set-key"
-run install -m 0755 deploy/voice/soloist/soloist-update.sh "$bin_dir/soloist-update"
-run install -m 0755 deploy/voice/soloist/soloist-watchdog.sh "$bin_dir/soloist-watchdog"
-run install -m 0644 deploy/voice/soloist/soloist.service "$unit_dir/soloist.service"
-run install -m 0644 deploy/voice/soloist/soloist-update.service "$unit_dir/soloist-update.service"
-run install -m 0644 deploy/voice/soloist/soloist-update.timer "$unit_dir/soloist-update.timer"
-run install -m 0644 deploy/voice/soloist/soloist-watchdog.service "$unit_dir/soloist-watchdog.service"
-run install -m 0644 deploy/voice/soloist/soloist-watchdog.timer "$unit_dir/soloist-watchdog.timer"
-# Iris's runbook on the box is this checkout's doc, never a hand copy that goes stale. It is
-# written beside the target and moved into place, so a reader never sees half of it.
-run install -d "$docs_dir"
-run install -m 0644 docs/voice-loop.md "$docs_dir/.voice-loop.md.tmp"
-run mv -f "$docs_dir/.voice-loop.md.tmp" "$docs_dir/voice-loop.md"
-# The background-helper skill: Hermes reads SKILL.md, and the model runs bg_task.py from this
-# directory. NOTICE carries the licence of the code bg_task.py is adapted from.
-run install -d "$skill_dir"
-run install -m 0755 hermes/skills/iris-background/bg_task.py "$skill_dir/bg_task.py"
-run install -m 0644 hermes/skills/iris-background/SKILL.md "$skill_dir/SKILL.md"
-run install -m 0644 hermes/skills/iris-background/NOTICE "$skill_dir/NOTICE"
-# The presence skill: "I'm away until Tuesday" and "I'm back" run iris-presence.
-run install -d "$presence_skill_dir"
-run install -m 0644 hermes/skills/iris-presence/SKILL.md "$presence_skill_dir/SKILL.md"
-# The T3 Code skill: when and how Hermes starts and follows coding work in T3 Code
-# (docs/hermes-t3code.md explains the connection it uses).
-run install -d "$t3_skill_dir"
-run install -m 0644 hermes/skills/t3-code/SKILL.md "$t3_skill_dir/SKILL.md"
-# The lamp skill: free-form lamp requests ("make it look like a sunset") run the iris-lamp
-# command installed above.
-run install -d "$lamp_skill_dir"
-run install -m 0644 hermes/skills/iris-lamp/SKILL.md "$lamp_skill_dir/SKILL.md"
-# T3 access lasts 30 days: the sign-in helper and the daily renewal of links and sign-in
-# (docs/hermes-t3code.md, "Linked machines" and "Renew"). Installed, never enabled here.
-run install -m 0755 deploy/hermes/t3-mcp-login.sh "$bin_dir/t3-mcp-login"
-run install -m 0755 deploy/hermes/t3-links-renew.py "$bin_dir/t3-links-renew"
-run install -m 0644 deploy/hermes/t3-links-renew.service "$unit_dir/t3-links-renew.service"
-run install -m 0644 deploy/hermes/t3-links-renew.timer "$unit_dir/t3-links-renew.timer"
-# The Matrix outbox: a gateway plugin that serves a socket, and the client that writes to it.
-# One-shot `hermes send` shares the gateway's encryption device and corrupts it (see
-# "Matrix sends" in docs/voice-loop.md). The plugin is not enabled here; see the next steps.
-run install -d "$outbox_dir"
-run install -m 0644 hermes/plugins/matrix-outbox/__init__.py "$outbox_dir/__init__.py"
-run install -m 0644 hermes/plugins/matrix-outbox/plugin.yaml "$outbox_dir/plugin.yaml"
-run install -m 0755 hermes/plugins/matrix-outbox/iris_matrix_send.py "$bin_dir/iris-matrix-send"
-# A power cut once truncated a freshly copied file: flush before anything starts using them.
-run sync
-run systemctl --user daemon-reload
-
-echo
-if [ "$restart" -eq 1 ]; then
-  run systemctl --user restart iris-tts.service iris-listen.service iris-voice-relay.service
-  # The lamp daemon is only restarted when it runs: it holds the Bluetooth link, and a
-  # restart makes the next command wait for a reconnect (up to about 25 s).
-  if systemctl --user is-active --quiet iris-lamp.service 2>/dev/null; then
-    run systemctl --user restart iris-lamp.service
+need cmp
+need stat
+if [ "$dry" -eq 0 ]; then
+  need systemctl
+  need python3
+  # A real run installs from master with a clean tree, so what is deployed is what is reviewed.
+  if [ "$force" -eq 0 ] && { [ "$git_branch" != master ] || [ "$git_dirty" -eq 1 ]; }; then
+    why="branch $git_branch"
+    [ "$git_dirty" -eq 0 ] || why="$why, tree has uncommitted changes"
+    die "refusing to install from $why (a real run needs master and a clean tree). Pass --force-branch to install anyway, or use --dry-run."
   fi
 fi
+
+# Checks first (missing models, a vocabulary that is not committed), before anything is built.
+for name in "${selected[@]}"; do
+  load_component "$name"
+  if declare -F pre >/dev/null && ! pre; then
+    die "$name: the pre-install check failed"
+  fi
+done
+
+# One build for every package the selected components name.
+packages=()
+for name in "${selected[@]}"; do
+  load_component "$name"
+  [ "${#cargo[@]}" -eq 0 ] || add_unique packages "${cargo[@]}"
+done
+if [ "${#packages[@]}" -gt 0 ]; then
+  [ "$dry" -eq 1 ] || need cargo
+  pkg_args=()
+  for p in "${packages[@]}"; do
+    pkg_args+=(-p "$p")
+  done
+  run cargo build --release "${pkg_args[@]}"
+fi
+
+units_changed=0
+any_changed=0
+to_restart=()
+to_restart_active=()
+for name in "${selected[@]}"; do
+  load_component "$name"
+  echo "== $name"
+  changed=0
+  for e in "${dirs[@]}"; do
+    read -r dmode drel <<<"$e"
+    ensure_dir "$dmode" "$(dest_path "$drel")"
+  done
+  for e in "${files[@]}"; do
+    read -r fmode srcrel destrel <<<"$e"
+    install_file "$fmode" "$srcrel" "$destrel"
+  done
+  for e in "${gen[@]}"; do
+    read -r fmode destrel fn <<<"$e"
+    install_generated "$fmode" "$destrel" "$fn"
+  done
+  if declare -F post >/dev/null; then
+    post
+  fi
+  if [ "$changed" -gt 0 ]; then
+    any_changed=1
+    [ "${#restart[@]}" -eq 0 ] || add_unique to_restart "${restart[@]}"
+    [ "${#restart_if_active[@]}" -eq 0 ] || add_unique to_restart_active "${restart_if_active[@]}"
+  fi
+done
+
+echo
+if [ "$any_changed" -eq 1 ]; then
+  # A power cut once truncated a freshly copied file: flush before anything starts using them.
+  run sync
+fi
+if [ "$units_changed" -eq 1 ]; then
+  run systemctl --user daemon-reload
+fi
+
+# A unit already restarted unconditionally is not restarted again as an "if active" one.
+active_only=()
+for u in "${to_restart_active[@]}"; do
+  keep=1
+  for w in "${to_restart[@]}"; do
+    [ "$w" = "$u" ] && keep=0
+  done
+  [ "$keep" -eq 0 ] || active_only+=("$u")
+done
+if [ "$restart_flag" -eq 1 ]; then
+  [ "${#to_restart[@]}" -eq 0 ] || run systemctl --user restart "${to_restart[@]}"
+  # Units that are not enabled (or were stopped on purpose) are not started by an install.
+  for u in "${active_only[@]}"; do
+    if systemctl --user is-active --quiet "$u" 2>/dev/null; then
+      run systemctl --user restart "$u"
+    fi
+  done
+elif [ "${#to_restart[@]}" -gt 0 ] || [ "${#active_only[@]}" -gt 0 ]; then
+  echo "Restart needed (--restart does it):"
+  [ "${#to_restart[@]}" -eq 0 ] || echo "  ${to_restart[*]}"
+  [ "${#active_only[@]}" -eq 0 ] || echo "  ${active_only[*]} (only the ones that are running)"
+fi
+
 if [ "$dry" -eq 1 ]; then
   echo "Dry run: nothing was changed."
-elif [ "$restart" -eq 1 ]; then
-  echo "Installed and restarted iris-tts, iris-listen and iris-voice-relay."
 else
-  echo "Installed. Nothing was started or restarted (--restart does that)."
+  record_deployed "${selected[@]}"
+  echo "Recorded ${selected[*]} in $deployed_file."
+  if [ "$any_changed" -eq 0 ]; then
+    echo "Nothing changed: every file was already installed."
+  elif [ "$restart_flag" -eq 0 ]; then
+    echo "Nothing was started or restarted."
+  fi
 fi
-echo "Runbook for Iris (a copy of docs/voice-loop.md): $docs_dir/voice-loop.md"
 
-cat <<NEXT
-Next steps (the same order as docs/voice-loop.md):
-  1. The speech models are read from $models_dir (Environment=M in
-     iris-listen.service): Parakeet, silero_vad.onnx for VAD_MODEL and the keyword spotter
-     $kws_name. Override the directory with:
-     systemctl --user edit iris-listen
-     The spotter, if it is not there yet (official sherpa-onnx release, checked against its sha256):
-       curl -L -o /tmp/$kws_name.tar.bz2 $kws_url
-       echo "$kws_sha256  /tmp/$kws_name.tar.bz2" | sha256sum -c -
-       tar -xjf /tmp/$kws_name.tar.bz2 -C $models_dir
-     Hotword boosting and KWS_MODE=shadow are on in the unit; see "Wake detection" in
-     docs/voice-loop.md for what to read in the journal and when to switch to enforce.
-     iris-tts keeps the Kokoro model loaded (Environment=IRIS_TTS_MODEL in
-     iris-tts.service); override with: systemctl --user edit iris-tts
-  2. Acknowledgement, "on it" and per-tool clips in $data_dir/ack, $data_dir/working and
-     $data_dir/progress:
-       deploy/voice/make-clips.sh <tts-bin> <kokoro-model-dir>
-  3. The Matrix room id in $data_dir/voice-notes-room (one line, the room id):
-       deploy/voice/create-voice-notes-room.py --apply
-  4. Start the services (once; the EMEET firmware hangs on rapid stream open/close):
-       systemctl --user enable --now iris-tts iris-listen iris-voice-relay
-  5. Check: systemctl --user status iris-tts iris-listen iris-voice-relay
-     and the listener end to end (plays nothing, temporary spool only):
-       deploy/voice/smoke-test.sh <tts-bin> <kokoro-model-dir>
-
-Lamp (once; see "Lamp" in docs/voice-loop.md):
-       systemctl --user enable --now iris-lamp       (holds the Bluetooth link; ready in about 25 s)
-       iris-lamp status                              (the last commanded state; the lamp cannot report)
-       iris-lamp preset warm                         (the lamp itself is the check)
-
-Music (once; see "Music" in docs/voice-loop.md):
-       soloist-update               (installs the Soloist binary to $bin_dir/soloist)
-       soloist-set-key              (paste the Soloist API key; nothing is shown)
-       systemctl --user enable --now soloist soloist-update.timer soloist-watchdog.timer
-       then pick "Iris" once in a Spotify app on the same network
-       hermes plugins install spotify --enable
-       hermes tools enable spotify --platform api_server   (and matrix, cli)
-       hermes spotify login --client-id <id>               (id of your Spotify developer app)
-
-Matrix posts (once; see "Matrix sends" in docs/voice-loop.md):
-       hermes plugins enable matrix-outbox
-       systemctl --user restart hermes-gateway
-       iris-matrix-send -t matrix "test"           (needs the gateway running)
-
-T3 links to other machines (see "Linked machines" in docs/hermes-t3code.md):
-       one '<https-url> <ssh-host> [access]' line per machine in ~/.config/iris/t3-links
-       t3-links-renew --dry-run --days 31     (shows what it would link or renew)
-       t3-links-renew --days 31               (links them now)
-       systemctl --user enable --now t3-links-renew.timer
-
-Morning brief (weekdays at 09:00; see "Morning brief" in docs/voice-loop.md):
-       install -d -m 0700 ~/.config/iris && cp deploy/voice/iris.env.example ~/.config/iris/env
-       (put your place in it; the relay reads the same file for its weather report)
-       systemctl --user enable --now iris-morning.timer
-       iris-morning --dry-run       (prints today's brief)
-
-Presence (home or away by itself; see "Presence" in docs/voice-loop.md):
-       systemctl --user enable --now iris-presence.timer
-       iris-presence status         (the decision and why; "iris-presence tick --dry-run" decides without acting)
-
-Upgrading later: run this script again with --restart. It restarts the three services
-once; never restart iris-listen twice in a row.
-NEXT
+# What to do next, for the components in this run only.
+echo
+echo "Next steps:"
+for name in "${selected[@]}"; do
+  load_component "$name"
+  if declare -F next_steps >/dev/null; then
+    echo
+    echo "[$name]"
+    next_steps
+  fi
+done

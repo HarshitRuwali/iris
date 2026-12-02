@@ -25,18 +25,20 @@
 //!
 //! The patterns are written in a tiny word-level notation: words separated by spaces,
 //! `(a|b c)` for a choice, `(...)?` for an optional part, `{n}` `{pct}` `{u}` `{half}` `{what}`
-//! `{artist}` `{name}` `{look}` `{nlook}` `{pmode}` for slots, and `$PLAYER` `$TRACK` `$DUR` `$SUFFIX`
-//! `$LAMP` `$LAMPW` `$LITTLE` `$PMODE` for shared parts.
+//! `{artist}` `{name}` `{look}` `{nlook}` `{pmode}` for slots, and `$PLAYER` `$TRACK` `$DUR`
+//! `$MINS` `$ENDS` `$SUFFIX` `$LAMP` `$LAMPW` `$LITTLE` `$PMODE` for shared parts (`{rest}` takes
+//! any words after a command's start and fills no group).
 //!
 //! The lamp commands (`lamp_on` ... `lamp_music`) are in the relay's table too. Their slots take
 //! a closed list of words ([`LOOKS`], [`NIGHT_LOOKS`], [`PARTY_MODES`], the relay's `LOOKS` and
-//! `PARTY_MODES`), so they are never free-text and may be closed on. They are not in
+//! `PARTY_MODES`), so they are never free-text and may be closed on (all but `lamp_toggle`,
+//! "turn the lamp", which is the start of "turn the lamp off"). They are not in
 //! [`HEARD_OK`]: a session without a wake phrase may be the TV, so only a `Wake` or `Follow`
 //! session runs them.
 
 use std::sync::OnceLock;
 
-use crate::Origin;
+use crate::{Origin, MEDIA_WORDS};
 
 /// A command the grammar recognised: the relay's intent name, its slot values in the order
 /// they were said, and whether the text is a finished command.
@@ -70,9 +72,15 @@ impl Intent {
     }
 
     /// Whether a capture holding exactly this may be closed on early: a finished command that
-    /// the relay's matcher would produce too and that ends in no free-text slot.
+    /// the relay's matcher would produce too and that ends in no free-text slot. Never a
+    /// call command: "call mode" is the start of "call mode off", and "for ten minutes" must
+    /// not be cut. Nor `lamp_toggle`: "turn the lamp" is the start of "turn the lamp off".
     pub fn closable(&self) -> bool {
-        self.complete && !self.fuzzy && !self.free
+        self.complete
+            && !self.fuzzy
+            && !self.free
+            && !CALL_INTENTS.contains(&self.name)
+            && self.name != PREFIX_INTENT
     }
 
     /// The intent as the spool json writes it: `{"name":"set_volume","args":{"n":"40"}}`.
@@ -89,6 +97,14 @@ impl Intent {
         )
     }
 }
+
+/// The intents of call mode.
+const CALL_INTENTS: &[&str] = &["call_start", "call_end"];
+
+/// The intent that is the start of longer commands ("turn the lamp" begins "turn the lamp off"
+/// and "turn the lamp to 40 percent"): the relay runs it from a finished session, but a pause
+/// inside the longer command must not close the capture on it.
+const PREFIX_INTENT: &str = "lamp_toggle";
 
 // ---- normalising the text ---------------------------------------------------------------
 
@@ -371,6 +387,9 @@ enum Slot {
     Artist,
     /// A track name: any words, under the `play_named` guards. Group `q`.
     Name,
+    /// Whatever words are left, none included, taken by no group: the tail of a command that
+    /// is recognised by how it starts (`call_start`).
+    Rest,
     /// A look of the lamp, one word of [`LOOKS`]. Group `look`.
     Look,
     /// `night`, `reading` or `candle`, as in "night light". Group `look`.
@@ -388,6 +407,7 @@ impl Slot {
             Slot::Half => "half",
             Slot::What => "what",
             Slot::Artist | Slot::Name => "q",
+            Slot::Rest => "rest",
             Slot::Look | Slot::NightLook => "look",
             Slot::PartyMode => "mode",
         }
@@ -403,6 +423,7 @@ impl Slot {
             ("what", Slot::What),
             ("artist", Slot::Artist),
             ("name", Slot::Name),
+            ("rest", Slot::Rest),
             ("look", Slot::Look),
             ("nlook", Slot::NightLook),
             ("pmode", Slot::PartyMode),
@@ -505,7 +526,7 @@ impl Parser<'_> {
     }
 }
 
-/// The nodes of one pattern, with the shared parts (`$PLAYER`, `$TRACK`, `$DUR`, `$SUFFIX`)
+/// The nodes of one pattern, with the shared parts (`$PLAYER`, `$TRACK`, `$DUR`, `$MINS`, `$ENDS`, `$SUFFIX`)
 /// written out.
 fn parse(pattern: &str) -> Vec<Node> {
     let text = pattern
@@ -514,11 +535,13 @@ fn parse(pattern: &str) -> Vec<Node> {
             "(music|song|songs|track|tracks|playback|spotify|player)",
         )
         .replace("$TRACK", "(song|track)")
-        .replace("$LAMPW", "(the|my)? (lamp|light|lights)")
-        .replace("$LAMP", "(lamp|light|lights)")
+        .replace("$LAMPW", "(the|my)? (lamp|lamps|light|lights)")
+        .replace("$LAMP", "(lamp|lamps|light|lights)")
         .replace("$LITTLE", "(a bit|a little|a little bit)?")
         .replace("$PMODE", "(party|disco|chill|rainbow|breathe)")
         .replace("$DUR", "({n} {u}|{half})")
+        .replace("$MINS", "(for {n} (minute|minutes|min|mins))?")
+        .replace("$ENDS", "(now|thanks|thank you|please)?")
         .replace(
             "$SUFFIX",
             "((on|from|in|with|using) (my)? spotify)? (on the (desk)? speaker)?",
@@ -692,6 +715,10 @@ const TABLE: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "lamp_toggle",
+        &["(turn|switch|toggle) $LAMPW"],
+    ),
+    (
         "lamp_brighter",
         &[
             "$LAMPW $LITTLE brighter",
@@ -767,6 +794,27 @@ const TABLE: &[(&str, &[&str])] = &[
             "be quiet",
             "quiet",
             "enough",
+        ],
+    ),
+    (
+        // call mode (the relay holds its speech until the call ends). A command that STARTS
+        // with one of these is call_start, whatever follows: the far end keeps talking.
+        "call_start",
+        &[
+            "(i am|im)? on (a call|the phone) $MINS {rest}",
+            "call mode on $MINS {rest}",
+            "(im)? taking a call $MINS {rest}",
+        ],
+    ),
+    (
+        "call_end",
+        &[
+            "(the)? (calls|call is) over $ENDS",
+            "call over $ENDS",
+            "(the)? call ended $ENDS",
+            "(im)? off the (call|phone) $ENDS",
+            "call mode off $ENDS",
+            "end call mode $ENDS",
         ],
     ),
 ];
@@ -884,6 +932,7 @@ impl Run<'_> {
                 self.one_word(s, |t| PARTY_MODES.contains(&t), PARTY_MODES, pos, caps, k)
             }
             Slot::What | Slot::Artist | Slot::Name => self.free(s, pos, caps, k),
+            Slot::Rest => (pos..=self.toks.len()).any(|end| k(end, caps)),
         }
     }
 
@@ -1054,24 +1103,24 @@ const HEARD_OK: &[&str] = &[
     "mute",
     "unmute",
 ];
-/// A session without a wake phrase runs a command only with one of these in the text.
-const MEDIA_WORDS: &[&str] = &[
-    "music", "song", "songs", "track", "spotify", "player", "playback", "volume", "louder",
-    "quieter", "softer",
-];
 
 /// What the relay's `match(text, origin)` plus its origin rules (`allowed`, `heard_command`)
 /// would run for a session of `origin`: the same intent and arguments, or `None` when the
 /// relay would send the text to Hermes or drop it. Only exact, finished matches count: a
 /// `fuzzy` one is the listener's guess and the relay's matcher would not make it. A bare
 /// "play" needs the `Wake` origin; an `Armed` or `Heard` session (maybe the TV) runs only the
-/// music and volume intents of `HEARD_OK`, and only with a media word in the text.
+/// music and volume intents of `HEARD_OK`, and only with a media word ([`MEDIA_WORDS`]) in the
+/// text.
 pub fn relay_intent(text: &str, origin: Origin) -> Option<Intent> {
     let words = tokens(text);
     if origin != Origin::Wake && words == WAKE_ONLY {
         return None;
     }
     let intent = match_intent(text).filter(|i| i.complete && !i.fuzzy)?;
+    // room talk in a follow window must not start call mode
+    if intent.name == "call_start" && origin != Origin::Wake {
+        return None;
+    }
     let no_wake = matches!(origin, Origin::Armed | Origin::Heard);
     let media = words.iter().any(|w| MEDIA_WORDS.contains(&w.as_str()));
     (!no_wake || (HEARD_OK.contains(&intent.name) && media)).then_some(intent)
@@ -1509,6 +1558,76 @@ mod tests {
     }
 
     #[test]
+    fn the_call_commands_are_recognised_by_how_they_start() {
+        for t in [
+            "I'm on a call",
+            "I am on the phone.",
+            "Call mode on",
+            "Taking a call",
+            "I'm on a call for 10 minutes",
+            "I'm on a call yeah so anyway",
+            "I'm on a call with John",
+            "on the phone for 10 minutes yeah",
+            "I'm on a call for John",
+        ] {
+            assert_eq!(name(t), Some("call_start"), "{t:?}");
+        }
+        for t in [
+            "Call's over.",
+            "call is over",
+            "I'm off the phone",
+            "end call mode",
+            "The call is over",
+            "the call's over now",
+            "call's over, thanks",
+            "call is over thank you",
+        ] {
+            assert_eq!(name(t), Some("call_end"), "{t:?}");
+        }
+        for t in [
+            "call mom",
+            "Call John",
+            "call me later",
+            "call mode",
+            "the call is over there",
+        ] {
+            assert_eq!(name(t), None, "{t:?}");
+        }
+        let i = match_intent("I'm on a call for 10 minutes yeah").expect("a call");
+        assert_eq!(i.arg("n"), Some("10"));
+        let i = match_intent("I'm on a call for John").expect("a call");
+        assert_eq!(i.json(), r#"{"name":"call_start","args":{}}"#);
+        let i = match_intent("on the phone for twenty five minutes").expect("a call");
+        assert_eq!(
+            i.json(),
+            r#"{"name":"call_start","args":{"n":"twenty five"}}"#
+        );
+        let i = match_intent("call's over").expect("an end");
+        assert_eq!(i.json(), r#"{"name":"call_end","args":{}}"#);
+    }
+
+    #[test]
+    fn call_commands_are_never_closed_on_early_and_only_a_wake_starts_a_call() {
+        for t in [
+            "call mode on",
+            "I'm on a call for ten minutes",
+            "call's over",
+            "end call mode",
+        ] {
+            let i = match_intent(t).expect(t);
+            assert!(i.complete && !i.closable(), "{t:?}");
+        }
+        assert!(match_intent("what time is it").is_some_and(|i| i.closable()));
+        let n = |t: &str, o| relay_intent(t, o).map(|i| i.name);
+        assert_eq!(n("I'm on the phone", Origin::Wake), Some("call_start"));
+        for o in [Origin::Follow, Origin::Armed, Origin::Heard] {
+            assert_eq!(n("I'm on the phone", o), None, "{o:?}");
+        }
+        assert_eq!(n("call's over", Origin::Follow), Some("call_end"));
+        assert!(live_prefix("I'm on a call and then"));
+    }
+
+    #[test]
     fn the_intent_is_written_as_json() {
         let i = match_intent("set the volume to 40%").expect("an intent");
         assert_eq!(i.json(), r#"{"name":"set_volume","args":{"n":"40"}}"#);
@@ -1569,6 +1688,33 @@ mod tests {
     }
 
     #[test]
+    fn the_lamp_toggle_takes_the_plural_and_is_never_closed_on_early() {
+        for t in [
+            "turn the lamp",
+            "switch the lights",
+            "toggle the lamp",
+            "turn the lamps",
+        ] {
+            let i = match_intent(t).expect(t);
+            assert_eq!(i.name, "lamp_toggle", "{t:?}");
+            assert!(i.complete && !i.fuzzy && !i.closable(), "{t:?}");
+        }
+        // the longer commands it begins are closed on as usual, the plural included
+        for (t, want) in [
+            ("turn the lamp off", "lamp_off"),
+            ("turn on the lamps", "lamp_on"),
+            ("switch the lights off", "lamp_off"),
+        ] {
+            let i = match_intent(t).expect(t);
+            assert_eq!(i.name, want, "{t:?}");
+            assert!(i.closable(), "{t:?}");
+        }
+        let n = |t: &str, o| relay_intent(t, o).map(|i| i.name);
+        assert_eq!(n("turn the lamp", Origin::Wake), Some("lamp_toggle"));
+        assert_eq!(n("turn the lamp", Origin::Heard), None, "it may be the TV");
+    }
+
+    #[test]
     fn the_lamp_takes_only_the_words_of_its_lists() {
         for t in [
             "lamp dim",
@@ -1577,7 +1723,6 @@ mod tests {
             "lamp 150 percent",
             "turn on the light switch",
             "turn off the lights and lock the door",
-            "turn the lamp",
             "stop the lamp",
             "red light",
             "party at my house",

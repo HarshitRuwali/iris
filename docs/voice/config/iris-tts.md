@@ -1,0 +1,37 @@
+# iris-tts
+
+The program reads no environment variables. `iris-tts --help` prints both command lines:
+
+- **Serve:** `iris-tts --serve <socket-path> <model-dir> [--speaker N] [--threads N]`
+  (defaults: speaker 21, 2 threads; `--threads` is 1 to 64). It loads the Kokoro model
+  once, warms it up, then listens on a Unix socket created with mode 0600. The socket
+  appears only when the model is loaded and warm, about two seconds after the start, so the
+  relay uses its fallback until then. A socket file left by a dead server is replaced; a
+  live socket, or a path that is not a socket, is never overwritten and the server exits.
+  It serves one connection at a time and drops a client that is silent for 10 s. This is
+  what `iris-tts.service` runs. The unit's `IRIS_TTS_MODEL` is a systemd variable that its
+  `ExecStart` expands; override it with `systemctl --user edit iris-tts`.
+- **One shot:** `iris-tts <model-dir> <out.wav> <speaker-id> <threads> <text...>` loads the
+  model, speaks the words of `<text>` (joined with spaces) once and writes the WAV. It is
+  the interface of the old `iris-spike-tts` spike, which generated twice to time a warm
+  model; this one generates once. `make-clips.sh`, `smoke-test.sh` and the relay's fallback
+  call it.
+
+The protocol is one connection, one JSON request line, one JSON reply line, then the
+connection closes. A request is at most 64 KiB, including the newline.
+
+| Request field | Required | Rule |
+|---|---|---|
+| `text` | yes | A string that is not blank, has no NUL character and is at most 4000 characters. |
+| `out` | yes | An absolute path to a file whose directory exists. The WAV is written to a hidden temporary file beside it and renamed, so a reader never sees half of it. |
+| `speaker` | no | A whole number from 0 to the model's speaker count minus 1. Default: the server's `--speaker`. |
+| `speed` | no | A number from 0.5 to 2.0. Default: 1.0. |
+
+`null` counts as absent for the optional fields, and unknown fields are ignored. The reply
+is `{"ok":true,"audio_s":2.10,"synth_s":0.41}` (length of the WAV and time spent making it,
+in seconds) or `{"ok":false,"error":"..."}`. Error messages are fixed strings that never
+repeat the request. The server's journal (`journalctl --user -u iris-tts`) has one line per
+request with the length of the text and the timings, never the text. The protocol and the
+socket handler are unit tested against a fake engine by `cargo test -p iris-tts`; the
+end-to-end test in `services/iris-tts/tests/serve.rs` runs only when `IRIS_TTS_TEST_MODEL`
+names a Kokoro model directory, and says so when it skips.

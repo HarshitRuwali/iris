@@ -16,6 +16,7 @@ import stat
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from unittest import mock
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
@@ -791,7 +792,10 @@ class RealSystem(unittest.TestCase):
             "IRIS_DATA_DIR": str(pathlib.Path(self.dir) / "data"),
             "IRIS_PRESENCE_TAILSCALE": ts,
             "IRIS_PRESENCE_LAMP_BIN": stub(self.dir, "lamp", record),
-            "IRIS_MATRIX_SEND": stub(self.dir, "matrix", record),
+            # the text arrives on stdin, so a line starting with a dash is not an option
+            "IRIS_MATRIX_SEND": stub(
+                self.dir, "matrix", record + f"cat >> {self.log}; echo >> {self.log}\n"
+            ),
             # never the real journal in a test
             "IRIS_PRESENCE_JOURNALCTL": stub(self.dir, "journalctl-empty", "exit 0\n"),
             **env,
@@ -997,10 +1001,18 @@ class RealSystem(unittest.TestCase):
         system.matrix("hello again")
         lines = self.log.read_text().splitlines()
         self.assertEqual(lines[0], "preset default")
-        self.assertEqual(lines[1], "-q --timeout 30 --to matrix hello")
+        self.assertEqual(lines[1:3], ["-q --timeout 30 --to matrix", "hello"])
         self.assertEqual(
-            lines[2], "-q --timeout 30 --to matrix:!abc:example.org hello again"
+            lines[3:5],
+            ["-q --timeout 30 --to matrix:!abc:example.org", "hello again"],
         )
+
+    def test_matrix_text_goes_on_stdin_not_in_argv(self):
+        system = self.system()
+        system.matrix("--help me, I am a dash line")
+        lines = self.log.read_text().splitlines()
+        self.assertEqual(lines[0], "-q --timeout 30 --to matrix")
+        self.assertEqual(lines[1], "--help me, I am a dash line")
 
     def test_announce_goes_through_a_temporary_name(self):
         system = self.system()
@@ -1012,6 +1024,17 @@ class RealSystem(unittest.TestCase):
         self.assertEqual(
             json.loads((spool / files[0]).read_text()), {"announce": "Welcome back."}
         )
+
+    def test_announce_never_replaces_another_writers_file(self):
+        system = self.system()
+        spool = system.cfg.data / "voice-spool"
+        spool.mkdir(parents=True)
+        (spool / "1000000.json").write_text("the listener's session")
+        with unittest.mock.patch("time.time", return_value=1000.0):
+            system.announce("Welcome back.")
+        self.assertEqual((spool / "1000000.json").read_text(), "the listener's session")
+        names = sorted(p.name for p in spool.iterdir())
+        self.assertEqual(names, ["1000000.json", "1000001.json"])
 
     def test_corpus_pause_file(self):
         system = self.system(

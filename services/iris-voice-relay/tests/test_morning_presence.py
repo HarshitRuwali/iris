@@ -53,7 +53,10 @@ def recording_matrix(tmp, exit_code=0):
     """A stub iris-matrix-send that logs its arguments one per line; returns its log path."""
     log = tmp / "matrix.log"
     script = tmp / "send"
-    script.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > {log}\nexit {exit_code}\n')
+    # The arguments one per line, then the text, which arrives on stdin (never in argv).
+    script.write_text(
+        f'#!/bin/sh\nprintf "%s\\n" "$@" > {log}\ncat >> {log}\nexit {exit_code}\n'
+    )
     script.chmod(0o755)
     os.environ["IRIS_MATRIX_SEND"] = str(script)
     return log

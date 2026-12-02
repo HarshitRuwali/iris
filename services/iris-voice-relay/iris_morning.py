@@ -3,8 +3,8 @@
 
 Run by the iris-morning.timer user unit at 09:00 on weekdays. It
 composes the brief and writes it as an announce file into the relay's spool
-(IRIS_DATA_DIR/voice-spool/<ms>.json, {"announce": "<text>"}, written through a
-temporary file and a rename as every spool writer does), so the relay speaks it at
+(IRIS_DATA_DIR/voice-spool/<ms>.json, {"announce": "<text>"}, published from a temporary
+file with a hard link, which never replaces another writer's file), so the relay speaks it at
 once and posts it to the voice notes room. No fillers: a part without details is left
 out. The weather needs IRIS_WEATHER_LATLON and IRIS_PLACE (the units read them from
 ~/.config/iris/env, an example ships with the voice units); without a place, or when the
@@ -26,6 +26,7 @@ Usage: iris-morning [--dry-run] [--date YYYY-MM-DD]
 import argparse
 import datetime
 import importlib.util
+import itertools
 import json
 import os
 import pathlib
@@ -37,6 +38,7 @@ ANNOUNCE_MAX_CHARS = 300  # the relay's limit for an announcement (announce_prob
 PRESENCE_STALE_S = (
     6 * 3600
 )  # an "away" older than this is not believed (the timer is dead)
+TMP_IDS = itertools.count(1)  # makes the temporary names of one process different
 
 
 def load_sibling(name):
@@ -94,7 +96,14 @@ def post_matrix(text, run=subprocess.run):
         room = ""
     target = f"matrix:{room}" if room else "matrix"
     try:
-        done = run([send, "-q", "--to", target, text], timeout=130, check=False)
+        # The text goes on stdin, never in argv, so it cannot be read as an option.
+        done = run(
+            [send, "-q", "--to", target],
+            input=text,
+            text=True,
+            timeout=130,
+            check=False,
+        )
     except (OSError, subprocess.TimeoutExpired) as err:
         log(f"matrix post failed: {err}")
         return False
@@ -135,19 +144,27 @@ def brief(day, weather="", entries=(), limit=ANNOUNCE_MAX_CHARS):
 
 
 def write_announce(spool, text, now_ms=None):
-    """Write the announce file the relay takes: <ms>.json through .<ms>.json.tmp and a
-    rename. Returns the path."""
+    """Write the announce file the relay takes: <ms>.json, published with a hard link from
+    a temporary file of this process (.<pid>-<n>.json.tmp), so the relay never reads half a
+    file and a name another writer has taken (the listener and other programs write into the
+    same directory, even in the same millisecond) is never replaced: on FileExistsError the
+    next millisecond is tried. The temporary file is removed. Returns the path."""
     spool = pathlib.Path(spool)
     spool.mkdir(parents=True, exist_ok=True)
     ms = int(time.time() * 1000) if now_ms is None else now_ms
-    final = spool / f"{ms}.json"
-    while final.exists():  # another writer in the same millisecond
-        ms += 1
-        final = spool / f"{ms}.json"
-    tmp = spool / f".{ms}.json.tmp"
-    tmp.write_text(json.dumps({"announce": text}))
-    os.replace(tmp, final)
-    return final
+    tmp = spool / f".{os.getpid()}-{next(TMP_IDS)}.json.tmp"
+    try:
+        tmp.write_text(json.dumps({"announce": text}))
+        while True:
+            final = spool / f"{ms}.json"
+            try:
+                os.link(tmp, final)
+            except FileExistsError:
+                ms += 1
+                continue
+            return final
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def compose(day, fetch=None):

@@ -31,8 +31,10 @@
 //! full) and a histogram of the scores in tenths, so the threshold can be tuned without keeping
 //! any rejected audio.
 //!
-//! `--serve` loads the voiceprint once and answers on a Unix socket (mode 0600, a stale one is
-//! replaced): each connection sends one line, the absolute path of a WAV file under
+//! `--serve` loads the voiceprint once and answers on a Unix socket (bound under a hidden name,
+//! made mode 0600 and renamed into place, which replaces a stale socket; a path that holds anything
+//! but a socket is refused and left alone): one client at a time, each with 2 s to send its line
+//! and 2 s to take the answer, and one that does not is closed and the next is served. Each connection sends one line, the absolute path of a WAV file under
 //! `VOICEPRINT_ROOT` (default `~/.local/share/iris`), and gets one line back: the score with
 //! three decimals, `none` when the audio is too short to embed, or `error <reason>`. The voice
 //! relay asks it whether a request was his voice (docs/voice-loop.md, "The voiceprint gate").
@@ -42,11 +44,12 @@ use iris_listen::{now_ms, silero_vad_config, wav_bytes, SR};
 use sherpa_onnx::{
     SpeakerEmbeddingExtractor, SpeakerEmbeddingExtractorConfig, VoiceActivityDetector,
 };
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-use std::os::unix::net::UnixListener;
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, OpenOptionsExt};
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 const HOUR_MS: u128 = 3_600_000;
 const DAY_MS: u128 = 24 * HOUR_MS;
@@ -428,25 +431,96 @@ fn serve_root() -> Result<PathBuf> {
     Ok(PathBuf::from(home).join(".local/share/iris"))
 }
 
-/// A Unix socket listening at `socket` (mode 0600), replacing a stale one.
+/// The hidden name `socket` is bound under before it is renamed into place: `.<name>.<pid>.tmp`
+/// beside it.
+fn staging_name(socket: &Path) -> PathBuf {
+    let name = socket
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    socket.with_file_name(format!(".{name}.{}.tmp", std::process::id()))
+}
+
+/// A Unix socket listening at `socket`, with mode 0600 from the moment it has that name: it is
+/// bound under a hidden name, made 0600 and only then renamed over `socket`, which replaces a
+/// stale socket file in one step. Anything at `socket` that is not a socket (a file, a directory,
+/// a symlink) is never touched and is an error.
 fn bind_private(socket: &str) -> Result<UnixListener> {
-    let _ = std::fs::remove_file(socket);
-    let listener = UnixListener::bind(socket).with_context(|| format!("bind {socket}"))?;
-    std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))?;
+    let target = Path::new(socket);
+    match std::fs::symlink_metadata(target) {
+        Ok(found) if !found.file_type().is_socket() => bail!("{socket} exists and is not a socket"),
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e).with_context(|| format!("look at {socket}")),
+    }
+    let staging = staging_name(target);
+    let _ = std::fs::remove_file(&staging);
+    let listener =
+        UnixListener::bind(&staging).with_context(|| format!("bind {}", staging.display()))?;
+    let private = std::fs::Permissions::from_mode(0o600);
+    let named = std::fs::set_permissions(&staging, private)
+        .and_then(|()| std::fs::rename(&staging, target));
+    if let Err(e) = named {
+        let _ = std::fs::remove_file(&staging);
+        return Err(e).with_context(|| format!("make {socket} private"));
+    }
     Ok(listener)
 }
 
-/// Read one request line from `conn` and write its answer back.
-fn serve_one(speaker: &Speaker, root: &Path, mut conn: std::os::unix::net::UnixStream) {
-    let mut line = String::new();
-    let answer = match BufReader::new(&conn)
-        .take(SERVE_LINE_MAX)
-        .read_line(&mut line)
-    {
-        Ok(_) => serve_answer(speaker, &line, root),
+/// How long `--serve` gives one client to send its line and, apart, to take the answer.
+const SERVE_IO: Duration = Duration::from_secs(2);
+
+/// Whether `e` is what a socket read or write gives when its timeout ran out.
+fn timed_out(e: &std::io::Error) -> bool {
+    matches!(
+        e.kind(),
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+    )
+}
+
+/// Read one request line from `conn`: at most [`SERVE_LINE_MAX`] bytes, up to the newline, all
+/// within `limit` from now. A client that sends a byte every second is cut off like one that
+/// sends nothing: the deadline is for the whole line, not for each read.
+fn read_request(conn: &UnixStream, limit: Duration) -> std::io::Result<String> {
+    let deadline = Instant::now() + limit;
+    let mut line: Vec<u8> = Vec::new();
+    let mut chunk = [0u8; 256];
+    while line.len() < SERVE_LINE_MAX as usize && !line.contains(&b'\n') {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        conn.set_read_timeout(Some(left))?;
+        let got = (&*conn).read(&mut chunk)?;
+        if got == 0 {
+            break;
+        }
+        line.extend_from_slice(&chunk[..got]);
+    }
+    let end = line
+        .iter()
+        .position(|&b| b == b'\n')
+        .map_or(line.len(), |i| i + 1);
+    String::from_utf8(line[..end].to_vec())
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "request is not UTF-8"))
+}
+
+/// Serve one client: read its line ([`read_request`]) and write back what `answer` makes of it.
+/// A client that does not send its line in `limit`, or does not take the reply in `limit`, is
+/// closed and left behind, so the next one is served.
+fn serve_conn(mut conn: UnixStream, limit: Duration, answer: impl Fn(&str) -> String) {
+    if let Err(e) = conn.set_write_timeout(Some(limit)) {
+        eprintln!("serve: cannot set a write timeout: {e}");
+        return;
+    }
+    let reply = match read_request(&conn, limit) {
+        Ok(line) => answer(&line),
+        Err(e) if timed_out(&e) => {
+            eprintln!("serve: no request line within {limit:?}, client closed");
+            return;
+        }
         Err(e) => format!("error {e}"),
     };
-    if let Err(e) = writeln!(conn, "{answer}") {
+    if let Err(e) = writeln!(conn, "{reply}") {
         eprintln!("serve: reply failed: {e}");
     }
 }
@@ -459,7 +533,7 @@ fn serve(model: &str, socket: &str) -> Result<()> {
     println!("SERVING {socket}");
     std::io::stdout().flush()?;
     for conn in listener.incoming().flatten() {
-        serve_one(&speaker, &root, conn);
+        serve_conn(conn, SERVE_IO, |line| serve_answer(&speaker, line, &root));
     }
     Ok(())
 }
@@ -584,6 +658,131 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The time `--serve` is given for one client in these tests.
+    const LIMIT: Duration = Duration::from_millis(300);
+
+    /// Run `serve_conn` for `server` on a thread; the receiver gets how long it took.
+    fn serving(
+        server: UnixStream,
+        answer: impl Fn(&str) -> String + Send + 'static,
+    ) -> std::sync::mpsc::Receiver<Duration> {
+        let (done, took) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let start = Instant::now();
+            serve_conn(server, LIMIT, answer);
+            let _ = done.send(start.elapsed());
+        });
+        took
+    }
+
+    #[test]
+    fn a_client_that_sends_nothing_is_dropped_and_the_next_one_is_served() {
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let took = serving(server, |_| "never asked".to_string());
+        let took = took
+            .recv_timeout(Duration::from_secs(5))
+            .expect("serve_conn never returned for a client that sends nothing");
+        assert!(took < LIMIT * 5, "{took:?}");
+        let mut rest = String::new();
+        client.read_to_string(&mut rest).unwrap();
+        assert_eq!(rest, "", "a client that sent nothing gets nothing");
+        // and the one after it is answered
+        let (mut next, server) = UnixStream::pair().unwrap();
+        let took = serving(server, |l| format!("got {}", l.trim()));
+        next.write_all(b"/a.wav\n").unwrap();
+        let mut reply = String::new();
+        next.read_to_string(&mut reply).unwrap();
+        assert_eq!(reply, "got /a.wav\n");
+        assert!(took.recv_timeout(Duration::from_secs(5)).is_ok());
+    }
+
+    #[test]
+    fn a_client_that_dribbles_bytes_is_cut_off_at_the_deadline() {
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let took = serving(server, |_| "never asked".to_string());
+        std::thread::spawn(move || {
+            // one byte every 50 ms and never a newline: each read would succeed in time
+            for _ in 0..200 {
+                if client.write_all(b"a").is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        let took = took
+            .recv_timeout(Duration::from_secs(5))
+            .expect("serve_conn kept reading a client that never finishes its line");
+        assert!(took < LIMIT * 5, "{took:?}");
+    }
+
+    #[test]
+    fn a_client_that_does_not_read_its_answer_does_not_hold_the_server() {
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let took = serving(server, |_| "x".repeat(16 << 20));
+        client.write_all(b"/a.wav\n").unwrap();
+        let took = took
+            .recv_timeout(Duration::from_secs(5))
+            .expect("serve_conn never returned for a client that does not read");
+        assert!(took < LIMIT * 5, "{took:?}");
+        drop(client);
+    }
+
+    /// A fresh directory for a socket test.
+    fn socket_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("iris-sock-{name}-{}", std::process::id()));
+        if dir.exists() {
+            std::fs::remove_dir_all(&dir).expect("an old scratch directory goes");
+        }
+        std::fs::create_dir_all(&dir).expect("a scratch directory");
+        dir
+    }
+
+    #[test]
+    fn bind_private_makes_a_0600_socket_and_replaces_a_stale_one() {
+        let dir = socket_dir("stale");
+        let path = dir.join("v.sock");
+        let path_str = path.to_str().unwrap();
+        drop(bind_private(path_str).unwrap()); // leaves a socket file nobody listens on
+        let listener = bind_private(path_str).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        assert!(
+            UnixStream::connect(&path).is_ok(),
+            "the socket is reachable by its name"
+        );
+        let names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["v.sock"], "nothing else is left in the directory");
+        drop(listener);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn bind_private_never_removes_a_path_that_is_not_a_socket() {
+        let dir = socket_dir("not-a-socket");
+        let file = dir.join("file");
+        std::fs::write(&file, "precious").unwrap();
+        let folder = dir.join("folder");
+        std::fs::create_dir(&folder).unwrap();
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        for path in [&file, &folder, &link] {
+            let err = bind_private(path.to_str().unwrap()).unwrap_err();
+            assert!(err.to_string().contains("not a socket"), "{err}");
+        }
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "precious");
+        assert!(folder.is_dir() && link.is_symlink());
+        let mut names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["file", "folder", "link"], "no staging file is left");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn serve_scores_only_wav_files_under_the_root() {

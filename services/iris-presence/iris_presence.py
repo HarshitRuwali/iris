@@ -55,6 +55,7 @@ import argparse
 import contextlib
 import datetime
 import fcntl
+import importlib.util
 import ipaddress
 import json
 import math
@@ -86,6 +87,24 @@ WEEKDAYS = (
     "saturday",
     "sunday",
 )
+
+
+def load_morning():
+    """iris_morning.py, which owns the announce writer: beside this file once installed
+    (`install.sh relay` copies it to ~/.local/bin), else in the relay's folder of a checkout."""
+    here = pathlib.Path(__file__).resolve().parent
+    for path in (
+        here / "iris_morning.py",
+        here.parent / "iris-voice-relay" / "iris_morning.py",
+    ):
+        if path.is_file():
+            spec = importlib.util.spec_from_file_location("iris_morning", path)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod
+    raise OSError(
+        "iris_morning.py not found beside iris-presence or in the relay folder"
+    )
 
 
 def pause(seconds):
@@ -412,10 +431,15 @@ class System:
     def now(self):
         return time.time()
 
-    def _run(self, argv, timeout):
+    def _run(self, argv, timeout, stdin=None):
         try:
             done = subprocess.run(
-                argv, capture_output=True, text=True, timeout=timeout, check=False
+                argv,
+                input=stdin,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=False,
             )
         except (OSError, subprocess.TimeoutExpired) as err:
             return None, str(err)
@@ -559,21 +583,17 @@ class System:
             target = f"matrix:{room.read_text().strip()}"
         except OSError:
             target = "matrix"
-        argv = [self.cfg.matrix_bin, "-q", "--timeout", "30", "--to", target, text]
-        code, out = self._run(argv, 45)
+        # The text goes on stdin, never in argv, so it cannot be read as an option.
+        argv = [self.cfg.matrix_bin, "-q", "--timeout", "30", "--to", target]
+        code, out = self._run(argv, 45, stdin=text)
         if code != 0:
             log(f"iris-matrix-send failed ({code}): {out.strip()[:120]}")
 
     def announce(self, text):
-        """Write the announce file the relay speaks (the spool's temporary-name rename)."""
-        spool = self.cfg.data / "voice-spool"
-        spool.mkdir(parents=True, exist_ok=True)
-        ms = int(time.time() * 1000)
-        while (spool / f"{ms}.json").exists():
-            ms += 1
-        tmp = spool / f".{ms}.json.tmp"
-        tmp.write_text(json.dumps({"announce": text}))
-        os.replace(tmp, spool / f"{ms}.json")
+        """Write the announce file the relay speaks, with the morning brief's writer: the
+        one place that publishes spool files without replacing another writer's."""
+        morning = load_morning()
+        morning.write_announce(self.cfg.data / "voice-spool", text)
 
     def set_corpus_pause(self, on):
         if on:
