@@ -13,16 +13,14 @@ nothing removes it, and a session with none of them is personal.
    `=> work`, the same header shape the fast tier uses for its routes. The rule is in
    `INSTRUCTIONS` in the relay, which every voice run reads, and repeated in the skills that
    produce work content on master (`hermes/skills/t3-code/SKILL.md`,
-   `hermes/skills/iris-mail/SKILL.md`; `t3-status` on `feature/t3-digest` needs the same
-   section when it merges). The relay fails closed on near-misses: any line that starts with
+   `hermes/skills/iris-mail/SKILL.md`, `hermes/skills/t3-status/SKILL.md`). The relay fails closed on near-misses: any line that starts with
    `=>` (after blanks, quotes, backticks, `*`, `_` or a `>` quote mark) and whose first word
    after the arrow is `work` marks the reply, whatever follows (`=> work.`,
    `=> work The build failed.`, `**=> work**`, `"=> work"`). The line is read wherever it
    stands in the reply and is never spoken, posted or remembered. `=> worker` is not the
    mark. The header is for voice turns: a Matrix reply must not carry it.
 2. *Words.* A work term in his request or in the reply. The terms are
-   `~/.local/share/iris/context/work-terms.json`, written by the t3-digest job (branch
-   `feature/t3-digest`), and the built-in `optimuslabs` and `optimus labs`:
+   `~/.local/share/iris/context/work-terms.json`, written by the t3-digest job (`hermes/jobs/t3-digest/`), and the built-in `optimuslabs` and `optimus labs`:
 
    ```json
    {"generated_at": "2026-11-26T11:55:09Z", "terms": ["optimuslabs", "optimus labs", "skill scanner"]}

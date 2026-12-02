@@ -1,0 +1,7 @@
+name: alerts-log
+version: 1.0.0
+description: "Appends each new message of the Homelab Alerts Matrix room (title and firing or resolved only, never the body) to alerts.jsonl, which iris-notify reads to announce a new firing alert aloud when the owner is home and post it to Matrix when he is away. Records only: it never answers, drops or changes a message."
+author: harshit
+kind: standalone
+provides_hooks:
+  - pre_gateway_dispatch

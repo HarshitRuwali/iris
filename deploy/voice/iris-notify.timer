@@ -1,0 +1,10 @@
+[Unit]
+Description=Iris notifications, one pass a minute
+
+[Timer]
+OnCalendar=minutely
+AccuracySec=10s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

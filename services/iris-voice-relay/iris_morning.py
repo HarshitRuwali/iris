@@ -13,6 +13,11 @@ is not connected yet: brief() takes the day's entries and says nothing when ther
 none. The text is kept under the relay's announcement limit: the schedule goes first,
 then the weather.
 
+While the owner is away (IRIS_DATA_DIR/presence.json, written by iris-presence, says
+"away" and was checked in the last 6 hours) the brief is posted to Matrix through
+iris-matrix-send and nothing is written to the spool, so nothing is spoken to an empty
+room. Home, unknown, no file or a stale file: unchanged.
+
 Usage: iris-morning [--dry-run] [--date YYYY-MM-DD]
   --dry-run   print the brief instead of writing it to the spool
   --date      compose for that day (the weather is still today's)
@@ -25,10 +30,14 @@ import itertools
 import json
 import os
 import pathlib
+import subprocess
 import sys
 import time
 
 ANNOUNCE_MAX_CHARS = 300  # the relay's limit for an announcement (announce_problem)
+PRESENCE_STALE_S = (
+    6 * 3600
+)  # an "away" older than this is not believed (the timer is dead)
 TMP_IDS = itertools.count(1)  # makes the temporary names of one process different
 
 
@@ -48,11 +57,57 @@ def log(msg):
     print(time.strftime("%H:%M:%S"), msg, file=sys.stderr, flush=True)
 
 
-def spool_dir():
-    data = pathlib.Path(
+def data_dir():
+    return pathlib.Path(
         os.environ.get("IRIS_DATA_DIR", pathlib.Path.home() / ".local/share/iris")
     )
-    return data / "voice-spool"
+
+
+def spool_dir():
+    return data_dir() / "voice-spool"
+
+
+def presence_state(now=None):
+    """ "home", "away" or "unknown" from presence.json. An "away" that was not re-checked
+    in the last PRESENCE_STALE_S is "unknown": a dead timer must not silence the brief."""
+    now = time.time() if now is None else now
+    try:
+        data = json.loads((data_dir() / "presence.json").read_text(encoding="utf-8"))
+        state, checked = data["state"], float(data["checked"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return "unknown"
+    if state == "away" and now - checked > PRESENCE_STALE_S:
+        log(
+            "presence.json says away but was not checked for hours; treating as unknown"
+        )
+        return "unknown"
+    return state if state in ("home", "away") else "unknown"
+
+
+def post_matrix(text, run=subprocess.run):
+    """Post `text` to the voice notes room (else the home room) through iris-matrix-send,
+    never `hermes send`. True when it was sent."""
+    send = os.environ.get(
+        "IRIS_MATRIX_SEND", str(pathlib.Path.home() / ".local/bin/iris-matrix-send")
+    )
+    try:
+        room = (data_dir() / "voice-notes-room").read_text(encoding="utf-8").strip()
+    except OSError:
+        room = ""
+    target = f"matrix:{room}" if room else "matrix"
+    try:
+        # The text goes on stdin, never in argv, so it cannot be read as an option.
+        done = run(
+            [send, "-q", "--to", target],
+            input=text,
+            text=True,
+            timeout=130,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as err:
+        log(f"matrix post failed: {err}")
+        return False
+    return done.returncode == 0
 
 
 def ordinal(n):
@@ -136,8 +191,17 @@ def main(argv=None):
         else datetime.datetime.now().astimezone().date()
     )
     text = compose(day)
+    away = presence_state() == "away"
     if args.dry_run:
         print(text)
+        if away:
+            log("away: this would be posted to Matrix and not spoken")
+        return 0
+    if away:
+        if not post_matrix(text):
+            log("away: the Matrix post failed; nothing was spoken either")
+            return 1
+        log(f"away: morning brief posted to Matrix, not spoken ({len(text)} chars)")
         return 0
     path = write_announce(spool_dir(), text)
     log(f"morning brief written: {path.name} ({len(text)} chars)")

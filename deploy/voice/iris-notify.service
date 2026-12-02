@@ -1,0 +1,13 @@
+[Unit]
+Description=Iris notifications (meeting heads-ups, T3 results, alerts, the evening and weekly summaries; spoken when he is home, posted to Matrix when away)
+After=iris-voice-relay.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=-%h/.config/iris/env
+ExecStart=/usr/bin/python3 -u %h/.local/bin/iris-notify tick
+# Below the voice loop: one short pass a minute must never slow the listener or the relay.
+Nice=15
+CPUWeight=20
+IOWeight=20
+TimeoutStartSec=300

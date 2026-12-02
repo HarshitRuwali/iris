@@ -1,0 +1,10 @@
+# Runners for bench.py that need Python packages (silver labelling and other runtimes).
+# Build and run on a compute host, never on the voice box:
+#   docker build -t asr-bench-runners:tmp -f tools/asr-bench/runners/Containerfile tools/asr-bench
+#   docker run --rm -v "$PWD:/w" -v iris-hf-cache:/root/.cache/huggingface asr-bench-runners:tmp \
+#     python3 /w/tools/asr-bench/bench.py decode --out /w/out --root /w/clips --name whisper-large-v3 \
+#     -- python3 /w/tools/asr-bench/runners/whisper_runner.py large-v3
+# Remove the image after the run (docker rmi asr-bench-runners:tmp).
+FROM python:3.12-slim
+RUN pip install --no-cache-dir faster-whisper==1.2.1 sherpa-onnx==2.0.3 numpy
+WORKDIR /w
