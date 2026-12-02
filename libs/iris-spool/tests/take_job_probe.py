@@ -21,7 +21,7 @@ import tempfile
 
 RELAY = pathlib.Path(sys.argv[1]).resolve()
 sys.path.insert(0, str(RELAY / "tests"))
-from speaker_guard import guard_speaker  # noqa: E402
+from speaker_guard import guard_speaker
 
 guard_speaker()  # before the relay loads: it reads its settings at import
 

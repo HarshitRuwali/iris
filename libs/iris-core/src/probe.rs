@@ -6,8 +6,18 @@
 //! here so each test does not carry its own copy. Standard library only.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+
+/// The repository root, from the `CARGO_MANIFEST_DIR` of a workspace crate, which sits two levels
+/// below it (the caller passes `env!("CARGO_MANIFEST_DIR")`, which only the calling crate can name).
+pub fn repo_root(manifest_dir: &str) -> PathBuf {
+    Path::new(manifest_dir)
+        .ancestors()
+        .nth(2)
+        .map(Path::to_path_buf)
+        .unwrap_or_default()
+}
 
 /// A small deterministic generator (xorshift64): the same seed gives the same corpus on every
 /// machine, so a failure is reproducible and a corpus never drifts.
@@ -104,9 +114,54 @@ pub fn run_python(script: &Path, args: &[&Path], lines: Vec<String>) -> Result<R
     ))
 }
 
+/// Run the Python helper `script` against the relay in the folder `relay`, one answer per line of
+/// `lines`, each read by `parse`. `None`, after saying why, when the test cannot run here: the
+/// relay is not in that folder, or `python3` is missing. A helper that fails is a panic with its
+/// complaint, because a parity test that cannot run its Python side must not look like one that
+/// passed.
+pub fn run_against_relay<T>(
+    script: &Path,
+    relay: &Path,
+    lines: Vec<String>,
+    parse: impl Fn(&str) -> T,
+) -> Option<Vec<T>> {
+    if !relay.join("iris_voice_relay.py").is_file() {
+        println!("skipped: the Python relay is not next to this workspace ({relay:?})");
+        return None;
+    }
+    match run_python(script, &[relay], lines) {
+        Ok(Ran::Output(out)) => Some(out.iter().map(|line| parse(line)).collect()),
+        Ok(Ran::Skipped(why)) => {
+            println!("skipped: {why}");
+            None
+        }
+        Err(e) => panic!("{e}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_repository_root_is_two_levels_above_a_crate() {
+        assert_eq!(
+            repo_root("/work/iris/libs/iris-core"),
+            Path::new("/work/iris")
+        );
+        assert_eq!(
+            repo_root("/work/iris/apps/iris-relay"),
+            Path::new("/work/iris")
+        );
+        assert_eq!(repo_root("/x"), Path::new(""));
+    }
+
+    #[test]
+    fn a_missing_relay_is_a_skip_not_a_failure() {
+        let dir = crate::scratch::Scratch::new("probe-relay").expect("scratch");
+        let missing = run_against_relay(&dir.join("x.py"), dir.path(), vec!["a".into()], str::len);
+        assert_eq!(missing, None);
+    }
 
     #[test]
     fn the_same_seed_gives_the_same_numbers() {

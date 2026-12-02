@@ -16,19 +16,16 @@
 //! When `python3`, or the relay next to this workspace, is missing the test says why and passes.
 //! The relay is loaded under its own speaker guard (stub players, a temporary data directory).
 
-use iris_core::probe::{run_python, Ran, Rng};
+use iris_core::probe::{repo_root, run_against_relay, Rng};
 use iris_spool::{parse, Kept, ParseError};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
 /// The relay's folder, next to this workspace's `libs`.
 fn relay_dir() -> PathBuf {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(2)
-        .map(PathBuf::from)
-        .unwrap_or_default();
-    root.join("services").join("iris-voice-relay")
+    repo_root(env!("CARGO_MANIFEST_DIR"))
+        .join("services")
+        .join("iris-voice-relay")
 }
 
 fn probe_script() -> PathBuf {
@@ -285,28 +282,14 @@ fn corpus() -> Vec<Vec<u8>> {
 /// Run the probe over `cases`; one result per case, in order. `None` with a message when the
 /// test cannot run here.
 fn run_probe(cases: &[Vec<u8>]) -> Option<Vec<Value>> {
-    let relay = relay_dir();
-    if !relay.join("iris_voice_relay.py").is_file() {
-        println!("skipped: the Python relay is not next to this workspace ({relay:?})");
-        return None;
-    }
     let lines = cases
         .iter()
         .enumerate()
         .map(|(id, bytes)| json!({"id": id, "hex": hex(bytes)}).to_string())
         .collect();
-    match run_python(&probe_script(), &[&relay], lines) {
-        Ok(Ran::Output(out)) => Some(
-            out.iter()
-                .map(|line| serde_json::from_str(line).expect("a json line"))
-                .collect(),
-        ),
-        Ok(Ran::Skipped(why)) => {
-            println!("skipped: {why}");
-            None
-        }
-        Err(e) => panic!("{e}"),
-    }
+    run_against_relay(&probe_script(), &relay_dir(), lines, |line| {
+        serde_json::from_str(line).expect("a json line")
+    })
 }
 
 /// Python's exception for each reason, as the probe reports it.

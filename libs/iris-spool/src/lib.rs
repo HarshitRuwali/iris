@@ -25,7 +25,8 @@ pub use control::{
     call_until, python_float, read_call, read_duck, read_mic_silent, Call, CallOff, Controls, Duck,
     DuckProblem, MicSilent,
 };
+pub use iris_pyjson::truthy;
 pub use names::{list, parse_name, Entry, Kind};
 pub use session::{
-    parse, truthy, Announce, AnnounceProblem, Kept, NameAt, ParseError, Session, ANNOUNCE_MAX_CHARS,
+    parse, Announce, AnnounceProblem, Kept, NameAt, ParseError, Session, ANNOUNCE_MAX_CHARS,
 };

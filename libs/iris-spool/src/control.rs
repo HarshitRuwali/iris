@@ -379,22 +379,13 @@ mod tests {
         file(&dir, ".duck", b"55");
         file(&dir, ".call", b"2000");
         file(&dir, ".mic-silent", b"silent");
-        let before = names(dir.path());
+        let before = dir.names();
         let seen = Controls::read(dir.path(), 1000.0);
         assert!(seen.arm && seen.follow && seen.pending && seen.call_wake);
         assert_eq!(seen.duck, Duck::Percent(55));
         assert_eq!(seen.call, Call::On(2000.0));
         assert_eq!(seen.mic_silent, MicSilent::Silent);
-        assert_eq!(names(dir.path()), before, "reading deleted or made a file");
+        assert_eq!(dir.names(), before, "reading deleted or made a file");
         assert_eq!(std::fs::read(dir.join(".call")).unwrap(), b"2000");
-    }
-
-    fn names(dir: &Path) -> Vec<String> {
-        let mut all: Vec<String> = std::fs::read_dir(dir)
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
-            .collect();
-        all.sort();
-        all
     }
 }

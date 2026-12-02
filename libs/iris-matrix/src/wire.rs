@@ -12,6 +12,7 @@
 
 use crate::target::Target;
 use iris_core::text;
+use iris_pyjson::truthy;
 use serde_json::Value;
 
 /// The most bytes a request may have on the wire, newline included: the plugin refuses more.
@@ -88,18 +89,6 @@ pub fn request_line(target: &Target, text: &str, text_only: bool) -> String {
     }
     line.push_str("}\n");
     line
-}
-
-/// Python's truth value of a JSON value: what `if reply.get("ok"):` tests.
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0),
-        Value::String(s) => !s.is_empty(),
-        Value::Array(a) => !a.is_empty(),
-        Value::Object(o) => !o.is_empty(),
-    }
 }
 
 /// `str(value)` for the reason a reply gives: a string as it is, `None`, `True` and `False` as

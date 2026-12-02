@@ -24,6 +24,6 @@ stays in `iris-core` (`atomic`), and claiming or deleting a session comes with t
 - `names::list(dir)`: the `<ms>.json` and `<ms>.json.bad` files of a directory, oldest first.
 
 The tests are tables over real shapes (the listener's `spool_body`, the data-flow page) and a
-parity run against the Python relay: `tests/python_parity.rs` feeds a few thousand generated
+parity run against the Python relay: the `python_parity` test feeds a few thousand generated
 files through the relay's real `take_job` in a `python3` subprocess and requires the same
 accept or reject and the same fields. It prints why and passes when `python3` is missing.

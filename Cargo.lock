@@ -487,6 +487,7 @@ name = "iris-matrix"
 version = "0.1.0"
 dependencies = [
  "iris-core",
+ "iris-pyjson",
  "serde_json",
 ]
 
@@ -499,11 +500,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "iris-pyjson"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "iris-spool"
 version = "0.1.0"
 dependencies = [
  "iris-core",
  "iris-intents",
+ "iris-pyjson",
  "serde_json",
 ]
 

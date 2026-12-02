@@ -27,6 +27,7 @@
 
 use iris_core::text::trim;
 use iris_intents::Origin;
+use iris_pyjson::truthy;
 use serde_json::{Map, Value};
 use std::fmt;
 
@@ -228,24 +229,6 @@ impl fmt::Display for ParseError {
 }
 
 impl std::error::Error for ParseError {}
-
-/// Python's `bool(value)` for a JSON value: null, false, zero, and an empty string, array or
-/// object are false; everything else is true.
-pub fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(b) => *b,
-        Value::Number(n) => n
-            .as_i64()
-            .map(|v| v != 0)
-            .or_else(|| n.as_u64().map(|v| v != 0))
-            .or_else(|| n.as_f64().map(|v| v != 0.0))
-            .unwrap_or(true),
-        Value::String(s) => !s.is_empty(),
-        Value::Array(a) => !a.is_empty(),
-        Value::Object(o) => !o.is_empty(),
-    }
-}
 
 /// A flag key of the json read as `bool(data.get(key))`: absent is false.
 fn flag(object: &Map<String, Value>, key: &str) -> bool {
