@@ -4,8 +4,7 @@
 # problem and exits 1, or prints "layout ok". The tracked file set comes from git.
 #   a. every tracked top-level folder is in the README Layout block, and every top-level
 #      folder listed there exists; no folder is named for a language or for nothing
-#   b. every folder under services/ and libs/ is listed in the Layout block,
-#      indented two spaces under its own parent
+#   b. every folder under services/ and libs/ has a tracked README.md of its own
 #   c. the Cargo workspace members are exactly the crates under services/ and libs/, and
 #      no other Cargo.toml is tracked
 #   d. path dependencies point into libs/ only (nothing depends on a service)
@@ -59,16 +58,6 @@ if not found:
     fail("a", "README.md has no code block under the '## Layout' heading")
 
 
-def listed(parent, name):
-    """`  <name>/` at the start of a line in the section that `<parent>/` opens."""
-    section = re.search(
-        r"^" + re.escape(parent) + r"/.*?(?=^[^ \n]+/|\Z)", block, re.S | re.M
-    )
-    return section is not None and re.search(
-        r"^  " + re.escape(name) + "/", section.group(0), re.M
-    ) is not None
-
-
 # a. top-level folders
 top = sorted({p.split("/")[0] for p in tracked if "/" in p and not p.startswith(".")})
 bad_names = {
@@ -87,8 +76,8 @@ for name in sorted(at_line_start - set(top)):
 # b. components
 for parent in parents:
     for name in children(parent):
-        if not listed(parent, name):
-            fail("b", f"{parent}/{name}/ is not in the README Layout block")
+        if f"{parent}/{name}/README.md" not in tracked:
+            fail("b", f"{parent}/{name}/ has no README.md")
 
 # c. workspace members
 cargo = tomllib.loads(Path("Cargo.toml").read_text(encoding="utf-8"))

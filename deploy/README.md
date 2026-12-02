@@ -5,7 +5,7 @@ No program under `services/` reads these files.
 
 - `voice/`: the desk voice loop on the box: systemd user units, the install,
   clip, smoke-test and deploy-check scripts, and the music speaker under `soloist/`. See
-  [../docs/voice-loop.md](../docs/voice-loop.md).
+  [../docs/voice/index.md](../docs/voice/index.md).
 - `hermes/`: Hermes-side setup on the box: `t3-mcp-login.sh` signs Hermes in to
   T3 Code's MCP endpoint. See [../docs/hermes-t3code.md](../docs/hermes-t3code.md).
 - `fleet/`: the Matrix failover script and the nightly Hermes update. See

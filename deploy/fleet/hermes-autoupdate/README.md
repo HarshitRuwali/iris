@@ -61,7 +61,7 @@ the installer there, then remove the copy.
    `hermes send -t matrix` (a host without the plugin, with the risk it always had there).
    When the client finds nothing answering on the socket (exit 3: the gateway is down or
    the plugin did not start), the report is sent with `hermes send` instead. See "Matrix
-   sends" in `docs/voice-loop.md`.
+   sends" in `docs/voice/matrix-sends.md`.
    Success is one short line: host, old version, new version, "all checks
    pass". Failure lists the failed checks, the update outcome, the old SHA, the
    log path and the manual rollback.

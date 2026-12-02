@@ -6,8 +6,11 @@ to Hermes, and a test session never runs a handler. Everything is stubbed: playe
 fake runner (and a fake `soloist ctl`), and subprocess.run / Popen raise if anything real is reached.
 """
 
+import ast
+import contextlib
 import datetime
 import importlib.util
+import io
 import json
 import os
 import pathlib
@@ -143,6 +146,7 @@ POSITIVE = {
         "turn the lights on please",
         "Hey Iris, switch on the light",
         "Put the lamp on.",
+        "Turn on the lamps",
     ],
     "lamp_off": [
         "lamp off",
@@ -150,6 +154,15 @@ POSITIVE = {
         "Turn off the lights",
         "turn the lamp off",
         "Iris, switch off the light for me",
+        "turn off the lamps",
+    ],
+    # the lamp command with its last word lost: the lamp knows its own state (no double
+    # quotes in comments here: the listener's Rust test reads this table as text)
+    "lamp_toggle": [
+        "turn the lamp",
+        "Switch the lights.",
+        "toggle the lamp",
+        "Iris, turn the lamps",
     ],
     "lamp_brighter": [
         "lamp brighter",
@@ -216,8 +229,52 @@ POSITIVE = {
         "be quiet",
         "Hey Iris, stop.",
     ],
+    "call_start": [
+        "I'm on a call",
+        "I am on a call.",
+        "On a call",
+        "I'm on the phone",
+        "I am on the phone",
+        "on the phone",
+        "call mode on",
+        "Taking a call",
+        "I'm taking a call",
+        "Iris, I'm on a call for 10 minutes",
+        "call mode on for twenty five minutes",
+        "I'm on a call yeah so anyway",
+        "I'm on a call with John",
+        "on the phone for 10 minutes yeah",
+        "I'm on the phone for a minute",
+    ],
+    "call_end": [
+        "Call's over",
+        "call is over",
+        "call over",
+        "call ended",
+        "The call ended.",
+        "I'm off the call",
+        "off the call",
+        "I'm off the phone.",
+        "off the phone",
+        "call mode off",
+        "end call mode",
+        "Hey Iris, call's over.",
+        "The call is over",
+        "the call's over now",
+        "Call's over, thanks.",
+        "call is over thank you",
+    ],
 }
 NEGATIVE = [
+    "call mom",
+    "Call John",
+    "call me later",
+    "call me back in an hour",
+    "call mode",
+    "the call is over there",
+    "end the call",
+    "call mode please stop",
+    "I'm not on a call",
     "Pause the music and check the alerts.",
     "pause the music and check alerts",
     "Play some songs from my workout playlist",
@@ -260,7 +317,6 @@ NEGATIVE = [
     "What is a party",
     "Play party music from my playlist",
     "Play the party playlist",
-    "Turn the lamp",
     "Stop the lamp",
     "",
     "okay",
@@ -1147,6 +1203,48 @@ def test_heard_command_rule():
         check(any(row[0] == name for row in intents.INTENTS), f"unknown intent {name}")
 
 
+def test_heard_command_tests_the_media_word_on_what_was_said():
+    """A bent alias runs a command whose text holds a media word ("or all" is "pause the
+    music"), but a session without a wake phrase needs the media word in the words it SAID:
+    the rewritten text must not satisfy it."""
+    playing = lambda: True
+    for text in ("or all", "was all", "paws all", "pose all"):
+        got = intents.match(text, "heard", playing)
+        check(got is not None and got.name == "pause", f"{text!r}: the alias is {got}")
+        check(intents.heard_command(text, playing) is None, f"{text!r} said no media")
+    for text, name in (
+        ("Or the songs.", "pause"),
+        ("all this music", "pause"),
+        ("Pause the music", "pause"),
+        ("next song", "next"),
+        ("louder", "volume_up"),
+    ):
+        got = intents.heard_command(text, playing)
+        check(
+            got is not None and got.name == name, f"{text!r} said a media word: {got}"
+        )
+
+
+def test_a_context_row_is_no_intent_the_listener_can_send():
+    """intent_problem refuses a name that is not a row of INTENTS before it looks at the
+    arguments, so the context row timer_add never reaches missing_arg: the timer check there
+    is for timer_set alone."""
+    args = {"n": "5", "u": "minutes"}
+    check(
+        intents.intent_problem({"name": "timer_add", "args": args}) == "unknown name",
+        "timer_add reached the argument check",
+    )
+    check(
+        intents.intent_problem({"name": "timer_set", "args": args}) == "",
+        "a valid timer_set was refused",
+    )
+    check(
+        intents.intent_problem({"name": "timer_set", "args": {"n": "5"}})
+        == "missing duration",
+        "timer_set without a unit was accepted",
+    )
+
+
 def test_friday_is_a_wake_word_at_the_start():
     for text, want in (
         ("Friday, pause the music", "pause"),
@@ -1359,6 +1457,322 @@ def test_iris_does_not_trigger_herself():
         check(got is None, f"her own words {phrase!r} match as heard: {got}")
 
 
+def test_aliases_fix_the_words_the_recogniser_gets_wrong():
+    """aliases.json: each "replace" entry turns a misheard word into the one said, whole
+    words only and in any case, before the patterns run. Names that no intent knows (the
+    lamp, party mode, hrc, ardia) are checked through `alias`, the one function that applies
+    the table; the music and volume ones through `match`."""
+    table = intents.ALIASES.table
+    check(len(table) > 0, "the alias table did not load")
+    seen = {
+        "turn on the lamb": "turn on the lamp",
+        "Turn on the LUMP.": "turn on the lamp",
+        "turn the laps off": "turn the lamp off",
+        "change the lamp to party more": "change the lamp to party mode",
+        "Party More!": "party mode",
+        "open the h r c board": "open the hrc board",
+        "open the hr c board": "open the hrc board",
+        "open are dia": "open ardia",
+        "open our dia": "open ardia",
+        "make the lamp chilly": "make the lamp chill",
+        "Chilled": "chill",
+        "a shill": "a chill",
+        "disco more": "disco mode",
+        "Rainbow More": "rainbow mode",
+        "chilly more": "chill mode",  # two mishearings in one phrase
+        "shill more": "chill mode",
+        "chilled more!": "chill mode",
+    }
+    for said, want in seen.items():
+        got = intents.alias(intents.normalize(said))
+        check(got == want, f"{said!r}: want {want!r}, got {got!r}")
+    # every entry of the table is exercised by some phrase above or below
+    covered = {
+        "lamb",
+        "lump",
+        "laps",
+        "party more",
+        "h r c",
+        "hr c",
+        "are dia",
+        "our dia",
+        "chilled",
+        "chilly",
+        "shill",
+        "disco more",
+        "chill more",
+        "rainbow more",
+        "breathe more",
+    }
+    music = {"sponifier": "spotify", "swapy five": "spotify", "swapy": "spotify"}
+    for said, want in music.items():
+        check(intents.alias(said) == want, f"{said!r}")
+        got = intents.match(f"play some music from {said}")
+        check(got is not None and got.name == "play_music", f"play from {said}: {got}")
+    check(
+        set(table) == covered | set(music),
+        f"an alias without a test: {sorted(set(table) - covered - set(music))}",
+    )
+    # whole words only: a word that merely contains an alias is left alone
+    for text in ("plumper clapsed", "partyless more"):
+        check(intents.alias(text) == text, text)
+    check(intents.alias("a clump of lumps") == "a clump of lumps", "lumps is not lump")
+    check(intents.alias("the lambda function") == "the lambda function", "lambda")
+    check(intents.alias("") == "", "empty text")
+
+
+def test_aliases_never_rewrite_a_play_request():
+    """A song or artist name is free text: "play lamb of god" stays a search for "lamb of god"
+    (and so do "laps" and "lump" in a title), while the same word in a command is aliased."""
+    for text, q in (
+        ("play lamb of god", "lamb of god"),
+        (
+            "Play Lump by Presidents of the United States",
+            "lump by presidents of the united states",
+        ),
+        ("play the song laps", "laps"),
+        ("play songs by lamb", "lamb"),
+    ):
+        got = intents.match(text)
+        check(
+            got is not None and got.name in ("play_named", "play_artist"),
+            f"{text}: {got}",
+        )
+        check(q in got.args.get("q", ""), f"{text}: the name was rewritten: {got.args}")
+        check("lamp" not in got.text, f"{text}: {got.text}")
+    got = intents.match("play some music from sponifier")
+    check(got.name == "play_music", f"the service name is aliased: {got}")
+
+
+def replacement_tables(tree):
+    """The line of every literal word-for-word replacement table in the parsed module: a
+    dict of two or more string-to-string entries, or a tuple or list of two or more
+    (string or compiled pattern, replacement string) pairs."""
+
+    def is_str(node):
+        return isinstance(node, ast.Constant) and isinstance(node.value, str)
+
+    def is_pattern(node):
+        compiled = (
+            isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "compile"
+        )
+        return is_str(node) or compiled
+
+    def is_pair(node):
+        return (
+            isinstance(node, ast.Tuple)
+            and len(node.elts) == 2
+            and is_pattern(node.elts[0])
+            and is_str(node.elts[1])
+        )
+
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Dict):
+            pairs = list(zip(node.keys, node.values))
+            if len(pairs) >= 2 and all(k and is_str(k) and is_str(v) for k, v in pairs):
+                found.append(node.lineno)
+        elif isinstance(node, (ast.Tuple, ast.List)) and len(node.elts) >= 2:
+            if all(is_pair(e) for e in node.elts):
+                found.append(node.lineno)
+    return found
+
+
+def test_aliases_never_rewrite_the_text_of_a_reminder():
+    """What a reminder is about is free text like a song name: "remind me in 5 minutes to
+    feed the lamb" is a reminder to feed the lamb, never the lamp. And every slot of every
+    intent is either free text, listed in FREE_TEXT, or a fixed alternation the aliases may
+    repair (a number, a unit, a look, a party mode): a free slot added without an entry in
+    FREE_TEXT fails here."""
+    for said, what in (
+        ("remind me in 5 minutes to feed the lamb", "feed the lamb"),
+        ("Remind me to feed the lamb in 5 minutes.", "feed the lamb"),
+        ("in an hour remind me to call lump", "call lump"),
+        ("remind me in 10 minutes to book party more", "book party more"),
+        ("remind me in 2 minutes to turn on the lamb", "turn on the lamb"),
+    ):
+        got = intents.match(said)
+        check(got is not None and got.name == "timer_set", f"{said!r}: {got}")
+        check(
+            got.args.get("what") == what, f"{said!r}: stored {got.args.get('what')!r}"
+        )
+    got = intents.match(
+        "remind me in 5 minutes to feed the lamb", aliases=intents.NO_ALIASES
+    )
+    check(got.args["what"] == "feed the lamb", f"{got}")
+    # the slots of every intent: free text (a dot-star body) against FREE_TEXT
+    free, fixed = set(), set()
+    for name, patterns, _ in intents.INTENTS:
+        for pattern in patterns:
+            for slot, body in re.findall(r"\(\?P<(\w+)>([^()]*)\)", pattern.pattern):
+                (free if ".+" in body or ".*" in body else fixed).add(slot)
+    check(
+        free == set(intents.FREE_TEXT),
+        f"free slots {sorted(free)}, FREE_TEXT {sorted(intents.FREE_TEXT)}",
+    )
+    check(fixed == {"n", "u", "half", "look", "mode"}, f"fixed slots {sorted(fixed)}")
+
+
+def test_no_table_of_misheard_words_lives_in_the_module():
+    """aliases.json is the one table of what the recogniser writes wrong and nothing else
+    rewrites a transcript for matching: no dict or list of word-for-word replacements may
+    sit in iris_intents.py (it once held a second one, MISHEARD, that disagreed with the
+    file), and without the table a misheard lamp word is not repaired anywhere. (What stays
+    in code is the one-edit repair of a look name, which is why "chilly" and "shill", one
+    edit from "chill", are not in this list.)"""
+    tree = ast.parse(pathlib.Path(intents.__file__).read_text())
+    check(replacement_tables(tree) == [], f"lines {replacement_tables(tree)}")
+    # the scan sees what it is meant to see
+    seen = ast.parse(
+        'X = (("a", "b"), (re.compile("c"), "d"))\nY = {"a": "b", "c": "d"}'
+    )
+    check(len(replacement_tables(seen)) == 2, f"{replacement_tables(seen)}")
+    check(replacement_tables(ast.parse('Z = {"a": 1, "b": 2}')) == [], "ints are fine")
+    # with no alias table nothing repairs a misheard word, in a command or in the lamp focus
+    for text in (
+        "turn on the lamb",
+        "turn on the lump",
+        "turn the laps off",
+        "change the lamp to party more",
+        "change the lamp to chilled",
+    ):
+        got = intents.match(text, "wake", aliases=intents.NO_ALIASES)
+        check(got is None, f"{text!r} was repaired without the table: {got}")
+    saved = intents.ALIASES
+    intents.ALIASES = intents.NO_ALIASES
+    try:
+        for word in ("chilled", "lamb chilled"):
+            got = intents.context_match(word, "wake", intents.LAMP_SUBJECT)
+            check(got is None, f"{word!r} in the lamp focus was repaired: {got}")
+    finally:
+        intents.ALIASES = saved
+
+
+def test_aliases_json_holds_every_lamp_mishearing():
+    """The lamp mishearings the code used to repair on its own are rows of aliases.json now,
+    and the lamp, party mode and chill words work through them."""
+    table = intents.ALIASES.table
+    want = {"lamb": "lamp", "lump": "lamp", "laps": "lamp"}
+    want.update({w: "chill" for w in ("chilled", "chilly", "shill")})
+    want.update({f"{mode} more": f"{mode} mode" for mode in intents.PARTY_MODES})
+    for said, meant in want.items():
+        check(
+            table.get(said) == meant, f"{said!r}: {table.get(said)!r}, want {meant!r}"
+        )
+    for text, name in (
+        ("turn on the lamb", "lamp_on"),
+        ("change the lamp to chilly", "lamp_party"),
+        ("change the lamp to disco more", "lamp_party"),
+        ("turn on the lamps", "lamp_on"),  # a lamp name already, no mishearing
+    ):
+        got = intents.match(text)
+        check(got is not None and got.name == name, f"{text!r}: {got}")
+    got = intents.context_match("chilly", "wake", intents.LAMP_SUBJECT)
+    check(got is not None and got.args.get("mode") == "chill", f"{got}")
+
+
+def test_a_bent_pause_needs_the_music_and_the_whole_utterance():
+    """ "Or the songs." is a pause with the music playing and nothing else: it does not
+    match without `playing`, when `playing` says no, or inside a longer sentence."""
+    slips = (
+        "Or the songs.",
+        "for the songs.",
+        "Yeah it is all songs.",
+        "What are the songs for me?",
+        "Why'd the songs for me?",
+        "All this songs for me.",
+        "position songs",
+        "Position the songs.",
+        "was all",
+        "Pass the music.",
+        "paws the music",
+        "pose the songs",
+        "pours the music",
+        "posts the track now",
+        "pulse the music",
+        "polls the songs",
+        "pauses the music",
+        "paused the songs",
+        "post the music",
+        "positions the songs",
+        "all this music",
+    )
+    for text in slips:
+        calls = []
+
+        def yes(calls=calls):
+            calls.append(1)
+            return True
+
+        got = intents.match(text, "wake", yes)
+        check(got is not None and got.name == "pause", f"{text!r}: {got}")
+        check(calls == [1], f"{text!r}: playing() asked {len(calls)} times")
+        check(intents.match(text, "wake") is None, f"{text!r} matched without playing")
+        check(
+            intents.match(text, "wake", lambda: False) is None,
+            f"{text!r}: music is off",
+        )
+    heard = intents.heard_command("Yeah it is all songs.", lambda: True)
+    check(heard is not None and heard.name == "pause", f"heard origin: {heard}")
+    check(
+        intents.heard_command("Yeah it is all songs.") is None, "heard, nothing playing"
+    )
+
+
+def test_a_longer_sentence_is_not_a_bent_pause():
+    for text in (
+        "add this to all songs",
+        "what are the songs in this album",
+        "for the songs, look up the lyrics",
+        "all songs by Coldplay",
+        "good songs",
+        "Ski the song.",
+        "was all good",
+        "position of the songs in the chart",
+        "pass the salt",
+        "or the weather",
+    ):
+        calls = []
+        got = intents.match(text, "wake", lambda calls=calls: calls.append(1) or True)
+        check(got is None, f"{text!r} must not pause: {got}")
+        check(calls == [], f"{text!r}: the player was asked for nothing")
+    # a command that already matches never asks the player
+    calls = []
+    got = intents.match("pause the music", "wake", lambda: calls.append(1) or True)
+    check(got.name == "pause" and calls == [], f"{got} {calls}")
+
+
+def test_a_malformed_or_missing_alias_file(tmp=None):
+    with tempfile.TemporaryDirectory() as d:
+        missing = intents.load_aliases(os.path.join(d, "nope.json"))
+        check(missing == intents.NO_ALIASES, "a missing file means no aliases")
+        check(
+            intents.alias("turn on the lamb", missing) == "turn on the lamb",
+            "no aliases",
+        )
+        bad = os.path.join(d, "bad.json")
+        with open(bad, "w") as f:
+            f.write("{not json")
+        raised = False
+        try:
+            intents.load_aliases(bad)
+        except ValueError:
+            raised = True
+        check(raised, "a malformed file must raise")
+        own = os.path.join(d, "own.json")
+        with open(own, "w") as f:
+            json.dump({"replace": {"Foo Bar": "Time"}}, f)
+        table = intents.load_aliases(own)
+        check(
+            intents.alias("what foo bar is it", table) == "what time is it",
+            "case, phrase",
+        )
+        check(
+            intents.match("What foo bar is it", aliases=table).name == "time",
+            "an alias reaches the patterns",
+        )
+
+
 LAMP = "/home/test/.local/bin/iris-lamp"
 
 
@@ -1384,6 +1798,8 @@ class FakeLamp:
 LAMP_COMMANDS = {
     "lamp on": ["on"],
     "turn off the lights": ["off"],
+    "turn the lamp": ["toggle"],
+    "turn on the lamps": ["on"],
     "lamp brighter": ["brightness", "up"],
     "dim the lights": ["brightness", "down"],
     "lamp 40 percent": ["brightness", "40"],
@@ -1470,6 +1886,36 @@ def test_the_lamp_answers_wake_and_follow_but_never_the_tv():
     check(fake.cmds == [], "the TV switched the lamp off")
 
 
+def test_the_lamp_takes_a_verb_and_a_mode_without_a_repair():
+    """The relay-only phrasings (LAMP_EXTRA) need no mishearing to be repaired first: a verb
+    and a party mode, or music mode, with the lamp's name. Only wake and follow sessions."""
+    for text, name, args in (
+        ("change the lamp to party mode", "lamp_party", {"mode": "party"}),
+        ("Change the lamp to chill.", "lamp_party", {"mode": "chill"}),
+        ("make the lamp disco", "lamp_party", {"mode": "disco"}),
+        ("set the lamps to rainbow", "lamp_party", {"mode": "rainbow"}),
+        ("switch the lights to breathe mode", "lamp_party", {"mode": "breathe"}),
+        ("lamp to music", "lamp_music", {}),
+        ("change the lamp to music", "lamp_music", {}),
+        ("turn the lamp to music mode", "lamp_music", {}),
+    ):
+        for origin in ("wake", "follow"):
+            got = intents.match(text, origin)
+            check(got is not None and got.name == name, f"{text!r} {origin}: {got}")
+            check(got.args == args, f"{text!r}: {got.args}")
+        refused_for_the_tv(text, "heard")
+        refused_for_the_tv(text, "armed")
+    for text in (
+        "change the lamp",
+        "change the lamp to party at my house",
+        "make the lamp to music and lock the door",
+        "change the radio to music",
+        "turn the lamp to the moon",
+    ):
+        got = intents.match(text, "wake")
+        check(got is None or not got.name.startswith("lamp_"), f"{text!r}: {got}")
+
+
 def test_lamp_words_do_not_collide_with_the_music_commands():
     for text, want in (
         ("stop", "stop_speech"),
@@ -1537,6 +1983,163 @@ def test_the_lamp_vocabulary():
         check(got and got.name == "lamp_party", f"{mode} mode: {got}")
 
 
+def write_learned(path, entries):
+    """Write a learned-aliases file and move its mtime forward so a cache keyed on it sees
+    a change even when the size is the same."""
+    body = json.dumps({"about": "test", "learned": entries})
+    path.write_text(body, encoding="utf-8")
+    st = path.stat()
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+
+
+class LearnedRig:
+    """A learned-aliases file in a temp dir, the cache reading it and a counted playing probe."""
+
+    def __init__(self, directory):
+        self.path = pathlib.Path(directory) / "aliases.learned.json"
+        self.learned = intents.LearnedAliases(str(self.path))
+        self.calls = []
+
+    def playing_yes(self):
+        self.calls.append(1)
+        return True
+
+    def match(self, text, origin="wake", playing=None):
+        return intents.match(text, origin, playing, learned=self.learned)
+
+
+def check_learned_matching(rig):
+    check(rig.match("Zork the bar.") is None, "no file: no learned match")
+    write_learned(
+        rig.path,
+        [
+            {
+                "heard": "zork the bar",
+                "to": "skip the song",
+                "while_playing": True,
+                "count": 2,
+                "added": "2026-11-27",
+            },
+            {"heard": "lights please now", "to": "louder", "while_playing": False},
+            {"heard": "bad one", "to": "no such command", "while_playing": False},
+            "junk",
+        ],
+    )
+    got = rig.match("Zork the bar.", "wake", rig.playing_yes)
+    check(got is not None and got.name == "next", f"learned match: {got}")
+    check(len(rig.calls) == 1, f"playing called once: {len(rig.calls)}")
+    check(rig.match("Zork the bar.") is None, "while_playing needs a playing probe")
+    check(
+        rig.match("Zork the bar.", "wake", lambda: False) is None,
+        "while_playing needs music playing",
+    )
+    check(
+        rig.match("Zork the bar and more", "wake", rig.playing_yes) is None,
+        "learned entries cover the whole utterance",
+    )
+    rig.calls.clear()
+    check(rig.match("something else", "wake", rig.playing_yes) is None, "unrelated")
+    check(not rig.calls, "playing is not called when no entry matched")
+    check(rig.match("bad one") is None, "an entry whose command is unknown is skipped")
+    check(rig.match("zork the bar", "wake", rig.playing_yes) is not None, "again")
+    check(len(rig.calls) == 1, "one playing call per match")
+
+
+def check_learned_origins(rig):
+    got = rig.match("Lights please now!", "follow")
+    check(got is not None and got.name == "volume_up", f"not tied to playing: {got}")
+    for origin in ("heard", "armed"):
+        check(
+            rig.match("lights please now", origin) is None,
+            f"an entry not tied to playing skips origin {origin}",
+        )
+
+
+def check_learned_reload(rig):
+    write_learned(rig.path, [{"heard": "zork the bar", "to": "pause the music"}])
+    check(rig.match("zork the bar", "heard") is None, "not tied to playing: no heard")
+    got = rig.match("zork the bar", "wake")
+    check(got is not None and got.name == "pause", f"reloaded entry: {got}")
+    write_learned(rig.path, [])
+    check(rig.match("zork the bar") is None, "reloaded to empty")
+
+
+def check_learned_malformed(rig):
+    for bad in ("{not json", '{"learned": 5}', "[]", '{"learned": [1, null]}'):
+        rig.path.write_text(bad, encoding="utf-8")
+        st = rig.path.stat()
+        os.utime(rig.path, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            check(rig.match("zork the bar") is None, f"malformed {bad!r} ignored")
+            check(rig.match("zork the bar") is None, "still ignored")
+        want = 0 if bad == '{"learned": [1, null]}' else 1
+        check(
+            err.getvalue().count("ignoring") == want,
+            f"malformed {bad!r} logged once: {err.getvalue()!r}",
+        )
+    write_learned(rig.path, [{"heard": "zork the bar", "to": "pause the music"}])
+    check(rig.match("zork the bar") is not None, "recovers after a bad file")
+    rig.path.unlink()
+    check(rig.match("zork the bar") is None, "a removed file means no entries")
+
+
+def check_learned_never_overrides(rig):
+    write_learned(
+        rig.path,
+        [
+            {"heard": "play lamb of god", "to": "pause the music"},
+            {"heard": "pause the music", "to": "louder"},
+        ],
+    )
+    got = rig.match("play lamb of god")
+    check(got is not None and got.name == "play_named", f"free text play: {got}")
+    got = rig.match("pause the music")
+    check(got is not None and got.name == "pause", f"curated first: {got}")
+
+
+def check_learned_location():
+    """The learned file is in the data directory, never beside the commands (a PATH
+    directory); one left beside the module by an earlier install is read only while the data
+    directory has none."""
+    data = pathlib.Path(os.environ["IRIS_DATA_DIR"])
+    check(
+        pathlib.Path(intents.LEARNED_PATH) == data / "aliases.learned.json",
+        f"learned path {intents.LEARNED_PATH}",
+    )
+    here = pathlib.Path(intents.__file__).resolve().parent
+    check(
+        pathlib.Path(intents.LEARNED_PATH).parent != here,
+        "learned file beside the module",
+    )
+    check(
+        intents.LEARNED.paths == (intents.LEARNED_PATH, intents.LEGACY_LEARNED_PATH),
+        f"{intents.LEARNED.paths}",
+    )
+    with tempfile.TemporaryDirectory() as d:
+        new, old = pathlib.Path(d, "data.json"), pathlib.Path(d, "old.json")
+        cache = intents.LearnedAliases(str(new), str(old))
+        check(cache.current() == (), "neither file: no entries")
+        write_learned(old, [{"heard": "zork the bar", "to": "pause the music"}])
+        check([e.heard for e in cache.current()] == ["zork the bar"], "legacy fallback")
+        write_learned(new, [{"heard": "blip the bar", "to": "skip the song"}])
+        check([e.heard for e in cache.current()] == ["blip the bar"], "data dir wins")
+        new.unlink()
+        check([e.heard for e in cache.current()] == ["zork the bar"], "back to legacy")
+
+
+def test_learned_aliases():
+    with tempfile.TemporaryDirectory() as d:
+        rig = LearnedRig(d)
+        check_learned_matching(rig)
+        check_learned_origins(rig)
+        check_learned_reload(rig)
+        check_learned_malformed(rig)
+        check_learned_never_overrides(rig)
+    check_learned_location()
+    check(intents.match("Zork the bar.") is None, "the live learned file is not read")
+
+
 def test_env():
     env = m.local_env()
     check(
@@ -1575,18 +2178,30 @@ test_replies()
 test_volume_step_announces_the_target()
 test_bare_play_needs_a_wake_phrase()
 test_heard_command_rule()
+test_heard_command_tests_the_media_word_on_what_was_said()
+test_a_context_row_is_no_intent_the_listener_can_send()
 test_friday_is_a_wake_word_at_the_start()
 test_follow_runs_local_commands_but_not_bare_play()
 test_origin_comes_from_the_session_file()
 test_progress_phrases_are_well_formed_and_match_the_kinds()
 test_iris_does_not_trigger_herself()
+test_aliases_fix_the_words_the_recogniser_gets_wrong()
+test_aliases_never_rewrite_a_play_request()
+test_aliases_never_rewrite_the_text_of_a_reminder()
+test_no_table_of_misheard_words_lives_in_the_module()
+test_aliases_json_holds_every_lamp_mishearing()
+test_a_bent_pause_needs_the_music_and_the_whole_utterance()
+test_a_longer_sentence_is_not_a_bent_pause()
+test_a_malformed_or_missing_alias_file()
 test_lamp_commands_run_the_cli_silently()
 test_a_lamp_that_does_not_answer_is_one_short_sentence()
 test_the_lamp_command_comes_from_the_environment()
 test_the_lamp_answers_wake_and_follow_but_never_the_tv()
+test_the_lamp_takes_a_verb_and_a_mode_without_a_repair()
 test_lamp_words_do_not_collide_with_the_music_commands()
 test_the_listener_may_send_lamp_intents_with_checked_arguments()
 test_the_lamp_vocabulary()
+test_learned_aliases()
 test_env()
 n = sum(len(v) for v in POSITIVE.values()) + len(NEGATIVE)
 print(f"ok: {n} phrases and the relay fast path")

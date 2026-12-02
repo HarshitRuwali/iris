@@ -10,7 +10,7 @@
 #   b. the relay's party modes are the lamp's party modes
 #   c. the listener's LOOKS, NIGHT_LOOKS and PARTY_MODES are the relay's (NIGHT_LOOKS is the
 #      subset the relay's "<look> light" pattern names)
-#   d. docs/voice-loop.md has a table row for every look (brightness and colour) and every
+#   d. docs/voice/lamp.md has a table row for every look (brightness and colour) and every
 #      party mode (firmware mode and speed) with the values the code has
 #   e. the Hermes skill names every look, alias and party mode
 #   f. every `iris-lamp <command>` written in the docs or the skill is a command the lamp has
@@ -41,7 +41,10 @@ def load(name, path):
 lamp = load("iris_lamp", "services/iris-lamp/iris_lamp.py")
 intents = load("iris_intents", "services/iris-voice-relay/iris_intents.py")
 rust = Path("services/iris-listen/src/intents.rs").read_text(encoding="utf-8")
-doc = Path("docs/voice-loop.md").read_text(encoding="utf-8")
+doc = Path("docs/voice/lamp.md").read_text(encoding="utf-8")
+wake_doc = Path("docs/voice/wake.md").read_text(encoding="utf-8")
+voice_pages = sorted(Path("docs/voice").rglob("*.md"))
+voice_all = "\n".join(page.read_text(encoding="utf-8") for page in voice_pages)
 skill = Path("hermes/skills/iris-lamp/SKILL.md").read_text(encoding="utf-8")
 
 # a. looks
@@ -85,13 +88,13 @@ if not set(night or []) <= set(intents.LOOKS):
 for name, (level, (r, g, b)) in lamp.PRESETS.items():
     row = f"| `{name}` | {level} | {r}, {g}, {b} |"
     if row not in doc:
-        fail("d", f"docs/voice-loop.md has no row starting {row!r}")
+        fail("d", f"docs/voice/lamp.md has no row starting {row!r}")
 for name, (mode_id, speed, _) in lamp.PARTY_MODES.items():
     if not re.search(rf"^\| `{name}` \| {mode_id} \(\w+\) \| {speed} \|", doc, re.M):
-        fail("d", f"docs/voice-loop.md has no party row for {name} (mode {mode_id}, speed {speed})")
+        fail("d", f"docs/voice/lamp.md has no party row for {name} (mode {mode_id}, speed {speed})")
 for alias, target in lamp.ALIASES.items():
     if not re.search(rf"^\| `{target}` \|[^\n]*`{alias}`", doc, re.M):
-        fail("d", f"docs/voice-loop.md does not list alias {alias} on the {target} row")
+        fail("d", f"docs/voice/lamp.md does not list alias {alias} on the {target} row")
 
 # e. the skill
 for word in [*lamp.PRESETS, *lamp.ALIASES, *lamp.PARTY_MODES]:
@@ -100,7 +103,7 @@ for word in [*lamp.PRESETS, *lamp.ALIASES, *lamp.PARTY_MODES]:
 
 # f. documented commands exist
 allowed = set(lamp.COMMANDS) | {"daemon", "help"}
-for path, text in (("docs/voice-loop.md", doc), ("hermes/skills/iris-lamp/SKILL.md", skill)):
+for path, text in (("docs/voice/", voice_all), ("hermes/skills/iris-lamp/SKILL.md", skill)):
     for command in re.findall(r"`iris-lamp ([a-z]+)", text):
         if command not in allowed:
             fail("f", f"{path} shows `iris-lamp {command}`, which the lamp does not have")
@@ -109,7 +112,7 @@ for path, text in (("docs/voice-loop.md", doc), ("hermes/skills/iris-lamp/SKILL.
             fail("f", f"{path} has a table row for iris-lamp {command}")
 for must in ("on", "off", "toggle", "preset", "brightness", "color", "party", "music", "status", "list"):
     if f"`iris-lamp {must}" not in doc:
-        fail("f", f"docs/voice-loop.md does not document iris-lamp {must}")
+        fail("f", f"docs/voice/lamp.md does not document iris-lamp {must}")
 
 # g. the lamp words of the listener's hotwords file
 lib = Path("services/iris-listen/src/lib.rs").read_text(encoding="utf-8")
@@ -128,8 +131,8 @@ for line in hot_lines[1:]:
         fail("g", f"hotword {word!r} is not a lamp look, alias, party mode, lamp, brighter or dimmer")
     if not 0 < score < name_score:
         fail("g", f"hotword {word!r} has boost {score}, not below the name's {name_score}")
-    if f"`{word}`" not in doc.split("### Hotword boosting in Parakeet", 1)[1].split("\n### ", 1)[0]:
-        fail("g", f"docs/voice-loop.md 'Hotword boosting in Parakeet' does not name the hotword {word!r}")
+    if f"`{word}`" not in wake_doc.split("## Hotword boosting in Parakeet", 1)[1].split("\n## ", 1)[0]:
+        fail("g", f"docs/voice/wake.md 'Hotword boosting in Parakeet' does not name the hotword {word!r}")
 if hot_lines[:1] != ["Iris"]:
     fail("g", "the hotwords file does not start with the name, Iris")
 for mode in lamp.PARTY_MODES:
