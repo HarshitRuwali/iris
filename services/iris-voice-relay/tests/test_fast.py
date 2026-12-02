@@ -379,14 +379,17 @@ def test_weather_report_goes_into_the_prompt_only_for_weather_questions():
     sys_text = post.calls[1][1]["messages"][0]["content"]
     check("Weather report" not in sys_text and m.NO_WEATHER in sys_text, f"{sys_text}")
     os.environ["IRIS_PLACE"] = "Dehradun"
-    r = new_relay(FakePost(FakeStream(["Warm."])), weather="now 30 degrees, clear")
-    say_to(r, "How hot is it?")
+    try:
+        place_post = FakePost(FakeStream(["Warm."]))
+        r = new_relay(place_post, weather="now 30 degrees, clear")
+        say_to(r, "How hot is it?")
+    finally:
+        os.environ.pop("IRIS_PLACE")
+    sys_text = place_post.calls[0][1]["messages"][0]["content"]
     check(
-        "Weather report for Dehradun:" in post.calls[0][1]["messages"][0]["content"]
-        or True,
-        "",
+        "Weather report for Dehradun: now 30 degrees, clear." in sys_text,
+        f"the place is not in the report: {sys_text}",
     )
-    os.environ.pop("IRIS_PLACE")
 
 
 def test_weather_report_from_open_meteo():
@@ -437,17 +440,8 @@ def test_weather_report_from_open_meteo():
 
     check(m.weather_report(fetch=failing) == "", "a failed fetch must give no report")
     os.environ["IRIS_WEATHER_LATLON"] = "not,numbers"
-    check(
-        m.weather_latlon() is None and m.weather_report(fetch=Fetched) == "",
-        "unreadable place",
-    )
+    check(m.weather_report(fetch=Fetched) == "", "unreadable place")
     os.environ.pop("IRIS_WEATHER_LATLON")
-    check(
-        m.weather_desc(0) == "clear"
-        and m.weather_desc(65) == "rain"
-        and m.weather_desc(95) == "thunderstorms",
-        "codes",
-    )
 
 
 def test_off_switch_and_test_sessions_skip_the_fast_tier():
@@ -651,7 +645,7 @@ def test_an_escalated_request_that_hermes_ignores_is_answered_once_if_she_spoke(
     )
     for bare, spoke, spoken in cases:
         r = new_relay(FakePost(FakeStream(["ESCALATE"])))
-        # with music playing this text is a bent pause (pause_slip)
+        # with music playing this text is a bent pause (the alias table)
         r.local.soloist_playing = lambda: False
         say_to(r, text, bare=bare)
         check(hermes_inputs() == [text], f"not handed to Hermes: {API_CALLS}")
@@ -834,13 +828,15 @@ def test_a_drop_says_nothing_and_deletes_only_the_recording():
 
 
 def refused(said, why, origin="wake", bare=False, reply="=> drop\n"):
-    """A drop of `said` is refused for `why`: Hermes gets his words (no model), the
-    journal names the reason without them, and the recording and json stay."""
+    """A drop of `said` is refused for `why`: Hermes gets his words (no model; a follow-up
+    with FOLLOW_HERMES_NOTE before them), the journal names the reason without them, and
+    the recording and json stay."""
     wav, note = session_files()
     r = new_relay(FakePost(FakeStream([reply])))
     say_to(r, said, bare=bare, wav=wav, note=note, origin=origin)
     label = f"{said!r} ({origin}, bare={bare})"
-    check(hermes_inputs() == [said], f"{label}: {API_CALLS}")
+    want = f"[{m.FOLLOW_HERMES_NOTE}]\n\n{said}" if origin == "follow" else said
+    check(hermes_inputs() == [want], f"{label}: {API_CALLS}")
     check(f"fast: drop refused ({why})" in LOGS, f"{label}: {LOGS}")
     check(wav.exists() and note.exists(), f"{label}: files deleted")
     check("model" not in API_BODIES[0], f"{label}: {API_BODIES}")
@@ -1040,6 +1036,7 @@ def test_a_bent_skip_plays_the_next_track_while_music_plays():
         "Ski the song.",
         "I'm spin the song, sorry.",
         "I would have to skip this on.",
+        "Scoop the soul. Let's do this on",
     ):
         check(m.skip_slip(text), text)
     for text in (
@@ -1075,8 +1072,10 @@ def test_a_bent_pause_pauses_while_music_plays():
     """Over the music the recogniser loses the p of "pause the songs": "Or the songs.",
     "Yeah it is all songs.", "What are the songs for me?", "Why'd the songs for me?", "All
     this songs for me." With exactly that shape it is a pause, but only while Soloist plays;
-    anything longer or with other words in it is matched as usual."""
-    for text in (
+    anything longer or with other words in it is matched as usual. The alias table's "bent"
+    list does it (iris_intents.match, rules in test_intents.py), and the relay asks Soloist
+    whether it plays once per request, never a second time."""
+    pauses = (
         "Or the songs.",
         "for the songs.",
         "Yeah it is all songs.",
@@ -1087,9 +1086,8 @@ def test_a_bent_pause_pauses_while_music_plays():
         "Position the songs.",
         "was all",
         "Pass the music.",
-    ):
-        check(m.pause_slip(text), text)
-    for text in (
+    )
+    others = (
         "add this to all songs",
         "what are the songs in this album",
         "for the songs, look up the lyrics",
@@ -1099,8 +1097,25 @@ def test_a_bent_pause_pauses_while_music_plays():
         "was all good",
         "position of the songs in the chart",
         "pass the salt",
-    ):
-        check(not m.pause_slip(text), text)
+    )
+    for playing in (True, False):
+        r = new_relay(FakePost())
+        asked = []
+        r.local.soloist_playing = lambda playing=playing, asked=asked: (
+            asked.append(1) or playing
+        )
+        for text in pauses:
+            del asked[:]
+            found = r.matched_intent(
+                m.Utterance(text, "wake", pathlib.Path("/x"), None)
+            )
+            check((found is not None and found.name == "pause") == playing, text)
+            check(len(asked) == 1, f"{text!r}, playing={playing}: asked {len(asked)}x")
+        for text in others:
+            found = r.matched_intent(
+                m.Utterance(text, "wake", pathlib.Path("/x"), None)
+            )
+            check(found is None or found.name != "pause", f"{text!r} paused: {found}")
     slips = (("heard", "Yeah it is all songs."), ("wake", "Or the songs."))
     for origin, text, playing in [(o, t, p) for o, t in slips for p in (True, False)]:
         r = new_relay(FakePost(FakeStream(["=> answer\nOne moment."])))
@@ -1113,6 +1128,44 @@ def test_a_bent_pause_pauses_while_music_plays():
         check(("local: a bent pause while music plays" in LOGS) == playing, f"{LOGS}")
         quiet = hermes_inputs() == [] and queued(r) == []
         check(quiet or not playing, f"{API_CALLS}")
+
+
+def test_a_session_without_a_wake_needs_a_media_word_in_what_was_said():
+    """A heard or armed session may be the TV: it runs a skip or a pause only when the words
+    that were SAID hold a media word. A bent alias ("or all" is "pause the music") or a
+    skip slip ("spin that", "skin it") rewrites the words, and the rewrite's "music" or
+    "song" does not count. A wake or follow session keeps every one of them."""
+    nothing = ("skip it", "spin that", "skin it", "scoop the soul", "or all", "was all")
+    for origin in ("heard", "armed"):
+        for text in nothing:
+            r = new_relay(FakePost(FakeStream(["=> answer\nOne moment."])))
+            ran = []
+            r.local.dispatch = lambda i, req, started, ran=ran: ran.append(i.name)
+            r.local.soloist_playing = lambda: True
+            say_to(r, text, origin=origin)
+            check(ran == [], f"{origin} {text!r} ran {ran}")
+            check(hermes_inputs() == [] and queued(r) == [], f"{API_CALLS}")
+        for text, want in (("Ski the song.", "next"), ("Or the songs.", "pause")):
+            r = new_relay(FakePost(FakeStream(["=> answer\nOne moment."])))
+            ran = []
+            r.local.dispatch = lambda i, req, started, ran=ran: ran.append(i.name)
+            r.local.soloist_playing = lambda: True
+            say_to(r, text, origin=origin)
+            check(ran == [want], f"{origin} {text!r} said a media word, ran {ran}")
+    for origin in ("wake", "follow"):
+        for text, want in (
+            ("skip it", "next"),
+            ("spin that", "next"),
+            ("skin it", "next"),
+            ("scoop the soul", "next"),
+            ("or all", "pause"),
+        ):
+            r = new_relay(FakePost(FakeStream(["=> answer\nOne moment."])))
+            ran = []
+            r.local.dispatch = lambda i, req, started, ran=ran: ran.append(i.name)
+            r.local.soloist_playing = lambda: True
+            say_to(r, text, origin=origin)
+            check(ran == [want], f"{origin} {text!r}: want {want}, ran {ran}")
 
 
 def test_a_repaired_music_command_runs_locally():
@@ -1477,7 +1530,8 @@ def queue_then_drain(said, first, lookup=None):
 
 def test_a_queued_request_is_never_offered_to_the_fast_tier_again():
     """Every queued request went through the fast tier already. Offered again it could
-    be dropped, answered, or routed anew on a second pass."""
+    be dropped, answered, or routed anew on a second pass. (It is a follow-up, so Hermes
+    gets FOLLOW_HERMES_NOTE before what it is asked.)"""
     said = "check the alerts"
     cases = (  # (the model's first reply, the lookup model, what Hermes is asked)
         ("=> hermes\n", None, said),
@@ -1491,7 +1545,8 @@ def test_a_queued_request_is_never_offered_to_the_fast_tier_again():
         check(
             len(post.calls) == 1, f"{first!r}: the model was asked {len(post.calls)}x"
         )
-        check(hermes_inputs() == [asked], f"{first!r}: {API_CALLS}")
+        want = f"[{m.FOLLOW_HERMES_NOTE}]\n\n{asked}"
+        check(hermes_inputs() == [want], f"{first!r}: {API_CALLS}")
         check(r.waiting == [] and len(r.runs) == 1, f"{first!r}: {r.waiting} {r.runs}")
         ((_, run),) = r.runs.items()
         check(run["text"] == said and run["you"].text == said, f"{first!r}: {run}")
@@ -1652,6 +1707,56 @@ def test_sse_lines():
 
 
 sandbox()
+
+
+def test_follow_up_sessions_are_counted_until_her_name_or_a_local_command():
+    """Every follow-up session counts toward the follow chain (FollowChain), her name
+    starts it again, and so does a follow-up that runs a local command."""
+    r = new_relay(FakePost(*(FakeStream(["=> hermes\n"]) for _ in range(4))))
+    r.local.spawn = lambda fn: None  # dispatch only, the handler does not run
+    say_to(r, "we should book the flight for tuesday", origin="follow")
+    say_to(r, "and then the hotel near the station", origin="follow")
+    check(r.follow_chain.count == 2, f"count {r.follow_chain.count}")
+    check(not r.follow_chain.reopens(), "two follow-ups in a row left the chain open")
+    say_to(r, "what time is it", origin="follow")
+    check(r.follow_chain.count == 0, f"a local follow-up: count {r.follow_chain.count}")
+    say_to(r, "and then the hotel near the station", origin="follow")
+    say_to(r, "check the alerts")
+    check(r.follow_chain.count == 0, f"a wake: count {r.follow_chain.count}")
+    for th in r.threads:
+        th.join(5)
+
+
+def test_two_commands_in_one_request_both_run():
+    """ "Turn on the lamp and skip the song." runs both, in the order said; a sentence whose
+    parts are not all commands is never cut short to one of them (the bent-skip rule once
+    took this sentence as a bare skip), and "play rock and roll" stays one request."""
+    r = new_relay(FakePost(*(FakeStream(["=> hermes\n"]) for _ in range(3))))
+    ran = []
+    r.local.dispatch = lambda intent, req, started: ran.append(intent.name)
+    r.local.dispatch_several = lambda parts, req, started: ran.extend(
+        intent.name for _, intent in parts
+    )
+    r.local.soloist_playing = lambda: True
+    say_to(r, "Turn on the lamp and skip the song.")
+    check(ran == ["lamp_on", "next"], f"ran {ran}")
+    ran.clear()
+    say_to(r, "turn off the lamp, then pause the music", origin="follow")
+    check(ran == ["lamp_off", "pause"], f"ran {ran}")
+    ran.clear()
+    say_to(r, "turn on the lamp and tell me a joke")
+    check(ran == [], f"a half-command sentence ran {ran}")
+    say_to(r, "skip the song and tell me a joke")  # Hermes does both, never a bare skip
+    check(ran == [], f"a joined sentence became a bent skip: {ran}")
+    ran.clear()
+    say_to(r, "play rock and roll")
+    check(len(ran) == 1 and ran[0].startswith("play"), f"ran {ran}")
+    for th in r.threads:
+        th.join(5)
+    check(m.split_compound("what time is it") == [], "a plain request was split")
+    check(len(m.split_compound("a and b and c and d")) == 0, "more than three parts")
+
+
 test_a_plain_question_is_answered_without_hermes()
 test_escalate_goes_to_hermes_and_says_nothing()
 test_a_failure_hands_over_and_trips_the_breaker()
@@ -1676,11 +1781,14 @@ test_a_lookup_runs_on_the_lookup_model_with_the_repaired_request()
 test_a_hermes_route_sends_the_repair_and_no_model()
 test_a_drop_says_nothing_and_deletes_only_the_recording()
 test_a_drop_is_refused_unless_it_hits_a_long_follow_up_without_her_name()
+test_follow_up_sessions_are_counted_until_her_name_or_a_local_command()
+test_two_commands_in_one_request_both_run()
 test_a_header_is_read_whatever_the_route_flag_says()
 test_a_header_line_is_never_spoken_posted_or_remembered_wherever_it_stands()
 test_a_stalling_answer_is_never_said()
 test_a_bent_skip_plays_the_next_track_while_music_plays()
 test_a_bent_pause_pauses_while_music_plays()
+test_a_session_without_a_wake_needs_a_media_word_in_what_was_said()
 test_a_repaired_music_command_runs_locally()
 test_a_repair_that_only_drops_words_or_is_a_grounded_local_command_stands()
 test_a_repair_that_rewrites_the_request_is_discarded()

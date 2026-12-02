@@ -3,6 +3,7 @@ T3 digest and the journal. Nothing here touches the live data directory, the voi
 the gateway's Matrix socket or iris-mail: every file lives in a temporary directory."""
 
 import datetime
+import json
 import os
 import pathlib
 import shutil
@@ -66,6 +67,7 @@ class FakeDeps:
         self.mail_calls = []
         self.digest_data = None
         self.terms = []
+        self.terms_dir = pathlib.Path(tempfile.mkdtemp(prefix="iris-test-terms-"))
         self.journals = {}  # unit -> text, or None for "journalctl failed"
         self.journal_calls = []
 
@@ -110,8 +112,13 @@ class FakeDeps:
     def digest(self):
         return self.digest_data
 
-    def work_terms(self):
-        return self.terms
+    def work_pattern(self):
+        """The compiled work terms of `self.terms`, by the relay's own rules (iris_work)."""
+        path = self.terms_dir / "work-terms.json"
+        path.write_text(json.dumps({"terms": self.terms}))
+        return core.relay_module("iris_work").work_terms_regex(
+            path, {"mtime": False, "regex": None}, lambda _text: None
+        )
 
     def journal(self, unit, since, grep):
         self.journal_calls.append((unit, since, grep))

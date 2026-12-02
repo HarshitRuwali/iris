@@ -14,14 +14,14 @@ iris-notify dry-run
 ```
 
 The routing rules, the sources, every setting and how to turn it on are in
-[Notifications](../../docs/voice-loop.md#notifications) in the voice loop runbook, which is
-the one place they are written down.
+[Notifications](../../docs/voice/notifications.md#notifications) in the voice loop runbook and
+[its settings](../../docs/voice/config/iris-notify.md), which are the one place they are written down.
 
 | File | Job |
 |---|---|
 | `iris_notify.py` | The command line (`tick`, `status`, `test`, `dry-run`) and the pass over the sources. |
-| `iris_notify_core.py` | Notices, the state file, and `route`: where a notice goes. |
-| `iris_notify_config.py` | Settings from the environment and `~/.config/iris/env`. |
+| `iris_notify_core.py` | Notices, the state file, `route` (where a notice goes) and `relay_module`, which loads the relay's `iris_morning.py` (the announce writer) and `iris_work.py` (the work rules) so there is one copy of each. |
+| `iris_notify_config.py` | Settings from the environment and `~/.config/iris/env` (the one loader; a hand-run command needs it, the unit also has `EnvironmentFile=`). |
 | `iris_notify_deps.py` | Everything outside the program: the clock, presence, the voice spool, Matrix, iris-mail, the T3 digest, the journals. |
 | `iris_notify_meetings.py`, `iris_notify_t3.py`, `iris_notify_wrap.py`, `iris_notify_weekly.py`, `iris_notify_alerts.py` | One source each. |
 | `iris_notify_journal.py` | Counts from the listener's and the relay's journals, for the wrap and the weekly summary. |
@@ -39,4 +39,4 @@ python3 -I services/iris-notify/tests/test_cli.py
 python3 -I hermes/plugins/alerts-log/test_alerts_log.py
 ```
 
-CI runs them in the `python` job.
+They are found by name, so `tests/run-tests.sh python` (and CI) runs them.

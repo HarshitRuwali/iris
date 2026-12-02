@@ -24,6 +24,7 @@ cd "$(dirname "$0")/.." || exit 1
 exec python3 -I - <<'PY'
 import json
 import re
+import subprocess
 import sys
 import tomllib
 from pathlib import Path
@@ -146,14 +147,52 @@ if config is not None:
     if option("bump-minor-pre-major") is not True:
         fail("f", f"bump-minor-pre-major must be true so a breaking change below 1.0.0 bumps the minor (1.0.0 is the public release, reached only with Release-As), got {option('bump-minor-pre-major')!r}")
 
-# g. every tests/*.sh is run by a workflow step. Only the first word of
-# a single-line `run:` counts, so a comment that names a script does not.
+# g. every test file is run. tests/run-tests.sh finds tests by name and a workflow step
+# must run it for both kinds; a script under tests/ that it does not find needs its own
+# workflow step; a file named like a test anywhere else must be found by it or be listed
+# in tests/not-in-ci.txt with the reason. Only the first words of a single-line `run:`
+# count, so a comment that names a script does not.
 runs = set()
 for workflow in sorted(Path(".github/workflows").glob("*.yml")):
-    runs |= set(re.findall(r"^\s*(?:-\s*)?run:\s*(\S+)", workflow.read_text(), re.M))
-for script in sorted(Path("tests").glob("*.sh")):
-    if script.as_posix() not in runs:
-        fail("g", f"{script} is not run by any workflow step in .github/workflows/")
+    for line in re.findall(r"^\s*(?:-\s*)?run:\s*(.+)$", workflow.read_text(), re.M):
+        runs.add(line.split()[0])
+        runs.add(" ".join(line.split()[:2]))
+found = set()
+for kind in ("shell", "python"):
+    if f"tests/run-tests.sh {kind}" not in runs:
+        fail("g", f"no workflow step runs `tests/run-tests.sh {kind}`")
+    listed = subprocess.run(["tests/run-tests.sh", kind, "--list"], capture_output=True, text=True)
+    if listed.returncode != 0:
+        fail("g", f"tests/run-tests.sh {kind} --list failed: {listed.stderr.strip()}")
+    found |= set(listed.stdout.split())
+not_in_ci = set()
+if Path("tests/not-in-ci.txt").is_file():
+    for line in Path("tests/not-in-ci.txt").read_text().splitlines():
+        if line.strip() and not line.startswith("#"):
+            name, _, reason = line.strip().partition(" ")
+            if not reason.strip():
+                fail("g", f"tests/not-in-ci.txt lists {name} without a reason")
+            if not Path(name).exists():
+                fail("g", f"tests/not-in-ci.txt lists {name}, which does not exist")
+            not_in_ci.add(name)
+SKIP_DIRS = {"target", "node_modules", "__pycache__", "fixtures"}
+TEST_NAME = re.compile(r"^(test_.*\.py|.*[-_]test\.(py|sh))$")
+for path in sorted(Path(".").rglob("*")):
+    parts = path.parts
+    if any(part.startswith(".") or part in SKIP_DIRS for part in parts[:-1]) or not path.is_file():
+        continue
+    name = path.as_posix()
+    in_tests = len(parts) == 2 and parts[0] == "tests" and path.suffix == ".sh"
+    if not (in_tests or TEST_NAME.match(path.name)):
+        continue
+    in_package = any(f"{parent.as_posix()}/tests" in found for parent in path.parents)
+    if name in found or name in runs or name in not_in_ci or in_package:
+        continue
+    if in_tests:
+        fail("g", f"{name} is not run by any workflow step in .github/workflows/")
+    else:
+        fail("g", f"{name} is named like a test but tests/run-tests.sh does not find it; "
+                  "rename it, give it a workflow step, or list it in tests/not-in-ci.txt with the reason")
 impact = Path("tests/versioning-impact.sh").read_text() if Path("tests/versioning-impact.sh").is_file() else ""
 for doc in ("README.md", "docs/releasing.md"):
     text = Path(doc).read_text()

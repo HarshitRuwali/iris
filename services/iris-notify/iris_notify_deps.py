@@ -1,20 +1,19 @@
 """What iris-notify touches outside itself, in one place so the tests can fake all of it.
 
 `Deps` holds the clock, the presence file, the voice spool, the Matrix post (always
-iris-matrix-send, never `hermes send`), the two Matrix room ids, iris-mail, the T3 digest and
-the journal. `real(cfg)` builds the real ones; `DryDeps` wraps them so a dry run prints what
+iris-matrix-send, never `hermes send`), the two Matrix room ids, iris-mail, the T3 digest, the work terms
+and the journal. `real(cfg)` builds the real ones; `DryDeps` wraps them so a dry run prints what
 would happen and changes nothing.
 """
 
 import datetime
 import json
-import os
 import pathlib
 import re
 import subprocess
 import time
 
-from iris_notify_core import ANNOUNCE_MAX_CHARS, log
+from iris_notify_core import ANNOUNCE_MAX_CHARS, log, relay_module
 
 MATRIX_TIMEOUT_S = 130
 MAIL_TIMEOUT_S = 60
@@ -48,28 +47,13 @@ def room_from_file(path):
     return line.strip() if ROOM_ID.fullmatch(line.strip()) else None
 
 
-def write_announce(spool, text, now_ms=None):
-    """Write the announce file the relay takes: <ms>.json through .<ms>.json.tmp and a
-    rename, the name bumped by a millisecond when it exists. Returns the path."""
-    spool = pathlib.Path(spool)
-    spool.mkdir(parents=True, exist_ok=True)
-    ms = int(time.time() * 1000) if now_ms is None else now_ms
-    final = spool / f"{ms}.json"
-    while final.exists():
-        ms += 1
-        final = spool / f"{ms}.json"
-    tmp = spool / f".{ms}.json.tmp"
-    tmp.write_text(json.dumps({"announce": text}), encoding="utf-8")
-    os.replace(tmp, final)
-    return final
-
-
 class Deps:
     """The real things. Every method answers a failure with a value, never an exception."""
 
     def __init__(self, cfg):
         self.cfg = cfg
         self.clock = RealClock()
+        self.work_cache = {"mtime": False, "regex": None}
 
     def presence(self):
         data = read_json(self.cfg.presence_file)
@@ -80,8 +64,10 @@ class Deps:
             log("not spoken: empty or over the announcement limit")
             return False
         try:
-            path = write_announce(self.cfg.spool, text)
-        except OSError as err:
+            # The morning brief's writer: a spool file is published with a hard link and
+            # never replaces one another writer made.
+            path = relay_module("iris_morning").write_announce(self.cfg.spool, text)
+        except (OSError, ImportError) as err:
             log(f"spool write failed: {err}")
             return False
         log(f"announcement written: {path.name} ({len(text)} chars)")
@@ -90,8 +76,11 @@ class Deps:
     def matrix(self, target, text):
         """Post through iris-matrix-send. True when it was sent."""
         try:
+            # The text goes on stdin, never in argv, so it cannot be read as an option.
             done = subprocess.run(
-                [self.cfg.matrix_bin, "-q", "--to", target, "--", text],
+                [self.cfg.matrix_bin, "-q", "--to", target],
+                input=text,
+                text=True,
                 timeout=MATRIX_TIMEOUT_S,
                 check=False,
                 capture_output=True,
@@ -117,6 +106,7 @@ class Deps:
         try:
             done = subprocess.run(
                 [self.cfg.mail_bin, *args],
+                stdin=subprocess.DEVNULL,
                 timeout=MAIL_TIMEOUT_S,
                 check=False,
                 capture_output=True,
@@ -130,11 +120,11 @@ class Deps:
         data = read_json(self.cfg.digest_file)
         return data if isinstance(data, dict) else None
 
-    def work_terms(self):
-        data = read_json(self.cfg.work_terms_file)
-        terms = data.get("terms") if isinstance(data, dict) else None
-        return (
-            [t for t in terms if isinstance(t, str)] if isinstance(terms, list) else []
+    def work_pattern(self):
+        """The compiled work terms, by the relay's rules (iris_work): the built-in terms and
+        work-terms.json, read again when it changes."""
+        return relay_module("iris_work").work_terms_regex(
+            self.cfg.work_terms_file, self.work_cache, log
         )
 
     def journal(self, unit, since, grep):
@@ -156,6 +146,7 @@ class Deps:
         try:
             done = subprocess.run(
                 cmd,
+                stdin=subprocess.DEVNULL,
                 timeout=JOURNAL_TIMEOUT_S,
                 check=False,
                 capture_output=True,

@@ -20,6 +20,7 @@ HOLD_S is posted to Matrix instead.
 import contextlib
 import dataclasses
 import fcntl
+import importlib.util
 import json
 import os
 import pathlib
@@ -27,6 +28,7 @@ import sys
 import time
 
 SPEAK, MATRIX, WORK, DROP = "speak", "matrix", "work", "drop"
+_RELAY_MODULES = {}
 SPEAKABLE_KINDS = frozenset({"meeting", "alert"})
 ANNOUNCE_MAX_CHARS = 300  # the relay's limit for one announcement
 PRESENCE_STALE_S = 6 * 3600  # a presence.json not re-checked this long is not believed
@@ -36,6 +38,28 @@ MAX_TRIES = 40
 
 def log(msg):
     print(time.strftime("%H:%M:%S"), msg, file=sys.stderr, flush=True)
+
+
+def relay_module(name):
+    """One of the relay's modules (iris_morning for the announce writer, iris_work for the
+    work rules), so there is one copy of each. It sits beside this file once installed
+    (`install.sh notify` copies it to ~/.local/bin), else in the relay's folder of a
+    checkout. Loaded once. Raises ImportError when it is in neither place."""
+    if name not in _RELAY_MODULES:
+        here = pathlib.Path(__file__).resolve().parent
+        for folder in (here, here.parent / "iris-voice-relay"):
+            path = folder / f"{name}.py"
+            if path.is_file():
+                spec = importlib.util.spec_from_file_location(name, path)
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+                _RELAY_MODULES[name] = module
+                break
+        else:
+            raise ImportError(
+                f"{name}.py is not beside iris-notify or in the relay folder"
+            )
+    return _RELAY_MODULES[name]
 
 
 @dataclasses.dataclass

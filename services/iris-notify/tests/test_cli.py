@@ -13,6 +13,7 @@ import pathlib
 import stat
 import sys
 import unittest
+import unittest.mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import fakes
@@ -192,6 +193,7 @@ class Settings(unittest.TestCase):
 
 STUB = """#!/bin/sh
 printf '%s\\n' "$@" > "$STUB_ARGS"
+cat > "$STUB_IN"
 cat "$STUB_OUT" 2>/dev/null
 exit "${STUB_RC:-0}"
 """
@@ -205,11 +207,14 @@ class RealDeps(unittest.TestCase):
         self.addCleanup(self.box.cleanup)
         self.args = self.box.dir / "args"
         self.out = self.box.dir / "out"
+        self.stdin = self.box.dir / "stdin"
         os.environ["STUB_ARGS"], os.environ["STUB_OUT"] = str(self.args), str(self.out)
+        os.environ["STUB_IN"] = str(self.stdin)
         os.environ.pop("STUB_RC", None)
         self.addCleanup(
             lambda: [
-                os.environ.pop(k, None) for k in ("STUB_ARGS", "STUB_OUT", "STUB_RC")
+                os.environ.pop(k, None)
+                for k in ("STUB_ARGS", "STUB_OUT", "STUB_RC", "STUB_IN")
             ]
         )
         stub = self.box.dir / "stub"
@@ -239,17 +244,31 @@ class RealDeps(unittest.TestCase):
         self.assertFalse(self.deps.speak("   "))
         self.assertFalse(self.box.cfg.spool.exists())
 
-    def test_two_announcements_in_one_millisecond_do_not_collide(self):
-        first = deps_mod.write_announce(self.box.cfg.spool, "a", now_ms=5)
-        second = deps_mod.write_announce(self.box.cfg.spool, "b", now_ms=5)
-        self.assertNotEqual(first, second)
+    def test_an_announcement_never_replaces_another_writers_file(self):
+        spool = self.box.cfg.spool
+        spool.mkdir()
+        (spool / "1000000.json").write_text("the listener's session")
+        with unittest.mock.patch("time.time", return_value=1000.0):
+            self.assertTrue(self.deps.speak("Standup starts in 15 minutes."))
+        self.assertEqual((spool / "1000000.json").read_text(), "the listener's session")
+        self.assertEqual(
+            sorted(p.name for p in spool.iterdir()), ["1000000.json", "1000001.json"]
+        )
+
+    def test_a_missing_announce_writer_is_a_failed_speak_not_a_crash(self):
+        with unittest.mock.patch.object(
+            deps_mod, "relay_module", side_effect=ImportError("gone")
+        ):
+            self.assertFalse(self.deps.speak("Hello."))
 
     def test_matrix_goes_through_iris_matrix_send(self):
-        self.assertTrue(self.deps.matrix("matrix:!r:example.org", "-hello"))
+        self.assertTrue(self.deps.matrix("matrix:!r:example.org", "--hello"))
+        # the text is on stdin, so a line that starts with a dash is not an option
         self.assertEqual(
             self.args.read_text().split("\n")[:-1],
-            ["-q", "--to", "matrix:!r:example.org", "--", "-hello"],
+            ["-q", "--to", "matrix:!r:example.org"],
         )
+        self.assertEqual(self.stdin.read_text(), "--hello")
 
     def test_a_failed_send_is_false(self):
         os.environ["STUB_RC"] = "3"
@@ -316,13 +335,15 @@ class RealDeps(unittest.TestCase):
         context = self.box.cfg.data / "context"
         context.mkdir()
         self.assertIsNone(self.deps.digest())
-        self.assertEqual(self.deps.work_terms(), [])
+        self.assertTrue(self.deps.work_pattern().search("optimuslabs"))  # built in
+        self.assertFalse(self.deps.work_pattern().search("skills patrol"))
         (context / "t3-digest.json").write_text(json.dumps({"environments": []}))
         (context / "work-terms.json").write_text(
             json.dumps({"terms": ["skills patrol", 3]})
         )
         self.assertEqual(self.deps.digest(), {"environments": []})
-        self.assertEqual(self.deps.work_terms(), ["skills patrol"])
+        self.assertTrue(self.deps.work_pattern().search("skills patrol"))
+        self.assertTrue(self.deps.work_pattern().search("optimuslabs"))
 
     def test_presence_file_is_read_and_a_missing_one_is_empty(self):
         self.assertEqual(self.deps.presence(), {})

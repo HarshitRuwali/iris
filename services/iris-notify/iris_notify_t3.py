@@ -9,13 +9,13 @@ is forgotten silently.
 
 T3 results are Matrix-only: they are the result of long background work, so they are never
 spoken out of the blue. A thread of a work environment (the digest's `work` flag, or a work
-term from work-terms.json in the project or thread title) is a work notice: the work room,
+term of the relay's rules, iris_work, in the project or thread title) is a work notice: the work room,
 or nowhere.
 """
 
 import re
 
-from iris_notify_core import Notice
+from iris_notify_core import Notice, relay_module
 
 WORDS = {"done": "finished", "error": "failed", "waiting": "needs an answer"}
 KEEP_DAYS = 8
@@ -26,18 +26,15 @@ def norm(text):
     return re.sub(r"\s+", " ", re.sub(r"[-_]+", " ", str(text or "").lower())).strip()
 
 
-def is_work(env, project, thread, terms):
-    """True for a work environment, or when a work term names the project or the thread."""
+def is_work(env, project, thread, pattern):
+    """True for a work environment, or when a work term names the project or the thread.
+    The terms are the relay's (iris_work), `pattern` is their compiled form."""
     if env.get("work"):
         return True
-    haystack = f"{norm(project)} {norm(thread)}"
-    squashed = haystack.replace(" ", "")
-    return any(
-        t in haystack or t.replace(" ", "") in squashed for t in map(norm, terms) if t
-    )
+    return relay_module("iris_work").work_words(pattern, project, thread)
 
 
-def project_threads(env, project, terms):
+def project_threads(env, project, pattern):
     """{key: info} for the threads of one project. The key is the environment and the
     thread id; info holds the state, the words that name it and the work flag."""
     label = env.get("label") or "environment"
@@ -49,19 +46,19 @@ def project_threads(env, project, terms):
             "title": (thread.get("title") or "a thread").strip(),
             "project": shown,
             "updated": thread.get("updated_at") or "",
-            "work": is_work(env, ptitle, thread.get("title"), terms),
+            "work": is_work(env, ptitle, thread.get("title"), pattern),
         }
         for thread in project.get("threads", [])
         if thread.get("id")
     }
 
 
-def snapshot(digest, terms):
+def snapshot(digest, pattern):
     """{key: info} for every thread in the digest."""
     found = {}
     for env in digest.get("environments", []):
         for project in env.get("projects", []):
-            found.update(project_threads(env, project, terms))
+            found.update(project_threads(env, project, pattern))
     return found
 
 
@@ -101,7 +98,7 @@ def collect(cfg, deps, state):
     running = st.setdefault("running", {})
     notified = st.setdefault("notified", {})
     day = deps.clock.local().strftime("%Y-%m-%d")
-    now = snapshot(digest, deps.work_terms())
+    now = snapshot(digest, deps.work_pattern())
     running.update({k: i for k, i in now.items() if i["state"] == "running"})
     notices = []
     for key in list(running):

@@ -302,7 +302,9 @@ class T3(Base):
         self.assertEqual(self.deps.work_posts(), ["skill-scanner: Thread 0 finished"])
 
     def test_a_work_term_marks_a_thread_as_work(self):
-        self.deps.terms = ["skills patrol"]
+        # The relay's rule (iris_work): whole words, so the run-together spelling is a term of
+        # its own (the t3-digest lists both).
+        self.deps.terms = ["skills patrol", "skillspatrol"]
         self.threads("running", project="No project", env="ubuntu-dev")
         self.deps.digest_data["environments"][0]["projects"][0]["threads"][0][
             "title"
@@ -696,11 +698,18 @@ class Helpers(unittest.TestCase):
         self.assertEqual(counts["asr_retries"], 1)
         self.assertEqual(counts["answers"], Counter({"hermes": 1}))
 
-    def test_t3_work_terms_are_normalised(self):
-        self.assertTrue(
-            t3.is_work({}, "No project", "Skills-Patrol deploy", ["skills patrol"])
-        )
-        self.assertFalse(t3.is_work({}, "iris", "lamp", ["skills patrol"]))
+    def test_t3_work_terms_follow_the_relays_rules(self):
+        deps = FakeDeps()
+        deps.terms = ["skills patrol"]
+        pattern = deps.work_pattern()
+        # normalised: hyphens and case do not matter; the built-in term always counts
+        self.assertTrue(t3.is_work({}, "No project", "Skills-Patrol deploy", pattern))
+        self.assertTrue(t3.is_work({}, "OptimusLabs", "x", pattern))
+        self.assertFalse(t3.is_work({}, "iris", "lamp", pattern))
+        # a term matches whole words only, as in the relay (not inside a longer word)
+        self.assertFalse(t3.is_work({}, "iris", "skills patrolling", pattern))
+        # the digest's work flag always wins
+        self.assertTrue(t3.is_work({"work": True}, "iris", "lamp", pattern))
 
     def test_helpers_pick_the_expected_next_times(self):
         cfg = Sandbox().cfg
