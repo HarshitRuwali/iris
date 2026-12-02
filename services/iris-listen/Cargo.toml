@@ -16,7 +16,3 @@ path = "src/bin/iris-corpus.rs"
 [dependencies]
 anyhow = "1"
 sherpa-onnx = { version = "=1.13.8", default-features = false, features = ["static"] }
-
-# asr-bench compiles src/lib.rs with rustc and `--cfg wake_rule_only` (tools/asr-bench/bench.py).
-[lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(wake_rule_only)"] }
