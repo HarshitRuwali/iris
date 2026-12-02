@@ -1,0 +1,13 @@
+[Unit]
+Description=Iris memory daily summary (one model call over yesterday's exchanges)
+
+[Service]
+# Installed by deploy/voice/install.sh from services/iris-memory, started by
+# iris-memory-summarise.timer, never enabled by the installer. The same Environment= lines as
+# iris-memory.service apply.
+Type=oneshot
+Nice=15
+CPUWeight=20
+IOSchedulingClass=idle
+EnvironmentFile=-%h/.config/iris/env
+ExecStart=/usr/bin/python3 -u %h/.local/bin/iris-memory summarise

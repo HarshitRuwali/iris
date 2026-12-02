@@ -1,4 +1,27 @@
 # SafeLint (NASA/JPL Power of Ten style checks) for Python and Rust.
-# Defaults on; tune per rule here as the code grows. Cache dir is gitignored.
-[safelint]
-exclude = ["target", ".cargo-home", ".pre-commit-cache", "tests/fixtures"]
+# Keys sit at the top level of this file (a [safelint] table is ignored).
+#
+# The package defaults (60-line functions, nesting depth 2, complexity 10) split ordinary
+# code into chains of small single-caller helpers, which is harder to read than the
+# function they came from. The limits below still catch a function that has grown too far.
+extend_exclude_paths = ["target", ".cargo-home", ".pre-commit-cache", "tests/fixtures"]
+
+[rules.function_length]
+max_lines = 100
+
+[rules.nesting_depth]
+max_depth = 4
+
+[rules.complexity]
+max_complexity = 15
+
+# Advisory rules that do not fit command-line tools and long-running services: a CLI
+# prints, a service polls in a loop, and an exception handled on purpose need not be logged.
+[rules.side_effects]
+enabled = false
+
+[rules.unbounded_loops]
+enabled = false
+
+[rules.logging_on_error]
+enabled = false

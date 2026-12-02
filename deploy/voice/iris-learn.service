@@ -1,0 +1,10 @@
+[Unit]
+Description=Iris weekly learning (misheard commands from the week's voice sessions, report to Matrix)
+After=iris-voice-relay.service
+
+[Service]
+Type=oneshot
+Nice=10
+IOSchedulingClass=idle
+EnvironmentFile=-%h/.config/iris/env
+ExecStart=%h/.local/bin/iris-learn weekly --post

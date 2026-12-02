@@ -539,10 +539,16 @@ def test_a_yes_to_her_own_question_holds_it_through_the_grace_and_into_the_run()
     check(not pending() and not r.pending.tokens, "and none left over")
 
 
-def apply_failing(r, q, ans, pend=None):
-    """The OSError that apply_answer raises when Hermes is down (else None)."""
+def apply_answer_locked(r, q, ans, pend=None):
+    """apply_answer as its callers make it: under the lock. The run's POST goes out as the
+    lock is released, so that is where a failure of it is raised."""
     with r.lock:
-        return raised(OSError, lambda: r.apply_answer(q, ans, pend))
+        r.apply_answer(q, ans, pend)
+
+
+def apply_failing(r, q, ans, pend=None):
+    """The OSError that applying the answer raises when Hermes is down (else None)."""
+    return raised(OSError, lambda: apply_answer_locked(r, q, ans, pend))
 
 
 def test_a_confirm_run_that_cannot_start_releases_the_claim():

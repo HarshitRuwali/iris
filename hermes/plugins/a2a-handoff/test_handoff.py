@@ -7,6 +7,7 @@ import json
 import os
 import pathlib
 import shlex
+import shutil
 import sqlite3
 import tempfile
 import time
@@ -416,13 +417,16 @@ def test_delivery_never_blocks_the_tool():
 
 
 def test_targets_match_the_script():
-    spec = importlib.util.spec_from_file_location(
-        "bg_task",
-        pathlib.Path(__file__).resolve().parents[2]
-        / "skills/iris-background/bg_task.py",
-    )
-    bg = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(bg)
+    # the skill as install.sh lays it out: bg_task.py with the relay's iris_work.py beside it
+    root = pathlib.Path(__file__).resolve().parents[3]
+    with tempfile.TemporaryDirectory() as staged:
+        shutil.copy(root / "hermes/skills/iris-background/bg_task.py", staged)
+        shutil.copy(root / "services/iris-voice-relay/iris_work.py", staged)
+        spec = importlib.util.spec_from_file_location(
+            "bg_task", pathlib.Path(staged) / "bg_task.py"
+        )
+        bg = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bg)
     check(
         h.DELIVER_TARGET.pattern == bg.DELIVER_TARGET.pattern, "the two patterns differ"
     )

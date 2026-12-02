@@ -5,7 +5,7 @@ Description=Iris voiceprint scorer (tells the voice relay whether a request was 
 # Installed by deploy/voice/install.sh from services/iris-listen (bin iris-corpus, --serve).
 # Loads the voiceprint once and answers one WAV path per connection on the socket below with
 # its score; the relay drops a request in a busy room that does not score as his voice. See
-# docs/voice-loop.md, "The voiceprint gate". Reads only WAV files under VOICEPRINT_ROOT
+# docs/voice/corpus-and-eval.md, "Speech corpus". Reads only WAV files under VOICEPRINT_ROOT
 # (default ~/.local/share/iris); keeps and logs nothing.
 Environment=M=%h/Developer/feasibility/models
 Environment=ENROLL_DIR=%h/.local/share/iris/voiceprint/enroll-free

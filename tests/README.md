@@ -1,17 +1,34 @@
 # tests/
 
-Checks over the repository itself. CI runs the scripts below; each one
-`cd`s to the repo root, so run them from anywhere:
+Checks over the repository itself, and the runner CI uses for every test in the repo.
 
-    bash tests/docs-consistency-test.sh
-    bash tests/layout-test.sh
-    bash tests/duplicate-code-test.sh
-    bash tests/hermes-autoupdate-test.sh
-    bash tests/soloist-update-test.sh
-    bash tests/soloist-watchdog-test.sh
-    bash tests/hermes-t3-login-test.sh
-    bash tests/lamp-vocab-test.sh
-    bash tests/t3-links-renew-test.sh
+## Running tests
+
+    tests/run-tests.sh shell      # every tests/*-test.sh
+    tests/run-tests.sh python     # every Python test in the repo
+    tests/run-tests.sh python --list
+
+CI runs exactly these two commands (`.github/workflows/ci.yml`), so a new test needs no
+workflow change, only the right name:
+
+- a shell test is `tests/<name>-test.sh`. It `cd`s to the repo root itself and exits 0
+  on a pass.
+- a Python test is `test_<name>.py` next to the code it tests (or in that component's
+  `tests/` folder), or `tests/<name>-test.py` for a repo-level check. It runs as
+  `python3 -I <file>` and exits 0 on a pass.
+- a component whose `tests/` folder holds an `__init__.py` is a unittest package and runs as
+  `python3 -m unittest discover -s tests -t .` from that directory.
+
+Each test runs from anywhere and can be run alone the same way, for example
+`bash tests/layout-test.sh` or `python3 -I tools/voice-eval/test_score.py`.
+
+A test that cannot run in CI (it needs hardware, a model or a live host) is listed in
+`tests/not-in-ci.txt` with the reason. `tests/release-config-test.sh` fails when a file
+named like a test is neither found by the runner, run by its own workflow step, nor
+listed there. `duplicate-code-test.sh` has its own CI job because it needs Node.
+
+The sections below describe the repo-level checks. A component's own tests are
+described next to the component.
 
 ## docs-consistency-test.sh
 
@@ -22,14 +39,29 @@ file under `docs/`:
   directory must exist.
 - Every relative Markdown link must resolve to an existing file.
 - Every `.sh` named in a doc under `tests/` or `deploy/` must be executable.
+- A doc that shows the installer command line names components that exist, or `all`, `--list` or
+  `--check`; the old bare call (which installed everything) is flagged.
 
-It also compares the voice loop doc, the install plan, the units and the sources
+It also compares the voice loop doc, the plan of `deploy/voice/install.sh --dry-run all`, the units and the sources
 of `services/iris-listen` and `services/iris-voice-relay`, and the
 `hermes-autoupdate` README, units and script. Every folder under `services/`
 must be deployed as a systemd unit.
 
 Prints `MISSING ...`, `BROKEN link ...` or a sentence naming the drift, and exits
 non-zero if any is found.
+
+## install-test.sh
+
+Runs `deploy/voice/install.sh all` (and single components) against stub commands (a fake `systemctl` that records its calls and
+answers `is-active` from a list, a fake `cargo` that writes fake binaries) in a temporary home,
+from a throwaway git repository holding a copy of this tree. It checks that no argument lists the
+components and exits 2, `--list`, an unknown component, that one component installs only its own
+files and builds only its own packages, that a second run copies and restarts nothing, that a
+changed file restarts only its component's services (a new `iris-corpus` binary restarts
+`iris-corpus` and `iris-voiceprint`, only while they run), the record in `deployed.json`, the
+branch and dirty-tree guard, `--check`, `HERMES_HOME`, the plugin folders, a bad drop-in, a new
+drop-in found by `all`, and that `--dry-run` writes and runs nothing. Prints `FAIL <check>` per
+problem and `install ok` when there is none.
 
 ## layout-test.sh
 
@@ -94,7 +126,7 @@ build the listener's own wake rule with `rustc`. No recordings are used.
 
 The lamp's names must agree wherever they are written: the lamp's own tables
 (`services/iris-lamp/iris_lamp.py`), the relay's voice vocabulary (`iris_intents.py`), the
-listener's copy (`intents.rs`), the look and party tables in `docs/voice-loop.md` (brightness,
+listener's copy (`intents.rs`), the look and party tables in `docs/voice/lamp.md` (brightness,
 colour, firmware mode and speed) and the Hermes skill. It also checks that every
 `iris-lamp <command>` the docs and the skill show is a command the lamp has, and that the
 lamp words in the listener's hotwords file are words of the lamp's vocabulary, boosted below
@@ -103,7 +135,7 @@ none.
 
 ## tools/voice-eval/test_score.py
 
-The scorer for `tools/voice-eval/` is tested next to it, in CI's `python` job:
+The scorer for `tools/voice-eval/` is tested next to it:
 
     python3 -I tools/voice-eval/test_score.py
 
@@ -124,3 +156,13 @@ missing link is created, that an unreachable machine keeps its old link and rais
 alert, that a due Hermes session is signed in again and the older one revoked while other
 clients are left alone, that a bad config line is reported, and that `--dry-run` changes
 nothing. Prints `FAIL <check>` per problem and `t3-links-renew ok` when there is none.
+
+## make-work-room-test.py
+
+Runs `deploy/hermes/make-work-room.py` against a fake homeserver in a temporary home. It
+checks that a dry run sends and writes nothing, that `--apply` creates one private,
+encrypted room with only the owner invited and writes the id with mode 0600, that an
+existing id file is kept without `--force`, that the voice notes room's id is never
+written, that `--adopt` takes the joined room of that name only when it is encrypted and
+holds nobody else, and that the token is never printed. Nothing real is contacted. Prints
+`FAIL <check>` or `make-work-room ok`.
