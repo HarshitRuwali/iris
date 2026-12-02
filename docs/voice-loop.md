@@ -22,6 +22,7 @@ topic. The old section names map to the new pages as follows.
 - The rules Harshit set: [voice/behaviour.md](voice/behaviour.md) (the test list is in voice/development.md)
 - Hermes configuration: [voice/install.md](voice/install.md)
 - Install: [voice/install.md](voice/install.md)
+- Deploy check: [voice/deploy-check.md](voice/deploy-check.md)
 - Music: [voice/music.md](voice/music.md)
 - Lamp: [voice/lamp.md](voice/lamp.md)
 - The voiceprint gate: [voice/voiceprint-gate.md](voice/voiceprint-gate.md)

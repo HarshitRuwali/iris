@@ -30,5 +30,6 @@ the code here is its home in the repo.
 - [config/iris-voice-relay.md](config/iris-voice-relay.md): Environment variables of iris-voice-relay.
 - [config/iris-tts.md](config/iris-tts.md): The iris-tts server and its socket protocol.
 - [install.md](install.md): Hermes configuration and the install steps.
+- [deploy-check.md](deploy-check.md): The deploy check: an end-to-end check of the running loop after a deploy.
 - [operations.md](operations.md): What is kept, the latency lines, troubleshooting and known limits.
 - [development.md](development.md): Running the voice loop's tests.

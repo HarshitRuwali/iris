@@ -112,6 +112,22 @@ refused approval fails, revokes the token and stops the login, that nothing
 secret is printed, and that `--dry-run` calls nothing. Prints `FAIL <check>`
 per problem and `hermes-t3-login ok` when there is none.
 
+## deploy-check-test.py
+
+Runs `deploy/voice/deploy-check.py` (standard library only; found by the runner like any
+`tests/*-test.py`) against fakes in a temporary directory: stub `systemctl`, `journalctl`,
+`ffmpeg`, `iris-listen` (it speaks the `--transcribe` protocol) and `iris-matrix-send`, a
+fake `iris-tts` socket, a fake `/proc` and a fake relay that consumes spooled test sessions
+and writes journal lines. It checks the parsing and decision functions, a full passing run, each
+kind of failure (inactive or missing unit, no hotwords, missing model dir, wrong or empty
+transcript, `iris-tts` or ffmpeg failing, a relay that never answers or that acts on a test
+session), that `--quiet` posts nothing, that a failed post fails the run, that `--units`
+narrows the list, that an optional unit that is not installed is skipped and one that is
+installed but inactive fails, that the post sends the text on stdin, that `--dry-run` changes nothing and that no file is
+left in the spool.
+Prints the unittest result and exits non-zero on a failure. Nothing real is started,
+spoken, spooled or posted.
+
 ## lamp-vocab-test.sh
 
 The lamp's names must agree wherever they are written: the lamp's own tables

@@ -1,0 +1,503 @@
+#!/usr/bin/env python3
+"""deploy/voice/deploy-check.py against fakes: stub systemctl, journalctl, ffmpeg,
+iris-listen and iris-matrix-send, a fake iris-tts socket, a fake /proc and a fake relay
+thread that consumes spooled test sessions and writes journal lines. Covers the parsing and
+decision functions, the `--transcribe` conversation and the whole run (pass, each kind of
+failure, --quiet, --dry-run). Nothing real is started, spoken, spooled or posted."""
+
+import contextlib
+import importlib.util
+import io
+import json
+import os
+import pathlib
+import shutil
+import socketserver
+import stat
+import tempfile
+import threading
+import unittest
+from unittest import mock
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+spec = importlib.util.spec_from_file_location(
+    "deploy_check", ROOT / "deploy/voice/deploy-check.py"
+)
+dc = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(dc)
+
+LISTEN_STUB = """#!/usr/bin/env python3
+import os, sys
+texts = os.environ["FAKE_TEXTS"].split("|")
+hot = os.environ.get("HOTWORDS_FILE", "")
+print("READY HOTWORDS on file=" + hot if hot else "READY HOTWORDS off", flush=True)
+n = 0
+while True:
+    header = sys.stdin.buffer.readline()
+    if not header:
+        break
+    sys.stdin.buffer.read(int(header))
+    print("TEXT " + texts[n % len(texts)], flush=True)
+    n += 1
+"""
+SYSTEMCTL_STUB = """#!/usr/bin/env bash
+unit="$3"
+case "$*" in
+  *InvocationID*) echo inv123 ;;
+  *Environment*) echo 'HOTWORDS_FILE=/h.txt BPE_VOCAB=/v.vocab "FOO=a b" WAKE_TEXT=1' ;;
+  *) state=$(cat "$STATE/$unit.state" 2>/dev/null || echo missing)
+     if [ "$state" = missing ]; then echo LoadState=not-found; else
+       echo LoadState=loaded; echo ActiveState="$state"; echo SubState=running; fi ;;
+esac
+"""
+JOURNALCTL_STUB = """#!/usr/bin/env bash
+case "$*" in
+  *_SYSTEMD_INVOCATION_ID*) cat "$STATE/listener.log" ;;
+  *) cat "$STATE/relay.log" ;;
+esac
+"""
+MATRIX_STUB = """#!/usr/bin/env bash
+# the text comes on stdin, never as an argument
+[ "$#" -eq 0 ] || { echo "unexpected arguments: $*" >&2; exit 2; }
+cat >>"$STATE/matrix.log"
+echo >>"$STATE/matrix.log"
+exit "${MATRIX_EXIT:-0}"
+"""
+FFMPEG_STUB = """#!/usr/bin/env bash
+if [ -n "$FFMPEG_FAIL" ]; then exit 1; fi
+head -c 4000 /dev/zero
+"""
+DEFAULT_TEXTS = (
+    "Iris, what time is it?|Set a timer for 10 minutes|Turn off the desk lamp."
+)
+
+
+def script(path, body):
+    path.write_text(body)
+    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+
+
+class TtsHandler(socketserver.StreamRequestHandler):
+    def handle(self):
+        request = json.loads(self.rfile.readline())
+        if self.server.refuse:
+            self.wfile.write(b'{"ok":false,"error":"no"}\n')
+            return
+        pathlib.Path(request["out"]).write_bytes(b"RIFF")
+        self.wfile.write(b'{"ok":true,"audio_s":1.0,"synth_s":0.1}\n')
+
+
+class FakeRelay(threading.Thread):
+    """Takes each spooled json like the relay: logs it as a test session, moves it away."""
+
+    def __init__(self, data, log, mode):
+        super().__init__(daemon=True)
+        self.data, self.log, self.mode = data, log, mode
+        self.stop = threading.Event()
+
+    def say(self, *lines):
+        with open(self.log, "a") as f:
+            f.writelines(f"15:00:00 {line}\n" for line in lines)
+
+    def run(self):
+        while not self.stop.wait(0.05):
+            self.sweep()
+
+    def sweep(self):
+        if self.mode == "silent":
+            return
+        for j in sorted((self.data / "voice-spool").glob("*.json")):
+            self.take(j)
+
+    def take(self, j):
+        data = json.loads(j.read_text())
+        self.say("test session")
+        if data["origin"] == "heard":
+            self.say("test: heard session would be dropped")
+        elif data["text"] == "what time is it":
+            self.say("test: local time would run do_time, not run")
+            if self.mode == "spoke":
+                self.say("local time (54 ms)")
+        else:
+            self.say("run run_1 (1 in parallel)", "test reply: ok")
+        j.rename(self.data / "voice-notes" / j.name)
+
+
+class Fakes(unittest.TestCase):
+    """A fake box: stubs on disk, environment variables that point the tool at them."""
+
+    def setUp(self):
+        t = pathlib.Path(tempfile.mkdtemp(prefix="dc"))
+        self.addCleanup(shutil.rmtree, t, True)
+        self.t, self.state, self.data = t, t / "state", t / "data"
+        for d in (self.state, self.data / "voice-spool", self.data / "voice-notes"):
+            d.mkdir(parents=True)
+        self.model = t / "model"
+        self.model.mkdir()
+        for unit in dc.DEFAULT_UNITS:
+            (self.state / f"{unit}.state").write_text("active")
+        (self.state / "listener.log").write_text(
+            "READY threshold=0.25\nHOTWORDS on file=/h.txt vocab=/v\n"
+        )
+        (self.state / "relay.log").write_text("")
+        for name, body in (
+            ("systemctl", SYSTEMCTL_STUB),
+            ("journalctl", JOURNALCTL_STUB),
+            ("iris-matrix-send", MATRIX_STUB),
+            ("ffmpeg", FFMPEG_STUB),
+            ("iris-listen", LISTEN_STUB),
+        ):
+            script(t / name, body)
+        proc = t / "proc" / "123"
+        proc.mkdir(parents=True)
+        argv = ["/b/iris-listen", "/kws", "/kw.txt", str(self.model)]
+        (proc / "cmdline").write_bytes("\0".join(argv).encode() + b"\0")
+        (proc / "cgroup").write_text("0::/user.slice/app.slice/iris-listen.service\n")
+        env = {
+            "STATE": str(self.state),
+            "IRIS_DATA_DIR": str(self.data),
+            "XDG_RUNTIME_DIR": str(t / "rt"),
+            "DEPLOY_CHECK_SYSTEMCTL": str(t / "systemctl"),
+            "DEPLOY_CHECK_JOURNALCTL": str(t / "journalctl"),
+            "DEPLOY_CHECK_FFMPEG": str(t / "ffmpeg"),
+            "DEPLOY_CHECK_LISTEN": str(t / "iris-listen"),
+            "DEPLOY_CHECK_PROC": str(t / "proc"),
+            "IRIS_MATRIX_SEND": str(t / "iris-matrix-send"),
+            "FAKE_TEXTS": DEFAULT_TEXTS,
+            "MATRIX_EXIT": "0",
+        }
+        patcher = mock.patch.dict(os.environ, env)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        (t / "rt").mkdir()
+        self.tts = socketserver.UnixStreamServer(
+            str(t / "rt/iris-tts.sock"), TtsHandler
+        )
+        self.tts.refuse = False
+        threading.Thread(
+            target=self.tts.serve_forever, args=(0.05,), daemon=True
+        ).start()
+        self.addCleanup(self.tts.server_close)
+        self.addCleanup(self.tts.shutdown)
+        self.relay = None
+
+    def start_relay(self, mode="normal"):
+        self.relay = FakeRelay(self.data, self.state / "relay.log", mode)
+        self.relay.start()
+        self.addCleanup(self.relay.stop.set)
+
+    def run_main(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = dc.main(list(args))
+        return code, out.getvalue(), err.getvalue()
+
+    def matrix(self):
+        p = self.state / "matrix.log"
+        return p.read_text() if p.exists() else ""
+
+
+class Pure(unittest.TestCase):
+    def test_unit_states(self):
+        self.assertEqual(
+            dc.judge_unit(
+                dc.parse_show("LoadState=loaded\nActiveState=active\nSubState=running")
+            ),
+            (True, "active/running"),
+        )
+        self.assertFalse(
+            dc.judge_unit({"LoadState": "loaded", "ActiveState": "failed"})[0]
+        )
+        self.assertEqual(
+            dc.judge_unit({"LoadState": "not-found"}), (False, "not installed")
+        )
+        self.assertFalse(dc.judge_unit({})[0])
+
+    def test_ready_log(self):
+        ok = "READY x\nHOTWORDS on file=/a"
+        self.assertTrue(dc.judge_ready_log(ok)[0])
+        self.assertFalse(dc.judge_ready_log("HOTWORDS on file=/a")[0])
+        self.assertFalse(dc.judge_ready_log("READY x")[0])
+        self.assertIn("off", dc.judge_ready_log("READY x\nHOTWORDS off")[1])
+        self.assertFalse(dc.judge_ready_log("")[0])
+
+    def test_find_listener_takes_only_the_unit_process(self):
+        unit = "0::/app.slice/iris-listen.service"
+        main = (["/b/iris-listen", "/kws", "/kw", "/model"], unit)
+        child = (["/b/iris-listen", "--transcribe", "/other"], unit)
+        stray = (
+            ["/b/iris-listen", "/kws", "/kw", "/smoke-model"],
+            "0::/session-3.scope",
+        )
+        self.assertEqual(dc.find_listener([child, stray, main]), "/model")
+        self.assertIsNone(dc.find_listener([child, stray]))
+        self.assertIsNone(dc.find_listener([([], unit)]))
+
+    def test_transcripts(self):
+        expected = ("timer", "minutes")
+        self.assertTrue(dc.judge_transcript("Set a timer for 10 minutes.", expected)[0])
+        ok, detail = dc.judge_transcript("Set a time for 10 minutes", expected)
+        self.assertFalse(ok)
+        self.assertIn("timer", detail)
+        self.assertEqual(
+            dc.judge_transcript("  ", expected), (False, "empty transcript")
+        )
+        self.assertEqual(dc.words("Iris, what's up?"), ["iris", "what's", "up"])
+
+    def test_transcriber_env_takes_only_hotword_settings(self):
+        env = dc.transcriber_env(
+            {"HOTWORDS_FILE": "/h", "BPE_VOCAB": "/v", "SPOOL_DIR": "/s"}
+        )
+        self.assertEqual((env["HOTWORDS_FILE"], env["BPE_VOCAB"]), ("/h", "/v"))
+        self.assertNotEqual(env.get("SPOOL_DIR"), "/s")
+
+    def test_local_judgement(self):
+        good = "15:00:00 test session\n15:00:00 test: local time would run do_time, not run\n"
+        self.assertTrue(dc.judge_local_test(good)[0])
+        self.assertFalse(dc.judge_local_test("")[0])
+        self.assertFalse(dc.judge_local_test("test session\n")[0])
+        for spoke in (
+            "local time (54 ms)",
+            "latency: local first_audio=1",
+            "announce (4 chars)",
+        ):
+            self.assertFalse(
+                dc.judge_local_test(good + f"15:00:01 {spoke}\n")[0], spoke
+            )
+
+    def test_heard_and_model_judgement(self):
+        heard = "test session\ntest: heard session would be dropped\n"
+        self.assertTrue(dc.judge_heard_test(heard)[0])
+        self.assertFalse(dc.judge_heard_test("test session\n")[0])
+        self.assertFalse(
+            dc.judge_heard_test(heard + "heard session dropped\nlocal x (1 ms)")[0]
+        )
+        model = "test session\nrun run_1 (1 in parallel)\ntest reply: ok\n"
+        self.assertTrue(dc.judge_model_test(model)[0])
+        self.assertFalse(dc.judge_model_test("test session\nrun run_1\n")[0])
+        self.assertFalse(dc.judge_model_test(model + "latency: first_audio=2\n")[0])
+
+    def test_summary_line(self):
+        r = dc.Result
+        self.assertEqual(
+            dc.summary_line([r("a", "pass"), r("b", "pass")]),
+            "deploy check: pass (2 checks)",
+        )
+        self.assertEqual(
+            dc.summary_line([r("a", "pass"), r("b", "skip")]),
+            "deploy check: pass (1 checks, 1 skipped)",
+        )
+        self.assertEqual(
+            dc.summary_line([r("a", "fail"), r("b", "pass"), r("c", "fail")]),
+            "deploy check: fail (3 checks) | fail: a, c",
+        )
+
+    def test_units_option_adds_the_suffix(self):
+        args = dc.parse_args(["--units", "iris-tts,iris-presence.timer"])
+        self.assertEqual(args.unit_list, ["iris-tts.service", "iris-presence.timer"])
+        self.assertEqual(args.optional_units, ())
+
+    def test_default_units_make_the_other_features_optional(self):
+        args = dc.parse_args([])
+        self.assertEqual(args.unit_list, list(dc.DEFAULT_UNITS))
+        self.assertEqual(args.optional_units, dc.OPTIONAL_UNITS)
+        self.assertEqual(set(dc.OPTIONAL_UNITS) & set(dc.REQUIRED_UNITS), set())
+
+
+class Transcribing(Fakes):
+    def child(self, texts, hot=True):
+        env = dict(os.environ, FAKE_TEXTS=texts)
+        if hot:
+            env["HOTWORDS_FILE"] = "/h"
+        else:
+            env.pop("HOTWORDS_FILE", None)
+        return dc.Transcriber([str(self.t / "iris-listen"), "--transcribe", "/m"], env)
+
+    def test_conversation(self):
+        child = self.child("one|two")
+        self.addCleanup(child.close)
+        self.assertIn("HOTWORDS on", child.ready())
+        self.assertEqual(child.transcribe(b"\0" * 3000), "one")
+        self.assertEqual(child.transcribe(b"\0" * 9), "two")
+
+    def test_missing_binary_and_silent_child(self):
+        with self.assertRaises(dc.TranscribeError):
+            dc.Transcriber(["/nonexistent/iris-listen"], dict(os.environ))
+        child = dc.Transcriber(["sleep", "30"], dict(os.environ))
+        self.addCleanup(child.close)
+        self.addCleanup(child.proc.kill)
+        with self.assertRaises(dc.TranscribeError):
+            child.read_line(0.3)
+
+    def test_unit_environment_parses_quoted_values(self):
+        env = dc.unit_environment("iris-listen.service")
+        self.assertEqual(env["HOTWORDS_FILE"], "/h.txt")
+        self.assertEqual(env["FOO"], "a b")
+
+
+class Whole(Fakes):
+    def test_everything_passes(self):
+        self.start_relay()
+        code, out, _ = self.run_main()
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("FAIL", out)
+        self.assertIn("SKIP relay model run", out)
+        # the units, the listener log and model dir, the hotwords, three phrases, two relay cases
+        checks = len(dc.DEFAULT_UNITS) + 8
+        self.assertEqual(
+            self.matrix().strip(), f"deploy check: pass ({checks} checks, 1 skipped)"
+        )
+        # nothing is left behind in the spool or in voice-notes
+        self.assertEqual(list((self.data / "voice-spool").iterdir()), [])
+        self.assertEqual(list((self.data / "voice-notes").iterdir()), [])
+
+    def test_with_model_runs_the_third_session(self):
+        self.start_relay()
+        code, out, _ = self.run_main("--with-model", "--quiet")
+        self.assertEqual(code, 0, out)
+        self.assertIn("PASS relay model run", out)
+
+    def test_inactive_unit_fails_and_is_named(self):
+        self.start_relay()
+        (self.state / "iris-lamp.service.state").write_text("inactive")
+        code, out, _ = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL unit iris-lamp.service: inactive/running", out)
+        self.assertEqual(
+            self.matrix().strip(),
+            f"deploy check: fail ({len(dc.DEFAULT_UNITS) + 8} checks, 1 skipped)"
+            " | fail: unit iris-lamp.service",
+        )
+
+    def test_uninstalled_required_unit_fails(self):
+        self.start_relay()
+        (self.state / "hermes-gateway.service.state").unlink()
+        code, out, _ = self.run_main("--quiet")
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL unit hermes-gateway.service: not installed", out)
+
+    def test_uninstalled_optional_units_are_skipped_not_failed(self):
+        self.start_relay()
+        for unit in dc.OPTIONAL_UNITS:
+            (self.state / f"{unit}.state").unlink()
+        code, out, _ = self.run_main()
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("FAIL", out)
+        for unit in dc.OPTIONAL_UNITS:
+            self.assertIn(f"SKIP unit {unit}: not installed", out)
+        checks = len(dc.REQUIRED_UNITS) + 8
+        self.assertEqual(
+            self.matrix().strip(),
+            f"deploy check: pass ({checks} checks, {len(dc.OPTIONAL_UNITS) + 1} skipped)",
+        )
+
+    def test_installed_but_inactive_optional_unit_fails(self):
+        self.start_relay()
+        (self.state / "iris-dashboard.service.state").write_text("inactive")
+        code, out, _ = self.run_main("--quiet")
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL unit iris-dashboard.service: inactive/running", out)
+
+    def test_naming_an_optional_unit_makes_it_required(self):
+        self.start_relay()
+        (self.state / "iris-presence.timer.state").unlink()
+        code, out, _ = self.run_main(
+            "--quiet", "--units", "iris-tts,iris-presence.timer"
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL unit iris-presence.timer: not installed", out)
+        self.assertIn("PASS unit iris-tts.service", out)
+
+    def test_units_option_limits_the_list(self):
+        self.start_relay()
+        (self.state / "iris-lamp.service.state").write_text("inactive")
+        code, out, _ = self.run_main("--quiet", "--units", "iris-tts,iris-listen")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("iris-lamp", out)
+
+    def test_listener_without_hotwords_fails(self):
+        self.start_relay()
+        (self.state / "listener.log").write_text("READY x\nHOTWORDS off\n")
+        code, out, _ = self.run_main("--quiet")
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "FAIL listener READY and HOTWORDS on: hotword boosting is off", out
+        )
+
+    def test_missing_model_dir_fails_the_listener_path(self):
+        self.start_relay()
+        self.model.rmdir()
+        code, out, _ = self.run_main("--quiet")
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL listener model dir", out)
+        self.assertIn("FAIL transcribe 1: the listener's model dir is unknown", out)
+
+    def test_wrong_words_fail_that_phrase_only(self):
+        self.start_relay()
+        os.environ["FAKE_TEXTS"] = (
+            "Iris, what time is it?|Set a time for 10|Turn off the desk lamp."
+        )
+        code, out, _ = self.run_main("--quiet")
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL transcribe 2:", out)
+        self.assertIn("PASS transcribe 3:", out)
+
+    def test_empty_transcript_fails(self):
+        self.start_relay()
+        os.environ["FAKE_TEXTS"] = ""
+        code, out, _ = self.run_main("--quiet")
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL transcribe 1:", out)
+
+    def test_tts_and_ffmpeg_failures_fail_the_phrases(self):
+        self.start_relay()
+        self.tts.refuse = True
+        code, out, _ = self.run_main("--quiet")
+        self.assertEqual(code, 1)
+        self.assertIn("iris-tts refused the request", out)
+        self.tts.refuse = False
+        os.environ["FFMPEG_FAIL"] = "1"
+        self.addCleanup(os.environ.pop, "FFMPEG_FAIL", None)
+        code, out, _ = self.run_main("--quiet")
+        self.assertIn("ffmpeg failed", out)
+
+    def test_relay_that_never_answers_fails(self):
+        self.start_relay("silent")
+        with mock.patch.object(dc, "RELAY_TIMEOUT_S", 1):
+            code, out, _ = self.run_main("--quiet")
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "FAIL relay local intent: the relay did not log the test session", out
+        )
+        self.assertIn("FAIL relay heard session", out)
+        # the unconsumed files are removed again
+        self.assertEqual(list((self.data / "voice-spool").iterdir()), [])
+
+    def test_relay_that_speaks_on_a_test_fails(self):
+        self.start_relay("spoke")
+        code, out, _ = self.run_main("--quiet")
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "FAIL relay local intent: a test run acted: local time (54 ms)", out
+        )
+
+    def test_quiet_posts_nothing_and_a_failed_post_fails_the_run(self):
+        self.start_relay()
+        self.assertEqual(self.run_main("--quiet")[0], 0)
+        self.assertEqual(self.matrix(), "")
+        os.environ["MATRIX_EXIT"] = "3"
+        code, _, err = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertIn("matrix post failed: iris-matrix-send exited 3", err)
+
+    def test_dry_run_changes_nothing(self):
+        code, out, _ = self.run_main("--dry-run")
+        self.assertEqual(code, 0)
+        self.assertIn("would: post the summary line to Matrix", out)
+        self.assertEqual(self.matrix(), "")
+        self.assertEqual(list((self.data / "voice-spool").iterdir()), [])
+        self.assertEqual(list((self.t / "rt").glob("*.wav")), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

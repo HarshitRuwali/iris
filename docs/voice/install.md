@@ -90,3 +90,5 @@ On the box, from a checkout of this repo (needs a Rust toolchain on the box):
 6. Check: `systemctl --user status iris-tts iris-listen iris-voice-relay`, and
    `deploy/voice/smoke-test.sh <tts-bin> <kokoro-model-dir>` after every listener change.
    It covers the wiring in `main.rs` that the unit tests in `lib.rs` cannot reach.
+   After every deploy, once the services are up, run `iris-deploy-check` (see
+   [Deploy check](deploy-check.md#deploy-check)).
