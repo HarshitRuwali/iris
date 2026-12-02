@@ -15,6 +15,7 @@ topic. The old section names map to the new pages as follows.
 - Memory: [voice/memory.md](voice/memory.md)
 - Morning brief: [voice/morning-brief.md](voice/morning-brief.md)
 - Presence: [voice/presence.md](voice/presence.md)
+- Notifications: [voice/notifications.md](voice/notifications.md)
 - Background jobs: [voice/background-jobs.md](voice/background-jobs.md)
 - Work room: [voice/work-room.md](voice/work-room.md)
 - Matrix sends: [voice/matrix-sends.md](voice/matrix-sends.md)
