@@ -1,0 +1,13 @@
+[Unit]
+Description=Iris presence check every 2 minutes
+
+[Timer]
+# First run shortly after the timer starts, then 2 minutes after each run ends. A tick the
+# box missed is not made up (the rules ignore gaps), so no catch-up.
+OnActiveSec=15s
+OnUnitInactiveSec=2min
+Persistent=false
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

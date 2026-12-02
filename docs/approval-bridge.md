@@ -125,7 +125,9 @@ the box:
 - **Limit.** This is a guard inside the agent, not a privilege boundary:
   anything running as `sp00f` outside Hermes's tools can still use sudo.
 
-Install on the box: copy the plugin directory to `~/.hermes/plugins/`, add
+Install on the box: `deploy/voice/install.sh hermes-plugins` copies the plugin directory to
+`$HERMES_HOME/plugins/` (default `~/.hermes/plugins/`; it never enables a plugin) and builds and installs
+the `iris-matrix-send` command, so it needs a Rust toolchain on the box, then add
 `sudo-approval-gate` to `plugins.enabled`, paste the approvals block into
 `~/.hermes/config.yaml`, then `systemctl --user restart hermes-gateway`.
 

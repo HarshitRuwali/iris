@@ -66,9 +66,9 @@ hidden type (`chore!: ...`) does cut a release: it is listed under BREAKING
 CHANGES. A commit that does not follow the format never appears.
 
 Suggested scopes, taken from the repo layout (not enforced beyond being
-lowercase): `fleet` (`deploy/fleet`), `listen`, `tts`, `voice-relay`, `hermes`,
-`policy`, `tests`, `ci`, `docs`. Drop the `iris-` prefix of a crate or service
-name. Examples:
+lowercase): `fleet` (`deploy/fleet`), `listen`, `tts`, `voice-relay`, `matrix-send`,
+`core`, `matrix`, `hermes`, `policy`, `tests`, `ci`, `docs`. Drop the `iris-` prefix of a
+crate or service name. Examples:
 
 ```
 feat(hermes): parse approval.request events
@@ -219,8 +219,8 @@ git worktree add ../iris-vX.Y.Z vX.Y.Z      # or a separate checkout
 
 | Check | Where it runs | What it covers |
 |---|---|---|
-| `tests/conventional-commits-test.sh` | CI `release config` job | the title and commit check script against good and bad subjects and a throwaway git repo |
-| `tests/release-config-test.sh` | CI `release config` job | the release-please files against the Cargo workspace, and that every `tests/*.sh` is run by a workflow |
-| `tests/release-config-gate-test.sh` | CI `release config` job | that the config test rejects each wrong way of adding a crate or changing the release setup |
-| `tests/versioning-impact-test.sh` | CI `release config` job | the versioning report against a throwaway git repo, malformed configs and hostile text |
+| `tests/conventional-commits-test.sh` | CI `repo checks` job | the title and commit check script against good and bad subjects and a throwaway git repo |
+| `tests/release-config-test.sh` | CI `repo checks` job | the release-please files against the Cargo workspace, and that every test file is run by CI (found by `tests/run-tests.sh`, run by its own workflow step, or listed in `tests/not-in-ci.txt`) |
+| `tests/release-config-gate-test.sh` | CI `repo checks` job | that the config test rejects each wrong way of adding a crate or changing the release setup |
+| `tests/versioning-impact-test.sh` | CI `repo checks` job | the versioning report against a throwaway git repo, malformed configs and hostile text |
 | `pr-title` | every PR | the PR title (fails), the commits in the PR (warns), the versioning report (fails only when it cannot run) |

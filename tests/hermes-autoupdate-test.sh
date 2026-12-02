@@ -16,6 +16,12 @@ export T
 export XDG_RUNTIME_DIR="$T/run"
 mkdir -p "$XDG_RUNTIME_DIR"
 unset HERMES_MATRIX_OUTBOX
+# ... and never run the real client: drop every PATH entry that holds one (the stub is first).
+_clean=""
+while IFS= read -r _dir; do
+  [[ -x $_dir/iris-matrix-send ]] || _clean+="${_clean:+:}$_dir"
+done < <(printf '%s\n' "${PATH//:/$'\n'}")
+export PATH="$_clean"
 pass=0
 fail=0
 
@@ -72,8 +78,9 @@ case "$1" in
     ;;
   plugins) cat "$S/plugins.txt"; exit "$(cat "$S/plugins.rc")" ;;
   send)
-    { echo "=== send $*"; cat; } >>"$S/sent.txt"
-    exit "$(cat "$S/send.rc")"
+    # The one-shot path that corrupts the gateway's Matrix device: nothing may ever get here.
+    echo "hermes $*" >>"$T/hermes-send-called.txt"
+    exit 1
     ;;
   sessions)
     sid=""
@@ -149,6 +156,26 @@ fi
 cat "${STUB:?}/deny.txt"
 exit "$(cat "$STUB/deny.rc")"
 STUB
+cat >"$T/bin/iris-matrix-send" <<'STUB'
+#!/usr/bin/env bash
+# The matrix-outbox client. --ping answers from ping.fail_first (that many pings fail, as a
+# restarting gateway does) and ping.rc; a send is logged to sent.txt and answers send.rc.
+S=${STUB:?}
+echo "iris-matrix-send $*" >>"$S/client.log"
+if [[ " $* " == *" --ping "* ]]; then
+  echo ping >>"$S/ping.log"
+  n=$(wc -l <"$S/ping.log")
+  if ((n <= $(cat "$S/ping.fail_first" 2>/dev/null || echo 0))); then
+    echo "iris-matrix-send: the gateway runner is not up yet" >&2
+    exit 1
+  fi
+  rc=$(cat "$S/ping.rc" 2>/dev/null || echo 0)
+  ((rc == 0)) || echo "iris-matrix-send: the gateway's Matrix adapter is not connected" >&2
+  exit "$rc"
+fi
+{ echo "=== send $*"; cat; } >>"$S/sent.txt"
+exit "$(cat "$S/send.rc")"
+STUB
 printf '#!/usr/bin/env bash\nexit 0\n' >"$T/bin/sleep"
 chmod +x "$T"/bin/*
 
@@ -158,6 +185,7 @@ SHA_OLD=""
 fresh() {
   export STUB="$T/state-$1"
   export HOME="$T/home-$1"
+  UNSENT="$HOME/.local/state/hermes-autoupdate/unsent-report.txt"
   rm -rf "$STUB" "$HOME"
   mkdir -p "$STUB" "$HOME/.hermes/logs/update_receipts" "$HOME/.hermes/hermes-agent" "$HOME/.local/share/hermes-autoupdate"
   git -C "$HOME/.hermes/hermes-agent" init -q
@@ -224,6 +252,7 @@ run() {
   RC=$?
 }
 
+ping_count() { if [[ -f $STUB/ping.log ]]; then wc -l <"$STUB/ping.log"; else echo 0; fi; }
 sent_count() { grep -c '^=== send' "$STUB/sent.txt" 2>/dev/null || true; }
 updates_started() { grep -c '^hermes update --yes' "$STUB/hermes.log" 2>/dev/null || true; }
 available() { echo '⚕ Update available: 3 commits behind origin/main.' >"$STUB/check.txt"; }
@@ -562,8 +591,9 @@ fresh send-fails
 available
 echo 1 >"$STUB/send.rc"
 run worker
-assert_eq "send fails after a good update: exit" "$RC" 1
+assert_eq "send fails after a good update: exit is the unsent status" "$RC" 4
 assert_has "send fails: logged" "$OUT" "matrix send FAILED"
+assert_has "send fails: the report is kept" "$UNSENT" "all checks pass"
 
 fresh lock
 mkdir -p "$HOME/.hermes/logs/autoupdate"
@@ -591,44 +621,133 @@ assert_nofile "send-test: no check, no update" "$STUB/check.args"
 fresh send-test-fail
 echo 1 >"$STUB/send.rc"
 run worker --send-test
-assert_eq "send-test failure: exit" "$RC" 1
+assert_eq "send-test failure: exit" "$RC" 4
+assert_nofile "send-test failure: no unsent file for a test message" "$UNSENT"
 fresh send-test-none
 run worker --send-test --notify none
 assert_nofile "send-test --notify none sends nothing" "$STUB/sent.txt"
 
-# With the matrix-outbox socket and the client present, the report goes through the client
-# and never through `hermes send` (which would corrupt the gateway's encryption device).
-cat >"$T/bin/iris-matrix-send" <<'STUB'
-#!/usr/bin/env bash
-{ echo "=== client $*"; cat; } >>"${STUB:?}/client.txt"
-exit "$(cat "$STUB/client.rc" 2>/dev/null || cat "$STUB/send.rc")"
-STUB
-chmod +x "$T/bin/iris-matrix-send"
-fresh outbox
-python3 -c 'import socket,sys; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1])' "$STUB/outbox.sock"
-HERMES_MATRIX_OUTBOX="$STUB/outbox.sock" run worker --send-test
-assert_eq "outbox: exit" "$RC" 0
-assert_has "outbox: the client is used" "$STUB/client.txt" "=== client -t matrix"
-assert_has "outbox: text" "$STUB/client.txt" "hermes-autoupdate test from $(hostname -s), ignore"
-assert_nofile "outbox: no hermes send" "$STUB/sent.txt"
-fresh outbox-down
-HERMES_MATRIX_OUTBOX="$STUB/no-such.sock" run worker --send-test
-assert_eq "no socket: exit" "$RC" 0
-assert_eq "no socket: hermes send is the fallback" "$(sent_count)" 1
-assert_nofile "no socket: the client is not used" "$STUB/client.txt"
-fresh outbox-stale
-python3 -c 'import socket,sys; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1])' "$STUB/outbox.sock"
-echo 3 >"$STUB/client.rc"
-HERMES_MATRIX_OUTBOX="$STUB/outbox.sock" run worker --send-test
-assert_eq "stale socket: exit" "$RC" 0
-assert_has "stale socket: the client was tried" "$STUB/client.txt" "=== client -t matrix"
-assert_eq "stale socket: hermes send delivers the report" "$(sent_count)" 1
-fresh outbox-fails
-python3 -c 'import socket,sys; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1])' "$STUB/outbox.sock"
-echo 1 >"$STUB/client.rc"
-HERMES_MATRIX_OUTBOX="$STUB/outbox.sock" run worker --send-test
-assert_nofile "client refused: no hermes send" "$STUB/sent.txt"
-rm "$T/bin/iris-matrix-send"
+# The report goes out only through `iris-matrix-send`, after `--ping` says the gateway can send;
+# `hermes send` is never run (its stub records into hermes-send-called.txt, checked at the end).
+
+fresh ping-ok
+available
+run worker
+assert_eq "ping ok: exit" "$RC" 0
+assert_eq "ping ok: pinged once" "$(ping_count)" 1
+assert_eq "ping ok: one report" "$(sent_count)" 1
+assert_has "ping ok: the client is called text-only, the text on stdin" "$STUB/sent.txt" "=== send -q -t matrix --text-only -"
+assert_nofile "ping ok: nothing kept as unsent" "$UNSENT"
+
+fresh ping-late
+available
+echo 2 >"$STUB/ping.fail_first"
+run worker
+assert_eq "ping fails twice then ok: exit" "$RC" 0
+assert_eq "ping fails twice then ok: pinged three times" "$(ping_count)" 3
+assert_eq "ping fails twice then ok: the report is sent" "$(sent_count)" 1
+assert_nofile "ping fails twice then ok: nothing kept as unsent" "$UNSENT"
+
+fresh ping-never
+available
+echo 1 >"$STUB/ping.rc"
+run worker
+assert_eq "ping never ok: the distinct exit status" "$RC" 4
+assert_eq "ping never ok: retried for the whole wait (60 s / 5 s, plus the first try)" "$(ping_count)" 13
+assert_nofile "ping never ok: nothing sent" "$STUB/sent.txt"
+assert_has "ping never ok: the journal has the reason" "$OUT" "Matrix adapter is not connected"
+assert_has "ping never ok: the journal has the report" "$OUT" "updated v1.0.0+1.gaaaaaaa -> v2.0.0+1.gbbbbbbb"
+assert_has "ping never ok: the unsent file has the report" "$UNSENT" "all checks pass"
+assert_has "ping never ok: the unsent file has the reason" "$UNSENT" "Matrix adapter is not connected"
+assert_eq "ping never ok: the unsent file is 0600" "$(stat -c %a "$UNSENT")" 600
+assert_has "ping never ok: the log file has the report too" "$(find "$HOME/.hermes/logs/autoupdate" -name '*.log')" "all checks pass"
+chmod 644 "$UNSENT"
+# a second failing run overwrites the file, and fixes its mode
+available
+echo '⚕ Update available: 9 commits behind origin/main.' >"$STUB/check.txt"
+echo 1 >"$STUB/update.rc"
+run worker
+assert_eq "second unsent run: still the unsent status" "$RC" 4
+assert_has "second unsent run: the file holds the new report" "$UNSENT" "hermes-autoupdate FAILED"
+assert_lacks "second unsent run: the old report is gone" "$UNSENT" "all checks pass"
+assert_eq "second unsent run: mode is 0600 again" "$(stat -c %a "$UNSENT")" 600
+assert_eq "second unsent run: one file only" "$(find "$HOME/.local/state/hermes-autoupdate" -type f | wc -l)" 1
+
+# a later run that can send: the note, then the file is gone (here an up to date run)
+echo 0 >"$STUB/ping.rc"
+rm -f "$STUB/ping.log"
+printf '✓ No newer release: stable v2.0.0.\n' >"$STUB/check.txt"
+run worker
+assert_eq "later run: exit" "$RC" 0
+assert_eq "later run: one note" "$(sent_count)" 1
+assert_has "later run: the note says an earlier report was not sent" "$STUB/sent.txt" "an earlier report"
+assert_has "later run: the note is one line" "$STUB/sent.txt" "could not be sent"
+assert_nofile "later run: the unsent file is removed" "$UNSENT"
+run worker
+assert_eq "run after that: no second note" "$(sent_count)" 1
+
+# a later run that also updates: the report, then the note
+fresh later-update
+mkdir -p "$(dirname "$UNSENT")"
+printf 'hermes-autoupdate report not sent, 2026-01-01T00:00:00Z\nreason: x\n\nold\n' >"$UNSENT"
+available
+run worker
+assert_eq "later update run: exit" "$RC" 0
+assert_eq "later update run: note first or last, two messages in all" "$(sent_count)" 2
+assert_has "later update run: the report went out" "$STUB/sent.txt" "all checks pass"
+assert_has "later update run: the note went out" "$STUB/sent.txt" "an earlier report (2026-01-01T00:00:00Z)"
+assert_nofile "later update run: the unsent file is removed" "$UNSENT"
+
+# the note fails to send: the file stays for the next run
+fresh note-fails
+mkdir -p "$(dirname "$UNSENT")"
+printf 'hermes-autoupdate report not sent, 2026-01-01T00:00:00Z\nreason: x\n\nold\n' >"$UNSENT"
+echo 1 >"$STUB/send.rc"
+run worker
+assert_file "note fails: the file is kept" "$UNSENT"
+
+# the outbox is down at the start of a later run and the file stays
+fresh still-down
+mkdir -p "$(dirname "$UNSENT")"
+printf 'hermes-autoupdate report not sent, 2026-01-01T00:00:00Z\nreason: x\n\nold\n' >"$UNSENT"
+echo 1 >"$STUB/ping.rc"
+run worker
+assert_eq "still down, nothing to update: exit 0" "$RC" 0
+assert_file "still down: the file is kept" "$UNSENT"
+assert_has "still down: says it is still unsent" "$OUT" "still unsent"
+
+# no client installed: unsent, never `hermes send`
+fresh no-client
+available
+mv "$T/bin/iris-matrix-send" "$T/iris-matrix-send.off"
+run worker
+mv "$T/iris-matrix-send.off" "$T/bin/iris-matrix-send"
+assert_eq "no client: the unsent status" "$RC" 4
+assert_has "no client: says why" "$OUT" "iris-matrix-send is not installed"
+assert_file "no client: the report is kept" "$UNSENT"
+
+# --dry-run and --notify none never ping or write the file
+fresh dry
+run worker --dry-run
+assert_eq "dry-run: no ping" "$(ping_count)" 0
+assert_nofile "dry-run: no unsent file" "$UNSENT"
+fresh notify-none
+available
+echo 1 >"$STUB/ping.rc"
+run worker --notify none
+assert_eq "notify none: no ping" "$(ping_count)" 0
+assert_eq "notify none: exit 0 even with a dead outbox" "$RC" 0
+
+# the precondition skip is reported the same way
+fresh skip-unsent
+available
+echo 100000 >"$STUB/df.kb"
+echo 1 >"$STUB/ping.rc"
+run worker
+assert_eq "skip, outbox down: the unsent status wins over 3" "$RC" 4
+assert_file "skip, outbox down: the skip report is kept" "$UNSENT"
+
+assert_nofile "hermes send was never run, in any scenario" "$T/hermes-send-called.txt"
 
 fresh usage
 run worker --bogus

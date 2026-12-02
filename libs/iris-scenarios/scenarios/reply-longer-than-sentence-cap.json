@@ -1,0 +1,49 @@
+{
+  "about": "Only three sentences of a long reply are read out, then a pointer to the room, which gets the whole reply.",
+  "gateway": {"runs": [{"events": [{"event": "message.delta", "delta": "One is here. "}, {"event": "message.delta", "delta": "Two is here. ", "delay_ms": 100}, {"event": "message.delta", "delta": "Three is here. ", "delay_ms": 100}, {"event": "message.delta", "delta": "Four is here. ", "delay_ms": 100}, {"event": "message.delta", "delta": "Five is here.", "delay_ms": 100}, {"event": "run.completed", "delay_ms": 100}]}]},
+  "steps": [
+    {"drop": {"session": {"text": "tell me about the weather today", "origin": "wake", "heard_ms": "auto"}}},
+    {"wait": {"lane": "audio", "contains": "The rest is in the voice notes room", "timeout_s": 10}},
+    {"wait": {"lane": "matrix", "contains": "Iris: One is here.", "timeout_s": 10}},
+    {"wait": {"lane": "ctl:.follow", "contains": "touched", "timeout_s": 10}}
+  ],
+  "expect": {
+    "audio": [
+      {"say":"One is here.","speaking":true},
+      {"say":"Two is here.","speaking":true},
+      {"say":"Three is here.","speaking":true},
+      {"say":"The rest is in the voice notes room.","speaking":true}
+    ],
+    "ctl:.follow": [
+      "touched"
+    ],
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav"]}
+    ],
+    "gateway:run-1": [
+      {"POST":"/v1/runs","body":{"conversation_history":[],"input":"tell me about the weather today","instructions":{"base":"fnv:d8bd11db27","tail":"It is now <time>. Answer a question about the time, the date or the day from this, without a tool."},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-<stamp>"}},
+      {"GET":"/v1/runs/run-1/events"},
+      {"GET":"/v1/runs/run-1"}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "session (31 chars)",
+      "run run-1 (1 in parallel)",
+      "work terms file missing: only the built-in terms apply",
+      "event run.completed",
+      "latency: first_text=<s> first_audio=<s> synth=<s> run=<s> path=hermes listen=<s>"
+    ],
+    "matrix": [
+      {"flags":["-q"],"text":"You: tell me about the weather today","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"Iris: One is here. Two is here. Three is here. Four is here. Five is here.","to":"matrix:!notes:sandbox.test"}
+    ],
+    "tts": [
+      {"result":"ok","text":"One is here.","via":"socket"},
+      {"result":"ok","text":"Two is here.","via":"socket"},
+      {"result":"ok","text":"Three is here.","via":"socket"},
+      {"result":"ok","text":"The rest is in the voice notes room.","via":"socket"}
+    ]
+  }
+}

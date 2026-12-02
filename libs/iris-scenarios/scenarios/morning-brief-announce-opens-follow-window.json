@@ -1,0 +1,41 @@
+{
+  "about": "The morning brief's announcement is spoken and posted, and a follow-up without the wake word is taken as a request.",
+  "steps": [
+    {"announce": "Good morning. It is sunny today and you have two meetings."},
+    {"wait": {"lane": "ctl:.follow", "contains": "touched", "timeout_s": 10}},
+    {"wait": {"lane": "matrix", "contains": "Iris: Good morning.", "timeout_s": 10}},
+    {"drop": {"session": {"text": "turn on the lamp", "origin": "follow", "heard_ms": "auto"}}},
+    {"wait": {"lane": "matrix", "contains": "Iris: Lamp on.", "timeout_s": 10}},
+    {"wait": {"lane": "matrix", "contains": "Iris: Good morning.", "timeout_s": 10}}
+  ],
+  "expect": {
+    "audio": [
+      {"say":"Good morning. It is sunny today and you have two meetings.","speaking":true}
+    ],
+    "cmd": [
+      {"argv":["on"],"cmd":"iris-lamp"}
+    ],
+    "ctl:.follow": [
+      "touched"
+    ],
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000002000.json","1700000002000.wav"]}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "announce (58 chars)",
+      "session (16 chars)",
+      "local lamp_on (<ms> ms)"
+    ],
+    "matrix": [
+      {"flags":["-q"],"text":"Iris: Good morning. It is sunny today and you have two meetings.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"You: turn on the lamp","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000002000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"Iris: Lamp on.","to":"matrix:!notes:sandbox.test"}
+    ],
+    "tts": [
+      {"result":"ok","text":"Good morning. It is sunny today and you have two meetings.","via":"socket"}
+    ]
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "about": "An announcement file is said at once, posted as Iris, deleted, and opens the follow window.",
+  "steps": [
+    {"announce": "The build finished."},
+    {"wait": {"lane": "matrix", "contains": "Iris: The build finished.", "timeout_s": 10}},
+    {"wait": {"lane": "ctl:.follow", "contains": "touched", "timeout_s": 10}}
+  ],
+  "expect": {
+    "audio": [
+      {"say":"The build finished.","speaking":true}
+    ],
+    "ctl:.follow": [
+      "touched"
+    ],
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":[]}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "announce (19 chars)"
+    ],
+    "matrix": [
+      {"flags":["-q"],"text":"Iris: The build finished.","to":"matrix:!notes:sandbox.test"}
+    ],
+    "tts": [
+      {"result":"ok","text":"The build finished.","via":"socket"}
+    ]
+  }
+}

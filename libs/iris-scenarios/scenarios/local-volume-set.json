@@ -1,0 +1,28 @@
+{
+  "about": "A wake command that sets the volume runs on the music player, is posted and is not spoken.",
+  "commands": {"soloist": [{"match": "ctl status", "stdout": "active device: yes\n"}, {"match": "ctl now", "stdout": "Song - Artist\n  playing | 0:10 / 3:00 | vol 50% | shuffle:off\n"}]},
+  "steps": [
+    {"drop": {"session": {"text": "volume 40", "origin": "wake", "heard_ms": "auto"}}},
+    {"wait": {"lane": "matrix", "contains": "Iris: Volume set to 40.", "timeout_s": 10}}
+  ],
+  "expect": {
+    "cmd": [
+      {"argv":["ctl","status"],"cmd":"soloist"},
+      {"argv":["ctl","volume","40"],"cmd":"soloist"}
+    ],
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav"]}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "session (9 chars)",
+      "local set_volume (<ms> ms)"
+    ],
+    "matrix": [
+      {"flags":["-q"],"text":"You: volume 40","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"Iris: Volume set to 40.","to":"matrix:!notes:sandbox.test"}
+    ]
+  }
+}

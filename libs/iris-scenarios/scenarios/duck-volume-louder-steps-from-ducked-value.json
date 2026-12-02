@@ -1,0 +1,34 @@
+{
+  "about": "While the listener has ducked the music, \"louder\" steps from the volume it was ducked from, and the relay deletes the duck file so the listener does not restore over the choice.",
+  "commands": {"soloist": [{"match": "ctl status", "stdout": "active device: yes\n"}, {"match": "ctl now", "stdout": "Song - Artist\n  playing | 0:10 / 3:00 | vol 30% | shuffle:off\n"}]},
+  "steps": [
+    {"write": {"file": ".duck", "content": "80\n"}},
+    {"drop": {"session": {"text": "louder", "origin": "wake", "heard_ms": "auto"}}},
+    {"wait": {"lane": "matrix", "contains": "Iris: Volume set to 90.", "timeout_s": 10}},
+    {"wait": {"lane": "ctl:.duck", "contains": "removed", "timeout_s": 10}}
+  ],
+  "expect": {
+    "cmd": [
+      {"argv":["ctl","status"],"cmd":"soloist"},
+      {"argv":["ctl","volume","90"],"cmd":"soloist"}
+    ],
+    "ctl:.duck": [
+      {"created":"80"},
+      "removed"
+    ],
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav"]}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "session (6 chars)",
+      "local volume_up (<ms> ms)"
+    ],
+    "matrix": [
+      {"flags":["-q"],"text":"You: louder","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"Iris: Volume set to 90.","to":"matrix:!notes:sandbox.test"}
+    ]
+  }
+}

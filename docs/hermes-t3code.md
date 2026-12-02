@@ -7,7 +7,7 @@ to that endpoint as an OAuth client and gets the `t3_*` tools (`t3_project_list`
 `t3_thread_launch`, `t3_thread_wait`, `t3_thread_read`, `t3_thread_send`, ...). This page
 is the canonical walkthrough: the pieces, the sign-in, how to check it, and how to renew or
 revoke it. The study that found this path is [docs/t3-path.md](t3-path.md); the voice side
-is in [docs/voice-loop.md](voice-loop.md), section Hermes configuration.
+is in [docs/voice/install.md](voice/install.md), section Hermes configuration.
 
 These files in this repo carry it:
 
@@ -15,7 +15,7 @@ These files in this repo carry it:
 - `deploy/hermes/t3-links-renew.py`, with `t3-links-renew.service` and `.timer`, keeps the
   links to other machines and the Hermes sign-in from lapsing (see Linked machines and Renew).
 - `hermes/skills/t3-code/SKILL.md` tells Hermes when a request is coding work and how to
-  run it through T3 (see The skill). `deploy/voice/install.sh` installs it to
+  run it through T3 (see The skill). `deploy/voice/install.sh hermes-skills` installs it to
   `~/.hermes/skills/t3-code/`.
 
 ## The pieces
@@ -145,7 +145,7 @@ and parks the server: its tools disappear from runs until the tokens change. Run
 `deploy/hermes/t3-mcp-login.sh` again. If a run started afterwards still has no `t3_*`
 tools, restart the gateway (`systemctl --user restart hermes-gateway`), but only when no
 voice run is active: a restart kills the run, and a voice run must never do it itself
-(`docs/voice-loop.md`).
+(`docs/voice/behaviour.md`).
 
 ## Revoke
 
@@ -178,13 +178,21 @@ destructive request that arrives by voice is declined with a pointer to Matrix, 
 nothing yet tells his voice from anyone else's.
 
 By voice the turn must end quickly, so the skill tells Hermes to launch the thread, hand the
-waiting to an `iris-background` helper that announces the outcome, and answer in one
+waiting to an `iris-background` helper that posts the outcome to the voice notes room, and answer in one
 sentence. The thread runs with the mode the connection was approved with; the skill never
 sets `runtimeMode`.
 
 Hermes rebuilds its skills index for every gateway run and tells the model about a skill
 that appeared after a conversation's prompt was built, so installing the skill needs no
 gateway restart; `hermes skills list` shows it as `t3-code`, source `local`.
+
+## Status questions
+
+"Where are we on <project>" is not coding work and is not answered through the tools above:
+`hermes/skills/t3-status/SKILL.md` makes Hermes read `~/.local/share/iris/context/t3-digest.md`,
+which `hermes/jobs/t3-digest/` refreshes every five minutes from this same MCP endpoint and
+sign-in. Setup, the files it writes and its limits are in
+[../hermes/jobs/t3-digest/README.md](../hermes/jobs/t3-digest/README.md).
 
 ## Limits
 

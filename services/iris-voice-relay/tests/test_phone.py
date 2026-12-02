@@ -42,6 +42,9 @@ p = load("iris_phone")
 LOGS = []
 m.log = LOGS.append
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="iris-phone-test-"))
+REAL_UNIT_CANDIDATES = p.unit_candidates
+NO_UNIT = TMP / "no-such-dir" / "iris-listen.service"
+p.unit_candidates = lambda: [NO_UNIT]  # no test reads the machine's own listener unit
 REAL_TOKENS = pathlib.Path.home() / ".config/iris/phone-tokens"
 REAL_TOKENS_BEFORE = REAL_TOKENS.stat().st_mtime_ns if REAL_TOKENS.exists() else None
 
@@ -127,6 +130,28 @@ def test_check_token_finds_the_device_and_a_revoke_needs_no_restart():
     check(p.check_token(tmp_file(), a) is None, "a missing file accepted a token")
 
 
+def test_a_token_is_compared_in_constant_time_against_every_entry():
+    path = tmp_file()
+    first, second = p.add_token(path, "one"), p.add_token(path, "two")
+    calls = []
+    real = p.hmac.compare_digest
+
+    def spy(a, b):
+        calls.append((a, b))
+        return real(a, b)
+
+    p.hmac.compare_digest = spy
+    try:
+        check(p.check_token(path, first) == "one", "the first device")
+        check(len(calls) == 2, f"a match stopped the comparing early: {len(calls)}")
+        del calls[:]
+        check(p.check_token(path, "nope") is None and len(calls) == 2, "a miss")
+        check(all(len(h) == 64 for pair in calls for h in pair), "hashes are compared")
+        check(p.check_token(path, second) == "two", "the second device")
+    finally:
+        p.hmac.compare_digest = real
+
+
 def test_malformed_lines_are_skipped():
     path = tmp_file()
     token = p.add_token(path, "good")
@@ -175,27 +200,143 @@ def test_the_port_setting():
             check(raised(ValueError, p.port_setting), f"port {bad} accepted")
 
 
+FIXTURE_UNIT = """[Unit]
+Description=Iris voice listener
+# Environment=HOTWORDS_FILE=/comment/is/not/read
+
+[Service]
+Environment=M=%h/models
+Environment=HOTWORDS_FILE=%h/.local/share/iris/hotwords-iris.txt
+# a comment between the settings
+Environment="HOTWORDS_SCORE=4.0"
+Environment=BPE_VOCAB=%h/.local/share/iris/unified.bpe.vocab
+Environment=SRC=alsa_input.usb-EMEET
+ExecStart=/bin/bash -c 'set -o pipefail; pw-record --target "$SRC" --raw - | exec %h/.local/bin/iris-listen "$M/kws-model" %h/.local/share/iris/keywords-iris.txt "$M/parakeet-unified-int8"'
+# ExecStart=/bin/bash -c 'exec iris-listen "/a" /b "/comment/model"'
+Restart=on-failure
+"""
+
+
+def write_unit(text, name="iris-listen.service", dropins=()):
+    """A unit file in a fresh directory, with `dropins` {file name: text} in <unit>.d."""
+    unit = TMP / tempfile.mkdtemp(dir=TMP) / name
+    unit.write_text(text)
+    if dropins:
+        (unit.parent / (name + ".d")).mkdir()
+        for conf, body in dropins.items():
+            (unit.parent / (name + ".d") / conf).write_text(body)
+    return unit
+
+
+def test_the_listener_unit_gives_the_recogniser_settings():
+    home = str(pathlib.Path.home())
+    model, settings = p.parse_unit(FIXTURE_UNIT)
+    check(model == f"{home}/models/parakeet-unified-int8", f"{model}")
+    check(
+        settings
+        == {
+            "HOTWORDS_FILE": f"{home}/.local/share/iris/hotwords-iris.txt",
+            "HOTWORDS_SCORE": "4.0",
+            "BPE_VOCAB": f"{home}/.local/share/iris/unified.bpe.vocab",
+        },
+        f"{settings}",
+    )
+    check(
+        "SRC" not in settings and "M" not in settings, "a setting the unit does not own"
+    )
+    # odd text never raises, and a unit with no iris-listen command names no model
+    for odd in ("", "garbage \x00 \n=\n", "[Service]\nExecStart=/bin/true\n"):
+        check(p.parse_unit(odd) == (None, {}), f"{odd!r}")
+    # braces, a later assignment over an earlier one, an unknown variable left as written
+    model, _ = p.parse_unit(
+        "Environment=M=/old\nEnvironment=M=/new\n"
+        "ExecStart=/bin/sh -c 'iris-listen /k /w \"${M}/dir\"'\n"
+    )
+    check(model == "/new/dir", f"{model}")
+    model, _ = p.parse_unit("ExecStart=iris-listen /k /w $UNSET/dir\n")
+    check(model == "$UNSET/dir", f"{model}")
+    check(p.expand("%h/x%%y", {}) == f"{home}/x%y", "specifiers")
+
+
+def test_the_unit_named_by_the_override_comes_before_the_installed_one():
+    installed = pathlib.Path.home() / ".config/systemd/user/iris-listen.service"
+    with saved_env():
+        os.environ.pop("IRIS_LISTEN_UNIT", None)
+        check(REAL_UNIT_CANDIDATES() == [installed], f"{REAL_UNIT_CANDIDATES()}")
+        os.environ["IRIS_LISTEN_UNIT"] = "/some/checkout/iris-listen.service"
+        found = REAL_UNIT_CANDIDATES()
+        check(
+            found == [pathlib.Path(os.environ["IRIS_LISTEN_UNIT"]), installed],
+            f"{found}",
+        )
+        os.environ.pop("IRIS_PHONE_PARAKEET", None)
+        a = write_unit(FIXTURE_UNIT)
+        b = write_unit(FIXTURE_UNIT.replace("parakeet-unified-int8", "other"))
+        check(
+            p.recogniser_settings([a, b])[0].endswith("parakeet-unified-int8"), "first"
+        )
+        check(p.recogniser_settings([TMP / "gone", b])[0].endswith("/other"), "second")
+        check(
+            p.recogniser_settings([TMP / "gone", TMP / "gone2"]) == (None, {}), "none"
+        )
+        d = write_unit(
+            FIXTURE_UNIT, dropins={"10-a.conf": "[Service]\nEnvironment=M=/o1\n"}
+        )
+        (d.parent / "iris-listen.service.d" / "20-b.conf").write_text(
+            "[Service]\nEnvironment=M=/o2\nEnvironment=HOTWORDS_SCORE=5.5\n"
+        )
+        model, settings = p.recogniser_settings([d])
+        check(
+            model == "/o2/parakeet-unified-int8", f"a drop-in did not override: {model}"
+        )
+        check(settings["HOTWORDS_SCORE"] == "5.5", f"{settings}")
+
+
 def test_the_transcriber_settings():
     with saved_env():
-        os.environ.pop("IRIS_PHONE_BIND", None)
-        check(p.bind_setting() == "127.0.0.1", "default bind")
-        os.environ.pop("HOTWORDS_FILE", None)
-        os.environ["BPE_VOCAB"] = "/set/by/the/caller"
-        env = p.transcriber_env()
-        check(
-            env["HOTWORDS_FILE"].endswith("/hotwords-iris.txt"),
-            f"{env['HOTWORDS_FILE']}",
-        )
-        check(
-            env["BPE_VOCAB"] == "/set/by/the/caller",
-            "an existing BPE_VOCAB was replaced",
-        )
-        os.environ["IRIS_LISTEN_BIN"] = "/x/iris-listen"
+        os.environ.pop("IRIS_PHONE_PARAKEET", None)
+        unit = write_unit(FIXTURE_UNIT)
+        model, settings = p.recogniser_settings([unit])
+        check(model.endswith("/models/parakeet-unified-int8"), f"{model}")
+        # IRIS_PHONE_PARAKEET wins over the unit
         os.environ["IRIS_PHONE_PARAKEET"] = "/x/parakeet"
+        check(p.recogniser_settings([unit])[0] == "/x/parakeet", "the override lost")
+        # the relay's own environment wins over the unit, which fills in the rest
+        os.environ.pop("HOTWORDS_FILE", None)
+        os.environ.pop("HOTWORDS_SCORE", None)
+        os.environ["BPE_VOCAB"] = "/set/by/the/caller"
+        env = p.transcriber_env(settings)
+        check(env["HOTWORDS_FILE"].endswith("/hotwords-iris.txt"), f"{env}")
+        check(env["HOTWORDS_SCORE"] == "4.0", "the unit's score")
+        check(env["BPE_VOCAB"] == "/set/by/the/caller", "the caller's vocabulary lost")
+        os.environ["IRIS_LISTEN_BIN"] = "/x/iris-listen"
         expected = ["nice", "-n", "10", "/x/iris-listen", "--transcribe", "/x/parakeet"]
-        check(p.transcriber_cmd() == expected, f"{p.transcriber_cmd()}")
+        check(
+            p.transcriber_cmd("/x/parakeet") == expected,
+            f"{p.transcriber_cmd('/x/parakeet')}",
+        )
+        check(
+            p.transcriber_cmd(None) is None and p.transcriber_cmd("") is None, "no dir"
+        )
         # below the desk loop: iris-listen and iris-tts run at Nice=5 in their units
         check(int(expected[2]) > 5, "the transcriber must be niced below the desk loop")
+
+
+def test_a_transcriber_without_a_recogniser_fails_and_starts_nothing():
+    started = []
+    t = p.Transcriber(None, {}, popen=lambda *a, **k: started.append(a))
+    e = raised(p.TranscribeError, t.start)
+    check(e is not None and "no recogniser" in str(e), f"{e!r}")
+    check(
+        raised(p.TranscribeError, t.transcribe, b"\x00\x00") is not None, "transcribe"
+    )
+    check(not started, "a process was started with no command")
+    with saved_env():
+        os.environ.pop("IRIS_PHONE_PARAKEET", None)
+        del LOGS[:]
+        made = p.make_transcriber(m)  # the patched unit_candidates finds no unit
+        check(made.cmd is None, f"{made.cmd}")
+        check(any("no recogniser settings" in line for line in LOGS), f"{LOGS}")
 
 
 # ---- WAV in -----------------------------------------------------------------------------------
@@ -337,6 +478,7 @@ API_CALLS = []  # (method, path, body)
 SCRIPT = []  # one dict per run Hermes will be asked for: output, status, events, gate
 RUNS = {}  # run id -> that dict
 POSTS = []  # what the room was sent
+ROOMS = []  # the room of each post, in step with POSTS
 START_ERRORS = []
 DEFAULT_EVENTS = [{"event": "message.delta", "delta": "x"}, {"event": "run.completed"}]
 
@@ -409,10 +551,13 @@ def sandbox(fast=None):
     os.environ["IRIS_FAST_URL"] = "http://fast.test/v1/chat/completions"
     os.environ.pop("IRIS_FAST", None)
     os.environ["IRIS_VOICE_REASONING"] = ""
-    del API_CALLS[:], SCRIPT[:], POSTS[:], START_ERRORS[:], LOGS[:]
+    del API_CALLS[:], SCRIPT[:], POSTS[:], ROOMS[:], START_ERRORS[:], LOGS[:]
     RUNS.clear()
     r = m.Relay()
-    r.voice.post = lambda text, media=None: POSTS.append(text)
+    r.voice.post = lambda text, media=None, room=m.NOTES_ROOM: (
+        POSTS.append(text),
+        ROOMS.append(room),
+    )
     r.fast.weather = lambda: ""
     r.local.runner = forbidden
     if fast is None:
@@ -908,7 +1053,6 @@ class Http:
         self.token = p.add_token(self.tokens, "pixel")
         self.brain, self.transcriber = FakeBrain(), FakeTranscriber()
         self.server = p.PhoneServer(
-            "127.0.0.1",
             0,
             self.tokens,
             self.brain,
@@ -1189,7 +1333,7 @@ def test_http_audio_is_null_when_speech_fails_and_logs_hold_no_secrets():
 def test_the_background_note_is_read_with_the_relay_lock_held():
     r, brain = sandbox()
     seen = []
-    r.background_text = lambda: seen.append(r.lock.locked()) or ""
+    r.background_text = lambda: seen.append(r.lock.locked()) or ("", [])
     SCRIPT.append({"output": "Fine."})
     brain.ask("pixel", "how is the weather")
     check(seen == [True], f"background_text ran with the lock held? {seen}")
@@ -1198,6 +1342,27 @@ def test_the_background_note_is_read_with_the_relay_lock_held():
     seen.clear()
     brain.run_body("yes", None, "iris-voice-phone-1")
     check(seen == [True], f"with a session: {seen}")
+
+
+def test_a_finished_job_is_marked_mentioned_only_when_the_run_has_started():
+    r, brain = sandbox()
+    job = ("path", {"id": "job1"})
+    r.background_text = lambda: ("[job1 finished]", [job])
+    marked = []
+    m.mark_mentioned, real = marked.extend, m.mark_mentioned
+    try:
+        START_ERRORS.append(OSError("refused"))
+        brain.ask("pixel", "do a thing")
+        check(marked == [], f"a run that never started marked {marked}")
+        SCRIPT.append({"output": "Done."})
+        brain.ask("pixel", "do a thing")
+        check(marked == [job], f"a started run marked {marked}")
+        check(
+            "[job1 finished]" in hermes_bodies()[-1]["instructions"],
+            "the note was not sent",
+        )
+    finally:
+        m.mark_mentioned = real
 
 
 def test_a_declined_command_goes_straight_to_hermes_with_his_words():
@@ -1589,6 +1754,157 @@ def test_the_relay_hook_never_keeps_the_relay_from_starting():
             os.environ.pop("IRIS_PHONE_PORT", None)
         else:
             os.environ["IRIS_PHONE_PORT"] = saved
+
+
+def test_a_work_reply_goes_to_the_work_room_without_its_header():
+    r, brain = sandbox()
+    SCRIPT.append({"output": "=> work\nThe deploy thread is green."})
+    out = brain.ask("pixel", "how is the deploy thread")
+    check(out["reply"] == "The deploy thread is green.", f"{out}")
+    check(out["spoken"] == "The deploy thread is green.", f"the header was read: {out}")
+    check(
+        POSTS
+        == ["You (phone, pixel): how is the deploy thread", f"Iris: {out['reply']}"]
+        and ROOMS == [m.WORK_ROOM, m.WORK_ROOM],
+        f"{POSTS} {ROOMS}",
+    )
+    check(r.history[-1][2] == out["reply"], f"{r.history}")
+    check(r.history[-1][0] in r.work_at, "the exchange is not marked as work")
+    check(r.recent_history(fast=True) == [], "the fast tier would see work content")
+    # an ordinary reply, and a local one, stay in the voice notes room
+    del POSTS[:], ROOMS[:]
+    SCRIPT.append({"output": "It is raining."})
+    brain.ask("pixel", "how is the weather")
+    brain.ask("pixel", "what time is it")
+    check(set(ROOMS) == {m.NOTES_ROOM} and len(ROOMS) == 4, f"{ROOMS}")
+
+
+def test_a_work_marker_sends_the_reply_to_the_work_room_and_is_consumed():
+    _r, brain = sandbox()
+    session_ids = []
+    real_post = m.api
+
+    def spy(method, path, body=None, timeout=30):
+        if path == "/v1/runs":
+            session_ids.append(body["session_id"])
+        return real_post(method, path, body, timeout)
+
+    m.api = spy
+    try:
+        m.WORK_RUNS.mkdir(parents=True, exist_ok=True)
+
+        def write_marker(sid):
+            m.marker_path(sid).write_text("")
+
+        SCRIPT.append({"output": "Plain words."})
+        real_start = brain.post_run
+
+        def marking_post(body):
+            write_marker(body["session_id"])  # the work-mark plugin saw a work tool
+            return real_start(body)
+
+        brain.post_run = marking_post
+        out = brain.ask("pixel", "check my mail")
+        check(ROOMS and set(ROOMS) == {m.WORK_ROOM}, f"marker ignored: {ROOMS}")
+        check(not m.marker_path(session_ids[0]).exists(), "the marker was not consumed")
+        check(out["reply"] == "Plain words.", f"{out}")
+    finally:
+        m.api = real_post
+
+
+def test_a_late_work_reply_is_posted_to_the_work_room():
+    _r, brain = sandbox()
+    gate = threading.Event()
+    SCRIPT.append({"output": "=> work\nLate work news.", "gate": gate})
+    brain.run_s = 0.2
+    brain.ask("pixel", "investigate the thing")
+    del POSTS[:], ROOMS[:]
+    gate.set()
+    deadline = time.monotonic() + 10
+    while not POSTS and time.monotonic() < deadline:
+        time.sleep(0.05)
+    check(POSTS == ["Iris: Late work news."], f"{POSTS}")
+    check(ROOMS == [m.WORK_ROOM], f"{ROOMS}")
+
+
+def raw_bytes(port, data):
+    """The bytes the server answers to `data` sent as it is."""
+    with socket.create_connection(("127.0.0.1", port), timeout=10) as conn:
+        conn.sendall(data)
+        conn.shutdown(socket.SHUT_WR)
+        chunks = []
+        while True:
+            chunk = conn.recv(65536)
+            if not chunk:
+                return b"".join(chunks)
+            chunks.append(chunk)
+
+
+def test_the_endpoint_listens_on_loopback_and_nothing_widens_it():
+    import inspect
+
+    check(
+        "bind" not in inspect.signature(p.PhoneServer.__init__).parameters, "bind param"
+    )
+    check(not hasattr(p, "bind_setting"), "a bind setting exists")
+    check(p.BIND == "127.0.0.1", f"{p.BIND}")
+    with saved_env():
+        os.environ["IRIS_PHONE_BIND"] = "0.0.0.0"  # the old setting is not read
+        with http_server() as h:
+            check(h.server.httpd.server_address[0] == "127.0.0.1", "not loopback")
+    check(
+        "IRIS_PHONE_BIND" not in pathlib.Path(p.__file__).read_text(), "a bind setting"
+    )
+
+
+def test_the_journal_holds_nothing_a_stranger_can_forge_and_the_server_header_is_bare():
+    with http_server() as h:
+        answer = raw_bytes(
+            h.server.port, b"GET /v1/\x1b[31mping\x01 HTTP/1.1\r\nHost: x\r\n\r\n"
+        )
+        check(b" 401 " in answer.split(b"\r\n")[0], f"{answer[:80]!r}")
+        head = answer.split(b"\r\n\r\n")[0].lower()
+        check(b"python" not in head and b"basehttp" not in head, f"{head!r}")
+        journal = "\n".join(LOGS)
+        check("\x1b" not in journal and "\x01" not in journal, f"{journal!r}")
+        check("phone: http GET /v1/?[31mping? 401 device -" in journal, f"{journal!r}")
+        # a request line that is not HTTP at all
+        raw_bytes(h.server.port, b"\x1b[2J\x00junk\r\n\r\n")
+        check(all(len(line) <= p.LOG_LINE_MAX for line in LOGS), "a long line")
+        http_lines = [line for line in LOGS if line.startswith("phone: http")]
+        check(
+            http_lines
+            and all(line.isascii() and line.isprintable() for line in http_lines),
+            f"{LOGS}",
+        )
+
+
+def test_every_route_and_method_needs_a_token_before_anything_runs():
+    with http_server() as h:
+        for method in ("GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"):
+            for path in (
+                "/v1/ping",
+                "/v1/ask",
+                "/iris/v1/ask",
+                "/",
+                "/v1/other",
+                "/../x",
+            ):
+                status, _, body = h.call(method, path, token=None)
+                check(
+                    status == 401 and body == {"error": "unauthorized"},
+                    f"{method} {path}: {status} {body}",
+                )
+        status, _, _ = h.call("HEAD", "/v1/ping", token=None)
+        check(status == 401, f"HEAD: {status}")
+        check(
+            h.brain.calls == [] and h.transcriber.pcm == [],
+            "something ran unauthenticated",
+        )
+        check(h.call("GET", "/v1/ping", token="x" * 10)[0] == 401, "a wrong token")
+        check(
+            h.call("PUT", "/v1/ping")[0] == 404, "a method with no route, with a token"
+        )
 
 
 def test_no_test_touched_the_real_token_file():

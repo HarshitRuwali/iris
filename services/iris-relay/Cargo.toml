@@ -1,0 +1,16 @@
+[package]
+name = "iris-relay"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "iris-relay"
+path = "src/main.rs"
+
+[dependencies]
+iris-core.workspace = true
+iris-intents.workspace = true
+iris-spool.workspace = true
+serde_json.workspace = true

@@ -23,14 +23,18 @@ helpers:
 * **No silent thread.** ``a2a_call`` blocks until the peer answers, which took
   one to two minutes. On a Matrix session the hook posts "On it, handing this
   to Argus (infra)." into the same room and thread at once, from a background
-  thread so the call is not delayed. Once per turn.
+  thread so the call is not delayed. Once per turn. It is posted with ``iris-matrix-send
+  --text-only`` (the matrix-outbox client, found on PATH, then ``~/.local/bin``), never
+  through the ``send_message`` tool: from a thread that is not the gateway's loop that tool
+  builds a second Matrix connection, which damages the gateway's end-to-end encryption
+  device. A failed post is logged and the hand-off goes on.
 
 * **A helper reports where it was asked.** A background helper started from a Matrix
   session (``bg_task.py start`` run through the ``terminal`` tool) gets ``--deliver
   matrix:<room>[:<thread>]`` added to its command, so its result is posted into that
-  room and thread as well as announced aloud (the iris-background skill). A command that
-  already has ``--deliver``, and every non-Matrix session, is left alone: the sentence
-  announced for a voice request already reaches the voice notes room through the relay.
+  room and thread instead of the voice notes room (the iris-background skill). A command
+  that already has ``--deliver``, and every non-Matrix session, is left alone: the result
+  of a voice request is posted to the voice notes room by the skill itself.
   Only the ``terminal`` tool is covered (``execute_code`` is not rewritten), and only a
   command that is exactly one ``bg_task.py start`` at a command position: a start named
   inside an echo, a heredoc body or quotes, or a second mention, is left as written.
@@ -56,7 +60,9 @@ import os
 import pathlib
 import re
 import shlex
+import shutil
 import sqlite3
+import subprocess
 import threading
 import time
 import urllib.parse
@@ -76,6 +82,7 @@ DELIVER_FLAG = re.compile(r"(?:^|\s)--deliver(?:\s|=|$)")
 # The targets bg_task.py --deliver accepts (DELIVER_TARGET there); one the script would
 # refuse must not be added, or the helper would not start.
 DELIVER_TARGET = re.compile(r"matrix:![\w.=+/-]+(:[\w.-]+(:\d+)?)?(:\$[\w.=+/-]+)?")
+SEND_TIMEOUT_S = 120  # iris-matrix-send waits at most this long for the gateway
 CONTEXT_TTL_S = 6 * 3600  # a thread idle longer than this starts a new conversation
 # The peer's A2A server refuses a context after A2A_MAX_PINGPONG_TURNS messages (default 5),
 # so a context is reused for this many hand-offs and then a new one starts.
@@ -101,6 +108,31 @@ def hermes_home() -> pathlib.Path:
 
 def contexts_file() -> pathlib.Path:
     return hermes_home() / "cache" / "a2a-handoff" / "contexts.json"
+
+
+def matrix_send_command() -> str:
+    """The matrix-outbox client: on PATH, else ~/.local/bin (as bg_task.py looks for it)."""
+    return shutil.which("iris-matrix-send") or str(
+        pathlib.Path.home() / ".local/bin/iris-matrix-send"
+    )
+
+
+def send_text(target: str, text: str) -> None:
+    """Post `text` to a Matrix target through the running gateway, text only (no MEDIA:
+    line is read) and on stdin (a leading dash is data). Raises OSError, TimeoutExpired or
+    RuntimeError when it did not go out: the caller logs it."""
+    done = subprocess.run(
+        [matrix_send_command(), "-q", "-t", target, "--text-only", "-"],
+        input=text,
+        capture_output=True,
+        text=True,
+        timeout=SEND_TIMEOUT_S,
+        check=False,
+    )
+    if done.returncode != 0:
+        raise RuntimeError(
+            f"iris-matrix-send exit {done.returncode}: {done.stderr.strip()[-200:]}"
+        )
 
 
 def peer_key(args: dict) -> str:
@@ -260,8 +292,8 @@ def should_ack(session_id: str, turn_id: str) -> bool:
 
 
 class Handoff:
-    """The two hooks; `send` posts a message (ctx.dispatch_tool in Hermes, a fake in tests)
-    and `spawn` runs it in the background."""
+    """The two hooks; `send(target, text)` posts a message (send_text in Hermes, a fake in
+    tests) and `spawn` runs it in the background."""
 
     def __init__(self, send, spawn=None):
         self.send = send
@@ -312,12 +344,9 @@ class Handoff:
     def post_ack(self, target: str, text: str) -> None:
         def run():
             try:
-                self.send(
-                    "send_message",
-                    {"action": "send", "target": target, "message": text},
-                )
+                self.send(target, text)
             except Exception as e:  # noqa: BLE001  # an ack must never break the hand-off
-                _log.warning("a2a-handoff: ack failed: %s", e)
+                _log.warning("a2a-handoff: ack failed: %s: %s", type(e).__name__, e)
 
         self.spawn(run)
 
@@ -407,6 +436,6 @@ def record_reply(scope: str, peer: str, result: str) -> None:
 
 
 def register(ctx) -> None:
-    hooks = Handoff(ctx.dispatch_tool)
+    hooks = Handoff(send_text)
     ctx.register_hook("pre_tool_call", hooks.pre_tool_call)
     ctx.register_hook("post_tool_call", hooks.post_tool_call)

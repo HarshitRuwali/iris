@@ -1,0 +1,56 @@
+{
+  "projects": {
+    "ardia": [
+      "aria",
+      "arya",
+      "ardea",
+      "ardeah"
+    ],
+    "iris": [],
+    "optimuslabs": [
+      "optimus labs",
+      "optimist labs"
+    ],
+    "homelab-infra": [
+      "homelab",
+      "home lab",
+      "home lab infra"
+    ],
+    "open-memory-stack": [
+      "open memory",
+      "memory stack"
+    ],
+    "hermes-agent": [
+      "hermes",
+      "hermes agent"
+    ],
+    "skill-scanner": [
+      "skillspatrol",
+      "skills patrol",
+      "skill patrol",
+      "skills patrols"
+    ],
+    "optimus-secure-fdn": [
+      "skillspatrol",
+      "skills patrol",
+      "skill patrol",
+      "skills patrols"
+    ]
+  },
+  "hotwords": {
+    "optimuslabs": [
+      "Optimus Labs"
+    ],
+    "skill-scanner": [
+      "Skills Patrol"
+    ]
+  },
+  "work_terms": [
+    "skillspatrol",
+    "skills patrol",
+    "skill patrol",
+    "skills patrols",
+    "skill scanner",
+    "optimus secure fdn"
+  ]
+}

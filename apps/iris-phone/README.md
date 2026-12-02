@@ -10,7 +10,7 @@ a yes or no to her question goes back into the same Hermes session. The watch ap
 on a tap, sends on the next and hands the recording to the iPhone app, which asks the box
 for it. The reply
 comes back as text and as audio in Iris's own voice. The endpoint, its tokens and its API
-are described in [Phone and watch](../../docs/voice-loop.md#phone-and-watch).
+are described in [Phone and watch](../../docs/voice/phone.md).
 
 ## What is here
 

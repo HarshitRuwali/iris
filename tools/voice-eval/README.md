@@ -12,25 +12,37 @@ tools/voice-eval/replay.sh <in.wav> <outdir>
 python3 -I tools/voice-eval/score.py <script.jsonl> <outdir>
 ```
 
-`replay.sh --help` lists the environment overrides (binary, model directory, keyword and
-hotword files). A 3-minute take replays in about 16 s; the listener decodes on the CPU the
+`replay.sh --help` lists the environment overrides and what is not passed. A 3-minute take replays in about 16 s; the listener decodes on the CPU the
 voice loop shares, so run it when the desk is quiet.
 
 - **Input.** A 16 kHz mono 16-bit PCM WAV with a plain 44-byte header. `replay.sh` refuses
   anything else, and says which model or binary is missing instead of failing later.
-- **What the replay does.** It runs the installed listener under `env -i` with
-  `WAKE_TEXT=1 WAKE_DEBUG=1`, `KWS_MODE=shadow`, `DUCK=0`, `MIC_SILENT_S=0`, the unit's
-  `DISPATCH_S`, `HEARD_MAX_WORDS` and `HEARD_MAX_S`, and a spool directory inside
-  `<outdir>`. `ACK_WAV`, `ACK_SINK`, `SAVE_DIR` and `MISS_DIR` are unset, so nothing plays,
-  nothing is saved elsewhere, and the relay, the music and the microphone are untouched. It
-  starts no service and needs no unit.
+- **What the replay does.** It runs the installed listener under `env -i` with the unit's
+  settings, `WAKE_DEBUG=1`, `DUCK=0`, `MIC_SILENT_S=0` and a spool directory inside
+  `<outdir>`. `ACK_WAV`, `ACK_SINK`, `SAVE_DIR` and `MISS_DIR` are not passed, so nothing
+  plays, nothing is saved elsewhere, and the relay, the music and the microphone are
+  untouched. It starts no service.
 - **Priority.** The listener runs at `nice -n 15`, and in the idle I/O class when `ionice`
   exists, so it yields to the live listener on the same machine.
-- **Unit values.** `DISPATCH_S`, `HEARD_MAX_WORDS`, `HEARD_MAX_S`, `WAKE_TEXT` and `KWS_MODE`
-  are copied by hand from `deploy/voice/iris-listen.service` into `unit_*` variables in
-  `replay.sh`. Before each replay it compares them with the installed unit
-  (`~/.config/systemd/user/iris-listen.service`, or `IRIS_LISTEN_UNIT`) and prints a warning
-  for any that differ; it does not stop. Update the variables when the unit changes.
+- **Settings come from the unit.** `replay.sh` reads the repository's copy of
+  `deploy/voice/iris-listen.service` (or the file in `IRIS_LISTEN_UNIT`) through
+  `replay_config.py`: every `Environment=NAME=value` line (`%h` is `$HOME`), and the listener
+  binary, keyword spotter directory, keywords file and speech model directory named on the
+  `ExecStart` line. The model, its vocabulary, `HOTWORDS_SCORE` and every other tuning value
+  are therefore the ones the unit runs; nothing is copied into the script, so a change to
+  the unit needs no change here. An environment variable of the same name overrides the
+  unit's value (`MODELS` moves the model directory and every unit path under it).
+- **What is not passed.** From the unit: `M` (a shell variable of the `ExecStart` line),
+  `SRC` (the microphone; the audio is the WAV), `SAVE_DIR` and `MISS_DIR` (would write into
+  the live data directories), `ACK_WAV` and `ACK_SINK` (would play sound), and `SPOOL_DIR`
+  (replaced by `<outdir>/spool`). Any later unit variable named `*_DIR`, `*_WAV`, `*_SINK`,
+  `*_CMD`, `*_BIN`, `*_ROOT`, `CORPUS_*`, `ENROLL_*` or `COHORT_*` is held back by name the
+  same way. `WAKE_DEBUG=1`, `DUCK=0` and `MIC_SILENT_S=0` are set by the replay whatever the
+  unit says, and an environment variable cannot switch any of these back on.
+- **See the settings.** `tools/voice-eval/replay.sh --print-config` prints every setting the
+  listener would get, with its source (`unit`, `environment` or `replay-only`), and the unit
+  variables that are not passed. It needs no WAV, models or listener binary; run it before a
+  comparison to confirm which model and vocabulary a number was measured with.
 - **How replay differs from live.** There is no `ACK_WAV`, so a bare wake ("Iris." then a
   pause) plays no acknowledgement and that flow is not the live one. There is no relay, so
   no follow window opens after a spoken reply and no intent is executed; intents are only
@@ -61,8 +73,10 @@ voice loop shares, so run it when the desk is quiet.
 
 The listener's per-utterance events (`ignored ... text=`, `WAKE`, `COMMAND`, `HEARD`) are
 aligned to the script in order with one word-level edit-distance alignment over the whole
-take (lower case, no punctuation, digits spelled out). A `SESSION` line closes the wake and
-follow-up events before it and gives the text the relay would receive. Consequences:
+take (lower case, no punctuation, numbers up to 99 spelled out, as `tools/textmetrics.py`
+defines it for every tool, so the error rates of `score.py`, `asr-finetune/ft.py` and
+`reading/cut_lines.py` can be compared). A `SESSION` line closes the wake and follow-up
+events before it and gives the text the relay would receive. Consequences:
 
 - A line read twice (a stumble, then the whole line) aligns its last copy. The stumble is
   reported as an extra utterance and left out of the WER; a stray wake in it is counted as
@@ -105,6 +119,8 @@ and counts, and never the environment. The tests use hand-written text fixtures 
 
 ```
 python3 -I tools/voice-eval/test_score.py
+python3 -I tools/voice-eval/test_replay_config.py
 ```
 
-CI runs it in the `python` job.
+The second one runs `replay.sh --print-config` against a fixture unit and the real unit, and
+one replay with a stand-in listener; it needs no models. CI runs both in the `python` job.

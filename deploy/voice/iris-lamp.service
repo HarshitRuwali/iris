@@ -3,7 +3,7 @@ Description=Iris lamp (keeps the Bluetooth link to the desk RGB floor lamp open 
 After=bluetooth.service
 
 [Service]
-# Installed by deploy/voice/install.sh from services/iris-lamp; see "Lamp" in docs/voice-loop.md.
+# Installed by deploy/voice/install.sh from services/iris-lamp; see docs/voice/lamp.md.
 # Connecting to the lamp takes up to about 25 s, so this daemon holds one connection and the
 # iris-lamp command hands it a command and returns at once. The lamp accepts one connection at
 # a time: stop this unit before using another app or tool on the lamp. Overrides with

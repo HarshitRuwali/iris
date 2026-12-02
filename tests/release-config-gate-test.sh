@@ -5,10 +5,13 @@
 #   - a new workspace crate that is not in the Cargo.lock jsonpath, that does not
 #     inherit the workspace version, or that is only half registered
 #   - a jsonpath name that is not a workspace crate
-#   - Cargo.toml bumped without Cargo.lock (every image build uses --locked)
+#   - Cargo.toml bumped without Cargo.lock (CI builds with --locked)
 #   - skip-changelog turned back on
 #   - a tests/*.sh that no workflow runs, also when a comment names it
+#   - a file named like a test that the runner does not find, a not-in-ci line with
+#     no reason or for a missing file, and a workflow that stops calling the runner
 #   - a doc that shows a flag versioning-impact.sh does not accept
+# It must also accept a new tests/*-test.sh or test_*.py with no workflow change.
 #
 # Without this, the gates have only ever been seen green on the real repository.
 #
@@ -110,6 +113,20 @@ for step in steps:
     elif kind == "comment-names-script":
         path = root / ".github/workflows/ci.yml"
         path.write_text(path.read_text(encoding="utf-8") + f"\n# see tests/{arg}\n", encoding="utf-8")
+    elif kind == "new-file":  # an empty file at a repo-relative path
+        path = root / arg
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("#!/usr/bin/env bash\ntrue\n", encoding="utf-8")
+        path.chmod(0o755)
+    elif kind == "not-in-ci":  # a line for tests/not-in-ci.txt
+        path = root / "tests" / "not-in-ci.txt"
+        path.write_text(path.read_text(encoding="utf-8") + arg + "\n", encoding="utf-8")
+    elif kind == "drop-runner":  # the workflow no longer runs the runner for one kind
+        path = root / ".github/workflows/ci.yml"
+        text = path.read_text(encoding="utf-8")
+        step = f"      - run: tests/run-tests.sh {arg}\n"
+        assert step in text, f"runner step for {arg} not found"
+        path.write_text(text.replace(step, "      - run: true\n"), encoding="utf-8")
     else:
         sys.exit(f"unknown edit {kind}")
 PY
@@ -188,6 +205,43 @@ dir=$(case_dir orphan-script-named-in-comment)
 edit "$dir" orphan-script=orphan.sh comment-names-script=orphan.sh
 run_gate "$dir"
 expect_rejected orphan-script-named-in-comment "tests/orphan.sh is not run by any workflow step"
+
+dir=$(case_dir new-shell-test)
+edit "$dir" new-file=tests/brand-new-test.sh
+run_gate "$dir"
+[[ $status -eq 0 ]] || fail "new-shell-test: a new tests/*-test.sh needs no workflow change, but is rejected: $err"
+
+dir=$(case_dir new-python-test)
+edit "$dir" new-file=services/iris-lamp/tests/test_brand_new.py
+run_gate "$dir"
+[[ $status -eq 0 ]] || fail "new-python-test: a new test_*.py needs no workflow change, but is rejected: $err"
+
+dir=$(case_dir unfound-test)
+edit "$dir" new-file=tools/reading/check_test.py
+run_gate "$dir"
+expect_rejected unfound-test "tools/reading/check_test.py is named like a test but tests/run-tests.sh does not find it"
+
+dir=$(case_dir unfound-test-listed)
+edit "$dir" new-file=tools/reading/check_test.py "not-in-ci=tools/reading/check_test.py   run by hand"
+run_gate "$dir"
+[[ $status -eq 0 ]] || fail "unfound-test-listed: a test listed in tests/not-in-ci.txt is rejected: $err"
+
+dir=$(case_dir listed-without-reason)
+edit "$dir" new-file=tools/reading/check_test.py not-in-ci=tools/reading/check_test.py
+run_gate "$dir"
+expect_rejected listed-without-reason "lists tools/reading/check_test.py without a reason"
+
+dir=$(case_dir listed-but-missing)
+edit "$dir" "not-in-ci=tools/reading/gone_test.py   removed"
+run_gate "$dir"
+expect_rejected listed-but-missing "lists tools/reading/gone_test.py, which does not exist"
+
+for kind in shell python; do
+  dir=$(case_dir "runner-dropped-$kind")
+  edit "$dir" "drop-runner=$kind"
+  run_gate "$dir"
+  expect_rejected "runner-dropped-$kind" "no workflow step runs \`tests/run-tests.sh $kind\`"
+done
 
 if [[ $failures -ne 0 ]]; then
   echo "release-config-gate-test: $failures failure(s)" >&2

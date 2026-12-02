@@ -1,0 +1,37 @@
+{
+  "about": "The listener's silent-microphone file is read, deleted and posted to the room once a minute, never spoken; an unknown word is ignored.",
+  "steps": [
+    {"write": {"file": ".mic-silent", "content": "unmuted\n"}},
+    {"wait": {"lane": "matrix", "contains": "Iris (mic)", "timeout_s": 10}},
+    {"wait": {"lane": "ctl:.mic-silent", "contains": "removed", "timeout_s": 10}},
+    {"write": {"file": ".mic-silent", "content": "silent\n"}},
+    {"wait": {"journal": "mic notice held back", "timeout_s": 10}},
+    {"wait": {"lane": "ctl:.mic-silent", "contains": "removed", "n": 2, "timeout_s": 10}},
+    {"write": {"file": ".mic-silent", "content": "bogus\n"}},
+    {"wait": {"journal": "mic notice ignored", "timeout_s": 10}},
+    {"wait": {"lane": "ctl:.mic-silent", "contains": "removed", "n": 3, "timeout_s": 10}}
+  ],
+  "expect": {
+    "ctl:.mic-silent": [
+      {"created":"unmuted"},
+      "removed",
+      {"created":"silent"},
+      "removed",
+      {"created":"bogus"},
+      "removed"
+    ],
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":[]}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "mic notice: unmuted",
+      "mic notice held back (silent): one was posted a moment ago",
+      "mic notice ignored (unknown word)"
+    ],
+    "matrix": [
+      {"flags":["-q"],"text":"Iris (mic): my microphone went quiet and the listener unmuted it","to":"matrix:!notes:sandbox.test"}
+    ]
+  }
+}

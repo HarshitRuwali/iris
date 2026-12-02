@@ -5,8 +5,9 @@
 Two roles, one file:
 
   The endpoint. The relay loads this module with load_sibling("iris_phone.py") and calls
-  start(relay, module) once it is up. The endpoint is a small HTTP server (default
-  127.0.0.1:8651, reached through `tailscale serve`) with two routes, both needing
+  start(relay, module) once it is up. The endpoint is a small HTTP server on 127.0.0.1
+  (default port 8651, reached through `tailscale serve`; it can bind nothing else) with
+  two routes, both needing
   "Authorization: Bearer <device token>":
     GET  /v1/ping   {"ok": true, "device": "<name>"}
     POST /v1/ask    a 16 kHz mono s16 WAV (Content-Type audio/wav), or JSON {"text": ...,
@@ -27,15 +28,16 @@ Two roles, one file:
 
 Settings (environment, read when the relay starts):
   IRIS_PHONE_PORT      default 8651; 0 or empty turns the endpoint off
-  IRIS_PHONE_BIND      default 127.0.0.1
   IRIS_PHONE_TOKENS    default ~/.config/iris/phone-tokens
   IRIS_LISTEN_BIN      default ~/.local/bin/iris-listen
-  IRIS_PHONE_PARAKEET  default ~/Developer/feasibility/models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8
-  HOTWORDS_FILE, BPE_VOCAB  the transcriber's, set to the files in the data directory
-                       (IRIS_DATA_DIR, default ~/.local/share/iris) when unset
+  IRIS_PHONE_PARAKEET  the Parakeet directory; default: the one the desk listener runs
+  HOTWORDS_FILE, BPE_VOCAB, HOTWORDS_SCORE  the transcriber's; default: the listener's
+  IRIS_LISTEN_UNIT     the listener unit file to read those defaults from; default: the
+                       installed ~/.config/systemd/user/iris-listen.service
+The recogniser's defaults are read from the listener's own unit, so the phone hears what the
+desk hears.
 
-The setup, the app's side of the protocol and the security notes are in
-docs/voice-loop.md, section "Phone and watch".
+The setup, the HTTP API and the security notes are in docs/voice/phone.md.
 
 Usage: iris-phone [--tokens PATH] add NAME | list | revoke NAME
 """
@@ -68,7 +70,7 @@ from typing import NamedTuple
 
 HOME = pathlib.Path.home()
 DEFAULT_PORT = "8651"
-DEFAULT_BIND = "127.0.0.1"
+BIND = "127.0.0.1"  # the only address the endpoint listens on: no setting widens it
 PCM_MAX = 60 * 16000 * 2  # a minute of 16 kHz s16 mono, the transcriber's limit
 TRIM_MAX = 16000 * 2  # a WAV up to this much (a second) over PCM_MAX is cut to PCM_MAX
 # A WAV of a full minute plus its header: Apple's AVAudioRecorder writes 4096 bytes of
@@ -92,6 +94,10 @@ API_START_ERRORS = (*API_ERRORS, KeyError, TypeError)  # ... and a reply with no
 WAV_TYPES = ("audio/wav", "audio/x-wav", "audio/wave", "application/octet-stream")
 NAME_OK = re.compile(r"[A-Za-z0-9_.-]{1,32}")
 HASH_OK = re.compile(r"[0-9a-f]{64}")
+UNPRINTABLE = re.compile(
+    r"[^\x20-\x7e]"
+)  # what an unauthenticated client may not put in the journal
+LOG_LINE_MAX = 300
 
 
 def default_log(msg):
@@ -113,11 +119,6 @@ def port_setting():
     return port
 
 
-def bind_setting():
-    """The address to listen on: env IRIS_PHONE_BIND, default 127.0.0.1."""
-    return os.environ.get("IRIS_PHONE_BIND", DEFAULT_BIND).strip() or DEFAULT_BIND
-
-
 def tokens_setting():
     """The device token file: env IRIS_PHONE_TOKENS, default ~/.config/iris/phone-tokens."""
     return pathlib.Path(
@@ -125,38 +126,121 @@ def tokens_setting():
     )
 
 
+# ---- the recogniser: the desk listener's own settings ---------------------------------------
+
+UNIT_NAME = "iris-listen.service"
+LISTEN_ENV_KEYS = ("HOTWORDS_FILE", "BPE_VOCAB", "HOTWORDS_SCORE")
+# One `Environment=NAME=value` per line, the value optionally in double quotes: how the unit is
+# written. (systemd also takes several assignments on one line; the unit does not use that.)
+ENV_LINE = re.compile(r'Environment\s*=\s*"?([A-Za-z_][A-Za-z0-9_]*)=(.*?)"?')
+# The third argument of the iris-listen command in ExecStart is the Parakeet directory.
+LISTEN_ARGS = re.compile(
+    r"""iris-listen\s+("[^"]*"|[^\s"']+)\s+("[^"]*"|[^\s"']+)\s+("[^"]*"|[^\s"']+)"""
+)
+SPECIFIER = re.compile(r"%([h%])")
+VARIABLE = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?")
+
+
 def listen_bin():
     """The iris-listen binary: env IRIS_LISTEN_BIN, default ~/.local/bin/iris-listen."""
     return os.environ.get("IRIS_LISTEN_BIN") or str(HOME / ".local/bin/iris-listen")
 
 
-def parakeet_dir():
-    """The Parakeet model directory: env IRIS_PHONE_PARAKEET, default the feasibility
-    build's sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8."""
-    return os.environ.get("IRIS_PHONE_PARAKEET") or str(
-        HOME / "Developer/feasibility/models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"
-    )
+def expand(value, variables):
+    """`value` with the systemd specifiers %h (the home directory) and %% resolved, and
+    $NAME or ${NAME} replaced from `variables` (an unknown name stays as written)."""
+    value = SPECIFIER.sub(lambda mo: str(HOME) if mo.group(1) == "h" else "%", value)
+    return VARIABLE.sub(lambda mo: variables.get(mo.group(1), mo.group(0)), value)
 
 
-def data_dir():
-    """The iris data directory: env IRIS_DATA_DIR, default ~/.local/share/iris."""
-    return pathlib.Path(os.environ.get("IRIS_DATA_DIR") or HOME / ".local/share/iris")
-
-
-def transcriber_env():
-    """The environment of the transcriber child: ours, plus HOTWORDS_FILE and BPE_VOCAB
-    pointing into the data directory unless they are already set (the desk listener
-    unit sets the same two, so the phone hears the same hotwords)."""
-    env = dict(os.environ)
-    env.setdefault("HOTWORDS_FILE", str(data_dir() / "hotwords-iris.txt"))
-    env.setdefault("BPE_VOCAB", str(data_dir() / "parakeet-tdt-0.6b-v3.bpe.vocab"))
+def unit_environment(text):
+    """The Environment= assignments of unit `text` (a later one wins), %h resolved. Comment
+    lines and every other line are skipped."""
+    env = {}
+    for line in text.splitlines():
+        found = ENV_LINE.fullmatch(line.strip())
+        if found:
+            env[found.group(1)] = expand(found.group(2), {})
     return env
 
 
-def transcriber_cmd():
-    """The command that starts one warm transcriber. It runs at nice 10, below iris-listen
-    and iris-tts (their units use Nice=5), so the desk voice loop wins the CPU."""
-    return ["nice", "-n", "10", listen_bin(), "--transcribe", parakeet_dir()]
+def parse_unit(text):
+    """(model directory, settings) the listener unit `text` runs with: the Parakeet
+    directory named by the iris-listen command of its last ExecStart= line that has one (None
+    when there is none), and the LISTEN_ENV_KEYS it sets. Never raises on odd text."""
+    env = unit_environment(text)
+    model = None
+    for line in text.splitlines():
+        line = line.strip()
+        found = LISTEN_ARGS.search(line) if line.startswith("ExecStart=") else None
+        if found:
+            model = expand(found.group(3).strip('"'), env)
+    return model, {k: env[k] for k in LISTEN_ENV_KEYS if k in env}
+
+
+def unit_candidates():
+    """Where the listener's unit is looked for: the file IRIS_LISTEN_UNIT names (to run from a
+    checkout against the repository's copy of the unit), then the installed one. This file
+    never looks inside the repository itself: an installed copy has no checkout beside it."""
+    paths = [HOME / ".config/systemd/user" / UNIT_NAME]
+    override = os.environ.get("IRIS_LISTEN_UNIT")
+    return [pathlib.Path(override), *paths] if override else paths
+
+
+def read_text(path):
+    """The text of a file, "" when it cannot be read."""
+    try:
+        return pathlib.Path(path).read_text()
+    except (OSError, ValueError):
+        return ""
+
+
+def read_unit(paths):
+    """The text of the first readable, non-empty unit among `paths`, followed by the text
+    of its drop-ins (`<unit>.d/*.conf`, in name order, which is how systemctl edit overrides
+    it); "" when none can be read."""
+    for path in paths:
+        text = read_text(path)
+        if text:
+            return "\n".join([text, *read_dropins(pathlib.Path(path))])
+    return ""
+
+
+def read_dropins(unit):
+    """The texts of the `<unit>.d/*.conf` files, in name order (an unreadable one is empty)."""
+    return [
+        read_text(conf)
+        for conf in sorted(unit.with_name(unit.name + ".d").glob("*.conf"))
+    ]
+
+
+def recogniser_settings(paths=None):
+    """(Parakeet directory, settings) for the transcriber: what the desk listener runs
+    (read_unit over `paths`, default unit_candidates()), with IRIS_PHONE_PARAKEET naming
+    another directory when set. The directory is None when neither says. The settings are
+    only what the unit sets; transcriber_env() lets the process's own environment win."""
+    model, settings = parse_unit(
+        read_unit(unit_candidates() if paths is None else paths)
+    )
+    return os.environ.get("IRIS_PHONE_PARAKEET") or model, settings
+
+
+def transcriber_env(settings):
+    """The environment of the transcriber child: the listener's `settings`, over which the
+    relay's own environment wins (so HOTWORDS_FILE, BPE_VOCAB or HOTWORDS_SCORE set in the
+    relay's environment is used)."""
+    env = dict(settings)
+    env.update(os.environ)
+    return env
+
+
+def transcriber_cmd(model_dir):
+    """The command that starts one warm transcriber, None without a model directory. It runs
+    at nice 10, below iris-listen and iris-tts (their units use Nice=5), so the desk voice
+    loop wins the CPU."""
+    if not model_dir:
+        return None
+    return ["nice", "-n", "10", listen_bin(), "--transcribe", model_dir]
 
 
 # ---- device tokens -------------------------------------------------------------------------
@@ -476,6 +560,8 @@ class Transcriber:
     def ensure(self):
         if self.child is not None and self.child.poll() is None:
             return
+        if not self.cmd:
+            raise TranscribeError("no recogniser configured")
         self.kill()
         self.child = self.popen(
             self.cmd,
@@ -566,10 +652,14 @@ def phone_instructions(m):
 
 
 class Reply(NamedTuple):
-    """An answer and where it came from: "local", "fast" or "hermes"."""
+    """An answer and where it came from: "local", "fast" or "hermes". `work` says it holds
+    work content (see PhoneBrain.with_room); `session` is the Hermes session of a reply that
+    came from a run."""
 
     text: str
     path: str
+    work: bool = False
+    session: str = ""
 
 
 DECLINED = object()  # a local command's handler declined: the request is Hermes's
@@ -683,8 +773,8 @@ class PhoneBrain:
         if self.nothing_heard(text):
             result = Reply(self.m.NOT_CAUGHT, "none")
         else:
-            result = self.route(device, text)
-            self.remember(device, text, result.text)
+            result = self.with_room(self.route(device, text), text)
+            self.remember(device, text, result)
         spoken = self.spoken_part(result.text)
         self.m.log(
             f"phone: {device} {result.path} in {len(text)} chars, out "
@@ -711,12 +801,31 @@ class PhoneBrain:
         sentences = m.split_sentences(m.speech_text(reply))
         return " ".join(sentences[: m.MAX_SPOKEN_SENTENCES])
 
-    def remember(self, device, text, reply):
-        """Keep the exchange in the conversation history and post both sides to the room."""
+    def with_room(self, result, text):
+        """`result`, marked as work with its header taken off, when the relay's own rule
+        (Relay.work_decision: the "=> work" header, a work term in his words or the reply, the
+        marker the work-mark plugin wrote for the run's session) says a fast or Hermes reply
+        holds work content. A local reply never does, as at the desk. Without this the header
+        would be read out and work content posted to the voice notes room."""
+        if result.path not in ("fast", "hermes"):
+            return result
+        session = result.session or None
+        if not self.relay.work_decision(None, session, result.text, text, consume=True):
+            return result
+        return result._replace(text=self.m.without_headers(result.text), work=True)
+
+    def room(self, work):
+        """The room a reply is posted to: the work room for work, else the voice notes room."""
+        return self.m.WORK_ROOM if work else self.m.NOTES_ROOM
+
+    def remember(self, device, text, result):
+        """Keep the exchange in the conversation history (as a work exchange when it is one,
+        so the fast tier never sees it) and post both sides to the reply's room."""
         with self.relay.lock:
-            self.relay.add_exchange(text, reply)
-        self.relay.voice.post(f"You (phone, {device}): {text}")
-        self.relay.voice.post(f"Iris: {reply}")
+            self.relay.add_exchange(text, result.text, work=result.work)
+        room = self.room(result.work)
+        self.relay.voice.post(f"You (phone, {device}): {text}", room=room)
+        self.relay.voice.post(f"Iris: {result.text}", room=room)
 
     def route(self, device, text):
         found = self.yes_no(device, text) or self.local(text)
@@ -851,15 +960,21 @@ class PhoneBrain:
     # ---- Hermes ----
 
     def run_body(self, ask, model, session):
+        """The /v1/runs body alone, see built_run."""
+        return self.built_run(ask, model, session)[0]
+
+    def built_run(self, ask, model, session):
         """The /v1/runs body. A new request has a session of its own and the recent
         conversation; an answer to a question (`session`) goes back into the session that
         asked, which has that context already. A lookup names the lookup model and
-        provider, as Relay.request_body does."""
+        provider, as Relay.request_body does. Returns (body, ended): building it marks no
+        background job as mentioned; `ended` holds the jobs its note names, and hermes() marks
+        them once the run has really started."""
         m, relay = self.m, self.relay
         instructions = phone_instructions(m)
-        # Under the lock, as at the desk: the note reaps dead jobs and rewrites records.
+        # Under the lock, as at the desk: the note reaps dead jobs.
         with relay.lock:
-            background = relay.background_text()
+            background, ended = relay.background_text()
             if not session:
                 stamp, history = relay.new_stamp(), relay.recent_history()
         for note in (m.now_note(), background):
@@ -877,17 +992,22 @@ class PhoneBrain:
                 body["provider"] = m.lookup_provider()
         if m.voice_reasoning():
             body["model_options"] = {"reasoning": {"effort": m.voice_reasoning()}}
-        return body
+        return body, ended
 
     def hermes(self, device, ask, model, session=None):
         """Run the request on Hermes and wait for its reply (at most run_s). A run still
         going then gets the "still working" line, and its reply goes to the room later."""
         deadline = time.monotonic() + self.run_s
         try:
-            rid, body = self.post_run(self.run_body(ask, model, session))
+            built, ended = self.built_run(ask, model, session)
+            rid, body = self.post_run(built)
         except API_START_ERRORS as e:
             self.m.log(f"phone: Hermes run not started: {type(e).__name__}")
             return Reply(HERMES_DOWN, "hermes")
+        with (
+            self.relay.lock
+        ):  # Hermes has the note now: each ended job is reported once
+            self.m.mark_mentioned(ended)
         run = self.follow(rid)
         reply, run, body = self.settle(run, body, deadline)
         if reply is None:
@@ -898,7 +1018,7 @@ class PhoneBrain:
         reply = self.cleaned(run, reply)
         if self.m.QUESTION_TAIL.search(reply):
             self.pending[device] = {"session": body["session_id"], "at": time.time()}
-        return Reply(reply, "hermes")
+        return Reply(reply, "hermes", session=body["session_id"])
 
     def follow(self, rid):
         """A PhoneRun for run `rid`, its event stream already being read."""
@@ -962,11 +1082,20 @@ class PhoneBrain:
     def late_reply(self, run, body):
         """Thread body: wait for a run that outlived run_s and post its reply to the room."""
         try:
-            reply, run, _ = self.settle(run, body, time.monotonic() + LATE_WAIT_S)
+            reply, run, body = self.settle(run, body, time.monotonic() + LATE_WAIT_S)
             if reply is not None:
-                self.relay.voice.post(f"Iris: {self.cleaned(run, reply)}")
+                self.post_late(run, body, reply)
         except Exception as e:  # noqa: BLE001  # a daemon thread: report and end
             self.m.log(f"phone: late reply failed: {type(e).__name__}")
+
+    def post_late(self, run, body, reply):
+        """Post the reply of a run that outlived run_s, to the room its content belongs in
+        (the same rule as an answered request, with_room)."""
+        late = self.with_room(
+            Reply(self.cleaned(run, reply), "hermes", session=body["session_id"]),
+            body["input"],
+        )
+        self.relay.voice.post(f"Iris: {late.text}", room=self.room(late.work))
 
 
 # ---- speech out --------------------------------------------------------------------------------
@@ -1024,6 +1153,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
     or may not strip its mount point). Everything needs a device token."""
 
     timeout = 30  # a socket read or write that stalls this long ends the request
+    server_version = (
+        "iris"  # the Server header: no Python version for a stranger to read
+    )
+    sys_version = ""
     device = "-"
     clean_path = "-"
 
@@ -1041,7 +1174,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         )
 
     def log_message(self, format, *args):
-        self.phone.log("phone: http " + format % args)
+        """One journal line. The path and the request line come from the client, even an
+        unauthenticated one, so anything but printable ASCII is replaced and the line is cut."""
+        line = UNPRINTABLE.sub("?", "phone: http " + format % args)
+        self.phone.log(line[:LOG_LINE_MAX])
 
     def refuse(self, status, obj, headers=()):
         """Answer before the body was read (or without wanting it) and end the connection.
@@ -1086,6 +1222,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         self.dispatch("POST")
+
+    # Every other method meets the same token check, so a stranger learns nothing from them.
+    def do_PUT(self):
+        self.dispatch("PUT")
+
+    def do_DELETE(self):
+        self.dispatch("DELETE")
+
+    def do_PATCH(self):
+        self.dispatch("PATCH")
+
+    def do_OPTIONS(self):
+        self.dispatch("OPTIONS")
+
+    def do_HEAD(self):
+        self.dispatch("HEAD")
 
     def dispatch(self, method):
         parts = urllib.parse.urlsplit(self.path)
@@ -1211,14 +1363,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 class PhoneServer:
-    """The HTTP server: a ThreadingHTTPServer with daemon threads on (bind, port). `brain`
-    answers text, `transcriber` hears WAV, `synthesize(text)` returns WAV bytes or None,
+    """The HTTP server: a ThreadingHTTPServer with daemon threads on (BIND, port), loopback
+    only. `brain` answers text, `transcriber` hears WAV, `synthesize(text)` returns WAV bytes or None,
     `tokens` is the token file, `log` takes one line."""
 
-    def __init__(self, bind, port, tokens, brain, transcriber, synthesize, log):
+    def __init__(self, port, tokens, brain, transcriber, synthesize, log):
         self.tokens, self.brain, self.transcriber = tokens, brain, transcriber
         self.synthesize, self.log = synthesize, log
-        self.httpd = http.server.ThreadingHTTPServer((bind, port), Handler)
+        self.httpd = http.server.ThreadingHTTPServer((BIND, port), Handler)
         self.httpd.daemon_threads = True
         self.httpd.phone = self
         self.inflight = threading.BoundedSemaphore(
@@ -1250,6 +1402,18 @@ def warm(transcriber, log):
         log(f"phone: transcriber did not start, retrying on the first request: {e}")
 
 
+def make_transcriber(m):
+    """The Transcriber for the listener's recogniser settings. Without a model directory
+    (no listener unit found and IRIS_PHONE_PARAKEET unset) it is a transcriber that always
+    fails, so WAV requests get 503 and text requests still work."""
+    model_dir, settings = recogniser_settings()
+    if not model_dir:
+        m.log(
+            "phone: no recogniser settings, speech to text is off (text requests work)"
+        )
+    return Transcriber(transcriber_cmd(model_dir), transcriber_env(settings), log=m.log)
+
+
 def start(relay, m):
     """Start the phone endpoint for `relay` (module `m` is the relay's own); returns the
     PhoneServer, or None when IRIS_PHONE_PORT turns it off or the address cannot be bound
@@ -1263,18 +1427,18 @@ def start(relay, m):
     if port is None:
         m.log("phone endpoint off")
         return None
-    transcriber = Transcriber(transcriber_cmd(), transcriber_env(), log=m.log)
+    transcriber = make_transcriber(m)
     brain = PhoneBrain(relay, m, transcriber)
-    tokens, bind = tokens_setting(), bind_setting()
+    tokens = tokens_setting()
     try:
         server = PhoneServer(
-            bind, port, tokens, brain, transcriber, lambda t: synthesize(m, t), m.log
+            port, tokens, brain, transcriber, lambda t: synthesize(m, t), m.log
         )
     except OSError as e:
-        m.log(f"phone endpoint cannot listen on {bind}:{port}: {e}")
+        m.log(f"phone endpoint cannot listen on {BIND}:{port}: {e}")
         return None
     server.serve()
-    m.log(f"phone endpoint on {bind}:{port}")
+    m.log(f"phone endpoint on {BIND}:{port}")
     if list_tokens(tokens):
         threading.Thread(target=warm, args=(transcriber, m.log), daemon=True).start()
     return server

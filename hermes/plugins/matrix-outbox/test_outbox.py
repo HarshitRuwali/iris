@@ -461,8 +461,106 @@ def test_gives_up_quietly():
     def no_import():
         raise ImportError("no gateway")
 
-    plugin._serve_when_ready(FakeSend(), path, no_import, 5, 0.05)
+    plugin._serve_when_ready(FakeSend(), path, no_import, 0.3, 0.05)
     check(not os.path.exists(path), "no socket when gateway.run cannot be imported")
+
+
+class Records:
+    """Collects the plugin logger's records for one block."""
+
+    def __enter__(self):
+        self.records = []
+        outer = self
+
+        class H(plugin.logging.Handler):
+            def emit(self, record):
+                outer.records.append(record)
+
+        self.handler = H(level=plugin.logging.DEBUG)
+        self.old_level = plugin._log.level
+        plugin._log.addHandler(self.handler)
+        plugin._log.setLevel(plugin.logging.DEBUG)
+        return self
+
+    def __exit__(self, *exc):
+        plugin._log.removeHandler(self.handler)
+        plugin._log.setLevel(self.old_level)
+
+    def with_traceback(self):
+        return [r for r in self.records if r.exc_info and r.exc_info[0]]
+
+
+def test_readiness_errors_are_logged_with_a_traceback_and_polling_continues():
+    """A renamed private Hermes attribute must not end the wait silently."""
+    path = str(TMP / "renamed.sock")
+    script = [
+        AttributeError("module 'gateway.run' has no attribute '_gateway_runner_ref'")
+    ] * 3 + [ImportError("no gateway yet"), True]
+    state = {"n": 0}
+
+    def ready():
+        item = script[min(state["n"], len(script) - 1)]
+        state["n"] += 1
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    holder = {}
+    with Records() as rec:
+        t = threading.Thread(
+            target=plugin._serve_when_ready,
+            args=(FakeSend(), path, ready, 5, 0.02, LIVE, holder),
+            daemon=True,
+        )
+        t.start()
+        for _ in range(200):
+            if os.path.exists(path):
+                break
+            time.sleep(0.02)
+    try:
+        check(os.path.exists(path), "serves after the errors clear", state)
+        traced = rec.with_traceback()
+        texts = [r.getMessage() for r in traced]
+        check(
+            len(traced) == 2,
+            "one traceback per distinct error, not per poll",
+            texts,
+        )
+        check(
+            any(
+                "AttributeError" in r.getMessage()
+                and "_gateway_runner_ref" in r.getMessage()
+                for r in traced
+            ),
+            "the type and message are in the log line",
+            texts,
+        )
+        check(
+            all(r.exc_info[0] in (AttributeError, ImportError) for r in traced),
+            "the traceback is attached",
+        )
+    finally:
+        plugin.stop(holder, path)
+        t.join(5)
+
+
+def test_a_never_ready_gateway_is_logged_not_raised():
+    path = str(TMP / "never2.sock")
+
+    def broken():
+        raise AttributeError("renamed")
+
+    with Records() as rec:
+        plugin._serve_when_ready(FakeSend(), path, broken, 0.3, 0.02)
+    check(not os.path.exists(path), "no socket when every poll fails")
+    texts = [r.getMessage() for r in rec.records]
+    check(
+        any("renamed" in x for x in texts)
+        and any("never became ready" in x for x in texts),
+        "the error and the give-up are logged",
+        texts,
+    )
+    check(len(rec.with_traceback()) == 1, "once", texts)
 
 
 def test_parse_target():
@@ -549,6 +647,174 @@ def test_deliver_text_then_media():
             "filtered media refused",
             out,
         )
+
+
+def test_text_only_skips_media_extraction():
+    import asyncio
+
+    text = "see MEDIA:/etc/hostname for details"
+    adapter = FakeAdapter()
+    with mock.patch.object(
+        plugin, "split_media", side_effect=AssertionError("must not extract")
+    ):
+        out = asyncio.run(plugin.deliver(adapter, "!r", "$t", text, text_only=True))
+    check(out == {"success": True, "message_id": "$e"}, "text-only delivered", out)
+    check(
+        adapter.calls == [("send", "!r", text, {"thread_id": "$t"})],
+        "the text arrives verbatim as one plain send, no upload",
+        adapter.calls,
+    )
+    # the default still extracts media (the existing behaviour)
+    called = []
+    with mock.patch.object(
+        plugin, "split_media", lambda m: called.append(m) or ([], "x", [])
+    ):
+        asyncio.run(plugin.deliver(FakeAdapter(), "!r", None, text))
+    check(called == [text], "without text_only the media filter still runs", called)
+    # the mirror copies the verbatim text too
+    with mock.patch.object(
+        plugin, "split_media", side_effect=AssertionError("must not extract")
+    ):
+        plugin.mirror(
+            "!r", None, text, text_only=True
+        )  # raises nothing, extracts nothing
+
+
+def test_text_only_reaches_the_send_function():
+    send = FakeSend()
+    box = plugin.Outbox(send, live=LIVE)
+    msg = "MEDIA:/etc/hostname"
+    check(box.handle(req(target="matrix", message=msg, text_only=True))["ok"], "ok")
+    check(
+        send.calls[-1][1]
+        == {"action": "send", "target": "matrix", "message": msg, "text_only": True},
+        "text_only is passed on",
+        send.calls,
+    )
+    box.handle(req(target="matrix", message=msg))
+    check("text_only" not in send.calls[-1][1], "absent by default", send.calls)
+    box.handle(req(target="matrix", message=msg, text_only="yes"))
+    check("text_only" not in send.calls[-1][1], "only a JSON true counts", send.calls)
+
+
+def test_ping_reports_readiness_and_sends_nothing():
+    send = FakeSend()
+    box = plugin.Outbox(send, live=LIVE)
+    check(box.handle(req(type="ping")) == {"ok": True}, "ready")
+    box = plugin.Outbox(send, live=lambda: False)
+    reply = box.handle(req(type="ping"))
+    check(
+        reply["ok"] is False and "not connected" in reply["error"], "not ready", reply
+    )
+    box = plugin.Outbox(send, live=LIVE, ping=lambda: "the gateway runner is not up")
+    reply = box.handle(req(type="ping"))
+    check(
+        reply == {"ok": False, "error": "the gateway runner is not up"}, "reason", reply
+    )
+    box = plugin.Outbox(send, live=LIVE, ping=mock.Mock(side_effect=KeyError("x")))
+    reply = box.handle(req(type="ping"))
+    check(
+        reply["ok"] is False and "KeyError" in reply["error"], "a raising check", reply
+    )
+    check(send.calls == [], "a ping never sends", send.calls)
+    # a request without a type is still a send (backward compatible)
+    check(
+        plugin.Outbox(send, live=LIVE).handle(req(target="matrix", message="hi"))["ok"],
+        "untyped request is a send",
+    )
+    # a ping does not need the send lock
+    box = plugin.Outbox(send, live=LIVE)
+    box.lock.acquire()
+    try:
+        check(box.handle(req(type="ping")) == {"ok": True}, "ping while a send runs")
+    finally:
+        box.lock.release()
+
+
+def test_gateway_ping_reason_outside_the_gateway_fails_closed():
+    reason = plugin.gateway_ping_reason()
+    check(
+        bool(reason) and isinstance(reason, str), "no gateway module: a reason", reason
+    )
+    runner = mock.Mock()
+    runner._gateway_loop = None
+    with mock.patch.object(plugin, "_runner", lambda: None):
+        check("not up" in plugin.gateway_ping_reason(), "no runner")
+    with mock.patch.object(plugin, "_runner", lambda: runner):
+        check(
+            "loop" in plugin.gateway_ping_reason(),
+            "no loop",
+            plugin.gateway_ping_reason(),
+        )
+        runner._gateway_loop = mock.Mock(is_running=lambda: True)
+        with mock.patch.object(plugin, "live_matrix", lambda r: None):
+            check("not connected" in plugin.gateway_ping_reason(), "no adapter")
+        with mock.patch.object(plugin, "live_matrix", lambda r: object()):
+            check(plugin.gateway_ping_reason() == "", "ready")
+    with mock.patch.object(plugin, "_runner", side_effect=AttributeError("renamed")):
+        check("AttributeError" in plugin.gateway_ping_reason(), "renamed name", "")
+
+
+def test_client_ping_and_text_only_and_stdin():
+    send = FakeSend()
+    server, path = run_server(send, "cli2.sock")
+    try:
+        code, out, err = run_cli(["--socket", path, "--ping"])
+        check(code == 0 and out.strip() == "ready", "ping ok", (code, out, err))
+        code, out, err = run_cli(["--socket", path, "-q", "--ping"])
+        check(code == 0 and out == "", "ping -q is silent", (code, out, err))
+        check(send.calls == [], "ping sent nothing", send.calls)
+        code, out, err = run_cli(
+            ["--socket", path, "--text-only", "MEDIA:/etc/hostname"]
+        )
+        check(code == 0, "text-only send", (code, out, err))
+        check(
+            send.calls[-1][1].get("text_only") is True,
+            "the flag is in the request",
+            send.calls,
+        )
+        run_cli(["--socket", path, "plain"])
+        check("text_only" not in send.calls[-1][1], "no flag, no field", send.calls)
+        # '-' reads stdin; a message that starts with a dash is not a flag on stdin
+        code, _, err = run_cli(
+            ["--socket", path, "-q", "--text-only", "-"], stdin_text="--not-a-flag\n"
+        )
+        check(
+            code == 0 and send.calls[-1][1]["message"] == "--not-a-flag\n",
+            "'-' means stdin",
+            (code, err, send.calls[-1]),
+        )
+        code, _, err = run_cli(["--socket", path, "-q", "-"], stdin_text="  ")
+        check(code == 2, "empty stdin after '-' is usage", (code, err))
+    finally:
+        server.shutdown()
+        server.server_close()
+    # not ready: exit 1 with the reason on stderr
+    server = plugin.serve(str(TMP / "cli3.sock"), FakeSend(), live=lambda: False)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        code, out, err = run_cli(["--socket", str(TMP / "cli3.sock"), "--ping"])
+        check(
+            code == 1 and "not connected" in err and out == "",
+            "not ready is exit 1 with the reason",
+            (code, out, err),
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+    # an old plugin that does not know ping refuses it: not ready, never ok
+    code, out, err = run_cli(["--socket", str(TMP / "none2.sock"), "--ping"])
+    check(code == 3 and "no gateway" in err, "absent socket is exit 3", (code, err))
+    dead = TMP / "dead2.sock"
+    s = socket.socket(socket.AF_UNIX)  # nosafe: SAFE401
+    s.bind(str(dead))
+    s.close()
+    code, _, err = run_cli(["--socket", str(dead), "--ping"])
+    check(
+        code == 3 and err.strip(),
+        "refusing socket is exit 3 with a reason",
+        (code, err),
+    )
 
 
 def test_client_size_is_measured_as_json():

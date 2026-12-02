@@ -1,0 +1,27 @@
+{
+  "about": "A heard session (no wake phrase) with a media word runs a music command.",
+  "commands": {"soloist": [{"match": "ctl status", "stdout": "active device: yes\n"}, {"match": "ctl now", "stdout": "Song - Artist\n  playing | 0:10 / 3:00 | vol 50% | shuffle:off\n"}]},
+  "steps": [
+    {"drop": {"session": {"text": "pause the music", "origin": "heard", "heard_ms": "auto"}}},
+    {"wait": {"lane": "matrix", "contains": "Iris: Paused.", "timeout_s": 10}}
+  ],
+  "expect": {
+    "cmd": [
+      {"argv":["ctl","status"],"cmd":"soloist"},
+      {"argv":["ctl","pause"],"cmd":"soloist"}
+    ],
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav"]}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "local pause (<ms> ms)"
+    ],
+    "matrix": [
+      {"flags":["-q"],"text":"You: pause the music","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"Iris: Paused.","to":"matrix:!notes:sandbox.test"}
+    ]
+  }
+}

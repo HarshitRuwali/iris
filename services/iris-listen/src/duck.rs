@@ -17,7 +17,7 @@
 //! tried again ([`MAX_RESTORE_TRIES`] times, with growing pauses), and a duck whose `volume`
 //! call failed is checked against the real volume before its record is dropped.
 
-use crate::{intents::relay_intent, OpenSession, Origin, Window};
+use crate::{relay_intent, OpenSession, Origin, Window};
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};

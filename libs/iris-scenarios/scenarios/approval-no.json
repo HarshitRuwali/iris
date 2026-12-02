@@ -1,0 +1,57 @@
+{
+  "about": "A spoken no is posted to the gateway at once as a denial.",
+  "gateway": {"runs": [{"events": [{"event": "approval.request", "description": "restart the proxy"}, {"wait_for": "approval"}, {"event": "message.delta", "delta": "Okay, I left it alone."}, {"event": "run.completed", "delay_ms": 50}]}]},
+  "steps": [
+    {"drop": {"session": {"text": "restart the proxy", "origin": "wake", "heard_ms": "auto"}}},
+    {"wait": {"lane": "audio", "contains": "Hermes needs your approval to run: restart the proxy", "timeout_s": 10}},
+    {"wait": {"lane": "ctl:.arm", "contains": "touched", "timeout_s": 10}},
+    {"drop": {"session": {"text": "no", "origin": "wake", "heard_ms": "auto"}}},
+    {"wait": {"lane": "gateway:run-1", "contains": "deny", "timeout_s": 10}},
+    {"wait": {"lane": "audio", "contains": "left it alone", "timeout_s": 10}},
+    {"wait": {"lane": "ctl:.follow", "contains": "touched", "timeout_s": 10}}
+  ],
+  "expect": {
+    "audio": [
+      {"say":"Hermes needs your approval to run: restart the proxy. Yes or no? To approve, say my name, then yes.","speaking":true},
+      {"say":"Okay, I left it alone.","speaking":true}
+    ],
+    "ctl:.arm": [
+      "touched"
+    ],
+    "ctl:.follow": [
+      "touched"
+    ],
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav","1700000002000.json","1700000002000.wav"]}
+    ],
+    "gateway:run-1": [
+      {"POST":"/v1/runs","body":{"conversation_history":[],"input":"restart the proxy","instructions":{"base":"fnv:d8bd11db27","tail":"It is now <time>. Answer a question about the time, the date or the day from this, without a tool."},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-<stamp>"}},
+      {"GET":"/v1/runs/run-1/events"},
+      {"POST":"/v1/runs/run-1/approval","body":{"choice":"deny"}},
+      {"GET":"/v1/runs/run-1"}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "session (17 chars)",
+      "run run-1 (1 in parallel)",
+      "event approval.request",
+      "work terms file missing: only the built-in terms apply",
+      "answer no to approval",
+      "event run.completed",
+      "latency: first_text=<s> first_audio=<s> synth=<s> run=<s> path=hermes listen=<s>"
+    ],
+    "matrix": [
+      {"flags":["-q"],"text":"Iris (approval needed): restart the proxy. Yes or no?","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"You: no","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000002000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"You: restart the proxy","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"Iris: Okay, I left it alone.","to":"matrix:!notes:sandbox.test"}
+    ],
+    "tts": [
+      {"result":"ok","text":"Hermes needs your approval to run: restart the proxy. Yes or no? To approve, say my name, then yes.","via":"socket"},
+      {"result":"ok","text":"Okay, I left it alone.","via":"socket"}
+    ]
+  }
+}

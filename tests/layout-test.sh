@@ -4,14 +4,15 @@
 # problem and exits 1, or prints "layout ok". The tracked file set comes from git.
 #   a. every tracked top-level folder is in the README Layout block, and every top-level
 #      folder listed there exists; no folder is named for a language or for nothing
-#   b. every folder under services/ and libs/ is listed in the Layout block,
-#      indented two spaces under its own parent
+#   b. every folder under services/ and libs/ has a tracked README.md of its own
 #   c. the Cargo workspace members are exactly the crates under services/ and libs/, and
 #      no other Cargo.toml is tracked
 #   d. path dependencies point into libs/ only (nothing depends on a service)
 #   e. code under services/ and libs/ does not reach deploy/, .github/ or
 #      tests/, and does not climb out of its folder with a literal ../.. or parents[N]
-#      (N >= 2); libs/ do not name services/; a service does not name another
+#      (N >= 2), except in a component's own tests/ folder, which may climb to read a
+#      lib's fixtures and the build output; libs/ do not name services/; a service does
+#      not name another
 #   f. files under deploy/ do not read tests/ or .github/
 # Markdown is exempt from e and f: a prose pointer is not a dependency.
 set -u
@@ -59,16 +60,6 @@ if not found:
     fail("a", "README.md has no code block under the '## Layout' heading")
 
 
-def listed(parent, name):
-    """`  <name>/` at the start of a line in the section that `<parent>/` opens."""
-    section = re.search(
-        r"^" + re.escape(parent) + r"/.*?(?=^[^ \n]+/|\Z)", block, re.S | re.M
-    )
-    return section is not None and re.search(
-        r"^  " + re.escape(name) + "/", section.group(0), re.M
-    ) is not None
-
-
 # a. top-level folders
 top = sorted({p.split("/")[0] for p in tracked if "/" in p and not p.startswith(".")})
 bad_names = {
@@ -87,8 +78,8 @@ for name in sorted(at_line_start - set(top)):
 # b. components
 for parent in parents:
     for name in children(parent):
-        if not listed(parent, name):
-            fail("b", f"{parent}/{name}/ is not in the README Layout block")
+        if f"{parent}/{name}/README.md" not in tracked:
+            fail("b", f"{parent}/{name}/ has no README.md")
 
 # c. workspace members
 cargo = tomllib.loads(Path("Cargo.toml").read_text(encoding="utf-8"))
@@ -165,6 +156,8 @@ def code_files(prefixes):
 # e. code reads nothing from deploy/ or .github/ and does not reach the repo root
 deploy_ref = re.compile(r"(^|[^A-Za-z0-9_-])(\.\./)*(deploy|\.github)/")
 up_ref = re.compile(r"\.\./\.\.")
+# A component's own tests/ folder: it may climb to the repo root (a lib's fixtures, target/).
+own_tests = re.compile(r"(services|libs)/[^/]+/tests/")
 parents_ref = re.compile(r"parents\[\s*(\d+)\s*\]")
 lib_up_ref = re.compile(r"(^|[^A-Za-z0-9_-])(\.\./)*(services)/")
 # A repo-root tests/ path; a component's own tests/ (./tests, x/tests, parent / "tests") is fine.
@@ -181,10 +174,10 @@ for p in code_files(parents):
         scan = line
         if os.path.basename(p) == "Cargo.toml":
             scan = scan.replace('"../../libs/', '"libs/')
-        if up_ref.search(scan):
+        if up_ref.search(scan) and not own_tests.match(p):
             fail("e", f"{where}: '../..' reaches the repo root")
         for n in parents_ref.findall(line):
-            if int(n) >= 2:
+            if int(n) >= 2 and not own_tests.match(p):
                 fail("e", f"{where}: parents[{n}] reaches the repo root")
         hit = tests_ref.search(line)
         if hit:

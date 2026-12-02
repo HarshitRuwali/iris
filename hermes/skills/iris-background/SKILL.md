@@ -1,6 +1,6 @@
 ---
 name: iris-background
-description: Use when the user asks for something to run in the background, to look into, investigate, check why or find a fix for something, or for any job that would take more than about a minute or several tool calls (installs, deployments, downloads, benchmarks, long research). A helper does the work in its own detached run, so the turn ends at once, and the result is announced aloud, and posted to Matrix, when the helper finishes.
+description: Use when the user asks for something to run in the background, to look into, investigate, check why or find a fix for something, or for any job that would take more than about a minute or several tool calls (installs, deployments, downloads, benchmarks, long research). A helper does the work in its own detached run, so the turn ends at once, and the result is posted to the voice notes room (or its deliver target) when the helper finishes; nothing is spoken when it ends, and he asks to hear it.
 ---
 
 # Background helpers
@@ -14,7 +14,7 @@ It has about 10 minutes and 60 steps, works without asking questions, and ends d
 stopped with how far it got. Run the script below with the `terminal` tool.
 
 ```bash
-python3 ~/.hermes/skills/iris-background/bg_task.py start --title "the TTS deployment" [--model MODEL] [--provider PROVIDER] [--deliver TARGET] --goal - <<'EOF'
+python3 ~/.hermes/skills/iris-background/bg_task.py start --title "the TTS deployment" [--model MODEL] [--provider PROVIDER] [--deliver TARGET] [--work] --goal - <<'EOF'
 ...the goal, any characters...
 EOF
 python3 ~/.hermes/skills/iris-background/bg_task.py list
@@ -31,23 +31,22 @@ python3 ~/.hermes/skills/iris-background/bg_task.py cancel JOB_ID
    shell then leaves its text alone, so it may hold backticks, `$(...)`, `$VARS`, quotes
    and newlines; only a line that is just `EOF` ends it. Never put a goal in double quotes
    after `--goal`: the shell would expand it before the script sees it.
-3. `--title` is a few words that will be spoken: "the TTS deployment". It goes on the
-   command line, so it must contain no backticks, dollar signs or quotes.
+3. `--title` is a few words, like "the TTS deployment", with no backticks, dollar signs or quotes.
 4. Pick the model. The default, `claude-haiku-5-5`, is right for waiting on a T3 thread, a
-   lookup, a check or a report. Add `--model claude-sonnet-5-5 --provider anthropic` when
-   the goal is multi-step tool work that needs judgment: a deployment, an install, editing
-   files, debugging, anything where a wrong step costs more than the model does.
-5. Run `start` once, in the same turn. It returns at once with a job id. Never wait, poll,
-   start it twice or ask a clarifying question first: pick the most likely meaning and tell
-   the helper to say which one it chose.
-6. Reply with one plain sentence, with no "if", "but", "not sure" or question: "Looking
-   into it; I'll tell you when it's done, and the summary goes to the voice notes room."
-   (in a Matrix thread, "... and the result will be posted in this thread."). Then end the
-   turn. A voice job's room post is the announced sentence; its full answer is in `show`.
-7. `--deliver matrix:!room[:server][:$thread]` also posts the sentence and the helper's
-   fuller answer (capped) to that Matrix room or thread. The `a2a-handoff` plugin adds it in
-   Matrix sessions that run `start` through the `terminal` tool; never add it by voice.
-8. A helper stops before a critical action (deleting or overwriting data, pushes, restarts,
+   lookup, a check or a report. Add `--model claude-sonnet-5-5 --provider anthropic` for
+   multi-step tool work that needs judgment: a deployment, an install, editing, debugging.
+5. Run `start` once, in the same turn; it returns at once with a job id. Never wait, poll,
+   start it twice or ask first: pick the most likely meaning and have the helper say which.
+6. Reply with one plain sentence, with no "if", "but", "not sure" or question: "On it; the
+   result will be in the voice notes room." (in a Matrix thread, "... posted in this
+   thread."). Then end the turn.
+7. `--deliver matrix:!room[:server][:$thread]` posts the result there instead of the voice
+   notes room. The `a2a-handoff` plugin adds it in Matrix sessions; never add it by voice.
+8. Add `--work` when the job is about his work (the content that earns the `=> work` line: the
+   optimuslabs T3 environment, flagged work in the T3 digest, work mail or calendar). Its result
+   is posted to the work room, never the voice notes room, and nowhere with no work room. A job
+   whose title, goal or answer has a work term or a `=> work` line counts too; do not rely on it.
+9. A helper stops before a critical action (deleting or overwriting data, pushes, restarts,
    infrastructure or security changes, messages to people, spending) and ends with the exact
    action it would take. Relay that and ask yes or no; nothing is applied before a yes.
 
@@ -59,30 +58,31 @@ when one has just ended: running jobs with their latest step, finished jobs with
 result. Use it to answer "what's running?" or "how is it going?" without a tool call:
 describe the latest step in plain words, and say if it has been quiet for a long time. For
 more, run `show JOB_ID` (model, recent steps and the result). Do not read the note aloud
-unprompted: outcomes are announced aloud when they happen.
+unprompted: a result is posted, not spoken, when a job ends; say it when he asks.
 
 ## Ending and stopping
 
-- A **done** helper's result is announced aloud, and sent to its `--deliver` target if it
-  has one, once; the full answer is in `show`. A dead worker's delivery is started by
-  `bg_task.py deliver JOB_ID`, which the scripts run themselves.
-- A **stopped** helper ran out of steps or time. That is announced too, with the reason;
-  its partial result is in `show`. Offer to continue: start a new helper whose goal says
-  what is already done and what remains.
-- A helper whose process disappeared is announced as stopped without a result.
-- A helper cannot be given new instructions. To change direction, cancel it and start a
-  new one with the change.
-- To stop a job, run `cancel JOB_ID` and confirm in one sentence.
+- A **done** helper's result is posted once to the voice notes room (or its `--deliver`
+  target) as `Done: <sentence>`, then its fuller answer (capped); nothing is spoken, and
+  `show` has the answer too. With no room file the reason goes to the job's `.stderr`. A dead
+  worker's post is started by `bg_task.py deliver JOB_ID`, which the scripts run themselves.
+- A **stopped** helper ran out of steps or time: posted as `Stopped:` with the reason, its
+  partial result in `show`. Offer to continue with a new helper whose goal says what is done.
+- A helper whose process disappeared is posted as `Lost:`, without a result.
+- A helper cannot be given new instructions: to change direction, cancel it and start a
+  new one. To stop a job, run `cancel JOB_ID` and confirm in one sentence.
 
 ## Limits and settings
 
 At most 3 jobs run at once; `start` answers "busy" at the limit. A helper cannot ask
 questions, so the goal must settle anything it would need to ask. Settings come from the
-environment, and the `IRIS_BG_` ones also from `~/.hermes/.env`:
+environment, and the `IRIS_BG_` ones also from `$HERMES_HOME/.env` (`~/.hermes` by default):
 
-- `IRIS_BG_DIR`: where the job records live (`~/.hermes/background`).
-- `IRIS_DATA_DIR`: Iris's data directory (`~/.local/share/iris`); announcements go to its
-  `voice-spool`. Read from the process environment only.
+- `IRIS_BG_DIR`: where the job records live (`$HERMES_HOME/background`).
+- `IRIS_DATA_DIR`: Iris's data directory (`~/.local/share/iris`): its `voice-notes-room` file
+  names the room, its `voice-spool` takes `speak` announcements. Process environment only.
+- `IRIS_BG_RESULT`: `matrix` (default) posts the result, speaks nothing; `speak` is the
+  rollback, the old spoken announcement. Stored in the record by `start`.
 - `IRIS_BG_MAX_RUNNING`: jobs running at once (3).
 - `IRIS_BG_BUDGET_S`: a helper's time limit in seconds (600).
 - `IRIS_BG_STEPS`: a helper's step limit (60).
