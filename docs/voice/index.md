@@ -30,4 +30,4 @@ the code here is its home in the repo.
 - [config/iris-tts.md](config/iris-tts.md): The iris-tts server and its socket protocol.
 - [install.md](install.md): Hermes configuration and the install steps.
 - [operations.md](operations.md): What is kept, the latency lines, troubleshooting and known limits.
-- [development.md](development.md): Running the voice loop's tests.
+- [development.md](development.md): Running the voice loop's tests, and watching the relay with `iris-relay`.

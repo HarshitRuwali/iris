@@ -4,9 +4,12 @@ members = [
     "libs/iris-core",
     "libs/iris-intents",
     "libs/iris-matrix",
+    "libs/iris-pyjson",
     "libs/iris-scenarios",
+    "libs/iris-spool",
     "services/iris-listen",
     "services/iris-matrix-send",
+    "services/iris-relay",
     "services/iris-tts",
 ]
 
@@ -20,6 +23,8 @@ version = "0.1.0"
 iris-core = { path = "libs/iris-core" }
 iris-intents = { path = "libs/iris-intents" }
 iris-matrix = { path = "libs/iris-matrix" }
+iris-pyjson = { path = "libs/iris-pyjson" }
+iris-spool = { path = "libs/iris-spool" }
 serde_json = "1"
 
 [profile.release]

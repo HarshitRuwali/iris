@@ -1,0 +1,31 @@
+[Unit]
+Description=Iris relay shadow (reads the voice relay's kept sessions, logs what a Rust relay would do, acts on nothing)
+After=iris-voice-relay.service
+
+[Service]
+# Installed by deploy/voice/install.sh (component relay-shadow) from services/iris-relay; never
+# enabled by it. See "Watching the relay" in docs/voice/development.md.
+#
+# It watches: it reads voice-notes/ in the data directory, opens every file read-only, never
+# touches the spool, and keeps its own state (the last session it processed) in
+# $XDG_STATE_HOME/iris-relay-shadow. It speaks, plays, posts and calls nothing, and links no network
+# code. Its settings are the voice relay's, read from the same ~/.config/iris/env.
+#
+# The program's own guarantees are what hold it read-only. ProtectHome=read-only is not available
+# to user units in general, so the line below asks for a read-only view of the data directory
+# instead, which the user manager honours only where it can set up a mount namespace; where it
+# cannot, the unit fails at start with status=226/NAMESPACE and the line can be reset with
+# `systemctl --user edit iris-relay-shadow` (ReadOnlyPaths=, empty, on its own line).
+ReadOnlyPaths=%h/.local/share/iris
+NoNewPrivileges=yes
+EnvironmentFile=-%h/.config/iris/env
+ExecStart=%h/.local/bin/iris-relay --shadow
+Restart=on-failure
+RestartSec=30
+# It shares the box with the voice loop, so it runs at low priority like the memory writer.
+Nice=15
+CPUWeight=20
+IOSchedulingClass=idle
+
+[Install]
+WantedBy=default.target
