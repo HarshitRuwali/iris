@@ -16,7 +16,7 @@ It is modelled on how Claude Code's file memory works, made retrievable by a mod
 
 This is not wired into the relay yet. Today it is a library, a command, a writer on a timer and
 an MCP server; how it is installed and run on the box is in
-[Iris memory](../../docs/voice-loop.md#iris-memory).
+[Iris memory](../../docs/voice/memory.md#iris-memory).
 
 ## Layout
 
@@ -50,7 +50,7 @@ too). Tables:
 - `episodes`: `id`, `ts`, `scope`, `origin`, `said`, `reply`, `actions` (JSON). An FTS5 index
   covers `said` and `reply`.
 - `daily_summaries`: one text per local day and scope.
-- `meta`: the writer's watermark.
+- `meta`: the writer's watermark (`distill_last_id`, the id of the last episode processed).
 
 A database written before scopes is migrated when it is opened: the `scope` columns are
 added with every existing row `personal`, the unique index on names becomes one per scope and
@@ -101,7 +101,7 @@ everything that feeds a personal prompt reads the personal scope only.
   shown to the model and never become personal facts, and a created fact whose text has a work
   signal is filed as work, not personal. `iris-memory distill --scope work` is the opt-in pass
   over work episodes; it sees the work profile only, writes the work scope only and has its own
-  watermark (`distill_since:work`). Nothing runs it on a timer.
+  watermark (`distill_last_id:work`). Nothing runs it on a timer.
 - **Summaries.** `summarise_day` makes one summary per scope, each by its own model call over
   that scope's exchanges, so a personal summary never mentions work and the reverse.
   `iris-memory summarise` writes both (it prints the personal one); `--scope personal` or
@@ -179,7 +179,7 @@ default `all`; `log` takes `--work`. See [Scopes](#scopes).
 | `iris-memory log --origin voice --said S --reply R --actions '[...]'` | record one exchange (`--work` files it in the work scope) |
 | `iris-memory summarise --date 2026-11-25` | summarise a day with a model (default yesterday; `--force` redoes one); a personal and a work summary, or one with `--scope` |
 | `iris-memory distill --since TS` | the writer; `--dry-run` shows the operations and writes nothing; personal exchanges only unless `--scope work` |
-| `iris-memory export --out FILE` | everything as Markdown (file mode 0600); `--all` adds superseded facts; `--scope work` exports the work scope |
+| `iris-memory export --out FILE` | everything as Markdown (file mode 0600, written to a temp file and renamed over FILE, so a failure leaves the old file); `--all` adds superseded facts; `--scope work` exports the work scope |
 | `iris-memory seed` | the owner-stated facts in `iris_memory/seed.json`; a dry run until `--apply` |
 | `iris-memory import-hermes` | one-time seed from Hermes's notes; a dry run until `--apply` |
 | `iris-memory sync` | push every active fact to the semantic index |
@@ -207,10 +207,12 @@ older notes may no longer be true.
 
 ## The writer
 
-`iris-memory distill` runs one model pass over the exchanges since the last successful pass
-(`--since` overrides the watermark; with no watermark, the last 24 hours). It sends the current
-profile and at most 60 recent exchanges, without mail and calendar ones and without work
-exchanges (see [Scopes](#scopes)), and expects JSON only:
+`iris-memory distill` runs one model pass over the next exchanges after the last successful
+pass (`--since` overrides the watermark; with no watermark, the last 24 hours). It sends the
+current profile and the oldest at most 60 of those exchanges, without mail and calendar ones and
+without work exchanges (see [Scopes](#scopes)), and expects JSON only. The watermark is an
+episode id, not a time, so exchanges logged in the same second are never lost, and a backlog of
+more than 60 drains over several passes (30 minutes apart on the timer) with none skipped:
 
 ```json
 {"operations": [{"op": "create", "type": "preference", "name": "coffee-order",
@@ -232,32 +234,51 @@ secret, from mail or calendar, or about other people.
   skipped as a duplicate; a `create` with the name of an active fact whose text differs
   supersedes it.
 - An operation that holds a secret is refused.
-- The watermark moves only after a pass succeeds. With no new exchanges there is no model
-  call.
+- The watermark moves only after a pass succeeds, and only to the last exchange that pass
+  looked at. With no new exchanges there is no model call. A database that only has the old
+  time watermark (`distill_since`) is converted on its first pass: it starts at the first
+  exchange whose time is the same as or later than that time, so it may read a few again but
+  never skips one. `--since TS` is converted the same way.
 
 The source of a written fact is `distill:<time of the first exchange>: <reason>`.
 
 **Model.** The local model-queue proxy by default: `http://100.88.214.113:8099/v1/chat/completions`,
 model `qwen3.8-27b`, no key, `reasoning_effort: none`, a 90 s timeout. When it is down or slow
-the command exits 1 with `model queue unavailable: ...`. When `~/.config/iris/anthropic.key`
-exists with mode 0600 a direct Anthropic Messages API call is used instead (a key file others
-can read is ignored with a warning). The key is read from the file for each call, sent in one
-header and never printed, logged or put in an error message.
+the command exits 1 with `model queue unavailable: ...`. A hosted model is opt-in, because it
+sends the exchanges (voice transcripts) off the box: with `IRIS_MEMORY_REMOTE_MODEL=1` and a
+`~/.config/iris/anthropic.key` with mode 0600, a direct Anthropic Messages API call is used
+instead (a key file others can read is ignored with a warning). A key file without the variable
+never selects it. The key is read from the file for each call, sent in one header and never
+printed, logged or put in an error message. The request carries no sampling parameters
+(Claude Haiku 5.5 rejects `temperature`), asks for `effort: low` and adds 2048 tokens to the
+caller's `max_tokens` for the model's thinking; only the text blocks of the reply are used.
 
 **Timers.** `deploy/voice/iris-memory.timer` runs `iris-memory distill` (personal scope) every 30 minutes and
 `deploy/voice/iris-memory-summarise.timer` runs `iris-memory summarise` (yesterday) at 03:30.
 Both are not persistent, run at `Nice=15` with `CPUWeight=20` and idle I/O, are installed by
-`deploy/voice/install.sh` and are never enabled by it.
+`deploy/voice/install.sh memory` and are never enabled by it.
 
 ## MCP server
 
-`iris-memory mcp` speaks JSON-RPC 2.0 over stdio, one JSON message per line, with the tools
-`memory_profile`, `memory_recall` (`query`, `k`), `memory_remember` (`type`, `name`,
-`description`, `body`; the source is `mcp`), `memory_forget` (`id`) and `memory_episodes` (`n`,
-`query`, `since`). Every tool but `memory_forget` takes `scope`, `personal` (the default) or
-`work`; a write with a work signal in its text lands in `work` whatever it asks. A tool failure
-(a refused secret, a bad type, a bad scope) is a result with `isError: true`; a protocol
-failure is a JSON-RPC error.
+`iris-memory mcp` speaks JSON-RPC 2.0 over stdio, one JSON message per line. The read tools are
+always listed: `memory_profile`, `memory_recall` (`query`, `k`) and `memory_episodes` (`n`,
+`query`, `since`). Every tool takes `scope`, `personal` (the default) or `work`.
+
+What an agent writes is loaded into every later prompt through `profile()`, so text injected
+from a web page or a chat message must not be able to write by default:
+
+- `memory_remember` (`type`, `name`, `description`, `body`; the source is `mcp`) is listed only
+  when the server runs with `IRIS_MEMORY_MCP_WRITE=1` (exactly `1`; add it to the `env:` block
+  of the entry below). Without it the tool is not offered to the client and a call returns a tool
+  error that names the variable. A write with a work signal in its text lands in `work`
+  whatever it asks.
+- There is no delete tool. Deleting is `iris-memory forget ID` on the command line; a
+  correction over MCP is `memory_remember` with the same name, which keeps the old fact as
+  history. A call to `memory_forget` is an unknown tool.
+
+A tool failure (a refused secret, a bad type, a bad scope, a database error such as `database
+is locked`) is a result with `isError: true` and the server keeps serving; a protocol failure
+is a JSON-RPC error.
 
 For Hermes, add a stdio entry to `mcp_servers` in `~/.hermes/config.yaml` (this repo never
 writes that file; the gateway reconciles `mcp_servers` within a minute of a change):
@@ -283,7 +304,9 @@ variables below to change them. The tests exercise the protocol in process and t
 | `IRIS_MEMORY_MODEL_URL` | `http://100.88.214.113:8099/v1/chat/completions` | the model-queue proxy |
 | `IRIS_MEMORY_MODEL` | `qwen3.8-27b` | its model |
 | `IRIS_MEMORY_MODEL_TIMEOUT` | `90` | seconds before the call fails |
-| `IRIS_MEMORY_ANTHROPIC_KEY_FILE` | `~/.config/iris/anthropic.key` | the key file; a usable one selects Anthropic |
+| `IRIS_MEMORY_MCP_WRITE` | unset | `1` lists `memory_remember` in the MCP server; otherwise the MCP server is read-only |
+| `IRIS_MEMORY_REMOTE_MODEL` | unset | `1` allows the hosted Anthropic model (it receives the exchanges); anything else keeps the local queue, key file or not |
+| `IRIS_MEMORY_ANTHROPIC_KEY_FILE` | `~/.config/iris/anthropic.key` | the key file, used only with `IRIS_MEMORY_REMOTE_MODEL=1` |
 | `IRIS_MEMORY_ANTHROPIC_MODEL` | `claude-haiku-5-5` | the Anthropic model |
 
 The relay's own `IRIS_MEMORY_URL`, `IRIS_MEMORY_MIN_SCORE` and `IRIS_MEMORY_AGENTS` belong to

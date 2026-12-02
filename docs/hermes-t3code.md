@@ -7,7 +7,7 @@ to that endpoint as an OAuth client and gets the `t3_*` tools (`t3_project_list`
 `t3_thread_launch`, `t3_thread_wait`, `t3_thread_read`, `t3_thread_send`, ...). This page
 is the canonical walkthrough: the pieces, the sign-in, how to check it, and how to renew or
 revoke it. The study that found this path is [docs/t3-path.md](t3-path.md); the voice side
-is in [docs/voice-loop.md](voice-loop.md), section Hermes configuration.
+is in [docs/voice/install.md](voice/install.md), section Hermes configuration.
 
 These files in this repo carry it:
 
@@ -15,7 +15,7 @@ These files in this repo carry it:
 - `deploy/hermes/t3-links-renew.py`, with `t3-links-renew.service` and `.timer`, keeps the
   links to other machines and the Hermes sign-in from lapsing (see Linked machines and Renew).
 - `hermes/skills/t3-code/SKILL.md` tells Hermes when a request is coding work and how to
-  run it through T3 (see The skill). `deploy/voice/install.sh` installs it to
+  run it through T3 (see The skill). `deploy/voice/install.sh hermes-skills` installs it to
   `~/.hermes/skills/t3-code/`.
 
 ## The pieces
@@ -145,7 +145,7 @@ and parks the server: its tools disappear from runs until the tokens change. Run
 `deploy/hermes/t3-mcp-login.sh` again. If a run started afterwards still has no `t3_*`
 tools, restart the gateway (`systemctl --user restart hermes-gateway`), but only when no
 voice run is active: a restart kills the run, and a voice run must never do it itself
-(`docs/voice-loop.md`).
+(`docs/voice/behaviour.md`).
 
 ## Revoke
 

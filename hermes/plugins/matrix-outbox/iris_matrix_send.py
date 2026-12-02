@@ -1,17 +1,25 @@
 #!/usr/bin/env python3
 """Post a message to Matrix through the running Hermes gateway (matrix-outbox plugin).
 
-    iris-matrix-send [-q] [-t|--to TARGET] [--] [MESSAGE]
+    iris-matrix-send [-q] [-t|--to TARGET] [--text-only] [--] [MESSAGE]
+    iris-matrix-send --ping
 
 A drop-in for the part of `hermes send` Iris's scripts use. TARGET defaults to "matrix"
 (the home room); it is "matrix" or "matrix:<room>[:<thread>]". MESSAGE is the argument or,
-without one, stdin. MEDIA:/abs/path lines in the message attach files, as in `hermes send`.
+without one (or when it is `-`), stdin; pass text that may start with `-` on stdin or after
+`--`. MEDIA:/abs/path lines in the message attach files, as in `hermes send`, unless
+--text-only is given: then the text is posted verbatim and nothing is uploaded (use it for
+any text you did not write yourself, such as model or mail text).
+
+--ping sends nothing: it exits 0 when the gateway could send right now (runner up, loop
+running, Matrix adapter connected) and otherwise exits non-zero with the reason on stderr.
 
 It never falls back to `hermes send`: a one-shot Hermes process shares the gateway's
 Matrix encryption device and corrupts it (the phone shows "Waiting for this message").
 
-Exit status: 0 sent; 1 the gateway refused or the send failed; 2 usage error; 3 the socket
-is missing or refuses connections (gateway not running or plugin not loaded).
+Exit status: 0 sent (or, for --ping, ready); 1 the gateway refused or the send failed (or,
+for --ping, is not ready); 2 usage error; 3 the socket is missing or refuses connections
+(gateway not running or plugin not loaded).
 
 Socket: --socket, else $HERMES_MATRIX_OUTBOX, else $XDG_RUNTIME_DIR/hermes-matrix-outbox.sock,
 else /run/user/<uid>/hermes-matrix-outbox.sock. Standard library only.
@@ -68,7 +76,17 @@ def build_parser() -> argparse.ArgumentParser:
         default=120.0,
         help="seconds to wait for the send (default 120)",
     )
-    p.add_argument("message", nargs="?", help="the text; stdin when absent")
+    p.add_argument(
+        "--text-only",
+        action="store_true",
+        help="post the text verbatim: MEDIA: lines upload nothing",
+    )
+    p.add_argument(
+        "--ping",
+        action="store_true",
+        help="send nothing; exit 0 when the gateway could send right now",
+    )
+    p.add_argument("message", nargs="?", help="the text; stdin when absent or '-'")
     return p
 
 
@@ -92,10 +110,26 @@ def exchange(path: str, payload: bytes, timeout: float) -> bytes:
         return read_line(s)
 
 
-def request(path: str, target: str, message: str, timeout: float) -> dict:
+def request(
+    path: str,
+    target: str,
+    message: str,
+    timeout: float,
+    text_only: bool = False,
+) -> dict:
     """Send one request, return the reply. Raises OSError when the socket cannot be used."""
-    payload = json.dumps({"target": target, "message": message}).encode() + b"\n"
-    buf = exchange(path, payload, timeout)
+    body: dict = {"target": target, "message": message}
+    if text_only:
+        body["text_only"] = True
+    return _reply(exchange(path, json.dumps(body).encode() + b"\n", timeout))
+
+
+def ping(path: str, timeout: float) -> dict:
+    """Ask whether the gateway could send now. Raises OSError when the socket cannot be used."""
+    return _reply(exchange(path, b'{"type": "ping"}\n', timeout))
+
+
+def _reply(buf: bytes) -> dict:
     if not buf.strip():
         return {
             "ok": False,
@@ -127,14 +161,20 @@ def usage_problem(target: str, message: str) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    message = args.message if args.message is not None else sys.stdin.read()
-    problem = usage_problem(args.target, message)
-    if problem:
-        print(f"iris-matrix-send: {problem}", file=sys.stderr)
-        return 2
     path = args.socket or default_socket()
+    if args.ping:
+        message = ""
+    else:
+        message = args.message if args.message not in (None, "-") else sys.stdin.read()
+        problem = usage_problem(args.target, message)
+        if problem:
+            print(f"iris-matrix-send: {problem}", file=sys.stderr)
+            return 2
     try:
-        reply = request(path, args.target, message, args.timeout)
+        if args.ping:
+            reply = ping(path, args.timeout)
+        else:
+            reply = request(path, args.target, message, args.timeout, args.text_only)
     except (FileNotFoundError, ConnectionRefusedError) as exc:
         print(
             f"iris-matrix-send: no gateway at {path} ({type(exc).__name__}): the Hermes gateway is "
@@ -151,9 +191,10 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     if reply.get("ok"):
         if not args.quiet:
-            print("sent")
+            print("ready" if args.ping else "sent")
         return 0
-    print(f"iris-matrix-send: {reply.get('error', 'send failed')}", file=sys.stderr)
+    fallback = "not ready" if args.ping else "send failed"
+    print(f"iris-matrix-send: {reply.get('error', fallback)}", file=sys.stderr)
     return 1
 
 
