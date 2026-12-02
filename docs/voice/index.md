@@ -23,11 +23,13 @@ the code here is its home in the repo.
 - [voiceprint-gate.md](voiceprint-gate.md): The voiceprint gate: a request that is not his voice is dropped before anything runs, in a busy room, for a sound-alike wake, and for a name that stands first or last.
 - [call-mode.md](call-mode.md): Call mode: nothing is spoken and no wake is taken while he is on a phone call.
 - [phone.md](phone.md): The phone and watch endpoint: push-to-talk requests over the tailnet, device tokens and the HTTP API.
+- [dashboard.md](dashboard.md): The owner's web dashboard: status, stats, logs and a few controls over the tailnet.
 - [corpus-and-eval.md](corpus-and-eval.md): Evaluating a change by numbers, the speech corpus and reading takes.
 - [config/index.md](config/index.md): Configuration: one page per program.
 - [config/iris-listen.md](config/iris-listen.md): Environment variables of iris-listen.
 - [config/iris-voice-relay.md](config/iris-voice-relay.md): Environment variables of iris-voice-relay.
 - [config/iris-tts.md](config/iris-tts.md): The iris-tts server and its socket protocol.
 - [install.md](install.md): Hermes configuration and the install steps.
+- [deploy-check.md](deploy-check.md): The deploy check: an end-to-end check of the running loop after a deploy.
 - [operations.md](operations.md): What is kept, the latency lines, troubleshooting and known limits.
 - [development.md](development.md): Running the voice loop's tests.
