@@ -16,11 +16,10 @@
 //! When `python3`, or the relay next to this workspace, is missing the test says why and passes.
 //! The relay is loaded under its own speaker guard (stub players, a temporary data directory).
 
+use iris_core::probe::{run_python, Ran, Rng};
 use iris_spool::{parse, Kept, ParseError};
 use serde_json::{json, Value};
-use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
 
 /// The relay's folder, next to this workspace's `libs`.
 fn relay_dir() -> PathBuf {
@@ -42,24 +41,9 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// A tiny deterministic generator (xorshift), so the corpus never changes between runs.
-struct Rng(u64);
-
-impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0
-    }
-
-    fn below(&mut self, n: usize) -> usize {
-        (self.next() % n as u64) as usize
-    }
-
-    fn pick<'a>(&mut self, pool: &[&'a str]) -> &'a str {
-        pool[self.below(pool.len())]
-    }
+/// One value of a pool.
+fn pick<'a>(rng: &mut Rng, pool: &[&'a str]) -> &'a str {
+    pool[rng.below(pool.len())]
 }
 
 const TEXT: &[&str] = &[
@@ -218,15 +202,15 @@ fn generated(rng: &mut Rng) -> String {
     let mut parts: Vec<String> = Vec::new();
     for (key, pool, percent) in keys {
         if rng.below(100) < percent {
-            parts.push(format!("\"{key}\":{}", rng.pick(pool)));
+            parts.push(format!("\"{key}\":{}", pick(rng, pool)));
             if rng.below(100) < 4 {
                 // a repeated key: the last one counts
-                parts.push(format!("\"{key}\":{}", rng.pick(pool)));
+                parts.push(format!("\"{key}\":{}", pick(rng, pool)));
             }
         }
     }
     if rng.below(100) < 12 {
-        parts.push(format!("\"announce\":{}", rng.pick(ANNOUNCE)));
+        parts.push(format!("\"announce\":{}", pick(rng, ANNOUNCE)));
     }
     if rng.below(100) < 15 {
         let (key, value) = EXTRA[rng.below(EXTRA.len())];
@@ -292,7 +276,7 @@ fn shapes() -> Vec<Vec<u8>> {
 }
 
 fn corpus() -> Vec<Vec<u8>> {
-    let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+    let mut rng = Rng::new(0x9e37_79b9_7f4a_7c15);
     let mut all = shapes();
     all.extend((0..3000).map(|_| generated(&mut rng).into_bytes()));
     all
@@ -306,55 +290,23 @@ fn run_probe(cases: &[Vec<u8>]) -> Option<Vec<Value>> {
         println!("skipped: the Python relay is not next to this workspace ({relay:?})");
         return None;
     }
-    let spawned = Command::new("python3")
-        .arg("-I")
-        .arg(probe_script())
-        .arg(&relay)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn();
-    let mut child = match spawned {
-        Ok(child) => child,
-        Err(e) => {
-            println!("skipped: python3 cannot be started ({e})");
-            return None;
-        }
-    };
-    let mut stdin = child.stdin.take()?;
-    let lines: Vec<String> = cases
+    let lines = cases
         .iter()
         .enumerate()
         .map(|(id, bytes)| json!({"id": id, "hex": hex(bytes)}).to_string())
         .collect();
-    let writer = std::thread::spawn(move || {
-        for line in lines {
-            if writeln!(stdin, "{line}").is_err() {
-                break;
-            }
+    match run_python(&probe_script(), &[&relay], lines) {
+        Ok(Ran::Output(out)) => Some(
+            out.iter()
+                .map(|line| serde_json::from_str(line).expect("a json line"))
+                .collect(),
+        ),
+        Ok(Ran::Skipped(why)) => {
+            println!("skipped: {why}");
+            None
         }
-    });
-    let stdout = child.stdout.take()?;
-    let results: Vec<Value> = BufReader::new(stdout)
-        .lines()
-        .map_while(Result::ok)
-        .filter(|l| !l.trim().is_empty())
-        .filter_map(|l| serde_json::from_str(&l).ok())
-        .collect();
-    let _ = writer.join();
-    let status = child.wait().ok()?;
-    if !status.success() || results.len() != cases.len() {
-        let mut errors = String::new();
-        if let Some(mut err) = child.stderr.take() {
-            let _ = std::io::Read::read_to_string(&mut err, &mut errors);
-        }
-        panic!(
-            "the probe failed: status {status:?}, {} of {} results\n{errors}",
-            results.len(),
-            cases.len()
-        );
+        Err(e) => panic!("{e}"),
     }
-    Some(results)
 }
 
 /// Python's exception for each reason, as the probe reports it.

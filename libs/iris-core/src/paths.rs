@@ -64,6 +64,13 @@ impl Env {
             .filter(|v| !v.is_empty())
     }
 
+    /// The value of `name` as it is set, empty included; `None` only when it is unset. A setting
+    /// that Python reads with `os.environ.get(name, default)` needs this, because there a
+    /// variable set to the empty string is not the default.
+    pub fn get_raw(&self, name: &str) -> Option<&OsStr> {
+        self.vars.get(OsStr::new(name)).map(OsString::as_os_str)
+    }
+
     /// The user id, when it is known.
     pub fn uid(&self) -> Option<u32> {
         self.uid
@@ -170,6 +177,15 @@ mod tests {
         assert_eq!(hermes_home(&e), Ok(PathBuf::from("/home/u/.hermes")));
         assert_eq!(local_bin(&e), Ok(PathBuf::from("/home/u/.local/bin")));
         assert_eq!(home_dir(&e), Ok(PathBuf::from("/home/u")));
+    }
+
+    #[test]
+    fn get_raw_tells_an_empty_value_from_an_unset_one() {
+        let e = env(&[("EMPTY", ""), ("SET", "x")], None);
+        assert_eq!(e.get("EMPTY"), None, "get counts an empty value as unset");
+        assert_eq!(e.get_raw("EMPTY"), Some(std::ffi::OsStr::new("")));
+        assert_eq!(e.get_raw("SET"), Some(std::ffi::OsStr::new("x")));
+        assert_eq!(e.get_raw("UNSET"), None);
     }
 
     #[test]
