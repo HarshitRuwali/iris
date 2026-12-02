@@ -12,3 +12,4 @@ answer. `phrases/` holds the texts of the acknowledgement and progress clips, an
 - Data flow from speech to reply: [docs/voice/data-flow.md](../../docs/voice/data-flow.md)
 - The local fast path and the fast tier: [docs/voice/fast-path.md](../../docs/voice/fast-path.md), [docs/voice/fast-tier.md](../../docs/voice/fast-tier.md)
 - The phone and watch endpoint (`iris_phone.py`, started by the relay): [docs/voice/phone.md](../../docs/voice/phone.md)
+- The black-box scenarios that run this relay as a process, the same ones the Rust relay will have to pass (a change to the relay's behaviour updates a scenario in the same change): [docs/voice/development.md](../../docs/voice/development.md#the-relay-scenarios)

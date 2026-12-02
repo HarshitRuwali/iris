@@ -36,6 +36,19 @@ impl Scratch {
     pub fn join(&self, name: impl AsRef<Path>) -> PathBuf {
         self.dir.join(name)
     }
+
+    /// The names of the entries directly in the directory, sorted: what a test compares before and
+    /// after to show that a program created or removed nothing.
+    pub fn names(&self) -> Vec<String> {
+        let mut all: Vec<String> = std::fs::read_dir(&self.dir)
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        all.sort();
+        all
+    }
 }
 
 impl AsRef<Path> for Scratch {
@@ -53,6 +66,17 @@ impl Drop for Scratch {
 #[cfg(test)]
 mod tests {
     use super::Scratch;
+
+    #[test]
+    fn the_names_are_the_entries_directly_inside_sorted() {
+        let dir = Scratch::new("scratch-names").unwrap();
+        assert_eq!(dir.names(), Vec::<String>::new());
+        for name in ["b.txt", ".hidden", "a.txt"] {
+            std::fs::write(dir.join(name), "x").unwrap();
+        }
+        std::fs::create_dir_all(dir.join("sub/deeper")).unwrap();
+        assert_eq!(dir.names(), [".hidden", "a.txt", "b.txt", "sub"]);
+    }
 
     #[test]
     fn each_scratch_directory_is_new_empty_and_gone_when_dropped() {

@@ -487,6 +487,7 @@ name = "iris-matrix"
 version = "0.1.0"
 dependencies = [
  "iris-core",
+ "iris-pyjson",
  "serde_json",
 ]
 
@@ -496,6 +497,41 @@ version = "0.1.0"
 dependencies = [
  "iris-core",
  "iris-matrix",
+]
+
+[[package]]
+name = "iris-pyjson"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
+name = "iris-relay"
+version = "0.1.0"
+dependencies = [
+ "iris-core",
+ "iris-intents",
+ "iris-spool",
+ "serde_json",
+]
+
+[[package]]
+name = "iris-scenarios"
+version = "0.1.0"
+dependencies = [
+ "iris-core",
+ "serde_json",
+]
+
+[[package]]
+name = "iris-spool"
+version = "0.1.0"
+dependencies = [
+ "iris-core",
+ "iris-intents",
+ "iris-pyjson",
+ "serde_json",
 ]
 
 [[package]]

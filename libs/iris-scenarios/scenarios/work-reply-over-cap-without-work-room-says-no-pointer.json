@@ -1,0 +1,43 @@
+{
+  "about": "A long work reply with no work room says nothing about where the rest is, because it is posted nowhere.",
+  "gateway": {"runs": [{"events": [{"event": "message.delta", "delta": "=> work\n"}, {"event": "message.delta", "delta": "One is blocked. ", "delay_ms": 100}, {"event": "message.delta", "delta": "Two is blocked. ", "delay_ms": 100}, {"event": "message.delta", "delta": "Three is blocked. ", "delay_ms": 100}, {"event": "message.delta", "delta": "Four is blocked.", "delay_ms": 100}, {"event": "run.completed", "delay_ms": 100}]}]},
+  "steps": [
+    {"drop": {"session": {"text": "what is the status of the review", "origin": "wake", "heard_ms": "auto"}}},
+    {"wait": {"lane": "audio", "contains": "Three is blocked.", "timeout_s": 10}},
+    {"wait": {"journal": "work post dropped", "n": 2, "timeout_s": 10}},
+    {"wait": {"lane": "ctl:.follow", "contains": "touched", "timeout_s": 10}}
+  ],
+  "expect": {
+    "audio": [
+      {"say":"One is blocked.","speaking":true},
+      {"say":"Two is blocked.","speaking":true},
+      {"say":"Three is blocked.","speaking":true}
+    ],
+    "ctl:.follow": [
+      "touched"
+    ],
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav"]}
+    ],
+    "gateway:run-1": [
+      {"POST":"/v1/runs","body":{"conversation_history":[],"input":"what is the status of the review","instructions":{"base":"fnv:d8bd11db27","tail":"It is now <time>. Answer a question about the time, the date or the day from this, without a tool."},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-<stamp>"}},
+      {"GET":"/v1/runs/run-1/events"},
+      {"GET":"/v1/runs/run-1"}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "session (32 chars)",
+      "run run-1 (1 in parallel)",
+      "event run.completed",
+      "work post dropped: no work room",
+      "work post dropped: no work room",
+      "latency: first_text=<s> first_audio=<s> synth=<s> run=<s> path=hermes listen=<s>"
+    ],
+    "tts": [
+      {"result":"ok","text":"One is blocked.","via":"socket"},
+      {"result":"ok","text":"Two is blocked.","via":"socket"},
+      {"result":"ok","text":"Three is blocked.","via":"socket"}
+    ]
+  }
+}
