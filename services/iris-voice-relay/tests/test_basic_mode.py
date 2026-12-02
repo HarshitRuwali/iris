@@ -181,7 +181,8 @@ def hear(r, text, origin="wake", test=False):
 
 
 def posts(r):
-    return [r.voice._posts.get_nowait() for _ in range(r.voice._posts.qsize())]
+    # (text, media): the room a post goes to is checked in test_work_room.py
+    return [r.voice._posts.get_nowait()[:2] for _ in range(r.voice._posts.qsize())]
 
 
 def spoken(r):
@@ -1084,6 +1085,21 @@ def test_spoken_sentences_never_start_with_friday():
     )
 
 
+def test_speech_text_never_adds_a_notice_of_its_own():
+    """The reply stream caps a reply at three sentences and says where the rest is, naming
+    the room it went to. speech_text adds nothing of that kind: a long reply of one sentence
+    (nothing cut) gets no "The rest is in the voice notes room.", and a notice already in
+    the text is kept as it is."""
+    one = "this goes on " * 80 + "and then it ends."
+    check(len(one) > 600, "too short to hit the old cap")
+    check(m.speech_text(one) == one, "a sentence that was not cut got a notice")
+    many = " ".join(f"Sentence {n} " + "goes on here " * 20 + "end." for n in "ABCDEF")
+    check(m.speech_text(many) == many, "speech_text cut or added to a long text")
+    for notice in (m.REST_NOTICE, m.WORK_REST_NOTICE):
+        text = " ".join(["One " + "is here " * 30 + "now."] * 3) + " " + notice
+        check(m.speech_text(text) == text, f"{notice!r} was changed: {text[-80:]}")
+
+
 def test_instructions_name_the_device():
     id_file = pathlib.Path(os.environ["SOLOIST_DEVICE_ID_FILE"])
     id_file.unlink(missing_ok=True)
@@ -1175,6 +1191,7 @@ test_no_wake_origin_never_starts_a_run()
 test_a_declined_local_command_from_a_no_wake_session_is_dropped()
 test_instructions_name_the_device()
 test_spoken_sentences_never_start_with_friday()
+test_speech_text_never_adds_a_notice_of_its_own()
 print(
     "ok: basic mode (heard, armed, arming, questions, history, room, queue, instructions)"
 )

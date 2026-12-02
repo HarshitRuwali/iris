@@ -5,7 +5,7 @@ After=network-online.target
 [Service]
 # Installed by deploy/claude-runs/install.sh from services/iris-claude-runs; see
 # services/iris-claude-runs/README.md. It is never enabled or started by the install; the
-# relay uses it only when IRIS_AGENT=claude (docs/voice-loop.md).
+# relay uses it only when IRIS_AGENT=claude (docs/voice/install.md).
 # Settings can be overridden with Environment= lines (systemctl --user edit iris-claude-runs):
 # IRIS_CLAUDE_RUNS_PORT, IRIS_CLAUDE_RUNS_TOKEN_FILE, IRIS_CLAUDE_KEY_FILE, IRIS_CLAUDE_RUNS_DIR,
 # IRIS_SOUL_FILE, HERMES_HOME, IRIS_CLAUDE_T3_TOKEN_FILE, IRIS_CLAUDE_MODEL, IRIS_CLAUDE_EFFORT,

@@ -12,6 +12,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import sys
 import tempfile
 from typing import ClassVar
@@ -127,6 +128,16 @@ def test_weather_renderings():
         "articles",
     )
     check(weather.spoken(None) == "" and weather.report(None) == "", "no data")
+    # the WMO codes in words, and a place that cannot be read
+    check(
+        [weather.desc(c) for c in (0, 2, 3, 61, 65, 95)]
+        == ["clear", "partly cloudy", "overcast", "rain", "rain", "thunderstorms"],
+        "codes",
+    )
+    os.environ["IRIS_WEATHER_LATLON"] = "not,numbers"
+    check(weather.latlon() is None, "an unreadable place")
+    os.environ["IRIS_WEATHER_LATLON"] = "30.32,78.03"
+    check(weather.latlon() == (30.32, 78.03), "a readable place")
     logged = []
     check(weather.forecast(fetch=failing, log=logged.append) is None, "a failed fetch")
     check(logged == ["weather unavailable: OSError"], f"{logged}")
@@ -213,10 +224,83 @@ def test_the_announce_file():
         )
 
 
+def other_writer_first(real):
+    """`real` (os.link or os.replace) wrapped so that, on its first call, another program
+    writing into the same spool takes the destination name just before it (the race an
+    exists() check cannot close). Records (source, destination) of each call and stops a
+    loop that never ends."""
+    calls = []
+
+    def racing(src, dst, *args, **kwargs):
+        calls.append((pathlib.Path(src), pathlib.Path(dst)))
+        check(len(calls) <= 5, "the publish keeps retrying")
+        if len(calls) == 1:
+            pathlib.Path(dst).write_text('{"announce": "the other writer\'s"}')
+        return real(src, dst, *args, **kwargs)
+
+    return racing, calls
+
+
+def test_the_announce_file_never_replaces_another_writers_file():
+    """The spool is shared with the listener and others: a name taken by another writer, even
+    one that appeared after the check, is never replaced. The file is published with a hard
+    link, which cannot replace, from a temporary name of this process; the temporary file is
+    always removed."""
+    other = '{"announce": "the other writer\'s"}'
+    with tempfile.TemporaryDirectory() as tmp:
+        spool = pathlib.Path(tmp) / "voice-spool"
+        spool.mkdir()
+        # a name that is taken already: the next millisecond
+        (spool / "1700000000000.json").write_text(other)
+        path = morning.write_announce(spool, "Good morning.", now_ms=1700000000000)
+        check(path.name == "1700000000001.json", f"{path.name}")
+        check((spool / "1700000000000.json").read_text() == other, "replaced a file")
+        # a name another writer takes between the check and the publish
+        real_link, real_replace = os.link, os.replace
+        racing_link, links = other_writer_first(real_link)
+        racing_replace, replaces = other_writer_first(real_replace)
+        os.link, os.replace = racing_link, racing_replace
+        try:
+            path = morning.write_announce(spool, "Second.", now_ms=1700000000010)
+            raced = (spool / "1700000000010.json").read_text()
+        finally:
+            os.link, os.replace = real_link, real_replace
+        check(raced == other, f"another writer's file was replaced: {raced}")
+        check(path.name == "1700000000011.json", f"{path.name}")
+        check(json.loads(path.read_text()) == {"announce": "Second."}, "json")
+        # the temporary name is unique to the process and the call, and is gone
+        sources = {src.name for src, _ in links + replaces}
+        pattern = re.compile(rf"^\.{os.getpid()}-\d+\.json\.tmp$")
+        check(
+            sources and all(pattern.match(n) for n in sources), f"tmp names {sources}"
+        )
+        again = morning.write_announce(spool, "Third.", now_ms=1700000000020)
+        check(again.exists(), "third")
+        names = sorted(p.name for p in spool.iterdir())
+        check(not any(n.startswith(".") for n in names), f"a tmp file is left: {names}")
+
+        # a publish that fails still removes its temporary file
+        def broken(src, dst, *args, **kwargs):
+            raise PermissionError("no link here")
+
+        os.link = broken
+        try:
+            try:
+                morning.write_announce(spool, "Fourth.", now_ms=1700000000030)
+                failed = False
+            except PermissionError:
+                failed = True
+        finally:
+            os.link = real_link
+        left = sorted(p.name for p in spool.iterdir() if p.name.startswith("."))
+        check(failed and left == [], f"failed={failed}, left {left}")
+
+
 test_date_words()
 test_weather_renderings()
 test_the_brief()
 test_the_announce_file()
+test_the_announce_file_never_replaces_another_writers_file()
 print(
     "ok: the morning brief (date words, weather sentence and report, limits, announce file)"
 )

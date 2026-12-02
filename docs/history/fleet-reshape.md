@@ -1,3 +1,5 @@
+> Historical: not maintained. Kept for the record.
+
 # Fleet reshape: cron jobs and rooms (A0-S7 inventory; executed in A2)
 
 Inventory of every Hermes cron job on ubuntu-dev on 2026-10-09 and its new

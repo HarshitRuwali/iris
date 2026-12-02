@@ -5,7 +5,7 @@ No program under `services/` reads these files.
 
 - `voice/`: the desk voice loop on the box: systemd user units, the install,
   clip and smoke-test scripts, and the music speaker under `soloist/`. See
-  [../docs/voice-loop.md](../docs/voice-loop.md).
+  [../docs/voice/index.md](../docs/voice/index.md).
 - `claude-runs/`: the install script, launcher and systemd unit of `iris-claude-runs`, the
   voice relay's second agent backend. See
   [../services/iris-claude-runs/README.md](../services/iris-claude-runs/README.md).

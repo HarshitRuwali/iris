@@ -28,9 +28,9 @@ helpers:
 * **A helper reports where it was asked.** A background helper started from a Matrix
   session (``bg_task.py start`` run through the ``terminal`` tool) gets ``--deliver
   matrix:<room>[:<thread>]`` added to its command, so its result is posted into that
-  room and thread as well as announced aloud (the iris-background skill). A command that
-  already has ``--deliver``, and every non-Matrix session, is left alone: the sentence
-  announced for a voice request already reaches the voice notes room through the relay.
+  room and thread instead of the voice notes room (the iris-background skill). A command
+  that already has ``--deliver``, and every non-Matrix session, is left alone: the result
+  of a voice request is posted to the voice notes room by the skill itself.
   Only the ``terminal`` tool is covered (``execute_code`` is not rewritten), and only a
   command that is exactly one ``bg_task.py start`` at a command position: a start named
   inside an echo, a heredoc body or quotes, or a second mention, is left as written.

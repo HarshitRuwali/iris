@@ -1,0 +1,10 @@
+[Unit]
+Description=Iris weekly learning on Friday at 22:00 India time
+
+[Timer]
+OnCalendar=Fri *-*-* 22:00:00 Asia/Kolkata
+Persistent=false
+RandomizedDelaySec=0
+
+[Install]
+WantedBy=timers.target
