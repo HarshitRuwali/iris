@@ -51,6 +51,11 @@ extraction) lives in `hermes/jobs/iris-mail/`; setup, credentials and tests are 
 [README](hermes/jobs/iris-mail/README.md); the Hermes skill is `hermes/skills/iris-mail/`.
 Its tests run in CI's `iris-mail` job.
 
+Gmail and Calendar access through Google's hosted MCP servers, which Google requires of AI
+agents from 2027-02-01, is the Rust command `iris-google` (read mail and events, create
+events) over the `libs/iris-google` library; setup, commands and limits are in its
+[README](services/iris-google/README.md). It does not change the mail job.
+
 ## Working rules
 
 - Branch from `master`, commit, push the branch, open a PR. Harshit merges.
@@ -69,8 +74,8 @@ Its tests run in CI's `iris-mail` job.
   `ruff-format`, `shellcheck`, `yamllint`. CI runs the same hooks. Rust
   `fmt`, `clippy`, `test` and `build` run in CI's `rust` job and, for development,
   through the `rust:1-slim` container, so nothing is installed on the host for them.
-  `deploy/voice/install.sh all` is the exception: its `listen`, `corpus`, `tts` and `hermes-plugins` components call `cargo build --release` themselves
-  (`hermes-plugins` for the `iris-matrix-send` command), so
+  `deploy/voice/install.sh all` is the exception: its `listen`, `corpus`, `tts`, `google` and `hermes-plugins` components call `cargo build --release` themselves
+  (`hermes-plugins` for the `iris-matrix-send` command, `google` for `iris-google`), so
   installing the voice loop or the Hermes plugins on the box needs a Rust toolchain there. Run the
   hooks without installing anything:
   `docker run --rm -u "$(id -u):$(id -g)" -v "$PWD":/w -w /w -e HOME=/tmp -e PRE_COMMIT_HOME=/w/.pre-commit-cache python:3.12 bash -c 'pip install -q pre-commit && python -m pre_commit run --all-files'`

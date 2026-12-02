@@ -65,6 +65,7 @@ while [ $# -gt 0 ]; do
         ;;
       iris-tts) echo "tts ${TTS_ID:-1}" >"$rel/iris-tts" ;;
       iris-matrix-send) echo "matrix-send ${MATRIX_SEND_ID:-1}" >"$rel/iris-matrix-send" ;;
+      iris-google) echo "google ${GOOGLE_ID:-1}" >"$rel/iris-google" ;;
     esac
     shift
   fi
@@ -386,7 +387,7 @@ inst --dry-run --restart all
 [ -z "$(find "$HOME" -type f)" ] || fail "--dry-run wrote files"
 [ ! -e "$CALLS/cargo" ] || fail "--dry-run ran cargo"
 lacks "$(cat "$CALLS/systemctl" 2>/dev/null | grep -v is-active)" "--user" || fail "--dry-run ran systemctl"
-contains "$out" "+ cargo build --release -p iris-listen -p iris-matrix-send -p iris-tts" || fail "--dry-run plans one build of every package"
+contains "$out" "+ cargo build --release -p iris-listen -p iris-google -p iris-matrix-send -p iris-tts" || fail "--dry-run plans one build of every package"
 contains "$out" "+ install -m 0755 $CARGO_TARGET_DIR/release/iris-matrix-send $HOME/.local/bin/iris-matrix-send" || fail "--dry-run plans the iris-matrix-send binary"
 lacks "$out" "iris_matrix_send.py" || fail "--dry-run no longer installs the Python client"
 contains "$out" "+ generate $HOME/.hermes/docs/voice-loop.md" || fail "--dry-run plans the runbook"
