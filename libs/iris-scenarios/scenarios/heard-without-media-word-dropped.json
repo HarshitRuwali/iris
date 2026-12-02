@@ -1,0 +1,18 @@
+{
+  "about": "A heard session with no media word may be the TV: it is dropped, nothing posted or spoken, and its files deleted.",
+  "commands": {"soloist": [{"match": "ctl status", "stdout": "active device: yes\n"}, {"match": "ctl now", "stdout": "Song - Artist\n  playing | 0:10 / 3:00 | vol 50% | shuffle:off\n"}]},
+  "steps": [
+    {"drop": {"session": {"text": "pause", "origin": "heard", "heard_ms": "auto"}}},
+    {"wait": {"journal": "heard session dropped", "timeout_s": 10}}
+  ],
+  "expect": {
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":[]}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "heard session dropped (no media command, 1 words)"
+    ]
+  }
+}

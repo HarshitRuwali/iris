@@ -499,6 +499,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "iris-scenarios"
+version = "0.1.0"
+dependencies = [
+ "iris-core",
+ "serde_json",
+]
+
+[[package]]
 name = "iris-tts"
 version = "0.1.0"
 dependencies = [

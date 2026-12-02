@@ -4,6 +4,7 @@ members = [
     "libs/iris-core",
     "libs/iris-intents",
     "libs/iris-matrix",
+    "libs/iris-scenarios",
     "services/iris-listen",
     "services/iris-matrix-send",
     "services/iris-tts",
