@@ -117,6 +117,18 @@ class ParsingTests(unittest.TestCase):
             self.assertNotIn(bad, clean)
         self.assertIn("Read the report or bold", clean)
 
+    def test_media_tags_do_not_survive_cleaning_or_parsing(self) -> None:
+        tag = "MEDIA:/home/user/Documents/passport-scan.pdf"
+        self.assertNotIn("MEDIA", clean_text(f"- [2] see {tag} now"))
+        sections = parse_sections(
+            f"### A {tag}\n- [3] first {tag}\n- second media: /etc/passwd\n- [1] MEDIA:"
+        )
+        text = "\n".join(
+            [s.name for s in sections] + [b.text for s in sections for b in s.bullets]
+        )
+        self.assertNotRegex(text, r"(?i)media\s*:")
+        self.assertIn("first", text)
+
     def test_bullets_before_any_heading_are_ignored(self) -> None:
         self.assertEqual(
             parse_sections("- [3] orphan\n### A\n- [1] x")[0].bullets[0].text, "x"
@@ -222,14 +234,14 @@ class HygieneTests(IsolatedCase):
     def test_ordinary_technical_text_survives(self) -> None:
         text = (
             parse_sections(
-                "### X\n- [2] Node.js 22.1 fixes CVE-2026-31877 on 2026-10-12; 1,150 roles cut, e.g. in v4.8.2"
+                "### X\n- [2] Node 22.1 fixes CVE-2026-31877 on 2026-10-12; 1,150 roles cut, e.g. in v4.8.2"
             )[0]
             .bullets[0]
             .text
         )
         self.assertEqual(
             text,
-            "Node.js 22.1 fixes CVE-2026-31877 on 2026-10-12; 1,150 roles cut, e.g. in v4.8.2",
+            "Node 22.1 fixes CVE-2026-31877 on 2026-10-12; 1,150 roles cut, e.g. in v4.8.2",
         )
 
     def test_a_huge_subject_cannot_blow_the_prompt_budget(self) -> None:

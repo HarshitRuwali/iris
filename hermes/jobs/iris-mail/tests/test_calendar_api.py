@@ -264,7 +264,10 @@ class AllowlistTests(IsolatedCase):
 
     def test_reads_retry_transient_errors_but_not_client_errors(self) -> None:
         with FakeCalendar(events_status=503) as server:
-            with self.assertRaises(CalendarError):
+            with (
+                self.assertLogs("iris_mail", "WARNING") as logged,
+                self.assertRaises(CalendarError),
+            ):
                 calendar_request(
                     "GET",
                     "events.list",
@@ -273,6 +276,7 @@ class AllowlistTests(IsolatedCase):
                     base_url=server.url + BASE,
                 )
             self.assertEqual(len(server.requests), 3)
+            self.assertEqual(len(logged.records), 2, "one warning per retry")
         with FakeCalendar(events_status=404) as server:
             with self.assertRaises(CalendarError) as ctx:
                 calendar_request(
@@ -315,7 +319,11 @@ class ClientTests(IsolatedCase):
             )
 
     def test_other_calendar_list_failures_are_not_swallowed(self) -> None:
-        with FakeCalendar(list_status=500) as server, self.assertRaises(CalendarError):
+        with (
+            FakeCalendar(list_status=500) as server,
+            self.assertLogs("iris_mail", "WARNING"),
+            self.assertRaises(CalendarError),
+        ):
             self.client(server).calendars()
 
     def test_calendar_list_keeps_selected_readable_calendars(self) -> None:
