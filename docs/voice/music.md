@@ -97,9 +97,10 @@ logged once (`DUCK failed (...)`) and never stops the listener.
   models, so ducking holds while she thinks and replies). The listener asks the matcher
   (`relay_intent`) itself whatever `EARLY` is, so this does not depend on the `intent` key,
   which `EARLY=0` leaves out. A session the matcher would run (a local command such as the time
-  or the volume) is not ducked. Neither is a weak wake over other talk (2 or more utterances
-  with words in the `WAKE_BUSY_S` before it, see [Missed
-  wakes](wake.md#missed-wakes-and-the-busy-count)): the TV or a call.
+  or the volume) is not ducked. Neither is anything a weak wake opened (a sound-alike such as
+  "here it is" or "eris", in a quiet room or a busy one: the TV, a call or a stray phrase, see
+  [Where her name stands](wake.md#where-her-name-stands)), and a bare weak wake ducks nothing
+  either. Only her name (and "Friday") turns the music down.
 - **How.** If Soloist is playing at more than `DUCK_LEVEL` percent and this listener has not
   ducked it already, the listener writes the volume it has to `SPOOL_DIR/.duck`, checks that
   the file is still there, then runs `soloist ctl volume <DUCK_LEVEL>` and logs

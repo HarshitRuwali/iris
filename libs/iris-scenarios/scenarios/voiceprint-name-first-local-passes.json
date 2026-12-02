@@ -1,0 +1,29 @@
+{
+  "about": "A local command that starts with her name is never judged: anyone may run it, so the scorer is not asked.",
+  "voiceprint": {"scores": [0.05]},
+  "commands": {"soloist": [{"match": "ctl status", "stdout": "active device: yes\n"}, {"match": "ctl now", "stdout": "Song - Artist\n  playing | 0:10 / 3:00 | vol 50% | shuffle:off\n"}]},
+  "steps": [
+    {"drop": {"session": {"text": "skip the song", "origin": "wake", "heard_ms": "auto", "name_at": "first", "wake": "name"}}},
+    {"wait": {"lane": "matrix", "contains": "Iris: Skipped.", "timeout_s": 10}}
+  ],
+  "expect": {
+    "cmd": [
+      {"argv":["ctl","status"],"cmd":"soloist"},
+      {"argv":["ctl","next"],"cmd":"soloist"}
+    ],
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav"]}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "session (13 chars)",
+      "local next (<ms> ms)"
+    ],
+    "matrix": [
+      {"flags":["-q"],"text":"You: skip the song","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"Iris: Skipped.","to":"matrix:!notes:sandbox.test"}
+    ]
+  }
+}

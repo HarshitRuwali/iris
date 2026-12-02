@@ -982,6 +982,83 @@ def test_take_job_reads_the_two_keys_from_the_json():
         check(got == want, f"{body}: {got}")
 
 
+def background_job(job_id="bg1"):
+    """An ended background job nobody has been told of yet; returns its record's path."""
+    folder = pathlib.Path(os.environ["IRIS_BG_DIR"])
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{job_id}.json"
+    path.write_text(
+        json.dumps(
+            {
+                "id": job_id,
+                "title": "Mail digest",
+                "status": "done",
+                "spoken": "Your mail digest is ready.",
+                "started_ts": time.time() - 600,
+            }
+        )
+    )
+    return path
+
+
+def mentioned(path):
+    return json.loads(path.read_text()).get("mentioned") is True
+
+
+def test_a_stopped_held_run_leaves_the_background_note_for_the_next_run():
+    """The held body carries the note, but a run that is stopped never tells Hermes: the
+    job stays unmentioned and the next run that really reaches Hermes carries the note."""
+    job = background_job()
+    r = new_relay(FakePost(FakeStream(["=> answer\nCanberra is the capital."])))
+    say_to(r, "what is the capital of Australia")
+    check(H.stops == ["h1"], f"{H.stops}")
+    check("Mail digest" in H.posts[0][1]["instructions"], "the held body had no note")
+    check(not mentioned(job), "a stopped held run marked the job as mentioned")
+    os.environ["IRIS_PARALLEL_HERMES"] = "0"  # the next run is a plain one, not held
+    try:
+        r.fast.post = FakePost(FakeStream(["=> hermes\n"]))
+        say_to(r, "check the alerts in the homelab")
+    finally:
+        os.environ["IRIS_PARALLEL_HERMES"] = "1"
+    check("Mail digest" in H.posts[-1][1]["instructions"], f"{H.posts[-1][1]}")
+    check(mentioned(job), "the run that carried the note did not mark the job")
+
+
+def test_an_adopted_held_run_marks_the_background_note_when_it_is_adopted():
+    """While the fast tier is still deciding nothing has been told; the adoption is the
+    moment the run becomes Hermes's, and the job is marked then."""
+    job = background_job()
+    r = new_relay(None)
+    gate = threading.Event()
+    r.fast.post = FakePost(GatedStream(["=> hermes\n"], gate))
+    r.on_session(
+        "check the alerts in the homelab",
+        pathlib.Path("/nonexistent.wav"),
+        origin="wake",
+    )
+    wait_for(lambda: len(H.posts) == 1, "the held run to start")
+    check(not mentioned(job), "marked while the run was only held")
+    gate.set()
+    join(r)
+    wait_for(lambda: finished(r), "the adopted run to finish")
+    check("Mail digest" in H.posts[0][1]["instructions"], f"{H.posts}")
+    check(mentioned(job), "an adopted run did not mark the job")
+
+
+def test_a_run_that_never_reached_hermes_does_not_mark_the_background_note():
+    """A start that fails (Hermes down, no held run) tells Hermes nothing."""
+    job = background_job()
+    os.environ["IRIS_PARALLEL_HERMES"] = "0"
+    try:
+        r = new_relay(FakePost(error=OSError("refused")))
+        H.fail_starts = 5
+        say_to(r, "check the alerts in the homelab")
+    finally:
+        os.environ["IRIS_PARALLEL_HERMES"] = "1"
+    check(H.posts == [], f"{H.posts}")
+    check(not mentioned(job), "a run Hermes never got marked the job")
+
+
 sandbox()
 test_a_held_run_is_adopted_when_the_fast_tier_routes_to_hermes()
 test_buffered_text_is_spoken_once_and_in_order_after_adoption()
@@ -1015,6 +1092,9 @@ test_a_weak_busy_local_command_still_runs()
 test_hermes_gets_the_note_when_the_fast_tier_gave_no_route()
 test_a_hermes_ignore_for_a_weak_busy_wake_says_nothing()
 test_take_job_reads_the_two_keys_from_the_json()
+test_a_stopped_held_run_leaves_the_background_note_for_the_next_run()
+test_an_adopted_held_run_marks_the_background_note_when_it_is_adopted()
+test_a_run_that_never_reached_hermes_does_not_mark_the_background_note()
 print(
     "ok: the held Hermes run (adopt, stop, restart, slots, conditions) and the weak wake "
     "in a busy room (keys, note, drop, local command, Hermes note)"

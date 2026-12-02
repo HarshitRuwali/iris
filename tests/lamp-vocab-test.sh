@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # The lamp's names live in four places that must agree: the lamp's own tables
 # (services/iris-lamp/iris_lamp.py), the relay's voice vocabulary
-# (services/iris-voice-relay/iris_intents.py), the listener's copy
-# (services/iris-listen/src/intents.rs) and the docs and Hermes skill that name them. Standard
-# library only. Prints one "FAIL <check>: <message>" line per problem and exits 1, or prints
-# "lamp vocab ok".
+# (services/iris-voice-relay/iris_intents.py), the Rust grammar that the listener uses
+# (libs/iris-intents) and the docs and Hermes skill that name them. The Rust grammar's lists are
+# held to the relay's by the parity test (services/iris-voice-relay/tests/test_intents_parity.py,
+# its `vocabulary` request), not here. Standard library only. Prints one "FAIL <check>:
+# <message>" line per problem and exits 1, or prints "lamp vocab ok".
 #   a. every relay look resolves to a lamp look, every lamp look can be said (itself or an
 #      alias), and "dim" stays out of the relay list ("lamp dim" is a request for dimmer)
 #   b. the relay's party modes are the lamp's party modes
-#   c. the listener's LOOKS, NIGHT_LOOKS and PARTY_MODES are the relay's (NIGHT_LOOKS is the
-#      subset the relay's "<look> light" pattern names)
+#   c. the "<look> light" pattern of the relay names looks that are looks
 #   d. docs/voice/lamp.md has a table row for every look (brightness and colour) and every
 #      party mode (firmware mode and speed) with the values the code has
 #   e. the Hermes skill names every look, alias and party mode
@@ -40,7 +40,6 @@ def load(name, path):
 
 lamp = load("iris_lamp", "services/iris-lamp/iris_lamp.py")
 intents = load("iris_intents", "services/iris-voice-relay/iris_intents.py")
-rust = Path("services/iris-listen/src/intents.rs").read_text(encoding="utf-8")
 doc = Path("docs/voice/lamp.md").read_text(encoding="utf-8")
 wake_doc = Path("docs/voice/wake.md").read_text(encoding="utf-8")
 voice_pages = sorted(Path("docs/voice").rglob("*.md"))
@@ -64,25 +63,12 @@ if set(intents.PARTY_MODES) != set(lamp.PARTY_MODES):
     fail("b", f"relay modes {sorted(intents.PARTY_MODES)} != lamp modes {sorted(lamp.PARTY_MODES)}")
 
 
-# c. the listener's arrays
-def rust_array(name):
-    found = re.search(r"const " + name + r": &\[&str\] = &\[(.*?)\];", rust, re.S)
-    return re.findall(r'"([^"]+)"', found.group(1)) if found else None
-
-
-for name, want in (
-    ("LOOKS", list(intents.LOOKS)),
-    ("PARTY_MODES", list(intents.PARTY_MODES)),
-):
-    got = rust_array(name)
-    if got != want:
-        fail("c", f"intents.rs {name} {got} != the relay's {want}")
-night = rust_array("NIGHT_LOOKS")
+# c. the "<look> light" pattern
 pattern = [p.pattern for _, ps, _ in intents.INTENTS for p in ps if "night|reading|candle" in p.pattern]
-if night != ["night", "reading", "candle"] or len(pattern) != 1:
-    fail("c", f"NIGHT_LOOKS {night} is not the night|reading|candle of the relay's pattern")
-if not set(night or []) <= set(intents.LOOKS):
-    fail("c", "NIGHT_LOOKS has a word that is not a look")
+if len(pattern) != 1:
+    fail("c", f"expected one pattern naming night|reading|candle, found {len(pattern)}")
+if not {"night", "reading", "candle"} <= set(intents.LOOKS):
+    fail("c", "night, reading and candle must be looks")
 
 # d. the doc tables
 for name, (level, (r, g, b)) in lamp.PRESETS.items():

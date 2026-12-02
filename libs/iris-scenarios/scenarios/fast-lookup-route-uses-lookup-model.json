@@ -1,0 +1,49 @@
+{
+  "about": "A request the fast tier marks as a lookup runs on the lookup model.",
+  "env": {"IRIS_PARALLEL_HERMES": "0"},
+  "gateway": {"runs": [{"events": [{"event": "message.delta", "delta": "It ended two to one."}, {"event": "run.completed", "delay_ms": 50}]}]},
+  "fast": {"replies": [{"deltas": ["=> lookup\n"]}]},
+  "steps": [
+    {"drop": {"session": {"text": "what did the match end up being yesterday", "origin": "wake", "heard_ms": "auto"}}},
+    {"wait": {"lane": "audio", "contains": "two to one", "timeout_s": 10}},
+    {"wait": {"lane": "matrix", "contains": "Iris: It ended two to one.", "timeout_s": 10}},
+    {"wait": {"lane": "ctl:.follow", "contains": "touched", "timeout_s": 10}}
+  ],
+  "expect": {
+    "audio": [
+      {"say":"It ended two to one.","speaking":true}
+    ],
+    "ctl:.follow": [
+      "touched"
+    ],
+    "fast": [
+      {"request":{"max_tokens":200,"messages":[{"prompt":"fnv:9480dd706e","report":"No weather report is available: a weather question is => hermes.","role":"system"},{"content":"what did the match end up being yesterday","role":"user"}],"model":"qwen3.8-27b","reasoning_effort":"none","stream":true}}
+    ],
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav"]}
+    ],
+    "gateway:run-1": [
+      {"POST":"/v1/runs","body":{"conversation_history":[],"input":"what did the match end up being yesterday","instructions":{"base":"fnv:d8bd11db27","tail":"It is now <time>. Answer a question about the time, the date or the day from this, without a tool."},"model":"claude-haiku-5-5","model_options":{"reasoning":{"effort":"low"}},"provider":"anthropic","session_id":"iris-voice-<stamp>"}},
+      {"GET":"/v1/runs/run-1/events"},
+      {"GET":"/v1/runs/run-1"}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "session (41 chars)",
+      "fast: route lookup",
+      "run run-1 (1 in parallel) on claude-haiku-5-5",
+      "event run.completed",
+      "work terms file missing: only the built-in terms apply",
+      "latency: first_text=<s> first_audio=<s> synth=<s> run=<s> path=lookup listen=<s> fast=<s>"
+    ],
+    "matrix": [
+      {"flags":["-q"],"text":"You: what did the match end up being yesterday","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"Iris: It ended two to one.","to":"matrix:!notes:sandbox.test"}
+    ],
+    "tts": [
+      {"result":"ok","text":"It ended two to one.","via":"socket"}
+    ]
+  }
+}

@@ -1,0 +1,17 @@
+# iris-presence
+
+`iris-presence`: decides whether the owner is home, away or unknown, from the phone on the
+tailnet (a pong via a LAN address, or the phone's Wi-Fi address in the neighbour table) and
+his kept voice, and runs the actions of a change (the lamp, a Matrix line). It is one
+stdlib-only Python file, `iris_presence.py`, installed as `~/.local/bin/iris-presence`, run
+every 2 minutes by `iris-presence.timer` (`deploy/voice/iris-presence.service`).
+
+It writes `presence.json` in the data directory; `iris-morning` reads it so the morning brief
+is posted instead of spoken while he is away. The Hermes skill `hermes/skills/iris-presence/`
+runs its `away`, `home` and `auto` commands.
+
+- Signals, rules, overrides, settings and limits: [docs/voice/presence.md](../../docs/voice/presence.md)
+- Install: `deploy/voice/install.sh presence` (and `hermes-skills` for the skill); the timer is
+  enabled by hand.
+- Tests: `python3 -I services/iris-presence/tests/test_presence.py`; found by name, so CI runs
+  them with `tests/run-tests.sh python`.

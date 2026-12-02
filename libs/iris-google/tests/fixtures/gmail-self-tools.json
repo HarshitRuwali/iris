@@ -1,0 +1,1085 @@
+{
+ "jsonrpc": "2.0",
+ "id": 2,
+ "result": {
+  "tools": [
+   {
+    "name": "create_draft",
+    "annotations": {
+     "destructiveHint": false,
+     "idempotentHint": false,
+     "openWorldHint": false,
+     "readOnlyHint": false,
+     "title": "Create draft email"
+    }
+   },
+   {
+    "name": "update_draft",
+    "annotations": {
+     "destructiveHint": false,
+     "idempotentHint": false,
+     "openWorldHint": false,
+     "readOnlyHint": false,
+     "title": "Update draft email"
+    }
+   },
+   {
+    "name": "list_drafts",
+    "annotations": {
+     "destructiveHint": false,
+     "idempotentHint": false,
+     "openWorldHint": false,
+     "readOnlyHint": true,
+     "title": "List draft emails"
+    }
+   },
+   {
+    "name": "get_draft",
+    "annotations": {
+     "destructiveHint": false,
+     "idempotentHint": false,
+     "openWorldHint": false,
+     "readOnlyHint": true,
+     "title": "Get draft email"
+    }
+   },
+   {
+    "name": "get_thread",
+    "description": "Retrieves a specific email thread from the authenticated user's Gmail account, including its `viewUrl` and a list of its messages (each with their own `viewUrl` [cut]",
+    "annotations": {
+     "destructiveHint": false,
+     "idempotentHint": true,
+     "openWorldHint": false,
+     "readOnlyHint": true,
+     "title": "Get email thread"
+    },
+    "inputSchema": {
+     "description": "Request message for GetThread RPC.",
+     "properties": {
+      "messageFormat": {
+       "description": "Optional. Specifies the format of the messages returned within the thread. Defaults to `PLAIN_TEXT`. Use `FULL_CONTENT` only when the HTML body is needed. Note: [cut]",
+       "enum": [
+        "MESSAGE_FORMAT_UNSPECIFIED",
+        "MINIMAL",
+        "FULL_CONTENT",
+        "METADATA_ONLY",
+        "PLAIN_TEXT"
+       ],
+       "type": "string"
+      },
+      "threadId": {
+       "description": "Required. The unique identifier of the thread to fetch.",
+       "type": "string"
+      }
+     },
+     "required": [
+      "threadId"
+     ],
+     "type": "object"
+    },
+    "outputSchema": {
+     "$defs": {
+      "AddressDisplayName": {
+       "description": "Represents a display name parsed from an RFC 5322 address header, for example `Alice Smith` from a `From` header that pairs `Alice Smith` with the bracketed add [cut]",
+       "properties": {
+        "displayName": {
+         "description": "Output only. Specifies the display name exactly as it appears in the header, for example `Alice Smith`.",
+         "readOnly": true,
+         "type": "string"
+        },
+        "emailAddress": {
+         "description": "Output only. Specifies the email address, matching a value in `sender`, `toRecipients`, `ccRecipients`, or `bccRecipients`.",
+         "readOnly": true,
+         "type": "string"
+        }
+       },
+       "type": "object"
+      },
+      "AttachmentMetadata": {
+       "description": "Represents an attachment associated with a message.",
+       "properties": {
+        "filename": {
+         "description": "The filename of the attachment.",
+         "type": "string"
+        },
+        "id": {
+         "description": "Output only. The ID of the attachment.",
+         "readOnly": true,
+         "type": "string"
+        },
+        "mimeType": {
+         "description": "The MIME type of the attachment.",
+         "type": "string"
+        },
+        "partId": {
+         "description": "Output only. The MIME part ID of the attachment (e.g., \"1\", \"0.1\"). This represents the 0-indexed hierarchical position of the part within the email MIME tree.  [cut]",
+         "readOnly": true,
+         "type": "string"
+        }
+       },
+       "type": "object"
+      },
+      "Message": {
+       "description": "Message within a thread.",
+       "properties": {
+        "addressDisplayNames": {
+         "description": "Output only. Contains display names from the `From`, `To`, `Cc`, and `Bcc` headers, with one entry for each address in `sender`, `toRecipients`, `ccRecipients`, [cut]",
+         "items": {
+          "$ref": "#/$defs/AddressDisplayName"
+         },
+         "readOnly": true,
+         "type": "array"
+        },
+        "attachmentIds": {
+         "description": "Output only. The attachment ids, only populated if MessageFormat was FULL_CONTENT or PLAIN_TEXT.",
+         "items": {
+          "type": "string"
+         },
+         "readOnly": true,
+         "type": "array"
+        },
+        "attachments": {
+         "description": "Output only. The attachments, only populated if MessageFormat was FULL_CONTENT.",
+         "items": {
+          "$ref": "#/$defs/AttachmentMetadata"
+         },
+         "readOnly": true,
+         "type": "array"
+        },
+        "bccRecipients": {
+         "description": "BCC recipient email addresses.",
+         "items": {
+          "type": "string"
+         },
+         "type": "array"
+        },
+        "ccRecipients": {
+         "description": "CC recipient email addresses.",
+         "items": {
+          "type": "string"
+         },
+         "type": "array"
+        },
+        "date": {
+         "description": "Date of the message in RFC 3339 UTC timestamp format (YYYY-MM-DDTHH:MM:SSZ).",
+         "type": "string"
+        },
+        "historyId": {
+         "description": "Output only. The ID of the last history record that modified this message.",
+         "readOnly": true,
+         "type": "string"
+        },
+        "htmlBody": {
+         "description": "The HTML content of the email, only populated if MessageFormat was FULL_CONTENT.",
+         "type": "string"
+        },
+        "id": {
+         "description": "The unique identifier of the message.",
+         "type": "string"
+        },
+        "internalDate": {
+         "description": "Output only. The internal message creation timestamp (epoch ms).",
+         "readOnly": true,
+         "type": "string"
+        },
+        "labelIds": {
+         "description": "The ids of the labels attached to the message. Includes ids of user labels and standard system labels limited to `INBOX`, `TRASH`, `UNREAD`, `STARRED`, `IMPORTA [cut]",
+         "items": {
+          "type": "string"
+         },
+         "type": "array"
+        },
+        "originalMessageId": {
+         "description": "Optional. Output only. The unique identifier of the original message that was forwarded. Only populated for forwarded messages.",
+         "readOnly": true,
+         "type": "string"
+        },
+        "plaintextBody": {
+         "description": "Full body content, only populated if MessageFormat was FULL_CONTENT or PLAIN_TEXT.",
+         "type": "string"
+        },
+        "raw": {
+         "description": "The raw MIME message content, only populated if MessageFormat was RAW.",
+         "type": "string"
+        },
+        "sender": {
+         "description": "Sender email address.",
+         "type": "string"
+        },
+        "sizeEstimate": {
+         "description": "Output only. Estimated size in bytes of the message.",
+         "format": "int32",
+         "readOnly": true,
+         "type": "integer"
+        },
+        "snippet": {
+         "description": "Snippet of the message body.",
+         "type": "string"
+        },
+        "subject": {
+         "description": "The message subject extracted from headers:",
+         "type": "string"
+        },
+        "threadId": {
+         "description": "Output only. The ID of the thread this message belongs to.",
+         "readOnly": true,
+         "type": "string"
+        },
+        "toRecipients": {
+         "description": "To recipient email addresses.",
+         "items": {
+          "type": "string"
+         },
+         "type": "array"
+        },
+        "viewUrl": {
+         "description": "Output only. Web URL to view the message in the Gmail Web UI.",
+         "readOnly": true,
+         "type": "string"
+        }
+       },
+       "type": "object"
+      }
+     },
+     "description": "Thread containing a list of messages.",
+     "properties": {
+      "id": {
+       "description": "The unique identifier of the thread.",
+       "type": "string"
+      },
+      "messageCount": {
+       "description": "Output only. Total number of messages in this thread in Gmail.",
+       "format": "int32",
+       "readOnly": true,
+       "type": "integer"
+      },
+      "messages": {
+       "description": "A list of messages in the thread, ordered chronologically.",
+       "items": {
+        "$ref": "#/$defs/Message"
+       },
+       "type": "array"
+      },
+      "viewUrl": {
+       "description": "Output only. Web URL to view the thread in the Gmail Web UI.",
+       "readOnly": true,
+       "type": "string"
+      }
+     },
+     "type": "object"
+    }
+   },
+   {
+    "name": "get_message",
+    "description": "Retrieves a specific email message from the authenticated user's Gmail account by its unique message ID, including its `viewUrl`.\n\nUse this tool to inspect a si [cut]",
+    "annotations": {
+     "destructiveHint": false,
+     "idempotentHint": true,
+     "openWorldHint": false,
+     "readOnlyHint": true,
+     "title": "Get email message"
+    },
+    "inputSchema": {
+     "description": "Request message for GetMessage RPC.",
+     "properties": {
+      "messageFormat": {
+       "description": "Optional. Specifies the format of the message returned. Defaults to `PLAIN_TEXT`. Use `FULL_CONTENT` only when the HTML body is needed.",
+       "enum": [
+        "MESSAGE_FORMAT_UNSPECIFIED",
+        "MINIMAL",
+        "FULL_CONTENT",
+        "METADATA_ONLY",
+        "PLAIN_TEXT",
+        "RAW"
+       ],
+       "type": "string"
+      },
+      "messageId": {
+       "description": "Required. The unique identifier of the message to fetch.",
+       "type": "string"
+      }
+     },
+     "required": [
+      "messageId"
+     ],
+     "type": "object"
+    },
+    "outputSchema": {
+     "$defs": {
+      "AddressDisplayName": {
+       "description": "Represents a display name parsed from an RFC 5322 address header, for example `Alice Smith` from a `From` header that pairs `Alice Smith` with the bracketed add [cut]",
+       "properties": {
+        "displayName": {
+         "description": "Output only. Specifies the display name exactly as it appears in the header, for example `Alice Smith`.",
+         "readOnly": true,
+         "type": "string"
+        },
+        "emailAddress": {
+         "description": "Output only. Specifies the email address, matching a value in `sender`, `toRecipients`, `ccRecipients`, or `bccRecipients`.",
+         "readOnly": true,
+         "type": "string"
+        }
+       },
+       "type": "object"
+      },
+      "AttachmentMetadata": {
+       "description": "Represents an attachment associated with a message.",
+       "properties": {
+        "filename": {
+         "description": "The filename of the attachment.",
+         "type": "string"
+        },
+        "id": {
+         "description": "Output only. The ID of the attachment.",
+         "readOnly": true,
+         "type": "string"
+        },
+        "mimeType": {
+         "description": "The MIME type of the attachment.",
+         "type": "string"
+        },
+        "partId": {
+         "description": "Output only. The MIME part ID of the attachment (e.g., \"1\", \"0.1\"). This represents the 0-indexed hierarchical position of the part within the email MIME tree.  [cut]",
+         "readOnly": true,
+         "type": "string"
+        }
+       },
+       "type": "object"
+      }
+     },
+     "description": "Message within a thread.",
+     "properties": {
+      "addressDisplayNames": {
+       "description": "Output only. Contains display names from the `From`, `To`, `Cc`, and `Bcc` headers, with one entry for each address in `sender`, `toRecipients`, `ccRecipients`, [cut]",
+       "items": {
+        "$ref": "#/$defs/AddressDisplayName"
+       },
+       "readOnly": true,
+       "type": "array"
+      },
+      "attachmentIds": {
+       "description": "Output only. The attachment ids, only populated if MessageFormat was FULL_CONTENT or PLAIN_TEXT.",
+       "items": {
+        "type": "string"
+       },
+       "readOnly": true,
+       "type": "array"
+      },
+      "attachments": {
+       "description": "Output only. The attachments, only populated if MessageFormat was FULL_CONTENT.",
+       "items": {
+        "$ref": "#/$defs/AttachmentMetadata"
+       },
+       "readOnly": true,
+       "type": "array"
+      },
+      "bccRecipients": {
+       "description": "BCC recipient email addresses.",
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      "ccRecipients": {
+       "description": "CC recipient email addresses.",
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      "date": {
+       "description": "Date of the message in RFC 3339 UTC timestamp format (YYYY-MM-DDTHH:MM:SSZ).",
+       "type": "string"
+      },
+      "historyId": {
+       "description": "Output only. The ID of the last history record that modified this message.",
+       "readOnly": true,
+       "type": "string"
+      },
+      "htmlBody": {
+       "description": "The HTML content of the email, only populated if MessageFormat was FULL_CONTENT.",
+       "type": "string"
+      },
+      "id": {
+       "description": "The unique identifier of the message.",
+       "type": "string"
+      },
+      "internalDate": {
+       "description": "Output only. The internal message creation timestamp (epoch ms).",
+       "readOnly": true,
+       "type": "string"
+      },
+      "labelIds": {
+       "description": "The ids of the labels attached to the message. Includes ids of user labels and standard system labels limited to `INBOX`, `TRASH`, `UNREAD`, `STARRED`, `IMPORTA [cut]",
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      "originalMessageId": {
+       "description": "Optional. Output only. The unique identifier of the original message that was forwarded. Only populated for forwarded messages.",
+       "readOnly": true,
+       "type": "string"
+      },
+      "plaintextBody": {
+       "description": "Full body content, only populated if MessageFormat was FULL_CONTENT or PLAIN_TEXT.",
+       "type": "string"
+      },
+      "raw": {
+       "description": "The raw MIME message content, only populated if MessageFormat was RAW.",
+       "type": "string"
+      },
+      "sender": {
+       "description": "Sender email address.",
+       "type": "string"
+      },
+      "sizeEstimate": {
+       "description": "Output only. Estimated size in bytes of the message.",
+       "format": "int32",
+       "readOnly": true,
+       "type": "integer"
+      },
+      "snippet": {
+       "description": "Snippet of the message body.",
+       "type": "string"
+      },
+      "subject": {
+       "description": "The message subject extracted from headers:",
+       "type": "string"
+      },
+      "threadId": {
+       "description": "Output only. The ID of the thread this message belongs to.",
+       "readOnly": true,
+       "type": "string"
+      },
+      "toRecipients": {
+       "description": "To recipient email addresses.",
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      "viewUrl": {
+       "description": "Output only. Web URL to view the message in the Gmail Web UI.",
+       "readOnly": true,
+       "type": "string"
+      }
+     },
+     "type": "object"
+    }
+   },
+   {
+    "name": "search_threads",
+    "description": "Lists email threads from the authenticated user's Gmail account.\n\nThis tool can filter threads based on a query string and supports pagination. It returns a lis [cut]",
+    "annotations": {
+     "destructiveHint": false,
+     "idempotentHint": true,
+     "openWorldHint": false,
+     "readOnlyHint": true,
+     "title": "Search email threads"
+    },
+    "inputSchema": {
+     "description": "Request message for SearchThreads RPC.",
+     "properties": {
+      "includeTrash": {
+       "description": "Optional. Include threads from TRASH in the results. Defaults to false.",
+       "type": "boolean"
+      },
+      "pageSize": {
+       "description": "Optional. The maximum number of threads to return. If unspecified, defaults to 20. The maximum allowed value is 50.",
+       "format": "int32",
+       "type": "integer"
+      },
+      "pageToken": {
+       "description": "Optional. Page token to retrieve a specific page of results in the list. Leave empty to fetch the first page. This is primarily used for pagination to continue  [cut]",
+       "type": "string"
+      },
+      "query": {
+       "description": "Optional. A query string to filter the threads. Natural language queries must be pre-converted into Gmail syntax queries to use this tool. If omitted, all threa [cut]",
+       "type": "string"
+      },
+      "view": {
+       "description": "Optional. Controls the fields populated for threads in the thread list. Defaults to `THREAD_VIEW_MINIMAL`. `THREAD_VIEW_MINIMAL` returns `id`, `snippet`, `subje [cut]",
+       "enum": [
+        "THREAD_VIEW_UNSPECIFIED",
+        "THREAD_VIEW_METADATA_ONLY",
+        "THREAD_VIEW_MINIMAL",
+        "THREAD_VIEW_IDS_ONLY",
+        "THREAD_VIEW_SUMMARY"
+       ],
+       "type": "string"
+      }
+     },
+     "type": "object"
+    },
+    "outputSchema": {
+     "$defs": {
+      "AddressDisplayName": {
+       "description": "Represents a display name parsed from an RFC 5322 address header, for example `Alice Smith` from a `From` header that pairs `Alice Smith` with the bracketed add [cut]",
+       "properties": {
+        "displayName": {
+         "description": "Output only. Specifies the display name exactly as it appears in the header, for example `Alice Smith`.",
+         "readOnly": true,
+         "type": "string"
+        },
+        "emailAddress": {
+         "description": "Output only. Specifies the email address, matching a value in `sender`, `toRecipients`, `ccRecipients`, or `bccRecipients`.",
+         "readOnly": true,
+         "type": "string"
+        }
+       },
+       "type": "object"
+      },
+      "AttachmentMetadata": {
+       "description": "Represents an attachment associated with a message.",
+       "properties": {
+        "filename": {
+         "description": "The filename of the attachment.",
+         "type": "string"
+        },
+        "id": {
+         "description": "Output only. The ID of the attachment.",
+         "readOnly": true,
+         "type": "string"
+        },
+        "mimeType": {
+         "description": "The MIME type of the attachment.",
+         "type": "string"
+        },
+        "partId": {
+         "description": "Output only. The MIME part ID of the attachment (e.g., \"1\", \"0.1\"). This represents the 0-indexed hierarchical position of the part within the email MIME tree.  [cut]",
+         "readOnly": true,
+         "type": "string"
+        }
+       },
+       "type": "object"
+      },
+      "Message": {
+       "description": "Message within a thread.",
+       "properties": {
+        "addressDisplayNames": {
+         "description": "Output only. Contains display names from the `From`, `To`, `Cc`, and `Bcc` headers, with one entry for each address in `sender`, `toRecipients`, `ccRecipients`, [cut]",
+         "items": {
+          "$ref": "#/$defs/AddressDisplayName"
+         },
+         "readOnly": true,
+         "type": "array"
+        },
+        "attachmentIds": {
+         "description": "Output only. The attachment ids, only populated if MessageFormat was FULL_CONTENT or PLAIN_TEXT.",
+         "items": {
+          "type": "string"
+         },
+         "readOnly": true,
+         "type": "array"
+        },
+        "attachments": {
+         "description": "Output only. The attachments, only populated if MessageFormat was FULL_CONTENT.",
+         "items": {
+          "$ref": "#/$defs/AttachmentMetadata"
+         },
+         "readOnly": true,
+         "type": "array"
+        },
+        "bccRecipients": {
+         "description": "BCC recipient email addresses.",
+         "items": {
+          "type": "string"
+         },
+         "type": "array"
+        },
+        "ccRecipients": {
+         "description": "CC recipient email addresses.",
+         "items": {
+          "type": "string"
+         },
+         "type": "array"
+        },
+        "date": {
+         "description": "Date of the message in RFC 3339 UTC timestamp format (YYYY-MM-DDTHH:MM:SSZ).",
+         "type": "string"
+        },
+        "historyId": {
+         "description": "Output only. The ID of the last history record that modified this message.",
+         "readOnly": true,
+         "type": "string"
+        },
+        "htmlBody": {
+         "description": "The HTML content of the email, only populated if MessageFormat was FULL_CONTENT.",
+         "type": "string"
+        },
+        "id": {
+         "description": "The unique identifier of the message.",
+         "type": "string"
+        },
+        "internalDate": {
+         "description": "Output only. The internal message creation timestamp (epoch ms).",
+         "readOnly": true,
+         "type": "string"
+        },
+        "labelIds": {
+         "description": "The ids of the labels attached to the message. Includes ids of user labels and standard system labels limited to `INBOX`, `TRASH`, `UNREAD`, `STARRED`, `IMPORTA [cut]",
+         "items": {
+          "type": "string"
+         },
+         "type": "array"
+        },
+        "originalMessageId": {
+         "description": "Optional. Output only. The unique identifier of the original message that was forwarded. Only populated for forwarded messages.",
+         "readOnly": true,
+         "type": "string"
+        },
+        "plaintextBody": {
+         "description": "Full body content, only populated if MessageFormat was FULL_CONTENT or PLAIN_TEXT.",
+         "type": "string"
+        },
+        "raw": {
+         "description": "The raw MIME message content, only populated if MessageFormat was RAW.",
+         "type": "string"
+        },
+        "sender": {
+         "description": "Sender email address.",
+         "type": "string"
+        },
+        "sizeEstimate": {
+         "description": "Output only. Estimated size in bytes of the message.",
+         "format": "int32",
+         "readOnly": true,
+         "type": "integer"
+        },
+        "snippet": {
+         "description": "Snippet of the message body.",
+         "type": "string"
+        },
+        "subject": {
+         "description": "The message subject extracted from headers:",
+         "type": "string"
+        },
+        "threadId": {
+         "description": "Output only. The ID of the thread this message belongs to.",
+         "readOnly": true,
+         "type": "string"
+        },
+        "toRecipients": {
+         "description": "To recipient email addresses.",
+         "items": {
+          "type": "string"
+         },
+         "type": "array"
+        },
+        "viewUrl": {
+         "description": "Output only. Web URL to view the message in the Gmail Web UI.",
+         "readOnly": true,
+         "type": "string"
+        }
+       },
+       "type": "object"
+      },
+      "OmittedContentSummary": {
+       "description": "Summary of content omitted from a retrieval response due to security or policy filtering.",
+       "properties": {
+        "omittedReasonCounts": {
+         "description": "Breakdown of the items omitted from this response due to security or policy filters, with one entry per reason. The total number of omitted items is the sum of  [cut]",
+         "items": {
+          "$ref": "#/$defs/OmittedReasonCount"
+         },
+         "type": "array"
+        }
+       },
+       "type": "object"
+      },
+      "OmittedReasonCount": {
+       "description": "Count of omitted items for a specific security or policy filter reason.",
+       "properties": {
+        "omittedCount": {
+         "description": "Number of items omitted for this reason.",
+         "format": "int32",
+         "type": "integer"
+        },
+        "reason": {
+         "description": "The reason the items were omitted.",
+         "enum": [
+          "OMISSION_REASON_UNSPECIFIED",
+          "SPAM",
+          "CONFIDENTIAL",
+          "ENCRYPTED",
+          "SUSPICIOUS_SENDER",
+          "SUSPICIOUS_CONTENT",
+          "PROMPT_INJECTION_SUSPECTED",
+          "DATA_PROTECTION_POLICY"
+         ],
+         "type": "string"
+        }
+       },
+       "type": "object"
+      },
+      "Thread": {
+       "description": "Thread containing a list of messages.",
+       "properties": {
+        "id": {
+         "description": "The unique identifier of the thread.",
+         "type": "string"
+        },
+        "messageCount": {
+         "description": "Output only. Total number of messages in this thread in Gmail.",
+         "format": "int32",
+         "readOnly": true,
+         "type": "integer"
+        },
+        "messages": {
+         "description": "A list of messages in the thread, ordered chronologically.",
+         "items": {
+          "$ref": "#/$defs/Message"
+         },
+         "type": "array"
+        },
+        "viewUrl": {
+         "description": "Output only. Web URL to view the thread in the Gmail Web UI.",
+         "readOnly": true,
+         "type": "string"
+        }
+       },
+       "type": "object"
+      }
+     },
+     "description": "Response message for SearchThreads RPC.",
+     "properties": {
+      "nextPageToken": {
+       "description": "A token that can be used in a subsequent call to retrieve the next page of threads. Present only if there are more results. If the number of threads matching th [cut]",
+       "type": "string"
+      },
+      "omittedContent": {
+       "$ref": "#/$defs/OmittedContentSummary",
+       "description": "Summary of threads matching the query that were omitted from this page due to security or DLP policy filters. Present only when at least one thread was omitted; [cut]"
+      },
+      "resultCountEstimate": {
+       "description": "The estimated result count for this query. It should be treated as a lower bound, so for example if it is 500, then the count can be reported to the user as \"50 [cut]",
+       "format": "int64",
+       "type": "string"
+      },
+      "threads": {
+       "description": "List of thread summaries.",
+       "items": {
+        "$ref": "#/$defs/Thread"
+       },
+       "type": "array"
+      }
+     },
+     "type": "object"
+    }
+   },
+   {
+    "name": "label_thread",
+    "annotations": {
+     "destructiveHint": false,
+     "idempotentHint": true,
+     "openWorldHint": false,
+     "readOnlyHint": false,
+     "title": "Add labels to thread"
+    }
+   },
+   {
+    "name": "unlabel_thread",
+    "annotations": {
+     "destructiveHint": true,
+     "idempotentHint": true,
+     "openWorldHint": false,
+     "readOnlyHint": false,
+     "title": "Remove labels from thread"
+    }
+   },
+   {
+    "name": "trash_thread",
+    "annotations": {
+     "destructiveHint": true,
+     "idempotentHint": true,
+     "openWorldHint": false,
+     "readOnlyHint": false,
+     "title": "Move thread to Trash"
+    }
+   },
+   {
+    "name": "untrash_thread",
+    "annotations": {
+     "destructiveHint": false,
+     "idempotentHint": true,
+     "openWorldHint": false,
+     "readOnlyHint": false,
+     "title": "Remove thread from Trash"
+    }
+   },
+   {
+    "name": "mark_thread_spam",
+    "annotations": {
+     "destructiveHint": true,
+     "idempotentHint": true,
+     "openWorldHint": false,
+     "readOnlyHint": false,
+     "title": "Mark thread as Spam"
+    }
+   },
+   {
+    "name": "unmark_thread_spam",
+    "annotations": {
+     "destructiveHint": false,
+     "idempotentHint": true,
+     "openWorldHint": false,
+     "readOnlyHint": false,
+     "title": "Unmark thread as Spam"
+    }
+   },
+   {
+    "name": "list_labels",
+    "description": "Lists all labels available in the authenticated user's Gmail account. Use this tool to discover the `labelId` and display `name` of each label in `labels` befor [cut]",
+    "annotations": {
+     "destructiveHint": false,
+     "idempotentHint": true,
+     "openWorldHint": false,
+     "readOnlyHint": true,
+     "title": "List labels"
+    },
+    "inputSchema": {
+     "description": "Request message for ListLabels RPC.",
+     "properties": {},
+     "type": "object"
+    },
+    "outputSchema": {
+     "$defs": {
+      "Label": {
+       "description": "Details of a label.",
+       "properties": {
+        "color": {
+         "$ref": "#/$defs/LabelColor",
+         "deprecated": true,
+         "description": "Deprecated: Do not use. Use `colorPreset` instead. Legacy field for raw text and background color hex strings."
+        },
+        "colorPreset": {
+         "description": "Optional. The color preset tile assigned to the label (e.g., LABEL_COLOR_PRESET_RED, LABEL_COLOR_PRESET_BLUE). Represents a pre-configured contrast-safe text an [cut]",
+         "enum": [
+          "LABEL_COLOR_PRESET_UNSPECIFIED",
+          "LABEL_COLOR_PRESET_BLACK",
+          "LABEL_COLOR_PRESET_DARK_GRAY",
+          "LABEL_COLOR_PRESET_GRAY",
+          "LABEL_COLOR_PRESET_LIGHT_GRAY",
+          "LABEL_COLOR_PRESET_WHITE",
+          "LABEL_COLOR_PRESET_RED",
+          "LABEL_COLOR_PRESET_ORANGE",
+          "LABEL_COLOR_PRESET_YELLOW",
+          "LABEL_COLOR_PRESET_GREEN",
+          "LABEL_COLOR_PRESET_MINT",
+          "LABEL_COLOR_PRESET_TEAL",
+          "LABEL_COLOR_PRESET_BLUE",
+          "LABEL_COLOR_PRESET_PURPLE",
+          "LABEL_COLOR_PRESET_PINK",
+          "LABEL_COLOR_PRESET_DARK_RED",
+          "LABEL_COLOR_PRESET_DARK_ORANGE",
+          "LABEL_COLOR_PRESET_DARK_GREEN",
+          "LABEL_COLOR_PRESET_DARK_BLUE",
+          "LABEL_COLOR_PRESET_DARK_PURPLE",
+          "LABEL_COLOR_PRESET_DARK_PINK",
+          "LABEL_COLOR_PRESET_BROWN"
+         ],
+         "type": "string"
+        },
+        "labelId": {
+         "description": "The unique identifier of the label.",
+         "type": "string"
+        },
+        "labelListVisibility": {
+         "description": "Optional. The visibility of the label in the label list.",
+         "enum": [
+          "LABEL_LIST_VISIBILITY_UNSPECIFIED",
+          "LABEL_SHOW",
+          "LABEL_SHOW_IF_UNREAD",
+          "LABEL_HIDE"
+         ],
+         "type": "string"
+        },
+        "labelType": {
+         "description": "Optional. The type of the label (system or user-defined).",
+         "enum": [
+          "LABEL_TYPE_UNSPECIFIED",
+          "SYSTEM",
+          "USER"
+         ],
+         "type": "string"
+        },
+        "messageListVisibility": {
+         "description": "Optional. The visibility of messages with this label in the message list.",
+         "enum": [
+          "MESSAGE_LIST_VISIBILITY_UNSPECIFIED",
+          "SHOW",
+          "HIDE"
+         ],
+         "type": "string"
+        },
+        "messagesTotal": {
+         "description": "The total number of messages under the label.",
+         "format": "int32",
+         "type": "integer"
+        },
+        "messagesUnread": {
+         "description": "The number of unread messages under the label.",
+         "format": "int32",
+         "type": "integer"
+        },
+        "name": {
+         "description": "The human-readable display name of the label.",
+         "type": "string"
+        },
+        "threadsTotal": {
+         "description": "The total number of threads under the label.",
+         "format": "int32",
+         "type": "integer"
+        },
+        "threadsUnread": {
+         "description": "The number of unread threads under the label.",
+         "format": "int32",
+         "type": "integer"
+        }
+       },
+       "type": "object"
+      },
+      "LabelColor": {
+       "description": "Deprecated: Do not use. Use `LabelColorPreset` instead. The color of the label.",
+       "properties": {
+        "backgroundColor": {
+         "deprecated": true,
+         "description": "Deprecated: Do not use. Use `LabelColorPreset` instead. The background color of the label, specified as either a 6-digit hex string (e.g., `#000000`) or a suppo [cut]",
+         "type": "string"
+        },
+        "textColor": {
+         "deprecated": true,
+         "description": "Deprecated: Do not use. Use `LabelColorPreset` instead. The text color of the label, specified as either a 6-digit hex string (e.g., `#ffffff`) or a supported c [cut]",
+         "type": "string"
+        }
+       },
+       "type": "object"
+      }
+     },
+     "description": "Response message for ListLabels RPC.",
+     "properties": {
+      "labels": {
+       "description": "List of all labels in the user's account.",
+       "items": {
+        "$ref": "#/$defs/Label"
+       },
+       "type": "array"
+      }
+     },
+     "type": "object"
+    }
+   },
+   {
+    "name": "label_message",
+    "annotations": {
+     "destructiveHint": false,
+     "idempotentHint": true,
+     "openWorldHint": false,
+     "readOnlyHint": false,
+     "title": "Add labels to message"
+    }
+   },
+   {
+    "name": "update_message_labels",
+    "annotations": {
+     "destructiveHint": false,
+     "idempotentHint": true,
+     "openWorldHint": false,
+     "readOnlyHint": false,
+     "title": "Modify message labels"
+    }
+   },
+   {
+    "name": "unlabel_message",
+    "annotations": {
+     "destructiveHint": true,
+     "idempotentHint": true,
+     "openWorldHint": false,
+     "readOnlyHint": false,
+     "title": "Remove labels from message"
+    }
+   },
+   {
+    "name": "trash_message",
+    "annotations": {
+     "destructiveHint": true,
+     "idempotentHint": true,
+     "openWorldHint": false,
+     "readOnlyHint": false,
+     "title": "Move message to Trash"
+    }
+   },
+   {
+    "name": "untrash_message",
+    "annotations": {
+     "destructiveHint": false,
+     "idempotentHint": true,
+     "openWorldHint": false,
+     "readOnlyHint": false,
+     "title": "Remove message from Trash"
+    }
+   },
+   {
+    "name": "mark_message_spam",
+    "annotations": {
+     "destructiveHint": true,
+     "idempotentHint": true,
+     "openWorldHint": false,
+     "readOnlyHint": false,
+     "title": "Mark message as Spam"
+    }
+   },
+   {
+    "name": "unmark_message_spam",
+    "annotations": {
+     "destructiveHint": false,
+     "idempotentHint": true,
+     "openWorldHint": false,
+     "readOnlyHint": false,
+     "title": "Unmark message as Spam"
+    }
+   },
+   {
+    "name": "create_label",
+    "annotations": {
+     "destructiveHint": false,
+     "idempotentHint": false,
+     "openWorldHint": false,
+     "readOnlyHint": false,
+     "title": "Create label"
+    }
+   },
+   {
+    "name": "create_filter",
+    "annotations": {
+     "destructiveHint": false,
+     "idempotentHint": true,
+     "openWorldHint": false,
+     "readOnlyHint": false,
+     "title": "Create filter"
+    }
+   },
+   {
+    "name": "update_label",
+    "annotations": {
+     "destructiveHint": false,
+     "idempotentHint": false,
+     "openWorldHint": false,
+     "readOnlyHint": false,
+     "title": "Update label"
+    }
+   },
+   {
+    "name": "list_filters",
+    "annotations": {
+     "destructiveHint": false,
+     "idempotentHint": true,
+     "openWorldHint": false,
+     "readOnlyHint": true,
+     "title": "List filters"
+    }
+   }
+  ]
+ }
+}

@@ -1,0 +1,37 @@
+{
+  "about": "\"Good morning\" switches the lamp on in its default look and answers aloud.",
+  "steps": [
+    {"drop": {"session": {"text": "good morning", "origin": "wake", "heard_ms": "auto"}}},
+    {"wait": {"lane": "audio", "contains": "Good morning", "timeout_s": 10}},
+    {"wait": {"lane": "ctl:.follow", "contains": "touched", "timeout_s": 10}}
+  ],
+  "expect": {
+    "audio": [
+      {"say":"Good morning, sir.","speaking":true}
+    ],
+    "cmd": [
+      {"argv":["preset","default"],"cmd":"iris-lamp"}
+    ],
+    "ctl:.follow": [
+      "touched"
+    ],
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav"]}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "session (12 chars)",
+      "local good_morning (<ms> ms)",
+      "latency: local first_audio=<s> path=local listen=<s>"
+    ],
+    "matrix": [
+      {"flags":["-q"],"text":"You: good morning","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"Iris: Good morning, sir.","to":"matrix:!notes:sandbox.test"}
+    ],
+    "tts": [
+      {"result":"ok","text":"Good morning, sir.","via":"socket"}
+    ]
+  }
+}

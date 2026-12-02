@@ -1,0 +1,39 @@
+{
+  "about": "A lamp command whose iris-lamp fails is said aloud once: the lamp did not answer.",
+  "commands": {"iris-lamp": [{"exit": 1, "stderr": "no lamp\n"}]},
+  "steps": [
+    {"drop": {"session": {"text": "turn on the lamp", "origin": "wake", "heard_ms": "auto"}}},
+    {"wait": {"lane": "matrix", "contains": "Iris: The lamp didn't answer.", "timeout_s": 10}},
+    {"wait": {"lane": "ctl:.follow", "contains": "touched", "timeout_s": 10}}
+  ],
+  "expect": {
+    "audio": [
+      {"say":"The lamp didn't answer.","speaking":true}
+    ],
+    "cmd": [
+      {"argv":["on"],"cmd":"iris-lamp"}
+    ],
+    "ctl:.follow": [
+      "touched"
+    ],
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav"]}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "session (16 chars)",
+      "local lamp_on failed: <exception>: no lamp",
+      "local lamp_on (<ms> ms)",
+      "latency: local first_audio=<s> path=local listen=<s>"
+    ],
+    "matrix": [
+      {"flags":["-q"],"text":"You: turn on the lamp","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"Iris: The lamp didn't answer.","to":"matrix:!notes:sandbox.test"}
+    ],
+    "tts": [
+      {"result":"ok","text":"The lamp didn't answer.","via":"socket"}
+    ]
+  }
+}

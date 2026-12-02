@@ -1,5 +1,5 @@
 """iris_intents: the voice relay's local fast path. Stdlib only; the only I/O is reading
-`aliases.json` (beside this file) once at import.
+`aliases.json` (beside this file) once at import and a stat of `aliases.learned.json` on use.
 
 `match(text)` turns a transcript into an `Intent` when the whole utterance is one of a
 few plain commands (time, date, music transport and volume, "play some music", thanks,
@@ -15,16 +15,27 @@ is stripped only at the start ("Friday, pause the music", "hey friday ..."): at 
 an everyday word ("pause the music on Friday"), so it stays and the sentence goes to Hermes.
 
 Spoken-word aliases: `aliases.json` is the one table of what the recogniser writes wrong ("lamb"
-for "lamp", "party more", a lost first sound of "pause the music"); `match` applies it, and
-nothing else rewrites a transcript for matching. Hermes always gets the transcript as heard.
+for "lamp", "party more", a lost first sound of "pause the music"); `match` applies it (and
+`context_match` for a lamp follow-up), and nothing else rewrites a transcript for matching:
+the only other repair is the one-edit slip in a look name, a rule and not a word list. Hermes
+always gets the transcript as heard.
+The file is libs/iris-intents/data/aliases.json, which the Rust grammar embeds; beside this
+module it is a link to that one file.
+`aliases.learned.json` is the machine-written twin (tools/iris-learn): whole misheard
+utterances that meant a known command. It lives in the data directory (IRIS_DATA_DIR, default
+~/.local/share/iris), not beside this file; one left beside it by an earlier install is read
+only while the data directory has none. It is reloaded when its mtime or size changes, so a
+running relay picks up new entries; a missing file is no entries and a malformed one is logged
+once to stderr and ignored.
 
 Basic mode: only sessions that carried a wake phrase ("wake", or "follow", the speech right
 after one) are conversation. The two origins without a wake phrase may be the TV:
   - "heard": one short utterance with a media word, said outside any conversation window;
   - "armed": speech in the short answer window the relay opens after it asks a yes/no
     question (the relay itself decides whether it answers that question).
-Both may run only the music and volume commands in HEARD_OK, and only when the text also
-holds a media word (MEDIA_WORDS), so a bare "pause" or "next" never runs. `allowed(intent,
+Both may run only the music and volume commands in HEARD_OK, and only when the words that
+were said hold a media word (MEDIA_WORDS), so a bare "pause" or "next" never runs; an alias
+that rewrites the words ("or all" to "pause the music") does not supply one. `allowed(intent,
 origin)` is that set check and `heard_command(text)` the whole rule. Nothing else from
 these origins is acted on.
 
@@ -39,10 +50,11 @@ Follow-ups that depend on what was just done ("chill", "brighter", "next", "add 
 minutes", "again", and a "stop" that means the party or the music) are not in INTENTS: they
 live in CONTEXT_ROWS and run only through `context_match(text, origin, subject, ...)`, which
 the relay calls while its focus (the subject of the last action: lamp, music or timer) has
-not expired. A mishearing of a lamp phrase ("lamb", "party more", "chilly", a one-letter slip in
-a look name) is repaired only for lamp rows, see `repair_lamp`. Neither is mirrored in the
-listener (it never needs the focus), so the cross-check against the relay's phrase lists
-does not see them.
+not expired. A mishearing of a lamp phrase ("lamb", "party more", "chilly") is a row of
+aliases.json like any other; a one-letter slip in a look name is repaired only for lamp rows,
+see `fuzzy_lamp`. The listener's early close does not use either (it never needs the focus);
+the Rust grammar of libs/iris-intents has both, and the parity run (test_intents_parity.py,
+next to this relay's tests) holds it to this module.
 
 To add an intent, add one row to INTENTS (name, patterns, handler) and a `do_<handler>`
 method on `Local` in iris_voice_relay.py. Patterns run against the normalised text: lower
@@ -52,6 +64,7 @@ case, no punctuation or apostrophes, "what's" written "what is", "%" written " p
 import json
 import os
 import re
+import sys
 from typing import NamedTuple
 
 # Stripped from the front / back of the utterance, repeatedly, longest first.
@@ -123,6 +136,11 @@ NUMBER_WORDS = {
 NUM = r"(?P<n>\d{1,3}|" + "|".join(sorted(NUMBER_WORDS, key=len, reverse=True)) + ")"
 UNIT = r"(?P<u>seconds?|secs?|minutes?|mins?|hours?|hrs?)"
 DUR = rf"(?:{NUM} {UNIT}|(?P<half>half an hour))"
+# Call mode: "for N minutes" after "I'm on a call" (a count and "minutes", nothing else).
+CALL_FOR = rf"(?: for {NUM} (?:minutes?|mins?))?"
+REST = r"(?: .*)?"  # anything may follow the phrase
+CALL_ENDS = r"(?: now| thanks| thank you| please)?"  # said after "call's over"
+CALL_MIN, CALL_MAX = 1, 180  # minutes a spoken length may ask for (call_minutes clamps)
 # What a bare "play" needs: a wake phrase in the session.
 WAKE_ONLY = frozenset({"play"})
 # Origins that carry no wake phrase and may be the TV: "heard" and "armed".
@@ -191,7 +209,7 @@ PARTY_MODES = ("party", "disco", "chill", "rainbow", "breathe")
 LOOK = "(?P<look>" + "|".join(LOOKS) + ")"
 PMODE_ANY = "(?:" + "|".join(PARTY_MODES) + ")"
 PMODE = "(?P<mode>" + "|".join(PARTY_MODES) + ")"
-LAMP = r"(?:lamp|lights?)"
+LAMP = r"(?:lamps?|lights?)"
 LAMP_WORD = r"(?:the |my )?" + LAMP
 LITTLE = r"(?:a bit |a little |a little bit )?"
 
@@ -387,6 +405,12 @@ INTENTS = [
         "lamp_off",
     ),
     (
+        # "turn the lamp" with its last word lost: the lamp knows its own state
+        "lamp_toggle",
+        rows(rf"(?:turn|switch|toggle) {LAMP_WORD}"),
+        "lamp_toggle",
+    ),
+    (
         "lamp_brighter",
         rows(
             rf"{LAMP_WORD} {LITTLE}brighter",
@@ -480,6 +504,29 @@ INTENTS = [
         ),
         "stop_speech",
     ),
+    (
+        # a command that STARTS with one of these is call_start, whatever follows ("I'm on
+        # a call yeah so anyway ..."): the far end keeps talking. "call mom" is not.
+        "call_start",
+        rows(
+            rf"(?:(?:i am|im) )?on (?:a call|the phone){CALL_FOR}{REST}",
+            rf"call mode on{CALL_FOR}{REST}",
+            rf"(?:im )?taking a call{CALL_FOR}{REST}",
+        ),
+        "call_start",
+    ),
+    (
+        "call_end",
+        rows(
+            rf"(?:the )?(?:calls|call is) over{CALL_ENDS}",
+            rf"call over{CALL_ENDS}",
+            rf"(?:the )?call ended{CALL_ENDS}",
+            rf"(?:im )?off the (?:call|phone){CALL_ENDS}",
+            rf"call mode off{CALL_ENDS}",
+            rf"end call mode{CALL_ENDS}",
+        ),
+        "call_end",
+    ),
 ]
 
 
@@ -538,14 +585,10 @@ def first_match(core, patterns):
 
 
 # ---- lamp mishearings and the focus follow-ups ---------------------------------------------
-# What the speech model writes for the words of a lamp command. Applied only to lamp phrases:
-# `match_repaired_lamp` retries the lamp rows alone on the repaired text, and the context rows
-# below read the repaired text too. Everything else is matched as it was said.
-MISHEARD = (
-    (re.compile(r"\b(?:lamb|lump|lamps)\b"), "lamp"),
-    (re.compile(r"\b(?:chilled|chilly|shill)\b"), "chill"),
-    (re.compile(rf"\b({PMODE_ANY}) more\b"), r"\1 mode"),
-)
+# Words the speech model writes for the words of a lamp command ("lamb", "chilly", "party
+# more") are rows of aliases.json, the one table; `alias` applies it, in `match` and to a lamp
+# focus follow-up. What stays in code is the one-edit repair of a look or party mode name
+# (`fuzzy_name`), which is a rule and not a list of words.
 FUZZY_NAMES = tuple(
     n for n in (*LOOKS, *PARTY_MODES, "brighter", "dimmer") if len(n) >= 5
 )
@@ -582,13 +625,28 @@ NOT_A_LOOK = frozenset(
         "greet",
     }
 )
-LAMP_WORDS = re.compile(r"\b(?:lamp|lights?)\b")
-# Relay-only phrasings the lamp rows do not have: "change the lamp to party mode" (the
-# listener's grammar has no row for it, so only the relay, with a lamp word in the text,
-# reads it).
-LAMP_EXTRA = rows(
-    rf"(?:make|turn|set|change|switch|put) {LAMP_WORD} (?:to |in |into |on )?(?:the )?{PMODE}"
-    r"(?: mode)?",
+# The words that make a sentence a lamp one (the gate of the one-edit repair and of
+# lamp_extra): the same words as LAMP, plural included ("set the lamps to rainbow").
+LAMP_WORDS = re.compile(r"\b(?:lamps?|lights?)\b")
+# Relay-only phrasings the lamp rows do not have: "change the lamp to party mode", "make the
+# lamp disco", "lamp to music" (the listener's grammar has no row for them, so only the relay,
+# with a lamp word in the text, reads them). Each is (intent name, patterns); they need no
+# mishearing to be repaired first (lamp_extra).
+LAMP_EXTRA = (
+    (
+        "lamp_party",
+        rows(
+            rf"(?:make|turn|set|change|switch|put) {LAMP_WORD} (?:to |in |into |on )?(?:the )?{PMODE}"
+            r"(?: mode)?",
+        ),
+    ),
+    (
+        "lamp_music",
+        rows(
+            rf"{LAMP_WORD} to music(?: mode)?",
+            rf"(?:make|turn|set|change|switch) {LAMP_WORD} (?:to )?music(?: mode)?",
+        ),
+    ),
 )
 
 
@@ -618,15 +676,11 @@ def fuzzy_name(word):
     return near[0] if len(near) == 1 else word
 
 
-def repair_lamp(core, fuzzy=False):
-    """`core` (normalised) with the lamp mishearings corrected; with `fuzzy` a word one
-    edit from a look or party mode name is corrected too. The caller decides when that is
-    safe: a lamp word in the text, or an active lamp focus."""
-    for pattern, fix in MISHEARD:
-        core = pattern.sub(fix, core)
-    if fuzzy:
-        core = " ".join(fuzzy_name(w) for w in core.split())
-    return core
+def fuzzy_lamp(core):
+    """`core` (normalised) with every word one edit from a look or party mode name
+    corrected (fuzzy_name). The caller decides when that is safe: a lamp word in the text,
+    or an active lamp focus."""
+    return " ".join(fuzzy_name(w) for w in core.split())
 
 
 def lamp_intent(core, patterns_by_row):
@@ -640,22 +694,28 @@ def lamp_intent(core, patterns_by_row):
 LAMP_ROWS = [row for row in INTENTS if row[0].startswith("lamp_")]
 
 
-def match_repaired_lamp(core):
-    """The lamp Intent for `core` once its mishearings are repaired, or None. Only the lamp
-    rows are tried, and the one-edit repair of a look name only when the text holds the word
-    lamp or light(s)."""
-    fixed = repair_lamp(core)
-    if LAMP_WORDS.search(fixed):
-        fixed = repair_lamp(fixed, fuzzy=True)
-    if fixed == core:
+def lamp_extra(core):
+    """The Intent of a relay-only lamp phrasing (LAMP_EXTRA) that is all of `core`, or None.
+    The text must hold the word lamp or light(s)."""
+    if not LAMP_WORDS.search(core):
         return None
-    found = lamp_intent(fixed, LAMP_ROWS)
-    if found:
-        return found
-    extra = first_match(fixed, LAMP_EXTRA) if LAMP_WORDS.search(fixed) else None
-    if extra:
-        return Intent("lamp_party", "lamp_party", extra.groupdict(), fixed)
+    for name, patterns in LAMP_EXTRA:
+        m = first_match(core, patterns)
+        if m:
+            return Intent(name, name, m.groupdict(), core)
     return None
+
+
+def match_repaired_lamp(core):
+    """The lamp Intent for `core` once a look name is repaired, or None. `core` has had the
+    aliases applied already (match does that), so only the one-edit repair of a look or
+    party mode name is left, and only when the text holds the word lamp or light(s). Only
+    the lamp rows are tried on a text that was repaired. The relay-only phrasings
+    (lamp_extra) are tried on the repaired text, or on the text as it was when nothing
+    needed repair."""
+    fixed = fuzzy_lamp(core) if LAMP_WORDS.search(core) else core
+    found = lamp_intent(fixed, LAMP_ROWS) if fixed != core else None
+    return found or lamp_extra(fixed)
 
 
 LAMP_SUBJECT, MUSIC_SUBJECT, TIMER_SUBJECT = "lamp", "music", "timer"
@@ -715,17 +775,16 @@ class Row(NamedTuple):
     name: str  # the intent name the row produces
     patterns: list  # each must cover the whole text
     fixed: dict  # arguments the row supplies
-    needs: str = ""  # "party": only while the lamp is in a party or music mode
 
 
-def row(subject, name, bare=(), verbed=(), plain=(), fixed=None, needs=""):
+def row(subject, name, bare=(), verbed=(), plain=(), fixed=None):
     """A context row. `bare` patterns are a command said alone or after "make it", "set it
     to", "go", ... (and after "now", "and", "then"); `verbed` ones only after such a verb;
     `plain` ones only alone, because with a verb in front they would mean something else
     ("go on")."""
     patterns = [re.compile(NOW + p) for p in (*bare, *plain)]
     patterns += [re.compile(NOW + VERB + p) for p in (*bare, *verbed)]
-    return Row(subject, name, patterns, fixed or {}, needs)
+    return Row(subject, name, patterns, fixed or {})
 
 
 CONTEXT_ROWS = [
@@ -845,12 +904,12 @@ def repeat_intent(core, subject, last_step):
     return None
 
 
-def row_intent(core, subject, lamp_party):
-    """The first context row of `subject` whose pattern covers `core`, as an Intent, or None;
-    a row that needs a party mode is skipped while the lamp is not in one."""
+def row_intent(core, subject):
+    """The first context row of `subject` whose pattern covers `core`, as an Intent, or
+    None."""
     for r in CONTEXT_ROWS:
         m = first_match(core, r.patterns) if r.subject == subject else None
-        if m and (r.needs != "party" or lamp_party):
+        if m:
             args = {k: v for k, v in m.groupdict().items() if v is not None}
             return Intent(r.name, HANDLERS[r.name], {**args, **r.fixed}, core)
     return None
@@ -863,21 +922,21 @@ def context_match(text, origin, subject, lamp_party=False, last_step=None):
     or music mode, `last_step` the name of the relay's last directional intent ("again",
     "more" and "a bit more" repeat it when it is of the same subject). Only wake and follow
     sessions: one without a wake phrase may be the TV. While the lamp is the focus a lamp
-    phrase is read with its mishearings repaired and its look names matched one edit away."""
+    phrase is read with the aliases applied and its look names matched one edit away."""
     core = (
         normalize(text)
         if origin in CONTEXT_ORIGINS and subject in FOCUS_PROMPTS
         else ""
     )
     if subject == LAMP_SUBJECT:
-        core = repair_lamp(core, fuzzy=True)
+        core = fuzzy_lamp(alias(core))
     if not core:
         return None
     if STOP.fullmatch(core):
         return stop_intent(core, subject, lamp_party)
     if REPEAT_ASK.fullmatch(core):
         return repeat_intent(core, subject, last_step)
-    return row_intent(core, subject, lamp_party)
+    return row_intent(core, subject)
 
 
 def subject_of(intent):
@@ -1025,11 +1084,24 @@ def load_aliases(path):
 ALIASES = load_aliases(ALIASES_PATH)
 
 
+# A replacement may itself hold an aliased phrase ("chilly more" is "chill more", which is
+# "chill mode"): the table is applied again to what it produced, this many times in all.
+ALIAS_PASSES = 2
+
+
 def alias(core, aliases=None):
     """`core` (a normalised utterance) with every aliased word or phrase replaced, whole words
-    only; the same text when none is in it."""
+    only; the same text when none is in it. The table is applied up to ALIAS_PASSES times, so
+    two mishearings in one phrase ("chilly more") are both repaired."""
     a = aliases or ALIASES
-    return a.replace.sub(lambda m: a.table[m.group(0)], core) if a.replace else core
+    if not a.replace:
+        return core
+    for _ in range(ALIAS_PASSES):
+        fixed = a.replace.sub(lambda m: a.table[m.group(0)], core)
+        if fixed == core:
+            break
+        core = fixed
+    return core
 
 
 def first_intent(core, origin):
@@ -1038,28 +1110,174 @@ def first_intent(core, origin):
         return None
     for name, patterns, handler in INTENTS:
         m = first_match(core, patterns)
-        if m:
-            return Intent(name, handler, m.groupdict(), core)
+        if not m:
+            continue
+        if name == "call_start" and origin != "wake":
+            return None  # room talk in a follow window must not start call mode
+        return Intent(name, handler, m.groupdict(), core)
     return match_repaired_lamp(core)
 
 
-def match(text, origin="wake", playing=None, aliases=None):
+LEARNED_NAME = "aliases.learned.json"
+# Where the learned file lives: the data directory the relay uses (IRIS_DATA_DIR, read once at
+# import like the relay does), not the directory of the commands (a PATH directory).
+LEARNED_PATH = os.path.join(
+    os.environ.get("IRIS_DATA_DIR", os.path.expanduser("~/.local/share/iris")),
+    LEARNED_NAME,
+)
+# Where earlier installs kept it: beside this file. Read only while LEARNED_PATH has no file.
+LEGACY_LEARNED_PATH = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), LEARNED_NAME
+)
+# Origins a learned entry that is not tied to playing music may serve.
+LEARNED_ORIGINS = frozenset({"wake", "follow"})
+
+
+class LearnedEntry(NamedTuple):
+    heard: str  # the whole normalised utterance the recogniser wrote
+    to: str  # the normalised command phrase it meant
+    while_playing: bool  # applies only while music plays
+
+
+def learned_entry(raw):
+    """The LearnedEntry for one row of the learned file, or None when the row is not a
+    {"heard": str, "to": str} whose `to` is a command the patterns know."""
+    if not isinstance(raw, dict):
+        return None
+    heard, to = raw.get("heard"), raw.get("to")
+    if not isinstance(heard, str) or not isinstance(to, str):
+        return None
+    heard, to = normalize(heard), normalize(to)
+    if not heard or first_intent(to, "wake") is None:
+        return None
+    return LearnedEntry(heard, to, raw.get("while_playing") is True)
+
+
+def load_learned_file(path):
+    """The rows of the "learned" list in the JSON file `path`; a ValueError, KeyError,
+    TypeError or OSError when the file cannot be read as that."""
+    with open(path, encoding="utf-8") as f:
+        rows = json.load(f)["learned"]
+    if not isinstance(rows, list):
+        raise TypeError("learned is not a list")
+    return rows
+
+
+def file_stamp(path):
+    """(mtime_ns, size) of the file `path`, or None when there is none (or it cannot be
+    read, after a note on stderr: a missing file is the normal state and says nothing)."""
+    if not os.path.isfile(path):
+        return None
+    try:
+        st = os.stat(path)
+    except OSError as e:
+        print(f"iris_intents: cannot stat {path}: {type(e).__name__}", file=sys.stderr)
+        return None
+    return (st.st_mtime_ns, st.st_size)
+
+
+class LearnedAliases:
+    """The entries of one learned-aliases file, cached by (path, mtime_ns, size) of the file
+    and reloaded when that changes. `path` is the file; `fallback`, when given, is read only
+    while `path` has no file. Never raises: a missing file has no entries, a malformed one is
+    logged once per version to stderr and has none."""
+
+    def __init__(self, path, fallback=None):
+        self.paths = tuple(p for p in (path, fallback) if p)
+        self.stamp = None
+        self.entries = ()
+
+    def locate(self):
+        """(path, stamp) of the first of the files that exists, or (None, None)."""
+        for path in self.paths:
+            stamp = file_stamp(path)
+            if stamp:
+                return path, (path, *stamp)
+        return None, None
+
+    def current(self):
+        """The LearnedEntry tuple for the file as it is now."""
+        path, stamp = self.locate()
+        if stamp != self.stamp:
+            self.stamp = stamp
+            self.entries = self.reload(path) if stamp else ()
+        return self.entries
+
+    def reload(self, path):
+        """The entries of the file `path`, or () after a note on stderr when it cannot be read."""
+        try:
+            rows = load_learned_file(path)
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            print(
+                f"iris_intents: ignoring {path}: {type(e).__name__}",
+                file=sys.stderr,
+            )
+            return ()
+        return tuple(e for e in map(learned_entry, rows) if e)
+
+
+LEARNED = LearnedAliases(LEARNED_PATH, LEGACY_LEARNED_PATH)
+
+
+def entry_applies(entry, origin, playing):
+    """Whether a learned `entry` may run for a session of `origin`: with while_playing only
+    when `playing` is given and true, otherwise only for the LEARNED_ORIGINS."""
+    if entry.while_playing:
+        return playing is not None and playing()
+    return origin in LEARNED_ORIGINS
+
+
+def learned_intent(core, origin, playing, learned):
+    """The Intent of the learned entry whose `heard` is the whole of `core`, or None. An
+    entry with while_playing needs `playing` given and true (called only when one matched);
+    any other entry serves the wake and follow origins only."""
+    for e in learned.current():
+        found = e.heard == core and entry_applies(e, origin, playing)
+        if found:
+            return first_intent(e.to, origin)
+    return None
+
+
+def once(playing):
+    """`playing` wrapped so the relay's probe runs at most once per match, or None."""
+    if playing is None:
+        return None
+    seen = []
+
+    def probe():
+        if not seen:
+            seen.append(bool(playing()))
+        return seen[0]
+
+    return probe
+
+
+def match(text, origin="wake", playing=None, aliases=None, learned=None):
     """The Intent for a whole-utterance command, or None (send it to Hermes). `origin` is
     the session's origin from the listener; a bare "play" needs "wake".
 
     The spoken-word aliases (aliases.json) are applied here, and only here: the aliased words
-    are matched first, but an intent that takes free text (`play_named`, `play_artist`) is
-    taken from the words as heard, so "play lamb of god" is never a search for "lamp of god".
+    are matched first, but an intent that takes free text (`play_named`, `play_artist`, and a
+    reminder's `what`) is taken from the words as heard, so "play lamb of god" is never a
+    search for "lamp of god" and "remind me to feed the lamb" never stores "feed the lamp".
     A whole utterance that is a command with its first sound lost ("or the songs") is that
     command only when `playing()` says music is playing; `playing` is called at most once and
-    only for such an utterance. With no `playing` it never matches."""
+    only for such an utterance. With no `playing` it never matches.
+
+    Last come the learned aliases (`aliases.learned.json`, see `LearnedAliases`): a whole
+    utterance a past week showed to be a misheard command. They share the one `playing` call."""
     a = aliases or ALIASES
     core = normalize(text)
     found = first_intent(alias(core, a), origin)
     if found and not FREE_TEXT & set(found.args):
         return found
     found = first_intent(core, origin)
-    return found or bent_intent(core, origin, playing, a)
+    if found:
+        return found
+    probe = once(playing)
+    return bent_intent(core, origin, probe, a) or learned_intent(
+        core, origin, probe, learned or LEARNED
+    )
 
 
 def bent_intent(core, origin, playing, aliases):
@@ -1076,8 +1294,10 @@ ROWS = {
     name: (handler, frozenset(g for p in patterns for g in p.groupindex))
     for name, patterns, handler in INTENTS
 }
-# the intents whose argument is free text (a song or artist name): never matched on aliased words
-FREE_TEXT = frozenset({"q"})
+# the arguments that are free text (a song or artist name, what a reminder is about): an intent
+# with one is never matched on aliased words, so the words are the ones that were said. Every
+# other argument is a fixed alternation (a number, a unit, a look, a party mode).
+FREE_TEXT = frozenset({"q", "what"})
 DIGITS = re.compile(r"[0-9]{1,3}")
 COUNT = re.compile(NUM)  # what the timer patterns accept as a count, and nothing else
 UNIT_WORD = re.compile(UNIT)
@@ -1092,8 +1312,10 @@ def missing_arg(name, args):
     if name in ("set_volume", "lamp_level"):
         n = args.get("n", "")
         return "" if DIGITS.fullmatch(n) and int(n) <= 100 else "bad n"
-    if name in ("timer_set", "timer_add"):
+    if name == "timer_set":
         return bad_duration(args)
+    if name == "call_start" and "n" in args:
+        return "" if COUNT.fullmatch(args["n"]) else "bad n"
     return bad_lamp_arg(name, args)
 
 
@@ -1105,6 +1327,14 @@ def bad_lamp_arg(name, args):
     if name == "lamp_party":
         return "" if args.get("mode", "party") in PARTY_MODES else "bad mode"
     return ""
+
+
+def call_minutes(args):
+    """The length in minutes a call_start intent asks for, clamped to CALL_MIN..CALL_MAX, or
+    None when it names none (the relay's default applies)."""
+    n = args.get("n") or ""
+    count = int(n) if n.isdigit() else NUMBER_WORDS.get(n)
+    return None if count is None else max(CALL_MIN, min(CALL_MAX, count))
 
 
 def bad_duration(args):
@@ -1150,6 +1380,8 @@ def origin_refusal(intent, origin):
         return "no media word"
     if intent.name == "play_music" and core in WAKE_ONLY and origin != "wake":
         return "origin"
+    if intent.name == "call_start" and origin != "wake":
+        return "origin"
     return ""
 
 
@@ -1170,9 +1402,10 @@ def listener_intent(raw, text, origin):
 
 def heard_command(text, playing=None):
     """The Intent a session without a wake phrase ("heard", "armed") may run, or None
-    (drop it): a HEARD_OK intent whose text also holds a media word. `playing` is as for
-    `match`."""
+    (drop it): a HEARD_OK intent when the words that were said hold a media word. The test
+    is on what was said, not on the Intent's text: an alias rewrites "or all" into "pause the
+    music", and that "music" is not something he said. `playing` is as for `match`."""
     intent = match(text, "heard", playing)
-    if intent and allowed(intent, "heard") and has_media_word(intent.text):
+    if intent and allowed(intent, "heard") and has_media_word(normalize(text)):
         return intent
     return None

@@ -1,0 +1,43 @@
+{
+  "about": "A reply marked as work is posted to the work room only, never to the personal room, and is spoken without its header.",
+  "files": {"work-room": "!work:sandbox.test\n"},
+  "gateway": {"runs": [{"events": [{"event": "message.delta", "delta": "=> work\n"}, {"event": "message.delta", "delta": "Your review is blocked on one comment.", "delay_ms": 100}, {"event": "run.completed", "delay_ms": 50}]}]},
+  "steps": [
+    {"drop": {"session": {"text": "what is the status of the review", "origin": "wake", "heard_ms": "auto"}}},
+    {"wait": {"lane": "audio", "contains": "blocked on one comment", "timeout_s": 10}},
+    {"wait": {"lane": "matrix", "contains": "Iris: Your review", "timeout_s": 10}},
+    {"wait": {"lane": "ctl:.follow", "contains": "touched", "timeout_s": 10}}
+  ],
+  "expect": {
+    "audio": [
+      {"say":"Your review is blocked on one comment.","speaking":true}
+    ],
+    "ctl:.follow": [
+      "touched"
+    ],
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool","work-room"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav"]}
+    ],
+    "gateway:run-1": [
+      {"POST":"/v1/runs","body":{"conversation_history":[],"input":"what is the status of the review","instructions":{"base":"fnv:d8bd11db27","tail":"It is now <time>. Answer a question about the time, the date or the day from this, without a tool."},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-<stamp>"}},
+      {"GET":"/v1/runs/run-1/events"},
+      {"GET":"/v1/runs/run-1"}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "session (32 chars)",
+      "run run-1 (1 in parallel)",
+      "event run.completed",
+      "latency: first_text=<s> first_audio=<s> synth=<s> run=<s> path=hermes listen=<s>"
+    ],
+    "matrix": [
+      {"flags":["-q"],"text":"You: what is the status of the review","to":"matrix:!work:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!work:sandbox.test"},
+      {"flags":["-q"],"text":"Iris: Your review is blocked on one comment.","to":"matrix:!work:sandbox.test"}
+    ],
+    "tts": [
+      {"result":"ok","text":"Your review is blocked on one comment.","via":"socket"}
+    ]
+  }
+}

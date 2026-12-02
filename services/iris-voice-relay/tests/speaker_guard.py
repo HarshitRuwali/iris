@@ -22,6 +22,8 @@ forgets to fake runs a stub or fails at once instead of touching the real thing:
   HERMES_ENV_FILE                              a file that does not exist (the API key
                                               cannot be read, so no request carries it)
   IRIS_MEMORY_URL                              empty (no test reaches the memory service)
+  IRIS_VOICEPRINT_SOCKET                       "off" (the voiceprint gate never asks the live
+                                              scorer; the gate tests set their own scorer)
   IRIS_WAIT_CLIPS                              "0": no clip while a run works, its default
                                               pinned; the clip tests turn it on
   IRIS_PARALLEL_HERMES                         "0": the fast tier starts no held Hermes run
@@ -41,7 +43,7 @@ forgets to fake runs a stub or fails at once instead of touching the real thing:
 Tests keep faking players, synthesisers and the Hermes API for their own assertions (and
 their sandboxes point the spool, the notes and IRIS_BG_DIR at their own temporary
 directories); this is the floor under them. `guarded()` reports whether the stubs, HERMES_API,
-HERMES_ENV_FILE and IRIS_DATA_DIR are still the guard's.
+HERMES_ENV_FILE, IRIS_VOICEPRINT_SOCKET and IRIS_DATA_DIR are still the guard's.
 
 Why: on 2026-10-19 a streaming test let a run idle past WORKING_AFTER_S with a real Voice,
 and `play_working` played the real "on it" clips through the EMEET at the desk, dozens of
@@ -77,6 +79,7 @@ def guard_speaker():
     os.environ["HERMES_API"] = DEAD_API
     os.environ["HERMES_ENV_FILE"] = str(stubs / "no-such.env")
     os.environ["IRIS_MEMORY_URL"] = ""
+    os.environ["IRIS_VOICEPRINT_SOCKET"] = "off"
     os.environ["IRIS_WAIT_CLIPS"] = "0"
     os.environ["IRIS_PARALLEL_HERMES"] = "0"
     os.environ["IRIS_WARM_SESSION"] = "0"
@@ -101,6 +104,7 @@ def guarded():
         all(is_stub(name) for name in STUBS)
         and os.environ.get("HERMES_API") == DEAD_API
         and os.environ.get("IRIS_MEMORY_URL") == ""
+        and os.environ.get("IRIS_VOICEPRINT_SOCKET") == "off"
         and not pathlib.Path(os.environ.get("HERMES_ENV_FILE", "/")).exists()
         and data.name.startswith("iris-test-data-")
     )

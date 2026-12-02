@@ -34,7 +34,23 @@ prints the reason when it could not. Exit status: 0 sent (or ready), 1 refused, 
 ready, 2 usage, 3 no socket (gateway down or plugin not loaded). The client never falls back
 to `hermes send`.
 
-Setup: `deploy/voice/install.sh hermes-plugins` copies the plugin and the client. It cannot enable the
+The client: `iris-matrix-send` is a Rust binary (`services/iris-matrix-send`, on the
+`libs/iris-matrix` client library and `libs/iris-core`). It replaced a Python script and behaves
+the same: the options are read the way argparse read them (shortened long options, `-qt`,
+`--opt=value`), the request goes out byte for byte as Python's `json.dumps` wrote it, and the
+256 KiB limit is measured on those bytes. The Python script stays in
+`hermes/plugins/matrix-outbox/iris_matrix_send.py` as the reference and is not installed:
+`hermes/plugins/matrix-outbox/test_send_parity.py` runs both clients against one fake outbox and
+requires the same exit status, request, stdout and stderr (it is skipped when the Rust binary is
+not built), and the Rust command's own tests run it against a fake outbox on a temporary
+socket. It differs on purpose in a few places: the timeout is one deadline for connect, write
+and read together (Python waits up to the timeout at each step), a timeout of zero, below zero,
+infinite or not a number is a usage error (Python crashes or never waits), stdin that is not
+valid UTF-8 is a usage error, stdin is read only as far as the size limit, and a reply over
+1 MiB is refused.
+
+Setup: `deploy/voice/install.sh hermes-plugins` copies the plugin, builds the `iris-matrix-send`
+package and installs the binary as `~/.local/bin/iris-matrix-send`. It cannot enable the
 plugin, because that is a Hermes config edit: run `hermes plugins enable matrix-outbox` once,
 then restart `hermes-gateway`. The server waits for the gateway runner to exist; an unload
 (a plugin reload) closes its socket, a dead socket left by a stopped gateway is replaced, and

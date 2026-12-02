@@ -108,8 +108,9 @@ transcripts are kept in the repository) is the asr-bench tool, PR #43.
   `%h/.local/share/iris/parakeet-tdt-0.6b-v3.bpe.vocab`, reinstall the unit (`install.sh listen`, or copy
   it and `systemctl --user daemon-reload`) and restart `iris-listen` once. The v3 model stays on
   disk and `install.sh listen` keeps installing its vocabulary. The retry can stay.
-- **Wake rule.** Unchanged (name anywhere, sound-alikes weak, spotter in shadow). Unified writes
-  fewer of the sound-alikes in `WAKE` and `SLOW_WAKES`; review that list after a week of journal.
+- **Wake rule.** The rule is [Where her name stands](#where-her-name-stands); sound-alikes are
+  weak and the spotter runs in shadow. Unified writes fewer of the sound-alikes in `WAKE` and
+  `SLOW_WAKES`; review that list after a week of journal.
 
 ## The keyword spotter
 
@@ -145,19 +146,88 @@ wakes nothing by itself. Measured on the 29 recorded calls: 24 of 29 heard, none
 sound-alike false wakes, no false alarm on empty or TV captures, 2 on 342 commands, about 6
 percent of one core, and a hit 0.4 to 0.8 s after the word.
 
+## Where her name stands
+
+Her name wakes her when it comes alone, first or last in the utterance, and never when it only
+stands inside a sentence. The matcher drops the leading address and filler words (`hey`, `hi`,
+`ok`, `okay`, `so`, `um`, `uh`, `hmm`, `and`, `yeah`, `oh`, `well`, `please`, and the "a" of the
+sound-alike phrase "a iris"; `LEAD_WORDS` in `wake.rs`) and looks at where the word "iris" or
+"iris's" stands among the words left (`name_position`, `NamePos`):
+
+| Position (`name_at`) | When | Examples | Command |
+|---|---|---|---|
+| `alone` | nothing but the name is left | "Iris.", "Hey, Iris?", "Oh, well Iris." | none: a bare wake |
+| `first` | the name is the first word left and words follow | "Iris, play some music.", "Uh, Iris, skip the song.", "Iris, play Iris" | the text after the name |
+| `last` | the name is the last word and words come before it | "Can you hear me, Iris?", "Skip the song Iris", "Play Iris by the Goo Goo Dolls, Iris" | the text before the name, without the spaces, commas, semicolons, colons and hyphens in front of it |
+| `mid` | anything else | "Did you ask Iris about it?", "Tell Iris to stop", "Can you hear me, Iris, please?" | none: the utterance does not wake her |
+
+A name that is both the first and the last word is `first`. When the name stands twice and
+neither the first word left nor the last word is one of them, it is `mid`. Only a single name
+is `alone`: "Iris, Iris" is `first`.
+
+An utterance with her name in the middle is routed like any speech without a wake phrase: a
+follow-up inside an open window or session, a lone media command (`heard`), or dropped with
+`ignored (name mid-sentence)` in the journal. It opens no window and starts no session. The
+position decides the wake before any sound-alike does: "Alice, ask Iris to play music." has her
+name in the middle and does not wake her.
+
+A sound-alike wake is silent. The loose spelling of a short utterance (one to three words,
+within one edit of "iris", "hey iris" or "hi iris") covers near-spellings such as "Iri.",
+"Eris.", "Irs." and "Hey Iri"; words two edits away ("This.", "His.", "Paris.", "Is it?",
+"I was.") do not wake her. A weak wake (a sound-alike, a loose spelling, "It is") plays no
+acknowledgement clip and does not turn the music down, in a quiet room or a busy one. A weak bare wake still opens
+the follow window and waits for the command, silently: a real call followed by a command still
+works, and that session keeps `"wake": "weak"` in the spool json and is never marked `bare`.
+Only her name (and the Friday start) gets the clip and the duck.
+
+The spool json of a wake by name carries `"name_at"` (`alone`, `first` or `last`) and the
+`WAKE` line and the lines with `rule=` end with ` name_at=<pos>`; a session that begins with a
+bare name and gets its command as a follow-up keeps `alone`. Neither is written for a
+sound-alike or for "Friday". The relay reads the key; see [Data flow](data-flow.md#the-spool-directory).
+It uses the key for [the voiceprint gate](voiceprint-gate.md#when-a-session-is-judged), which judges a
+name that stands first or last against his voice in any room and leaves a name that stands alone
+unjudged for its position.
+
+Partial transcripts follow the same rule. The early close treats a partial with her name in the
+middle as no wake. A partial whose name stands `first` or `alone` stays so as words arrive
+(`alone` becomes `first`). A partial whose name is the last word so far is a wake until the
+next word arrives, when it becomes `mid`: the command taken from the words before the name is
+dropped and the capture is not closed early on it. Barge-in does not use the position: her
+name anywhere in the partial, or a stop word, still cuts her off while she speaks.
+
+`iris-listen --match` runs the matcher over transcripts without models or audio, which is how
+a change to this rule is measured; see [its usage](config/iris-listen.md#match-mode).
+
 ## Name and weak wakes
 
-The wake matcher (`wake_command` in `services/iris-listen/src/lib.rs`) is unchanged. Each wake
-it finds is classified:
+The wake matcher (`match_wake` in `services/iris-listen/src/wake.rs`) is unchanged by the
+spotter. Each wake it finds is classified, and the rule that found it is named (see
+[Which rule matched](#which-rule-matched)):
 
 | Strength | When | Examples |
 |---|---|---|
-| name | the word "iris" or "iris's" anywhere in the transcript, or the Friday start rule | "Iris, what time is it?", "Okay, but Iris, ...", "Friday, pause the music." |
+| name | the word "iris" or "iris's" alone, first or last in the utterance ([Where her name stands](#where-her-name-stands)), or the Friday start rule | "Iris, what time is it?", "Can you hear me, Iris?", "Friday, pause the music." |
 | weak | every other wake: a sound-alike from the `WAKE` list, the loose spelling of a short utterance, "It is" or "Yeah it is" (how a slow "Iris" and his "Hey Iris" come out; `SLOW_WAKES`), each only alone or before a comma ("Yeah it is the same." does not wake) | "Here it is.", "Alice, play some music.", "Eris.", "Irus.", "It is.", "Yeah it is.", "Yeah it is, play some music." |
 
 A name wake never needs the spotter. A weak wake is the kind that a TV or a stray phrase can
 produce (5 of the 10 recorded sound-alike false wakes still woke with boosting on), so it is
-the one the spotter can confirm.
+the one the spotter can confirm, and it is silent.
+
+### Which rule matched
+
+The rules are tried in this order and the first that matches decides. The `SHADOW` and
+`ENFORCE` lines end with `rule=<name>`, then ` name_at=<pos>` for a wake by name:
+
+| `rule=` | Matches |
+|---|---|
+| `slow_it_is` | "It is" or "Yeah it is", alone or before a comma. Nothing may come before it. |
+| `loose_bare` | One to three words, after leading fillers, spelled within one edit of "iris", "hey iris" or "hi iris", unless a `WAKE` phrase is followed by more words. A lone "Iris." or "Hey Iris" is matched by this rule, because it comes before the phrase list; so are near-spellings such as "Iri." and "Eris.". |
+| `phrase` | A `WAKE` phrase at the start, after leading fillers (`okay`, `ok`, `so`, `um`, `hmm`, `and`). The command is the original text from the first word after the phrase on, with its whitespace squeezed to single spaces and the separator that follows the wake word left out: "Hey Iris,what time is it" and "Okay Iris, set a 5-minute timer" give `what time is it` and `set a 5-minute timer`. |
+| `name_anywhere` | "iris" or "iris's" alone, first or last, when no earlier rule took the utterance: after lead words that are not phrase fillers ("Uh, Iris, play some music.", "Oh, well Iris."), or last ("Can you hear me, Iris?"). The command is the text after the name (`first`) or before it (`last`), empty for `alone`. A name in the middle of a sentence matches no rule. The label is kept for the journal. |
+| `friday` | "Friday" at the start, under the rule above. |
+
+The strength does not depend on the rule: a transcript with her name alone, first or last, or a
+Friday start, is a name wake, whatever matched it.
 
 ## Missed wakes and the busy count
 
@@ -177,10 +247,10 @@ or not `EARLY` is on, and not for `follow`, `armed` or `heard` sessions.
 The listener also counts the utterances with words in them, apart from the empty ones (they
 are not in the json). A weak wake with 2 or more of them in the `WAKE_BUSY_S` before it was
 most likely the TV or a call, and the relay drops such a session: the listener then keeps no
-missed captures for it and does not turn the music down (see [Ducking the
-music](music.md#ducking-the-music)). The empty captures do not count toward this, because his own
-failed tries are empty captures: a weak wake after five of them still keeps its misses and
-ducks. A name wake, and a weak wake in a quiet room or after a single voice, do both.
+missed captures for it. The empty captures do not count toward this, because his own failed
+tries are empty captures: a weak wake after five of them still keeps its misses. A name wake,
+and a weak wake in a quiet room or after a single voice, keep theirs. No weak wake turns the
+music down, whatever the room (see [Ducking the music](music.md#ducking-the-music)).
 
 `MISS_DIR` keeps the audio of wakes that were missed. A missed wake ends as a capture that
 transcribed to nothing, shortly before the wake he repeats. With `MISS_DIR` set the listener
@@ -202,11 +272,12 @@ files are for studying what the recognizer made of the missed try.
 - `off` (the program's default): the spotter is not consulted; every wake behaves as before.
 - `shadow` (what `iris-listen.service` sets): behaviour as in `off`, and for every wake the
   listener logs `SHADOW weak wake kws=yes|no` or `SHADOW name wake kws=yes|no`, with the
-  audio time and no transcript.
+  audio time and no transcript, ` rule=<name>` after `kws=` ([Which rule
+  matched](#which-rule-matched)) and, for a wake by name, ` name_at=<pos>` at the end.
 - `enforce`: a weak wake without a keyword hit is not a wake. The utterance is routed as if
   it held no wake phrase (a follow-up inside a window or open session, a lone media command,
-  or ignored), and the listener logs `ENFORCE weak wake dropped kws=no`. Name wakes are
-  unchanged.
+  or ignored), and the listener logs `ENFORCE weak wake dropped kws=no rule=<name>`. Name
+  wakes are unchanged.
 
 Any other value stops the listener at start. An utterance has a keyword hit when a hit falls
 between 0.3 s before the start of its audio and 0.8 s after its end (`KWS_LEAD_S` and

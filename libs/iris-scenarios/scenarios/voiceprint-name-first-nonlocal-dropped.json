@@ -1,0 +1,21 @@
+{
+  "about": "A request that starts with her name and is not a local command is judged by voice in any room, and dropped when it is not his.",
+  "voiceprint": {"scores": [0.05]},
+  "steps": [
+    {"drop": {"session": {"text": "what is the weather like", "origin": "wake", "heard_ms": "auto", "name_at": "first", "wake": "name"}}},
+    {"wait": {"journal": "dropped, not his voice", "timeout_s": 10}}
+  ],
+  "expect": {
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav"]}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "voiceprint: wake score 0.05 busy room: dropped, not his voice reason=name-first"
+    ],
+    "voiceprint": [
+      {"answer":"0.05","exists":true,"scored":"1700000001000.wav"}
+    ]
+  }
+}
