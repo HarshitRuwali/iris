@@ -499,6 +499,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "iris-spool"
+version = "0.1.0"
+dependencies = [
+ "iris-core",
+ "iris-intents",
+ "serde_json",
+]
+
+[[package]]
 name = "iris-tts"
 version = "0.1.0"
 dependencies = [
