@@ -3,7 +3,7 @@
 # $HERMES_HOME/skills/<skill>/ (a skill or a file added later is covered by the glob). A skill that
 # belongs to a Hermes job (hermes/jobs/<skill>/install.sh) is installed by that job's own installer.
 # Sourced by deploy/voice/install.sh; the format is in deploy/voice/components/README.md.
-summary="the Hermes skills under hermes/skills/ (iris-background, t3-code, t3-status, iris-lamp) in \$HERMES_HOME/skills/"
+summary="every Hermes skill under hermes/skills/ in \$HERMES_HOME/skills/"
 for skill_dir in hermes/skills/*/; do
   skill="$(basename "$skill_dir")"
   [ -e "hermes/jobs/$skill/install.sh" ] && continue

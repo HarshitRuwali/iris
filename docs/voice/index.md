@@ -15,6 +15,7 @@ the code here is its home in the repo.
 - [data-flow.md](data-flow.md): Data flow from speech to reply, early close and the spool directory.
 - [memory.md](memory.md): Memory: what the relay asks Iris's memory and when.
 - [morning-brief.md](morning-brief.md): The weekday morning brief.
+- [presence.md](presence.md): Presence: home or away from the phone and his voice, the overrides and what changes when he leaves.
 - [background-jobs.md](background-jobs.md): Background jobs for work that would hold a voice turn open.
 - [work-room.md](work-room.md): The work room and the work mark.
 - [matrix-sends.md](matrix-sends.md): Everything that posts to Matrix and how it goes through the gateway.
