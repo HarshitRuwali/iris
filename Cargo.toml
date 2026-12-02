@@ -8,6 +8,7 @@ members = [
     "libs/iris-spool",
     "services/iris-listen",
     "services/iris-matrix-send",
+    "services/iris-relay",
     "services/iris-tts",
 ]
 

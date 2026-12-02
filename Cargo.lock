@@ -507,6 +507,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "iris-relay"
+version = "0.1.0"
+dependencies = [
+ "iris-core",
+ "iris-intents",
+ "iris-spool",
+ "serde_json",
+]
+
+[[package]]
 name = "iris-spool"
 version = "0.1.0"
 dependencies = [
