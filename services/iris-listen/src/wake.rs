@@ -1953,7 +1953,7 @@ mod property_tests {
         fn her_name_in_the_middle_of_a_sentence_never_wakes(
             (before, _) in plain_run(3),
             (after, _) in plain_run(3),
-            name in prop::sample::select(&NAMES[..]),
+            name in prop::sample::select(NAMES),
             sep in lead_in(),
         ) {
             let text = format!("{before}{sep}{name}{sep}{after}");
@@ -1991,7 +1991,7 @@ mod property_tests {
 
         #[test]
         fn a_slow_wake_is_only_a_wake_alone_or_before_a_comma(
-            phrase in prop::sample::select(&SLOW_WAKES[..]),
+            phrase in prop::sample::select(SLOW_WAKES),
             commas in any::<bool>(),
             upper in any::<bool>(),
             marks in "[?.! ]{0,2}",

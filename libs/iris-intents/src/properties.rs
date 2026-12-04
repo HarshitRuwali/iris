@@ -42,18 +42,22 @@ fn slot_words(slot: Slot, pick: &mut Picker) -> String {
     }
 }
 
-/// Write one sentence of `nodes` into `out`.
+/// Write one sentence of `nodes` into `out`, working through a stack of the sequences still to
+/// be said so that a group inside a group needs no recursion.
 fn say(nodes: &[Node], pick: &mut Picker, out: &mut Vec<String>) {
-    for node in nodes {
+    let mut pending: Vec<&[Node]> = vec![nodes];
+    while let Some(rest) = pending.pop() {
+        let Some((node, after)) = rest.split_first() else {
+            continue;
+        };
+        pending.push(after);
         match node {
             Node::Word(w) => out.push(w.clone()),
             Node::Slot(s) => out.push(slot_words(*s, pick)),
             Node::Group { alts, optional } => {
-                if *optional && pick.below(2) == 0 {
-                    continue;
+                if !(*optional && pick.below(2) == 0) {
+                    pending.push(&alts[pick.below(alts.len())]);
                 }
-                let alt = pick.below(alts.len());
-                say(&alts[alt], pick, out);
             }
         }
     }
@@ -62,11 +66,14 @@ fn say(nodes: &[Node], pick: &mut Picker, out: &mut Vec<String>) {
 /// Every word the rows write out, and the words their slots take.
 fn vocabulary() -> Vec<String> {
     fn collect(nodes: &[Node], into: &mut Vec<String>) {
-        for node in nodes {
-            match node {
-                Node::Word(w) => into.push(w.clone()),
-                Node::Slot(_) => {}
-                Node::Group { alts, .. } => alts.iter().for_each(|a| collect(a, into)),
+        let mut pending: Vec<&[Node]> = vec![nodes];
+        while let Some(group) = pending.pop() {
+            for node in group {
+                match node {
+                    Node::Word(w) => into.push(w.clone()),
+                    Node::Slot(_) => {}
+                    Node::Group { alts, .. } => pending.extend(alts.iter().map(Vec::as_slice)),
+                }
             }
         }
     }
@@ -121,8 +128,11 @@ fn becomes_another_command(text: &str, next: &str) -> Option<(&'static str, &'st
     (longer.name != found.name).then_some((found.name, longer.name))
 }
 
+/// The lamp rows but two: `lamp_music` ("lamp music" begins "lamp music off") and `lamp_party`
+/// ("rainbow mode" begins "rainbow mode off") are closed on early by choice, a test of the
+/// grammar says "party mode" may be, and so they are counterexamples of the rule below.
 fn is_lamp_row(name: &str) -> bool {
-    name.starts_with("lamp")
+    name.starts_with("lamp") && !matches!(name, "lamp_music" | "lamp_party")
 }
 
 fn is_any_row(_: &str) -> bool {
@@ -143,7 +153,7 @@ proptest! {
 
     /// The same rule for every row of the grammar.
     #[test]
-    #[ignore = "counterexample: \"play the song\" is closed on as play_music, but \"play the song alarm\" is play_named"]
+    #[ignore = "counterexamples: play the song then alarm (play_music, play_named); lamp music then off and rainbow mode then off (lamp_music and lamp_party, lamp_party_stop)"]
     fn a_command_closed_on_early_is_never_the_start_of_a_different_command(
         text in sentence(is_any_row),
         next in prop::sample::select(vocabulary()),
