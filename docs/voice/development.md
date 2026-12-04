@@ -9,6 +9,10 @@ results in a fixed order. Each test also runs alone as `python3 -I <file>`. The 
 the runner's options are in `tests/README.md`.
 `cargo test --workspace` runs the Rust tests, among them the black-box scenarios of the relay
 ([The relay scenarios](#the-relay-scenarios)).
+The Rust crates also hold `proptest` property tests, each stating the rule a fixed bug broke over
+generated input; `tests/bug-properties/rust.tsv` lists them by the commit they cover, and
+`tests/README.md` describes the ledger. A failing property writes its input to the crate's
+`proptest-regressions/` folder, which is committed.
 
 ## The relay's tests
 
@@ -34,6 +38,24 @@ All under `services/iris-voice-relay/tests/`:
 | `test_failures.py` | failures said once and by their kind (a refused approval answer, the gateway line against the plain one, a hand-over that raises, a failed synthesis leaving no file, misplaced docstrings) |
 | `test_name_gate.py` | the voiceprint gate's name rule: a table over where her name stands, a local command, the room, the score and the scorer; the log reason, the busy hold, the switch, the matcher running once |
 | `test_lock_io.py` | nothing that can block runs under the relay lock (see [The relay lock](#the-relay-lock)): a slow gateway, a stop in the gap, a failed POST, the parallel limit, an approval answered twice, and a record of every gateway call, process start and job-file read with whether the lock was held |
+
+### Property tests
+
+Each fixed relay bug is also a property: a test that states the rule the bug broke and checks it
+over generated inputs, with a fixed seed so CI is deterministic. The module `prop` beside the tests is the helper
+(a seeded generator, `forall`, shrinking; no dependency). `IRIS_PROP_SEED=<n>` explores another
+seed, `IRIS_PROP_CASES_X=<n>` multiplies the cases and `IRIS_PROP_ONLY=<text>` runs the tests
+whose name holds the text. `tests/bug-properties/relay.tsv` lists every fixed defect with the
+property that covers it and whether the bug, put back, made it fail.
+
+| Test | Rule it checks |
+|---|---|
+| `test_prop_intents.py` | free text is never rewritten by an alias; a heard or armed session needs a media word in what was said; every bent pause and skip is repaired, and only while music plays |
+| `test_prop_gate.py` | the voiceprint gate against a model of its rules (weak wakes, the busy hold, no answer lets a session through); call's over is never judged in call mode |
+| `test_prop_files.py` | the morning brief never replaces another writer's spool file; the call end time announced is the one stored |
+| `test_prop_work.py` | work content reaches the work room or nowhere, never the voice notes room; the rest notice; `speech_text` only strips markup |
+| `test_prop_relay.py` | a generated run of events: no I/O under the relay lock, no leaked slot, nobody stranded, a background note told once; approvals; failures said by their kind |
+| `test_prop_voice.py` | follow-up chains, fast-tier repairs and stalls, due timers, filler clips, synthesis leftovers, Matrix posts, docstrings, clip phrases |
 
 `hermes/plugins/work-mark/test_work_mark.py` covers the work-mark plugin and
 `tests/make-work-room-test.py` the room script (a fake homeserver).
