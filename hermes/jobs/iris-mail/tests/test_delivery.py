@@ -40,7 +40,7 @@ class DeliveryTests(IsolatedCase):
     def test_matrix_uses_iris_matrix_send_with_the_message_on_stdin(self) -> None:
         message = "### Morning\n- Postgres 19 is out\n; rm -rf ~ $(whoami)"
         deliver(message, "matrix", load_settings())
-        self.assertEqual(self.argv(), ["-t", "matrix", "-q"])
+        self.assertEqual(self.argv(), ["-t", "matrix", "--text-only", "-q"])
         self.assertEqual(self.stdin(), message)
         self.assertNotIn(
             "Postgres", " ".join(self.argv()), "message text must not be in argv"
@@ -51,7 +51,9 @@ class DeliveryTests(IsolatedCase):
             os.environ, {"IRIS_MAIL_MATRIX_TARGET": "matrix:!room:example.org"}
         ):
             deliver("hi", "matrix", load_settings())
-        self.assertEqual(self.argv(), ["-t", "matrix:!room:example.org", "-q"])
+        self.assertEqual(
+            self.argv(), ["-t", "matrix:!room:example.org", "--text-only", "-q"]
+        )
 
     def test_client_failure_is_an_error_with_its_stderr(self) -> None:
         write_stub(
