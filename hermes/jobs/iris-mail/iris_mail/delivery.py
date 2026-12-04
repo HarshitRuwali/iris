@@ -32,11 +32,15 @@ def resolve_command(name: str) -> str:
 
 
 def matrix_argv(settings: Settings) -> list[str]:
-    """Argv for `iris-matrix-send`; the message itself goes on stdin, never in argv."""
+    """Argv for `iris-matrix-send`; the message itself goes on stdin, never in argv.
+
+    `--text-only`: the digest is built from mail and model text, so a `MEDIA:<path>` line in it
+    must be posted as text and never upload a local file."""
     return [
         resolve_command(settings.matrix_send_bin),
         "-t",
         settings.matrix_target,
+        "--text-only",
         "-q",
     ]
 
