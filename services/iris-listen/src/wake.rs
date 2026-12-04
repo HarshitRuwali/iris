@@ -1796,3 +1796,312 @@ mod robustness_tests {
         }
     }
 }
+
+/// Properties of the wake decision: each states, over generated transcripts, the rule that a
+/// fixed defect broke.
+#[cfg(test)]
+mod property_tests {
+    use super::{
+        barge_words, friday_wake, match_wake, name_position, wake_command, wake_strength, words,
+        NamePos, WakeRule, WakeStrength, FILLER, LEAD_WORDS, NAMES, SLOW_WAKES, WAKE,
+    };
+    use proptest::prelude::*;
+
+    /// Words of a request that are no part of the wake vocabulary: none of the wake phrases,
+    /// her names, the leading words or "Friday", and none within an edit of "iris".
+    const PLAIN: &[&str] = &[
+        "play", "set", "what", "time", "timer", "minutes", "music", "turn", "the", "lamp", "off",
+        "volume", "up", "down", "stop", "next",
+    ];
+
+    /// Whitespace between the words of a request.
+    const GAPS: &[&str] = &[" ", "  ", "\t", " \n "];
+
+    fn plain_word() -> impl Strategy<Value = &'static str> {
+        prop::sample::select(PLAIN)
+    }
+
+    /// `1..=max` plain words, joined by the given gaps, and the same words joined by one space.
+    fn plain_run(max: usize) -> impl Strategy<Value = (String, String)> {
+        prop::collection::vec((plain_word(), prop::sample::select(GAPS)), 1..=max).prop_map(
+            |parts| {
+                let mut spaced = String::new();
+                let mut single = String::new();
+                for (i, (word, gap)) in parts.iter().enumerate() {
+                    if i > 0 {
+                        spaced.push_str(gap);
+                        single.push(' ');
+                    }
+                    spaced.push_str(word);
+                    single.push_str(word);
+                }
+                (spaced, single)
+            },
+        )
+    }
+
+    /// What may stand between a wake word and the command after it, with or without spaces.
+    fn lead_in() -> impl Strategy<Value = &'static str> {
+        prop::sample::select(
+            &[
+                " ",
+                ", ",
+                ",",
+                ".",
+                "! ",
+                "? ",
+                " - ",
+                "-",
+                "... ",
+                "; ",
+                ": ",
+                "  ,  ",
+                "\u{2026} ",
+            ][..],
+        )
+    }
+
+    /// The wake phrases and her name that a request is put after.
+    const WAKE_PHRASES: &[&str] = &[
+        "iris",
+        "hey iris",
+        "hi iris",
+        "okay iris",
+        "hey irish",
+        "alice",
+        "hey alice",
+        "here it is",
+        "hey it is",
+        "uh it is",
+        "so hey iris",
+    ];
+
+    /// A wake phrase or her name, in any letter case, its words joined as speech or a hyphen
+    /// would join them.
+    fn wake_phrase() -> impl Strategy<Value = String> {
+        (
+            prop::sample::select(WAKE_PHRASES),
+            prop::sample::select(&[" ", "-", "  "][..]),
+            prop::sample::select(&[0u8, 1, 2][..]),
+        )
+            .prop_map(|(phrase, join, case)| {
+                let joined = phrase.replace(' ', join);
+                match case {
+                    0 => joined,
+                    1 => joined.to_uppercase(),
+                    _ => joined[..1].to_uppercase() + &joined[1..],
+                }
+            })
+    }
+
+    /// A request whose first word may carry an opening quote or bracket, and the text the
+    /// command is expected to be: the same with whitespace squeezed to single spaces.
+    fn request() -> impl Strategy<Value = (String, String)> {
+        let opener = prop::sample::select(&["", "", "\"", "(", "["][..]);
+        let extra = prop::sample::select(&["", " - 5-minute", " AC - DC"][..]);
+        (opener, plain_run(5), extra).prop_map(|(open, (spaced, single), extra)| {
+            (
+                format!("{open}{spaced}{extra}"),
+                format!("{open}{single}{extra}"),
+            )
+        })
+    }
+
+    /// Any text: arbitrary characters, and the ones whose lower-case form differs in length
+    /// from their own (the Kelvin sign, a dotted capital I, capital Sigma, a digraph) mixed
+    /// with the characters the wake rules look at.
+    fn any_transcript() -> impl Strategy<Value = String> {
+        let tricky = prop::sample::select(
+            &[
+                '\u{212A}', '\u{130}', '\u{3a3}', '\u{1c5}', '\u{df}', 'i', 't', 's', 'y', 'e',
+                ' ', ',', '.', '-', '\'', '\u{2019}', '\u{a0}', '\u{200b}',
+            ][..],
+        );
+        let any_char = prop_oneof![3 => tricky, 1 => any::<char>()];
+        prop::collection::vec(any_char, 0..14).prop_map(|cs| cs.into_iter().collect())
+    }
+
+    proptest! {
+        #[test]
+        fn the_command_after_a_wake_phrase_is_the_text_from_its_first_word_on(
+            wake in wake_phrase(),
+            sep in lead_in(),
+            (said, want) in request(),
+        ) {
+            let text = format!("{wake}{sep}{said}");
+            let m = match_wake(&text);
+            prop_assert!(m.is_some(), "{text:?} should wake");
+            prop_assert_eq!(&m.unwrap().command, &want, "{:?}", text);
+            prop_assert_eq!(wake_command(&text), Some(want));
+        }
+
+        #[test]
+        fn the_command_before_her_name_said_last_is_the_text_in_front_of_it(
+            (said, want) in plain_run(5),
+            sep in prop::sample::select(&[" ", ", ", " - ", "; ", ": "][..]),
+            name in prop::sample::select(&["Iris", "iris", "IRIS", "Iris."][..]),
+        ) {
+            let text = format!("{said}{sep}{name}");
+            let m = match_wake(&text);
+            prop_assert!(m.is_some(), "{text:?} should wake");
+            let m = m.unwrap();
+            prop_assert_eq!(m.command, want);
+            prop_assert_eq!(m.name_at, Some(NamePos::Last));
+        }
+
+        #[test]
+        fn her_name_in_the_middle_of_a_sentence_never_wakes(
+            (before, _) in plain_run(3),
+            (after, _) in plain_run(3),
+            name in prop::sample::select(&NAMES[..]),
+            sep in lead_in(),
+        ) {
+            let text = format!("{before}{sep}{name}{sep}{after}");
+            prop_assert_eq!(match_wake(&text), None, "{:?}", text);
+            prop_assert_eq!(name_position(&text), Some(NamePos::Mid));
+            prop_assert_eq!(wake_strength(&text), WakeStrength::Weak);
+        }
+
+        #[test]
+        fn no_transcript_makes_a_matcher_panic_or_a_word_leave_its_text(text in any_transcript()) {
+            let _ = (match_wake(&text), wake_strength(&text), barge_words(&text), friday_wake(&text));
+            let mut from = 0;
+            for w in words(&text) {
+                prop_assert!(!w.text.is_empty());
+                prop_assert!(w.span.start >= from && w.span.start < w.span.end, "{:?}", w);
+                prop_assert!(text.get(w.span.clone()).is_some(), "{:?} is not on character boundaries of {:?}", w, text);
+                from = w.span.end;
+            }
+        }
+
+        #[test]
+        fn a_slow_wake_with_a_comma_gives_the_text_after_the_comma_whatever_follows(
+            head in prop::sample::select(&[
+                "It is,", "it is,", "IT IS,", "Yeah it is,", "Yeah, it is,", " Yeah, it is,",
+            ][..]),
+            tail in any_transcript().prop_filter("no R, so no name in the tail", |t| !t.contains(['r', 'R'])),
+        ) {
+            let text = format!("{head}{tail}");
+            let letters = tail.to_lowercase().chars().any(char::is_alphanumeric);
+            let want = if letters { tail.trim() } else { "" };
+            let m = match_wake(&text);
+            prop_assert!(m.is_some(), "{text:?} should wake");
+            prop_assert_eq!(m.unwrap().command, want, "{:?}", text);
+        }
+
+        #[test]
+        fn a_slow_wake_is_only_a_wake_alone_or_before_a_comma(
+            phrase in prop::sample::select(&SLOW_WAKES[..]),
+            commas in any::<bool>(),
+            upper in any::<bool>(),
+            marks in "[?.! ]{0,2}",
+            (said, _) in plain_run(4),
+        ) {
+            let phrase = if commas { phrase.replacen("yeah ", "yeah, ", 1) } else { phrase.to_string() };
+            let phrase = if upper { phrase.to_uppercase() } else { phrase };
+            let alone = format!("{phrase}{marks}");
+            let m = match_wake(&alone);
+            prop_assert!(m.is_some_and(|m| m.command.is_empty() && m.rule == WakeRule::SlowItIs), "{alone:?}");
+            // two or more more words and no comma: a sentence that starts that way, not a wake
+            let more = format!("{phrase} {said} again");
+            prop_assert_eq!(match_wake(&more), None, "{:?}", more);
+        }
+    }
+
+    /// Whether `a` is `b` or one inserted, dropped or changed letter away from it, written out
+    /// directly and not by an edit-distance table.
+    fn within_one_edit(a: &str, b: &str) -> bool {
+        let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+        match a.len().abs_diff(b.len()) {
+            0 => a.iter().zip(&b).filter(|(x, y)| x != y).count() <= 1,
+            1 => {
+                let (long, short) = if a.len() > b.len() {
+                    (&a, &b)
+                } else {
+                    (&b, &a)
+                };
+                (0..long.len()).any(|i| {
+                    long.iter()
+                        .enumerate()
+                        .filter(|(j, _)| *j != i)
+                        .map(|(_, c)| c)
+                        .eq(short.iter())
+                })
+            }
+            _ => false,
+        }
+    }
+
+    /// The loose rule written out again: one to three words whose letters, joined, are at least
+    /// three and within one edit of "iris", "hey iris" or "hi iris".
+    fn reference_loose_wake(words: &[String]) -> bool {
+        let joined: String = words
+            .concat()
+            .chars()
+            .filter(char::is_ascii_alphabetic)
+            .collect();
+        (1..=3).contains(&words.len())
+            && joined.len() >= 3
+            && ["iris", "heyiris", "hiiris"]
+                .iter()
+                .any(|t| within_one_edit(&joined, t))
+    }
+
+    /// Words the other rules wake on, so that a loose-spelling check is not about them.
+    fn is_wake_vocabulary(word: &str) -> bool {
+        WAKE.iter()
+            .flat_map(|p| p.split(' '))
+            .chain(SLOW_WAKES.iter().flat_map(|p| p.split(' ')))
+            .chain(NAMES.iter().copied())
+            .chain(LEAD_WORDS.iter().copied())
+            .chain(FILLER.iter().copied())
+            .any(|w| w == word)
+            || word == "friday"
+    }
+
+    /// One to three words made by changing "iris", "hey iris" or "hi iris" by up to two letters
+    /// and cutting it up, or by plain lower-case letters.
+    fn spelled_words() -> impl Strategy<Value = Vec<String>> {
+        let edits = prop::collection::vec((0u8..3, 0usize..10, prop::char::range('a', 'z')), 0..=2);
+        let mutant = (
+            prop::sample::select(&["iris", "heyiris", "hiiris"][..]),
+            edits,
+            prop::collection::vec(0usize..9, 2),
+        )
+            .prop_map(|(base, edits, cuts)| {
+                let mut s: Vec<char> = base.chars().collect();
+                for (kind, at, c) in edits {
+                    let at = at % (s.len() + 1);
+                    match kind {
+                        0 => s.insert(at, c),
+                        1 if at < s.len() => {
+                            s.remove(at);
+                        }
+                        _ if at < s.len() => s[at] = c,
+                        _ => {}
+                    }
+                }
+                let mut cuts: Vec<usize> = cuts.into_iter().map(|c| c % (s.len() + 1)).collect();
+                cuts.sort_unstable();
+                let (a, b) = (cuts[0], cuts[1]);
+                [&s[..a], &s[a..b], &s[b..]]
+                    .iter()
+                    .filter(|p| !p.is_empty())
+                    .map(|p| p.iter().collect())
+                    .collect()
+            });
+        prop_oneof![mutant, prop::collection::vec("[a-z]{1,7}", 1..=3)]
+    }
+
+    proptest! {
+        #[test]
+        fn a_short_utterance_wakes_by_its_spelling_only_within_one_edit_of_the_name(
+            words in spelled_words(),
+            mark in prop::sample::select(&["", ".", "?", "!"][..]),
+        ) {
+            prop_assume!(!words.is_empty() && !words.iter().any(|w| is_wake_vocabulary(w)));
+            let text = format!("{}{mark}", words.join(" "));
+            prop_assert_eq!(match_wake(&text).is_some(), reference_loose_wake(&words), "{:?}", text);
+        }
+    }
+}
