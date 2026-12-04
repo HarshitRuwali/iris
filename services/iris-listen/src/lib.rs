@@ -4640,3 +4640,88 @@ mod hand_off_property_tests {
         }
     }
 }
+
+/// Properties of the follow and answer window over any run of the events that touch it.
+#[cfg(test)]
+mod window_property_tests {
+    use super::{Route, Window};
+    use proptest::prelude::*;
+
+    /// What can happen to the window at some moment.
+    #[derive(Clone, Debug)]
+    enum Event {
+        /// A wake phrase.
+        Wake,
+        /// The relay's `.arm` file.
+        Arm,
+        /// The relay's `.follow` file.
+        Follow,
+        /// An utterance without a wake phrase was routed.
+        Spoken(Route),
+    }
+
+    /// Events, each a number of seconds after the one before, with the lengths of the windows.
+    fn runs() -> impl Strategy<Value = Vec<(Event, f64, f64)>> {
+        let spoken = prop_oneof![
+            Just(Route::FollowUp),
+            Just(Route::Heard),
+            Just(Route::Ignored)
+        ];
+        let event = prop_oneof![
+            Just(Event::Wake),
+            Just(Event::Arm),
+            Just(Event::Follow),
+            spoken.prop_map(Event::Spoken),
+        ];
+        prop::collection::vec((event, 0.0f64..20.0, 1.0f64..15.0), 1..40)
+    }
+
+    proptest! {
+        #[test]
+        fn nothing_is_a_follow_up_before_a_wake_or_the_relay_opens_a_window(started_at in -1e9f64..1e9) {
+            let closed = Window::closed();
+            prop_assert!(!closed.covers(started_at) && !closed.armed());
+        }
+
+        /// Over any run: speech without a wake phrase never touches the window, a wake opens a
+        /// follow window, the relay's `.arm` never turns his own open follow window into an
+        /// answer window nor shortens it, and `.follow` never touches an open answer window
+        /// and never shortens any window.
+        #[test]
+        fn only_a_wake_or_the_relay_changes_the_window_and_never_the_wrong_way(run in runs()) {
+            let mut window = Window::closed();
+            let mut now = 0.0;
+            for (event, dt, len) in run {
+                now += dt;
+                let before = window;
+                match &event {
+                    Event::Wake => {
+                        window.wake(now, len);
+                        prop_assert!(!window.armed() && window.end() == now + len);
+                    }
+                    Event::Arm => {
+                        window.arm(now, len);
+                        if before.covers(now) && !before.armed() {
+                            prop_assert!(!window.armed(), "his follow window became an answer window");
+                            prop_assert!(window.end() >= before.end());
+                        } else {
+                            prop_assert!(window.armed() && window.end() == now + len);
+                        }
+                    }
+                    Event::Follow => {
+                        window.follow(now, len);
+                        if before.armed() && before.covers(now) {
+                            prop_assert_eq!(window, before);
+                        } else {
+                            prop_assert!(!window.armed() && window.end() >= before.end());
+                        }
+                    }
+                    Event::Spoken(route) => {
+                        window.after(route, now, len);
+                        prop_assert_eq!(window, before, "{:?} moved the window", route);
+                    }
+                }
+            }
+        }
+    }
+}
