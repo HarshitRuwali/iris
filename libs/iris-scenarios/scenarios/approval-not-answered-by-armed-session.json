@@ -33,7 +33,7 @@
       "armed session dropped (no media command, 1 words)"
     ],
     "matrix": [
-      {"flags":["-q"],"text":"Iris (approval needed): restart the proxy. Yes or no?","to":"matrix:!notes:sandbox.test"}
+      {"flags":["-q","--text-only"],"text":"Iris (approval needed): restart the proxy. Yes or no?","to":"matrix:!notes:sandbox.test"}
     ],
     "tts": [
       {"result":"ok","text":"Hermes needs your approval to run: restart the proxy. Yes or no? To approve, say my name, then yes.","via":"socket"}

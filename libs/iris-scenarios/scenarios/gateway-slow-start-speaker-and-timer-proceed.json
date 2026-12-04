@@ -51,16 +51,16 @@
       "latency: first_text=<s> first_audio=<s> synth=<s> run=<s> path=hermes listen=<s>"
     ],
     "matrix": [
-      {"flags":["-q"],"text":"You: set a timer for 2 seconds","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You: set a timer for 2 seconds","to":"matrix:!notes:sandbox.test"},
       {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
-      {"flags":["-q"],"text":"Iris: Timer set for 2 seconds.","to":"matrix:!notes:sandbox.test"},
-      {"flags":["-q"],"text":"Iris: Your 2 second timer is done.","to":"matrix:!notes:sandbox.test"},
-      {"flags":["-q"],"text":"You: skip the song","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Timer set for 2 seconds.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Your 2 second timer is done.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You: skip the song","to":"matrix:!notes:sandbox.test"},
       {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000003000.wav","to":"matrix:!notes:sandbox.test"},
-      {"flags":["-q"],"text":"Iris: Skipped.","to":"matrix:!notes:sandbox.test"},
-      {"flags":["-q"],"text":"You: tell me about the weather today","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Skipped.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You: tell me about the weather today","to":"matrix:!notes:sandbox.test"},
       {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000002000.wav","to":"matrix:!notes:sandbox.test"},
-      {"flags":["-q"],"text":"Iris: Hermes took a while to start.","to":"matrix:!notes:sandbox.test"}
+      {"flags":["-q","--text-only"],"text":"Iris: Hermes took a while to start.","to":"matrix:!notes:sandbox.test"}
     ],
     "tts": [
       {"result":"ok","text":"Timer set for 2 seconds.","via":"socket"},

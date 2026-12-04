@@ -588,7 +588,7 @@ def posts_are_one_matrix_send_argv(case):
     seen = []
 
     def run(cmd, **kwargs):
-        seen.append(list(cmd))
+        seen.append((list(cmd), kwargs.get("input")))
         return subprocess.CompletedProcess(cmd, 0)
 
     real_run, real_room, real_work = subprocess.run, m.room_id, m.WORK_ROOM_FILE
@@ -602,10 +602,12 @@ def posts_are_one_matrix_send_argv(case):
     finally:
         subprocess.run, m.room_id, m.WORK_ROOM_FILE = real_run, real_room, real_work
     room = "!work:example.org" if which == "work" else "!notes:example.org"
-    want = [
-        [m.IRIS_MATRIX_SEND, "-q", "--to", f"matrix:{room}", msg]
-        for msg in m.post_messages(text, media)
-    ]
+    # his words and the reply go on stdin, marked text-only: whatever they hold ("MEDIA:/x",
+    # "-q") is neither an upload nor an option; only the recording is an argument
+    send = [m.IRIS_MATRIX_SEND, "-q", "--to", f"matrix:{room}"]
+    want = [([*send, "--text-only", "-"], text)]
+    if media:
+        want.append(([*send, f"MEDIA:{media}"], None))
     return seen == want or f"ran {seen}, want {want}"
 
 

@@ -1793,21 +1793,37 @@ class Voice:
         if target is None:  # a work post with no work room: never the voice notes room
             log("work post dropped: no work room")
             return
-        for msg in post_messages(text, media):
+        for n, msg in enumerate(post_messages(text, media)):
             try:
-                self._send_to_room(msg, target)
+                self._send_to_room(msg, target, upload=n > 0)
             except Exception as e:  # noqa: BLE001  # the poster thread must never die
                 log(f"matrix post error: {type(e).__name__}: {e}")
 
-    def _send_to_room(self, msg, target):
-        r = subprocess.run(
-            [IRIS_MATRIX_SEND, "-q", "--to", f"matrix:{target}", msg],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=120,
-            check=False,
-        )
+    def _send_to_room(self, msg, target, upload=False):
+        """One message to a room through iris-matrix-send. The text of a post goes on stdin
+        with --text-only: his words and a model's reply are posted as they are, so a
+        "MEDIA:<path>" line inside them uploads nothing and a text that starts with a dash is
+        not read as an option. Only the recording of a post is an upload (`upload`): its
+        MEDIA: line is built by post_messages from a path the relay chose."""
+        send = [IRIS_MATRIX_SEND, "-q", "--to", f"matrix:{target}"]
+        if upload:
+            r = subprocess.run(
+                [*send, msg],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+            )
+        else:
+            r = subprocess.run(
+                [*send, "--text-only", "-"],
+                input=msg,
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+            )
         if r.returncode:
             log(f"matrix post failed (exit {r.returncode})")
 

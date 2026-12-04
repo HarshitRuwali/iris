@@ -40,10 +40,10 @@
       "barge-in: stopped speaking"
     ],
     "matrix": [
-      {"flags":["-q"],"text":"You: tell me about the weather today","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You: tell me about the weather today","to":"matrix:!notes:sandbox.test"},
       {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
-      {"flags":["-q"],"text":"Iris: First sentence is here. Second sentence is here. Third sentence is here.","to":"matrix:!notes:sandbox.test"},
-      {"flags":["-q"],"text":"Iris (interrupted)","to":"matrix:!notes:sandbox.test"}
+      {"flags":["-q","--text-only"],"text":"Iris: First sentence is here. Second sentence is here. Third sentence is here.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris (interrupted)","to":"matrix:!notes:sandbox.test"}
     ],
     "tts": [
       {"result":"ok","text":"First sentence is here.","via":"socket"},

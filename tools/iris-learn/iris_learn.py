@@ -625,9 +625,11 @@ def post(cfg, text):
     except OSError as e:
         raise LearnError(f"no voice notes room ({type(e).__name__})") from e
     try:
+        # The report quotes what was heard, so it goes on stdin and is posted as it is: a
+        # MEDIA: line in it uploads nothing, a leading dash is no option (--text-only -).
         r = subprocess.run(
-            [cfg.matrix_send, "-q", "--to", f"matrix:{room}", text],
-            stdin=subprocess.DEVNULL,
+            [cfg.matrix_send, "-q", "--to", f"matrix:{room}", "--text-only", "-"],
+            input=text,
             capture_output=True,
             text=True,
             timeout=120,

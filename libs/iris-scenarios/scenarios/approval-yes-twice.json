@@ -45,14 +45,14 @@
       "latency: first_text=<s> first_audio=<s> synth=<s> run=<s> path=hermes listen=<s>"
     ],
     "matrix": [
-      {"flags":["-q"],"text":"Iris (approval needed): restart the proxy. Yes or no?","to":"matrix:!notes:sandbox.test"},
-      {"flags":["-q"],"text":"You: yes","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris (approval needed): restart the proxy. Yes or no?","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You: yes","to":"matrix:!notes:sandbox.test"},
       {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000002000.wav","to":"matrix:!notes:sandbox.test"},
-      {"flags":["-q"],"text":"You: yes","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You: yes","to":"matrix:!notes:sandbox.test"},
       {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000003000.wav","to":"matrix:!notes:sandbox.test"},
-      {"flags":["-q"],"text":"You: restart the proxy","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You: restart the proxy","to":"matrix:!notes:sandbox.test"},
       {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
-      {"flags":["-q"],"text":"Iris: Done, the proxy was restarted.","to":"matrix:!notes:sandbox.test"}
+      {"flags":["-q","--text-only"],"text":"Iris: Done, the proxy was restarted.","to":"matrix:!notes:sandbox.test"}
     ],
     "tts": [
       {"result":"ok","text":"Hermes needs your approval to run: restart the proxy. Yes or no? To approve, say my name, then yes.","via":"socket"},

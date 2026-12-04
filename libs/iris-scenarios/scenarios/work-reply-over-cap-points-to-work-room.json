@@ -35,9 +35,9 @@
       "latency: first_text=<s> first_audio=<s> synth=<s> run=<s> path=hermes listen=<s>"
     ],
     "matrix": [
-      {"flags":["-q"],"text":"You: what is the status of the review","to":"matrix:!work:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You: what is the status of the review","to":"matrix:!work:sandbox.test"},
       {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!work:sandbox.test"},
-      {"flags":["-q"],"text":"Iris: One is blocked. Two is blocked. Three is blocked. Four is blocked.","to":"matrix:!work:sandbox.test"}
+      {"flags":["-q","--text-only"],"text":"Iris: One is blocked. Two is blocked. Three is blocked. Four is blocked.","to":"matrix:!work:sandbox.test"}
     ],
     "tts": [
       {"result":"ok","text":"One is blocked.","via":"socket"},

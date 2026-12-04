@@ -94,7 +94,9 @@ def forbidden(*args, **kwargs):
 
 
 def fake_run(cmd, **kwargs):
-    SENT.append((cmd[3].removeprefix("matrix:"), cmd[4]))
+    # the text of a post is on stdin (--text-only -); a recording is the last argument
+    message = kwargs["input"] if cmd[-1] == "-" else cmd[4]
+    SENT.append((cmd[3].removeprefix("matrix:"), message))
     return subprocess.CompletedProcess(cmd, 0)
 
 

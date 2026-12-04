@@ -38,9 +38,9 @@
       "latency: first_text=<s> first_audio=<s> synth=<s> run=<s> path=lookup listen=<s> fast=<s>"
     ],
     "matrix": [
-      {"flags":["-q"],"text":"You: what did the match end up being yesterday","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You: what did the match end up being yesterday","to":"matrix:!notes:sandbox.test"},
       {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
-      {"flags":["-q"],"text":"Iris: It ended two to one.","to":"matrix:!notes:sandbox.test"}
+      {"flags":["-q","--text-only"],"text":"Iris: It ended two to one.","to":"matrix:!notes:sandbox.test"}
     ],
     "tts": [
       {"result":"ok","text":"It ended two to one.","via":"socket"}

@@ -26,10 +26,10 @@
       "timer due"
     ],
     "matrix": [
-      {"flags":["-q"],"text":"You: set a timer for 2 seconds","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You: set a timer for 2 seconds","to":"matrix:!notes:sandbox.test"},
       {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
-      {"flags":["-q"],"text":"Iris: Timer set for 2 seconds.","to":"matrix:!notes:sandbox.test"},
-      {"flags":["-q"],"text":"Iris: Your 2 second timer is done.","to":"matrix:!notes:sandbox.test"}
+      {"flags":["-q","--text-only"],"text":"Iris: Timer set for 2 seconds.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Your 2 second timer is done.","to":"matrix:!notes:sandbox.test"}
     ],
     "tts": [
       {"result":"ok","text":"Timer set for 2 seconds.","via":"socket"},

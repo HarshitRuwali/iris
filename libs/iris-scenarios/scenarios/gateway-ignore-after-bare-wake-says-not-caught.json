@@ -32,9 +32,9 @@
       "ignored after a bare wake: said not caught"
     ],
     "matrix": [
-      {"flags":["-q"],"text":"You: so then he said the thing about the weather today","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You: so then he said the thing about the weather today","to":"matrix:!notes:sandbox.test"},
       {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
-      {"flags":["-q"],"text":"Iris: Sorry, I didn't catch that.","to":"matrix:!notes:sandbox.test"}
+      {"flags":["-q","--text-only"],"text":"Iris: Sorry, I didn't catch that.","to":"matrix:!notes:sandbox.test"}
     ],
     "tts": [
       {"result":"ok","text":"Sorry, I didn't catch that.","via":"socket"}

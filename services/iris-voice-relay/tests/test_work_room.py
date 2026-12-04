@@ -64,7 +64,13 @@ def fake_run(cmd, **kwargs):
     """The poster's one subprocess: iris-matrix-send. Never the live gateway socket."""
     check(cmd[0] == m.IRIS_MATRIX_SEND, f"unexpected command {cmd}")
     check(cmd[1] == "-q" and cmd[2] == "--to", f"unexpected arguments {cmd}")
-    SENT.append((cmd[3].removeprefix("matrix:"), cmd[4]))
+    # the text of a post is on stdin and marked text-only; only a recording is an argument
+    if cmd[4:] == ["--text-only", "-"]:
+        message = kwargs["input"]
+    else:
+        message = cmd[4]
+        check(len(cmd) == 5 and message.startswith("MEDIA:"), f"text in argv: {cmd}")
+    SENT.append((cmd[3].removeprefix("matrix:"), message))
     return subprocess.CompletedProcess(cmd, 0)
 
 
