@@ -1001,17 +1001,22 @@ class RealSystem(unittest.TestCase):
         system.matrix("hello again")
         lines = self.log.read_text().splitlines()
         self.assertEqual(lines[0], "preset default")
-        self.assertEqual(lines[1:3], ["-q --timeout 30 --to matrix", "hello"])
+        self.assertEqual(
+            lines[1:3], ["-q --timeout 30 --to matrix --text-only -", "hello"]
+        )
         self.assertEqual(
             lines[3:5],
-            ["-q --timeout 30 --to matrix:!abc:example.org", "hello again"],
+            [
+                "-q --timeout 30 --to matrix:!abc:example.org --text-only -",
+                "hello again",
+            ],
         )
 
     def test_matrix_text_goes_on_stdin_not_in_argv(self):
         system = self.system()
         system.matrix("--help me, I am a dash line")
         lines = self.log.read_text().splitlines()
-        self.assertEqual(lines[0], "-q --timeout 30 --to matrix")
+        self.assertEqual(lines[0], "-q --timeout 30 --to matrix --text-only -")
         self.assertEqual(lines[1], "--help me, I am a dash line")
 
     def test_announce_goes_through_a_temporary_name(self):
