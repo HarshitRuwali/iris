@@ -15,7 +15,6 @@ MUSIC_TIMEOUT_S = 8.0
 RESTART_TIMEOUT_S = 20.0
 NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,23}$")
 PRESENCE_MODES = ("away", "home", "auto")
-LAMP_SWITCH = ("on", "off")
 LAMP_STEPS = ("up", "down")
 
 _lamp_names = Cache(300)

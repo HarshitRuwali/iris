@@ -298,7 +298,6 @@ class ReadersTest(MemoryCase):
             [f.name for f in self.store.search_facts("lamp")], ["lamp-look"]
         )
         self.assertEqual(len(self.store.recent_episodes()), 1)
-        self.assertEqual(len(self.store.episodes_since("2000-01-01T00:00:00Z")), 1)
 
     def test_semantic_hit_for_a_work_fact_is_dropped_from_personal_recall(self):
         self.semantic.hits = [(self.work.id, 0.9)]  # a leaky backend

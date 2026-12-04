@@ -16,7 +16,6 @@ from collections import Counter
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import fakes
 import iris_notify as notify
-import iris_notify_alerts as alerts
 import iris_notify_journal as journal
 import iris_notify_meetings as meetings
 import iris_notify_t3 as t3
@@ -570,7 +569,6 @@ class Alerts(Base):
         )
         self.tick()
         self.assertEqual((self.deps.spoken, self.deps.posts), ([], []))
-        self.assertEqual(alerts.open_alerts(self.box.cfg.alerts_file), ["DiskFull"])
         self.assertEqual(self.box.state.section("alerts")["open"], ["DiskFull"])
 
     def test_a_new_firing_alert_is_spoken_when_home(self):

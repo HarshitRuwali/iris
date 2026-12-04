@@ -77,7 +77,6 @@ LAN_SIGNALS = (
     "neigh",
 )  # the phone answered the ping, or its Wi-Fi address answered
 FALLBACK_DARK = (datetime.time(18, 0), datetime.time(6, 30))  # no place configured
-STATES = ("home", "away", "unknown")
 WEEKDAYS = (
     "monday",
     "tuesday",
