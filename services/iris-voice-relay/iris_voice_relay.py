@@ -4886,7 +4886,7 @@ def read_jobs(directory):
     return jobs
 
 
-def background_report(directory, now, died=None):
+def background_report(directory, now, died=None, carried=()):
     """(note, ended): one short bracketed note on the background jobs in `directory` for the
     Hermes instructions, "" when there is nothing to say, and the (path, record) pairs of
     the jobs it reports as ended. The note is framed as data and carries only
@@ -4897,13 +4897,17 @@ def background_report(directory, now, died=None):
     mark_mentioned once a run that carries the note has really reached Hermes, and each job
     is reported once. A running job whose worker died is first recorded as failed and, when
     its ending is spoken, `died(sentence)` is called (the relay says the sentence aloud); a
-    job posted to Matrix has its post started instead. Unreadable files are skipped."""
+    job posted to Matrix has its post started instead. Unreadable files are skipped. The
+    ended jobs whose path is in `carried` are left out: a held run that is still undecided
+    names them already (Relay.carried_jobs)."""
     jobs = reap_dead(read_jobs(directory), now, died or (lambda sentence: None))
     running = [(p, j) for p, j in jobs if j.get("status") == "running"]
     ended = [
         (p, j)
         for p, j in jobs
-        if j.get("status") in BACKGROUND_ENDED and j.get("mentioned") is not True
+        if j.get("status") in BACKGROUND_ENDED
+        and j.get("mentioned") is not True
+        and p not in carried
     ]
     running, ended = (
         running[:BACKGROUND_NOTE_MAX_JOBS],
@@ -5591,11 +5595,21 @@ class Relay:
         phone endpoint's own copy of this still does)."""
         try:
             return background_report(
-                background_dir(), time.time(), self.background_died
+                background_dir(), time.time(), self.background_died, self.carried_jobs()
             )
         except Exception as e:  # noqa: BLE001  # a note must never keep a request from Hermes
             log(f"background note failed: {type(e).__name__}")
             return "", []
+
+    def carried_jobs(self):
+        """The paths of the ended jobs that a held run which is still undecided names in its
+        note. A request made meanwhile leaves them out of its own note, so two runs that are
+        both taken up do not each tell Hermes of the same job. When the held run is stopped
+        instead, it is no longer held, and the next note names the job again. The list of
+        held runs is copied without the relay lock on purpose: the callers build a body
+        outside it, some as work queued on the lock, and taking the lock there would run
+        the work queued behind them first."""
+        return {path for held in tuple(self.held) for path, _ in held.ended}
 
     def pick_session(self, stamp, model):
         """(session id, how) for a new request. By default (IRIS_WARM_SESSION unset) every
