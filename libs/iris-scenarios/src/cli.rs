@@ -29,7 +29,7 @@ use crate::transcript::splice_expect;
 const SCENARIOS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/scenarios");
 
 /// The most scenarios run at once unless `--jobs` says otherwise.
-const MAX_DEFAULT_JOBS: usize = 8;
+const MAX_DEFAULT_JOBS: usize = 12;
 
 const USAGE: &str = "usage:
   iris-scenarios run    [--relay-cmd CMD] [--dir DIR] [--jobs N] [--repeat N] [--trace] [--skip-slow] [name...]
@@ -132,8 +132,10 @@ fn number(text: &str, flag: &str) -> Result<usize> {
         .map_err(|_| Error::new(format!("{flag} needs a number, not `{text}`")))
 }
 
-/// The jobs to run at once.
-fn jobs_of(requested: Option<usize>) -> usize {
+/// The jobs to run at once: `requested`, else `IRIS_SCENARIOS_JOBS`, else the number of cores
+/// up to [`MAX_DEFAULT_JOBS`]. A scenario mostly waits (for the relay to start, for its effects,
+/// for the quiet that ends it), so more run at once than there are cores free.
+pub fn jobs_of(requested: Option<usize>) -> usize {
     let from_env = std::env::var("IRIS_SCENARIOS_JOBS")
         .ok()
         .and_then(|v| v.parse().ok());

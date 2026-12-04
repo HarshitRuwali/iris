@@ -1,12 +1,12 @@
 {
-  "about": "An approval nobody answers lapses as a denial after 120 seconds, in silence.",
+  "about": "An approval nobody answers lapses as a denial when its lapse time is up (3 s here instead of the default 120 s), in silence.",
+  "env": {"IRIS_YESNO_LAPSE_S": "3", "IRIS_PENDING_MAX_S": "3", "IRIS_LATE_SPEAK_S": "3"},
   "gateway": {"runs": [{"events": [{"event": "approval.request", "description": "restart the proxy"}, {"wait_for": "approval"}, {"event": "message.delta", "delta": "I did not run it."}, {"event": "run.completed", "delay_ms": 50}]}]},
-  "slow": true,
   "steps": [
     {"drop": {"session": {"text": "restart the proxy", "origin": "wake", "heard_ms": "auto"}}},
     {"wait": {"lane": "audio", "contains": "Hermes needs your approval to run: restart the proxy", "timeout_s": 10}},
     {"wait": {"lane": "ctl:.arm", "contains": "touched", "timeout_s": 10}},
-    {"wait": {"journal": "yes/no question lapsed", "timeout_s": 150}},
+    {"wait": {"journal": "yes/no question lapsed", "timeout_s": 30}},
     {"wait": {"lane": "gateway:run-1", "contains": "deny", "timeout_s": 10}},
     {"wait": {"lane": "matrix", "contains": "Iris: I did not run it.", "timeout_s": 10}}
   ],
@@ -33,7 +33,7 @@
       "run run-1 (1 in parallel)",
       "event approval.request",
       "work terms file missing: only the built-in terms apply",
-      "pending: 1 request(s) expired after 120 s",
+      "pending: 1 request(s) expired after 3 s",
       "yes/no question lapsed (no)",
       "event run.completed",
       "latency: first_text=<s> first_audio=- synth=- run=<s> path=hermes listen=<s>"

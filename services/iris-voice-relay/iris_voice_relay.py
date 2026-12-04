@@ -292,6 +292,19 @@ Environment variables (all optional):
   IRIS_BUSY_WAKE_MIN
                    ignored utterances before a weak wake that make the room busy, default 2
                    (a value that is no positive number gets the default)
+  IRIS_YESNO_LAPSE_S
+                   seconds an unanswered yes/no question stays open before it lapses as "no",
+                   default 120 (a value that is no positive number gets the default; the
+                   scenario suite shortens it, see YESNO_LAPSE_S)
+  IRIS_PENDING_MAX_S
+                   seconds a request counts as pending (ducks the music) at most, default 120
+                   (a value that is no positive number gets the default; the scenario suite
+                   shortens it together with IRIS_YESNO_LAPSE_S, see PENDING_MAX_S)
+  IRIS_LATE_SPEAK_S
+                   seconds after a request from which a reply that has said nothing yet is
+                   only posted, default 120 (a value that is no positive number gets the
+                   default; the scenario suite shortens it together with
+                   IRIS_YESNO_LAPSE_S, see LATE_SPEAK_S)
   IRIS_CALL_MAX_MIN
                    minutes call mode lasts when "I'm on a call" names no length, default 30
                    (a value that is no whole number from 1 to 1440 is logged and the default
@@ -1003,6 +1016,31 @@ def env_float(name, default):
         return float(os.environ.get(name, default))
     except ValueError:
         return default
+
+
+def env_seconds(name, default):
+    """The positive number of seconds in env `name`, `default` when it is unset, no number or
+    not above zero. Read on each call."""
+    value = env_float(name, default)
+    return value if value > 0 else default
+
+
+def yesno_lapse_s():
+    """Seconds an unanswered yes/no question stays open: env IRIS_YESNO_LAPSE_S, default
+    YESNO_LAPSE_S. Read on each call."""
+    return env_seconds("IRIS_YESNO_LAPSE_S", YESNO_LAPSE_S)
+
+
+def late_speak_s():
+    """Seconds after a request from which a reply that has said nothing yet is only posted:
+    env IRIS_LATE_SPEAK_S, default LATE_SPEAK_S. Read on each call."""
+    return env_seconds("IRIS_LATE_SPEAK_S", LATE_SPEAK_S)
+
+
+def pending_max_s():
+    """Seconds a request counts as pending at most: env IRIS_PENDING_MAX_S, default
+    PENDING_MAX_S. Read on each call."""
+    return env_seconds("IRIS_PENDING_MAX_S", PENDING_MAX_S)
 
 
 def voiceprint_score(wav):
@@ -1985,9 +2023,10 @@ class Pending:
     def sweep(self, now):
         """Drop the tokens older than PENDING_MAX_S (called by the serve loop)."""
         with self._lock:
-            old = [t for t in self.tokens if now - t.born > PENDING_MAX_S]
+            limit = pending_max_s()
+            old = [t for t in self.tokens if now - t.born > limit]
             if old:
-                log(f"pending: {len(old)} request(s) expired after {PENDING_MAX_S} s")
+                log(f"pending: {len(old)} request(s) expired after {limit:g} s")
                 self.tokens.difference_update(old)
                 self.write()
 
@@ -2270,7 +2309,7 @@ class ReplyStream(Mark):
 
     def late(self):
         """True when nothing has been said and the request is too old to start speaking."""
-        return not self.said and time.time() - self.timing.t0 > LATE_SPEAK_S
+        return not self.said and time.time() - self.timing.t0 > late_speak_s()
 
     def feed(self, delta):
         """Streamed text of the reply: speak the sentences it completes."""
@@ -3680,9 +3719,10 @@ def lapse_at(question):
     plus one HOLD_S of grace after it was asked. Neither runs while call mode is on: the
     clock restarts when it ends (`since`, see Relay.expire_questions)."""
     since = question.get("since", 0.0)
+    lapse = yesno_lapse_s()
     if question["spoken_at"] is not None:
-        return max(question["spoken_at"], since) + YESNO_LAPSE_S
-    return max(question["asked_at"], since) + YESNO_LAPSE_S + HOLD_S
+        return max(question["spoken_at"], since) + lapse
+    return max(question["asked_at"], since) + lapse + HOLD_S
 
 
 def spoken_answer(text):
