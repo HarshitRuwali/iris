@@ -1174,23 +1174,30 @@ fn next_words() -> &'static [String] {
             .chain(PARTY_MODES)
             .map(|w| w.to_string())
             .collect();
-        let mut pending: Vec<&[Node]> = rules()
-            .iter()
-            .flat_map(|r| r.patterns.iter().map(Vec::as_slice))
-            .collect();
-        while let Some(nodes) = pending.pop() {
-            for node in nodes {
-                match node {
-                    Node::Word(w) => words.push(w.clone()),
-                    Node::Slot(_) => {}
-                    Node::Group { alts, .. } => pending.extend(alts.iter().map(Vec::as_slice)),
-                }
-            }
-        }
+        words.extend(pattern_words());
         words.sort();
         words.dedup();
         words
     })
+}
+
+/// Every word the patterns of the rows write out, in no order, with repeats.
+pub(crate) fn pattern_words() -> Vec<String> {
+    let mut words = Vec::new();
+    let mut pending: Vec<&[Node]> = rules()
+        .iter()
+        .flat_map(|r| r.patterns.iter().map(Vec::as_slice))
+        .collect();
+    while let Some(nodes) = pending.pop() {
+        for node in nodes {
+            match node {
+                Node::Word(w) => words.push(w.clone()),
+                Node::Slot(_) => {}
+                Node::Group { alts, .. } => pending.extend(alts.iter().map(Vec::as_slice)),
+            }
+        }
+    }
+    words
 }
 
 /// Whether `longer` is a finished, exact command other than `found`: another name, or other

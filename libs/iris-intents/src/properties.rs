@@ -2,7 +2,8 @@
 //! sentences from its own rows.
 
 use crate::grammar::{
-    bare_opener, match_intent, rules, starts_another, Node, Slot, LOOKS, NIGHT_LOOKS, PARTY_MODES,
+    bare_opener, match_intent, pattern_words, rules, starts_another, Node, Slot, LOOKS,
+    NIGHT_LOOKS, PARTY_MODES,
 };
 use proptest::prelude::*;
 
@@ -65,18 +66,6 @@ fn say(nodes: &[Node], pick: &mut Picker, out: &mut Vec<String>) {
 
 /// Every word the rows write out, and the words their slots take.
 fn vocabulary() -> Vec<String> {
-    fn collect(nodes: &[Node], into: &mut Vec<String>) {
-        let mut pending: Vec<&[Node]> = vec![nodes];
-        while let Some(group) = pending.pop() {
-            for node in group {
-                match node {
-                    Node::Word(w) => into.push(w.clone()),
-                    Node::Slot(_) => {}
-                    Node::Group { alts, .. } => pending.extend(alts.iter().map(Vec::as_slice)),
-                }
-            }
-        }
-    }
     let mut words: Vec<String> = ["5", "ten", "40", "minutes", "half", "hour", "mom", "queen"]
         .iter()
         .map(|w| w.to_string())
@@ -87,10 +76,8 @@ fn vocabulary() -> Vec<String> {
                 .chain(PARTY_MODES)
                 .map(|w| w.to_string()),
         )
+        .chain(pattern_words())
         .collect();
-    for rule in rules() {
-        rule.patterns.iter().for_each(|p| collect(p, &mut words));
-    }
     words.sort();
     words.dedup();
     words
