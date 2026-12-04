@@ -7,6 +7,10 @@
 also runs alone as `python3 -I <file>`. The naming rules are in `tests/README.md`.
 `cargo test --workspace` runs the Rust tests, among them the black-box scenarios of the relay
 ([The relay scenarios](#the-relay-scenarios)).
+The Rust crates also hold `proptest` property tests, each stating the rule a fixed bug broke over
+generated input; `tests/bug-properties/rust.tsv` lists them by the commit they cover, and
+`tests/README.md` describes the ledger. A failing property writes its input to the crate's
+`proptest-regressions/` folder, which is committed.
 
 ## The relay's tests
 

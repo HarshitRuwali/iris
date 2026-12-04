@@ -52,6 +52,24 @@ one the command's parser defines (the option table in `src/cli.rs` for a Rust co
 Prints `MISSING ...`, `BROKEN link ...` or a sentence naming the drift, and exits
 non-zero if any is found.
 
+## bug-properties/ and bug-properties-rust-test.sh
+
+`bug-properties/rust.tsv` is the ledger of every bug fixed in the Rust code and what keeps it
+fixed. One row per fix, tab separated: `commit` (12 characters), `subject`, `status`
+(`property`: a test over generated input covers the rule the bug broke; `example`: an example
+test does and a property is not meaningful; `none`: nothing does, the note says why), `test`
+(`<path>::<test name>`, `-` for `none`), `mutation` (`fails` when the test failed with the bug put
+back, `not run` otherwise) and `note`. The properties are `proptest` tests next to the code they
+test: a `property_tests` or `properties` module in the file, or `libs/iris-intents/src/properties.rs`.
+A property that finds a counterexample the code still has is `#[ignore = "counterexample: ..."]`
+and its failing input is kept in the crate's `proptest-regressions/` folder.
+
+`bug-properties-rust-test.sh` checks the ledger against git and the sources: each commit exists
+with the subject the row gives, the words of `status` and `mutation` are the allowed ones, and the
+named test is written in the named file. `--complete` also requires a row for every non-merge
+commit whose subject starts with `fix` and that changes a `.rs` file; the CI run does not pass
+it, so a later fix is not refused for lacking a row.
+
 ## install-test.sh
 
 Runs `deploy/voice/install.sh all` (and single components) against stub commands (a fake `systemctl` that records its calls and
