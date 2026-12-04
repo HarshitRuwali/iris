@@ -9,8 +9,8 @@ for this message". Hermes says the same in ``_send_matrix_via_adapter`` (one-sho
 for cron only).
 
 **What.** In the gateway process only, this plugin serves a Unix stream socket. A client
-(``iris-matrix-send``, the Rust command built from ``services/iris-matrix-send``; the Python file
-``iris_matrix_send.py`` beside this one is its reference, not installed) writes one JSON line and
+(``iris-matrix-send``, the Rust command built from ``services/iris-matrix-send``) writes one JSON
+line and
 reads one::
 
     -> {"target": "matrix" | "matrix:<room>[:<thread>]", "message": "text, may carry MEDIA:/abs/path lines"}

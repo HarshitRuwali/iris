@@ -9,8 +9,7 @@ It is a Rust command, a drop-in for the Python client it replaced: the same opti
 way argparse parsed them), the same text on stdout and stderr, the same exit status (0 sent or
 ready, 1 refused or failed or not ready, 2 usage, 3 no gateway on the socket). The protocol, the
 typed errors and the timeouts are in the `iris-matrix` library; this crate is the command line
-around it. The Python client stays in `hermes/plugins/matrix-outbox/iris_matrix_send.py` as the
-reference that `test_send_parity.py` runs next to this command; it is no longer installed.
+around it.
 
 `cargo test -p iris-matrix-send` runs the command against a fake outbox on a temporary socket.
 `deploy/voice/install.sh hermes-plugins` builds and installs it as `~/.local/bin/iris-matrix-send`.

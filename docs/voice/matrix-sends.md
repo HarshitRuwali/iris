@@ -38,14 +38,11 @@ The client: `iris-matrix-send` is a Rust binary (`services/iris-matrix-send`, on
 `libs/iris-matrix` client library and `libs/iris-core`). It replaced a Python script and behaves
 the same: the options are read the way argparse read them (shortened long options, `-qt`,
 `--opt=value`), the request goes out byte for byte as Python's `json.dumps` wrote it, and the
-256 KiB limit is measured on those bytes. The Python script stays in
-`hermes/plugins/matrix-outbox/iris_matrix_send.py` as the reference and is not installed:
-`hermes/plugins/matrix-outbox/test_send_parity.py` runs both clients against one fake outbox and
-requires the same exit status, request, stdout and stderr (it is skipped when the Rust binary is
-not built), and the Rust command's own tests run it against a fake outbox on a temporary
-socket. It differs on purpose in a few places: the timeout is one deadline for connect, write
-and read together (Python waits up to the timeout at each step), a timeout of zero, below zero,
-infinite or not a number is a usage error (Python crashes or never waits), stdin that is not
+256 KiB limit is measured on those bytes. The Python script is gone; `cargo test -p iris-matrix-send`
+runs the command against a fake outbox on a temporary socket. It differs from that script on
+purpose in a few places: the timeout is one deadline for connect, write
+and read together (the script waited up to the timeout at each step), a timeout of zero, below zero,
+infinite or not a number is a usage error (the script crashed or never waited), stdin that is not
 valid UTF-8 is a usage error, stdin is read only as far as the size limit, and a reply over
 1 MiB is refused.
 
