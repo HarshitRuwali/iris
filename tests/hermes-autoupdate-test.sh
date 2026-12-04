@@ -254,7 +254,6 @@ run() {
 
 ping_count() { if [[ -f $STUB/ping.log ]]; then wc -l <"$STUB/ping.log"; else echo 0; fi; }
 sent_count() { grep -c '^=== send' "$STUB/sent.txt" 2>/dev/null || true; }
-updates_started() { grep -c '^hermes update --yes' "$STUB/hermes.log" 2>/dev/null || true; }
 available() { echo '⚕ Update available: 3 commits behind origin/main.' >"$STUB/check.txt"; }
 
 # ---------------------------------------------------------------- scenarios
