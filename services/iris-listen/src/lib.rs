@@ -190,8 +190,9 @@ pub const ACK_PHRASES: [&str; 7] = [
     "Go ahead.",
 ];
 
-/// Other ways the recogniser writes what the short clips say.
-const ACK_VARIANTS: [&str; 6] = ["Mm hmm", "Mhm", "Hmm", "Hm", "Mm", "Um"];
+/// Other ways the recogniser writes what the short clips say ("Mm-hm" reads as the two words
+/// "Mm hm").
+const ACK_VARIANTS: [&str; 7] = ["Mm hmm", "Mm hm", "Mhm", "Hmm", "Hm", "Mm", "Um"];
 
 /// Words the recogniser swaps for one another when it hears a clip: "Yeah?" and "Yep?", and
 /// "Here." (two edits from "hear", so the edit rule does not reach it).
@@ -4386,6 +4387,147 @@ mod name_position_tests {
         ] {
             assert_eq!(match_line(text), line, "{text:?}");
             assert_eq!(match_line(text).matches('\t').count(), 4, "{text:?}");
+        }
+    }
+}
+
+/// Properties of the acknowledgement cut. Each states the rule a fixed defect broke, over
+/// generated input.
+#[cfg(test)]
+mod ack_property_tests {
+    use super::{strip_leading_ack, AckPlay, ACK_PHRASES, ACK_VARIANTS};
+    use proptest::prelude::*;
+
+    /// Seconds the mic's player and the room add after the clip.
+    const TAIL: f64 = 0.4;
+
+    /// Words of a request that no clip phrase or recogniser spelling of one can be mistaken for.
+    const REQUEST_WORDS: &[&str] = &[
+        "play", "change", "set", "turn", "timer", "music", "lamp", "volume", "minutes", "five",
+        "skip", "the", "to", "mode", "pause", "next",
+    ];
+
+    /// What the recogniser writes for the short clips, listed here and not taken from the
+    /// constants under test: the spellings of the clips in use, those of two clips that are
+    /// gone (`Mm-hm?`, `Hmm?`) and the ways it mishears the rest.
+    const SPELLINGS: &[&str] = &[
+        "Yeah?",
+        "Sup?",
+        "Here.",
+        "Yep?",
+        "What's up?",
+        "I'm here.",
+        "Go ahead.",
+        "Mm-hm?",
+        "Hmm?",
+        "Mm hmm",
+        "Mhm",
+        "Hmm",
+        "Hm",
+        "Mm",
+        "Um",
+        "Yup.",
+        "Yea?",
+        "Soup?",
+        "Hear.",
+        "Whats up",
+        "Im here",
+    ];
+
+    /// Every text a clip can come out as: [`SPELLINGS`] and every phrase the listener knows.
+    fn clip_texts() -> Vec<&'static str> {
+        SPELLINGS
+            .iter()
+            .chain(&ACK_PHRASES)
+            .chain(&ACK_VARIANTS)
+            .copied()
+            .collect()
+    }
+
+    /// A clip text spelled the way the recogniser might: any letter case, then trailing marks.
+    fn heard_clip() -> impl Strategy<Value = String> {
+        let n = clip_texts().len();
+        (
+            0..n,
+            prop::collection::vec(any::<bool>(), 12),
+            "[?.! ]{0,3}",
+        )
+            .prop_map(|(i, upper, marks)| {
+                let text = clip_texts()[i];
+                let cased: String = text
+                    .chars()
+                    .zip(upper.iter().cycle())
+                    .map(|(c, up)| if *up { c.to_ascii_uppercase() } else { c })
+                    .collect();
+                format!("{cased}{marks}")
+            })
+    }
+
+    /// A request of one to six plain words, with an optional closing mark.
+    fn request() -> impl Strategy<Value = String> {
+        (
+            prop::collection::vec(prop::sample::select(REQUEST_WORDS), 1..=6),
+            prop::sample::select(&["", ".", "?"][..]),
+        )
+            .prop_map(|(words, mark)| format!("{}{mark}", words.join(" ")))
+    }
+
+    /// A clip that started at `start` seconds and lasts `len`.
+    fn clip(start: f64, len: f64) -> AckPlay {
+        AckPlay { start, len }
+    }
+
+    proptest! {
+        #[test]
+        fn a_clip_heard_back_alone_is_never_a_command(
+            text in heard_clip(),
+            start in 0.0f64..1000.0,
+            len in 0.1f64..5.0,
+            into in 0.0f64..1.0,
+        ) {
+            let first_sound = start + into * (len + TAIL) * 0.99;
+            prop_assert_eq!(clip(start, len).command_in(&text, first_sound, TAIL), None);
+        }
+
+        #[test]
+        fn a_request_said_over_the_clip_comes_out_whole_with_or_without_the_clip_in_front(
+            heard in prop::option::of((heard_clip(), prop::sample::select(&[" ", ". ", ", "][..]))),
+            req in request(),
+            start in 0.0f64..1000.0,
+            len in 0.1f64..5.0,
+            into in 0.0f64..1.0,
+        ) {
+            let said = match &heard {
+                Some((clip_text, sep)) => format!("{}{sep}{req}", clip_text.trim_end()),
+                None => req.clone(),
+            };
+            let first_sound = start + into * (len + TAIL) * 0.99;
+            prop_assert_eq!(
+                clip(start, len).command_in(&said, first_sound, TAIL),
+                Some(req)
+            );
+        }
+
+        #[test]
+        fn a_capture_that_began_after_the_clip_and_its_tail_is_never_cut(
+            text in "\\PC{0,40}",
+            start in 0.0f64..1000.0,
+            len in 0.1f64..5.0,
+            tail in 0.0f64..2.0,
+            after in 0.0f64..50.0,
+        ) {
+            let first_sound = start + len + tail + after;
+            prop_assert_eq!(
+                clip(start, len).command_in(&text, first_sound, tail),
+                Some(text)
+            );
+        }
+
+        #[test]
+        fn what_is_cut_from_the_front_of_a_transcript_leaves_the_end_of_it(text in "\\PC{0,40}") {
+            if let Some(rest) = strip_leading_ack(&text) {
+                prop_assert!(text.trim_end().ends_with(&rest), "{rest:?} is not the end of {text:?}");
+            }
         }
     }
 }
