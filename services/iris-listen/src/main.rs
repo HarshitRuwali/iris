@@ -204,9 +204,9 @@ use iris_listen::{
     heard_at_ms, hotwords_score, is_call_start, match_line, name_at_field, non_negative, now_ms,
     pick_ack, plan_bare_wake, plan_hotwords, positive, quiet_chunks, relay_intent,
     route_utterance_kws, save_wav, serve_transcripts, session_due, session_origin,
-    silero_vad_config, skip_decode, spool_body, switch_enabled, wav_bytes, AckPlay, CallChange,
-    CallState, Decision, EarlyAction, EarlyCfg, EarlyState, Endpoint, Hotwords, Intent, KwsGate,
-    KwsHits, KwsMode, NoiseFloor, OpenSession, Origin, Route, RouteLimits, SilenceEvent,
+    silero_vad_config, skip_decode, spool_body, switch_enabled, take_if_due, wav_bytes, AckPlay,
+    CallChange, CallState, Decision, EarlyAction, EarlyCfg, EarlyState, Endpoint, Hotwords, Intent,
+    KwsGate, KwsHits, KwsMode, NoiseFloor, OpenSession, Origin, Route, RouteLimits, SilenceEvent,
     SilenceWatch, SpoolExtra, WakeInfo, WakeStrength, Window, CALL_FILE, CALL_WAKE_FILE, CHUNK_S,
     HOTWORDS_PATHS, KWS_STEM, KWS_TAIL_S, SR,
 };
@@ -1954,28 +1954,32 @@ impl Listener {
     fn close_idle_session(&mut self) {
         let now = self.now_s();
         let talking = self.capture.is_some() && self.end.heard();
-        let due = self.session.as_ref().is_some_and(|ss| {
+        let (window_end, dispatch_s) = (self.window.end(), self.cfg.dispatch_s);
+        // take_if_due checks before taking: a session not yet due must stay in its slot
+        let due = take_if_due(&mut self.session, |ss| {
             session_due(
                 ss.has_text(),
                 now,
                 ss.last_end,
-                self.window.end(),
-                self.cfg.dispatch_s,
+                window_end,
+                dispatch_s,
                 talking,
             )
         });
-        // check before taking: take() empties the slot, so a session not yet due must stay
-        if !due {
-            return;
+        if let Some(sess) = due {
+            self.dispatch(sess, now);
         }
-        self.dispatch_session(now);
     }
 
     /// Take the open session and write it to the spool, logging its `SESSION` line.
     fn dispatch_session(&mut self, now: f64) {
-        let Some(sess) = self.session.take() else {
-            return;
-        };
+        if let Some(sess) = self.session.take() {
+            self.dispatch(sess, now);
+        }
+    }
+
+    /// Write the session `sess`, already out of its slot, to the spool, logging its `SESSION` line.
+    fn dispatch(&mut self, sess: Session, now: f64) {
         let text = sess.text();
         if self.call_on() && !text.trim().is_empty() && !call_passes(&Route::WakeCommand(text), "")
         {

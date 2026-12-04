@@ -578,6 +578,17 @@ pub fn session_due(
     }
 }
 
+/// Take the value out of `slot` when `due` says it is ready, and leave it where it is when it is
+/// not. The check comes first: taking the value to look at it and dropping it when it is not
+/// ready loses a session that has only not been due yet.
+pub fn take_if_due<T>(slot: &mut Option<T>, due: impl FnOnce(&T) -> bool) -> Option<T> {
+    if slot.as_ref().is_some_and(due) {
+        slot.take()
+    } else {
+        None
+    }
+}
+
 /// The origin of a session built in the session slot: `woke` when any utterance had a wake
 /// phrase, else `follow` when it was opened by speech inside a follow window, else `armed`.
 /// Never `Heard`: those utterances skip the session slot ([`Route::Heard`]).
@@ -4528,6 +4539,104 @@ mod ack_property_tests {
             if let Some(rest) = strip_leading_ack(&text) {
                 prop_assert!(text.trim_end().ends_with(&rest), "{rest:?} is not the end of {text:?}");
             }
+        }
+    }
+}
+
+/// Properties of the hand-off of the open session to the spool.
+#[cfg(test)]
+mod hand_off_property_tests {
+    use super::{session_due, take_if_due};
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn a_session_is_never_due_while_speech_is_being_captured(
+            has_text in any::<bool>(),
+            now in 0.0f64..1e6,
+            last_end in 0.0f64..1e6,
+            window_end in 0.0f64..1e6,
+            dispatch_s in 0.0f64..10.0,
+        ) {
+            prop_assert!(!session_due(has_text, now, last_end, window_end, dispatch_s, true));
+        }
+
+        #[test]
+        fn a_session_that_is_due_stays_due_as_time_passes(
+            has_text in any::<bool>(),
+            first in 0.0f64..1e6,
+            later in 0.0f64..1e4,
+            last_end in 0.0f64..1e6,
+            window_end in 0.0f64..1e6,
+            dispatch_s in 0.0f64..10.0,
+        ) {
+            let due_at = |now| session_due(has_text, now, last_end, window_end, dispatch_s, false);
+            if due_at(first) {
+                prop_assert!(due_at(first + later));
+            }
+        }
+
+        #[test]
+        fn a_session_with_a_command_is_due_dispatch_seconds_after_its_last_utterance(
+            last_end in 0.0f64..1e6,
+            window_end in 0.0f64..1e6,
+            dispatch_s in 0.0f64..10.0,
+            around in (-12i32..=12).prop_map(|k| f64::from(k) * 0.25),
+        ) {
+            let now = last_end + dispatch_s + around;
+            prop_assert_eq!(
+                session_due(true, now, last_end, window_end, dispatch_s, false),
+                around >= 0.0
+            );
+        }
+
+        #[test]
+        fn a_session_with_no_command_is_dropped_once_its_window_has_passed(
+            last_end in 0.0f64..1e6,
+            window_end in 0.0f64..1e6,
+            dispatch_s in 0.0f64..10.0,
+            around in (-12i32..=12).prop_map(|k| f64::from(k) * 0.25),
+        ) {
+            let now = window_end + around;
+            prop_assert_eq!(
+                session_due(false, now, last_end, window_end, dispatch_s, false),
+                around > 0.0
+            );
+        }
+
+        /// The session slot over a run of ticks: a session that is not due is still in the slot
+        /// and unchanged, a due one is handed over exactly once, and none is ever lost.
+        #[test]
+        fn a_session_that_is_not_due_stays_in_its_slot_until_it_is_handed_over_once(
+            has_text in any::<bool>(),
+            last_end in 0.0f64..100.0,
+            window_end in 0.0f64..100.0,
+            dispatch_s in 0.0f64..10.0,
+            ticks in prop::collection::vec((0.0f64..5.0, any::<bool>()), 1..40),
+        ) {
+            let mut slot = Some(7u32);
+            let mut now = 0.0f64;
+            let mut handed = 0;
+            for (dt, talking) in ticks {
+                now += dt;
+                let due = session_due(has_text, now, last_end, window_end, dispatch_s, talking);
+                let was_there = slot.is_some();
+                let got = take_if_due(&mut slot, |_| due);
+                match (was_there, due) {
+                    (true, true) => {
+                        prop_assert_eq!(got, Some(7));
+                        prop_assert_eq!(slot, None);
+                        handed += 1;
+                    }
+                    (true, false) => {
+                        prop_assert_eq!(got, None);
+                        prop_assert_eq!(slot, Some(7), "a session not yet due was dropped");
+                    }
+                    (false, _) => prop_assert_eq!(got, None),
+                }
+            }
+            prop_assert!(handed <= 1);
+            prop_assert_eq!(handed + usize::from(slot.is_some()), 1, "the session was lost");
         }
     }
 }
