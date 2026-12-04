@@ -39,6 +39,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # tests/bug-properties-test.sh reads commits by hash, so it needs the whole history.
+          fetch-depth: 0
       # Every tests/*-test.sh; a new one is picked up by its name (tests/README.md).
       - run: tests/run-tests.sh shell
   rust:
