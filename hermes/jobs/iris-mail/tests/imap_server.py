@@ -55,6 +55,9 @@ def default_mailbox() -> list[Mail]:
 
 class _Handler(socketserver.StreamRequestHandler):
     server: FakeIMAPServer
+    # A reply is written in several small pieces; with Nagle's algorithm on, each piece after
+    # the first waits for the client's ACK, which is a delayed one. Off, a command is one trip.
+    disable_nagle_algorithm = True
 
     def reply(self, text: str) -> None:
         self.wfile.write(text.encode("utf-8") + b"\r\n")
