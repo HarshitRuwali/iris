@@ -87,11 +87,12 @@ fn every_short_utterance_wakes_by_the_rules() {
 /// word is added after it, for every utterance of up to three tokens and every added token
 /// (bounded; argument: a word added at the end changes neither the leading words nor the index of
 /// the first name, so `locate` still gives `First`, and a name among the words after the fillers
-/// makes the rule list match). It does not hold for every `Name` wake: a name last, and a lone
-/// "Friday", lose their wake when a word follows (by design: the name is then in the middle,
-/// "Friday" is then followed by a word that is not a request), and so does a short utterance the
-/// loose rule took for the bare name although the name is not first by position (see
-/// [`a_loose_bare_name_loses_its_wake_when_a_command_follows`]).
+/// makes the rule list match). A short utterance the loose rule took for the bare name is one of
+/// these: the words in front of her name are a misspelled greeting and count as leading words
+/// (see [`a_misspelled_greeting_before_her_name_wakes_with_or_without_a_command`]). It does not
+/// hold for every `Name` wake: a name last, and a lone "Friday", lose their wake when a word
+/// follows (by design: the name is then in the middle, "Friday" is then followed by a word that
+/// is not a request).
 #[test]
 fn words_after_a_name_first_never_weaken_the_wake() {
     let mut dropped = Vec::new();
@@ -99,8 +100,7 @@ fn words_after_a_name_first_never_weaken_the_wake() {
         let Some(m) = match_wake(&text).filter(|m| m.strength == WakeStrength::Name) else {
             continue;
         };
-        let first = m.rule != WakeRule::LooseBare
-            && matches!(m.name_at, Some(NamePos::Alone | NamePos::First));
+        let first = matches!(m.name_at, Some(NamePos::Alone | NamePos::First));
         for word in TOKENS {
             let longer = format!("{text} {word}");
             match (first, match_wake(&longer)) {
@@ -121,20 +121,16 @@ fn words_after_a_name_first_never_weaken_the_wake() {
         "play iris so"
     ));
     assert!(lost(WakeRule::Friday, None, "Friday it"));
-    assert!(lost(
-        WakeRule::LooseBare,
-        Some(NamePos::Alone),
-        "a hey iris play"
-    ));
+    assert!(match_wake("a hey iris play").is_some());
 }
 
-/// The loose rule makes a short utterance whose letters are within one edit of "hey iris" a bare
-/// name wake (`Alone`) even when her name is not the first word by position ("I iris", "a hey
-/// iris"); a word added after it puts the name in the middle and the utterance does not wake at
-/// all. So "I iris" wakes and "I iris, play music" (a "Hi Iris, play music" written with "I")
-/// is dropped. Pinned here as found; whether it should wake is a decision about the rules.
+/// One or two words in front of her name that, read with it, are within the loose spelling of
+/// "hey iris" or "hi iris" are the greeting misspelled, and count as leading words. So "I iris"
+/// is her name alone, and "I iris, play music" (a "Hi Iris, play music" written with "I") is her
+/// name first with the command after it; before, the second was her name mid-sentence and was
+/// dropped. A word that is no misspelled greeting keeps her name in the middle.
 #[test]
-fn a_loose_bare_name_loses_its_wake_when_a_command_follows() {
+fn a_misspelled_greeting_before_her_name_wakes_with_or_without_a_command() {
     let bare = match_wake("I iris").expect("a bare wake");
     assert_eq!(
         (bare.rule, bare.strength, bare.name_at),
@@ -144,10 +140,31 @@ fn a_loose_bare_name_loses_its_wake_when_a_command_follows() {
             Some(NamePos::Alone)
         )
     );
-    assert_eq!(name_position("I iris"), Some(NamePos::Last));
-    assert_eq!(name_position("I iris, play music"), Some(NamePos::Mid));
-    assert_eq!(match_wake("I iris, play music"), None);
-    assert!(match_wake("Hi iris, play music").is_some());
+    assert_eq!(name_position("I iris"), Some(NamePos::Alone));
+    for (heard, command) in [
+        ("I iris, play music", "play music"),
+        ("A iris play music", "play music"),
+        ("Hay Iris, what time is it?", "what time is it?"),
+        ("A hey iris, stop", "stop"),
+        ("Um, he iris, lamp on", "lamp on"),
+    ] {
+        let m = match_wake(heard).unwrap_or_else(|| panic!("{heard:?} did not wake"));
+        assert_eq!(
+            (m.command.as_str(), m.strength, m.name_at),
+            (command, WakeStrength::Name, Some(NamePos::First)),
+            "{heard:?}"
+        );
+    }
+    for heard in [
+        "The iris, play music",
+        "Is iris playing music",
+        "Ask iris to play music",
+        "I think iris is here",
+        "A big hey iris, play music",
+    ] {
+        assert_eq!(name_position(heard), Some(NamePos::Mid), "{heard:?}");
+        assert_eq!(match_wake(heard), None, "{heard:?}");
+    }
 }
 
 /// The edit distance against the textbook table (every prefix pair, filled in full), symmetric
