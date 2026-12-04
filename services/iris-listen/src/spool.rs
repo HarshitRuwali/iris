@@ -13,7 +13,7 @@
 //! write and the hard link are `iris_core::atomic`'s, shared with every other Iris program.
 
 use crate::now_ms;
-use iris_core::atomic::{link_new, publish_new_with, temp_path};
+use iris_core::atomic::{link_new, publish_new_with, write_temp};
 pub use iris_core::atomic::{write_new, WriteFile};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -145,9 +145,8 @@ pub fn place_with(
     render: impl Fn(u64) -> String,
     write: WriteFile,
 ) -> Result<Placed, SpoolError> {
-    let tmp = temp_path(dir, "wav");
-    let mut recording = match write(&tmp, wav) {
-        Ok(()) => Wav::Temp(tmp),
+    let mut recording = match write_temp(Path::new(dir), "wav", wav, write) {
+        Ok(tmp) => Wav::Temp(tmp),
         Err(error) => Wav::Lost(SpoolError { what: "wav", error }),
     };
     let placed = find_ms(dir, &mut recording, &render, write);
@@ -168,8 +167,9 @@ pub fn place(dir: &str, wav: &[u8], render: impl Fn(u64) -> String) -> Result<Pl
 
 #[cfg(test)]
 mod tests {
-    use super::{place, place_with, temp_path, write_new, SpoolError};
+    use super::{place, place_with, write_new, SpoolError};
     use crate::now_ms;
+    use iris_core::atomic::temp_path;
     use std::io;
     use std::path::{Path, PathBuf};
 
