@@ -900,8 +900,16 @@ class ProgressClips:
         self.on = on
         self.progress, self.working = [], []
 
+    # A tool's clip waits PROGRESS_AFTER_S (1 s) after the tool started. The relay reads the
+    # constant when the tool starts, so the tests that wait for the clip, or wait past the
+    # time it would come, run with this shorter one; test_a_tool_that_finishes_at_once_plays_no_clip
+    # checks the real value.
+    QUICK_PROGRESS_AFTER_S = 0.3
+
     def __enter__(self):
         self.saved = m.DATA
+        self.saved_after = m.PROGRESS_AFTER_S
+        m.PROGRESS_AFTER_S = self.QUICK_PROGRESS_AFTER_S
         self.saved_env = os.environ.get("IRIS_WAIT_CLIPS")
         os.environ["IRIS_WAIT_CLIPS"] = "1" if self.on else "0"
         m.DATA = pathlib.Path(tempfile.mkdtemp(prefix="iris-progress-test-"))
@@ -912,6 +920,7 @@ class ProgressClips:
 
     def __exit__(self, *exc):
         m.DATA = self.saved
+        m.PROGRESS_AFTER_S = self.saved_after
         restore_env("IRIS_WAIT_CLIPS", self.saved_env)
 
     def relay(self):
@@ -1230,6 +1239,26 @@ def test_a_progress_clip_counts_as_having_spoken_when_hermes_ignores_the_run():
         done(r, w, "[IGNORE]")
         check(queued(r) == [], f"a late 'not caught' was spoken: {queued(r)}")
         check("ignored after a clip: too late to say so" in LOGS, f"{LOGS}")
+
+
+def test_the_late_limit_is_set_by_the_env_and_the_default_is_120_seconds():
+    check(m.LATE_SPEAK_S == 120 and m.late_speak_s() == 120, "the default changed")
+    for junk in ("junk", "0", "-5", "nan", ""):
+        os.environ["IRIS_LATE_SPEAK_S"] = junk
+        try:
+            check(m.late_speak_s() == 120, f"{junk!r} gets the default")
+        finally:
+            del os.environ["IRIS_LATE_SPEAK_S"]
+    r = new_relay()
+    w, _ = start(r, "r1", age=10)
+    check(
+        not w.stream.late(), "a reply 10 s after the request is late under the default"
+    )
+    os.environ["IRIS_LATE_SPEAK_S"] = "3"
+    try:
+        check(w.stream.late(), "a reply 10 s after the request is not late at 3 s")
+    finally:
+        del os.environ["IRIS_LATE_SPEAK_S"]
 
 
 def test_an_ignored_request_she_said_nothing_for_stays_silent():
@@ -1973,6 +2002,7 @@ test_a_request_she_said_she_was_on_is_answered_when_hermes_ignores_it()
 test_a_progress_clip_counts_as_having_spoken_when_hermes_ignores_the_run()
 test_an_ignored_request_she_said_nothing_for_stays_silent()
 test_a_late_or_queued_not_caught_waits_its_turn_or_is_only_posted()
+test_the_late_limit_is_set_by_the_env_and_the_default_is_120_seconds()
 test_history_only_grows_at_its_end_until_it_is_cut_back()
 test_the_resident_synthesiser_is_used_when_it_is_there()
 test_the_binary_is_spawned_when_the_socket_is_missing()

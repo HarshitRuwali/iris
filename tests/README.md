@@ -7,6 +7,14 @@ Checks over the repository itself, and the runner CI uses for every test in the 
     tests/run-tests.sh shell      # every tests/*-test.sh
     tests/run-tests.sh python     # every Python test in the repo
     tests/run-tests.sh python --list
+    tests/run-tests.sh python -j 8   # 8 tests at a time
+
+The tests run in parallel, as many as the machine has cores up to 6; `-j N` (or `--jobs N`, or
+`IRIS_TEST_JOBS=N`, with the option winning) sets the number and `-j 1` runs them one after the
+other. Each test's output is kept and shown whole when it ends, and the result lines come in the
+order of `--list` whatever the order the tests end in, so the report reads the same at any N.
+That makes one rule for a test: it uses its own temporary directory and no fixed port, because
+other tests run beside it.
 
 CI runs exactly these two commands (`.github/workflows/ci.yml`), so a new test needs no
 workflow change, only the right name:
@@ -64,6 +72,18 @@ changed file restarts only its component's services (a new `iris-corpus` binary 
 branch and dirty-tree guard, `--check`, `HERMES_HOME`, the plugin folders, a bad drop-in, a new
 drop-in found by `all`, and that `--dry-run` writes and runs nothing. Prints `FAIL <check>` per
 problem and `install ok` when there is none.
+
+## run-tests-test.sh
+
+Runs `tests/run-tests.sh` from a copy in a throwaway tree of small tests that pass, fail or wait
+for each other. It checks that the result lines and a failure's output come in the order of the
+tests at `-j 1` and at `-j 4` (the first test is the slowest), that the report is the same text
+at any job count, the exit codes (0, 1 for a failure or no tests, 2 for a usage error), `--list`
+and `--help`, that a listed `tests/not-in-ci.txt` entry is skipped, and the job count: `-j N`,
+`--jobs N`, `--jobs=N` and `-jN`, then `IRIS_TEST_JOBS`, then the default. That tests really run
+at the same time is shown by tests that each wait for the other's marker file, so they can only
+pass together and never wait a fixed time. Prints `FAIL <check>` per problem and
+`run-tests-test: ok` when there is none.
 
 ## layout-test.sh
 
@@ -135,7 +155,9 @@ narrows the list, that an optional unit that is not installed is skipped and one
 installed but inactive fails, that the post sends the text on stdin, that `--dry-run` changes nothing and that no file is
 left in the spool.
 Prints the unittest result and exits non-zero on a failure. Nothing real is started,
-spoken, spooled or posted.
+spoken, spooled or posted. The tool looks at the relay's journal every 0.5 s; the test hands
+it a clock whose `sleep` is a few milliseconds, so the wait is still for the journal line (with
+the tool's own deadline) and only the gap between two looks is short.
 
 ## tools/asr-bench/test_bench.py
 

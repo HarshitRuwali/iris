@@ -1,6 +1,6 @@
 {
   "about": "While a run's start is slow, the speaker and a timer set earlier carry on; the next session is taken when the start answers.",
-  "gateway": {"runs": [{"start": {"delay_ms": 5000}, "events": [{"event": "message.delta", "delta": "Hermes took a while to start."}, {"event": "run.completed", "delay_ms": 50}]}]},
+  "gateway": {"runs": [{"start": {"delay_ms": 3000}, "events": [{"event": "message.delta", "delta": "Hermes took a while to start."}, {"event": "run.completed", "delay_ms": 50}]}]},
   "commands": {"soloist": [{"match": "ctl status", "stdout": "active device: yes\n"}, {"match": "ctl now", "stdout": "Song - Artist\n  playing | 0:10 / 3:00 | vol 50% | shuffle:off\n"}]},
   "steps": [
     {"drop": {"session": {"text": "set a timer for 2 seconds", "origin": "wake", "heard_ms": "auto"}}},

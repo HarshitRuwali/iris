@@ -1,14 +1,14 @@
 //! Every scenario, run against the Python relay: `cargo test -p iris-scenarios`.
 //!
 //! The scenarios are in `libs/iris-scenarios/scenarios`, each with the transcript recorded from the
-//! Python relay. This test runs them all, in parallel sandboxes, and fails with the diff of every
+//! Python relay. This test runs them all, in parallel sandboxes (`IRIS_SCENARIOS_JOBS` sets how many), and fails with the diff of every
 //! one that no longer matches. It skips with a message when `python3` is not on PATH. Set
-//! `IRIS_SCENARIOS_SKIP_SLOW=1` to leave out the scenarios that need minutes of real time (the
-//! approval that lapses after 120 seconds).
+//! `IRIS_SCENARIOS_SKIP_SLOW=1` to leave out the scenarios marked `"slow": true`, those that need
+//! minutes of real time (none today: the approval that lapses runs with a lapse of a few seconds).
 
 use std::path::PathBuf;
 
-use iris_scenarios::cli::{default_relay_cmd, load, relay_dir, run_jobs};
+use iris_scenarios::cli::{default_relay_cmd, jobs_of, load, relay_dir, run_jobs};
 use iris_scenarios::relay::{resolve, RelayCmd};
 use iris_scenarios::runner::RunOptions;
 
@@ -35,10 +35,7 @@ fn every_scenario_matches_its_recording_on_the_python_relay() {
         relay: RelayCmd::parse(&default_relay_cmd()).expect("the relay command parses"),
         exe: PathBuf::from(env!("CARGO_BIN_EXE_iris-scenarios")),
     };
-    let jobs = std::thread::available_parallelism()
-        .map_or(2, std::num::NonZeroUsize::get)
-        .min(8);
-    let done = run_jobs(&scenarios, &opts, jobs, 1);
+    let done = run_jobs(&scenarios, &opts, jobs_of(None), 1);
     let failures: Vec<String> = done
         .iter()
         .filter(|(_, outcome)| !outcome.passed())

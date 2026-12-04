@@ -3,8 +3,10 @@
 ## Running the tests
 
 `tests/run-tests.sh python` runs every Python test in the repository and
-`tests/run-tests.sh shell` every repo-level check; CI runs the same two commands. Each test
-also runs alone as `python3 -I <file>`. The naming rules are in `tests/README.md`.
+`tests/run-tests.sh shell` every repo-level check; CI runs the same two commands. They run
+several tests at a time (`-j N`, `IRIS_TEST_JOBS`; `-j 1` for one at a time) and print the
+results in a fixed order. Each test also runs alone as `python3 -I <file>`. The naming rules and
+the runner's options are in `tests/README.md`.
 `cargo test --workspace` runs the Rust tests, among them the black-box scenarios of the relay
 ([The relay scenarios](#the-relay-scenarios)).
 
@@ -125,9 +127,12 @@ What a run is made of ([the crate's README](../../libs/iris-scenarios/README.md)
   say more lists lanes under `ordered` or `unordered`.
 - **Time is real.** There is no fake clock: a scenario waits for effects ("until X or fail after
   N s", never a sleep longer than 500 ms) and ends when nothing has been recorded for its settle
-  time, 500 ms by default. The one scenario that needs real minutes, an approval that lapses after
-  120 s, is marked `"slow": true`; `iris-scenarios run --skip-slow` and
-  `IRIS_SCENARIOS_SKIP_SLOW=1` leave it out.
+  time, 500 ms by default. A timer of the relay itself is shortened through its own setting in
+  the scenario's `env`, never by a fixed sleep: the approval that lapses runs with
+  `IRIS_YESNO_LAPSE_S`, `IRIS_PENDING_MAX_S` and `IRIS_LATE_SPEAK_S` at 3 s instead of 120 s and
+  still waits for the journal line that says it lapsed. A scenario that cannot do that and needs
+  real minutes is marked `"slow": true`; `iris-scenarios run --skip-slow` and
+  `IRIS_SCENARIOS_SKIP_SLOW=1` leave it out (no scenario is marked today).
 
 Running them:
 
