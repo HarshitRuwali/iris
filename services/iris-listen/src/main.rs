@@ -3343,4 +3343,109 @@ mod tests {
             assert_eq!(text, transcript(&greedy, &audio), "{name}");
         }
     }
+
+    /// Properties of what the listener does when a spool write fails or the microphone dies.
+    mod properties {
+        use super::*;
+        use proptest::prelude::*;
+
+        /// A file system error with a message of its own.
+        fn failure(what: &'static str, why: &str) -> SpoolError {
+            SpoolError {
+                what,
+                error: std::io::Error::other(why.to_string()),
+            }
+        }
+
+        proptest! {
+            /// A session is reported as handed over exactly when its json was written, and every
+            /// file that was not written is reported, in the order recording, then session.
+            #[test]
+            fn a_spool_write_is_reported_as_it_went(
+                now in 0.0f64..1e5,
+                json_failed in any::<bool>(),
+                wav_failed in any::<bool>(),
+                spooled_ms in any::<u64>(),
+                why in "[a-z ]{1,20}",
+            ) {
+                let written = if json_failed {
+                    Err(failure("json", &why))
+                } else {
+                    Ok(Spooled {
+                        spooled_ms,
+                        wav_error: wav_failed.then(|| failure("wav", &why)),
+                    })
+                };
+                let handed_over = std::cell::Cell::new(false);
+                let lines = spool_report(now, written, |ms| {
+                    handed_over.set(true);
+                    format!("SESSION {ms}")
+                });
+                let mut want = Vec::new();
+                if json_failed {
+                    want.push(format!("t={now:.1} SPOOL failed (json: {why})"));
+                } else {
+                    if wav_failed {
+                        want.push(format!("t={now:.1} SPOOL failed (wav: {why})"));
+                    }
+                    want.push(format!("SESSION {spooled_ms}"));
+                }
+                prop_assert_eq!(lines, want);
+                prop_assert_eq!(handed_over.get(), !json_failed);
+            }
+        }
+
+        /// A command that waits for a gate file, then exits with `code`.
+        fn gated(code: i32, gate: &Path) -> String {
+            format!(
+                "while [ ! -e '{}' ]; do sleep 0.01; done; exit {code}",
+                gate.display()
+            )
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig { cases: 16, max_shrink_iters: 2, ..ProptestConfig::default() })]
+
+            /// When the microphone goes silent the audio loop gets its line back while the
+            /// unmute command is still running (it waits for a gate the test opens afterwards),
+            /// and the outcome and `.mic-silent` follow from the command's own thread.
+            #[test]
+            fn the_unmute_command_never_holds_up_the_audio_loop(
+                code in 0i32..4,
+                secs in 1.0f64..3600.0,
+                now in 0.0f64..1e5,
+                with_file in any::<bool>(),
+            ) {
+                let dir = std::env::temp_dir().join(format!(
+                    "iris-listen-gate-{}-{code}-{with_file}",
+                    std::process::id()
+                ));
+                let _ = std::fs::remove_dir_all(&dir);
+                std::fs::create_dir_all(&dir).unwrap();
+                let gate = dir.join("gate");
+                let file = format!("{}/.mic-silent", dir.display());
+                let cfg = mic_cfg(Some(&gated(code, &gate)), with_file.then_some(file.as_str()));
+                let (lines, log) = collecting_log();
+                let worker = on_mic_event(SilenceEvent::Silent { secs }, now, &cfg, log)
+                    .expect("the command runs on a thread");
+                let silent = format!("t={now:.1} MIC SILENT (digital silence for {secs:.0}s)");
+                // back in the audio loop, the command has not ended
+                prop_assert_eq!(lines.lock().unwrap().clone(), vec![silent.clone()]);
+                prop_assert!(!Path::new(&file).exists());
+                std::fs::write(&gate, "").unwrap();
+                worker.join().unwrap();
+                let outcome = if code == 0 {
+                    format!("t={now:.1} MIC UNMUTE ran")
+                } else {
+                    format!("t={now:.1} MIC UNMUTE failed (exit {code})")
+                };
+                prop_assert_eq!(lines.lock().unwrap().clone(), vec![silent, outcome]);
+                if with_file {
+                    let word = if code == 0 { "unmuted\n" } else { "silent\n" };
+                    prop_assert_eq!(std::fs::read_to_string(&file).unwrap(), word);
+                }
+                std::fs::remove_dir_all(&dir).unwrap();
+            }
+        }
+    }
 }
