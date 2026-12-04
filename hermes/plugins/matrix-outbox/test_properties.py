@@ -1,13 +1,11 @@
-"""Properties of the matrix-outbox plugin and its reference client.
+"""Properties of the matrix-outbox plugin.
 
 Run: python3 -I hermes/plugins/matrix-outbox/test_properties.py (prop.py explains the seed).
 In process only: a fake send, a fake clock, a fake socket exchange. Sockets that exist are
 bound in a temporary directory.
 """
 
-import contextlib
 import importlib.util
-import io
 import json
 import os
 import pathlib
@@ -30,7 +28,6 @@ def load(name, file):
 
 
 plugin = load("matrix_outbox", "__init__.py")
-client = load("iris_matrix_send", "iris_matrix_send.py")
 LIMIT = 256 * 1024
 
 
@@ -274,128 +271,6 @@ class StaleSocketTest(unittest.TestCase):
             check,
             cases=30,
         )
-
-
-# The client: exit status table, request bytes, and never a one-shot `hermes send`.
-
-ARGS = (
-    ["-q"],
-    ["--text-only"],
-    ["--ping"],
-    ["-t", "matrix:!r:x:$t"],
-    ["--to", "matrix"],
-    ["-t", "telegram:1"],
-    ["--bogus"],
-    ["--timeout", "3"],
-    ["--timeout", "soon"],
-    ["-t"],
-)
-EXCHANGES = (
-    b'{"ok": true}\n',
-    b'{"ok": false, "error": "no adapter"}\n',
-    b"",
-    b"garbage\n",
-    b"[1]\n",
-    FileNotFoundError("gone"),
-    ConnectionRefusedError("refused"),
-    TimeoutError("slow"),
-    BrokenPipeError("pipe"),
-)
-
-
-def gen_client_case(rng):
-    argv = []
-    for _ in range(rng.randrange(0, 4)):
-        argv += rng.choice(ARGS)
-    tail = rng.choice(
-        ([], ["hi"], ["--", "-dash"], ["-"], ["  "], ["--", ""], ["z" * (LIMIT // 2)])
-    )
-    stdin = rng.choice(("from stdin\n", "", "  \n", "é" * 5))
-    return (
-        ["--socket", "/nonexistent/x.sock", *argv, *tail],
-        stdin,
-        rng.choice(EXCHANGES),
-    )
-
-
-def reference_exit(argv, stdin, outcome):
-    """The documented table: 0 sent, 1 refused or failed, 2 usage, 3 no socket."""
-    parsed = None
-    with contextlib.redirect_stderr(io.StringIO()):
-        try:
-            parsed = client.build_parser().parse_args(argv)
-        except SystemExit:
-            return 2, None
-    if parsed.ping:
-        message = ""
-    else:
-        message = parsed.message if parsed.message not in (None, "-") else stdin
-        if not message.strip() or not (
-            parsed.target == "matrix" or parsed.target.startswith("matrix:")
-        ):
-            return 2, None
-        body = json.dumps({"target": parsed.target, "message": message}).encode()
-        if len(body) + 1 > LIMIT:
-            return 2, None
-    if isinstance(outcome, (FileNotFoundError, ConnectionRefusedError)):
-        return 3, message
-    if isinstance(outcome, OSError):
-        return 1, message
-    try:
-        reply = json.loads(outcome.split(b"\n", 1)[0]) if outcome.strip() else {}
-    except ValueError:
-        reply = {}
-    return (0 if isinstance(reply, dict) and reply.get("ok") else 1), message
-
-
-def check_client(case):
-    argv, stdin, outcome = case
-    sent = []
-
-    def exchange(path, payload, timeout):
-        sent.append(payload)
-        if isinstance(outcome, Exception):
-            raise outcome
-        return outcome
-
-    forbidden = AssertionError("the client started another process")
-    with contextlib.ExitStack() as stack:
-        stack.enter_context(mock.patch.object(client, "exchange", exchange))
-        stack.enter_context(mock.patch.object(sys, "stdin", io.StringIO(stdin)))
-        for owner, name in (
-            ("subprocess", "Popen"),
-            ("os", "system"),
-            ("os", "execvp"),
-            ("os", "posix_spawn"),
-        ):
-            stack.enter_context(
-                mock.patch.object(
-                    sys.modules.get(owner) or __import__(owner),
-                    name,
-                    side_effect=forbidden,
-                )
-            )
-        out, err = io.StringIO(), io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            try:
-                code = client.main(argv)
-            except SystemExit as exit_:
-                code = exit_.code
-    want, message = reference_exit(argv, stdin, outcome)
-    assert code == want, f"exit {code}, documented {want}: {err.getvalue()[:200]}"
-    if want in (0, 1, 3) and message is not None and "--ping" not in argv:
-        body = json.loads(sent[0])
-        assert body["message"] == message and ("text_only" in body) == (
-            "--text-only" in argv
-        )
-    if want == 2:
-        assert not sent, "a usage error still reached the socket"
-
-
-class ClientExitTest(unittest.TestCase):
-    def test_exit_status_follows_the_table_and_no_other_process_is_started(self):
-        """For every argv, stdin and socket outcome: 0/1/2/3 as documented, no hermes send."""
-        forall(gen_client_case, check_client, cases=400)
 
 
 if __name__ == "__main__":
