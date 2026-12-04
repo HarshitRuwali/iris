@@ -139,6 +139,18 @@ fn is_any_row(_: &str) -> bool {
     true
 }
 
+/// Fails when closing on `text` and hearing `next` after it would have cut a different command.
+fn no_other_command(text: &str, next: &str) -> Result<(), TestCaseError> {
+    prop_assert_eq!(
+        becomes_another_command(text, next),
+        None,
+        "{:?} then {:?}",
+        text,
+        next
+    );
+    Ok(())
+}
+
 proptest! {
     /// A lamp command the listener closes the capture on is never the start of a different
     /// command: whatever word follows, the longer text is the same command or no finished one
@@ -148,7 +160,7 @@ proptest! {
         text in sentence(is_lamp_row),
         next in prop::sample::select(vocabulary()),
     ) {
-        prop_assert_eq!(becomes_another_command(&text, &next), None, "{:?} then {:?}", text, next);
+        no_other_command(&text, &next)?;
     }
 
     /// The same rule for every row of the grammar.
@@ -158,6 +170,6 @@ proptest! {
         text in sentence(is_any_row),
         next in prop::sample::select(vocabulary()),
     ) {
-        prop_assert_eq!(becomes_another_command(&text, &next), None, "{:?} then {:?}", text, next);
+        no_other_command(&text, &next)?;
     }
 }

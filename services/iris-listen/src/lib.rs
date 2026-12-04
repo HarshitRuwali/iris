@@ -4549,6 +4549,17 @@ mod hand_off_property_tests {
     use super::{session_due, take_if_due};
     use proptest::prelude::*;
 
+    /// A last utterance and a window end, the seconds to dispatch, and a time that is a whole
+    /// number of quarter seconds before or after the instant a session falls due.
+    fn times() -> impl Strategy<Value = (f64, f64, f64, f64)> {
+        (
+            0.0f64..1e6,
+            0.0f64..1e6,
+            0.0f64..10.0,
+            (-12i32..=12).prop_map(|k| f64::from(k) * 0.25),
+        )
+    }
+
     proptest! {
         #[test]
         fn a_session_is_never_due_while_speech_is_being_captured(
@@ -4578,10 +4589,7 @@ mod hand_off_property_tests {
 
         #[test]
         fn a_session_with_a_command_is_due_dispatch_seconds_after_its_last_utterance(
-            last_end in 0.0f64..1e6,
-            window_end in 0.0f64..1e6,
-            dispatch_s in 0.0f64..10.0,
-            around in (-12i32..=12).prop_map(|k| f64::from(k) * 0.25),
+            (last_end, window_end, dispatch_s, around) in times(),
         ) {
             let now = last_end + dispatch_s + around;
             prop_assert_eq!(
@@ -4592,10 +4600,7 @@ mod hand_off_property_tests {
 
         #[test]
         fn a_session_with_no_command_is_dropped_once_its_window_has_passed(
-            last_end in 0.0f64..1e6,
-            window_end in 0.0f64..1e6,
-            dispatch_s in 0.0f64..10.0,
-            around in (-12i32..=12).prop_map(|k| f64::from(k) * 0.25),
+            (last_end, window_end, dispatch_s, around) in times(),
         ) {
             let now = window_end + around;
             prop_assert_eq!(
