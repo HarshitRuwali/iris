@@ -1,8 +1,6 @@
-//! The real `iris-matrix-send` binary against a fake outbox on a temporary socket: the scenarios
-//! the Python client's own checks cover (every flag, every exit status, a message that starts
-//! with a dash, stdin, the size limit, a socket that is absent, refuses or never answers,
-//! `--ping`, `--text-only`), run against the Rust command. Whether it also agrees with the
-//! Python client, byte for byte, is the cross-check in the Hermes plugin's folder.
+//! The real `iris-matrix-send` binary against a fake outbox on a temporary socket: every flag,
+//! every exit status, a message that starts with a dash, stdin, the size limit, a socket that is
+//! absent, refuses or never answers, `--ping` and `--text-only`.
 
 mod common;
 

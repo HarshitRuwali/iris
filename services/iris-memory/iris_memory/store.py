@@ -592,16 +592,6 @@ class Store:
         )
         return [_episode(row) for row in rows]
 
-    def episodes_since(
-        self, since: str, limit: int = 500, scopes: Iterable[str] = (PERSONAL,)
-    ) -> list[Episode]:
-        marks, wanted = _marks(scopes)
-        rows = self._query(
-            f"SELECT * FROM episodes WHERE ts>? AND scope IN ({marks}) ORDER BY id DESC LIMIT ?",
-            (since, *wanted, int(limit)),
-        )
-        return [_episode(row) for row in reversed(rows)]
-
     def episodes_after(
         self, last_id: int, limit: int = 500, scopes: Iterable[str] = (PERSONAL,)
     ) -> list[Episode]:

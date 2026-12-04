@@ -303,7 +303,6 @@ done
 [ -z "$(find "$HOME/.hermes/plugins" -name 'test_*')" ] || fail "plugin tests are not installed"
 [ -x "$HOME/.local/bin/iris-matrix-send" ] || fail "iris-matrix-send is installed as a command"
 [ "$(cat "$HOME/.local/bin/iris-matrix-send")" = "matrix-send 1" ] || fail "the command is the binary cargo built, not the Python client"
-[ ! -e "$HOME/.hermes/plugins/matrix-outbox/iris_matrix_send.py" ] || fail "the client is not copied into the plugin folder"
 [ "$(count_lines "$CALLS/cargo" 'build --release -p iris-matrix-send$')" -eq 1 ] || fail "hermes-plugins builds only iris-matrix-send"
 lacks "$(cat "$CALLS/cargo")" "iris-listen" || fail "hermes-plugins does not build iris-listen"
 contains "$out" "copied, not enabled" || fail "the next steps say plugins are not enabled"
@@ -415,7 +414,6 @@ inst --dry-run --restart all
 lacks "$(cat "$CALLS/systemctl" 2>/dev/null | grep -v is-active)" "--user" || fail "--dry-run ran systemctl"
 contains "$out" "+ cargo build --release -p iris-listen -p iris-google -p iris-matrix-send -p iris-relay -p iris-tts" || fail "--dry-run plans one build of every package"
 contains "$out" "+ install -m 0755 $CARGO_TARGET_DIR/release/iris-matrix-send $HOME/.local/bin/iris-matrix-send" || fail "--dry-run plans the iris-matrix-send binary"
-lacks "$out" "iris_matrix_send.py" || fail "--dry-run no longer installs the Python client"
 contains "$out" "+ generate $HOME/.hermes/docs/voice-loop.md" || fail "--dry-run plans the runbook"
 inst --dry-run hermes-plugins
 { [ "$rc" -eq 0 ] && contains "$out" "+ cargo build --release -p iris-matrix-send" && contains "$out" "$HOME/.local/bin/iris-matrix-send"; } || fail "--dry-run hermes-plugins plans the build and the binary"
