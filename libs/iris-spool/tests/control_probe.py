@@ -1,4 +1,4 @@
-"""Python's side of the spool invariants (tests/invariants.rs): one answer per input line.
+"""Python's side of the spool invariants (invariants.rs beside it): one answer per input line.
 
 Each line is `<kind>:<hex of UTF-8 text>`:
 

@@ -18,7 +18,8 @@ Every folder is named for what it holds.
 
 ```
 policy/      git-policy.yaml, tiers.yaml (data; no program reads them yet)
-docs/        design notes and runbooks; docs/voice/ is the voice loop, docs/history/ is not maintained
+docs/        design notes and runbooks; docs/voice/ is the voice loop, docs/invariants.md the rules
+             the code relies on and their checks, docs/history/ is not maintained
 services/    programs that run as services or commands, one folder per program, each with a README.md
 libs/        shared Rust crates, one folder per crate, each with a README.md
 hermes/      what runs inside Hermes or as its jobs on the box: plugins, config, jobs, skills
@@ -29,6 +30,10 @@ tests/       checks over the repo (see tests/README.md)
 
 At the root: `release-please-config.json` and `.release-please-manifest.json`
 configure releases (see `docs/releasing.md`).
+
+The rules the code relies on without a type or a test saying so, how strongly each is known
+(enumerated, argued, bounded or refuted) and the checks that hold them are catalogued in
+[docs/invariants.md](docs/invariants.md).
 
 Dependencies run one way. A shared crate goes in `libs/` and
 depends on nothing in the repo but other `libs/`; `services/` use `libs/` only,

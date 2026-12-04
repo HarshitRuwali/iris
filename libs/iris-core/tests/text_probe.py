@@ -1,4 +1,4 @@
-"""Python's side of the text invariants (tests/invariants.rs): one answer per input line.
+"""Python's side of the text invariants (invariants.rs beside it): one answer per input line.
 
 `space` prints the code points for which `str.isspace()` is true, `ends` the ones that end a
 line for `str.splitlines()`, both as comma-separated hex. Any other line is a hex-encoded UTF-8

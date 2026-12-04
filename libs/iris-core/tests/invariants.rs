@@ -2,7 +2,7 @@
 //! `docs/invariants.md`, which names each test here and its strength (exhaustive, bounded or by
 //! argument).
 //!
-//! The Python side is run as `python3 -I tests/text_probe.py`; without `python3` the parity
+//! The Python side is run as `python3 -I text_probe.py` (beside this file); without `python3` the parity
 //! checks print why and pass, as the other parity tests of the workspace do.
 
 use iris_core::atomic::{publish_new, publish_new_with, write_new};
@@ -212,4 +212,92 @@ fn writers_that_slip_in_before_the_link_leave_one_whole_winner() {
         assert_eq!(names.len(), 1, "depth {depth}: a temp file was left");
     }
     assert!(publish_new(&Path::new("/nonexistent-iris-dir").join("1.json"), b"x").is_err());
+}
+
+/// The backticked words of `cell`, in order.
+fn backticked(cell: &str) -> Vec<&str> {
+    cell.split('`').skip(1).step_by(2).collect()
+}
+
+/// `(path, test)` for every test the catalogue names: the last cell of a table row holds a path
+/// and the names of tests in it, each name belonging to the path before it.
+fn catalogued(page: &str) -> Vec<(String, String)> {
+    let mut named = Vec::new();
+    for row in page.lines().filter(|l| l.starts_with('|')) {
+        let Some(cell) = row.trim_end_matches('|').rsplit('|').next() else {
+            continue;
+        };
+        let mut path = None;
+        for word in backticked(cell) {
+            if word.ends_with(".rs") {
+                path = Some(word.to_string());
+            } else if let Some(path) = &path {
+                if word
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+                {
+                    named.push((path.clone(), word.to_string()));
+                }
+            }
+        }
+    }
+    named
+}
+
+/// The names of the `#[test]` functions of a Rust source.
+fn tests_in(source: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut marked = false;
+    for line in source.lines().map(str::trim) {
+        if line == "#[test]" {
+            marked = true;
+        } else if let (true, Some(rest)) = (marked, line.strip_prefix("fn ")) {
+            found.push(rest.split('(').next().unwrap_or_default().to_string());
+            marked = false;
+        }
+    }
+    found
+}
+
+/// Every test `docs/invariants.md` names exists in the file it names, and every test of every
+/// crate's `invariants.rs` test file (and `temp_name_taken.rs`) is named there, so the page and
+/// the checks cannot drift apart.
+#[test]
+fn the_catalogue_names_every_invariant_test() {
+    let root = iris_core::probe::repo_root(env!("CARGO_MANIFEST_DIR"));
+    let page = std::fs::read_to_string(root.join("docs/invariants.md")).expect("the catalogue");
+    let named = catalogued(&page);
+    assert!(!named.is_empty(), "the catalogue names no test");
+    for (path, test) in &named {
+        let source = std::fs::read_to_string(root.join(path)).expect(path);
+        assert!(
+            source.contains(&format!("fn {test}(")),
+            "{path} has no test {test}"
+        );
+    }
+    let own = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let mut files = vec![own.join("temp_name_taken.rs")];
+    for group in ["libs", "services"] {
+        for entry in std::fs::read_dir(root.join(group))
+            .expect("a group")
+            .flatten()
+        {
+            let file = entry.path().join("tests").join("invariants.rs");
+            if file.is_file() {
+                files.push(file);
+            }
+        }
+    }
+    assert!(files.len() > 2, "no invariants.rs found");
+    for file in files {
+        let source = std::fs::read_to_string(&file).expect("a test file");
+        for test in tests_in(&source) {
+            let listed = named.iter().any(|(_, t)| *t == test);
+            assert!(
+                listed,
+                "{test} of {} is not in docs/invariants.md",
+                file.display()
+            );
+        }
+    }
 }

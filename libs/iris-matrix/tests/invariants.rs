@@ -1,6 +1,6 @@
 //! Invariants of the wire format and the target grammar (catalogue: `docs/invariants.md`).
 //!
-//! The Python side is `python3 -I tests/wire_probe.py <plugin>`, which runs `json.dumps` as the
+//! The Python side is `python3 -I wire_probe.py <plugin>` (beside this file), which runs `json.dumps` as the
 //! Python client does and the gateway plugin's own `parse_target`. Without `python3` the parity
 //! checks print why and pass.
 
@@ -17,7 +17,11 @@ fn probe_script() -> PathBuf {
 }
 
 fn plugin() -> PathBuf {
-    repo_root(env!("CARGO_MANIFEST_DIR")).join("hermes/plugins/matrix-outbox/__init__.py")
+    repo_root(env!("CARGO_MANIFEST_DIR"))
+        .join("hermes")
+        .join("plugins")
+        .join("matrix-outbox")
+        .join("__init__.py")
 }
 
 fn hex(bytes: &[u8]) -> String {

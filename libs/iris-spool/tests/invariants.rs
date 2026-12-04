@@ -1,6 +1,6 @@
 //! Invariants of the spool readers (catalogue: `docs/invariants.md`).
 //!
-//! The Python side is `python3 -I tests/control_probe.py <relay>`: Python's own `float`,
+//! The Python side is `python3 -I control_probe.py <relay>` (beside this file): Python's own `float`,
 //! `json.loads` and the relay's own `.duck` pattern, read from its source. Without `python3` or
 //! the relay the parity checks print why and pass.
 
@@ -11,7 +11,10 @@ use iris_spool::{call_until, parse_name, python_float, read_duck, truthy, Duck};
 use std::path::{Path, PathBuf};
 
 fn relay() -> PathBuf {
-    repo_root(env!("CARGO_MANIFEST_DIR")).join("services/iris-voice-relay/iris_voice_relay.py")
+    repo_root(env!("CARGO_MANIFEST_DIR"))
+        .join("services")
+        .join("iris-voice-relay")
+        .join("iris_voice_relay.py")
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -24,7 +27,9 @@ fn python(kind: char, texts: &[String]) -> Option<Vec<String>> {
         println!("skipped: the Python relay is not in this checkout");
         return None;
     }
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/control_probe.py");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("control_probe.py");
     let lines = texts
         .iter()
         .map(|t| format!("{kind}:{}", hex(t.as_bytes())))

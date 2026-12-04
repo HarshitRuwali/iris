@@ -399,8 +399,15 @@ fn the_listener_reads_every_duck_it_writes() {
         assert_eq!(parse_original(text), Some(v as u32), "{text:?}");
     }
     let root = repo_root(env!("CARGO_MANIFEST_DIR"));
-    let script = root.join("libs/iris-spool/tests/control_probe.py");
-    let relay = root.join("services/iris-voice-relay/iris_voice_relay.py");
+    let script = root
+        .join("libs")
+        .join("iris-spool")
+        .join("tests")
+        .join("control_probe.py");
+    let relay = root
+        .join("services")
+        .join("iris-voice-relay")
+        .join("iris_voice_relay.py");
     let pieces = ["5", "0", "+", " ", "\n", "\u{1c}", "\u{665}"];
     let mut texts = strings(&pieces, 4);
     texts.extend(written);
@@ -430,24 +437,20 @@ fn the_listener_reads_every_duck_it_writes() {
 }
 
 /// The program never unmutes the microphone on its own: the only shell command it runs is
-/// `MIC_UNMUTE_CMD`, read only from the environment, and the unit never sets it (argument; the
-/// check reads the sources and the unit file).
+/// `MIC_UNMUTE_CMD`, read only from the environment (argument; the check reads the sources). That
+/// the unit does not set it is checked from the repository's own tests, which may read the unit
+/// files (`mic-unmute-test.sh`).
 #[test]
 fn nothing_unmutes_the_microphone_unless_the_unit_says_so() {
-    let root = repo_root(env!("CARGO_MANIFEST_DIR"));
-    let main =
-        std::fs::read_to_string(root.join("services/iris-listen/src/main.rs")).expect("main");
+    let main = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src")
+        .join("main.rs");
+    let main = std::fs::read_to_string(main).expect("main");
     assert_eq!(
         main.matches("Command::new(\"sh\")").count(),
         1,
         "one shell command"
     );
     assert_eq!(main.matches("std::env::var(\"MIC_UNMUTE_CMD\")").count(), 1);
-    let unit = root.join("deploy/voice/iris-listen.service");
-    let unit = std::fs::read_to_string(unit).expect("unit");
-    let set = unit
-        .lines()
-        .filter(|l| !l.trim_start().starts_with('#'))
-        .any(|l| l.contains("MIC_UNMUTE_CMD"));
-    assert!(!set, "the unit sets MIC_UNMUTE_CMD");
+    assert!(main.contains("fn run_unmute(cmd: &str)"));
 }

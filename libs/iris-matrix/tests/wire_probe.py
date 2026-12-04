@@ -1,4 +1,4 @@
-"""Python's side of the wire invariants (tests/invariants.rs): one answer per input line.
+"""Python's side of the wire invariants (invariants.rs beside it): one answer per input line.
 
 `all` prints `json.dumps({"target": "matrix", "message": <every scalar value>})`, the
 request the Python client builds for a message holding every character once (ASCII, one
