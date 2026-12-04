@@ -14,7 +14,7 @@
 //!   name with a hard link ([`link_new`]), which fails when the name is taken. Nothing asks
 //!   "does this name exist?" first, so another writer cannot slip in between the question and
 //!   the answer. This is how the listener places a session in the spool for the relay.
-//! - [`write_new`] and [`temp_path`] are the pieces of that second scheme.
+//! - [`write_new`], [`temp_path`] and [`write_temp`] are the pieces of that second scheme.
 
 use std::ffi::OsStr;
 use std::fs::{File, OpenOptions, Permissions};
@@ -26,7 +26,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// Counts the temp files of this process, so two writes in one millisecond never share a name.
 static TEMP_COUNT: AtomicU64 = AtomicU64::new(0);
 
-/// How a temp file is written: [`write_new`] for real, something that fails in a test.
+/// How a temp file is written: [`write_new`] for real, something that fails in a test. It must
+/// create the file new and leave nothing behind when it fails.
 pub type WriteFile = fn(&Path, &[u8]) -> io::Result<()>;
 
 /// The next number in this process's temp names.
@@ -79,17 +80,36 @@ pub fn link_new<P: AsRef<Path>>(tmp: &Path, dest: P) -> io::Result<bool> {
     }
 }
 
-/// Write `bytes` (through `write`) under a temp name and give the file the name `dest` unless a
-/// file has it ([`link_new`]); the temp name is gone again when this returns. `Ok(false)` when
-/// `dest` is taken. The temp name ends in `dest`'s extension.
+/// Most temp names tried by [`write_temp`]. A taken one is a file left by an earlier process that
+/// had this pid and died between its write and its cleanup; more than a few in a row is not that.
+const TEMP_TRIES: usize = 8;
+
+/// Write `bytes` (through `write`) to a new temp file with extension `ext` in `dir` and return its
+/// path. A temp name that is taken is skipped for the next one, and the file that has it is left
+/// alone: it is not this process's. `write` must leave no file behind when it fails, as
+/// [`write_new`] does, or the caller cannot clean up after it.
+pub fn write_temp(dir: &Path, ext: &str, bytes: &[u8], write: WriteFile) -> io::Result<PathBuf> {
+    let mut tries = 1;
+    loop {
+        let tmp = temp_path(dir, ext);
+        match write(&tmp, bytes) {
+            Ok(()) => return Ok(tmp),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && tries < TEMP_TRIES => tries += 1,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Write `bytes` (through `write`) under a temp name ([`write_temp`]) and give the file the name
+/// `dest` unless a file has it ([`link_new`]); the temp name is gone again when this returns.
+/// `Ok(false)` when `dest` is taken. The temp name ends in `dest`'s extension.
 pub fn publish_new_with(dest: &Path, bytes: &[u8], write: WriteFile) -> io::Result<bool> {
     let dir = dest
         .parent()
         .filter(|d| !d.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     let ext = dest.extension().and_then(OsStr::to_str).unwrap_or("new");
-    let tmp = temp_path(dir, ext);
-    write(&tmp, bytes)?;
+    let tmp = write_temp(dir, ext, bytes, write)?;
     let linked = link_new(&tmp, dest);
     let _ = std::fs::remove_file(&tmp);
     linked

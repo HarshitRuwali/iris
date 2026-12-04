@@ -114,6 +114,29 @@ pub fn run_python(script: &Path, args: &[&Path], lines: Vec<String>) -> Result<R
     ))
 }
 
+/// `bytes` as lower-case hex: how a parity helper is handed text that may hold a line end.
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Run a probe that answers each line of `lines` with `=` and its answer (so an empty answer is
+/// not a blank line) and return the answers without the `=`. `None`, after saying why, when
+/// `python3` cannot run here; a probe that fails or answers short is a panic with its complaint.
+pub fn answers(script: &Path, args: &[&Path], lines: Vec<String>) -> Option<Vec<String>> {
+    match run_python(script, args, lines) {
+        Ok(Ran::Output(out)) => Some(
+            out.into_iter()
+                .map(|l| l.strip_prefix('=').map(str::to_string).unwrap_or(l))
+                .collect(),
+        ),
+        Ok(Ran::Skipped(why)) => {
+            println!("skipped: {why}");
+            None
+        }
+        Err(e) => panic!("{e}"),
+    }
+}
+
 /// Run the Python helper `script` against the relay in the folder `relay`, one answer per line of
 /// `lines`, each read by `parse`. `None`, after saying why, when the test cannot run here: the
 /// relay is not in that folder, or `python3` is missing. A helper that fails is a panic with its
@@ -204,6 +227,21 @@ mod tests {
             }
             Ok(Ran::Skipped(why)) => println!("skipped: {why}"),
             Err(e) => panic!("{e}"),
+        }
+    }
+
+    #[test]
+    fn answers_lose_their_mark_and_hex_is_lower_case() {
+        assert_eq!(hex(b"\n\xff"), "0aff");
+        let dir = crate::scratch::Scratch::new("probe-answers").expect("scratch");
+        let script = dir.join("mark.py");
+        std::fs::write(
+            &script,
+            "import sys\nfor line in sys.stdin:\n    print('=')\n",
+        )
+        .expect("write");
+        if let Some(out) = answers(&script, &[], vec!["a".into(), "b".into()]) {
+            assert_eq!(out, ["", ""]);
         }
     }
 
