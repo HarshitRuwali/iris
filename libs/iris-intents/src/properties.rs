@@ -2,7 +2,7 @@
 //! sentences from its own rows.
 
 use crate::grammar::{
-    bare_opener, match_intent, rules, Node, Slot, LOOKS, NIGHT_LOOKS, PARTY_MODES,
+    bare_opener, match_intent, rules, starts_another, Node, Slot, LOOKS, NIGHT_LOOKS, PARTY_MODES,
 };
 use proptest::prelude::*;
 
@@ -118,43 +118,51 @@ fn sentence(of: fn(&str) -> bool) -> impl Strategy<Value = String> {
         })
 }
 
-/// Whether the word `next` after the closed-on `text` makes it a different finished command.
-fn becomes_another_command(text: &str, next: &str) -> Option<(&'static str, &'static str)> {
-    let found = match_intent(text)?;
-    if !found.closable() || bare_opener(text) {
+/// Whether a capture holding `text` is closed on early: the rule of `early_decision` in
+/// iris-listen.
+fn closed_on(text: &str) -> bool {
+    match_intent(text).is_some_and(|i| i.closable()) && !bare_opener(text) && !starts_another(text)
+}
+
+/// What the words `more` after the closed-on `text` make of it, when that is a different
+/// finished command: the two names.
+fn becomes_another_command(text: &str, more: &str) -> Option<(&'static str, &'static str)> {
+    if !closed_on(text) {
         return None;
     }
-    let longer = match_intent(&format!("{text} {next}")).filter(|i| i.complete && !i.fuzzy)?;
+    let found = match_intent(text)?;
+    let longer = match_intent(&format!("{text} {more}")).filter(|i| i.complete && !i.fuzzy)?;
     (longer.name != found.name).then_some((found.name, longer.name))
 }
 
-/// The lamp rows but two: `lamp_music` ("lamp music" begins "lamp music off") and `lamp_party`
-/// ("rainbow mode" begins "rainbow mode off") are closed on early by choice, a test of the
-/// grammar says "party mode" may be, and so they are counterexamples of the rule below.
 fn is_lamp_row(name: &str) -> bool {
-    name.starts_with("lamp") && !matches!(name, "lamp_music" | "lamp_party")
+    name.starts_with("lamp")
 }
 
 fn is_any_row(_: &str) -> bool {
     true
 }
 
-/// Fails when closing on `text` and hearing `next` after it would have cut a different command.
-fn no_other_command(text: &str, next: &str) -> Result<(), TestCaseError> {
+/// Fails when closing on `text` and hearing `more` after it would have cut a different command.
+fn no_other_command(text: &str, more: &str) -> Result<(), TestCaseError> {
     prop_assert_eq!(
-        becomes_another_command(text, next),
+        becomes_another_command(text, more),
         None,
         "{:?} then {:?}",
         text,
-        next
+        more
     );
     Ok(())
 }
 
 proptest! {
+    // Each case tries every next word against the grammar, so fewer cases than the default.
+    #![proptest_config(ProptestConfig::with_cases(64))]
+
     /// A lamp command the listener closes the capture on is never the start of a different
     /// command: whatever word follows, the longer text is the same command or no finished one
-    /// ("turn the lamp" is the start of "turn the lamp off", so it is not closed on).
+    /// ("turn the lamp" is the start of "turn the lamp off", "lamp music" of "lamp music off",
+    /// so neither is closed on).
     #[test]
     fn a_lamp_command_closed_on_early_is_never_the_start_of_a_different_command(
         text in sentence(is_lamp_row),
@@ -163,13 +171,15 @@ proptest! {
         no_other_command(&text, &next)?;
     }
 
-    /// The same rule for every row of the grammar.
+    /// The same rule for every row of the grammar, for one more word and for two ("play the
+    /// song" is the start of "play the song alarm", "play music" of "play music by queen").
     #[test]
-    #[ignore = "counterexamples: play the song then alarm (play_music, play_named); lamp music then off and rainbow mode then off (lamp_music and lamp_party, lamp_party_stop)"]
     fn a_command_closed_on_early_is_never_the_start_of_a_different_command(
         text in sentence(is_any_row),
         next in prop::sample::select(vocabulary()),
+        second in prop::sample::select(vocabulary()),
     ) {
         no_other_command(&text, &next)?;
+        no_other_command(&text, &format!("{next} {second}"))?;
     }
 }

@@ -10,8 +10,8 @@ pub mod room;
 pub mod spool;
 pub mod wake;
 pub use iris_intents::{
-    bare_opener, closable_prefix, live_prefix, match_intent, relay_intent, EarlyIntent as Intent,
-    Origin, MEDIA_WORDS,
+    bare_opener, closable_prefix, live_prefix, match_intent, relay_intent, starts_another,
+    EarlyIntent as Intent, Origin, MEDIA_WORDS,
 };
 pub use wake::{
     barge_words, friday_wake, loose_bare_wake, match_wake, name_position, wake_command,
@@ -1386,7 +1386,8 @@ pub enum EarlyAction {
 /// `fresh` says the partial was decoded after the last speech chunk, so it holds everything
 /// he said. A finished command ([`Intent::closable`]: exact, no free-text slot) is closed on
 /// once `EARLY_CONFIRM_S` of silence follows (a lone "play", "stop" or "cancel" is not:
-/// [`bare_opener`]); text that could still grow into one ([`closable_prefix`]) is kept;
+/// [`bare_opener`]; nor is a command that one more word turns into a different one:
+/// [`starts_another`]); text that could still grow into one ([`closable_prefix`]) is kept;
 /// anything else stops the decoding for this capture: text that cannot become a command, one
 /// that has entered a free-text slot ("play bohemian", "remind me to call"), one that is only
 /// a slipped match (`fuzzy`) once its silence is confirmed, `EARLY_MAX_S` and `EARLY=0`.
@@ -1403,11 +1404,18 @@ pub fn early_decision(
     decide_text(command, fresh && quiet >= cfg.confirm_chunks())
 }
 
+/// Whether a capture holding `command`, matched as `intent`, may be closed on: a finished
+/// command ([`Intent::closable`]) that is no lone opener ([`bare_opener`]) and not the start of
+/// a different command ([`starts_another`]: "play the song" begins "play the song <name>").
+fn closes(intent: &Intent, command: &str) -> bool {
+    intent.closable() && !bare_opener(command) && !starts_another(command)
+}
+
 /// [`early_decision`] on the text alone; `settled`: the partial is fresh and the confirming
 /// silence has come.
 fn decide_text(command: &str, settled: bool) -> EarlyAction {
     match match_intent(command) {
-        Some(i) if settled && i.closable() && !bare_opener(command) => EarlyAction::Close(i),
+        Some(i) if settled && closes(&i, command) => EarlyAction::Close(i),
         Some(i) if settled && i.fuzzy => EarlyAction::Stop,
         _ if closable_prefix(command) => EarlyAction::Keep,
         _ => EarlyAction::Stop,
@@ -3175,11 +3183,37 @@ mod early_tests {
                 assert_eq!(a, EarlyAction::Stop, "{text:?}");
             }
         }
-        // "play the song" is play_music for the relay; the free ones are the named ones
-        assert_eq!(
-            closes_on(&decide("play the song", 9, true)),
-            Some("play_music")
-        );
+    }
+
+    #[test]
+    fn a_command_that_starts_a_different_one_is_kept_open_not_closed_on() {
+        // each is a finished command for the relay, and the start of the longer one beside it
+        for (text, longer) in [
+            ("play the song", "play the song alarm"),
+            ("play music", "play music by queen"),
+            ("play some music", "play some music by queen"),
+            ("lamp music", "lamp music off"),
+            ("rainbow mode", "rainbow mode off"),
+            ("party mode", "party mode off"),
+        ] {
+            let short = match_intent(text).expect(text);
+            let long = match_intent(longer).expect(longer);
+            assert!(short.complete && long.complete, "{text:?}");
+            assert_ne!(short.name, long.name, "{text:?} and {longer:?}");
+            // the silence is confirmed, yet the capture stays open and the decoding goes on
+            assert_eq!(decide(text, 9, true), EarlyAction::Keep, "{text:?}");
+        }
+        // a command that only grows into itself is closed on as before
+        for text in [
+            "pause the music",
+            "set volume to 40",
+            "lamp on",
+            "lamp music off",
+            "what time is it",
+            "set a timer for 5 minutes",
+        ] {
+            assert!(closes_on(&decide(text, 9, true)).is_some(), "{text:?}");
+        }
     }
 
     #[test]
