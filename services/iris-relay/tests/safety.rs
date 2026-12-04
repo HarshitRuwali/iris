@@ -239,9 +239,13 @@ impl Tripwires {
     }
 
     /// Fire every tripwire once, as a program that acted would, and check each one noticed.
+    /// Each script is run by `sh`, not executed itself: a file that has just been written can
+    /// still be open for writing in a process another test forked, and executing it then fails
+    /// with "Text file busy".
     fn prove_they_trip(&self) {
         for name in TRIPWIRE_COMMANDS {
-            let status = Command::new(self.bin.join(name))
+            let status = Command::new("/bin/sh")
+                .arg(self.bin.join(name))
                 .arg("probe")
                 .status()
                 .expect("run");
