@@ -185,3 +185,25 @@ existing id file is kept without `--force`, that the voice notes room's id is ne
 written, that `--adopt` takes the joined room of that name only when it is encrypted and
 holds nobody else, and that the token is never printed. Nothing real is contacted. Prints
 `FAIL <check>` or `make-work-room ok`.
+
+## Property tests and the bug ledger
+
+A property test states the rule a fixed bug broke and checks it over generated inputs, so the
+whole class of bug is covered and not only the reported example. They are ordinary tests
+for the runner: `test_properties.py` next to the code it covers (iris-memory, iris-lamp,
+iris-presence, iris-dashboard, the Hermes plugins and jobs, the background skill,
+`tools/voice-eval/`, `deploy/voice/`), and `tests/<name>-prop-test.py` for the shell scripts
+under `deploy/` and for `tests/conventional-commits.sh`. They use the standard library only.
+
+Each folder with properties holds its own small `prop.py` (a component may not import the
+repo-level `tests/` folder, so the copies are identical on purpose): `forall(gen, prop,
+cases)` draws inputs from a seeded `random.Random` and, when `prop` fails, reports the seed,
+the case number and the input. The seed is fixed, so a run is repeatable; `PROP_SEED=7`
+and `PROP_CASES=1000` replay or widen a run:
+
+    PROP_SEED=7 python3 -I hermes/skills/iris-background/test_properties.py
+
+`tests/bug-properties/other.tsv` is the ledger: one row per fixed defect (commit, subject,
+`property`, `example` or `none`, the test, whether the property was seen to fail with the bug put
+back, and a note). A property counts only when it failed under its bug: the mutation is a
+small scratch edit of the shipped code, never committed.
