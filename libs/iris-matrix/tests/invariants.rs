@@ -5,15 +5,16 @@
 //! checks print why and pass.
 
 use iris_core::enumerate::{all_chars, strings};
-use iris_core::probe::{repo_root, run_python, Ran};
+use iris_core::probe::{answers, hex, repo_root};
 use iris_matrix::wire::{request_line, request_size};
 use iris_matrix::Target;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
+/// `wire_probe.py`, beside this file.
 fn probe_script() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("wire_probe.py")
+    [env!("CARGO_MANIFEST_DIR"), "tests", "wire_probe.py"]
+        .iter()
+        .collect()
 }
 
 fn plugin() -> PathBuf {
@@ -24,28 +25,13 @@ fn plugin() -> PathBuf {
         .join("__init__.py")
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-/// The probe's answers, without the `=` each starts with; `None` (said why) when it cannot run.
+/// The probe's answers; `None` (said why) when the plugin or `python3` is missing.
 fn python(lines: Vec<String>) -> Option<Vec<String>> {
-    if !plugin().is_file() {
-        println!("skipped: the gateway plugin is not in this checkout");
-        return None;
+    if plugin().is_file() {
+        return answers(&probe_script(), &[&plugin()], lines);
     }
-    match run_python(&probe_script(), &[&plugin()], lines) {
-        Ok(Ran::Output(out)) => Some(
-            out.into_iter()
-                .map(|l| l.strip_prefix('=').unwrap_or(&l).to_string())
-                .collect(),
-        ),
-        Ok(Ran::Skipped(why)) => {
-            println!("skipped: {why}");
-            None
-        }
-        Err(e) => panic!("{e}"),
-    }
+    println!("skipped: the gateway plugin is not in this checkout");
+    None
 }
 
 /// The request line for a message that holds every Unicode scalar value once is byte for byte

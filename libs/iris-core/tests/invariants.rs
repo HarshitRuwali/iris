@@ -8,7 +8,7 @@
 use iris_core::atomic::{publish_new, publish_new_with, write_new};
 use iris_core::enumerate::{all_chars, strings};
 use iris_core::envfile::EnvFile;
-use iris_core::probe::{run_python, Ran};
+use iris_core::probe::{answers, hex};
 use iris_core::scratch::Scratch;
 use iris_core::text::{is_space, lines, trim};
 use std::io;
@@ -20,25 +20,9 @@ fn probe_script() -> PathBuf {
         .join("text_probe.py")
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-/// The probe's answers to `lines`, without the `=` each starts with; `None` (said why) when
-/// `python3` cannot run here.
+/// The probe's answers to `lines`; `None` (said why) when `python3` cannot run here.
 fn python(lines: Vec<String>) -> Option<Vec<String>> {
-    match run_python(&probe_script(), &[], lines) {
-        Ok(Ran::Output(out)) => Some(
-            out.into_iter()
-                .map(|l| l.strip_prefix('=').unwrap_or(&l).to_string())
-                .collect(),
-        ),
-        Ok(Ran::Skipped(why)) => {
-            println!("skipped: {why}");
-            None
-        }
-        Err(e) => panic!("{e}"),
-    }
+    answers(&probe_script(), &[], lines)
 }
 
 /// The code points of every `char` for which `keep` holds, as the probe writes them.
@@ -219,29 +203,34 @@ fn backticked(cell: &str) -> Vec<&str> {
     cell.split('`').skip(1).step_by(2).collect()
 }
 
-/// `(path, test)` for every test the catalogue names: the last cell of a table row holds a path
-/// and the names of tests in it, each name belonging to the path before it.
-fn catalogued(page: &str) -> Vec<(String, String)> {
+/// `(path, test)` for the tests named in one table cell: a path, then the names of tests in it,
+/// each name belonging to the path before it.
+fn cell_tests(cell: &str) -> Vec<(String, String)> {
+    let is_name = |w: &str| {
+        w.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    };
     let mut named = Vec::new();
-    for row in page.lines().filter(|l| l.starts_with('|')) {
-        let Some(cell) = row.trim_end_matches('|').rsplit('|').next() else {
+    let mut path: Option<&str> = None;
+    for word in backticked(cell) {
+        if word.ends_with(".rs") {
+            path = Some(word);
             continue;
-        };
-        let mut path = None;
-        for word in backticked(cell) {
-            if word.ends_with(".rs") {
-                path = Some(word.to_string());
-            } else if let Some(path) = &path {
-                if word
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-                {
-                    named.push((path.clone(), word.to_string()));
-                }
-            }
+        }
+        if let Some(path) = path.filter(|_| is_name(word)) {
+            named.push((path.to_string(), word.to_string()));
         }
     }
     named
+}
+
+/// `(path, test)` for every test the catalogue names, from the last cell of each table row.
+fn catalogued(page: &str) -> Vec<(String, String)> {
+    page.lines()
+        .filter(|l| l.starts_with('|'))
+        .filter_map(|row| row.trim_end_matches('|').rsplit('|').next())
+        .flat_map(cell_tests)
+        .collect()
 }
 
 /// The names of the `#[test]` functions of a Rust source.

@@ -5,7 +5,7 @@
 //! the relay the parity checks print why and pass.
 
 use iris_core::enumerate::strings;
-use iris_core::probe::{repo_root, run_python, Ran};
+use iris_core::probe::{answers, hex, repo_root};
 use iris_core::scratch::Scratch;
 use iris_spool::{call_until, parse_name, python_float, read_duck, truthy, Duck};
 use std::path::{Path, PathBuf};
@@ -15,10 +15,6 @@ fn relay() -> PathBuf {
         .join("services")
         .join("iris-voice-relay")
         .join("iris_voice_relay.py")
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Python's answers for `texts` of `kind` (see the probe), or `None` (said why).
@@ -34,18 +30,7 @@ fn python(kind: char, texts: &[String]) -> Option<Vec<String>> {
         .iter()
         .map(|t| format!("{kind}:{}", hex(t.as_bytes())))
         .collect();
-    match run_python(&script, &[&relay()], lines) {
-        Ok(Ran::Output(out)) => Some(
-            out.into_iter()
-                .map(|l| l.strip_prefix('=').unwrap_or(&l).to_string())
-                .collect(),
-        ),
-        Ok(Ran::Skipped(why)) => {
-            println!("skipped: {why}");
-            None
-        }
-        Err(e) => panic!("{e}"),
-    }
+    answers(&script, &[&relay()], lines)
 }
 
 /// The pieces of a number for `float()`: digits, the underscore, the point, the exponent, both

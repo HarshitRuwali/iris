@@ -4,7 +4,7 @@
 //! every short sequence of events and faults.
 
 use iris_core::enumerate::{sequences, strings};
-use iris_core::probe::{repo_root, run_python, Ran};
+use iris_core::probe::{answers, hex, repo_root};
 use iris_core::scratch::Scratch;
 use iris_listen::duck::{parse_original, DuckCfg, DuckWorker, NowState, Player, DUCK_FILE};
 use iris_listen::{
@@ -150,21 +150,27 @@ fn a_loose_bare_name_loses_its_wake_when_a_command_follows() {
     assert!(match_wake("Hi iris, play music").is_some());
 }
 
-/// The edit distance against a plain recursive definition, for every pair of strings of up to
-/// three letters of `i`, `r`, `s`, `x` (bounded); symmetric and zero only for equal strings for
-/// every pair of up to four letters; and the triangle inequality for every triple of up to three
+/// The edit distance against the textbook table (every prefix pair, filled in full), symmetric
+/// and zero only for equal strings, for every pair of strings of up to four letters of `i`, `r`,
+/// `s`, `x` (bounded); and the triangle inequality for every triple of up to three
 /// letters of `i`, `r`, `x`.
 #[test]
 fn the_edit_distance_is_a_metric_on_short_strings() {
     fn reference(a: &[char], b: &[char]) -> usize {
-        match (a.split_first(), b.split_first()) {
-            (None, _) => b.len(),
-            (_, None) => a.len(),
-            (Some((x, ra)), Some((y, rb))) => {
-                let swap = reference(ra, rb) + usize::from(x != y);
-                swap.min(reference(ra, b) + 1).min(reference(a, rb) + 1)
+        let mut d: Vec<Vec<usize>> = (0..=a.len())
+            .map(|i| {
+                (0..=b.len())
+                    .map(|j| if i == 0 { j } else { i * usize::from(j == 0) })
+                    .collect()
+            })
+            .collect();
+        for i in 1..=a.len() {
+            for j in 1..=b.len() {
+                let swap = d[i - 1][j - 1] + usize::from(a[i - 1] != b[j - 1]);
+                d[i][j] = swap.min(d[i - 1][j] + 1).min(d[i][j - 1] + 1);
             }
         }
+        d[a.len()][b.len()]
     }
     let words = strings(&["i", "r", "s", "x"], 4);
     for a in &words {
@@ -173,10 +179,8 @@ fn the_edit_distance_is_a_metric_on_short_strings() {
             let d = lev(a, b);
             assert_eq!(d, lev(b, a), "{a:?} {b:?}");
             assert_eq!(d == 0, a == b, "{a:?} {b:?}");
-            if a.len() < 4 && b.len() < 4 {
-                let cb: Vec<char> = b.chars().collect();
-                assert_eq!(d, reference(&ca, &cb), "{a:?} {b:?}");
-            }
+            let cb: Vec<char> = b.chars().collect();
+            assert_eq!(d, reference(&ca, &cb), "{a:?} {b:?}");
         }
     }
     let short = strings(&["i", "r", "x"], 3);
@@ -413,20 +417,13 @@ fn the_listener_reads_every_duck_it_writes() {
     texts.extend(written);
     let lines = texts
         .iter()
-        .map(|t| {
-            format!(
-                "d:{}",
-                t.bytes().map(|b| format!("{b:02x}")).collect::<String>()
-            )
-        })
+        .map(|t| format!("d:{}", hex(t.as_bytes())))
         .collect();
-    let out = match run_python(&script, &[&relay], lines) {
-        Ok(Ran::Output(out)) => out,
-        Ok(Ran::Skipped(why)) => return println!("skipped: {why}"),
-        Err(e) => panic!("{e}"),
+    let Some(out) = answers(&script, &[&relay], lines) else {
+        return;
     };
     for (text, relay) in texts.iter().zip(&out) {
-        let ours = parse_original(text).map_or("=-".to_string(), |v| format!("={v}"));
+        let ours = parse_original(text).map_or("-".to_string(), |v| v.to_string());
         let explained = text.contains(['+', '\u{1c}', '\u{665}'])
             || text.chars().filter(char::is_ascii_digit).count() > 3;
         assert!(

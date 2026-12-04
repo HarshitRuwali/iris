@@ -15,6 +15,7 @@ Standard library only; run with `python3 -I`.
 import ast
 import json
 import math
+import pathlib
 import re
 import struct
 import sys
@@ -22,7 +23,7 @@ import sys
 
 def relay_pattern(path, name):
     """The `re.compile` literal assigned to `name` at the top level of the relay's source."""
-    tree = ast.parse(open(path, encoding="utf-8").read())
+    tree = ast.parse(pathlib.Path(path).read_text(encoding="utf-8"))
     for node in tree.body:
         if isinstance(node, ast.Assign) and any(
             isinstance(t, ast.Name) and t.id == name for t in node.targets
@@ -33,7 +34,7 @@ def relay_pattern(path, name):
 
 def relay_function(path, name):
     """The top-level function `name` of the relay's source, compiled on its own."""
-    source = open(path, encoding="utf-8").read()
+    source = pathlib.Path(path).read_text(encoding="utf-8")
     for node in ast.parse(source).body:
         if isinstance(node, ast.FunctionDef) and node.name == name:
             scope = {"math": math}
