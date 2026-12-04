@@ -610,6 +610,7 @@ name = "iris-intents"
 version = "0.1.0"
 dependencies = [
  "iris-core",
+ "proptest",
  "serde_json",
 ]
 

@@ -25,6 +25,8 @@ mod lamp;
 pub mod learned;
 pub mod listener;
 pub mod matcher;
+#[cfg(test)]
+mod properties;
 pub mod text;
 pub mod unicode;
 pub use aliases::{AliasError, Aliases};
