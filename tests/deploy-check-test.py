@@ -16,6 +16,7 @@ import socketserver
 import stat
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -123,6 +124,21 @@ class FakeRelay(threading.Thread):
         j.rename(self.data / "voice-notes" / j.name)
 
 
+class QuickPoll:
+    """The `time` module as the tool sees it, with its poll sleeps (`time.sleep(0.5)` between
+    two looks at the relay's journal) cut to a few milliseconds. The tool still loops until
+    the journal line shows up or its deadline passes, so the wait stays a wait for the
+    condition; only the gap between two looks is shorter. Everything else is the real clock."""
+
+    POLL_S = 0.01
+
+    def sleep(self, seconds):
+        time.sleep(min(seconds, self.POLL_S))
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
 class Fakes(unittest.TestCase):
     """A fake box: stubs on disk, environment variables that point the tool at them."""
 
@@ -169,6 +185,9 @@ class Fakes(unittest.TestCase):
         patcher = mock.patch.dict(os.environ, env)
         patcher.start()
         self.addCleanup(patcher.stop)
+        clock = mock.patch.object(dc, "time", QuickPoll())
+        clock.start()
+        self.addCleanup(clock.stop)
         (t / "rt").mkdir()
         self.tts = socketserver.UnixStreamServer(
             str(t / "rt/iris-tts.sock"), TtsHandler
@@ -463,7 +482,7 @@ class Whole(Fakes):
 
     def test_relay_that_never_answers_fails(self):
         self.start_relay("silent")
-        with mock.patch.object(dc, "RELAY_TIMEOUT_S", 1):
+        with mock.patch.object(dc, "RELAY_TIMEOUT_S", 0.3):
             code, out, _ = self.run_main("--quiet")
         self.assertEqual(code, 1)
         self.assertIn(

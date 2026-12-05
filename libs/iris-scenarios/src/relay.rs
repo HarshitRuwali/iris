@@ -110,6 +110,7 @@ pub struct Relay {
     readers: Vec<JoinHandle<()>>,
     recorder: Arc<Recorder>,
     stopped: bool,
+    stop_wait: Duration,
     pgid: u32,
 }
 
@@ -148,10 +149,17 @@ impl Relay {
             readers,
             recorder: Arc::clone(recorder),
             stopped: false,
+            stop_wait: STOP_WAIT,
             pgid,
         };
         relay.wait_ready()?;
         Ok(relay)
+    }
+
+    /// How long `stop` waits for the relay to exit after SIGTERM: [`STOP_WAIT`] unless this says
+    /// otherwise. A test of the stop itself shortens it; a scenario never does.
+    pub fn set_stop_wait(&mut self, wait: Duration) {
+        self.stop_wait = wait;
     }
 
     /// The relay's process id.
@@ -218,7 +226,7 @@ impl Relay {
             )));
         }
         kill_group(self.pgid, "-TERM");
-        let deadline = Instant::now() + STOP_WAIT;
+        let deadline = Instant::now() + self.stop_wait;
         loop {
             if let Some(status) = self.poll_exit() {
                 return clean_exit(status);
@@ -228,7 +236,7 @@ impl Relay {
                 let _ = self.child.wait();
                 return Err(Error::new(format!(
                     "the relay did not exit within {} s of SIGTERM (a thread or handler is hanging); killed",
-                    STOP_WAIT.as_secs()
+                    self.stop_wait.as_secs_f64()
                 )));
             }
             thread::sleep(Duration::from_millis(10));
@@ -391,9 +399,14 @@ mod tests {
             "trap '' TERM; echo '12:00:00 relay up, x'; while true; do sleep 0.1; done",
         );
         let mut relay = Relay::start(&cmd, &[], dir.path(), &rec, &norm).unwrap();
+        relay.set_stop_wait(Duration::from_millis(300));
         let started = Instant::now();
         let err = relay.stop().unwrap_err();
-        assert!(err.message().contains("did not exit"), "{err}");
-        assert!(started.elapsed() < Duration::from_secs(15));
+        assert!(err.message().contains("did not exit within 0.3 s"), "{err}");
+        assert!(started.elapsed() >= Duration::from_millis(300));
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "stop waited the default, not 0.3 s"
+        );
     }
 }

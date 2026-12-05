@@ -600,6 +600,34 @@ def test_a_session_that_raises_releases_it():
     check(not pending(), "left behind by a failing session")
 
 
+def test_the_pending_limit_is_set_by_the_env_and_the_default_is_120_seconds():
+    check(m.PENDING_MAX_S == 120 and m.pending_max_s() == 120, "the default changed")
+    for junk in ("junk", "0", "-5", "nan", ""):
+        os.environ["IRIS_PENDING_MAX_S"] = junk
+        try:
+            check(m.pending_max_s() == 120, f"{junk!r} gets the default")
+        finally:
+            del os.environ["IRIS_PENDING_MAX_S"]
+    r = new_relay()
+    token = r.pending.claim()
+    token.born = time.time() - 10
+    r.pending.sweep(time.time())
+    check(r.pending.tokens == {token}, "a request of 10 s expired under the default")
+    os.environ["IRIS_PENDING_MAX_S"] = "3"
+    try:
+        del LOGS[:]
+        r.pending.sweep(time.time())
+        check(not r.pending.tokens, "a request of 10 s did not expire at 3 s")
+        check("pending: 1 request(s) expired after 3 s" in LOGS, f"{LOGS}")
+    finally:
+        del os.environ["IRIS_PENDING_MAX_S"]
+    token = r.pending.claim()
+    token.born = time.time() - 121
+    del LOGS[:]
+    r.pending.sweep(time.time())
+    check("pending: 1 request(s) expired after 120 s" in LOGS, f"{LOGS}")
+
+
 def test_a_request_that_never_ends_expires():
     r = new_relay()
     old, fresh = r.pending.claim(), r.pending.claim()
@@ -674,6 +702,7 @@ test_a_confirm_run_that_cannot_start_releases_the_claim()
 test_a_reply_he_cuts_off_releases_it_while_the_run_goes_on()
 test_a_session_that_raises_releases_it()
 test_a_request_that_never_ends_expires()
+test_the_pending_limit_is_set_by_the_env_and_the_default_is_120_seconds()
 test_a_pending_file_that_cannot_be_written_is_logged_not_raised()
 test_the_relay_removes_a_stale_pending_file_at_start()
 print("ok: the music duck (.duck) and the claim on .pending")

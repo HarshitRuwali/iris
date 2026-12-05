@@ -10,6 +10,7 @@ import json
 import os
 import pathlib
 import socket
+import socketserver
 import stat
 import subprocess
 import sys
@@ -28,6 +29,17 @@ def load(name, file):
     spec.loader.exec_module(mod)
     return mod
 
+
+_serve_forever = socketserver.BaseServer.serve_forever
+
+
+def _quick_serve_forever(self, poll_interval=0.01):
+    """`shutdown()` waits for the serving loop to look at its stop flag, which it does every
+    poll_interval: the default 0.5 s made every server these tests stop cost half a second."""
+    _serve_forever(self, poll_interval)
+
+
+socketserver.BaseServer.serve_forever = _quick_serve_forever
 
 plugin = load("matrix_outbox", "__init__.py")
 client = load("iris_matrix_send", "iris_matrix_send.py")
