@@ -87,3 +87,8 @@ are in its [README](hermes/jobs/t3-digest/README.md); the Hermes skill is
   `pre-commit run --all-files` only checks git-tracked files, so `git add` new files
   before running it, or untracked files pass locally and fail in CI.
 - Audio fixtures (`tests/fixtures/audio/*.wav`) are not committed.
+
+## Licence
+
+Apache License 2.0, see [LICENSE](LICENSE). Files that come from other projects (the
+recogniser vocabularies under `services/iris-listen/data/`) keep the licence of their source.

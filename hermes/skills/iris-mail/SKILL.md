@@ -3,7 +3,7 @@ name: iris-mail
 description: "Read Harshit's Gmail and Proton Mail, read-only."
 version: 0.1.0
 author: Harshit Ruwali, Hermes Agent
-license: MIT
+license: Apache-2.0
 platforms: [linux]
 metadata:
   hermes:
