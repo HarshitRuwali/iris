@@ -43,13 +43,13 @@
       "local call_end (<ms> ms)"
     ],
     "matrix": [
-      {"flags":["-q"],"text":"You: I'm on a call","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You: I'm on a call","to":"matrix:!notes:sandbox.test"},
       {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
-      {"flags":["-q"],"text":"Iris: Call mode on until <HH:MM>.","to":"matrix:!notes:sandbox.test"},
-      {"flags":["-q"],"text":"Iris: The build finished.","to":"matrix:!notes:sandbox.test"},
-      {"flags":["-q"],"text":"You: call's over","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Call mode on until <HH:MM>.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: The build finished.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You: call's over","to":"matrix:!notes:sandbox.test"},
       {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000003000.wav","to":"matrix:!notes:sandbox.test"},
-      {"flags":["-q"],"text":"Iris: Call mode off.","to":"matrix:!notes:sandbox.test"}
+      {"flags":["-q","--text-only"],"text":"Iris: Call mode off.","to":"matrix:!notes:sandbox.test"}
     ],
     "tts": [
       {"result":"ok","text":"While you were on the call:","via":"socket"},

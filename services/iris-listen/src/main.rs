@@ -204,11 +204,11 @@ use iris_listen::{
     heard_at_ms, hotwords_score, is_call_start, match_line, name_at_field, non_negative, now_ms,
     pick_ack, plan_bare_wake, plan_hotwords, positive, quiet_chunks, relay_intent,
     route_utterance_kws, save_wav, serve_transcripts, session_due, session_origin,
-    silero_vad_config, skip_decode, spool_body, switch_enabled, take_if_due, wav_bytes, AckPlay,
-    CallChange, CallState, Decision, EarlyAction, EarlyCfg, EarlyState, Endpoint, Hotwords, Intent,
-    KwsGate, KwsHits, KwsMode, NoiseFloor, OpenSession, Origin, Route, RouteLimits, SilenceEvent,
-    SilenceWatch, SpoolExtra, WakeInfo, WakeStrength, Window, CALL_FILE, CALL_WAKE_FILE, CHUNK_S,
-    HOTWORDS_PATHS, KWS_STEM, KWS_TAIL_S, SR,
+    silero_vad_config, skip_decode, spool_body, starts_another, switch_enabled, take_if_due,
+    wav_bytes, AckPlay, CallChange, CallState, Decision, EarlyAction, EarlyCfg, EarlyState,
+    Endpoint, Hotwords, Intent, KwsGate, KwsHits, KwsMode, NoiseFloor, OpenSession, Origin, Route,
+    RouteLimits, SilenceEvent, SilenceWatch, SpoolExtra, WakeInfo, WakeStrength, Window, CALL_FILE,
+    CALL_WAKE_FILE, CHUNK_S, HOTWORDS_PATHS, KWS_STEM, KWS_TAIL_S, SR,
 };
 use sherpa_onnx::{
     KeywordResult, KeywordSpotter, KeywordSpotterConfig, OfflineRecognizer,
@@ -344,9 +344,11 @@ impl Session {
     }
 
     /// The command the whole text is, when the relay would run it for this origin and it is
-    /// one an early close may be spooled on ([`Intent::closable`]).
+    /// one an early close may be spooled on: [`Intent::closable`], and not the start of a
+    /// different command ([`starts_another`]), whose rest may still come in the next capture.
     fn closable_intent(&self) -> Option<Intent> {
-        relay_intent(&self.text(), self.origin()).filter(Intent::closable)
+        let text = self.text();
+        relay_intent(&text, self.origin()).filter(|i| i.closable() && !starts_another(&text))
     }
 
     /// After an early close of `silence_s`: remember the silence that closed the capture and,
@@ -2426,6 +2428,11 @@ mod tests {
             None
         );
         assert_eq!(command_session(&[]).closable_intent(), None);
+        // the start of a different command is not spooled at once: its rest may still come
+        assert_eq!(command_session(&["Play the song"]).closable_intent(), None);
+        assert_eq!(command_session(&["Lamp music"]).closable_intent(), None);
+        let stop = command_session(&["Lamp music off"]).closable_intent();
+        assert_eq!(stop.map(|i| i.name), Some("lamp_party_stop"));
         assert_eq!(command_session(&["Pause", "the music", "and"]).pushes, 3);
     }
 

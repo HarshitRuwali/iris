@@ -573,7 +573,7 @@ def test_the_reasoning_effort():
 CHUNKS = [
     {
         "score": 0.81,
-        "chunk_text": "The router is a UniFi\nDream Machine at 10.10.50.1.",
+        "chunk_text": "The router is a UniFi\nDream Machine at 10.0.0.1.",
     },
     {"score": 0.74, "chunk_text": "Backups run at 03:00."},
     {"score": 0.51, "chunk_text": "Below the score."},
@@ -635,7 +635,7 @@ def test_memory_block_holds_only_hits_above_the_score():
     with settings(IRIS_MEMORY_MIN_SCORE="0.7", **MEMORY):
         _, body = memory_run(fake_search(calls=calls))
         want = (
-            "What you remember:\n- The router is a UniFi Dream Machine at 10.10.50.1.\n"
+            "What you remember:\n- The router is a UniFi Dream Machine at 10.0.0.1.\n"
             "- Backups run at 03:00.\n- Third above."
         )
         check(body["input"] == want + "\n\nwhat is on the router", repr(body["input"]))

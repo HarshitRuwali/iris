@@ -2,12 +2,15 @@
 
 Hermes, the agent behind Iris on the box, sends coding work to T3 Code: a build, a test
 run, a review, a refactor, a pull request. T3 Code runs on the same box (`t3code.service`,
-bound to `100.71.146.71:3773`) and exposes its orchestration tools over MCP; Hermes connects
+bound to `100.64.0.1:3773`) and exposes its orchestration tools over MCP; Hermes connects
 to that endpoint as an OAuth client and gets the `t3_*` tools (`t3_project_list`,
 `t3_thread_launch`, `t3_thread_wait`, `t3_thread_read`, `t3_thread_send`, ...). This page
 is the canonical walkthrough: the pieces, the sign-in, how to check it, and how to renew or
 revoke it. The study that found this path is [docs/t3-path.md](t3-path.md); the voice side
 is in [docs/voice/install.md](voice/install.md), section Hermes configuration.
+
+The addresses, host names and access levels below are examples of one setup (a box and a
+second machine on a tailnet), not facts about yours: substitute your own.
 
 These files in this repo carry it:
 
@@ -20,7 +23,7 @@ These files in this repo carry it:
 
 ## The pieces
 
-**T3's MCP endpoint.** `http://100.71.146.71:3773/mcp`, Streamable HTTP. An
+**T3's MCP endpoint.** `http://100.64.0.1:3773/mcp`, Streamable HTTP. An
 unauthenticated request gets `401` with a `www-authenticate` header pointing at
 `/.well-known/oauth-protected-resource/mcp`. The authorization server is T3 itself, at
 `/oauth/mcp/register`, `/oauth/mcp/authorize` and `/oauth/mcp/token`: authorization code
@@ -41,7 +44,7 @@ and lists it as `Hermes Agent | bot` in `t3 auth session list`.
 ```yaml
 mcp_servers:
   t3code:
-    url: http://100.71.146.71:3773/mcp
+    url: http://100.64.0.1:3773/mcp
     auth: oauth
     enabled: true
 ```
@@ -55,7 +58,7 @@ server under "MCP servers".
 ## Sign in
 
 The sign-in is a browser flow, and the box has no browser. The script does what the sign-in
-page would, from the box, as `sp00f`, with `t3code.service` running and `hermes`, `t3`,
+page would, from the box, as `owner`, with `t3code.service` running and `hermes`, `t3`,
 `python3` and `curl` on `PATH`:
 
 ```sh
@@ -110,20 +113,20 @@ it can be revoked. Hermes needs nothing new: its `t3code` tools take an `environ
 Link a machine from the box, without the link card and without the code ever being shown:
 
 ```sh
-ssh <host> '~/.local/bin/t3 pair --ttl 3m --label skullsaints-iris' \
+ssh <host> '~/.local/bin/t3 pair --ttl 3m --label deskbox-iris' \
   | awk '/^Token: /{print "https://<host>.<tailnet>.ts.net " $2}' \
   | t3 environment link --from - --access full-access
 ```
 
 Use the machine's HTTPS (Tailscale Serve) address. T3 refuses a plain `http://` address for a
 link because the credentials would travel unencrypted, and a machine can advertise one: on
-ubuntu-dev `t3 pair` prints `http://100.88.214.113:3773`, which is why the link card failed
+devbox `t3 pair` prints `http://100.64.0.2:3773`, which is why the link card failed
 there. List each linked machine in `~/.config/iris/t3-links`, one
 `<https-url> <ssh-host> [access]` line (access defaults to `full-access`), so that
 `t3-links-renew` keeps it linked; `t3-links-renew --days 31` links every listed machine that
 is not linked yet.
 
-Linked on the box: ubuntu-dev, `https://ubuntu-dev.tail23173d.ts.net`, `full-access`.
+Linked on the box: devbox, `https://devbox.example.ts.net`, `full-access`.
 
 ## Renew
 
@@ -169,9 +172,9 @@ Follow-ups go to the same thread with `t3_thread_send`; a question from the thre
 answered through `t3_pending_request_list` and `t3_pending_request_respond`.
 
 The skill also routes work to a machine (questions and quick read-only looks it answers
-directly, over `ssh` for ubuntu-dev; real work goes to a T3 thread): the one named in the request, else the machine
+directly, over `ssh` for devbox; real work goes to a T3 thread): the one named in the request, else the machine
 that has the named repository (`iris` and the voice loop stay on the box, other
-repositories that exist on ubuntu-dev run there), else the box; a machine task with no
+repositories that exist on devbox run there), else the box; a machine task with no
 repository is a scratch thread on that machine. It lists what each machine is for, and it
 makes Hermes ask one yes/no question before anything destructive on any machine; a
 destructive request that arrives by voice is declined with a pointer to Matrix, because

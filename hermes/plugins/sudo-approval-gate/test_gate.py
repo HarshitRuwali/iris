@@ -48,7 +48,7 @@ if a == b:
     print("FAIL rule_key must differ per command")
     fail += 1
 fake_deny = lambda text: "*sudo*passwd*" if "passwd" in text else None
-r = gate.check("terminal", {"command": "sudo passwd sp00f"}, deny_rule=fake_deny)
+r = gate.check("terminal", {"command": "sudo passwd owner"}, deny_rule=fake_deny)
 if not (r and r["action"] == "block" and "*sudo*passwd*" in r["message"]):
     print("FAIL deny match must block, got", r)
     fail += 1

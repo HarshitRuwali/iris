@@ -39,10 +39,15 @@ lamp on its default look. No greeting is spoken on arrival unless IRIS_PRESENCE_
 Optional and off by default: IRIS_PRESENCE_PAUSE_CORPUS=1 pauses the speech collector while
 away (its pause file is created only if it was not there, and removed only by this program).
 
+Without IRIS_PRESENCE_PHONE the presence cannot be told: tick, home, away and auto log
+"IRIS_PRESENCE_PHONE is not set" once, change nothing (no state file write, no lamp, no
+Matrix line, no greeting) and exit 0; status still prints the saved state.
+
 State: IRIS_DATA_DIR/presence.json (0600, written through a temporary file and a rename):
 state, since, reason, last_seen_lan, last_voice, checked and the bookkeeping the rules need.
 Settings are environment variables, read from the environment and then from
-~/.config/iris/env: IRIS_PRESENCE_PHONE (iphone183), IRIS_PRESENCE_LAN (192.168.0.0/24),
+~/.config/iris/env: IRIS_PRESENCE_PHONE (required, no default: the phone's tailnet name),
+IRIS_PRESENCE_LAN (192.168.0.0/24),
 IRIS_PRESENCE_LAMP, IRIS_PRESENCE_MATRIX (both 1), IRIS_PRESENCE_GREET,
 IRIS_PRESENCE_PAUSE_CORPUS (both 0), IRIS_WEATHER_LATLON (sunset), IRIS_PRESENCE_TAILSCALE,
 IRIS_PRESENCE_LAMP_BIN, IRIS_PRESENCE_JOURNALCTL, IRIS_PRESENCE_IP, IRIS_PRESENCE_PING,
@@ -145,7 +150,7 @@ class Config:
     def __init__(self, env, home=None):
         home = pathlib.Path(home) if home else pathlib.Path.home()
         self.data = pathlib.Path(env.get("IRIS_DATA_DIR") or home / ".local/share/iris")
-        self.phone = env.get("IRIS_PRESENCE_PHONE", "iphone183")
+        self.phone = (env.get("IRIS_PRESENCE_PHONE") or "").strip()
         self.lan = ipaddress.ip_network(env.get("IRIS_PRESENCE_LAN", "192.168.0.0/24"))
         self.use_lamp = flag(env, "IRIS_PRESENCE_LAMP", True)
         self.use_matrix = flag(env, "IRIS_PRESENCE_MATRIX", True)
@@ -189,7 +194,7 @@ PONG = re.compile(r"pong from .*? via (\S+) in ")
 
 
 def path_lan_host(via, lan):
-    """The address of `192.168.0.9:41641` when it is in `lan`; None for `DERP(bom)`, a mobile
+    """The address of `192.168.0.9:41641` when it is in `lan`; None for `DERP(nyc)`, a mobile
     address or a bad token."""
     if via.startswith("DERP"):
         return None
@@ -201,7 +206,7 @@ def path_lan_host(via, lan):
 
 
 def path_is_lan(via, lan):
-    """True for `192.168.0.9:41641`; False for `DERP(bom)`, a mobile address, a bad token."""
+    """True for `192.168.0.9:41641`; False for `DERP(nyc)`, a mobile address, a bad token."""
     return path_lan_host(via, lan) is not None
 
 
@@ -850,6 +855,9 @@ def run_command(args, cfg, system):
     if args.cmd == "status":
         return show_status(args, cfg, now)
     until = override_end(args, now) if args.cmd == "away" else None
+    if not cfg.phone:
+        log("IRIS_PRESENCE_PHONE is not set (the phone's tailnet name); doing nothing")
+        return 0
     with locked(cfg, wait=args.cmd != "tick") as free:
         if not free:
             log("another iris-presence run holds the lock; skipping this tick")

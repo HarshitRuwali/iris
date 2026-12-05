@@ -122,8 +122,8 @@ class Deps:
         return data if isinstance(data, dict) else None
 
     def work_pattern(self):
-        """The compiled work terms, by the relay's rules (iris_work): the built-in terms and
-        work-terms.json, read again when it changes."""
+        """The compiled work terms, by the relay's rules (iris_work): the owner's site
+        file (IRIS_SITE_WORK_TERMS) and work-terms.json, read again when either changes."""
         return relay_module("iris_work").work_terms_regex(
             self.cfg.work_terms_file, self.work_cache, log
         )

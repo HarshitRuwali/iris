@@ -28,10 +28,10 @@ LEARNED_ID = "55555555-eeee-4fff-8aaa-666666666666"
 OTHER_ID = "33333333-dddd-4eee-8fff-444444444444"
 DIGEST = {
     "environments": [
-        {"label": "skullsaints", "work": False},
-        {"label": "optimuslabs", "work": True, "environmentId": WORK_ID},
+        {"label": "deskbox", "work": False},
+        {"label": "acmecorp", "work": True, "environmentId": WORK_ID},
         {"label": "Field Office", "work": True},
-        {"label": "ubuntu-dev", "work": False, "environmentId": OTHER_ID},
+        {"label": "devbox", "work": False, "environmentId": OTHER_ID},
     ]
 }
 
@@ -46,7 +46,10 @@ def data_dir(learned=()):
             (root / "work-environments.json").write_text(
                 json.dumps({"ids": list(learned)})
             )
-        with mock.patch.dict(os.environ, {"IRIS_DATA_DIR": tmp}):
+        site = root / "site-work-terms"  # the owner's always-work labels (made up)
+        site.write_text("# site\nacmecorp\n")
+        env = {"IRIS_DATA_DIR": tmp, "IRIS_SITE_WORK_TERMS": str(site)}
+        with mock.patch.dict(os.environ, env):
             yield root
 
 
@@ -74,13 +77,13 @@ COMMANDS = (
     "iris-mail\nlist --account work",
 )
 LABELS = (
-    "optimuslabs",
-    "OptimusLabs",
+    "acmecorp",
+    "AcmeCorp",
     "field office",
     "FIELD_OFFICE",
     "Field-Office",
-    "skullsaints",
-    "ubuntu-dev",
+    "deskbox",
+    "devbox",
 )
 KEYS = (
     "environmentId",
@@ -153,7 +156,7 @@ def strings(value, key=""):
 
 def oracle(tool, args, learned):
     ids = {WORK_ID} | ({LEARNED_ID} if learned else set())
-    labels = {"optimuslabs", "field office"}
+    labels = {"acmecorp", "field office"}
     mail = re.compile(
         r"(?<![\w.-])iris-mail(?![\w-])[^\n]*?--account(?:=|\s+)[\"']?(?:work|all)(?![\w-])",
         re.IGNORECASE,
@@ -197,11 +200,11 @@ class MarkingTest(unittest.TestCase):
 # --- the work environments are learned from t3_environment_links, never forgotten --------
 
 LINKS = (
-    ("optimuslabs", WORK_ID),
+    ("acmecorp", WORK_ID),
     ("FIELD_OFFICE", "77777777-aaaa-4bbb-8ccc-888888888888"),
     ("Field Office", LEARNED_ID),
-    ("skullsaints", OTHER_ID),
-    ("ubuntu-dev", "99999999-aaaa-4bbb-8ccc-000000000000"),
+    ("deskbox", OTHER_ID),
+    ("devbox", "99999999-aaaa-4bbb-8ccc-000000000000"),
 )
 
 
@@ -230,7 +233,7 @@ def check_learning(case):
     links, wrap, prior = case
     with data_dir([OTHER_ID] if prior else []) as root:
         result = wrapped(links, wrap)
-        labels = {"optimuslabs", "field office"}
+        labels = {"acmecorp", "field office"}
         norm = lambda text: " ".join(
             text.lower().replace("-", " ").replace("_", " ").split()
         )

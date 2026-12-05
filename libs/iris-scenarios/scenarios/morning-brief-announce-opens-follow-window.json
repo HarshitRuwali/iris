@@ -29,10 +29,10 @@
       "local lamp_on (<ms> ms)"
     ],
     "matrix": [
-      {"flags":["-q"],"text":"Iris: Good morning. It is sunny today and you have two meetings.","to":"matrix:!notes:sandbox.test"},
-      {"flags":["-q"],"text":"You: turn on the lamp","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Good morning. It is sunny today and you have two meetings.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You: turn on the lamp","to":"matrix:!notes:sandbox.test"},
       {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000002000.wav","to":"matrix:!notes:sandbox.test"},
-      {"flags":["-q"],"text":"Iris: Lamp on.","to":"matrix:!notes:sandbox.test"}
+      {"flags":["-q","--text-only"],"text":"Iris: Lamp on.","to":"matrix:!notes:sandbox.test"}
     ],
     "tts": [
       {"result":"ok","text":"Good morning. It is sunny today and you have two meetings.","via":"socket"}

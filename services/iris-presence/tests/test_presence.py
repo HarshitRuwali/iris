@@ -7,8 +7,10 @@ methods as the real System (no tailscale, lamp, Matrix or clock); the few tests 
 System use stub executables in a temporary directory and a temporary HOME.
 """
 
+import contextlib
 import datetime
 import importlib.util
+import io
 import json
 import os
 import pathlib
@@ -43,11 +45,9 @@ def local(year, month, day, hour=0, minute=0):
 
 
 T0 = local(2026, 11, 27, 12, 0).timestamp()  # local noon
-LAN_PONG = "pong from iphone183 (100.93.26.64) via 192.168.0.14:41641 in 8ms\n"
-DERP_PONG = "pong from iphone183 (100.93.26.64) via DERP(bom) in 918ms\n"
-MOBILE_PONG = (
-    "pong from iphone183 (100.93.26.64) via [2409:40f2:3f:4bab::1]:41641 in 189ms\n"
-)
+LAN_PONG = "pong from my-phone (100.64.0.6) via 192.168.0.14:41641 in 8ms\n"
+DERP_PONG = "pong from my-phone (100.64.0.6) via DERP(nyc) in 918ms\n"
+MOBILE_PONG = "pong from my-phone (100.64.0.6) via [2001:db8::1]:41641 in 189ms\n"
 
 
 class Fake:
@@ -106,6 +106,7 @@ def make_cfg(**extra):
     data = pathlib.Path(tempfile.mkdtemp(dir=SCRATCH))
     env = {
         "IRIS_DATA_DIR": str(data),
+        "IRIS_PRESENCE_PHONE": "my-phone",
         "CORPUS_PAUSE_FILE": str(data / "corpus-paused"),
         "IRIS_WEATHER_LATLON": "",  # no place: the clock decides, in any timezone
         **extra,
@@ -139,10 +140,10 @@ class Classify(unittest.TestCase):
                 "pong from x (100.1.1.1) via 192.168.1.5:41641 in 4ms\n",
                 "off",
             ),
-            ("no answer", 'ping "iphone183" timed out\n', "unseen"),
+            ("no answer", 'ping "my-phone" timed out\n', "unseen"),
             (
                 "lookup failure",
-                'error looking up IP of "iphone183": no such host\n',
+                'error looking up IP of "my-phone": no such host\n',
                 "error",
             ),
             ("empty output", "", "error"),
@@ -290,6 +291,7 @@ class Override(unittest.TestCase):
         run(self.cfg, self.fake, "lan", 2)
         env = {
             "IRIS_DATA_DIR": str(self.cfg.data),
+            "IRIS_PRESENCE_PHONE": "my-phone",
             "CORPUS_PAUSE_FILE": str(self.cfg.pause_file),
         }
         self.assertEqual(presence.main(["auto"], env=env, system=self.fake), 0)
@@ -358,18 +360,19 @@ class Actions(unittest.TestCase):
                 self.assertEqual(len(fake.acts("matrix")), 1)
 
     def test_lamp_follows_the_sun_at_the_configured_place(self):
-        ist = datetime.timezone(datetime.timedelta(hours=5.5))
+        # Nairobi, UTC+3: sunset about 15:26 UTC (18:26 local) on 28 November
+        zone = datetime.timezone(datetime.timedelta(hours=3))
         for hour, minute, lamp in (
-            (17, 30, []),
-            (18, 30, [("lamp", "preset", "default")]),
+            (18, 0, []),
+            (19, 0, [("lamp", "preset", "default")]),
         ):
             with self.subTest(time=f"{hour}:{minute}"):
-                cfg = make_cfg(IRIS_WEATHER_LATLON="12.97,77.59")
+                cfg = make_cfg(IRIS_WEATHER_LATLON="-1.29,36.82")
                 fake = Fake()
                 run(cfg, fake, "off", 3 * 60 + 2)
                 fake.calls.clear()
                 fake.t = datetime.datetime(
-                    2026, 11, 28, hour, minute, tzinfo=ist
+                    2026, 11, 28, hour, minute, tzinfo=zone
                 ).timestamp()
                 fake.signal = "lan"
                 presence.tick(cfg, fake)
@@ -439,25 +442,27 @@ class Sun(unittest.TestCase):
         tz = datetime.timezone(datetime.timedelta(hours=zone_hours))
         return datetime.datetime(2026, 11, 27, hour, minute, tzinfo=tz)
 
-    def test_bengaluru_in_november(self):
-        place = (12.97, 77.59)  # IST, sunrise about 06:15 and sunset about 17:55
+    def test_nairobi_in_november(self):
+        # UTC+3: sunrise 03:14 UTC (06:14 local) and sunset 15:25 UTC (18:25 local)
+        place = (-1.29, 36.82)
         rows = [
             (5, 30, True),
             (6, 45, False),
-            (17, 30, False),
-            (18, 30, True),
+            (18, 0, False),
+            (19, 0, True),
             (23, 0, True),
         ]
         for hour, minute, dark in rows:
             with self.subTest(time=f"{hour:02d}:{minute:02d}"):
                 self.assertEqual(
-                    presence.is_dark(self.local(hour, minute, 5.5), place), dark
+                    presence.is_dark(self.local(hour, minute, 3), place), dark
                 )
 
-    def test_dehradun_sets_earlier_than_bengaluru(self):
-        place = (30.32, 78.03)  # sunset about 17:10 IST in late November
-        self.assertFalse(presence.is_dark(self.local(16, 30, 5.5), place))
-        self.assertTrue(presence.is_dark(self.local(17, 40, 5.5), place))
+    def test_greenwich_sets_earlier_than_nairobi(self):
+        # UTC: sunrise about 07:37 and sunset about 15:58 in late November
+        place = (51.48, 0.0)
+        self.assertFalse(presence.is_dark(self.local(15, 30, 0), place))
+        self.assertTrue(presence.is_dark(self.local(16, 30, 0), place))
 
     def test_the_solar_day_follows_the_longitude_not_the_utc_date(self):
         place = (37.77, -122.42)  # 20:00 PST is 04:00 UTC the next day, and dark
@@ -475,7 +480,7 @@ class Sun(unittest.TestCase):
         for hour, minute, dark in rows:
             with self.subTest(time=f"{hour:02d}:{minute:02d}"):
                 self.assertEqual(
-                    presence.is_dark(self.local(hour, minute, 5.5), None), dark
+                    presence.is_dark(self.local(hour, minute, 0), None), dark
                 )
 
     def test_polar_day_falls_back_to_the_clock(self):
@@ -483,7 +488,7 @@ class Sun(unittest.TestCase):
         self.assertFalse(presence.is_dark(when, (80.0, 0.0)))
 
     def test_latlon_parsing(self):
-        self.assertEqual(presence.parse_latlon("30.32,78.03"), (30.32, 78.03))
+        self.assertEqual(presence.parse_latlon("51.48,0.0"), (51.48, 0.0))
         for bad in ("", "x,y", "95,0", "1,2,3"):
             self.assertIsNone(presence.parse_latlon(bad))
 
@@ -532,6 +537,7 @@ class CommandLine(unittest.TestCase):
         self.cfg, self.fake = make_cfg(), Fake()
         self.env = {
             "IRIS_DATA_DIR": str(self.cfg.data),
+            "IRIS_PRESENCE_PHONE": "my-phone",
             "CORPUS_PAUSE_FILE": str(self.cfg.pause_file),
         }
 
@@ -567,6 +573,21 @@ class CommandLine(unittest.TestCase):
                 self.assertEqual(self.main(*argv), 2)
         self.assertFalse(self.cfg.state_file.exists())
 
+    def test_no_phone_setting_does_nothing_and_exits_0(self):
+        del self.env["IRIS_PRESENCE_PHONE"]
+        for argv in (("tick",), ("home",), ("auto",), ("away", "--for", "2", "days")):
+            for value in (None, "", "  "):
+                with self.subTest(argv=argv, value=value):
+                    if value is not None:
+                        self.env["IRIS_PRESENCE_PHONE"] = value
+                    err = io.StringIO()
+                    with contextlib.redirect_stderr(err):
+                        self.assertEqual(self.main(*argv), 0)
+                    self.assertIn("IRIS_PRESENCE_PHONE is not set", err.getvalue())
+                    self.assertEqual(err.getvalue().count("\n"), 1)
+        self.assertEqual(self.fake.calls, [])  # no lamp, no Matrix line, no greeting
+        self.assertFalse(self.cfg.state_file.exists())
+
     def test_status_prints_the_decision(self):
         self.main("tick")
         self.assertEqual(self.main("status", "--json"), 0)
@@ -582,12 +603,12 @@ class CommandLine(unittest.TestCase):
                 self.assertEqual(presence.parse_until(text, T0), want.timestamp())
 
 
-PHONE_MAC = "e2:6d:2d:47:f9:61"  # a private (locally administered) Wi-Fi address
+PHONE_MAC = "e2:00:5e:00:53:61"  # a private (locally administered) Wi-Fi address
 TABLE = """\
-192.168.0.9 dev wlan1 lladdr 4c:23:38:f8:22:9f  used 81466/10049/9989probes 4 STALE
+192.168.0.9 dev wlan1 lladdr 02:00:5e:00:53:09  used 81466/10049/9989probes 4 STALE
 192.168.0.11 dev wlan1  used 14737/15069/14733probes 6 FAILED
-192.168.0.1 dev wlan1 lladdr 78:20:51:a9:55:79  ref 1 used 219/0/219probes 1 REACHABLE
-fe80::7a20:51ff:fea9:5579 dev wlan1 lladdr 78:20:51:a9:55:79 router  ref 1 used 1/0/1probes 4 REACHABLE
+192.168.0.1 dev wlan1 lladdr 02:00:5e:00:53:01  ref 1 used 219/0/219probes 1 REACHABLE
+fe80::5eff:fe00:5301 dev wlan1 lladdr 02:00:5e:00:53:01 router  ref 1 used 1/0/1probes 4 REACHABLE
 """
 
 
@@ -722,16 +743,16 @@ class NeighbourParsing(unittest.TestCase):
         self.assertEqual(
             [(e["ip"], e["mac"], e["state"], e["confirmed"]) for e in got],
             [
-                ("192.168.0.9", "4c:23:38:f8:22:9f", "STALE", 10049),
+                ("192.168.0.9", "02:00:5e:00:53:09", "STALE", 10049),
                 ("192.168.0.11", None, "FAILED", 15069),
-                ("192.168.0.1", "78:20:51:a9:55:79", "REACHABLE", 0),
-                ("fe80::7a20:51ff:fea9:5579", "78:20:51:a9:55:79", "REACHABLE", 0),
+                ("192.168.0.1", "02:00:5e:00:53:01", "REACHABLE", 0),
+                ("fe80::5eff:fe00:5301", "02:00:5e:00:53:01", "REACHABLE", 0),
             ],
         )
 
     def test_without_s_there_is_no_confirmation_time(self):
         got = presence.parse_neigh(
-            "192.168.0.1 dev wlan1 lladdr 78:20:51:a9:55:79 REACHABLE \n"
+            "192.168.0.1 dev wlan1 lladdr 02:00:5e:00:53:01 REACHABLE \n"
         )
         self.assertIsNone(got[0]["confirmed"])
 
@@ -790,6 +811,7 @@ class RealSystem(unittest.TestCase):
         record = f'echo "$@" >> {self.log}\n'
         settings = {
             "IRIS_DATA_DIR": str(pathlib.Path(self.dir) / "data"),
+            "IRIS_PRESENCE_PHONE": "my-phone",
             "IRIS_PRESENCE_TAILSCALE": ts,
             "IRIS_PRESENCE_LAMP_BIN": stub(self.dir, "lamp", record),
             # the text arrives on stdin, so a line starting with a dash is not an option
@@ -805,7 +827,7 @@ class RealSystem(unittest.TestCase):
     def test_phone_signals(self):
         self.assertEqual(self.system(DERP_PONG + LAN_PONG).phone(), "lan")
         self.assertEqual(self.system(DERP_PONG + MOBILE_PONG).phone(), "off")
-        self.assertEqual(self.system('ping "iphone183" timed out\n').phone(), "unseen")
+        self.assertEqual(self.system('ping "my-phone" timed out\n').phone(), "unseen")
 
     def neigh_system(self, *frames, route="default via 192.168.0.1 dev wlan1\n"):
         """A System whose `ip` prints the next frame of the table on each full listing (the
@@ -848,7 +870,7 @@ class RealSystem(unittest.TestCase):
 
     def test_the_gateways_mac_is_never_learned(self):
         # a proxy-ARP router answers for every address: its MAC would keep him home for good
-        proxied = "192.168.0.14 dev wlan1 lladdr 78:20:51:a9:55:79  used 5/5/5probes 1 REACHABLE \n"
+        proxied = "192.168.0.14 dev wlan1 lladdr 02:00:5e:00:53:01  used 5/5/5probes 1 REACHABLE \n"
         system = self.neigh_system(TABLE + proxied)
         self.assertIsNone(system.neighbour_mac("192.168.0.14"))
         self.assertIsNone(system.neighbour_mac("192.168.0.1"))
@@ -955,7 +977,7 @@ class RealSystem(unittest.TestCase):
 
     def test_unseen_while_this_box_is_offline_is_not_news(self):
         system = self.system(
-            'ping "iphone183" timed out\n', status='{"BackendState":"Stopped"}'
+            'ping "my-phone" timed out\n', status='{"BackendState":"Stopped"}'
         )
         self.assertEqual(system.phone(), "error")
 

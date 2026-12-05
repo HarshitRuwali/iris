@@ -10,7 +10,7 @@ address (`phone_lan_ip`, `phone_lan_mac`, see Signals), the automatic decision
 (`auto_state`), the override and the counters the rules need. One log line per change goes
 to the journal: `journalctl --user -u iris-presence`.
 
-**Signals.** `tailscale ping -c 3 iphone183` shows the path of each pong. A pong via an
+**Signals.** `tailscale ping -c 3 my-phone` shows the path of each pong. A pong via an
 address in the home LAN (`IRIS_PRESENCE_LAN`, default `192.168.0.0/24`) is `lan`; any one
 such pong in the run counts, because the first pong of a run usually goes through DERP
 while the direct path is found. A pong only via DERP or another address (mobile IPv6, any
@@ -98,7 +98,7 @@ creates the file only if it was not there, and removes only a file it created, s
 set himself stays. The pause also stops the voice signal; the phone alone then brings `home`.
 
 **Settings** are read from the environment, then from `~/.config/iris/env`
-(`deploy/voice/iris.env.example` lists them): `IRIS_PRESENCE_PHONE` (`iphone183`),
+(`deploy/voice/iris.env.example` lists them): `IRIS_PRESENCE_PHONE` (`my-phone`),
 `IRIS_PRESENCE_LAN`, `IRIS_PRESENCE_LAMP`, `IRIS_PRESENCE_MATRIX`, `IRIS_PRESENCE_GREET`,
 `IRIS_PRESENCE_PAUSE_CORPUS`, `IRIS_WEATHER_LATLON`. The commands can be pointed elsewhere
 with `IRIS_PRESENCE_TAILSCALE`, `IRIS_PRESENCE_LAMP_BIN`, `IRIS_PRESENCE_JOURNALCTL` and

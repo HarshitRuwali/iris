@@ -35,7 +35,7 @@ they come from are in the header of `iris_lamp.py`; it never sends the opcodes F
 | `iris-lamp status` | The last commanded state and the link (`connected`, `connecting`, `down`, or no daemon). Never read back from the lamp. |
 | `iris-lamp list` | Every look and party mode with its values. |
 
-Exit status 0 is done, 1 is "the lamp did not answer", 2 is a bad command.
+Exit status 0 is done, 1 is "the lamp did not answer", 2 is a bad command or a missing setting (`IRIS_LAMP_MAC is not set`).
 
 **Looks.** One row each in `PRESETS` in `iris_lamp.py` (brightness 0 to 100, colour 0 to 255
 per channel) and the aliases in `ALIASES`. `warm` was tuned by eye on the lamp and is exact:
@@ -105,8 +105,11 @@ free-form requests. After a lamp command, whoever sent it, a bare "chill", "disc
 relay the lamp was commanded.
 
 **Setup (once).** `deploy/voice/install.sh lamp`, then `systemctl --user enable --now iris-lamp`.
-The address (`C7:F7:25:30:DB:48`, address type public) and the handle are the defaults of
-`IRIS_LAMP_MAC` and `IRIS_LAMP_HANDLE`; the other overrides (`IRIS_LAMP_SOCKET`,
+`IRIS_LAMP_MAC` is required and has no default: set it to the lamp's Bluetooth address (for
+example `AA:BB:CC:00:00:01`, address type public) in `~/.config/iris/env`, which the unit
+loads (`deploy/voice/iris.env.example` has the line). Without it the daemon and every command
+that has to reach the lamp stop at once with `IRIS_LAMP_MAC is not set`, and no Bluetooth tool
+is started. The handle is the default of `IRIS_LAMP_HANDLE` (`0x0006`); the other overrides (`IRIS_LAMP_SOCKET`,
 `IRIS_LAMP_STATE`, `IRIS_LAMP_GATTTOOL`, `IRIS_LAMP_SCRIPT`) are listed in the unit and in
 the header of `iris_lamp.py`. The state file is `~/.local/share/iris/lamp-state.json`
 (mode 0600). Do not change `/etc/bluetooth/main.conf` for this: the lamp also advertises a

@@ -485,7 +485,7 @@ class RemoteInstallTests(InstallCase):
         )
 
     def remote(
-        self, *flags: str, host: str = "sp00f@100.71.146.71"
+        self, *flags: str, host: str = "owner@100.64.0.1"
     ) -> subprocess.CompletedProcess[str]:
         return self.install(
             "--host",
@@ -509,7 +509,7 @@ class RemoteInstallTests(InstallCase):
             list(self.scratch.iterdir()), [], "a scratch copy was left behind"
         )
         log = self.ssh_log.read_text()
-        self.assertIn("ssh -o BatchMode=yes -- sp00f@100.71.146.71", log)
+        self.assertIn("ssh -o BatchMode=yes -- owner@100.64.0.1", log)
         self.assertIn("scp -q -r -o BatchMode=yes --", log)
 
     def test_a_second_remote_run_changes_nothing(self) -> None:
@@ -539,7 +539,7 @@ class RemoteInstallTests(InstallCase):
     def test_a_failing_remote_install_is_reported_and_still_cleans_up(self) -> None:
         result = self.install(
             "--host",
-            "sp00f@box",
+            "owner@box",
             SSH_LOG=str(self.ssh_log),
             REMOTE_HOME=str(self.remote_home),
             STUB_VERIFY_RC="1",

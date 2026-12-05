@@ -21,9 +21,9 @@
       "local next (<ms> ms)"
     ],
     "matrix": [
-      {"flags":["-q"],"text":"You: skip the song","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You: skip the song","to":"matrix:!notes:sandbox.test"},
       {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
-      {"flags":["-q"],"text":"Iris: Skipped.","to":"matrix:!notes:sandbox.test"}
+      {"flags":["-q","--text-only"],"text":"Iris: Skipped.","to":"matrix:!notes:sandbox.test"}
     ]
   }
 }

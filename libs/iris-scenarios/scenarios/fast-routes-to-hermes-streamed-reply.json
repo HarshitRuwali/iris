@@ -19,13 +19,13 @@
       "touched"
     ],
     "fast": [
-      {"request":{"max_tokens":200,"messages":[{"prompt":"fnv:9480dd706e","report":"No weather report is available: a weather question is => hermes.","role":"system"},{"content":"tell me about the weather today","role":"user"}],"model":"qwen3.8-27b","reasoning_effort":"none","stream":true}}
+      {"request":{"max_tokens":200,"messages":[{"prompt":"fnv:be1bae5afd","report":"No weather report is available: a weather question is => hermes.","role":"system"},{"content":"tell me about the weather today","role":"user"}],"model":"qwen3.8-27b","reasoning_effort":"none","stream":true}}
     ],
     "fs": [
       {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav"]}
     ],
     "gateway:run-1": [
-      {"POST":"/v1/runs","body":{"conversation_history":[],"input":"tell me about the weather today","instructions":{"base":"fnv:d8bd11db27","tail":"It is now <time>. Answer a question about the time, the date or the day from this, without a tool."},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-<stamp>"}},
+      {"POST":"/v1/runs","body":{"conversation_history":[],"input":"tell me about the weather today","instructions":{"base":"fnv:9703c9ca7a","tail":"It is now <time>. Answer a question about the time, the date or the day from this, without a tool."},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-<stamp>"}},
       {"GET":"/v1/runs/run-1/events"},
       {"GET":"/v1/runs/run-1"}
     ],
@@ -36,13 +36,13 @@
       "fast: route hermes",
       "run run-1 (1 in parallel)",
       "event run.completed",
-      "work terms file missing: only the built-in terms apply",
+      "work terms file missing: only the site terms apply",
       "latency: first_text=<s> first_audio=<s> synth=<s> run=<s> path=hermes listen=<s> fast=<s>"
     ],
     "matrix": [
-      {"flags":["-q"],"text":"You: tell me about the weather today","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You: tell me about the weather today","to":"matrix:!notes:sandbox.test"},
       {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
-      {"flags":["-q"],"text":"Iris: First sentence of the answer. Second one follows. And a third.","to":"matrix:!notes:sandbox.test"}
+      {"flags":["-q","--text-only"],"text":"Iris: First sentence of the answer. Second one follows. And a third.","to":"matrix:!notes:sandbox.test"}
     ],
     "tts": [
       {"result":"ok","text":"First sentence of the answer.","via":"socket"},

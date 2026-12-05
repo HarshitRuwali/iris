@@ -151,7 +151,8 @@ def test_poster_survives_timeout():
     sent = []
 
     def fake_run(cmd, **kwargs):
-        sent.append(cmd[-1])
+        # a post's text is on stdin; its recording is the last argument
+        sent.append(kwargs["input"] if cmd[-1] == "-" else cmd[-1])
         if len(sent) == 1:
             raise subprocess.TimeoutExpired(cmd, 1)
         return subprocess.CompletedProcess(cmd, 0)

@@ -1,14 +1,16 @@
 # iris
 
-Iris: the desk assistant. Private monorepo.
+Iris is a voice assistant for a desk: a microphone and a speaker on a small Linux machine
+("the box"), a wake word, local commands that answer at once (music, volume, timers, a
+lamp), and a [Hermes](https://github.com/NousResearch/hermes-agent) agent behind her for
+everything else, with a Matrix room as the written record.
 
-The design and the decisions live in the vault note `agent-notes/iris/iris-plan.md`;
-the build order and every test in `agent-notes/iris/iris-build-and-tests.md`.
 This repo holds what is Iris: the voice loop (Rust and Python), the Hermes plugins,
-skills and jobs, policy files, deploy files, tests.
-Reusable infrastructure lives in the public `homelab-infra` repo instead.
+skills and jobs, policy files, deploy files, tests. Speech recognition, the wake word and
+text to speech run on the box; nothing in the repo names a particular owner's machines,
+accounts or places: those are settings (see [Site settings](docs/site-settings.md)).
 
-Status: the desk voice loop runs on the box as `services/iris-listen`,
+Status: the desk voice loop runs as `services/iris-listen`,
 `services/iris-tts` and `services/iris-voice-relay` (see `docs/voice/index.md`). Iris's own
 memory, shared by every agent behind her, is `services/iris-memory`.
 
@@ -18,7 +20,8 @@ Every folder is named for what it holds.
 
 ```
 policy/      git-policy.yaml, tiers.yaml (data; no program reads them yet)
-docs/        design notes and runbooks; docs/voice/ is the voice loop, docs/history/ is not maintained
+docs/        design notes and runbooks; docs/voice/ is the voice loop, docs/invariants.md the rules
+             the code relies on and their checks, docs/history/ is not maintained
 services/    programs that run as services or commands, one folder per program, each with a README.md
 libs/        shared Rust crates, one folder per crate, each with a README.md
 hermes/      what runs inside Hermes or as its jobs on the box: plugins, config, jobs, skills
@@ -29,6 +32,10 @@ tests/       checks over the repo (see tests/README.md)
 
 At the root: `release-please-config.json` and `.release-please-manifest.json`
 configure releases (see `docs/releasing.md`).
+
+The rules the code relies on without a type or a test saying so, how strongly each is known
+(enumerated, argued, bounded or refuted) and the checks that hold them are catalogued in
+[docs/invariants.md](docs/invariants.md).
 
 Dependencies run one way. A shared crate goes in `libs/` and
 depends on nothing in the repo but other `libs/`; `services/` use `libs/` only,
@@ -63,11 +70,11 @@ are in its [README](hermes/jobs/t3-digest/README.md); the Hermes skill is
 
 ## Working rules
 
-- Branch from `master`, commit, push the branch, open a PR. Harshit merges.
+- Branch from `master`, commit, push the branch, open a PR. The owner merges.
   Branch names: `feature/<topic>`, `hotfix/<topic>`, `refactor/<topic>`,
   `docs/<topic>`. Iris's own branches follow the same scheme under
   `iris/` (for example `iris/feature-<topic>`).
-- Commits under Harshit's name and git config, no `Co-Authored-By`.
+- Commits under the owner's name and git config, no `Co-Authored-By`.
 - Commit subjects and PR titles follow Conventional Commits (`feat(fleet): ...`,
   `fix: ...`). Versions, tags and the GitHub release notes are produced by
   release-please from them, never edited by hand (the notes also go into `CHANGELOG.md`).

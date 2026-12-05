@@ -6,7 +6,7 @@ and drops it into the spool, so the relay says it at once and posts it to the vo
 room like any announcement (the announce file is described under
 [Background jobs](background-jobs.md#background-jobs)):
 
-    Good morning. It is Wednesday, the 22nd of October. In Dehradun it is 24 degrees and
+    Good morning. It is Wednesday, the 22nd of October. In Greenwich it is 24 degrees and
     partly cloudy now, with a high of 30 and a 40 percent chance of rain.
 
 No fillers: a part without details is left out. The weather sentence needs

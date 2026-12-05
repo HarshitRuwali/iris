@@ -1,5 +1,5 @@
 From: Acme Security <notify@acme-login.example>
-To: harshit@example.net
+To: owner@example.net
 Subject: Security alert: new sign-in from a Windows device ZQX-SENTINEL-SEC1
 Date: Mon, 12 Oct 2026 06:00:00 +0000
 Message-ID: <security-alert@fixture.example>

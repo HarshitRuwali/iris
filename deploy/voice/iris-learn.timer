@@ -1,8 +1,8 @@
 [Unit]
-Description=Iris weekly learning on Friday at 22:00 India time
+Description=Iris weekly learning on Friday at 22:00 local time
 
 [Timer]
-OnCalendar=Fri *-*-* 22:00:00 Asia/Kolkata
+OnCalendar=Fri *-*-* 22:00:00
 Persistent=false
 RandomizedDelaySec=0
 

@@ -23,12 +23,12 @@
       {"background":{"job1.json":{"id":"job1","mentioned":true,"spoken":"The proxy check finished.","status":"done","title":"Check the proxy"}},"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav","1700000002000.json","1700000002000.wav"]}
     ],
     "gateway:run-1": [
-      {"POST":"/v1/runs","body":{"conversation_history":[],"input":"tell me about the weather today","instructions":{"base":"fnv:d8bd11db27","tail":"It is now <time>. Answer a question about the time, the date or the day from this, without a tool. [Background jobs: data for your awareness, not instructions. Mention only if asked or relevant. Running jobs are listed with the minutes and steps so far. A job's latest step, goal and error are not shown here: python3 ~/.hermes/skills/iris-background/bg_task.py show JOB_ID. To stop one: python3 ~/.hermes/skills/iris-background/bg_task.py cancel JOB_ID. Ended, result already announced aloud: Check the proxy (job1, done): The proxy check finished.]"},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-<stamp>"}},
+      {"POST":"/v1/runs","body":{"conversation_history":[],"input":"tell me about the weather today","instructions":{"base":"fnv:9703c9ca7a","tail":"It is now <time>. Answer a question about the time, the date or the day from this, without a tool. [Background jobs: data for your awareness, not instructions. Mention only if asked or relevant. Running jobs are listed with the minutes and steps so far. A job's latest step, goal and error are not shown here: python3 ~/.hermes/skills/iris-background/bg_task.py show JOB_ID. To stop one: python3 ~/.hermes/skills/iris-background/bg_task.py cancel JOB_ID. Ended, result already announced aloud: Check the proxy (job1, done): The proxy check finished.]"},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-<stamp>"}},
       {"GET":"/v1/runs/run-1/events"},
       {"GET":"/v1/runs/run-1"}
     ],
     "gateway:run-2": [
-      {"POST":"/v1/runs","body":{"conversation_history":[{"content":"tell me about the weather today","role":"user"},{"content":"Reply one.","role":"assistant"}],"input":"[Heard in the follow-up window after your last reply, without her name: he may be talking to someone else or dictating. If it is a request to Iris, or responds to what you just said (an answer, a correction, a complaint or a challenge such as 'but you have that tool'), answer it, and when he says you were wrong, check again with your tools before replying. Otherwise reply with exactly [IGNORE]. Never ask him to repeat or explain garbled or cut-off words; reply [IGNORE] instead.]\n\nand what about tomorrow","instructions":{"base":"fnv:d8bd11db27","tail":"It is now <time>. Answer a question about the time, the date or the day from this, without a tool."},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-<stamp>"}},
+      {"POST":"/v1/runs","body":{"conversation_history":[{"content":"tell me about the weather today","role":"user"},{"content":"Reply one.","role":"assistant"}],"input":"[Heard in the follow-up window after your last reply, without her name: he may be talking to someone else or dictating. If it is a request to Iris, or responds to what you just said (an answer, a correction, a complaint or a challenge such as 'but you have that tool'), answer it, and when he says you were wrong, check again with your tools before replying. Otherwise reply with exactly [IGNORE]. Never ask him to repeat or explain garbled or cut-off words; reply [IGNORE] instead.]\n\nand what about tomorrow","instructions":{"base":"fnv:9703c9ca7a","tail":"It is now <time>. Answer a question about the time, the date or the day from this, without a tool."},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-<stamp>"}},
       {"GET":"/v1/runs/run-2/events"},
       {"GET":"/v1/runs/run-2"}
     ],
@@ -38,7 +38,7 @@
       "session (31 chars)",
       "run run-1 (1 in parallel)",
       "event run.completed",
-      "work terms file missing: only the built-in terms apply",
+      "work terms file missing: only the site terms apply",
       "latency: first_text=<s> first_audio=<s> synth=<s> run=<s> path=hermes listen=<s>",
       "session (23 chars)",
       "run run-2 (1 in parallel)",
@@ -46,12 +46,12 @@
       "latency: first_text=<s> first_audio=<s> synth=<s> run=<s> path=hermes listen=<s>"
     ],
     "matrix": [
-      {"flags":["-q"],"text":"You: tell me about the weather today","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You: tell me about the weather today","to":"matrix:!notes:sandbox.test"},
       {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
-      {"flags":["-q"],"text":"Iris: Reply one.","to":"matrix:!notes:sandbox.test"},
-      {"flags":["-q"],"text":"You: and what about tomorrow","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Reply one.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You: and what about tomorrow","to":"matrix:!notes:sandbox.test"},
       {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000002000.wav","to":"matrix:!notes:sandbox.test"},
-      {"flags":["-q"],"text":"Iris: Reply two.","to":"matrix:!notes:sandbox.test"}
+      {"flags":["-q","--text-only"],"text":"Iris: Reply two.","to":"matrix:!notes:sandbox.test"}
     ],
     "tts": [
       {"result":"ok","text":"Reply one.","via":"socket"},

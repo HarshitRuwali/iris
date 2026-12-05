@@ -1,7 +1,7 @@
 name: a2a-handoff
 version: 1.2.0
 description: "Iris's hand-offs: follow-ups to Argus over A2A (in a Matrix thread, and by voice at the desk) continue the same conversation, the alert the thread is about travels with the first hand-off, and the thread gets an instant 'handing this to Argus' line instead of minutes of silence; a background helper started from a Matrix thread reports into that thread."
-author: harshit
+author: iris
 kind: standalone
 provides_hooks:
   - pre_tool_call

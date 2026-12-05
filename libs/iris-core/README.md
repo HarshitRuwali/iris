@@ -15,5 +15,7 @@ so a test never touches the real one.
 - `log`: the journal line the Rust services print, one function so new programs match.
 - `text`: Python's `strip()` and `splitlines()`, so a file reads the same on both sides.
 - `scratch`: a temporary directory for a program's own tests, removed when dropped.
+- `enumerate`: every sequence of up to `n` items of a small alphabet, and every `char`, for the
+  exhaustive invariant checks catalogued in `docs/invariants.md`.
 
 `cargo test -p iris-core` runs the checks; each rule in the doc comments has one.

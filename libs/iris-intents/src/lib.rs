@@ -33,7 +33,8 @@ pub use aliases::{AliasError, Aliases};
 pub use context::{context_match, repeatable_subject, short_unmatched, subject_of, Subject};
 pub use grammar::{
     bare_opener, closable_prefix, intent_names, live_prefix, match_intent, relay_intent,
-    Intent as EarlyIntent, HEARD_OK, LOOKS, NIGHT_LOOKS, NUMBER_WORDS, PARTY_MODES, UNITS,
+    starts_another, Intent as EarlyIntent, HEARD_OK, LOOKS, NIGHT_LOOKS, NUMBER_WORDS, PARTY_MODES,
+    UNITS,
 };
 pub use learned::{LearnedAliases, LearnedEntry, LEARNED_NAME};
 pub use listener::{

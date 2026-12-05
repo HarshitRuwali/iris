@@ -4,8 +4,8 @@
 
 All numbers from the LM Studio server log on the AI box
 (`~/.lmstudio/server-logs/2026-10/2026-10-09.1.log`) and wall clocks on
-ubuntu-dev. Model `qwen3.8-27b` (unsloth UD-Q4_K_XL) through the queue proxy
-`100.88.214.113:8099`.
+devbox. Model `qwen3.8-27b` (unsloth UD-Q4_K_XL) through the queue proxy
+`100.64.0.2:8099`.
 
 ## Hermes system prompt size and the prefix cache (2026-10-09)
 

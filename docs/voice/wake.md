@@ -150,9 +150,15 @@ percent of one core, and a hit 0.4 to 0.8 s after the word.
 
 Her name wakes her when it comes alone, first or last in the utterance, and never when it only
 stands inside a sentence. The matcher drops the leading address and filler words (`hey`, `hi`,
-`ok`, `okay`, `so`, `um`, `uh`, `hmm`, `and`, `yeah`, `oh`, `well`, `please`, and the "a" of the
-sound-alike phrase "a iris"; `LEAD_WORDS` in `wake.rs`) and looks at where the word "iris" or
-"iris's" stands among the words left (`name_position`, `NamePos`):
+`ok`, `okay`, `so`, `um`, `uh`, `hmm`, `and`, `yeah`, `oh`, `well`, `please`; `LEAD_WORDS` in
+`wake.rs`), then a greeting the recogniser misspelled when it stands directly in front of her
+name, and looks at where the word "iris" or "iris's" stands among the words left
+(`name_position`, `NamePos`). A misspelled greeting is one or two words that, read together with
+her name, are within the loose spelling of "iris", "hey iris" or "hi iris" (one wrong, missing
+or extra letter): the "a" of "A Iris", the "I" of "I Iris, play music", "Hay Iris", "A hey
+Iris". So a "Hi Iris, play music" heard as "I Iris, play music" is her name first, with the
+command after it. "The Iris" and "Is Iris" are not such greetings, and her name there is inside
+the sentence.
 
 | Position (`name_at`) | When | Examples | Command |
 |---|---|---|---|

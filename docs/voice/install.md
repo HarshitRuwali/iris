@@ -7,8 +7,7 @@ The relay talks to Hermes, so Hermes needs:
 - the API server on `127.0.0.1:8642` (`HERMES_API`), with `API_SERVER_KEY` in
   `~/.hermes/.env`;
 - the `a2a` toolset in `platform_toolsets.api_server`, so a voice run can reach Argus over
-  A2A (`docs/history/fleet-reshape.md` records the need; `[hermes-api-server, a2a]` is what was
-  set by hand on the box). Nothing in this repo sets or checks it, and `install.sh`
+  A2A (`[hermes-api-server, a2a]` is what was set by hand on the box). Nothing in this repo sets or checks it, and `install.sh`
   leaves the Hermes config alone. The Spotify toolset is enabled the same way, see
   [Music](music.md#music);
 - the `t3code` MCP server (`mcp_servers.t3code`, OAuth) when coding work asked for by

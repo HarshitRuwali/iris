@@ -218,7 +218,7 @@ A Hermes reply that holds content from his work (see work_decision) is posted to
 "Iris · Work" room in IRIS_DATA_DIR/work-room instead of the voice notes room; with no such
 file it is posted nowhere. Work is: a header line whose first word after => is "work" (the
 model's mark, never spoken, posted or remembered), a term of IRIS_DATA_DIR/context/work-terms.json
-(and optimuslabs) in his words or the reply, or a marker file in IRIS_DATA_DIR/work-runs that
+(and of the owner's own list, ~/.config/iris/work-terms) in his words or the reply, or a marker file in IRIS_DATA_DIR/work-runs that
 the work-mark Hermes plugin wrote for the run's session. The same decision covers an approval
 prompt, an [IGNORE] that is answered, and the "rest is in" notice. The fast tier is never
 shown work exchanges.
@@ -268,7 +268,7 @@ Environment variables (all optional):
                    the reasoning effort sent with every voice run (model_options.reasoning
                    .effort in the /v1/runs body), default low; set but empty, nothing is
                    sent and Hermes's own setting (agent.reasoning_overrides) applies
-  IRIS_MEMORY_URL  the open-memory service, e.g. http://100.114.215.78:8080; default empty =
+  IRIS_MEMORY_URL  the open-memory service, e.g. http://100.64.0.3:8080; default empty =
                    requests are not searched for memories. Measure the score threshold on
                    real hits before setting it
   IRIS_MEMORY_MIN_SCORE
@@ -280,8 +280,8 @@ Environment variables (all optional):
   IRIS_FAST        "0" turns the fast tier off: every request the local commands do not
                    take goes straight to Hermes
   IRIS_FAST_URL    the OpenAI-style chat completions endpoint of the fast tier's model,
-                   default http://100.88.214.113:8099/v1/chat/completions (the AI box
-                   through the model queue)
+                   default http://127.0.0.1:8099/v1/chat/completions (a local
+                   model server)
   IRIS_FAST_MODEL  the fast tier's model, default qwen3.8-27b
   IRIS_PARALLEL_HERMES
                    "0" turns off the Hermes run held beside the fast tier (see Parallel
@@ -545,7 +545,7 @@ MISSED_MAX = (
 MISSED_CHARS = 200
 SEED_CHARS = 300  # each part of an exchange in the note a new desk session starts with
 INSTRUCTIONS = (
-    "Voice request from Harshit at his desk; the reply is read aloud, so answer in one to "
+    "Voice request from the owner at his desk; the reply is read aloud, so answer in one to "
     "three short plain sentences: no markdown, lists, code, URLs or emoji. The transcript "
     "comes from a desk microphone in a room where a TV may be on, so other speech can be "
     "merged into his words: unless it holds a clear request to Iris, or answers a question "
@@ -554,7 +554,7 @@ INSTRUCTIONS = (
     "before a local repair; trust the repair unless the raw words make more sense. You are "
     "Iris; Friday is another name he calls you, and a reply must never start with the word "
     "Friday (your own voice could wake you). "
-    "When the reply holds anything from his work (a T3 project or thread on the optimuslabs "
+    "When the reply holds anything from his work (a T3 project or thread on a work "
     "environment, flagged work in the T3 digest, or mail or calendar from the work Google "
     "account), the reply's first line is only: => work. That line is never read out; it "
     "sends the session to the work room instead of the personal voice notes room. Add no "
@@ -1793,21 +1793,37 @@ class Voice:
         if target is None:  # a work post with no work room: never the voice notes room
             log("work post dropped: no work room")
             return
-        for msg in post_messages(text, media):
+        for n, msg in enumerate(post_messages(text, media)):
             try:
-                self._send_to_room(msg, target)
+                self._send_to_room(msg, target, upload=n > 0)
             except Exception as e:  # noqa: BLE001  # the poster thread must never die
                 log(f"matrix post error: {type(e).__name__}: {e}")
 
-    def _send_to_room(self, msg, target):
-        r = subprocess.run(
-            [IRIS_MATRIX_SEND, "-q", "--to", f"matrix:{target}", msg],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=120,
-            check=False,
-        )
+    def _send_to_room(self, msg, target, upload=False):
+        """One message to a room through iris-matrix-send. The text of a post goes on stdin
+        with --text-only: his words and a model's reply are posted as they are, so a
+        "MEDIA:<path>" line inside them uploads nothing and a text that starts with a dash is
+        not read as an option. Only the recording of a post is an upload (`upload`): its
+        MEDIA: line is built by post_messages from a path the relay chose."""
+        send = [IRIS_MATRIX_SEND, "-q", "--to", f"matrix:{target}"]
+        if upload:
+            r = subprocess.run(
+                [*send, msg],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+            )
+        else:
+            r = subprocess.run(
+                [*send, "--text-only", "-"],
+                input=msg,
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+            )
         if r.returncode:
             log(f"matrix post failed (exit {r.returncode})")
 
@@ -3856,7 +3872,7 @@ ROUTE_HEADER = re.compile(
     r"=>\s*(answer|lookup|hermes|drop)\b\s*(?::\s*(.*))?", re.IGNORECASE
 )
 # The work header: Hermes starts a reply that holds content from his work (a T3 project on
-# the optimuslabs environment, the work Google account) with the line "=> work". Like every
+# a work environment, the work Google account) with the line "=> work". Like every
 # header line it is never spoken, posted or remembered; the session is posted to the work
 # room instead of the voice notes room (Relay.finish_run). It is not a route: the fast tier
 # never writes it, and parse_header does not know it. Any header line whose first word after
@@ -3902,7 +3918,7 @@ REPAIR_FREE_WORDS = 3
 LOOKUP_MODEL_DEFAULT = "claude-haiku-5-5"
 LOOKUP_PROVIDER_DEFAULT = "anthropic"
 FAST_PROMPT = (
-    "You are Iris, Harshit's voice assistant at his desk. Now: {now}. The text is a "
+    "You are Iris, the owner's voice assistant at his desk. Now: {now}. The text is a "
     "speech transcript from a desk microphone in a room where a TV may be on. The "
     "recogniser mangles names: Iris comes out as Irish, Eris, Ires or Iras, Friday as "
     "Frady, Fried day or Freddy, and Argus, Hermes, Ansible, Proxmox, Tailscale, Grafana, "
@@ -3931,7 +3947,7 @@ FAST_PROMPT = (
 )
 # The reply is ESCALATE or an answer: what IRIS_ROUTE=0 switches back to.
 ESCALATE_PROMPT = (
-    "You are Iris, Harshit's voice assistant at his desk. Now: {now}. Your reply is read "
+    "You are Iris, the owner's voice assistant at his desk. Now: {now}. Your reply is read "
     "aloud by text to speech, so answer in one or two short plain sentences: no markdown, "
     "lists, code, URLs or emoji. Answer only what general knowledge answers well: facts, "
     "definitions, conversions, arithmetic, dates, small talk, jokes, and the weather when "
@@ -3959,9 +3975,7 @@ def fast_url():
     """The fast tier's endpoint, "" when IRIS_FAST=0 turns it off. Read on each call."""
     if os.environ.get("IRIS_FAST") == "0":
         return ""
-    return os.environ.get(
-        "IRIS_FAST_URL", "http://100.88.214.113:8099/v1/chat/completions"
-    )
+    return os.environ.get("IRIS_FAST_URL", "http://127.0.0.1:8099/v1/chat/completions")
 
 
 def fast_model():
@@ -4886,7 +4900,7 @@ def read_jobs(directory):
     return jobs
 
 
-def background_report(directory, now, died=None):
+def background_report(directory, now, died=None, carried=()):
     """(note, ended): one short bracketed note on the background jobs in `directory` for the
     Hermes instructions, "" when there is nothing to say, and the (path, record) pairs of
     the jobs it reports as ended. The note is framed as data and carries only
@@ -4897,13 +4911,17 @@ def background_report(directory, now, died=None):
     mark_mentioned once a run that carries the note has really reached Hermes, and each job
     is reported once. A running job whose worker died is first recorded as failed and, when
     its ending is spoken, `died(sentence)` is called (the relay says the sentence aloud); a
-    job posted to Matrix has its post started instead. Unreadable files are skipped."""
+    job posted to Matrix has its post started instead. Unreadable files are skipped. The
+    ended jobs whose path is in `carried` are left out: a held run that is still undecided
+    names them already (Relay.carried_jobs)."""
     jobs = reap_dead(read_jobs(directory), now, died or (lambda sentence: None))
     running = [(p, j) for p, j in jobs if j.get("status") == "running"]
     ended = [
         (p, j)
         for p, j in jobs
-        if j.get("status") in BACKGROUND_ENDED and j.get("mentioned") is not True
+        if j.get("status") in BACKGROUND_ENDED
+        and j.get("mentioned") is not True
+        and p not in carried
     ]
     running, ended = (
         running[:BACKGROUND_NOTE_MAX_JOBS],
@@ -5591,11 +5609,21 @@ class Relay:
         phone endpoint's own copy of this still does)."""
         try:
             return background_report(
-                background_dir(), time.time(), self.background_died
+                background_dir(), time.time(), self.background_died, self.carried_jobs()
             )
         except Exception as e:  # noqa: BLE001  # a note must never keep a request from Hermes
             log(f"background note failed: {type(e).__name__}")
             return "", []
+
+    def carried_jobs(self):
+        """The paths of the ended jobs that a held run which is still undecided names in its
+        note. A request made meanwhile leaves them out of its own note, so two runs that are
+        both taken up do not each tell Hermes of the same job. When the held run is stopped
+        instead, it is no longer held, and the next note names the job again. The list of
+        held runs is copied without the relay lock on purpose: the callers build a body
+        outside it, some as work queued on the lock, and taking the lock there would run
+        the work queued behind them first."""
+        return {path for held in tuple(self.held) for path, _ in held.ended}
 
     def pick_session(self, stamp, model):
         """(session id, how) for a new request. By default (IRIS_WARM_SESSION unset) every

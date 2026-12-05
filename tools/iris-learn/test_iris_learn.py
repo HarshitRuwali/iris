@@ -75,7 +75,10 @@ class World:
         self.journalctl.chmod(0o755)
         self.sent = self.root / "sent"
         self.sender = self.root / "send"
-        self.sender.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{self.sent}"\n')
+        # the fake sender records its arguments, one per line, then what it read on stdin
+        self.sender.write_text(
+            f'#!/bin/sh\n{{ printf "%s\\n" "$@"; cat; }} > "{self.sent}"\n'
+        )
         self.sender.chmod(0o755)
         (self.data / "voice-notes-room").write_text("!room:test\n")
 
@@ -104,7 +107,7 @@ class World:
             self.message(ms + 500, "assistant", reply, extra=1.0)
 
     def log(self, t, msg):
-        self.journal.append(f"{t:.1f} skullsaints python3[1]: {msg}")
+        self.journal.append(f"{t:.1f} deskbox python3[1]: {msg}")
 
     def message(self, sid_ms, role, content, extra=0.0):
         db = sqlite3.connect(self.db_path)  # nosafe: SAFE401
@@ -638,11 +641,12 @@ def test_weekly_post_calls_the_sender():
         check(r.returncode == 0, f"weekly --post exit {r.returncode}: {r.stderr}")
         sent = w.sent.read_text().splitlines()
         check(
-            sent[:3] == ["-q", "--to", "matrix:!room:test"], f"sender argv: {sent[:3]}"
+            sent[:5] == ["-q", "--to", "matrix:!room:test", "--text-only", "-"],
+            f"sender argv: {sent[:5]}",
         )
         check(
-            sent[3].startswith("Iris weekly learning report"),
-            "the report is the message",
+            sent[5].startswith("Iris weekly learning report"),
+            "the report is on stdin",
         )
         check(
             "scoop the soul" in "\n".join(sent), "the message names the learned phrase"

@@ -23,6 +23,10 @@ stored elsewhere. An environment that does not answer keeps its last good data, 
 marked unreachable. Nothing in T3 is changed: only read tools are called.
 
 usage: t3-digest [--dry-run] [--print-hotwords] [--days N] [--work-env LABEL]...
+
+The work environments are the lines of the owner's site file ($IRIS_SITE_WORK_TERMS, else
+${XDG_CONFIG_HOME:-~/.config}/iris/work-terms: one label per line, blank lines and lines
+starting with # ignored; none when it is missing). --work-env replaces that list.
 """
 
 import argparse
@@ -41,13 +45,13 @@ import urllib.parse
 import urllib.request
 
 HOME = pathlib.Path.home()
-DEFAULT_URL = "http://100.71.146.71:3773/mcp"
+DEFAULT_URL = "http://127.0.0.1:3773/mcp"
 DEFAULT_TOKEN = HOME / ".hermes" / "mcp-tokens" / "t3code.json"
 DEFAULT_CONTEXT = HOME / ".local" / "share" / "iris" / "context"
 DEFAULT_ALIASES = HOME / ".local" / "share" / "iris" / "t3-digest" / "aliases.json"
 EXTRA_ALIASES = HOME / ".config" / "iris" / "t3-aliases.json"
 LIVE_HOTWORDS = HOME / ".local" / "share" / "iris" / "hotwords-iris.txt"
-DEFAULT_WORK_ENVS = ("optimuslabs",)
+SITE_WORK_TERMS_ENV = "IRIS_SITE_WORK_TERMS"
 MIN_TERM = 5  # shorter normalised work terms would match ordinary speech
 WINDOW_DAYS = 14
 SUMMARY_CHARS = 600
@@ -71,6 +75,37 @@ STATE = {
 
 class DigestError(Exception):
     """A step failed; the message is safe to print (it never holds a token or a body)."""
+
+
+def site_work_terms_path():
+    """The owner's always-work file: $IRIS_SITE_WORK_TERMS, else
+    ${XDG_CONFIG_HOME:-~/.config}/iris/work-terms."""
+    given = os.environ.get(SITE_WORK_TERMS_ENV)
+    if given:
+        return pathlib.Path(given).expanduser()
+    config = os.environ.get("XDG_CONFIG_HOME") or str(HOME / ".config")
+    return pathlib.Path(config).expanduser() / "iris" / "work-terms"
+
+
+def site_work_envs():
+    """The lines of the site file (see site_work_terms_path): plain text, one work
+    environment label per line, blank lines and lines starting with # ignored, whitespace
+    stripped. A missing file gives an empty list; an unreadable one is reported on stderr
+    and counts as missing."""
+    path = site_work_terms_path()
+    try:
+        text = path.read_text()
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError) as e:
+        print(
+            f"t3-digest: site work terms file unreadable ({type(e).__name__}): "
+            "treated as missing",
+            file=sys.stderr,
+        )
+        return []
+    lines = (x.strip() for x in text.splitlines())
+    return [x for x in lines if x and not x.startswith("#")]
 
 
 def now_utc():
@@ -133,7 +168,7 @@ def load_token(path):
 
 
 def default_url(token_file):
-    """The MCP url: the issuer recorded beside Hermes's token, else the box's address."""
+    """The MCP url: the issuer recorded beside Hermes's token, else the local server."""
     meta = pathlib.Path(token_file).with_name("t3code.meta.json")
     try:
         issuer = json.loads(meta.read_text())["issuer"]
@@ -862,7 +897,10 @@ def parse_args(argv):
     )
     p.add_argument("--days", type=int, default=WINDOW_DAYS)
     p.add_argument(
-        "--work-env", action="append", help="label of a work environment (repeatable)"
+        "--work-env",
+        action="append",
+        help="label of a work environment (repeatable); replaces the lines of the "
+        "site work-terms file ($IRIS_SITE_WORK_TERMS, else ~/.config/iris/work-terms)",
     )
     p.add_argument("--aliases", default=os.environ.get("T3_DIGEST_ALIASES"))
     p.add_argument("--extra-aliases", default=str(EXTRA_ALIASES))
@@ -912,7 +950,7 @@ def print_hotwords(args):
 
 
 def run(args):
-    work = {w.lower() for w in (args.work_env or DEFAULT_WORK_ENVS)}
+    work = {w.lower() for w in (args.work_env or site_work_envs())}
     url = args.url or default_url(args.token_file)
     check_endpoint(url, args.allow_remote)
     manual, manual_hotwords = load_manual(alias_files(args))

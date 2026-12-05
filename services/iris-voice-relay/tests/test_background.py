@@ -629,7 +629,7 @@ def test_a_broken_record_or_note_never_keeps_a_request_from_hermes():
     check("inf (inf)" in ins, f"{ins[-200:]}")
     # a note that fails never keeps a request from Hermes
     saved = m.background_report
-    m.background_report = lambda directory, now, died=None: 1 / 0
+    m.background_report = lambda *args, **kwargs: 1 / 0
     del LOGS[:]
     try:
         body = r.request_body("and the news", None, False)

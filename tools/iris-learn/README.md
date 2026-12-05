@@ -6,7 +6,7 @@ and posts a plain-text report. Standard library only. Nothing leaves the box exc
 report, which goes to Matrix through `iris-matrix-send`.
 
 Installed by `deploy/voice/install.sh learn` as `~/.local/bin/iris-learn`, run by
-`iris-learn.timer` (Fridays at 22:00 Asia/Kolkata, not persistent). The learned entries live
+`iris-learn.timer` (Fridays at 22:00 local time, not persistent). The learned entries live
 in `aliases.learned.json` in the data directory (`IRIS_DATA_DIR`, default
 `~/.local/share/iris`), which `iris_intents.py` reloads when it changes (see "Learned
 aliases" in `docs/voice/fast-path.md`). Earlier versions kept the file beside `iris_intents.py`

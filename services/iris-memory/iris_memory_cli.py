@@ -16,7 +16,7 @@
   iris-memory mcp                                       the MCP server on stdio
 
 Every reader shows the personal scope unless --scope work is given: work content (the
-optimuslabs environment, the Google work account) is never mixed into it. A write whose text
+T3 environments flagged as work, the Google work account) is never mixed into it. A write whose text
 matches a work signal is filed as work whatever --scope says.
 
 The store is ~/.local/share/iris/memory/memory.db (IRIS_MEMORY_DB or --db). Semantic search

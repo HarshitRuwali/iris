@@ -23,8 +23,8 @@ from tools import approval_context as ctx
 from tools import approval_floors as floors
 
 BLOCKED = [
-    "sudo passwd sp00f",
-    "sudo -n passwd --status sp00f",
+    "sudo passwd owner",
+    "sudo -n passwd --status owner",
     "sudo visudo",
     "sudo systemctl stop tailscaled",
     "sudo tailscale down",

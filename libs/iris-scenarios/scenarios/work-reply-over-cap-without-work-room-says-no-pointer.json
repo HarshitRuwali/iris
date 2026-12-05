@@ -20,7 +20,7 @@
       {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav"]}
     ],
     "gateway:run-1": [
-      {"POST":"/v1/runs","body":{"conversation_history":[],"input":"what is the status of the review","instructions":{"base":"fnv:d8bd11db27","tail":"It is now <time>. Answer a question about the time, the date or the day from this, without a tool."},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-<stamp>"}},
+      {"POST":"/v1/runs","body":{"conversation_history":[],"input":"what is the status of the review","instructions":{"base":"fnv:9703c9ca7a","tail":"It is now <time>. Answer a question about the time, the date or the day from this, without a tool."},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-<stamp>"}},
       {"GET":"/v1/runs/run-1/events"},
       {"GET":"/v1/runs/run-1"}
     ],
@@ -30,9 +30,9 @@
       "session (32 chars)",
       "run run-1 (1 in parallel)",
       "event run.completed",
+      "latency: first_text=<s> first_audio=<s> synth=<s> run=<s> path=hermes listen=<s>",
       "work post dropped: no work room",
-      "work post dropped: no work room",
-      "latency: first_text=<s> first_audio=<s> synth=<s> run=<s> path=hermes listen=<s>"
+      "work post dropped: no work room"
     ],
     "tts": [
       {"result":"ok","text":"One is blocked.","via":"socket"},

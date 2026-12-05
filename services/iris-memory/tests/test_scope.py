@@ -1,12 +1,14 @@
 """Scopes: work content is forced into the work scope and never read as personal."""
 
 import json
+import os
 import sqlite3
 import sys
 import unittest
 from datetime import date, datetime, timezone
 from io import StringIO
 from pathlib import Path
+from unittest import mock
 
 sys.path[:0] = [
     str(Path(__file__).resolve().parent),
@@ -15,7 +17,13 @@ sys.path[:0] = [
 from iris_memory import Memory, Store, ValidationError
 from iris_memory.distill import distill
 from iris_memory.mcp import McpServer
-from iris_memory.scope import ScopeError, WorkSignals, header_is_work, normalise
+from iris_memory.scope import (
+    ScopeError,
+    WorkSignals,
+    header_is_work,
+    normalise,
+    site_terms_path,
+)
 from iris_memory.semantic import Semantic, fact_path
 from support import FakeClient, MemoryCase, StubServer
 
@@ -113,29 +121,64 @@ class SignalsTest(MemoryCase):
         ):
             self.assertFalse(header_is_work(text), text)
 
-    def test_builtin_terms_and_normalisation(self):
+    def test_site_terms_and_normalisation(self):
         signals = WorkSignals(self.terms_file)  # the file does not exist
         for text in (
-            "the optimuslabs deploy",
-            "Optimus Labs standup",
-            "optimus-labs",
-            "OPTIMUS_LABS",
-            "optimus   labs",
+            "the acmecorp deploy",
+            "Acme Corp standup",
+            "acme-corp",
+            "ACME_CORP",
+            "acme   corp",
         ):
             self.assertTrue(signals.is_work(text), text)
         self.assertFalse(signals.is_work("the lamp is warm"))
-        self.assertEqual(normalise("Optimus-Labs_X  y"), "optimus labs x y")
+        self.assertEqual(normalise("Acme-Corp_X  y"), "acme corp x y")
+
+    def test_site_file_format_path_and_rereading(self):
+        site = self.dir / "site-terms"
+        signals = WorkSignals(self.terms_file, site_path=site)
+        self.assertFalse(signals.is_work("acmecorp"))  # missing file: no terms
+        self.assertEqual(signals.terms(), ())
+        site.write_text("# a comment\n\n   \n  Initech-Ltd  \n#acmecorp\nabc\n")
+        self.assertEqual(signals.terms(), ("initech ltd", "abc"))  # no minimum length
+        self.assertTrue(signals.is_work("the Initech_Ltd audit"))
+        self.assertFalse(signals.is_work("acmecorp"))  # a comment line
+        self.assertFalse(signals.is_work("a lamp"))  # no empty term matches all
+        site.write_text("globex\n")  # reread when it changes
+        self.assertTrue(signals.is_work("globex"))
+        self.assertFalse(signals.is_work("initech ltd"))
+        # the site terms stay while the generated file is bad
+        self.terms_file.write_text("not json")
+        self.assertTrue(signals.is_work("globex"))
+        # unreadable (a folder) counts as missing and is logged
+        site.unlink()
+        site.mkdir()
+        with self.assertLogs("iris-memory", "WARNING"):
+            self.assertEqual(signals.terms(), ())
+        # the path: IRIS_SITE_WORK_TERMS, else the XDG config folder, else ~/.config
+        env = {"IRIS_SITE_WORK_TERMS": str(site)}
+        with mock.patch.dict(os.environ, env):
+            self.assertEqual(site_terms_path(), site)
+        xdg = {"XDG_CONFIG_HOME": str(self.dir / "xdg")}
+        with mock.patch.dict(os.environ, xdg):
+            os.environ.pop("IRIS_SITE_WORK_TERMS")
+            self.assertEqual(site_terms_path(), self.dir / "xdg/iris/work-terms")
+            os.environ.pop("XDG_CONFIG_HOME")
+            os.environ["HOME"] = str(self.dir / "home")
+            self.assertEqual(
+                site_terms_path(), self.dir / "home/.config/iris/work-terms"
+            )
 
     def test_terms_file_terms_hyphens_and_minimum_length(self):
-        self.write_terms("Skill-Patrol", "tiny", "a b", 5, "authsessionlist")
+        self.write_terms("Billing-API", "tiny", "a b", 5, "authsessionlist")
         signals = WorkSignals(self.terms_file)
-        self.assertTrue(signals.is_work("the skill patrol job"))
-        self.assertTrue(signals.is_work("skill_patrol"))
+        self.assertTrue(signals.is_work("the billing api job"))
+        self.assertTrue(signals.is_work("billing_api"))
         self.assertTrue(signals.is_work("AuthSessionList"))
         self.assertFalse(signals.is_work("a tiny note"))  # under 5 characters
         self.assertEqual(
             sorted(signals.terms()),
-            ["authsessionlist", "optimus labs", "optimuslabs", "skill patrol"],
+            ["acme corp", "acmecorp", "authsessionlist", "billing api"],
         )
 
     def test_terms_file_is_reread_when_it_changes(self):
@@ -143,15 +186,15 @@ class SignalsTest(MemoryCase):
         self.assertFalse(signals.is_work("linear tracking"))
         self.write_terms("linear tracking")
         self.assertTrue(signals.is_work("linear tracking"))
-        self.terms_file.write_text("not json")  # a broken file keeps the built-ins
+        self.terms_file.write_text("not json")  # a broken file keeps the site terms
         self.assertFalse(signals.is_work("linear tracking"))
-        self.assertTrue(signals.is_work("optimuslabs"))
+        self.assertTrue(signals.is_work("acmecorp"))
 
     def test_resolve_never_lowers_the_scope(self):
         signals = WorkSignals(self.terms_file)
         self.assertEqual(signals.resolve("personal", "a lamp"), "personal")
         self.assertEqual(signals.resolve("work", "a lamp"), "work")
-        self.assertEqual(signals.resolve("personal", "optimuslabs"), "work")
+        self.assertEqual(signals.resolve("personal", "acmecorp"), "work")
         with self.assertRaises(ScopeError):
             signals.resolve("all", "x")
 
@@ -165,7 +208,7 @@ class WritersTest(MemoryCase):
     def test_a_work_term_forces_a_fact_into_work(self):
         for field in ("name", "description", "body"):
             args = {"name": "n-" + field, "description": "d", "body": "b"}
-            args[field] = args[field] + " optimuslabs"
+            args[field] = args[field] + " acmecorp"
             fact = self.memory.remember(
                 "project", args["name"], args["description"], args["body"], "t"
             )
@@ -178,18 +221,18 @@ class WritersTest(MemoryCase):
         self.assertEqual(fact.scope, "work")
 
     def test_terms_file_forces_scope(self):
-        self.terms_file.write_text(json.dumps({"terms": ["skill patrol"]}))
-        fact = self.memory.remember("project", "x", "the skill-patrol run", "b", "t")
+        self.terms_file.write_text(json.dumps({"terms": ["billing api"]}))
+        fact = self.memory.remember("project", "x", "the billing-api run", "b", "t")
         self.assertEqual(fact.scope, "work")
 
     def test_episode_scope(self):
         log = self.memory.log_episode
         plain = log("voice", "lamp on", "done")
         flagged = log("voice", "standup notes", "ok", work=True)
-        termed = log("voice", "open the OptimusLabs board", "ok")
+        termed = log("voice", "open the AcmeCorp board", "ok")
         header = log("voice", "check CI", "=> work: running")
-        action = log("voice", "go", "ok", [{"skill": "optimus-labs"}])
-        origin = log("t3:optimuslabs", "hello", "hi")
+        action = log("voice", "go", "ok", [{"skill": "acme-corp"}])
+        origin = log("t3:acmecorp", "hello", "hi")
         scopes = {e.id: e.scope for e in self.memory.recent(50, include_work=True)}
         self.assertEqual(scopes[plain], "personal")
         for ident in (flagged, termed, header, action, origin):
@@ -198,13 +241,13 @@ class WritersTest(MemoryCase):
     def test_names_are_unique_per_scope(self):
         personal = self.memory.remember("project", "plan", "d", "personal text", "t")
         work = self.memory.remember(
-            "project", "plan", "d", "optimuslabs plan", "t", scope="work"
+            "project", "plan", "d", "acmecorp plan", "t", scope="work"
         )
         self.assertNotEqual(personal.id, work.id)
         self.assertTrue(self.store.get_fact(personal.id).active)
         self.assertEqual(self.store.active_by_name("plan").id, personal.id)
         self.assertEqual(self.store.active_by_name("plan", "work").id, work.id)
-        newer = self.memory.remember("project", "plan", "d", "optimuslabs v2", "t")
+        newer = self.memory.remember("project", "plan", "d", "acmecorp v2", "t")
         self.assertEqual(self.store.get_fact(work.id).superseded_by, newer.id)
         self.assertEqual(newer.scope, "work")
         self.assertTrue(self.store.get_fact(personal.id).active)
@@ -217,14 +260,14 @@ class WritersTest(MemoryCase):
 
     def test_update_and_supersede_with_work_text_move_a_personal_fact(self):
         fact = self.save("note", body="plain")
-        moved = self.memory.update(fact.id, body="about optimuslabs now")
+        moved = self.memory.update(fact.id, body="about acmecorp now")
         self.assertEqual((moved.id, moved.scope), (fact.id, "work"))
         self.assertIn(
             (fact.id, "personal"), self.semantic.scoped_deleted
         )  # the old chunk leaves the personal index
         other = self.save("other", body="plain")
         newer = self.memory.supersede(
-            other.id, "reference", "other", "d", "optimus labs deploy", "t"
+            other.id, "reference", "other", "d", "acme corp deploy", "t"
         )
         self.assertEqual(newer.scope, "work")
         self.assertEqual(self.store.list_facts(), [])
@@ -233,7 +276,7 @@ class WritersTest(MemoryCase):
         self.memory.remember("project", "n", "d", "work text", "t", scope="work")
         fact = self.save("n", body="plain")
         with self.assertRaises(ValidationError):
-            self.memory.update(fact.id, body="optimuslabs")
+            self.memory.update(fact.id, body="acmecorp")
 
     def test_a_bad_scope_is_refused(self):
         with self.assertRaises(ScopeError):
@@ -247,16 +290,16 @@ class ReadersTest(MemoryCase):
         super().setUp()
         self.personal = self.save("lamp-look", "warm lamp", "warm for the evening")
         self.work = self.memory.remember(
-            "project", "lamp-rollout", "lamp rollout at optimuslabs", "lamp stock", "t"
+            "project", "lamp-rollout", "lamp rollout at acmecorp", "lamp stock", "t"
         )
         self.memory.log_episode("voice", "lamp on", "done")
-        self.memory.log_episode("voice", "lamp budget at optimuslabs", "noted")
+        self.memory.log_episode("voice", "lamp budget at acmecorp", "noted")
 
     def test_profile_is_personal_by_default(self):
         text = self.memory.profile()
         self.assertIn("lamp-look", text)
         self.assertNotIn("lamp-rollout", text)
-        self.assertNotIn("optimuslabs", text)
+        self.assertNotIn("acmecorp", text)
         self.assertTrue(text.startswith("Iris memory profile (1 facts"))
 
     def test_profile_work_and_both(self):
@@ -281,14 +324,14 @@ class ReadersTest(MemoryCase):
         self.assertEqual([e.said for e in self.memory.recent(10)], ["lamp on"])
         self.assertEqual(
             [e.said for e in self.memory.recent(10, scope="work")],
-            ["lamp budget at optimuslabs"],
+            ["lamp budget at acmecorp"],
         )
         self.assertEqual(
             [e.said for e in self.memory.search_episodes("lamp")], ["lamp on"]
         )
         self.assertEqual(
             [e.said for e in self.memory.search_episodes("lamp", scope="work")],
-            ["lamp budget at optimuslabs"],
+            ["lamp budget at acmecorp"],
         )
         self.assertEqual(len(self.memory.recent(10, include_work=True)), 2)
 
@@ -327,20 +370,20 @@ class ReadersTest(MemoryCase):
 class SemanticScopeTest(MemoryCase):
     def test_facts_go_to_their_scope_project(self):
         self.save("lamp")
-        self.memory.remember("project", "w", "d", "optimuslabs", "t")
+        self.memory.remember("project", "w", "d", "acmecorp", "t")
         self.assertEqual(self.semantic.scoped, [(1, "personal"), (2, "work")])
 
     def test_forget_and_supersede_delete_from_the_right_index(self):
-        work = self.memory.remember("project", "w", "d", "optimuslabs", "t")
+        work = self.memory.remember("project", "w", "d", "acmecorp", "t")
         self.memory.forget(work.id)
         self.assertEqual(self.semantic.scoped_deleted, [(work.id, "work")])
-        first = self.memory.remember("project", "x", "d", "optimuslabs a", "t")
-        self.memory.remember("project", "x", "d", "optimuslabs b", "t")
+        first = self.memory.remember("project", "x", "d", "acmecorp a", "t")
+        self.memory.remember("project", "x", "d", "acmecorp b", "t")
         self.assertEqual(self.semantic.scoped_deleted[-1], (first.id, "work"))
 
     def test_sync_pushes_both_scopes(self):
         self.save("lamp")
-        self.memory.remember("project", "w", "d", "optimuslabs", "t")
+        self.memory.remember("project", "w", "d", "acmecorp", "t")
         self.semantic.scoped.clear()
         self.assertEqual(self.memory.sync(), (2, 0))
         self.assertEqual(
@@ -368,7 +411,7 @@ class SemanticScopeTest(MemoryCase):
         self.assertEqual([b["project"] for b in searches], ["iris", "iris-work"])
         self.assertTrue(all(b["agent_id"] == "iris" for b in searches))
         personal = self.save("lamp")
-        work = self.memory.remember("project", "w", "d", "optimuslabs", "t")
+        work = self.memory.remember("project", "w", "d", "acmecorp", "t")
         self.assertEqual(fact_path(personal.id), f"iris/facts/{personal.id}.md")
         self.assertEqual(fact_path(work.id, "work"), f"iris-work/facts/{work.id}.md")
         self.assertTrue(client.upsert(personal))
@@ -400,7 +443,7 @@ class DistillScopeTest(MemoryCase):
         self.clock.stamp = "2026-11-26T09:00:00Z"
         self.memory.log_episode("voice", "I like flat whites", "noted")
         self.clock.stamp = "2026-11-26T09:05:00Z"
-        self.memory.log_episode("voice", "the optimuslabs release is on friday", "ok")
+        self.memory.log_episode("voice", "the acmecorp release is on friday", "ok")
         self.memory.log_episode("voice", "ship it", "=> work: shipping")
         self.since = "2026-11-26T00:00:00Z"
 
@@ -410,7 +453,7 @@ class DistillScopeTest(MemoryCase):
         self.assertEqual(result.episodes, 1)
         prompt = client.calls[0][1]
         self.assertIn("flat whites", prompt)
-        self.assertNotIn("optimuslabs", prompt)
+        self.assertNotIn("acmecorp", prompt)
         self.assertNotIn("shipping", prompt)
         self.assertEqual(self.store.list_facts(scopes=("work",)), [])
         self.assertEqual(self.store.active_by_name("coffee").scope, "personal")
@@ -422,20 +465,20 @@ class DistillScopeTest(MemoryCase):
         self.assertEqual((result.episodes, client.calls), (0, []))
 
     def test_personal_pass_cannot_write_work_text_into_personal(self):
-        client = FakeClient(self.op(name="rel", body="the optimuslabs release"))
+        client = FakeClient(self.op(name="rel", body="the acmecorp release"))
         distill(self.memory, client, self.since)
         self.assertEqual(self.store.list_facts(), [])
         self.assertEqual(self.store.active_by_name("rel", "work").scope, "work")
 
     def test_work_pass_reads_work_and_writes_work_only(self):
         self.memory.remember(
-            "project", "known", "a work fact", "optimuslabs", "t", scope="work"
+            "project", "known", "a work fact", "acmecorp", "t", scope="work"
         )
         client = FakeClient(self.op(name="release", body="release on friday"))
         result = distill(self.memory, client, self.since, scope="work")
         self.assertEqual(result.episodes, 2)
         prompt = client.calls[0][1]
-        self.assertIn("optimuslabs release", prompt)
+        self.assertIn("acmecorp release", prompt)
         self.assertNotIn("flat whites", prompt)
         self.assertIn("known", prompt)  # the work profile, not the personal one
         self.assertEqual(self.store.active_by_name("release", "work").scope, "work")
@@ -459,7 +502,7 @@ class SummaryScopeTest(MemoryCase):
         day = date(2026, 11, 25)
         self.clock.stamp = self.local_noon_utc(day)
         self.memory.log_episode("voice", "turn the lamp on", "done")
-        self.memory.log_episode("voice", "optimuslabs standup", "noted")
+        self.memory.log_episode("voice", "acmecorp standup", "noted")
         client = FakeClient("Lamp was turned on.", "A work standup happened.")
         memory = Memory(self.store, None, client, WorkSignals(self.terms_file))
         self.assertEqual(memory.summarise_day(day), "Lamp was turned on.")
@@ -484,7 +527,7 @@ class SummaryScopeTest(MemoryCase):
     def test_a_scope_can_be_run_alone(self):
         day = date(2026, 11, 25)
         self.clock.stamp = self.local_noon_utc(day)
-        self.memory.log_episode("voice", "optimuslabs standup", "noted")
+        self.memory.log_episode("voice", "acmecorp standup", "noted")
         client = FakeClient("A work standup happened.")
         memory = Memory(self.store, None, client, WorkSignals(self.terms_file))
         self.assertEqual(
@@ -615,7 +658,7 @@ class McpScopeTest(MemoryCase):
             type="project",
             name="b",
             description="d",
-            body="the optimuslabs deploy",
+            body="the acmecorp deploy",
         )
         self.assertIn("(work scope)", forced)
         self.assertEqual(self.store.active_by_name("b", "work").scope, "work")
@@ -685,7 +728,7 @@ class CliScopeTest(MemoryCase):
             "--description",
             "d",
             "--body",
-            "the optimuslabs deploy",
+            "the acmecorp deploy",
         )
         self.assertIn("(work scope)", out)
         self.run_cli("log", "--origin", "voice", "--said", "standup", "--work")

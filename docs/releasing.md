@@ -153,7 +153,7 @@ cannot be read, so a check that did not run never looks like a pass.
    `Cargo.lock` (the version of each workspace crate) and `CHANGELOG.md`, which
    the first release PR creates. Its description shows the release notes.
    Settings are in `release-please-config.json`.
-4. Harshit merges the release PR when he wants a release. Merging it creates
+4. The owner merges the release PR when he wants a release. Merging it creates
    the tag `vX.Y.Z` and the GitHub release, with the same release notes.
 
 Further merges to `master` before step 4 update the same release PR.

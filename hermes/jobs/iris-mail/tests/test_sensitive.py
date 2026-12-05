@@ -223,7 +223,7 @@ class RuleTests(unittest.TestCase):
     def test_senders_and_labels_are_signals(self) -> None:
         self.assertEqual(
             classify_parts(
-                parts(sender="Statements <noreply@hdfcbank.com>", subject="Hello")
+                parts(sender="Statements <noreply@hdfcbank.example>", subject="Hello")
             ),
             "financial_account",
         )
@@ -247,11 +247,13 @@ class RuleTests(unittest.TestCase):
         )
 
     def test_specific_categories_win_over_the_bank_catch_all(self) -> None:
-        otp = parts(sender="HDFC <alerts@hdfcbank.com>", body="OTP is 774411")
+        otp = parts(sender="HDFC <alerts@hdfcbank.example>", body="OTP is 774411")
         self.assertEqual(classify_parts(otp), "otp")
         self.assertEqual(
             classify_parts(
-                parts(sender="HDFC <alerts@hdfcbank.com>", subject="Your e-statement")
+                parts(
+                    sender="HDFC <alerts@hdfcbank.example>", subject="Your e-statement"
+                )
             ),
             "bank_statement",
         )
@@ -395,7 +397,7 @@ def raw_mail(
 ) -> bytes:
     """A small RFC 822 message, optionally HTML and optionally with a named attachment."""
     kind = "text/html" if html else "text/plain"
-    head = f"From: {sender}\nTo: harshit@example.net\nSubject: {subject}\n{headers}MIME-Version: 1.0\n"
+    head = f"From: {sender}\nTo: owner@example.net\nSubject: {subject}\n{headers}MIME-Version: 1.0\n"
     if attach is None:
         return (head + f'Content-Type: {kind}; charset="utf-8"\n\n{body}\n').encode()
     parts = (

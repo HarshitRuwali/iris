@@ -184,7 +184,7 @@ def check_session(case):
         if outcome == "dies":
             proc.alive = False
 
-    gatt = lamp.Gatt()
+    gatt = lamp.Gatt(mac="AA:BB:CC:00:00:01")
     gatt.proc = proc
     with (
         mock.patch.object(lamp.os, "killpg", killpg),

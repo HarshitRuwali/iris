@@ -341,6 +341,11 @@ impl ShimServer {
                 text = json!(arg);
             }
         }
+        // "-" as the message means "read it from stdin": the record shows the text that was
+        // sent, wherever it came from.
+        if text == json!("-") {
+            return json!({"to": to, "flags": flags, "text": self.cfg.norm.text(stdin)});
+        }
         let mut data = json!({"to": to, "flags": flags, "text": text});
         if !stdin.is_empty() {
             data["stdin"] = Value::String(self.cfg.norm.text(stdin));
@@ -490,6 +495,19 @@ mod tests {
         assert_eq!(
             srv.matrix_call(&shown, ""),
             json!({"to": "matrix:!r:test", "flags": ["-q"], "text": "Iris: hi"})
+        );
+    }
+
+    #[test]
+    fn a_matrix_message_read_from_stdin_is_recorded_as_the_text() {
+        let (srv, _, _dir) = server(json!({}), false);
+        let shown: Vec<String> = ["-q", "--to", "matrix:!r:test", "--text-only", "-"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(
+            srv.matrix_call(&shown, "MEDIA:/x is only text"),
+            json!({"to": "matrix:!r:test", "flags": ["-q", "--text-only"], "text": "MEDIA:/x is only text"})
         );
     }
 

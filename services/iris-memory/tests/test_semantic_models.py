@@ -116,6 +116,17 @@ class SemanticTest(unittest.TestCase):
         self.assertFalse(Semantic("").enabled)
         self.assertEqual(Semantic("").search("lamp", 3), [])
 
+    def test_off_by_default_and_on_with_the_variable(self):
+        from unittest import mock
+
+        with mock.patch.dict(os.environ):
+            os.environ.pop("IRIS_MEMORY_SEMANTIC_URL", None)
+            self.assertFalse(Semantic().enabled)
+            os.environ["IRIS_MEMORY_SEMANTIC_URL"] = ""
+            self.assertFalse(Semantic().enabled)
+            os.environ["IRIS_MEMORY_SEMANTIC_URL"] = "http://127.0.0.1:8080/"
+            self.assertEqual(Semantic().url, "http://127.0.0.1:8080")
+
     def test_http_error_status_is_a_failure_not_a_crash(self):
         stub = self.serve(lambda *a: (500, {"detail": "boom"}))
         with self.assertLogs("iris-memory", "WARNING"):
@@ -295,6 +306,9 @@ class DefaultClientTest(unittest.TestCase):
             "IRIS_MEMORY_MODEL_URL": "http://x/y",
             "IRIS_MEMORY_MODEL": "other",
         }
+        self.assertEqual(
+            default_client({}).url, "http://127.0.0.1:8099/v1/chat/completions"
+        )
         client = default_client(env)
         self.assertIsInstance(client, QueueClient)
         self.assertEqual((client.url, client.model), ("http://x/y", "other"))

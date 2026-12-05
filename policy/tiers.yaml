@@ -16,7 +16,7 @@ tiers:
     examples: [reboot a guest, ansible apply after a clean check, change a service config, commit and push a branch in an allowlisted repo, open a PR, act on the desktop, cancel or change another person's alarm or timer or reminder]
   3:
     name: irreversible or outward
-    default: ask in the Matrix room; Harshit's reply is the approval; 10 minute timeout denies
+    default: ask in the Matrix room; the owner's reply is the approval; 10 minute timeout denies
     examples: [delete VMs or data or branches with unmerged work, firewall or OPNsense or Tailscale ACL change, send anything to other people, spend money, merge to master, add a repo to git-policy.yaml or raise its level, message or call another person, set a reminder or alarm that notifies another person]
 never:
   default: refuse and say why

@@ -690,21 +690,21 @@ import os, sys, time
 log = open(os.environ["FAKE_LOG"], "a")
 print(" ".join(sys.argv[1:]), file=log, flush=True)
 mode = os.environ.get("FAKE_MODE", "ok")
-sys.stdout.write("\\x1b[0m[C7:F7:25:30:DB:48][LE]> ")
+sys.stdout.write("\\x1b[0m[AA:BB:CC:00:00:01][LE]> ")
 sys.stdout.flush()
 for line in sys.stdin:
     line = line.strip()
     print(line, file=log, flush=True)
     if line == "connect" and mode == "ok":
         time.sleep(0.3)
-        sys.stdout.write("Attempting to connect to C7:F7:25:30:DB:48\\r\\n")
-        sys.stdout.write("\\x1b[1mConnection successful\\x1b[0m\\r\\n[C7:F7:25:30:DB:48][LE]> ")
+        sys.stdout.write("Attempting to connect to AA:BB:CC:00:00:01\\r\\n")
+        sys.stdout.write("\\x1b[1mConnection successful\\x1b[0m\\r\\n[AA:BB:CC:00:00:01][LE]> ")
         sys.stdout.flush()
     elif line == "connect":
         sys.stdout.write("connect error: Transport endpoint is not connected (107)\\r\\n")
         sys.stdout.flush()
     elif line == "drop":
-        sys.stdout.write("\\r\\n[C7:F7:25:30:DB:48][LE]> Disconnected\\r\\n")
+        sys.stdout.write("\\r\\n[AA:BB:CC:00:00:01][LE]> Disconnected\\r\\n")
         sys.stdout.flush()
     elif line in ("exit", "quit"):
         break
@@ -768,7 +768,7 @@ def test_a_failed_connect_and_a_drop_are_noticed():
 
 def test_feed_reads_the_output_the_way_gatttool_prints_it():
     g = REAL_GATT()
-    g.feed("Attempting to connect to C7:F7:25:30:DB:48\r\n")
+    g.feed("Attempting to connect to AA:BB:CC:00:00:01\r\n")
     check(not g.up.is_set() and not g.lost.is_set(), "attempting is not success")
     g.feed("\x1b[1m[C7:F7][LE]>\x1b[0m Connection succ")
     check(not g.up.is_set(), "half a line is not success")
@@ -785,18 +785,46 @@ def test_feed_reads_the_output_the_way_gatttool_prints_it():
 
 def test_the_environment_overrides_the_address():
     # Only objects are built and command() is read: nothing here is started.
-    with env(IRIS_LAMP_MAC=None, IRIS_LAMP_GATTTOOL=None):
+    with env(IRIS_LAMP_MAC=FAKE_MAC, IRIS_LAMP_HANDLE=None, IRIS_LAMP_GATTTOOL=None):
         g = REAL_GATT()
-        check(
-            g.mac == "C7:F7:25:30:DB:48" and g.handle == "0x0006", f"{g.mac} {g.handle}"
-        )
-        check(
-            "gatttool -t public -b C7:F7:25:30:DB:48 -I" in g.command()[2], g.command()
-        )
+        check(g.mac == FAKE_MAC and g.handle == "0x0006", f"{g.mac} {g.handle}")
+        check(f"gatttool -t public -b {FAKE_MAC} -I" in g.command()[2], g.command())
     with env(IRIS_LAMP_MAC="11:22:33:44:55:66"):
         check(REAL_GATT().mac == "11:22:33:44:55:66", "IRIS_LAMP_MAC")
     with env(IRIS_LAMP_MAC="x; rm -rf /"):
         check("'x; rm -rf /'" in REAL_GATT().command()[2], "the address is quoted")
+
+
+def test_the_address_is_required():
+    """No default: unset, empty or blank IRIS_LAMP_MAC is a clear error, and no program
+    is started (the fake gatttool would record a call, and the guard would fail the run)."""
+    state = pathlib.Path(os.environ["IRIS_LAMP_STATE"])
+    before = state.read_bytes() if state.exists() else None
+    for value in (None, "", "  "):
+        with env(IRIS_LAMP_MAC=value):
+            try:
+                REAL_GATT()
+            except lamp.LampError as e:
+                check(str(e).startswith("IRIS_LAMP_MAC is not set"), str(e))
+                check(e.code == 2, f"exit status {e.code}")
+            else:
+                raise SystemExit(f"FAIL a Gatt was built with IRIS_LAMP_MAC={value!r}")
+            # the command line: one line naming the setting, a non-zero status, no daemon
+            # socket, no state written, and the Bluetooth class never built
+            lamp.Gatt = (
+                REAL_GATT  # the CLI builds the real class; its start() stays guarded
+            )
+            try:
+                status, text = lamp.run(["on"])
+            finally:
+                lamp.Gatt = ForbiddenGatt
+            check(status == 2 and text.startswith("IRIS_LAMP_MAC is not set"), text)
+            check("\n" not in text, text)
+            status, text = lamp.run(["daemon"])
+            check(status == 2 and text.startswith("IRIS_LAMP_MAC is not set"), text)
+    after = state.read_bytes() if state.exists() else None
+    check(before == after, "the state file changed")
+    check(not VIOLATIONS, f"{VIOLATIONS}")
 
 
 def test_the_guard_refuses_a_real_gatttool():
@@ -812,7 +840,7 @@ def test_the_guard_refuses_a_real_gatttool():
     VIOLATIONS.clear()
     for tool, mac in (
         ("/usr/bin/gatttool", FAKE_MAC),
-        (str(TMP / "x"), "C7:F7:25:30:DB:48"),
+        (str(TMP / "x"), "AA:BB:CC:00:00:02"),
     ):
         with env(IRIS_LAMP_GATTTOOL=tool):
             try:
@@ -879,6 +907,7 @@ test_the_gatttool_session_in_a_pty()
 test_a_failed_connect_and_a_drop_are_noticed()
 test_feed_reads_the_output_the_way_gatttool_prints_it()
 test_the_environment_overrides_the_address()
+test_the_address_is_required()
 test_the_guard_refuses_a_real_gatttool()
 test_stop_session_reaps_what_ignores_term()
 check(not VIOLATIONS, f"a test reached for a real gatttool: {VIOLATIONS}")

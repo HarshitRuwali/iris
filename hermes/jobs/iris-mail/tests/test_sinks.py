@@ -140,7 +140,7 @@ class ArgvTests(SinkCase):
         for good in (
             "mac",
             "mac.local",
-            "harshit@100.64.0.9",
+            "owner@100.64.0.9",
             "mac-mini.tail1234.ts.net",
             "user@host:22",
         ):

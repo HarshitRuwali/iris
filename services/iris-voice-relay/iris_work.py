@@ -1,13 +1,19 @@
-"""The signs that a text holds content from his work, shared by the voice relay and the
+"""The signs that a text holds content from the owner's work, shared by the voice relay and the
 background helper (hermes/skills/iris-background/bg_task.py): the `=> work` header line
 and the work terms. One copy, so the relay and a background job decide the same way.
 
 Standard library only; importing this module touches no files. The relay keeps the work
 terms file's path and the cache, so each caller passes its own.
+
+The always-work terms are the owner's site file, one term per line (site_terms_path): a
+safety net that keeps work out of the personal room when the generated work terms file is
+missing or bad. No term is built in.
 """
 
 import json
+import os
 import re
+from pathlib import Path
 
 # What may wrap or lead a header line, on top of blanks, quotes and backticks (the relay's
 # HEADER_FRILLS): bold and italic marks, curly quotes, a quote or heading or bullet mark.
@@ -20,8 +26,32 @@ MARK_FRILLS = HEADER_FRILLS + "*_“”‘’>#-•"
 # included (is_work_header).
 WORK_HEADER = re.compile(r"work(?![^\W_])", re.IGNORECASE)  # the word, not worker
 
-BUILTIN_WORK_TERMS = ("optimuslabs", "optimus labs")
+SITE_TERMS_ENV = "IRIS_SITE_WORK_TERMS"
 MIN_TERM_CHARS = 5  # a shorter term would match everyday words
+
+
+def site_terms_path():
+    """The owner's always-work terms file: $IRIS_SITE_WORK_TERMS when set, else
+    ${XDG_CONFIG_HOME:-~/.config}/iris/work-terms."""
+    given = os.environ.get(SITE_TERMS_ENV)
+    if given:
+        return Path(given).expanduser()
+    config = os.environ.get("XDG_CONFIG_HOME") or "~/.config"
+    return Path(config).expanduser() / "iris" / "work-terms"
+
+
+def read_site_terms(path):
+    """The terms of the site file `path` and a note on its state, "ok", "missing" or
+    "bad": plain text, one term per line, blank lines and lines starting with # ignored,
+    whitespace around a term stripped. A file that cannot be read counts as missing."""
+    try:
+        text = path.read_text()
+    except FileNotFoundError:
+        return [], "missing"
+    except (OSError, ValueError):
+        return [], "bad"
+    lines = (x.strip() for x in text.splitlines())
+    return [x for x in lines if x and not x.startswith("#")], "ok"
 
 
 def marker_name(session):
@@ -73,7 +103,7 @@ def norm_words(text):
 
 def read_work_terms(path):
     """The terms of the file `path` (`{"terms": [...]}`) and a note on its state, "ok",
-    "missing" or "bad"; the built-in terms apply in every case."""
+    "missing" or "bad"; the site terms apply in every case."""
     try:
         data = json.loads(path.read_text())
         terms = data["terms"]
@@ -86,26 +116,38 @@ def read_work_terms(path):
     return [t for t in terms if isinstance(t, str)], "ok"
 
 
-def work_terms_regex(path, cache, log):
-    """The compiled pattern of every work term (built-in and file `path`), reloaded when the
-    file changes. `cache` is the caller's `{"mtime": False, "regex": None}`. A missing or
-    unreadable file is reported once through `log(text)` and the built-in terms alone
-    apply."""
+def _mtime(path):
     try:
-        mtime = path.stat().st_mtime_ns
+        return path.stat().st_mtime_ns
     except OSError:
-        mtime = None
+        return None
+
+
+def work_terms_regex(path, cache, log):
+    """The compiled pattern of every work term (the site file, see site_terms_path, and the
+    file `path`), reloaded when either file changes. `cache` is the caller's
+    `{"mtime": False, "regex": None}`. A missing or unreadable file `path` or an unreadable
+    site file is reported once through `log(text)` and the other terms alone apply. With no
+    term at all the pattern matches nothing."""
+    site = site_terms_path()
+    mtime = (_mtime(path), site, _mtime(site))
     if cache["regex"] is not None and cache["mtime"] == mtime:
         return cache["regex"]
     listed, state = read_work_terms(path)
     if state != "ok":  # once: the pattern is cached until the file changes
-        log(f"work terms file {state}: only the built-in terms apply")
-    terms = {norm_words(t) for t in (*BUILTIN_WORK_TERMS, *listed)}
+        log(f"work terms file {state}: only the site terms apply")
+    fixed, site_state = read_site_terms(site)
+    if site_state == "bad":
+        log("site work terms file unreadable: treated as missing")
+    terms = {norm_words(t) for t in (*fixed, *listed)}
     terms = sorted(
         (t for t in terms if len(t) >= MIN_TERM_CHARS), key=len, reverse=True
     )
     alt = "|".join(re.escape(t) for t in terms)
-    cache["regex"] = re.compile(rf"(?<![a-z0-9])(?:{alt})(?![a-z0-9])")
+    # an empty alternation would match everywhere: with no term, match nothing
+    cache["regex"] = re.compile(
+        rf"(?<![a-z0-9])(?:{alt})(?![a-z0-9])" if alt else r"(?!)"
+    )
     cache["mtime"] = mtime
     return cache["regex"]
 
