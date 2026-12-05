@@ -10,16 +10,86 @@ skills and jobs, policy files, deploy files, tests. Speech recognition, the wake
 text to speech run on the box; nothing in the repo names a particular owner's machines,
 accounts or places: those are settings (see [Site settings](docs/site-settings.md)).
 
+## What she does
+
+Say "Hey Iris" and then what you want. Commands the box knows are done at once, without a
+model: "play some music", "pause the music", "set volume to 40", "set a timer for 5
+minutes", "lamp on", "what time is it". Everything else goes to the Hermes agent, which
+answers in a sentence or two out loud and writes the session into a Matrix room. Speech is
+recognised in English.
+
+## What you need
+
+- A Linux machine with systemd user services and PipeWire, with a microphone and a speaker
+  (a USB speakerphone works well). It stays on. x86_64 is what runs today; the speech library
+  also has aarch64 builds, which are untested here.
+- About 1 GB of disk for the speech models, and a Rust toolchain to build the listener and
+  the speech server (the setup installs one for your user if it is missing).
+- [Hermes Agent](https://github.com/NousResearch/hermes-agent) with a model provider and
+  its key. The setup installs Hermes when it is not there.
+- A Matrix account for Iris and one for you. The voice loop does not start without its
+  Matrix room.
+
 ## Setting it up
 
-Ask a coding agent (Claude Code, Codex, Hermes or another) in a checkout of this repo to
-set the project up. It follows the setup skills: [skills/iris-setup/SKILL.md](skills/iris-setup/SKILL.md)
-is the entry, with one skill per part beside it and the ground rules in
-[skills/iris-setup/RULES.md](skills/iris-setup/RULES.md). The agent asks for credentials
-and a few facts once, asks before anything needs root, and does the rest: the machine
-check, Hermes, the Matrix room, the settings, the speech models, the install and the
-final check. `AGENTS.md` points agents there, and `.claude/skills` is a link to `skills/`.
-By hand, the same steps are in [docs/voice/install.md](docs/voice/install.md).
+Clone the repo on that machine and ask a coding agent (Claude Code, Codex, Hermes or
+another) to set the project up. It follows the setup skills under `skills/`:
+[skills/iris-setup/SKILL.md](skills/iris-setup/SKILL.md) is the entry, with one skill per
+part beside it and the ground rules in [skills/iris-setup/RULES.md](skills/iris-setup/RULES.md).
+`AGENTS.md` points agents there, and `.claude/skills` is a link to `skills/`.
+
+What the agent asks of you, once, at the start: the model provider and its key, the Matrix
+homeserver with Iris's account and your own id, your nearest city for the weather, which
+microphone and speaker when the machine has several, and which of the optional parts you
+want. It shows you every command that needs root before it runs one. The rest it does
+itself: the machine check, Hermes, the Matrix room, the settings, the speech models, the
+build and install, and the final check. The last step is yours: say "Hey Iris, what time
+is it?".
+
+The parts, each with its own skill:
+
+| Part | Skill | What you get |
+|---|---|---|
+| The machine | `iris-setup-machine` | The checks and packages the rest needs, the microphone and the speaker picked |
+| Hermes | `iris-setup-hermes` | The agent behind Iris, with her skills and plugins |
+| Matrix | `iris-setup-matrix` | Iris's account and the voice notes room |
+| Settings | `iris-setup-site` | `~/.config/iris/env`: the devices, your place, the fast tier |
+| The voice loop | `iris-setup-voice` | The speech models, the listener, the speech server and the relay, started and checked |
+| Music | `iris-setup-music` | "Play ...", "pause", "next" on a Spotify speaker named Iris |
+| Lamp | `iris-setup-lamp` | "Lamp on", looks and modes on one kind of Bluetooth lamp |
+| Presence | `iris-setup-presence` | Home or away from your phone |
+| Notifications | `iris-setup-notifications` | Notices nobody asked for, and a weekday morning brief |
+| Memory | `iris-setup-memory` | Facts and summaries kept across sessions |
+| Voiceprint | `iris-setup-voiceprint` | Wakes that are not your voice are dropped in a noisy room |
+| Dashboard | `iris-setup-dashboard` | A status page on your own devices |
+| Phone | `iris-setup-phone` | Push to talk from a phone or watch |
+| Learning | `iris-setup-learning` | A weekly job that learns misheard commands |
+| Mail | `iris-setup-mail` | A newsletter digest and to-dos from Gmail, read-only |
+| Google | `iris-setup-google` | Gmail and Calendar through Google's hosted MCP servers |
+| T3 Code | `iris-setup-t3` | Coding work sent to T3 Code |
+| Updates | `iris-setup-updates` | A nightly Hermes update with checks |
+
+The first five are the core, in that order; the others are optional and can be added later
+by running their skill. By hand, the same steps are in
+[docs/voice/install.md](docs/voice/install.md). Your own values (devices, place, accounts)
+live under `~/.config/iris/`, never in the checkout:
+[docs/site-settings.md](docs/site-settings.md) lists them.
+
+## What does not work yet
+
+The setup skills say these where they apply. None is something the setup can fix:
+
+- There is no mode without Matrix: the relay needs Hermes and a Matrix voice notes room.
+- The voiceprint needs a cohort mean file that no script in the repo produces, and there
+  is no enrolment command.
+- The lamp needs `gatttool`, which the Bluetooth packages of some distributions no longer
+  ship.
+- The meeting heads-up calls a mail command that does not exist yet.
+- Nothing logs voice exchanges into `iris-memory` yet.
+- The nightly update is built for a two-machine setup; a single machine fails some of its
+  checks.
+- No skill has been run end to end on a fresh machine yet: the skills were checked against
+  the code and with dry runs.
 
 Status: the desk voice loop runs as `services/iris-listen`,
 `services/iris-tts` and `services/iris-voice-relay` (see `docs/voice/index.md`). Iris's own
