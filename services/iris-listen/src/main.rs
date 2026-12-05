@@ -204,9 +204,9 @@ use iris_listen::{
     heard_at_ms, hotwords_score, is_call_start, match_line, name_at_field, non_negative, now_ms,
     pick_ack, plan_bare_wake, plan_hotwords, positive, quiet_chunks, relay_intent,
     route_utterance_kws, save_wav, serve_transcripts, session_due, session_origin,
-    silero_vad_config, skip_decode, spool_body, switch_enabled, wav_bytes, AckPlay, CallChange,
-    CallState, Decision, EarlyAction, EarlyCfg, EarlyState, Endpoint, Hotwords, Intent, KwsGate,
-    KwsHits, KwsMode, NoiseFloor, OpenSession, Origin, Route, RouteLimits, SilenceEvent,
+    silero_vad_config, skip_decode, spool_body, switch_enabled, take_if_due, wav_bytes, AckPlay,
+    CallChange, CallState, Decision, EarlyAction, EarlyCfg, EarlyState, Endpoint, Hotwords, Intent,
+    KwsGate, KwsHits, KwsMode, NoiseFloor, OpenSession, Origin, Route, RouteLimits, SilenceEvent,
     SilenceWatch, SpoolExtra, WakeInfo, WakeStrength, Window, CALL_FILE, CALL_WAKE_FILE, CHUNK_S,
     HOTWORDS_PATHS, KWS_STEM, KWS_TAIL_S, SR,
 };
@@ -1954,28 +1954,32 @@ impl Listener {
     fn close_idle_session(&mut self) {
         let now = self.now_s();
         let talking = self.capture.is_some() && self.end.heard();
-        let due = self.session.as_ref().is_some_and(|ss| {
+        let (window_end, dispatch_s) = (self.window.end(), self.cfg.dispatch_s);
+        // take_if_due checks before taking: a session not yet due must stay in its slot
+        let due = take_if_due(&mut self.session, |ss| {
             session_due(
                 ss.has_text(),
                 now,
                 ss.last_end,
-                self.window.end(),
-                self.cfg.dispatch_s,
+                window_end,
+                dispatch_s,
                 talking,
             )
         });
-        // check before taking: take() empties the slot, so a session not yet due must stay
-        if !due {
-            return;
+        if let Some(sess) = due {
+            self.dispatch(sess, now);
         }
-        self.dispatch_session(now);
     }
 
     /// Take the open session and write it to the spool, logging its `SESSION` line.
     fn dispatch_session(&mut self, now: f64) {
-        let Some(sess) = self.session.take() else {
-            return;
-        };
+        if let Some(sess) = self.session.take() {
+            self.dispatch(sess, now);
+        }
+    }
+
+    /// Write the session `sess`, already out of its slot, to the spool, logging its `SESSION` line.
+    fn dispatch(&mut self, sess: Session, now: f64) {
         let text = sess.text();
         if self.call_on() && !text.trim().is_empty() && !call_passes(&Route::WakeCommand(text), "")
         {
@@ -3337,6 +3341,111 @@ mod tests {
             let text = transcript(&boosted, &audio);
             assert!(!text.is_empty(), "{name}");
             assert_eq!(text, transcript(&greedy, &audio), "{name}");
+        }
+    }
+
+    /// Properties of what the listener does when a spool write fails or the microphone dies.
+    mod properties {
+        use super::*;
+        use proptest::prelude::*;
+
+        /// A file system error with a message of its own.
+        fn failure(what: &'static str, why: &str) -> SpoolError {
+            SpoolError {
+                what,
+                error: std::io::Error::other(why.to_string()),
+            }
+        }
+
+        proptest! {
+            /// A session is reported as handed over exactly when its json was written, and every
+            /// file that was not written is reported, in the order recording, then session.
+            #[test]
+            fn a_spool_write_is_reported_as_it_went(
+                now in 0.0f64..1e5,
+                json_failed in any::<bool>(),
+                wav_failed in any::<bool>(),
+                spooled_ms in any::<u64>(),
+                why in "[a-z ]{1,20}",
+            ) {
+                let written = if json_failed {
+                    Err(failure("json", &why))
+                } else {
+                    Ok(Spooled {
+                        spooled_ms,
+                        wav_error: wav_failed.then(|| failure("wav", &why)),
+                    })
+                };
+                let handed_over = std::cell::Cell::new(false);
+                let lines = spool_report(now, written, |ms| {
+                    handed_over.set(true);
+                    format!("SESSION {ms}")
+                });
+                let mut want = Vec::new();
+                if json_failed {
+                    want.push(format!("t={now:.1} SPOOL failed (json: {why})"));
+                } else {
+                    if wav_failed {
+                        want.push(format!("t={now:.1} SPOOL failed (wav: {why})"));
+                    }
+                    want.push(format!("SESSION {spooled_ms}"));
+                }
+                prop_assert_eq!(lines, want);
+                prop_assert_eq!(handed_over.get(), !json_failed);
+            }
+        }
+
+        /// A command that waits for a gate file, then exits with `code`.
+        fn gated(code: i32, gate: &Path) -> String {
+            format!(
+                "while [ ! -e '{}' ]; do sleep 0.01; done; exit {code}",
+                gate.display()
+            )
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig { cases: 16, max_shrink_iters: 2, ..ProptestConfig::default() })]
+
+            /// When the microphone goes silent the audio loop gets its line back while the
+            /// unmute command is still running (it waits for a gate the test opens afterwards),
+            /// and the outcome and `.mic-silent` follow from the command's own thread.
+            #[test]
+            fn the_unmute_command_never_holds_up_the_audio_loop(
+                code in 0i32..4,
+                secs in 1.0f64..3600.0,
+                now in 0.0f64..1e5,
+                with_file in any::<bool>(),
+            ) {
+                let dir = std::env::temp_dir().join(format!(
+                    "iris-listen-gate-{}-{code}-{with_file}",
+                    std::process::id()
+                ));
+                let _ = std::fs::remove_dir_all(&dir);
+                std::fs::create_dir_all(&dir).unwrap();
+                let gate = dir.join("gate");
+                let file = format!("{}/.mic-silent", dir.display());
+                let cfg = mic_cfg(Some(&gated(code, &gate)), with_file.then_some(file.as_str()));
+                let (lines, log) = collecting_log();
+                let worker = on_mic_event(SilenceEvent::Silent { secs }, now, &cfg, log)
+                    .expect("the command runs on a thread");
+                let silent = format!("t={now:.1} MIC SILENT (digital silence for {secs:.0}s)");
+                // back in the audio loop, the command has not ended
+                prop_assert_eq!(lines.lock().unwrap().clone(), vec![silent.clone()]);
+                prop_assert!(!Path::new(&file).exists());
+                std::fs::write(&gate, "").unwrap();
+                worker.join().unwrap();
+                let outcome = if code == 0 {
+                    format!("t={now:.1} MIC UNMUTE ran")
+                } else {
+                    format!("t={now:.1} MIC UNMUTE failed (exit {code})")
+                };
+                prop_assert_eq!(lines.lock().unwrap().clone(), vec![silent, outcome]);
+                if with_file {
+                    let word = if code == 0 { "unmuted\n" } else { "silent\n" };
+                    prop_assert_eq!(std::fs::read_to_string(&file).unwrap(), word);
+                }
+                std::fs::remove_dir_all(&dir).unwrap();
+            }
         }
     }
 }

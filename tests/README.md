@@ -60,6 +60,32 @@ one the command's parser defines (the option table in `src/cli.rs` for a Rust co
 Prints `MISSING ...`, `BROKEN link ...` or a sentence naming the drift, and exits
 non-zero if any is found.
 
+## bug-properties/ and bug-properties-test.sh
+
+`bug-properties/` holds the ledgers of every bug fixed in this repository and what keeps it
+fixed: `rust.tsv` (the Rust code), `relay.tsv` (the Python voice relay) and `other.tsv` (the
+rest of the Python and the shell scripts). One row per fixed defect, tab separated; a commit that
+fixed several defects has several rows. The columns are `commit` (12 characters), `subject`,
+`status` (`property`: a test over generated input covers the rule the bug broke; `example`: an
+example test does and a property is not meaningful; `none`: nothing does, the note says why),
+`test` (`<path>::<test name>`, empty or `-` for `none`), `mutation` (`fails` when the test failed
+with the bug put back, `not run` otherwise) and `note`. A property counts only when it failed
+under its bug: the mutation is a scratch edit of the shipped code, never committed.
+
+`bug-properties-test.sh` checks the ledgers against git and the sources: each commit exists with
+the subject the row gives, the words of `status` and `mutation` are the allowed ones, the named
+test is written in the named file, and every non-merge commit whose subject starts with `fix`
+and that is reachable from the commit in `bug-properties/covered-through` has a row. A fix made
+after that commit is not refused for lacking a row; add its row and move `covered-through`
+forward to keep the ledgers complete. The check needs the full history, so CI's `repo checks`
+job checks out with `fetch-depth: 0`.
+
+The Rust properties are `proptest` tests next to the code they test: a `property_tests` or
+`properties` module in the file, or `libs/iris-intents/src/properties.rs`. A property that finds
+a counterexample the code still has is `#[ignore = "counterexample: ..."]` and its failing input
+is kept in the crate's `proptest-regressions/` folder. The Python ones are described under
+[Property tests](#property-tests) below.
+
 ## install-test.sh
 
 Runs `deploy/voice/install.sh all` (and single components) against stub commands (a fake `systemctl` that records its calls and
@@ -122,6 +148,12 @@ check does not restart, that two in a row do, that a hang counts as a failure, t
 healthy check clears the count, that nothing is checked while the service is inactive
 or just started, and that `--dry-run` restarts nothing. Prints `FAIL <check>` per
 problem and `soloist-watchdog ok` when there is none.
+
+## soloist-unit-test.sh
+
+Reads `deploy/voice/soloist/soloist.service`: the unit waits for a name to resolve before
+Soloist starts (at boot the network comes up after the user manager), the wait is a counted loop,
+and `TimeoutStartSec` is longer than the whole wait. Prints one `ok:` line or `FAIL: <reason>`.
 
 ## hermes-t3-login-test.sh
 
@@ -207,3 +239,23 @@ existing id file is kept without `--force`, that the voice notes room's id is ne
 written, that `--adopt` takes the joined room of that name only when it is encrypted and
 holds nobody else, and that the token is never printed. Nothing real is contacted. Prints
 `FAIL <check>` or `make-work-room ok`.
+
+## Property tests
+
+A property test states the rule a fixed bug broke and checks it over generated inputs, so the
+whole class of bug is covered and not only the reported example. They are ordinary tests
+for the runner: `test_properties.py` next to the code it covers (iris-memory, iris-lamp,
+iris-presence, iris-dashboard, the Hermes plugins and jobs, the background skill,
+`tools/voice-eval/`, `deploy/voice/`), and `tests/<name>-prop-test.py` for the shell scripts
+under `deploy/` and for `tests/conventional-commits.sh`. They use the standard library only.
+
+Each folder with properties holds its own small `prop.py` (a component may not import the
+repo-level `tests/` folder, so the copies are identical on purpose): `forall(gen, prop,
+cases)` draws inputs from a seeded `random.Random` and, when `prop` fails, reports the seed,
+the case number and the input. The seed is fixed, so a run is repeatable; `PROP_SEED=7`
+and `PROP_CASES=1000` replay or widen a run:
+
+    PROP_SEED=7 python3 -I hermes/skills/iris-background/test_properties.py
+
+The rows of `tests/bug-properties/other.tsv` name these tests (see
+[bug-properties/](#bug-properties-and-bug-properties-testsh) above).

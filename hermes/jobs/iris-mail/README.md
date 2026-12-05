@@ -381,8 +381,9 @@ characters, calls are batched to about 20,000 characters of mail, replies are ca
 `max_tokens`, and thinking is off through `extra_body`. Other file locations can be moved
 with `IRIS_MAIL_CONFIG_DIR` and `IRIS_MAIL_STATE_DIR`.
 
-Delivery to Matrix is `iris-matrix-send -t matrix -q` with the message on stdin. The message
-starts with the headline; nothing precedes it. The client hands the message to the running
+Delivery to Matrix is `iris-matrix-send -t matrix --text-only -q` with the message on stdin
+(`--text-only`: a `MEDIA:<path>` line in mail or model text is posted as text and uploads
+nothing). The message starts with the headline; nothing precedes it. The client hands the message to the running
 Hermes gateway (the `matrix-outbox` plugin), which posts it with its own encrypted session.
 The gateway must be running with the plugin enabled; the job never falls back to
 `hermes send`, which would corrupt the gateway's encryption device.
