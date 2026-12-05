@@ -44,7 +44,7 @@ MAX_REPLY_LINES = 1000  # log lines skipped before a TEXT line, at most
 HOME = pathlib.Path.home()
 DEFAULT_MODEL = (
     HOME
-    / "Developer/feasibility/models/sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming"
+    / ".local/share/iris/models/sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming"
 )
 
 

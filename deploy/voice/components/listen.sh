@@ -68,6 +68,7 @@ next_steps() {
   iris-listen.service): Parakeet Unified ($asr_name), silero_vad.onnx for VAD_MODEL and the
   keyword spotter $kws_name. Override the directory with:
   systemctl --user edit iris-listen
+  deploy/voice/fetch-models.sh downloads and checks every model that is missing. By hand:
   The recogniser, if it is not there yet (official sherpa-onnx release, checked against its sha256):
     curl -L -o /tmp/$asr_name.tar.bz2 $asr_url
     echo "$asr_sha256  /tmp/$asr_name.tar.bz2" | sha256sum -c -

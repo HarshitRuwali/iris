@@ -2,7 +2,7 @@
 //! original one-shot mode.
 //!
 //! Skipped (and says so) unless `IRIS_TTS_TEST_MODEL` names a Kokoro model directory, for
-//! example `IRIS_TTS_TEST_MODEL=~/Developer/feasibility/models/kokoro-multi-lang-v1_0 cargo test -p iris-tts
+//! example `IRIS_TTS_TEST_MODEL=~/.local/share/iris/models/kokoro-multi-lang-v1_0 cargo test -p iris-tts
 //! --release --test serve -- --nocapture`. The model is not on every machine, so CI and the
 //! development host skip it; the protocol itself is covered by the unit tests in `src/lib.rs`.
 

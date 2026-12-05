@@ -51,7 +51,10 @@ On the box, from a checkout of this repo (needs a Rust toolchain on the box):
    installed with this checkout and prints `same`, `differs` or `missing` per file, without
    writing anything. Hermes plugins are only copied: enabling one is a manual step (see
    [Matrix sends](matrix-sends.md#matrix-sends) and [Work room](work-room.md#work-room)).
-2. The speech models: `~/Developer/feasibility/models` holds Parakeet Unified
+2. The speech models: `deploy/voice/fetch-models.sh` downloads them, checks each against
+   its sha256 and installs it (`--list` shows what is there, `--dry-run` what a run would
+   get; the table is `deploy/voice/models.tsv`). The rest of this step says what each one
+   is. `~/.local/share/iris/models` holds Parakeet Unified
    (`sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming`, a separate download with
    its sha256 under [Parakeet Unified](wake.md#parakeet-unified); `install.sh listen` warns when it is
    missing, prints the commands, and stops if the unit's `BPE_VOCAB` file is not committed),
@@ -63,7 +66,7 @@ On the box, from a checkout of this repo (needs a Rust toolchain on the box):
    [The keyword spotter](wake.md#the-keyword-spotter); `install.sh listen` warns when the directory is
    missing and prints the same commands, and `iris-listen` will not start without it). The
    old `sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01` is no longer used. The voice activity model is a separate
-   file (`VAD_MODEL` in the unit): `curl -L -o ~/Developer/feasibility/models/silero_vad.onnx
+   file (`VAD_MODEL` in the unit): `curl -L -o ~/.local/share/iris/models/silero_vad.onnx
    https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx`.
    `install.sh listen` warns when it is missing, and `iris-listen` will not start without it.
    The Kokoro binary is `~/.local/bin/iris-tts`, built from `services/iris-tts` by
@@ -83,7 +86,10 @@ On the box, from a checkout of this repo (needs a Rust toolchain on the box):
    encrypted private room as @iris, invite the first `MATRIX_ALLOWED_USERS` entry (or
    `--invite`), and save the room id to `~/.local/share/iris/voice-notes-room`. Then add
    the id to Hermes as described above.
-5. `systemctl --user enable --now iris-tts iris-listen iris-voice-relay` starts the three
+5. The microphone and the speaker are set in `~/.config/iris/env` (`SRC` and `IRIS_SINK`,
+   PipeWire node names; the template is `deploy/voice/iris.env.example`). The units are
+   user units: `loginctl enable-linger` keeps them running without a login.
+   `systemctl --user enable --now iris-tts iris-listen iris-voice-relay` starts the three
    services (once). `install.sh tts` installs `iris-tts.service` but never enables it, so this
    is the step that does. To upgrade later, run `deploy/voice/install.sh --restart all`, which
    restarts the services whose files changed, once each. The Soloist units are enabled separately, see

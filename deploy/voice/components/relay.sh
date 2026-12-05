@@ -37,8 +37,10 @@ next_steps() {
   Check: systemctl --user status iris-tts iris-listen iris-voice-relay
 
   Morning brief (weekdays at 09:00; see "Morning brief" in docs/voice/morning-brief.md):
-    install -d -m 0700 ~/.config/iris && cp deploy/voice/iris.env.example ~/.config/iris/env
-    (put your place in it; the relay reads the same file for its weather report)
+    install -d -m 0700 ~/.config/iris
+    [ -e ~/.config/iris/env ] || install -m 0600 deploy/voice/iris.env.example ~/.config/iris/env
+    (uncomment IRIS_WEATHER_LATLON and IRIS_PLACE and put your place in them; the relay reads
+    the same file for its weather report)
     systemctl --user enable --now iris-morning.timer
     iris-morning --dry-run       (prints today's brief)
 

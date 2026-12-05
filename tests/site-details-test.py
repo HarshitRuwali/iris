@@ -4,8 +4,8 @@
 Two kinds of check over every tracked text file:
 
 - Shapes. A tailnet address outside 100.64.0.0/24, a tailnet name that is not a placeholder,
-  a hardware address outside the placeholder ranges, a home directory of a real-looking
-  account, a Matrix id or a mail address on a domain that is not reserved for examples.
+  a hardware address outside the placeholder ranges, an audio device name that carries a
+  serial number, a home directory of a real-looking account, a Matrix id or a mail address on a domain that is not reserved for examples.
 - Words. Each word (and each hyphenated compound) of every file is hashed and compared with
   FORBIDDEN, the hashes of names that were once written into this repo. The names are kept
   as hashes so that this file does not hold them.
@@ -26,6 +26,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 FORBIDDEN = frozenset(
     {
+        "2c661188dafe3aeb11f7d65d5439101b853727d9147d66a4ae97f9598e3cf825",
         "a04313a6d9030b838d2505c5c91933a480656551de37256a5d51b1a3aab10409",
         "925e2b1a37e8212265f53faaeff8f154ddc9d1e20e0cc021ec206d0a65cc5e4e",
         "1184a521b52dad080bb5b643d09234fe24d5503a8ca9b557d379252dea4c43c9",
@@ -83,6 +84,11 @@ SHAPES = (
         "a hardware address outside the placeholder ranges",
         re.compile(r"(?<![0-9a-f:])([0-9a-f]{2}:){5}[0-9a-f]{2}(?![0-9a-f:])"),
         lambda m: m.group().startswith(MAC_PREFIXES),
+    ),
+    (
+        "an audio device name with a serial number",
+        re.compile(r"alsa_(?:input|output)\.usb-[a-z0-9_.-]+"),
+        lambda m: re.search(r"[0-9a-f]{12,}", m.group()) is None,
     ),
     (
         "a home directory of a real-looking account",

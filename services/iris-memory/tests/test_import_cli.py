@@ -91,12 +91,9 @@ class SeedTest(MemoryCase):
         self.assertEqual(len(names), len(entries))
         text = " ".join(e["description"] + " " + e["body"] for e in entries).lower()
         for needle in (
-            "r255 g126 b30",
-            "brightness 100",
             "work t3 environment",
             "matrix",
             "spoken yes",
-            "lives alone",
             "music",
             "lights",
             "never spoken out of the blue",

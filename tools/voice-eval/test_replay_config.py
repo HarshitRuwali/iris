@@ -170,8 +170,11 @@ def test_real_unit(home):
             check(passed[name][0] == value.replace("%h", str(home)), f"{name} value")
         else:
             check(name in skipped, f"{name} is neither passed nor listed as skipped")
-    for name in ("SAVE_DIR", "ACK_WAV", "ACK_SINK", "SRC", "MISS_DIR", "M"):
+    for name in ("SAVE_DIR", "ACK_WAV", "MISS_DIR", "M"):
         check(name in skipped and name not in passed, f"{name} must not be passed")
+    # The devices come from ~/.config/iris/env, not from the unit: the replay never sees them.
+    for name in ("ACK_SINK", "SRC", "IRIS_SINK"):
+        check(name not in passed, f"{name} must not be passed")
     check(
         passed["SPOOL_DIR"][1] == "replay-only" and "ack" not in passed["SPOOL_DIR"][0],
         "spool",

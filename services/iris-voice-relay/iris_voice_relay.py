@@ -238,8 +238,8 @@ Environment variables (all optional):
                    $XDG_RUNTIME_DIR/iris-tts.sock (/run/user/<uid>/iris-tts.sock when
                    unset). One JSON line {"text", "out"} in, one {"ok", ...} line out; when
                    the socket is missing or fails, IRIS_TTS_BIN is spawned instead
-  IRIS_TTS_MODEL   Kokoro model directory, default ~/Developer/feasibility/models/kokoro-multi-lang-v1_0
-  IRIS_SINK        PipeWire sink replies are played on, default the EMEET speaker
+  IRIS_TTS_MODEL   Kokoro model directory, default ~/.local/share/iris/models/kokoro-multi-lang-v1_0
+  IRIS_SINK        PipeWire sink replies are played on, default the default sink
   SOLOIST_BIN      the `soloist` binary, default ~/.local/bin/soloist
   IRIS_LAMP_BIN    the `iris-lamp` command the lamp voice commands run, default
                    ~/.local/bin/iris-lamp
@@ -502,16 +502,21 @@ TTS = [
     os.environ.get("IRIS_TTS_BIN", default_tts_bin()),
     os.environ.get(
         "IRIS_TTS_MODEL",
-        str(HOME / "Developer/feasibility/models/kokoro-multi-lang-v1_0"),
+        str(HOME / ".local/share/iris/models/kokoro-multi-lang-v1_0"),
     ),
 ]
 TTS_SOCKET_TIMEOUT_S = (
     30  # the resident synthesiser answers within this, else it is spawned
 )
-SINK = os.environ.get(
-    "IRIS_SINK",
-    "alsa_output.usb-EMEET_OfficeCore_M0_Plus_EMEET_OfficeCore_M0_Plus_EM140c8d78cae8a613-00.analog-stereo",
-)
+# The PipeWire sink replies are played on; empty is the default sink.
+SINK = os.environ.get("IRIS_SINK", "")
+
+
+def play_command(wav):
+    """The pw-play command for `wav`: on IRIS_SINK when it is set, else the default sink."""
+    return ["pw-play", *(["--target", SINK] if SINK else []), str(wav)]
+
+
 DEVICE_NAME = "Iris"  # the Spotify Connect device name, used when its id is unknown
 DEVICE_ID_OK = re.compile(r"[A-Za-z0-9_.-]{1,128}")
 # The warm desk session, the voice reasoning effort and the memory pre-fetch (see Relay.pick_session,
@@ -1203,7 +1208,7 @@ def tts_via_spawn(text, wav):
 
 def play_clip(wav):
     subprocess.run(
-        ["pw-play", "--target", SINK, str(wav)],
+        play_command(wav),
         stdin=subprocess.DEVNULL,
         capture_output=True,
         timeout=300,
@@ -1705,7 +1710,7 @@ class Voice:
 
     def _run_player(self, wav):
         p = subprocess.Popen(
-            ["pw-play", "--target", SINK, wav],
+            play_command(wav),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,

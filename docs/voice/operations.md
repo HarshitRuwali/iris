@@ -98,7 +98,7 @@ pause with the `EARLY_CONFIRM_S` silence), and the `SESSION` line splits it as
   server is not enabled by `install.sh`, and exits at start without its model.
 - Mic silent: `wpctl get-volume @DEFAULT_AUDIO_SOURCE@` and look for `[MUTED]`.
 - The EMEET firmware hangs on rapid stream open/close. Press the power button on the
-  device, then rebind xhci `0000:04:00.3`. Do not restart `iris-listen` in a loop (the
+  device, or unplug it and plug it in again. Do not restart `iris-listen` in a loop (the
   unit uses `RestartSec=30` for this reason).
 - Stale `voice-spool/.speaking` or `.barge` after a power cut: the relay clears them on
   start.
@@ -180,4 +180,4 @@ pause with the `EARLY_CONFIRM_S` silence), and the `SESSION` line splits it as
   reply that puts a reason in front of the token is silenced from there on, not from its
   first word.
 - The speech models (and the VAD model) are still the feasibility download under
-  `~/Developer/feasibility/models`; the Kokoro binary is now `iris-tts`, built from this repo.
+  `~/.local/share/iris/models`; the Kokoro binary is now `iris-tts`, built from this repo.

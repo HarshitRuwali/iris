@@ -18,6 +18,7 @@ The units of the voice loop load this file (`EnvironmentFile=`). The template is
 
 | Setting | What it names | Without it | Owned by |
 |---|---|---|---|
+| `SRC`, `IRIS_SINK` | The microphone and the speaker, as PipeWire node names | The default source and sink; no acknowledgement clip | [Listener settings](voice/config/iris-listen.md), [Relay settings](voice/config/iris-voice-relay.md) |
 | `IRIS_WEATHER_LATLON`, `IRIS_PLACE` | The place, for the weather and the sunset | No weather report | [Morning brief](voice/morning-brief.md), [Presence](voice/presence.md) |
 | `IRIS_LAMP_MAC` | The lamp's Bluetooth address | Lamp commands stop with a message | [Lamp](voice/lamp.md) |
 | `IRIS_PRESENCE_PHONE` | The phone's tailnet name | Presence does nothing | [Presence](voice/presence.md) |
@@ -34,6 +35,7 @@ Hermes, a command run by hand) gets the same settings from its own environment.
 |---|---|---|---|
 | `~/.config/iris/work-terms` | One term per line: names that always mean work (an organisation, a T3 environment label) | No term always means work; only the generated list applies | [Work room](voice/work-room.md) |
 | `~/.config/iris/t3-aliases.json` | The owner's project names as speech recognition writes them, hotwords and work terms | Only the shipped example table | [t3-digest](../hermes/jobs/t3-digest/README.md#spoken-names) |
+| `~/.config/iris/t3-links` | The linked T3 machines whose access `t3-links-renew` keeps alive | Only Hermes's own T3 sign-in is renewed | [Hermes and T3 Code](hermes-t3code.md) |
 | `~/.config/iris/machines.md` | What each linked machine is for and what is never done on one, read by the `t3-code` skill | The skill picks a machine from the T3 project lists alone | `hermes/skills/t3-code/SKILL.md` |
 
 ## Elsewhere

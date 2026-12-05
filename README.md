@@ -10,6 +10,17 @@ skills and jobs, policy files, deploy files, tests. Speech recognition, the wake
 text to speech run on the box; nothing in the repo names a particular owner's machines,
 accounts or places: those are settings (see [Site settings](docs/site-settings.md)).
 
+## Setting it up
+
+Ask a coding agent (Claude Code, Codex, Hermes or another) in a checkout of this repo to
+set the project up. It follows the setup skills: [skills/iris-setup/SKILL.md](skills/iris-setup/SKILL.md)
+is the entry, with one skill per part beside it and the ground rules in
+[skills/iris-setup/RULES.md](skills/iris-setup/RULES.md). The agent asks for credentials
+and a few facts once, asks before anything needs root, and does the rest: the machine
+check, Hermes, the Matrix room, the settings, the speech models, the install and the
+final check. `AGENTS.md` points agents there, and `.claude/skills` is a link to `skills/`.
+By hand, the same steps are in [docs/voice/install.md](docs/voice/install.md).
+
 Status: the desk voice loop runs as `services/iris-listen`,
 `services/iris-tts` and `services/iris-voice-relay` (see `docs/voice/index.md`). Iris's own
 memory, shared by every agent behind her, is `services/iris-memory`.
@@ -28,6 +39,8 @@ hermes/      what runs inside Hermes or as its jobs on the box: plugins, config,
 deploy/      how the programs are installed and run (see deploy/README.md)
 tools/       command-line tools: offline developer tools, and iris-learn, the weekly learning job installed on the box
 tests/       checks over the repo (see tests/README.md)
+skills/      agent skills that set Iris up on a machine, one per part (see "Setting it up");
+             the skills Iris herself uses are under hermes/skills/
 ```
 
 At the root: `release-please-config.json` and `.release-please-manifest.json`

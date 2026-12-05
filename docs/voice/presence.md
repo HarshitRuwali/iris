@@ -98,7 +98,7 @@ creates the file only if it was not there, and removes only a file it created, s
 set himself stays. The pause also stops the voice signal; the phone alone then brings `home`.
 
 **Settings** are read from the environment, then from `~/.config/iris/env`
-(`deploy/voice/iris.env.example` lists them): `IRIS_PRESENCE_PHONE` (`my-phone`),
+(`deploy/voice/iris.env.example` lists them): `IRIS_PRESENCE_PHONE` (required, no default: the phone's tailnet name, for example `my-phone`),
 `IRIS_PRESENCE_LAN`, `IRIS_PRESENCE_LAMP`, `IRIS_PRESENCE_MATRIX`, `IRIS_PRESENCE_GREET`,
 `IRIS_PRESENCE_PAUSE_CORPUS`, `IRIS_WEATHER_LATLON`. The commands can be pointed elsewhere
 with `IRIS_PRESENCE_TAILSCALE`, `IRIS_PRESENCE_LAMP_BIN`, `IRIS_PRESENCE_JOURNALCTL` and

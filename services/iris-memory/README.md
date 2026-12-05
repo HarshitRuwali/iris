@@ -192,12 +192,12 @@ Failures print `iris-memory: <reason>` and exit 1.
 
 ### Seeding
 
-`services/iris-memory/iris_memory/seed.json` is a short list of facts the owner has stated: the floor lamp's default
-look ("warm", R255 G126 B30, brightness 100), that work content never goes to the personal
+`services/iris-memory/iris_memory/seed.json` is a short list of rules the assistant keeps: that work content never goes to the personal
 Matrix room, that installs need a yes in Matrix first, that finished background work goes to
 Matrix and is never spoken out of the blue, that destructive actions need the owner's voice and
-a spoken yes, that replies are short when spoken with the details on Matrix, that the owner
-lives alone, and that other people may use music, time and lights only. Review the file; the
+a spoken yes, that replies are short when spoken with the details on Matrix, and that other
+people may use music, time and lights only. Facts about one home (a lamp's colour, who lives
+there) go in a file of the owner's own, given with `seed --file`. Review the file; the
 command skips a fact whose name already exists.
 
 `iris-memory import-hermes` reads `~/.hermes/memories/*.md` (`--dir` points elsewhere) and never

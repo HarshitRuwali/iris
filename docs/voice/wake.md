@@ -79,7 +79,7 @@ transcripts are kept in the repository) is the asr-bench tool, PR #43.
   ```
   curl -L -o /tmp/sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming.tar.bz2
   echo "99f63605b3a85a54c250c0869670a687b7d6598a47bf2421515e1f839a76e150  /tmp/sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming.tar.bz2" | sha256sum -c -
-  tar -xjf /tmp/sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming.tar.bz2 -C ~/Developer/feasibility/models
+  tar -xjf /tmp/sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming.tar.bz2 -C ~/.local/share/iris/models
   ```
 
   `install.sh listen` warns when the directory is missing and prints the same commands. The model card
@@ -118,12 +118,12 @@ transcripts are kept in the repository) is the asr-bench tool, PR #43.
 `sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20`, the chunk-8 fp32 files (`KWS_STEM`, default
 `epoch-13-avg-2-chunk-8-left-64`: `encoder-<stem>.onnx`, `decoder-<stem>.onnx`,
 `joiner-<stem>.onnx`, and `tokens.txt`). Download it from the official release, check the
-checksum and unpack it into the model directory (`$M`, `~/Developer/feasibility/models`):
+checksum and unpack it into the model directory (`$M`, `~/.local/share/iris/models`):
 
 ```
 curl -L -o /tmp/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20.tar.bz2
 echo "68447f4fbc67e70eee3a93961f36e81e98f47aef73ce7e7ca00885c6cd3616a6  /tmp/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20.tar.bz2" | sha256sum -c -
-tar -xjf /tmp/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20.tar.bz2 -C ~/Developer/feasibility/models
+tar -xjf /tmp/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20.tar.bz2 -C ~/.local/share/iris/models
 ```
 
 The keywords file lists tokens that are in the model's `tokens.txt`: for this model CMU
