@@ -50,17 +50,6 @@ def parse_line(raw):
     return (title, status) if title and status in ("firing", "resolved") else None
 
 
-def open_alerts(path):
-    """The titles that are firing now, oldest first."""
-    found = {}
-    records, _ = read_lines(path, 0)
-    for title, status in records:
-        found.pop(title, None)
-        if status == "firing":
-            found[title] = True
-    return list(found)
-
-
 def apply(firing, title, status):
     """Update the open list for one record; True when `title` just started firing."""
     if status == "resolved":

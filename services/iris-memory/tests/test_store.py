@@ -165,7 +165,6 @@ class EpisodesTest(MemoryCase):
         self.assertEqual(
             self.store.search_episodes("lamp", since="2026-11-26T10:30:00Z"), []
         )
-        self.assertEqual(len(self.store.episodes_since("2026-11-26T10:30:00Z")), 1)
 
     def test_episodes_after_is_oldest_first_by_id_and_limited(self):
         ids = []

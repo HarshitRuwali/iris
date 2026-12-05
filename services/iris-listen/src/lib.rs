@@ -52,11 +52,6 @@ pub fn call_until(contents: Option<&str>, now_s: f64) -> Option<f64> {
     (t.is_finite() && t > now_s).then_some(t)
 }
 
-/// Whether call mode is on: [`call_until`] has an end time.
-pub fn call_active(contents: Option<&str>, now_s: f64) -> bool {
-    call_until(contents, now_s).is_some()
-}
-
 /// Call mode started or ended, as seen by [`CallState::check`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum CallChange {
@@ -3733,12 +3728,16 @@ mod early_tests {
 mod call_mode_tests {
     use super::*;
 
+    fn call_is_on(contents: Option<&str>, now_s: f64) -> bool {
+        call_until(contents, now_s).is_some()
+    }
+
     #[test]
     fn call_mode_is_on_only_for_a_finite_time_in_the_future() {
-        assert!(call_active(Some("1000.5\n"), 999.0));
-        assert!(call_active(Some(" 1000 "), 999.9));
-        assert!(!call_active(Some("1000"), 1000.0), "the end itself is past");
-        assert!(!call_active(Some("1000"), 1001.0), "past");
+        assert!(call_is_on(Some("1000.5\n"), 999.0));
+        assert!(call_is_on(Some(" 1000 "), 999.9));
+        assert!(!call_is_on(Some("1000"), 1000.0), "the end itself is past");
+        assert!(!call_is_on(Some("1000"), 1001.0), "past");
         for bad in [
             "",
             "\n",
@@ -3751,9 +3750,9 @@ mod call_mode_tests {
             "-inf",
             "1e999",
         ] {
-            assert!(!call_active(Some(bad), 10.0), "{bad:?}");
+            assert!(!call_is_on(Some(bad), 10.0), "{bad:?}");
         }
-        assert!(!call_active(None, 10.0), "no file");
+        assert!(!call_is_on(None, 10.0), "no file");
         assert_eq!(call_until(Some("1500"), 10.0), Some(1500.0));
     }
 

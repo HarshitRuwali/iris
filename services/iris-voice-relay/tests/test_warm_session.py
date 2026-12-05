@@ -192,10 +192,6 @@ def talk(r, text, reply="Done for now."):
     return body, seen
 
 
-def desk_ids(r):
-    return [b["session_id"] for b in r.posted]
-
-
 def test_the_desk_session_is_reused_and_the_instructions_never_change():
     with settings(**WARM):
         r = new_relay()

@@ -959,10 +959,6 @@ class PhoneBrain:
 
     # ---- Hermes ----
 
-    def run_body(self, ask, model, session):
-        """The /v1/runs body alone, see built_run."""
-        return self.built_run(ask, model, session)[0]
-
     def built_run(self, ask, model, session):
         """The /v1/runs body. A new request has a session of its own and the recent
         conversation; an answer to a question (`session`) goes back into the session that

@@ -1351,7 +1351,7 @@ def test_the_background_note_is_read_with_the_relay_lock_held():
     check(not r.lock.locked(), "the lock was left held")
     # a yes or no answer (a session given) reads the note too, and also under the lock
     seen.clear()
-    brain.run_body("yes", None, "iris-voice-phone-1")
+    brain.built_run("yes", None, "iris-voice-phone-1")
     check(seen == [True], f"with a session: {seen}")
 
 
