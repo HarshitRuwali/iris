@@ -7,8 +7,10 @@ After=bluetooth.service
 # Connecting to the lamp takes up to about 25 s, so this daemon holds one connection and the
 # iris-lamp command hands it a command and returns at once. The lamp accepts one connection at
 # a time: stop this unit before using another app or tool on the lamp. Overrides with
-# Environment= lines (systemctl --user edit iris-lamp): IRIS_LAMP_MAC, IRIS_LAMP_HANDLE,
-# IRIS_LAMP_SOCKET, IRIS_LAMP_STATE, IRIS_LAMP_GATTTOOL and IRIS_LAMP_SCRIPT.
+# Environment= lines (systemctl --user edit iris-lamp): IRIS_LAMP_HANDLE, IRIS_LAMP_SOCKET,
+# IRIS_LAMP_STATE, IRIS_LAMP_GATTTOOL and IRIS_LAMP_SCRIPT. IRIS_LAMP_MAC (the lamp's
+# Bluetooth address) has no default and is required: set it in ~/.config/iris/env.
+EnvironmentFile=-%h/.config/iris/env
 ExecStart=/usr/bin/python3 -u %h/.local/bin/iris-lamp daemon
 Restart=on-failure
 RestartSec=10

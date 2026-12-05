@@ -6,6 +6,11 @@
 # starts with "fix" and that is reachable from the commit in tests/bug-properties/covered-through
 # has a row in one of the ledgers. A fix made after that commit needs no row for this check to
 # pass; adding one, and moving covered-through forward, keeps the ledgers complete.
+#
+# A subject written as (withheld) is not compared with git's: the commit must still exist.
+# A copy of this repository that starts from a snapshot does not hold the commits the ledgers
+# name. Such a copy carries the file tests/bug-properties/history-elsewhere, and then, while
+# the commit in covered-through is absent, the rows are checked against the sources only.
 set -u
 cd "$(dirname "$0")/.." || exit 1
 dir=${BUG_LEDGER_DIR:-tests/bug-properties}
@@ -16,6 +21,13 @@ bad() { echo "FAIL: $*"; fail=1; }
 if [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = true ]; then
   echo "FAIL: this is a shallow clone; the ledgers are checked against the full history"
   exit 1
+fi
+
+# false when the commits the ledgers name live in another repository (see the header).
+through=$(cat "$dir/covered-through" 2>/dev/null)
+history=true
+if [ -f "$dir/history-elsewhere" ] && [ -n "$through" ] && ! git cat-file -e "$through^{commit}" 2>/dev/null; then
+  history=false
 fi
 
 # Prints nothing and returns 0 when $1 (file::name) names a test written in that file.
@@ -32,11 +44,19 @@ test_exists() {
 
 check_row() {
   local ledger=$1 hash=$2 subject=$3 status=$4 test=$5 mutation=$6 note=$7
-  if [ "${#hash}" -ne 12 ] || ! git cat-file -e "$hash^{commit}" 2>/dev/null; then
-    bad "$ledger: $hash is not a commit of this repository, or not 12 characters"
+  if ! [[ $hash =~ ^[0-9a-f]{12}$ ]]; then
+    bad "$ledger: $hash is not 12 hexadecimal characters"
     return
   fi
-  [ "$(git log -1 --format=%s "$hash")" = "$subject" ] || bad "$ledger: $hash: the subject differs from git's"
+  if [ "$history" = true ]; then
+    if ! git cat-file -e "$hash^{commit}" 2>/dev/null; then
+      bad "$ledger: $hash is not a commit of this repository"
+      return
+    fi
+    [ "$subject" = "(withheld)" ] || [ "$(git log -1 --format=%s "$hash")" = "$subject" ] ||
+      bad "$ledger: $hash: the subject differs from git's"
+  fi
+  [ -n "$subject" ] || bad "$ledger: $hash: the subject is empty"
   [ -n "$note" ] || bad "$ledger: $hash: the note is empty"
   case "$mutation" in
     fails | "not run") ;;
@@ -68,8 +88,9 @@ for ledger in "$dir"/*.tsv; do
   done < <(tail -n +2 "$ledger" | tr '\t' '\037')
 done
 
-through=$(cat "$dir/covered-through" 2>/dev/null)
-if [ -z "$through" ] || ! git cat-file -e "$through^{commit}" 2>/dev/null; then
+if [ "$history" = false ]; then
+  :
+elif [ -z "$through" ] || ! git cat-file -e "$through^{commit}" 2>/dev/null; then
   bad "$dir/covered-through does not name a commit of this repository"
 else
   while read -r full subject; do
@@ -81,5 +102,9 @@ else
 fi
 
 [ "$rows" -gt 0 ] || bad "the ledgers have no rows"
-[ "$fail" -eq 0 ] && echo "ok: $rows rows in $dir agree with git and the sources, and every fix up to ${through:0:12} has a row"
+if [ "$fail" -eq 0 ] && [ "$history" = true ]; then
+  echo "ok: $rows rows in $dir agree with git and the sources, and every fix up to ${through:0:12} has a row"
+elif [ "$fail" -eq 0 ]; then
+  echo "ok: $rows rows in $dir agree with the sources (their commits are in another repository)"
+fi
 exit "$fail"

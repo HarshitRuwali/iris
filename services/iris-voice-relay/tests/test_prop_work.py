@@ -51,7 +51,12 @@ NOTES_ID, WORK_ID = "!notes:example.org", "!work:example.org"
 SENT = []
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="iris-prop-work-"))
 SESSION = "iris-voice-7"
-TERM = "acme sync"  # a listed work term (the file below); "optimuslabs" is the built-in
+TERM = "acme sync"  # a listed work term (the file below); "acmecorp" is the site term
+SITE_TERMS = (
+    TMP / "site-work-terms"
+)  # the owner's always-work file, as IRIS_SITE_WORK_TERMS
+SITE_TERMS.write_text("# made-up site terms\nacmecorp\nacme corp\n")
+os.environ["IRIS_SITE_WORK_TERMS"] = str(SITE_TERMS)
 NEUTRAL = [
     "the",
     "plan",
@@ -231,7 +236,7 @@ def gen_signs(rng):
         rng.random() < 0.25,
         rng.random() < 0.15,
         rng.choice(["none", "none", "fresh", "stale", "other"]),
-        rng.choice(["acme sync", "optimuslabs", "Optimus-Labs", "ACME_SYNC"]),
+        rng.choice(["acme sync", "acmecorp", "Acme-Corp", "ACME_SYNC"]),
     )
 
 
@@ -295,7 +300,7 @@ def run_exchange(case):
     if shape == "ignored":
         reply += "[IGNORE]"
     else:
-        reply += body + (" optimuslabs." if sign == "reply-words" else "")
+        reply += body + (" acmecorp." if sign == "reply-words" else "")
     if sign == "marker":
         write_marker()
     req = m.Utterance(text, bare=True)
@@ -308,7 +313,7 @@ def run_exchange(case):
         watcher.ask_approval(
             {
                 "description": f"run {PAYLOAD} on "
-                + ("optimuslabs" if sign == "reply-words" else "the box")
+                + ("acmecorp" if sign == "reply-words" else "the box")
             }
         )
     else:

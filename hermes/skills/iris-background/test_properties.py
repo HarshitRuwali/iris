@@ -38,6 +38,9 @@ os.environ.update(
 )
 for _key in [k for k in os.environ if k.startswith("IRIS_")]:
     del os.environ[_key]
+# The owner's always-work terms, a made-up organisation in a file of their own.
+(TMP / "site-work-terms").write_text("# made up\nacmecorp\nacme corp\n")
+os.environ["IRIS_SITE_WORK_TERMS"] = str(TMP / "site-work-terms")
 spec = importlib.util.spec_from_file_location("bg_task", SKILL / "bg_task.py")
 bg = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bg)
@@ -64,12 +67,12 @@ def oracle_header(line):
 
 
 def oracle_work(*texts):
-    """An independent reading of the work mark: a `=> work` header line, or a built-in term."""
+    """An independent reading of the work mark: a `=> work` header line, or a site term."""
     for text in texts:
         if any(oracle_header(line) for line in text.split("\n")):
             return True
         flat = " ".join(text.lower().replace("-", " ").replace("_", " ").split())
-        if re.search(r"(?<![a-z0-9])(?:optimuslabs|optimus labs)(?![a-z0-9])", flat):
+        if re.search(r"(?<![a-z0-9])(?:acmecorp|acme corp)(?![a-z0-9])", flat):
             return True
     return False
 
@@ -101,9 +104,9 @@ MARKS = (
     "=> work",
     "**=> work**",
     "> => `work`: T3",
-    "build optimuslabs",
-    "Optimus-Labs repo",
-    "OPTIMUS_LABS",
+    "build acmecorp",
+    "Acme-Corp repo",
+    "ACME_CORP",
     "  => Work.",
 )
 ANSWERS = PLAIN + (

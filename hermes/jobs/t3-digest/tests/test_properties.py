@@ -5,12 +5,16 @@ Run: python3 -I hermes/jobs/t3-digest/tests/test_properties.py (prop.py explains
 
 import importlib.util
 import json
+import os
 import pathlib
 import sys
 import tempfile
 import unittest
 
 HERE = pathlib.Path(__file__).resolve().parent
+os.environ["IRIS_SITE_WORK_TERMS"] = (
+    "/nonexistent/iris-site-work-terms"  # never the real one
+)
 sys.path[:0] = [str(HERE)]
 from prop import forall
 
@@ -21,10 +25,10 @@ spec.loader.exec_module(t3)
 
 # A small vocabulary, so that work and personal names collide often.
 NAMES = (
-    "optimus labs",
-    "Optimus-Labs",
-    "skill-scanner",
-    "Skill Scanner (dev)",
+    "acme corp",
+    "Acme-Corp",
+    "billing-api",
+    "Billing API (dev)",
     "alpha_site",
     "ab",
     "tool box",
@@ -63,7 +67,7 @@ def gen_terms_case(rng):
     if rng.random() < 0.5:
         previous = [rng.choice(NAMES).lower() for _ in range(rng.randrange(4))]
     forced = [
-        rng.choice(NAMES + ("SkillsPatrol", " spaced  out "))
+        rng.choice(NAMES + ("BillingEpi", " spaced  out "))
         for _ in range(rng.randrange(4))
     ]
     return envs, work, manual, previous, forced
@@ -131,7 +135,7 @@ class WorkTermsTest(unittest.TestCase):
         data = json.loads(shipped.read_text())
         forced = {t3.norm_term(t) for t in t3.load_forced_terms([shipped])}
         aliases, _ = t3.load_manual([shipped])
-        for title in ("skill-scanner", "optimus-secure-fdn"):
+        for title in ("billing-api",):
             for spelling in aliases[t3.norm_key(title)]:
                 assert t3.norm_term(spelling) in forced, f"{spelling!r} is not forced"
         assert data["work_terms"], "the shipped table has no forced work terms"

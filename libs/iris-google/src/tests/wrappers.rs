@@ -283,7 +283,7 @@ fn calendars_events_and_one_event_are_read_with_paging() {
         "list_calendars" => {
             if args.get("pageToken").is_none() {
                 ToolReply::Structured(
-                    json!({"calendars": [{"id": "me@example.com", "summary": "Me", "timeZone": "Asia/Kolkata"}], "nextPageToken": "c2"}),
+                    json!({"calendars": [{"id": "me@example.com", "summary": "Me", "timeZone": "Europe/London"}], "nextPageToken": "c2"}),
                 )
             } else {
                 ToolReply::Structured(
@@ -302,7 +302,7 @@ fn calendars_events_and_one_event_are_read_with_paging() {
     let mut cal = calendar(&fake);
     let calendars = cal.calendars().unwrap();
     assert_eq!(calendars.len(), 2);
-    assert_eq!(calendars[0].time_zone.as_deref(), Some("Asia/Kolkata"));
+    assert_eq!(calendars[0].time_zone.as_deref(), Some("Europe/London"));
 
     let from = "2026-12-05T00:00:00+05:30";
     let to = "2026-12-07T00:00:00+05:30";

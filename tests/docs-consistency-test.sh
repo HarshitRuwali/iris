@@ -350,9 +350,9 @@ for timer in "$ha"/hermes-autoupdate-*.timer; do
   grep -qxF "Unit=hermes-autoupdate@$role.service" "$timer" || { echo "$timer does not start hermes-autoupdate@$role.service"; fail=1; }
   grep -qF -- "--role %i" "$ha/hermes-autoupdate@.service" || { echo "service template does not pass --role %i"; fail=1; }
   grep -qE "^\| .* \| \`$role\` \| \`hermes-autoupdate-$role.timer\` \| " "$ha_readme" || { echo "$ha_readme has no table row for role $role and its timer"; fail=1; }
-  at="$(sed -nE 's/^OnCalendar=\*-\*-\* ([0-9]{2}:[0-9]{2}):00 Asia\/Kolkata$/\1/p' "$timer")"
-  [ -n "$at" ] || { echo "$timer: OnCalendar is not '*-*-* HH:MM:00 Asia/Kolkata'"; fail=1; continue; }
-  grep -qE "\`hermes-autoupdate-$role.timer\` \| $at IST" "$ha_readme" || { echo "$ha_readme does not state $at IST for $role"; fail=1; }
+  at="$(sed -nE 's/^OnCalendar=\*-\*-\* ([0-9]{2}:[0-9]{2}):00$/\1/p' "$timer")"
+  [ -n "$at" ] || { echo "$timer: OnCalendar is not '*-*-* HH:MM:00' (local time, no zone)"; fail=1; continue; }
+  grep -qE "\`hermes-autoupdate-$role.timer\` \| $at \|" "$ha_readme" || { echo "$ha_readme does not state $at for $role"; fail=1; }
   grep -qE '^Persistent=true$' "$timer" || { echo "$timer is not Persistent=true"; fail=1; }
   grep -qE '^RandomizedDelaySec=' "$timer" || { echo "$timer has no RandomizedDelaySec"; fail=1; }
   grep -E 'ROLE == ' "$ha_script" | grep -qF "== $role" || { echo "$ha_script does not accept role $role"; fail=1; }

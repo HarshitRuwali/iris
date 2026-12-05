@@ -1,5 +1,5 @@
 name: sudo-approval-gate
 version: 1.0.0
-description: "Asks Harshit before Iris runs any command that uses sudo, pkexec, doas or su. Harmful ones are refused by approvals.deny in config.yaml."
-author: harshit
+description: "Asks the owner before Iris runs any command that uses sudo, pkexec, doas or su. Harmful ones are refused by approvals.deny in config.yaml."
+author: iris
 kind: standalone

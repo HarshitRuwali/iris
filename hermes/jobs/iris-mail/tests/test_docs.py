@@ -182,16 +182,16 @@ class UnitTests(unittest.TestCase):
         self.assertIn(f"--port {common.DEFAULT_QUEUE_PORT}", readme)
         self.assertIn(f"tailscale serve --bg {common.DEFAULT_QUEUE_PORT}", readme)
 
-    def test_timers_fire_at_the_requested_ist_times_and_catch_up(self) -> None:
+    def test_timers_fire_at_the_requested_local_times_and_catch_up(self) -> None:
         news = self.unit("iris-mail-newsletters.timer")
         todos = self.unit("iris-mail-gmail-todos.timer")
         self.assertEqual(
             re.findall(r"^OnCalendar=(.+)$", news, re.MULTILINE),
-            ["*-*-* 08:00:00 Asia/Kolkata"],
+            ["*-*-* 08:00:00"],
         )
         self.assertEqual(
             re.findall(r"^OnCalendar=(.+)$", todos, re.MULTILINE),
-            ["*-*-* 08:15:00 Asia/Kolkata", "*-*-* 18:00:00 Asia/Kolkata"],
+            ["*-*-* 08:15:00", "*-*-* 18:00:00"],
         )
         for text in (news, todos):
             self.assertIn("Persistent=true", text)

@@ -6,7 +6,7 @@ Under `~/.local/share/iris/`:
 
 | Path | Content | Kept because |
 |---|---|---|
-| `voice-samples/` | `<ms>-wake.wav` / `<ms>-command.wav` and `index.jsonl` (`file`, `kind`, `text`) for each utterance that woke Iris and each follow-up in his own wake or follow conversation (`command`). Speech heard only in the answer window and a lone `heard` command are not saved. | Harshit asked to keep them, to train a wake-word model on his voice later. |
+| `voice-samples/` | `<ms>-wake.wav` / `<ms>-command.wav` and `index.jsonl` (`file`, `kind`, `text`) for each utterance that woke Iris and each follow-up in his own wake or follow conversation (`command`). Speech heard only in the answer window and a lone `heard` command are not saved. | The owner asked to keep them, to train a wake-word model on his voice later. |
 | `voice-notes/` | every session the relay handled: `<ms>.wav` and `<ms>.json` (with the transcript) | The recording posted to the room. No retention timer yet: nothing prunes it. A session the relay drops is deleted (both files), and the recording of an `[IGNORE]` run is deleted but its json stays (unless the request followed an acknowledged bare wake: it is posted, so both files stay). An unreadable spool file is kept as `<name>.json.bad`. |
 | `voice-spool/` | sessions waiting for the relay, and the control files | Transient. |
 | `ack/`, `working/`, `progress/` | the generated clips | Regenerate with `make-clips.sh`; the texts are in `services/iris-voice-relay/phrases/`. |
@@ -151,7 +151,7 @@ pause with the `EARLY_CONFIRM_S` silence), and the `SESSION` line splits it as
   line that holds a media word ("turn the music up") can still move the player, and a
   short "yes" or "no" from the TV in the 20 s after one of her own questions can answer
   it (a Hermes approval needs "Iris, yes" and cannot be answered that way). Speaker
-  identification, to accept only Harshit's voice, is not built.
+  identification, to accept only the owner's voice, is not built.
 - The acknowledgement is cut from a transcript by its words. A clip the recogniser reads as
   something that is not on the list (a word more than one edit from the clip's), or a command
   said while the clip plays so that the two blur together, comes through as the command, or as

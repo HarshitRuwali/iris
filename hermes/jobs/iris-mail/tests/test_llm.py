@@ -24,7 +24,7 @@ from .helpers import JOB_DIR, FakeLLM, FakeServer, IsolatedCase, Reply, chat_rep
 class SettingsTests(IsolatedCase):
     def test_defaults_point_at_the_local_model_with_thinking_off(self) -> None:
         settings = load_settings()
-        self.assertEqual(settings.llm_base_url, "http://100.88.214.113:8099/v1")
+        self.assertEqual(settings.llm_base_url, "http://127.0.0.1:8099/v1")
         self.assertEqual(settings.llm_model, "qwen3.8-27b")
         self.assertEqual(settings.llm_extra_body, {"reasoning_effort": "none"})
         self.assertEqual(settings.llm_api_key, "")
@@ -66,11 +66,11 @@ class SettingsTests(IsolatedCase):
 
     def test_mail_content_only_goes_to_local_model_endpoints_by_default(self) -> None:
         local = [
-            "http://100.88.214.113:8099/v1",
-            "http://10.10.50.122:8080/v1",
+            "http://100.64.0.2:8099/v1",
+            "http://10.0.0.22:8080/v1",
             "http://127.0.0.1:8080/v1",
             "http://localhost:1234/v1",
-            "http://skullsiants.tail23173d.ts.net/v1",
+            "http://deskbox.example.ts.net/v1",
             "http://aibox/v1",
             "http://aibox.local/v1",
             "http://[::1]:8080/v1",
@@ -80,7 +80,7 @@ class SettingsTests(IsolatedCase):
             "https://api.anthropic.com/v1",
             "http://8.8.8.8/v1",
             "https://example.com/v1",
-            "https://models.tail23173d.ts.net.evil.example/v1",
+            "https://models.example.ts.net.evil.example/v1",
         ]
         for url in local:
             with self.subTest(url=url):

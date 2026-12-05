@@ -21,7 +21,7 @@
 | `IRIS_WARM_MAX_TURNS` | `12` | Turns after which the desk session is rolled over. A value that is no positive number gets the default. |
 | `IRIS_WARM_MAX_CHARS` | `40000` | Characters of his inputs and her replies after which the desk session is rolled over. A value that is no positive number gets the default. |
 | `IRIS_VOICE_REASONING` | `low` | The reasoning effort sent with every voice run (`model_options.reasoning.effort`). Empty: nothing is sent and Hermes's own setting applies. |
-| `IRIS_MEMORY_URL` | empty (off) | The open-memory service the relay searches for each request, e.g. `http://100.114.215.78:8080` (see [Memory](../memory.md#memory)). Empty: no search. |
+| `IRIS_MEMORY_URL` | empty (off) | The open-memory service the relay searches for each request, e.g. `http://100.64.0.3:8080` (see [Memory](../memory.md#memory)). Empty: no search. |
 | `IRIS_MEMORY_MIN_SCORE` | `0.75` | The score a memory hit needs to go into a request (the service's cosine score). A value that is no number gets the default. Not measured: look at real hits before turning the search on. |
 | `IRIS_MEMORY_AGENTS` | `hermes` | The agent ids a search is scoped to, comma separated. Empty gets the default. |
 | `IRIS_PARALLEL_HERMES` | unset (on) | `0` turns off the Hermes run held beside the fast tier (see [Parallel Hermes](../fast-tier.md#parallel-hermes)): the run then starts only after the fast tier decides, as before. Any other value: on. Read on every request. |
@@ -44,7 +44,7 @@
 | `IRIS_VOICEPRINT_HOLD_S` | `600` | Seconds the room stays busy after a busy wake or a request dropped for `busy` or `weak` ([The voiceprint gate](../voiceprint-gate.md#when-a-session-is-judged)). A value that is no positive number gets the default. |
 | `IRIS_FOLLOW_CHAIN` | `2` | Follow-up sessions in a row, gone to the model without her name in between, after which a model reply no longer reopens the follow window (see step 6 of [Data flow](../data-flow.md#data-flow)). A value that is no positive number gets the default. |
 | `IRIS_FAST` | unset | `0` turns [the fast tier](../fast-tier.md#the-fast-tier) off: every request the local commands do not take goes straight to Hermes. |
-| `IRIS_FAST_URL` | `http://100.88.214.113:8099/v1/chat/completions` | The fast tier's model endpoint (OpenAI chat completions, streamed): the AI box through the model queue. |
+| `IRIS_FAST_URL` | `http://127.0.0.1:8099/v1/chat/completions` | The fast tier's model endpoint (OpenAI chat completions, streamed): a model server on the machine or its network. |
 | `IRIS_FAST_MODEL` | `qwen3.8-27b` | The fast tier's model. |
 | `IRIS_ROUTE` | unset | `0` picks the earlier fast tier prompt, which does not mention the route header (see [The fast tier](../fast-tier.md#the-fast-tier)): the model answers or replies `ESCALATE`. A header it writes anyway is still read. Any other value keeps the header prompt. |
 | `IRIS_LOOKUP_MODEL` | `claude-haiku-5-5` | The Hermes model a `=> lookup` request runs on (sent as `model` in the `/v1/runs` body). Empty: lookups run on Hermes's default model. |

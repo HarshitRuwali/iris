@@ -29,7 +29,7 @@ faster than calling the `t3_*` tools, which a voice turn cannot afford.
    `t3_environment_links`. Pull request checks are not in the digest; for a pull request on
    this box `gh pr checks <number> -R <repo>` is read-only.
 5. A machine marked `UNREACHABLE` is shown with its last data and its date. Give the answer
-   with that date ("ubuntu-dev is not answering; as of this morning ...").
+   with that date ("devbox is not answering; as of this morning ...").
 
 ## Work environments
 

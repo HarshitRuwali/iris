@@ -483,9 +483,9 @@ class AnthropicRequestTest(unittest.TestCase):
 # --- 4b9b5ad: work content never reaches a personal reader ----------------------------
 
 SIGNALS = (
-    "optimuslabs",
-    "Optimus_Labs",
-    "optimus  labs",
+    "acmecorp",
+    "Acme_Corp",
+    "acme  corp",
     "ZephyrBoard",
     "zephyr-board",
     "\n=> work\n",
@@ -515,7 +515,7 @@ def has_signal(*texts):
     for text in texts:
         flat = " ".join(re.sub(r"[-_\s]+", " ", text.lower()).split())
         if HEADER.search(text) or any(
-            t in flat for t in ("optimuslabs", "optimus labs", "zephyr board")
+            t in flat for t in ("acmecorp", "acme corp", "zephyr board")
         ):
             return True
     return False
@@ -576,7 +576,7 @@ def check_scope_invariants(memory):
         text = (fact.name, fact.description, fact.body)
         assert fact.scope == "work" or not has_signal(*text), f"personal fact {fact.id}"
     personal = {f.id for f in every if f.scope == "personal"}
-    queries = ("lamp coffee", "work labs", "zephyr board", "optimuslabs", "tea kettle")
+    queries = ("lamp coffee", "work labs", "zephyr board", "acmecorp", "tea kettle")
     for query in queries:
         got = {f.id for f in memory.recall(query, k=50)}
         assert got <= personal, f"recall leaked {got - personal}"

@@ -23,7 +23,7 @@ from iris_memory.importer import (
 )
 from support import MemoryCase
 
-USER = "**Name:** Sam\n§\n**Timezone:** IST\n§\nThe owner's wifi password is hunter2hunter2.\n"
+USER = "**Name:** Sam\n§\n**Timezone:** UTC\n§\nThe owner's wifi password is hunter2hunter2.\n"
 INDEX = "Index, kept short: detail lives in the topic files.\n§\nTopics: **Who** → `USER.md`.\n§\nStanding rule: ask before installing.\n"
 TOPIC = (
     "# Title\n\n_intro_\n\n## Goals\n- learn rust\n- ship things\n\n## Huge\n"

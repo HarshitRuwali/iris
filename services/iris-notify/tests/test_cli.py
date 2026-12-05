@@ -336,15 +336,15 @@ class RealDeps(unittest.TestCase):
         context = self.box.cfg.data / "context"
         context.mkdir()
         self.assertIsNone(self.deps.digest())
-        self.assertTrue(self.deps.work_pattern().search("optimuslabs"))  # built in
-        self.assertFalse(self.deps.work_pattern().search("skills patrol"))
+        self.assertTrue(self.deps.work_pattern().search("acmecorp"))  # the site file
+        self.assertFalse(self.deps.work_pattern().search("billing api"))
         (context / "t3-digest.json").write_text(json.dumps({"environments": []}))
         (context / "work-terms.json").write_text(
-            json.dumps({"terms": ["skills patrol", 3]})
+            json.dumps({"terms": ["billing api", 3]})
         )
         self.assertEqual(self.deps.digest(), {"environments": []})
-        self.assertTrue(self.deps.work_pattern().search("skills patrol"))
-        self.assertTrue(self.deps.work_pattern().search("optimuslabs"))
+        self.assertTrue(self.deps.work_pattern().search("billing api"))
+        self.assertTrue(self.deps.work_pattern().search("acmecorp"))
 
     def test_presence_file_is_read_and_a_missing_one_is_empty(self):
         self.assertEqual(self.deps.presence(), {})

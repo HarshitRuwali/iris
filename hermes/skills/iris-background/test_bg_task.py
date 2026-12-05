@@ -46,6 +46,10 @@ SYSBIN.mkdir()
 
 os.environ["HOME"] = str(HOME)
 os.environ["PATH"] = str(BIN)
+# The owner's always-work terms, a made-up organisation in a file of their own.
+SITE_TERMS = TMP / "site-work-terms"
+SITE_TERMS.write_text("# made up\nacmecorp\nacme corp\n")
+os.environ["IRIS_SITE_WORK_TERMS"] = str(SITE_TERMS)
 for _key in [
     k
     for k in os.environ
@@ -1971,7 +1975,7 @@ def t_cli_show_default_steps():
 # --- --deliver ---------------------------------------------------------------------------
 
 V12_ROOM = "matrix:!4HXzGX2XBAdNr0Urogu1CGsQz6ffJ-wQPWdbzg693_A"
-ROOM_TARGET = "matrix:!fjDieFtQnkdODWmSxd:matrix.example.org"
+ROOM_TARGET = "matrix:!AbCdEfGhIjKlMnOpQr:matrix.example.org"
 THREAD_TARGET = ROOM_TARGET + ":$KRl2by-CZLSQU3YG3zBeBzn8yZHZ9EjYOXFkZkMxtJo"
 
 
@@ -2343,25 +2347,25 @@ def t_unflagged_job_is_work_by_its_terms():
     sends_after(name)
     for n, (field, text) in enumerate(
         [
-            ("goal", "Look into why the optimuslabs CI fails"),
-            ("title", "the Optimus Labs build"),
-            ("answer", "The optimus-labs runner is out of disk."),
+            ("goal", "Look into why the acmecorp CI fails"),
+            ("title", "the Acme Corp build"),
+            ("answer", "The acme-corp runner is out of disk."),
         ]
     ):
         job_id = f"20261126-100002-a{n}00"
         calls = post_ended(jobs, job_id, **{field: text})
         check(calls and calls[-1][2] == work_room, f"{field} names a term", calls)
     # a term of the digest's file counts, like the relay's (whole words, 5 characters)
-    write_work_terms(name, ["Skill Scanner", "api", "ardia"])
+    write_work_terms(name, ["Billing API", "api", "ledger"])
     job = make_job(
         jobs,
         "20261126-100002-b000",
         result="matrix",
-        goal="fix the skill-scanner rules",
+        goal="fix the billing-api rules",
     )
     check(bg._destination(job) == work_room, "a term of work-terms.json")
     job = make_job(
-        jobs, "20261126-100002-b001", result="matrix", goal="ardia tabs are slow"
+        jobs, "20261126-100002-b001", result="matrix", goal="ledger tabs are slow"
     )
     check(bg._destination(job) == work_room, "a second term of the file")
     job = make_job(
@@ -2371,27 +2375,47 @@ def t_unflagged_job_is_work_by_its_terms():
         bg._destination(job) == "matrix:!voicenotes:matrix.example.org", "api is short"
     )
     job = make_job(
-        jobs, "20261126-100002-b003", result="matrix", goal="my ardiance is up"
+        jobs, "20261126-100002-b003", result="matrix", goal="my ledgernce is up"
     )
     check("work" not in job and bg._is_work(job) is False, "whole words only")
     # the file is read again when it changes, as the relay does
-    write_work_terms(name, ["ardiance"])
+    write_work_terms(name, ["ledgernce"])
     stamp = time.time_ns() + 10**10
     os.utime(TMP / name / "data" / "context" / "work-terms.json", ns=(stamp, stamp))
     check(bg._is_work(job), "a changed file is read again")
-    # a bad file leaves the built-in terms
+    # a bad file leaves the site terms
     (TMP / name / "data" / "context" / "work-terms.json").write_text("{nope")
     stamp += 10**10
     os.utime(TMP / name / "data" / "context" / "work-terms.json", ns=(stamp, stamp))
     check(
         bg._is_work(
-            make_job(
-                jobs, "20261126-100002-b004", result="matrix", goal="optimuslabs CI"
-            )
+            make_job(jobs, "20261126-100002-b004", result="matrix", goal="acmecorp CI")
         ),
-        "built-in",
+        "site term",
     )
     check(not bg._is_work(job), "the bad file lists nothing")
+    # a term only the site file lists is caught while work-terms.json is missing
+    (TMP / name / "data" / "context" / "work-terms.json").unlink()
+    SITE_TERMS.write_text("# site\n\n  Initech Ltd  \n# hidden term\n")
+    stamp += 10**10
+    os.utime(SITE_TERMS, ns=(stamp, stamp))
+    check(
+        bg._is_work(
+            make_job(jobs, "20261126-100002-b005", goal="the initech ltd audit")
+        ),
+        "site-only term, no work-terms.json",
+    )
+    check(
+        not bg._is_work(make_job(jobs, "20261126-100002-b006", goal="# hidden term")),
+        "a comment line is not a term",
+    )
+    # a missing site file means no always-terms
+    SITE_TERMS.unlink()
+    check(
+        not bg._is_work(make_job(jobs, "20261126-100002-b007", goal="initech ltd")),
+        "no site file",
+    )
+    SITE_TERMS.write_text("acmecorp\nacme corp\n")
 
 
 def t_helper_session_that_used_a_work_tool_is_work():
@@ -2460,7 +2484,7 @@ def t_personal_job_still_goes_to_the_personal_room():
     jobs, _ = fresh(name, IRIS_BG_RESULT=None)
     room = write_room(name)
     write_work_room(name)
-    write_work_terms(name, ["skill scanner"])
+    write_work_terms(name, ["billing api"])
     sends_after(name)
     calls = post_ended(jobs, "20261126-100004-aaaa", goal="find a recipe for dal")
     check(calls and calls[0][:3] == ["-q", "-t", room], "personal room", calls)

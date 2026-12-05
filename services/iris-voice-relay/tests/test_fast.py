@@ -378,7 +378,7 @@ def test_weather_report_goes_into_the_prompt_only_for_weather_questions():
     say_to(r, "What's the capital of Peru?")
     sys_text = post.calls[1][1]["messages"][0]["content"]
     check("Weather report" not in sys_text and m.NO_WEATHER in sys_text, f"{sys_text}")
-    os.environ["IRIS_PLACE"] = "Dehradun"
+    os.environ["IRIS_PLACE"] = "Greenwich"
     try:
         place_post = FakePost(FakeStream(["Warm."]))
         r = new_relay(place_post, weather="now 30 degrees, clear")
@@ -387,7 +387,7 @@ def test_weather_report_goes_into_the_prompt_only_for_weather_questions():
         os.environ.pop("IRIS_PLACE")
     sys_text = place_post.calls[0][1]["messages"][0]["content"]
     check(
-        "Weather report for Dehradun: now 30 degrees, clear." in sys_text,
+        "Weather report for Greenwich: now 30 degrees, clear." in sys_text,
         f"the place is not in the report: {sys_text}",
     )
 
@@ -421,7 +421,7 @@ def test_weather_report_from_open_meteo():
     check(
         m.weather_report(fetch=Fetched) == "" and urls == [], "report without a place"
     )
-    os.environ["IRIS_WEATHER_LATLON"] = "30.32,78.03"
+    os.environ["IRIS_WEATHER_LATLON"] = "51.48,0.0"
     report = m.weather_report(fetch=Fetched)
     want = (
         "now 24 degrees, clear; today overcast, high 30, low 20, rain chance 5 percent; "
@@ -430,7 +430,7 @@ def test_weather_report_from_open_meteo():
     check(report == want, f"{report!r}")
     check(
         urls[0][1] == m.WEATHER_S
-        and "latitude=30.32" in urls[0][0]
+        and "latitude=51.48" in urls[0][0]
         and "forecast_days=2" in urls[0][0],
         f"{urls}",
     )
@@ -897,7 +897,7 @@ def test_the_route_flag_only_selects_the_prompt():
         new_prompt = post.calls[0][1]["messages"][0]["content"]
         check("=> lookup:" in new_prompt and "=> drop" in new_prompt, f"{new_prompt}")
         check(f"Now: {NOON}." in new_prompt, f"{new_prompt}")
-        starts = "You are Iris, Harshit's voice assistant"
+        starts = "You are Iris, the owner's voice assistant"
         check(new_prompt.startswith(starts), "start")
         check(m.NO_WEATHER in new_prompt and "{now}" not in new_prompt, new_prompt)
         os.environ["IRIS_ROUTE"] = "1"  # only "0" turns it off
@@ -1278,7 +1278,7 @@ def test_a_repair_that_rewrites_the_request_is_discarded():
         ),
         (
             "can you please update the rest of it",
-            "update the remaining home lab hosts ubuntu-ai matrix and ubuntu-dev",
+            "update the remaining home lab hosts gpubox matrix and devbox",
             False,
         ),
         ("one two three four five", "uno dos tres four five", True),  # 3 of 5

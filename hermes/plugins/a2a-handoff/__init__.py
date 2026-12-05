@@ -1,7 +1,7 @@
 # ruff: noqa: N999  (Hermes plugin directories are hyphenated by convention)
 """Iris's hand-offs to Argus over A2A, without the friction.
 
-Three fixes on the ``a2a_call`` tool (Harshit, 2026-10-18), and a fourth on background
+Three fixes on the ``a2a_call`` tool (the owner, 2026-10-18), and a fourth on background
 helpers:
 
 * **One conversation per thread, and one per desk.** ``a2a_call`` continues an
@@ -14,7 +14,7 @@ helpers:
   request, which runs in a fresh Hermes session each time, a background helper,
   a CLI chat) shares the one scope ``desk``: that is how "tell Argus to go
   ahead", said by voice a minute after his plan was read out, reaches the same
-  conversation on the peer (Harshit, 2026-10-20).
+  conversation on the peer (the owner, 2026-10-20).
 * **The alert travels with the task.** When a thread is about a Grafana alert,
   the first hand-off of that thread gets one line with the alert's own labels
   (rule uid, host, severity, mount), read from the thread root that

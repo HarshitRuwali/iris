@@ -24,7 +24,9 @@ session treated as work: the safe side.
 
 Which environments are work: a T3 environment is work when ``t3-digest.json``
 (``~/.local/share/iris/context``, written by the t3-digest job) flags its label ``work: true``,
-or its label is ``optimuslabs``. Their ids come from the digest when it carries one
+or its label is a line of the owner's site file (``$IRIS_SITE_WORK_TERMS``, else
+``${XDG_CONFIG_HOME:-~/.config}/iris/work-terms``: plain text, one label per line, blank lines
+and lines starting with ``#`` ignored, read on every call; missing or unreadable means none). Their ids come from the digest when it carries one
 (``environmentId`` or ``environment_id`` on the environment), and from the ``post_tool_call``
 hook: the result of ``t3_environment_links`` lists ``label`` and ``environmentId`` of every
 linked machine, and the ids of the work ones are kept in ``<data dir>/work-environments.json``
@@ -54,7 +56,6 @@ _log = logging.getLogger(__name__)
 
 # Tools whose arguments are run as shell commands or code (the same set as sudo-approval-gate).
 SHELL_TOOLS = frozenset({"terminal", "execute_code", "process_manage"})
-BUILTIN_WORK_LABELS = frozenset({"optimuslabs"})
 # `iris-mail ... --account work` or `--account=all`, in one command line.
 _MAIL_WORK_RE = re.compile(
     r"(?<![\w.-])iris-mail(?![\w-])[^\n]*?--account(?:=|\s+)[\"']?(?:work|all)(?![\w-])",
@@ -100,9 +101,31 @@ def _norm(text: str) -> str:
     return " ".join(text.lower().replace("-", " ").replace("_", " ").split())
 
 
+def site_labels_path() -> pathlib.Path:
+    """The owner's always-work labels: $IRIS_SITE_WORK_TERMS, else
+    ${XDG_CONFIG_HOME:-~/.config}/iris/work-terms."""
+    given = os.environ.get("IRIS_SITE_WORK_TERMS")
+    if given:
+        return pathlib.Path(given).expanduser()
+    config = os.environ.get("XDG_CONFIG_HOME") or "~/.config"
+    return pathlib.Path(config).expanduser() / "iris" / "work-terms"
+
+
+def site_labels() -> set[str]:
+    """Normalised lines of the site file; none when it is missing or unreadable."""
+    path = site_labels_path()
+    try:
+        text = path.read_text()
+    except (OSError, ValueError) as e:
+        _log.debug("work-mark: site labels not read: %s", type(e).__name__)
+        return set()
+    lines = (x.strip() for x in text.splitlines())
+    return {_norm(x) for x in lines if x and not x.startswith("#")} - {""}
+
+
 def work_labels() -> set[str]:
-    """Normalised labels of the work environments: the built-in one and the digest's."""
-    labels = {_norm(x) for x in BUILTIN_WORK_LABELS}
+    """Normalised labels of the work environments: the site file's and the digest's."""
+    labels = site_labels()
     for env in _digest_environments():
         if env.get("work") is True and isinstance(env.get("label"), str):
             labels.add(_norm(env["label"]))

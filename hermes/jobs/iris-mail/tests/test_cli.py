@@ -337,7 +337,7 @@ class FetchGmailCliTests(IsolatedCase):
             with mock.patch.object(cli, "gmail_client", return_value=client):
                 code, out, _ = run_cli("gmail", "check")
         self.assertEqual(code, 0)
-        self.assertIn("OK: harshit@example.net", out)
+        self.assertIn("OK: owner@example.net", out)
         self.assertIn("gmail.readonly", out)
         self.assertNotIn("tok-secret", out)
 

@@ -38,7 +38,10 @@ environment keeps its last good data the same way and the run exits 1. An enviro
 is no longer linked drops out of the digest.
 
 Environments whose label is in the work list carry `work: true` in the JSON and `WORK` in the
-Markdown. The default list is `optimuslabs`; `--work-env LABEL` (repeatable) replaces it. Each
+Markdown. The list is the lines of the owner's site file, `$IRIS_SITE_WORK_TERMS` or else
+`${XDG_CONFIG_HOME:-~/.config}/iris/work-terms` (plain text, one label per line, blank lines and
+lines starting with `#` ignored; a missing file means no work environment, an unreadable one is
+reported on stderr and counts as missing); `--work-env LABEL` (repeatable) replaces it. Each
 target in `t3-aliases.json` (`aliases` and `projects`) carries the same flag as `work`. The
 skill has Hermes begin a work answer with a `=> work` line; the voice relay strips that line
 and routes the post to the work room, never the personal one.
@@ -49,7 +52,7 @@ and routes the post to the work room, never the personal one.
 Every run writes `work-terms.json` (0600, atomically) beside the digest:
 
 ```json
-{"generated_at": "2026-11-26T11:55:09Z", "terms": ["optimus labs", "optimuslabs", "skill scanner"]}
+{"generated_at": "2026-11-26T11:55:09Z", "terms": ["acme corp", "acmecorp", "billing api"]}
 ```
 
 `terms` is sorted, each term normalised (lower case, hyphens and underscores as spaces, runs of
@@ -64,12 +67,12 @@ out:
 
 A `work_terms` list in the alias files (the shipped `aliases.json` or
 `~/.config/iris/t3-aliases.json`) is always added, even when the name also exists outside
-work: `skill-scanner` is also a project on ubuntu-dev, so the shipped list forces
-"skillspatrol", its spoken forms and "skill scanner". A wrong match only sends a reply to the
-work room, which is the safe direction.
+work: if `billing-api` is also a project on a personal machine, a list that names it forces
+"billing api" and its spoken forms. A wrong match only sends a reply to the work room, which is
+the safe direction.
 
 ```json
-{"work_terms": ["skillspatrol", "skills patrol", "skill scanner"]}
+{"work_terms": ["billing epi", "billing api"]}
 ```
 
 While a work environment is not reachable (or is no longer linked), the file keeps the terms
@@ -96,7 +99,8 @@ this needs over streamable HTTP itself, and signs them with Hermes's own OAuth a
 not import Hermes (whose internals change between releases) and adds no second sign-in.
 T3 gives that token 30 days and no refresh token, and `t3-links-renew` (docs/hermes-t3code.md)
 renews it daily, so the digest depends on that renewal. The URL is the issuer recorded beside
-the token (`t3code.meta.json`).
+the token (`t3code.meta.json`); `--url` or `T3_DIGEST_URL` overrides it, and with neither the
+default is the local server, `http://127.0.0.1:3773/mcp`.
 
 - Only read tools are called. Nothing in T3 is changed.
 - The token is sent only to a loopback, private, tailnet or `*.ts.net` host (`--allow-remote`
@@ -109,28 +113,30 @@ the token (`t3code.meta.json`).
 ## Spoken names
 
 The alias table is built from every project's title and folder name (the words spaced and
-run together: `open-memory-stack` is heard as "open memory stack"), plus the manual table.
+run together: `billing-api` is heard as "billing api"), plus the manual table.
 Misheard spellings cannot be guessed, so they are added by hand:
 
-- `aliases.json` next to this file is the shipped table (`deploy/voice/install.sh t3-digest` copies it to
-  `~/.local/share/iris/t3-digest/aliases.json`).
-- `~/.config/iris/t3-aliases.json` holds your own additions, in the same format, and survives
-  an install. Both are merged.
+- `aliases.json` next to this file is a small example with made-up projects, not a list for any
+  real setup (`deploy/voice/install.sh t3-digest` copies it to
+  `~/.local/share/iris/t3-digest/aliases.json`, and an install overwrites that copy).
+- `~/.config/iris/t3-aliases.json` is where the owner keeps their own project names, aliases,
+  hotwords and `work_terms`, in the same format. An install never touches it. The alias files
+  that exist are merged in file order: the installed table first, then this one.
 
 ```json
 {
-  "projects": {"ardia": ["aria", "arya", "ardea"], "skill-scanner": ["skillspatrol", "skills patrol"]},
-  "hotwords": {"skill-scanner": ["Skills Patrol"]}
+  "projects": {"billing-api": ["billing epi", "billing ep"], "iris": ["irus"]},
+  "hotwords": {"billing-api": ["Billing API"]}
 }
 ```
 
 `projects` keys match a project title or folder name by its letters and digits only
-(`Skills-Patrol` matches `skillspatrol`). `hotwords` lists the spoken forms worth boosting.
+(`Billing-Epi` matches `billingepi`). `hotwords` lists the spoken forms worth boosting.
 
-A phrase may belong to several projects. "skillspatrol" maps to both `skill-scanner` and
-`optimus-secure-fdn`, and `t3-aliases.json` lists every environment that holds either. Because
-a project named `skill-scanner` also exists in a non-work environment, those shared phrases
-are not work terms (the `=> work` line covers them).
+A phrase may belong to several projects: "billing epi" can map to both `billing-api` and
+`billing-portal`, and `t3-aliases.json` lists every environment that holds either. Because a
+project named `billing-api` may also exist in a non-work environment, those shared phrases are
+not work terms unless `work_terms` names them (the `=> work` line covers the rest).
 
 ### Hotwords
 

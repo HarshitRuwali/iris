@@ -5,9 +5,10 @@
 # Expects in $W: ft.py and textmetrics.py (tools/textmetrics.py: ft.py imports it from its own
 # folder), export_onnx.py (sherpa-onnx, pinned), venv/ (uv), model/<base>.nemo and
 # data/stage-1 (prep.py). Results in $W/out/$RUN: base.json, <config>.pt/.json, choice.txt,
-# read-v1-*.json, export-<config>/, log. RUN and CONFIGS can be set in the environment.
+# read-v1-*.json, export-<config>/, log. W (default $HOME/build/iris-asr-ft; under sudo
+# $HOME may be root's, so pass W), RUN and CONFIGS can be set in the environment.
 set -uo pipefail
-W=${W:-/home/sp00f/build/iris-asr-ft}
+W=${W:-$HOME/build/iris-asr-ft}
 RUN=${RUN:-run1}
 OUT=$W/out/$RUN
 STAGE=/w/data/stage-1

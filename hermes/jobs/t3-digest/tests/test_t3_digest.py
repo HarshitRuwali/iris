@@ -18,6 +18,10 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import ClassVar
 
 HERE = pathlib.Path(__file__).resolve().parent
+# The owner's always-work file, a made-up organisation in a temporary folder (never the real one).
+SITE_DIR = pathlib.Path(tempfile.mkdtemp(prefix="t3-digest-site-"))
+SITE_FILE = SITE_DIR / "work-terms"
+os.environ["IRIS_SITE_WORK_TERMS"] = str(SITE_FILE)
 spec = importlib.util.spec_from_file_location("t3_digest", HERE.parent / "t3_digest.py")
 t3 = importlib.util.module_from_spec(spec)
 sys.modules["t3_digest"] = t3
@@ -103,13 +107,13 @@ def local_threads():
                 pullRequests=[
                     {
                         "number": 7,
-                        "repository": "o/ardia",
+                        "repository": "o/ledger",
                         "url": "u7",
                         "state": "open",
                     },
                     {
                         "number": 3,
-                        "repository": "o/ardia",
+                        "repository": "o/ledger",
                         "url": "u3",
                         "state": "merged",
                     },
@@ -135,7 +139,7 @@ def local_answers():
     return {
         ("t3_project_list", None): {
             "projects": [
-                project("p1", "ardia"),
+                project("p1", "ledger"),
                 project("p2", "iris"),
                 project("p3", "old-thing"),
                 project("p4", "gone", deletedAt="2026-11-01T00:00:00Z"),
@@ -159,9 +163,7 @@ class CollectEnvironment(unittest.TestCase):
     def collect(self, answers=None, **over):
         client = FakeClient(answers or local_answers())
         opts = dict(OPTS, **over)
-        env = t3.collect_environment(
-            client, None, "skullsaints", False, ({}), opts, NOW
-        )
+        env = t3.collect_environment(client, None, "deskbox", False, ({}), opts, NOW)
         return env, client
 
     def threads(self, env):
@@ -209,7 +211,7 @@ class CollectEnvironment(unittest.TestCase):
 
     def test_projects_newest_first(self):
         env, _ = self.collect()
-        self.assertEqual([p["title"] for p in env["projects"]][:2], ["ardia", "iris"])
+        self.assertEqual([p["title"] for p in env["projects"]][:2], ["ledger", "iris"])
 
     def test_read_failure_is_recorded_not_raised(self):
         answers = local_answers()
@@ -265,12 +267,12 @@ class CollectAll(unittest.TestCase):
             "links": [
                 {
                     "environmentId": "e-dev",
-                    "label": "ubuntu-dev",
+                    "label": "devbox",
                     "status": "reachable",
                 },
                 {
                     "environmentId": "e-work",
-                    "label": "optimuslabs",
+                    "label": "acmecorp",
                     "status": "reachable",
                 },
                 {
@@ -282,7 +284,7 @@ class CollectAll(unittest.TestCase):
             ]
         }
         self.answers[("t3_project_list", "e-dev")] = {
-            "projects": [project("d1", "homelab-infra")]
+            "projects": [project("d1", "data-pipeline")]
         }
         self.answers[("t3_thread_list", "e-dev")] = {
             "threads": [thread("dt1", "d1", "Deploy", "completed")]
@@ -303,8 +305,8 @@ class CollectAll(unittest.TestCase):
     def run_all(self, previous=None):
         return t3.collect_all(
             FakeClient(self.answers),
-            "skullsaints",
-            {"optimuslabs"},
+            "deskbox",
+            {"acmecorp"},
             {},
             dict(OPTS),
             previous,
@@ -315,16 +317,14 @@ class CollectAll(unittest.TestCase):
         envs, ok = self.run_all()
         self.assertTrue(ok)
         by = {e["label"]: e for e in envs}
-        self.assertEqual(
-            list(by), ["skullsaints", "ubuntu-dev", "optimuslabs", "offline-box"]
-        )
-        self.assertTrue(by["optimuslabs"]["work"])
-        self.assertFalse(by["ubuntu-dev"]["work"])
-        self.assertFalse(by["skullsaints"]["work"])
-        self.assertTrue(by["ubuntu-dev"]["reachable"])
+        self.assertEqual(list(by), ["deskbox", "devbox", "acmecorp", "offline-box"])
+        self.assertTrue(by["acmecorp"]["work"])
+        self.assertFalse(by["devbox"]["work"])
+        self.assertFalse(by["deskbox"]["work"])
+        self.assertTrue(by["devbox"]["reachable"])
         # the environmentId reaches every call for a linked environment
         self.assertEqual(
-            by["optimuslabs"]["projects"][0]["threads"][0]["branch"], "fix/inv"
+            by["acmecorp"]["projects"][0]["threads"][0]["branch"], "fix/inv"
         )
 
     def test_unreachable_link_without_history(self):
@@ -344,18 +344,18 @@ class CollectAll(unittest.TestCase):
         later = NOW + dt.timedelta(minutes=5)
         envs, ok = t3.collect_all(
             FakeClient(self.answers),
-            "skullsaints",
-            {"optimuslabs"},
+            "deskbox",
+            {"acmecorp"},
             {},
             dict(OPTS),
             previous,
             later,
         )
-        dev = {e["label"]: e for e in envs}["ubuntu-dev"]
+        dev = {e["label"]: e for e in envs}["devbox"]
         self.assertTrue(ok)
         self.assertFalse(dev["reachable"])
         self.assertEqual(dev["last_good_at"], t3.iso(NOW))
-        self.assertEqual(dev["projects"][0]["title"], "homelab-infra")
+        self.assertEqual(dev["projects"][0]["title"], "data-pipeline")
         self.assertIn("unreachable", dev["error"])
 
     def test_local_failure_keeps_everything_and_reports_not_ok(self):
@@ -365,8 +365,8 @@ class CollectAll(unittest.TestCase):
         )
         envs, ok = t3.collect_all(
             FakeClient(self.answers),
-            "skullsaints",
-            {"optimuslabs"},
+            "deskbox",
+            {"acmecorp"},
             {},
             dict(OPTS),
             {"environments": good},
@@ -375,54 +375,54 @@ class CollectAll(unittest.TestCase):
         self.assertFalse(ok)
         self.assertEqual(
             [e["label"] for e in envs],
-            ["skullsaints", "ubuntu-dev", "optimuslabs", "offline-box"],
+            ["deskbox", "devbox", "acmecorp", "offline-box"],
         )
         self.assertTrue(all(not e["reachable"] for e in envs))
-        self.assertTrue(next(e for e in envs if e["label"] == "optimuslabs")["work"])
-        self.assertEqual(envs[1]["projects"][0]["title"], "homelab-infra")
+        self.assertTrue(next(e for e in envs if e["label"] == "acmecorp")["work"])
+        self.assertEqual(envs[1]["projects"][0]["title"], "data-pipeline")
 
     def test_dropped_link_leaves_the_digest(self):
         good, _ = self.run_all()
         self.answers[("t3_environment_links", None)] = {"links": []}
         envs, _ = t3.collect_all(
             FakeClient(self.answers),
-            "skullsaints",
+            "deskbox",
             set(),
             {},
             dict(OPTS),
             {"environments": good},
             NOW,
         )
-        self.assertEqual([e["label"] for e in envs], ["skullsaints"])
+        self.assertEqual([e["label"] for e in envs], ["deskbox"])
 
 
 class Names(unittest.TestCase):
     def test_norm_key(self):
-        self.assertEqual(t3.norm_key("iris (moved to skullsiants)"), "iris")
-        self.assertEqual(t3.norm_key("Skills-Patrol"), "skillspatrol")
+        self.assertEqual(t3.norm_key("iris (moved to deskbox)"), "iris")
+        self.assertEqual(t3.norm_key("Billing-Epi"), "billingepi")
         self.assertEqual(t3.norm_key(".hermes"), "hermes")
 
     def test_default_names_from_title_and_folder(self):
         self.assertEqual(
-            t3.default_names("open-memory-stack", "memory"),
-            ["open memory stack", "openmemorystack", "memory"],
+            t3.default_names("order-queue-stack", "memory"),
+            ["order queue stack", "orderqueuestack", "memory"],
         )
         self.assertEqual(
-            t3.default_names("SkillsPatrol", "x"),
-            ["skills patrol", "skillspatrol", "x"],
+            t3.default_names("BillingEpi", "x"),
+            ["billing epi", "billingepi", "x"],
         )
 
     def test_manual_aliases_are_merged_by_normalised_name(self):
         with tempfile.TemporaryDirectory() as d:
             shipped = pathlib.Path(d, "a.json")
             extra = pathlib.Path(d, "b.json")
-            shipped.write_text(json.dumps({"projects": {"ardia": ["Aria", "arya"]}}))
+            shipped.write_text(json.dumps({"projects": {"ledger": ["Lager", "ledgr"]}}))
             extra.write_text(
                 json.dumps(
                     {
                         "projects": {
-                            "ARDIA": ["ardea"],
-                            "Skills-Patrol": ["skill patrol"],
+                            "LEDGER": ["ledjer"],
+                            "Billing-Epi": ["billing ep"],
                         }
                     }
                 )
@@ -430,76 +430,71 @@ class Names(unittest.TestCase):
             aliases, _ = t3.load_manual(
                 [shipped, extra, pathlib.Path(d, "missing.json")]
             )
-        names = t3.project_names("ardia", "ardia", aliases)
-        self.assertEqual(names, ["ardia", "aria", "arya", "ardea"])
-        self.assertIn("skill patrol", t3.project_names("skillspatrol", "sp", aliases))
+        names = t3.project_names("ledger", "ledger", aliases)
+        self.assertEqual(names, ["ledger", "lager", "ledgr", "ledjer"])
+        self.assertIn("billing ep", t3.project_names("billingepi", "sp", aliases))
 
-    def test_shipped_table_sends_skillspatrol_to_its_projects(self):
+    def test_shipped_example_table_gives_each_project_its_alias(self):
         shipped = pathlib.Path(__file__).resolve().parent.parent / "aliases.json"
-        aliases, _ = t3.load_manual([shipped])
-        for title in ("skill-scanner", "optimus-secure-fdn"):
-            names = t3.project_names(title, title, aliases)
-            self.assertIn("skillspatrol", names)
-            self.assertIn("skills patrol", names)
+        aliases, hotwords = t3.load_manual([shipped])
+        for title, alias in (("billing-api", "billing epi"), ("iris", "irus")):
+            self.assertIn(alias, t3.project_names(title, title, aliases))
+        self.assertEqual(hotwords, {"billingapi": ["Billing API"]})
 
     def test_forced_work_terms_win_over_shared_names(self):
         envs = [
             {
-                "label": "optimuslabs",
+                "label": "acmecorp",
                 "work": True,
                 "reachable": True,
                 "projects": [
-                    {"title": "skill-scanner", "folder": "skill-scanner", "names": []}
+                    {"title": "billing-api", "folder": "billing-api", "names": []}
                 ],
             },
             {
-                "label": "ubuntu-dev",
+                "label": "devbox",
                 "work": False,
                 "reachable": True,
                 "projects": [
-                    {"title": "skill-scanner", "folder": "skill-scanner", "names": []}
+                    {"title": "billing-api", "folder": "billing-api", "names": []}
                 ],
             },
         ]
-        plain = t3.work_terms(envs, ["optimuslabs"], {})
-        self.assertNotIn("skill scanner", plain)
+        plain = t3.work_terms(envs, ["acmecorp"], {})
+        self.assertNotIn("billing api", plain)
         forced = t3.work_terms(
-            envs, ["optimuslabs"], {}, None, ["Skills-Patrol", "skill scanner", "abc"]
+            envs, ["acmecorp"], {}, None, ["Billing-Epi", "billing api", "abc"]
         )
-        self.assertIn("skill scanner", forced)
-        self.assertIn("skills patrol", forced)
+        self.assertIn("billing api", forced)
+        self.assertIn("billing epi", forced)
         self.assertNotIn("abc", forced)
         down = [dict(envs[0], reachable=False), envs[1]]
-        kept = t3.work_terms(
-            down, ["optimuslabs"], {}, ["optimuslabs"], ["skillspatrol"]
-        )
-        self.assertEqual(kept, ["optimuslabs", "skillspatrol"])
+        kept = t3.work_terms(down, ["acmecorp"], {}, ["acmecorp"], ["billingepi"])
+        self.assertEqual(kept, ["acmecorp", "billingepi"])
 
     def test_work_label_survives_a_personal_folder_of_the_same_name(self):
         envs = [
-            {"label": "optimuslabs", "work": True, "reachable": True, "projects": []},
+            {"label": "acmecorp", "work": True, "reachable": True, "projects": []},
             {
-                "label": "ubuntu-dev",
+                "label": "devbox",
                 "work": False,
                 "reachable": True,
-                "projects": [
-                    {"title": "optimuslabs", "folder": "optimuslabs", "names": []}
-                ],
+                "projects": [{"title": "acmecorp", "folder": "acmecorp", "names": []}],
             },
         ]
-        self.assertIn("optimuslabs", t3.work_terms(envs, ["optimuslabs"], {}))
+        self.assertIn("acmecorp", t3.work_terms(envs, ["acmecorp"], {}))
 
     def test_linked_environments_carry_their_id(self):
-        env = {"label": "optimuslabs", "work": True}
+        env = {"label": "acmecorp", "work": True}
         self.assertEqual(
             t3.with_environment_id(env, {"environmentId": "abc"})["environment_id"],
             "abc",
         )
         self.assertNotIn("environment_id", t3.with_environment_id(env, {}))
 
-    def test_shipped_table_forces_skillspatrol_as_work(self):
+    def test_shipped_example_table_forces_its_work_term(self):
         shipped = pathlib.Path(__file__).resolve().parent.parent / "aliases.json"
-        self.assertIn("skillspatrol", t3.load_forced_terms([shipped]))
+        self.assertEqual(t3.load_forced_terms([shipped]), ["billing epi"])
 
     def test_bad_manual_file_is_an_error(self):
         with tempfile.TemporaryDirectory() as d:
@@ -559,9 +554,9 @@ def env(label, work, projects, reachable=True):
 
 
 class WorkTerms(unittest.TestCase):
-    MANUAL: ClassVar[dict] = {"optimuslabs": ["optimus labs"]}
+    MANUAL: ClassVar[dict] = {"acmecorp": ["acme corp"]}
 
-    def terms(self, envs, previous=None, work=("optimuslabs",)):
+    def terms(self, envs, previous=None, work=("acmecorp",)):
         return t3.work_terms(envs, set(work), self.MANUAL, previous)
 
     def test_label_titles_folders_and_work_only_aliases_are_kept(self):
@@ -569,14 +564,14 @@ class WorkTerms(unittest.TestCase):
             [
                 env("home", False, [proj("iris", "iris")]),
                 env(
-                    "optimuslabs",
+                    "acmecorp",
                     True,
                     [
                         proj(
-                            "optimus-secure-fdn",
-                            "optimus secure fdn",
+                            "ledger-sync",
+                            "ledger sync",
                             "secure foundation",
-                            folder="secure_fdn",
+                            folder="ledger_sync",
                         )
                     ],
                 ),
@@ -585,10 +580,9 @@ class WorkTerms(unittest.TestCase):
         self.assertEqual(
             terms,
             [
-                "optimus labs",
-                "optimus secure fdn",
-                "optimuslabs",
-                "secure fdn",
+                "acme corp",
+                "acmecorp",
+                "ledger sync",
                 "secure foundation",
             ],
         )
@@ -598,7 +592,7 @@ class WorkTerms(unittest.TestCase):
             [
                 env("home", False, [proj("hermes-agent", "hermes", "hermes agent")]),
                 env(
-                    "optimuslabs",
+                    "acmecorp",
                     True,
                     [proj("billing", "hermes", "billing portal", "hermes agent")],
                 ),
@@ -611,17 +605,17 @@ class WorkTerms(unittest.TestCase):
     def test_a_non_work_environment_label_is_not_a_work_term(self):
         terms = self.terms(
             [
-                env("ubuntu-dev", False, []),
-                env("optimuslabs", True, [proj("ubuntu dev")]),
+                env("dev-box", False, []),
+                env("acmecorp", True, [proj("dev box")]),
             ]
         )
-        self.assertNotIn("ubuntu dev", terms)
+        self.assertNotIn("dev box", terms)
 
     def test_short_terms_are_dropped_after_normalising(self):
         terms = self.terms(
             [
                 env(
-                    "optimuslabs",
+                    "acmecorp",
                     True,
                     [proj("Q3-Plan", "bill", "ab-c", "a_b-c", "  Mixed   Case ")],
                 )
@@ -634,16 +628,16 @@ class WorkTerms(unittest.TestCase):
         self.assertNotIn("ab c", terms)
 
     def test_the_catch_all_project_adds_nothing(self):
-        terms = self.terms([env("optimuslabs", True, [proj("No project")])])
+        terms = self.terms([env("acmecorp", True, [proj("No project")])])
         self.assertNotIn("no project", terms)
 
     def test_unreachable_work_environment_keeps_the_previous_terms(self):
         previous = ["billing portal", "legacy thing"]
         terms = self.terms(
-            [env("optimuslabs", True, [proj("billing")], reachable=False)], previous
+            [env("acmecorp", True, [proj("billing")], reachable=False)], previous
         )
         # the previous terms stay; only the work machine's own name is ever added
-        self.assertEqual(terms, sorted(previous + ["optimus labs", "optimuslabs"]))
+        self.assertEqual(terms, sorted(previous + ["acme corp", "acmecorp"]))
 
     def test_a_work_environment_that_left_the_digest_keeps_the_previous_terms(self):
         self.assertEqual(
@@ -654,15 +648,11 @@ class WorkTerms(unittest.TestCase):
     def test_unreachable_work_environment_without_previous_uses_its_last_good_data(
         self,
     ):
-        terms = self.terms(
-            [env("optimuslabs", True, [proj("billing")], reachable=False)]
-        )
+        terms = self.terms([env("acmecorp", True, [proj("billing")], reachable=False)])
         self.assertIn("billing", terms)
 
     def test_reachable_work_environment_replaces_the_previous_terms(self):
-        terms = self.terms(
-            [env("optimuslabs", True, [proj("billing")])], ["legacy thing"]
-        )
+        terms = self.terms([env("acmecorp", True, [proj("billing")])], ["legacy thing"])
         self.assertIn("billing", terms)
         self.assertNotIn("legacy thing", terms)
 
@@ -695,9 +685,9 @@ class Hotwords(unittest.TestCase):
                 "label": "a",
                 "reachable": True,
                 "projects": [
-                    proj("ardia", "ardia", busy),
-                    proj("skillspatrol", "sp", busy),
-                    proj("open-memory-stack", "oms", busy),
+                    proj("ledger", "ledger", busy),
+                    proj("billingepi", "sp", busy),
+                    proj("order-queue-stack", "oms", busy),
                     proj("quiet", "quiet", []),
                     proj("No project", "scratch", busy),
                 ],
@@ -705,10 +695,10 @@ class Hotwords(unittest.TestCase):
         ]
 
     def test_titles_manual_spoken_forms_and_no_misheard_spellings(self):
-        hot = {"skillspatrol": ["Skills Patrol"]}
+        hot = {"billingepi": ["Billing Epi"]}
         got = t3.hotword_candidates(self.envs(), hot)
         self.assertEqual(
-            got, ["Ardia", "Skillspatrol", "Skills Patrol", "Open Memory Stack"]
+            got, ["Ledger", "Billingepi", "Billing Epi", "Order Queue Stack"]
         )
 
     def test_print_hotwords_lists_only_what_the_live_file_lacks_and_changes_nothing(
@@ -724,7 +714,7 @@ class Hotwords(unittest.TestCase):
                 [],
             )
             live = pathlib.Path(d, "hotwords.txt")
-            live.write_text("Iris\nArdia\n")
+            live.write_text("Iris\nLedger\n")
             before = live.read_text()
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
@@ -744,7 +734,7 @@ class Hotwords(unittest.TestCase):
             self.assertEqual(rc, 0)
             lines = out.getvalue().splitlines()
             self.assertIn("would add", lines[0])
-            self.assertEqual(lines[1:], ["Skillspatrol", "Open Memory Stack"])
+            self.assertEqual(lines[1:], ["Billingepi", "Order Queue Stack"])
             self.assertEqual(live.read_text(), before)
 
 
@@ -770,9 +760,9 @@ class Rendering(unittest.TestCase):
             "generated_at": "2026-11-26T12:00:00Z",
             "window_days": 14,
             "environments": [
-                {"label": "skullsaints", "reachable": True, "projects": projects},
+                {"label": "deskbox", "reachable": True, "projects": projects},
                 {
-                    "label": "optimuslabs",
+                    "label": "acmecorp",
                     "work": True,
                     "reachable": False,
                     "last_good_at": "2026-11-26T09:00:00Z",
@@ -793,11 +783,11 @@ class Rendering(unittest.TestCase):
         self.assertLessEqual(len(text.encode()), t3.MD_CAP)
         sections = [ln for ln in text.splitlines() if ln.startswith("## ")]
         self.assertEqual(
-            sections[0], "## billing @optimuslabs WORK (UNREACHABLE, old data)"
+            sections[0], "## billing @acmecorp WORK (UNREACHABLE, old data)"
         )
         self.assertIn("UNREACHABLE (data from 2026-11-26T09:00:00Z)", text)
         self.assertIn("never post them to Matrix", text)
-        self.assertEqual(sections[1], "## project-00 @skullsaints")
+        self.assertEqual(sections[1], "## project-00 @deskbox")
         self.assertIn("omitted", text)
 
     def test_small_digest_keeps_summaries(self):
@@ -854,7 +844,7 @@ class Files(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             ctx = pathlib.Path(d, "context")
             digest = {"generated_at": "g", "window_days": 14, "environments": []}
-            t3.write_outputs(ctx, digest, {"aliases": {}}, ["Ardia"], ["billing"])
+            t3.write_outputs(ctx, digest, {"aliases": {}}, ["Ledger"], ["billing"])
             self.assertEqual(stat.S_IMODE(ctx.stat().st_mode), 0o700)
             names = sorted(p.name for p in ctx.iterdir())
             self.assertEqual(
@@ -1018,9 +1008,10 @@ class Client(unittest.TestCase):
     def test_endpoint_guard(self):
         for ok in (
             "http://127.0.0.1:1/mcp",
-            "http://100.71.146.71:3773/mcp",
+            "http://100.64.0.1:3773/mcp",
+            t3.DEFAULT_URL,
             "http://10.0.0.5/mcp",
-            "https://skullsaints.tail23173d.ts.net/mcp",
+            "https://deskbox.example.ts.net/mcp",
             "http://localhost/mcp",
         ):
             t3.check_endpoint(ok)
@@ -1033,6 +1024,77 @@ class Client(unittest.TestCase):
             with self.assertRaises(t3.DigestError, msg=bad):
                 t3.check_endpoint(bad)
         t3.check_endpoint("https://example.com/mcp", allow_remote=True)
+
+
+class SiteWorkEnvs(unittest.TestCase):
+    """The work environments with no --work-env: the lines of the site file."""
+
+    def tearDown(self):
+        if SITE_FILE.is_dir():
+            SITE_FILE.rmdir()
+        SITE_FILE.unlink(missing_ok=True)
+
+    def test_default_endpoint_is_the_local_server(self):
+        self.assertEqual(t3.DEFAULT_URL, "http://127.0.0.1:3773/mcp")
+
+    def test_missing_file_means_no_work_environment(self):
+        SITE_FILE.unlink(missing_ok=True)
+        self.assertEqual(t3.site_work_envs(), [])
+
+    def test_comments_blank_lines_and_padding(self):
+        SITE_FILE.write_text("# made up\n\n  Acme-Corp  \n   \n#initech\ninitech ltd\n")
+        self.assertEqual(t3.site_work_envs(), ["Acme-Corp", "initech ltd"])
+
+    def test_unreadable_file_is_reported_and_counts_as_missing(self):
+        SITE_FILE.mkdir()
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(t3.site_work_envs(), [])
+        self.assertIn("unreadable", err.getvalue())
+
+    def test_path_comes_from_the_variable_then_the_config_folder(self):
+        keep = dict(os.environ)
+        try:
+            self.assertEqual(t3.site_work_terms_path(), SITE_FILE)
+            os.environ.pop("IRIS_SITE_WORK_TERMS")
+            os.environ["XDG_CONFIG_HOME"] = "/x/cfg"
+            self.assertEqual(
+                t3.site_work_terms_path(), pathlib.Path("/x/cfg/iris/work-terms")
+            )
+            os.environ.pop("XDG_CONFIG_HOME")
+            self.assertEqual(
+                t3.site_work_terms_path(), t3.HOME / ".config/iris/work-terms"
+            )
+        finally:
+            os.environ.clear()
+            os.environ.update(keep)
+
+    def run_with(self, extra):
+        FakeT3.sse = False
+        FakeT3.tools = fake_tools()
+        with tempfile.TemporaryDirectory() as d:
+            token_file = pathlib.Path(d, "t3code.json")
+            token_file.write_text(
+                json.dumps({"access_token": TOKEN, "expires_at": 4e9})
+            )
+            argv = EndToEnd().args(d, "", token_file) + extra
+            with serve() as url, contextlib.redirect_stdout(io.StringIO()):
+                argv[argv.index("--url") + 1] = url
+                self.assertEqual(t3.main(argv), 0)
+            digest = json.loads(pathlib.Path(d, "ctx", "t3-digest.json").read_text())
+        return {e["label"]: e["work"] for e in digest["environments"]}
+
+    def test_a_run_takes_its_work_environments_from_the_file(self):
+        SITE_FILE.write_text("# site\nDeskBox\n")
+        self.assertEqual(self.run_with([]), {"deskbox": True})
+
+    def test_a_run_with_no_file_has_no_work_environment(self):
+        SITE_FILE.unlink(missing_ok=True)
+        self.assertEqual(self.run_with([]), {"deskbox": False})
+
+    def test_work_env_replaces_the_file(self):
+        SITE_FILE.write_text("deskbox\n")
+        self.assertEqual(self.run_with(["--work-env", "elsewhere"]), {"deskbox": False})
 
 
 class Token(unittest.TestCase):
@@ -1062,6 +1124,15 @@ class EndToEnd(unittest.TestCase):
     """main() against the loopback server: files written, a later outage keeps the data."""
 
     def args(self, d, url, token_file):
+        # a table of its own, so the run does not depend on the shipped example
+        pathlib.Path(d, "aliases.json").write_text(
+            json.dumps(
+                {
+                    "projects": {"ledger": ["lager", "ledjer", "ledgerh"]},
+                    "work_terms": ["billing epi"],
+                }
+            )
+        )
         return [
             "--context-dir",
             str(pathlib.Path(d, "ctx")),
@@ -1070,11 +1141,11 @@ class EndToEnd(unittest.TestCase):
             "--url",
             url,
             "--aliases",
-            str(HERE.parent / "aliases.json"),
+            str(pathlib.Path(d, "aliases.json")),
             "--extra-aliases",
             str(pathlib.Path(d, "none.json")),
             "--local-label",
-            "skullsaints",
+            "deskbox",
         ]
 
     def test_run_then_outage(self):
@@ -1099,12 +1170,12 @@ class EndToEnd(unittest.TestCase):
             )
             ctx = pathlib.Path(d, "ctx")
             digest = json.loads((ctx / "t3-digest.json").read_text())
-            self.assertEqual(digest["environments"][0]["label"], "skullsaints")
-            self.assertIn("## ardia @skullsaints", (ctx / "t3-digest.md").read_text())
+            self.assertEqual(digest["environments"][0]["label"], "deskbox")
+            self.assertIn("## ledger @deskbox", (ctx / "t3-digest.md").read_text())
             aliases = json.loads((ctx / "t3-aliases.json").read_text())
             self.assertEqual(
-                aliases["aliases"]["aria"],
-                [{"env": "skullsaints", "work": False, "project": "ardia"}],
+                aliases["aliases"]["lager"],
+                [{"env": "deskbox", "work": False, "project": "ledger"}],
             )
             for p in ctx.iterdir():
                 self.assertNotIn(TOKEN, p.read_text())
@@ -1132,7 +1203,7 @@ class EndToEnd(unittest.TestCase):
             token_file.write_text(
                 json.dumps({"access_token": TOKEN, "expires_at": 4e9})
             )
-            argv = self.args(d, "", token_file) + ["--work-env", "skullsaints"]
+            argv = self.args(d, "", token_file) + ["--work-env", "deskbox"]
             out = io.StringIO()
             with serve() as url, contextlib.redirect_stdout(out):
                 argv[argv.index("--url") + 1] = url
@@ -1145,12 +1216,20 @@ class EndToEnd(unittest.TestCase):
             self.assertEqual(sorted(data), ["generated_at", "terms"])
             forced = {
                 t3.norm_term(x)
-                for x in t3.load_forced_terms([HERE.parent / "aliases.json"])
+                for x in t3.load_forced_terms([pathlib.Path(d, "aliases.json")])
             }
             self.assertEqual(
                 data["terms"],
                 sorted(
-                    {"ardea", "ardeah", "ardia", "old thing", "oldthing", "skullsaints"}
+                    {
+                        "lager",
+                        "ledjer",
+                        "ledgerh",
+                        "ledger",
+                        "old thing",
+                        "oldthing",
+                        "deskbox",
+                    }
                     | forced
                 ),
             )

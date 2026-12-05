@@ -107,7 +107,7 @@ class World:
             self.message(ms + 500, "assistant", reply, extra=1.0)
 
     def log(self, t, msg):
-        self.journal.append(f"{t:.1f} skullsaints python3[1]: {msg}")
+        self.journal.append(f"{t:.1f} deskbox python3[1]: {msg}")
 
     def message(self, sid_ms, role, content, extra=0.0):
         db = sqlite3.connect(self.db_path)  # nosafe: SAFE401

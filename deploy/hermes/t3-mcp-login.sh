@@ -13,7 +13,7 @@
 #   --access LEVEL  what threads started by Hermes may do: read-only, approval-required,
 #                   auto-accept-edits, auto or full-access (default: auto)
 #   --t3-url URL    the T3 server (default: the entry's url without /mcp, else
-#                   http://100.71.146.71:3773)
+#                   http://127.0.0.1:3773)
 #   --dry-run       print the steps; mint nothing, sign in to nothing
 set -euo pipefail
 
@@ -42,7 +42,7 @@ if [ -z "$t3_url" ] && [ -r "$config" ]; then
   t3_url=$(awk -v s="  $server:" '$0 == s { on = 1; next } on && $1 == "url:" { print $2; exit }' "$config")
   t3_url="${t3_url%/mcp}"
 fi
-t3_url="${t3_url:-http://100.71.146.71:3773}"
+t3_url="${t3_url:-http://127.0.0.1:3773}"
 scopes=(--scope orchestration:read)
 [ "$access" != "read-only" ] && scopes+=(--scope orchestration:operate)
 

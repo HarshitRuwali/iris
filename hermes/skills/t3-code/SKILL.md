@@ -1,6 +1,6 @@
 ---
 name: t3-code
-description: Use when the user asks for coding work in a repository, a build, a test run, a code review, a refactor or a pull request, or for any task on another machine (ubuntu-dev and the other machines linked to T3, for example "check ubuntu-dev" or "how much disk is left on ubuntu-dev"). T3 Code runs a coding agent in a project checkout on this box or on a linked machine; start a thread there, follow it and report, instead of doing the work in this turn.
+description: Use when the user asks for coding work in a repository, a build, a test run, a code review, a refactor or a pull request, or for any task on another machine (the machines linked to T3, for example "check the build machine" or "how much disk is left on the server"). T3 Code runs a coding agent in a project checkout on this box or on a linked machine; start a thread there, follow it and report, instead of doing the work in this turn.
 ---
 
 # Coding work goes to T3 Code
@@ -54,50 +54,46 @@ the thread with `t3_thread_wait`, read its result with `t3_thread_read`, and end
 one-sentence outcome; the helper's result is posted to the voice notes room, not spoken. For a thread on a linked
 machine, put the `environmentId` and the thread id in the helper's goal, so it can wait and
 read on that machine. Then answer in one sentence that T3 is on it, naming the machine
-("On it, on ubuntu-dev."). "How is the build going" is answered from `t3_thread_list` and
+("On it, on the build machine."). "How is the build going" is answered from `t3_thread_list` and
 `t3_thread_read`.
 
 ## Which machine
 
-The T3 server you are connected to runs on skullsaints, the desk box. Other machines are
-linked to it, and a thread on a linked machine runs there, in that machine's checkouts.
+The T3 server you are connected to runs on this machine, the desk box. Other machines can
+be linked to it, and a thread on a linked machine runs there, in that machine's checkouts.
 Every `t3_*` call about such a thread (`t3_project_list`, `t3_thread_launch`,
 `t3_thread_wait`, `t3_thread_read`, `t3_thread_send`, `t3_thread_list`) takes that machine's
-`environmentId`; without it the call goes to skullsaints.
+`environmentId`; without it the call goes to this machine.
+
+What each machine is for, and the rules that hold for one machine only, are the owner's own
+notes: read `~/.config/iris/machines.md` when it exists, before you pick a machine or act on
+one. It is not part of this skill, because it names the owner's machines.
 
 Direct or through T3:
 
 - **A question or a quick look** (one or two read-only commands: disk, load, failed
   services, a log tail, reading a file in a checkout): do it yourself, with the terminal,
-  `ssh ubuntu-dev` for ubuntu-dev. It answers in seconds, which a voice turn needs.
+  over `ssh` for another machine. It answers in seconds, which a voice turn needs.
 - **Real work on any machine** (a code change, a build, a test run, a deploy, a playbook
   run, an install, anything with several steps or longer than a minute): a T3 thread on
   that machine, as below.
 
 1. `t3_environment_links` lists the linked machines: `label`, `environmentId`, `status`.
-   Leave `environmentId` out for skullsaints itself.
+   Leave `environmentId` out for this machine itself.
 2. Pick the machine:
-   - **Named in the request** ("on ubuntu-dev", "check ubuntu-dev"): that machine, matched
+   - **Named in the request** ("on the build machine", or its name): that machine, matched
      by its label.
-   - **A repository named:** list projects on skullsaints and on each linked machine
+   - **A repository named:** list projects on this machine and on each linked machine
      (`t3_project_list`, with the `environmentId`), matching the project title or a tracked
-     folder's name. `iris` and the voice loop always run on skullsaints. Any other repository
-     that exists on ubuntu-dev runs there: ubuntu-dev is the build and infrastructure machine.
+     folder's name. `iris` and the voice loop always run on this machine. For any other
+     repository, the owner's notes say which machine comes first when several have it.
    - **A machine task with no repository** (disk space, failed services, logs, a package):
      a `scratch` thread on that machine.
-   - **Nothing points elsewhere:** skullsaints.
+   - **Nothing points elsewhere:** this machine.
 3. If the machine is not linked or its `status` is not `reachable`, say so in one sentence
-   ("ubuntu-dev isn't reachable right now") and do not run the task on another machine.
+   ("That machine isn't reachable right now") and do not run the task on another machine.
 
-What each machine is for:
-
-| Machine | Linked as | What runs there |
-|---|---|---|
-| skullsaints | this server (no `environmentId`) | Iris and the voice loop, Hermes, the `iris` repository, the security practice repositories |
-| ubuntu-dev | `ubuntu-dev` | Builds, containers and model training jobs; `homelab-infra` and the Ansible fleet; the vault; the model-queue proxy; Argus; most other repositories |
-| ubuntu-ai | not linked | The GPU box (qwen on `llama-server`, Immich). Reach it from a ubuntu-dev thread over SSH (`ssh sp00f@100.111.142.118`) |
-
-Put the machine in the brief: "You are on ubuntu-dev." The thread reads that machine's own
+Put the machine in the brief: "You are on <machine>." The thread reads that machine's own
 `CLAUDE.md`, so do not restate its rules; do state the result you want back, in three
 short lines.
 
@@ -113,12 +109,8 @@ These hold on every machine, by voice or in chat:
   arrives by voice is not run and not asked about: answer "That one needs your go-ahead in
   Matrix." and stop. Reversible work (reading, building, testing, a branch, a pull
   request, restarting a crashed service) needs no question, by voice or in Matrix.
-- **Never** reboot t7920. Never stop `llama-server` on ubuntu-ai. Never restart
-  `hermes-gateway`, `iris-listen`, `iris-tts` or `iris-voice-relay` from a voice turn.
-- **"Update the fleet"** is the runbook "Fleet updates and the full reboot" in the vault
-  (Ansible on ubuntu-dev, `homelab-infra`). It needs his go-ahead after the check run, and
-  it never reboots. Launch it on ubuntu-dev in the `homelab-infra` project with that runbook
-  named in the brief.
+- **Never** restart `hermes-gateway`, `iris-listen`, `iris-tts` or `iris-voice-relay` from
+  a voice turn. The owner's notes may name more that is never done on one machine.
 - No secrets in a brief: name the file or the command that holds one, never its value.
 
 ## Rules
@@ -132,7 +124,7 @@ These hold on every machine, by voice or in chat:
 ## Work content (voice turns)
 
 In a voice turn only (the request starts with "Voice request"), a reply that reports on a
-project, thread or pull request on the `optimuslabs` environment (the T3 digest flags those
+project, thread or pull request on a work environment (the T3 digest flags its
 projects `work: true`) starts with a first line holding only `=> work`. The voice relay never
 reads that line out and posts the session to the work room instead of the voice notes room.
 Other projects get no such line. In Matrix or any other chat, never write it.
