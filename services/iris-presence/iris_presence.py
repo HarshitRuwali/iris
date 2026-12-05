@@ -583,8 +583,18 @@ class System:
             target = f"matrix:{room.read_text().strip()}"
         except OSError:
             target = "matrix"
-        # The text goes on stdin, never in argv, so it cannot be read as an option.
-        argv = [self.cfg.matrix_bin, "-q", "--timeout", "30", "--to", target]
+        # The text goes on stdin, never in argv, so it cannot be read as an option, and it
+        # is posted as it is: a MEDIA: tag inside it uploads nothing (--text-only).
+        argv = [
+            self.cfg.matrix_bin,
+            "-q",
+            "--timeout",
+            "30",
+            "--to",
+            target,
+            "--text-only",
+            "-",
+        ]
         code, out = self._run(argv, 45, stdin=text)
         if code != 0:
             log(f"iris-matrix-send failed ({code}): {out.strip()[:120]}")

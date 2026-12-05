@@ -92,6 +92,7 @@ def test_away_posts_to_matrix_and_speaks_nothing():
     check(
         sent[:3] == ["-q", "--to", "matrix"], f"home room without a room file: {sent}"
     )
+    check(sent[3:5] == ["--text-only", "-"], f"posted as plain text: {sent}")
     check(
         sent[-1].startswith("Good morning. It is Thursday, the 22nd"), f"text: {sent}"
     )

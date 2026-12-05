@@ -76,9 +76,10 @@ class Deps:
     def matrix(self, target, text):
         """Post through iris-matrix-send. True when it was sent."""
         try:
-            # The text goes on stdin, never in argv, so it cannot be read as an option.
+            # The text goes on stdin, never in argv, so it cannot be read as an option, and
+            # it is posted as it is: a MEDIA: tag inside it uploads nothing (--text-only).
             done = subprocess.run(
-                [self.cfg.matrix_bin, "-q", "--to", target],
+                [self.cfg.matrix_bin, "-q", "--to", target, "--text-only", "-"],
                 input=text,
                 text=True,
                 timeout=MATRIX_TIMEOUT_S,
