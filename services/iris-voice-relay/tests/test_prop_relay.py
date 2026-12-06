@@ -53,16 +53,6 @@ m = load("iris_voice_relay")
 LOGS = []
 m.log = LOGS.append
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="iris-prop-relay-"))
-# Found by these properties, not fixed: two held runs that overlap (a second wake while the
-# first is still held) both build the note of an ended background job, since a job is marked
-# mentioned only when a run is adopted; adopt both and each Hermes run is told the job.
-# Minimal run: hold, job ended, hold, adopt, adopt. Each run has a session of its own, so
-# whether that is a defect is the owner's call; IRIS_PROP_KNOWN=1 turns the check on.
-KNOWN_TWICE = os.environ.get("IRIS_PROP_KNOWN") == "1"
-if not KNOWN_TWICE:
-    print(
-        "skip: a background job is told to two overlapping held runs (IRIS_PROP_KNOWN=1 checks it)"
-    )
 LIMIT = 2  # MAX_PARALLEL while the properties run: small, so every queue fills
 
 
@@ -347,7 +337,9 @@ def invariants(w, after):
     for jid, path in w.jobs.items():
         record = json.loads(path.read_text())
         mentioned = record.get("mentioned") is True
-        if told.get(jid, 0) > 1 and KNOWN_TWICE:
+        # two held runs that overlap (a second wake while the first is still held) must
+        # not both name a job that ended: the second leaves out what the first carries
+        if told.get(jid, 0) > 1:
             return f"after {after}: {jid} was told to Hermes {told[jid]} times"
         if mentioned != (told.get(jid, 0) >= 1) and record["status"] != "running":
             return f"after {after}: {jid} mentioned={mentioned} but told {told.get(jid, 0)} times"
@@ -398,6 +390,38 @@ def test_no_slot_leaks_nothing_is_stranded_and_the_lock_is_never_held_during_io(
         cases=300,
         name="runs, held runs and the queue keep their invariants and never do I/O under the lock",
     )
+
+
+def check(ok, what):
+    if not ok:
+        raise SystemExit(f"FAIL {what}")
+
+
+def test_a_job_that_ended_is_told_by_one_of_two_overlapping_held_runs():
+    """A second wake while the first request is still held: both held runs start after the
+    job ended, and the second must leave out what the first already carries, whichever is
+    taken up, stopped or decided first. The generated runs above reach this order only now
+    and then, so the orders are also written out here."""
+    orders = [
+        [("hold",), ("job", "done"), ("hold",), ("adopt", 0), ("adopt", 0)],
+        [("job", "done"), ("hold",), ("hold",), ("adopt", 1), ("adopt", 0)],
+        [("job", "failed"), ("hold",), ("hold",), ("stop", 0), ("adopt", 0)],
+        [("job", "done"), ("hold",), ("land",), ("hold",), ("adopt", 0), ("stop", 0)],
+        [("job", "done"), ("hold",), ("hold",), ("stop", 0), ("stop", 0), ("say",)],
+    ]
+    for events in orders:
+        why = relay_keeps_its_invariants(events)
+        check(why is None, f"{events}: {why}")
+    # the job is told once: by the run that was taken up
+    w = World()
+    for ev in orders[0]:
+        apply_event(w, ev)
+    check(told_jobs(w) == {"job1": 1}, f"told {told_jobs(w)}")
+    # when the run that carries it is stopped, the next request tells it
+    w = World()
+    for ev in orders[2] + [("say",)]:
+        apply_event(w, ev)
+    check(told_jobs(w) == {"job1": 1}, f"after a stop: told {told_jobs(w)}")
 
 
 # ---- work queued under the lock runs after it ---------------------------------------------------

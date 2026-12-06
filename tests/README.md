@@ -129,6 +129,13 @@ Shared-code rule: fails when `jscpd` finds duplicated Rust code under
 `services/` and `libs/` (thresholds in `.jscpd.json`). It re-runs itself in
 `node:lts-slim` when `npx` is not installed.
 
+## mic-unmute-test.sh
+
+Fails when an uncommented line of an `iris-listen` unit under `deploy/` names
+`MIC_UNMUTE_CMD`. The listener's one shell command is that variable, so a unit that never
+sets it never unmutes a microphone muted on purpose (see `docs/invariants.md`). Prints the
+offending line and `FAIL`, or `ok`.
+
 ## soloist-update-test.sh
 
 Runs `deploy/voice/soloist/soloist-update.sh` against stub commands (a fake CDN

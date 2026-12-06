@@ -33,9 +33,9 @@
       "latency: first_text=<s> first_audio=<s> synth=<s> run=<s> path=hermes listen=<s>"
     ],
     "matrix": [
-      {"flags":["-q"],"text":"You: tell me about the weather today","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You: tell me about the weather today","to":"matrix:!notes:sandbox.test"},
       {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
-      {"flags":["-q"],"text":"Iris: The run ended as failed.","to":"matrix:!notes:sandbox.test"}
+      {"flags":["-q","--text-only"],"text":"Iris: The run ended as failed.","to":"matrix:!notes:sandbox.test"}
     ],
     "tts": [
       {"result":"ok","text":"Let me check that for you.","via":"socket"},

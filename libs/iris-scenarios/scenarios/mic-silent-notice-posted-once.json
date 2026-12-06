@@ -31,7 +31,7 @@
       "mic notice ignored (unknown word)"
     ],
     "matrix": [
-      {"flags":["-q"],"text":"Iris (mic): my microphone went quiet and the listener unmuted it","to":"matrix:!notes:sandbox.test"}
+      {"flags":["-q","--text-only"],"text":"Iris (mic): my microphone went quiet and the listener unmuted it","to":"matrix:!notes:sandbox.test"}
     ]
   }
 }

@@ -42,11 +42,13 @@ fn read_text(path: &Path) -> Text {
     }
 }
 
-/// Python's `float(text)` for the text of a control file, or `None` when Python would raise.
+/// Python's `float(text.strip())` for the text of a control file (the relay's `call_until` reads
+/// `.call` so), or `None` when Python would raise.
 ///
-/// Python strips white space, accepts an underscore between two digits (`1_000`), and the words
-/// `inf`, `infinity` and `nan` in any case with an optional sign. Digits outside ASCII (Python
-/// reads Arabic-Indic digits too) are not accepted here.
+/// `strip()` takes off the white space of `str.isspace()`, U+001C to U+001F included, which
+/// `float()` alone would refuse. Python accepts an underscore between two digits (`1_000`), and
+/// the words `inf`, `infinity` and `nan` in any case with an optional sign. Digits outside ASCII
+/// (Python reads Arabic-Indic digits too) are not accepted here.
 pub fn python_float(text: &str) -> Option<f64> {
     let text = trim(text);
     if text.is_empty() {

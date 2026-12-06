@@ -23,7 +23,11 @@ with the gateway's own connected Matrix adapter, one send at a time: the text fi
 `MEDIA:<path>` line as an upload (audio as a voice message), through Hermes's media path
 filter. With `--text-only` the text is sent as it is and nothing is uploaded: a caller that
 forwards model or mail text uses it, so a `MEDIA:` line in that text cannot make the gateway
-upload a local file. `matrix` is the home room, `matrix:<room>:$<event>` a thread. A target other than
+upload a local file. Every sender in this repository that posts text it did not write itself
+does so: the relay (his words and a reply, on stdin; only the recording of a session is an
+upload, as a `MEDIA:` message of its own), the morning brief, the presence and notify services,
+the weekly learning report, the mail job, the background skill, the hand-off plugin and
+`hermes-autoupdate`. `matrix` is the home room, `matrix:<room>:$<event>` a thread. A target other than
 `matrix` or `matrix:<room>[:<thread>]`, an empty message and a request over 256 KiB are
 refused, and so is every request while the Matrix adapter is not connected (a restart or a
 reconnect): Hermes's `send_message` tool would fall back to a one-shot connect then, and from

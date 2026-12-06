@@ -28,9 +28,9 @@
       "latency: local first_audio=<s> path=local listen=<s>"
     ],
     "matrix": [
-      {"flags":["-q"],"text":"You: turn on the lamp","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You: turn on the lamp","to":"matrix:!notes:sandbox.test"},
       {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
-      {"flags":["-q"],"text":"Iris: The lamp didn't answer.","to":"matrix:!notes:sandbox.test"}
+      {"flags":["-q","--text-only"],"text":"Iris: The lamp didn't answer.","to":"matrix:!notes:sandbox.test"}
     ],
     "tts": [
       {"result":"ok","text":"The lamp didn't answer.","via":"socket"}

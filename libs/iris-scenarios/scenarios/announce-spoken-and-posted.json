@@ -21,7 +21,7 @@
       "announce (19 chars)"
     ],
     "matrix": [
-      {"flags":["-q"],"text":"Iris: The build finished.","to":"matrix:!notes:sandbox.test"}
+      {"flags":["-q","--text-only"],"text":"Iris: The build finished.","to":"matrix:!notes:sandbox.test"}
     ],
     "tts": [
       {"result":"ok","text":"The build finished.","via":"socket"}

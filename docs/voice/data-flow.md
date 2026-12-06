@@ -257,7 +257,10 @@ patterns with every slot filled, no trailing "and", "then", "also", "but", "or",
 "a", "an", "my" or "some", and no free-text slot: `play <name>`, `play songs by <artist>`
 and the reminder of `remind me ... to <what>` take any words, so a pause inside them
 ("play Bohemian ... Rhapsody") cannot be told from their end and the normal end of the
-utterance handles them. The whole capture is then decoded as usual; if that final text is
+utterance handles them. Nor is a command closed on that one or two more words would turn into
+a different command: "play the song" begins "play the song <name>", "play music" begins "play
+music by <artist>", "lamp music" begins "lamp music off". The capture stays open, and the
+command runs at the normal end of the utterance. The whole capture is then decoded as usual; if that final text is
 a finished command too, the session is spooled at once, skipping `DISPATCH_S`, with
 `"early": true` and the matched `"intent"` in the json, and the journal shows
 `EARLY intent=<name> after_s=<seconds>` and then the `SESSION` line with ` early=yes`. If

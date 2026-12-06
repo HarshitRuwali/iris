@@ -176,16 +176,32 @@ impl NamePos {
     }
 }
 
-/// How many words at the start of `all` are address or filler: the [`LEAD_WORDS`], and the "a"
-/// of the sound-alike phrase "a iris" ("Hey Iris" as it is sometimes written).
+/// The most words a misspelled greeting in front of her name can have ([`lead_len`]): with her
+/// name they make the three words the loose rule reads at most.
+const SLIP_WORDS: usize = 2;
+
+/// How many words at the start of `all` are address or filler: the [`LEAD_WORDS`], and after
+/// them a greeting the recogniser misspelled, when it stands directly in front of her name. One
+/// or two words are such a greeting when, read together with her name, they are within the
+/// loose spelling of "iris", "hey iris" or "hi iris" ([`loose_bare_wake`]): the "a" of "A Iris",
+/// the "I" of "I Iris, play music", the "a hey" of "A hey Iris". "The Iris" and "Is Iris" are
+/// not. Said alone, such words already wake her by the loose rule, so they must not stop waking
+/// her when a command follows.
 fn lead_len(all: &[Word]) -> usize {
     let is_lead = |w: &Word| LEAD_WORDS.contains(&w.text.as_str());
     let n = all.iter().take_while(|w| is_lead(w)).count();
-    let a_iris = matches!(
-        (all.get(n), all.get(n + 1)),
-        (Some(a), Some(b)) if a.text == "a" && NAMES.contains(&b.text.as_str())
-    );
-    n + usize::from(a_iris)
+    let rest = all.get(n..).unwrap_or_default();
+    let Some(name) = rest.iter().position(|w| NAMES.contains(&w.text.as_str())) else {
+        return n;
+    };
+    let greeting: Vec<&str> = rest.iter().take(name).map(|w| w.text.as_str()).collect();
+    let slip =
+        (1..=SLIP_WORDS).contains(&name) && loose_bare_wake(&[greeting, vec!["iris"]].concat());
+    if slip {
+        n + name
+    } else {
+        n
+    }
 }
 
 /// Where her name stands in `all` ([`words`] of a transcript) and the index of the word that
@@ -1352,6 +1368,18 @@ mod table_tests {
         ),
         ("A iris.", by_name("", LooseBare, Alone)),
         ("I iris.", by_name("", LooseBare, Alone)),
+        // a misspelled greeting in front of her name, then a command: "Hi Iris, play music"
+        (
+            "I iris, play music.",
+            by_name("play music.", NameAnywhere, First),
+        ),
+        (
+            "Hay Iris, what time is it?",
+            by_name("what time is it?", NameAnywhere, First),
+        ),
+        ("A hey Iris, stop.", by_name("stop.", NameAnywhere, First)),
+        ("The iris, play music.", None),
+        ("Is Iris playing music?", None),
         ("I ris.", wakes("", WEAK, LooseBare)),
         ("Irus.", wakes("", WEAK, LooseBare)),
         ("Airis?", wakes("", WEAK, LooseBare)),

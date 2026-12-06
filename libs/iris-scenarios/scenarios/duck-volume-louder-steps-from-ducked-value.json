@@ -26,9 +26,9 @@
       "local volume_up (<ms> ms)"
     ],
     "matrix": [
-      {"flags":["-q"],"text":"You: louder","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You: louder","to":"matrix:!notes:sandbox.test"},
       {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
-      {"flags":["-q"],"text":"Iris: Volume set to 90.","to":"matrix:!notes:sandbox.test"}
+      {"flags":["-q","--text-only"],"text":"Iris: Volume set to 90.","to":"matrix:!notes:sandbox.test"}
     ]
   }
 }

@@ -40,9 +40,9 @@
       "latency: first_text=<s> first_audio=<s> synth=<s> run=<s> path=fast listen=<s> fast=<s> spec=stopped"
     ],
     "matrix": [
-      {"flags":["-q"],"text":"You: what is the capital of France","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You: what is the capital of France","to":"matrix:!notes:sandbox.test"},
       {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
-      {"flags":["-q"],"text":"Iris: Paris is the capital of France.","to":"matrix:!notes:sandbox.test"}
+      {"flags":["-q","--text-only"],"text":"Iris: Paris is the capital of France.","to":"matrix:!notes:sandbox.test"}
     ],
     "tts": [
       {"result":"ok","text":"Paris is the capital of France.","via":"socket"}
