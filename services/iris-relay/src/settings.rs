@@ -15,7 +15,8 @@
 //! | `IRIS_VOICEPRINT_BUSY` | `3` | a wake's `busy` count from which the room is busy |
 //! | `IRIS_VOICEPRINT_HOLD_S` | `600` | how long the room stays busy |
 //! | `IRIS_CALL_MAX_MIN` | `30` | minutes call mode lasts when none was said |
-//! | `IRIS_FOLLOW_CHAIN` | `2` | follow-ups in a row before a model reply stops reopening the window |
+//! | `IRIS_FOLLOW_CHAIN` | `2` | follow-ups answered in a row before a model reply stops reopening the window |
+//! | `IRIS_QUESTION_CHAIN` | `4` | replies in a row that ended in a question and still reopen the window then |
 //! | `IRIS_CONTEXT_S` | `120` | seconds the focus lasts |
 //! | `IRIS_LAMP_STATE` | `~/.local/share/iris/lamp-state.json` | the lamp's last commanded state |
 //! | `IRIS_FAST`, `IRIS_FAST_URL` | on | whether the fast tier takes a request |
@@ -47,6 +48,7 @@ pub const VARIABLES: &[&str] = &[
     "IRIS_VOICEPRINT_HOLD_S",
     "IRIS_CALL_MAX_MIN",
     "IRIS_FOLLOW_CHAIN",
+    "IRIS_QUESTION_CHAIN",
     "IRIS_CONTEXT_S",
     "IRIS_FAST",
     "IRIS_FAST_URL",
@@ -75,8 +77,10 @@ pub struct Settings {
     pub voiceprint_hold_s: u64,
     /// Minutes call mode lasts when none was said.
     pub call_default_min: u64,
-    /// Follow-ups in a row after which a model reply no longer reopens the window.
+    /// Follow-ups answered in a row after which a model reply no longer reopens the window.
     pub follow_chain: u64,
+    /// Replies in a row that ended in a question and still reopen the window past that limit.
+    pub question_chain: u64,
     /// Seconds the focus lasts.
     pub context_s: u64,
     /// Whether the fast tier is on (it may still be off for a while after a failure, which the
@@ -252,6 +256,7 @@ impl Settings {
             voiceprint_hold_s: env_int(env, "IRIS_VOICEPRINT_HOLD_S", 600),
             call_default_min: call_default_min(env),
             follow_chain: env_int(env, "IRIS_FOLLOW_CHAIN", 2),
+            question_chain: env_int(env, "IRIS_QUESTION_CHAIN", 4),
             context_s: env_int(env, "IRIS_CONTEXT_S", 120),
             fast_on: fast_on(env),
         })
@@ -343,9 +348,10 @@ mod tests {
                 s.voiceprint_hold_s,
                 s.call_default_min,
                 s.follow_chain,
+                s.question_chain,
                 s.context_s
             ),
-            (3, 600, 30, 2, 120)
+            (3, 600, 30, 2, 4, 120)
         );
     }
 

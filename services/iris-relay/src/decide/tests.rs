@@ -610,26 +610,26 @@ fn the_gate_switches_change_what_is_judged() {
 }
 
 #[test]
-fn the_follow_chain_counts_follow_ups_that_went_to_the_model() {
+fn a_follow_session_adds_nothing_to_the_chain_and_a_local_command_starts_it_again() {
+    // the relay counts a follow-up when its reply has been spoken, which the shadow never sees
     let mut rig = Rig::new(&[]);
     rig.say("what is the weather", "wake", "")
         .is(&[("chain", "0")]);
-    rig.say("and tomorrow", "follow", "").is(&[("chain", "1")]);
+    rig.say("and tomorrow", "follow", "").is(&[("chain", "0")]);
     rig.say("and the day after", "follow", "")
-        .is(&[("chain", "2")]);
-    rig.say("and next week", "follow", "").is(&[("chain", "3")]);
-    // a follow-up that ran a local command starts the count again
+        .is(&[("chain", "0")]);
     rig.say("what time is it", "follow", "")
         .is(&[("route", "local"), ("chain", "0")]);
-    rig.say("and tomorrow", "follow", "").is(&[("chain", "1")]);
-    rig.say("what is the weather", "wake", "")
-        .is(&[("chain", "0")]);
-    // a session with no wake phrase does not count, but a local command it runs starts the count
-    // again, as any local dispatch does
-    rig.say("and tomorrow", "follow", "").is(&[("chain", "1")]);
-    rig.say("hello", "heard", "").is(&[("chain", "1")]);
+    // the count the model carries over (a reply that ended, in a saved state) is started again
+    // by a wake or a local command, and left alone by a follow session or a session with no wake
+    rig.model.chain = 3;
+    rig.say("and tomorrow", "follow", "").is(&[("chain", "3")]);
+    rig.say("hello", "heard", "").is(&[("chain", "3")]);
     rig.say("stop the song", "heard", "")
         .is(&[("route", "local"), ("chain", "0")]);
+    rig.model.chain = 3;
+    rig.say("what is the weather", "wake", "")
+        .is(&[("chain", "0")]);
 }
 
 #[test]
