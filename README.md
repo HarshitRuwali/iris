@@ -82,8 +82,6 @@ The setup skills say these where they apply. None is something the setup can fix
 - There is no mode without Matrix: the relay needs Hermes and a Matrix voice notes room.
 - The voiceprint needs a cohort mean file that no script in the repo produces, and there
   is no enrolment command.
-- The lamp needs `gatttool`, which the Bluetooth packages of some distributions no longer
-  ship.
 - The meeting heads-up calls a mail command that does not exist yet.
 - Nothing logs voice exchanges into `iris-memory` yet.
 - The nightly update is built for a two-machine setup; a single machine fails some of its

@@ -202,8 +202,8 @@ measurements; the repo states no minimum.
 The deploy check loads one more copy of the recogniser for a few seconds.
 
 If the person chose the lamp, run the Bluetooth check of `iris-setup-lamp` ("Check first")
-now as well, so that its root commands can go into the one list and a missing `gatttool`
-is known before the round of questions ends.
+now as well, so that its root commands can go into the one list and a missing `busctl`,
+`bluetoothctl` or Bluetooth service is known before the round of questions ends.
 
 ## Steps
 

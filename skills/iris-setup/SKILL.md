@@ -48,8 +48,6 @@ What the repo cannot do yet, to say when the part is offered (each part's skill 
 details; none of these is a step the agent can fix):
 
 - There is no mode without Matrix: the relay needs Hermes and a Matrix voice notes room.
-- The lamp needs `gatttool`, which current BlueZ packages on some distributions no longer
-  ship; the repo does not say where to get it (`iris-setup-lamp`).
 - The voiceprint needs a cohort mean file (`cohort-mean.txt`) that no script in the repo
   produces, and the repo has no enrolment command (`iris-setup-voiceprint`).
 - The meeting heads-up of `iris-notify` runs `iris-mail calendar upcoming`, which the mail
