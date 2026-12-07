@@ -30,8 +30,10 @@ Rules (hysteresis, so a pocketed phone or a quiet evening never flips the state)
                  more than 10 minutes between ticks) never flips the state, and the time it
                  covers does not count toward the 3 hours.
   override       `away` wins until it expires (--until a date or --for N days, else until
-                 `home` or `auto`). The signals keep being read underneath it, so when it
-                 expires the state is the one they say.
+                 `home` or `auto`) or until he comes back: once the signals have said
+                 AWAY under it, the phone answering on the LAN again ends it. A phone
+                 that never left does not, and neither does a voice. The signals keep
+                 being read underneath it, so when it ends the state is the one they say.
 
 On a change (once, after the state file is written): going AWAY turns the lamp off and posts
 one Matrix line; coming HOME posts one line and, after sunset or before sunrise, puts the
@@ -359,6 +361,21 @@ def step(st, signal, voice_ts, now, away_s=AWAY_AFTER_S):
     return st, state, reason
 
 
+def returned(st, signal, auto_state):
+    """True when an away override has just ended by his return: the signals said away
+    under it at some point (recorded as the override's `left`), and now the phone
+    answers on the LAN. A phone that stayed on the LAN the whole time never left, so
+    the override holds; a voice alone is not a return (it may not be his). Marks
+    `left` on the override in `st`; the caller clears the override."""
+    ov = st.get("override")
+    if not ov or ov.get("state") != "away":
+        return False
+    if auto_state == "away":
+        ov["left"] = True
+        return False
+    return bool(ov.get("left")) and signal in LAN_SIGNALS
+
+
 def effective(st, auto_state, auto_reason, now):
     """The override while it lasts, else the automatic decision. Clears an expired override."""
     ov = st.get("override")
@@ -661,11 +678,10 @@ def locked(cfg, wait=True):
 def away_line(cfg, st):
     ov = st.get("override")
     quiet = "no spoken briefs" + (", lamp off" if cfg.use_lamp else "")
+    end = "say 'I'm back' or come home to end it."
     if ov and ov.get("until"):
-        return f"Away mode on until {fmt_ts(ov['until'])}: {quiet}; say 'I'm back' to end it."
-    if ov:
-        return f"Away mode on: {quiet}; say 'I'm back' to end it."
-    return f"Away mode on: {quiet}; say 'I'm back' or come home to end it."
+        return f"Away mode on until {fmt_ts(ov['until'])}: {quiet}; {end}"
+    return f"Away mode on: {quiet}; {end}"
 
 
 def on_away(cfg, system, st):
@@ -733,9 +749,14 @@ def tick(cfg, system, force_home=False, dry_run=False):
             "home",
             "set home by hand",
         )
+        signal = None
     else:
-        auto = step(st, phone_signal(system, st), system.last_voice(), now)
+        signal = phone_signal(system, st)
+        auto = step(st, signal, system.last_voice(), now)
     st, auto_state, auto_reason = auto
+    if returned(st, signal, auto_state):
+        st["override"] = None
+        log("override ended: the phone is back on the home LAN after an absence")
     prev = st.get("state", "unknown")
     state, reason = effective(st, auto_state, auto_reason, now)
     st.update(state=state, reason=reason, auto_state=auto_state, checked=now)

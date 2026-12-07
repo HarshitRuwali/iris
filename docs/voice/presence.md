@@ -66,8 +66,11 @@ a reboot never turns into an absence.
 it expires: `--until` takes `YYYY-MM-DD` or `YYYY-MM-DD HH:MM` (a bare date is the start of
 that day), a weekday name (the next one) or `tomorrow`; `--for 7 days` counts from now; with
 neither it lasts until `iris-presence home` or `iris-presence auto`. The signals keep being
-read underneath, so when it expires the state is what they say. Coming through the door
-does not end an override; saying so does. `iris-presence home` ("I'm back") clears the
+read underneath, so when it expires the state is what they say. Coming home ends an
+override too, once there was an absence: after the signals have said `away` under it (the
+phone off the LAN for the 3 hours), the phone answering on the LAN again clears it, the
+state is `home` and the arrival actions run. A phone that never left the LAN does not end
+it, and neither does a voice in the room (it may not be the owner's). `iris-presence home` ("I'm back") clears the
 override and sets `home` now; the normal rules apply again from the next tick, so it takes 3
 hours off the LAN to turn `away` again. `iris-presence auto` clears the override and decides
 from the signals. `iris-presence status` prints the state, since when, the reason, the
@@ -82,7 +85,7 @@ nothing):
 
 | Change | Lamp (`IRIS_PRESENCE_LAMP`, on) | Matrix line (`IRIS_PRESENCE_MATRIX`, on) |
 |---|---|---|
-| to `away` | `iris-lamp off` | "Away mode on: no spoken briefs, lamp off; say 'I'm back' or come home to end it." For an override it names the end and drops "or come home". |
+| to `away` | `iris-lamp off` | "Away mode on: no spoken briefs, lamp off; say 'I'm back' or come home to end it." For an override with a date it names the date. |
 | to `home` | `iris-lamp preset default` after sunset or before sunrise | "Welcome back: spoken briefs are on again", with ", lamp on" when it switched the lamp |
 
 Nothing is spoken on arrival; `IRIS_PRESENCE_GREET=1` makes the spool say "Welcome back."
