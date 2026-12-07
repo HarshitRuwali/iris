@@ -90,7 +90,7 @@ def guarded_spawn(self, mode):
 lamp.run_tool = guarded_run_tool
 REAL_BLUEZ.spawn_scan = guarded_spawn
 lamp.BlueZ = ForbiddenBlueZ
-WARM = ["0101", "0264", "03ff7e1e000000"]
+WARM = ["0101", "0264", "03ff5a0f000000"]
 UNIX_STREAM = (lamp.socket.AF_UNIX, lamp.socket.SOCK_STREAM)
 
 
@@ -187,7 +187,7 @@ def all_packets():
 
 def test_warm_is_exact():
     check(hexes(run_all([["preset", "warm"]])[0]) == WARM, "warm bytes")
-    check(lamp.PRESETS["warm"] == (100, (255, 126, 30)), "warm row")
+    check(lamp.PRESETS["warm"] == (100, (255, 90, 15)), "warm row")
     first = run_all([["on"]])[0]
     check(hexes(first) == WARM, f"first on is warm: {hexes(first)}")
     check(hexes(run_all([["default"]])[0]) == WARM, "default")
@@ -308,7 +308,7 @@ def test_tables():
 def test_state_machine():
     plans = run_all([["preset", "cozy"], ["off"], ["on"]])
     check(
-        hexes(plans[2])[1:] == ["021e", "03ff7e1e000000"],
+        hexes(plans[2])[1:] == ["021e", "03ff5a0f000000"],
         f"on restores cozy {hexes(plans[2])}",
     )
     check(
@@ -588,7 +588,7 @@ def test_socket_protocol():
         lamp.client_call(["preset", "cozy"], sock) == (True, "cozy"),
         "preset over the socket",
     )
-    check(link.writes == ["0101", "021e", "03ff7e1e000000"], f"{link.writes}")
+    check(link.writes == ["0101", "021e", "03ff5a0f000000"], f"{link.writes}")
     ok, text = lamp.client_call(["party", "disco"], sock)
     check(ok and text == "disco mode" and link.writes[-1].startswith("07045f64"), text)
     ok, text = lamp.client_call(["bogus"], sock)
@@ -671,7 +671,7 @@ def test_fallback_connects_directly_without_a_daemon():
         status, text = lamp.run(["preset", "cozy"])
         check(status == 0 and text == "cozy", f"{status} {text}")
         check(len(FakeLink.links) == 1, "one connection")
-        check(FakeLink.links[0].writes == ["0101", "021e", "03ff7e1e000000"], "writes")
+        check(FakeLink.links[0].writes == ["0101", "021e", "03ff5a0f000000"], "writes")
         check(not FakeLink.links[0].is_up, "it disconnected")
         check(lamp.read_state()["preset"] == "cozy", "the state was saved")
         status, text = lamp.run(["status"])
@@ -851,11 +851,11 @@ def test_a_write_is_a_write_without_response_with_the_exact_arguments():
     with Fakes("write") as f:
         g = up(link())
         f.mark()
-        g.write(bytes.fromhex("03ff7e1e000000"))
+        g.write(bytes.fromhex("03ff5a0f000000"))
         g.write(bytes.fromhex("0264"))
         want = [
             ["--system", "call", "org.bluez", CHAR5, "org.bluez.GattCharacteristic1"]
-            + ["WriteValue", "aya{sv}", "7", "3", "255", "126", "30", "0", "0", "0"]
+            + ["WriteValue", "aya{sv}", "7", "3", "255", "90", "15", "0", "0", "0"]
             + ["1", "type", "s", "command"],
             ["--system", "call", "org.bluez", CHAR5, "org.bluez.GattCharacteristic1"]
             + ["WriteValue", "aya{sv}", "2", "2", "100", "1", "type", "s", "command"],

@@ -64,14 +64,15 @@ Exit status 0 is done, 1 is "the lamp did not answer", 2 is a bad command.
 
 **Looks.** One row each in `PRESETS` in `iris_lamp.py` (brightness 0 to 100, colour 0 to 255
 per channel) and the aliases in `ALIASES`. `warm` was tuned by eye on the lamp and is exact:
-brightness 100, then `03 ff 7e 1e 00 00 00`. The others are first guesses: an RGB5050 mixes
-intermediate values unevenly, so a look can come out a different hue from what its numbers
+brightness 100, then `03 ff 5a 0f 00 00 00` (`255, 126, 30` reads too white on this lamp and
+`255, 80, 8` too orange). The others are first guesses: an RGB5050 mixes intermediate values
+unevenly, so a look can come out a different hue from what its numbers
 suggest. `tests/lamp-vocab-test.sh` checks this table against the code.
 
 | Look | Brightness | R, G, B | Also |
 |---|---|---|---|
-| `warm` | 100 | 255, 126, 30 | `default` |
-| `cozy` | 30 | 255, 126, 30 | `dim`, `cosy` |
+| `warm` | 100 | 255, 90, 15 | `default` |
+| `cozy` | 30 | 255, 90, 15 | `dim`, `cosy` |
 | `night` | 8 | 255, 70, 0 |  |
 | `candle` | 60 | 255, 90, 8 |  |
 | `white` | 100 | 255, 200, 140 | `neutral` |

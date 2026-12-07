@@ -127,12 +127,13 @@ TIMED_OUT = re.compile(
 
 # ---- the looks -------------------------------------------------------------------------
 # name: (brightness 0 to 100, (R, G, B)). One row each, so a look can be tuned by eye: edit
-# the row, install again. "warm" was tuned by eye and is exact: brightness 100, then
-# 03 ff 7e 1e 00 00 00. An RGB5050 mixes unevenly at intermediate values, so the other
-# colours are first guesses, not measurements.
+# the row, install again. "warm" was tuned by eye on the lamp and is exact: brightness 100,
+# then 03 ff 5a 0f 00 00 00 (255, 126, 30 reads too white on it and 255, 80, 8 too orange).
+# An RGB5050 mixes unevenly at intermediate values, so the other colours are first guesses,
+# not measurements.
 PRESETS = {
-    "warm": (100, (255, 126, 30)),
-    "cozy": (30, (255, 126, 30)),
+    "warm": (100, (255, 90, 15)),
+    "cozy": (30, (255, 90, 15)),
     "night": (8, (255, 70, 0)),
     "candle": (60, (255, 90, 8)),
     "white": (100, (255, 200, 140)),
