@@ -406,10 +406,18 @@ def plan_preset(state, args):
     return plan_look(state, look_name(args[0]))
 
 
-def describe(state):
+def describe(state, reachable=True):
+    """The last commanded state in one line. With `reachable` False the line itself
+    says the lamp cannot be reached: a reader who takes only the first line (a person,
+    a model answering "what is the lamp doing") must not report it as the lamp's look."""
     power = "on" if state["power"] else "off"
     shown = state["mode"] or state["preset"] or f"color {state['color']}"
-    return f"{power}, {shown}, brightness {state['brightness']} (last command, not read back)"
+    note = (
+        "last command, not read back"
+        if reachable
+        else "last command; the lamp is NOT reachable, so it may not show this"
+    )
+    return f"{power}, {shown}, brightness {state['brightness']} ({note})"
 
 
 def list_text():
@@ -857,7 +865,7 @@ class Daemon:
     def apply(self, argv):
         result = plan(argv, self.state())
         if argv[0].lower() == "status":
-            return f"{result.message}\nlamp link: {self.link_text()}"
+            return self.status_text()
         if not result.packets:
             return result.message
         if self.failures >= DOWN_AFTER and not self.connected():
@@ -865,6 +873,16 @@ class Daemon:
         write_state(result.state, self.state_file)
         self.deliver(result.packets)
         return result.message
+
+    def status_text(self):
+        """The state line, the link line and, when the link is down, why: the state
+        line then says the lamp is not reachable, since it is what gets repeated."""
+        link = self.link_text()
+        lines = [describe(self.state(), link != "down"), f"lamp link: {link}"]
+        if link == "down":
+            why = self.last_error or "The lamp didn't answer"
+            lines.append(f"not reachable: {why} ({self.failures} tries in a row)")
+        return "\n".join(lines)
 
     def link_text(self):
         if self.connected():

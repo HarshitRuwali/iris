@@ -57,7 +57,9 @@ Party modes: `party` (fast colour jump), `disco` (flash), `chill` (slow colour f
   unevenly; if the user says it looks wrong, try a more saturated mix and tell them.
 - "Make it brighter" or "dimmer" without a number: `brightness up` or `down`.
 - "What is the lamp doing": `iris-lamp status`, and say it is the last command, not a
-  reading from the lamp.
+  reading from the lamp. When the output says the lamp is not reachable (`lamp link: down`),
+  say that first and give the reason from its last line: the lamp is then not showing what
+  the first line lists, and no command reaches it until the link is back.
 - Anything destructive or unusual, or a request for the lamp to do what it cannot (a
   schedule, a sunrise over minutes, an animation of your own): say it cannot and offer the
   nearest look or party mode.

@@ -57,7 +57,7 @@ failed write marks the link lost at once. The device object path is
 | `iris-lamp color R G B`, `iris-lamp color NAME` | A raw colour (0 to 255 each) or a look by name. |
 | `iris-lamp party [NAME]` | A firmware mode; `iris-lamp party off` returns to the last static look (`warm` by default). |
 | `iris-lamp music [SENSITIVITY]` | The lamp's own microphone reacts to sound (0 to 100, default 90). `iris-lamp music off` is `party off`. |
-| `iris-lamp status` | The last commanded state and the link (`connected`, `connecting`, `down`, or no daemon). Never read back from the lamp. |
+| `iris-lamp status` | The last commanded state and the link (`connected`, `connecting`, `down`, or no daemon). Never read back from the lamp. While the link is `down` the state line itself says the lamp is not reachable, and a third line gives the reason. |
 | `iris-lamp list` | Every look and party mode with its values. |
 
 Exit status 0 is done, 1 is "the lamp did not answer", 2 is a bad command.

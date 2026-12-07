@@ -460,6 +460,7 @@ def test_daemon_writes_when_connected():
     )
     ok, text = d.handle(["status"])
     check(ok and "lamp link: connected" in text, text)
+    check("not read back" in text and "reachable" not in text, text)
     ok, text = d.handle(["fly"])
     check(not ok and "unknown command" in text, "a bad command is refused")
     check(link.writes == WARM, "a bad command writes nothing")
@@ -508,6 +509,12 @@ def test_daemon_refuses_when_the_lamp_is_down():
     )
     ok, text = d.handle(["status"])
     check(ok and "lamp link: down" in text, text)
+    first = text.splitlines()[0]
+    check("NOT reachable" in first and "not read back" not in first, first)
+    check("not reachable: The lamp didn't answer" in text, text)
+    d.last_error = "busctl is not installed"
+    ok, text = d.handle(["status"])
+    check("not reachable: busctl is not installed" in text, text)
     ok, text = d.handle(["list"])
     check(ok and "looks:" in text, "list still works")
 
