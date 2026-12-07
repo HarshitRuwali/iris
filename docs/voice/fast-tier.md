@@ -180,7 +180,11 @@ the same way, and stops itself when it lands, so Hermes never runs the request t
 in the fast tier (any error that is not a broken connection) counts as the tier failing:
 it trips the breaker like one, logs only the exception name (`fast: off for ... s:
 <exception name>`, or `fast: crashed: <exception name>` when the failure handling itself
-broke), the request is Hermes's and the held run is adopted. Every exit path of the fast
+broke), the request is Hermes's and the held run is adopted. A timeout is not a failure
+of the model when the request's held run is still running: both go to the same model server,
+which is then busy with the held run, so the first token is late. The request is Hermes's
+as before, the tier stays available and the journal says `fast: timed out behind the held
+run, not tripped`. Every exit path of the fast
 tier's thread settles the held run, so none is left holding a slot.
 
 Stopping is `POST /v1/runs/<id>/stop`; a failure is logged as `held run <id> stop failed:

@@ -40,7 +40,9 @@ pub struct Model {
     pub call_ended_at: Option<f64>,
     /// The room counts as busy until this time (unix seconds); 0 when it is not.
     pub busy_until: f64,
-    /// Follow-ups in a row that went to the model since her name was last heard.
+    /// Follow-ups answered in a row since her name was last heard. The shadow sees sessions,
+    /// not the end of a reply, so it only ever starts this over (the relay adds one when a
+    /// spoken reply to a follow session ends, `FollowChain.answered`).
     pub chain: u64,
 }
 
@@ -113,12 +115,11 @@ impl Model {
         };
     }
 
-    /// A wake or follow session arrived (`FollowChain.heard`).
-    pub fn heard(&mut self, wake: bool, follow: bool) {
+    /// A wake or follow session arrived (`FollowChain.heard`): a wake starts the chain again, a
+    /// follow session is not counted until its reply has been spoken.
+    pub fn heard(&mut self, wake: bool) {
         if wake {
             self.chain = 0;
-        } else if follow {
-            self.chain += 1;
         }
     }
 
@@ -259,14 +260,14 @@ mod tests {
     }
 
     #[test]
-    fn the_follow_chain_counts_follow_ups_and_a_wake_starts_over() {
+    fn a_wake_starts_the_follow_chain_over_and_a_follow_session_does_not_count() {
         let mut m = Model::default();
-        m.heard(false, true);
-        m.heard(false, true);
-        assert_eq!(m.chain, 2);
-        m.heard(false, false);
-        assert_eq!(m.chain, 2, "any other origin leaves it");
-        m.heard(true, false);
+        m.heard(false);
+        assert_eq!(m.chain, 0, "a follow session adds nothing on arrival");
+        m.chain = 2;
+        m.heard(false);
+        assert_eq!(m.chain, 2, "a follow session leaves it");
+        m.heard(true);
         assert_eq!(m.chain, 0);
     }
 

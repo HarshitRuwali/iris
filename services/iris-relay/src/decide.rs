@@ -10,7 +10,7 @@
 //! | 2 | `take_job`: `{"announce": ...}` | `announce` (or why it is dropped) | |
 //! | 3 | `handle_test` (`"test": true`), before everything below | `test:` before the route | |
 //! | 4 | `VoiceprintGate.reason` / `rejects`, only for `wake` and `follow` | `gate=<reason>`, never a score | the score, so whether the session is then dropped; a hold the gate sets for a dropped request |
-//! | 5 | `FollowChain.heard` | `chain=<n>` | |
+//! | 5 | `FollowChain.heard` | `chain=<n>` | when a reply to a follow session was spoken (`FollowChain.answered`, which is what counts); a wake or a local command starts it again here as there, so the value compared is what sessions alone leave of it |
 //! | 6 | `route_session`: call mode, only "call's over" passes | `dropped:call` | the `.call` file at that moment (its change time stands in) |
 //! | 7 | `new_input`: filler only | `skipped:filler` | |
 //! | 8 | `resolve_local`: the focus, the listener's intent, a compound request, the matcher | `local` or `compound` | whether music plays (both answers are given) |
@@ -19,8 +19,8 @@
 //! | 11 | `start_run`: the fast tier takes the request when it is on | `fast` or `gateway` | what the model replies, and whether the tier is off after a failure |
 //!
 //! After a session the model is updated as the relay would: the focus after a local command or a
-//! Hermes request, call mode after "I'm on a call" and "call's over", the follow chain, the busy
-//! room.
+//! Hermes request, call mode after "I'm on a call" and "call's over", the follow chain (a wake
+//! or a local command starts it again, a follow session adds nothing), the busy room.
 
 use crate::line::{one_word, ShadowLine};
 use crate::model::{Model, World};
@@ -613,7 +613,7 @@ impl Engine {
         if !session.test {
             if wake_origin(session.origin) {
                 let origin = session.origin;
-                model.heard(origin == Origin::Wake, origin == Origin::Follow);
+                model.heard(origin == Origin::Wake);
             }
             self.advance(model, &primary, t);
         }
