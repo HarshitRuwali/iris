@@ -294,7 +294,7 @@ class Override(unittest.TestCase):
         self.set_override(None)
         run(self.cfg, self.fake, "off", 3 * 60 + 4)
         st = presence.load_state(self.cfg)
-        st.update(phone_lan_ip="192.168.0.14", phone_lan_mac="aa:bb:cc:00:00:01")
+        st.update(phone_lan_ip="192.168.0.14", phone_lan_mac=PHONE_MAC)
         presence.write_state(self.cfg, st)
         self.fake.on_lan = ("192.168.0.14", "REACHABLE")
         st = run(self.cfg, self.fake, "unseen", 2)
