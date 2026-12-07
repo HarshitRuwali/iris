@@ -2,7 +2,7 @@
 
 Hand-run checks for Part A of the Iris build. These are not part of any CI;
 you run them by hand against real hosts (the Iris box, ubuntu-dev, T3) and
-record the results in the vault note `agent-notes/iris/iris-build-and-tests.md`.
+record the results in the vault note `iris/iris-build-and-tests.md`.
 
 ## reachability.sh (run on the Iris box)
 

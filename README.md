@@ -2,8 +2,8 @@
 
 Iris: the desk assistant. Private monorepo.
 
-The design and the decisions live in the vault note `agent-notes/iris/iris-plan.md`;
-the build order and every test in `agent-notes/iris/iris-build-and-tests.md`.
+The design and the decisions live in the vault note `iris/iris-plan.md`;
+the build order and every test in `iris/iris-build-and-tests.md`.
 This repo holds what is Iris: the voice loop (Rust and Python), the Hermes plugins,
 skills and jobs, policy files, deploy files, tests.
 Reusable infrastructure lives in the public `homelab-infra` repo instead.
