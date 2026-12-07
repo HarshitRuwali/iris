@@ -17,6 +17,7 @@ import pathlib
 import stat
 import sys
 import tempfile
+import time
 import unittest
 import unittest.mock
 from unittest import mock
@@ -34,6 +35,14 @@ sys.modules["iris_presence"] = presence
 spec.loader.exec_module(presence)
 
 H = 3600
+GREENWICH = "51.48,0.0"  # the placeholder place; the tests that need one use it
+
+
+def utc(year, month, day, hour=0, minute=0):
+    """Epoch seconds of a UTC time (a place's sunset does not depend on the test machine)."""
+    return datetime.datetime(
+        year, month, day, hour, minute, tzinfo=datetime.timezone.utc
+    ).timestamp()
 
 
 def local(year, month, day, hour=0, minute=0):
@@ -62,6 +71,10 @@ class Fake:
         self.pong_ip = None  # the LAN address the ping answered from
         self.macs = {}  # address -> the Wi-Fi address the neighbour table holds
         self.on_lan = None  # (address, state) the learned MAC is found at, or None
+        self.lamp_on = (
+            None  # what `iris-lamp status` says: True on, False off, None unreadable
+        )
+        self.lamp_ok = True  # whether `iris-lamp preset default` exits 0
 
     def now(self):
         return self.t
@@ -84,6 +97,11 @@ class Fake:
 
     def lamp(self, *args):
         self.calls.append(("lamp", *args))
+        return self.lamp_ok
+
+    def lamp_status(self):
+        self.calls.append(("lamp_status",))
+        return self.lamp_on
 
     def matrix(self, text):
         self.calls.append(("matrix", text))
@@ -100,6 +118,10 @@ class Fake:
 
     def acts(self, kind):
         return [c for c in self.calls if c[0] == kind]
+
+    def lamps(self):
+        """The lamp commands sent (not the status reads)."""
+        return self.acts("lamp")
 
 
 def make_cfg(**extra):
@@ -395,17 +417,20 @@ class Actions(unittest.TestCase):
         self.assertIn("until", line)
         self.assertIn("say 'I'm back' or come home", line)
 
-    def test_lamp_comes_on_after_dark_only(self):
-        for hour, lamp in ((20, [("lamp", "preset", "default")]), (12, [])):
+    def test_the_welcome_line_follows_the_lamp_rule(self):
+        # the lamp itself is the evening lamp rule's (class Dusk); a day arrival sends none
+        for hour, lamp, tail in (
+            (20, [("lamp", "preset", "default")], ", lamp on."),
+            (12, [], "."),
+        ):
             with self.subTest(hour=hour):
-                cfg, fake = (
-                    make_cfg(),
-                    Fake(local(2026, 11, 27, hour, 0).timestamp()),
-                )
+                cfg = make_cfg(IRIS_WEATHER_LATLON=GREENWICH)
+                fake = Fake(utc(2026, 11, 27, hour, 0))
                 run(cfg, fake, "off", 3 * 60 + 2)
                 fake.calls.clear()
                 run(cfg, fake, "lan", 4)
-                self.assertEqual(fake.acts("lamp"), lamp)
+                self.assertEqual(fake.lamps(), lamp)
+                self.assertTrue(fake.acts("matrix")[0][1].endswith(tail))
                 self.assertEqual(len(fake.acts("matrix")), 1)
 
     def test_lamp_follows_the_sun_at_the_configured_place(self):
@@ -425,7 +450,7 @@ class Actions(unittest.TestCase):
                 ).timestamp()
                 fake.signal = "lan"
                 presence.tick(cfg, fake)
-                self.assertEqual(fake.acts("lamp"), lamp)
+                self.assertEqual(fake.lamps(), lamp)
 
     def test_lamp_and_matrix_can_be_switched_off(self):
         cfg = make_cfg(IRIS_PRESENCE_LAMP="0", IRIS_PRESENCE_MATRIX="0")
@@ -434,7 +459,7 @@ class Actions(unittest.TestCase):
 
     def test_arrival_greeting_is_off_by_default_and_can_be_enabled(self):
         cfg = make_cfg(IRIS_PRESENCE_GREET="1")
-        fake = Fake(local(2026, 11, 27, 20, 0).timestamp())
+        fake = Fake(T0)
         run(cfg, fake, "off", 3 * 60 + 2)
         run(cfg, fake, "lan", 4)
         self.assertEqual(fake.acts("announce"), [("announce", "Welcome back.")])
@@ -448,6 +473,259 @@ class Actions(unittest.TestCase):
         presence.tick(self.cfg, self.fake, dry_run=True)
         self.assertEqual(self.cfg.state_file.read_text(), before)
         self.assertEqual(self.fake.calls, [])
+
+
+SUNSET = presence.sun_times(datetime.date(2026, 11, 27), 51.48, 0.0)[1].timestamp()
+
+
+def gave_up(err):
+    return [ln for ln in err.getvalue().splitlines() if "gave up" in ln]
+
+
+class Dusk(unittest.TestCase):
+    """The evening lamp: dark at the place, the phone on the home LAN, the lamp not yet lit
+    this evening. Times are UTC and the place is the Greenwich placeholder (sunset 15:5x UTC
+    on 27 November), so the tests do not depend on the machine's time zone."""
+
+    def setUp(self):
+        self.cfg = make_cfg(IRIS_WEATHER_LATLON=GREENWICH)
+        self.fake = Fake(SUNSET - 90 * 60)
+        self.default = [("lamp", "preset", "default")]
+
+    def dark(self):
+        """Start the clock an hour after sunset."""
+        self.fake.t = SUNSET + H
+
+    def test_sunset_with_the_phone_home_lights_once(self):
+        run(self.cfg, self.fake, "lan", 150)
+        self.assertEqual(self.fake.lamps(), self.default)
+        lit = presence.load_state(self.cfg)["dusk_lit"]
+        self.assertTrue(SUNSET < lit <= SUNSET + 120, lit - SUNSET)
+
+    def test_before_sunset_nothing(self):
+        self.fake.t = SUNSET - 4 * H
+        run(self.cfg, self.fake, "lan", 120)
+        self.assertEqual(self.fake.calls, [])
+
+    def test_phone_off_at_sunset_then_home_after_dark_lights(self):
+        run(self.cfg, self.fake, "off", 150)
+        self.assertEqual(self.fake.lamps(), [])
+        run(self.cfg, self.fake, "lan", 2)
+        self.assertEqual(self.fake.lamps(), self.default)
+
+    def test_a_voice_alone_does_not_light_it(self):
+        self.dark()
+        st = run(self.cfg, self.fake, "unseen", 20, voice=lambda t: t)
+        self.assertEqual(st["state"], "home")  # the voice is home evidence ...
+        self.assertEqual(self.fake.lamps(), [])  # ... but not for the lamp
+
+    def test_an_away_override_blocks_it(self):
+        self.dark()
+        presence.write_state(
+            self.cfg,
+            {"override": {"state": "away", "until": None, "set": self.fake.t}},
+        )
+        run(self.cfg, self.fake, "lan", 20)
+        self.assertEqual(self.fake.lamps(), [("lamp", "off")])  # away, never "default"
+
+    def test_a_lamp_already_on_gets_nothing_and_counts_as_lit(self):
+        self.dark()
+        self.fake.lamp_on = True
+        run(self.cfg, self.fake, "lan", 20)
+        self.assertEqual(self.fake.lamps(), [])
+        self.assertEqual(len(self.fake.acts("lamp_status")), 1)  # then it is done
+        self.assertIsNotNone(presence.load_state(self.cfg)["dusk_lit"])
+
+    def test_an_unreadable_status_tries_the_switch_anyway(self):
+        self.dark()
+        self.fake.lamp_on = None
+        run(self.cfg, self.fake, "lan", 4)
+        self.assertEqual(self.fake.lamps(), self.default)
+
+    def test_a_failed_switch_is_tried_again_on_the_next_tick(self):
+        self.dark()
+        self.fake.lamp_ok = False
+        run(self.cfg, self.fake, "lan", 2)
+        self.assertIsNone(presence.load_state(self.cfg).get("dusk_lit"))
+        self.fake.lamp_ok = True
+        run(self.cfg, self.fake, "lan", 10)
+        self.assertEqual(len(self.fake.lamps()), 2)  # the failed one, then the good one
+        self.assertIsNotNone(presence.load_state(self.cfg)["dusk_lit"])
+
+    def test_it_gives_up_after_dusk_tries_and_says_so_once(self):
+        self.dark()
+        self.fake.lamp_ok = False
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            run(self.cfg, self.fake, "lan", 40)
+        self.assertEqual(len(self.fake.lamps()), presence.DUSK_TRIES)
+        self.assertEqual(len(gave_up(err)), 1)
+
+    def test_giving_up_is_re_armed_by_leaving(self):
+        self.dark()
+        self.fake.lamp_ok = False
+        run(self.cfg, self.fake, "lan", 40)
+        self.fake.lamp_ok = True
+        run(self.cfg, self.fake, "off", 40)
+        run(self.cfg, self.fake, "lan", 2)
+        self.assertEqual(len(self.fake.lamps()), presence.DUSK_TRIES + 1)
+
+    def test_half_an_hour_off_the_lan_re_arms_it(self):
+        self.dark()
+        run(self.cfg, self.fake, "lan", 10)
+        run(self.cfg, self.fake, "off", 40)
+        run(self.cfg, self.fake, "lan", 10)
+        self.assertEqual(self.fake.lamps(), self.default * 2)
+
+    def test_a_short_stretch_off_does_not_re_arm_it(self):
+        self.dark()
+        run(self.cfg, self.fake, "lan", 10)
+        run(self.cfg, self.fake, "off", 20)
+        run(self.cfg, self.fake, "lan", 10)
+        self.assertEqual(self.fake.lamps(), self.default)
+
+    def test_a_sleeping_phone_is_not_a_departure(self):
+        self.dark()
+        run(self.cfg, self.fake, "lan", 10)
+        run(self.cfg, self.fake, "unseen", 60)
+        run(self.cfg, self.fake, "lan", 10)
+        self.assertEqual(self.fake.lamps(), self.default)
+
+    def test_unseen_in_the_middle_breaks_the_stretch_off(self):
+        self.dark()
+        run(self.cfg, self.fake, "lan", 10)
+        for _ in range(4):
+            run(self.cfg, self.fake, "off", 14)
+            run(self.cfg, self.fake, "unseen", 2)
+        run(self.cfg, self.fake, "lan", 4)
+        self.assertEqual(self.fake.lamps(), self.default)
+
+    def test_daylight_starts_the_next_evening_fresh(self):
+        self.dark()
+        run(self.cfg, self.fake, "lan", 10)
+        self.fake.t = utc(2026, 11, 28, 12, 0)
+        run(self.cfg, self.fake, "lan", 4)
+        self.assertEqual(self.fake.lamps(), self.default)  # daylight: nothing
+        self.assertIsNone(presence.load_state(self.cfg)["dusk_lit"])
+        self.fake.t = utc(2026, 11, 28, 18, 0)
+        run(self.cfg, self.fake, "lan", 4)
+        self.assertEqual(self.fake.lamps(), self.default * 2)
+
+    def test_without_a_place_it_never_lights_and_logs_once_a_day(self):
+        cfg = make_cfg()
+        self.dark()
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            run(cfg, self.fake, "lan", 20)
+            self.assertEqual(err.getvalue().count("no place set"), 1)
+            self.fake.t += 24 * H
+            run(cfg, self.fake, "lan", 4)
+        self.assertEqual(self.fake.calls, [])
+        self.assertEqual(err.getvalue().count("no place set"), 2)
+        self.assertIn(
+            "no place set (IRIS_WEATHER_LATLON): the lamp is not switched at sunset",
+            err.getvalue(),
+        )
+
+    def test_the_settings_turn_it_off(self):
+        for env in ({"IRIS_PRESENCE_DUSK": "0"}, {"IRIS_PRESENCE_LAMP": "0"}):
+            with self.subTest(env=env):
+                cfg = make_cfg(IRIS_WEATHER_LATLON=GREENWICH, **env)
+                fake = Fake(SUNSET + H)
+                run(cfg, fake, "lan", 20)
+                presence.tick(cfg, fake, force_home=True)
+                self.assertEqual(fake.calls, [])
+
+    def test_home_by_hand_after_dark_counts_as_an_arrival(self):
+        self.dark()
+        presence.tick(self.cfg, self.fake, force_home=True)
+        self.assertEqual(self.fake.lamps(), self.default)
+
+    def test_home_by_hand_in_daylight_lights_nothing(self):
+        self.fake.t = SUNSET - 4 * H
+        presence.tick(self.cfg, self.fake, force_home=True)
+        self.assertEqual(self.fake.lamps(), [])
+
+    def test_home_by_hand_re_arms_an_evening_already_lit(self):
+        self.dark()
+        run(self.cfg, self.fake, "lan", 10)
+        presence.tick(self.cfg, self.fake, force_home=True)
+        self.assertEqual(self.fake.lamps(), self.default * 2)
+
+    def test_a_voice_only_return_after_dark_sends_no_lamp_command(self):
+        self.dark()
+        run(self.cfg, self.fake, "off", 3 * 60 + 2)  # unknown, then away
+        self.fake.calls.clear()
+        st = run(self.cfg, self.fake, "unseen", 4, voice=lambda t: t)
+        self.assertEqual(st["state"], "home")
+        self.assertEqual(self.fake.lamps(), [])
+        self.assertTrue(self.fake.acts("matrix")[0][1].endswith("again."))
+
+    def test_an_arrival_after_dark_sends_the_lamp_command_once_and_says_so(self):
+        self.dark()
+        run(self.cfg, self.fake, "lan", 4)
+        run(self.cfg, self.fake, "off", 3 * 60 + 2)
+        self.fake.calls.clear()
+        run(self.cfg, self.fake, "lan", 10)
+        self.assertEqual(self.fake.lamps(), self.default)
+        lines = self.fake.acts("matrix")
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0][1].endswith(", lamp on."))
+
+    def test_an_arrival_with_the_lamp_already_on_does_not_say_lamp_on(self):
+        self.dark()
+        run(self.cfg, self.fake, "lan", 4)
+        run(self.cfg, self.fake, "off", 3 * 60 + 2)
+        self.fake.calls.clear()
+        self.fake.lamp_on = True
+        run(self.cfg, self.fake, "lan", 4)
+        self.assertEqual(self.fake.lamps(), [])
+        self.assertFalse(self.fake.acts("matrix")[0][1].endswith("lamp on."))
+
+    def test_dry_run_never_switches_it(self):
+        self.dark()
+        self.fake.signal = "lan"
+        presence.tick(self.cfg, self.fake, dry_run=True)
+        presence.tick(self.cfg, self.fake, force_home=True, dry_run=True)
+        self.assertEqual(self.fake.calls, [])
+        self.assertFalse(self.cfg.state_file.exists())
+
+    def test_the_status_line(self):
+        def line(cfg, fake):
+            return presence.render_status(
+                presence.load_state(cfg), fake.t, cfg
+            ).splitlines()[-1]
+
+        self.fake.t = SUNSET - 4 * H
+        run(self.cfg, self.fake, "lan", 4)
+        self.assertEqual(line(self.cfg, self.fake), "evening lamp: waiting for sunset")
+        self.dark()
+        run(self.cfg, self.fake, "off", 4)
+        self.assertEqual(
+            line(self.cfg, self.fake),
+            "evening lamp: waiting for the phone on the home network",
+        )
+        run(self.cfg, self.fake, "lan", 2)
+        want = time.strftime("%H:%M", time.localtime(self.fake.t))
+        self.assertEqual(line(self.cfg, self.fake), f"evening lamp: lit at {want}")
+        for env, text in (
+            ({}, "off (no place set)"),
+            ({"IRIS_PRESENCE_DUSK": "0"}, "off (IRIS_PRESENCE_DUSK=0)"),
+            ({"IRIS_PRESENCE_LAMP": "0"}, "off (IRIS_PRESENCE_LAMP=0)"),
+        ):
+            with self.subTest(env=env):
+                cfg = make_cfg(
+                    **({"IRIS_WEATHER_LATLON": GREENWICH, **env} if env else {})
+                )
+                fake = Fake(SUNSET + H)
+                with contextlib.redirect_stderr(io.StringIO()):
+                    run(cfg, fake, "lan", 4)
+                self.assertEqual(line(cfg, fake), f"evening lamp: {text}")
+        cfg, fake = make_cfg(IRIS_WEATHER_LATLON=GREENWICH), Fake(SUNSET + H)
+        fake.lamp_ok = False
+        with contextlib.redirect_stderr(io.StringIO()):
+            run(cfg, fake, "lan", 40)
+        self.assertIn("gave up for this evening", line(cfg, fake))
 
 
 class CorpusPause(unittest.TestCase):
@@ -835,6 +1113,17 @@ class NeighbourParsing(unittest.TestCase):
         self.assertIsNone(presence.pong_lan_ip("", lan))
 
 
+def journal_stub(directory, journal):
+    """A journalctl that prints `journal` through the -g pattern it is given, as the real one
+    does (PCRE, matched per line)."""
+    return stub(
+        directory,
+        "journalctl",
+        'while [ $# -gt 0 ]; do [ "$1" = -g ] && pat="$2"; shift; done\n'
+        f"grep -P \"$pat\" <<'X'\n{journal}X\n",
+    )
+
+
 def stub(directory, name, body):
     path = pathlib.Path(directory) / name
     path.write_text("#!/bin/sh\n" + body)
@@ -1061,6 +1350,58 @@ class RealSystem(unittest.TestCase):
         self.assertEqual(system.last_voice(), 1795799999.0)  # now the voice is newer
         broken = stub(self.dir, "journalctl2", "exit 1\n")
         self.assertIsNone(self.system(IRIS_PRESENCE_JOURNALCTL=broken).last_command())
+
+    def test_a_name_wake_the_relay_dropped_is_not_his_voice(self):
+        journal = (
+            "1795756085.773780 box bash[1]: t=268.0 SHADOW name wake kws=yes\n"
+            "1795756090.100000 box python3[2]: voiceprint: wake score -0.04 busy room: "
+            "dropped, not his voice reason=busy\n"
+        )
+        system = self.system(IRIS_PRESENCE_JOURNALCTL=journal_stub(self.dir, journal))
+        self.assertIsNone(system.last_command())
+
+    def test_a_session_the_relay_accepted_is_his_voice(self):
+        journal = (
+            "1795756085.773780 box bash[1]: t=268.0 SHADOW name wake kws=yes\n"
+            "1795756088.500000 box python3[2]: 10:40:13 session (23 chars)\n"
+        )
+        system = self.system(IRIS_PRESENCE_JOURNALCTL=journal_stub(self.dir, journal))
+        self.assertEqual(system.last_command(), 1795756088.5)
+
+    def test_the_journal_query_asks_only_for_the_relay_and_its_accepted_lines(self):
+        record = f'echo "$@" > {self.log}\n'
+        jc = stub(self.dir, "journalctl", record)
+        self.system(IRIS_PRESENCE_JOURNALCTL=jc).last_command()
+        argv = self.log.read_text()
+        self.assertIn("-u iris-voice-relay", argv)
+        self.assertNotIn("iris-listen", argv)
+        self.assertNotIn("SHADOW", argv)
+
+    def test_lamp_reports_whether_it_worked(self):
+        ok = self.system(IRIS_PRESENCE_LAMP_BIN=stub(self.dir, "lamp-ok", "exit 0\n"))
+        bad = self.system(IRIS_PRESENCE_LAMP_BIN=stub(self.dir, "lamp-bad", "exit 3\n"))
+        self.assertIs(ok.lamp("preset", "default"), True)
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertIs(bad.lamp("preset", "default"), False)
+        self.assertIn("iris-lamp preset default failed (3)", err.getvalue())
+
+    def test_lamp_status_reads_the_first_line(self):
+        def status(body):
+            lamp = stub(self.dir, "lamp-status", body)
+            return self.system(IRIS_PRESENCE_LAMP_BIN=lamp).lamp_status()
+
+        on = "echo 'on, warm, brightness 60 (last command, not read back)'; echo 'lamp link: connected'\n"
+        off = "echo 'off, warm, brightness 60 (last command, not read back)'\n"
+        down = (
+            "echo 'on, warm, brightness 60 (last command; the lamp is NOT reachable, "
+            "so it may not show this)'\n"
+        )
+        self.assertIs(status(on), True)
+        self.assertIs(status(off), False)
+        self.assertIsNone(status(down))
+        self.assertIsNone(status("exit 1\n"))
+        self.assertIsNone(status("exit 0\n"))
+        self.assertIsNone(status("echo nonsense\n"))
 
     def test_lamp_and_matrix_commands(self):
         system = self.system()

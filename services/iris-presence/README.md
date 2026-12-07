@@ -2,7 +2,9 @@
 
 `iris-presence`: decides whether the owner is home, away or unknown, from the phone on the
 tailnet (a pong via a LAN address, or the phone's Wi-Fi address in the neighbour table) and
-his kept voice, and runs the actions of a change (the lamp, a Matrix line). It is one
+his kept voice, and runs the actions of a change (the lamp off when he leaves, a Matrix line) and the evening lamp
+(the lamp on at sunset when he is home, or when he arrives after dark; it needs the place
+`IRIS_WEATHER_LATLON`). It is one
 stdlib-only Python file, `iris_presence.py`, installed as `~/.local/bin/iris-presence`, run
 every 2 minutes by `iris-presence.timer` (`deploy/voice/iris-presence.service`).
 

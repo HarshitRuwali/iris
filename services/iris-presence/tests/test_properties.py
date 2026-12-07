@@ -33,7 +33,7 @@ JUNK = (
     "-- Boot 0a1b --",
 )
 MESSAGES = (
-    "box bash[1]: t=268.0 SHADOW name wake kws=yes",
+    "box python3[2]: 10:40:12 session (23 chars)",
     "box python3[2]: 10:40:13 local pause (54 ms)",
     "box python3[2]: said hello",
     "box iris-listen[3]: heard noise",
@@ -109,16 +109,20 @@ def check_last_voice(case):
         assert got == want, f"last_voice {got}, newest of the sources {want}"
         argv = calls[0]
         units = [argv[i + 1] for i, word in enumerate(argv) if word == "-u"]
-        assert (
-            sorted(units) == ["iris-listen", "iris-voice-relay"] and "--user" in argv
-        ), argv
+        assert units == ["iris-voice-relay"] and "--user" in argv, argv
         pattern = argv[argv.index("-g") + 1]
         assert re.search(pattern, "x local pause (54 ms)") and re.search(
-            pattern, "SHADOW name wake kws=yes"
+            pattern, "x session (23 chars)"
         )
-        assert not re.search(pattern, "heard noise") and not re.search(
-            pattern, "local pause 54 ms"
-        )
+        # not a name wake the relay may have dropped, not a skipped or test session
+        for other in (
+            "SHADOW name wake kws=yes",
+            "heard noise",
+            "local pause 54 ms",
+            "session skipped (filler only, 1 words)",
+            "test session",
+        ):
+            assert not re.search(pattern, other), other
 
 
 class LastVoiceTest(unittest.TestCase):

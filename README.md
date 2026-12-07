@@ -57,7 +57,7 @@ The parts, each with its own skill:
 | The voice loop | `iris-setup-voice` | The speech models, the listener, the speech server and the relay, started and checked |
 | Music | `iris-setup-music` | "Play ...", "pause", "next" on a Spotify speaker named Iris |
 | Lamp | `iris-setup-lamp` | "Lamp on", looks and modes on one kind of Bluetooth lamp |
-| Presence | `iris-setup-presence` | Home or away from your phone |
+| Presence | `iris-setup-presence` | Home or away from your phone; the lamp comes on at sunset, or when you arrive after dark |
 | Notifications | `iris-setup-notifications` | Notices nobody asked for, and a weekday morning brief |
 | Memory | `iris-setup-memory` | Facts and summaries kept across sessions |
 | Voiceprint | `iris-setup-voiceprint` | Wakes that are not your voice are dropped in a noisy room |

@@ -18,8 +18,10 @@ Signals (read on every tick, the box is the only place that sees them):
          (at any address): an entry that answered or was confirmed in the last 5 minutes
          counts as the phone on the LAN. Plain user-level commands, no sudo.
   voice  the newest of: the speech collector's index.jsonl (his voice, speaker-verified; only
-         long stretches), the relay running a local command, and the listener hearing her
-         name (not a sound-alike) in the journal: a short command said at home counts too.
+         long stretches), and the relay's journal lines for a command it ran or a wake or
+         follow session it accepted (`local <intent> (`, `session (N chars)`): a short command
+         said at home counts too. The listener's own "name heard" line does not count: the
+         relay may drop that wake as not his voice (the voiceprint gate, a TV saying her name).
 
 Rules (hysteresis, so a pocketed phone or a quiet evening never flips the state):
   HOME at once   the phone answered on the LAN (by ping or by its Wi-Fi address), or his voice
@@ -36,8 +38,19 @@ Rules (hysteresis, so a pocketed phone or a quiet evening never flips the state)
                  being read underneath it, so when it ends the state is the one they say.
 
 On a change (once, after the state file is written): going AWAY turns the lamp off and posts
-one Matrix line; coming HOME posts one line and, after sunset or before sunrise, puts the
-lamp on its default look. No greeting is spoken on arrival unless IRIS_PRESENCE_GREET=1.
+one Matrix line; coming HOME posts one line. No greeting is spoken on arrival unless
+IRIS_PRESENCE_GREET=1.
+
+Evening lamp (every tick, not only on a change): while it is dark at IRIS_WEATHER_LATLON, the
+first tick at which the phone is on the LAN (lan or neigh) and the state is not away (an away
+override blocks it) puts the lamp on its default look, unless `iris-lamp status` already says
+on. That covers both being home at sunset and coming home after dark. Only the phone counts
+(a voice does not), except `iris-presence home` after dark, which counts as an arrival. Once
+the lamp is lit (or found on) it does nothing more that evening until it is light again, or the
+phone has been off the LAN (`off`, never `unseen`) for LEFT_S (30 minutes) in a row. A failed
+switch is tried again on the next tick, DUSK_TRIES times at most per evening. Without a place
+it does nothing and logs that once a day. IRIS_PRESENCE_DUSK=0 or IRIS_PRESENCE_LAMP=0 turn it
+off. The coming-HOME Matrix line says "lamp on" only when this rule switched the lamp.
 Optional and off by default: IRIS_PRESENCE_PAUSE_CORPUS=1 pauses the speech collector while
 away (its pause file is created only if it was not there, and removed only by this program).
 
@@ -50,8 +63,9 @@ state, since, reason, last_seen_lan, last_voice, checked and the bookkeeping the
 Settings are environment variables, read from the environment and then from
 ~/.config/iris/env: IRIS_PRESENCE_PHONE (required, no default: the phone's tailnet name),
 IRIS_PRESENCE_LAN (192.168.0.0/24),
-IRIS_PRESENCE_LAMP, IRIS_PRESENCE_MATRIX (both 1), IRIS_PRESENCE_GREET,
-IRIS_PRESENCE_PAUSE_CORPUS (both 0), IRIS_WEATHER_LATLON (sunset), IRIS_PRESENCE_TAILSCALE,
+IRIS_PRESENCE_LAMP, IRIS_PRESENCE_MATRIX, IRIS_PRESENCE_DUSK (all 1), IRIS_PRESENCE_GREET,
+IRIS_PRESENCE_PAUSE_CORPUS (both 0), IRIS_WEATHER_LATLON (the place, for sunset; required for
+the evening lamp), IRIS_PRESENCE_TAILSCALE,
 IRIS_PRESENCE_LAMP_BIN, IRIS_PRESENCE_JOURNALCTL, IRIS_PRESENCE_IP, IRIS_PRESENCE_PING,
 IRIS_MATRIX_SEND (the commands),
 IRIS_PRESENCE_CORPUS_INDEX,
@@ -78,6 +92,8 @@ AWAY_AFTER_S = 3 * 3600  # off the LAN or unseen, and no voice, this long: AWAY
 MAX_GAP_S = 600  # between two ticks; a longer gap (box off) is not counted
 STALE_AFTER_S = 6 * 3600  # readers ignore an "away" this old (the timer is dead)
 NEIGH_FRESH_S = 300  # a neighbour entry confirmed this recently is the phone on the LAN
+LEFT_S = 1800  # off the LAN this long in a row after the evening lamp: he has left
+DUSK_TRIES = 5  # failed lamp switches in a row per evening before giving up
 NEIGH_SETTLE_S = 10  # how long to wait for a probe of the refreshed entry to finish
 LAN_SIGNALS = (
     "lan",
@@ -156,6 +172,7 @@ class Config:
         self.lan = ipaddress.ip_network(env.get("IRIS_PRESENCE_LAN", "192.168.0.0/24"))
         self.use_lamp = flag(env, "IRIS_PRESENCE_LAMP", True)
         self.use_matrix = flag(env, "IRIS_PRESENCE_MATRIX", True)
+        self.use_dusk = flag(env, "IRIS_PRESENCE_DUSK", True)
         self.greet = flag(env, "IRIS_PRESENCE_GREET", False)
         self.pause_corpus = flag(env, "IRIS_PRESENCE_PAUSE_CORPUS", False)
         self.latlon = parse_latlon(env.get("IRIS_WEATHER_LATLON", ""))
@@ -551,24 +568,26 @@ class System:
         return max(times) if times else None
 
     def last_command(self):
-        """The newest relay `local <intent> (` line or listener `SHADOW name wake` line in the
-        last 12 hours, as epoch seconds, or None. A short command is too short for the
-        collector's voice check, but it is said by someone in the room."""
+        """The newest relay `local <intent> (` or `session (N chars)` line in the last 12
+        hours, as epoch seconds, or None. The relay writes `session (` only for a wake or
+        follow session that passed the voiceprint gate (never a test session) and `local
+        <intent> (` when a command ran. The listener's `SHADOW name wake` line is not used: it
+        is written for every name wake, also the ones the gate then drops as not his voice. A
+        short command is too short for the collector's voice check, but it is said by someone
+        in the room."""
         code, out = self._run(
             [
                 self.cfg.journalctl,
                 "--user",
                 "-u",
                 "iris-voice-relay",
-                "-u",
-                "iris-listen",
                 "--since",
                 "-12h",
                 "-o",
                 "short-unix",
                 "--no-pager",
                 "-g",
-                r"local [a-z_]+ \(|SHADOW name wake",
+                r"local [a-z_]+ \(|session \([0-9]+ chars\)",
             ],
             20,
         )
@@ -594,9 +613,21 @@ class System:
         return None
 
     def lamp(self, *args):
+        """Run iris-lamp; True when it exited 0."""
         code, out = self._run([self.cfg.lamp_bin, *args], 30)
         if code != 0:
             log(f"iris-lamp {' '.join(args)} failed ({code}): {out.strip()[:120]}")
+        return code == 0
+
+    def lamp_status(self):
+        """True when `iris-lamp status` says the lamp was last commanded on, False for off,
+        None when it cannot be read or says the lamp is not reachable (the first line then
+        warns that it may not show what it says)."""
+        code, out = self._run([self.cfg.lamp_bin, "status"], 30)
+        first = out.strip().splitlines()[0] if code == 0 and out.strip() else ""
+        if "NOT reachable" in first:
+            return None
+        return {"on,": True, "off,": False}.get(first[: first.find(",") + 1])
 
     def matrix(self, text):
         room = self.cfg.data / "voice-notes-room"
@@ -694,25 +725,23 @@ def on_away(cfg, system, st):
         st["corpus_paused_by_us"] = True
 
 
-def on_home(cfg, system, st, now):
-    dark = is_dark(local_dt(now), cfg.latlon)
-    lit = cfg.use_lamp and dark
-    if lit:
-        system.lamp("preset", "default")
+def on_home(cfg, system, lamp_on):
+    """`lamp_on`: the evening lamp rule switched the lamp in this same tick."""
     if cfg.use_matrix:
         system.matrix(
-            "Welcome back: spoken briefs are on again" + (", lamp on." if lit else ".")
+            "Welcome back: spoken briefs are on again"
+            + (", lamp on." if lamp_on else ".")
         )
     if cfg.greet:
         system.announce("Welcome back.")
 
 
-def transition(cfg, system, st, prev, new, now):
+def transition(cfg, system, st, prev, new, lamp_on=False):
     """The actions for prev -> new. Away fires from home or unknown; home only from away."""
     if new == "away" and prev != "away":
         on_away(cfg, system, st)
     elif new == "home" and prev == "away":
-        on_home(cfg, system, st, now)
+        on_home(cfg, system, lamp_on)
     if prev == "away" and new != "away" and st.pop("corpus_paused_by_us", False):
         system.set_corpus_pause(False)
 
@@ -735,6 +764,66 @@ def phone_signal(system, st):
         st["phone_lan_ip"] = found[0]
         return "neigh"
     return signal
+
+
+def dusk_wants(st, signal, state, dark, now, arrived=False):
+    """True when the evening lamp should be tried now. Keeps its bookkeeping in `st`:
+    dusk_lit (epoch when the lamp was lit or found on, None when not yet this evening),
+    dusk_tries (failed switches in a row) and dusk_off_since (start of the phone's current
+    run of `off`, kept only once the evening is done). Pure apart from `st`.
+
+    `signal` is the phone signal (None for `iris-presence home`, which is `arrived`)."""
+    if not dark:  # light again: the next evening starts fresh
+        st.update(dusk_lit=None, dusk_tries=0, dusk_off_since=None)
+        return False
+    if arrived:  # "I'm back" after dark counts as an arrival, whatever came before
+        st.update(dusk_lit=None, dusk_tries=0, dusk_off_since=None)
+        return state != "away"
+    since = st.get("dusk_off_since")
+    if since is not None and now - since >= LEFT_S:  # he left: the next return lights
+        st.update(dusk_lit=None, dusk_tries=0)
+        since = None
+    done = st.get("dusk_lit") is not None or st.get("dusk_tries", 0) >= DUSK_TRIES
+    if signal == "off" and done:
+        since = since or now
+    elif signal != "error":  # `unseen` and `error` never count as having left
+        since = None
+    st["dusk_off_since"] = since
+    return (
+        signal in LAN_SIGNALS
+        and state != "away"
+        and st.get("dusk_lit") is None
+        and st.get("dusk_tries", 0) < DUSK_TRIES
+    )
+
+
+def dusk_light(system, st, now):
+    """Put the lamp on its default look unless it is already on. True when it switched it.
+    A failure is counted in dusk_tries; the DUSK_TRIES-th gives up for the evening."""
+    if system.lamp_status():
+        st.update(dusk_lit=now, dusk_tries=0)
+        log("evening lamp: already on, nothing sent")
+        return False
+    if system.lamp("preset", "default"):
+        st.update(dusk_lit=now, dusk_tries=0)
+        return True
+    st["dusk_tries"] = st.get("dusk_tries", 0) + 1
+    if st["dusk_tries"] >= DUSK_TRIES:
+        log(f"evening lamp: gave up for this evening after {DUSK_TRIES} tries")
+    return False
+
+
+def dusk_no_place(cfg, st, now):
+    """Log once a day that the evening lamp has no place to work from."""
+    day = local_dt(now).date().isoformat()
+    if (
+        cfg.use_dusk
+        and cfg.use_lamp
+        and not cfg.latlon
+        and st.get("dusk_noplace_day") != day
+    ):
+        st["dusk_noplace_day"] = day
+        log("no place set (IRIS_WEATHER_LATLON): the lamp is not switched at sunset")
 
 
 def tick(cfg, system, force_home=False, dry_run=False):
@@ -762,12 +851,20 @@ def tick(cfg, system, force_home=False, dry_run=False):
     st.update(state=state, reason=reason, auto_state=auto_state, checked=now)
     if state != prev or "since" not in st:
         st["since"] = now
+    want = False
+    if cfg.use_dusk and cfg.use_lamp and cfg.latlon:
+        dark = is_dark(local_dt(now), cfg.latlon)
+        want = dusk_wants(st, signal, state, dark, now, arrived=force_home)
     if dry_run:
         return st
+    dusk_no_place(cfg, st, now)
     write_state(cfg, st)
     if state != prev:
         log(f"presence: {prev} -> {state} ({reason})")
-        transition(cfg, system, st, prev, state, now)
+    switched = dusk_light(system, st, now) if want else False
+    if state != prev:
+        transition(cfg, system, st, prev, state, switched)
+    if state != prev or want:
         write_state(cfg, st)
     return st
 
@@ -795,7 +892,26 @@ def parse_until(text, now):
     return datetime.datetime.combine(day, datetime.time()).timestamp()
 
 
-def render_status(st, now):
+def dusk_line(st, now, cfg):
+    """One line about the evening lamp."""
+    if not cfg.use_lamp:
+        return "evening lamp: off (IRIS_PRESENCE_LAMP=0)"
+    if not cfg.use_dusk:
+        return "evening lamp: off (IRIS_PRESENCE_DUSK=0)"
+    if not cfg.latlon:
+        return "evening lamp: off (no place set)"
+    if not is_dark(local_dt(now), cfg.latlon):
+        return "evening lamp: waiting for sunset"
+    if st.get("dusk_lit") is not None:
+        return f"evening lamp: lit at {time.strftime('%H:%M', time.localtime(st['dusk_lit']))}"
+    if st.get("dusk_tries", 0) >= DUSK_TRIES:
+        return (
+            "evening lamp: gave up for this evening (the lamp did not take the command)"
+        )
+    return "evening lamp: waiting for the phone on the home network"
+
+
+def render_status(st, now, cfg=None):
     if not st.get("state"):
         return "unknown (no decision yet; the timer has not run)"
     lines = [
@@ -820,6 +936,8 @@ def render_status(st, now):
     age = now - st.get("checked", 0)
     note = " (STALE: the timer is not running)" if age > STALE_AFTER_S else ""
     lines.append(f"checked {fmt_age(age)} ago{note}")
+    if cfg:
+        lines.append(dusk_line(st, now, cfg))
     return "\n".join(lines)
 
 
@@ -866,7 +984,7 @@ def show_status(args, cfg, now):
     print(
         json.dumps(st, indent=2, sort_keys=True)
         if args.json
-        else render_status(st, now)
+        else render_status(st, now, cfg)
     )
     return 0
 
@@ -900,7 +1018,7 @@ def run_command(args, cfg, system):
     print(
         f"{done['state']}: {done['reason']}"
         if args.cmd == "tick"
-        else render_status(done, now)
+        else render_status(done, now, cfg)
     )
     return 0
 

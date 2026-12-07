@@ -32,7 +32,7 @@ the person wants.
 |---|---|---|
 | `iris-setup-music` | "Play ...", "pause", "next" on a speaker named Iris | Spotify Premium, access to Spotify's Soloist client |
 | `iris-setup-lamp` | "Lamp on", looks and modes | One kind of Bluetooth lamp controller, named in the skill |
-| `iris-setup-presence` | Home or away from the phone, acts on leaving and arriving | Tailscale on the box and the phone |
+| `iris-setup-presence` | Home or away from the phone, acts on leaving and arriving; also puts the lamp on at sunset, or on arrival after dark, when they are home | Tailscale on the box and the phone |
 | `iris-setup-notifications` | Notices nobody asked for, and a weekday morning brief | The Matrix room; some notices need other parts; the meeting heads-up does not work yet (see below) |
 | `iris-setup-memory` | A store of facts and daily summaries, readable by Hermes | Nothing, a model server for the writer if wanted; nothing logs voice exchanges into it yet (see below) |
 | `iris-setup-voiceprint` | Wakes that are not the owner's voice are dropped in a noisy room | A cohort mean file the repo cannot make (see below), then about ten minutes of the person speaking |
