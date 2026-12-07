@@ -41,10 +41,14 @@ controller. This lamp is RGB5050 and its device group is not read, so PARTY_MODE
 Never sent: opcodes F0, FE and FF (a factory reset on this chip family). `check_packet`
 refuses every opcode not listed in OPCODES, so a table typo cannot send one.
 
-Environment: IRIS_LAMP_MAC (default C7:F7:25:30:DB:48, address type public), IRIS_LAMP_HANDLE
-(default 0x0006), IRIS_LAMP_SOCKET (default $XDG_RUNTIME_DIR/iris-lamp.sock),
-IRIS_LAMP_STATE (default ~/.local/share/iris/lamp-state.json), IRIS_LAMP_GATTTOOL and
-IRIS_LAMP_SCRIPT (the two programs, default gatttool and script).
+The transport is the system BlueZ daemon over D-Bus, reached by running `busctl` (systemd);
+a scan, needed only when BlueZ has forgotten the lamp, is a `bluetoothctl` child (BlueZ).
+
+Environment: IRIS_LAMP_MAC (default C7:F7:25:30:DB:48), IRIS_LAMP_HANDLE (the value handle,
+default 0x0006), IRIS_LAMP_ADAPTER (default hci0), IRIS_LAMP_SOCKET (default
+$XDG_RUNTIME_DIR/iris-lamp.sock), IRIS_LAMP_STATE (default
+~/.local/share/iris/lamp-state.json), IRIS_LAMP_BUSCTL and IRIS_LAMP_BLUETOOTHCTL (the two
+programs, default busctl and bluetoothctl).
 
 Exit status: 0 done, 1 the lamp did not answer, 2 a bad command.
 """
@@ -53,8 +57,6 @@ import json
 import os
 import pathlib
 import re
-import select
-import shlex
 import signal
 import socket
 import subprocess
@@ -67,15 +69,24 @@ MAC = "C7:F7:25:30:DB:48"
 HANDLE = "0x0006"
 # "brighter" and "dimmer" move the brightness by this much.
 STEP = 20
-# gatttool prints "Connection successful" within about 25 s; give up after this.
+# A connect takes up to about 25 s; give up after this (also the wait for the services).
 CONNECT_S = 45
 # A write has no response: closing straight after it loses it.
 SETTLE_S = 1.0
-# How long gatttool gets to leave after "disconnect" and "exit", then after TERM, then
-# after KILL (each wait is bounded, so close() always returns).
-EXIT_S = 2.0
-TERM_S = 3.0
-KILL_S = 3.0
+# The adapter BlueZ names the lamp's object under, unless IRIS_LAMP_ADAPTER says otherwise.
+ADAPTER = "hci0"
+# One busctl call (a property read, a write, the object list).
+CALL_S = 10
+# How long a scan runs, how often the device object is looked for during it, and how long
+# the scan child gets to fail (so `scan le` can fall back to `scan on`) and to stop.
+SCAN_S = 20
+SCAN_POLL_S = 1.0
+SCAN_START_S = 0.5
+CHILD_STOP_S = 3.0
+# How often the wait for the lamp's services looks.
+RESOLVE_POLL_S = 0.25
+# BlueZ is asked whether the link is up at most this often; Daemon.hold asks twice a second.
+ALIVE_CHECK_S = 5.0
 # Between two writes of one command.
 GAP_S = 0.05
 # Waits between reconnect attempts; the last one repeats.
@@ -89,9 +100,30 @@ QUEUE_AGE_S = 90
 CLIENT_S = 10
 OPCODES = {0x01, 0x02, 0x03, 0x04, 0x07}
 DANGEROUS = {0xF0, 0xFE, 0xFF}
-ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\r")
-LOST = re.compile(r"connect error|Disconnected|Command Failed")
-UP = "Connection successful"
+BLUEZ = "org.bluez"
+DEVICE_IFACE = "org.bluez.Device1"
+BEARER_IFACE = "org.bluez.Bearer.LE1"
+CHAR_IFACE = "org.bluez.GattCharacteristic1"
+MAC_RE = re.compile(r"[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}")
+ADAPTER_RE = re.compile(r"[A-Za-z0-9_]+")
+# What busctl prints when a method or interface is missing (an older BlueZ has no
+# org.bluez.Bearer.LE1), when the Bluetooth service is not there, and when a call timed out.
+NO_METHOD = re.compile(
+    r"doesn't exist|Unknown (interface|method)|UnknownInterface|UnknownMethod"
+    r"|No such (interface|method)",
+    re.IGNORECASE,
+)
+# BlueZ's answer to Connect when it already holds the link (an earlier run, or another
+# program on this machine, connected and never disconnected): the link is usable.
+ALREADY_UP = re.compile(r"Already ?Connected", re.IGNORECASE)
+SERVICE_DOWN = re.compile(
+    r"not provided by any|ServiceUnknown|NameHasNoOwner|Failed to connect to (the )?"
+    r"(system )?bus|Connection refused|not activatable",
+    re.IGNORECASE,
+)
+TIMED_OUT = re.compile(
+    r"timed out|timeout|NoReply|did not receive a reply", re.IGNORECASE
+)
 
 # ---- the looks -------------------------------------------------------------------------
 # name: (brightness 0 to 100, (R, G, B)). One row each, so a look can be tuned by eye: edit
@@ -456,130 +488,323 @@ def plan(argv, state):
     return handler(state, argv[1:])
 
 
-# ---- the transport: gatttool in a pty --------------------------------------------------
+# ---- the transport: the system BlueZ daemon, through busctl ----------------------------
 
 
-class Gatt:
-    """One gatttool session: `script` gives it the pty its interactive mode needs.
-    connect() waits for the words "Connection successful" (a fixed sleep fails: it takes
-    up to about 25 s); write() sends `char-write-cmd`; close() disconnects."""
+class ToolTimeout(LampError):
+    """A program did not finish in time."""
+
+
+def first_line(text):
+    """The first non-empty line of a program's output, for an error message."""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    return lines[0] if lines else "no output"
+
+
+def run_tool(program, args, timeout):
+    """Run `program` with an argument list (no shell, no stdin, output captured).
+    LampError names the program when it is missing, cannot run or does not finish."""
+    try:
+        return subprocess.run(
+            [program, *args],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except FileNotFoundError as e:
+        raise LampError(
+            f"{program} is not installed, and iris-lamp needs it to reach the lamp "
+            "(busctl ships with systemd, bluetoothctl with BlueZ)",
+            1,
+        ) from e
+    except subprocess.TimeoutExpired as e:
+        raise ToolTimeout(f"{program} did not finish within {timeout} s", 1) from e
+    except OSError as e:
+        raise LampError(f"{program} could not run ({e.strerror or e})", 1) from e
+
+
+def tool_failure(done, what):
+    """The LampError for a busctl call that exited non-zero: the Bluetooth service not
+    answering, a timeout, or the line busctl printed."""
+    err = done.stderr or ""
+    if SERVICE_DOWN.search(err):
+        return LampError(
+            "The Bluetooth service is not answering "
+            "(check `systemctl status bluetooth` and the Bluetooth adapter)",
+            1,
+        )
+    if TIMED_OUT.search(err):
+        return ToolTimeout(f"{what} timed out: {first_line(err)}", 1)
+    return LampError(f"{what} failed: {first_line(err)}", 1)
+
+
+class BlueZ:
+    """One link to the lamp through the system BlueZ daemon. Every step is a `busctl` call
+    (ships with systemd), and a scan is a `bluetoothctl` child (ships with BlueZ).
+    connect() finds the device (scanning when BlueZ has forgotten it), connects, waits for
+    the services and finds the write characteristic; write() is a write without response;
+    alive() asks BlueZ whether the link is still up, at most every ALIVE_CHECK_S; close()
+    disconnects."""
 
     def __init__(self, mac=None, handle=None, timeout=CONNECT_S):
         self.mac = mac or os.environ.get("IRIS_LAMP_MAC") or MAC
         self.handle = handle or os.environ.get("IRIS_LAMP_HANDLE") or HANDLE
+        self.adapter = os.environ.get("IRIS_LAMP_ADAPTER") or ADAPTER
+        self.busctl_program = os.environ.get("IRIS_LAMP_BUSCTL") or "busctl"
+        self.ctl_program = os.environ.get("IRIS_LAMP_BLUETOOTHCTL") or "bluetoothctl"
         self.timeout = timeout
-        self.proc = None
-        self.buf = ""
+        self.device = None
+        self.char = None
+        self.bearer = True  # False once BlueZ shows it has no org.bluez.Bearer.LE1
+        self.linked = False  # a Connect succeeded and no Disconnect has followed
+        self.up = False
+        self.checked = 0.0
         self.lost = threading.Event()
-        self.up = threading.Event()
 
-    def command(self):
-        tool = os.environ.get("IRIS_LAMP_GATTTOOL") or "gatttool"
-        inner = f"{shlex.quote(tool)} -t public -b {shlex.quote(self.mac)} -I"
-        script = os.environ.get("IRIS_LAMP_SCRIPT") or "script"
-        return [script, "-qfc", inner, "/dev/null"]
+    def busctl(self, args, timeout=CALL_S):
+        return run_tool(self.busctl_program, ["--system", *args], timeout)
 
-    def start(self):
-        self.proc = subprocess.Popen(
-            self.command(),
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            start_new_session=True,
-        )
-        threading.Thread(target=self.read_loop, daemon=True).start()
+    def device_path(self):
+        """The D-Bus object path BlueZ gives the lamp: /org/bluez/hci0/dev_AA_BB_..."""
+        if not MAC_RE.fullmatch(self.mac):
+            raise LampError(f"IRIS_LAMP_MAC {self.mac!r} is not a Bluetooth address", 1)
+        if not ADAPTER_RE.fullmatch(self.adapter):
+            raise LampError(f"IRIS_LAMP_ADAPTER {self.adapter!r} is not an adapter", 1)
+        return f"/org/bluez/{self.adapter}/dev_{self.mac.upper().replace(':', '_')}"
 
-    def read_loop(self):
-        """Watch the output until the process ends or the link is lost."""
-        fd = self.proc.stdout.fileno()
-        while not self.lost.is_set() and self.pump(fd):
-            continue
-        self.lost.set()
-
-    def pump(self, fd):
-        """Read one chunk; False when the process is gone."""
-        ready, _, _ = select.select([fd], [], [], 1.0)
-        if not ready:
-            return self.proc.poll() is None
+    def char_suffix(self):
+        """The object name of the write characteristic: BlueZ names it after the handle of
+        its declaration, which is one below the value handle the setting holds."""
         try:
-            chunk = os.read(fd, 4096)
+            value = int(self.handle, 16)
+        except ValueError:
+            value = 0
+        if value < 1 or value > 0xFFFF:
+            raise LampError(f"IRIS_LAMP_HANDLE {self.handle!r} is not a handle", 1)
+        return f"/char{value - 1:04x}"
+
+    def get_property(self, name):
+        """(exit status, output) of reading a Device1 property."""
+        args = ["get-property", BLUEZ, self.device, DEVICE_IFACE, name]
+        return self.busctl(args, CALL_S)
+
+    def device_known(self):
+        """True when BlueZ has the device object. LampError when BlueZ does not answer."""
+        done = self.get_property("Address")
+        if done.returncode == 0:
+            return True
+        if SERVICE_DOWN.search(done.stderr or ""):
+            raise tool_failure(done, "reading the lamp")
+        return False
+
+    def spawn_scan(self, mode):
+        """A `bluetoothctl` child that scans; it ends by itself after SCAN_S."""
+        args = [self.ctl_program, "--timeout", str(SCAN_S), "scan", mode]
+        try:
+            return subprocess.Popen(
+                args,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except FileNotFoundError as e:
+            raise LampError(
+                f"{self.ctl_program} is not installed, and iris-lamp needs it to find "
+                "the lamp (it ships with BlueZ)",
+                1,
+            ) from e
         except OSError as e:
-            log(f"gatttool output closed ({type(e).__name__})")
-            return False
-        self.feed(chunk.decode("utf-8", "replace"))
-        return bool(chunk)
+            raise LampError(
+                f"{self.ctl_program} could not run ({e.strerror or e})", 1
+            ) from e
 
-    def feed(self, text):
-        """Set `up` on "Connection successful", `lost` when the link drops."""
-        self.buf = (self.buf + ANSI.sub("", text))[-2000:]
-        if UP in self.buf:
-            self.up.set()
-            self.buf = ""
-        if LOST.search(self.buf):
-            self.lost.set()
+    def start_scan(self):
+        """The scan child: `scan le`, or `scan on` when that exits with an error at once."""
+        for mode in ("le", "on"):
+            proc = self.spawn_scan(mode)
+            try:
+                code = proc.wait(timeout=SCAN_START_S)
+            except subprocess.TimeoutExpired:
+                return proc  # still running: it is scanning
+            if code == 0:
+                return proc
+        raise LampError(
+            f"{self.ctl_program} could not start a scan (is the Bluetooth adapter on?)",
+            1,
+        )
 
-    def send_line(self, line):
+    def scan(self):
+        """Scan until BlueZ knows the lamp. A scan lives as long as the client that
+        started it, so the child is kept running while the device object is polled."""
+        log("the lamp is not known to Bluetooth, scanning for it")
+        proc = self.start_scan()
         try:
-            self.proc.stdin.write((line + "\n").encode())
-            self.proc.stdin.flush()
-        except (OSError, ValueError) as e:
-            self.lost.set()
-            raise LampError("the lamp connection is gone", 1) from e
+            deadline = time.monotonic() + SCAN_S
+            while True:
+                if self.device_known():
+                    return
+                if proc.poll() is not None or time.monotonic() >= deadline:
+                    break
+                time.sleep(SCAN_POLL_S)
+        finally:
+            stop_child(proc)
+        raise LampError(
+            "The lamp was not found in a Bluetooth scan: it may be switched off at the "
+            "wall or connected to a phone app (it takes one connection at a time)",
+            1,
+        )
+
+    def call_link(self, method, timeout):
+        """Connect or Disconnect over org.bluez.Bearer.LE1 (the lamp also advertises a
+        classic service, which makes Device1.Connect fail), or over Device1 when this
+        BlueZ has no bearer interface."""
+        timeout_arg = f"--timeout={timeout}"
+        if self.bearer:
+            args = [timeout_arg, "call", BLUEZ, self.device, BEARER_IFACE, method]
+            done = self.busctl(args, timeout + CALL_S)
+            if done.returncode == 0 or not NO_METHOD.search(done.stderr or ""):
+                return done
+            self.bearer = False
+        args = [timeout_arg, "call", BLUEZ, self.device, DEVICE_IFACE, method]
+        return self.busctl(args, timeout + CALL_S)
+
+    def wait_resolved(self):
+        """Wait until BlueZ has read the lamp's services."""
+        deadline = time.monotonic() + self.timeout
+        while time.monotonic() < deadline:
+            done = self.get_property("ServicesResolved")
+            if done.returncode != 0:
+                raise tool_failure(done, "reading the lamp's services")
+            if done.stdout.strip() == "b true":
+                return
+            time.sleep(RESOLVE_POLL_S)
+        raise ToolTimeout(
+            f"The lamp connected but its services were not read within {self.timeout} s",
+            1,
+        )
+
+    def find_char(self):
+        """The object path of the write characteristic, from BlueZ's object tree."""
+        suffix = self.char_suffix()
+        done = self.busctl(["tree", "--list", BLUEZ], CALL_S)
+        if done.returncode != 0:
+            raise tool_failure(done, "listing the Bluetooth objects")
+        for line in done.stdout.splitlines():
+            path = line.strip()
+            if path.startswith(self.device + "/") and path.endswith(suffix):
+                return path
+        raise LampError(
+            f"The lamp has no characteristic for handle {self.handle} (looked for "
+            f"{suffix[1:]} under {self.device}); check IRIS_LAMP_HANDLE",
+            1,
+        )
 
     def connect(self):
-        """Start gatttool and connect; LampError when it does not succeed in time."""
-        self.start()
-        self.send_line("connect")
-        deadline = time.monotonic() + self.timeout
-        while not self.up.is_set():
-            if self.lost.is_set() or time.monotonic() > deadline:
-                self.close()
-                raise LampError("The lamp didn't answer", 1)
-            time.sleep(0.1)
+        """Find, connect and resolve; LampError (with the reason) when it does not work."""
+        self.device = self.device_path()
+        try:
+            self.open_link()
+        except LampError:
+            self.close()
+            raise
+        self.up = True
+        self.checked = time.monotonic()
+
+    def open_link(self):
+        if not self.device_known():
+            self.scan()
+        try:
+            done = self.call_link("Connect", self.timeout)
+        except ToolTimeout as e:
+            raise LampError(
+                f"The lamp did not accept the connection within {self.timeout} s", 1
+            ) from e
+        if done.returncode != 0 and not ALREADY_UP.search(done.stderr or ""):
+            err = tool_failure(done, "connecting to the lamp")
+            if isinstance(err, ToolTimeout):
+                err = LampError(
+                    f"The lamp did not accept the connection within {self.timeout} s", 1
+                )
+            raise err
+        self.linked = True
+        self.wait_resolved()
+        self.char = self.find_char()
 
     def write(self, packet):
-        if self.lost.is_set():
+        """A write without response (what the lamp expects) of one checked packet."""
+        data = check_packet(packet)
+        if self.lost.is_set() or not self.up:
             raise LampError("the lamp connection is gone", 1)
-        self.send_line(f"char-write-cmd {self.handle} {check_packet(packet).hex()}")
+        args = ["call", BLUEZ, self.char, CHAR_IFACE, "WriteValue", "aya{sv}"]
+        args += [str(len(data)), *(str(b) for b in data), "1", "type", "s", "command"]
+        try:
+            done = self.busctl(args, CALL_S)
+        except LampError:
+            self.lost.set()
+            raise
+        if done.returncode != 0:
+            self.lost.set()
+            raise LampError(
+                f"the lamp connection is gone ({first_line(done.stderr or '')})", 1
+            )
+
+    def still_connected(self):
+        """Ask BlueZ whether the link is up; any failure to ask counts as down."""
+        try:
+            done = self.get_property("Connected")
+        except LampError as e:
+            log(f"link check failed: {e}")
+            return False
+        return done.returncode == 0 and done.stdout.strip() == "b true"
 
     def alive(self):
-        return self.up.is_set() and not self.lost.is_set()
+        """True while the link is up. BlueZ is asked at most every ALIVE_CHECK_S; between
+        asks the answer is remembered, and a failed write has already said no."""
+        if not self.up or self.lost.is_set():
+            return False
+        now = time.monotonic()
+        if now - self.checked >= ALIVE_CHECK_S:
+            self.checked = now
+            if not self.still_connected():
+                self.lost.set()
+        return not self.lost.is_set()
 
     def close(self):
-        """Disconnect and stop gatttool (the whole session, `script` included)."""
+        """Disconnect when connected. Never raises: a link that is gone is closed."""
         self.lost.set()
-        if self.proc is None:
+        self.up = False
+        if not self.linked:
             return
+        self.linked = False
         try:
-            self.proc.stdin.write(b"disconnect\nexit\n")
-            self.proc.stdin.flush()
-        except (OSError, ValueError) as e:
-            log(f"disconnect not sent ({type(e).__name__})")
-        self.stop_session()
+            done = self.call_link("Disconnect", CALL_S)
+        except LampError as e:
+            log(f"disconnect not sent: {e}")
+            return
+        if done.returncode != 0:
+            log(f"disconnect failed: {first_line(done.stderr or '')}")
 
-    def stop_session(self):
-        """Give gatttool a moment to leave after "exit", then stop what is left."""
+
+def stop_child(proc):
+    """Stop a child process and reap it; each wait is bounded, so this always returns."""
+    for stop in (proc.terminate, proc.kill):
         try:
-            self.proc.wait(timeout=EXIT_S)
+            stop()
+            proc.wait(timeout=CHILD_STOP_S)
             return
         except subprocess.TimeoutExpired:
-            log("gatttool did not leave on exit, stopping it")
-        for sig, grace in ((signal.SIGTERM, TERM_S), (signal.SIGKILL, KILL_S)):
-            try:
-                os.killpg(self.proc.pid, sig)
-                self.proc.wait(timeout=grace)
-                return
-            except ProcessLookupError:
-                self.proc.poll()  # the group is already gone; reap the leader
-                return
-            except (OSError, subprocess.TimeoutExpired) as e:
-                log(f"gatttool did not stop on {sig.name} ({type(e).__name__})")
-        log("gatttool is still running after KILL")
+            log(f"{proc.args[0]} did not stop on {stop.__name__}")
+        except OSError as e:
+            log(f"{proc.args[0]} not stopped ({type(e).__name__})")
+            return
+    log(f"{proc.args[0]} is still running after kill")
 
 
 def send_direct(packets, transport_factory=None):
     """Connect, write the packets, wait for the last one to leave, disconnect."""
-    link = (transport_factory or Gatt)()
+    link = (transport_factory or BlueZ)()
     link.connect()  # nosafe: SAFE401
     try:
         for packet in packets:
@@ -609,10 +834,11 @@ class Daemon:
     is refused at once, so a caller learns the lamp is out of reach."""
 
     def __init__(self, transport_factory=None, state_file=None):
-        self.factory = transport_factory or Gatt
+        self.factory = transport_factory or BlueZ
         self.state_file = state_file
         self.link = None
         self.failures = 0
+        self.last_error = None
         self.queue = []
         self.lock = threading.RLock()  # nosafe: SAFE401
         self.stop = threading.Event()
@@ -635,7 +861,7 @@ class Daemon:
         if not result.packets:
             return result.message
         if self.failures >= DOWN_AFTER and not self.connected():
-            raise LampError("The lamp didn't answer", 1)
+            raise LampError(self.last_error or "The lamp didn't answer", 1)
         write_state(result.state, self.state_file)
         self.deliver(result.packets)
         return result.message
@@ -681,6 +907,7 @@ class Daemon:
             link.connect()  # nosafe: SAFE401
         except LampError as e:
             self.failures += 1
+            self.last_error = str(e)
             log(f"connect failed ({self.failures} in a row): {e}")
             self.stop.wait(BACKOFF_S[min(step, len(BACKOFF_S) - 1)])
             return None
@@ -695,7 +922,7 @@ class Daemon:
             if link is None:
                 continue
             log("connected")
-            self.failures, step = 0, 0
+            self.failures, self.last_error, step = 0, None, 0
             self.adopt(link)
             self.hold(link)
 

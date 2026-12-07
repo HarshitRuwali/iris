@@ -10,8 +10,8 @@ shell all use.
 without response), no framing, no checksum and no way to report state, and accepts one
 Bluetooth connection at a time. Connecting takes up to about 25 s, so the user unit
 `iris-lamp.service` (`deploy/voice/iris-lamp.service`) runs `iris-lamp daemon`: it keeps one
-connection open through `gatttool -t public -b <address> -I` (under `script`, which gives
-`gatttool` the terminal its interactive mode needs), reconnects with a growing wait (2 s up
+connection open through the system BlueZ daemon (see "The Bluetooth transport" below),
+reconnects with a growing wait (2 s up
 to 60 s) when the link drops, and serves a private Unix socket (`$XDG_RUNTIME_DIR/iris-lamp.sock`,
 mode 0600). The `iris-lamp` command hands its request to that socket and returns at once.
 A command that arrives while the daemon is still connecting is held (at most 16, none
@@ -21,6 +21,31 @@ command connects by itself, writes, waits a second for the write to leave (it ha
 response) and disconnects, which takes up to about 25 s. The packets, the opcodes and where
 they come from are in the header of `iris_lamp.py`; it never sends the opcodes F0, FE or FF
 (a factory reset on this chip family) and refuses any opcode it does not list.
+
+**The Bluetooth transport.** `iris-lamp` talks to the system BlueZ daemon over D-Bus by running
+`busctl` (it ships with systemd, which the units already need) and, only to find the lamp, `bluetoothctl`
+(it ships with BlueZ). Nothing else is installed: no GATT command-line tool (BlueZ 5.88 on Debian and Kali no longer
+ships one), no Python D-Bus package. Connecting is these steps:
+
+1. BlueZ must know the lamp. A device seen in a scan is forgotten about 30 s after the scan ends; one
+   that was connected is remembered. When the device object is missing, `bluetoothctl --timeout 20 scan le`
+   (`scan on` when that exits with an error at once) runs as a child while the object is polled once a
+   second, then the child is stopped. A scan lives only as long as the program that started it, so a
+   one-shot `StartDiscovery` call would not work.
+2. `Connect` on `org.bluez.Bearer.LE1`. The lamp also advertises a classic Bluetooth service, so BlueZ treats
+   it as dual-mode and `org.bluez.Device1 Connect` fails with "No more profiles to connect to". A BlueZ
+   without `Bearer.LE1` gets `Device1 Connect` instead (and `Disconnect` the same way).
+   A link BlueZ already holds (it answers "Already Connected") is used as it is.
+3. Wait until `ServicesResolved` is true (up to the connect timeout of 45 s).
+4. The write characteristic is found in BlueZ's object tree. `IRIS_LAMP_HANDLE` is the value handle
+   (`0x0006`); BlueZ names the object after the declaration handle, one lower, so `0x0006` is the object
+   ending `/char0005` under the device.
+5. A command is a `WriteValue` call with the option `type` set to `command` (write without response).
+
+The daemon asks BlueZ whether the link is still up (`Connected`) every 5 s, not on every poll, and a
+failed write marks the link lost at once. The device object path is
+`/org/bluez/<adapter>/dev_<address with underscores>`, for example
+`/org/bluez/hci0/dev_AA_BB_CC_00_00_01`.
 
 **Commands.**
 
@@ -106,22 +131,31 @@ relay the lamp was commanded.
 
 **Setup (once).** `deploy/voice/install.sh lamp`, then `systemctl --user enable --now iris-lamp`.
 The address (`C7:F7:25:30:DB:48`, address type public) and the handle are the defaults of
-`IRIS_LAMP_MAC` and `IRIS_LAMP_HANDLE`; the other overrides (`IRIS_LAMP_SOCKET`,
-`IRIS_LAMP_STATE`, `IRIS_LAMP_GATTTOOL`, `IRIS_LAMP_SCRIPT`) are listed in the unit and in
-the header of `iris_lamp.py`. The state file is `~/.local/share/iris/lamp-state.json`
+`IRIS_LAMP_MAC` and `IRIS_LAMP_HANDLE`; the other overrides are `IRIS_LAMP_ADAPTER` (the Bluetooth
+adapter, default `hci0`), `IRIS_LAMP_BUSCTL` and `IRIS_LAMP_BLUETOOTHCTL` (the two programs, default
+`busctl` and `bluetoothctl`), `IRIS_LAMP_SOCKET` and `IRIS_LAMP_STATE`; they are listed in the unit and in
+the header of `iris_lamp.py`. Requirements: `busctl` and `bluetoothctl` on the PATH and a running
+`bluetooth.service`. The state file is `~/.local/share/iris/lamp-state.json`
 (mode 0600). Do not change `/etc/bluetooth/main.conf` for this: the lamp also advertises a
-classic serial service, so `bluetoothctl connect` tries BR/EDR and fails, and a one-shot
-`gatttool --char-write` hangs; only the interactive `gatttool -I` session works here.
+classic serial service, which is why the transport connects over `org.bluez.Bearer.LE1` and not
+`bluetoothctl connect`.
 
 **Troubleshooting.**
 
 - Nothing happens for about 25 s after a command with no daemon, or after a restart: that is
   the Bluetooth connect. Enable the unit so the link is already up.
-- "The lamp didn't answer": the daemon could not connect twice in a row. Check
+- The daemon could not connect twice in a row: the command then answers with the last reason. Check
   `systemctl --user status iris-lamp` and `journalctl --user -u iris-lamp` (`connect failed`
-  lines). The lamp takes one connection at a time: another app or tool holding it (a phone
-  app, a `gatttool` left running) blocks the daemon until it lets go. The lamp must be
-  powered at the wall, not just switched off with `iris-lamp off`.
+  lines). Each reason reads differently:
+  - "busctl is not installed" or "bluetoothctl is not installed": the program is named; install systemd or
+    BlueZ's tools, or point `IRIS_LAMP_BUSCTL` or `IRIS_LAMP_BLUETOOTHCTL` at it.
+  - "The Bluetooth service is not answering": `systemctl status bluetooth`, and check the adapter
+    (`IRIS_LAMP_ADAPTER` if it is not `hci0`).
+  - "The lamp was not found in a Bluetooth scan": it is switched off at the wall, out of range, or
+    connected to a phone app (the lamp takes one connection at a time).
+  - "The lamp did not accept the connection within 45 s": the lamp is in range but busy or asleep.
+  - "The lamp has no characteristic for handle 0x0006": `IRIS_LAMP_HANDLE` is wrong for this lamp.
+  The lamp must be powered at the wall, not just switched off with `iris-lamp off`.
 - `iris-lamp status` shows the last command, not the lamp: if someone used the remote or the
   wall switch it can be wrong, and `on` after a power cut sets the whole look again.
 - A colour is the wrong hue: tune its row (above). A lamp that turns pink and stays pink was

@@ -1,15 +1,14 @@
 """Properties of iris_lamp: the daemon socket is published only when it listens, and a
-gatttool session is always reaped.
+scan child is always stopped.
 
 Run: python3 -I services/iris-lamp/tests/test_properties.py (prop.py explains the seed).
-Nothing opens Bluetooth: the Gatt object is never started, its process is a fake, and the
+Nothing opens Bluetooth: no Bluetooth program runs, the child is a fake, and the
 sockets are bound in a temporary directory.
 """
 
 import importlib.util
 import os
 import pathlib
-import signal
 import socket
 import stat
 import subprocess
@@ -136,93 +135,73 @@ class DaemonBindTest(unittest.TestCase):
         forall(gen_bind, check_bind, cases=120)
 
 
-# --- 61d092d: stop_session always returns with the process reaped or reported ------------
+# --- 61d092d: the scan child is always stopped and reaped ---------------------------------
 
-TERM_OUTCOMES = ("dies", "ignored", "gone", "denied")
-KILL_OUTCOMES = ("dies", "ignored", "gone", "denied")
+OUTCOMES = ("dies", "ignored", "gone", "denied")
 
 
-class FakeProc:
-    pid = 4242
+class FakeChild:
+    args = ("bluetoothctl", "scan")
 
-    def __init__(self, leaves_on_exit):
-        self.alive = not leaves_on_exit
-        self.waits, self.polls = [], 0
+    def __init__(self, term, kill):
+        self.script = {"terminate": term, "kill": kill}
+        self.sent, self.waits = [], []
+        self.alive = True
+
+    def signal(self, name):
+        self.sent.append(name)
+        outcome = self.script[name]
+        if outcome == "gone":
+            self.alive = False  # Popen swallows a vanished process: nothing is raised
+        elif outcome == "denied":
+            raise PermissionError()
+        elif outcome == "dies":
+            self.alive = False
+
+    def terminate(self):
+        self.signal("terminate")
+
+    def kill(self):
+        self.signal("kill")
 
     def wait(self, timeout=None):
         self.waits.append(timeout)
         if self.alive:
-            raise subprocess.TimeoutExpired("gatttool", timeout)
+            raise subprocess.TimeoutExpired("bluetoothctl", timeout)
         return 0
 
-    def poll(self):
-        self.polls += 1
-        return None if self.alive else 0
+
+def gen_child(rng):
+    return rng.choice(OUTCOMES), rng.choice(OUTCOMES)
 
 
-def gen_session(rng):
-    return (
-        rng.choice((True, False, False)),
-        rng.choice(TERM_OUTCOMES),
-        rng.choice(KILL_OUTCOMES),
+def check_child(case):
+    term, kill = case
+    proc = FakeChild(term, kill)
+    with mock.patch.object(lamp, "log", lambda *_: None):
+        lamp.stop_child(proc)  # must not raise
+    assert proc.sent[0] == "terminate" and len(set(proc.sent)) == len(proc.sent), (
+        proc.sent
     )
-
-
-def check_session(case):
-    leaves, term, kill = case
-    proc, sent = FakeProc(leaves), []
-    script = {signal.SIGTERM: term, signal.SIGKILL: kill}
-
-    def killpg(pid, sig):
-        sent.append(sig)
-        outcome = script[sig]
-        if outcome == "gone":
-            proc.alive = False
-            raise ProcessLookupError()
-        if outcome == "denied":
-            raise PermissionError()
-        if outcome == "dies":
-            proc.alive = False
-
-    gatt = lamp.Gatt()
-    gatt.proc = proc
-    with (
-        mock.patch.object(lamp.os, "killpg", killpg),
-        mock.patch.object(lamp, "log", lambda *_: None),
-    ):
-        gatt.stop_session()  # must not raise
-    assert proc.waits[0] == lamp.EXIT_S
-    if leaves:
-        assert sent == [] and len(proc.waits) == 1, "signalled a process that had left"
-        return
-    assert sent[0] == signal.SIGTERM and len(set(sent)) == len(sent), sent
-    if term == "dies":
-        assert sent == [signal.SIGTERM] and proc.waits[-1] == lamp.TERM_S
-    elif term == "gone":
-        assert sent == [signal.SIGTERM] and proc.polls == 1, (
-            "a vanished group was not reaped"
+    assert all(w == lamp.CHILD_STOP_S for w in proc.waits), "an unbounded wait"
+    if term in ("dies", "gone"):
+        assert proc.sent == ["terminate"] and len(proc.waits) == 1 and not proc.alive
+    elif term == "denied":
+        assert proc.sent == ["terminate"] and proc.waits == [], (
+            "kept going after denial"
         )
     else:
-        assert sent == [signal.SIGTERM, signal.SIGKILL], (
-            "KILL must follow a TERM that did not stop it"
+        assert proc.sent[:2] == ["terminate", "kill"], (
+            "kill must follow an ignored terminate"
         )
-        if kill == "dies":
-            assert proc.waits[-1] == lamp.KILL_S, (
-                "the leader was not waited for after KILL"
-            )
-        if kill == "gone":
-            assert proc.polls == 1
-    assert len(proc.waits) <= 3 and all(w is not None for w in proc.waits), (
-        "an unbounded wait"
-    )
+        if kill in ("dies", "gone"):
+            assert len(proc.waits) == 2 and not proc.alive, "no wait after kill"
 
 
-class StopSessionTest(unittest.TestCase):
-    def test_stop_session_escalates_exit_term_kill_waits_after_each_and_never_raises(
-        self,
-    ):
-        """For every way a process ignores or dies on each signal: bounded, ordered, reaped."""
-        forall(gen_session, check_session, cases=150)
+class StopChildTest(unittest.TestCase):
+    def test_stop_child_escalates_term_kill_waits_after_each_and_never_raises(self):
+        """For every way a child ignores or dies on each signal: bounded, ordered, reaped."""
+        forall(gen_child, check_child, cases=60)
 
 
 if __name__ == "__main__":

@@ -3,12 +3,12 @@
 Checks iris_lamp without a lamp: the packet bytes of every command (the warm look is exact,
 brightness stays in 0 to 100, no packet ever carries a dangerous opcode), the look and party
 tables, the state file, the daemon's socket protocol and its connection queue against a fake
-link, the direct path used when no daemon runs, and the gatttool session itself against a fake
-`gatttool` (a small script run under the real `script`), so the pty plumbing is exercised
-without Bluetooth. Nothing here opens a Bluetooth socket or touches the real state file:
-the module replaces `lamp.Gatt` with a class that fails the run when anything builds it, and
-refuses to start a gatttool session unless the program is a fake inside the temporary
-directory and the address is the fake one. The temporary directory is removed on exit.
+link, the direct path used when no daemon runs, and the BlueZ transport itself against a
+fake `busctl` and a fake `bluetoothctl` (small scripts that record their arguments), so the
+D-Bus calls are checked without Bluetooth. Nothing here opens a Bluetooth connection or
+touches the real state file: the module replaces `lamp.BlueZ` with a class that fails the run
+when anything builds it, and refuses to run a program that is not a fake inside the temporary
+directory. The temporary directory is removed on exit.
 """
 
 import atexit
@@ -18,7 +18,6 @@ import json
 import os
 import pathlib
 import shutil
-import signal
 import stat
 import tempfile
 import threading
@@ -50,13 +49,15 @@ FAKE_MAC = "AA:BB:CC:00:00:01"
 os.environ["IRIS_LAMP_STATE"] = str(TMP / "state.json")
 os.environ["IRIS_LAMP_SOCKET"] = str(TMP / "none.sock")
 os.environ["IRIS_LAMP_MAC"] = FAKE_MAC
-os.environ["IRIS_LAMP_GATTTOOL"] = str(TMP / "no-gatttool")
+os.environ["IRIS_LAMP_BUSCTL"] = str(TMP / "no-busctl")
+os.environ["IRIS_LAMP_BLUETOOTHCTL"] = str(TMP / "no-bluetoothctl")
 
-# No test may reach a real gatttool. Code that builds `lamp.Gatt` (the daemon's default
-# link, the CLI's direct path) gets this class and the run fails; the session tests use
-# REAL_GATT, whose start() refuses anything but a fake program and the fake address.
-REAL_GATT = lamp.Gatt
-REAL_START = REAL_GATT.start
+# No test may reach a real busctl or bluetoothctl. Code that builds `lamp.BlueZ` (the daemon's
+# default link, the CLI's direct path) gets this class and the run fails; the transport tests
+# use REAL_BLUEZ, whose program runs refuse anything that is not a fake inside TMP.
+REAL_BLUEZ = lamp.BlueZ
+REAL_RUN_TOOL = lamp.run_tool
+REAL_SPAWN = REAL_BLUEZ.spawn_scan
 VIOLATIONS = []
 
 
@@ -66,20 +67,29 @@ def violation(what):
     raise SystemExit(f"FAIL {what}")
 
 
-class ForbiddenGatt:
+class ForbiddenBlueZ:
     def __init__(self, *args, **kwargs):
-        violation("a test built the real Gatt (it would open a Bluetooth connection)")
+        violation("a test built the real BlueZ (it would open a Bluetooth connection)")
 
 
-def guarded_start(self):
-    tool = pathlib.Path(os.environ.get("IRIS_LAMP_GATTTOOL", ""))
-    if TMP not in tool.parents or self.mac != FAKE_MAC:
-        violation(f"gatttool session for {self.mac!r} with {str(tool)!r}, not a fake")
-    REAL_START(self)
+def fake_only(program):
+    if TMP not in pathlib.Path(program).parents:
+        violation(f"ran {program!r}, not a fake inside the temporary directory")
 
 
-REAL_GATT.start = guarded_start
-lamp.Gatt = ForbiddenGatt
+def guarded_run_tool(program, args, timeout):
+    fake_only(program)
+    return REAL_RUN_TOOL(program, args, timeout)
+
+
+def guarded_spawn(self, mode):
+    fake_only(self.ctl_program)
+    return REAL_SPAWN(self, mode)
+
+
+lamp.run_tool = guarded_run_tool
+REAL_BLUEZ.spawn_scan = guarded_spawn
+lamp.BlueZ = ForbiddenBlueZ
 WARM = ["0101", "0264", "03ff7e1e000000"]
 UNIX_STREAM = (lamp.socket.AF_UNIX, lamp.socket.SOCK_STREAM)
 
@@ -118,7 +128,7 @@ def refused(fn, *args):
 
 
 def up(link):
-    """Bring a link up (the fake's or gatttool's connect)."""
+    """Bring a link up (the fake's or BlueZ's connect)."""
     link.connect()  # nosafe: SAFE401
     return link
 
@@ -649,7 +659,7 @@ def test_the_cli_goes_through_the_daemon_when_one_runs():
 
 def test_fallback_connects_directly_without_a_daemon():
     FakeLink.links, FakeLink.fail = [], False
-    lamp.Gatt, guard = FakeLink, lamp.Gatt
+    lamp.BlueZ, guard = FakeLink, lamp.BlueZ
     try:
         status, text = lamp.run(["preset", "cozy"])
         check(status == 0 and text == "cozy", f"{status} {text}")
@@ -682,178 +692,473 @@ def test_fallback_connects_directly_without_a_daemon():
         status, text = lamp.run(["--help"])
         check(status == 0 and "party" in text, "help")
     finally:
-        lamp.Gatt = guard
+        lamp.BlueZ = guard
 
 
-FAKE_GATTTOOL = """#!/usr/bin/env python3
-import os, sys, time
-log = open(os.environ["FAKE_LOG"], "a")
-print(" ".join(sys.argv[1:]), file=log, flush=True)
-mode = os.environ.get("FAKE_MODE", "ok")
-sys.stdout.write("\\x1b[0m[C7:F7:25:30:DB:48][LE]> ")
-sys.stdout.flush()
-for line in sys.stdin:
-    line = line.strip()
-    print(line, file=log, flush=True)
-    if line == "connect" and mode == "ok":
-        time.sleep(0.3)
-        sys.stdout.write("Attempting to connect to C7:F7:25:30:DB:48\\r\\n")
-        sys.stdout.write("\\x1b[1mConnection successful\\x1b[0m\\r\\n[C7:F7:25:30:DB:48][LE]> ")
-        sys.stdout.flush()
-    elif line == "connect":
-        sys.stdout.write("connect error: Transport endpoint is not connected (107)\\r\\n")
-        sys.stdout.flush()
-    elif line == "drop":
-        sys.stdout.write("\\r\\n[C7:F7:25:30:DB:48][LE]> Disconnected\\r\\n")
-        sys.stdout.flush()
-    elif line in ("exit", "quit"):
-        break
+FAKE_DEV = "/org/bluez/hci0/dev_AA_BB_CC_00_00_01"
+CHAR5 = FAKE_DEV + "/service0004/char0005"
+
+# A fake busctl: it records its argv (one JSON line) and answers from the JSON file FAKE_CFG,
+# which a test rewrites between calls. A scan is the marker file the fake bluetoothctl keeps.
+FAKE_BUSCTL = """#!/usr/bin/env python3
+import json, os, sys, time
+cfg = json.load(open(os.environ["FAKE_CFG"]))
+argv = sys.argv[1:]
+open(os.environ["FAKE_LOG"], "a").write(json.dumps(argv) + "\\n")
+def fail(text, code=1):
+    sys.stderr.write(text + "\\n")
+    sys.exit(code)
+if cfg.get("down"):
+    fail("Failed to connect to bus: No such file or directory")
+args = [a for a in argv[1:] if not a.startswith("--timeout")]
+verb = args[0]
+if verb == "tree":
+    print("\\n".join(cfg["tree"]))
+elif verb == "get-property":
+    prop = args[4]
+    scanning = os.path.exists(os.environ["FAKE_SCAN"])
+    if prop == "Address":
+        if cfg["device"] or (scanning and cfg["scan_finds"]):
+            print('s "AA:BB:CC:00:00:01"')
+        else:
+            fail("Failed to get property Address: Unknown object")
+    elif prop == "ServicesResolved":
+        print("b true" if cfg["resolved"] else "b false")
+    elif prop == "Connected":
+        print("b true" if cfg["connected"] else "b false")
+elif verb == "call":
+    iface, method = args[3], args[4]
+    if iface == "org.bluez.Bearer.LE1" and not cfg["bearer"]:
+        fail('Method "%s" with signature "" on interface "%s" doesn\\'t exist' % (method, iface))
+    if iface == "org.bluez.Device1" and method == "Connect" and cfg.get("device_connect_fails"):
+        fail("Call failed: No more profiles to connect to")
+    if method == "Connect" and cfg.get("connect_error"):
+        fail(cfg["connect_error"])
+    if method == "Connect" and cfg.get("connect_hang"):
+        time.sleep(30)
+    if method == "WriteValue" and cfg.get("write_fails"):
+        fail("Call failed: Not connected")
 """
 
+FAKE_BLUETOOTHCTL = """#!/usr/bin/env python3
+import json, os, signal, sys, time
+cfg = json.load(open(os.environ["FAKE_CFG"]))
+open(os.environ["FAKE_LOG"], "a").write(json.dumps(["bluetoothctl"] + sys.argv[1:]) + "\\n")
+if sys.argv[-2:] == ["scan", "le"] and cfg.get("le_fails"):
+    sys.exit(1)
+if cfg.get("scan_fails"):
+    sys.exit(1)
+def leave(*_):
+    os.path.exists(os.environ["FAKE_SCAN"]) and os.remove(os.environ["FAKE_SCAN"])
+    sys.exit(0)
+signal.signal(signal.SIGTERM, leave)
+open(os.environ["FAKE_SCAN"], "w").write("scanning")
+time.sleep(30)
+leave()
+"""
 
-def fake_gatttool(mode="ok"):
-    path = TMP / "fake-gatttool"
-    path.write_text(FAKE_GATTTOOL, encoding="utf-8")
-    path.chmod(0o755)
-    log = TMP / f"fake-{mode}.log"
-    log.write_text("", encoding="utf-8")
-    os.environ.update(
-        IRIS_LAMP_GATTTOOL=str(path),
-        FAKE_LOG=str(log),
-        FAKE_MODE=mode,
-        IRIS_LAMP_MAC=FAKE_MAC,
-    )
-    return log
-
-
-def test_the_gatttool_session_in_a_pty():
-    log = fake_gatttool()
-    g = REAL_GATT(timeout=15)
-    argv = g.command()
-    check(argv[:2] == ["script", "-qfc"] and argv[3] == "/dev/null", f"{argv}")
-    check(argv[2].endswith(f"-t public -b {FAKE_MAC} -I"), f"{argv[2]}")
-    up(g)
-    check(g.alive(), "connected")
-    g.write(bytes.fromhex("0264"))
-    g.write(bytes.fromhex("03ff7e1e000000"))
-    wait_for(
-        lambda: "char-write-cmd 0x0006 03ff7e1e000000" in log.read_text(), "the writes"
-    )
-    g.close()
-    text = log.read_text()
-    check(
-        f"-t public -b {FAKE_MAC} -I" in text,
-        "gatttool got the public address type",
-    )
-    check("connect\n" in text and "char-write-cmd 0x0006 0264\n" in text, text)
-    check("disconnect" in text, "it disconnected")
-    check(not g.alive(), "closed")
-    refused(g.write, bytes.fromhex("0264"))
+BASE_CFG = {
+    "device": True,
+    "scan_finds": True,
+    "bearer": True,
+    "resolved": True,
+    "connected": True,
+    "tree": [
+        "/",
+        "/org/bluez",
+        FAKE_DEV,
+        FAKE_DEV + "/service0004",
+        CHAR5,
+        FAKE_DEV + "/service0004/char0007",
+        "/org/bluez/hci0/dev_11_22_33_44_55_66/service0004/char0005",
+    ],
+}
 
 
-def test_a_failed_connect_and_a_drop_are_noticed():
-    fake_gatttool("fail")
-    g = REAL_GATT(timeout=15)
-    e = refused(up, g)
-    check(str(e) == "The lamp didn't answer" and e.code == 1, str(e))
-    check(g.proc.poll() is not None, "the failed session was stopped")
-    fake_gatttool("ok")
-    g = REAL_GATT(timeout=15)
-    up(g)
-    g.send_line("drop")
-    wait_for(g.lost.is_set, "the drop")
-    check(not g.alive(), "a dropped link is not alive")
-    g.close()
+class Fakes:
+    """The fake programs in a fresh directory, and their settings and log."""
+
+    def __init__(self, name, **cfg):
+        self.dir = TMP / name
+        self.dir.mkdir()
+        self.log = self.dir / "log"
+        self.log.write_text("", encoding="utf-8")
+        self.scan = self.dir / "scanning"
+        self.cfg_file = self.dir / "cfg.json"
+        self.set(**cfg)
+        for prog, body in (
+            ("busctl", FAKE_BUSCTL),
+            ("bluetoothctl", FAKE_BLUETOOTHCTL),
+        ):
+            path = self.dir / prog
+            path.write_text(body, encoding="utf-8")
+            path.chmod(0o755)
+        self.env = env(
+            IRIS_LAMP_BUSCTL=str(self.dir / "busctl"),
+            IRIS_LAMP_BLUETOOTHCTL=str(self.dir / "bluetoothctl"),
+            FAKE_CFG=str(self.cfg_file),
+            FAKE_LOG=str(self.log),
+            FAKE_SCAN=str(self.scan),
+            IRIS_LAMP_MAC=FAKE_MAC,
+            IRIS_LAMP_HANDLE=None,
+            IRIS_LAMP_ADAPTER=None,
+        )
+
+    def set(self, **cfg):
+        self.cfg = {**getattr(self, "cfg", BASE_CFG), **cfg}
+        self.cfg_file.write_text(json.dumps(self.cfg), encoding="utf-8")
+
+    def calls(self):
+        return [json.loads(line) for line in self.log.read_text().splitlines()]
+
+    def busctl_calls(self):
+        return [c for c in self.calls() if c[0] != "bluetoothctl"]
+
+    def mark(self):
+        """Forget what was logged so far."""
+        self.log.write_text("", encoding="utf-8")
+
+    def __enter__(self):
+        self.env.__enter__()
+        return self
+
+    def __exit__(self, *exc):
+        return self.env.__exit__(*exc)
 
 
-def test_feed_reads_the_output_the_way_gatttool_prints_it():
-    g = REAL_GATT()
-    g.feed("Attempting to connect to C7:F7:25:30:DB:48\r\n")
-    check(not g.up.is_set() and not g.lost.is_set(), "attempting is not success")
-    g.feed("\x1b[1m[C7:F7][LE]>\x1b[0m Connection succ")
-    check(not g.up.is_set(), "half a line is not success")
-    g.feed("essful\r\n")
-    check(
-        g.up.is_set() and not g.lost.is_set(), "success across two chunks, ANSI removed"
-    )
-    g.feed("[C7:F7][LE]> Disconnected\r\n")
-    check(g.lost.is_set() and not g.alive(), "a disconnect")
-    g = REAL_GATT()
-    g.feed("connect error: Transport endpoint is not connected (107)")
-    check(g.lost.is_set(), "a connect error")
+def link(**kw):
+    """A real BlueZ transport, with short waits so the tests stay quick."""
+    return REAL_BLUEZ(timeout=kw.pop("timeout", 5), **kw)
 
 
-def test_the_environment_overrides_the_address():
-    # Only objects are built and command() is read: nothing here is started.
-    with env(IRIS_LAMP_MAC=None, IRIS_LAMP_GATTTOOL=None):
-        g = REAL_GATT()
+def has_call(calls, *words):
+    """True when one logged call contains all the words, in order."""
+    for c in calls:
+        it = iter(c)
+        if all(w in it for w in words):
+            return True
+    return False
+
+
+def test_a_write_is_a_write_without_response_with_the_exact_arguments():
+    with Fakes("write") as f:
+        g = up(link())
+        f.mark()
+        g.write(bytes.fromhex("03ff7e1e000000"))
+        g.write(bytes.fromhex("0264"))
+        want = [
+            ["--system", "call", "org.bluez", CHAR5, "org.bluez.GattCharacteristic1"]
+            + ["WriteValue", "aya{sv}", "7", "3", "255", "126", "30", "0", "0", "0"]
+            + ["1", "type", "s", "command"],
+            ["--system", "call", "org.bluez", CHAR5, "org.bluez.GattCharacteristic1"]
+            + ["WriteValue", "aya{sv}", "2", "2", "100", "1", "type", "s", "command"],
+        ]
+        check(f.calls() == want, f"{f.calls()}")
+        f.mark()
+        e = refused(g.write, b"\xf0\x00")
         check(
-            g.mac == "C7:F7:25:30:DB:48" and g.handle == "0x0006", f"{g.mac} {g.handle}"
+            "refusing" in str(e) and f.calls() == [],
+            "a dangerous opcode never reaches busctl",
+        )
+        g.close()
+
+
+def test_connect_uses_the_le_bearer_and_waits_for_the_services():
+    with Fakes("bearer") as f:
+        g = up(link())
+        calls = f.calls()
+        check(calls[0][:3] == ["--system", "get-property", "org.bluez"], f"{calls[0]}")
+        connect = [c for c in calls if "Connect" in c]
+        check(
+            connect
+            == [
+                ["--system", "--timeout=5", "call", "org.bluez", FAKE_DEV]
+                + ["org.bluez.Bearer.LE1", "Connect"]
+            ],
+            f"{connect}",
         )
         check(
-            "gatttool -t public -b C7:F7:25:30:DB:48 -I" in g.command()[2], g.command()
+            has_call(calls, "get-property", "ServicesResolved"),
+            "waited for the services",
         )
-    with env(IRIS_LAMP_MAC="11:22:33:44:55:66"):
-        check(REAL_GATT().mac == "11:22:33:44:55:66", "IRIS_LAMP_MAC")
-    with env(IRIS_LAMP_MAC="x; rm -rf /"):
-        check("'x; rm -rf /'" in REAL_GATT().command()[2], "the address is quoted")
+        check(not has_call(calls, "bluetoothctl"), "no scan: the device was known")
+        check(g.alive() and g.char == CHAR5, f"{g.char}")
+        f.set(resolved=False)
+        f.mark()
+        slow = link(timeout=1)
+        lamp.RESOLVE_POLL_S, saved = 0.05, lamp.RESOLVE_POLL_S
+        try:
+            e = refused(up, slow)
+        finally:
+            lamp.RESOLVE_POLL_S = saved
+        check("services were not read" in str(e) and e.code == 1, str(e))
+        check(has_call(f.calls(), "Disconnect"), "a half-open link is closed")
+        g.close()
 
 
-def test_the_guard_refuses_a_real_gatttool():
-    """The guard itself: building Gatt through the module fails, and so does a session
-    with a program outside the temporary directory or with another address."""
-    for build in (lamp.Gatt, lamp.Daemon().factory):
+def test_a_link_bluez_already_holds_is_used():
+    """BlueZ answers Connect with "Already Connected" when it holds the link (seen on
+    the real lamp after another program had connected): that is a working link, to be
+    written to and disconnected like one this program opened."""
+    with Fakes("already", connect_error="Call failed: Already Connected") as f:
+        g = up(link())
+        check(g.alive() and g.char == CHAR5, "the held link is adopted")
+        g.write(lamp.pkt_power(True))
+        check(has_call(f.calls(), "WriteValue"), "and written to")
+        f.mark()
+        g.close()
+        check(has_call(f.calls(), "Disconnect"), "and disconnected on close")
+    with Fakes("refused", connect_error="Call failed: Software caused abort") as f:
+        e = refused(up, link())
+        check("connecting to the lamp failed" in str(e), str(e))
+
+
+def test_connect_falls_back_to_device1_when_bearer_is_missing():
+    with Fakes("fallback", bearer=False) as f:
+        g = up(link())
+        calls = f.calls()
+        check(has_call(calls, "org.bluez.Bearer.LE1", "Connect"), "bearer tried first")
+        check(
+            has_call(
+                calls, "--timeout=5", "call", FAKE_DEV, "org.bluez.Device1", "Connect"
+            ),
+            f"{calls}",
+        )
+        check(g.alive(), "connected over Device1")
+        f.mark()
+        g.close()
+        check(
+            f.calls()
+            == [
+                ["--system", "--timeout=10", "call", "org.bluez", FAKE_DEV]
+                + ["org.bluez.Device1", "Disconnect"]
+            ],
+            "the bearer is not asked again: Disconnect goes to Device1 at once",
+        )
+
+
+def test_a_scan_runs_only_when_bluez_has_forgotten_the_lamp():
+    with Fakes("noscan") as f:
+        g = up(link())
+        check(not has_call(f.calls(), "bluetoothctl"), "device known: no scan")
+        g.close()
+    with Fakes("scan", device=False) as f:
+        g = up(link())
+        calls = f.calls()
+        check(
+            ["bluetoothctl", "--timeout", "20", "scan", "le"] in calls
+            and not has_call(calls, "scan", "on"),
+            f"{calls}",
+        )
+        check(has_call(calls, "Connect"), "connected after the scan found it")
+        wait_for(lambda: not f.scan.exists(), "the scan child to be stopped")
+        g.close()
+    with Fakes("scan-on", device=False, le_fails=True) as f:
+        g = up(link())
+        check(
+            ["bluetoothctl", "--timeout", "20", "scan", "on"] in f.calls(),
+            "scan on is the fallback when scan le exits at once",
+        )
+        wait_for(lambda: not f.scan.exists(), "the scan child to be stopped")
+        g.close()
+
+
+def test_the_characteristic_comes_from_the_value_handle():
+    with Fakes("char"):
+        check(link().char_suffix() == "/char0005", "0x0006 is char0005")
+        check(link(handle="0x0008").char_suffix() == "/char0007", "0x0008 is char0007")
+        check(link(handle="0x00ff").char_suffix() == "/char00fe", "0x00ff is char00fe")
+        g = up(link(handle="0x0008"))
+        check(g.char == FAKE_DEV + "/service0004/char0007", g.char)
+        g.close()
+        with env(IRIS_LAMP_HANDLE="0x0006"):
+            g = up(link())
+            check(g.char == CHAR5, "the environment names the handle")
+            g.close()
+        e = refused(up, link(handle="0x0040"))
+        check("0x0040" in str(e) and "char003f" in str(e), str(e))
+        for bad in ("zz", "0x0000", "0x10000"):
+            refused(link(handle=bad).char_suffix)
+
+
+def test_the_adapter_and_address_make_the_object_path():
+    with Fakes("path"):
+        check(link().device_path() == FAKE_DEV, link().device_path())
+        with env(IRIS_LAMP_ADAPTER="hci1"):
+            check(link().device_path() == FAKE_DEV.replace("hci0", "hci1"), "adapter")
+        check(
+            link(mac="aa:bb:cc:00:00:02")
+            .device_path()
+            .endswith("dev_AA_BB_CC_00_00_02"),
+            "mac",
+        )
+        for bad in ("x; rm -rf /", "AA:BB", ""):
+            refused(link(mac=bad or "nope").device_path)
+        with env(IRIS_LAMP_ADAPTER="hci0/../x"):
+            refused(link().device_path)
+    with env(
+        IRIS_LAMP_BUSCTL=None, IRIS_LAMP_BLUETOOTHCTL=None, IRIS_LAMP_ADAPTER=None
+    ):
+        g = REAL_BLUEZ()
+        check(
+            (g.busctl_program, g.ctl_program, g.adapter)
+            == ("busctl", "bluetoothctl", "hci0"),
+            "defaults",
+        )
+
+
+def test_alive_asks_bluez_at_most_once_per_interval():
+    saved = lamp.ALIVE_CHECK_S
+    lamp.ALIVE_CHECK_S = 0.4
+    try:
+        with Fakes("alive") as f:
+            g = up(link())
+            f.mark()
+            check(all(g.alive() for _ in range(50)), "alive while connected")
+            check(f.calls() == [], "no busctl call inside the interval")
+            time.sleep(0.45)
+            check(g.alive(), "still connected")
+            for _ in range(50):
+                g.alive()
+            asked = [c for c in f.calls() if "Connected" in c]
+            check(len(asked) == 1, f"one check per interval: {f.calls()}")
+            f.set(connected=False)
+            check(g.alive(), "the answer is remembered between checks")
+            time.sleep(0.45)
+            check(not g.alive() and g.lost.is_set(), "a dropped link is noticed")
+            f.mark()
+            check(not g.alive() and f.calls() == [], "and not asked about again")
+            g.close()
+    finally:
+        lamp.ALIVE_CHECK_S = saved
+
+
+def test_a_failed_write_marks_the_link_lost_at_once():
+    with Fakes("lost") as f:
+        g = up(link())
+        check(g.alive(), "up")
+        f.set(write_fails=True)
+        e = refused(g.write, bytes.fromhex("0264"))
+        check("connection is gone" in str(e) and e.code == 1, str(e))
+        check(not g.alive(), "the link is lost without waiting for the next check")
+        f.mark()
+        refused(g.write, bytes.fromhex("0264"))
+        check(f.calls() == [], "a lost link makes no more calls")
+        g.close()
+
+
+def test_each_failure_has_its_own_message():
+    messages = []
+    program_missing = TMP / "absent"
+    with Fakes("err") as f:
+        with env(IRIS_LAMP_BUSCTL=str(program_missing)):
+            e = refused(up, link())
+        messages.append(str(e))
+        check("absent is not installed" in str(e) and "busctl" in str(e), str(e))
+        f.set(device=False)
+        with env(IRIS_LAMP_BLUETOOTHCTL=str(program_missing)):
+            e = refused(up, link())
+        messages.append(str(e))
+        check(
+            "absent is not installed" in str(e) and "ships with BlueZ" in str(e), str(e)
+        )
+        f.set(device=True, down=True)
+        e = refused(up, link())
+        messages.append(str(e))
+        check("Bluetooth service is not answering" in str(e), str(e))
+        f.set(down=False, device=False, scan_finds=False)
+        saved = (lamp.SCAN_S, lamp.SCAN_POLL_S)
+        lamp.SCAN_S, lamp.SCAN_POLL_S = 1.0, 0.1
+        try:
+            e = refused(up, link())
+        finally:
+            lamp.SCAN_S, lamp.SCAN_POLL_S = saved
+        messages.append(str(e))
+        check("not found in a Bluetooth scan" in str(e), str(e))
+        check("switched off" in str(e) and "phone app" in str(e), str(e))
+        wait_for(lambda: not f.scan.exists(), "the scan child to be stopped")
+        f.set(device=True, scan_fails=True)
+        f.set(device=False, scan_finds=True)
+        e = refused(up, link())
+        messages.append(str(e))
+        check("could not start a scan" in str(e), str(e))
+        f.set(device=True, connect_hang=True)
+        saved = lamp.CALL_S
+        lamp.CALL_S = 0.5
+        try:
+            e = refused(up, link(timeout=1))
+        finally:
+            lamp.CALL_S = saved
+        check("did not accept the connection within 1 s" in str(e), str(e))
+        messages.append(str(e))
+        f.set(connect_hang=False, connect_error="Call failed: Method call timed out")
+        e = refused(up, link())
+        messages.append(str(e))
+        check("did not accept the connection" in str(e), str(e))
+        f.set(connect_error="Call failed: Operation already in progress")
+        e = refused(up, link())
+        messages.append(str(e))
+        check("connecting to the lamp failed: Call failed: Operation" in str(e), str(e))
+        f.set(
+            connect_error=None, tree=["/", FAKE_DEV, FAKE_DEV + "/service0004/char0007"]
+        )
+        e = refused(up, link())
+        messages.append(str(e))
+        check("handle 0x0006" in str(e) and "char0005" in str(e), str(e))
+        check(has_call(f.calls(), "Disconnect"), "a failed connect still disconnects")
+    check(
+        len(set(messages)) == len(messages) == 9,
+        f"each failure reads differently: {messages}",
+    )
+    check(not any("didn't answer" in m for m in messages), "the old catch-all is gone")
+
+
+def test_close_disconnects_and_never_raises():
+    with Fakes("close") as f:
+        g = link()
+        g.close()
+        check(f.calls() == [], "a link that never connected makes no call")
+        g = up(link())
+        f.mark()
+        g.close()
+        check(
+            has_call(f.calls(), "call", FAKE_DEV, "org.bluez.Bearer.LE1", "Disconnect"),
+            f"{f.calls()}",
+        )
+        check(not g.alive(), "closed")
+        f.mark()
+        g.close()
+        check(f.calls() == [], "a second close does nothing")
+        refused(g.write, bytes.fromhex("0264"))
+        g = up(link())
+        f.set(down=True)
+        g.close()  # the Bluetooth service is gone: still returns
+        check(not g.alive(), "closed")
+
+
+def test_the_guard_refuses_a_real_program():
+    VIOLATIONS.clear()
+    for build in (lamp.BlueZ, lamp.Daemon().factory):
         try:
             build()
         except SystemExit as e:
-            check("built the real Gatt" in str(e), str(e))
+            check("built the real BlueZ" in str(e), str(e))
         else:
-            raise SystemExit("FAIL the guard let a Gatt be built")
-    VIOLATIONS.clear()
-    for tool, mac in (
-        ("/usr/bin/gatttool", FAKE_MAC),
-        (str(TMP / "x"), "C7:F7:25:30:DB:48"),
+            raise SystemExit("FAIL the guard let a BlueZ be built")
+    for run in (
+        lambda: lamp.run_tool("/usr/bin/busctl", ["--version"], 1),
+        lambda: guarded_spawn(
+            type("G", (), {"ctl_program": "/usr/bin/bluetoothctl"})(), "le"
+        ),
     ):
-        with env(IRIS_LAMP_GATTTOOL=tool):
-            try:
-                REAL_GATT(mac=mac).start()
-            except SystemExit as e:
-                check("not a fake" in str(e), str(e))
-            else:
-                raise SystemExit(f"FAIL the guard let {tool} {mac} start")
-    check(len(VIOLATIONS) == 2, f"each refusal was recorded: {VIOLATIONS}")
+        try:
+            run()
+        except SystemExit as e:
+            check("not a fake" in str(e), str(e))
+        else:
+            raise SystemExit("FAIL the guard let a real program run")
+    check(len(VIOLATIONS) == 4, f"each refusal was recorded: {VIOLATIONS}")
     VIOLATIONS.clear()
-
-
-STUBBORN = """#!/usr/bin/env python3
-import signal, sys, time
-signal.signal(signal.SIGTERM, signal.SIG_IGN)
-print("up", flush=True)
-time.sleep(60)
-"""
-
-
-def test_stop_session_reaps_what_ignores_term():
-    path = TMP / "stubborn"
-    path.write_text(STUBBORN, encoding="utf-8")
-    path.chmod(0o755)
-    saved = (lamp.EXIT_S, lamp.TERM_S, lamp.KILL_S)
-    lamp.EXIT_S, lamp.TERM_S, lamp.KILL_S = 0.2, 0.2, 3
-    try:
-        g = REAL_GATT()
-        g.proc = lamp.subprocess.Popen(
-            [str(path)], stdout=lamp.subprocess.PIPE, start_new_session=True
-        )
-        check(g.proc.stdout.readline() == b"up\n", "the stubborn process started")
-        g.stop_session()
-        check(
-            g.proc.poll() is not None,
-            "KILL was followed by a wait: the leader is reaped",
-        )
-        check(g.proc.returncode == -signal.SIGKILL, f"killed: {g.proc.returncode}")
-        g.proc.stdout.close()
-    finally:
-        lamp.EXIT_S, lamp.TERM_S, lamp.KILL_S = saved
 
 
 test_warm_is_exact()
@@ -875,13 +1180,19 @@ test_socket_protocol()
 test_a_stale_socket_file_is_replaced()
 test_the_cli_goes_through_the_daemon_when_one_runs()
 test_fallback_connects_directly_without_a_daemon()
-test_the_gatttool_session_in_a_pty()
-test_a_failed_connect_and_a_drop_are_noticed()
-test_feed_reads_the_output_the_way_gatttool_prints_it()
-test_the_environment_overrides_the_address()
-test_the_guard_refuses_a_real_gatttool()
-test_stop_session_reaps_what_ignores_term()
-check(not VIOLATIONS, f"a test reached for a real gatttool: {VIOLATIONS}")
+test_a_write_is_a_write_without_response_with_the_exact_arguments()
+test_connect_uses_the_le_bearer_and_waits_for_the_services()
+test_connect_falls_back_to_device1_when_bearer_is_missing()
+test_a_link_bluez_already_holds_is_used()
+test_a_scan_runs_only_when_bluez_has_forgotten_the_lamp()
+test_the_characteristic_comes_from_the_value_handle()
+test_the_adapter_and_address_make_the_object_path()
+test_alive_asks_bluez_at_most_once_per_interval()
+test_a_failed_write_marks_the_link_lost_at_once()
+test_each_failure_has_its_own_message()
+test_close_disconnects_and_never_raises()
+test_the_guard_refuses_a_real_program()
+check(not VIOLATIONS, f"a test reached for a real Bluetooth tool: {VIOLATIONS}")
 print(
-    "ok: iris-lamp packets, looks, state, daemon socket, fallback and the gatttool session"
+    "ok: iris-lamp packets, looks, state, daemon socket, fallback and the BlueZ transport"
 )

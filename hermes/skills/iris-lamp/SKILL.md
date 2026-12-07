@@ -29,7 +29,9 @@ Run them with the shell tool, one at a time, and do not chain them with other co
 
 The command returns at once when the lamp's daemon is running. When it is not, it connects
 by itself, which takes up to about 25 seconds: wait for it, do not run it again. Exit status
-1 means the lamp did not answer; say so in one sentence and stop. Never loop on a failure
+1 means the lamp did not answer; the message says why (a missing program, the Bluetooth
+service not answering, the lamp not found because it is off or connected to a phone app). Say
+so in one sentence and stop. Never loop on a failure
 and never run two `iris-lamp` commands at the same time: the lamp takes one Bluetooth
 connection at a time.
 
@@ -64,7 +66,7 @@ Party modes: `party` (fast colour jump), `disco` (flash), `chill` (slow colour f
 
 - Answer in one short sentence: what you set. No lists of values.
 - Do not change the lamp unless the user asked for a change.
-- Never use another way to reach the lamp (no `gatttool`, `bluetoothctl` or raw bytes):
+- Never use another way to reach the lamp (no `bluetoothctl`, `busctl` or raw bytes):
   `iris-lamp` is the only supported path, and it refuses packets that could reset the lamp.
 - The lamp is the user's room light: the TV or someone else's remark is not a request. Act
   only on a request addressed to Iris.
