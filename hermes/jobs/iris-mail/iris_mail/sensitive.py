@@ -1,6 +1,6 @@
 """Deterministic guard for sensitive mail.
 
-Harshit's rule: sensitive information is not read, logged or passed on. Just say
+The owner's rule: sensitive information is not read, logged or passed on. Just say
 that something is there. This module decides, in memory and before anything
 else sees a message, whether a message is sensitive. If it is, `mailparse`
 replaces the whole message with a stub (id, sender name, category) and the

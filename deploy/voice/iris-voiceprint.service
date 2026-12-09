@@ -7,7 +7,7 @@ Description=Iris voiceprint scorer (tells the voice relay whether a request was 
 # its score; the relay drops a request in a busy room that does not score as his voice. See
 # docs/voice/corpus-and-eval.md, "Speech corpus". Reads only WAV files under VOICEPRINT_ROOT
 # (default ~/.local/share/iris); keeps and logs nothing.
-Environment=M=%h/Developer/feasibility/models
+Environment=M=%h/.local/share/iris/models
 Environment=ENROLL_DIR=%h/.local/share/iris/voiceprint/enroll-free
 Environment=COHORT_MEAN=%h/.local/share/iris/voiceprint/cohort-mean.txt
 ExecStart=%h/.local/bin/iris-corpus --serve ${M}/nemo_en_speakerverification_speakernet.onnx %t/iris-voiceprint.sock

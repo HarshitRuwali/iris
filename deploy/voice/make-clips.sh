@@ -14,7 +14,7 @@ usage: deploy/voice/make-clips.sh [--dry-run] <tts-bin> <kokoro-model-dir>
        deploy/voice/make-clips.sh --help
 
   <tts-bin>           Kokoro TTS binary, called as: <tts-bin> <model-dir> <out.wav> 21 4 "<text>"
-  <kokoro-model-dir>  Kokoro model directory (for example ~/Developer/feasibility/models/kokoro-multi-lang-v1_0)
+  <kokoro-model-dir>  Kokoro model directory (for example ~/.local/share/iris/models/kokoro-multi-lang-v1_0)
   --dry-run           print the plan and every command, render nothing
 
 The phrases are the lines of services/iris-voice-relay/phrases/ack.txt, working.txt and

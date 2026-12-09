@@ -10,7 +10,7 @@ address (`phone_lan_ip`, `phone_lan_mac`, see Signals), the automatic decision
 (`auto_state`), the override and the counters the rules need. One log line per change goes
 to the journal: `journalctl --user -u iris-presence`.
 
-**Signals.** `tailscale ping -c 3 iphone183` shows the path of each pong. A pong via an
+**Signals.** `tailscale ping -c 3 my-phone` shows the path of each pong. A pong via an
 address in the home LAN (`IRIS_PRESENCE_LAN`, default `192.168.0.0/24`) is `lan`; any one
 such pong in the run counts, because the first pong of a run usually goes through DERP
 while the direct path is found. A pong only via DERP or another address (mobile IPv6, any
@@ -20,8 +20,12 @@ tailscale is not running) is `error`. The voice signal is the newest of three ti
 newest `ms` in `~/.local/share/iris/corpus/index.jsonl` (`iris-corpus` appends to it each time
 it keeps his speaker-verified voice, but only stretches of 1.5 s or more that match the
 voiceprint, so short commands rarely count), the newest relay `local <intent> (` line (a local
-command ran) and the newest listener `SHADOW name wake` line (her name, not a sound-alike),
-both read from the user journal for the last 12 hours.
+command ran) and the newest relay `session (N chars)` line (a wake or follow session the
+relay accepted), both read from the user journal for the last 12 hours. Only the relay's lines
+count: the listener logs `SHADOW name wake` for every name it hears, including the wakes the
+relay then drops as not his voice (the voiceprint gate, a TV saying her name), so that line is
+not used. The relay writes `session (` only after the gate let the session through, and never
+for a test session. The voice is evidence for `home`, never for the evening lamp.
 
 **Wi-Fi address (a second way to see the phone at home).** A sleeping iPhone may not answer
 `tailscale ping`, but its Wi-Fi chip still answers the router and ARP. Whenever the ping
@@ -86,13 +90,43 @@ nothing):
 | Change | Lamp (`IRIS_PRESENCE_LAMP`, on) | Matrix line (`IRIS_PRESENCE_MATRIX`, on) |
 |---|---|---|
 | to `away` | `iris-lamp off` | "Away mode on: no spoken briefs, lamp off; say 'I'm back' or come home to end it." For an override with a date it names the date. |
-| to `home` | `iris-lamp preset default` after sunset or before sunrise | "Welcome back: spoken briefs are on again", with ", lamp on" when it switched the lamp |
+| to `home` | none of its own: the evening lamp rule below lights it in the same tick when it applies | "Welcome back: spoken briefs are on again", with ", lamp on" when the evening lamp rule switched the lamp in that tick |
 
 Nothing is spoken on arrival; `IRIS_PRESENCE_GREET=1` makes the spool say "Welcome back."
 The line goes to the voice notes room (else the home room) through `iris-matrix-send` (the text on its stdin, never in an argument), never
-`hermes send`. Sunset and sunrise are computed for `IRIS_WEATHER_LATLON` (the sunrise
-equation, good to about a minute); without it, or in polar day or night, "dark" means 18:00
-to 06:30 on the clock. A failed lamp or Matrix call is logged and not retried.
+`hermes send`. A failed Matrix call, or a failed `iris-lamp off`, is logged and not retried.
+
+**Evening lamp.** The lamp comes on at sunset when he is home, and when he comes home after
+dark. One rule covers both, and it runs on every tick, whatever the home or away state did
+before. While it is dark at the place, the first tick at which the phone is on the home LAN
+(`lan` or `neigh`) and the state is not `away` (an away override blocks it) puts the lamp on:
+`iris-lamp preset default`. So it fires on the first tick after sunset (within about 2
+minutes) when he is already home, and on the tick his phone joins the home Wi-Fi when he
+arrives later.
+
+- Only the phone counts. A voice is not evidence for the lamp (a TV saying her name counts as
+  a voice for `home`). The one exception is `iris-presence home` ("I'm back") after dark: it
+  counts as an arrival and lights the lamp, also when the evening was already lit.
+- Before switching, it reads `iris-lamp status`. When the first line says `on,` it sends
+  nothing and counts the evening as lit (he already has light, maybe in a colour he chose).
+  When the status cannot be read, or says the lamp is not reachable, it sends the switch anyway.
+- Once per evening. After the lamp was lit (or found on) the rule does nothing more until it is
+  light again (the next evening starts fresh), or he has left: the phone has been `off` for 30
+  minutes in a row since it was lit (`LEFT_S`). Only `off` counts: `unseen` and `error` never do,
+  because a sleeping phone does not answer. His next return after dark then lights it again.
+- When `iris-lamp preset default` fails (non-zero exit), the evening is not marked lit and the
+  next tick tries again, at most `DUSK_TRIES` (5) times in a row; then one line in the journal
+  says it gave up for this evening, and the rule waits to be re-armed as above.
+- The place is `IRIS_WEATHER_LATLON`, set by the site setup (`iris-setup-site`). Sunset and
+  sunrise come from the sunrise equation, good to about a minute. Without a place the rule does
+  nothing (there is no clock fallback for it) and logs once a day: `no place set
+  (IRIS_WEATHER_LATLON): the lamp is not switched at sunset`.
+- `IRIS_PRESENCE_DUSK=0` turns it off; `IRIS_PRESENCE_LAMP=0` (no lamp actions at all) does too.
+  `tick --dry-run` never switches the lamp.
+- It keeps `dusk_lit` (epoch seconds when the lamp was lit or found on, or null), `dusk_tries`,
+  `dusk_off_since` and `dusk_noplace_day` in `presence.json`. `iris-presence status` prints one
+  line: `evening lamp: lit at 18:02`, `waiting for sunset`, `waiting for the phone on the home
+  network`, `gave up for this evening` or `off (no place set)`.
 
 **Speech collector pause (optional, off).** `IRIS_PRESENCE_PAUSE_CORPUS=1` creates
 `~/.config/iris/corpus-paused` (`CORPUS_PAUSE_FILE`), the file `iris-corpus` already honours,
@@ -101,9 +135,10 @@ creates the file only if it was not there, and removes only a file it created, s
 set himself stays. The pause also stops the voice signal; the phone alone then brings `home`.
 
 **Settings** are read from the environment, then from `~/.config/iris/env`
-(`deploy/voice/iris.env.example` lists them): `IRIS_PRESENCE_PHONE` (`iphone183`),
+(`deploy/voice/iris.env.example` lists them): `IRIS_PRESENCE_PHONE` (required, no default: the phone's tailnet name, for example `my-phone`),
 `IRIS_PRESENCE_LAN`, `IRIS_PRESENCE_LAMP`, `IRIS_PRESENCE_MATRIX`, `IRIS_PRESENCE_GREET`,
-`IRIS_PRESENCE_PAUSE_CORPUS`, `IRIS_WEATHER_LATLON`. The commands can be pointed elsewhere
+`IRIS_PRESENCE_PAUSE_CORPUS`, `IRIS_PRESENCE_DUSK` (on: the evening lamp), `IRIS_WEATHER_LATLON`
+(the place, for the evening lamp and the weather). The commands can be pointed elsewhere
 with `IRIS_PRESENCE_TAILSCALE`, `IRIS_PRESENCE_LAMP_BIN`, `IRIS_PRESENCE_JOURNALCTL` and
 `IRIS_MATRIX_SEND`, the corpus index with `IRIS_PRESENCE_CORPUS_INDEX`, and the Wi-Fi address
 lookups with `IRIS_PRESENCE_IP` (`ip`) and `IRIS_PRESENCE_PING` (`ping`).

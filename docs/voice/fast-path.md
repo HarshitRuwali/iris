@@ -294,7 +294,7 @@ ignored once the new one exists, so it can be deleted.
 `iris-learn` (`tools/iris-learn/`, see its README) writes the file; `iris-learn forget
 "<heard>"` removes an entry. `install.sh` never writes or overwrites it.
 
-The weekly job is `iris-learn.timer` (Fridays at 22:00 Asia/Kolkata, installed and never
+The weekly job is `iris-learn.timer` (Fridays at 22:00 local time, installed and never
 enabled by `install.sh`: `systemctl --user enable --now iris-learn.timer`), which runs
 `iris-learn weekly --post`: it reads the week's spooled sessions and the relay journal, finds
 the sessions where a wake or follow utterance went nowhere (a clarifying question from

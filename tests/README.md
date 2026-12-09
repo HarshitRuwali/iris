@@ -80,11 +80,52 @@ after that commit is not refused for lacking a row; add its row and move `covere
 forward to keep the ledgers complete. The check needs the full history, so CI's `repo checks`
 job checks out with `fetch-depth: 0`.
 
+A row whose `subject` is `(withheld)` is not compared with git's subject; its commit must still
+exist. A copy of the repository that starts from a snapshot does not hold the commits the
+ledgers name: it carries the file `bug-properties/history-elsewhere`, and while the commit in
+`covered-through` is absent there, the rows are checked against the sources only (the allowed
+words, the notes and that each named test is written). Without that file a missing commit fails
+as before.
+
 The Rust properties are `proptest` tests next to the code they test: a `property_tests` or
 `properties` module in the file, or `libs/iris-intents/src/properties.rs`. A property that finds
 a counterexample the code still has is `#[ignore = "counterexample: ..."]` and its failing input
 is kept in the crate's `proptest-regressions/` folder. The Python ones are described under
 [Property tests](#property-tests) below.
+
+## site-details-test.py
+
+Fails when a tracked file names a particular owner's machines, accounts or organisation
+(found by the runner like any `tests/*-test.py`; standard library only). It reads every
+tracked text file for shapes (a tailnet address outside `100.64.0.0/24`, a tailnet name that
+is not a placeholder, a hardware address outside the placeholder ranges, a home directory of
+a real-looking account, a Matrix id or a mail address on a domain that is not reserved for
+examples) and for words: each word and hyphenated compound is hashed and compared with a
+list of hashes of names that were once written into the repo, so the check does not hold the
+names. `SITE_DETAILS_ROOT=<dir>` reads every file under another directory instead, which is
+how it was seen failing: one planted value of each shape and one listed name each fail, a
+file of placeholders passes, and an empty directory fails. Where a site value belongs is
+[docs/site-settings.md](../docs/site-settings.md).
+
+## setup-skills-test.sh
+
+The setup skills under `skills/` stay whole and in step with the code: every folder has a
+`SKILL.md` whose front matter names the folder and has a description; every skill has the
+sections an agent relies on and points at the ground rules; every skill named exists and the
+entry skill names every part; every installer component a skill
+names is one the installer has; every unit named is one this repo ships or a known unit of another program;
+every `IRIS_` setting named is one the code or the docs outside `skills/` know; every repo
+path in backticks exists; `.claude/skills` is a link to `skills/`. `SETUP_SKILLS_DIR=<dir>`
+reads another copy of the skills, which is how it was seen failing.
+
+## fetch-models-test.sh
+
+Runs `deploy/voice/fetch-models.sh` against a fake `curl` and a model table of its own, with
+no network: a model is downloaded, checked and installed; one that is there is left alone; a
+download that does not match its sha256 installs nothing and leaves no file behind;
+`--dry-run` downloads nothing; `voice` leaves the extra models out; an unknown name is a usage
+error. Then the real table, `deploy/voice/models.tsv`: its checksums are the ones the installer
+prints, and it has a row for every model the units name.
 
 ## install-test.sh
 

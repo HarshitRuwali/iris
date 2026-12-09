@@ -517,9 +517,9 @@ fn only_differ_leaves_out_the_agreeing_sessions_and_keeps_the_totals() {
 #[test]
 fn journal_formats_with_a_prefix_are_read_after_it() {
     let journal = "\
-Dec 02 10:00:00 skullsaints python3[123]: 10:00:00 session (15 chars)
-Dec 02 10:00:00 skullsaints python3[123]: 10:00:00 local time (3 ms)
-Dec 02 10:00:01 skullsaints systemd[1]: some unrelated line
+Dec 02 10:00:00 deskbox python3[123]: 10:00:00 session (15 chars)
+Dec 02 10:00:00 deskbox python3[123]: 10:00:00 local time (3 ms)
+Dec 02 10:00:01 deskbox systemd[1]: some unrelated line
 ";
     let report = run(&[local(1, 15, "time")], journal);
     assert_eq!(row(&report, 1), "compare: session=1 agree", "{report}");

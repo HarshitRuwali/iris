@@ -44,13 +44,15 @@ refuses every opcode not listed in OPCODES, so a table typo cannot send one.
 The transport is the system BlueZ daemon over D-Bus, reached by running `busctl` (systemd);
 a scan, needed only when BlueZ has forgotten the lamp, is a `bluetoothctl` child (BlueZ).
 
-Environment: IRIS_LAMP_MAC (default C7:F7:25:30:DB:48), IRIS_LAMP_HANDLE (the value handle,
-default 0x0006), IRIS_LAMP_ADAPTER (default hci0), IRIS_LAMP_SOCKET (default
+Environment: IRIS_LAMP_MAC (required, no default: the lamp's Bluetooth address, for example
+AA:BB:CC:00:00:01, address type public; a command that has to reach the lamp stops with
+"IRIS_LAMP_MAC is not set" and exit status 2 before any Bluetooth tool starts),
+IRIS_LAMP_HANDLE (the value handle, default 0x0006), IRIS_LAMP_ADAPTER (default hci0), IRIS_LAMP_SOCKET (default
 $XDG_RUNTIME_DIR/iris-lamp.sock), IRIS_LAMP_STATE (default
 ~/.local/share/iris/lamp-state.json), IRIS_LAMP_BUSCTL and IRIS_LAMP_BLUETOOTHCTL (the two
 programs, default busctl and bluetoothctl).
 
-Exit status: 0 done, 1 the lamp did not answer, 2 a bad command.
+Exit status: 0 done, 1 the lamp did not answer, 2 a bad command or a missing setting.
 """
 
 import json
@@ -65,7 +67,6 @@ import tempfile
 import threading
 import time
 
-MAC = "C7:F7:25:30:DB:48"
 HANDLE = "0x0006"
 # "brighter" and "dimmer" move the brightness by this much.
 STEP = 20
@@ -189,6 +190,14 @@ class LampError(Exception):
     def __init__(self, text, code=2):
         super().__init__(text)
         self.code = code
+
+
+def lamp_mac():
+    """The lamp's address from IRIS_LAMP_MAC; LampError when it is unset or empty."""
+    mac = (os.environ.get("IRIS_LAMP_MAC") or "").strip()
+    if not mac:
+        raise LampError("IRIS_LAMP_MAC is not set (the lamp's Bluetooth address)")
+    return mac
 
 
 def log(text):
@@ -558,7 +567,7 @@ class BlueZ:
     disconnects."""
 
     def __init__(self, mac=None, handle=None, timeout=CONNECT_S):
-        self.mac = mac or os.environ.get("IRIS_LAMP_MAC") or MAC
+        self.mac = mac or lamp_mac()
         self.handle = handle or os.environ.get("IRIS_LAMP_HANDLE") or HANDLE
         self.adapter = os.environ.get("IRIS_LAMP_ADAPTER") or ADAPTER
         self.busctl_program = os.environ.get("IRIS_LAMP_BUSCTL") or "busctl"
@@ -1035,6 +1044,7 @@ def client_call(argv, path=None, probe=False):
 
 
 def run_daemon():
+    lamp_mac()  # fail at start-up, not on the first connect, when the address is missing
     daemon = Daemon()
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: daemon.stop.set())
@@ -1065,7 +1075,10 @@ def run(argv):
     if not argv or argv[0] in ("-h", "--help", "help"):
         return 0, USAGE
     if argv[0] == "daemon":
-        return run_daemon(), ""
+        try:
+            return run_daemon(), ""
+        except LampError as e:
+            return e.code, str(e)
     reply = None if argv[0] == "list" else client_call(argv)
     if reply is not None:
         return (0 if reply[0] else 1), reply[1]

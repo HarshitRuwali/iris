@@ -40,7 +40,8 @@ file, an empty one or one that names the voice notes room, nothing is posted, th
 goes to JOB_ID.stderr and the result stays in `show`. A `--deliver` target that is the voice
 notes room is ignored for a work job. A job is also a work job without the flag when its
 title, goal or answer holds the work mark of the voice relay (a header line whose first word
-after => is "work", or a term of IRIS_DATA_DIR/context/work-terms.json or optimuslabs; the
+after => is "work", or a term of IRIS_DATA_DIR/context/work-terms.json or of the owner's site
+file, $IRIS_SITE_WORK_TERMS (default ~/.config/iris/work-terms); the
 rules live in iris_work.py, shared with the relay); a work header line is removed from the
 posted answer.
 The send happens once per job: the record's `delivered` flag is set when it was tried. A
@@ -492,14 +493,14 @@ def _is_personal_room(target: str) -> bool:
 
 def _work_pattern():
     """The compiled work terms (iris_work.work_terms_regex), reloaded when the file changes.
-    A missing or bad file is not logged here: the built-in terms alone apply."""
+    A missing or bad file is not logged here: the site file's terms alone apply."""
     return iris_work.work_terms_regex(
         _data_dir() / WORK_TERMS_FILE, _work_terms, lambda _text: None
     )
 
 
 def _is_work(job: dict) -> bool:
-    """True when a job is about his work: `start` was given --work, or its title, goal or
+    """True when a job is about the owner's work: `start` was given --work, or its title, goal or
     answer holds the work mark the relay reads (a work header line, a work term). Judged
     when the result is posted, so an answer that names work counts too."""
     if job.get("work"):

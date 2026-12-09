@@ -8,8 +8,8 @@
 | `IRIS_MATRIX_SEND` | `~/.local/bin/iris-matrix-send` | The client that posts to the room through the gateway's live session (see [Matrix sends](../matrix-sends.md#matrix-sends)). |
 | `IRIS_TTS_BIN` | `~/.local/bin/iris-tts` if it exists, else `~/Developer/feasibility/target/release/iris-spike-tts` (same command line) | Kokoro text-to-speech binary. The relay spawns it, once per piece of speech, only when the resident server on `IRIS_TTS_SOCKET` cannot be used. |
 | `IRIS_TTS_SOCKET` | `$XDG_RUNTIME_DIR/iris-tts.sock` (`/run/user/<uid>/iris-tts.sock` when that is unset) | Unix socket of the resident `iris-tts` server (see [iris-tts](iris-tts.md#iris-tts)). The relay asks it first for every piece of speech. If the socket file is missing, the server fails, refuses the request or does not answer in time, the relay spawns `IRIS_TTS_BIN` for that piece instead. |
-| `IRIS_TTS_MODEL` | `~/Developer/feasibility/models/kokoro-multi-lang-v1_0` | Kokoro model directory handed to the spawned `IRIS_TTS_BIN`. The resident server takes its own from `iris-tts.service`. |
-| `IRIS_SINK` | the EMEET analog stereo sink | PipeWire sink replies are played on. |
+| `IRIS_TTS_MODEL` | `~/.local/share/iris/models/kokoro-multi-lang-v1_0` | Kokoro model directory handed to the spawned `IRIS_TTS_BIN`. The resident server takes its own from `iris-tts.service`. |
+| `IRIS_SINK` | unset (the default sink) | PipeWire sink replies are played on, a node name such as `alsa_output.usb-Example_Speakerphone-00.analog-stereo`. Set in `~/.config/iris/env`; the listener plays its acknowledgement clip on the same sink. |
 | `SOLOIST_BIN` | `~/.local/bin/soloist` | The `soloist` binary the local fast path drives with `soloist ctl`. |
 | `IRIS_LAMP_BIN` | `~/.local/bin/iris-lamp` | The `iris-lamp` command the lamp voice commands run (see [Lamp](../lamp.md#lamp)). |
 | `IRIS_DAYLIST_URI` | `spotify:playlist:37i9dQZF1EP6YuccBxUcC1` | What "play music" starts on Soloist when no track is loaded anywhere. The default is Spotify's daylist link, which Soloist resolves to the listener's own daylist (the Web API refuses it). Empty: the request goes to Hermes. |
@@ -21,7 +21,7 @@
 | `IRIS_WARM_MAX_TURNS` | `12` | Turns after which the desk session is rolled over. A value that is no positive number gets the default. |
 | `IRIS_WARM_MAX_CHARS` | `40000` | Characters of his inputs and her replies after which the desk session is rolled over. A value that is no positive number gets the default. |
 | `IRIS_VOICE_REASONING` | `low` | The reasoning effort sent with every voice run (`model_options.reasoning.effort`). Empty: nothing is sent and Hermes's own setting applies. |
-| `IRIS_MEMORY_URL` | empty (off) | The open-memory service the relay searches for each request, e.g. `http://100.114.215.78:8080` (see [Memory](../memory.md#memory)). Empty: no search. |
+| `IRIS_MEMORY_URL` | empty (off) | The open-memory service the relay searches for each request, e.g. `http://100.64.0.3:8080` (see [Memory](../memory.md#memory)). Empty: no search. |
 | `IRIS_MEMORY_MIN_SCORE` | `0.75` | The score a memory hit needs to go into a request (the service's cosine score). A value that is no number gets the default. Not measured: look at real hits before turning the search on. |
 | `IRIS_MEMORY_AGENTS` | `hermes` | The agent ids a search is scoped to, comma separated. Empty gets the default. |
 | `IRIS_PARALLEL_HERMES` | unset (on) | `0` turns off the Hermes run held beside the fast tier (see [Parallel Hermes](../fast-tier.md#parallel-hermes)): the run then starts only after the fast tier decides, as before. Any other value: on. Read on every request. |
@@ -45,7 +45,7 @@
 | `IRIS_FOLLOW_CHAIN` | `2` | Follow-ups in a row that were answered (a model reply to a follow session was spoken) without her name in between, after which a model reply no longer reopens the follow window (see step 6 of [Data flow](../data-flow.md#data-flow)). A value that is no positive number gets the default. |
 | `IRIS_QUESTION_CHAIN` | `4` | Replies in a row that ended in a question, without her name in between, that still reopen the follow window when the follow chain is used up. A value that is no positive number gets the default. |
 | `IRIS_FAST` | unset | `0` turns [the fast tier](../fast-tier.md#the-fast-tier) off: every request the local commands do not take goes straight to Hermes. |
-| `IRIS_FAST_URL` | `http://100.88.214.113:8099/v1/chat/completions` | The fast tier's model endpoint (OpenAI chat completions, streamed): the AI box through the model queue. |
+| `IRIS_FAST_URL` | `http://127.0.0.1:8099/v1/chat/completions` | The fast tier's model endpoint (OpenAI chat completions, streamed): a model server on the machine or its network. |
 | `IRIS_FAST_MODEL` | `qwen3.8-27b` | The fast tier's model. |
 | `IRIS_ROUTE` | unset | `0` picks the earlier fast tier prompt, which does not mention the route header (see [The fast tier](../fast-tier.md#the-fast-tier)): the model answers or replies `ESCALATE`. A header it writes anyway is still read. Any other value keeps the header prompt. |
 | `IRIS_LOOKUP_MODEL` | `claude-haiku-5-5` | The Hermes model a `=> lookup` request runs on (sent as `model` in the `/v1/runs` body). Empty: lookups run on Hermes's default model. |

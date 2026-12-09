@@ -18,6 +18,9 @@ spec.loader.exec_module(w)
 
 DATA = pathlib.Path(tempfile.mkdtemp(prefix="iris-work-mark-test-"))
 os.environ["IRIS_DATA_DIR"] = str(DATA)
+# the owner's always-work labels: a made-up organisation in a file outside the data dir
+SITE = pathlib.Path(tempfile.mkdtemp(prefix="iris-work-mark-site-")) / "work-terms"
+os.environ["IRIS_SITE_WORK_TERMS"] = str(SITE)
 WORK_ID = "11111111-aaaa-4bbb-8ccc-222222222222"
 OTHER_ID = "33333333-dddd-4eee-8fff-444444444444"
 SESSION = "iris-voice-1234"
@@ -31,21 +34,21 @@ def expect(ok, what):
 
 
 def reset(digest_ids=True, learned=None):
-    """A fresh data dir: a digest that flags optimuslabs as work (with its id when
+    """A fresh data dir: a digest that flags acmecorp as work (with its id when
     `digest_ids`), and the learned-ids file when `learned` is a list."""
     for p in sorted(DATA.rglob("*"), reverse=True):
         p.unlink() if p.is_file() else p.rmdir()
     (DATA / "context").mkdir()
-    work_env = {"label": "optimuslabs", "work": True}
+    work_env = {"label": "acmecorp", "work": True}
     if digest_ids:
         work_env["environmentId"] = WORK_ID
     (DATA / "context" / "t3-digest.json").write_text(
         json.dumps(
             {
                 "environments": [
-                    {"label": "skullsaints", "work": False},
+                    {"label": "deskbox", "work": False},
                     work_env,
-                    {"label": "ubuntu-dev", "work": False, "environmentId": OTHER_ID},
+                    {"label": "devbox", "work": False, "environmentId": OTHER_ID},
                 ]
             }
         )
@@ -82,25 +85,64 @@ expect(
 )
 reset()
 expect(
-    call("t3_thread_list", {"filter": {"environment": "OptimusLabs"}}),
+    call("t3_thread_list", {"filter": {"environment": "AcmeCorp"}}),
     "a work label under an environment key marks",
 )
 reset()
+expect(not call("t3_thread_list", {"environmentId": OTHER_ID}), "devbox is not work")
+expect(not call("t3_thread_list", {}), "deskbox (no environmentId) is not work")
 expect(
-    not call("t3_thread_list", {"environmentId": OTHER_ID}), "ubuntu-dev is not work"
-)
-expect(not call("t3_thread_list", {}), "skullsaints (no environmentId) is not work")
-expect(
-    not call("t3_thread_list", {"title": "optimuslabs"}),
+    not call("t3_thread_list", {"title": "acmecorp"}),
     "the label outside an environment key is not enough",
 )
+
+# ---- the site file: always-work labels, with or without the digest -------------------------
+SITE.write_text("# comment\n\n  Initech Ltd  \n#acmecorp\n")
+reset()
+expect(
+    call("t3_thread_list", {"filter": {"environment": "initech-ltd"}}),
+    "a site label under an environment key marks (folded like the digest's)",
+)
+reset()
+expect(
+    not call("t3_thread_list", {"title": "initech ltd"}),
+    "a site label outside an environment key is not enough",
+)
+expect(
+    w.site_labels() == {"initech ltd"}, f"comments and blanks skipped {w.site_labels()}"
+)
+(
+    DATA / "context" / "t3-digest.json"
+).unlink()  # no digest at all: the site file still works
+expect(
+    call("t3_thread_list", {"environment": "Initech Ltd"}),
+    "a site label marks with no digest",
+)
+SITE.unlink()
+expect(w.site_labels() == set(), "a missing site file lists nothing")
+reset()
+expect(
+    not call("t3_thread_list", {"environment": "Initech Ltd"}),
+    "no site file: no always-work label",
+)
+SITE.mkdir()  # unreadable counts as missing
+expect(w.site_labels() == set(), "an unreadable site file lists nothing")
+SITE.rmdir()
+SITE.write_text("acmecorp\n")
+reset(digest_ids=False)
+w._post_tool_call(
+    tool_name="t3_environment_links",
+    result={"links": [{"label": "acmecorp", "environmentId": WORK_ID}]},
+)
+expect((DATA / "work-environments.json").exists(), "a site label teaches its id too")
+SITE.write_text("# empty\n")
 
 # ---- the links result teaches the ids ------------------------------------------------------
 reset(digest_ids=False)
 links = {
     "links": [
-        {"label": "ubuntu-dev", "environmentId": OTHER_ID, "status": "reachable"},
-        {"label": "optimuslabs", "environmentId": WORK_ID, "status": "reachable"},
+        {"label": "devbox", "environmentId": OTHER_ID, "status": "reachable"},
+        {"label": "acmecorp", "environmentId": WORK_ID, "status": "reachable"},
     ]
 }
 for result in (links, json.dumps(links), json.dumps({"result": json.dumps(links)})):
@@ -176,6 +218,9 @@ w._pre_tool_call(
 expect(True, "an unwritable data dir never raises")
 logging.disable(logging.NOTSET)
 os.environ["IRIS_DATA_DIR"] = str(DATA)
+# the owner's always-work labels: a made-up organisation in a file outside the data dir
+SITE = pathlib.Path(tempfile.mkdtemp(prefix="iris-work-mark-site-")) / "work-terms"
+os.environ["IRIS_SITE_WORK_TERMS"] = str(SITE)
 
 # ---- the marker name is the relay's -------------------------------------------------------
 expect(

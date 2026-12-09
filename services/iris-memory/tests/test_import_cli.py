@@ -23,7 +23,7 @@ from iris_memory.importer import (
 )
 from support import MemoryCase
 
-USER = "**Name:** Sam\n§\n**Timezone:** IST\n§\nThe owner's wifi password is hunter2hunter2.\n"
+USER = "**Name:** Sam\n§\n**Timezone:** UTC\n§\nThe owner's wifi password is hunter2hunter2.\n"
 INDEX = "Index, kept short: detail lives in the topic files.\n§\nTopics: **Who** → `USER.md`.\n§\nStanding rule: ask before installing.\n"
 TOPIC = (
     "# Title\n\n_intro_\n\n## Goals\n- learn rust\n- ship things\n\n## Huge\n"
@@ -91,12 +91,9 @@ class SeedTest(MemoryCase):
         self.assertEqual(len(names), len(entries))
         text = " ".join(e["description"] + " " + e["body"] for e in entries).lower()
         for needle in (
-            "r255 g126 b30",
-            "brightness 100",
             "work t3 environment",
             "matrix",
             "spoken yes",
-            "lives alone",
             "music",
             "lights",
             "never spoken out of the blue",

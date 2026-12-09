@@ -225,7 +225,7 @@ def main():
         notify(
             "Iris could not renew her T3 Code access: "
             + "; ".join(failed)
-            + ". Run t3-links-renew on skullsaints (docs/hermes-t3code.md)."
+            + ". Run t3-links-renew on the box (docs/hermes-t3code.md)."
         )
     return 1 if failed else 0
 

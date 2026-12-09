@@ -6,7 +6,7 @@ Under `~/.local/share/iris/`:
 
 | Path | Content | Kept because |
 |---|---|---|
-| `voice-samples/` | `<ms>-wake.wav` / `<ms>-command.wav` and `index.jsonl` (`file`, `kind`, `text`) for each utterance that woke Iris and each follow-up in his own wake or follow conversation (`command`). Speech heard only in the answer window and a lone `heard` command are not saved. | Harshit asked to keep them, to train a wake-word model on his voice later. |
+| `voice-samples/` | `<ms>-wake.wav` / `<ms>-command.wav` and `index.jsonl` (`file`, `kind`, `text`) for each utterance that woke Iris and each follow-up in his own wake or follow conversation (`command`). Speech heard only in the answer window and a lone `heard` command are not saved. | The owner asked to keep them, to train a wake-word model on his voice later. |
 | `voice-notes/` | every session the relay handled: `<ms>.wav` and `<ms>.json` (with the transcript) | The recording posted to the room. No retention timer yet: nothing prunes it. A session the relay drops is deleted (both files), and the recording of an `[IGNORE]` run is deleted but its json stays (unless the request followed an acknowledged bare wake: it is posted, so both files stay). An unreadable spool file is kept as `<name>.json.bad`. |
 | `voice-spool/` | sessions waiting for the relay, and the control files | Transient. |
 | `ack/`, `working/`, `progress/` | the generated clips | Regenerate with `make-clips.sh`; the texts are in `services/iris-voice-relay/phrases/`. |
@@ -98,7 +98,7 @@ pause with the `EARLY_CONFIRM_S` silence), and the `SESSION` line splits it as
   server is not enabled by `install.sh`, and exits at start without its model.
 - Mic silent: `wpctl get-volume @DEFAULT_AUDIO_SOURCE@` and look for `[MUTED]`.
 - The EMEET firmware hangs on rapid stream open/close. Press the power button on the
-  device, then rebind xhci `0000:04:00.3`. Do not restart `iris-listen` in a loop (the
+  device, or unplug it and plug it in again. Do not restart `iris-listen` in a loop (the
   unit uses `RestartSec=30` for this reason).
 - Stale `voice-spool/.speaking` or `.barge` after a power cut: the relay clears them on
   start.
@@ -151,7 +151,7 @@ pause with the `EARLY_CONFIRM_S` silence), and the `SESSION` line splits it as
   line that holds a media word ("turn the music up") can still move the player, and a
   short "yes" or "no" from the TV in the 20 s after one of her own questions can answer
   it (a Hermes approval needs "Iris, yes" and cannot be answered that way). Speaker
-  identification, to accept only Harshit's voice, is not built.
+  identification, to accept only the owner's voice, is not built.
 - The acknowledgement is cut from a transcript by its words. A clip the recogniser reads as
   something that is not on the list (a word more than one edit from the clip's), or a command
   said while the clip plays so that the two blur together, comes through as the command, or as
@@ -180,4 +180,4 @@ pause with the `EARLY_CONFIRM_S` silence), and the `SESSION` line splits it as
   reply that puts a reason in front of the token is silenced from there on, not from its
   first word.
 - The speech models (and the VAD model) are still the feasibility download under
-  `~/Developer/feasibility/models`; the Kokoro binary is now `iris-tts`, built from this repo.
+  `~/.local/share/iris/models`; the Kokoro binary is now `iris-tts`, built from this repo.

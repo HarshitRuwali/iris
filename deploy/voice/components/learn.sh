@@ -14,7 +14,7 @@ files=(
 
 next_steps() {
   cat <<'NEXT'
-  Weekly learning (Fridays at 22:00 Asia/Kolkata; see "Learned aliases" in docs/voice/fast-path.md):
+  Weekly learning (Fridays at 22:00 local time; see "Learned aliases" in docs/voice/fast-path.md):
     systemctl --user enable --now iris-learn.timer
     (look first: iris-learn mine --out /tmp/rows.jsonl; iris-learn propose --rows /tmp/rows.jsonl;
      the weekly run applies what it finds, see tools/iris-learn/README.md)

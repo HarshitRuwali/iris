@@ -11,12 +11,14 @@ Wants=pipewire.service wireplumber.service
 # CORPUS_THRESHOLD (default 0.55) are written, everything else is dropped in memory.
 # Pause without stopping the unit: touch ~/.config/iris/corpus-paused (CORPUS_PAUSE_FILE).
 # CORPUS_MIN_S, CORPUS_KEEP_DAYS and CORPUS_MAX_GB take their defaults here.
-Environment=SRC=alsa_input.usb-EMEET_OfficeCore_M0_Plus_EMEET_OfficeCore_M0_Plus_EM140c8d78cae8a613-00.mono-fallback
-Environment=M=%h/Developer/feasibility/models
+# The microphone is SRC in ~/.config/iris/env, as for iris-listen; without it the default
+# source is recorded.
+EnvironmentFile=-%h/.config/iris/env
+Environment=M=%h/.local/share/iris/models
 Environment=CORPUS_DIR=%h/.local/share/iris/corpus
 Environment=ENROLL_DIR=%h/.local/share/iris/voiceprint/enroll-free
 Environment=COHORT_MEAN=%h/.local/share/iris/voiceprint/cohort-mean.txt
-ExecStart=/bin/bash -c 'set -o pipefail; pw-record --target "$SRC" --raw --rate 16000 --channels 1 --format s16 - | exec %h/.local/bin/iris-corpus "$M/nemo_en_speakerverification_speakernet.onnx" "$M/silero_vad.onnx"'
+ExecStart=/bin/bash -c 'set -o pipefail; pw-record $${SRC:+--target "$$SRC"} --raw --rate 16000 --channels 1 --format s16 - | exec %h/.local/bin/iris-corpus "$M/nemo_en_speakerverification_speakernet.onnx" "$M/silero_vad.onnx"'
 # slow restarts: the EMEET firmware hangs on rapid stream open/close
 Restart=on-failure
 RestartSec=30

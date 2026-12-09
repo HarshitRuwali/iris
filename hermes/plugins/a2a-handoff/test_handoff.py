@@ -18,7 +18,7 @@ spec = importlib.util.spec_from_file_location(
 h = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(h)
 
-ROOM = "!fjDieFtQnkdODWmSxd:matrix.example.org"
+ROOM = "!AbCdEfGhIjKlMnOpQr:matrix.example.org"
 THREAD = "$KRl2by-CZLSQU3YG3zBeBzn8yZHZ9EjYOXFkZkMxtJo"
 V12_ROOM = "!4HXzGX2XBAdNr0Urogu1CGsQz6ffJ-wQPWdbzg693_A"  # room version 12: no :server
 ALERT = (
@@ -28,12 +28,12 @@ ALERT = (
     "&matcher=severity%3Dwarning&orgId=1>"
 )
 OTHER_ALERT = ALERT.replace("fleet-load-high", "fleet-disk-high").replace(
-    "main-server", "ubuntu-dev"
+    "main-server", "devbox"
 )
 FIRST = (
     "[Room conversation before this thread started]\n" + OTHER_ALERT + "\n\n"
     "[Thread context (messages in this thread you have not seen)]\n" + ALERT + "\n\n"
-    "[New message]\n[harshit] disable this alert"
+    "[New message]\n[owner] disable this alert"
 )
 
 
@@ -61,13 +61,13 @@ def fill(con):
     )
     rows = [
         ("thread", "matrix", ROOM, THREAD, FIRST),
-        ("dm", "matrix", ROOM, None, "[harshit] free up the disk"),
+        ("dm", "matrix", ROOM, None, "[owner] free up the disk"),
         ("voice", "api_server", "iris-voice-session", None, "pause the music"),
         ("voice2", "api_server", "iris-voice-later", None, "tell Argus to go ahead"),
         ("helper", "cli", None, None, "wait for the fleet update"),
         ("other", "telegram", ROOM, THREAD, "a chat that merely looks like a room"),
-        ("v12", "matrix", V12_ROOM, None, "[harshit] look at the disk"),
-        ("v12thread", "matrix", V12_ROOM, THREAD, "[harshit] look at the disk"),
+        ("v12", "matrix", V12_ROOM, None, "[owner] look at the disk"),
+        ("v12thread", "matrix", V12_ROOM, THREAD, "[owner] look at the disk"),
     ]
     for sid, src, chat, thread, first in rows:
         con.execute("insert into sessions values (?,?,?,?)", (sid, src, chat, thread))

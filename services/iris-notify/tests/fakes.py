@@ -20,18 +20,23 @@ os.environ.setdefault(
 # Whatever a test forgets to fake must not reach the live gateway socket.
 os.environ["HERMES_MATRIX_OUTBOX"] = "/nonexistent/iris-notify-test.sock"
 
+# The owner's always-work terms, a made-up organisation in a temporary file (never the real one).
+SITE_TERMS = pathlib.Path(tempfile.mkdtemp(prefix="iris-notify-site-")) / "work-terms"
+SITE_TERMS.write_text("acmecorp\n")
+os.environ["IRIS_SITE_WORK_TERMS"] = str(SITE_TERMS)
+
 import iris_notify_config as config
 import iris_notify_core as core
 
-IST = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+LOCAL = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
 NOTES_ROOM = "!notes:example.org"
 WORK_ROOM = "!work:example.org"
 
 
 def at(text):
-    """A local (IST) datetime from "YYYY-MM-DD HH:MM[:SS]"."""
+    """A local (LOCAL) datetime from "YYYY-MM-DD HH:MM[:SS]"."""
     fmt = "%Y-%m-%d %H:%M:%S" if text.count(":") == 2 else "%Y-%m-%d %H:%M"
-    return datetime.datetime.strptime(text, fmt).replace(tzinfo=IST)
+    return datetime.datetime.strptime(text, fmt).replace(tzinfo=LOCAL)
 
 
 class FakeClock:
@@ -42,7 +47,7 @@ class FakeClock:
         return self.when.timestamp()
 
     def local(self, ts=None):
-        return self.when if ts is None else datetime.datetime.fromtimestamp(ts, IST)
+        return self.when if ts is None else datetime.datetime.fromtimestamp(ts, LOCAL)
 
     def set(self, when):
         self.when = at(when)

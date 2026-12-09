@@ -16,7 +16,7 @@ from typing import Any
 
 log = logging.getLogger("iris_mail")
 
-DEFAULT_LLM_BASE_URL = "http://100.88.214.113:8099/v1"
+DEFAULT_LLM_BASE_URL = "http://127.0.0.1:8099/v1"
 DEFAULT_LLM_MODEL = "qwen3.8-27b"
 DEFAULT_LLM_EXTRA_BODY: dict[str, Any] = {"reasoning_effort": "none"}
 DEFAULT_LLM_TIMEOUT = 600

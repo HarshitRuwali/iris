@@ -1,17 +1,17 @@
 # ruff: noqa: N999  (Hermes plugin directories are hyphenated by convention)
-"""Ask Harshit before Iris runs anything as root.
+"""Ask the owner before Iris runs anything as root.
 
-Harshit's rule for the desk box (2026-10-12): "sudo commands are restricted if
+The owner's rule for the desk box (2026-10-12): "sudo commands are restricted if
 harmful; or lets ask for approval by default." The account Iris runs as keeps
 its passwordless sudo, so the limit lives here, in Hermes:
 
 * Harmful commands are refused by ``approvals.deny`` globs in config.yaml (and
   by Hermes's own hardline list). This hook checks the deny globs first and
-  returns ``block`` for a match, so Harshit is never asked about a command
+  returns ``block`` for a match, so the owner is never asked about a command
   that would be refused anyway.
 * Every other command that elevates goes to the human-approval gate through a
   ``pre_tool_call`` hook returning ``{"action": "approve"}``. In a gateway
-  session Harshit gets the prompt in Matrix; with nobody to answer (cron,
+  session the owner gets the prompt in Matrix; with nobody to answer (cron,
   single query, unattended) Hermes refuses it.
 
 The ``rule_key`` is a hash of the exact command, so "always" on one command
@@ -102,7 +102,7 @@ def check(tool_name: str, args: dict | None, deny_rule=_deny_rule) -> dict | Non
             "action": "block",
             "message": (
                 f"BLOCKED: this command matches the deny rule '{rule}' (approvals.deny in "
-                "config.yaml). Harshit has forbidden it; do not retry or rephrase it."
+                "config.yaml). The owner has forbidden it; do not retry or rephrase it."
             ),
         }
     shown = text if len(text) <= _MAX_SHOWN else text[:_MAX_SHOWN] + " ..."

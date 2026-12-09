@@ -103,7 +103,7 @@ with the word, and the relay enforces it when speaking, reading any sentence tha
 with "Friday" as "On Friday" (`speech_text` in `iris_voice_relay.py`). The rule is
 `friday_wake` in `services/iris-listen/src/wake.rs`.
 
-## The rules Harshit set
+## The rules the owner set
 
 - Ask "Yes or no?" only for critical actions: deleting or overwriting data, anything
   hard to undo, restarting or stopping services or hosts, infrastructure, network, DNS,

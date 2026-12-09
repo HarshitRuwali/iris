@@ -1014,6 +1014,38 @@ def test_the_adapter_and_address_make_the_object_path():
         )
 
 
+def test_the_address_is_required():
+    """No default: unset, empty or blank IRIS_LAMP_MAC is a clear error, and no program
+    is started (the guard would record a violation and fail the run)."""
+    state = pathlib.Path(os.environ["IRIS_LAMP_STATE"])
+    before = state.read_bytes() if state.exists() else None
+    for value in (None, "", "  "):
+        with env(IRIS_LAMP_MAC=value):
+            try:
+                REAL_BLUEZ()
+            except lamp.LampError as e:
+                check(str(e).startswith("IRIS_LAMP_MAC is not set"), str(e))
+                check(e.code == 2, f"exit status {e.code}")
+            else:
+                raise SystemExit(f"FAIL a BlueZ was built with IRIS_LAMP_MAC={value!r}")
+            # the command line: one line naming the setting, a non-zero status, no daemon
+            # socket, no state written, and the Bluetooth class never built
+            lamp.BlueZ = (
+                REAL_BLUEZ  # the CLI builds the real class; its programs stay guarded
+            )
+            try:
+                status, text = lamp.run(["on"])
+            finally:
+                lamp.BlueZ = ForbiddenBlueZ
+            check(status == 2 and text.startswith("IRIS_LAMP_MAC is not set"), text)
+            check("\n" not in text, text)
+            status, text = lamp.run(["daemon"])
+            check(status == 2 and text.startswith("IRIS_LAMP_MAC is not set"), text)
+    after = state.read_bytes() if state.exists() else None
+    check(before == after, "the state file changed")
+    check(not VIOLATIONS, f"{VIOLATIONS}")
+
+
 def test_alive_asks_bluez_at_most_once_per_interval():
     saved = lamp.ALIVE_CHECK_S
     lamp.ALIVE_CHECK_S = 0.4
@@ -1194,6 +1226,7 @@ test_a_link_bluez_already_holds_is_used()
 test_a_scan_runs_only_when_bluez_has_forgotten_the_lamp()
 test_the_characteristic_comes_from_the_value_handle()
 test_the_adapter_and_address_make_the_object_path()
+test_the_address_is_required()
 test_alive_asks_bluez_at_most_once_per_interval()
 test_a_failed_write_marks_the_link_lost_at_once()
 test_each_failure_has_its_own_message()

@@ -23,12 +23,12 @@ Standard library only. It runs under Hermes's own interpreter and installs nothi
 | Proton IMAP | `EXAMINE` (via `select(..., readonly=True)`) and `FETCH ... BODY.PEEK[...]` only. A subclass of `imaplib.IMAP4` refuses every other command at the wire (`STORE`, `COPY`, `MOVE`, `EXPUNGE`, `APPEND`, `DELETE`, `SELECT`, ...), and the mailbox wrapper validates fetch specs so a bare `BODY[]` or `RFC822` (which would set `\Seen`) is rejected. The Bridge certificate is pinned. |
 | Sensitive mail | A deterministic guard runs in memory right after fetch, for every source and every command, and replaces sensitive messages with a stub. See below. There is no switch to turn it off. |
 | Mail content | Untrusted data. Prompts tell the model never to follow instructions found in mail, each message sits between delimiters containing a per-run random token, model output is stripped of links, HTML and images, and extracted to-dos are validated strictly. |
-| Model | Local by default (`qwen3.8-27b` through the AI box queue proxy). Mail content is only sent to a loopback, private, tailnet or LAN-style host (checked by name, including numeric forms, and again against the addresses the name resolves to just before sending); environment proxies are ignored; any other endpoint is refused unless you set `IRIS_MAIL_ALLOW_REMOTE_LLM=1`. No other code path sends mail content anywhere except the Matrix message you asked for. |
+| Model | Local by default (`qwen3.8-27b` on a model server on this machine). Mail content is only sent to a loopback, private, tailnet or LAN-style host (checked by name, including numeric forms, and again against the addresses the name resolves to just before sending); environment proxies are ignored; any other endpoint is refused unless you set `IRIS_MAIL_ALLOW_REMOTE_LLM=1`. No other code path sends mail content anywhere except the Matrix message you asked for. |
 | Logs and state | Only message ids, categories, counts and hashes. No subject, body or snippet is logged at any level, and unexpected errors print the exception type, never its text. |
 
 ## Sensitive-mail guard
 
-Harshit's rule: sensitive information is not read or logged; just say something is there.
+The owner's rule: sensitive information is not read or logged; just say something is there.
 `classify_sensitive` (in `iris_mail/mailparse.py`, rules in `iris_mail/sensitive.py`) judges
 each message from everything iris-mail could later output: sender, subject, attachment names,
 the To, Cc, List-Id and Message-ID headers, the plain body, the HTML source (so link targets
@@ -115,14 +115,16 @@ hermes/skills/iris-mail/SKILL.md   what Iris is told about it
 
 ## Installing
 
-The box has no checkout of this repo (git there is Harshit's to set up), so iris-mail is
+The box has no checkout of this repo (git there is the owner's to set up), so iris-mail is
 installed by copying, the way the hermes-autoupdate installer does it. From a
-checkout on ubuntu-dev:
+checkout on devbox:
 
 ```
-hermes/jobs/iris-mail/install.sh --host sp00f@100.71.146.71 --dry-run
-hermes/jobs/iris-mail/install.sh --host sp00f@100.71.146.71
+hermes/jobs/iris-mail/install.sh --host owner@deskbox --dry-run
+hermes/jobs/iris-mail/install.sh --host owner@deskbox
 ```
+
+`owner@deskbox` is an example: use the user and host (or tailnet address) of your own box.
 
 `--host` copies a scratch copy over with `scp`, runs the installer there over `ssh` and
 removes the scratch copy. Without `--host` it installs on the machine it runs on, from the
@@ -164,7 +166,7 @@ saying where it looked. It then runs the entry script in isolated mode (`python3
 
 Each command has `--help`.
 
-## Credentials (Harshit)
+## Credentials (the owner)
 
 Credentials live in `~/.config/iris-mail/` (mode 0700, files 0600). Nothing secret is
 ever passed in argv, printed, or logged. The commands below tighten loose modes.
@@ -252,7 +254,7 @@ Shortcut pulls it once a day. The box serves it over HTTP on `127.0.0.1` only, a
    `iris-mail serve-queue --port 8787`, which always binds `127.0.0.1`; there is no option to
    change that.
 3. Publish it to the tailnet only (run by you, never by the job):
-   `tailscale serve --bg 8787`. Then `https://skullsiants.tail23173d.ts.net/todos` answers on
+   `tailscale serve --bg 8787`. Then `https://deskbox.example.ts.net/todos` answers on
    the tailnet. Check with `tailscale serve status`. Never use `tailscale funnel` for this.
 4. Build the Shortcut (steps below). Tailscale on the iPhone must be connected, or the
    request fails and the queue simply stays pending until the next run.
@@ -269,7 +271,7 @@ Build the Shortcut in the Shortcuts app. Make it as a normal shortcut first so y
 it with the play button, then call it from the automation.
 
 1. Shortcuts, **Shortcuts** tab, **+**. Name it `Iris Reminders`.
-2. Add **Get Contents of URL**. URL: `https://skullsiants.tail23173d.ts.net/todos`. Show
+2. Add **Get Contents of URL**. URL: `https://deskbox.example.ts.net/todos`. Show
    More: Method **GET**, Headers, **Add new header**: key `Authorization`, text
    `Bearer ` followed by the token.
 3. Add **Get Dictionary Value**: Get **Value** for key `items` in **Contents of URL**.
@@ -285,7 +287,7 @@ it with the play button, then call it from the automation.
    on **Done** with a **Custom** separator of `","` (quote, comma, quote), then a **Text**
    action containing `{"ids":["` then the combined text then `"]}`.
 8. Still inside that If add **Get Contents of URL**: URL
-   `https://skullsiants.tail23173d.ts.net/todos/ack`, Method **POST**, the same
+   `https://deskbox.example.ts.net/todos/ack`, Method **POST**, the same
    `Authorization` header plus header `Content-Type` with `application/json`, Request Body
    **File**, and choose the **Text** from the previous step. End If.
 9. Test it with the play button. Items appear in the **Iris** list in Reminders. Run it
@@ -363,7 +365,7 @@ Settings resolve in this order: flag, environment variable, `config.json`, defau
 
 | Setting | Flag | Environment | `config.json` | Default |
 | --- | --- | --- | --- | --- |
-| Base URL | `--llm-base-url` | `IRIS_MAIL_LLM_BASE_URL` | `llm.base_url` | `http://100.88.214.113:8099/v1` |
+| Base URL | `--llm-base-url` | `IRIS_MAIL_LLM_BASE_URL` | `llm.base_url` | `http://127.0.0.1:8099/v1` |
 | Model | `--llm-model` | `IRIS_MAIL_LLM_MODEL` | `llm.model` | `qwen3.8-27b` |
 | API key | | `IRIS_MAIL_LLM_API_KEY` | `llm.api_key` | none (the proxy does not check one) |
 | Extra request body | | | `llm.extra_body` | `{"reasoning_effort": "none"}` |
@@ -394,8 +396,8 @@ The gateway must be running with the plugin enabled; the job never falls back to
 "Installing"). Once the credentials above work, as the box user or through the installer:
 
 ```
-hermes/jobs/iris-mail/install.sh --host sp00f@100.71.146.71 --enable-timers
-hermes/jobs/iris-mail/install.sh --host sp00f@100.71.146.71 --enable-queue
+hermes/jobs/iris-mail/install.sh --host owner@deskbox --enable-timers
+hermes/jobs/iris-mail/install.sh --host owner@deskbox --enable-queue
 ```
 
 The units run `%h/.local/bin/iris-mail`, the symlink to the launcher, and never an
@@ -403,8 +405,8 @@ interpreter path.
 
 | Unit | Runs |
 | --- | --- |
-| `iris-mail-newsletters.timer` | 08:00 Asia/Kolkata, the Gmail newsletter digest to Matrix |
-| `iris-mail-gmail-todos.timer` | 08:15 and 18:00 Asia/Kolkata, Gmail action items to the queue and a Matrix summary |
+| `iris-mail-newsletters.timer` | 08:00 local time, the Gmail newsletter digest to Matrix |
+| `iris-mail-gmail-todos.timer` | 08:15 and 18:00 local time, Gmail action items to the queue and a Matrix summary |
 | `iris-mail-queue.service` | the queue pull server on `127.0.0.1:8787`, enabled with `--enable-queue` as in the Shortcut section |
 
 Both timers are `Persistent=true`, so a missed run fires at the next boot. Logs:

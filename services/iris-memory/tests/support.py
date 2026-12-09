@@ -1,7 +1,9 @@
 """Shared helpers for the iris-memory tests (standard library only)."""
 
+import atexit
 import json
 import os
+import shutil
 import sys
 import tempfile
 import threading
@@ -13,6 +15,11 @@ from pathlib import Path
 os.environ["IRIS_WORK_TERMS_FILE"] = str(
     Path(tempfile.gettempdir()) / "iris-memory-tests-no-such-terms.json"
 )
+# The owner's always-work terms are a made-up organisation here, never the real file.
+_SITE_DIR = tempfile.mkdtemp(prefix="iris-memory-site-")
+atexit.register(shutil.rmtree, _SITE_DIR, ignore_errors=True)
+(Path(_SITE_DIR) / "work-terms").write_text("acmecorp\nacme corp\n")
+os.environ["IRIS_SITE_WORK_TERMS"] = str(Path(_SITE_DIR) / "work-terms")
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))

@@ -622,7 +622,7 @@ class Transcriber:
 # ---- the brain ---------------------------------------------------------------------------------
 
 PHONE_HEAD = (
-    "Voice request from Harshit on his phone or watch, held to talk; the reply is read "
+    "Voice request from the owner on his phone or watch, held to talk; the reply is read "
     "aloud, so answer in one to three short plain sentences: no markdown, lists, code, "
     "URLs or emoji. Every request is meant for you: act on it. "
 )

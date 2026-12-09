@@ -199,9 +199,7 @@ class Meetings(Base):
 
 
 class T3(Base):
-    def threads(
-        self, *states, env="skullsaints", work=False, project="iris", stamp=None
-    ):
+    def threads(self, *states, env="deskbox", work=False, project="iris", stamp=None):
         rows = [
             (f"t{i}", f"Thread {i}", s, *([stamp] if stamp else []))
             for i, s in enumerate(states)
@@ -278,36 +276,36 @@ class T3(Base):
         self.assertEqual(len(self.deps.posts), 1)
 
     def test_no_project_threads_use_the_environment_name(self):
-        self.threads("running", project="No project", env="ubuntu-dev")
+        self.threads("running", project="No project", env="devbox")
         self.tick()
         self.threads(
-            "done", project="No project", env="ubuntu-dev", stamp="2026-11-27T10:00:00Z"
+            "done", project="No project", env="devbox", stamp="2026-11-27T10:00:00Z"
         )
         self.tick()
-        self.assertEqual(self.deps.personal_posts(), ["ubuntu-dev: Thread 0 finished"])
+        self.assertEqual(self.deps.personal_posts(), ["devbox: Thread 0 finished"])
 
     def test_work_environment_goes_to_the_work_room_only(self):
-        self.threads("running", env="optimuslabs", work=True, project="skill-scanner")
+        self.threads("running", env="acmecorp", work=True, project="billing-api")
         self.tick()
         self.threads(
             "done",
-            env="optimuslabs",
+            env="acmecorp",
             work=True,
-            project="skill-scanner",
+            project="billing-api",
             stamp="2026-11-27T10:00:00Z",
         )
         self.tick()
         self.assertEqual(self.deps.personal_posts(), [])
-        self.assertEqual(self.deps.work_posts(), ["skill-scanner: Thread 0 finished"])
+        self.assertEqual(self.deps.work_posts(), ["billing-api: Thread 0 finished"])
 
     def test_a_work_term_marks_a_thread_as_work(self):
         # The relay's rule (iris_work): whole words, so the run-together spelling is a term of
         # its own (the t3-digest lists both).
-        self.deps.terms = ["skills patrol", "skillspatrol"]
-        self.threads("running", project="No project", env="ubuntu-dev")
+        self.deps.terms = ["billing api", "billingapi"]
+        self.threads("running", project="No project", env="devbox")
         self.deps.digest_data["environments"][0]["projects"][0]["threads"][0][
             "title"
-        ] = "SkillsPatrol deploy"
+        ] = "BillingAPI deploy"
         self.tick()
         self.deps.digest_data["environments"][0]["projects"][0]["threads"][0].update(
             state="done", updated_at="2026-11-27T10:00:00Z"
@@ -318,9 +316,9 @@ class T3(Base):
 
     def test_work_without_a_work_room_leaves_no_post_at_all(self):
         self.deps.work = None
-        self.threads("running", env="optimuslabs", work=True)
+        self.threads("running", env="acmecorp", work=True)
         self.tick()
-        self.threads("done", env="optimuslabs", work=True, stamp="2026-11-27T10:00:00Z")
+        self.threads("done", env="acmecorp", work=True, stamp="2026-11-27T10:00:00Z")
         self.tick()
         self.assertEqual(self.deps.posts, [])
         self.assertNotIn("Thread 0", self.stderr)  # work titles never reach the log
@@ -330,9 +328,9 @@ class T3(Base):
         self.assertEqual(self.tick(), [])
 
     def test_finished_counts_skip_work_threads(self):
-        self.threads("running", env="optimuslabs", work=True)
+        self.threads("running", env="acmecorp", work=True)
         self.tick()
-        self.threads("done", env="optimuslabs", work=True, stamp="2026-11-27T10:00:00Z")
+        self.threads("done", env="acmecorp", work=True, stamp="2026-11-27T10:00:00Z")
         self.tick()
         self.assertEqual(self.box.state.section("t3").get("finished", {}), {})
 
@@ -346,11 +344,11 @@ class T3(Base):
 
 
 def listen(stamp, body="WAKE audio_s=1.7 decode_s=0.11 (waiting for command)"):
-    return f"{stamp} skullsaints bash[1]: t=242.6 {body}"
+    return f"{stamp} deskbox bash[1]: t=242.6 {body}"
 
 
 def relay(stamp, msg):
-    return f"{stamp} skullsaints python3[2]: {stamp[11:19]} {msg}"
+    return f"{stamp} deskbox python3[2]: {stamp[11:19]} {msg}"
 
 
 LATENCY = (
@@ -691,21 +689,21 @@ class Helpers(unittest.TestCase):
         relay_text = "\n".join(
             [relay("2026-11-27T09:00:05+05:30", LATENCY.format(fa="1", path="hermes"))]
         )
-        counts = journal.tally(listen_text, relay_text, fakes.IST)
+        counts = journal.tally(listen_text, relay_text, fakes.LOCAL)
         self.assertEqual(len(counts["wakes"]), 1)
         self.assertEqual(counts["asr_retries"], 1)
         self.assertEqual(counts["answers"], Counter({"hermes": 1}))
 
     def test_t3_work_terms_follow_the_relays_rules(self):
         deps = FakeDeps()
-        deps.terms = ["skills patrol"]
+        deps.terms = ["billing api"]
         pattern = deps.work_pattern()
-        # normalised: hyphens and case do not matter; the built-in term always counts
-        self.assertTrue(t3.is_work({}, "No project", "Skills-Patrol deploy", pattern))
-        self.assertTrue(t3.is_work({}, "OptimusLabs", "x", pattern))
+        # normalised: hyphens and case do not matter; the site term always counts
+        self.assertTrue(t3.is_work({}, "No project", "Billing-API deploy", pattern))
+        self.assertTrue(t3.is_work({}, "AcmeCorp", "x", pattern))
         self.assertFalse(t3.is_work({}, "iris", "lamp", pattern))
         # a term matches whole words only, as in the relay (not inside a longer word)
-        self.assertFalse(t3.is_work({}, "iris", "skills patrolling", pattern))
+        self.assertFalse(t3.is_work({}, "iris", "billing apis", pattern))
         # the digest's work flag always wins
         self.assertTrue(t3.is_work({"work": True}, "iris", "lamp", pattern))
 

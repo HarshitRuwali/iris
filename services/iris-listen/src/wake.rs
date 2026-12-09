@@ -18,7 +18,7 @@
 use crate::lev;
 use std::ops::Range;
 
-/// Wake phrases as Parakeet writes them for Harshit's voice ("Hey Iris" often comes out
+/// Wake phrases as Parakeet writes them for the owner's voice ("Hey Iris" often comes out
 /// as "here it is" or "uh it is"). Leading [`FILLER`] words are skipped first. "Friday" is a
 /// second name for the same assistant, but an everyday word, so it is not in this list: it wakes
 /// her only at the start of an utterance, by [`friday_wake`].

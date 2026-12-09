@@ -1,7 +1,8 @@
 """Minimal OpenAI-compatible chat completions client (standard library only).
 
-Defaults point at the AI box's queue proxy on ubuntu-dev so mail never leaves
-the homelab. Mail is untrusted input; the callers' system prompts say so.
+The default endpoint is a local OpenAI-compatible server, so mail stays on the
+owner's own network (see `Settings.llm_base_url`). Mail is untrusted input; the
+callers' system prompts say so.
 """
 
 from __future__ import annotations

@@ -42,8 +42,8 @@ python3 ~/.hermes/skills/iris-background/bg_task.py cancel JOB_ID
    thread."). Then end the turn.
 7. `--deliver matrix:!room[:server][:$thread]` posts the result there instead of the voice
    notes room. The `a2a-handoff` plugin adds it in Matrix sessions; never add it by voice.
-8. Add `--work` when the job is about his work (the content that earns the `=> work` line: the
-   optimuslabs T3 environment, flagged work in the T3 digest, work mail or calendar). Its result
+8. Add `--work` when the job is about his work (the content that earns the `=> work` line: a
+   T3 environment flagged work in the T3 digest, work mail or calendar). Its result
    is posted to the work room, never the voice notes room, and nowhere with no work room. A job
    whose title, goal or answer has a work term or a `=> work` line counts too; do not rely on it.
 9. A helper stops before a critical action (deleting or overwriting data, pushes, restarts,

@@ -1,0 +1,12 @@
+# The speech models the voice loop reads, for deploy/voice/fetch-models.sh.
+# name	need	marker	kind	path	sha256	megabytes	what
+# need: voice (the listener or the speech server will not start without it) or extra.
+# marker: the path under the model directory that exists once the model is installed.
+# kind: tar (a .tar.bz2 unpacked into the model directory) or file (stored under the marker's name).
+# path: under https://github.com/k2-fsa/sherpa-onnx/releases/download/ (IRIS_MODELS_URL replaces that base).
+# sha256: the one GitHub lists for the release file.
+parakeet	voice	sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming	tar	asr-models/sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming.tar.bz2	99f63605b3a85a54c250c0869670a687b7d6598a47bf2421515e1f839a76e150	502	the recogniser (Parakeet Unified)
+kws	voice	sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20	tar	kws-models/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20.tar.bz2	68447f4fbc67e70eee3a93961f36e81e98f47aef73ce7e7ca00885c6cd3616a6	33	the keyword spotter
+vad	voice	silero_vad.onnx	file	asr-models/silero_vad.onnx	9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6	1	voice activity detection (Silero)
+kokoro	voice	kokoro-multi-lang-v1_0	tar	tts-models/kokoro-multi-lang-v1_0.tar.bz2	60703707bc05ccd48d60e1eb723f38b07d6e474795a0b6a588d7220400e0f7a4	350	text to speech (Kokoro)
+speaker	extra	nemo_en_speakerverification_speakernet.onnx	file	speaker-recongition-models/nemo_en_speakerverification_speakernet.onnx	d204dc8aac0014b8543f05fc8e310510c7022bc65b6452c203ec205ef7a66b23	24	speaker embeddings, for the voiceprint gate and the speech collector
