@@ -33,18 +33,20 @@ do not edit repository code yourself: you start a T3 thread, follow it and repor
 
 ## Model per task
 
-Every launch names its model in `modelSelection`; the project has no default, so a launch
-without one is refused. The provider instance is `claudeAgent` (`orchestrator_capabilities`
-lists it with the models). Two classes, nothing else:
+Every launch uses Claude Opus 5.5 at high effort. It is also each project's default in T3,
+but name it in `modelSelection` anyway, so a project without the default still gets it. The
+provider instance is `claudeAgent` (`orchestrator_capabilities` lists it with the models):
 
-| Task | `modelSelection` |
-|---|---|
-| Coding of any size: a feature, a fix, a refactor, a script, a build or test run, docs, a pull request | `{"instanceId": "claudeAgent", "model": "claude-sonnet-5-5", "options": [{"id": "effort", "value": "medium"}]}` |
-| A code review, an architecture or design question, a plan or a diff to be judged | `{"instanceId": "claudeAgent", "model": "claude-opus-5-5", "options": [{"id": "effort", "value": "high"}]}` |
+```json
+{"instanceId": "claudeAgent", "model": "claude-opus-5-5", "options": [{"id": "effort", "value": "high"}]}
+```
 
-There is no cheaper class for small tasks, and Opus writes no code here: a review that
-finds work to do gets its own Sonnet thread. A follow-up with `t3_thread_send` keeps the
-thread's model.
+One class for every task: coding of any size, a build or test run, docs, a pull request, a
+review, a design question. A follow-up with `t3_thread_send` keeps the thread's model.
+
+T3 runs on the Claude Code subscription, while your own turns and background helpers run on
+the paid API. So development work always comes here, however small, and never runs in your
+own turn or in a helper.
 
 ## By voice
 

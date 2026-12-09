@@ -32,9 +32,9 @@ python3 ~/.hermes/skills/iris-background/bg_task.py cancel JOB_ID
    and newlines; only a line that is just `EOF` ends it. Never put a goal in double quotes
    after `--goal`: the shell would expand it before the script sees it.
 3. `--title` is a few words, like "the TTS deployment", with no backticks, dollar signs or quotes.
-4. Pick the model. The default, `claude-haiku-5-5`, is right for waiting on a T3 thread, a
-   lookup, a check or a report. Add `--model claude-sonnet-5-5 --provider anthropic` for
-   multi-step tool work that needs judgment: a deployment, an install, editing, debugging.
+4. Pick the model. The default, `claude-haiku-5-5`, suits waiting on a T3 thread, a lookup, a
+   check or a report; `--model claude-sonnet-5-5 --provider anthropic` suits work needing judgment.
+   Development work (code, a repo, a build, a test, a deploy) is a T3 thread (`t3-code`), never a helper.
 5. Run `start` once, in the same turn; it returns at once with a job id. Never wait, poll,
    start it twice or ask first: pick the most likely meaning and have the helper say which.
 6. Reply with one plain sentence, with no "if", "but", "not sure" or question: "On it; the
