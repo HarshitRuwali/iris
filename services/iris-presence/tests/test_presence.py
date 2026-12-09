@@ -270,6 +270,55 @@ class Override(unittest.TestCase):
         st = run(self.cfg, self.fake, "lan", 10 * 24 * 60, every=60)
         self.assertEqual(st["state"], "away")
 
+    def test_a_return_after_an_absence_ends_the_override(self):
+        """He said he was away, left (the signals said away under the override) and
+        came back: the phone on the LAN ends the override, with or without a date, and
+        the arrival actions run once."""
+        for until in (None, self.fake.t + 30 * 24 * H):
+            with self.subTest(until=until):
+                self.cfg, self.fake = make_cfg(), Fake()
+                run(self.cfg, self.fake, "lan", 4)
+                self.set_override(until)
+                st = run(self.cfg, self.fake, "lan", 30)  # still packing
+                self.assertEqual(st["state"], "away")
+                st = run(self.cfg, self.fake, "off", 3 * 60 + 4)
+                self.assertEqual((st["state"], st["auto_state"]), ("away", "away"))
+                self.assertTrue(st["override"]["left"])
+                st = run(self.cfg, self.fake, "lan", 2)
+                self.assertEqual((st["state"], st["override"]), ("home", None))
+                self.assertNotIn("manual override", st["reason"])
+                lines = [c[1] for c in self.fake.acts("matrix")]
+                self.assertEqual(sum("Welcome back" in x for x in lines), 1)
+
+    def test_a_return_seen_only_by_the_wifi_address_ends_the_override(self):
+        self.set_override(None)
+        run(self.cfg, self.fake, "off", 3 * 60 + 4)
+        st = presence.load_state(self.cfg)
+        st.update(phone_lan_ip="192.168.0.14", phone_lan_mac=PHONE_MAC)
+        presence.write_state(self.cfg, st)
+        self.fake.on_lan = ("192.168.0.14", "REACHABLE")
+        st = run(self.cfg, self.fake, "unseen", 2)
+        self.assertEqual((st["state"], st["override"]), ("home", None))
+
+    def test_a_voice_does_not_end_the_override_after_an_absence(self):
+        """A voice in the room is not proof he is back (it may not be his): the
+        override holds until the phone is seen, or he says so."""
+        self.set_override(None)
+        run(self.cfg, self.fake, "off", 3 * 60 + 4)
+        st = run(self.cfg, self.fake, "off", 4, voice=lambda t: t - 60)
+        self.assertEqual((st["state"], st["auto_state"]), ("away", "home"))
+        self.assertIsNotNone(st["override"])
+
+    def test_a_short_absence_does_not_end_the_override(self):
+        """The phone unseen for less than the away time is a sleeping phone, not a
+        trip: seeing it again leaves the override alone."""
+        run(self.cfg, self.fake, "lan", 4)
+        self.set_override(None)
+        run(self.cfg, self.fake, "unseen", 60)
+        st = run(self.cfg, self.fake, "lan", 4)
+        self.assertEqual(st["state"], "away")
+        self.assertNotIn("left", st["override"])
+
     def test_signals_keep_running_under_the_override(self):
         self.set_override(self.fake.t + 5 * 24 * H)
         st = run(self.cfg, self.fake, "off", 3 * 60 + 2)
@@ -330,7 +379,7 @@ class Actions(unittest.TestCase):
         run(self.cfg, self.fake, "off", 3 * 60 + 2)
         self.assertEqual(self.fake.acts("lamp"), [("lamp", "off")])
 
-    def test_override_away_names_its_end_and_never_says_come_home(self):
+    def test_override_away_names_its_end_and_both_ways_to_end_it(self):
         run(self.cfg, self.fake, "lan", 2)
         st = presence.load_state(self.cfg)
         st["override"] = {
@@ -342,7 +391,7 @@ class Actions(unittest.TestCase):
         run(self.cfg, self.fake, "lan", 2)
         line = self.fake.acts("matrix")[0][1]
         self.assertIn("until", line)
-        self.assertNotIn("come home", line)
+        self.assertIn("say 'I'm back' or come home", line)
 
     def test_lamp_comes_on_after_dark_only(self):
         for hour, lamp in ((20, [("lamp", "preset", "default")]), (12, [])):

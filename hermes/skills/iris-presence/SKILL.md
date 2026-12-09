@@ -35,8 +35,10 @@ iris-presence status                       # the state and why
 
 ## Rules
 
-- An away override lasts until its date, or until `home` or `auto`. Coming through the door
-  does not end it. Run `home` only when the owner says they are back.
+- An away override lasts until its date, until `home` or `auto`, or until the owner comes
+  back from an absence (the phone seen on the home network again after it was gone for
+  hours): `iris-presence` ends it by itself then. Run `home` when the owner says they are
+  back.
 - `iris-presence` posts its own Matrix line and drives the lamp when the state changes. Do
   not post or switch the lamp yourself for this, and never send a Matrix message with
   `hermes send`.
