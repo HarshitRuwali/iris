@@ -259,7 +259,7 @@ honours where it can set up a mount namespace; if it cannot, the unit fails at s
 `status=226/NAMESPACE` and the line can be reset with `systemctl --user edit iris-relay-shadow`.
 Settings are the relay's own variables (see [the relay's configuration](config/iris-voice-relay.md)):
 `IRIS_DATA_DIR`, `IRIS_VOICEPRINT_SOCKET`, `IRIS_VOICEPRINT_NAME`, `IRIS_VOICEPRINT_BUSY`,
-`IRIS_VOICEPRINT_HOLD_S`, `IRIS_CALL_MAX_MIN`, `IRIS_FOLLOW_CHAIN`, `IRIS_CONTEXT_S`,
+`IRIS_VOICEPRINT_HOLD_S`, `IRIS_CALL_MAX_MIN`, `IRIS_FOLLOW_CHAIN`, `IRIS_QUESTION_CHAIN`, `IRIS_CONTEXT_S`,
 `IRIS_LAMP_STATE`, `IRIS_FAST` and `IRIS_FAST_URL`, plus `XDG_STATE_HOME`; the learned aliases are
 read from `aliases.learned.json` in the data directory. `--env-file <path>` fills in what the
 process environment lacks from a `KEY=value` file, and `--interval <seconds>` sets how often it
@@ -281,7 +281,7 @@ transcript text in it (lengths, command names and arguments with free text shown
 | `busy` | the json's `busy` count |
 | `call` | call mode as the shadow models it at that moment: `on` or `off` |
 | `gate` | why the voiceprint gate would judge the session: `busy`, `weak`, `name-first`, `name-last`, `none` (not judged) or `off` (the gate is switched off); it never scores |
-| `chain` | follow-ups in a row that went to the model, after this session |
+| `chain` | follow-ups answered in a row, after this session: a wake or a local command starts it again, and the relay adds one when a spoken reply to a follow session ends, which the shadow does not see |
 | `route` | what the relay does with it, see below |
 | `intent` | the local command or commands (joined by `+`), `none` |
 | `args` | their arguments as JSON (an object for one command, a list for several), `-` for none |

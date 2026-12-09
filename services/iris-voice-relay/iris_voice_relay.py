@@ -28,6 +28,14 @@ Focus) for IRIS_CONTEXT_S seconds. In a wake or follow session a short follow-up
 and a garbled one of one to three words gets one short question (Relay.ask_again) instead of
 an [IGNORE]d Hermes run. docs/voice-loop.md "Follow-ups and focus".
 
+Follow-ups. A model reply to a follow session that was spoken counts toward FollowChain; past
+IRIS_FOLLOW_CHAIN of them in a row a reply no longer reopens the follow window (a follow
+session that arrives, or that the model [IGNORE]s, does not count). A reply whose last spoken
+sentence ends in a question (not the "Yes or no?" one) reopens it anyway, for
+IRIS_QUESTION_CHAIN such replies in a row, and her question is kept (Expecting): his next
+follow session within QUESTION_ANSWER_S is an answer to it, goes to Hermes without the fast
+tier and with ANSWER_HERMES_NOTE, and an [IGNORE] to it is answered with NOT_CAUGHT.
+
 Basic mode. The microphone is not an open conversation: the listener tags every session
 with where it came from, and only a wake phrase ("Iris" or "Friday") makes it a request.
   - "wake" (a wake phrase) and "follow" (speech in the window right after one, or right
@@ -209,10 +217,11 @@ goes to Matrix is never spoken: its post is started instead).
 The "Iris voice notes" Matrix room only gets handled sessions: his words ("You:", with the
 recording) and Iris's reply together when a local command ran, a question was answered or a
 Hermes run finished with a reply; a run that replies "[IGNORE]" posts nothing and its
-recording is deleted. Two exceptions, both because she has already spoken for it: a
+recording is deleted. Three exceptions, all because she has already spoken for it: a
 request that came right after an acknowledged bare wake phrase (the spool json's "bare":
-true, set by iris-listen) and a request a clip was played for (the "on it" clip or a
-tool-kind progress clip). When Hermes ignores one of those she says "Sorry, I didn't catch
+true, set by iris-listen), a request a clip was played for (the "on it" clip or a
+tool-kind progress clip) and a follow session taken as the answer to a question she had
+put (Expecting). When Hermes ignores one of those she says "Sorry, I didn't catch
 that." (NOT_CAUGHT) and posts his words and that line; it is still not remembered.
 A Hermes reply that holds content from his work (see work_decision) is posted to the
 "Iris · Work" room in IRIS_DATA_DIR/work-room instead of the voice notes room; with no such
@@ -313,6 +322,10 @@ Environment variables (all optional):
                    follow-up sessions in a row, gone to the model without her name in
                    between, after which a model reply no longer reopens the follow window,
                    default 2 (a value that is no positive number gets the default)
+  IRIS_QUESTION_CHAIN
+                   replies in a row that ended in a question, without her name in between,
+                   that still reopen the follow window when IRIS_FOLLOW_CHAIN is used up,
+                   default 4 (a value that is no positive number gets the default)
   IRIS_VOICEPRINT_SOCKET
                    the voiceprint scorer's socket (iris-corpus --serve), default
                    $XDG_RUNTIME_DIR/iris-voiceprint.sock; "off" turns the voiceprint gate
@@ -426,10 +439,19 @@ BARGE = SPOOL / ".barge"  # iris-listen: he started talking over her, stop
 # the answer), or a reply he talked over or that said nothing. A follow-up that was not
 # meant for her (a TV after an announcement in an empty room) is Hermes's [IGNORE].
 FOLLOW = SPOOL / ".follow"
-# Follow-ups in a row that went to the model without her name in between (FollowChain). Past
+# Follow-ups answered in a row, without her name in between (FollowChain): a model reply to a
+# follow-up that was spoken counts, one [IGNORE]d or never spoken does not. Past
 # IRIS_FOLLOW_CHAIN of them a reply no longer reopens the window: speech that keeps landing in
 # it is him talking to someone else or dictating, and each answer to it would open the next.
 FOLLOW_CHAIN_DEFAULT = 2
+# A reply that ends in a question reopens the window even then, for this many such replies in
+# a row without her name (IRIS_QUESTION_CHAIN): he is answering her, not talking to himself.
+QUESTION_CHAIN_DEFAULT = 4
+# His next follow session is the answer to her question (Expecting) when it comes this soon
+# after her question was spoken to its end. (ANSWER_WINDOW_S is the yes/no answer window.)
+QUESTION_ANSWER_S = 30
+# The question she put, as the note names it (ANSWER_HERMES_NOTE), is cut to this many characters.
+QUESTION_NOTE_CHARS = 200
 # iris-listen ducks Soloist's volume on a wake while music plays and writes the volume it
 # started from here, as an integer percent; it restores that volume itself when the
 # conversation is over. A volume command from him takes over (Local: "louder" steps from this
@@ -1231,37 +1253,90 @@ def post_messages(text, media):
 
 
 class FollowChain:
-    """How many follow-up sessions in a row went to the model since her name was last
-    heard. A wake session starts the count again, and so does a follow-up that was a local
-    command (clearly said to her). Once the count reaches `limit` (IRIS_FOLLOW_CHAIN,
-    default FOLLOW_CHAIN_DEFAULT) a model reply no longer reopens the follow window; a local
-    reply always does."""
+    """How many follow-ups in a row she answered (a model reply to a follow session was
+    spoken, see `answered`) since her name was last heard. A follow session that arrives
+    does not count, and nor does one the model [IGNORE]s: a piece of his own wake sentence
+    can arrive before any reply. A wake session starts the count again, and so does a
+    follow-up that was a local command (clearly said to her). Once the count reaches `limit`
+    (IRIS_FOLLOW_CHAIN, default FOLLOW_CHAIN_DEFAULT) a model reply no longer reopens the
+    follow window; a local reply always does. A reply that ended in a question has its own
+    count, `questions`, with its own limit (IRIS_QUESTION_CHAIN, default
+    QUESTION_CHAIN_DEFAULT): see `asking`. Both start over with the same events."""
 
-    def __init__(self, limit=None):
+    def __init__(self, limit=None, question_limit=None):
         if limit is None:
             limit = env_int("IRIS_FOLLOW_CHAIN", FOLLOW_CHAIN_DEFAULT)
+        if question_limit is None:
+            question_limit = env_int("IRIS_QUESTION_CHAIN", QUESTION_CHAIN_DEFAULT)
         self.limit = limit
+        self.question_limit = question_limit
         self.count = 0
+        self.questions = 0
         # Held for a counter update, never across a call; owned by this object for its life.
         self.lock = threading.Lock()  # nosafe: SAFE401
 
     def heard(self, origin):
-        """A wake or follow session arrived: a wake starts over, a follow-up counts."""
+        """A wake or follow session arrived: a wake starts over, a follow session is not
+        counted until its reply has been spoken (`answered`)."""
         with self.lock:
             if origin == "wake":
                 self.count = 0
-            elif origin == "follow":
-                self.count += 1
+                self.questions = 0
+
+    def answered(self):
+        """A model reply to a follow session was spoken: one more follow-up in a row."""
+        with self.lock:
+            self.count += 1
+
+    def asking(self):
+        """A reply ended in a question: True when it still reopens the follow window (at
+        most `question_limit` of them in a row)."""
+        with self.lock:
+            self.questions += 1
+            return self.questions <= self.question_limit
 
     def local(self):
         """A local command ran: he was talking to her, start over."""
         with self.lock:
             self.count = 0
+            self.questions = 0
 
     def reopens(self):
         """True when a model reply may reopen the follow window."""
         with self.lock:
             return self.count < self.limit
+
+
+class Expecting:
+    """The question her last reply put to him (not a yes/no confirm, which has its own
+    machinery) while his answer has not come: the question, and when its reply reopened
+    the follow window. His next follow session within QUESTION_ANSWER_S of that is the
+    answer (`fresh`); taking it, a wake session, a local command or a later reply that put
+    no question ends the expectation (`clear`). Spoken on the speaker's thread, read under
+    the relay's lock: it has its own small lock."""
+
+    def __init__(self):
+        self.question = ""
+        self.at = 0.0
+        # Held for an update or a read, never across a call; owned by this object for its life.
+        self.lock = threading.Lock()  # nosafe: SAFE401
+
+    def set(self, question):
+        """Her reply asked `question` and its follow window is open from now."""
+        with self.lock:
+            self.question, self.at = question, time.time()
+
+    def clear(self):
+        """She expects no answer."""
+        with self.lock:
+            self.question = ""
+
+    def fresh(self):
+        """Her question while his answer to it may still come, else ""."""
+        with self.lock:
+            if time.time() - self.at <= QUESTION_ANSWER_S:
+                return self.question
+            return ""
 
 
 class Mark:
@@ -1325,8 +1400,12 @@ class Mark:
             self.followed = True
             if self.may_follow():
                 FOLLOW.touch()
+                self.reopened()
             else:
                 log("follow window not reopened (follow-ups in a row, see FollowChain)")
+
+    def reopened(self):
+        """FOLLOW was just touched for this reply."""
 
     def may_follow(self):
         """True when this reply may reopen the follow window. A model reply (ReplyStream)
@@ -1965,6 +2044,9 @@ class Utterance(NamedTuple):
     # The LocalPlan of this session (None for a caller that makes none), shared by every copy:
     # what it means as a local command, resolved once, see Relay.local_plan.
     plan: object = None
+    # Her question when this follow session is taken as the answer to it (Expecting): Hermes is
+    # given ANSWER_HERMES_NOTE with it, and an [IGNORE] to it is not silent (Relay.ignored).
+    answers: str = ""
 
     def weak_busy(self):
         """True for a weak wake heard in a busy room: a wake session whose wake was a
@@ -2296,6 +2378,9 @@ class ReplyStream(Mark):
         self.cut = False
         self.raw = ""  # every delta received, headers included (is_work reads the mark)
         self.work = False  # sticky: once the reply is known to be work it stays so
+        self.follow = False  # the request it answers was a follow session (finish_run)
+        self.question = ""  # the question it ended in (no yes/no confirm), see ended
+        self.asked_on = False  # ... and it still reopens the window (asking)
 
     def is_work(self, reply=None, extra=""):
         """True when this reply is work content: the mark is in what has come in (or in the
@@ -2322,9 +2407,36 @@ class ReplyStream(Mark):
         return REST_NOTICE
 
     def may_follow(self):
-        """A model reply reopens the follow window only while the relay's FollowChain is
-        open: not after IRIS_FOLLOW_CHAIN follow-ups in a row."""
-        return self.relay.follow_chain.reopens()
+        """A model reply reopens the follow window while the relay's FollowChain is open
+        (not after IRIS_FOLLOW_CHAIN follow-ups answered in a row), and a reply that ended
+        in a question also while its own run of them is short (IRIS_QUESTION_CHAIN)."""
+        return self.asked_on or self.relay.follow_chain.reopens()
+
+    def reopened(self):
+        """FOLLOW was touched: a reply that ended in a question makes his next words an
+        answer to it (Relay.expecting), any other leaves no such expectation."""
+        if self.question:
+            self.relay.expecting.set(self.question)
+        else:
+            self.relay.expecting.clear()
+
+    def ended(self, text, question):
+        """The reply is complete, `text` being the last piece handed over and `question`
+        the confirm question it put (or None); it runs before follow_up, which asks
+        may_follow. A spoken reply to a follow session is one more answered follow-up
+        (FollowChain.answered), and one whose last spoken sentence is a question, other
+        than the confirm one, is remembered as hers (`question`, at most
+        QUESTION_NOTE_CHARS)."""
+        heard = " ".join(p for p in (*self.said, text) if p).strip()
+        if not heard and question is None:
+            return  # nothing was said: not an answer, no question
+        if self.follow:
+            self.relay.follow_chain.answered()
+        last = split_sentences(heard)[-1] if heard else ""
+        asks = question is None and not self.cut and last.endswith("?")
+        if asks and not QUESTION_TAIL.search(heard):
+            self.question = last[-QUESTION_NOTE_CHARS:].strip()
+            self.asked_on = self.relay.follow_chain.asking()
 
     def late(self):
         """True when nothing has been said and the request is too old to start speaking."""
@@ -2435,6 +2547,7 @@ class ReplyStream(Mark):
             text, question = QUESTION_TAIL.sub("", text), None
         if text or question is not None:
             self.hand(text, question)
+        self.ended(text, question)
         self.done = True
         self.follow_up()  # the speaker may already be done with every piece
         self.settled()
@@ -3913,6 +4026,14 @@ FOLLOW_HERMES_NOTE = (
     "tools before replying. Otherwise reply with exactly [IGNORE]. Never ask him to repeat "
     "or explain garbled or cut-off words; reply [IGNORE] instead."
 )
+# The note before his words when her last reply ended in a question and he answers it
+# without her name (follow_note): the recogniser garbles, so the closest reading is wanted.
+ANSWER_HERMES_NOTE = (
+    'You just asked him: "{question}" This was heard right after, without her name, so it '
+    "is most likely his answer. The recogniser garbles words: take the closest sensible "
+    "reading of it as his answer to that question and carry on. Reply with exactly "
+    "[IGNORE] only when it is plainly not an answer and not said to you."
+)
 # A repair may change this many words, or a third of the transcript's words if that is
 # more (repair_ok).
 REPAIR_FREE_WORDS = 3
@@ -4242,7 +4363,12 @@ def repaired_text(said, request, origin="wake"):
 
 def follow_note(req, text):
     """`text`, the words Hermes is asked for `req`, with FOLLOW_HERMES_NOTE before them when
-    `req` is a follow-up (origin "follow")."""
+    `req` is a follow-up (origin "follow"), or ANSWER_HERMES_NOTE when it is taken as the
+    answer to her question (`req.answers`). The question came from a model: its brackets,
+    quotes and line breaks are dropped, so it cannot end the note or add to it."""
+    if req.answers:
+        question = " ".join(re.sub(r"[\[\]\"\r\n]", " ", req.answers).split())
+        return f"[{ANSWER_HERMES_NOTE.format(question=question)}]\n\n{text}"
     if req.origin != "follow":
         return text
     return f"[{FOLLOW_HERMES_NOTE}]\n\n{text}"
@@ -4426,7 +4552,8 @@ class FastTier:
     header may carry the model's repair of the transcript (repair_ok), which Hermes then
     gets with his raw words. A request also goes to Hermes when the model is down, slow
     (FAST_FIRST_S) or answers nothing; after such a failure the tier stays off for
-    FAST_BREAK_S. With IRIS_ROUTE=0 the prompt does not mention the header: the model
+    FAST_BREAK_S, except a timeout while the request's held run is still running (the
+    model server is busy with it), which leaves the tier on. With IRIS_ROUTE=0 the prompt does not mention the header: the model
     answers or replies ESCALATE. While it is available and quiet for FAST_KEEPALIVE_S, a
     keepalive request keeps the model loaded (keepalive_loop); it never trips the breaker.
     `post`, `weather`, `spawn` and `sleep` are replaced in tests."""
@@ -4587,6 +4714,11 @@ class FastTier:
         if answer.stream is not None:
             log(f"fast: stream broke, reply cut: {type(exc).__name__}")
             return answer.close()
+        held = answer.req.held  # its model server may be busy with it, see trip
+        behind = held is not None and held.state == "held" and not held.failed()
+        if behind and isinstance(exc, TimeoutError):
+            log("fast: timed out behind the held run, not tripped")
+            return False
         # the text of a connection error is logged; a bug's may hold anything
         detail = f": {exc}" if isinstance(exc, FAST_ERRORS) else ""
         self.trip(f"{type(exc).__name__}{detail}")
@@ -5383,6 +5515,7 @@ class Relay:
 
     def __init__(self):
         self.follow_chain = FollowChain()  # follow-ups in a row, see FollowChain
+        self.expecting = Expecting()  # the question she waits for an answer to
         self.voiceprint = (
             VoiceprintGate()
         )  # drops a request in a busy room not in his voice
@@ -6143,6 +6276,8 @@ class Relay:
                 rid, session, shown, test, ask=not stream.late(), work=work
             )
             self.roll_if_ignored(run, reply, test)
+            sent = run.get("req")
+            stream.follow = bool(sent) and sent.origin == "follow"
         if test:  # test runs are silent: never spoken, never posted
             log(f"test reply: {reply[:200]}")
             return
@@ -6193,21 +6328,23 @@ class Relay:
         """A run ended with [IGNORE]: background audio. Nothing more of it is said and nothing
         is remembered; as a rule nothing is spoken or posted either and the recording goes.
         The exceptions are a fresh request that followed an acknowledged bare wake
-        (`req.bare`) and one she had already spoken for (`spoke`: the "on it" clip or a
-        tool-kind progress clip played while the run worked): she had answered to her name
-        or said she was on it, so silence now would leave him waiting. She says NOT_CAUGHT
-        (not when it is too late to matter, see ReplyStream.late) and the room gets his
-        words, with the recording, and her line. `req` is None for an answer to her own
-        question, which stays silent. With `work` (see work_decision) his words and her
-        line go to the work room, or nowhere when there is none. Never logs his words."""
+        (`req.bare`), one she had already spoken for (`spoke`: the "on it" clip or a
+        tool-kind progress clip played while the run worked) and a follow session taken
+        as the answer to a question she had put (`req.answers`, see Expecting): she had
+        answered to her name, said she was on it or asked him, so silence now would leave
+        him waiting. She says NOT_CAUGHT (not when it is too late to matter, see
+        ReplyStream.late) and the room gets his words, with the recording, and her line.
+        `req` is None for an answer to her own question, which stays silent. With `work`
+        (see work_decision) his words and her line go to the work room, or nowhere when
+        there is none. Never logs his words."""
         stream.barged()  # nothing more of it is said
-        if req is None or not (req.bare or spoke):
+        if req is None or not (req.bare or spoke or req.answers):
             log("ignored as background audio")
             if req:
                 req.discard(audio_only=True)
             self.release_stream(stream)
             return
-        why = "a bare wake" if req.bare else "a clip"
+        why = "a bare wake" if req.bare else "a clip" if spoke else "an answer"
         room = WORK_ROOM if work else NOTES_ROOM
         req.post_you(self.voice, room)
         self.voice.post(f"Iris: {NOT_CAUGHT}", room=room)
@@ -6710,7 +6847,14 @@ class Relay:
             q["reasks"] = 1  # not an answer: handle it as input below, remind once
             self.voice.say(reminder_for(q), 0, q)
         log(f"session ({len(req.text)} chars)")
+        question = self.expecting.fresh() if req.origin == "follow" else ""
         if self.try_local(req):
+            self.expecting.clear()
+            return
+        if question:  # his answer to her question: the fast tier does not know it
+            self.expecting.clear()  # one answer per question
+            log("follow-up taken as an answer to her question")
+            self.start_run(self.with_memory(req._replace(answers=question)), fast=False)
             return
         if self.ask_again(req):
             return
@@ -6834,6 +6978,8 @@ class Relay:
             return
         self.local_plan(req)  # before the lock, as above; try_local reads the answer
         self.follow_chain.heard(origin)
+        if origin == "wake":
+            self.expecting.clear()  # her name: not an answer to what she asked
         try:
             with self.lock:
                 self.expire_questions()

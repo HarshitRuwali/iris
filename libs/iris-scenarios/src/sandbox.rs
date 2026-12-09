@@ -545,6 +545,7 @@ fn settings_env(p: &Paths, plan: &EnvPlan) -> Vec<(&'static str, String)> {
         ("IRIS_CONTEXT_S", "120".to_string()),
         ("IRIS_BUSY_WAKE_MIN", "2".to_string()),
         ("IRIS_FOLLOW_CHAIN", "2".to_string()),
+        ("IRIS_QUESTION_CHAIN", "4".to_string()),
         ("IRIS_CALL_MAX_MIN", "30".to_string()),
         (
             "IRIS_VOICEPRINT_SOCKET",

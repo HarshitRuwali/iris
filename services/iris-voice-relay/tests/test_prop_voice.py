@@ -1,8 +1,8 @@
 """Properties of what the relay says, when it keeps quiet, and how it posts.
 Run: python3 -I services/iris-voice-relay/tests/test_prop_voice.py (from the repo root).
 
-  follow-up chains     FollowChain counts follow-ups since the last wake or local command and
-                       reopens the window only below its limit
+  follow-up chains     FollowChain counts answered follow-ups since the last wake or local
+                       command and reopens the window only below its limit
   the fast tier        a request that carries only its text is read as it is; a repair that
                        only drops words stands, one that rewrites does not, a local command
                        built from his own words stands; a stall is never said
@@ -50,7 +50,10 @@ os.environ.pop("IRIS_FOLLOW_CHAIN", None)
 def gen_chain(rng):
     """(limit, events): wake, follow, heard, armed, local."""
     events = prop.sample(
-        rng, ["wake", "follow", "follow", "follow", "heard", "armed", "local"], 1, 14
+        rng,
+        ["wake", "follow", "follow", "answered", "answered", "heard", "armed", "local"],
+        1,
+        14,
     )
     return rng.randint(1, 4), events
 
@@ -62,11 +65,16 @@ def chain_reopens_below_the_limit(case):
         if ev == "local":
             chain.local()
             count = 0
-        else:
+        elif ev == "answered":
+            chain.answered()
+            count += 1
+        else:  # a follow session arriving is not counted, only its spoken reply is
             chain.heard(ev)
-            count = 0 if ev == "wake" else count + (ev == "follow")
+            count = 0 if ev == "wake" else count
         if chain.reopens() != (count < limit):
-            return f"after {ev}: reopens {chain.reopens()} with {count} follow-ups of {limit}"
+            return (
+                f"after {ev}: reopens {chain.reopens()} with {count} answers of {limit}"
+            )
     return None
 
 

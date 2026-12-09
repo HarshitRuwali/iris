@@ -143,11 +143,18 @@ EMEET mic -> pw-record -> iris-listen -> voice-spool/<ms>.wav + <ms>.json
    follow-up needs no wake word and arrives as a `follow` session, a request like any
    other. Not after a question (that is the answer window below), a reminder, a timer, an
    announcement, a reply he talked over or one that said nothing (only posted, or
-   `[IGNORE]`). Follow-ups do not chain forever: once `IRIS_FOLLOW_CHAIN` follow-up
-   sessions in a row have gone to the model without her name in between, a model reply no
-   longer reopens the window (the log says `follow window not reopened`). A wake session
-   or a follow-up that ran a local command starts the count again, and a local reply always
-   reopens it. A follow-up on its way to Hermes carries a bracketed note before his words
+   `[IGNORE]`). Follow-ups do not chain forever: once `IRIS_FOLLOW_CHAIN` follow-ups in a
+   row have been answered (a model reply to a follow session that was spoken; one that
+   arrives, or one the model ignores, does not count) without her name in between, a model
+   reply no longer reopens the window (the log says `follow window not reopened`). A
+   wake session or a follow-up that ran a local command starts the count again, and a
+   local reply always reopens it. A reply that ends in a question (the last spoken
+   sentence ends in "?", not the "Yes or no?" one) reopens the window even then, for at
+   most `IRIS_QUESTION_CHAIN` such replies in a row without her name, and makes his next
+   follow session within 30 s an answer to it: it skips the fast tier and reaches Hermes
+   with her question in `ANSWER_HERMES_NOTE` instead of `FOLLOW_HERMES_NOTE`, since the
+   recogniser garbles short answers. One answer per question; an `[IGNORE]` to it is the
+   one case of a follow-up where she says "Sorry, I didn't catch that." A follow-up on its way to Hermes carries a bracketed note before his words
    (`FOLLOW_HERMES_NOTE`): it came without her name, so unless it is a request to Iris or
    responds to her last reply (an answer, a correction, a complaint or a challenge, after
    which she checks again with her tools), the reply is `[IGNORE]`, never a question asking
