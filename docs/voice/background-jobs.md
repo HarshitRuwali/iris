@@ -14,6 +14,12 @@ the toolsets `a2a,file,memory,skills,terminal,web,t3code`; `start` takes `--mode
 `--provider` for one job, and `IRIS_BG_MODEL`, `IRIS_BG_PROVIDER` and `IRIS_BG_TOOLSETS` in
 `$HERMES_HOME/.env` (default `~/.hermes/.env`) change the defaults (the skill's `SKILL.md` says when to ask for Sonnet).
 
+Development work (code, a repository, a build, a test run, a deploy, debugging a service
+through its code) is never a helper's job. Helpers and Hermes' own turns run on the Anthropic
+API, while T3 Code runs on the Claude Code subscription, so the instructions send that work to
+a T3 thread with the `t3-code` skill (Claude Opus 5.5, high effort) and start a helper only to
+wait for the thread and post its outcome.
+
 A request to look into something (look into, investigate, check why, find a fix for) is handed
 over in one turn: Hermes starts the helper in that turn and answers with one plain sentence
 ("On it; the result will be in the voice notes room."), with no "if", "but" or "not sure" and no question, and the turn ends. It never waits,
