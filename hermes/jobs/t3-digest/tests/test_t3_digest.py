@@ -1123,6 +1123,13 @@ class Token(unittest.TestCase):
 class EndToEnd(unittest.TestCase):
     """main() against the loopback server: files written, a later outage keeps the data."""
 
+    def setUp(self):
+        # The fixture threads are dated around NOW; with the real clock they age out of the
+        # digest window and the counts change with the calendar.
+        real = t3.now_utc
+        t3.now_utc = lambda: NOW
+        self.addCleanup(setattr, t3, "now_utc", real)
+
     def args(self, d, url, token_file):
         # a table of its own, so the run does not depend on the shipped example
         pathlib.Path(d, "aliases.json").write_text(
