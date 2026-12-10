@@ -11,7 +11,7 @@
 
 use crate::error::{Error, NoGateway, Transport, Usage};
 use crate::target::Target;
-use crate::wire;
+use crate::wire::{self, Delivery};
 use iris_core::paths::{self, Env, PathError};
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -140,13 +140,17 @@ impl Client {
     /// nothing for a `MEDIA:` line. Nothing is sent when the text is empty or white space
     /// ([`Usage::EmptyMessage`]) or the request would be over [`wire::MAX_REQUEST_BYTES`]
     /// ([`Usage::TooLarge`]). `timeout` is the whole exchange.
+    ///
+    /// `Ok(Delivery::Sent)` means the gateway posted it. `Ok(Delivery::Queued)` means the
+    /// homeserver was unreachable and the gateway wrote the post to its retry queue: it will
+    /// be posted later, so a caller must not report it as posted, and must not post it again.
     pub fn send(
         &self,
         target: &Target,
         text: &str,
         text_only: bool,
         timeout: Duration,
-    ) -> Result<(), Error> {
+    ) -> Result<Delivery, Error> {
         if wire::is_blank(text) {
             return Err(Usage::EmptyMessage.into());
         }
@@ -161,11 +165,12 @@ impl Client {
     /// otherwise [`Error::Refused`] with the gateway's reason (or `not ready`).
     pub fn ping(&self, timeout: Duration) -> Result<(), Error> {
         self.answer(wire::PING_LINE.as_bytes(), timeout, "not ready")
+            .map(|_| ())
     }
 
     /// Exchange one line and turn the reply into a result; `fallback` is the reason when the
     /// gateway says no without giving one.
-    fn answer(&self, line: &[u8], timeout: Duration, fallback: &str) -> Result<(), Error> {
+    fn answer(&self, line: &[u8], timeout: Duration, fallback: &str) -> Result<Delivery, Error> {
         let reply = self.exchange(line, timeout)?;
         wire::interpret(&reply)
             .map_err(|reason| Error::Refused(reason.unwrap_or_else(|| fallback.to_owned())))
@@ -198,7 +203,7 @@ mod tests {
     use super::{connect_with, socket_path, Client, Deadline, SOCKET_FILE};
     use crate::error::{Error, NoGateway, Usage};
     use crate::target::Target;
-    use crate::wire::{request_size, MAX_REQUEST_BYTES};
+    use crate::wire::{request_size, Delivery, MAX_REQUEST_BYTES};
     use iris_core::paths::{Env, PathError};
     use iris_core::scratch::Scratch;
     use std::io::{BufRead, BufReader, Write};
@@ -273,13 +278,26 @@ mod tests {
         let (_dir, path, listener) = listening("client-post");
         let server = serve_once(listener, Some("{\"ok\": true}\n"), Duration::ZERO);
         let target = Target::room("!r:example.org").unwrap();
-        Client::new(&path)
+        let delivery = Client::new(&path)
             .send(&target, "hello", true, Duration::from_secs(5))
             .unwrap();
+        assert_eq!(delivery, Delivery::Sent);
         assert_eq!(
             server.join().unwrap(),
             "{\"target\": \"matrix:!r:example.org\", \"message\": \"hello\", \"text_only\": true}\n"
         );
+    }
+
+    #[test]
+    fn a_queued_reply_is_a_typed_result_not_an_error() {
+        let (_dir, path, listener) = listening("client-queued");
+        let reply = "{\"ok\": true, \"queued\": true, \"result\": {\"queued\": true}}\n";
+        let server = serve_once(listener, Some(reply), Duration::ZERO);
+        let delivery = Client::new(&path)
+            .send(&Target::home(), "hello", false, Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(delivery, Delivery::Queued);
+        server.join().unwrap();
     }
 
     #[test]

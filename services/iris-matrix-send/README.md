@@ -7,7 +7,9 @@ never `hermes send`. The message is the argument or, with none or `-`, stdin. `-
 
 It is a Rust command, a drop-in for the Python client it replaced: the same options (parsed the
 way argparse parsed them), the same text on stdout and stderr, the same exit status (0 sent or
-ready, 1 refused or failed or not ready, 2 usage, 3 no gateway on the socket). The protocol, the
+ready, 1 refused or failed or not ready, 2 usage, 3 no gateway on the socket). One addition: a post
+the gateway queued for a retry (the homeserver is unreachable) exits 0 with nothing on stdout and
+the stderr line `queued: the homeserver is unreachable; the gateway will retry`. The protocol, the
 typed errors and the timeouts are in the `iris-matrix` library; this crate is the command line
 around it.
 

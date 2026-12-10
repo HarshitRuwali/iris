@@ -15,6 +15,7 @@ reads one::
 
     -> {"target": "matrix" | "matrix:<room>[:<thread>]", "message": "text, may carry MEDIA:/abs/path lines"}
     <- {"ok": true, "result": {"success": true, "message_id": "$event"}}
+    <- {"ok": true, "queued": true, "result": {"queued": true, "id": "..."}}
     <- {"ok": false, "error": "short reason"}
 
 An optional ``"text_only": true`` skips media extraction: the message is posted verbatim
@@ -39,6 +40,13 @@ avoid. With no connected adapter (a restart, a reconnect) the request is refused
 connection has its own thread so a slow send does not block the next client. Every failure is logged and
 answered; nothing here can stop the gateway.
 
+**Retry queue.** When the homeserver cannot be reached (HTTP 5xx or 429, a timeout, a refused
+or reset connection, a DNS failure) the request is written to a queue on disk and answered
+``{"ok": true, "queued": true, ...}``: it will be sent later, in order, by a thread in the gateway.
+Permanent failures (403, 404, a bad room, refused by policy, a media filter) are still
+refused at once. See ``Queue`` and ``Outbox.drain_once``; the limits, the location and the
+settings are in ``docs/voice/matrix-sends.md``.
+
 Any other process (``hermes send``, ``hermes chat``, a CLI) loads the plugin and does
 nothing: the server starts only when ``sys.argv`` holds ``gateway`` and ``run``.
 
@@ -60,16 +68,20 @@ closes the socket, so a plugin reload binds a fresh one.)
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import logging
 import os
 import pathlib
+import random
+import re
 import socket
 import socketserver
 import stat
 import sys
 import threading
 import time
+import uuid
 from collections.abc import Callable
 from typing import Any
 
@@ -79,6 +91,14 @@ MAX_REQUEST_BYTES = 256 * 1024
 READ_TIMEOUT_S = 10.0
 RUNNER_WAIT_S = 300.0
 RUNNER_POLL_S = 1.0
+
+BACKOFF_START_S = 15.0  # first wait after a failed attempt, doubled each time
+BACKOFF_MAX_S = 300.0
+BACKOFF_JITTER = 0.2  # up to 20 % is added to each wait
+DEFAULT_MAX_AGE_S = 12 * 3600.0  # a queued request older than this is dropped
+DELAY_NOTE_AFTER_S = 120.0  # a request delayed longer than this gets a note
+MAX_QUEUED = 1000  # a full queue refuses new requests instead of growing the disk use
+IDLE_POLL_S = 60.0  # the drain thread looks at the queue at least this often
 
 
 def socket_path(env: dict[str, str] | None = None) -> str:
@@ -99,6 +119,256 @@ def valid_target(target: Any) -> bool:
     )
 
 
+# --- the retry queue -------------------------------------------------------------------
+
+_FAILED = re.compile(r"^Matrix [a-z_]+ failed:\s*(.*)$", re.DOTALL)
+_STATUS = re.compile(r"^(?:HTTP\s*)?(\d{3})\b")
+_TRANSIENT_WORDS = (
+    "m_limit_exceeded",
+    "too many requests",
+    "bad gateway",
+    "service unavailable",
+    "gateway time-out",
+    "gateway timeout",
+    "timed out",
+    "timeout",
+    "connection refused",
+    "connection reset",
+    "connection aborted",
+    "connection closed",
+    "cannot connect to host",
+    "server disconnected",
+    "broken pipe",
+    "network is unreachable",
+    "no route to host",
+    "name or service not known",
+    "temporary failure in name resolution",
+    "nodename nor servname",
+    "getaddrinfo",
+    "clientconnectorerror",
+    "clientoserror",
+)
+
+
+def is_transient(error: Any) -> bool:
+    """True when `error`, the text the adapter path gives for a failed send, says the
+    homeserver could not be reached right now, so the same request may work later.
+
+    Only a failure of the form ``Matrix <method> failed: <detail>`` can be transient: every
+    other text (policy, bad target, a media filter, "send still running", which may have gone
+    out) is permanent. An HTTP status decides first: 5xx, 408 and 429 are transient, every
+    other 4xx is not. Without a status the detail is matched against the usual network
+    failures; an empty detail is a timeout (``str(asyncio.TimeoutError())`` is empty)."""
+    match = _FAILED.match(error) if isinstance(error, str) else None
+    if match is None:
+        return False
+    detail = match.group(1).strip()
+    if not detail:
+        return True
+    status = _STATUS.match(detail)
+    if status:
+        code = int(status.group(1))
+        return code >= 500 or code in (408, 429)
+    low = detail.lower()
+    return any(word in low for word in _TRANSIENT_WORDS)
+
+
+def backoff_base(failures: int) -> float:
+    """The wait before the next attempt after `failures` failures in a row (1 or more):
+    15 s, 30 s, 60 s, 120 s, 240 s, then 300 s."""
+    return min(BACKOFF_MAX_S, BACKOFF_START_S * 2 ** max(0, failures - 1))
+
+
+def backoff_delay(failures: int, rand: Callable[[], float] = random.random) -> float:
+    """`backoff_base` plus up to BACKOFF_JITTER of it, so queues do not retry in step."""
+    base = backoff_base(failures)
+    return base + base * BACKOFF_JITTER * rand()
+
+
+def queue_dir(env: dict[str, str] | None = None) -> pathlib.Path:
+    """``$HERMES_MATRIX_OUTBOX_QUEUE``, else ``$XDG_STATE_HOME/iris/matrix-outbox-queue``,
+    else ``~/.local/state/iris/matrix-outbox-queue``. State, not runtime: it must survive a
+    reboot."""
+    env = os.environ if env is None else env
+    if env.get("HERMES_MATRIX_OUTBOX_QUEUE"):
+        return pathlib.Path(env["HERMES_MATRIX_OUTBOX_QUEUE"])
+    state = env.get("XDG_STATE_HOME") or os.path.join(
+        env.get("HOME") or os.path.expanduser("~"), ".local", "state"
+    )
+    return pathlib.Path(state) / "iris" / "matrix-outbox-queue"
+
+
+def max_age_s(env: dict[str, str] | None = None) -> float:
+    """``$HERMES_MATRIX_OUTBOX_MAX_AGE`` seconds (above zero), else 12 hours."""
+    env = os.environ if env is None else env
+    try:
+        value = float(env.get("HERMES_MATRIX_OUTBOX_MAX_AGE", ""))
+    except ValueError:
+        return DEFAULT_MAX_AGE_S
+    return value if 0 < value < float("inf") else DEFAULT_MAX_AGE_S
+
+
+def delay_note_enabled(env: dict[str, str] | None = None) -> bool:
+    """On, unless ``$HERMES_MATRIX_OUTBOX_DELAY_NOTE`` is 0, off, false or no."""
+    env = os.environ if env is None else env
+    value = env.get("HERMES_MATRIX_OUTBOX_DELAY_NOTE", "").strip().lower()
+    return value not in {"0", "off", "false", "no"}
+
+
+def room_key(target: str) -> str:
+    """What orders a queue: the room of a target (the home room is its own key)."""
+    return parse_target(target)[0] or "matrix"
+
+
+def _room_tag(key: str) -> str:
+    return hashlib.sha1(key.encode("utf-8"), usedforsecurity=False).hexdigest()[:10]
+
+
+def delay_note(queued_at: float, now: float) -> str:
+    """The italic line appended to a message that waited in the queue, e.g.
+    ``_(queued at 15:07)_``; the date is added when it was another day."""
+    then, today = time.localtime(queued_at), time.localtime(now)
+    same_day = (then.tm_year, then.tm_yday) == (today.tm_year, today.tm_yday)
+    stamp = time.strftime("%H:%M" if same_day else "%d %b %H:%M", then)
+    return f"_(queued at {stamp})_"
+
+
+_MEDIA_LINE = re.compile(r"^\s*MEDIA:", re.IGNORECASE)
+
+
+def with_delay_note(
+    message: str, queued_at: float, now: float, enabled: bool = True
+) -> str:
+    """`message` unchanged, or with `delay_note` on a paragraph of its own when it waited
+    more than DELAY_NOTE_AFTER_S. A message that is only MEDIA: lines has no text to
+    attach it to and is left alone."""
+    if not enabled or now - queued_at <= DELAY_NOTE_AFTER_S:
+        return message
+    if all(
+        _MEDIA_LINE.match(line) or not line.strip() for line in message.splitlines()
+    ):
+        return message
+    return f"{message.rstrip()}\n\n{delay_note(queued_at, now)}"
+
+
+class Queue:
+    """Requests waiting for a retry: one JSON file each in one directory (0700), written to a
+    temporary name and renamed into place (0600), so a crash leaves a whole file or none.
+
+    The file name is ``<ns since epoch>-<sequence>-<room tag>.json``: sorting names sorts by
+    time (the sequence keeps one process's order if the clock stalls or steps back), and the
+    room is known without reading the file."""
+
+    def __init__(
+        self, path: pathlib.Path | str, clock: Callable[[], float] = time.time
+    ):
+        self.path = pathlib.Path(path)
+        self.clock = clock
+        self.lock = threading.Lock()  # nosafe: SAFE401
+        self._last_ns = 0
+        self._seq = 0
+
+    def _ensure_dir(self) -> None:
+        self.path.mkdir(parents=True, exist_ok=True, mode=0o700)
+        os.chmod(self.path, 0o700)
+
+    def names(self) -> list[str]:
+        """Queued file names, oldest first. Leftover temporary files are removed."""
+        try:
+            listing = os.listdir(self.path)
+        except FileNotFoundError:
+            return []
+        for name in listing:
+            if name.startswith(".tmp-"):
+                with contextlib.suppress(OSError):
+                    os.unlink(self.path / name)
+        return sorted(
+            n for n in listing if n.endswith(".json") and not n.startswith(".")
+        )
+
+    def count(self) -> int:
+        return len(self.names())
+
+    @staticmethod
+    def queued_at(name: str) -> float:
+        return int(name.split("-", 1)[0]) / 1e9
+
+    @staticmethod
+    def room_tag_of(name: str) -> str:
+        return name.rsplit("-", 1)[-1].removesuffix(".json")
+
+    def has_pending(self, key: str) -> bool:
+        tag = _room_tag(key)
+        return any(self.room_tag_of(n) == tag for n in self.names())
+
+    def add(self, target: str, message: str, text_only: bool) -> str:
+        """Write one request; returns its file name (its id). Raises OSError on a disk
+        failure and ``QueueFull`` when MAX_QUEUED requests already wait."""
+        with self.lock:
+            self._ensure_dir()
+            if len(self.names()) >= MAX_QUEUED:
+                raise QueueFull(f"the retry queue is full ({MAX_QUEUED} requests)")
+            ns = max(int(self.clock() * 1e9), self._last_ns)
+            self._seq += 1
+            self._last_ns = ns
+            name = f"{ns:020d}-{self._seq:06d}-{_room_tag(room_key(target))}.json"
+            body = {
+                "v": 1,
+                "target": target,
+                "message": message,
+                "text_only": bool(text_only),
+            }
+            tmp = self.path / f".tmp-{uuid.uuid4().hex}"
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+            fd = os.open(tmp, flags, 0o600)  # nosafe: SAFE401
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    json.dump(body, f)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(tmp, self.path / name)
+            except BaseException:
+                with contextlib.suppress(OSError):
+                    os.unlink(tmp)
+                raise
+            dir_fd = os.open(self.path, os.O_RDONLY)  # nosafe: SAFE401
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
+            return name
+
+    def load(self, name: str) -> dict | None:
+        """The request in `name`, or None when it is gone or not a valid request (a bad
+        file is renamed to ``<name>.bad`` so it is kept for a look but never retried)."""
+        path = self.path / name
+        reason = "not a request"
+        try:
+            body = json.loads(path.read_text(encoding="utf-8"))
+            if (
+                isinstance(body, dict)
+                and valid_target(body.get("target"))
+                and isinstance(body.get("message"), str)
+            ):
+                return body
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError) as e:
+            reason = type(e).__name__
+        _log.warning("matrix-outbox: queue file %s is %s, set aside", name, reason)
+        with contextlib.suppress(OSError):
+            os.replace(path, self.path / f"{name}.bad")
+        return None
+
+    def remove(self, name: str) -> None:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(self.path / name)
+
+
+class QueueFull(Exception):
+    pass
+
+
 class Outbox:
     """Turns one request line into one reply; `send` is gateway_send (a fake in tests)."""
 
@@ -107,6 +377,10 @@ class Outbox:
         send: Callable[[str, dict], Any],
         live: Callable[[], bool] | None = None,
         ping: Callable[[], str] | None = None,
+        queue: Queue | None = None,
+        clock: Callable[[], float] = time.time,
+        max_age: float = DEFAULT_MAX_AGE_S,
+        note: bool = True,
     ):
         self.send = send
         self.live = live or _matrix_live
@@ -117,6 +391,17 @@ class Outbox:
         else:  # a custom liveness check (tests): ready exactly when it says live
             self.ping = lambda: "" if _safe_live(live) else _NOT_CONNECTED
         self.lock = threading.Lock()  # nosafe: SAFE401
+        self.queue = (
+            queue  # None: no retry queue, a transient failure is a plain failure
+        )
+        self.clock, self.max_age, self.note = clock, max_age, note
+        self.rand: Callable[[], float] = (
+            random.random
+        )  # the backoff jitter; a test pins it
+        self.rooms: dict[str, dict] = {}  # room tag -> {"failures": n, "due": epoch}
+        self.wake = threading.Event()
+        self.stopping = threading.Event()
+        self.thread: threading.Thread | None = None
 
     def handle(self, raw: bytes) -> dict:
         """The reply for one request. Never raises."""
@@ -149,8 +434,36 @@ class Outbox:
         return {"ok": True} if not reason else _fail(reason)
 
     def _send(self, target: str, message: str, text_only: bool = False) -> dict:
+        if self.queue is not None and self.queue.has_pending(room_key(target)):
+            # earlier requests to this room are still waiting: go behind them, keep the order
+            return self._enqueue(target, message, text_only, "earlier requests wait")
+        state, detail = self._attempt(target, message, text_only)
+        if state == "sent":
+            _log.info("matrix-outbox: sent to %s (%d chars)", target, len(message))
+            return {"ok": True, "result": detail}
+        if state == "transient" and self.queue is not None:
+            reply = self._enqueue(target, message, text_only, str(detail))
+            if reply.get("queued"):
+                self._backoff(_room_tag(room_key(target)), only_new=True)
+            return reply
+        if state in ("transient", "failed") and not str(detail).startswith(
+            "send failed:"
+        ):
+            _log.warning("matrix-outbox: send to %s refused: %s", target, detail)
+        return _fail(str(detail)[:300])
+
+    def _attempt(
+        self,
+        target: str,
+        message: str,
+        text_only: bool,
+        queued_at: float | None = None,
+    ) -> tuple[str, Any]:
+        """One try. ("sent", result), ("transient", error: retry later), ("unavailable",
+        reason: no live adapter or the lock is held, nothing was tried) or ("failed", error:
+        permanent). `queued_at` marks a retry: a long wait adds the delay note."""
         if not self.lock.acquire(timeout=LOCK_WAIT_S):
-            return _fail(
+            return "unavailable", (
                 f"busy: another send is still running after {LOCK_WAIT_S:.0f}s"
             )
         try:
@@ -159,7 +472,9 @@ class Outbox:
                     "matrix-outbox: no live Matrix adapter, refused a send to %s",
                     target,
                 )
-                return _fail(_NOT_CONNECTED)
+                return "unavailable", _NOT_CONNECTED
+            if queued_at is not None:
+                message = with_delay_note(message, queued_at, self.clock(), self.note)
             args = {"action": "send", "target": target, "message": message}
             if text_only:
                 args["text_only"] = True
@@ -167,20 +482,149 @@ class Outbox:
                 out = self.send("send_message", args)
             except Exception as e:  # noqa: BLE001
                 _log.warning("matrix-outbox: send to %s failed: %s", target, e)
-                return _fail(f"send failed: {type(e).__name__}: {e}"[:300])
+                text = f"send failed: {type(e).__name__}: {e}"[:300]
+                if isinstance(e, (ConnectionError, TimeoutError, socket.gaierror)):
+                    return "transient", text
+                return "failed", text
         finally:
             self.lock.release()
         try:
             result = json.loads(out) if isinstance(out, (str, bytes)) else out
         except ValueError:
-            return _fail("the sender returned a reply that is not JSON")
+            return "failed", "the sender returned a reply that is not JSON"
         if isinstance(result, dict) and result.get("error"):
-            _log.warning(
-                "matrix-outbox: send to %s refused: %s", target, result["error"]
+            error = str(result["error"])[:300]
+            posted = result.get("posted") or 0
+            # a failure after part of the request went out would post that part twice
+            if posted == 0 and is_transient(error):
+                return "transient", error
+            return "failed", error
+        return "sent", result
+
+    def _enqueue(self, target: str, message: str, text_only: bool, why: str) -> dict:
+        try:
+            name = self.queue.add(target, message, text_only)
+        except (QueueFull, OSError) as e:
+            _log.warning("matrix-outbox: could not queue a send to %s: %s", target, e)
+            return _fail(f"not sent and could not be queued: {e}"[:300])
+        _log.warning(
+            "matrix-outbox: queued a send to %s (%d chars): %s",
+            target,
+            len(message),
+            " ".join(why.split())[:100],
+        )
+        self.wake.set()
+        return {"ok": True, "queued": True, "result": {"queued": True, "id": name}}
+
+    # --- the drain thread ---------------------------------------------------------------
+
+    def _backoff(self, tag: str, only_new: bool = False) -> None:
+        """Record a failed attempt for a room: its next one is due after the backoff.
+        With `only_new` a room the drain already tracks is left alone."""
+        state = self.rooms.get(tag)
+        if state is not None and only_new:
+            return
+        if state is None:
+            state = self.rooms[tag] = {"failures": 0, "due": 0.0}
+        state["failures"] += 1
+        state["due"] = self.clock() + backoff_delay(state["failures"], self.rand)
+
+    def drain_once(self) -> float | None:
+        """One pass over the queue, oldest first, per room. A room whose attempt fails with
+        a transient error or an unavailable gateway stops there until its backoff is over
+        (so later requests stay behind it); a permanent failure or an expired request is
+        dropped with a log line that names the room and never the text. Returns the seconds
+        until the next room is due, or None when nothing waits."""
+        if self.queue is None:
+            return None
+        rooms: dict[str, list[str]] = {}
+        for name in self.queue.names():
+            rooms.setdefault(Queue.room_tag_of(name), []).append(name)
+        for tag in [t for t in self.rooms if t not in rooms]:
+            del self.rooms[tag]  # emptied: forget its backoff
+        soonest: float | None = None
+        for tag, names in rooms.items():
+            if self.stopping.is_set():
+                break
+            wait = self._drain_room(tag, names)
+            if wait is not None:
+                soonest = wait if soonest is None else min(soonest, wait)
+        return soonest
+
+    def _drain_room(self, tag: str, names: list[str]) -> float | None:
+        for name in names:
+            now = self.clock()
+            age = now - Queue.queued_at(name)
+            if age > self.max_age:
+                body = self.queue.load(name)
+                where = body["target"] if body else f"room tag {tag}"
+                _log.warning(
+                    "matrix-outbox: dropped a queued send to %s: %.0f s old, over the %.0f s limit",
+                    where,
+                    age,
+                    self.max_age,
+                )
+                self.queue.remove(name)
+                continue
+            state = self.rooms.get(tag)
+            if state and state["due"] > now:
+                return state["due"] - now
+            body = self.queue.load(name)
+            if body is None:
+                continue
+            outcome, detail = self._attempt(
+                body["target"],
+                body["message"],
+                body.get("text_only") is True,
+                queued_at=Queue.queued_at(name),
             )
-            return _fail(str(result["error"])[:300])
-        _log.info("matrix-outbox: sent to %s (%d chars)", target, len(message))
-        return {"ok": True, "result": result}
+            if outcome == "sent":
+                _log.info(
+                    "matrix-outbox: sent a queued request to %s (%d chars, waited %.0f s)",
+                    body["target"],
+                    len(body["message"]),
+                    self.clock() - Queue.queued_at(name),
+                )
+                self.queue.remove(name)
+                self.rooms.pop(tag, None)
+            elif outcome == "failed":
+                _log.warning(
+                    "matrix-outbox: dropped a queued send to %s: refused: %s",
+                    body["target"],
+                    " ".join(str(detail).split())[:100],
+                )
+                self.queue.remove(name)
+            else:  # transient or unavailable: this room waits, the order is kept
+                self._backoff(tag)
+                return self.rooms[tag]["due"] - self.clock()
+        return None
+
+    def _drain_loop(self) -> None:
+        while not self.stopping.is_set():
+            try:
+                wait = self.drain_once()
+            except Exception as e:  # noqa: BLE001  # nothing here may take the gateway down
+                _log.warning(
+                    "matrix-outbox: drain pass failed: %s: %s", type(e).__name__, e
+                )
+                wait = None
+            self.wake.wait(
+                IDLE_POLL_S if wait is None else max(0.5, min(wait, IDLE_POLL_S))
+            )
+            self.wake.clear()
+
+    def start_drain(self) -> None:
+        """Start the thread that retries the queue (it resumes what an earlier run left)."""
+        if self.queue is None or self.thread is not None:
+            return
+        self.thread = threading.Thread(
+            target=self._drain_loop, name="matrix-outbox-drain", daemon=True
+        )
+        self.thread.start()
+
+    def stop_drain(self) -> None:
+        self.stopping.set()
+        self.wake.set()
 
 
 AUDIO_EXTS = {".ogg", ".opus", ".mp3", ".m2a", ".wav", ".m4a", ".flac"}
@@ -274,12 +718,14 @@ async def deliver(
     if not sends:
         return {"error": "nothing to send"}
     last = None
-    for method, value in sends:
+    for done, (method, value) in enumerate(sends):
         if method != "send" and not os.path.isfile(value):
-            return {"error": f"media file not found: {value}"}
+            return {"error": f"media file not found: {value}", "posted": done}
         last = await getattr(adapter, method)(room, value, metadata=metadata)
         if not last.success:
-            return {"error": f"Matrix {method} failed: {last.error}"}
+            # `posted`: how many parts already went out, so a retry is not made after the
+            # first one (it would post that part twice)
+            return {"error": f"Matrix {method} failed: {last.error}", "posted": done}
     return {"success": True, "message_id": last.message_id}
 
 
@@ -405,10 +851,14 @@ def clear_stale_socket(path: str) -> None:
 
 
 def serve(
-    path: str, send: Callable[[str, dict], Any], live: Callable[[], bool] | None = None
+    path: str,
+    send: Callable[[str, dict], Any],
+    live: Callable[[], bool] | None = None,
+    queue: Queue | None = None,
 ) -> OutboxServer:
-    """Bind the socket and return the server (call serve_forever on it)."""
-    return OutboxServer(path, Outbox(send, live))
+    """Bind the socket and return the server (call serve_forever on it). With a `queue`,
+    transient failures are queued; start the retry thread with ``server.outbox.start_drain()``."""
+    return OutboxServer(path, Outbox(send, live, queue=queue))
 
 
 def _runner_ready() -> bool:
@@ -463,12 +913,24 @@ def _serve_when_ready(
     live: Callable[[], bool] | None = None,
     holder: dict | None = None,
 ) -> None:
+    """Wait for the gateway, then serve. A ``holder["queue"]`` (a `Queue`) turns on the retry
+    queue and its drain thread."""
     holder = {} if holder is None else holder
+    queue = holder.get("queue")
     try:
         if not _wait_for_runner(ready, wait_s, poll_s) or holder.get("stopped"):
             return
-        server = holder["server"] = serve(path, send, live)
-        _log.info("matrix-outbox: listening on %s", path)
+        server = holder["server"] = serve(path, send, live, queue=queue)
+        server.outbox.max_age = max_age_s()
+        server.outbox.note = delay_note_enabled()
+        server.outbox.start_drain()
+        _log.info(
+            "matrix-outbox: listening on %s%s",
+            path,
+            f", retry queue {queue.path} ({queue.count()} waiting)"
+            if queue is not None
+            else "",
+        )
         server.serve_forever()
     except Exception as e:  # noqa: BLE001  # never take the gateway down
         _log.warning(
@@ -482,6 +944,7 @@ def stop(holder: dict, path: str) -> None:
     server = holder.get("server")
     if server is None:
         return
+    server.outbox.stop_drain()
     server.shutdown()
     server.server_close()
     with contextlib.suppress(FileNotFoundError):
@@ -492,7 +955,7 @@ def stop(holder: dict, path: str) -> None:
 def register(ctx) -> None:
     if not is_gateway_run(sys.argv):
         return
-    path, holder = socket_path(), {}
+    path, holder = socket_path(), {"queue": Queue(queue_dir())}
     ctx.on_unload(lambda: stop(holder, path))
     threading.Thread(
         target=_serve_when_ready,

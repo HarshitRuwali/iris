@@ -74,7 +74,8 @@ class Deps:
         return True
 
     def matrix(self, target, text):
-        """Post through iris-matrix-send. True when it was sent."""
+        """Post through iris-matrix-send. True when it was sent or queued by the gateway for a
+        retry (the homeserver is unreachable; the client exits 0 with a `queued:` line)."""
         try:
             # The text goes on stdin, never in argv, so it cannot be read as an option, and
             # it is posted as it is: a MEDIA: tag inside it uploads nothing (--text-only).
@@ -91,6 +92,8 @@ class Deps:
             return False
         if done.returncode != 0:
             log(f"matrix post failed: iris-matrix-send exited {done.returncode}")
+        elif done.stderr.startswith("queued:"):
+            log("matrix post queued by the gateway for a retry")
         return done.returncode == 0
 
     def notes_room(self):

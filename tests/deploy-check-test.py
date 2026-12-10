@@ -62,6 +62,7 @@ MATRIX_STUB = """#!/usr/bin/env bash
 [ "$#" -eq 0 ] || { echo "unexpected arguments: $*" >&2; exit 2; }
 cat >>"$STATE/matrix.log"
 echo >>"$STATE/matrix.log"
+[ -z "$MATRIX_QUEUED" ] || echo "queued: the homeserver is unreachable; the gateway will retry" >&2
 exit "${MATRIX_EXIT:-0}"
 """
 FFMPEG_STUB = """#!/usr/bin/env bash
@@ -508,6 +509,16 @@ class Whole(Fakes):
         code, _, err = self.run_main()
         self.assertEqual(code, 1)
         self.assertIn("matrix post failed: iris-matrix-send exited 3", err)
+
+    def test_a_post_the_gateway_queued_is_not_a_failure_and_is_not_called_posted(self):
+        self.start_relay()
+        os.environ["MATRIX_QUEUED"] = "1"
+        self.addCleanup(os.environ.pop, "MATRIX_QUEUED", None)
+        code, _out, err = self.run_main()
+        self.assertEqual(code, 0)
+        self.assertIn("matrix post queued: the gateway will send it", err)
+        self.assertNotIn("matrix post failed", err)
+        self.assertIn("deploy check: pass", self.matrix())
 
     def test_dry_run_changes_nothing(self):
         code, out, _ = self.run_main("--dry-run")
