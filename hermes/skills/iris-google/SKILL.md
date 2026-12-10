@@ -1,6 +1,6 @@
 ---
 name: iris-google
-description: "Answer calendar and Gmail questions through the iris-google command (Google's hosted MCP servers); create an event only on request."
+description: "Answer calendar and Gmail questions through the iris-google command (Google's hosted MCP servers); create an event on request, and put a calendar copy of every \"remind me\" reminder."
 version: 0.1.0
 author: Iris, Hermes Agent
 license: Apache-2.0
@@ -126,6 +126,24 @@ Only when the owner explicitly asks for it.
    created. Exit 5 or 3 means it was not created; say so.
 5. It sends no invitations and has no attendees. Never try to add attendees, and never edit,
    move or delete an event, with this command or any other tool. If asked, say it cannot.
+
+## Reminders also go on the calendar
+
+When the owner says "remind me to <thing> at <time>" (or "on <day>", "tomorrow at ..."),
+he wants two things, and the request itself is his yes for both:
+
+1. The reminder itself, with the cronjob tool, delivered where he asked (this chat, or by
+   voice), exactly as before. This comes first and must not wait on Google.
+2. A calendar copy: `calendar create` with `--title "Reminder: <thing>"`, `--start` at the
+   reminder time, `--end` 15 minutes later, and `--description` holding any link or detail
+   from the conversation (the job link, the address). No extra confirmation; do not read
+   the event back unless something is unclear (no time given: ask once, for the reminder).
+
+Then answer in one sentence that names both, for example "Set: I'll remind you here on
+Saturday at 1 PM, and it's on your calendar." If the calendar copy fails (exit 3 or 5: the
+write token is missing; exit 6: Google refused), keep the reminder, and say in the same
+sentence that the calendar copy could not be added and why, in plain words. Never add a
+calendar copy without the reminder, and never for a timer ("set a timer for 10 minutes").
 
 ## Work content (voice turns)
 
