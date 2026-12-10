@@ -32,7 +32,7 @@
         {
           "type": "toml",
           "path": "Cargo.lock",
-          "jsonpath": "$.package[?(@.name.value=='iris-core' || @.name.value=='iris-google-access' || @.name.value=='iris-google' || @.name.value=='iris-intents' || @.name.value=='iris-matrix' || @.name.value=='iris-pyjson' || @.name.value=='iris-scenarios' || @.name.value=='iris-spool' || @.name.value=='iris-listen' || @.name.value=='iris-matrix-send' || @.name.value=='iris-relay' || @.name.value=='iris-tts')].version"
+          "jsonpath": "$.package[?(@.name.value=='iris-core' || @.name.value=='iris-google-access' || @.name.value=='iris-google' || @.name.value=='iris-intents' || @.name.value=='iris-matrix' || @.name.value=='iris-pyjson' || @.name.value=='iris-scenarios' || @.name.value=='iris-spool' || @.name.value=='iris-listen' || @.name.value=='iris-matrix-send' || @.name.value=='iris-presence' || @.name.value=='iris-relay' || @.name.value=='iris-tts')].version"
         }
       ]
     }

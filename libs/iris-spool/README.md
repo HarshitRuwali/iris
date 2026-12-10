@@ -7,8 +7,9 @@ finished session in the spool directory as `<ms>.json`; the relay takes the olde
 files exactly as the Python relay does, so every Rust program that touches the spool agrees on
 what a file means.
 
-Reading only: nothing here creates, renames or deletes a file. The listener's own publish step
-stays in `iris-core` (`atomic`), and claiming or deleting a session comes with the relay's port.
+Reading, with one writer (`announce::write`, below): nothing else here creates, renames or
+deletes a file. The listener's own publish step stays in `iris-core` (`atomic`), and claiming or
+deleting a session comes with the relay's port.
 
 - `parse(bytes)`: one session json, as `take_job` reads it. It gives a `Session` (`text`,
   `audio`, `test`, `origin`, `bare`, `heard_ms`, `spooled_ms`, `intent`, `early`, `weak`, `busy`,
@@ -21,6 +22,9 @@ stays in `iris-core` (`atomic`), and claiming or deleting a session comes with t
   tolerance the relay has (a `.call` that is stale, not a number or unreadable counts as off, a
   `.duck` that is not a whole number from 0 to 100 is ignored). The relay deletes such a file;
   these functions only report it.
+- `announce::write(spool, text, now_ms)`: places `{"announce": "<text>"}` as the first free
+  `<ms>.json` from `now_ms` on, byte for byte what the morning brief's `write_announce` writes. It
+  goes through a temp name and a hard link, so it never replaces a file another writer placed.
 - `names::list(dir)`: the `<ms>.json` and `<ms>.json.bad` files of a directory, oldest first.
 
 The tests are tables over real shapes (the listener's `spool_body`, the data-flow page) and a

@@ -4,7 +4,7 @@ Description=Iris presence (decides home, away or unknown from the phone and his 
 [Service]
 Type=oneshot
 EnvironmentFile=-%h/.config/iris/env
-ExecStart=/usr/bin/python3 -u %h/.local/bin/iris-presence tick
+ExecStart=%h/.local/bin/iris-presence tick
 # The voice loop shares this CPU and comes first.
 Nice=10
 CPUWeight=20

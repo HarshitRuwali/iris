@@ -12,11 +12,13 @@
 //!   `.mic-silent`, read with the Python relay's tolerance ([`Controls`]);
 //! - [`names`]: which file names are sessions and in what order ([`names::list`]).
 //!
-//! Reading only. Nothing in this crate creates, renames or deletes a file, and the listener's
+//! Reading, with one writer: [`announce`] places an `{"announce": ...}` file, which is not a
+//! session. Nothing else in this crate creates, renames or deletes a file, and the listener's
 //! own publish step stays where it is (`iris_core::atomic`), because the listener is the only
 //! Rust program that writes a session. Claiming a session and deleting one come with the
 //! relay's own port.
 
+pub mod announce;
 pub mod control;
 pub mod names;
 pub mod session;

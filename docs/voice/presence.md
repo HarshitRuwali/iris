@@ -143,10 +143,10 @@ with `IRIS_PRESENCE_TAILSCALE`, `IRIS_PRESENCE_LAMP_BIN`, `IRIS_PRESENCE_JOURNAL
 `IRIS_MATRIX_SEND`, the corpus index with `IRIS_PRESENCE_CORPUS_INDEX`, and the Wi-Fi address
 lookups with `IRIS_PRESENCE_IP` (`ip`) and `IRIS_PRESENCE_PING` (`ping`).
 
-**Install.** `deploy/voice/install.sh presence` installs `iris-presence`, the modules it loads
-from beside itself (`iris_morning.py`, `iris_weather.py`: it writes its spool announcements with
-the morning brief's writer), the unit and the timer, and `deploy/voice/install.sh hermes-skills`
-installs the skill; neither enables anything. Turn it on with
+**Install.** `deploy/voice/install.sh presence` builds `iris-presence` (one Rust binary,
+`services/iris-presence`; it writes its spool announcements itself, through `iris-spool`, so it
+needs no other file) and installs it with the unit and the timer, and
+`deploy/voice/install.sh hermes-skills` installs the skill; neither enables anything. Turn it on with
 `systemctl --user enable --now iris-presence.timer`, then `iris-presence status`. The timer is
 new, so there is no catch-up to worry about.
 
