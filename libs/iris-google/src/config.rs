@@ -21,6 +21,9 @@ pub const GMAIL_MCP_URL: &str = "https://gmailmcp.googleapis.com/mcp/v1self";
 /// client that declares no elicitation capability gets the same refusal on both when a call
 /// needs an approval, which this crate reports as [`Error::NeedsApproval`].
 pub const CALENDAR_MCP_URL: &str = "https://calendarmcp.googleapis.com/mcp/v1";
+/// The Tasks MCP server, in the variant without form elicitation (like Gmail's, for a headless
+/// job). It also leaves out `delete_task`, which this crate never calls.
+pub const TASKS_MCP_URL: &str = "https://tasksmcp.googleapis.com/mcp/v1self";
 
 /// Endpoints, timeouts and limits.
 #[derive(Debug, Clone)]
@@ -33,6 +36,8 @@ pub struct Config {
     pub gmail_mcp_url: String,
     /// The Calendar MCP endpoint.
     pub calendar_mcp_url: String,
+    /// The Tasks MCP endpoint.
+    pub tasks_mcp_url: String,
     /// How long to wait for a connection.
     pub connect_timeout: Duration,
     /// How long to wait for the first byte of an answer.
@@ -54,6 +59,7 @@ impl Default for Config {
             token_url: TOKEN_URL.to_owned(),
             gmail_mcp_url: GMAIL_MCP_URL.to_owned(),
             calendar_mcp_url: CALENDAR_MCP_URL.to_owned(),
+            tasks_mcp_url: TASKS_MCP_URL.to_owned(),
             connect_timeout: Duration::from_secs(10),
             response_timeout: Duration::from_secs(60),
             body_timeout: Duration::from_secs(120),
@@ -72,6 +78,7 @@ impl Config {
             ("token_url", &self.token_url),
             ("gmail_mcp_url", &self.gmail_mcp_url),
             ("calendar_mcp_url", &self.calendar_mcp_url),
+            ("tasks_mcp_url", &self.tasks_mcp_url),
         ] {
             check_url(url).map_err(|why| Error::Config(format!("{what}: {why}")))?;
         }
@@ -176,6 +183,7 @@ mod tests {
         for url in [
             "https://gmailmcp.googleapis.com/mcp/v1self",
             "https://calendarmcp.googleapis.com/mcp/v1",
+            "https://tasksmcp.googleapis.com/mcp/v1self",
             "https://accounts.google.com/o/oauth2/v2/auth",
             "https://oauth2.googleapis.com/token",
             "https://GOOGLEAPIS.com/x",

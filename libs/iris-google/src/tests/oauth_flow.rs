@@ -8,7 +8,9 @@ use crate::encode::{parse_query, query_get};
 use crate::error::{Error, SignInProblem};
 use crate::mcp::Auth;
 use crate::oauth::{parse_redirect, pkce_challenge, Loopback, Redirect, SignIn};
-use crate::scope::{TokenKind, CALENDAR_EVENTS, GMAIL_READONLY, READ_SCOPES};
+use crate::scope::{
+    TokenKind, CALENDAR_EVENTS, GMAIL_READONLY, READ_SCOPES, TASKS, TASKS_READONLY, WRITE_SCOPES,
+};
 use crate::secret::Secret;
 use crate::store::{Account, ClientSecret, Token};
 use crate::testkit::{mode_of as mode, seed_account, Reply, Server};
@@ -138,19 +140,19 @@ fn a_redirect_from_another_sign_in_sends_nothing() {
 
 #[test]
 fn a_read_token_with_one_extra_scope_is_refused_and_nothing_is_written() {
-    let wide = format!("{} {CALENDAR_EVENTS}", READ_SCOPES.join(" "));
+    let wide = format!("{} {TASKS}", READ_SCOPES.join(" "));
     let (server, challenge) = exchange_endpoint(&wide, true);
     let scratch = Scratch::new("google-oauth-wide").unwrap();
     let account = Account::open(scratch.path(), "personal").unwrap();
     let sign_in = start(TokenKind::Read, &challenge);
     let error = finish_with(&sign_in, &server, &account).unwrap_err();
     assert_eq!(error.class(), "scope", "{error}");
-    assert!(error.to_string().contains("calendar.events"), "{error}");
+    assert!(error.to_string().contains("tasks"), "{error}");
     assert!(!account.dir().exists(), "no directory, no file");
 }
 
 #[test]
-fn a_write_token_must_be_exactly_calendar_events() {
+fn a_write_token_may_hold_only_the_write_scopes() {
     let scratch = Scratch::new("google-oauth-write").unwrap();
     let account = Account::open(scratch.path(), "personal").unwrap();
 
@@ -161,17 +163,15 @@ fn a_write_token_must_be_exactly_calendar_events() {
     assert_eq!(error.class(), "scope");
     assert!(!account.token_path(TokenKind::Write).exists());
 
-    let (server, challenge) = exchange_endpoint(GMAIL_READONLY, true);
-    let sign_in = start(TokenKind::Write, &challenge);
-    assert_eq!(
-        finish_with(&sign_in, &server, &account)
-            .unwrap_err()
-            .class(),
-        "scope",
-        "a read scope is not a write token"
-    );
+    let wider = format!("{} {TASKS_READONLY}", WRITE_SCOPES.join(" "));
+    for refused in [GMAIL_READONLY, wider.as_str()] {
+        let (server, challenge) = exchange_endpoint(refused, true);
+        let sign_in = start(TokenKind::Write, &challenge);
+        let error = finish_with(&sign_in, &server, &account).unwrap_err();
+        assert_eq!(error.class(), "scope", "{refused}");
+    }
 
-    let (server, challenge) = exchange_endpoint(CALENDAR_EVENTS, true);
+    let (server, challenge) = exchange_endpoint(&WRITE_SCOPES.join(" "), true);
     let sign_in = start(TokenKind::Write, &challenge);
     finish_with(&sign_in, &server, &account).unwrap();
     assert_eq!(mode(&account.token_path(TokenKind::Write)), 0o600);

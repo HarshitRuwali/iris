@@ -42,7 +42,10 @@ pub fn command(root: &Path, extra: &[(&str, String)]) -> Command {
     command
         .env_clear()
         .env("HOME", root)
-        .env("IRIS_GOOGLE_DIR", root.join("google"));
+        .env("IRIS_GOOGLE_DIR", root.join("google"))
+        // no system zone unless a test builds one with `machine_zone`: never this machine's own
+        .env("IRIS_GOOGLE_LOCALTIME", root.join("no-localtime"))
+        .env("IRIS_GOOGLE_ZONEINFO", root.join("zoneinfo"));
     for (name, value) in extra {
         command.env(name, value);
     }
@@ -81,18 +84,33 @@ pub fn account(kinds: &[TokenKind]) -> Scratch {
     scratch
 }
 
-/// The environment overrides that point the program at these fakes.
+/// A loopback address nothing listens on: the Tasks endpoint of a test that does not give one,
+/// so that no test ever reaches Google.
+const NO_TASKS_SERVER: &str = "http://127.0.0.1:9/mcp/v1self";
+
+/// The environment overrides that point the program at these fakes. The Tasks endpoint is a
+/// closed port until [`with_tasks`] sets it.
 pub fn endpoints(
     gmail: Option<&McpFake>,
     calendar: Option<&McpFake>,
 ) -> Vec<(&'static str, String)> {
-    let mut env = Vec::new();
+    let mut env = vec![("IRIS_GOOGLE_TASKS_URL", NO_TASKS_SERVER.to_owned())];
     if let Some(fake) = gmail {
         env.push(("IRIS_GOOGLE_GMAIL_URL", fake.url()));
     }
     if let Some(fake) = calendar {
         env.push(("IRIS_GOOGLE_CALENDAR_URL", fake.url()));
     }
+    env
+}
+
+/// `env` with the Tasks endpoint pointed at `tasks`.
+pub fn with_tasks(
+    mut env: Vec<(&'static str, String)>,
+    tasks: &McpFake,
+) -> Vec<(&'static str, String)> {
+    env.retain(|(name, _)| *name != "IRIS_GOOGLE_TASKS_URL");
+    env.push(("IRIS_GOOGLE_TASKS_URL", tasks.url()));
     env
 }
 
@@ -133,4 +151,20 @@ pub fn assert_no_secrets(run: &Run) {
             run.stderr
         );
     }
+}
+
+/// A machine whose zone is `Asia/Kolkata` (a fixed +05:30 zone file) under `root`, as the
+/// environment overrides that point the command at it.
+pub fn machine_zone(root: &Path) -> Vec<(&'static str, String)> {
+    let file = root.join("zoneinfo/Asia/Kolkata");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(
+        &file,
+        iris_google_access::testkit::tzif(&[(0, 0)], &[19_800], "IST-5:30"),
+    )
+    .unwrap();
+    let link = root.join("localtime");
+    let _ = std::fs::remove_file(&link);
+    std::os::unix::fs::symlink("/usr/share/zoneinfo/Asia/Kolkata", &link).unwrap();
+    vec![("IRIS_GOOGLE_LOCALTIME", link.display().to_string())]
 }

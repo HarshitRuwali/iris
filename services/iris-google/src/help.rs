@@ -11,21 +11,29 @@ pub const USAGE: &str = "usage: iris-google auth --account NAME [--write] (--lis
                    [--calendar ID]
        iris-google calendar create --account NAME --title T --start RFC3339
                    --end RFC3339 [--description D] [--calendar ID] [--dry-run]
+       iris-google tasks lists --account NAME
+       iris-google tasks list --account NAME [--list ID] [--due-by DATE]
+                   [--show-completed]
+       iris-google tasks add --account NAME --title T --due RFC3339 [--notes N]
+                   [--list ID] [--timezone IANA] [--dry-run]
+       iris-google tasks done --account NAME --id ID
+       iris-google tasks undone --account NAME --id ID
 ";
 
-const DETAILS: &str = "Read Gmail and Google Calendar, and create calendar events, through Google's
-hosted MCP servers. Output is one JSON object per line on stdout, each with
-\"account\"; diagnostics go to stderr.
+const DETAILS: &str = "Read Gmail, Google Calendar and Google Tasks, create calendar events and
+tasks, and tick tasks, through Google's hosted MCP servers. Output is one JSON
+object per line on stdout, each with \"account\"; diagnostics go to stderr.
 
 commands:
   auth       sign an account in; --write signs in the separate write token
-             (calendar.events). --listen PORT waits for the redirect on
-             127.0.0.1:PORT, --paste reads the redirected URL from stdin
-  check      the scopes of each token, then list_labels and list_calendars
-             (counts only)
+             (calendar.events and tasks). --listen PORT waits for the redirect
+             on 127.0.0.1:PORT, --paste reads the redirected URL from stdin
+  check      the scopes of each token, then list_labels, list_calendars and
+             list_task_lists (counts only; a Tasks failure is a warning)
   tools      each server's tool list next to this program's allowlist
   gmail      search | raw | labels (read token)
   calendar   events (read token) | create (write token)
+  tasks      lists | list (read token) | add | done | undone (write token)
 
 options:
   --account NAME   the account (a short lower-case word: personal, work)
@@ -36,15 +44,27 @@ options:
   --from, --to     RFC 3339 times with an offset: 2026-12-05T00:00:00+05:30
   --calendar ID    a calendar id (create supports only the primary calendar)
   --title, --start, --end, --description   the event
-  --dry-run        print the request that create would send; call nothing
+  --list ID        a task list id (default: the default list)
+  --due-by DATE    tasks scheduled on or before DATE, inclusive (YYYY-MM-DD)
+  --show-completed also list ticked tasks
+  --due T          when the task is due, RFC 3339 with an offset
+  --notes N        the task's notes
+  --timezone IANA  the task's zone; --due's offset must be its offset then
+                   (default: this machine's zone, else UTC)
+  --dry-run        print the request that create or add would send; call
+                   nothing
   -h, --help       show this help
 
 environment:
   IRIS_GOOGLE_DIR  credential directory (default ~/.config/iris-google)
   IRIS_GOOGLE_AUTH_URL, IRIS_GOOGLE_TOKEN_URL, IRIS_GOOGLE_GMAIL_URL,
-  IRIS_GOOGLE_CALENDAR_URL
+  IRIS_GOOGLE_CALENDAR_URL, IRIS_GOOGLE_TASKS_URL
                    endpoint overrides: https to a Google host, or http to
                    127.0.0.1
+  IRIS_GOOGLE_LOCALTIME, IRIS_GOOGLE_ZONEINFO
+                   the link naming this machine's zone (default
+                   /etc/localtime) and the zone files (default
+                   /usr/share/zoneinfo)
 
 exit status:
   0 done    1 failed    2 usage    3 not set up (a file or a scope is missing)
@@ -71,6 +91,11 @@ mod tests {
             "tools",
             "gmail",
             "calendar",
+            "tasks",
+            "lists",
+            "add",
+            "done",
+            "undone",
             "--account",
             "--write",
             "--listen",
@@ -86,6 +111,12 @@ mod tests {
             "--start",
             "--end",
             "--description",
+            "--list",
+            "--due-by",
+            "--show-completed",
+            "--due",
+            "--notes",
+            "--timezone",
             "--dry-run",
             "IRIS_GOOGLE_DIR",
         ] {

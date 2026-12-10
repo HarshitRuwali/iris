@@ -157,6 +157,14 @@ while read -r name; do
 done <<<"$installed_rs"
 [ "$checked_rs" -gt 0 ] || { echo "found no installed Rust command with a cli.rs in the plan of deploy/voice/install.sh --dry-run all"; fail=1; }
 
+# The two mail and calendar skills state one rule about Gmail, word for word: Gmail reads stay on
+# iris-mail (its sensitive-mail guard is in code) until a guard runs over iris-google's output.
+# shellcheck disable=SC2016  # the backticks are literal text
+gmail_rule='Gmail reads stay on `iris-mail`, whose in-code sensitive-mail guard keeps codes, bank and medical mail from you; `iris-google` has no such guard yet, so its `gmail` commands are not used to answer mail questions until a guard runs over its output.'
+for f in hermes/skills/iris-google/SKILL.md hermes/skills/iris-mail/SKILL.md; do
+  tr '\n' ' ' <"$f" | tr -s ' ' | grep -qF -- "$gmail_rule" || { echo "$f does not state the Gmail rule: $gmail_rule"; fail=1; }
+done
+
 # The voice docs (docs/voice/) name every environment variable the listener and the relay
 # document in their own source, and the runbook path that deploy/voice/install.sh writes. The
 # install step is checked by what `install.sh --dry-run` would run (it needs no cargo or

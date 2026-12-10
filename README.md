@@ -140,8 +140,8 @@ extraction) lives in `hermes/jobs/iris-mail/`; setup, credentials and tests are 
 Its tests run in CI's `iris-mail` job.
 
 Gmail and Calendar access through Google's hosted MCP servers, which Google requires of AI
-agents from 2027-02-01, is the Rust command `iris-google` (read mail and events, create
-events) over the `libs/iris-google` library; setup, commands and limits are in its
+agents from 2027-02-01, is the Rust command `iris-google` (read mail, events and tasks, create
+events and tasks) over the `libs/iris-google` library; setup, commands and limits are in its
 [README](services/iris-google/README.md). Hermes calls it through the skill
 `hermes/skills/iris-google/`. It does not change the mail job.
 

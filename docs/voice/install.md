@@ -16,8 +16,9 @@ The relay talks to Hermes, so Hermes needs:
 - the `t3-status` skill and the `t3-digest` timer for "where are we on <project>" questions,
   answered from a file refreshed every five minutes (`hermes/jobs/t3-digest/README.md`);
   `install.sh hermes-skills` and `install.sh t3-digest` install them, and the timer is enabled by hand;
-- the `iris-google` skill, which answers calendar and Gmail questions through the `iris-google`
-  command once an account is signed in (`skills/iris-setup-google`); the Hermes `google-workspace`
+- the `iris-google` skill, which answers calendar questions and adds a Google Task to every
+  "remind me" reminder through the `iris-google` command once an account is signed in
+  (`skills/iris-setup-google`); Gmail reads stay with `iris-mail`; the Hermes `google-workspace`
   skill should be in `skills.disabled`, since it uses the REST path Google stops allowing for
   AI agents from 2027-02-01;
 - the `matrix-outbox` plugin enabled (`hermes plugins enable matrix-outbox`, then restart

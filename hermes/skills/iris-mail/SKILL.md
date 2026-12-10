@@ -26,10 +26,10 @@ mail (codes, bank, medical and similar) is never shown to you: you only learn th
 ## Calendar and Google mail
 
 Calendar questions ("what's on today?", "next meeting") go to the `iris-google` skill, not
-here. When `iris-google check --account personal` passes, Gmail reads (inbox, from someone,
-about something) also go to `iris-google`, because this skill's Gmail path uses Google's REST
-API, which Google stops allowing for AI agents from 2027-02-01. Proton Mail, the newsletter
-digest and the sensitive-mail filter stay here.
+here. The rule, the same in the `iris-google` skill: Gmail reads stay on `iris-mail`, whose
+in-code sensitive-mail guard keeps codes, bank and medical mail from you; `iris-google` has no
+such guard yet, so its `gmail` commands are not used to answer mail questions until a guard
+runs over its output. Proton Mail and the newsletter digest stay here too.
 
 ## Prerequisites
 
