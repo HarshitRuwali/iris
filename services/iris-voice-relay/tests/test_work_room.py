@@ -1,5 +1,5 @@
-"""The work mark: a Hermes reply that starts with `=> work` holds content from his work.
-It is never spoken, posted or remembered, and its session ("You:" and "Iris:") is posted to
+"""The work mark: a Hermes reply that starts with `=> work` holds content from the owner's
+work. It is never spoken, posted or remembered, and its session ("You:" and "Iris:") is posted to
 the work room, never to the voice notes room; with no work room it is posted nowhere. A
 session with no such header still goes to the voice notes room, unless a backstop marks it:
 a header near-miss (`=> work.`, `**=> work**`), a work term in his words or the reply
@@ -37,6 +37,10 @@ REAL_RUN = subprocess.run
 NOTES_ID, WORK_ID = "!notes:example.org", "!work:example.org"
 SENT = []  # (room id, message) of every iris-matrix-send the real poster would run
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="iris-work-room-test-"))
+# the owner's always-work terms, a made-up organisation (IRIS_SITE_WORK_TERMS)
+SITE_TERMS = TMP / "site-work-terms"
+SITE_TERMS.write_text("acmecorp\nacme corp\n")
+os.environ["IRIS_SITE_WORK_TERMS"] = str(SITE_TERMS)
 
 
 def check(ok, what):
@@ -64,7 +68,13 @@ def fake_run(cmd, **kwargs):
     """The poster's one subprocess: iris-matrix-send. Never the live gateway socket."""
     check(cmd[0] == m.IRIS_MATRIX_SEND, f"unexpected command {cmd}")
     check(cmd[1] == "-q" and cmd[2] == "--to", f"unexpected arguments {cmd}")
-    SENT.append((cmd[3].removeprefix("matrix:"), cmd[4]))
+    # the text of a post is on stdin and marked text-only; only a recording is an argument
+    if cmd[4:] == ["--text-only", "-"]:
+        message = kwargs["input"]
+    else:
+        message = cmd[4]
+        check(len(cmd) == 5 and message.startswith("MEDIA:"), f"text in argv: {cmd}")
+    SENT.append((cmd[3].removeprefix("matrix:"), message))
     return subprocess.CompletedProcess(cmd, 0)
 
 
@@ -86,6 +96,7 @@ def setup(work_room=WORK_ID):
     m.WORK_RUNS = TMP / "work-runs"
     for old in m.WORK_RUNS.glob("*"):
         old.unlink()
+    write_site(["acmecorp", "acme corp"])
     m._terms.update(mtime=False, regex=None)
     if work_room is not None:
         m.WORK_ROOM_FILE.write_text(work_room + "\n")
@@ -324,14 +335,14 @@ def test_the_header_is_never_spoken_while_the_reply_streams():
 
 def test_the_fast_tier_never_sees_a_work_exchange():
     r = setup()
-    finish(r, "=> work\nTwo T3 threads need a review.", text="where are we on ardia")
+    finish(r, "=> work\nTwo T3 threads need a review.", text="where are we on ledger")
     with r.lock:
         r.add_exchange("what is the weather", "It is sunny.")
     roles = [h["content"] for h in r.recent_history()]
     check(
         roles
         == [
-            "where are we on ardia",
+            "where are we on ledger",
             "Two T3 threads need a review.",
             "what is the weather",
             "It is sunny.",
@@ -343,7 +354,7 @@ def test_the_fast_tier_never_sees_a_work_exchange():
     # the model really is sent without it, and Hermes still gets it with the run
     sent = ask_fast_tier(r, "and the second thread")
     check(
-        not any("T3 threads" in x or "ardia" in x for x in sent),
+        not any("T3 threads" in x or "ledger" in x for x in sent),
         f"the fast tier was sent work content: {sent}",
     )
     check("It is sunny." in sent, f"the personal exchange is kept: {sent}")
@@ -430,12 +441,12 @@ def test_a_header_near_miss_still_marks_the_reply_as_work():
 
 def test_work_words_in_his_request_or_the_reply_mark_the_session():
     for text, reply in (
-        ("how is optimuslabs doing", "Fine."),
-        ("how is Optimus Labs doing", "Fine."),
-        ("how is optimus-labs doing", "Fine."),
-        ("what is up", "The optimuslabs deploy is green."),
-        ("what is up", "OPTIMUS_LABS is quiet."),
-        ("what is up", "Optimuslabs."),
+        ("how is acmecorp doing", "Fine."),
+        ("how is Acme Corp doing", "Fine."),
+        ("how is Acme-Corp doing", "Fine."),
+        ("what is up", "The acmecorp deploy is green."),
+        ("what is up", "ACME_CORP is quiet."),
+        ("what is up", "Acmecorp."),
     ):
         r = setup()
         finish(r, reply, text=text)
@@ -447,38 +458,91 @@ def test_work_words_in_his_request_or_the_reply_mark_the_session():
         )
     # the same words with no work room: nowhere, never the notes room
     r = setup(work_room=None)
-    finish(r, "Fine.", text="how is optimuslabs doing")
+    finish(r, "Fine.", text="how is acmecorp doing")
     check(drain(r) == [], f"posted {SENT}")
     # the listed terms come from work-terms.json, the file is read again when it changes
     r = setup()
-    check(rooms_for(r, "the skill scanner is slow") == [m.NOTES_ROOM] * 2, "no file")
+    check(rooms_for(r, "the billing api is slow") == [m.NOTES_ROOM] * 2, "no file")
     check(
         any("work terms file missing" in x for x in LOGS), f"missing not logged {LOGS}"
     )
-    write_terms(["Skill Scanner", "ardia", "tmux-config"])
-    check(rooms_for(r, "the skill scanner is slow") == [m.WORK_ROOM] * 2, "listed term")
-    check(rooms_for(r, "the skill-scanner is slow") == [m.WORK_ROOM] * 2, "hyphen")
-    check(rooms_for(r, "the SKILL_SCANNER is slow") == [m.WORK_ROOM] * 2, "underscore")
+    write_terms(["Billing API", "ledger", "tmux-config"])
+    check(rooms_for(r, "the billing api is slow") == [m.WORK_ROOM] * 2, "listed term")
+    check(rooms_for(r, "the billing-api is slow") == [m.WORK_ROOM] * 2, "hyphen")
+    check(rooms_for(r, "the BILLING_API is slow") == [m.WORK_ROOM] * 2, "underscore")
     check(rooms_for(r, "my tmux config is odd") == [m.WORK_ROOM] * 2, "hyphen term")
-    check(rooms_for(r, "optimuslabs is up") == [m.WORK_ROOM] * 2, "built-in terms stay")
+    check(rooms_for(r, "acmecorp is up") == [m.WORK_ROOM] * 2, "site terms stay")
     # a term of fewer than five characters never matches, a part of a word does not either
-    write_terms(["api", "ardia"])
+    write_terms(["api", "ledger"])
     check(rooms_for(r, "the api is slow") == [m.NOTES_ROOM] * 2, "short term")
-    check(rooms_for(r, "my ardiax project") == [m.NOTES_ROOM] * 2, "part of a word")
-    check(rooms_for(r, "an ardia thread") == [m.WORK_ROOM] * 2, "a whole word")
-    check(rooms_for(r, "optimuslabsx") == [m.NOTES_ROOM] * 2, "built-in whole word")
-    # a broken file is logged once and the built-in terms apply
+    check(rooms_for(r, "my ledgerx project") == [m.NOTES_ROOM] * 2, "part of a word")
+    check(rooms_for(r, "an ledger thread") == [m.WORK_ROOM] * 2, "a whole word")
+    check(rooms_for(r, "acmecorpx") == [m.NOTES_ROOM] * 2, "site term whole word")
+    # a broken file is logged once and the site terms apply
     del LOGS[:]
     m.WORK_TERMS_FILE.write_text("{not json")
     for _ in range(3):
-        check(rooms_for(r, "optimus labs") == [m.WORK_ROOM] * 2, "bad file")
-    check(rooms_for(r, "ardia") == [m.NOTES_ROOM] * 2, "bad file lists nothing")
+        check(rooms_for(r, "acme corp") == [m.WORK_ROOM] * 2, "bad file")
+    check(rooms_for(r, "ledger") == [m.NOTES_ROOM] * 2, "bad file lists nothing")
     check(
         sum("work terms file bad" in x for x in LOGS) == 1,
         f"logged {[x for x in LOGS if 'terms' in x]}",
     )
-    # the log never holds his words
-    check(not any("optimus" in x for x in LOGS), f"words in the journal: {LOGS}")
+    # a term only the site file lists is caught while work-terms.json is missing
+    m.WORK_TERMS_FILE.unlink()
+    write_site(["Initech Ltd"])
+    check(rooms_for(r, "the initech ltd audit") == [m.WORK_ROOM] * 2, "site-only term")
+    check(rooms_for(r, "acmecorp is up") == [m.NOTES_ROOM] * 2, "file replaced")
+    # comments, blank lines and padding are ignored, a short term never matches
+    write_site(["# acmecorp", "", "   ", "  Zeta Works  ", "# hidden term", "abc"])
+    check(rooms_for(r, "zeta works") == [m.WORK_ROOM] * 2, "padded term")
+    check(rooms_for(r, "acmecorp") == [m.NOTES_ROOM] * 2, "comment line")
+    check(rooms_for(r, "# hidden term") == [m.NOTES_ROOM] * 2, "comment is no term")
+    check(rooms_for(r, "abc") == [m.NOTES_ROOM] * 2, "short site term")
+    check(rooms_for(r, "a # b") == [m.NOTES_ROOM] * 2, "no empty term matches all")
+    # a missing site file (or none at all) means no always-terms: nothing is work
+    SITE_TERMS.unlink()
+    check(rooms_for(r, "acmecorp zeta works") == [m.NOTES_ROOM] * 2, "no site file")
+    check(rooms_for(r, "") == [m.NOTES_ROOM] * 2, "empty text, no terms")
+    # an unreadable site file counts as missing and is logged once
+    del LOGS[:]
+    SITE_TERMS.mkdir()
+    for _ in range(3):
+        check(rooms_for(r, "acmecorp") == [m.NOTES_ROOM] * 2, "unreadable site file")
+    SITE_TERMS.rmdir()
+    check(
+        sum("site work terms file unreadable" in x for x in LOGS) == 1,
+        f"logged {LOGS}",
+    )
+    # the path comes from IRIS_SITE_WORK_TERMS, else the config folder of the owner
+    keep = dict(os.environ)
+    try:
+        os.environ.pop("IRIS_SITE_WORK_TERMS")
+        os.environ["XDG_CONFIG_HOME"] = str(TMP / "xdg")
+        check(
+            m.iris_work.site_terms_path() == TMP / "xdg" / "iris" / "work-terms",
+            f"{m.iris_work.site_terms_path()}",
+        )
+        os.environ.pop("XDG_CONFIG_HOME")
+        os.environ["HOME"] = str(TMP / "home")
+        check(
+            m.iris_work.site_terms_path()
+            == TMP / "home" / ".config" / "iris" / "work-terms",
+            f"{m.iris_work.site_terms_path()}",
+        )
+    finally:
+        os.environ.clear()
+        os.environ.update(keep)
+    write_site(["acmecorp", "acme corp"])
+    # the log never holds the owner's words
+    check(not any("acme" in x for x in LOGS), f"words in the journal: {LOGS}")
+
+
+def write_site(lines):
+    """Write the site terms file (IRIS_SITE_WORK_TERMS) with a new mtime."""
+    SITE_TERMS.write_text("\n".join(lines) + "\n")
+    stamp = max(os.stat(SITE_TERMS).st_mtime_ns, 1) + 7 * 10**9 + len(lines) * 10**9
+    os.utime(SITE_TERMS, ns=(stamp, stamp))
 
 
 def write_terms(terms):
@@ -542,14 +606,14 @@ def test_a_tool_marker_marks_the_session_and_is_consumed():
 def test_the_backstops_only_add_the_mark():
     r = setup()
     marker()
-    finish(r, "=> work\nTwo threads.", text="optimuslabs status")
+    finish(r, "=> work\nTwo threads.", text="acmecorp status")
     check(rooms(r) == [m.WORK_ROOM] * 2, f"every sign at once: {rooms(r)}")
     check(spoken(r) == ["Two threads."], f"spoken {spoken(r)}")
     # no sign: personal, with or without a work room and a terms file
-    write_terms(["skill scanner"])
+    write_terms(["billing api"])
     for with_room in (WORK_ID, None):
         r = setup(work_room=with_room)
-        write_terms(["skill scanner"])
+        write_terms(["billing api"])
         finish(r, "It is sunny.", text="weather")
         check(rooms(r) == [m.NOTES_ROOM] * 2, f"personal: {rooms(r)}")
 
@@ -557,7 +621,7 @@ def test_the_backstops_only_add_the_mark():
 def test_an_ignored_reply_is_posted_to_the_room_its_session_belongs_to():
     for reply, text, has_marker in (
         ("=> work\n[IGNORE]", "play something", False),
-        ("[IGNORE]", "how is optimuslabs", False),
+        ("[IGNORE]", "how is acmecorp", False),
         ("[IGNORE]", "play something", True),
         ("**=> work**\n[IGNORE]", "play something", False),
     ):
@@ -573,13 +637,13 @@ def test_an_ignored_reply_is_posted_to_the_room_its_session_belongs_to():
             f"{reply!r}: sent {sent}",
         )
     r = setup(work_room=None)
-    finish(r, "[IGNORE]", text="how is optimuslabs", bare=True)
+    finish(r, "[IGNORE]", text="how is acmecorp", bare=True)
     check(drain(r) == [], f"posted {SENT}")
     r = setup()
     finish(r, "[IGNORE]", text="play something", bare=True)
     check(rooms(r) == [m.NOTES_ROOM] * 2, f"a personal ignore: {rooms(r)}")
     r = setup()
-    finish(r, "[IGNORE]", text="how is optimuslabs", bare=False)
+    finish(r, "[IGNORE]", text="how is acmecorp", bare=False)
     check(drain(r) == [], f"nothing without a bare wake or a clip: {SENT}")
 
 
@@ -612,7 +676,7 @@ def test_an_approval_prompt_goes_to_the_room_its_session_belongs_to():
         f"personal: {posts}",
     )
     for what, feed, marked in (
-        ("run git push on the optimuslabs repo", None, False),
+        ("run git push on the acmecorp repo", None, False),
         ("run git push", "=> work\nTwo threads need a review. ", False),
         ("run git push", "**=> work.**\nThe build failed. ", False),
         ("run git push", None, True),
@@ -622,7 +686,7 @@ def test_an_approval_prompt_goes_to_the_room_its_session_belongs_to():
         check([p[2] for p in posts] == [m.WORK_ROOM], f"{what!r}: {posts}")
         check(drain(r) == [(WORK_ID, posts[0][0])], f"{what!r}: sent {SENT}")
     r = setup(work_room=None)
-    approve(r, "run git push on the optimuslabs repo")
+    approve(r, "run git push on the acmecorp repo")
     check(drain(r) == [], f"no work room: {SENT}")
 
 
@@ -651,7 +715,7 @@ def test_the_rest_notice_names_the_room_the_rest_is_posted_to():
     check(said[-1] == m.WORK_REST_NOTICE, f"marked: {said}")
     check(m.WORK_REST_NOTICE == "The rest is in the work room.", m.WORK_REST_NOTICE)
     r = setup()
-    said = say_long(r, "r1", LONG, text="how is optimuslabs")
+    said = say_long(r, "r1", LONG, text="how is acmecorp")
     check(said[-1] == m.WORK_REST_NOTICE, f"words: {said}")
     r = setup()
     marker()

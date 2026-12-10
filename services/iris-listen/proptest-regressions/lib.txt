@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc b0d1e1ec07e97c2eb42b2b2a600a790e84883e1a21d0d89a88f65e86fa210e59 # shrinks to text = "Mm-hm?", start = 0.0, len = 0.1, into = 0.0
+cc df16df3fa32bd8c99acb71050cdbe5816d7d2c0c00f94e6ceb23729d288e5eb3 # shrinks to heard = Some(("Mm-hm?", " ")), req = "play", start = 0.0, len = 0.1, into = 0.0

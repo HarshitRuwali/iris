@@ -7,6 +7,14 @@ Checks over the repository itself, and the runner CI uses for every test in the 
     tests/run-tests.sh shell      # every tests/*-test.sh
     tests/run-tests.sh python     # every Python test in the repo
     tests/run-tests.sh python --list
+    tests/run-tests.sh python -j 8   # 8 tests at a time
+
+The tests run in parallel, as many as the machine has cores up to 6; `-j N` (or `--jobs N`, or
+`IRIS_TEST_JOBS=N`, with the option winning) sets the number and `-j 1` runs them one after the
+other. Each test's output is kept and shown whole when it ends, and the result lines come in the
+order of `--list` whatever the order the tests end in, so the report reads the same at any N.
+That makes one rule for a test: it uses its own temporary directory and no fixed port, because
+other tests run beside it.
 
 CI runs exactly these two commands (`.github/workflows/ci.yml`), so a new test needs no
 workflow change, only the right name:
@@ -52,6 +60,73 @@ one the command's parser defines (the option table in `src/cli.rs` for a Rust co
 Prints `MISSING ...`, `BROKEN link ...` or a sentence naming the drift, and exits
 non-zero if any is found.
 
+## bug-properties/ and bug-properties-test.sh
+
+`bug-properties/` holds the ledgers of every bug fixed in this repository and what keeps it
+fixed: `rust.tsv` (the Rust code), `relay.tsv` (the Python voice relay) and `other.tsv` (the
+rest of the Python and the shell scripts). One row per fixed defect, tab separated; a commit that
+fixed several defects has several rows. The columns are `commit` (12 characters), `subject`,
+`status` (`property`: a test over generated input covers the rule the bug broke; `example`: an
+example test does and a property is not meaningful; `none`: nothing does, the note says why),
+`test` (`<path>::<test name>`, empty or `-` for `none`), `mutation` (`fails` when the test failed
+with the bug put back, `not run` otherwise) and `note`. A property counts only when it failed
+under its bug: the mutation is a scratch edit of the shipped code, never committed.
+
+`bug-properties-test.sh` checks the ledgers against git and the sources: each commit exists with
+the subject the row gives, the words of `status` and `mutation` are the allowed ones, the named
+test is written in the named file, and every non-merge commit whose subject starts with `fix`
+and that is reachable from the commit in `bug-properties/covered-through` has a row. A fix made
+after that commit is not refused for lacking a row; add its row and move `covered-through`
+forward to keep the ledgers complete. The check needs the full history, so CI's `repo checks`
+job checks out with `fetch-depth: 0`.
+
+A row whose `subject` is `(withheld)` is not compared with git's subject; its commit must still
+exist. A copy of the repository that starts from a snapshot does not hold the commits the
+ledgers name: it carries the file `bug-properties/history-elsewhere`, and while the commit in
+`covered-through` is absent there, the rows are checked against the sources only (the allowed
+words, the notes and that each named test is written). Without that file a missing commit fails
+as before.
+
+The Rust properties are `proptest` tests next to the code they test: a `property_tests` or
+`properties` module in the file, or `libs/iris-intents/src/properties.rs`. A property that finds
+a counterexample the code still has is `#[ignore = "counterexample: ..."]` and its failing input
+is kept in the crate's `proptest-regressions/` folder. The Python ones are described under
+[Property tests](#property-tests) below.
+
+## site-details-test.py
+
+Fails when a tracked file names a particular owner's machines, accounts or organisation
+(found by the runner like any `tests/*-test.py`; standard library only). It reads every
+tracked text file for shapes (a tailnet address outside `100.64.0.0/24`, a tailnet name that
+is not a placeholder, a hardware address outside the placeholder ranges, a home directory of
+a real-looking account, a Matrix id or a mail address on a domain that is not reserved for
+examples) and for words: each word and hyphenated compound is hashed and compared with a
+list of hashes of names that were once written into the repo, so the check does not hold the
+names. `SITE_DETAILS_ROOT=<dir>` reads every file under another directory instead, which is
+how it was seen failing: one planted value of each shape and one listed name each fail, a
+file of placeholders passes, and an empty directory fails. Where a site value belongs is
+[docs/site-settings.md](../docs/site-settings.md).
+
+## setup-skills-test.sh
+
+The setup skills under `skills/` stay whole and in step with the code: every folder has a
+`SKILL.md` whose front matter names the folder and has a description; every skill has the
+sections an agent relies on and points at the ground rules; every skill named exists and the
+entry skill names every part; every installer component a skill
+names is one the installer has; every unit named is one this repo ships or a known unit of another program;
+every `IRIS_` setting named is one the code or the docs outside `skills/` know; every repo
+path in backticks exists; `.claude/skills` is a link to `skills/`. `SETUP_SKILLS_DIR=<dir>`
+reads another copy of the skills, which is how it was seen failing.
+
+## fetch-models-test.sh
+
+Runs `deploy/voice/fetch-models.sh` against a fake `curl` and a model table of its own, with
+no network: a model is downloaded, checked and installed; one that is there is left alone; a
+download that does not match its sha256 installs nothing and leaves no file behind;
+`--dry-run` downloads nothing; `voice` leaves the extra models out; an unknown name is a usage
+error. Then the real table, `deploy/voice/models.tsv`: its checksums are the ones the installer
+prints, and it has a row for every model the units name.
+
 ## install-test.sh
 
 Runs `deploy/voice/install.sh all` (and single components) against stub commands (a fake `systemctl` that records its calls and
@@ -64,6 +139,18 @@ changed file restarts only its component's services (a new `iris-corpus` binary 
 branch and dirty-tree guard, `--check`, `HERMES_HOME`, the plugin folders, a bad drop-in, a new
 drop-in found by `all`, and that `--dry-run` writes and runs nothing. Prints `FAIL <check>` per
 problem and `install ok` when there is none.
+
+## run-tests-test.sh
+
+Runs `tests/run-tests.sh` from a copy in a throwaway tree of small tests that pass, fail or wait
+for each other. It checks that the result lines and a failure's output come in the order of the
+tests at `-j 1` and at `-j 4` (the first test is the slowest), that the report is the same text
+at any job count, the exit codes (0, 1 for a failure or no tests, 2 for a usage error), `--list`
+and `--help`, that a listed `tests/not-in-ci.txt` entry is skipped, and the job count: `-j N`,
+`--jobs N`, `--jobs=N` and `-jN`, then `IRIS_TEST_JOBS`, then the default. That tests really run
+at the same time is shown by tests that each wait for the other's marker file, so they can only
+pass together and never wait a fixed time. Prints `FAIL <check>` per problem and
+`run-tests-test: ok` when there is none.
 
 ## layout-test.sh
 
@@ -82,6 +169,13 @@ and that code under `services/` and `libs/` does not reach into
 Shared-code rule: fails when `jscpd` finds duplicated Rust code under
 `services/` and `libs/` (thresholds in `.jscpd.json`). It re-runs itself in
 `node:lts-slim` when `npx` is not installed.
+
+## mic-unmute-test.sh
+
+Fails when an uncommented line of an `iris-listen` unit under `deploy/` names
+`MIC_UNMUTE_CMD`. The listener's one shell command is that variable, so a unit that never
+sets it never unmutes a microphone muted on purpose (see `docs/invariants.md`). Prints the
+offending line and `FAIL`, or `ok`.
 
 ## soloist-update-test.sh
 
@@ -102,6 +196,12 @@ check does not restart, that two in a row do, that a hang counts as a failure, t
 healthy check clears the count, that nothing is checked while the service is inactive
 or just started, and that `--dry-run` restarts nothing. Prints `FAIL <check>` per
 problem and `soloist-watchdog ok` when there is none.
+
+## soloist-unit-test.sh
+
+Reads `deploy/voice/soloist/soloist.service`: the unit waits for a name to resolve before
+Soloist starts (at boot the network comes up after the user manager), the wait is a counted loop,
+and `TimeoutStartSec` is longer than the whole wait. Prints one `ok:` line or `FAIL: <reason>`.
 
 ## hermes-t3-login-test.sh
 
@@ -128,7 +228,9 @@ narrows the list, that an optional unit that is not installed is skipped and one
 installed but inactive fails, that the post sends the text on stdin, that `--dry-run` changes nothing and that no file is
 left in the spool.
 Prints the unittest result and exits non-zero on a failure. Nothing real is started,
-spoken, spooled or posted.
+spoken, spooled or posted. The tool looks at the relay's journal every 0.5 s; the test hands
+it a clock whose `sleep` is a few milliseconds, so the wait is still for the journal line (with
+the tool's own deadline) and only the gap between two looks is short.
 
 ## tools/asr-bench/test_bench.py
 
@@ -185,3 +287,23 @@ existing id file is kept without `--force`, that the voice notes room's id is ne
 written, that `--adopt` takes the joined room of that name only when it is encrypted and
 holds nobody else, and that the token is never printed. Nothing real is contacted. Prints
 `FAIL <check>` or `make-work-room ok`.
+
+## Property tests
+
+A property test states the rule a fixed bug broke and checks it over generated inputs, so the
+whole class of bug is covered and not only the reported example. They are ordinary tests
+for the runner: `test_properties.py` next to the code it covers (iris-memory, iris-lamp,
+iris-presence, iris-dashboard, the Hermes plugins and jobs, the background skill,
+`tools/voice-eval/`, `deploy/voice/`), and `tests/<name>-prop-test.py` for the shell scripts
+under `deploy/` and for `tests/conventional-commits.sh`. They use the standard library only.
+
+Each folder with properties holds its own small `prop.py` (a component may not import the
+repo-level `tests/` folder, so the copies are identical on purpose): `forall(gen, prop,
+cases)` draws inputs from a seeded `random.Random` and, when `prop` fails, reports the seed,
+the case number and the input. The seed is fixed, so a run is repeatable; `PROP_SEED=7`
+and `PROP_CASES=1000` replay or widen a run:
+
+    PROP_SEED=7 python3 -I hermes/skills/iris-background/test_properties.py
+
+The rows of `tests/bug-properties/other.tsv` name these tests (see
+[bug-properties/](#bug-properties-and-bug-properties-testsh) above).

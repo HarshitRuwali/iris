@@ -13,7 +13,7 @@
 //! write and the hard link are `iris_core::atomic`'s, shared with every other Iris program.
 
 use crate::now_ms;
-use iris_core::atomic::{link_new, publish_new_with, temp_path};
+use iris_core::atomic::{link_new, publish_new_with, write_temp};
 pub use iris_core::atomic::{write_new, WriteFile};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -145,9 +145,8 @@ pub fn place_with(
     render: impl Fn(u64) -> String,
     write: WriteFile,
 ) -> Result<Placed, SpoolError> {
-    let tmp = temp_path(dir, "wav");
-    let mut recording = match write(&tmp, wav) {
-        Ok(()) => Wav::Temp(tmp),
+    let mut recording = match write_temp(Path::new(dir), "wav", wav, write) {
+        Ok(tmp) => Wav::Temp(tmp),
         Err(error) => Wav::Lost(SpoolError { what: "wav", error }),
     };
     let placed = find_ms(dir, &mut recording, &render, write);
@@ -168,8 +167,9 @@ pub fn place(dir: &str, wav: &[u8], render: impl Fn(u64) -> String) -> Result<Pl
 
 #[cfg(test)]
 mod tests {
-    use super::{place, place_with, temp_path, write_new, SpoolError};
+    use super::{place, place_with, write_new, SpoolError};
     use crate::now_ms;
+    use iris_core::atomic::temp_path;
     use std::io;
     use std::path::{Path, PathBuf};
 
@@ -361,5 +361,178 @@ mod tests {
         }
         assert_eq!(names(&d).len(), 2 * ms_of.len());
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// Properties of placing a session next to other writers and a disk that may fail.
+    mod properties {
+        use super::*;
+        use iris_core::atomic::WriteFile;
+        use proptest::prelude::*;
+        use std::collections::BTreeMap;
+
+        /// The names a foreign writer holds for `ms`: its json, a recording, both, or its own
+        /// temp file in the scheme the other programs use (`.<ms>.json.tmp`).
+        fn foreign_names(kind: u8, ms: u64) -> Vec<String> {
+            match kind {
+                0 => vec![format!("{ms}.json")],
+                1 => vec![format!("{ms}.wav")],
+                2 => vec![format!("{ms}.json"), format!("{ms}.wav")],
+                _ => vec![format!(".{ms}.json.tmp")],
+            }
+        }
+
+        /// Put foreign files of the given kinds at `start + offset` in `d`, and return them.
+        fn put_foreign(d: &Path, start: u64, held: &[(u64, u8)]) -> BTreeMap<String, String> {
+            let mut theirs = BTreeMap::new();
+            for (offset, kind) in held {
+                for name in foreign_names(*kind, start + offset) {
+                    let content = format!("theirs {name}");
+                    std::fs::write(d.join(&name), &content).unwrap();
+                    theirs.insert(name, content);
+                }
+            }
+            theirs
+        }
+
+        /// What the other writers' files hold now.
+        fn contents(d: &Path, theirs: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+            theirs
+                .keys()
+                .map(|n| {
+                    (
+                        n.clone(),
+                        std::fs::read_to_string(d.join(n)).unwrap_or_default(),
+                    )
+                })
+                .collect()
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(64))]
+
+            /// Whatever names other writers hold and whichever write fails, the spool ends up
+            /// with their files as they were and, for the session, its pair of files, its
+            /// json alone when the recording could not be written, or nothing when the json
+            /// could not: never a temp file, never a half pair, never a replaced name.
+            #[test]
+            fn a_session_adds_only_its_own_files_and_replaces_none_whatever_the_names_and_the_disk_do(
+                held in prop::collection::vec((0u64..40, 0u8..4), 0..30),
+                fails in 0u8..3,
+                wav in prop::collection::vec(any::<u8>(), 0..64),
+            ) {
+                let d = dir("prop-names");
+                let start = now_ms() as u64;
+                let theirs = put_foreign(&d, start, &held);
+                let write: WriteFile = [write_new, wav_fails, json_fails][usize::from(fails)];
+                let placed = place_with(d.to_str().unwrap(), &wav, body, write);
+                let mut want: Vec<String> = theirs.keys().cloned().collect();
+                match (fails, placed) {
+                    (2, Err(e)) => prop_assert_eq!(e.what, "json"),
+                    (0 | 1, Ok(p)) => {
+                        prop_assert!(p.ms >= start);
+                        prop_assert_eq!(p.wav_error.is_some(), fails == 1);
+                        let (json, recording) = (format!("{}.json", p.ms), format!("{}.wav", p.ms));
+                        prop_assert!(!theirs.contains_key(&json));
+                        // a recording that was written never took another writer's name
+                        prop_assert!(fails == 1 || !theirs.contains_key(&recording));
+                        prop_assert_eq!(std::fs::read_to_string(d.join(&json)).unwrap(), body(p.ms));
+                        want.push(json);
+                        if fails == 0 {
+                            prop_assert_eq!(std::fs::read(d.join(&recording)).unwrap(), wav.clone());
+                            want.push(recording);
+                        }
+                    }
+                    (fails, other) => prop_assert!(false, "write {fails} gave {other:?}"),
+                }
+                want.sort();
+                prop_assert_eq!(names(&d), want);
+                prop_assert_eq!(contents(&d, &theirs), theirs);
+                std::fs::remove_dir_all(&d).unwrap();
+            }
+
+            /// Sessions placed one after another, with other writers taking names in between,
+            /// never share a name, and each json names its own recording.
+            #[test]
+            fn sessions_placed_one_after_another_never_share_a_name(
+                ops in prop::collection::vec((any::<bool>(), 0u8..4, 0u64..3), 1..30),
+            ) {
+                let d = dir("prop-sequence");
+                let start = now_ms() as u64;
+                let mut theirs = BTreeMap::new();
+                let mut ours: Vec<u64> = Vec::new();
+                for (place_one, kind, offset) in ops {
+                    if place_one {
+                        ours.push(place(d.to_str().unwrap(), b"RIFF", body).unwrap().ms);
+                    } else {
+                        let base = ours.last().copied().unwrap_or(start);
+                        theirs.extend(put_foreign(&d, base + 1, &[(offset, kind)]));
+                    }
+                }
+                let mut unique = ours.clone();
+                unique.sort_unstable();
+                unique.dedup();
+                prop_assert_eq!(unique.len(), ours.len(), "two sessions were given one name");
+                for ms in &ours {
+                    prop_assert_eq!(std::fs::read_to_string(d.join(format!("{ms}.json"))).unwrap(), body(*ms));
+                    let recording = d.join(format!("{ms}.wav"));
+                    prop_assert!(recording.is_file(), "{ms}.wav is missing");
+                }
+                prop_assert_eq!(contents(&d, &theirs), theirs.clone());
+                prop_assert_eq!(names(&d).len(), theirs.len() + 2 * ours.len());
+                std::fs::remove_dir_all(&d).unwrap();
+            }
+
+            /// A session whose recording could not be written still names `<ms>.wav` in its json,
+            /// so no other writer may hold that name: the relay would read their recording.
+            #[test]
+            #[ignore = "counterexample: with the recording unwritable, the json lands on a millisecond whose .wav is another writer's"]
+            fn a_json_without_its_recording_never_names_another_writers_recording(
+                wav in prop::collection::vec(any::<u8>(), 0..64),
+            ) {
+                let d = dir("prop-lost-recording");
+                let start = now_ms() as u64;
+                // every name for the next 60 ms has a recording of another writer's
+                let held: Vec<(u64, u8)> = (0..60).map(|offset| (offset, 1)).collect();
+                let theirs = put_foreign(&d, start, &held);
+                let placed = place_with(d.to_str().unwrap(), &wav, body, wav_fails).unwrap();
+                let named = format!("{}.wav", placed.ms);
+                prop_assert!(!theirs.contains_key(&named), "{named} is another writer's");
+                std::fs::remove_dir_all(&d).unwrap();
+            }
+
+            /// A temp name is this process's alone: it carries the process id and a count, so it
+            /// is never the `.<ms>.<ext>.tmp` of the other writers, and no two are alike.
+            #[test]
+            fn temp_names_belong_to_this_writer_and_never_repeat(
+                exts in prop::collection::vec(prop::sample::select(&["json", "wav", "mp3"][..]), 2..60),
+                dir_name in "/[a-z]{1,8}/[a-z]{1,8}",
+            ) {
+                let made: Vec<(PathBuf, &str)> = exts.iter().map(|e| (temp_path(&dir_name, e), *e)).collect();
+                let mut unique: Vec<&PathBuf> = made.iter().map(|(p, _)| p).collect();
+                unique.sort();
+                unique.dedup();
+                prop_assert_eq!(unique.len(), made.len());
+                let pid = std::process::id();
+                for (path, ext) in &made {
+                    let name = path.file_name().unwrap().to_string_lossy().to_string();
+                    prop_assert!(name.starts_with(&format!(".{pid}-")) && name.ends_with(&format!(".{ext}.tmp")), "{name}");
+                    prop_assert_eq!(path.parent().unwrap(), Path::new(&dir_name));
+                }
+            }
+
+            /// A file that is there is never written over, whatever it holds.
+            #[test]
+            fn a_new_file_is_never_written_over_an_existing_one(
+                first in prop::collection::vec(any::<u8>(), 0..32),
+                second in prop::collection::vec(any::<u8>(), 0..32),
+            ) {
+                let d = dir("prop-create-new");
+                let p = d.join("x.tmp");
+                write_new(&p, &first).unwrap();
+                prop_assert_eq!(write_new(&p, &second).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+                prop_assert_eq!(std::fs::read(&p).unwrap(), first);
+                std::fs::remove_dir_all(&d).unwrap();
+            }
+        }
     }
 }

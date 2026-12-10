@@ -84,7 +84,9 @@ class DigestCliTests(IsolatedCase):
         self.assertEqual(out, "")
         argv = self.log.with_name("hermes-log.argv").read_text().splitlines()
         self.assertEqual(
-            argv, ["-t", "matrix", "-q"], "nothing may precede the headline"
+            argv,
+            ["-t", "matrix", "--text-only", "-q"],
+            "nothing may precede the headline",
         )
         sent = self.log.with_name("hermes-log.stdin").read_text()
         self.assertTrue(sent.startswith("Newsletters: 2 worth reading, 1 skipped"))
@@ -335,7 +337,7 @@ class FetchGmailCliTests(IsolatedCase):
             with mock.patch.object(cli, "gmail_client", return_value=client):
                 code, out, _ = run_cli("gmail", "check")
         self.assertEqual(code, 0)
-        self.assertIn("OK: harshit@example.net", out)
+        self.assertIn("OK: owner@example.net", out)
         self.assertIn("gmail.readonly", out)
         self.assertNotIn("tok-secret", out)
 

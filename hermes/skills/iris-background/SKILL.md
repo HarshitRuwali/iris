@@ -32,9 +32,9 @@ python3 ~/.hermes/skills/iris-background/bg_task.py cancel JOB_ID
    and newlines; only a line that is just `EOF` ends it. Never put a goal in double quotes
    after `--goal`: the shell would expand it before the script sees it.
 3. `--title` is a few words, like "the TTS deployment", with no backticks, dollar signs or quotes.
-4. Pick the model. The default, `claude-haiku-5-5`, is right for waiting on a T3 thread, a
-   lookup, a check or a report. Add `--model claude-sonnet-5-5 --provider anthropic` for
-   multi-step tool work that needs judgment: a deployment, an install, editing, debugging.
+4. Pick the model. The default, `claude-haiku-5-5`, suits waiting on a T3 thread, a lookup, a
+   check or a report; `--model claude-sonnet-5-5 --provider anthropic` suits work needing judgment.
+   Development work (code, a repo, a build, a test, a deploy) is a T3 thread (`t3-code`), never a helper.
 5. Run `start` once, in the same turn; it returns at once with a job id. Never wait, poll,
    start it twice or ask first: pick the most likely meaning and have the helper say which.
 6. Reply with one plain sentence, with no "if", "but", "not sure" or question: "On it; the
@@ -42,8 +42,8 @@ python3 ~/.hermes/skills/iris-background/bg_task.py cancel JOB_ID
    thread."). Then end the turn.
 7. `--deliver matrix:!room[:server][:$thread]` posts the result there instead of the voice
    notes room. The `a2a-handoff` plugin adds it in Matrix sessions; never add it by voice.
-8. Add `--work` when the job is about his work (the content that earns the `=> work` line: the
-   optimuslabs T3 environment, flagged work in the T3 digest, work mail or calendar). Its result
+8. Add `--work` when the job is about his work (the content that earns the `=> work` line: a
+   T3 environment flagged work in the T3 digest, work mail or calendar). Its result
    is posted to the work room, never the voice notes room, and nowhere with no work room. A job
    whose title, goal or answer has a work term or a `=> work` line counts too; do not rely on it.
 9. A helper stops before a critical action (deleting or overwriting data, pushes, restarts,

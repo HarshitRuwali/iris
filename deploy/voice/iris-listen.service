@@ -23,10 +23,12 @@ Environment=WAKE_TEXT=1
 Environment=SAVE_DIR=%h/.local/share/iris/voice-samples
 Environment=SPOOL_DIR=%h/.local/share/iris/voice-spool
 Environment=ACK_WAV=%h/.local/share/iris/ack
-Environment=ACK_SINK=alsa_output.usb-EMEET_OfficeCore_M0_Plus_EMEET_OfficeCore_M0_Plus_EM140c8d78cae8a613-00.analog-stereo
-Environment=SRC=alsa_input.usb-EMEET_OfficeCore_M0_Plus_EMEET_OfficeCore_M0_Plus_EM140c8d78cae8a613-00.mono-fallback
-Environment=M=%h/Developer/feasibility/models
-Environment=VAD_MODEL=%h/Developer/feasibility/models/silero_vad.onnx
+# The microphone and the speaker are this machine's own: SRC (a PipeWire source) and
+# IRIS_SINK (a PipeWire sink) in ~/.config/iris/env. Without SRC the default source is
+# recorded; without IRIS_SINK (or ACK_SINK) no acknowledgement clip is played.
+EnvironmentFile=-%h/.config/iris/env
+Environment=M=%h/.local/share/iris/models
+Environment=VAD_MODEL=%h/.local/share/iris/models/silero_vad.onnx
 Environment=HOTWORDS_FILE=%h/.local/share/iris/hotwords-iris.txt
 # 4.0, not the 2.5 default: wake recall 51 to 58 of 75 guided calls, no false wakes on TV or
 # music (5.0 starts inventing the name). Measured 2026-11-27, vault missed-wakes-2026-11.
@@ -51,7 +53,7 @@ Environment=MISS_DIR=%h/.local/share/iris/wake-misses
 # calm (DUCK_MAX_S at the latest). DUCK_LEVEL, DUCK_HOLD_S, DUCK_MAX_S and SOLOIST_BIN take their
 # defaults here; a value that is out of range stops the listener at start. See docs/voice/music.md,
 # "Ducking the music".
-ExecStart=/bin/bash -c 'set -o pipefail; pw-record --target "$SRC" --raw --rate 16000 --channels 1 --format s16 - | exec %h/.local/bin/iris-listen "$M/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20" %h/.local/share/iris/keywords-iris.txt "$M/sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming"'
+ExecStart=/bin/bash -c 'set -o pipefail; ACK_SINK="$${ACK_SINK:-$${IRIS_SINK:-}}"; if [ -n "$$ACK_SINK" ]; then export ACK_SINK; else export -n ACK_SINK; fi; pw-record $${SRC:+--target "$$SRC"} --raw --rate 16000 --channels 1 --format s16 - | exec %h/.local/bin/iris-listen "$M/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20" %h/.local/share/iris/keywords-iris.txt "$M/sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming"'
 # slow restarts: the EMEET firmware hangs on rapid stream open/close
 Restart=on-failure
 RestartSec=30

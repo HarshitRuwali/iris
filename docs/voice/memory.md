@@ -41,10 +41,11 @@ what runs on the box.
 - **Store.** `~/.local/share/iris/memory/memory.db` (the directory 0700, the file 0600, WAL),
   created on first use. It holds typed facts (`user`, `preference`, `project`, `device`,
   `reference`), episodes (every exchange and local action) and daily summaries, each in a
-  scope: `personal` (the default) or `work`. Work content (the `optimuslabs` T3 environment
-  and its projects, the Google `work` account) may be spoken and posted only to the work room,
+  scope: `personal` (the default) or `work`. Work content (the T3 environments flagged work
+  and their projects, the Google `work` account) may be spoken and posted only to the work room,
   so every reader and the writer timer use the personal scope unless asked for `work`; the
-  rules are in the [Scopes](../../services/iris-memory/README.md#scopes) section of the README.
+  rules, including the owner's site file of always-work terms, are in the
+  [Scopes](../../services/iris-memory/README.md#scopes) section of the README.
 - **Install.** `deploy/voice/install.sh memory` installs the command, the package and four units:
   `iris-memory.service` with `iris-memory.timer` (the writer, `iris-memory distill`, every 30
   minutes) and `iris-memory-summarise.service` with `iris-memory-summarise.timer` (yesterday's

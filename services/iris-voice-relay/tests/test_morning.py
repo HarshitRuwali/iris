@@ -92,14 +92,14 @@ def test_date_words():
 
 
 def test_weather_renderings():
-    os.environ["IRIS_WEATHER_LATLON"] = "30.32,78.03"
-    os.environ["IRIS_PLACE"] = "Dehradun"
+    os.environ["IRIS_WEATHER_LATLON"] = "51.48,0.0"
+    os.environ["IRIS_PLACE"] = "Greenwich"
     Fetched.calls.clear()
     data = weather.forecast(fetch=Fetched)
-    check(data is not None and "latitude=30.32" in Fetched.calls[0][0], "fetch")
+    check(data is not None and "latitude=51.48" in Fetched.calls[0][0], "fetch")
     check(
         weather.spoken(data)
-        == "In Dehradun it is 24 degrees and partly cloudy now, with a high of 30 and a 40 percent chance of rain.",
+        == "In Greenwich it is 24 degrees and partly cloudy now, with a high of 30 and a 40 percent chance of rain.",
         weather.spoken(data),
     )
     check(
@@ -112,15 +112,15 @@ def test_weather_renderings():
     dry = json.loads(json.dumps(ANSWER))
     dry["daily"]["precipitation_probability_max"][0] = 10
     check(
-        weather.spoken(dry, "Dehradun").endswith("with a high of 30."),
-        weather.spoken(dry, "Dehradun"),
+        weather.spoken(dry, "Greenwich").endswith("with a high of 30."),
+        weather.spoken(dry, "Greenwich"),
     )
     # "an" before 8, 11, 18 and the eighties, "a" otherwise
     wet = json.loads(json.dumps(ANSWER))
     wet["daily"]["precipitation_probability_max"][0] = 82
     check(
-        weather.spoken(wet, "Dehradun").endswith("an 82 percent chance of rain."),
-        weather.spoken(wet, "Dehradun"),
+        weather.spoken(wet, "Greenwich").endswith("an 82 percent chance of rain."),
+        weather.spoken(wet, "Greenwich"),
     )
     check(
         [weather.article(n) for n in (8, 11, 18, 80, 89, 20, 90, 18.4)]
@@ -136,8 +136,8 @@ def test_weather_renderings():
     )
     os.environ["IRIS_WEATHER_LATLON"] = "not,numbers"
     check(weather.latlon() is None, "an unreadable place")
-    os.environ["IRIS_WEATHER_LATLON"] = "30.32,78.03"
-    check(weather.latlon() == (30.32, 78.03), "a readable place")
+    os.environ["IRIS_WEATHER_LATLON"] = "51.48,0.0"
+    check(weather.latlon() == (51.48, 0.0), "a readable place")
     logged = []
     check(weather.forecast(fetch=failing, log=logged.append) is None, "a failed fetch")
     check(logged == ["weather unavailable: OSError"], f"{logged}")
@@ -148,10 +148,10 @@ def test_weather_renderings():
 def test_the_brief():
     day = datetime.date(2026, 10, 22)
     want = (
-        "Good morning. It is Thursday, the 22nd of October. In Dehradun it is 24 degrees and "
+        "Good morning. It is Thursday, the 22nd of October. In Greenwich it is 24 degrees and "
         "partly cloudy now, with a high of 30 and a 40 percent chance of rain."
     )
-    got = morning.brief(day, weather.spoken(ANSWER, "Dehradun"))
+    got = morning.brief(day, weather.spoken(ANSWER, "Greenwich"))
     check(got == want, got)
     check(len(got) <= morning.ANNOUNCE_MAX_CHARS, f"{len(got)} chars")
     # nothing extra: no weather means no weather sentence, no entries mean no schedule
@@ -169,8 +169,8 @@ def test_the_brief():
     trimmed = morning.brief(day, long_weather, limit=60)
     check(trimmed == head, trimmed)
     # compose() uses the fake fetch and the place from the environment
-    os.environ["IRIS_WEATHER_LATLON"] = "30.32,78.03"
-    os.environ["IRIS_PLACE"] = "Dehradun"
+    os.environ["IRIS_WEATHER_LATLON"] = "51.48,0.0"
+    os.environ["IRIS_PLACE"] = "Greenwich"
     check(morning.compose(day, fetch=Fetched) == want, "compose")
     check(
         morning.compose(day, fetch=failing) == morning.brief(day, ""),
@@ -192,7 +192,7 @@ def test_the_announce_file():
         check(again.name == "1700000000001.json", f"same millisecond: {again.name}")
         # --dry-run prints and writes nothing
         os.environ["IRIS_DATA_DIR"] = tmp
-        os.environ["IRIS_WEATHER_LATLON"] = "30.32,78.03"
+        os.environ["IRIS_WEATHER_LATLON"] = "51.48,0.0"
         out = io.StringIO()
         real_stdout, sys.stdout = sys.stdout, out
         try:
@@ -218,7 +218,7 @@ def test_the_announce_file():
         written = json.loads((spool / names[-1]).read_text())["announce"]
         check(
             written.startswith(
-                "Good morning. It is Thursday, the 22nd of October. In Dehradun"
+                "Good morning. It is Thursday, the 22nd of October. In Greenwich"
             ),
             written,
         )

@@ -10,8 +10,8 @@ pub mod room;
 pub mod spool;
 pub mod wake;
 pub use iris_intents::{
-    bare_opener, closable_prefix, live_prefix, match_intent, relay_intent, EarlyIntent as Intent,
-    Origin, MEDIA_WORDS,
+    bare_opener, closable_prefix, live_prefix, match_intent, relay_intent, starts_another,
+    EarlyIntent as Intent, Origin, MEDIA_WORDS,
 };
 pub use wake::{
     barge_words, friday_wake, loose_bare_wake, match_wake, name_position, wake_command,
@@ -50,11 +50,6 @@ pub const CALL_ASSUME_S: f64 = 10.0;
 pub fn call_until(contents: Option<&str>, now_s: f64) -> Option<f64> {
     let t: f64 = contents?.trim().parse().ok()?;
     (t.is_finite() && t > now_s).then_some(t)
-}
-
-/// Whether call mode is on: [`call_until`] has an end time.
-pub fn call_active(contents: Option<&str>, now_s: f64) -> bool {
-    call_until(contents, now_s).is_some()
 }
 
 /// Call mode started or ended, as seen by [`CallState::check`].
@@ -190,8 +185,9 @@ pub const ACK_PHRASES: [&str; 7] = [
     "Go ahead.",
 ];
 
-/// Other ways the recogniser writes what the short clips say.
-const ACK_VARIANTS: [&str; 6] = ["Mm hmm", "Mhm", "Hmm", "Hm", "Mm", "Um"];
+/// Other ways the recogniser writes what the short clips say ("Mm-hm" reads as the two words
+/// "Mm hm").
+const ACK_VARIANTS: [&str; 7] = ["Mm hmm", "Mm hm", "Mhm", "Hmm", "Hm", "Mm", "Um"];
 
 /// Words the recogniser swaps for one another when it hears a clip: "Yeah?" and "Yep?", and
 /// "Here." (two edits from "hear", so the edit rule does not reach it).
@@ -574,6 +570,17 @@ pub fn session_due(
         now >= last_end + dispatch_s
     } else {
         now > window_end
+    }
+}
+
+/// Take the value out of `slot` when `due` says it is ready, and leave it where it is when it is
+/// not. The check comes first: taking the value to look at it and dropping it when it is not
+/// ready loses a session that has only not been due yet.
+pub fn take_if_due<T>(slot: &mut Option<T>, due: impl FnOnce(&T) -> bool) -> Option<T> {
+    if slot.as_ref().is_some_and(due) {
+        slot.take()
+    } else {
+        None
     }
 }
 
@@ -1379,7 +1386,8 @@ pub enum EarlyAction {
 /// `fresh` says the partial was decoded after the last speech chunk, so it holds everything
 /// he said. A finished command ([`Intent::closable`]: exact, no free-text slot) is closed on
 /// once `EARLY_CONFIRM_S` of silence follows (a lone "play", "stop" or "cancel" is not:
-/// [`bare_opener`]); text that could still grow into one ([`closable_prefix`]) is kept;
+/// [`bare_opener`]; nor is a command that one more word turns into a different one:
+/// [`starts_another`]); text that could still grow into one ([`closable_prefix`]) is kept;
 /// anything else stops the decoding for this capture: text that cannot become a command, one
 /// that has entered a free-text slot ("play bohemian", "remind me to call"), one that is only
 /// a slipped match (`fuzzy`) once its silence is confirmed, `EARLY_MAX_S` and `EARLY=0`.
@@ -1396,11 +1404,18 @@ pub fn early_decision(
     decide_text(command, fresh && quiet >= cfg.confirm_chunks())
 }
 
+/// Whether a capture holding `command`, matched as `intent`, may be closed on: a finished
+/// command ([`Intent::closable`]) that is no lone opener ([`bare_opener`]) and not the start of
+/// a different command ([`starts_another`]: "play the song" begins "play the song <name>").
+fn closes(intent: &Intent, command: &str) -> bool {
+    intent.closable() && !bare_opener(command) && !starts_another(command)
+}
+
 /// [`early_decision`] on the text alone; `settled`: the partial is fresh and the confirming
 /// silence has come.
 fn decide_text(command: &str, settled: bool) -> EarlyAction {
     match match_intent(command) {
-        Some(i) if settled && i.closable() && !bare_opener(command) => EarlyAction::Close(i),
+        Some(i) if settled && closes(&i, command) => EarlyAction::Close(i),
         Some(i) if settled && i.fuzzy => EarlyAction::Stop,
         _ if closable_prefix(command) => EarlyAction::Keep,
         _ => EarlyAction::Stop,
@@ -3168,11 +3183,37 @@ mod early_tests {
                 assert_eq!(a, EarlyAction::Stop, "{text:?}");
             }
         }
-        // "play the song" is play_music for the relay; the free ones are the named ones
-        assert_eq!(
-            closes_on(&decide("play the song", 9, true)),
-            Some("play_music")
-        );
+    }
+
+    #[test]
+    fn a_command_that_starts_a_different_one_is_kept_open_not_closed_on() {
+        // each is a finished command for the relay, and the start of the longer one beside it
+        for (text, longer) in [
+            ("play the song", "play the song alarm"),
+            ("play music", "play music by queen"),
+            ("play some music", "play some music by queen"),
+            ("lamp music", "lamp music off"),
+            ("rainbow mode", "rainbow mode off"),
+            ("party mode", "party mode off"),
+        ] {
+            let short = match_intent(text).expect(text);
+            let long = match_intent(longer).expect(longer);
+            assert!(short.complete && long.complete, "{text:?}");
+            assert_ne!(short.name, long.name, "{text:?} and {longer:?}");
+            // the silence is confirmed, yet the capture stays open and the decoding goes on
+            assert_eq!(decide(text, 9, true), EarlyAction::Keep, "{text:?}");
+        }
+        // a command that only grows into itself is closed on as before
+        for text in [
+            "pause the music",
+            "set volume to 40",
+            "lamp on",
+            "lamp music off",
+            "what time is it",
+            "set a timer for 5 minutes",
+        ] {
+            assert!(closes_on(&decide(text, 9, true)).is_some(), "{text:?}");
+        }
     }
 
     #[test]
@@ -3733,12 +3774,16 @@ mod early_tests {
 mod call_mode_tests {
     use super::*;
 
+    fn call_is_on(contents: Option<&str>, now_s: f64) -> bool {
+        call_until(contents, now_s).is_some()
+    }
+
     #[test]
     fn call_mode_is_on_only_for_a_finite_time_in_the_future() {
-        assert!(call_active(Some("1000.5\n"), 999.0));
-        assert!(call_active(Some(" 1000 "), 999.9));
-        assert!(!call_active(Some("1000"), 1000.0), "the end itself is past");
-        assert!(!call_active(Some("1000"), 1001.0), "past");
+        assert!(call_is_on(Some("1000.5\n"), 999.0));
+        assert!(call_is_on(Some(" 1000 "), 999.9));
+        assert!(!call_is_on(Some("1000"), 1000.0), "the end itself is past");
+        assert!(!call_is_on(Some("1000"), 1001.0), "past");
         for bad in [
             "",
             "\n",
@@ -3751,9 +3796,9 @@ mod call_mode_tests {
             "-inf",
             "1e999",
         ] {
-            assert!(!call_active(Some(bad), 10.0), "{bad:?}");
+            assert!(!call_is_on(Some(bad), 10.0), "{bad:?}");
         }
-        assert!(!call_active(None, 10.0), "no file");
+        assert!(!call_is_on(None, 10.0), "no file");
         assert_eq!(call_until(Some("1500"), 10.0), Some(1500.0));
     }
 
@@ -4386,6 +4431,335 @@ mod name_position_tests {
         ] {
             assert_eq!(match_line(text), line, "{text:?}");
             assert_eq!(match_line(text).matches('\t').count(), 4, "{text:?}");
+        }
+    }
+}
+
+/// Properties of the acknowledgement cut. Each states the rule a fixed defect broke, over
+/// generated input.
+#[cfg(test)]
+mod ack_property_tests {
+    use super::{strip_leading_ack, AckPlay, ACK_PHRASES, ACK_VARIANTS};
+    use proptest::prelude::*;
+
+    /// Seconds the mic's player and the room add after the clip.
+    const TAIL: f64 = 0.4;
+
+    /// Words of a request that no clip phrase or recogniser spelling of one can be mistaken for.
+    const REQUEST_WORDS: &[&str] = &[
+        "play", "change", "set", "turn", "timer", "music", "lamp", "volume", "minutes", "five",
+        "skip", "the", "to", "mode", "pause", "next",
+    ];
+
+    /// What the recogniser writes for the short clips, listed here and not taken from the
+    /// constants under test: the spellings of the clips in use, those of two clips that are
+    /// gone (`Mm-hm?`, `Hmm?`) and the ways it mishears the rest.
+    const SPELLINGS: &[&str] = &[
+        "Yeah?",
+        "Sup?",
+        "Here.",
+        "Yep?",
+        "What's up?",
+        "I'm here.",
+        "Go ahead.",
+        "Mm-hm?",
+        "Hmm?",
+        "Mm hmm",
+        "Mhm",
+        "Hmm",
+        "Hm",
+        "Mm",
+        "Um",
+        "Yup.",
+        "Yea?",
+        "Soup?",
+        "Hear.",
+        "Whats up",
+        "Im here",
+    ];
+
+    /// Every text a clip can come out as: [`SPELLINGS`] and every phrase the listener knows.
+    fn clip_texts() -> Vec<&'static str> {
+        SPELLINGS
+            .iter()
+            .chain(&ACK_PHRASES)
+            .chain(&ACK_VARIANTS)
+            .copied()
+            .collect()
+    }
+
+    /// A clip text spelled the way the recogniser might: any letter case, then trailing marks.
+    fn heard_clip() -> impl Strategy<Value = String> {
+        let n = clip_texts().len();
+        (
+            0..n,
+            prop::collection::vec(any::<bool>(), 12),
+            "[?.! ]{0,3}",
+        )
+            .prop_map(|(i, upper, marks)| {
+                let text = clip_texts()[i];
+                let cased: String = text
+                    .chars()
+                    .zip(upper.iter().cycle())
+                    .map(|(c, up)| if *up { c.to_ascii_uppercase() } else { c })
+                    .collect();
+                format!("{cased}{marks}")
+            })
+    }
+
+    /// A request of one to six plain words, with an optional closing mark.
+    fn request() -> impl Strategy<Value = String> {
+        (
+            prop::collection::vec(prop::sample::select(REQUEST_WORDS), 1..=6),
+            prop::sample::select(&["", ".", "?"][..]),
+        )
+            .prop_map(|(words, mark)| format!("{}{mark}", words.join(" ")))
+    }
+
+    /// A clip that started at `start` seconds and lasts `len`.
+    fn clip(start: f64, len: f64) -> AckPlay {
+        AckPlay { start, len }
+    }
+
+    proptest! {
+        #[test]
+        fn a_clip_heard_back_alone_is_never_a_command(
+            text in heard_clip(),
+            start in 0.0f64..1000.0,
+            len in 0.1f64..5.0,
+            into in 0.0f64..1.0,
+        ) {
+            let first_sound = start + into * (len + TAIL) * 0.99;
+            prop_assert_eq!(clip(start, len).command_in(&text, first_sound, TAIL), None);
+        }
+
+        #[test]
+        fn a_request_said_over_the_clip_comes_out_whole_with_or_without_the_clip_in_front(
+            heard in prop::option::of((heard_clip(), prop::sample::select(&[" ", ". ", ", "][..]))),
+            req in request(),
+            start in 0.0f64..1000.0,
+            len in 0.1f64..5.0,
+            into in 0.0f64..1.0,
+        ) {
+            let said = match &heard {
+                Some((clip_text, sep)) => format!("{}{sep}{req}", clip_text.trim_end()),
+                None => req.clone(),
+            };
+            let first_sound = start + into * (len + TAIL) * 0.99;
+            prop_assert_eq!(
+                clip(start, len).command_in(&said, first_sound, TAIL),
+                Some(req)
+            );
+        }
+
+        #[test]
+        fn a_capture_that_began_after_the_clip_and_its_tail_is_never_cut(
+            text in "\\PC{0,40}",
+            start in 0.0f64..1000.0,
+            len in 0.1f64..5.0,
+            tail in 0.0f64..2.0,
+            after in 0.0f64..50.0,
+        ) {
+            let first_sound = start + len + tail + after;
+            prop_assert_eq!(
+                clip(start, len).command_in(&text, first_sound, tail),
+                Some(text)
+            );
+        }
+
+        #[test]
+        fn what_is_cut_from_the_front_of_a_transcript_leaves_the_end_of_it(text in "\\PC{0,40}") {
+            if let Some(rest) = strip_leading_ack(&text) {
+                prop_assert!(text.trim_end().ends_with(&rest), "{rest:?} is not the end of {text:?}");
+            }
+        }
+    }
+}
+
+/// Properties of the hand-off of the open session to the spool.
+#[cfg(test)]
+mod hand_off_property_tests {
+    use super::{session_due, take_if_due};
+    use proptest::prelude::*;
+
+    /// A last utterance and a window end, the seconds to dispatch, and a time that is a whole
+    /// number of quarter seconds before or after the instant a session falls due.
+    fn times() -> impl Strategy<Value = (f64, f64, f64, f64)> {
+        (
+            0.0f64..1e6,
+            0.0f64..1e6,
+            0.0f64..10.0,
+            (-12i32..=12).prop_map(|k| f64::from(k) * 0.25),
+        )
+    }
+
+    proptest! {
+        #[test]
+        fn a_session_is_never_due_while_speech_is_being_captured(
+            has_text in any::<bool>(),
+            now in 0.0f64..1e6,
+            last_end in 0.0f64..1e6,
+            window_end in 0.0f64..1e6,
+            dispatch_s in 0.0f64..10.0,
+        ) {
+            prop_assert!(!session_due(has_text, now, last_end, window_end, dispatch_s, true));
+        }
+
+        #[test]
+        fn a_session_that_is_due_stays_due_as_time_passes(
+            has_text in any::<bool>(),
+            first in 0.0f64..1e6,
+            later in 0.0f64..1e4,
+            last_end in 0.0f64..1e6,
+            window_end in 0.0f64..1e6,
+            dispatch_s in 0.0f64..10.0,
+        ) {
+            let due_at = |now| session_due(has_text, now, last_end, window_end, dispatch_s, false);
+            if due_at(first) {
+                prop_assert!(due_at(first + later));
+            }
+        }
+
+        #[test]
+        fn a_session_with_a_command_is_due_dispatch_seconds_after_its_last_utterance(
+            (last_end, window_end, dispatch_s, around) in times(),
+        ) {
+            let now = last_end + dispatch_s + around;
+            prop_assert_eq!(
+                session_due(true, now, last_end, window_end, dispatch_s, false),
+                around >= 0.0
+            );
+        }
+
+        #[test]
+        fn a_session_with_no_command_is_dropped_once_its_window_has_passed(
+            (last_end, window_end, dispatch_s, around) in times(),
+        ) {
+            let now = window_end + around;
+            prop_assert_eq!(
+                session_due(false, now, last_end, window_end, dispatch_s, false),
+                around > 0.0
+            );
+        }
+
+        /// The session slot over a run of ticks: a session that is not due is still in the slot
+        /// and unchanged, a due one is handed over exactly once, and none is ever lost.
+        #[test]
+        fn a_session_that_is_not_due_stays_in_its_slot_until_it_is_handed_over_once(
+            has_text in any::<bool>(),
+            last_end in 0.0f64..100.0,
+            window_end in 0.0f64..100.0,
+            dispatch_s in 0.0f64..10.0,
+            ticks in prop::collection::vec((0.0f64..5.0, any::<bool>()), 1..40),
+        ) {
+            let mut slot = Some(7u32);
+            let mut now = 0.0f64;
+            let mut handed = 0;
+            for (dt, talking) in ticks {
+                now += dt;
+                let due = session_due(has_text, now, last_end, window_end, dispatch_s, talking);
+                let was_there = slot.is_some();
+                let got = take_if_due(&mut slot, |_| due);
+                match (was_there, due) {
+                    (true, true) => {
+                        prop_assert_eq!(got, Some(7));
+                        prop_assert_eq!(slot, None);
+                        handed += 1;
+                    }
+                    (true, false) => {
+                        prop_assert_eq!(got, None);
+                        prop_assert_eq!(slot, Some(7), "a session not yet due was dropped");
+                    }
+                    (false, _) => prop_assert_eq!(got, None),
+                }
+            }
+            prop_assert!(handed <= 1);
+            prop_assert_eq!(handed + usize::from(slot.is_some()), 1, "the session was lost");
+        }
+    }
+}
+
+/// Properties of the follow and answer window over any run of the events that touch it.
+#[cfg(test)]
+mod window_property_tests {
+    use super::{Route, Window};
+    use proptest::prelude::*;
+
+    /// What can happen to the window at some moment.
+    #[derive(Clone, Debug)]
+    enum Event {
+        /// A wake phrase.
+        Wake,
+        /// The relay's `.arm` file.
+        Arm,
+        /// The relay's `.follow` file.
+        Follow,
+        /// An utterance without a wake phrase was routed.
+        Spoken(Route),
+    }
+
+    /// Events, each a number of seconds after the one before, with the lengths of the windows.
+    fn runs() -> impl Strategy<Value = Vec<(Event, f64, f64)>> {
+        let spoken = prop_oneof![
+            Just(Route::FollowUp),
+            Just(Route::Heard),
+            Just(Route::Ignored)
+        ];
+        let event = prop_oneof![
+            Just(Event::Wake),
+            Just(Event::Arm),
+            Just(Event::Follow),
+            spoken.prop_map(Event::Spoken),
+        ];
+        prop::collection::vec((event, 0.0f64..20.0, 1.0f64..15.0), 1..40)
+    }
+
+    proptest! {
+        #[test]
+        fn nothing_is_a_follow_up_before_a_wake_or_the_relay_opens_a_window(started_at in -1e9f64..1e9) {
+            let closed = Window::closed();
+            prop_assert!(!closed.covers(started_at) && !closed.armed());
+        }
+
+        /// Over any run: speech without a wake phrase never touches the window, a wake opens a
+        /// follow window, the relay's `.arm` never turns his own open follow window into an
+        /// answer window nor shortens it, and `.follow` never touches an open answer window
+        /// and never shortens any window.
+        #[test]
+        fn only_a_wake_or_the_relay_changes_the_window_and_never_the_wrong_way(run in runs()) {
+            let mut window = Window::closed();
+            let mut now = 0.0;
+            for (event, dt, len) in run {
+                now += dt;
+                let before = window;
+                match &event {
+                    Event::Wake => {
+                        window.wake(now, len);
+                        prop_assert!(!window.armed() && window.end() == now + len);
+                    }
+                    Event::Arm => {
+                        window.arm(now, len);
+                        if before.covers(now) && !before.armed() {
+                            prop_assert!(!window.armed(), "his follow window became an answer window");
+                            prop_assert!(window.end() >= before.end());
+                        } else {
+                            prop_assert!(window.armed() && window.end() == now + len);
+                        }
+                    }
+                    Event::Follow => {
+                        window.follow(now, len);
+                        if before.armed() && before.covers(now) {
+                            prop_assert_eq!(window, before);
+                        } else {
+                            prop_assert!(!window.armed() && window.end() >= before.end());
+                        }
+                    }
+                    Event::Spoken(route) => {
+                        window.after(route, now, len);
+                        prop_assert_eq!(window, before, "{:?} moved the window", route);
+                    }
+                }
+            }
         }
     }
 }

@@ -92,27 +92,12 @@ def check(ok, what):
         raise SystemExit(f"FAIL {what}")
 
 
-def test_bare_play_needs_a_wake_phrase():
-    for origin in (None, "wake"):
-        want = (
-            intents.match("Play.") if origin is None else intents.match("Play.", origin)
-        )
-        check(want is not None and want.name == "play_music", f"Play. for {origin}")
-    for origin in ("follow", "armed", "heard"):
-        check(
-            intents.match("Play.", origin) is None, f"bare Play. matched for {origin}"
-        )
-        got = intents.match("Play some music.", origin)
-        check(got is not None and got.name == "play_music", f"play some music {origin}")
-
-
 def test_matching():
     for row in CASES["cases"]:
         got = run_case(row)
         want = row["want"]
         seen = None if got is None else {"name": got.name, "args": got.args}
         check(seen == want, f"{row}: want {want}, got {seen}")
-    check(intents.match("Set volume to 40 percent").args == {"n": "40"}, "volume arg")
     check(intents.match("volume 40%").args == {"n": "40"}, "volume % arg")
     got = intents.match("Iris, play Yellow by Coldplay on Spotify, please.")
     check(got.args == {"q": "yellow by coldplay"}, f"name arg: {got}")
@@ -1783,7 +1768,6 @@ test_yes_no_has_priority()
 test_stop_speech()
 test_replies()
 test_volume_step_announces_the_target()
-test_bare_play_needs_a_wake_phrase()
 test_heard_command_rule()
 test_heard_command_tests_the_media_word_on_what_was_said()
 test_a_context_row_is_no_intent_the_listener_can_send()

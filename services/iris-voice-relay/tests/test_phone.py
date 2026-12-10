@@ -7,6 +7,7 @@ Run: python3 -I services/iris-voice-relay/tests/test_phone.py (from the repo roo
 import base64
 import contextlib
 import http.client
+import http.server
 import importlib.util
 import io
 import itertools
@@ -39,6 +40,16 @@ def load(name):
 
 m = load("iris_voice_relay")
 p = load("iris_phone")
+_serve_forever = http.server.ThreadingHTTPServer.serve_forever
+
+
+def _quick_serve_forever(self, poll_interval=0.01):
+    """`shutdown()` waits for the serving loop to look at its stop flag, which it does every
+    poll_interval: the default 0.5 s made every server these tests close cost half a second."""
+    _serve_forever(self, poll_interval)
+
+
+http.server.ThreadingHTTPServer.serve_forever = _quick_serve_forever
 LOGS = []
 m.log = LOGS.append
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="iris-phone-test-"))
@@ -1340,7 +1351,7 @@ def test_the_background_note_is_read_with_the_relay_lock_held():
     check(not r.lock.locked(), "the lock was left held")
     # a yes or no answer (a session given) reads the note too, and also under the lock
     seen.clear()
-    brain.run_body("yes", None, "iris-voice-phone-1")
+    brain.built_run("yes", None, "iris-voice-phone-1")
     check(seen == [True], f"with a session: {seen}")
 
 
@@ -1592,7 +1603,7 @@ def test_http_a_client_that_uploads_too_much_can_read_the_413():
 
 def test_http_a_stalled_upload_is_answered_408_and_does_not_hold_the_thread():
     saved = p.Handler.timeout
-    p.Handler.timeout = 1
+    p.Handler.timeout = 0.5
     try:
         with http_server() as h:
             started = time.monotonic()

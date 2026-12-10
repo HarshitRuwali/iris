@@ -96,9 +96,10 @@ def post_matrix(text, run=subprocess.run):
         room = ""
     target = f"matrix:{room}" if room else "matrix"
     try:
-        # The text goes on stdin, never in argv, so it cannot be read as an option.
+        # The text goes on stdin, never in argv, so it cannot be read as an option, and it
+        # is posted as it is: a MEDIA: tag inside it uploads nothing (--text-only).
         done = run(
-            [send, "-q", "--to", target],
+            [send, "-q", "--to", target, "--text-only", "-"],
             input=text,
             text=True,
             timeout=130,

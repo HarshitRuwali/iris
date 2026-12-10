@@ -52,6 +52,15 @@ started (the relay's source calls the same rules "basic mode"):
     runs. Ordinary replies never open the answer window: after one, his follow window
     is open instead (the relay touches `.follow`, see step 6 of the data flow), so what he
     says next is a `follow` session, a request, never an answer.
+- **A reply that asks.** When the last sentence she spoke ends in "?" (and it is not the
+  "Yes or no?" question above), his next follow session within 30 s is taken as the
+  answer, however the recogniser garbled it ("Wrist clap, obviously" for "desk lamp,
+  obviously"): Hermes is told what she asked and to read the words as the closest sensible
+  answer, and the fast tier is skipped. The window reopens after such a reply even when
+  the follow chain is used up, for `IRIS_QUESTION_CHAIN` (default 4) question replies in a
+  row without her name. A wake, a local command said in answer, or the 30 s passing ends the
+  expectation. If Hermes still replies `[IGNORE]`, she says "Sorry, I didn't catch that."
+  once for that question; the follow session after it is judged as any follow-up.
 
 Barge-in is just as narrow: only her name, a "Friday" wake or a stop word said over a reply
 stops her.
@@ -94,7 +103,7 @@ with the word, and the relay enforces it when speaking, reading any sentence tha
 with "Friday" as "On Friday" (`speech_text` in `iris_voice_relay.py`). The rule is
 `friday_wake` in `services/iris-listen/src/wake.rs`.
 
-## The rules Harshit set
+## The rules the owner set
 
 - Ask "Yes or no?" only for critical actions: deleting or overwriting data, anything
   hard to undo, restarting or stopping services or hosts, infrastructure, network, DNS,

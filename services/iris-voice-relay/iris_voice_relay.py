@@ -28,6 +28,14 @@ Focus) for IRIS_CONTEXT_S seconds. In a wake or follow session a short follow-up
 and a garbled one of one to three words gets one short question (Relay.ask_again) instead of
 an [IGNORE]d Hermes run. docs/voice-loop.md "Follow-ups and focus".
 
+Follow-ups. A model reply to a follow session that was spoken counts toward FollowChain; past
+IRIS_FOLLOW_CHAIN of them in a row a reply no longer reopens the follow window (a follow
+session that arrives, or that the model [IGNORE]s, does not count). A reply whose last spoken
+sentence ends in a question (not the "Yes or no?" one) reopens it anyway, for
+IRIS_QUESTION_CHAIN such replies in a row, and her question is kept (Expecting): his next
+follow session within QUESTION_ANSWER_S is an answer to it, goes to Hermes without the fast
+tier and with ANSWER_HERMES_NOTE, and an [IGNORE] to it is answered with NOT_CAUGHT.
+
 Basic mode. The microphone is not an open conversation: the listener tags every session
 with where it came from, and only a wake phrase ("Iris" or "Friday") makes it a request.
   - "wake" (a wake phrase) and "follow" (speech in the window right after one, or right
@@ -209,16 +217,17 @@ goes to Matrix is never spoken: its post is started instead).
 The "Iris voice notes" Matrix room only gets handled sessions: his words ("You:", with the
 recording) and Iris's reply together when a local command ran, a question was answered or a
 Hermes run finished with a reply; a run that replies "[IGNORE]" posts nothing and its
-recording is deleted. Two exceptions, both because she has already spoken for it: a
+recording is deleted. Three exceptions, all because she has already spoken for it: a
 request that came right after an acknowledged bare wake phrase (the spool json's "bare":
-true, set by iris-listen) and a request a clip was played for (the "on it" clip or a
-tool-kind progress clip). When Hermes ignores one of those she says "Sorry, I didn't catch
+true, set by iris-listen), a request a clip was played for (the "on it" clip or a
+tool-kind progress clip) and a follow session taken as the answer to a question she had
+put (Expecting). When Hermes ignores one of those she says "Sorry, I didn't catch
 that." (NOT_CAUGHT) and posts his words and that line; it is still not remembered.
 A Hermes reply that holds content from his work (see work_decision) is posted to the
 "Iris · Work" room in IRIS_DATA_DIR/work-room instead of the voice notes room; with no such
 file it is posted nowhere. Work is: a header line whose first word after => is "work" (the
 model's mark, never spoken, posted or remembered), a term of IRIS_DATA_DIR/context/work-terms.json
-(and optimuslabs) in his words or the reply, or a marker file in IRIS_DATA_DIR/work-runs that
+(and of the owner's own list, ~/.config/iris/work-terms) in his words or the reply, or a marker file in IRIS_DATA_DIR/work-runs that
 the work-mark Hermes plugin wrote for the run's session. The same decision covers an approval
 prompt, an [IGNORE] that is answered, and the "rest is in" notice. The fast tier is never
 shown work exchanges.
@@ -238,8 +247,8 @@ Environment variables (all optional):
                    $XDG_RUNTIME_DIR/iris-tts.sock (/run/user/<uid>/iris-tts.sock when
                    unset). One JSON line {"text", "out"} in, one {"ok", ...} line out; when
                    the socket is missing or fails, IRIS_TTS_BIN is spawned instead
-  IRIS_TTS_MODEL   Kokoro model directory, default ~/Developer/feasibility/models/kokoro-multi-lang-v1_0
-  IRIS_SINK        PipeWire sink replies are played on, default the EMEET speaker
+  IRIS_TTS_MODEL   Kokoro model directory, default ~/.local/share/iris/models/kokoro-multi-lang-v1_0
+  IRIS_SINK        PipeWire sink replies are played on, default the default sink
   SOLOIST_BIN      the `soloist` binary, default ~/.local/bin/soloist
   IRIS_LAMP_BIN    the `iris-lamp` command the lamp voice commands run, default
                    ~/.local/bin/iris-lamp
@@ -268,7 +277,7 @@ Environment variables (all optional):
                    the reasoning effort sent with every voice run (model_options.reasoning
                    .effort in the /v1/runs body), default low; set but empty, nothing is
                    sent and Hermes's own setting (agent.reasoning_overrides) applies
-  IRIS_MEMORY_URL  the open-memory service, e.g. http://100.114.215.78:8080; default empty =
+  IRIS_MEMORY_URL  the open-memory service, e.g. http://100.64.0.3:8080; default empty =
                    requests are not searched for memories. Measure the score threshold on
                    real hits before setting it
   IRIS_MEMORY_MIN_SCORE
@@ -280,8 +289,8 @@ Environment variables (all optional):
   IRIS_FAST        "0" turns the fast tier off: every request the local commands do not
                    take goes straight to Hermes
   IRIS_FAST_URL    the OpenAI-style chat completions endpoint of the fast tier's model,
-                   default http://100.88.214.113:8099/v1/chat/completions (the AI box
-                   through the model queue)
+                   default http://127.0.0.1:8099/v1/chat/completions (a local
+                   model server)
   IRIS_FAST_MODEL  the fast tier's model, default qwen3.8-27b
   IRIS_PARALLEL_HERMES
                    "0" turns off the Hermes run held beside the fast tier (see Parallel
@@ -292,6 +301,19 @@ Environment variables (all optional):
   IRIS_BUSY_WAKE_MIN
                    ignored utterances before a weak wake that make the room busy, default 2
                    (a value that is no positive number gets the default)
+  IRIS_YESNO_LAPSE_S
+                   seconds an unanswered yes/no question stays open before it lapses as "no",
+                   default 120 (a value that is no positive number gets the default; the
+                   scenario suite shortens it, see YESNO_LAPSE_S)
+  IRIS_PENDING_MAX_S
+                   seconds a request counts as pending (ducks the music) at most, default 120
+                   (a value that is no positive number gets the default; the scenario suite
+                   shortens it together with IRIS_YESNO_LAPSE_S, see PENDING_MAX_S)
+  IRIS_LATE_SPEAK_S
+                   seconds after a request from which a reply that has said nothing yet is
+                   only posted, default 120 (a value that is no positive number gets the
+                   default; the scenario suite shortens it together with
+                   IRIS_YESNO_LAPSE_S, see LATE_SPEAK_S)
   IRIS_CALL_MAX_MIN
                    minutes call mode lasts when "I'm on a call" names no length, default 30
                    (a value that is no whole number from 1 to 1440 is logged and the default
@@ -300,6 +322,10 @@ Environment variables (all optional):
                    follow-up sessions in a row, gone to the model without her name in
                    between, after which a model reply no longer reopens the follow window,
                    default 2 (a value that is no positive number gets the default)
+  IRIS_QUESTION_CHAIN
+                   replies in a row that ended in a question, without her name in between,
+                   that still reopen the follow window when IRIS_FOLLOW_CHAIN is used up,
+                   default 4 (a value that is no positive number gets the default)
   IRIS_VOICEPRINT_SOCKET
                    the voiceprint scorer's socket (iris-corpus --serve), default
                    $XDG_RUNTIME_DIR/iris-voiceprint.sock; "off" turns the voiceprint gate
@@ -413,10 +439,19 @@ BARGE = SPOOL / ".barge"  # iris-listen: he started talking over her, stop
 # the answer), or a reply he talked over or that said nothing. A follow-up that was not
 # meant for her (a TV after an announcement in an empty room) is Hermes's [IGNORE].
 FOLLOW = SPOOL / ".follow"
-# Follow-ups in a row that went to the model without her name in between (FollowChain). Past
+# Follow-ups answered in a row, without her name in between (FollowChain): a model reply to a
+# follow-up that was spoken counts, one [IGNORE]d or never spoken does not. Past
 # IRIS_FOLLOW_CHAIN of them a reply no longer reopens the window: speech that keeps landing in
 # it is him talking to someone else or dictating, and each answer to it would open the next.
 FOLLOW_CHAIN_DEFAULT = 2
+# A reply that ends in a question reopens the window even then, for this many such replies in
+# a row without her name (IRIS_QUESTION_CHAIN): he is answering her, not talking to himself.
+QUESTION_CHAIN_DEFAULT = 4
+# His next follow session is the answer to her question (Expecting) when it comes this soon
+# after her question was spoken to its end. (ANSWER_WINDOW_S is the yes/no answer window.)
+QUESTION_ANSWER_S = 30
+# The question she put, as the note names it (ANSWER_HERMES_NOTE), is cut to this many characters.
+QUESTION_NOTE_CHARS = 200
 # iris-listen ducks Soloist's volume on a wake while music plays and writes the volume it
 # started from here, as an integer percent; it restores that volume itself when the
 # conversation is over. A volume command from him takes over (Local: "louder" steps from this
@@ -489,16 +524,21 @@ TTS = [
     os.environ.get("IRIS_TTS_BIN", default_tts_bin()),
     os.environ.get(
         "IRIS_TTS_MODEL",
-        str(HOME / "Developer/feasibility/models/kokoro-multi-lang-v1_0"),
+        str(HOME / ".local/share/iris/models/kokoro-multi-lang-v1_0"),
     ),
 ]
 TTS_SOCKET_TIMEOUT_S = (
     30  # the resident synthesiser answers within this, else it is spawned
 )
-SINK = os.environ.get(
-    "IRIS_SINK",
-    "alsa_output.usb-EMEET_OfficeCore_M0_Plus_EMEET_OfficeCore_M0_Plus_EM140c8d78cae8a613-00.analog-stereo",
-)
+# The PipeWire sink replies are played on; empty is the default sink.
+SINK = os.environ.get("IRIS_SINK", "")
+
+
+def play_command(wav):
+    """The pw-play command for `wav`: on IRIS_SINK when it is set, else the default sink."""
+    return ["pw-play", *(["--target", SINK] if SINK else []), str(wav)]
+
+
 DEVICE_NAME = "Iris"  # the Spotify Connect device name, used when its id is unknown
 DEVICE_ID_OK = re.compile(r"[A-Za-z0-9_.-]{1,128}")
 # The warm desk session, the voice reasoning effort and the memory pre-fetch (see Relay.pick_session,
@@ -532,7 +572,7 @@ MISSED_MAX = (
 MISSED_CHARS = 200
 SEED_CHARS = 300  # each part of an exchange in the note a new desk session starts with
 INSTRUCTIONS = (
-    "Voice request from Harshit at his desk; the reply is read aloud, so answer in one to "
+    "Voice request from the owner at his desk; the reply is read aloud, so answer in one to "
     "three short plain sentences: no markdown, lists, code, URLs or emoji. The transcript "
     "comes from a desk microphone in a room where a TV may be on, so other speech can be "
     "merged into his words: unless it holds a clear request to Iris, or answers a question "
@@ -541,7 +581,7 @@ INSTRUCTIONS = (
     "before a local repair; trust the repair unless the raw words make more sense. You are "
     "Iris; Friday is another name he calls you, and a reply must never start with the word "
     "Friday (your own voice could wake you). "
-    "When the reply holds anything from his work (a T3 project or thread on the optimuslabs "
+    "When the reply holds anything from his work (a T3 project or thread on a work "
     "environment, flagged work in the T3 digest, or mail or calendar from the work Google "
     "account), the reply's first line is only: => work. That line is never read out; it "
     "sends the session to the work room instead of the personal voice notes room. Add no "
@@ -562,9 +602,12 @@ INSTRUCTIONS = (
     "start it with the iris-background skill by running "
     "python3 ~/.hermes/skills/iris-background/bg_task.py start --title \"a few words\" --goal - <<'EOF' "
     "with the self-contained goal on the lines after it and a line with only EOF, adding "
-    "--model claude-sonnet-5-5 --provider anthropic when the work edits, installs, "
-    "deploys or debugs anything (helpers run on Haiku otherwise); the title holds no "
-    "backticks, dollar signs or quotes. When the job is about his work (the same content that "
+    "--model claude-sonnet-5-5 --provider anthropic when the work needs judgment over "
+    "several steps (helpers run on Haiku otherwise); the title holds no "
+    "backticks, dollar signs or quotes. Development work (code, a repository, a build, "
+    "a test run, a deploy, or debugging a service through its code) is never a helper's "
+    "job: hand it to T3 Code with the t3-code skill, as its By voice section says, and "
+    "start a helper only to wait for that thread. When the job is about his work (the same content that "
     "gets the => work line), add --work to that command, so its result goes to the work room "
     "and never to the voice notes room. Start it in this same turn, then reply with one "
     "plain sentence, like: On it; the result will be in the voice notes room (a --work "
@@ -1005,6 +1048,31 @@ def env_float(name, default):
         return default
 
 
+def env_seconds(name, default):
+    """The positive number of seconds in env `name`, `default` when it is unset, no number or
+    not above zero. Read on each call."""
+    value = env_float(name, default)
+    return value if value > 0 else default
+
+
+def yesno_lapse_s():
+    """Seconds an unanswered yes/no question stays open: env IRIS_YESNO_LAPSE_S, default
+    YESNO_LAPSE_S. Read on each call."""
+    return env_seconds("IRIS_YESNO_LAPSE_S", YESNO_LAPSE_S)
+
+
+def late_speak_s():
+    """Seconds after a request from which a reply that has said nothing yet is only posted:
+    env IRIS_LATE_SPEAK_S, default LATE_SPEAK_S. Read on each call."""
+    return env_seconds("IRIS_LATE_SPEAK_S", LATE_SPEAK_S)
+
+
+def pending_max_s():
+    """Seconds a request counts as pending at most: env IRIS_PENDING_MAX_S, default
+    PENDING_MAX_S. Read on each call."""
+    return env_seconds("IRIS_PENDING_MAX_S", PENDING_MAX_S)
+
+
 def voiceprint_score(wav):
     """His voiceprint's score for the recording `wav` from the scorer on
     voiceprint_socket_path(), or None when there is no answer (gate off, no scorer, timeout,
@@ -1165,7 +1233,7 @@ def tts_via_spawn(text, wav):
 
 def play_clip(wav):
     subprocess.run(
-        ["pw-play", "--target", SINK, str(wav)],
+        play_command(wav),
         stdin=subprocess.DEVNULL,
         capture_output=True,
         timeout=300,
@@ -1190,37 +1258,90 @@ def post_messages(text, media):
 
 
 class FollowChain:
-    """How many follow-up sessions in a row went to the model since her name was last
-    heard. A wake session starts the count again, and so does a follow-up that was a local
-    command (clearly said to her). Once the count reaches `limit` (IRIS_FOLLOW_CHAIN,
-    default FOLLOW_CHAIN_DEFAULT) a model reply no longer reopens the follow window; a local
-    reply always does."""
+    """How many follow-ups in a row she answered (a model reply to a follow session was
+    spoken, see `answered`) since her name was last heard. A follow session that arrives
+    does not count, and nor does one the model [IGNORE]s: a piece of his own wake sentence
+    can arrive before any reply. A wake session starts the count again, and so does a
+    follow-up that was a local command (clearly said to her). Once the count reaches `limit`
+    (IRIS_FOLLOW_CHAIN, default FOLLOW_CHAIN_DEFAULT) a model reply no longer reopens the
+    follow window; a local reply always does. A reply that ended in a question has its own
+    count, `questions`, with its own limit (IRIS_QUESTION_CHAIN, default
+    QUESTION_CHAIN_DEFAULT): see `asking`. Both start over with the same events."""
 
-    def __init__(self, limit=None):
+    def __init__(self, limit=None, question_limit=None):
         if limit is None:
             limit = env_int("IRIS_FOLLOW_CHAIN", FOLLOW_CHAIN_DEFAULT)
+        if question_limit is None:
+            question_limit = env_int("IRIS_QUESTION_CHAIN", QUESTION_CHAIN_DEFAULT)
         self.limit = limit
+        self.question_limit = question_limit
         self.count = 0
+        self.questions = 0
         # Held for a counter update, never across a call; owned by this object for its life.
         self.lock = threading.Lock()  # nosafe: SAFE401
 
     def heard(self, origin):
-        """A wake or follow session arrived: a wake starts over, a follow-up counts."""
+        """A wake or follow session arrived: a wake starts over, a follow session is not
+        counted until its reply has been spoken (`answered`)."""
         with self.lock:
             if origin == "wake":
                 self.count = 0
-            elif origin == "follow":
-                self.count += 1
+                self.questions = 0
+
+    def answered(self):
+        """A model reply to a follow session was spoken: one more follow-up in a row."""
+        with self.lock:
+            self.count += 1
+
+    def asking(self):
+        """A reply ended in a question: True when it still reopens the follow window (at
+        most `question_limit` of them in a row)."""
+        with self.lock:
+            self.questions += 1
+            return self.questions <= self.question_limit
 
     def local(self):
         """A local command ran: he was talking to her, start over."""
         with self.lock:
             self.count = 0
+            self.questions = 0
 
     def reopens(self):
         """True when a model reply may reopen the follow window."""
         with self.lock:
             return self.count < self.limit
+
+
+class Expecting:
+    """The question her last reply put to him (not a yes/no confirm, which has its own
+    machinery) while his answer has not come: the question, and when its reply reopened
+    the follow window. His next follow session within QUESTION_ANSWER_S of that is the
+    answer (`fresh`); taking it, a wake session, a local command or a later reply that put
+    no question ends the expectation (`clear`). Spoken on the speaker's thread, read under
+    the relay's lock: it has its own small lock."""
+
+    def __init__(self):
+        self.question = ""
+        self.at = 0.0
+        # Held for an update or a read, never across a call; owned by this object for its life.
+        self.lock = threading.Lock()  # nosafe: SAFE401
+
+    def set(self, question):
+        """Her reply asked `question` and its follow window is open from now."""
+        with self.lock:
+            self.question, self.at = question, time.time()
+
+    def clear(self):
+        """She expects no answer."""
+        with self.lock:
+            self.question = ""
+
+    def fresh(self):
+        """Her question while his answer to it may still come, else ""."""
+        with self.lock:
+            if time.time() - self.at <= QUESTION_ANSWER_S:
+                return self.question
+            return ""
 
 
 class Mark:
@@ -1284,8 +1405,12 @@ class Mark:
             self.followed = True
             if self.may_follow():
                 FOLLOW.touch()
+                self.reopened()
             else:
                 log("follow window not reopened (follow-ups in a row, see FollowChain)")
+
+    def reopened(self):
+        """FOLLOW was just touched for this reply."""
 
     def may_follow(self):
         """True when this reply may reopen the follow window. A model reply (ReplyStream)
@@ -1667,7 +1792,7 @@ class Voice:
 
     def _run_player(self, wav):
         p = subprocess.Popen(
-            ["pw-play", "--target", SINK, wav],
+            play_command(wav),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -1755,21 +1880,37 @@ class Voice:
         if target is None:  # a work post with no work room: never the voice notes room
             log("work post dropped: no work room")
             return
-        for msg in post_messages(text, media):
+        for n, msg in enumerate(post_messages(text, media)):
             try:
-                self._send_to_room(msg, target)
+                self._send_to_room(msg, target, upload=n > 0)
             except Exception as e:  # noqa: BLE001  # the poster thread must never die
                 log(f"matrix post error: {type(e).__name__}: {e}")
 
-    def _send_to_room(self, msg, target):
-        r = subprocess.run(
-            [IRIS_MATRIX_SEND, "-q", "--to", f"matrix:{target}", msg],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=120,
-            check=False,
-        )
+    def _send_to_room(self, msg, target, upload=False):
+        """One message to a room through iris-matrix-send. The text of a post goes on stdin
+        with --text-only: his words and a model's reply are posted as they are, so a
+        "MEDIA:<path>" line inside them uploads nothing and a text that starts with a dash is
+        not read as an option. Only the recording of a post is an upload (`upload`): its
+        MEDIA: line is built by post_messages from a path the relay chose."""
+        send = [IRIS_MATRIX_SEND, "-q", "--to", f"matrix:{target}"]
+        if upload:
+            r = subprocess.run(
+                [*send, msg],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+            )
+        else:
+            r = subprocess.run(
+                [*send, "--text-only", "-"],
+                input=msg,
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+            )
         if r.returncode:
             log(f"matrix post failed (exit {r.returncode})")
 
@@ -1908,6 +2049,9 @@ class Utterance(NamedTuple):
     # The LocalPlan of this session (None for a caller that makes none), shared by every copy:
     # what it means as a local command, resolved once, see Relay.local_plan.
     plan: object = None
+    # Her question when this follow session is taken as the answer to it (Expecting): Hermes is
+    # given ANSWER_HERMES_NOTE with it, and an [IGNORE] to it is not silent (Relay.ignored).
+    answers: str = ""
 
     def weak_busy(self):
         """True for a weak wake heard in a busy room: a wake session whose wake was a
@@ -1985,9 +2129,10 @@ class Pending:
     def sweep(self, now):
         """Drop the tokens older than PENDING_MAX_S (called by the serve loop)."""
         with self._lock:
-            old = [t for t in self.tokens if now - t.born > PENDING_MAX_S]
+            limit = pending_max_s()
+            old = [t for t in self.tokens if now - t.born > limit]
             if old:
-                log(f"pending: {len(old)} request(s) expired after {PENDING_MAX_S} s")
+                log(f"pending: {len(old)} request(s) expired after {limit:g} s")
                 self.tokens.difference_update(old)
                 self.write()
 
@@ -2238,6 +2383,9 @@ class ReplyStream(Mark):
         self.cut = False
         self.raw = ""  # every delta received, headers included (is_work reads the mark)
         self.work = False  # sticky: once the reply is known to be work it stays so
+        self.follow = False  # the request it answers was a follow session (finish_run)
+        self.question = ""  # the question it ended in (no yes/no confirm), see ended
+        self.asked_on = False  # ... and it still reopens the window (asking)
 
     def is_work(self, reply=None, extra=""):
         """True when this reply is work content: the mark is in what has come in (or in the
@@ -2264,13 +2412,40 @@ class ReplyStream(Mark):
         return REST_NOTICE
 
     def may_follow(self):
-        """A model reply reopens the follow window only while the relay's FollowChain is
-        open: not after IRIS_FOLLOW_CHAIN follow-ups in a row."""
-        return self.relay.follow_chain.reopens()
+        """A model reply reopens the follow window while the relay's FollowChain is open
+        (not after IRIS_FOLLOW_CHAIN follow-ups answered in a row), and a reply that ended
+        in a question also while its own run of them is short (IRIS_QUESTION_CHAIN)."""
+        return self.asked_on or self.relay.follow_chain.reopens()
+
+    def reopened(self):
+        """FOLLOW was touched: a reply that ended in a question makes his next words an
+        answer to it (Relay.expecting), any other leaves no such expectation."""
+        if self.question:
+            self.relay.expecting.set(self.question)
+        else:
+            self.relay.expecting.clear()
+
+    def ended(self, text, question):
+        """The reply is complete, `text` being the last piece handed over and `question`
+        the confirm question it put (or None); it runs before follow_up, which asks
+        may_follow. A spoken reply to a follow session is one more answered follow-up
+        (FollowChain.answered), and one whose last spoken sentence is a question, other
+        than the confirm one, is remembered as hers (`question`, at most
+        QUESTION_NOTE_CHARS)."""
+        heard = " ".join(p for p in (*self.said, text) if p).strip()
+        if not heard and question is None:
+            return  # nothing was said: not an answer, no question
+        if self.follow:
+            self.relay.follow_chain.answered()
+        last = split_sentences(heard)[-1] if heard else ""
+        asks = question is None and not self.cut and last.endswith("?")
+        if asks and not QUESTION_TAIL.search(heard):
+            self.question = last[-QUESTION_NOTE_CHARS:].strip()
+            self.asked_on = self.relay.follow_chain.asking()
 
     def late(self):
         """True when nothing has been said and the request is too old to start speaking."""
-        return not self.said and time.time() - self.timing.t0 > LATE_SPEAK_S
+        return not self.said and time.time() - self.timing.t0 > late_speak_s()
 
     def feed(self, delta):
         """Streamed text of the reply: speak the sentences it completes."""
@@ -2377,6 +2552,7 @@ class ReplyStream(Mark):
             text, question = QUESTION_TAIL.sub("", text), None
         if text or question is not None:
             self.hand(text, question)
+        self.ended(text, question)
         self.done = True
         self.follow_up()  # the speaker may already be done with every piece
         self.settled()
@@ -3680,9 +3856,10 @@ def lapse_at(question):
     plus one HOLD_S of grace after it was asked. Neither runs while call mode is on: the
     clock restarts when it ends (`since`, see Relay.expire_questions)."""
     since = question.get("since", 0.0)
+    lapse = yesno_lapse_s()
     if question["spoken_at"] is not None:
-        return max(question["spoken_at"], since) + YESNO_LAPSE_S
-    return max(question["asked_at"], since) + YESNO_LAPSE_S + HOLD_S
+        return max(question["spoken_at"], since) + lapse
+    return max(question["asked_at"], since) + lapse + HOLD_S
 
 
 def spoken_answer(text):
@@ -3816,7 +3993,7 @@ ROUTE_HEADER = re.compile(
     r"=>\s*(answer|lookup|hermes|drop)\b\s*(?::\s*(.*))?", re.IGNORECASE
 )
 # The work header: Hermes starts a reply that holds content from his work (a T3 project on
-# the optimuslabs environment, the work Google account) with the line "=> work". Like every
+# a work environment, the work Google account) with the line "=> work". Like every
 # header line it is never spoken, posted or remembered; the session is posted to the work
 # room instead of the voice notes room (Relay.finish_run). It is not a route: the fast tier
 # never writes it, and parse_header does not know it. Any header line whose first word after
@@ -3854,6 +4031,14 @@ FOLLOW_HERMES_NOTE = (
     "tools before replying. Otherwise reply with exactly [IGNORE]. Never ask him to repeat "
     "or explain garbled or cut-off words; reply [IGNORE] instead."
 )
+# The note before his words when her last reply ended in a question and he answers it
+# without her name (follow_note): the recogniser garbles, so the closest reading is wanted.
+ANSWER_HERMES_NOTE = (
+    'You just asked him: "{question}" This was heard right after, without her name, so it '
+    "is most likely his answer. The recogniser garbles words: take the closest sensible "
+    "reading of it as his answer to that question and carry on. Reply with exactly "
+    "[IGNORE] only when it is plainly not an answer and not said to you."
+)
 # A repair may change this many words, or a third of the transcript's words if that is
 # more (repair_ok).
 REPAIR_FREE_WORDS = 3
@@ -3862,7 +4047,7 @@ REPAIR_FREE_WORDS = 3
 LOOKUP_MODEL_DEFAULT = "claude-haiku-5-5"
 LOOKUP_PROVIDER_DEFAULT = "anthropic"
 FAST_PROMPT = (
-    "You are Iris, Harshit's voice assistant at his desk. Now: {now}. The text is a "
+    "You are Iris, the owner's voice assistant at his desk. Now: {now}. The text is a "
     "speech transcript from a desk microphone in a room where a TV may be on. The "
     "recogniser mangles names: Iris comes out as Irish, Eris, Ires or Iras, Friday as "
     "Frady, Fried day or Freddy, and Argus, Hermes, Ansible, Proxmox, Tailscale, Grafana, "
@@ -3891,7 +4076,7 @@ FAST_PROMPT = (
 )
 # The reply is ESCALATE or an answer: what IRIS_ROUTE=0 switches back to.
 ESCALATE_PROMPT = (
-    "You are Iris, Harshit's voice assistant at his desk. Now: {now}. Your reply is read "
+    "You are Iris, the owner's voice assistant at his desk. Now: {now}. Your reply is read "
     "aloud by text to speech, so answer in one or two short plain sentences: no markdown, "
     "lists, code, URLs or emoji. Answer only what general knowledge answers well: facts, "
     "definitions, conversions, arithmetic, dates, small talk, jokes, and the weather when "
@@ -3919,9 +4104,7 @@ def fast_url():
     """The fast tier's endpoint, "" when IRIS_FAST=0 turns it off. Read on each call."""
     if os.environ.get("IRIS_FAST") == "0":
         return ""
-    return os.environ.get(
-        "IRIS_FAST_URL", "http://100.88.214.113:8099/v1/chat/completions"
-    )
+    return os.environ.get("IRIS_FAST_URL", "http://127.0.0.1:8099/v1/chat/completions")
 
 
 def fast_model():
@@ -4183,7 +4366,12 @@ def repaired_text(said, request, origin="wake"):
 
 def follow_note(req, text):
     """`text`, the words Hermes is asked for `req`, with FOLLOW_HERMES_NOTE before them when
-    `req` is a follow-up (origin "follow")."""
+    `req` is a follow-up (origin "follow"), or ANSWER_HERMES_NOTE when it is taken as the
+    answer to her question (`req.answers`). The question came from a model: its brackets,
+    quotes and line breaks are dropped, so it cannot end the note or add to it."""
+    if req.answers:
+        question = " ".join(re.sub(r"[\[\]\"\r\n]", " ", req.answers).split())
+        return f"[{ANSWER_HERMES_NOTE.format(question=question)}]\n\n{text}"
     if req.origin != "follow":
         return text
     return f"[{FOLLOW_HERMES_NOTE}]\n\n{text}"
@@ -4367,7 +4555,8 @@ class FastTier:
     header may carry the model's repair of the transcript (repair_ok), which Hermes then
     gets with his raw words. A request also goes to Hermes when the model is down, slow
     (FAST_FIRST_S) or answers nothing; after such a failure the tier stays off for
-    FAST_BREAK_S. With IRIS_ROUTE=0 the prompt does not mention the header: the model
+    FAST_BREAK_S, except a timeout while the request's held run is still running (the
+    model server is busy with it), which leaves the tier on. With IRIS_ROUTE=0 the prompt does not mention the header: the model
     answers or replies ESCALATE. While it is available and quiet for FAST_KEEPALIVE_S, a
     keepalive request keeps the model loaded (keepalive_loop); it never trips the breaker.
     `post`, `weather`, `spawn` and `sleep` are replaced in tests."""
@@ -4528,6 +4717,11 @@ class FastTier:
         if answer.stream is not None:
             log(f"fast: stream broke, reply cut: {type(exc).__name__}")
             return answer.close()
+        held = answer.req.held  # its model server may be busy with it, see trip
+        behind = held is not None and held.state == "held" and not held.failed()
+        if behind and isinstance(exc, TimeoutError):
+            log("fast: timed out behind the held run, not tripped")
+            return False
         # the text of a connection error is logged; a bug's may hold anything
         detail = f": {exc}" if isinstance(exc, FAST_ERRORS) else ""
         self.trip(f"{type(exc).__name__}{detail}")
@@ -4846,7 +5040,7 @@ def read_jobs(directory):
     return jobs
 
 
-def background_report(directory, now, died=None):
+def background_report(directory, now, died=None, carried=()):
     """(note, ended): one short bracketed note on the background jobs in `directory` for the
     Hermes instructions, "" when there is nothing to say, and the (path, record) pairs of
     the jobs it reports as ended. The note is framed as data and carries only
@@ -4857,13 +5051,17 @@ def background_report(directory, now, died=None):
     mark_mentioned once a run that carries the note has really reached Hermes, and each job
     is reported once. A running job whose worker died is first recorded as failed and, when
     its ending is spoken, `died(sentence)` is called (the relay says the sentence aloud); a
-    job posted to Matrix has its post started instead. Unreadable files are skipped."""
+    job posted to Matrix has its post started instead. Unreadable files are skipped. The
+    ended jobs whose path is in `carried` are left out: a held run that is still undecided
+    names them already (Relay.carried_jobs)."""
     jobs = reap_dead(read_jobs(directory), now, died or (lambda sentence: None))
     running = [(p, j) for p, j in jobs if j.get("status") == "running"]
     ended = [
         (p, j)
         for p, j in jobs
-        if j.get("status") in BACKGROUND_ENDED and j.get("mentioned") is not True
+        if j.get("status") in BACKGROUND_ENDED
+        and j.get("mentioned") is not True
+        and p not in carried
     ]
     running, ended = (
         running[:BACKGROUND_NOTE_MAX_JOBS],
@@ -5320,6 +5518,7 @@ class Relay:
 
     def __init__(self):
         self.follow_chain = FollowChain()  # follow-ups in a row, see FollowChain
+        self.expecting = Expecting()  # the question she waits for an answer to
         self.voiceprint = (
             VoiceprintGate()
         )  # drops a request in a busy room not in his voice
@@ -5551,11 +5750,21 @@ class Relay:
         phone endpoint's own copy of this still does)."""
         try:
             return background_report(
-                background_dir(), time.time(), self.background_died
+                background_dir(), time.time(), self.background_died, self.carried_jobs()
             )
         except Exception as e:  # noqa: BLE001  # a note must never keep a request from Hermes
             log(f"background note failed: {type(e).__name__}")
             return "", []
+
+    def carried_jobs(self):
+        """The paths of the ended jobs that a held run which is still undecided names in its
+        note. A request made meanwhile leaves them out of its own note, so two runs that are
+        both taken up do not each tell Hermes of the same job. When the held run is stopped
+        instead, it is no longer held, and the next note names the job again. The list of
+        held runs is copied without the relay lock on purpose: the callers build a body
+        outside it, some as work queued on the lock, and taking the lock there would run
+        the work queued behind them first."""
+        return {path for held in tuple(self.held) for path, _ in held.ended}
 
     def pick_session(self, stamp, model):
         """(session id, how) for a new request. By default (IRIS_WARM_SESSION unset) every
@@ -6070,6 +6279,8 @@ class Relay:
                 rid, session, shown, test, ask=not stream.late(), work=work
             )
             self.roll_if_ignored(run, reply, test)
+            sent = run.get("req")
+            stream.follow = bool(sent) and sent.origin == "follow"
         if test:  # test runs are silent: never spoken, never posted
             log(f"test reply: {reply[:200]}")
             return
@@ -6120,21 +6331,23 @@ class Relay:
         """A run ended with [IGNORE]: background audio. Nothing more of it is said and nothing
         is remembered; as a rule nothing is spoken or posted either and the recording goes.
         The exceptions are a fresh request that followed an acknowledged bare wake
-        (`req.bare`) and one she had already spoken for (`spoke`: the "on it" clip or a
-        tool-kind progress clip played while the run worked): she had answered to her name
-        or said she was on it, so silence now would leave him waiting. She says NOT_CAUGHT
-        (not when it is too late to matter, see ReplyStream.late) and the room gets his
-        words, with the recording, and her line. `req` is None for an answer to her own
-        question, which stays silent. With `work` (see work_decision) his words and her
-        line go to the work room, or nowhere when there is none. Never logs his words."""
+        (`req.bare`), one she had already spoken for (`spoke`: the "on it" clip or a
+        tool-kind progress clip played while the run worked) and a follow session taken
+        as the answer to a question she had put (`req.answers`, see Expecting): she had
+        answered to her name, said she was on it or asked him, so silence now would leave
+        him waiting. She says NOT_CAUGHT (not when it is too late to matter, see
+        ReplyStream.late) and the room gets his words, with the recording, and her line.
+        `req` is None for an answer to her own question, which stays silent. With `work`
+        (see work_decision) his words and her line go to the work room, or nowhere when
+        there is none. Never logs his words."""
         stream.barged()  # nothing more of it is said
-        if req is None or not (req.bare or spoke):
+        if req is None or not (req.bare or spoke or req.answers):
             log("ignored as background audio")
             if req:
                 req.discard(audio_only=True)
             self.release_stream(stream)
             return
-        why = "a bare wake" if req.bare else "a clip"
+        why = "a bare wake" if req.bare else "a clip" if spoke else "an answer"
         room = WORK_ROOM if work else NOTES_ROOM
         req.post_you(self.voice, room)
         self.voice.post(f"Iris: {NOT_CAUGHT}", room=room)
@@ -6637,7 +6850,14 @@ class Relay:
             q["reasks"] = 1  # not an answer: handle it as input below, remind once
             self.voice.say(reminder_for(q), 0, q)
         log(f"session ({len(req.text)} chars)")
+        question = self.expecting.fresh() if req.origin == "follow" else ""
         if self.try_local(req):
+            self.expecting.clear()
+            return
+        if question:  # his answer to her question: the fast tier does not know it
+            self.expecting.clear()  # one answer per question
+            log("follow-up taken as an answer to her question")
+            self.start_run(self.with_memory(req._replace(answers=question)), fast=False)
             return
         if self.ask_again(req):
             return
@@ -6761,6 +6981,8 @@ class Relay:
             return
         self.local_plan(req)  # before the lock, as above; try_local reads the answer
         self.follow_chain.heard(origin)
+        if origin == "wake":
+            self.expecting.clear()  # her name: not an answer to what she asked
         try:
             with self.lock:
                 self.expire_questions()

@@ -5,18 +5,16 @@ temporary directory, and `hermes` is never run.
 """
 
 import importlib.util
-import io
 import json
 import os
 import pathlib
 import socket
+import socketserver
 import stat
-import subprocess
 import sys
 import tempfile
 import threading
 import time
-from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
 
 HERE = pathlib.Path(__file__).parent
@@ -29,9 +27,18 @@ def load(name, file):
     return mod
 
 
+_serve_forever = socketserver.BaseServer.serve_forever
+
+
+def _quick_serve_forever(self, poll_interval=0.01):
+    """`shutdown()` waits for the serving loop to look at its stop flag, which it does every
+    poll_interval: the default 0.5 s made every server these tests stop cost half a second."""
+    _serve_forever(self, poll_interval)
+
+
+socketserver.BaseServer.serve_forever = _quick_serve_forever
+
 plugin = load("matrix_outbox", "__init__.py")
-client = load("iris_matrix_send", "iris_matrix_send.py")
-CLIENT_FILE = HERE / "iris_matrix_send.py"
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="iris-test-outbox-"))
 ROOM = "matrix:!room:example.org:$thread"
 failures = 0
@@ -58,6 +65,16 @@ class FakeSend:
 
 def LIVE():  # the gateway's Matrix adapter is connected
     return True
+
+
+def request(path, target, message, timeout):
+    """One request line to the plugin's socket, the reply line decoded."""
+    body = json.dumps({"target": target, "message": message}).encode() + b"\n"
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+        s.settimeout(timeout)
+        s.connect(path)  # nosafe: SAFE401
+        s.sendall(body)
+        return json.loads(s.makefile("rb").readline())
 
 
 def req(**kw):
@@ -153,14 +170,14 @@ def test_round_trip_and_socket_mode():
             "socket is 0600",
             oct(os.stat(path).st_mode),
         )
-        reply = client.request(path, "matrix", "over the wire", 5)
+        reply = request(path, "matrix", "over the wire", 5)
         check(reply["ok"] is True, "round trip", reply)
         check(
             send.calls[0][1]["message"] == "over the wire",
             "message arrived",
             send.calls,
         )
-        reply = client.request(path, "telegram:1", "x", 5)
+        reply = request(path, "telegram:1", "x", 5)
         check(reply["ok"] is False, "refused over the wire", reply)
         # a client that sends garbage and one that sends nothing do not stop the server
         with socket.socket(socket.AF_UNIX) as s:
@@ -170,7 +187,7 @@ def test_round_trip_and_socket_mode():
         with socket.socket(socket.AF_UNIX) as s:
             s.connect(path)  # nosafe: SAFE401
         check(
-            client.request(path, "matrix", "still up", 5)["ok"] is True,
+            request(path, "matrix", "still up", 5)["ok"] is True,
             "server survives",
         )
     finally:
@@ -182,7 +199,7 @@ def test_slow_send_does_not_block_accept():
     send = FakeSend(delay=0.6)
     server, path = run_server(send, "slow.sock")
     try:
-        t = threading.Thread(target=client.request, args=(path, "matrix", "slow", 10))
+        t = threading.Thread(target=request, args=(path, "matrix", "slow", 10))
         t.start()
         time.sleep(0.15)
         with socket.socket(socket.AF_UNIX) as s:
@@ -268,105 +285,6 @@ def test_stop_closes_the_socket():
         plugin.stop({"server": late["server"]}, path)
 
 
-def call_main(argv):
-    try:
-        return client.main(argv)
-    except SystemExit as e:
-        return e.code
-
-
-def run_cli(argv, stdin_text=None):
-    out, err = io.StringIO(), io.StringIO()
-    with (
-        mock.patch.object(sys, "stdin", io.StringIO(stdin_text or "")),
-        redirect_stdout(out),
-        redirect_stderr(err),
-    ):
-        code = call_main(argv)
-    return code, out.getvalue(), err.getvalue()
-
-
-def test_client_exit_codes():
-    send = FakeSend()
-    server, path = run_server(send, "cli.sock")
-    try:
-        code, out, err = run_cli(["--socket", path, "-t", ROOM, "--", "-dash first"])
-        check(
-            code == 0 and out.strip() == "sent", "positional message", (code, out, err)
-        )
-        check(
-            send.calls[-1][1]
-            == {"action": "send", "target": ROOM, "message": "-dash first"},
-            "args",
-            send.calls,
-        )
-        code, out, _ = run_cli(["-q", "--socket", path], stdin_text="from stdin\n")
-        check(code == 0 and out == "", "-q is silent, stdin message", (code, out))
-        check(
-            send.calls[-1][1]["message"] == "from stdin\n"
-            and send.calls[-1][1]["target"] == "matrix",
-            "stdin message sent",
-            send.calls[-1],
-        )
-        send.reply = json.dumps({"error": "boom"})
-        code, out, err = run_cli(["-q", "--socket", path, "hi"])
-        check(
-            code == 1 and "boom" in err, "a send error is exit 1 on stderr", (code, err)
-        )
-        check(
-            run_cli(["--socket", path, "-t", "telegram:1", "hi"])[0] == 2,
-            "bad target is usage",
-        )
-        check(
-            run_cli(["--socket", path], stdin_text="  ")[0] == 2, "empty stdin is usage"
-        )
-        check(run_cli(["--bogus"])[0] == 2, "unknown flag is usage")
-        code, out, _ = run_cli(["--help"])
-        check(code == 0 and "--socket" in out and "--timeout" in out, "help")
-    finally:
-        server.shutdown()
-        server.server_close()
-
-
-def test_missing_socket_is_exit_3_and_never_runs_hermes():
-    bindir = TMP / "bin"
-    bindir.mkdir()
-    trap = bindir / "hermes"
-    marker = TMP / "hermes-ran"
-    trap.write_text(f"#!/bin/sh\ntouch {marker}\n")
-    trap.chmod(0o755)
-    env = {
-        "PATH": f"{bindir}:/usr/bin:/bin",
-        "HOME": str(TMP),
-        "HERMES_MATRIX_OUTBOX": str(TMP / "none.sock"),
-    }
-    done = subprocess.run(
-        [sys.executable, "-I", str(CLIENT_FILE), "hi"],
-        capture_output=True,
-        text=True,
-        env=env,
-        check=False,
-        timeout=20,
-    )
-    check(
-        done.returncode == 3, "missing socket is exit 3", (done.returncode, done.stderr)
-    )
-    check(
-        "hermes send" in done.stderr and "matrix-outbox" in done.stderr,
-        "message explains",
-        done.stderr,
-    )
-    check(not marker.exists(), "hermes was never run")
-    # a socket file nobody listens on refuses the connection
-    dead = TMP / "dead.sock"
-    s = socket.socket(socket.AF_UNIX)  # nosafe: SAFE401
-    s.bind(str(dead))
-    s.close()
-    check(
-        run_cli(["--socket", str(dead), "hi"])[0] == 3, "refused connection is exit 3"
-    )
-
-
 def test_socket_path_rules():
     check(
         plugin.socket_path({"HERMES_MATRIX_OUTBOX": "/x/s"}) == "/x/s", "env override"
@@ -380,10 +298,6 @@ def test_socket_path_rules():
         plugin.socket_path({}) == f"/run/user/{os.getuid()}/hermes-matrix-outbox.sock",
         "uid fallback",
     )
-    with mock.patch.dict(os.environ, clear=True):
-        check(
-            client.default_socket() == plugin.socket_path({}), "client and plugin agree"
-        )
 
 
 class Ctx:
@@ -450,7 +364,7 @@ def test_waits_for_the_runner_then_serves():
     check(
         os.path.exists(path) and state["n"] >= 3, "serves once the runner exists", state
     )
-    check(client.request(path, "matrix", "hi", 5)["ok"] is True, "and answers")
+    check(request(path, "matrix", "hi", 5)["ok"] is True, "and answers")
 
 
 def test_gives_up_quietly():
@@ -753,76 +667,6 @@ def test_gateway_ping_reason_outside_the_gateway_fails_closed():
             check(plugin.gateway_ping_reason() == "", "ready")
     with mock.patch.object(plugin, "_runner", side_effect=AttributeError("renamed")):
         check("AttributeError" in plugin.gateway_ping_reason(), "renamed name", "")
-
-
-def test_client_ping_and_text_only_and_stdin():
-    send = FakeSend()
-    server, path = run_server(send, "cli2.sock")
-    try:
-        code, out, err = run_cli(["--socket", path, "--ping"])
-        check(code == 0 and out.strip() == "ready", "ping ok", (code, out, err))
-        code, out, err = run_cli(["--socket", path, "-q", "--ping"])
-        check(code == 0 and out == "", "ping -q is silent", (code, out, err))
-        check(send.calls == [], "ping sent nothing", send.calls)
-        code, out, err = run_cli(
-            ["--socket", path, "--text-only", "MEDIA:/etc/hostname"]
-        )
-        check(code == 0, "text-only send", (code, out, err))
-        check(
-            send.calls[-1][1].get("text_only") is True,
-            "the flag is in the request",
-            send.calls,
-        )
-        run_cli(["--socket", path, "plain"])
-        check("text_only" not in send.calls[-1][1], "no flag, no field", send.calls)
-        # '-' reads stdin; a message that starts with a dash is not a flag on stdin
-        code, _, err = run_cli(
-            ["--socket", path, "-q", "--text-only", "-"], stdin_text="--not-a-flag\n"
-        )
-        check(
-            code == 0 and send.calls[-1][1]["message"] == "--not-a-flag\n",
-            "'-' means stdin",
-            (code, err, send.calls[-1]),
-        )
-        code, _, err = run_cli(["--socket", path, "-q", "-"], stdin_text="  ")
-        check(code == 2, "empty stdin after '-' is usage", (code, err))
-    finally:
-        server.shutdown()
-        server.server_close()
-    # not ready: exit 1 with the reason on stderr
-    server = plugin.serve(str(TMP / "cli3.sock"), FakeSend(), live=lambda: False)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    try:
-        code, out, err = run_cli(["--socket", str(TMP / "cli3.sock"), "--ping"])
-        check(
-            code == 1 and "not connected" in err and out == "",
-            "not ready is exit 1 with the reason",
-            (code, out, err),
-        )
-    finally:
-        server.shutdown()
-        server.server_close()
-    # an old plugin that does not know ping refuses it: not ready, never ok
-    code, out, err = run_cli(["--socket", str(TMP / "none2.sock"), "--ping"])
-    check(code == 3 and "no gateway" in err, "absent socket is exit 3", (code, err))
-    dead = TMP / "dead2.sock"
-    s = socket.socket(socket.AF_UNIX)  # nosafe: SAFE401
-    s.bind(str(dead))
-    s.close()
-    code, _, err = run_cli(["--socket", str(dead), "--ping"])
-    check(
-        code == 3 and err.strip(),
-        "refusing socket is exit 3 with a reason",
-        (code, err),
-    )
-
-
-def test_client_size_is_measured_as_json():
-    hindi = "\u0928" * 50_000  # 150 KB as UTF-8, about 300 KB once JSON-escaped
-    check("too large" in client.usage_problem("matrix", hindi), "escaped size counts")
-    check(
-        client.usage_problem("matrix", "a" * 200_000) == "", "plain text under the cap"
-    )
 
 
 for name, fn in list(globals().items()):

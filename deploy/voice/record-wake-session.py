@@ -42,14 +42,17 @@ import tempfile
 import time
 import wave
 
-SOURCE = os.environ.get(
-    "SRC",
-    "alsa_input.usb-EMEET_OfficeCore_M0_Plus_EMEET_OfficeCore_M0_Plus_EM140c8d78cae8a613-00.mono-fallback",
-)
-SINK = os.environ.get(
-    "IRIS_SINK",
-    "alsa_output.usb-EMEET_OfficeCore_M0_Plus_EMEET_OfficeCore_M0_Plus_EM140c8d78cae8a613-00.analog-stereo",
-)
+# The PipeWire source and sink (SRC and IRIS_SINK, as in ~/.config/iris/env); empty is the
+# default device.
+SOURCE = os.environ.get("SRC", "")
+SINK = os.environ.get("IRIS_SINK", "")
+
+
+def play_command(path):
+    """The pw-play command for `path`, on IRIS_SINK when it is set."""
+    return ["pw-play", *(["--target", SINK] if SINK else []), str(path)]
+
+
 LISTENER = "iris-listen.service"
 MIC_RATE = 16000
 BEEP_S = 0.12
@@ -399,7 +402,7 @@ def play_blocks(rendered, t0):
     items = []
     for b, path, ends in rendered:
         start = time.monotonic() - t0
-        subprocess.run(["pw-play", "--target", SINK, str(path)], check=True)
+        subprocess.run(play_command(path), check=True)
         items.extend((b, start + end) for end in ends)
         sys.stdout.write(f"  done: {b['condition']} {b['phrase']} x{b['count']}\n")
         sys.stdout.flush()
@@ -415,8 +418,7 @@ def record_session(rendered, done, raw):
             systemctl("stop", LISTENER)
         cmd = [
             "pw-record",
-            "--target",
-            SOURCE,
+            *(["--target", SOURCE] if SOURCE else []),
             "--raw",
             "--rate",
             str(MIC_RATE),
@@ -429,7 +431,7 @@ def record_session(rendered, done, raw):
         t0 = time.monotonic()
         time.sleep(1.0)
         items = play_blocks(rendered, t0)
-        subprocess.run(["pw-play", "--target", SINK, str(done)], check=False)
+        subprocess.run(play_command(done), check=False)
         time.sleep(0.5)
     finally:
         if rec is not None:

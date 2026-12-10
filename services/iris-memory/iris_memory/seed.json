@@ -1,12 +1,5 @@
 [
   {
-    "type": "device",
-    "name": "floor-lamp-default-look",
-    "description": "The floor lamp's default look is \"warm\": R255 G126 B30, brightness 100",
-    "body": "The floor lamp's default look is \"warm\": red 255, green 126, blue 30, brightness 100.",
-    "source": "seed:owner-stated"
-  },
-  {
     "type": "preference",
     "name": "work-content-stays-off-personal-matrix",
     "description": "Work content never goes to the personal Matrix room",
@@ -39,13 +32,6 @@
     "name": "short-spoken-replies-details-on-matrix",
     "description": "Spoken replies are short; the details go to Matrix",
     "body": "Replies are short when spoken. The details go to Matrix.",
-    "source": "seed:owner-stated"
-  },
-  {
-    "type": "user",
-    "name": "lives-alone",
-    "description": "The owner lives alone",
-    "body": "The owner lives alone.",
     "source": "seed:owner-stated"
   },
   {

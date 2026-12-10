@@ -20,9 +20,9 @@
       "local set_volume (<ms> ms)"
     ],
     "matrix": [
-      {"flags":["-q"],"text":"You: volume 40","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You: volume 40","to":"matrix:!notes:sandbox.test"},
       {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
-      {"flags":["-q"],"text":"Iris: Volume set to 40.","to":"matrix:!notes:sandbox.test"}
+      {"flags":["-q","--text-only"],"text":"Iris: Volume set to 40.","to":"matrix:!notes:sandbox.test"}
     ]
   }
 }

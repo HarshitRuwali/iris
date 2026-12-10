@@ -629,7 +629,7 @@ def test_a_broken_record_or_note_never_keeps_a_request_from_hermes():
     check("inf (inf)" in ins, f"{ins[-200:]}")
     # a note that fails never keeps a request from Hermes
     saved = m.background_report
-    m.background_report = lambda directory, now, died=None: 1 / 0
+    m.background_report = lambda *args, **kwargs: 1 / 0
     del LOGS[:]
     try:
         body = r.request_body("and the news", None, False)
@@ -678,8 +678,12 @@ def test_the_long_work_instruction_names_the_skill_and_the_quoted_heredoc():
         'python3 ~/.hermes/skills/iris-background/bg_task.py start --title "a few words" '
         "--goal - <<'EOF' with the self-contained goal on the lines after it and a line "
         "with only EOF, adding --model claude-sonnet-5-5 --provider anthropic when the "
-        "work edits, installs, deploys or debugs anything (helpers run on Haiku "
-        "otherwise); the title holds no backticks, dollar signs or quotes. When the job "
+        "work needs judgment over several steps (helpers run on Haiku "
+        "otherwise); the title holds no backticks, dollar signs or quotes. Development "
+        "work (code, a repository, a build, a test run, a deploy, or debugging a "
+        "service through its code) is never a helper's job: hand it to T3 Code with "
+        "the t3-code skill, as its By voice section says, and start a helper only to "
+        "wait for that thread. When the job "
         "is about his work (the same content that gets the => work line), add --work to "
         "that command, so its result goes to the work room and never to the voice notes "
         "room. Start it in this same turn, then reply with one plain sentence, like: On "

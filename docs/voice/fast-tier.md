@@ -2,9 +2,9 @@
 
 ## The fast tier
 
-Between the local commands and Hermes sits a small model: `qwen3.8-27b` on the AI box,
-reached through the model queue on ubuntu-dev (`IRIS_FAST_URL`, default
-`http://100.88.214.113:8099/v1/chat/completions`, the OpenAI chat completions shape,
+Between the local commands and Hermes sits a small model: `qwen3.8-27b` by default
+(`IRIS_FAST_MODEL`), on a model server of the owner's own (`IRIS_FAST_URL`, default
+`http://127.0.0.1:8099/v1/chat/completions`, the OpenAI chat completions shape,
 streamed). Every fresh request the local commands do not take goes to it first (`FastTier`
 in the relay): it gets a short prompt (who she is, the time now, the names the recogniser
 mangles, the four routes, the weather report when the request mentions the weather), the
@@ -44,8 +44,8 @@ from the opcodes of Python's `difflib.SequenceMatcher` (for each run of words re
 added or removed, the larger of its two sides). The repair stands when that count is at
 most 3, or a third of the words he said (whole words, rounded down) when that is more:
 "sto the songs" to "stop the music" changes 2 words and stands, while "can you please
-update the rest of it" to "update the remaining home lab hosts ubuntu-ai matrix and
-ubuntu-dev" changes 11 against an allowance of 3 and is discarded. Past that allowance a
+update the rest of it" to "update the remaining home lab hosts gpubox matrix and
+devbox" changes 11 against an allowance of 3 and is discarded. Past that allowance a
 repair still stands in two cases. When it only leaves his words out, in their order
 (`only_drops`): "uh no not that I just want to know what's the time right now" to "what's
 the time right now". And when it is one of the local commands below without free text (the
@@ -180,7 +180,11 @@ the same way, and stops itself when it lands, so Hermes never runs the request t
 in the fast tier (any error that is not a broken connection) counts as the tier failing:
 it trips the breaker like one, logs only the exception name (`fast: off for ... s:
 <exception name>`, or `fast: crashed: <exception name>` when the failure handling itself
-broke), the request is Hermes's and the held run is adopted. Every exit path of the fast
+broke), the request is Hermes's and the held run is adopted. A timeout is not a failure
+of the model when the request's held run is still running: both go to the same model server,
+which is then busy with the held run, so the first token is late. The request is Hermes's
+as before, the tier stays available and the journal says `fast: timed out behind the held
+run, not tripped`. Every exit path of the fast
 tier's thread settles the held run, so none is left holding a slot.
 
 Stopping is `POST /v1/runs/<id>/stop`; a failure is logged as `held run <id> stop failed:

@@ -22,7 +22,7 @@
 //! | `busy` | the json's `busy` count |
 //! | `call` | call mode as the shadow models it at that moment: `on` or `off` |
 //! | `gate` | why the voiceprint gate would judge the session: `busy`, `weak`, `name-first`, `name-last`, `none` (not judged) or `off` (the gate is switched off); the shadow never scores |
-//! | `chain` | follow-ups in a row that went to the model, after this session |
+//! | `chain` | follow-ups answered in a row, after this session: only a wake or a local command changes it here (it starts it again); the relay adds one when a spoken reply to a follow session ends, which the shadow does not see |
 //! | `route` | what the relay does with it, see below |
 //! | `intent` | the local command or commands (joined by `+`) the session means, `none` |
 //! | `args` | their arguments as JSON: an object (one command) or a list (several), `-` for none; a free-text argument (`q`, `what`) shows its length |
@@ -90,7 +90,7 @@ pub struct ShadowLine {
     pub call: String,
     /// The gate's reason, `none`, `off` or `-`.
     pub gate: String,
-    /// The follow chain count after the session.
+    /// The follow chain count after the session (see the module documentation).
     pub chain: u64,
     /// The route, see the module documentation.
     pub route: String,

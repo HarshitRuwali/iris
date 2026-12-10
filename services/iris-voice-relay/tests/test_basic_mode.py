@@ -752,6 +752,29 @@ def test_unanswered_approval_is_denied_in_silence():
     check(r.answers == [("r7", "deny")], f"denied twice: {r.answers}")
 
 
+def test_the_lapse_time_is_set_by_the_env_and_the_default_is_120_seconds():
+    check(m.YESNO_LAPSE_S == 120 and m.yesno_lapse_s() == 120, "the default changed")
+    for junk in ("junk", "0", "-5", "nan", ""):
+        os.environ["IRIS_YESNO_LAPSE_S"] = junk
+        try:
+            check(m.yesno_lapse_s() == 120, f"{junk!r} gets the default")
+        finally:
+            del os.environ["IRIS_YESNO_LAPSE_S"]
+    os.environ["IRIS_YESNO_LAPSE_S"] = "3"
+    try:
+        check(m.yesno_lapse_s() == 3, "3 is read")
+        r = new_relay()
+        q = ask_approval(r)
+        q["spoken_at"] = time.time() - 2
+        r.serve_once()
+        check(r.answers == [] and r.yesno is q, f"lapsed before 3 s: {r.answers}")
+        q["spoken_at"] = time.time() - 4
+        r.serve_once()
+        check(r.answers == [("r7", "deny")], f"not denied after 3 s: {r.answers}")
+    finally:
+        del os.environ["IRIS_YESNO_LAPSE_S"]
+
+
 def test_the_lapse_runs_from_when_the_question_was_last_spoken():
     r = new_relay()  # asked long ago, but said again a moment ago (a reminder)
     q = ask_approval(r, spoken_ago=5)
@@ -1174,6 +1197,7 @@ test_second_question_waits_its_turn()
 test_a_no_asks_the_next_question_at_once()
 test_confirm_behind_an_open_question_is_not_asked_early()
 test_unanswered_approval_is_denied_in_silence()
+test_the_lapse_time_is_set_by_the_env_and_the_default_is_120_seconds()
 test_the_lapse_runs_from_when_the_question_was_last_spoken()
 test_each_queued_question_lapses_on_its_own_clock()
 test_a_question_that_lapsed_waiting_to_be_spoken_is_not_spoken()

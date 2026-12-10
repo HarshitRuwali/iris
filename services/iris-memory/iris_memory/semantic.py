@@ -1,4 +1,4 @@
-"""Optional semantic search through the open-memory service on the tailnet.
+"""Optional semantic search through the open-memory service (off until its URL is set).
 
 Only facts go there (never episodes), each as one chunk under agent id `iris` and only text
 that passes the guard. Personal facts are stored in project `iris` and work facts in project
@@ -22,7 +22,8 @@ from .http import HttpError, request_json
 from .scope import PERSONAL, WORK, check_scope
 from .store import Fact
 
-DEFAULT_URL = "http://100.114.215.78:8080"
+# No service by default: semantic search is off until IRIS_MEMORY_SEMANTIC_URL is set.
+DEFAULT_URL = ""
 AGENT_ID = "iris"
 PROJECTS = {PERSONAL: "iris", WORK: "iris-work"}
 RETRY_AFTER_S = 300.0

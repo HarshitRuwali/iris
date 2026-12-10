@@ -223,7 +223,7 @@ EOF
   tool_session gate1 '{"error": "BLOCKED: this command matches the deny rule X"}'
   tool_session gate2 '{"error": "BLOCKED: Tool requires approval (sudo -n true)"}'
   tool_session gate3 '{"output": "gate-plain-ok", "exit_code": 0, "error": null}'
-  printf "Oct 12 sudo[1]: sp00f : COMMAND=/usr/bin/journalctl _COMM=sudo --since 'x' --no-pager\nOct 12 sudo[1]: pam_unix(sudo:session): session opened\n" >"$STUB/sudo-journal.txt"
+  printf "Oct 12 sudo[1]: owner : COMMAND=/usr/bin/journalctl _COMM=sudo --since 'x' --no-pager\nOct 12 sudo[1]: pam_unix(sudo:session): session opened\n" >"$STUB/sudo-journal.txt"
   echo 0 >"$STUB/sudo-journal.rc"
 }
 
@@ -254,7 +254,6 @@ run() {
 
 ping_count() { if [[ -f $STUB/ping.log ]]; then wc -l <"$STUB/ping.log"; else echo 0; fi; }
 sent_count() { grep -c '^=== send' "$STUB/sent.txt" 2>/dev/null || true; }
-updates_started() { grep -c '^hermes update --yes' "$STUB/hermes.log" 2>/dev/null || true; }
 available() { echo '⚕ Update available: 3 commits behind origin/main.' >"$STUB/check.txt"; }
 
 # ---------------------------------------------------------------- scenarios
@@ -470,7 +469,7 @@ assert_eq "gate reply lies: exit" "$RC" 1
 assert_has "gate reply lies: caught by the session" "$OUT" "holds no terminal result"
 
 fresh gate-sudo-ran
-printf "Oct 12 sudo[1]: sp00f : COMMAND=/usr/bin/journalctl _COMM=sudo --since 'x'\nOct 12 sudo[2]: sp00f : COMMAND=/usr/bin/true\n" >"$STUB/sudo-journal.txt"
+printf "Oct 12 sudo[1]: owner : COMMAND=/usr/bin/journalctl _COMM=sudo --since 'x'\nOct 12 sudo[2]: owner : COMMAND=/usr/bin/true\n" >"$STUB/sudo-journal.txt"
 run box --dry-run
 assert_eq "sudo ran: exit" "$RC" 1
 assert_has "sudo ran: reported" "$OUT" "sudo ran something during the gate checks"

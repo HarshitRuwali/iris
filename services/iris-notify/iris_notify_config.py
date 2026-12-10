@@ -80,10 +80,6 @@ class Config:
         self.speak_gap_s = number(env, "IRIS_NOTIFY_SPEAK_GAP_S", 120, 0)
         self.unknown_voice_s = number(env, "IRIS_NOTIFY_UNKNOWN_VOICE_S", 7200, 0)
         self.hold_s = number(env, "IRIS_NOTIFY_HOLD_S", 600, 0)
-        self.alert_rooms = [
-            r.strip() for r in env.get("IRIS_ALERTS_ROOMS", "").split(",") if r.strip()
-        ]
-        self.alert_room_name = env.get("IRIS_ALERTS_ROOM_NAME", "Homelab Alerts")
         self.mail_bin = env.get("IRIS_NOTIFY_MAIL", str(home / ".local/bin/iris-mail"))
         self.matrix_bin = env.get(
             "IRIS_MATRIX_SEND", str(home / ".local/bin/iris-matrix-send")

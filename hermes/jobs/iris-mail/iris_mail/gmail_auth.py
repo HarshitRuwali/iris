@@ -3,7 +3,7 @@
 Flow (mirrors Hermes's google-workspace skill, with one scope instead of eight):
 
 1. `auth-url` writes a pending session (state and PKCE verifier) and prints a URL.
-2. Harshit opens the URL on his laptop, approves, and the browser lands on an
+2. The owner opens the URL on his laptop, approves, and the browser lands on an
    unreachable `http://localhost` page. He copies that page's address.
 3. `auth-code` exchanges the code. The token is stored only if Google granted
    exactly `gmail.readonly`; anything wider is refused and never written.
@@ -124,7 +124,7 @@ def pkce_pair() -> tuple[str, str]:
 
 
 def start_auth(client: ClientSecret, redirect_uri: str = DEFAULT_REDIRECT_URI) -> str:
-    """Create the pending session and return the URL Harshit must open."""
+    """Create the pending session and return the URL the owner must open."""
     verifier, challenge = pkce_pair()
     state = secrets.token_urlsafe(24)
     write_private_json(

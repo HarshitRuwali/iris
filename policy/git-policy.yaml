@@ -3,19 +3,19 @@
 # Conventional Commits (feat(scope): ..., fix: ...); see docs/releasing.md.
 # level: read   = clone and read, answer questions
 #        branch = plus commit and push to the branch pattern, open PRs
-# Adding a repo or raising a level is a tier 3 action (iris-plan.md section 11):
-# Harshit approves in Iris's Matrix room and adds the box's deploy key for the repo.
+# Adding a repo or raising a level is a tier 3 action (tiers.yaml):
+# The owner approves in Iris's Matrix room and adds the box's deploy key for the repo.
 # Project repos are added here at run time, on his approval, not up front.
 repos:
-  - repo: HarshitRuwali/iris
+  - repo: example/iris
     level: branch
     branches: "iris/*"
-    approved_by: harshit
+    approved_by: owner
     approved_at: 2026-10-09
     note: her own code; changes arrive as PRs
-  - repo: HarshitRuwali/homelab-infra
-    level: branch            # Harshit ticked both read and branch; branch taken, to confirm
+  - repo: example/infra
+    level: branch            # the owner ticked both read and branch; branch taken, to confirm
     branches: "iris/*"
-    approved_by: harshit
+    approved_by: owner
     approved_at: 2026-10-09
     note: fix branches and PRs only; infra changes still run through the worker

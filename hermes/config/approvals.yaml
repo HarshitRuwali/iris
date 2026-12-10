@@ -1,9 +1,9 @@
 # Template of the approvals block on the box (~/.hermes/config.yaml), copied
 # from the live file on 2026-10-12. Paste it at the top level of config.yaml and
 # add `sudo-approval-gate` to `plugins.enabled`; see docs/approval-bridge.md.
-# Harshit 2026-10-12: "sudo commands are restricted if harmful; or lets ask for
+# The owner 2026-10-12: "sudo commands are restricted if harmful; or lets ask for
 # approval by default." These globs refuse harmful root commands outright (even
-# under yolo). Every other sudo/pkexec/doas/su command goes to Harshit for
+# under yolo). Every other sudo/pkexec/doas/su command goes to the owner for
 # approval through the sudo-approval-gate plugin. Hermes's own hardline list
 # already blocks recursive deletes of system dirs, mkfs, raw disk writes and
 # shutdown or reboot.

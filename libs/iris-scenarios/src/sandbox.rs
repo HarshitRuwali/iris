@@ -470,6 +470,10 @@ fn places_env(p: &Paths, gateway_port: u16) -> Vec<(&'static str, String)> {
         ("HOME", path(&p.home)),
         ("XDG_RUNTIME_DIR", path(&p.run)),
         ("XDG_CONFIG_HOME", path(&p.home.join(".config"))),
+        (
+            "IRIS_SITE_WORK_TERMS",
+            path(&p.home.join(".config/iris/work-terms")),
+        ),
         ("XDG_DATA_HOME", path(&p.home.join(".local/share"))),
         ("XDG_CACHE_HOME", path(&p.home.join(".cache"))),
         ("XDG_STATE_HOME", path(&p.home.join(".local/state"))),
@@ -545,6 +549,7 @@ fn settings_env(p: &Paths, plan: &EnvPlan) -> Vec<(&'static str, String)> {
         ("IRIS_CONTEXT_S", "120".to_string()),
         ("IRIS_BUSY_WAKE_MIN", "2".to_string()),
         ("IRIS_FOLLOW_CHAIN", "2".to_string()),
+        ("IRIS_QUESTION_CHAIN", "4".to_string()),
         ("IRIS_CALL_MAX_MIN", "30".to_string()),
         (
             "IRIS_VOICEPRINT_SOCKET",

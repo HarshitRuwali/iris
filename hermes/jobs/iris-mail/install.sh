@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Install iris-mail by copying, like deploy/fleet/hermes-autoupdate/install.sh: the repo is
-# not checked out on the box (git there is Harshit's to set up), so this script copies what
+# not checked out on the box (git there is the owner's to set up), so this script copies what
 # runs and nothing else. Details: README.md next to this file.
 #
 #   ~/.local/share/iris-mail/   the entry script, the launcher and the iris_mail package

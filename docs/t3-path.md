@@ -1,13 +1,13 @@
 # The T3 Code path for Iris (A0-S5)
 
 Question: can Iris, an MCP client T3 did not spawn, open and steer T3 threads
-so coding tasks appear as threads Harshit can watch?
+so coding tasks appear as threads the owner can watch?
 
 Answer from the T3 binary (`~/.t3/runtime/versions/0.0.46-nightly.20261008.2849/t3`),
-read-only probes against `http://100.88.214.113:3773`, and the official doc
+read-only probes against `http://100.64.0.2:3773`, and the official doc
 the upstream guide https://github.com/pingdotgg/t3code/blob/main/docs/user/outside-agents.md (fetched 2026-10-09):
 **yes, by design, over OAuth.** End-to-end not yet run (needs an approval
-step that is Harshit's).
+step that is the owner's).
 
 ## How it works
 
@@ -43,11 +43,11 @@ path is not returned by the tool, and no other way to read it was found
 (UNVERIFIED). T3 Connect is disabled here. So the webhook route is second
 choice, and only if the path can be read from the UI.
 
-## The experiment to run (A0-T3), on Harshit's go
+## The experiment to run (A0-T3), on the owner's go
 
-1. From the box: `curl -s -i http://100.88.214.113:3773/mcp | head -5` expects
+1. From the box: `curl -s -i http://100.64.0.2:3773/mcp | head -5` expects
    `401 invalid_mcp_credential`.
-2. Harshit mints a pairing code (`t3 auth pairing create`) and, in a browser on
+2. The owner mints a pairing code (`t3 auth pairing create`) and, in a browser on
    the tailnet, approves a client registration at **read-only** first.
 3. With that session: MCP `initialize`, tools/list, `t3_project_list` over
    POST with the bearer. Expect 200 and the project list.
@@ -58,5 +58,5 @@ choice, and only if the path can be read from the UI.
 Possible shortcut, UNVERIFIED and not run: `t3 auth session issue --subject
 mcp-client --scope orchestration:read --scope orchestration:operate
 --token-only` mints a bearer that the middleware would accept; long-lived,
-no browser. Harshit's call whether a standing credential like that is
+no browser. The owner's call whether a standing credential like that is
 acceptable; the OAuth session with its 30-day life is the documented route.

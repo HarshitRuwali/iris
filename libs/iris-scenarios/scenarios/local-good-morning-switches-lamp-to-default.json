@@ -26,9 +26,9 @@
       "latency: local first_audio=<s> path=local listen=<s>"
     ],
     "matrix": [
-      {"flags":["-q"],"text":"You: good morning","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You: good morning","to":"matrix:!notes:sandbox.test"},
       {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
-      {"flags":["-q"],"text":"Iris: Good morning, sir.","to":"matrix:!notes:sandbox.test"}
+      {"flags":["-q","--text-only"],"text":"Iris: Good morning, sir.","to":"matrix:!notes:sandbox.test"}
     ],
     "tts": [
       {"result":"ok","text":"Good morning, sir.","via":"socket"}

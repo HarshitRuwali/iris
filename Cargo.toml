@@ -17,7 +17,7 @@ members = [
 
 [workspace.package]
 edition = "2021"
-license = "LicenseRef-Private"
+license = "Apache-2.0"
 publish = false
 version = "0.1.0"
 
@@ -28,6 +28,7 @@ iris-intents = { path = "libs/iris-intents" }
 iris-matrix = { path = "libs/iris-matrix" }
 iris-pyjson = { path = "libs/iris-pyjson" }
 iris-spool = { path = "libs/iris-spool" }
+proptest = "1.12"
 ring = "0.17"
 serde_json = "1"
 ureq = { version = "3", default-features = false, features = ["rustls"] }

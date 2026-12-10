@@ -3,7 +3,7 @@
 
 The relay (services/iris-voice-relay) posts a voice session whose Hermes reply starts with
 the work header (`=> work`) to this room instead of "Iris voice notes", and posts it
-nowhere while the id file is missing. Work content (the optimuslabs T3 projects, the work
+nowhere while the id file is missing. Work content (the T3 projects of a work environment, the work
 Google account) must never land in the personal room.
 
     make-work-room.py [--dry-run] [--apply] [--adopt] [--invite USER] [--force]

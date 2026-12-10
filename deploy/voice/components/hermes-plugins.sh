@@ -6,14 +6,12 @@
 # deploy/voice/components/README.md.
 summary="the Hermes plugins under hermes/plugins/ in \$HERMES_HOME/plugins/ (copied, never enabled) and the iris-matrix-send binary"
 # The client every Matrix post goes through is a Rust binary installed as a command, not a file
-# inside the plugin folder. The Python client beside the plugin is the reference its tests run
-# against; it is not installed.
+# inside the plugin folder.
 cargo=(iris-matrix-send)
 files=("0755 @target/release/iris-matrix-send bin/iris-matrix-send")
 for plugin_dir in hermes/plugins/*/; do
   plugin="$(basename "$plugin_dir")"
   while IFS= read -r f; do
-    [ "$f" = hermes/plugins/matrix-outbox/iris_matrix_send.py ] && continue
     files+=("0644 $f hermes/plugins/$plugin/${f#"$plugin_dir"}")
   done < <(find "$plugin_dir" -type f ! -name 'test_*.py' ! -path '*/__pycache__/*' | sort)
 done

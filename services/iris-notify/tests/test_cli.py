@@ -263,10 +263,11 @@ class RealDeps(unittest.TestCase):
 
     def test_matrix_goes_through_iris_matrix_send(self):
         self.assertTrue(self.deps.matrix("matrix:!r:example.org", "--hello"))
-        # the text is on stdin, so a line that starts with a dash is not an option
+        # the text is on stdin, so a line that starts with a dash is not an option, and
+        # --text-only keeps a MEDIA: tag in an alert from uploading a file
         self.assertEqual(
             self.args.read_text().split("\n")[:-1],
-            ["-q", "--to", "matrix:!r:example.org"],
+            ["-q", "--to", "matrix:!r:example.org", "--text-only", "-"],
         )
         self.assertEqual(self.stdin.read_text(), "--hello")
 
@@ -335,15 +336,15 @@ class RealDeps(unittest.TestCase):
         context = self.box.cfg.data / "context"
         context.mkdir()
         self.assertIsNone(self.deps.digest())
-        self.assertTrue(self.deps.work_pattern().search("optimuslabs"))  # built in
-        self.assertFalse(self.deps.work_pattern().search("skills patrol"))
+        self.assertTrue(self.deps.work_pattern().search("acmecorp"))  # the site file
+        self.assertFalse(self.deps.work_pattern().search("billing api"))
         (context / "t3-digest.json").write_text(json.dumps({"environments": []}))
         (context / "work-terms.json").write_text(
-            json.dumps({"terms": ["skills patrol", 3]})
+            json.dumps({"terms": ["billing api", 3]})
         )
         self.assertEqual(self.deps.digest(), {"environments": []})
-        self.assertTrue(self.deps.work_pattern().search("skills patrol"))
-        self.assertTrue(self.deps.work_pattern().search("optimuslabs"))
+        self.assertTrue(self.deps.work_pattern().search("billing api"))
+        self.assertTrue(self.deps.work_pattern().search("acmecorp"))
 
     def test_presence_file_is_read_and_a_missing_one_is_empty(self):
         self.assertEqual(self.deps.presence(), {})

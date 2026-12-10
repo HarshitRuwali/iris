@@ -34,10 +34,10 @@
       "call mode: wake session dropped (5 words)"
     ],
     "matrix": [
-      {"flags":["-q"],"text":"You: I'm on a call","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You: I'm on a call","to":"matrix:!notes:sandbox.test"},
       {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
-      {"flags":["-q"],"text":"Iris: Call mode on until <HH:MM>.","to":"matrix:!notes:sandbox.test"},
-      {"flags":["-q"],"text":"Iris: Still in call mode until <HH:MM>. Say: Iris, call's over.","to":"matrix:!notes:sandbox.test"}
+      {"flags":["-q","--text-only"],"text":"Iris: Call mode on until <HH:MM>.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Still in call mode until <HH:MM>. Say: Iris, call's over.","to":"matrix:!notes:sandbox.test"}
     ]
   }
 }

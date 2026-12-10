@@ -3,10 +3,16 @@
 ## Running the tests
 
 `tests/run-tests.sh python` runs every Python test in the repository and
-`tests/run-tests.sh shell` every repo-level check; CI runs the same two commands. Each test
-also runs alone as `python3 -I <file>`. The naming rules are in `tests/README.md`.
+`tests/run-tests.sh shell` every repo-level check; CI runs the same two commands. They run
+several tests at a time (`-j N`, `IRIS_TEST_JOBS`; `-j 1` for one at a time) and print the
+results in a fixed order. Each test also runs alone as `python3 -I <file>`. The naming rules and
+the runner's options are in `tests/README.md`.
 `cargo test --workspace` runs the Rust tests, among them the black-box scenarios of the relay
 ([The relay scenarios](#the-relay-scenarios)).
+The Rust crates also hold `proptest` property tests, each stating the rule a fixed bug broke over
+generated input; `tests/bug-properties/rust.tsv` lists them by the commit they cover, and
+`tests/README.md` describes the ledger. A failing property writes its input to the crate's
+`proptest-regressions/` folder, which is committed.
 
 ## The relay's tests
 
@@ -32,6 +38,24 @@ All under `services/iris-voice-relay/tests/`:
 | `test_failures.py` | failures said once and by their kind (a refused approval answer, the gateway line against the plain one, a hand-over that raises, a failed synthesis leaving no file, misplaced docstrings) |
 | `test_name_gate.py` | the voiceprint gate's name rule: a table over where her name stands, a local command, the room, the score and the scorer; the log reason, the busy hold, the switch, the matcher running once |
 | `test_lock_io.py` | nothing that can block runs under the relay lock (see [The relay lock](#the-relay-lock)): a slow gateway, a stop in the gap, a failed POST, the parallel limit, an approval answered twice, and a record of every gateway call, process start and job-file read with whether the lock was held |
+
+### Property tests
+
+Each fixed relay bug is also a property: a test that states the rule the bug broke and checks it
+over generated inputs, with a fixed seed so CI is deterministic. The module `prop` beside the tests is the helper
+(a seeded generator, `forall`, shrinking; no dependency). `IRIS_PROP_SEED=<n>` explores another
+seed, `IRIS_PROP_CASES_X=<n>` multiplies the cases and `IRIS_PROP_ONLY=<text>` runs the tests
+whose name holds the text. `tests/bug-properties/relay.tsv` lists every fixed defect with the
+property that covers it and whether the bug, put back, made it fail.
+
+| Test | Rule it checks |
+|---|---|
+| `test_prop_intents.py` | free text is never rewritten by an alias; a heard or armed session needs a media word in what was said; every bent pause and skip is repaired, and only while music plays |
+| `test_prop_gate.py` | the voiceprint gate against a model of its rules (weak wakes, the busy hold, no answer lets a session through); call's over is never judged in call mode |
+| `test_prop_files.py` | the morning brief never replaces another writer's spool file; the call end time announced is the one stored |
+| `test_prop_work.py` | work content reaches the work room or nowhere, never the voice notes room; the rest notice; `speech_text` only strips markup |
+| `test_prop_relay.py` | a generated run of events: no I/O under the relay lock, no leaked slot, nobody stranded, a background note told once; approvals; failures said by their kind |
+| `test_prop_voice.py` | follow-up chains, fast-tier repairs and stalls, due timers, filler clips, synthesis leftovers, Matrix posts, docstrings, clip phrases |
 
 `hermes/plugins/work-mark/test_work_mark.py` covers the work-mark plugin and
 `tests/make-work-room-test.py` the room script (a fake homeserver).
@@ -125,9 +149,12 @@ What a run is made of ([the crate's README](../../libs/iris-scenarios/README.md)
   say more lists lanes under `ordered` or `unordered`.
 - **Time is real.** There is no fake clock: a scenario waits for effects ("until X or fail after
   N s", never a sleep longer than 500 ms) and ends when nothing has been recorded for its settle
-  time, 500 ms by default. The one scenario that needs real minutes, an approval that lapses after
-  120 s, is marked `"slow": true`; `iris-scenarios run --skip-slow` and
-  `IRIS_SCENARIOS_SKIP_SLOW=1` leave it out.
+  time, 500 ms by default. A timer of the relay itself is shortened through its own setting in
+  the scenario's `env`, never by a fixed sleep: the approval that lapses runs with
+  `IRIS_YESNO_LAPSE_S`, `IRIS_PENDING_MAX_S` and `IRIS_LATE_SPEAK_S` at 3 s instead of 120 s and
+  still waits for the journal line that says it lapsed. A scenario that cannot do that and needs
+  real minutes is marked `"slow": true`; `iris-scenarios run --skip-slow` and
+  `IRIS_SCENARIOS_SKIP_SLOW=1` leave it out (no scenario is marked today).
 
 Running them:
 
@@ -232,7 +259,7 @@ honours where it can set up a mount namespace; if it cannot, the unit fails at s
 `status=226/NAMESPACE` and the line can be reset with `systemctl --user edit iris-relay-shadow`.
 Settings are the relay's own variables (see [the relay's configuration](config/iris-voice-relay.md)):
 `IRIS_DATA_DIR`, `IRIS_VOICEPRINT_SOCKET`, `IRIS_VOICEPRINT_NAME`, `IRIS_VOICEPRINT_BUSY`,
-`IRIS_VOICEPRINT_HOLD_S`, `IRIS_CALL_MAX_MIN`, `IRIS_FOLLOW_CHAIN`, `IRIS_CONTEXT_S`,
+`IRIS_VOICEPRINT_HOLD_S`, `IRIS_CALL_MAX_MIN`, `IRIS_FOLLOW_CHAIN`, `IRIS_QUESTION_CHAIN`, `IRIS_CONTEXT_S`,
 `IRIS_LAMP_STATE`, `IRIS_FAST` and `IRIS_FAST_URL`, plus `XDG_STATE_HOME`; the learned aliases are
 read from `aliases.learned.json` in the data directory. `--env-file <path>` fills in what the
 process environment lacks from a `KEY=value` file, and `--interval <seconds>` sets how often it
@@ -254,7 +281,7 @@ transcript text in it (lengths, command names and arguments with free text shown
 | `busy` | the json's `busy` count |
 | `call` | call mode as the shadow models it at that moment: `on` or `off` |
 | `gate` | why the voiceprint gate would judge the session: `busy`, `weak`, `name-first`, `name-last`, `none` (not judged) or `off` (the gate is switched off); it never scores |
-| `chain` | follow-ups in a row that went to the model, after this session |
+| `chain` | follow-ups answered in a row, after this session: a wake or a local command starts it again, and the relay adds one when a spoken reply to a follow session ends, which the shadow does not see |
 | `route` | what the relay does with it, see below |
 | `intent` | the local command or commands (joined by `+`), `none` |
 | `args` | their arguments as JSON (an object for one command, a list for several), `-` for none |

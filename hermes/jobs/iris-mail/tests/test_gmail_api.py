@@ -45,9 +45,7 @@ class FakeGmail(FakeServer):
     def _route(self, req: Recorded) -> Reply:
         path = req.path.removeprefix("/gmail/v1")
         if path == "/users/me/profile":
-            return Reply(
-                200, {"emailAddress": "harshit@example.net", "messagesTotal": 2}
-            )
+            return Reply(200, {"emailAddress": "owner@example.net", "messagesTotal": 2})
         if path == "/users/me/labels":
             return Reply(
                 200,
@@ -243,5 +241,5 @@ class ClientTests(IsolatedCase):
     def test_profile_and_labels_use_read_endpoints(self) -> None:
         with FakeGmail() as server:
             client = GmailClient(lambda: "tok", base_url=server.url + "/gmail/v1")
-            self.assertEqual(client.profile()["emailAddress"], "harshit@example.net")
+            self.assertEqual(client.profile()["emailAddress"], "owner@example.net")
             self.assertEqual(client.labels()["INBOX"], "INBOX")

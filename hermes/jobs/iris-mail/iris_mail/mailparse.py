@@ -201,14 +201,6 @@ def parse_date(value: str) -> datetime | None:
     return parsed
 
 
-def record_moment(date_text: str) -> datetime | None:
-    """The datetime of a record's `date` field (ISO from us, RFC 2822 if unparsed)."""
-    try:
-        return datetime.fromisoformat(date_text)
-    except ValueError:
-        return parse_date(date_text)
-
-
 def _attachment_names(msg: EmailMessage) -> list[str]:
     names: list[str] = []
     for part in msg.iter_attachments():

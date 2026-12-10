@@ -23,7 +23,11 @@ with the gateway's own connected Matrix adapter, one send at a time: the text fi
 `MEDIA:<path>` line as an upload (audio as a voice message), through Hermes's media path
 filter. With `--text-only` the text is sent as it is and nothing is uploaded: a caller that
 forwards model or mail text uses it, so a `MEDIA:` line in that text cannot make the gateway
-upload a local file. `matrix` is the home room, `matrix:<room>:$<event>` a thread. A target other than
+upload a local file. Every sender in this repository that posts text it did not write itself
+does so: the relay (his words and a reply, on stdin; only the recording of a session is an
+upload, as a `MEDIA:` message of its own), the morning brief, the presence and notify services,
+the weekly learning report, the mail job, the background skill, the hand-off plugin and
+`hermes-autoupdate`. `matrix` is the home room, `matrix:<room>:$<event>` a thread. A target other than
 `matrix` or `matrix:<room>[:<thread>]`, an empty message and a request over 256 KiB are
 refused, and so is every request while the Matrix adapter is not connected (a restart or a
 reconnect): Hermes's `send_message` tool would fall back to a one-shot connect then, and from
@@ -38,14 +42,11 @@ The client: `iris-matrix-send` is a Rust binary (`services/iris-matrix-send`, on
 `libs/iris-matrix` client library and `libs/iris-core`). It replaced a Python script and behaves
 the same: the options are read the way argparse read them (shortened long options, `-qt`,
 `--opt=value`), the request goes out byte for byte as Python's `json.dumps` wrote it, and the
-256 KiB limit is measured on those bytes. The Python script stays in
-`hermes/plugins/matrix-outbox/iris_matrix_send.py` as the reference and is not installed:
-`hermes/plugins/matrix-outbox/test_send_parity.py` runs both clients against one fake outbox and
-requires the same exit status, request, stdout and stderr (it is skipped when the Rust binary is
-not built), and the Rust command's own tests run it against a fake outbox on a temporary
-socket. It differs on purpose in a few places: the timeout is one deadline for connect, write
-and read together (Python waits up to the timeout at each step), a timeout of zero, below zero,
-infinite or not a number is a usage error (Python crashes or never waits), stdin that is not
+256 KiB limit is measured on those bytes. The Python script is gone; `cargo test -p iris-matrix-send`
+runs the command against a fake outbox on a temporary socket. It differs from that script on
+purpose in a few places: the timeout is one deadline for connect, write
+and read together (the script waited up to the timeout at each step), a timeout of zero, below zero,
+infinite or not a number is a usage error (the script crashed or never waited), stdin that is not
 valid UTF-8 is a usage error, stdin is read only as far as the size limit, and a reply over
 1 MiB is refused.
 

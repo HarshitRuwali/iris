@@ -1,8 +1,8 @@
 [Unit]
-Description=Nightly Hermes update on the worker (03:00 IST)
+Description=Nightly Hermes update on the worker (03:00 local time)
 
 [Timer]
-OnCalendar=*-*-* 03:00:00 Asia/Kolkata
+OnCalendar=*-*-* 03:00:00
 RandomizedDelaySec=300
 Persistent=true
 Unit=hermes-autoupdate@worker.service

@@ -5,6 +5,10 @@ infrastructure alert, the evening wrap and the weekly summary. A notice is spoke
 owner is home and posted to Matrix when he is away; results of long background work and the
 two summaries are Matrix only, and work content goes to the work room or nowhere.
 
+Which T3 threads count as work is decided by the relay's rules (`iris_work.py`): the digest's
+work flag, the terms of `context/work-terms.json`, and the owner's own always-work terms, one
+per line in `$IRIS_SITE_WORK_TERMS` (default `${XDG_CONFIG_HOME:-~/.config}/iris/work-terms`).
+
 Standard library only, Python 3.11 or later. One short pass a minute, run by
 `deploy/voice/iris-notify.timer`.
 

@@ -23,7 +23,7 @@ from typing import Protocol
 
 from .http import HttpError, request_json
 
-QUEUE_URL = "http://100.88.214.113:8099/v1/chat/completions"
+QUEUE_URL = "http://127.0.0.1:8099/v1/chat/completions"
 QUEUE_MODEL = "qwen3.8-27b"
 ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
 ANTHROPIC_MODEL = "claude-haiku-5-5"

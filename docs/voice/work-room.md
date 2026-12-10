@@ -1,7 +1,7 @@
 # Work room
 
 Anything from work may be spoken, but it never lands in the personal voice notes room. Work
-means a T3 project on the `optimuslabs` environment (the `t3-digest` job flags those projects
+means a T3 project on a work environment (the `t3-digest` job flags those projects
 `work: true` in `~/.local/share/iris/context/t3-digest.json`) and, once it is added, the Google
 `work` account that `hermes/jobs/iris-mail` reads. Such a session is posted to a separate
 private room, "Iris · Work".
@@ -19,19 +19,31 @@ nothing removes it, and a session with none of them is personal.
    `=> work The build failed.`, `**=> work**`, `"=> work"`). The line is read wherever it
    stands in the reply and is never spoken, posted or remembered. `=> worker` is not the
    mark. The header is for voice turns: a Matrix reply must not carry it.
-2. *Words.* A work term in his request or in the reply. The terms are
-   `~/.local/share/iris/context/work-terms.json`, written by the t3-digest job (`hermes/jobs/t3-digest/`), and the built-in `optimuslabs` and `optimus labs`:
+2. *Words.* A work term in the owner's request or in the reply. The terms are
+   `~/.local/share/iris/context/work-terms.json`, written by the t3-digest job (`hermes/jobs/t3-digest/`), and the owner's
+   site file (below):
 
    ```json
-   {"generated_at": "2026-11-26T11:55:09Z", "terms": ["optimuslabs", "optimus labs", "skill scanner"]}
+   {"generated_at": "2026-11-26T11:55:09Z", "terms": ["acmecorp", "acme corp", "billing api"]}
    ```
+
+   The site file is the safety net for when the generated file is missing or bad. Its path is
+   `$IRIS_SITE_WORK_TERMS` when set, else `${XDG_CONFIG_HOME:-~/.config}/iris/work-terms`. It is
+   plain text with one term per line; blank lines and lines starting with `#` are ignored and
+   whitespace around a term is stripped. Each line is a term that always counts as work and
+   also the label of a T3 environment that is always work (the work-mark plugin and
+   `t3-digest` read the same file). No term is built into the code, so with no file the
+   always-work list is empty. A site term takes the same normalisation and whole-word match
+   as the others, and the five-character minimum applies to it in the relay, the notifier and the
+   background helper as it does to the generated terms.
 
    Text and terms are normalised (lower case, hyphens and underscores as spaces, runs of
    spaces as one) and a term matches as whole words or a whole phrase. A term shorter than
    five characters after normalising is ignored. The relay reads the file again when its
    modification time changes. A missing or unreadable file is logged once
-   (`work terms file missing: only the built-in terms apply`) and only the built-in terms
-   apply; the journal never holds the words matched.
+   (`work terms file missing: only the site terms apply`) and only the site terms
+   apply; an unreadable site file is logged once too (`site work terms file unreadable:
+   treated as missing`); the journal never holds the words matched.
 3. *Tool use.* The `work-mark` Hermes plugin (`hermes/plugins/work-mark/`, installed by
    `deploy/voice/install.sh hermes-plugins`, enabled with `hermes plugins enable work-mark` and a gateway
    restart) writes an empty marker file `~/.local/share/iris/work-runs/<session id>` when a
@@ -39,7 +51,7 @@ nothing removes it, and a session with none of them is personal.
    (or a key naming an environment whose value is a work environment's label), or a
    `terminal`, `execute_code` or `process_manage` call running `iris-mail` with
    `--account work` or `--account all`. A T3 environment is work when `t3-digest.json` flags
-   its label `work: true` or its label is `optimuslabs`. Its id comes from the digest when
+   its label `work: true` or its label is a line of the site file (read on every call). Its id comes from the digest when
    the digest carries one (`environmentId` on the environment), and from the plugin's own
    record of every `t3_environment_links` result (the ids of the work environments, in
    `~/.local/share/iris/work-environments.json`). The plugin only observes: it never blocks a
@@ -101,11 +113,11 @@ invited user has joined, and writes the id file. Without `--apply` it only says 
 write.
 
 **Background jobs.** A finished background job's result is posted to Matrix (see [Background
-jobs](background-jobs.md#background-jobs)), so a job about his work goes to the work room, never to the voice notes
+jobs](background-jobs.md#background-jobs)), so a job about the owner's work goes to the work room, never to the voice notes
 room. Hermes passes `--work` to `bg_task.py start` for a job about work, and `start` keeps it in the
 record as `work`. A job is also work, flag or not, when its title, goal or answer carries the same
 signs the relay reads: a header line whose first word after `=>` is `work` and a term of
-`context/work-terms.json` or `optimuslabs`. The rules live in `services/iris-voice-relay/iris_work.py`,
+`context/work-terms.json` or of the site file. The rules live in `services/iris-voice-relay/iris_work.py`,
 which the relay and `bg_task.py` both load, and `install.sh relay` and `install.sh hermes-skills` copy into both places. The target is
 `matrix:` plus the id in the work-room file. When that file is missing, empty or names the voice notes
 room, nothing is posted: the reason goes to the job's `<id>.stderr` and the result stays in

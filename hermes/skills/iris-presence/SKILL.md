@@ -7,7 +7,8 @@ description: Use when the user says they are going away, will be out or travelli
 
 Iris decides by herself whether the owner is home from the phone on the tailnet and from
 the owner's voice at the desk (`iris-presence`, checked every 2 minutes). While away she
-speaks no morning brief (it is posted to Matrix instead) and turns the lamp off. This skill
+speaks no morning brief (it is posted to Matrix instead) and turns the lamp off. When the
+owner is home she also puts the lamp on at sunset, or when they arrive after dark. This skill
 is for telling her by hand, which wins over what she sees. Run the command with the
 `terminal` tool; it takes up to a few seconds, then prints the new state.
 
@@ -35,10 +36,13 @@ iris-presence status                       # the state and why
 
 ## Rules
 
-- An away override lasts until its date, or until `home` or `auto`. Coming through the door
-  does not end it. Run `home` only when the owner says they are back.
-- `iris-presence` posts its own Matrix line and drives the lamp when the state changes. Do
-  not post or switch the lamp yourself for this, and never send a Matrix message with
+- An away override lasts until its date, until `home` or `auto`, or until the owner comes
+  back from an absence (the phone seen on the home network again after it was gone for
+  hours): `iris-presence` ends it by itself then. Run `home` when the owner says they are
+  back.
+- `iris-presence` posts its own Matrix line and drives the lamp when the state changes, and
+  puts it on at sunset or on arrival after dark. Do not post or switch the lamp yourself for
+  this, and never send a Matrix message with
   `hermes send`.
 - If `iris-presence: command not found`, the install step is missing; say so, do not
   look for the script.

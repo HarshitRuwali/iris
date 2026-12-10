@@ -892,4 +892,158 @@ mod tests {
         assert_eq!(back.len(), 3);
         assert!((back[1] - 0.5).abs() < 1e-3 && (back[2] + 0.5).abs() < 1e-3);
     }
+
+    /// Properties of the `--serve` socket: what is at the socket path, and how one client's
+    /// request line is read.
+    mod properties {
+        use super::*;
+        use proptest::prelude::*;
+
+        /// What may already stand at the path a socket is bound to.
+        #[derive(Clone, Copy, Debug)]
+        enum Standing {
+            Nothing,
+            StaleSocket,
+            File,
+            Folder,
+            LinkToFile,
+            LinkToFolder,
+            DanglingLink,
+        }
+
+        /// Make `what` at `path`, with `precious` as the content of any file; the file or folder
+        /// a link points at is `<dir>/target`.
+        fn make(what: Standing, dir: &Path, path: &Path, precious: &str) {
+            let target = dir.join("target");
+            match what {
+                Standing::Nothing => {}
+                Standing::StaleSocket => drop(UnixListener::bind(path).unwrap()),
+                Standing::File => std::fs::write(path, precious).unwrap(),
+                Standing::Folder => std::fs::create_dir(path).unwrap(),
+                Standing::LinkToFile | Standing::LinkToFolder | Standing::DanglingLink => {
+                    match what {
+                        Standing::LinkToFile => std::fs::write(&target, precious).unwrap(),
+                        Standing::LinkToFolder => std::fs::create_dir(&target).unwrap(),
+                        _ => {}
+                    }
+                    std::os::unix::fs::symlink(&target, path).unwrap();
+                }
+            }
+        }
+
+        /// The names in `dir`, sorted.
+        fn listing(dir: &Path) -> Vec<String> {
+            let mut all: Vec<String> = std::fs::read_dir(dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            all.sort();
+            all
+        }
+
+        /// A request line's bytes: printable ASCII, with or without newlines.
+        fn request_bytes() -> impl Strategy<Value = Vec<u8>> {
+            let printable = 0x20u8..0x7f;
+            prop_oneof![
+                prop::collection::vec(
+                    prop_oneof![9 => printable.clone(), 1 => Just(b'\n')],
+                    0..6000
+                ),
+                prop::collection::vec(printable, 0..6000),
+            ]
+        }
+
+        /// A connection whose client has sent `data` and nothing more, and kept it open.
+        fn client_sent(data: &[u8]) -> (UnixStream, UnixStream) {
+            let (mut client, server) = UnixStream::pair().unwrap();
+            client.write_all(data).unwrap();
+            (client, server)
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(48))]
+
+            /// Whatever is at the path, a socket ends up there with mode 0600 when it was nothing
+            /// or a stale socket, and anything else is left exactly as it was with an error.
+            #[test]
+            fn binding_replaces_only_a_socket_and_never_touches_anything_else(
+                what in prop::sample::select(&[
+                    Standing::Nothing, Standing::StaleSocket, Standing::File, Standing::Folder,
+                    Standing::LinkToFile, Standing::LinkToFolder, Standing::DanglingLink,
+                ][..]),
+                precious in "[a-z ]{1,20}",
+            ) {
+                let dir = socket_dir("prop-bind");
+                let path = dir.join("v.sock");
+                make(what, &dir, &path, &precious);
+                let before = listing(&dir);
+                let bound = bind_private(path.to_str().unwrap());
+                match what {
+                    Standing::Nothing | Standing::StaleSocket => {
+                        let listener = bound.expect("a socket can be bound here");
+                        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+                        prop_assert_eq!(mode, 0o600);
+                        prop_assert!(UnixStream::connect(&path).is_ok());
+                        let mut want = before.clone();
+                        if !want.contains(&"v.sock".to_string()) {
+                            want.push("v.sock".to_string());
+                            want.sort();
+                        }
+                        prop_assert_eq!(listing(&dir), want);
+                        drop(listener);
+                    }
+                    _ => {
+                        let err = bound.map(drop).expect_err("not a socket");
+                        prop_assert!(err.to_string().contains("not a socket"), "{err}");
+                        prop_assert_eq!(listing(&dir), before);
+                        let kept = std::fs::symlink_metadata(&path).unwrap();
+                        prop_assert_eq!(kept.file_type().is_symlink(), matches!(what, Standing::LinkToFile | Standing::LinkToFolder | Standing::DanglingLink));
+                        if matches!(what, Standing::File | Standing::LinkToFile) {
+                            prop_assert_eq!(std::fs::read_to_string(&path).unwrap(), precious);
+                        }
+                    }
+                }
+                std::fs::remove_dir_all(&dir).unwrap();
+            }
+
+            /// A request line has the time it was given from the moment it is asked for, not
+            /// per read: with none left, nothing is read, whatever the client has sent.
+            #[test]
+            fn a_request_line_asked_for_with_no_time_left_is_never_read(data in request_bytes()) {
+                let (_client, server) = client_sent(&data);
+                let err = read_request(&server, Duration::ZERO).expect_err("no time left");
+                prop_assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+            }
+
+            /// With time, the request is the first line the client sent, newline included, cut
+            /// at SERVE_LINE_MAX bytes.
+            #[test]
+            fn a_request_line_is_the_first_line_the_client_sent_up_to_the_cap(data in request_bytes()) {
+                let (client, server) = client_sent(&data);
+                client.shutdown(std::net::Shutdown::Write).unwrap();
+                let cap = SERVE_LINE_MAX as usize;
+                let want = match data.iter().position(|b| *b == b'\n') {
+                    Some(i) if i < cap => &data[..=i],
+                    _ => &data[..data.len().min(cap)],
+                };
+                let got = read_request(&server, Duration::from_secs(30)).unwrap();
+                prop_assert_eq!(got.as_bytes(), want);
+            }
+
+            /// Each client's line gets its own answer, and a client that sent nothing before
+            /// closing is answered for an empty line, not skipped or confused with the last.
+            #[test]
+            fn a_client_gets_the_answer_for_the_line_it_sent(line in "[ -~]{0,200}", newline in any::<bool>()) {
+                let (client, server) = UnixStream::pair().unwrap();
+                let mut client = client;
+                let sent = if newline { format!("{line}\n") } else { line.clone() };
+                client.write_all(sent.as_bytes()).unwrap();
+                client.shutdown(std::net::Shutdown::Write).unwrap();
+                serve_conn(server, Duration::from_secs(30), |l| format!("got {}", l.trim()));
+                let mut reply = String::new();
+                client.read_to_string(&mut reply).unwrap();
+                prop_assert_eq!(reply, format!("got {}\n", line.trim()));
+            }
+        }
+    }
 }

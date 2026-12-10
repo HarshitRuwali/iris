@@ -8,26 +8,33 @@ commit and the manual rollback below.
 
 | Host | Role | Timer | Update |
 |---|---|---|---|
-| ubuntu-dev (`argus`, the worker) | `worker` | `hermes-autoupdate-worker.timer` | 03:00 IST |
-| the desk box (`skullsiants`, Iris) | `box` | `hermes-autoupdate-box.timer` | 03:30 IST |
+| devbox (`argus`, the worker) | `worker` | `hermes-autoupdate-worker.timer` | 03:00 |
+| the desk box (`deskbox`, Iris) | `box` | `hermes-autoupdate-box.timer` | 03:30 |
 
-Both timers add up to five minutes of random delay and are `Persistent=true`, so
-a run missed while the host was off happens at the next boot. The worker runs
-first so the box's A2A check finds a settled worker.
+Times are the host's local time. Both timers add up to five minutes of random
+delay and are `Persistent=true`, so a run missed while the host was off happens
+at the next boot. The worker runs first so the box's A2A check finds a settled
+worker.
+
+To pin a zone on a host whose clock is in another one, add a drop-in with
+`systemctl --user edit hermes-autoupdate-worker.timer`: an empty `OnCalendar=`
+line (it clears the packaged time), then `OnCalendar=*-*-* 03:00:00 <Zone>`
+with an IANA zone name such as `Europe/London`. The zone suffix needs a systemd
+that supports it.
 
 ## Install
 
 On each host, from a copy of this directory, as the user that owns the Hermes
 install:
 
-    deploy/fleet/hermes-autoupdate/install.sh --role worker    # ubuntu-dev
+    deploy/fleet/hermes-autoupdate/install.sh --role worker    # devbox
     deploy/fleet/hermes-autoupdate/install.sh --role box       # the desk box
 
 It copies the script to `~/.local/bin/hermes-autoupdate`, the units to
 `~/.config/systemd/user/` and, on the box, `deny_test.py` to
 `~/.local/share/hermes-autoupdate/`. It refuses to continue when
 `systemd-analyze --user verify` rejects a unit (a timezone suffix on
-`OnCalendar` needs a systemd that supports it), reloads systemd and enables the
+`OnCalendar`, as in the drop-in above, needs a systemd that supports it), reloads systemd and enables the
 timer. User linger must be on (`loginctl enable-linger`), or the timer only
 fires while the user is logged in; the installer warns when it is off.
 
@@ -47,7 +54,7 @@ the installer there, then remove the copy.
 3. Preconditions: records the old commit SHA and version, and requires at least
    3 GB free on `/` (otherwise it skips the update, notifies and exits 3).
 4. Runs `hermes update --yes`, with `--backup` on the box only (a full backup
-   does not fit on ubuntu-dev). The output goes to
+   does not fit on devbox). The output goes to
    `~/.hermes/logs/autoupdate/<UTC timestamp>.log` (the journal gets its last
    lines); logs older than 30 days are pruned. It then reads `~/.hermes/logs/update_receipts/latest.json`: the
    update counts only if `hermes update` exited 0 and a receipt written after
@@ -158,7 +165,7 @@ checks can be broken on purpose.
 ## Update channel
 
 Both hosts follow `main`, so the nightly run applies every new commit
-(Harshit: "always up to date"). Hermes v0.21.7 made `stable` the default
+(the owner: "always up to date"). Hermes v0.21.7 made `stable` the default
 channel, which only moves on published releases; the hosts were switched back
 with `hermes update --set-channel main --check`, which records the channel in
 `config.yaml` without updating. `HERMES_AUTOUPDATE_CHANNEL` overrides the
@@ -174,7 +181,7 @@ Nothing rolls back automatically. The failure report prints these steps with
 the real SHA (and, on the box, the pre-update zip). Disable the timer first, or
 the next run applies the update again.
 
-Worker (ubuntu-dev has no pre-update zip):
+Worker (devbox has no pre-update zip):
 
     systemctl --user disable --now hermes-autoupdate-worker.timer
     systemctl --user stop hermes-gateway.service

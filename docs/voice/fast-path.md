@@ -207,9 +207,12 @@ when its effect is audible and its reply should only be posted. Add phrases that
 and near misses that must not to `services/iris-voice-relay/tests/test_intents.py`.
 The same table is written once more, in Rust, in `libs/iris-intents/src/grammar.rs` (`TABLE`; see
 [Early close](data-flow.md#early-close) and [One grammar, two readers](#one-grammar-two-readers)):
-add the row there too. An intent that is the start of longer commands ("turn the lamp" begins
-"turn the lamp off") is never closed on early in the listener (`PREFIX_INTENT` in `grammar.rs`):
-the relay still runs it from the finished session.
+add the row there too. A command that is also the start of a different one ("turn the lamp"
+begins "turn the lamp off", "play the song" begins "play the song <name>", "play music" begins
+"play music by <artist>") is never closed on early in the listener: the grammar finds these by
+trying one and two more words after the finished command (`starts_another` in `grammar.rs`), so
+a new row needs no list kept by hand. The relay still runs the short command from the finished
+session.
 
 ## One grammar, two readers
 
@@ -291,7 +294,7 @@ ignored once the new one exists, so it can be deleted.
 `iris-learn` (`tools/iris-learn/`, see its README) writes the file; `iris-learn forget
 "<heard>"` removes an entry. `install.sh` never writes or overwrites it.
 
-The weekly job is `iris-learn.timer` (Fridays at 22:00 Asia/Kolkata, installed and never
+The weekly job is `iris-learn.timer` (Fridays at 22:00 local time, installed and never
 enabled by `install.sh`: `systemctl --user enable --now iris-learn.timer`), which runs
 `iris-learn weekly --post`: it reads the week's spooled sessions and the relay journal, finds
 the sessions where a wake or follow utterance went nowhere (a clarifying question from

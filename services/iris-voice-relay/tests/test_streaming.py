@@ -249,11 +249,13 @@ def files():
     return wav, note
 
 
-def start(r, rid, text="what is the weather", age=0.0, test=False, bare=False):
+def start(
+    r, rid, text="what is the weather", age=0.0, test=False, bare=False, origin="wake"
+):
     """Register a request that came `age` seconds ago (`bare`: it followed an acknowledged
-    bare wake phrase); returns its real watcher."""
+    bare wake phrase; `origin`: "wake" or "follow"); returns its real watcher."""
     wav, note = files()
-    req = m.Utterance(text, "wake", wav, note, time.time() - age, bare)
+    req = m.Utterance(text, origin, wav, note, time.time() - age, bare)
     seq = 0 if test else r.register_run(rid, "s" + rid, req, True)
     return m.RunWatcher(r, rid, "s" + rid, test, seq), wav
 
@@ -900,8 +902,16 @@ class ProgressClips:
         self.on = on
         self.progress, self.working = [], []
 
+    # A tool's clip waits PROGRESS_AFTER_S (1 s) after the tool started. The relay reads the
+    # constant when the tool starts, so the tests that wait for the clip, or wait past the
+    # time it would come, run with this shorter one; test_a_tool_that_finishes_at_once_plays_no_clip
+    # checks the real value.
+    QUICK_PROGRESS_AFTER_S = 0.3
+
     def __enter__(self):
         self.saved = m.DATA
+        self.saved_after = m.PROGRESS_AFTER_S
+        m.PROGRESS_AFTER_S = self.QUICK_PROGRESS_AFTER_S
         self.saved_env = os.environ.get("IRIS_WAIT_CLIPS")
         os.environ["IRIS_WAIT_CLIPS"] = "1" if self.on else "0"
         m.DATA = pathlib.Path(tempfile.mkdtemp(prefix="iris-progress-test-"))
@@ -912,6 +922,7 @@ class ProgressClips:
 
     def __exit__(self, *exc):
         m.DATA = self.saved
+        m.PROGRESS_AFTER_S = self.saved_after
         restore_env("IRIS_WAIT_CLIPS", self.saved_env)
 
     def relay(self):
@@ -1230,6 +1241,26 @@ def test_a_progress_clip_counts_as_having_spoken_when_hermes_ignores_the_run():
         done(r, w, "[IGNORE]")
         check(queued(r) == [], f"a late 'not caught' was spoken: {queued(r)}")
         check("ignored after a clip: too late to say so" in LOGS, f"{LOGS}")
+
+
+def test_the_late_limit_is_set_by_the_env_and_the_default_is_120_seconds():
+    check(m.LATE_SPEAK_S == 120 and m.late_speak_s() == 120, "the default changed")
+    for junk in ("junk", "0", "-5", "nan", ""):
+        os.environ["IRIS_LATE_SPEAK_S"] = junk
+        try:
+            check(m.late_speak_s() == 120, f"{junk!r} gets the default")
+        finally:
+            del os.environ["IRIS_LATE_SPEAK_S"]
+    r = new_relay()
+    w, _ = start(r, "r1", age=10)
+    check(
+        not w.stream.late(), "a reply 10 s after the request is late under the default"
+    )
+    os.environ["IRIS_LATE_SPEAK_S"] = "3"
+    try:
+        check(w.stream.late(), "a reply 10 s after the request is not late at 3 s")
+    finally:
+        del os.environ["IRIS_LATE_SPEAK_S"]
 
 
 def test_an_ignored_request_she_said_nothing_for_stays_silent():
@@ -1738,13 +1769,13 @@ sandbox()
 
 def test_follow_ups_in_a_row_stop_reopening_the_window():
     """Speech that keeps landing in the follow window (him dictating or talking to someone)
-    must not chain forever: once IRIS_FOLLOW_CHAIN follow-ups in a row went to the model,
-    a model reply no longer reopens the window. A wake session or a local command starts
+    must not chain forever: once IRIS_FOLLOW_CHAIN follow-ups in a row were answered, a
+    model reply no longer reopens the window. A wake session or a local command starts
     the count again, and a local reply always reopens it."""
 
-    def reply_opens(r, rid):
+    def reply_opens(r, rid, origin="follow"):
         m.FOLLOW.unlink(missing_ok=True)
-        w, _ = start(r, rid)
+        w, _ = start(r, rid, origin=origin)
         done(r, w, "One sentence here.")
         say_all(r)
         return m.FOLLOW.exists()
@@ -1752,11 +1783,16 @@ def test_follow_ups_in_a_row_stop_reopening_the_window():
     r = new_relay()
     check(r.follow_chain.limit == m.FOLLOW_CHAIN_DEFAULT, "default limit")
     r.follow_chain.heard("wake")
-    check(reply_opens(r, "r1"), "a reply to a wake did not open the window")
+    check(reply_opens(r, "r1", "wake"), "a reply to a wake did not open the window")
     r.follow_chain.heard("follow")
     check(reply_opens(r, "r2"), "the first follow-up's reply did not open it")
+    del LOGS[:]
     r.follow_chain.heard("follow")
     check(not reply_opens(r, "r3"), "the second follow-up in a row still reopened it")
+    check(
+        any("follow window not reopened" in line for line in LOGS),
+        f"the chain's log line is missing: {LOGS}",
+    )
     r.follow_chain.heard("follow")
     check(not reply_opens(r, "r4"), "a third follow-up reopened it")
     # a local reply always reopens it, and a local command starts the count again
@@ -1768,14 +1804,12 @@ def test_follow_ups_in_a_row_stop_reopening_the_window():
     r.local.dispatch(m.iris_intents.match("what time is it"), None, None)
     check(reply_opens(r, "r5"), "a local command did not start the count again")
     # her name starts it again too
-    r.follow_chain.heard("follow")
-    r.follow_chain.heard("follow")
+    check(not reply_opens(r, "r5a"), "two answers left the chain open")
     r.follow_chain.heard("wake")
-    check(reply_opens(r, "r6"), "a wake did not start the count again")
+    check(reply_opens(r, "r6", "wake"), "a wake did not start the count again")
     # armed and heard sessions do not count
     r.follow_chain.heard("armed")
     r.follow_chain.heard("heard")
-    r.follow_chain.heard("follow")
     check(reply_opens(r, "r7"), "armed or heard sessions were counted")
     # the limit comes from IRIS_FOLLOW_CHAIN
     os.environ["IRIS_FOLLOW_CHAIN"] = "4"
@@ -1783,6 +1817,112 @@ def test_follow_ups_in_a_row_stop_reopening_the_window():
         check(m.FollowChain().limit == 4, "IRIS_FOLLOW_CHAIN was not read")
     finally:
         del os.environ["IRIS_FOLLOW_CHAIN"]
+
+
+def reply_to(r, rid, origin, reply):
+    """A request of `origin` is answered with `reply`, which is spoken to its end; returns
+    whether FOLLOW exists afterwards."""
+    m.FOLLOW.unlink(missing_ok=True)
+    w, _ = start(r, rid, origin=origin)
+    done(r, w, reply)
+    say_all(r)
+    return m.FOLLOW.exists()
+
+
+def test_follow_sessions_the_model_ignores_do_not_count_toward_the_chain():
+    """Pieces of his own wake sentence arrive as follow sessions before any reply, and the
+    model [IGNORE]s them: they must not use up the chain, so the wake's reply reopens the
+    window. Only a spoken reply to a follow session counts."""
+    r = new_relay()
+    r.follow_chain.heard("wake")
+    r.follow_chain.heard("follow")
+    r.follow_chain.heard("follow")
+    r.follow_chain.heard("follow")
+    check(r.follow_chain.count == 0, f"arriving counted: {r.follow_chain.count}")
+    check(not reply_to(r, "i1", "follow", "[IGNORE]"), "an [IGNORE] opened the window")
+    check(not reply_to(r, "i2", "follow", "[IGNORE]"), "an [IGNORE] opened the window")
+    check(r.follow_chain.count == 0, f"[IGNORE]s counted: {r.follow_chain.count}")
+    check(
+        reply_to(r, "r1", "wake", "One sentence here."), "the wake's reply stayed shut"
+    )
+    # a reply too late to be spoken is no answered follow-up either
+    w, _ = start(r, "late", origin="follow", age=m.LATE_SPEAK_S + 1)
+    done(r, w, "Too late to say.")
+    check(
+        r.follow_chain.count == 0, f"an unspoken reply counted: {r.follow_chain.count}"
+    )
+    # a test session is never an answer
+    w, _ = start(r, "t1", origin="follow", test=True)
+    done(r, w, "A test reply.")
+    check(r.follow_chain.count == 0, f"a test run counted: {r.follow_chain.count}")
+
+
+def question_reply(r, rid, origin="wake", reply="Which one do you mean?"):
+    return reply_to(r, rid, origin, reply)
+
+
+def test_a_reply_that_asks_reopens_the_window_past_the_chain_limit_but_not_forever():
+    r = new_relay()
+    check(r.follow_chain.question_limit == m.QUESTION_CHAIN_DEFAULT, "default")
+    r.follow_chain.count = r.follow_chain.limit  # the chain is used up
+    check(not reply_to(r, "p1", "follow", "A plain statement."), "chain still open")
+    for n in range(m.QUESTION_CHAIN_DEFAULT):
+        check(question_reply(r, f"q{n}", "follow"), f"question {n + 1} did not reopen")
+    check(
+        not question_reply(r, "q-last", "follow"),
+        "the question past the limit reopened",
+    )
+    # a wake starts the run of questions again
+    r.follow_chain.heard("wake")
+    r.follow_chain.count = r.follow_chain.limit  # the chain is used up again
+    check(question_reply(r, "w1", "follow"), "a question after a wake did not reopen")
+    for n in range(m.QUESTION_CHAIN_DEFAULT - 1):
+        question_reply(r, f"x{n}", "follow")
+    r.follow_chain.count = r.follow_chain.limit
+    check(not question_reply(r, "x-last", "follow"), "the run was not counted again")
+    # a local command does too
+    r.local.spawn = lambda fn: None
+    r.local.dispatch(m.iris_intents.match("what time is it"), None, None)
+    check(r.follow_chain.questions == 0, "a local command left the run of questions")
+    os.environ["IRIS_QUESTION_CHAIN"] = "7"
+    try:
+        check(m.FollowChain().question_limit == 7, "IRIS_QUESTION_CHAIN was not read")
+    finally:
+        del os.environ["IRIS_QUESTION_CHAIN"]
+
+
+def test_a_reply_that_asks_records_her_question_and_a_confirm_question_does_not():
+    r = new_relay()
+    check(r.expecting.fresh() == "", "an expectation from nowhere")
+    question_reply(r, "a1", reply="Sure. What do you want to start with first, sir?")
+    check(
+        r.expecting.fresh() == "What do you want to start with first, sir?",
+        f"recorded {r.expecting.fresh()!r}",
+    )
+    # a reply that does not ask clears it; a confirm question never sets it
+    reply_to(r, "a2", "follow", "That is done now.")
+    check(r.expecting.fresh() == "", "a plain reply left the expectation")
+    reply_to(r, "a3", "wake", "I will restart it now. Yes or no?")
+    check(r.expecting.fresh() == "", "a yes/no question set an expectation")
+    # a long question is cut to QUESTION_NOTE_CHARS
+    question_reply(r, "a4", reply="x" * 300 + "?")
+    check(len(r.expecting.fresh()) == m.QUESTION_NOTE_CHARS, "a long question was kept")
+    # a reply he cut off asks nothing
+    r2 = new_relay()
+    w, _ = start(r2, "c1")
+    delta(w, "Which one do you mean? ")
+    w.stream.barged()
+    done(r2, w, "Which one do you mean?")
+    say_all(r2)
+    check(r2.expecting.fresh() == "", "a cut reply set an expectation")
+
+
+def test_an_expectation_goes_stale_after_the_answer_window():
+    r = new_relay()
+    question_reply(r, "s1")
+    check(r.expecting.fresh() != "", "fresh question not found")
+    r.expecting.at -= m.QUESTION_ANSWER_S + 1
+    check(r.expecting.fresh() == "", "a stale question was used")
 
 
 def test_a_follow_up_reaches_hermes_with_the_follow_note():
@@ -1973,6 +2113,7 @@ test_a_request_she_said_she_was_on_is_answered_when_hermes_ignores_it()
 test_a_progress_clip_counts_as_having_spoken_when_hermes_ignores_the_run()
 test_an_ignored_request_she_said_nothing_for_stays_silent()
 test_a_late_or_queued_not_caught_waits_its_turn_or_is_only_posted()
+test_the_late_limit_is_set_by_the_env_and_the_default_is_120_seconds()
 test_history_only_grows_at_its_end_until_it_is_cut_back()
 test_the_resident_synthesiser_is_used_when_it_is_there()
 test_the_binary_is_spawned_when_the_socket_is_missing()
@@ -1983,6 +2124,10 @@ test_talking_over_a_reply_stops_the_rest_of_it()
 test_a_spoken_reply_opens_the_follow_window()
 test_no_follow_window_after_a_cut_late_or_asking_reply_or_a_timer()
 test_follow_ups_in_a_row_stop_reopening_the_window()
+test_follow_sessions_the_model_ignores_do_not_count_toward_the_chain()
+test_a_reply_that_asks_reopens_the_window_past_the_chain_limit_but_not_forever()
+test_a_reply_that_asks_records_her_question_and_a_confirm_question_does_not()
+test_an_expectation_goes_stale_after_the_answer_window()
 test_a_follow_up_reaches_hermes_with_the_follow_note()
 test_the_voiceprint_gate_drops_other_voices_only_in_a_busy_room()
 test_a_busy_room_stays_busy_for_the_hold()

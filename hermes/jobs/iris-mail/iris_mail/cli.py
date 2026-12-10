@@ -279,7 +279,7 @@ def port_number(text: str) -> int:
 def _add_llm_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--llm-base-url",
-        help="OpenAI-compatible base URL (default: the AI box queue proxy)",
+        help="OpenAI-compatible base URL (default: a model server on this machine)",
     )
     parser.add_argument("--llm-model", help="model name (default: qwen3.8-27b)")
 

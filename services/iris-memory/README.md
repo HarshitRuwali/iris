@@ -72,7 +72,7 @@ database and is left out of the writer's prompt and of the daily summary.
 
 ## Scopes
 
-Work content (the `optimuslabs` T3 environment and its projects, the Google `work` account)
+Work content (the T3 environments the digest flags as work and their projects, the Google `work` account)
 may be spoken and posted only to a separate work Matrix room, never to the personal one. So
 every fact, episode and daily summary has a scope, `personal` (the default) or `work`, and
 everything that feeds a personal prompt reads the personal scope only.
@@ -86,10 +86,13 @@ everything that feeds a personal prompt reads the personal scope only.
 - **Work signals.** A route header line whose first word after `=>` is `work` (quotes,
   backticks and spaces around the header and the word are ignored, as in the relay), and any
   term from `~/.local/share/iris/context/work-terms.json` (`IRIS_WORK_TERMS_FILE` overrides
-  the path), format `{"generated_at": ..., "terms": [...]}`, plus the built-in `optimuslabs`
-  and `optimus labs`. Text and terms are compared lower case, hyphens and underscores read as
-  spaces; a term under 5 characters is ignored; the file is reread when it changes and a
-  missing or broken file leaves the built-in terms. The match is a plain substring test, so a
+  the path), format `{"generated_at": ..., "terms": [...]}`, plus the owner's site
+  terms, a plain text file at `$IRIS_SITE_WORK_TERMS` (default
+  `${XDG_CONFIG_HOME:-~/.config}/iris/work-terms`), one term per line, blank lines and lines
+  starting with `#` ignored. Text and terms are compared lower case, hyphens and underscores
+  read as spaces; a generated term under 5 characters is ignored (a site term is always
+  used); both files are reread when they change, and a missing or broken one leaves the
+  terms of the other (an unreadable site file is logged and counts as missing). The match is a plain substring test, so a
   false positive only moves something into the work scope, the safe direction.
 - **Readers default to personal.** `profile()`, `recall()`, `recent()`, `search_episodes()`,
   the exporter and the store's own readers return personal rows only. `scope="work"` returns
@@ -147,8 +150,8 @@ memory.summarise_day("2026-11-25")  # a model call per scope, kept in daily_summ
 
 ## Semantic search
 
-Optional, through the open-memory service on the tailnet (`http://100.114.215.78:8080`,
-`IRIS_MEMORY_SEMANTIC_URL`; empty turns it off). Only facts go there, one chunk each, as agent
+Optional, through the open-memory service whose URL is in `IRIS_MEMORY_SEMANTIC_URL`
+(unset or empty: off, keyword search only). Only facts go there, one chunk each, as agent
 `iris`; personal facts in project `iris` at the path `iris/facts/<id>.md` and work facts in
 project `iris-work` at `iris-work/facts/<id>.md` (tagged `work`), and only text that passes the guard
 and does not come from a mail or calendar source. Episodes never go there. The calls are
@@ -189,12 +192,12 @@ Failures print `iris-memory: <reason>` and exit 1.
 
 ### Seeding
 
-`services/iris-memory/iris_memory/seed.json` is a short list of facts the owner has stated: the floor lamp's default
-look ("warm", R255 G126 B30, brightness 100), that work content never goes to the personal
+`services/iris-memory/iris_memory/seed.json` is a short list of rules the assistant keeps: that work content never goes to the personal
 Matrix room, that installs need a yes in Matrix first, that finished background work goes to
 Matrix and is never spoken out of the blue, that destructive actions need the owner's voice and
-a spoken yes, that replies are short when spoken with the details on Matrix, that the owner
-lives alone, and that other people may use music, time and lights only. Review the file; the
+a spoken yes, that replies are short when spoken with the details on Matrix, and that other
+people may use music, time and lights only. Facts about one home (a lamp's colour, who lives
+there) go in a file of the owner's own, given with `seed --file`. Review the file; the
 command skips a fact whose name already exists.
 
 `iris-memory import-hermes` reads `~/.hermes/memories/*.md` (`--dir` points elsewhere) and never
@@ -242,8 +245,8 @@ secret, from mail or calendar, or about other people.
 
 The source of a written fact is `distill:<time of the first exchange>: <reason>`.
 
-**Model.** The local model-queue proxy by default: `http://100.88.214.113:8099/v1/chat/completions`,
-model `qwen3.8-27b`, no key, `reasoning_effort: none`, a 90 s timeout. When it is down or slow
+**Model.** The local model-queue proxy by default: `http://127.0.0.1:8099/v1/chat/completions`
+(`IRIS_MEMORY_MODEL_URL` points elsewhere), model `qwen3.8-27b`, no key, `reasoning_effort: none`, a 90 s timeout. When it is down or slow
 the command exits 1 with `model queue unavailable: ...`. A hosted model is opt-in, because it
 sends the exchanges (voice transcripts) off the box: with `IRIS_MEMORY_REMOTE_MODEL=1` and a
 `~/.config/iris/anthropic.key` with mode 0600, a direct Anthropic Messages API call is used
@@ -286,7 +289,7 @@ writes that file; the gateway reconciles `mcp_servers` within a minute of a chan
 ```yaml
 mcp_servers:
   iris-memory:
-    command: /home/sp00f/.local/bin/iris-memory
+    command: /home/owner/.local/bin/iris-memory
     args: [mcp]
     enabled: true
 ```
@@ -299,9 +302,10 @@ variables below to change them. The tests exercise the protocol in process and t
 
 | Variable | Default | Meaning |
 |---|---|---|
+| `IRIS_SITE_WORK_TERMS` | `${XDG_CONFIG_HOME:-~/.config}/iris/work-terms` | the owner's always-work terms, one per line |
 | `IRIS_MEMORY_DB` | `~/.local/share/iris/memory/memory.db` | the SQLite file |
-| `IRIS_MEMORY_SEMANTIC_URL` | `http://100.114.215.78:8080` | the open-memory service; empty turns semantic search off |
-| `IRIS_MEMORY_MODEL_URL` | `http://100.88.214.113:8099/v1/chat/completions` | the model-queue proxy |
+| `IRIS_MEMORY_SEMANTIC_URL` | empty | the open-memory service; unset or empty keeps semantic search off |
+| `IRIS_MEMORY_MODEL_URL` | `http://127.0.0.1:8099/v1/chat/completions` | the model-queue proxy |
 | `IRIS_MEMORY_MODEL` | `qwen3.8-27b` | its model |
 | `IRIS_MEMORY_MODEL_TIMEOUT` | `90` | seconds before the call fails |
 | `IRIS_MEMORY_MCP_WRITE` | unset | `1` lists `memory_remember` in the MCP server; otherwise the MCP server is read-only |

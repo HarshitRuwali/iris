@@ -19,9 +19,9 @@
       "local pause (<ms> ms)"
     ],
     "matrix": [
-      {"flags":["-q"],"text":"You: pause the music","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You: pause the music","to":"matrix:!notes:sandbox.test"},
       {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
-      {"flags":["-q"],"text":"Iris: Paused.","to":"matrix:!notes:sandbox.test"}
+      {"flags":["-q","--text-only"],"text":"Iris: Paused.","to":"matrix:!notes:sandbox.test"}
     ]
   }
 }

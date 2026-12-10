@@ -31,8 +31,9 @@
 //!
 //! The lamp commands (`lamp_on` ... `lamp_music`) are in the relay's table too. Their slots take
 //! a closed list of words ([`LOOKS`], [`NIGHT_LOOKS`], [`PARTY_MODES`], the relay's `LOOKS` and
-//! `PARTY_MODES`), so they are never free-text and may be closed on (all but `lamp_toggle`,
-//! "turn the lamp", which is the start of "turn the lamp off"). They are not in
+//! `PARTY_MODES`), so they are never free-text and may be closed on, unless the command is the
+//! start of a different one ([`starts_another`]: "turn the lamp" begins "turn the lamp off",
+//! "lamp music" begins "lamp music off"). They are not in
 //! [`HEARD_OK`]: a session without a wake phrase may be the TV, so only a `Wake` or `Follow`
 //! session runs them.
 
@@ -1019,6 +1020,11 @@ const LIVE: Mode = Mode {
     tolerant: true,
     free: true,
 };
+/// A prefix read with the relay's exact words: no slip in a command word.
+const EXACT_LIVE: Mode = Mode {
+    tolerant: false,
+    ..LIVE
+};
 /// A prefix that can still become a command that may be closed on: no free-text slot.
 const CLOSABLE_LIVE: Mode = Mode {
     free: false,
@@ -1082,10 +1088,15 @@ fn command_words(text: &str) -> (Vec<String>, bool) {
 /// ends in a continuation word still matches, with [`Intent::complete`] false ("pause the
 /// music and").
 pub fn match_intent(text: &str) -> Option<Intent> {
+    match_with(text, true)
+}
+
+/// [`match_intent`], with the slip in a command word allowed only when `tolerant`.
+fn match_with(text: &str, tolerant: bool) -> Option<Intent> {
     let (words, mut open) = command_words(text);
     let toks: Vec<&str> = words.iter().map(String::as_str).collect();
     open |= toks.last().is_some_and(|w| ARTICLES.contains(w));
-    find(&toks, EXACT, open).or_else(|| find(&toks, TOLERANT, open))
+    find(&toks, EXACT, open).or_else(|| tolerant.then(|| find(&toks, TOLERANT, open)).flatten())
 }
 
 /// The relay's `WAKE_ONLY`: a bare "play" is the start of a longer request unless the session
@@ -1147,6 +1158,76 @@ fn could_grow(text: &str, mode: Mode) -> bool {
         || rules()
             .iter()
             .any(|r| r.patterns.iter().any(|p| run(p, &toks, mode).is_some()))
+}
+
+/// The words tried after a finished command by [`starts_another`]: every word the patterns
+/// write, a value for each kind of slot, and a word no pattern knows (what a free-text slot
+/// would take).
+fn next_words() -> &'static [String] {
+    static WORDS: OnceLock<Vec<String>> = OnceLock::new();
+    WORDS.get_or_init(|| {
+        let mut words: Vec<String> = ["5", "40", "ten", "bohemian"]
+            .iter()
+            .chain(UNITS)
+            .chain(LOOKS)
+            .chain(NIGHT_LOOKS)
+            .chain(PARTY_MODES)
+            .map(|w| w.to_string())
+            .collect();
+        words.extend(pattern_words());
+        words.sort();
+        words.dedup();
+        words
+    })
+}
+
+/// Every word the patterns of the rows write out, in no order, with repeats.
+pub(crate) fn pattern_words() -> Vec<String> {
+    let mut words = Vec::new();
+    let mut pending: Vec<&[Node]> = rules()
+        .iter()
+        .flat_map(|r| r.patterns.iter().map(Vec::as_slice))
+        .collect();
+    while let Some(nodes) = pending.pop() {
+        for node in nodes {
+            match node {
+                Node::Word(w) => words.push(w.clone()),
+                Node::Slot(_) => {}
+                Node::Group { alts, .. } => pending.extend(alts.iter().map(Vec::as_slice)),
+            }
+        }
+    }
+    words
+}
+
+/// Whether `longer` is a finished, exact command other than `found`: another name, or other
+/// slot values.
+fn another(found: &Intent, longer: &str) -> bool {
+    match_with(longer, false)
+        .filter(|i| i.complete)
+        .is_some_and(|i| i.name != found.name || i.args != found.args)
+}
+
+/// Whether `text`, a finished command, is also the start of a different one: one or two more
+/// words ([`next_words`]) make the longer text a finished, exact command with another name or
+/// other slot values. "play the song" is ("play the song alarm" plays a song by name), "play
+/// music" is ("play music by queen"), "lamp music" is ("lamp music off"); "pause the music" and
+/// "set volume to 40" are not ("... 40 percent" is the same command). A second word is tried
+/// only after a first that keeps the text the start of a command, read exactly. A capture
+/// that holds such a text is not closed on early: a pause inside the longer command would cut
+/// it and run the shorter one.
+pub fn starts_another(text: &str) -> bool {
+    let Some(found) = match_intent(text).filter(|i| i.complete && !i.fuzzy) else {
+        return false;
+    };
+    next_words().iter().any(|first| {
+        let one = format!("{text} {first}");
+        another(&found, &one)
+            || (could_grow(&one, EXACT_LIVE)
+                && next_words()
+                    .iter()
+                    .any(|second| another(&found, &format!("{one} {second}"))))
+    })
 }
 
 /// Whether `text` is nothing but "play", "stop" or "cancel": a command word that opens a

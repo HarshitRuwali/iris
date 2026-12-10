@@ -1,7 +1,7 @@
 # The approval bridge (A0-S6 design; layer 3 and the sudo gate are live, layers 1 and 2 are not built)
 
 How Iris's tier policy (plan section 11) is enforced on top of what Hermes
-actually provides. Facts below are from the Hermes source on ubuntu-dev
+actually provides. Facts below are from the Hermes source on devbox
 (v0.21.4 canary 2026-09-30), read on 2026-10-09; file:line references are
 into `~/.hermes/hermes-agent`.
 
@@ -68,7 +68,7 @@ them; layer 3 and the sudo gate below are what runs.
 2. **The bridge (not built).** For every run Iris starts over `/v1/runs`, the bridge
    subscribes to the event stream. On `approval.request` it posts in Iris's
    room: the `description`, the redacted `command`, the tier, and "reply
-   `yes` or react, expires in 10 min". It accepts only Harshit's account's
+   `yes` or react, expires in 10 min". It accepts only the owner's account's
    reply or reaction, then calls the approval endpoint with `choice: once`
    (never `always`; standing grants are policy-file changes, tier 3) and the
    `request_id`. No answer in 10 minutes: the bridge posts `deny` itself rather
@@ -94,14 +94,14 @@ them; layer 3 and the sudo gate below are what runs.
   file is the only judge. Default proposal: `always_ask`, measure the
   friction, relax per pattern with `session`/`command_allowlist` entries.
 - Reaction handling in `matrix-sdk`: which reaction counts (proposal: 👍 only,
-  from Harshit's account, on the exact approval message).
+  from the owner's account, on the exact approval message).
 - Whether a run blocked on an approval should keep its SSE connection open
   for 10 minutes or be polled via `GET /v1/runs/{id}`; both are supported.
 
 ## The sudo gate (live on the box since 2026-10-12)
 
-Harshit's rule for A1-T11: "sudo commands are restricted if harmful; or lets
-ask for approval by default." `sp00f` keeps its passwordless sudo (it is also
+The owner's rule for A1-T11: "sudo commands are restricted if harmful; or lets
+ask for approval by default." `owner` keeps its passwordless sudo (it is also
 his own account), so the limit lives in Hermes, read from the v0.21.5 source on
 the box:
 
@@ -111,7 +111,7 @@ the box:
   piping a download into sudo). Hermes's hardline list already blocks
   recursive deletes of system directories, `mkfs`, raw disk writes and
   shutdown or reboot.
-- **Everything else that elevates asks Harshit.** The plugin
+- **Everything else that elevates asks the owner.** The plugin
   `hermes/plugins/sudo-approval-gate` returns `{"action": "approve"}` from a
   `pre_tool_call` hook when a `terminal`, `execute_code` or `process_manage`
   call uses `sudo`, `pkexec`, `doas` or `su`. Hermes routes that to
@@ -119,11 +119,11 @@ the box:
   dangerous commands: the smart guardian never decides it; only `--yolo` or
   `approvals.mode: off` skip it; with nobody to answer (cron, `-q`, A2A,
   unattended) it is refused. The plugin checks the deny globs first and
-  returns `block`, so Harshit is never asked about a command that would be
+  returns `block`, so the owner is never asked about a command that would be
   refused anyway. The `rule_key` is a hash of the exact command, so "always"
   on one command approves only that command.
 - **Limit.** This is a guard inside the agent, not a privilege boundary:
-  anything running as `sp00f` outside Hermes's tools can still use sudo.
+  anything running as `owner` outside Hermes's tools can still use sudo.
 
 Install on the box: `deploy/voice/install.sh hermes-plugins` copies the plugin directory to
 `$HERMES_HOME/plugins/` (default `~/.hermes/plugins/`; it never enables a plugin) and builds and installs
@@ -137,4 +137,4 @@ single-query runs through the real agent loop, where the harmful command was
 refused by its deny rule, the harmless `sudo -n true` was refused for want of
 an approver, a plain `echo` ran, and the sudo journal stayed empty; with the
 plugin switched off the same `sudo -n true` ran as root and appeared in the
-journal. The Matrix approval path itself needs Harshit and is still to run.
+journal. The Matrix approval path itself needs the owner and is still to run.

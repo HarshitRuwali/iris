@@ -1,6 +1,6 @@
 # The voice loop
 
-Iris at the desk: Harshit speaks, Iris answers out loud and in a Matrix room. It runs
+Iris at the desk: the owner speaks, Iris answers out loud and in a Matrix room. It runs
 on the box as three systemd user services (the speech server, the listener and the relay)
 and uses Hermes as the brain. This is the working loop that was set up on 2026-10-13/14;
 the code here is its home in the repo.

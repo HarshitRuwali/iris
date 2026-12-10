@@ -14,7 +14,8 @@ esac
 
 echo "Paste the Soloist API key from developer.spotify.com (Soloist API Key page)."
 echo "It will not be shown. Press Enter when done."
-IFS= read -r -s key
+# A key piped in without a final line break is still read: read then returns non-zero.
+IFS= read -r -s key || [ -n "$key" ] || key=""
 echo
 if [ -z "$key" ]; then
   echo "No key entered; nothing changed."

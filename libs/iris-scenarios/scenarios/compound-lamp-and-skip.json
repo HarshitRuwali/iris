@@ -22,9 +22,9 @@
       "local: 2 commands done (<ms> ms)"
     ],
     "matrix": [
-      {"flags":["-q"],"text":"You: turn on the lamp and skip the song","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You: turn on the lamp and skip the song","to":"matrix:!notes:sandbox.test"},
       {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
-      {"flags":["-q"],"text":"Iris: Lamp on. Skipped.","to":"matrix:!notes:sandbox.test"}
+      {"flags":["-q","--text-only"],"text":"Iris: Lamp on. Skipped.","to":"matrix:!notes:sandbox.test"}
     ]
   }
 }

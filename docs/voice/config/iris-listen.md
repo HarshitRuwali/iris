@@ -59,9 +59,11 @@ ends the process, since the stream cannot be framed after it. Nothing is written
 | `BPE_VOCAB` | unset (the unit sets the Unified vocabulary) | `bpe.vocab` of the Parakeet model that is loaded. With both files present Parakeet decodes with `modified_beam_search`, `max_active_paths` 1 and `HOTWORDS_SCORE`; otherwise it decodes greedy. |
 | `HOTWORDS_SCORE` | `2.5` | Boost for the hotwords. Must be above 0. |
 
-The unit also sets two shell variables that are not read by the program: `SRC` (the
-PipeWire source `pw-record` captures) and `M` (the model directory, `~/Developer/feasibility/models`
-today). Override either with `systemctl --user edit iris-listen`.
+The unit also uses two shell variables that are not read by the program: `SRC` (the
+PipeWire source `pw-record` captures, from `~/.config/iris/env`; unset records the default
+source) and `M` (the model directory, `~/.local/share/iris/models`, which
+`systemctl --user edit iris-listen` overrides). `ACK_SINK` takes the value of `IRIS_SINK`
+from `~/.config/iris/env` when it is not set itself.
 
 Event lines (journal). `READY`, `HOTWORDS`, `LISTENING` and `EOF` have no timestamp; all
 others start with `t=<seconds>`, which is audio time (seconds of PCM read), so a `KWS` line
