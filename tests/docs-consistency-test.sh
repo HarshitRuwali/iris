@@ -139,12 +139,14 @@ done <<<"$installed"
 installed_rs_re="s|^\+ install -m 0755 [^ ]*/release/[a-z0-9-]+ $install_home/\.local/bin/([a-z0-9-]+)\$|\1|p"
 installed_rs="$(printf '%s\n' "$install_plan" | sed -nE "$installed_rs_re")"
 checked_rs=0
+# The Hermes skills and the setup skills show the same commands, so they are checked too.
+mapfile -t rs_doc_files < <(printf '%s\n' "${doc_files[@]}"; git ls-files -- 'hermes/skills/*/SKILL.md' 'skills/*/SKILL.md')
 while read -r name; do
   [ -f "services/$name/src/cli.rs" ] || continue
   checked_rs=$((checked_rs + 1))
   parser_flags="$(grep -oE '"--[a-z][a-z0-9-]*"' "services/$name/src/cli.rs" | tr -d '"' | sort -u)"
   [ -n "$parser_flags" ] || { echo "services/$name/src/cli.rs has no long options"; fail=1; continue; }
-  for f in "${doc_files[@]}"; do
+  for f in "${rs_doc_files[@]}"; do
     [ -f "$f" ] || continue
     grep -oE "(^|[^a-z_/-])$name( [^\`#|]*)?" "$f" | while read -r rest; do
       grep -oE '(^| )--[a-z][a-z0-9-]*' <<<"$rest" | while read -r flag; do

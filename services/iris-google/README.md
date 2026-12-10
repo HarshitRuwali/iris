@@ -4,7 +4,9 @@ Gmail and Google Calendar for Iris, through Google's hosted MCP servers. It read
 calendar events, and creates calendar events; it does nothing else. It is the replacement for
 the REST calls of `hermes/jobs/iris-mail` (Python), which Google stops allowing for AI agents
 from 2027-02-01. This crate does not change that job; it is the access layer a Rust job, or the
-mail job through the command, can use instead. The OAuth flow, the MCP client, the tool
+mail job through the command, can use instead. Hermes calls it through the skill
+[`hermes/skills/iris-google`](../../hermes/skills/iris-google/SKILL.md), which answers calendar
+and Gmail questions and creates an event only when the owner asks. The OAuth flow, the MCP client, the tool
 allowlist and the scope rules are in the library, [libs/iris-google](../../libs/iris-google/README.md);
 this is the command line around it.
 

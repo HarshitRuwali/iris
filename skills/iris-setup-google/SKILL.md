@@ -11,11 +11,9 @@ replaces REST calls to Gmail, which Google stops allowing for AI agents from 202
 this part is done: `iris-google` is installed in `~/.local/bin`, one or two named Google
 accounts are signed in, and `iris-google check --account NAME` passes. It is optional: skip
 it when the person has no Google account or does not want mail or calendar read.
-Which part of Iris calls it afterwards: the repo's README says it is the command "a Rust
-job, or the mail job through the command, can use", and states that it does not change the mail
-job. A search of the repo (`hermes/`, `deploy/`, `docs/`, `services/iris-notify/`) finds no
-other program or Hermes skill that calls `iris-google`, so today the person or an agent runs
-it by hand; do not promise that notifications or Hermes use it. The existing mail job
+Which part of Iris calls it afterwards: the Hermes skill `hermes/skills/iris-google/SKILL.md`
+(installed by `deploy/voice/install.sh hermes-skills`) makes Hermes answer calendar and Gmail
+questions through it, and create an event only when the owner asks. The existing mail job
 (skill `iris-setup-mail`) is separate and still uses Gmail's REST API.
 It needs, from earlier parts of the setup: a clone of this repository and a Rust toolchain
 (`cargo`) on this machine, because the installer builds the binary.
@@ -257,7 +255,19 @@ deploy/voice/install.sh --check google
    the README ("Creating an event: the duplicate check and its limits"). Do not create real
    events as a test without the person's yes.
 
-9. **A first read** (optional, with the person's yes; it reads their mail metadata):
+9. **Keep Hermes off its own Google paths.** Hermes ships a `google-workspace` skill that
+   calls Google's REST APIs through a Python script. It is not set up here and Google stops
+   allowing that path for AI agents from 2027-02-01, so a calendar question that loads it
+   fails. In the Hermes config (`~/.hermes/config.yaml`, with the person's yes) add
+   `google-workspace` to `skills.disabled`, so the `iris-google` skill is the only Google
+   path. Also check that no hosted connector plugin or MCP server in that config offers a
+   Google sign-in link: such a link goes to a third-party portal that would hold the person's
+   Google access, so keep it off (disable that connector's Google service) and never hand
+   such a link to the person. Restart `hermes-gateway` only with the person's yes (it ends
+   running sessions). Check: ask Hermes "what's on my calendar today?" and expect an
+   answer or the plain "not signed in yet" sentence, never a sign-in link.
+
+10. **A first read** (optional, with the person's yes; it reads their mail metadata):
 
    ```
    iris-google gmail labels --account personal
@@ -291,8 +301,8 @@ are served by the hosted MCP servers.
 - What works: `iris-google` is installed and the named accounts are signed in with read-only
   scopes (and event creation only if the write sign-in was done). The tokens stay on this
   machine in `~/.config/iris-google/<account>/`.
-- Where it is used: by hand or by an agent for now; no other Iris program calls it yet (say
-  so plainly). The existing mail job keeps using Gmail's REST API, which Google stops
+- Where it is used: the Hermes skill `iris-google` answers calendar and Gmail questions
+  through it. The existing mail job keeps using Gmail's REST API, which Google stops
   allowing for AI agents from 2027-02-01, so a decision about it will come before then.
 - What they can try: ask an agent to run `iris-google gmail search --account personal --query
   "newer_than:1d"`.
