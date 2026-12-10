@@ -7,7 +7,7 @@ use super::{client, fake_answering, fake_with};
 use crate::error::Error;
 use crate::mcp::is_allowed;
 use crate::scope::{TokenKind, GMAIL_READONLY, TASKS_READONLY};
-use crate::tasks::{create_task_arguments, NewTask, Tasks, DUPLICATE_PAGES};
+use crate::tasks::{create_task_arguments, NewTask, Tasks, DUPLICATE_PAGES, MAX_PAGES};
 use crate::testkit::{Fixture, McpFake, StaticAuth, ToolReply};
 use serde_json::{json, Value};
 
@@ -81,10 +81,15 @@ fn tasks_are_listed_with_the_filter_and_every_page() {
         }
     });
     let found = reader(&fake)
-        .list(Some("L1"), Some("2026-12-13T23:00:00+05:30"), true)
+        .list(Some("L1"), Some("2026-12-13"), true)
         .unwrap();
+    assert!(!found.has_more);
     assert_eq!(
-        found.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+        found
+            .tasks
+            .iter()
+            .map(|t| t.id.as_str())
+            .collect::<Vec<_>>(),
         ["t1", "t2"]
     );
     let sent = calls_of(&fake, "list_tasks");
@@ -104,9 +109,44 @@ fn tasks_are_listed_with_the_filter_and_every_page() {
 }
 
 #[test]
+fn a_listing_that_stops_at_the_page_cap_says_there_is_more() {
+    // every page names a next page, with a token that is new each time
+    let mut n = 0;
+    let endless = fake_answering(Fixture::Tasks, move |_, _| {
+        n += 1;
+        ToolReply::Structured(json!({
+            "tasks": [task(&format!("t{n}"), "One", "2026-12-12", "07:30:00")],
+            "nextPageToken": format!("p{n}"),
+        }))
+    });
+    let capped = reader(&endless).list(None, None, false).unwrap();
+    assert_eq!(capped.tasks.len(), MAX_PAGES);
+    assert!(capped.has_more, "stopped with a next page left");
+    assert_eq!(calls_of(&endless, "list_tasks").len(), MAX_PAGES);
+
+    // the last allowed page has no next token: nothing is left
+    let mut n = 0;
+    let exact = fake_answering(Fixture::Tasks, move |_, _| {
+        n += 1;
+        let mut page = json!({"tasks": [task(&format!("t{n}"), "One", "2026-12-12", "07:30:00")]});
+        if n < MAX_PAGES {
+            page["nextPageToken"] = json!(format!("p{n}"));
+        }
+        ToolReply::Structured(page)
+    });
+    let whole = reader(&exact).list(None, None, false).unwrap();
+    assert_eq!(whole.tasks.len(), MAX_PAGES);
+    assert!(!whole.has_more);
+}
+
+#[test]
 fn an_unfiltered_listing_sends_only_the_page_size() {
     let fake = fake_with(Fixture::Tasks, ToolReply::Structured(json!({})));
-    assert!(reader(&fake).list(None, None, false).unwrap().is_empty());
+    assert!(reader(&fake)
+        .list(None, None, false)
+        .unwrap()
+        .tasks
+        .is_empty());
     assert_eq!(calls_of(&fake, "list_tasks"), [json!({"pageSize": 100})]);
     assert!(fake.violations().is_empty());
 }

@@ -43,11 +43,12 @@ are in the command's README; this page is about the crate.
 - `calendar::Calendar`: `calendars()`, `events(calendar, from, to)`, `event(id, calendar)`,
   `create_event(&NewEvent) -> Created`; `create_event_arguments` builds the request that is
   sent (what `--dry-run` prints).
-- `tasks::Tasks`: `lists()`, `list(list, due_before, show_completed)`, `task(id)`,
+- `tasks::Tasks`: `lists()`, `list(list, due_by, show_completed) -> TaskListing` (`has_more` when the page cap ended it), `task(id)`,
   `create(&NewTask) -> Created`, `complete(id)`, `uncomplete(id)`; `create_task_arguments`
   builds the request that is sent (what `--dry-run` prints). A token without the scope a call
   needs fails with `Error::ScopeMissing` before anything is sent, which is how a token signed
-  in before Tasks was added behaves.
+  in before Tasks was added behaves. `zone::task_zone` picks a task's zone (given, else the
+  system zone) and refuses a `--due` offset that is not the zone's offset at that instant.
 - `error::Error`: a typed error per kind of failure, with `class()` for output and
   `http_status()`.
 - `testkit` (feature `testkit`, also compiled for this crate's own tests): `Server`, `McpFake`,

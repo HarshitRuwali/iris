@@ -12,7 +12,7 @@ pub const USAGE: &str = "usage: iris-google auth --account NAME [--write] (--lis
        iris-google calendar create --account NAME --title T --start RFC3339
                    --end RFC3339 [--description D] [--calendar ID] [--dry-run]
        iris-google tasks lists --account NAME
-       iris-google tasks list --account NAME [--list ID] [--due-before RFC3339]
+       iris-google tasks list --account NAME [--list ID] [--due-by DATE]
                    [--show-completed]
        iris-google tasks add --account NAME --title T --due RFC3339 [--notes N]
                    [--list ID] [--timezone IANA] [--dry-run]
@@ -29,7 +29,7 @@ commands:
              (calendar.events and tasks). --listen PORT waits for the redirect
              on 127.0.0.1:PORT, --paste reads the redirected URL from stdin
   check      the scopes of each token, then list_labels, list_calendars and
-             list_task_lists (counts only)
+             list_task_lists (counts only; a Tasks failure is a warning)
   tools      each server's tool list next to this program's allowlist
   gmail      search | raw | labels (read token)
   calendar   events (read token) | create (write token)
@@ -45,11 +45,12 @@ options:
   --calendar ID    a calendar id (create supports only the primary calendar)
   --title, --start, --end, --description   the event
   --list ID        a task list id (default: the default list)
-  --due-before T   tasks scheduled on or before the day T names (RFC 3339)
+  --due-by DATE    tasks scheduled on or before DATE, inclusive (YYYY-MM-DD)
   --show-completed also list ticked tasks
   --due T          when the task is due, RFC 3339 with an offset
   --notes N        the task's notes
-  --timezone IANA  send the due time as written, in this zone (default: UTC)
+  --timezone IANA  the task's zone; --due's offset must be its offset then
+                   (default: this machine's zone, else UTC)
   --dry-run        print the request that create or add would send; call
                    nothing
   -h, --help       show this help
@@ -60,6 +61,10 @@ environment:
   IRIS_GOOGLE_CALENDAR_URL, IRIS_GOOGLE_TASKS_URL
                    endpoint overrides: https to a Google host, or http to
                    127.0.0.1
+  IRIS_GOOGLE_LOCALTIME, IRIS_GOOGLE_ZONEINFO
+                   the link naming this machine's zone (default
+                   /etc/localtime) and the zone files (default
+                   /usr/share/zoneinfo)
 
 exit status:
   0 done    1 failed    2 usage    3 not set up (a file or a scope is missing)
@@ -107,7 +112,7 @@ mod tests {
             "--end",
             "--description",
             "--list",
-            "--due-before",
+            "--due-by",
             "--show-completed",
             "--due",
             "--notes",

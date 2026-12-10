@@ -12,13 +12,14 @@
 //! exactly that. The caller gives one RFC 3339 instant with an offset, and the tool takes a date,
 //! a time of day and an IANA time zone, so there are two honest mappings:
 //!
-//! - **No time zone given** (the default): the instant is converted to UTC and sent as
-//!   `scheduledDate` and `scheduledTime` with `timeZone` `UTC`. The moment is exact. The task's
-//!   own zone is UTC, so the date a Tasks app shows next to a late-night time depends on how that
-//!   app converts it; this was not observed against a real account.
-//! - **A time zone given** ([`NewTask::time_zone`]): the date and time are sent as written in the
-//!   value, with that zone. This crate carries no time zone database, so it cannot check that the
-//!   zone has the offset in the value; the caller is trusted to pass a matching pair.
+//! - **No time zone given** ([`NewTask::time_zone`] is `None`): the instant is converted to UTC
+//!   and sent as `scheduledDate` and `scheduledTime` with `timeZone` `UTC`. The moment is
+//!   exact. The task's own zone is UTC, so the date a Tasks app shows next to a late-night time
+//!   depends on how that app converts it; this was not observed against a real account. The
+//!   `iris-google` command only takes this path when it finds no system zone.
+//! - **A time zone given**: the date and time are sent as written in the value, with that
+//!   zone. This module cannot check that the zone has the offset in the value; the command
+//!   does, with [`crate::zone`], before it builds the task, and refuses a pair that differs.
 //!
 //! Only a scheduled date and time are sent. A deadline (date only), a recurrence and attachments
 //! are never set: the tool refuses a deadline on a recurring task, and none of them is needed
@@ -40,7 +41,7 @@
 use crate::error::Error;
 use crate::fields::{each_page, items, text};
 use crate::mcp::{is_allowed, Auth, McpClient};
-use crate::time::{parse_rfc3339, utc_date_time, wall_clock};
+use crate::time::{is_date, parse_rfc3339, utc_date_time, wall_clock};
 use serde_json::{json, Value};
 
 /// The list that is meant when none is named: the user's default list.
@@ -67,6 +68,15 @@ pub struct TaskLists {
     /// The lists the server returned (at most 100).
     pub lists: Vec<TaskList>,
     /// The server said there are more lists than it returned, and the tool has no page token.
+    pub has_more: bool,
+}
+
+/// The tasks a listing returned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskListing {
+    /// The tasks read, at most [`MAX_PAGES`] pages of [`TASK_PAGE_SIZE`].
+    pub tasks: Vec<Task>,
+    /// The listing stopped at the page cap while the server still had a next page.
     pub has_more: bool,
 }
 
@@ -169,11 +179,14 @@ fn checked_task_id(id: &str) -> Result<(), Error> {
     }
 }
 
-fn valid_zone(zone: &str) -> bool {
+/// Whether `zone` is shaped like an IANA name: `UTC`, or `Area/Place` with letters, digits and
+/// `_ + -` only. No empty part, so it can never name a path outside the zone directory.
+pub(crate) fn valid_zone(zone: &str) -> bool {
     let shape = zone
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '+' | '-' | '/'));
-    shape && zone.len() <= 64 && (zone == "UTC" || zone.contains('/'))
+    let parts = zone.split('/').all(|part| !part.is_empty());
+    shape && parts && zone.len() <= 64 && (zone == "UTC" || zone.contains('/'))
 }
 
 /// Where a new task lands: the date and time sent, the zone, the instant, and the window of days
@@ -187,7 +200,7 @@ struct Placement {
     window: (String, String),
 }
 
-fn utc_name(zone: &str) -> bool {
+pub(crate) fn utc_name(zone: &str) -> bool {
     matches!(zone, "UTC" | "Etc/UTC" | "Etc/Zulu" | "Zulu")
 }
 
@@ -248,12 +261,12 @@ pub fn create_task_arguments(new: &NewTask) -> Result<Value, Error> {
     Ok(args)
 }
 
-/// The arguments of `list_tasks` (without a page token). `due_before` is RFC 3339 with an
-/// offset; the tool filters by whole days, so the day written in the value, inclusive, is the
-/// window's end.
+/// The arguments of `list_tasks` (without a page token). `due_by` is a plain date,
+/// `YYYY-MM-DD`; the tool's window ends on that day, inclusive, in the zone each task was saved
+/// with (the tool ignores a time zone for scheduled times).
 pub fn list_tasks_arguments(
     list: Option<&str>,
-    due_before: Option<&str>,
+    due_by: Option<&str>,
     show_completed: bool,
 ) -> Result<Value, Error> {
     let mut filter = json!({});
@@ -263,13 +276,12 @@ pub fn list_tasks_arguments(
     if show_completed {
         filter["state"] = json!("ALL");
     }
-    if let Some(due) = due_before {
-        let Some((date, _)) = wall_clock(due.trim()) else {
+    if let Some(date) = due_by {
+        if !is_date(date) {
             return Err(Error::Input(
-                "the due-before time must be RFC 3339 with an offset, like 2026-12-05T00:00:00+05:30"
-                    .to_owned(),
+                "the due-by date must be YYYY-MM-DD, like 2026-12-05".to_owned(),
             ));
-        };
+        }
         filter["timeFilter"] = json!({ "property": "SCHEDULED_TIME", "endDate": date });
     }
     let mut args = json!({ "pageSize": TASK_PAGE_SIZE });
@@ -321,24 +333,33 @@ impl<A: Auth> Tasks<A> {
     }
 
     /// Tasks of `list` (every list when `None`): the open ones, or all with `show_completed`;
-    /// with `due_before`, only those scheduled on or before the day it names.
+    /// with `due_by` (`YYYY-MM-DD`), only those scheduled on or before that day, inclusive.
+    /// [`TaskListing::has_more`] is set when the [`MAX_PAGES`] cap ended the listing.
     pub fn list(
         &mut self,
         list: Option<&str>,
-        due_before: Option<&str>,
+        due_by: Option<&str>,
         show_completed: bool,
-    ) -> Result<Vec<Task>, Error> {
-        let args = list_tasks_arguments(list, due_before, show_completed)?;
-        let mut found = Vec::new();
+    ) -> Result<TaskListing, Error> {
+        let args = list_tasks_arguments(list, due_by, show_completed)?;
+        let mut tasks = Vec::new();
+        let (mut pages, mut more) = (0, false);
         each_page(&mut self.mcp, "list_tasks", MAX_PAGES, |page| {
-            found.extend(
+            if let Some(page) = page {
+                pages += 1;
+                more = text(page, "nextPageToken").is_some();
+            }
+            tasks.extend(
                 page.map_or(&[][..], |p| items(p, "tasks"))
                     .iter()
                     .filter_map(task_from),
             );
             Some(args.clone())
         })?;
-        Ok(found)
+        Ok(TaskListing {
+            tasks,
+            has_more: pages >= MAX_PAGES && more,
+        })
     }
 
     /// One task by id, completed and deleted ones included.
@@ -559,17 +580,23 @@ mod tests {
             json!({"pageSize": 100})
         );
         assert_eq!(
-            list_tasks_arguments(Some("L1"), Some("2026-12-12T23:00:00+05:30"), true).unwrap(),
+            list_tasks_arguments(Some("L1"), Some("2026-12-12"), true).unwrap(),
             json!({"pageSize": 100, "filter": {
                 "taskListId": "L1", "state": "ALL",
                 "timeFilter": {"property": "SCHEDULED_TIME", "endDate": "2026-12-12"}}})
         );
         assert_eq!(
-            list_tasks_arguments(None, Some("2026-12-12"), false)
+            list_tasks_arguments(None, Some("2026-12-12T23:00:00+05:30"), false)
                 .unwrap_err()
                 .class(),
             "input"
         );
+        for bad in ["tomorrow", "2026-12-32", "2026-02-29", "2026-1-5", ""] {
+            assert!(
+                list_tasks_arguments(None, Some(bad), false).is_err(),
+                "{bad}"
+            );
+        }
         assert_eq!(
             list_tasks_arguments(Some("a b"), None, false)
                 .unwrap_err()

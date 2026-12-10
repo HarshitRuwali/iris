@@ -4,7 +4,9 @@
 
 mod common;
 
-use common::{account, assert_no_secrets, endpoints, fake, fake_answering, run, with_tasks, Run};
+use common::{
+    account, assert_no_secrets, endpoints, fake, fake_answering, machine_zone, run, with_tasks, Run,
+};
 use iris_google_access::encode::base64url_encode;
 use iris_google_access::scope::TokenKind;
 use iris_google_access::testkit::{Fixture, McpFake, ToolReply};
@@ -357,6 +359,73 @@ fn a_server_that_refuses_the_account_is_reported_with_its_status_and_class() {
 }
 
 #[test]
+fn a_tasks_failure_in_check_is_a_warning_and_gmail_and_calendar_stay_available() {
+    let mail = fake(Fixture::Gmail, ToolReply::Structured(json!({"labels": []})));
+    let cal = fake(Fixture::Calendar, ToolReply::Structured(json!({})));
+    let denied = iris_google_access::testkit::Server::start(|_| {
+        iris_google_access::testkit::Reply::status_json(
+            403,
+            &json!({"error": {"code": 403, "message": "Tasks MCP API has not been used", "status": "PERMISSION_DENIED"}}),
+        )
+    })
+    .unwrap();
+    let dir = account(&[TokenKind::Read]);
+    let mut env = endpoints(Some(&mail), Some(&cal));
+    env.retain(|(name, _)| *name != "IRIS_GOOGLE_TASKS_URL");
+    env.push(("IRIS_GOOGLE_TASKS_URL", denied.url_for("/mcp/v1self")));
+    let out = run(dir.path(), &env, &["check", "--account", "personal"], "");
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let checks = out.of("check");
+    let ok = |service: &str| {
+        checks
+            .iter()
+            .find(|c| c["service"] == service)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(
+        (ok("gmail")["ok"].clone(), ok("calendar")["ok"].clone()),
+        (true.into(), true.into())
+    );
+    let tasks = ok("tasks");
+    assert_eq!(
+        (tasks["ok"].clone(), tasks["warning"].clone()),
+        (false.into(), true.into())
+    );
+    assert_eq!(tasks["error"]["status"], 403);
+    assert!(out.stderr.contains("warning: tasks"), "{}", out.stderr);
+    assert!(
+        out.stderr.contains("Gmail and Calendar are unaffected"),
+        "{}",
+        out.stderr
+    );
+    assert_no_secrets(&out);
+}
+
+#[test]
+fn check_with_only_a_write_token_says_the_read_token_is_missing() {
+    let dir = account(&[TokenKind::Write]);
+    let out = run(
+        dir.path(),
+        &endpoints(None, None),
+        &["check", "--account", "personal"],
+        "",
+    );
+    assert_eq!(out.code, 3, "{}", out.stderr);
+    let read = out
+        .of("token")
+        .into_iter()
+        .find(|t| t["kind"] == "read")
+        .unwrap();
+    assert_eq!(read["ok"], false);
+    assert!(out.stderr.contains("read.json"), "{}", out.stderr);
+    assert!(
+        out.of("check").is_empty(),
+        "no server is called without a read token"
+    );
+}
+
+#[test]
 fn tools_lists_each_server_next_to_the_allowlist_and_marks_what_is_refused() {
     let mail = fake(Fixture::Gmail, ToolReply::Structured(json!({})));
     let cal = fake(Fixture::Calendar, ToolReply::Structured(json!({})));
@@ -634,6 +703,17 @@ fn task(id: &str, title: &str, date: &str, time: &str) -> Value {
 
 /// `tasks add` for the account `personal`: a task titled T due at `due`, with `extra` after it.
 fn add_run(dir: &Path, tasks: &McpFake, due: &str, extra: &[&str]) -> Run {
+    add_run_on(dir, tasks, &[], due, extra)
+}
+
+/// `add_run` with more environment overrides (a machine zone, for one).
+fn add_run_on(
+    dir: &Path,
+    tasks: &McpFake,
+    more: &[(&'static str, String)],
+    due: &str,
+    extra: &[&str],
+) -> Run {
     let mut args = vec![
         "tasks",
         "add",
@@ -645,7 +725,9 @@ fn add_run(dir: &Path, tasks: &McpFake, due: &str, extra: &[&str]) -> Run {
         due,
     ];
     args.extend_from_slice(extra);
-    run(dir, &with_tasks(endpoints(None, None), tasks), &args, "")
+    let mut env = with_tasks(endpoints(None, None), tasks);
+    env.extend(more.iter().cloned());
+    run(dir, &env, &args, "")
 }
 
 /// Rewrite the scope of the account's token file, as a token signed in earlier would have it.
@@ -692,8 +774,8 @@ fn tasks_lists_and_list_print_one_record_each_and_a_summary() {
             "personal",
             "--list",
             "L2",
-            "--due-before",
-            "2026-12-13T00:00:00+05:30",
+            "--due-by",
+            "2026-12-13",
             "--show-completed",
         ],
         "",
@@ -706,6 +788,8 @@ fn tasks_lists_and_list_print_one_record_each_and_a_summary() {
     assert_eq!(found[0]["scheduled_time"], "07:30:00");
     assert_eq!(found[1]["completed"], true);
     assert_eq!(list.of("tasks")[0]["count"], 2);
+    assert_eq!(list.of("tasks")[0]["more_than_returned"], false);
+    assert_eq!(list.of("tasks")[0]["due_by"], "2026-12-13");
     let sent = &tasks.calls()[1].1;
     assert_eq!(sent["filter"]["taskListId"], "L2");
     assert_eq!(sent["filter"]["state"], "ALL");
@@ -721,12 +805,13 @@ fn tasks_lists_and_list_print_one_record_each_and_a_summary() {
             "list",
             "--account",
             "personal",
-            "--due-before",
-            "tomorrow",
+            "--due-by",
+            "2026-12-13T00:00:00+05:30",
         ],
         "",
     );
     assert_eq!(bad.code, 2, "{}", bad.stderr);
+    assert!(bad.stderr.contains("YYYY-MM-DD"), "{}", bad.stderr);
 }
 
 #[test]
@@ -756,18 +841,67 @@ fn adding_a_task_prints_the_request_on_a_dry_run_and_calls_nothing() {
         "nothing was created on disk"
     );
 
-    let zoned = add_run(
+    // on a machine whose zone is Kolkata the zone is the default, and it is checked
+    let zone = machine_zone(empty.path());
+    let ist = "2026-12-12T13:00:00+05:30";
+    for extra in [
+        &["--list", "L1", "--dry-run"][..],
+        &["--timezone", "Asia/Kolkata", "--list", "L1", "--dry-run"],
+    ] {
+        let zoned = add_run_on(empty.path(), &tasks, &zone, ist, extra);
+        assert_eq!(zoned.code, 0, "{}", zoned.stderr);
+        let args = &zoned.of("dry_run")[0]["arguments"];
+        assert_eq!(
+            (
+                args["scheduledDate"].as_str(),
+                args["scheduledTime"].as_str(),
+                args["timeZone"].as_str()
+            ),
+            (Some("2026-12-12"), Some("13:00:00"), Some("Asia/Kolkata"))
+        );
+        assert_eq!(args["taskListId"], "L1");
+    }
+    // an offset that is not the zone's offset is refused, with the system zone or a given one
+    for (due, extra) in [
+        ("2026-12-12T13:00:00Z", &["--dry-run"][..]),
+        (
+            "2026-12-12T13:00:00Z",
+            &["--timezone", "Asia/Kolkata", "--dry-run"],
+        ),
+        (ist, &["--timezone", "UTC", "--dry-run"]),
+    ] {
+        let wrong = add_run_on(empty.path(), &tasks, &zone, due, extra);
+        assert_eq!(wrong.code, 2, "{due} {extra:?}: {}", wrong.stderr);
+        assert!(wrong.stderr.contains("offset"), "{}", wrong.stderr);
+        assert!(wrong.stdout.is_empty());
+    }
+    // another zone than the machine's, with its own offset, stands as given
+    let utc = add_run_on(
         empty.path(),
         &tasks,
-        "2026-12-12T13:00:00+05:30",
-        &["--timezone", "Asia/Kolkata", "--list", "L1", "--dry-run"],
+        &zone,
+        "2026-12-12T13:00:00Z",
+        &["--timezone", "UTC", "--dry-run"],
     );
-    let args = &zoned.of("dry_run")[0]["arguments"];
+    let utc = &utc.of("dry_run")[0]["arguments"];
     assert_eq!(
-        (args["scheduledTime"].as_str(), args["timeZone"].as_str()),
-        (Some("13:00:00"), Some("Asia/Kolkata"))
+        (utc["scheduledTime"].as_str(), utc["timeZone"].as_str()),
+        (Some("13:00:00"), Some("UTC"))
     );
-    assert_eq!(args["taskListId"], "L1");
+    // a zone this machine has no file for cannot be checked, so it is refused
+    let unknown = add_run_on(
+        empty.path(),
+        &tasks,
+        &zone,
+        ist,
+        &["--timezone", "Europe/Paris", "--dry-run"],
+    );
+    assert_eq!(unknown.code, 2, "{}", unknown.stderr);
+    assert!(
+        unknown.stderr.contains("cannot check"),
+        "{}",
+        unknown.stderr
+    );
 
     for bad in [
         add_run(empty.path(), &tasks, "Saturday", &["--dry-run"]),
@@ -822,6 +956,52 @@ fn adding_a_task_uses_the_write_token_and_a_second_run_finds_it() {
         .count();
     assert_eq!(created, 1, "the second run created nothing");
     assert!(tasks.violations().is_empty(), "{:?}", tasks.violations());
+}
+
+#[test]
+fn a_task_is_saved_in_the_machines_zone_and_a_listing_that_hits_the_cap_says_so() {
+    let created = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = created.clone();
+    let tasks = fake_answering(Fixture::Tasks, move |tool, args| match tool {
+        "list_tasks" => ToolReply::Structured(json!({})),
+        _ => {
+            seen.lock().unwrap().push(args.clone());
+            ToolReply::Structured(task("new1", "T", "2026-12-12", "13:00:00"))
+        }
+    });
+    let dir = account(&[TokenKind::Write]);
+    let zone = machine_zone(dir.path());
+    let out = add_run_on(dir.path(), &tasks, &zone, "2026-12-12T13:00:00+05:30", &[]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let sent = created.lock().unwrap()[0].clone();
+    assert_eq!(sent["timeZone"], "Asia/Kolkata");
+    assert_eq!(sent["scheduledTime"], "13:00:00");
+    assert_eq!(sent["scheduledDate"], "2026-12-12");
+    // a wrong offset sends nothing, not even the duplicate check
+    let before = tasks.calls().len();
+    let wrong = add_run_on(dir.path(), &tasks, &zone, "2026-12-12T13:00:00Z", &[]);
+    assert_eq!(wrong.code, 2, "{}", wrong.stderr);
+    assert_eq!(tasks.calls().len(), before);
+
+    let mut n = 0;
+    let endless = fake_answering(Fixture::Tasks, move |_, _| {
+        n += 1;
+        ToolReply::Structured(json!({
+            "tasks": [task(&format!("t{n}"), "T", "2026-12-12", "07:30:00")],
+            "nextPageToken": format!("p{n}"),
+        }))
+    });
+    let reader = account(&[TokenKind::Read]);
+    let env = with_tasks(endpoints(None, None), &endless);
+    let list = run(
+        reader.path(),
+        &env,
+        &["tasks", "list", "--account", "personal"],
+        "",
+    );
+    assert_eq!(list.code, 0, "{}", list.stderr);
+    assert_eq!(list.of("tasks")[0]["more_than_returned"], true);
+    assert_eq!(list.of("task").len(), 20);
 }
 
 #[test]
@@ -886,6 +1066,12 @@ fn a_token_signed_in_before_tasks_fails_with_status_3_and_names_the_scope() {
         read.stderr
     );
     assert!(!read.stderr.contains("--write"), "{}", read.stderr);
+    assert!(
+        read.stderr.contains("does not hold that scope")
+            && !read.stderr.contains("signed in before"),
+        "the hint does not guess why the scope is missing: {}",
+        read.stderr
+    );
     let write = add_run(dir.path(), &tasks, "2026-12-12T13:00:00+05:30", &[]);
     assert_eq!(write.code, 3, "{}", write.stderr);
     assert!(

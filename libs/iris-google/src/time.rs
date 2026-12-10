@@ -113,6 +113,21 @@ pub fn parse_rfc3339(text: &str) -> Option<i64> {
     Some(days_from_civil(year, month, day) * 86_400 + seconds - offset)
 }
 
+/// Whether `text` is exactly a real calendar date, `YYYY-MM-DD`.
+pub fn is_date(text: &str) -> bool {
+    text.len() == 10 && parse_date(text.as_bytes()).is_some()
+}
+
+/// The offset of an RFC 3339 value in seconds east of UTC (`19800` for `...+05:30`); `None`
+/// when the value is not RFC 3339 with an offset.
+pub fn rfc3339_offset(text: &str) -> Option<i64> {
+    let instant = parse_rfc3339(text)?;
+    let b = text.as_bytes();
+    let (year, month, day) = parse_date(b)?;
+    let wall = days_from_civil(year, month, day) * 86_400 + parse_clock(b.get(11..19)?)?;
+    Some(wall - instant)
+}
+
 /// The date and the time of day of a Unix instant in UTC, as `yyyy-mm-dd` and `hh:mm:ss`.
 pub fn utc_date_time(unix: i64) -> (String, String) {
     let days = unix.div_euclid(86_400);
@@ -147,7 +162,7 @@ pub fn wall_clock(text: &str) -> Option<(String, String)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{now_unix, parse_rfc3339, utc_date_time, wall_clock};
+    use super::{is_date, now_unix, parse_rfc3339, rfc3339_offset, utc_date_time, wall_clock};
 
     #[test]
     fn known_instants() {
@@ -227,5 +242,23 @@ mod tests {
             Some(("2026-12-05".to_owned(), "10:00:00".to_owned()))
         );
         assert_eq!(wall_clock("2026-12-05T10:00:00"), None);
+    }
+
+    #[test]
+    fn dates_and_offsets_are_read_as_written() {
+        assert!(is_date("2026-12-05") && is_date("2024-02-29"));
+        for bad in [
+            "2026-12-05T00:00:00Z",
+            "2026-02-29",
+            "2026-1-5",
+            "20261205",
+            "",
+        ] {
+            assert!(!is_date(bad), "{bad}");
+        }
+        assert_eq!(rfc3339_offset("2026-12-05T10:00:00+05:30"), Some(19_800));
+        assert_eq!(rfc3339_offset("2026-12-05T10:00:00-04:00"), Some(-14_400));
+        assert_eq!(rfc3339_offset("2026-12-05T10:00:00.5Z"), Some(0));
+        assert_eq!(rfc3339_offset("2026-12-05T10:00:00"), None);
     }
 }

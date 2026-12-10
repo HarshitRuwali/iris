@@ -227,7 +227,10 @@ deploy/voice/install.sh --check google
 
    Good, exit 0: a `token` record per token present with `"ok":true` and the granted scopes,
    then a `check` record for each server (Gmail `list_labels`, Calendar `list_calendars`, and
-   Tasks `list_task_lists` when the read token has `tasks.readonly`) with counts only. A read token with a scope outside its allowlist is refused (exit 4).
+   Tasks `list_task_lists` when the read token has `tasks.readonly`) with counts only. A Tasks
+   failure is only a warning (`"warning":true` on its record, a line on stderr, exit 0), so say
+   it as "Tasks is not working" and do not call Gmail or Calendar unavailable. With only a
+   write token, `check` exits 3 and says the read token is missing. A read token with a scope outside its allowlist is refused (exit 4).
    Also useful: `iris-google tools --account personal` lists each server's tools next to the
    allowlist and marks the ones the command refuses to call (the servers list write tools
    such as trash, labels, drafts, `update_event`, `delete_event` and `update_task`; the command
@@ -247,9 +250,9 @@ deploy/voice/install.sh --check google
    the person approves. It prints a note that this stores the WRITE token (it can create
    calendar events and tasks and read nothing else). Good: `signed_in` with `"kind":"write"`
    and scopes `calendar.events` and `tasks` in `~/.config/iris-google/personal/write.json`.
-   Tokens signed in before Tasks was added keep working for Gmail and Calendar; a Tasks
-   command on one exits 3 and names the missing scope, and signing in again (read, and
-   `--write`) adds it. Then try without creating anything:
+   A token that was not granted the Tasks scopes (an older sign-in, or the scope unticked)
+   keeps working for Gmail and Calendar; a Tasks command on one exits 3 and names the missing
+   scope, and signing in again (read, and `--write`) grants it. Then try without creating anything:
 
    ```
    iris-google calendar create --account personal --title "Test" --start 2026-12-05T10:00:00+05:30 --end 2026-12-05T10:30:00+05:30 --dry-run
@@ -270,8 +273,9 @@ deploy/voice/install.sh --check google
    iris-google tasks add --account personal --title "Test" --due 2026-12-05T10:00:00+05:30 --dry-run
    ```
 
-   A real `tasks add` sends only a title, notes, the date, the time and a time zone (UTC
-   unless `--timezone IANA` is given), looks for an open task with the same title and moment
+   A real `tasks add` sends only a title, notes, the date, the time and a time zone (this
+   machine's zone unless `--timezone IANA` is given; `--due`'s offset must be that zone's
+   offset at that moment, or it exits 2), looks for an open task with the same title and moment
    first (`task_exists` means nothing was created), and never sets a deadline or a repeat.
    `tasks list`, `tasks lists`, `tasks done --id ID` and `tasks undone --id ID` are the rest.
    Tasks are never edited or deleted. See the README ("Adding a task").

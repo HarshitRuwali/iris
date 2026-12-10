@@ -829,6 +829,40 @@ pub fn keys(value: &Value) -> Vec<String> {
     names
 }
 
+/// A TZif v2 file: `transitions` as (unix time, type index), `types` as offsets in seconds,
+/// and `footer`.
+pub fn tzif(transitions: &[(i64, u8)], types: &[i32], footer: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    let header = |out: &mut Vec<u8>, time: usize| {
+        out.extend_from_slice(b"TZif2");
+        out.extend_from_slice(&[0; 15]);
+        for count in [0, 0, 0, time, types.len(), 4] {
+            out.extend_from_slice(&u32::try_from(count).unwrap().to_be_bytes());
+        }
+    };
+    // a version 1 block with no transitions
+    header(&mut out, 0);
+    for offset in types {
+        out.extend_from_slice(&offset.to_be_bytes());
+        out.extend_from_slice(&[0, 0]);
+    }
+    out.extend_from_slice(b"LMT\0");
+    header(&mut out, transitions.len());
+    for (at, _) in transitions {
+        out.extend_from_slice(&at.to_be_bytes());
+    }
+    for (_, index) in transitions {
+        out.push(*index);
+    }
+    for offset in types {
+        out.extend_from_slice(&offset.to_be_bytes());
+        out.extend_from_slice(&[0, 0]);
+    }
+    out.extend_from_slice(b"LMT\0");
+    out.extend_from_slice(format!("\n{footer}\n").as_bytes());
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::{schema_violations, Fixture, McpFake, McpOptions, Reply, Server, ToolReply};

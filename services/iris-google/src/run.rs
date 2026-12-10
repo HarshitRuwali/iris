@@ -20,6 +20,7 @@ use iris_google_access::scope::{short, split, TokenKind, TASKS_READONLY};
 use iris_google_access::store::{default_root, Account, ClientSecret, Token};
 use iris_google_access::tasks::{create_task_arguments, NewTask, Task, Tasks};
 use iris_google_access::time::now_unix;
+use iris_google_access::zone::{task_zone, DEFAULT_LOCALTIME, DEFAULT_ZONEINFO};
 use serde_json::{json, Map, Value};
 use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
@@ -137,7 +138,7 @@ fn hint(error: &Error, account: &str) -> Option<String> {
                 ""
             };
             Some(format!(
-                "this token was signed in before that scope was added; run: iris-google auth --account {account}{write} --listen PORT"
+                "this token does not hold that scope (it was not granted, or was added after the sign-in); sign in again to grant it: iris-google auth --account {account}{write} --listen PORT"
             ))
         }
         Error::Http {
@@ -232,6 +233,9 @@ fn task_json(task: &Task) -> Value {
 struct Ctx<'a> {
     config: Config,
     root: PathBuf,
+    /// The link that names the system zone, and the directory of zone files.
+    localtime: PathBuf,
+    zoneinfo: PathBuf,
     stdin: &'a mut dyn BufRead,
     out: &'a mut dyn Write,
     err: &'a mut dyn Write,
@@ -312,9 +316,15 @@ pub fn execute(
             return exit_code(&error);
         }
     };
+    let path_of = |variable: &str, default: &str| {
+        env.get(variable)
+            .map_or_else(|| PathBuf::from(default), PathBuf::from)
+    };
     let mut ctx = Ctx {
         config,
         root,
+        localtime: path_of("IRIS_GOOGLE_LOCALTIME", DEFAULT_LOCALTIME),
+        zoneinfo: path_of("IRIS_GOOGLE_ZONEINFO", DEFAULT_ZONEINFO),
         stdin,
         out,
         err,
@@ -397,13 +407,13 @@ fn dispatch(ctx: &mut Ctx, command: &Command) -> Result<(), Failure> {
         Command::TasksList {
             account,
             list,
-            due_before,
+            due_by,
             show_completed,
         } => tasks_list(
             ctx,
             account,
             list.as_deref(),
-            due_before.as_deref(),
+            due_by.as_deref(),
             *show_completed,
         ),
         Command::TasksAdd {
@@ -510,7 +520,10 @@ fn auth(ctx: &mut Ctx, name: &str, write: bool, mode: &AuthMode) -> Result<(), F
 }
 
 /// Call each server the read token can reach and print one `check` record per server (counts
-/// only). Returns the first failure, so the caller can end with its exit status.
+/// only). Returns the first failure of Gmail or Calendar, so the caller can end with its exit
+/// status. Tasks is optional: its failure is printed with `"warning": true` and one line on
+/// stderr, and does not count, so a broken Tasks setup never makes Gmail and Calendar look
+/// unavailable.
 fn check_servers(
     ctx: &mut Ctx,
     account: &Account,
@@ -557,12 +570,22 @@ fn check_servers(
                 json!({ "service": service, "endpoint": endpoint, "ok": true, noun: count }),
             ))?,
             Err(error) => {
+                let optional = service == "tasks";
                 ctx.emit(&record(
                     name,
                     "check",
-                    json!({ "service": service, "endpoint": endpoint, "ok": false, "error": error_json(&error) }),
+                    json!({ "service": service, "endpoint": endpoint, "ok": false, "warning": optional, "error": error_json(&error) }),
                 ))?;
-                failure.get_or_insert(error);
+                if optional {
+                    ctx.note(&format!(
+                        "iris-google: warning: tasks is not working (Gmail and Calendar are unaffected): {error}"
+                    ));
+                    if let Some(line) = hint(&error, name) {
+                        ctx.note(&format!("iris-google: {line}"));
+                    }
+                } else {
+                    failure.get_or_insert(error);
+                }
             }
         }
     }
@@ -608,6 +631,19 @@ fn check(ctx: &mut Ctx, name: &str) -> Result<(), Failure> {
             problem: FileProblem::Missing,
         }
         .into());
+    }
+    if !account.has_token(TokenKind::Read) {
+        // only a write token: it reads nothing, so every read command would fail
+        let error = Error::File {
+            path: account.token_path(TokenKind::Read),
+            problem: FileProblem::Missing,
+        };
+        ctx.emit(&record(
+            name,
+            "token",
+            json!({ "kind": TokenKind::Read.label(), "ok": false, "error": error_json(&error) }),
+        ))?;
+        failure.get_or_insert(error);
     }
     if read_ok {
         let found = check_servers(ctx, &account, name, read_has_tasks)?;
@@ -840,24 +876,36 @@ fn tasks_list(
     ctx: &mut Ctx,
     name: &str,
     list: Option<&str>,
-    due_before: Option<&str>,
+    due_by: Option<&str>,
     show_completed: bool,
 ) -> Result<(), Failure> {
     let account = ctx.account(name)?;
     let found = ctx
         .tasks(&account, TokenKind::Read)?
-        .list(list, due_before, show_completed)?;
-    for task in &found {
+        .list(list, due_by, show_completed)?;
+    for task in &found.tasks {
         ctx.emit(&record(name, "task", task_json(task)))?;
     }
     ctx.emit(&record(
         name,
         "tasks",
-        json!({ "count": found.len(), "list": list, "due_before": due_before, "show_completed": show_completed }),
+        json!({ "count": found.tasks.len(), "more_than_returned": found.has_more, "list": list, "due_by": due_by, "show_completed": show_completed }),
     ))
 }
 
+/// `new.time_zone` is the zone asked for; the zone the task is saved in is worked out here, with
+/// the offset of `new.due` checked against it.
 fn tasks_add(ctx: &mut Ctx, name: &str, new: &NewTask, dry_run: bool) -> Result<(), Failure> {
+    let zone = task_zone(
+        &new.due,
+        new.time_zone.as_deref(),
+        &ctx.localtime,
+        &ctx.zoneinfo,
+    )?;
+    let new = &NewTask {
+        time_zone: zone,
+        ..new.clone()
+    };
     if dry_run {
         let arguments = create_task_arguments(new)?;
         return ctx.emit(&record(

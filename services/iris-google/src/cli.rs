@@ -11,7 +11,7 @@
 //! iris-google calendar create --account NAME --title T --start RFC3339 --end RFC3339
 //!     [--description D] [--calendar ID] [--dry-run]
 //! iris-google tasks lists --account NAME
-//! iris-google tasks list --account NAME [--list ID] [--due-before RFC3339] [--show-completed]
+//! iris-google tasks list --account NAME [--list ID] [--due-by DATE] [--show-completed]
 //! iris-google tasks add --account NAME --title T --due RFC3339 [--notes N] [--list ID]
 //!     [--timezone IANA] [--dry-run]
 //! iris-google tasks done --account NAME --id ID
@@ -40,7 +40,7 @@ const OPTIONS: &[(&str, bool)] = &[
     ("--end", true),
     ("--description", true),
     ("--list", true),
-    ("--due-before", true),
+    ("--due-by", true),
     ("--show-completed", false),
     ("--due", true),
     ("--notes", true),
@@ -110,7 +110,7 @@ pub enum Command {
     TasksList {
         account: String,
         list: Option<String>,
-        due_before: Option<String>,
+        due_by: Option<String>,
         show_completed: bool,
     },
     /// Create a task (or show the request).
@@ -362,14 +362,14 @@ fn parse_tasks_lists(rest: &[String]) -> Result<Command, String> {
 }
 
 fn parse_tasks_list(rest: &[String]) -> Result<Command, String> {
-    let allowed = ["--account", "--list", "--due-before", "--show-completed"];
+    let allowed = ["--account", "--list", "--due-by", "--show-completed"];
     let Some(given) = read_or_help(rest, &allowed)? else {
         return Ok(Command::Help);
     };
     Ok(Command::TasksList {
         account: given.required("--account")?,
         list: given.value("--list"),
-        due_before: given.value("--due-before"),
+        due_by: given.value("--due-by"),
         show_completed: given.flag("--show-completed"),
     })
 }
@@ -552,16 +552,16 @@ mod tests {
             Command::TasksList {
                 account: "p".into(),
                 list: None,
-                due_before: None,
+                due_by: None,
                 show_completed: false,
             }
         );
         assert_eq!(
-            ok("tasks list --account p --list L1 --due-before 2026-12-12T23:00:00+05:30 --show-completed"),
+            ok("tasks list --account p --list L1 --due-by 2026-12-12 --show-completed"),
             Command::TasksList {
                 account: "p".into(),
                 list: Some("L1".into()),
-                due_before: Some("2026-12-12T23:00:00+05:30".into()),
+                due_by: Some("2026-12-12".into()),
                 show_completed: true,
             }
         );

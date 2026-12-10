@@ -42,7 +42,10 @@ pub fn command(root: &Path, extra: &[(&str, String)]) -> Command {
     command
         .env_clear()
         .env("HOME", root)
-        .env("IRIS_GOOGLE_DIR", root.join("google"));
+        .env("IRIS_GOOGLE_DIR", root.join("google"))
+        // no system zone unless a test builds one with `machine_zone`: never this machine's own
+        .env("IRIS_GOOGLE_LOCALTIME", root.join("no-localtime"))
+        .env("IRIS_GOOGLE_ZONEINFO", root.join("zoneinfo"));
     for (name, value) in extra {
         command.env(name, value);
     }
@@ -148,4 +151,20 @@ pub fn assert_no_secrets(run: &Run) {
             run.stderr
         );
     }
+}
+
+/// A machine whose zone is `Asia/Kolkata` (a fixed +05:30 zone file) under `root`, as the
+/// environment overrides that point the command at it.
+pub fn machine_zone(root: &Path) -> Vec<(&'static str, String)> {
+    let file = root.join("zoneinfo/Asia/Kolkata");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(
+        &file,
+        iris_google_access::testkit::tzif(&[(0, 0)], &[19_800], "IST-5:30"),
+    )
+    .unwrap();
+    let link = root.join("localtime");
+    let _ = std::fs::remove_file(&link);
+    std::os::unix::fs::symlink("/usr/share/zoneinfo/Asia/Kolkata", &link).unwrap();
+    vec![("IRIS_GOOGLE_LOCALTIME", link.display().to_string())]
 }

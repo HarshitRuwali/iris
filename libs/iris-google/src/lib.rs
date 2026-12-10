@@ -28,8 +28,9 @@
 //!   `127.0.0.1` (tests). Redirects are never followed.
 //!
 //! Layout: [`oauth`] signs in and refreshes, [`credentials`] keeps a token fresh, [`mcp`] is the
-//! protocol client, [`gmail`], [`calendar`] and [`tasks`] are the typed calls on top of it. With
-//! the `testkit` feature, [`testkit`] has the fake OAuth and MCP servers the tests run against.
+//! protocol client, [`gmail`], [`calendar`] and [`tasks`] are the typed calls on top of it, and
+//! [`zone`] reads the machine's zone files. With the `testkit` feature, [`testkit`] has the fake
+//! OAuth and MCP servers the tests run against.
 
 pub mod calendar;
 pub mod config;
@@ -49,6 +50,7 @@ pub mod tasks;
 #[cfg(any(test, feature = "testkit"))]
 pub mod testkit;
 pub mod time;
+pub mod zone;
 
 #[cfg(test)]
 mod tests;
