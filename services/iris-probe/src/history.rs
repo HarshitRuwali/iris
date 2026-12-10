@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::{self, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
 /// A first reply must be this much slower than last time, and slower by more than
@@ -41,13 +42,10 @@ pub struct CaseResult {
     /// Edits Iris made.
     #[serde(default)]
     pub edits: usize,
-    /// Tools Hermes started (voice).
-    #[serde(default)]
-    pub tools: usize,
     /// Why it failed or was skipped.
     #[serde(default)]
     pub reasons: Vec<String>,
-    /// The reply, for the output of a run. Not kept in the history.
+    /// The reply, for the output of a run. Not kept in the history. `reasons` never quote it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply: Option<String>,
 }
@@ -119,7 +117,8 @@ pub fn load(path: &Path) -> io::Result<Vec<Run>> {
         .collect())
 }
 
-/// Add `run` to the file at `path`, without the replies.
+/// Add `run` to the file at `path`, without the replies. The file is mode 0600, an older,
+/// more open one included.
 pub fn append(path: &Path, run: &Run) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
@@ -132,7 +131,9 @@ pub fn append(path: &Path, run: &Run) -> io::Result<()> {
     let mut file = fs::OpenOptions::new()
         .create(true)
         .append(true)
+        .mode(0o600)
         .open(path)?;
+    file.set_permissions(fs::Permissions::from_mode(0o600))?;
     writeln!(file, "{line}")
 }
 
@@ -171,7 +172,6 @@ pub(crate) mod tests {
             first_s,
             messages: 1,
             edits: 0,
-            tools: 0,
             reasons: Vec::new(),
             reply: Some("secret reply".to_owned()),
         }
@@ -263,6 +263,18 @@ pub(crate) mod tests {
         assert_eq!(runs.iter().map(|r| r.at).collect::<Vec<_>>(), [10, 20]);
         fs::write(&path, format!("garbage\n{text}")).unwrap();
         assert_eq!(load(&path).unwrap().len(), 2, "a bad line is skipped");
+    }
+
+    #[test]
+    fn the_history_file_is_private_even_when_it_was_not() {
+        let dir = Scratch::new("probe-history").unwrap();
+        let path = dir.join("probe/history.jsonl");
+        append(&path, &run(10, vec![result("a", Status::Fail, None)])).unwrap();
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&path), 0o600);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        append(&path, &run(20, vec![result("a", Status::Pass, None)])).unwrap();
+        assert_eq!(mode(&path), 0o600);
     }
 
     #[test]

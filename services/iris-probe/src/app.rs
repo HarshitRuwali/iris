@@ -105,7 +105,6 @@ pub fn result_of(case: &Case, outcome: Outcome) -> CaseResult {
         first_s: None,
         messages: 0,
         edits: 0,
-        tools: 0,
         reasons: Vec::new(),
         reply: None,
     };
@@ -120,7 +119,6 @@ pub fn result_of(case: &Case, outcome: Outcome) -> CaseResult {
             result.first_s = obs.first_s;
             result.messages = obs.messages.len();
             result.edits = obs.edits;
-            result.tools = obs.tools;
             let text = eval::reply_text(case, &obs);
             if !text.is_empty() {
                 result.reply = Some(text.chars().take(300).collect());
@@ -199,7 +197,10 @@ impl Live {
         let asked = voice::ask(case, &self.spool, &mut journal, voice::Timing::LIVE);
         std::thread::sleep(VOICE_GAP);
         match asked {
-            Ok(obs) => Outcome::Ran(obs),
+            Ok(voice::Asked::Done(obs)) => Outcome::Ran(obs),
+            Ok(voice::Asked::Overlapped) => Outcome::Skipped(
+                "a real request started while the case ran, so it was skipped".to_owned(),
+            ),
             Err(e) => Outcome::Broken(format!("voice: {e}")),
         }
     }

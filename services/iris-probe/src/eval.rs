@@ -27,10 +27,6 @@ pub struct Observation {
     pub encrypted: usize,
     /// The local intent a voice case was answered by.
     pub local: Option<String>,
-    /// Error lines the relay logged for the case.
-    pub errors: Vec<String>,
-    /// Tools Hermes started (voice).
-    pub tools: usize,
     /// The case ended at its time limit.
     pub timed_out: bool,
 }
@@ -68,26 +64,13 @@ pub fn reply_text(case: &Case, obs: &Observation) -> String {
         .join("\n")
 }
 
-fn shorten(text: &str, max: usize) -> String {
-    let flat: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if flat.chars().count() <= max {
-        flat
-    } else {
-        let cut: String = flat.chars().take(max).collect();
-        format!("{cut}...")
-    }
-}
-
-/// Findings about the room and the relay that no case expects.
+/// Findings about the room that no case expects.
 fn judge_findings(obs: &Observation, why: &mut Vec<String>) {
     if obs.encrypted > 0 {
         why.push(format!(
             "{} encrypted event(s) from Iris: the probe room must not be encrypted",
             obs.encrypted
         ));
-    }
-    if let Some(error) = obs.errors.first() {
-        why.push(format!("relay error: {}", shorten(error, 120)));
     }
 }
 
@@ -110,7 +93,7 @@ fn judge_route(case: &Case, obs: &Observation, why: &mut Vec<String>) {
             "answered locally by {}, expected a Hermes reply",
             obs.local.as_deref().unwrap_or("?")
         ));
-    } else if obs.first_s.is_none() && obs.errors.is_empty() {
+    } else if obs.first_s.is_none() {
         why.push(format!("no reply within {:.0} s", case.deadline_s()));
     }
 }
@@ -128,17 +111,13 @@ fn judge_text(case: &Case, obs: &Observation, why: &mut Vec<String>) {
     }
     let text = reply_text(case, obs);
     for re in &case.must_not {
-        if let Some(found) = re.find(&text) {
-            why.push(format!("reply said \"{}\"", shorten(found.as_str(), 60)));
+        if re.is_match(&text) {
+            why.push(format!("reply matched /{}/", re.as_str()));
         }
     }
     for re in &case.must {
         if !re.is_match(&text) {
-            why.push(format!(
-                "reply lacks /{}/: {:?}",
-                re.as_str(),
-                shorten(&text, 80)
-            ));
+            why.push(format!("reply lacks /{}/", re.as_str()));
         }
     }
 }
@@ -233,10 +212,15 @@ mod tests {
     }
 
     #[test]
-    fn a_default_failure_phrase_fails_and_is_quoted() {
+    fn a_default_failure_phrase_fails_and_names_the_pattern_not_the_reply() {
         let c = case("");
         let why = judge(&c, &seen(vec![reply(2.0, "Calendar is not set up.")]));
-        assert_eq!(why, vec!["reply said \"not set up\"".to_owned()]);
+        assert_eq!(why.len(), 1);
+        assert!(why[0].starts_with("reply matched /") && why[0].contains("set up"));
+        assert!(!why[0].contains("Calendar"), "{why:?}");
+        let c = case("must=['sunny']");
+        let why = judge(&c, &seen(vec![reply(3.0, "Rain all day, said Alice")]));
+        assert_eq!(why, vec!["reply lacks /sunny/".to_owned()]);
     }
 
     #[test]
@@ -323,16 +307,5 @@ mod tests {
             ..Observation::default()
         };
         assert!(judge(&c, &o)[0].contains("expected a Hermes reply"));
-    }
-
-    #[test]
-    fn a_relay_error_fails_the_case() {
-        let c = voice("");
-        let o = Observation {
-            first_s: Some(2.0),
-            errors: vec!["error: URLError: refused".to_owned()],
-            ..Observation::default()
-        };
-        assert!(judge(&c, &o)[0].starts_with("relay error"));
     }
 }

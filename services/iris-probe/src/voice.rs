@@ -2,7 +2,9 @@
 //!
 //! A test session (`"test": true`) is never spoken and never posted: the relay logs the reply
 //! it got from Hermes, or the local command it would have run, to its journal. The driver
-//! writes the session into the spool and follows that journal.
+//! writes the session into the spool and follows that journal. The relay ends each of those
+//! lines with the id of the session file (the `<ms>` of its name), and the driver reads only
+//! the lines that carry the id it wrote, so another session's lines are never its answer.
 
 use crate::eval::{Message, Observation};
 use crate::suite::Case;
@@ -38,16 +40,12 @@ pub struct Parsed {
     pub reply: Option<String>,
     /// The local intent that would have run.
     pub local: Option<String>,
-    /// Error lines, and a session the relay dropped.
-    pub errors: Vec<String>,
-    /// Tools Hermes started.
-    pub tools: usize,
 }
 
 impl Parsed {
     /// Whether the relay has said what became of the session.
     pub fn answered(&self) -> bool {
-        self.reply.is_some() || self.local.is_some() || !self.errors.is_empty()
+        self.reply.is_some() || self.local.is_some()
     }
 }
 
@@ -66,33 +64,29 @@ fn unstamped(line: &str) -> &str {
     }
 }
 
-/// What one journal line adds to `out`.
-fn add_line(out: &mut Parsed, line: &str) {
-    if let Some(reply) = line.strip_prefix("test reply: ") {
-        out.reply.get_or_insert_with(|| reply.to_owned());
-        return;
-    }
-    if let Some(rest) = line.strip_prefix("test: local ") {
-        let intent = rest.split_whitespace().next().unwrap_or_default();
-        if !intent.is_empty() && rest.contains(" would run ") {
-            out.local.get_or_insert_with(|| intent.to_owned());
+/// What one journal line adds to `out`, when it carries `id`: `test reply: [<id>] <text>` and
+/// `test: local <intent> would run <function>, not run [<id>]`. Any other line is not this
+/// session's: the relay logs no id on its errors or tool events.
+fn add_line(out: &mut Parsed, line: &str, id: u64) {
+    if let Some(rest) = line.strip_prefix("test reply: ") {
+        if let Some(reply) = rest.strip_prefix(&format!("[{id}] ")) {
+            out.reply.get_or_insert_with(|| reply.to_owned());
         }
-        return;
-    }
-    if line.starts_with("test: ") && line.contains("would be dropped") {
-        out.errors.push(format!("dropped: {line}"));
-    } else if line.starts_with("error:") || line.contains("run failed") {
-        out.errors.push(line.to_owned());
-    } else if line.starts_with("event tool.started") {
-        out.tools += 1;
+    } else if let Some(rest) = line.strip_prefix("test: local ") {
+        if rest.ends_with(&format!(" [{id}]")) && rest.contains(" would run ") {
+            let intent = rest.split_whitespace().next().unwrap_or_default();
+            if !intent.is_empty() {
+                out.local.get_or_insert_with(|| intent.to_owned());
+            }
+        }
     }
 }
 
-/// Read the relay's journal lines (`journalctl -o cat`).
-pub fn parse_journal<S: AsRef<str>>(lines: &[S]) -> Parsed {
+/// Read the relay's journal lines (`journalctl -o cat`) for the test session written as `id`.
+pub fn parse_journal<S: AsRef<str>>(lines: &[S], id: u64) -> Parsed {
     let mut out = Parsed::default();
     for line in lines {
-        add_line(&mut out, unstamped(line.as_ref().trim_end()));
+        add_line(&mut out, unstamped(line.as_ref().trim_end()), id);
     }
     out
 }
@@ -173,24 +167,38 @@ fn now() -> Duration {
         .unwrap_or_default()
 }
 
+/// What asking one voice case came to.
+#[derive(Debug)]
+pub enum Asked {
+    /// The relay said what became of the session.
+    Done(Observation),
+    /// A real request was in flight while the case ran, so the case says nothing about Iris.
+    Overlapped,
+}
+
 /// Send `case.text` as a test session and follow the journal (read through `journal`, given
-/// the epoch second to read from) until the relay says what became of it.
+/// the epoch second to read from) until the relay says what became of it. The spool is
+/// looked at on every poll: a real request that starts meanwhile (`.pending` or `.speaking`)
+/// makes the case `Overlapped`, because the machine was busy for someone else.
 pub fn ask(
     case: &Case,
     spool: &Path,
     journal: &mut dyn FnMut(u64) -> Result<Vec<String>, String>,
     timing: Timing,
-) -> Result<Observation, String> {
+) -> Result<Asked, String> {
     let wrote = now();
     let since = wrote.as_secs();
-    let ms = u64::try_from(wrote.as_millis()).unwrap_or(u64::MAX);
-    write_session(spool, &case.text, ms).map_err(|e| format!("cannot write the session: {e}"))?;
+    let wanted = u64::try_from(wrote.as_millis()).unwrap_or(u64::MAX);
+    let id = write_session(spool, &case.text, wanted)
+        .map_err(|e| format!("cannot write the session: {e}"))?;
     let started = Instant::now();
     let mut answered_at: Option<f64> = None;
+    let mut overlapped = false;
     loop {
         std::thread::sleep(timing.poll);
+        overlapped |= busy(spool);
         let elapsed = started.elapsed();
-        let parsed = parse_journal(&journal(since)?);
+        let parsed = parse_journal(&journal(since)?, id);
         if parsed.answered() && answered_at.is_none() {
             answered_at = Some(elapsed.as_secs_f64());
         }
@@ -199,11 +207,15 @@ pub fn ask(
                 >= timing.grace.as_secs_f64();
         let timed_out = elapsed.as_secs_f64() >= case.deadline_s();
         if settled || timed_out {
-            return Ok(observation(
+            overlapped |= busy(spool);
+            if overlapped {
+                return Ok(Asked::Overlapped);
+            }
+            return Ok(Asked::Done(observation(
                 &parsed,
                 answered_at,
                 timed_out && !parsed.answered(),
-            ));
+            )));
         }
     }
 }
@@ -221,8 +233,6 @@ pub fn observation(parsed: &Parsed, answered_at: Option<f64>, timed_out: bool) -
             _ => Vec::new(),
         },
         local: parsed.local.clone(),
-        errors: parsed.errors.clone(),
-        tools: parsed.tools,
         timed_out,
         ..Observation::default()
     }
@@ -250,48 +260,55 @@ mod tests {
         grace: Duration::from_millis(2),
     };
 
+    const ID: u64 = 1_700_000_000_123;
+
     #[test]
     fn the_journal_lines_of_a_hermes_reply_are_read() {
         let lines = [
             "09:15:01 test session",
             "09:15:02 event tool.started",
-            "09:15:03 event tool.started",
             "09:15:05 event run.completed",
-            "09:15:05 test reply: It is 9:15 in the morning.",
+            "09:15:05 test reply: [1700000000123] It is 9:15 in the morning.",
         ];
-        let p = parse_journal(&lines);
+        let p = parse_journal(&lines, ID);
         assert_eq!(p.reply.as_deref(), Some("It is 9:15 in the morning."));
-        assert_eq!(p.tools, 2);
         assert_eq!(p.local, None);
-        assert!(p.errors.is_empty());
         assert!(p.answered());
     }
 
     #[test]
     fn a_local_command_is_read() {
-        let p = parse_journal(&["18:55:50 test: local time would run do_time, not run"]);
+        let p = parse_journal(
+            &["18:55:50 test: local time would run do_time, not run [1700000000123]"],
+            ID,
+        );
         assert_eq!(p.local.as_deref(), Some("time"));
         assert_eq!(p.reply, None);
-        let unstamped = parse_journal(&["test: local lamp_on would run do_lamp, not run"]);
-        assert_eq!(unstamped.local.as_deref(), Some("lamp_on"));
+        let bare = parse_journal(
+            &["test: local lamp_on would run do_lamp, not run [1700000000123]"],
+            ID,
+        );
+        assert_eq!(bare.local.as_deref(), Some("lamp_on"));
     }
 
     #[test]
-    fn errors_and_dropped_sessions_are_read() {
-        let p = parse_journal(&[
-            "10:00:00 error: URLError: <urlopen error refused>",
-            "10:00:00 Traceback (most recent call last):",
-            "10:00:01 hermes run failed: 500",
-        ]);
-        assert_eq!(p.errors.len(), 2);
-        let d = parse_journal(&["18:55:51 test: heard session would be dropped"]);
-        assert!(d.errors[0].starts_with("dropped:"));
-        assert!(d.answered());
+    fn another_sessions_lines_are_not_this_ones_answer() {
+        let lines = [
+            "09:15:05 test reply: [1700000000001] a late answer to an earlier case",
+            "09:15:06 test: local time would run do_time, not run [1700000000001]",
+            "09:15:07 test reply: an answer from a relay with no ids",
+            "09:15:08 test: local time would run do_time, not run",
+            "09:15:09 error: URLError: <urlopen error refused>",
+            "09:15:10 test reply: [17000000001234] a longer id that starts the same",
+        ];
+        let p = parse_journal(&lines, ID);
+        assert_eq!(p, Parsed::default());
+        assert!(!p.answered());
     }
 
     #[test]
     fn nothing_relevant_is_not_an_answer() {
-        let p = parse_journal(&["10:00:00 test session", "10:00:00 event run.started"]);
+        let p = parse_journal(&["10:00:00 test session", "10:00:00 event run.started"], ID);
         assert!(!p.answered());
     }
 
@@ -346,27 +363,54 @@ mod tests {
         assert!(busy(dir.path()));
     }
 
+    fn voice_case() -> Case {
+        crate::suite::parse("[[case]]\nid='t'\ndriver='voice'\ntext='the time'\n")
+            .unwrap()
+            .remove(0)
+    }
+
+    /// The id of the one session file in `dir`.
+    fn session_id(dir: &Scratch) -> u64 {
+        let names: Vec<String> = dir
+            .names()
+            .into_iter()
+            .filter(|n| !n.starts_with('.'))
+            .collect();
+        assert_eq!(names.len(), 1, "{names:?}");
+        names[0].trim_end_matches(".json").parse().unwrap()
+    }
+
+    /// A journal that answers each read with `lines(call number, id of the session file)`.
+    fn scripted<'a>(
+        dir: &'a Scratch,
+        mut lines: impl FnMut(usize, u64) -> Vec<String> + 'a,
+    ) -> impl FnMut(u64) -> Result<Vec<String>, String> + 'a {
+        let mut calls = 0;
+        move |_since| {
+            calls += 1;
+            Ok(lines(calls, session_id(dir)))
+        }
+    }
+
     #[test]
     fn a_case_writes_the_session_and_follows_the_journal() {
         let dir = Scratch::new("probe-spool").unwrap();
-        let case = crate::suite::parse("[[case]]\nid='t'\ndriver='voice'\ntext='the time'\n")
-            .unwrap()
-            .remove(0);
-        let mut calls = 0;
-        let mut journal = |_since: u64| {
-            calls += 1;
-            Ok(if calls < 2 {
+        let mut journal = scripted(&dir, |call, id| {
+            if call < 2 {
                 vec!["09:00:00 test session".to_owned()]
             } else {
                 vec![
                     "09:00:01 event tool.started".to_owned(),
-                    "09:00:02 test reply: Nine o'clock".to_owned(),
+                    format!("09:00:01 test reply: [{}] a late answer", id - 1),
+                    format!("09:00:02 test reply: [{id}] Nine o'clock"),
                 ]
-            })
+            }
+        });
+        let Asked::Done(obs) = ask(&voice_case(), dir.path(), &mut journal, FAST).unwrap() else {
+            panic!("the case overlapped a real request");
         };
-        let obs = ask(&case, dir.path(), &mut journal, FAST).unwrap();
+        assert_eq!(obs.messages.len(), 1);
         assert_eq!(obs.messages[0].text, "Nine o'clock");
-        assert_eq!(obs.tools, 1);
         let names = dir.names();
         assert_eq!(names.len(), 1);
         assert!(names[0].ends_with(".json") && !names[0].starts_with('.'));
@@ -376,13 +420,40 @@ mod tests {
     }
 
     #[test]
+    fn a_reply_to_an_earlier_session_is_not_the_cases_answer() {
+        let dir = Scratch::new("probe-spool").unwrap();
+        let mut case = voice_case();
+        case.timeout_s = 0.05;
+        let mut journal = scripted(&dir, |_, id| {
+            vec![format!("09:00:02 test reply: [{}] too late", id - 1)]
+        });
+        let Asked::Done(obs) = ask(&case, dir.path(), &mut journal, FAST).unwrap() else {
+            panic!("overlap");
+        };
+        assert!(obs.timed_out && obs.messages.is_empty() && obs.first_s.is_none());
+    }
+
+    #[test]
+    fn a_real_request_during_the_case_skips_it() {
+        let dir = Scratch::new("probe-spool").unwrap();
+        let mut journal = scripted(&dir, |call, id| {
+            // a real request starts, and is over again before the case ends
+            if call == 1 {
+                fs::write(dir.join(".pending"), "1").unwrap();
+            } else {
+                let _ = fs::remove_file(dir.join(".pending"));
+            }
+            vec![format!("09:00:02 test reply: [{id}] ok")]
+        });
+        let asked = ask(&voice_case(), dir.path(), &mut journal, FAST).unwrap();
+        assert!(matches!(asked, Asked::Overlapped), "{asked:?}");
+    }
+
+    #[test]
     fn a_journal_failure_is_reported() {
         let dir = Scratch::new("probe-spool").unwrap();
-        let case = crate::suite::parse("[[case]]\nid='t'\ndriver='voice'\ntext='x'\n")
-            .unwrap()
-            .remove(0);
         let mut journal = |_since: u64| Err("cannot run journalctl: nope".to_owned());
-        let err = ask(&case, dir.path(), &mut journal, FAST).unwrap_err();
+        let err = ask(&voice_case(), dir.path(), &mut journal, FAST).unwrap_err();
         assert!(err.contains("journalctl"));
     }
 }

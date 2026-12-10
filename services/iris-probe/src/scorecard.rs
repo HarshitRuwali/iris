@@ -154,7 +154,7 @@ mod tests {
                 "calendar-today",
                 Status::Fail,
                 Some(10.4),
-                "reply said \"not set up\"",
+                "reply matched /not set up/",
             ),
             case("music", Status::Skipped, None, "spool busy"),
         ]);
@@ -168,7 +168,7 @@ mod tests {
         assert_eq!(
             text,
             "Iris scorecard: 1/2 pass, 1 skipped, first reply p50 6.2 s. \
-             Failed: calendar-today (reply said \"not set up\"). \
+             Failed: calendar-today (reply matched /not set up/). \
              Regressed: calendar-today. Slower: time (2.0 s to 8.0 s)."
         );
     }

@@ -76,7 +76,9 @@ The probe needs its own Matrix account, so a probe message is never mistaken for
    It is not persistent, so restarting the machine never fires a catch-up run.
 
 The probe asks real questions of the live Iris. Keep a suite read-only, and keep to questions
-whose answers cost nothing and change nothing.
+whose answers cost nothing and change nothing. The example suite is read-only for that reason; a
+reminder case is the usual exception, because it sets a real timer on every run, so the example
+carries it only as a commented block to copy on purpose.
 
 ## The suite
 
@@ -113,11 +115,18 @@ The built-in `must_not` list catches the phrases of a feature that is down: `not
 ### How a Matrix case is read
 
 The probe takes an initial `/sync` for a starting point, sends the text, then long-polls
-`/sync` and collects the events from Iris in the probe room. An event stamped more than two
-seconds before the question was sent is a replay of older history and is ignored. New messages
-and edits are counted apart (a reply streamed as a message and edited as it grows is one message
-and several edits), and the last edit is the final text. Typing by Iris is noted and keeps the
-case open. The first reply is the time to Iris's first message.
+`/sync` from that point and collects the events from Iris in the probe room; the starting point
+already leaves out everything before the question, so no event is filtered by the clock of the
+probe's machine. New messages and edits are counted apart (a reply streamed as a message and
+edited as it grows is one message and several edits), and the last edit is the final text. An
+edit of a message that is not this case's (a late reply to an earlier question) is ignored.
+Typing by Iris is noted and keeps the case open. The first reply is the time to Iris's first
+message.
+
+A case that ends at its time limit may have a reply still on the way. The probe then keeps
+polling until Iris has shown no activity (a message, an edit or typing) for `quiet_s`, at most
+five minutes, before the next case is asked, so a late reply is never read as the answer to
+the next question. A poll that fails after the time limit does not discard what was collected.
 
 ### How a voice case is read
 
@@ -126,22 +135,29 @@ request is in flight. After ten minutes it gives up, skips that case and every v
 skipped, not failed. It then writes `{"text": ..., "test": true, "origin": "wake"}` as
 `<ms>.json` (through `.<ms>.json.tmp` and a rename, so the relay never sees half a file) into
 `voice-spool/` of the data directory (`IRIS_DATA_DIR`, default `~/.local/share/iris`), and follows
-`journalctl --user -u iris-voice-relay -o cat`:
+`journalctl --user -u iris-voice-relay -o cat`. While the case runs and when it ends the probe looks at
+`.pending` and `.speaking` again: a real request that started meanwhile makes the case `skipped` (the
+journal then holds another session's lines too), not failed.
+
+The relay ends each line it logs for a test session with the session file's id, the `<ms>` of its
+name, and the probe reads only the lines that carry the id it wrote:
 
 | Journal line | Meaning |
 |---|---|
-| `test reply: <text>` | The Hermes answer (the relay logs the first 200 characters). |
-| `test: local <intent> would run <function>, not run` | A command the fast path answers locally. |
-| `error: ...`, `... run failed ...` | A failure; the case fails with the line as its reason. |
-| `test: ... would be dropped` | The relay dropped the session; the case fails. |
-| `event tool.started` | One tool started; counted and kept in the result. |
+| `test reply: [<id>] <text>` | The Hermes answer (the relay logs the first 200 characters). |
+| `test: local <intent> would run <function>, not run [<id>]` | A command the fast path answers locally. |
+
+A line without the id (another session's, or an error or tool event, which the relay does not tag)
+is not read, so the probe reports no tool count and no relay error for a voice case; a case whose
+session produced no tagged line ends as `no reply` at its time limit.
 
 ## Reading the result
 
 `iris-probe run` prints one JSON line per case as it finishes (`"type": "case"`, with `id`,
-`driver`, `status` of `pass`, `fail` or `skipped`, `first_s`, `messages`, `edits`, `tools`,
+`driver`, `status` of `pass`, `fail` or `skipped`, `first_s`, `messages`, `edits`,
 `reasons` and the start of the `reply`), then one line for the run (`"type": "run"`). It appends the run, without the replies,
-to `probe/history.jsonl` in the data directory. `iris-probe history -n 5` lists the last runs.
+to `probe/history.jsonl` in the data directory (mode 0600). `reasons` name the patterns that failed
+and never quote the reply, so the history holds no reply text. `iris-probe history -n 5` lists the last runs.
 
 Each case is compared with the latest earlier run that actually ran it. A case that passed
 then and fails now is a **regression**. A first reply more than 50 percent slower and more than
@@ -151,7 +167,7 @@ With `--post`, one short scorecard goes to the home room through the matrix-outb
 (`iris-matrix-send`'s own client, never `hermes send`), at most 600 characters:
 
 ```
-Iris scorecard: 12/14 pass, first reply p50 6.2 s. Failed: calendar-today (reply said "not set up"). Regressed: weather-home.
+Iris scorecard: 12/14 pass, first reply p50 6.2 s. Failed: calendar-today (reply matched /not set up/). Regressed: weather-home.
 ```
 
 Failed cases come first with their first reason, then regressions, then slower replies, and

@@ -1,6 +1,6 @@
-# An example probe suite: generic, read-only questions. Copy it to ~/.config/iris/probe-suite.toml
-# and change the questions to ones that mean something at your place. Format and every field:
-# docs/voice/probe.md.
+# An example probe suite: generic, read-only questions (nothing in it sets, sends or changes
+# anything). Copy it to ~/.config/iris/probe-suite.toml and change the questions to ones that
+# mean something at your place. Format and every field: docs/voice/probe.md.
 #
 # A reply fails when it matches a `must_not` pattern. Without one, the built-in list applies
 # (replies such as "not set up", "isn't connected", "something went wrong", "I can't"); the
@@ -36,13 +36,16 @@ driver = "matrix"
 text = "And in feet?"
 must = ["\\bfeet\\b|\\bft\\b|29[,.]?0\\d\\d"]
 
-# The reminder is acknowledged now (the one allowed message) and arrives later in the same room.
-[[case]]
-id = "reminder-2-min"
-driver = "matrix"
-text = "Remind me in 2 minutes to stretch"
-max_messages = 1
-expect_later = { regex = "stretch", within_s = 180 }
+# A case that changes something is not in this suite, because every run would change it. A
+# reminder is the usual one: it sets a real timer in the live Iris and the reminder is sent to
+# the room two minutes later. To probe reminders anyway, copy this into your own suite:
+#
+#   [[case]]
+#   id = "reminder-2-min"
+#   driver = "matrix"
+#   text = "Remind me in 2 minutes to stretch"
+#   max_messages = 1
+#   expect_later = { regex = "stretch", within_s = 180 }
 
 [[case]]
 id = "now-playing"

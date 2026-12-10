@@ -16,8 +16,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Seconds of a long poll.
 const POLL_MS: u64 = 5000;
-/// An event older than the question by more than this is a replay, not an answer.
-const REPLAY_SLACK_MS: u64 = 2000;
+/// The longest wait, after a case timed out, for Iris to go quiet.
+const SETTLE_CAP: Duration = Duration::from_secs(300);
+/// The pause after a failed poll.
+const RETRY_PAUSE: Duration = Duration::from_secs(2);
 
 /// The credentials file.
 #[derive(Clone, Deserialize)]
@@ -248,9 +250,9 @@ pub struct Delta {
     pub encrypted: usize,
 }
 
-/// Read a `/sync` response. `since_ms` is the question's send time: events stamped more than
-/// two seconds before it are replays of older history and are left out.
-pub fn parse_sync(reply: &Value, room: &str, iris: &str, since_ms: u64) -> Delta {
+/// Read a `/sync` response. Nothing is filtered by time: the `since` token of the call
+/// already leaves out everything before the question.
+pub fn parse_sync(reply: &Value, room: &str, iris: &str) -> Delta {
     let mut delta = Delta {
         next_batch: reply
             .get("next_batch")
@@ -290,9 +292,6 @@ pub fn parse_sync(reply: &Value, room: &str, iris: &str, since_ms: u64) -> Delta
             .get("origin_server_ts")
             .and_then(Value::as_u64)
             .unwrap_or(0);
-        if ts < since_ms.saturating_sub(REPLAY_SLACK_MS) {
-            continue;
-        }
         match ev.get("type").and_then(Value::as_str) {
             Some("m.room.encrypted") => delta.encrypted += 1,
             Some("m.room.message") => {
@@ -375,12 +374,11 @@ impl Collector {
             self.last_activity = Some(now);
             match &ev.replaces {
                 Some(target) => {
-                    self.edits += 1;
-                    match self.texts.get_mut(target) {
-                        Some(entry) => entry.1.clone_from(&ev.body),
-                        None => {
-                            // An edit of a message from before the question: not this case's.
-                        }
+                    // An edit of a message from before the case (a late reply to an earlier
+                    // question) is not this case's: it is neither counted nor shown.
+                    if let Some(entry) = self.texts.get_mut(target) {
+                        self.edits += 1;
+                        entry.1.clone_from(&ev.body);
                     }
                 }
                 None => {
@@ -444,7 +442,42 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// Ask `case.text` in the probe room and collect Iris's answer.
+/// One long poll of the room from `since`, which moves on to the response's `next_batch`.
+fn poll(server: &Homeserver, config: &Config, since: &mut String) -> Result<Delta, MatrixError> {
+    let reply = server.sync(Some(since), POLL_MS)?;
+    let delta = parse_sync(&reply, &config.room_id, &config.iris_user_id);
+    if !delta.next_batch.is_empty() {
+        since.clone_from(&delta.next_batch);
+    }
+    Ok(delta)
+}
+
+/// Poll until Iris has shown no activity (a message, an edit, typing) for `quiet`, or until
+/// `cap` has passed. A case that timed out may still have a reply on the way; the next
+/// question must not be asked before it has come, or it would be read as the answer to that
+/// one.
+fn settle(
+    next: &mut dyn FnMut() -> Result<Delta, MatrixError>,
+    quiet: Duration,
+    cap: Duration,
+    pause: Duration,
+) {
+    let started = Instant::now();
+    let mut last = Instant::now();
+    while last.elapsed() < quiet && started.elapsed() < cap {
+        match next() {
+            Ok(delta) => {
+                if delta.typing || delta.encrypted > 0 || !delta.events.is_empty() {
+                    last = Instant::now();
+                }
+            }
+            Err(_) => std::thread::sleep(pause),
+        }
+    }
+}
+
+/// Ask `case.text` in the probe room and collect Iris's answer. A case that timed out is
+/// followed by a wait for Iris to go quiet, so a late reply is not the next case's answer.
 pub fn ask(server: &Homeserver, config: &Config, case: &Case) -> Result<Observation, MatrixError> {
     let first = server.sync(None, 0)?;
     let mut since = first
@@ -452,36 +485,38 @@ pub fn ask(server: &Homeserver, config: &Config, case: &Case) -> Result<Observat
         .and_then(Value::as_str)
         .ok_or_else(|| MatrixError("sync: no next_batch".to_owned()))?
         .to_owned();
-    let sent_ms = now_ms();
     let started = Instant::now();
     server.send_text(
         &config.room_id,
-        &format!("iris-probe-{sent_ms}"),
+        &format!("iris-probe-{}", now_ms()),
         &case.text,
     )?;
     let mut collector = Collector::new(case);
-    loop {
+    let observed = loop {
         let now = started.elapsed().as_secs_f64();
         if collector.done(now) {
-            return Ok(collector.observation(now));
+            break collector.observation(now);
         }
-        let reply = match server.sync(Some(&since), POLL_MS) {
-            Ok(reply) => reply,
-            Err(e) if started.elapsed().as_secs_f64() < case.deadline_s() => {
+        match poll(server, config, &mut since) {
+            Ok(delta) => collector.add(&delta, started.elapsed().as_secs_f64()),
+            Err(_) if started.elapsed().as_secs_f64() < case.deadline_s() => {
                 // A failed poll is retried until the case's time is up.
-                let _ = e;
-                std::thread::sleep(Duration::from_secs(2));
-                continue;
+                std::thread::sleep(RETRY_PAUSE);
             }
-            Err(e) => return Err(e),
-        };
-        let now = started.elapsed().as_secs_f64();
-        let delta = parse_sync(&reply, &config.room_id, &config.iris_user_id, sent_ms);
-        if !delta.next_batch.is_empty() {
-            since = delta.next_batch.clone();
+            // The time is up: what was collected is the answer.
+            Err(_) => break collector.observation(started.elapsed().as_secs_f64()),
         }
-        collector.add(&delta, now);
+    };
+    if observed.timed_out {
+        let quiet = Duration::from_secs_f64(case.quiet_s);
+        settle(
+            &mut || poll(server, config, &mut since),
+            quiet,
+            SETTLE_CAP,
+            RETRY_PAUSE,
+        );
     }
+    Ok(observed)
 }
 
 #[cfg(test)]
@@ -549,7 +584,7 @@ mod tests {
             ],
             &[IRIS],
         );
-        let d = parse_sync(&reply, ROOM, IRIS, 9_000);
+        let d = parse_sync(&reply, ROOM, IRIS);
         assert_eq!(d.next_batch, "s2");
         assert!(d.typing);
         assert_eq!(d.events.len(), 2);
@@ -559,18 +594,14 @@ mod tests {
     }
 
     #[test]
-    fn a_replayed_old_event_is_ignored() {
+    fn events_are_not_filtered_by_the_local_clock() {
+        // a probe box whose clock runs far ahead of the homeserver's still sees every answer
         let reply = response(
-            vec![
-                event("m.room.message", IRIS, "$old", 5_000, text("last night")),
-                event("m.room.message", IRIS, "$edge", 8_100, text("just inside")),
-                event("m.room.message", IRIS, "$new", 9_500, text("answer")),
-            ],
+            vec![event("m.room.message", IRIS, "$a", 5_000, text("answer"))],
             &[],
         );
-        let d = parse_sync(&reply, ROOM, IRIS, 10_000);
-        let ids: Vec<_> = d.events.iter().map(|e| e.event_id.as_str()).collect();
-        assert_eq!(ids, ["$edge", "$new"]);
+        let d = parse_sync(&reply, ROOM, IRIS);
+        assert_eq!(d.events.len(), 1);
     }
 
     #[test]
@@ -582,10 +613,10 @@ mod tests {
         reply["rooms"]["join"]["!other:example.org"] = json!({"timeline": {"events": [
             event("m.room.message", IRIS, "$z", 10_000, text("elsewhere"))
         ]}});
-        let d = parse_sync(&reply, ROOM, IRIS, 9_000);
+        let d = parse_sync(&reply, ROOM, IRIS);
         assert_eq!(d.encrypted, 1);
         assert!(d.events.is_empty());
-        let none = parse_sync(&json!({"next_batch": "s9"}), ROOM, IRIS, 0);
+        let none = parse_sync(&json!({"next_batch": "s9"}), ROOM, IRIS);
         assert_eq!(none.next_batch, "s9");
     }
 
@@ -677,7 +708,7 @@ mod tests {
         col.add(&delta(vec![msg("$e", Some("$before"), "late edit")]), 2.0);
         let o = col.observation(3.0);
         assert!(o.messages.is_empty());
-        assert_eq!(o.edits, 1);
+        assert_eq!(o.edits, 0, "an edit of an earlier message is not counted");
     }
 
     #[test]
@@ -694,58 +725,198 @@ mod tests {
         assert!(!shown.contains("secret-token-value"));
     }
 
-    /// A homeserver on a local port: answers `/sync` with a first batch, then with the
-    /// reply, and records every request's head.
-    fn fake_homeserver() -> (String, std::sync::mpsc::Receiver<String>) {
+    /// One answer of the scripted homeserver: wait `delay_ms`, then reply with `status`.
+    type Step = (u64, u16, Value);
+
+    /// A homeserver that answers the n-th `/sync` with the n-th step (the last one repeats)
+    /// and every other request with an event id. The flag is set when step `flag_at` is served;
+    /// the receiver gets the head of every request.
+    fn scripted_homeserver(
+        steps: Vec<Step>,
+        flag_at: usize,
+    ) -> (
+        String,
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+        std::sync::mpsc::Receiver<String>,
+    ) {
         use std::io::{Read, Write};
+        use std::sync::atomic::Ordering;
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = std::sync::Arc::clone(&flag);
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let mut syncs = 0;
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { break };
-                let mut buf = vec![0u8; 8192];
-                let n = stream.read(&mut buf).unwrap_or(0);
-                let head = String::from_utf8_lossy(&buf[..n]).into_owned();
-                let first_line = head.lines().next().unwrap_or_default().to_owned();
-                let _ = tx.send(head);
-                let body = if first_line.contains("/sync") {
-                    syncs += 1;
-                    if syncs == 1 {
-                        json!({"next_batch": "s1"}).to_string()
-                    } else {
-                        let now = now_ms();
-                        response(
-                            vec![event("m.room.message", IRIS, "$r", now, text("It is noon"))],
-                            &[],
-                        )
-                        .to_string()
+                // the head, and the body the head announces: replying before it has all
+                // arrived resets the connection under the client
+                let mut got = Vec::new();
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = stream.read(&mut buf) {
+                    if n == 0 {
+                        break;
                     }
+                    got.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&got).to_lowercase();
+                    let Some(end) = text.find("\r\n\r\n") else {
+                        continue;
+                    };
+                    let want = text[..end]
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length: "))
+                        .and_then(|n| n.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    if got.len() >= end + 4 + want {
+                        break;
+                    }
+                }
+                let head = String::from_utf8_lossy(&got).into_owned();
+                let _ = tx.send(head.clone());
+                let (status, body) = if head.lines().next().unwrap_or_default().contains("/sync") {
+                    let (delay, status, body) = steps[syncs.min(steps.len() - 1)].clone();
+                    if syncs == flag_at {
+                        seen.store(true, Ordering::SeqCst);
+                    }
+                    syncs += 1;
+                    std::thread::sleep(Duration::from_millis(delay));
+                    (status, body)
                 } else {
-                    json!({"event_id": "$sent"}).to_string()
+                    (200, json!({"event_id": "$sent"}))
                 };
+                let body = body.to_string();
                 let _ = write!(
                     stream,
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
             }
         });
-        (base, rx)
+        (base, flag, rx)
     }
 
-    #[test]
-    fn a_question_is_sent_with_a_user_agent_and_the_answer_is_read() {
-        let (base, requests) = fake_homeserver();
-        let config = Config {
+    /// The step in which Iris says "It is noon".
+    fn answer(id: &str, ts: u64) -> Step {
+        let noon = event("m.room.message", IRIS, id, ts, text("It is noon"));
+        (0, 200, response(vec![noon], &[]))
+    }
+
+    fn config_for(base: String) -> Config {
+        Config {
             homeserver: base,
             user_id: "@probe:example.org".to_owned(),
             access_token: "tok".to_owned(),
             device_id: String::new(),
             iris_user_id: IRIS.to_owned(),
             room_id: ROOM.to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_case_that_timed_out_waits_for_iris_to_go_quiet() {
+        let mut steps: Vec<Step> = vec![(0, 200, json!({"next_batch": "s1"}))];
+        steps.extend((0..12).map(|_| (100, 200, response(vec![], &[]))));
+        // the reply to the question arrives after the case gave up
+        steps.push((
+            100,
+            200,
+            response(
+                vec![event(
+                    "m.room.message",
+                    IRIS,
+                    "$late",
+                    1,
+                    text("late answer"),
+                )],
+                &[],
+            ),
+        ));
+        steps.push((100, 200, response(vec![], &[])));
+        let late_at = steps.len() - 2;
+        let (base, late_served, _) = scripted_homeserver(steps, late_at);
+        let config = config_for(base);
+        let server = Homeserver::new(&config);
+        let c = case("quiet_s=0.5\ntimeout_s=1");
+        let began = Instant::now();
+        let obs = ask(&server, &config, &c).unwrap();
+        assert!(obs.timed_out && obs.messages.is_empty(), "{obs:?}");
+        assert!(
+            late_served.load(std::sync::atomic::Ordering::SeqCst),
+            "returned before the late reply was read"
+        );
+        assert!(
+            began.elapsed() >= Duration::from_millis(1700),
+            "did not stay quiet for quiet_s after the late reply: {:?}",
+            began.elapsed()
+        );
+    }
+
+    #[test]
+    fn a_failed_poll_at_the_deadline_returns_what_was_collected() {
+        let steps: Vec<Step> = vec![
+            (0, 200, json!({"next_batch": "s1"})),
+            answer("$a", 1),
+            (1300, 500, json!({"errcode": "M_UNKNOWN"})),
+            (0, 200, response(vec![], &[])),
+        ];
+        let (base, _, _) = scripted_homeserver(steps, usize::MAX);
+        let config = config_for(base);
+        let server = Homeserver::new(&config);
+        let c = case("quiet_s=0.3\ntimeout_s=1");
+        let obs = ask(&server, &config, &c).expect("the collected answer is kept");
+        assert_eq!(obs.messages.len(), 1);
+        assert_eq!(obs.messages[0].text, "It is noon");
+    }
+
+    #[test]
+    fn settling_ends_after_the_quiet_time_or_the_cap() {
+        let mut calls = 0;
+        let mut next = || {
+            calls += 1;
+            std::thread::sleep(Duration::from_millis(20));
+            Ok(if calls <= 3 {
+                delta(vec![msg("$x", None, "late")])
+            } else {
+                Delta::default()
+            })
         };
+        let began = Instant::now();
+        settle(
+            &mut next,
+            Duration::from_millis(100),
+            Duration::from_secs(5),
+            Duration::ZERO,
+        );
+        assert!(
+            calls >= 8 && began.elapsed() < Duration::from_secs(2),
+            "{calls}"
+        );
+        let mut busy = || {
+            std::thread::sleep(Duration::from_millis(20));
+            Ok(delta(vec![msg("$y", None, "again")]))
+        };
+        let began = Instant::now();
+        settle(
+            &mut busy,
+            Duration::from_millis(100),
+            Duration::from_millis(300),
+            Duration::ZERO,
+        );
+        assert!(
+            began.elapsed() < Duration::from_secs(1),
+            "the cap did not hold"
+        );
+    }
+
+    #[test]
+    fn a_question_is_sent_with_a_user_agent_and_the_answer_is_read() {
+        let steps: Vec<Step> = vec![
+            (0, 200, json!({"next_batch": "s1"})),
+            answer("$r", now_ms()),
+        ];
+        let (base, _, requests) = scripted_homeserver(steps, usize::MAX);
+        let config = config_for(base);
         let server = Homeserver::new(&config);
         let c = case("quiet_s=0.05\ntimeout_s=20");
         let obs = ask(&server, &config, &c).unwrap();
