@@ -10,6 +10,8 @@
 //!   at `\n` and `\r\n` only.
 //! - [`push_json_escaped`] is the body of a string as `json.dumps` writes it with its defaults:
 //!   ASCII only, every other character as `\uXXXX` (a surrogate pair above the basic plane).
+//! - [`py_repr`] is Python's `repr()` of a string, with every character `str.isprintable` refuses
+//!   escaped as Python escapes it.
 
 /// Whether Python's `str.isspace()` is true for `c`.
 pub fn is_space(c: char) -> bool {
@@ -83,9 +85,107 @@ pub fn push_json_escaped(out: &mut String, text: &str) {
     }
 }
 
+/// Whether Python's `str.isprintable()` is false for `c`: the Unicode categories Cc, Cf, Co, Zl,
+/// Zp and Zs (a plain space is printable). Unassigned code points (Cn) are not listed: the table
+/// would depend on the Unicode version, and only the noncharacters are named.
+fn is_unprintable(c: char) -> bool {
+    const RANGES: &[(u32, u32)] = &[
+        (0x00, 0x1f),
+        (0x7f, 0xa0),
+        (0xad, 0xad),
+        (0x600, 0x605),
+        (0x61c, 0x61c),
+        (0x6dd, 0x6dd),
+        (0x70f, 0x70f),
+        (0x890, 0x891),
+        (0x8e2, 0x8e2),
+        (0x1680, 0x1680),
+        (0x180e, 0x180e),
+        (0x2000, 0x200f),
+        (0x2028, 0x202f),
+        (0x205f, 0x2064),
+        (0x2066, 0x206f),
+        (0x3000, 0x3000),
+        (0xe000, 0xf8ff),
+        (0xfdd0, 0xfdef),
+        (0xfeff, 0xfeff),
+        (0xfff9, 0xfffb),
+        (0xfffe, 0xffff),
+        (0x110bd, 0x110bd),
+        (0x110cd, 0x110cd),
+        (0x13430, 0x1343f),
+        (0x1bca0, 0x1bca3),
+        (0x1d173, 0x1d17a),
+        (0xe0001, 0xe0001),
+        (0xe0020, 0xe007f),
+        (0xf0000, 0x10ffff),
+    ];
+    let n = u32::from(c);
+    RANGES.iter().any(|&(low, high)| (low..=high).contains(&n))
+        || (n > 0xffff && matches!(n & 0xffff, 0xfffe | 0xffff))
+}
+
+/// Python's `repr()` of a string: single quotes unless the text holds a `'` and no `"`; a
+/// backslash escape for the quote, the backslash, `\n`, `\r` and `\t`; every other character
+/// `str.isprintable` refuses as `\xNN`, `\uNNNN` or `\UNNNNNNNN` by its size.
+pub fn py_repr(text: &str) -> String {
+    use std::fmt::Write;
+    let quote = if text.contains('\'') && !text.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
+    let mut out = String::from(quote);
+    for c in text.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c == quote => {
+                out.push('\\');
+                out.push(c);
+            }
+            c if is_unprintable(c) => {
+                let n = u32::from(c);
+                let _ = match n {
+                    0..=0xff => write!(out, "\\x{n:02x}"),
+                    0x100..=0xffff => write!(out, "\\u{n:04x}"),
+                    _ => write!(out, "\\U{n:08x}"),
+                };
+            }
+            c => out.push(c),
+        }
+    }
+    out.push(quote);
+    out
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{is_space, lines, push_json_escaped, trim};
+    use super::{is_space, lines, push_json_escaped, py_repr, trim};
+
+    #[test]
+    fn repr_is_pythons() {
+        for (text, want) in [
+            ("x", "'x'"),
+            ("it's", "\"it's\""),
+            ("a\"b'c", "'a\"b\\'c'"),
+            ("a\\b\n\t\r", "'a\\\\b\\n\\t\\r'"),
+            ("\u{1}\u{7f}", "'\\x01\\x7f'"),
+            ("caf\u{e9}", "'caf\u{e9}'"),
+            ("a\u{a0}b", "'a\\xa0b'"),
+            ("\u{ad}", "'\\xad'"),
+            (
+                "\u{200b}\u{2028}\u{3000}\u{feff}",
+                "'\\u200b\\u2028\\u3000\\ufeff'",
+            ),
+            ("\u{e000}\u{e0001}", "'\\ue000\\U000e0001'"),
+            ("\u{1f600}\u{4e2d}", "'\u{1f600}\u{4e2d}'"),
+        ] {
+            assert_eq!(py_repr(text), want, "{text:?}");
+        }
+    }
 
     #[test]
     fn json_text_is_escaped_as_python_does() {

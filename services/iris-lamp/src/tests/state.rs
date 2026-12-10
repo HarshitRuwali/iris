@@ -135,6 +135,7 @@ fn python_text_formats() {
     assert_eq!(repr("say \"hi\" it's"), "'say \"hi\" it\\'s'");
     assert_eq!(repr("a\\b\n\t\u{1}"), "'a\\\\b\\n\\t\\x01'");
     assert_eq!(repr("wärm"), "'wärm'");
+    assert_eq!(repr("a\u{a0}\u{200b}b"), "'a\\xa0\\u200bb'");
     assert_eq!(
         json_string("a\"b\\c\n\u{1}\u{7f}"),
         "\"a\\\"b\\\\c\\n\\u0001\\u007f\""

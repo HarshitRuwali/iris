@@ -4,41 +4,10 @@
 //! OS error class.
 
 use iris_core::text::push_json_escaped;
-use std::fmt::Write;
 use std::io;
 use std::time::Duration;
 
-/// Python's `repr()` of a string: single quotes unless the text holds a `'` and no `"`.
-pub fn repr(text: &str) -> String {
-    let quote = if text.contains('\'') && !text.contains('"') {
-        '"'
-    } else {
-        '\''
-    };
-    let mut out = String::from(quote);
-    for c in text.chars() {
-        match c {
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if c == quote => {
-                out.push('\\');
-                out.push(c);
-            }
-            c if c.is_control() => {
-                let n = c as u32;
-                let _ = match n {
-                    0..=0xff => write!(out, "\\x{n:02x}"),
-                    _ => write!(out, "\\u{n:04x}"),
-                };
-            }
-            c => out.push(c),
-        }
-    }
-    out.push(quote);
-    out
-}
+pub use iris_core::text::py_repr as repr;
 
 /// A JSON string as `json.dumps` writes it: ASCII only, `\uXXXX` for everything else.
 pub fn json_string(text: &str) -> String {
