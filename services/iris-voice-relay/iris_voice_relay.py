@@ -893,6 +893,22 @@ def log(msg):
     print(time.strftime("%H:%M:%S"), msg, flush=True)
 
 
+def test_local_line(intent, req):
+    """The line a test session logs for a command it would have run: ends with the session's
+    id (see test_id) when there is one."""
+    tag = f" [{test_id(req)}]" if test_id(req) else ""
+    return f"test: local {intent.name} would run do_{intent.handler}, not run{tag}"
+
+
+def test_id(req):
+    """The spool file's name without its extension (the milliseconds a test session was
+    written under), "" when `req` has no session file. A test session's log lines carry it
+    so a person or program that wrote the file can tell its lines from any other session's
+    (iris-probe does)."""
+    note = getattr(req, "note", None)
+    return note.stem if note else ""
+
+
 def api(method, path, body=None, timeout=30):
     """One JSON request to the Hermes API server; returns the decoded reply."""
     req = urllib.request.Request(
@@ -5531,6 +5547,7 @@ class Relay:
         # its entry under a key "starting-<seq>" and "starting": True, until the gateway
         # answers: it counts as a slot and as a run in progress, and has no run id.
         self.runs = {}
+        self.test_ids = {}  # a test run's id -> its spool file's id, see test_id()
         self.waiting = []  # Sessions waiting for a free slot, each with its origin
         # the queued request drain_waiting is starting: a failed POST is then logged, not said
         self.draining = None
@@ -6143,6 +6160,8 @@ class Relay:
         mark_mentioned(ended)  # the run exists, so Hermes has the note
         seq = self.launch_done(launch, rid, model, session_id, len(body["input"]))
         watcher = RunWatcher(self, rid, session_id, launch.test, seq)
+        if launch.test:
+            self.test_ids[rid] = test_id(launch.req)
         threading.Thread(target=watcher.run, daemon=True).start()
 
     def launch_done(self, launch, rid, model, session_id, sent):
@@ -6264,7 +6283,8 @@ class Relay:
         reply that is not "[IGNORE]"; that one posts nothing and its recording goes, unless
         she had already spoken for the run (`spoke`: a clip was played, see ignored). A
         reply too late to be spoken (see ReplyStream.late) is posted and puts no
-        question: nobody would hear it."""
+        question: nobody would hear it. A test run only logs "test reply: [<id>] <reply>", the
+        id being its spool file's (test_ids, see test_id()), left out when it has none."""
         with self.lock:
             run = self.runs.get(rid, {})
             work = self.work_decision(
@@ -6282,7 +6302,9 @@ class Relay:
             sent = run.get("req")
             stream.follow = bool(sent) and sent.origin == "follow"
         if test:  # test runs are silent: never spoken, never posted
-            log(f"test reply: {reply[:200]}")
+            sid = self.test_ids.pop(rid, "")
+            tag = f"[{sid}] " if sid else ""
+            log(f"test reply: {tag}{reply[:200]}")
             return
         req = run.get("you")
         if is_ignore(reply):  # background audio, not meant for her
@@ -6683,7 +6705,7 @@ class Relay:
         if intent is None:
             return False
         if test:
-            log(f"test: local {intent.name} would run do_{intent.handler}, not run")
+            log(test_local_line(intent, req))
         else:
             self.local.dispatch(intent, req, started)
         if found.listened:
@@ -6772,7 +6794,7 @@ class Relay:
             self.local.dispatch_several(parts, req, started)
             return
         for _, intent in parts:
-            log(f"test: local {intent.name} would run do_{intent.handler}, not run")
+            log(test_local_line(intent, req))
 
     def matched_intent(self, req):
         """The Intent the relay's own matcher finds in `req`, or None. Failing that, a short
