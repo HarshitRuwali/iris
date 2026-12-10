@@ -225,6 +225,7 @@ impl<A: Auth> McpClient<A> {
         if !needs.is_empty() && !needs.iter().any(|scope| granted.contains(scope)) {
             return Err(Error::ScopeMissing {
                 tool: tool.to_owned(),
+                kind: self.auth.kind(),
                 needs: needs.iter().map(|s| (*s).to_owned()).collect(),
             });
         }

@@ -227,8 +227,8 @@ deploy/voice/install.sh --check google
 
    Good, exit 0: a `token` record per token present with `"ok":true` and the granted scopes,
    then a `check` record for each server (Gmail `list_labels`, Calendar `list_calendars`, and
-   Tasks `list_task_lists` when the read token has `tasks.readonly`) with counts only. A Tasks
-   failure is only a warning (`"warning":true` on its record, a line on stderr, exit 0), so say
+   Tasks `list_task_lists`, reported as a warning when the read token has no `tasks.readonly`) with counts only. A Tasks
+   failure (or a read token without `tasks.readonly`, which says so) is only a warning (`"warning":true` on its record, a line on stderr, exit 0), so say
    it as "Tasks is not working" and do not call Gmail or Calendar unavailable. With only a
    write token, `check` exits 3 and says the read token is missing. A read token with a scope outside its allowlist is refused (exit 4).
    Also useful: `iris-google tools --account personal` lists each server's tools next to the

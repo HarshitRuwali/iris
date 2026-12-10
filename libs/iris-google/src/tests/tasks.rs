@@ -247,12 +247,35 @@ fn a_near_miss_is_not_a_duplicate() {
             task("b", "call the plumber", "2026-12-12", "07:30:00"),
             {"id": "c", "title": "Call the plumber", "scheduledDate": "2026-12-12"},
             {"id": "d", "title": "Call the plumber", "scheduledDate": "2026-12-12",
-                "scheduledTime": "13:00:00", "timeZone": "Asia/Kolkata"}]})),
+                "scheduledTime": "14:00:00", "timeZone": "Asia/Kolkata"}]})),
         _ => ToolReply::Structured(json!({"id": "new"})),
     });
     let created = writer(&fake).create(&plumber()).unwrap();
     assert!(!created.existed);
     assert_eq!(names(&fake), ["list_tasks", "create_task"]);
+}
+
+#[test]
+fn a_task_the_server_reports_in_another_zone_is_a_duplicate_when_the_instant_is_the_same() {
+    let zones = iris_core::scratch::Scratch::new("iris-google-dup-zone").unwrap();
+    std::fs::create_dir_all(zones.join("Asia")).unwrap();
+    std::fs::write(
+        zones.join("Asia/Kolkata"),
+        crate::testkit::tzif(&[(0, 0)], &[19_800], "IST-5:30"),
+    )
+    .unwrap();
+    // plumber() is 13:00+05:30 sent in UTC (07:30); the server holds it as 13:00 Kolkata
+    let fake = fake_answering(Fixture::Tasks, |tool, _| match tool {
+        "list_tasks" => ToolReply::Structured(json!({"tasks": [
+            {"id": "d", "title": "Call the plumber", "scheduledDate": "2026-12-12",
+                "scheduledTime": "13:00:00", "timeZone": "Asia/Kolkata"}]})),
+        _ => ToolReply::Structured(json!({"id": "new"})),
+    });
+    let mut new = plumber();
+    new.zoneinfo = Some(zones.path().to_path_buf());
+    let found = writer(&fake).create(&new).unwrap();
+    assert!(found.existed && found.task.id == "d");
+    assert_eq!(names(&fake), ["list_tasks"]);
 }
 
 #[test]
@@ -340,7 +363,7 @@ fn a_token_signed_in_without_the_tasks_scopes_names_the_missing_scope() {
     let old_read = StaticAuth::new(TokenKind::Read, GMAIL_READONLY, "tok");
     let error = Tasks::new(client(&fake, old_read)).lists().unwrap_err();
     match &error {
-        Error::ScopeMissing { tool, needs } => {
+        Error::ScopeMissing { tool, needs, .. } => {
             assert_eq!(tool, "list_task_lists");
             assert!(
                 needs.iter().any(|s| s.ends_with("/tasks.readonly")),
@@ -356,7 +379,7 @@ fn a_token_signed_in_without_the_tasks_scopes_names_the_missing_scope() {
         .create(&plumber())
         .unwrap_err();
     match &error {
-        Error::ScopeMissing { tool, needs } => {
+        Error::ScopeMissing { tool, needs, .. } => {
             assert_eq!(tool, "create_task");
             assert_eq!(needs.len(), 1);
             assert!(needs[0].ends_with("/auth/tasks"), "{needs:?}");

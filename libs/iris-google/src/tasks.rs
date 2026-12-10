@@ -33,8 +33,9 @@
 //! when it finds one with the same title and the same scheduled moment. The limits:
 //!
 //! - Only the first [`DUPLICATE_PAGES`] pages of the window are read.
-//! - A task made in another time zone than UTC (or than the one given) cannot be compared to
-//!   the instant without a time zone database, so it is not a match.
+//! - A task the server reports in another zone than the one sent is compared by instant, with
+//!   the zone's offset read from the zone files ([`crate::zone`]). When that offset cannot be
+//!   read, only the same date and time of day as the ones sent is a match.
 //! - Two runs at the same moment can both see no task and both create one.
 //! - A completed or deleted task, or one whose title was edited, is not a match.
 
@@ -42,7 +43,9 @@ use crate::error::Error;
 use crate::fields::{each_page, items, text};
 use crate::mcp::{is_allowed, Auth, McpClient};
 use crate::time::{is_date, parse_rfc3339, utc_date_time, wall_clock};
+use crate::zone::{offset_at, DEFAULT_ZONEINFO};
 use serde_json::{json, Value};
+use std::path::PathBuf;
 
 /// The list that is meant when none is named: the user's default list.
 pub const DEFAULT_LIST: &str = "~default";
@@ -122,6 +125,9 @@ pub struct NewTask {
     pub list: Option<String>,
     /// An IANA time zone for the schedule; see the module notes. UTC when `None`.
     pub time_zone: Option<String>,
+    /// The directory of zone files the duplicate check reads to compare a task the server
+    /// returns in another zone; [`crate::zone::DEFAULT_ZONEINFO`] when `None`.
+    pub zoneinfo: Option<PathBuf>,
 }
 
 /// What [`Tasks::create`] did.
@@ -198,6 +204,13 @@ struct Placement {
     zone: String,
     instant: i64,
     window: (String, String),
+    zoneinfo: PathBuf,
+}
+
+/// The instant of a Placement as `yyyy-mm-ddThh:mm:ssZ`, for output.
+pub fn due_utc(new: &NewTask) -> Result<String, Error> {
+    let (date, time) = utc_date_time(validate(new)?.instant);
+    Ok(format!("{date}T{time}Z"))
 }
 
 pub(crate) fn utc_name(zone: &str) -> bool {
@@ -239,6 +252,10 @@ fn validate(new: &NewTask) -> Result<Placement, Error> {
         zone,
         instant,
         window,
+        zoneinfo: new
+            .zoneinfo
+            .clone()
+            .unwrap_or_else(|| PathBuf::from(DEFAULT_ZONEINFO)),
     })
 }
 
@@ -450,7 +467,7 @@ impl<A: Auth> Tasks<A> {
 }
 
 /// Whether `task` is open, has exactly this title, and is scheduled at this moment: the same
-/// instant when the task's zone is UTC, or the same wall clock when it is the zone sent.
+/// instant, whatever zone the server reports it in.
 fn is_same(task: &Task, title: &str, place: &Placement) -> bool {
     if task.completed || task.deleted || task.title.as_deref() != Some(title) {
         return false;
@@ -467,7 +484,19 @@ fn is_same(task: &Task, title: &str, place: &Placement) -> bool {
     if utc_name(zone) {
         return parse_rfc3339(&format!("{date}T{time}Z")) == Some(place.instant);
     }
-    zone == place.zone && *date == place.date && time == place.time
+    if zone == place.zone {
+        return *date == place.date && time == place.time;
+    }
+    // The server may report the task in another zone (the account's own). Compare the instant:
+    // the task's wall clock less its zone's offset. When this machine cannot tell that offset,
+    // the same wall clock as the one sent is the best evidence there is.
+    let Some(wall) = parse_rfc3339(&format!("{date}T{time}Z")) else {
+        return false;
+    };
+    match offset_at(&place.zoneinfo, zone, place.instant) {
+        Ok(offset) => wall - offset == place.instant,
+        Err(_) => *date == place.date && time == place.time,
+    }
 }
 
 #[cfg(test)]
@@ -639,11 +668,37 @@ mod tests {
                 validate(&new).unwrap()
             }
         ));
-        // a zone the instant cannot be computed for is not a match
-        assert!(!is_same(
+        // the server reports the task in the account's zone: the same instant is a match
+        let root = iris_core::scratch::Scratch::new("iris-google-is-same").unwrap();
+        std::fs::create_dir_all(root.join("Asia")).unwrap();
+        std::fs::write(
+            root.join("Asia/Kolkata"),
+            crate::testkit::tzif(&[(0, 0)], &[19_800], "IST-5:30"),
+        )
+        .unwrap();
+        let mut utc_new = new_task();
+        utc_new.zoneinfo = Some(root.path().to_path_buf());
+        let utc_place = validate(&utc_new).unwrap();
+        assert!(is_same(
             &task(title, "2026-12-12", "13:00:00", Some("Asia/Kolkata")),
             title,
-            &place
+            &utc_place
+        ));
+        assert!(!is_same(
+            &task(title, "2026-12-12", "13:30:00", Some("Asia/Kolkata")),
+            title,
+            &utc_place
+        ));
+        // a zone with no file here: only the wall clock that was sent counts
+        assert!(is_same(
+            &task(title, "2026-12-12", "07:30:00", Some("Asia/Nowhere")),
+            title,
+            &utc_place
+        ));
+        assert!(!is_same(
+            &task(title, "2026-12-12", "13:00:00", Some("Asia/Nowhere")),
+            title,
+            &utc_place
         ));
         assert!(!is_same(
             &task(title, "2026-12-12", "07:31:00", Some("UTC")),

@@ -44,7 +44,8 @@ options:
   --from, --to     RFC 3339 times with an offset: 2026-12-05T00:00:00+05:30
   --calendar ID    a calendar id (create supports only the primary calendar)
   --title, --start, --end, --description   the event
-  --list ID        a task list id (default: the default list)
+  --list ID        a task list id (tasks add: the default list; tasks list:
+                   every list)
   --due-by DATE    tasks scheduled on or before DATE, inclusive (YYYY-MM-DD)
   --show-completed also list ticked tasks
   --due T          when the task is due, RFC 3339 with an offset

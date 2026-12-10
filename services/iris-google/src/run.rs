@@ -16,9 +16,9 @@ use iris_google_access::error::{Error, FileProblem, SignInProblem};
 use iris_google_access::gmail::Gmail;
 use iris_google_access::mcp::{is_allowed, McpClient};
 use iris_google_access::oauth::{parse_redirect, Loopback, Redirect, SignIn, PASTE_REDIRECT_URI};
-use iris_google_access::scope::{short, split, TokenKind, TASKS_READONLY};
+use iris_google_access::scope::{scopes_for_tool, short, split, TokenKind, TASKS_READONLY};
 use iris_google_access::store::{default_root, Account, ClientSecret, Token};
-use iris_google_access::tasks::{create_task_arguments, NewTask, Task, Tasks};
+use iris_google_access::tasks::{create_task_arguments, due_utc, NewTask, Task, Tasks};
 use iris_google_access::time::now_unix;
 use iris_google_access::zone::{task_zone, DEFAULT_LOCALTIME, DEFAULT_ZONEINFO};
 use serde_json::{json, Map, Value};
@@ -131,12 +131,8 @@ fn hint(error: &Error, account: &str) -> Option<String> {
         Error::Http { class, .. } if class.contains("SERVICE_DISABLED") || class.contains("ACCESS_NOT_CONFIGURED") => {
             Some("enable the Gmail MCP, Calendar MCP and Tasks MCP APIs in the Cloud project of this account's OAuth client (README, step 3)".to_owned())
         }
-        Error::ScopeMissing { tool, .. } => {
-            let write = if is_allowed(TokenKind::Write, tool) && !is_allowed(TokenKind::Read, tool) {
-                " --write"
-            } else {
-                ""
-            };
+        Error::ScopeMissing { kind, .. } => {
+            let write = if *kind == TokenKind::Write { " --write" } else { "" };
             Some(format!(
                 "this token does not hold that scope (it was not granted, or was added after the sign-in); sign in again to grant it: iris-google auth --account {account}{write} --listen PORT"
             ))
@@ -431,6 +427,7 @@ fn dispatch(ctx: &mut Ctx, command: &Command) -> Result<(), Failure> {
                 due: due.clone(),
                 list: list.clone(),
                 time_zone: time_zone.clone(),
+                zoneinfo: None,
             };
             tasks_add(ctx, account, &new, *dry_run)
         }
@@ -551,17 +548,27 @@ fn check_servers(
             calendar.map(|c| c.len()),
         ),
     ];
-    if with_tasks {
-        let lists = ctx
-            .tasks(account, TokenKind::Read)
-            .and_then(|mut t| t.lists());
-        results.push((
-            "tasks",
-            ctx.config.tasks_mcp_url.clone(),
-            "task_lists",
-            lists.map(|l| l.lists.len()),
-        ));
-    }
+    // a read token that predates tasks.readonly is reported, not skipped silently
+    let lists = if with_tasks {
+        ctx.tasks(account, TokenKind::Read)
+            .and_then(|mut t| t.lists())
+            .map(|l| l.lists.len())
+    } else {
+        Err(Error::ScopeMissing {
+            tool: "list_task_lists".to_owned(),
+            kind: TokenKind::Read,
+            needs: scopes_for_tool("list_task_lists")
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect(),
+        })
+    };
+    results.push((
+        "tasks",
+        ctx.config.tasks_mcp_url.clone(),
+        "task_lists",
+        lists,
+    ));
     for (service, endpoint, noun, result) in results {
         match result {
             Ok(count) => ctx.emit(&record(
@@ -904,8 +911,10 @@ fn tasks_add(ctx: &mut Ctx, name: &str, new: &NewTask, dry_run: bool) -> Result<
     )?;
     let new = &NewTask {
         time_zone: zone,
+        zoneinfo: Some(ctx.zoneinfo.clone()),
         ..new.clone()
     };
+    let instant = due_utc(new)?;
     if dry_run {
         let arguments = create_task_arguments(new)?;
         return ctx.emit(&record(
@@ -914,6 +923,7 @@ fn tasks_add(ctx: &mut Ctx, name: &str, new: &NewTask, dry_run: bool) -> Result<
             json!({
                 "tool": "create_task",
                 "token": "write",
+                "due_utc": instant,
                 "arguments": arguments,
                 "first": "list_tasks for open tasks of the list around that day; nothing is created if one has the same title and moment",
             }),
@@ -929,7 +939,7 @@ fn tasks_add(ctx: &mut Ctx, name: &str, new: &NewTask, dry_run: bool) -> Result<
     ctx.emit(&record(
         name,
         kind,
-        json!({ "task": task_json(&created.task) }),
+        json!({ "task": task_json(&created.task), "due_utc": instant }),
     ))
 }
 
@@ -1026,6 +1036,11 @@ mod tests {
         assert!(hint(&grant, "work").unwrap().contains("--account work"));
         let missing = |tool: &str| Error::ScopeMissing {
             tool: tool.into(),
+            kind: if tool == "create_task" {
+                TokenKind::Write
+            } else {
+                TokenKind::Read
+            },
             needs: vec!["https://www.googleapis.com/auth/tasks".into()],
         };
         let write = hint(&missing("create_task"), "work").unwrap();
