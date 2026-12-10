@@ -74,6 +74,7 @@ def sandbox():
     os.environ["IRIS_FAST_URL"] = "http://fast.test/v1/chat/completions"
     for name in (
         "IRIS_FAST",
+        "IRIS_REPAIR_CONTEXT",
         "IRIS_WEATHER_LATLON",
         "IRIS_ROUTE",
         "IRIS_LOOKUP_MODEL",
@@ -749,9 +750,12 @@ def test_a_lookup_runs_on_the_lookup_model_with_the_repaired_request():
         check("fast: route lookup (repaired)" in LOGS, f"{chunks}: {LOGS}")
         on = f"run {rid} (1 in parallel) on claude-haiku-5-5"
         check(on in LOGS, f"{chunks}: {LOGS}")
-        # his words, not the repair, are what the room and the history get
+        # the room shows both his words and the repair, the history only his words
         r.finish_run(rid, run["session"], "About forty dollars.", False, run["seq"])
-        check(f"You: {OCARINA}" in posts(r), f"{chunks}: {posts(r)}")
+        shown = (
+            f"You: heard: {OCARINA} \u2192 understood: How much is an ocarina today?"
+        )
+        check(shown in posts(r), f"{chunks}: {posts(r)}")
         check(r.history == [(r.history[0][0], OCARINA, "About forty dollars.")], "hist")
         not_logged("okarina", "ocarina")
     # a lookup with no repair needed carries his words unchanged, still on the model
@@ -891,6 +895,9 @@ NOON = "Thursday 22 October 2026, 12:00 UTC"
 def test_the_route_flag_only_selects_the_prompt():
     post = FakePost(FakeStream(["Lima."]), FakeStream(["Lima."]))
     r = new_relay(post)
+    os.environ["IRIS_REPAIR_CONTEXT"] = (
+        "0"  # the exchanges would differ between the calls
+    )
     # the prompt holds the time to the minute: fix it, or two calls could straddle one
     with mock.patch.object(time, "strftime", return_value=NOON):
         say_to(r, "What's the capital of Peru?")
@@ -917,6 +924,7 @@ def test_the_route_flag_only_selects_the_prompt():
     os.environ["IRIS_ROUTE"] = ""  # empty is not "0": the header protocol stays on
     check(m.route_enabled(), "an empty IRIS_ROUTE turned the header off")
     os.environ.pop("IRIS_ROUTE")
+    os.environ.pop("IRIS_REPAIR_CONTEXT", None)
 
 
 def test_a_header_is_read_whatever_the_route_flag_says():
@@ -1306,6 +1314,38 @@ def test_a_repair_that_rewrites_the_request_is_discarded():
     check(hermes_inputs() == [said], f"{API_CALLS}")
     check(API_BODIES[0].get("model") == "claude-haiku-5-5", f"{API_BODIES}")
     check("fast: repair discarded" in LOGS, f"{LOGS}")
+
+
+def test_a_big_repair_into_his_own_terms_stands_and_the_room_shows_both():
+    said = "check billing epi ledger sink bloods dream chain smokers now"
+    wide = "check billing api ledger sync Bloodstream Chainsmokers now"
+    terms = ["billing-api", "ledger-sync", "Bloodstream", "Chainsmokers"]
+    for known, stands in ((terms, True), ([], False)):
+        post = FakePost(FakeStream([f"=> hermes: {wide}\n"]))
+        r = new_relay(post)
+        r.fast.vocab = m.iris_repair.VocabCache(lambda full, known=known: known)
+        say_to(r, said)
+        want = f"{wide} (heard as: {said})" if stands else said
+        check(hermes_inputs() == [want], f"{stands}: {API_CALLS} {LOGS}")
+        system = post.calls[0][1]["messages"][0]["content"]
+        check(
+            ("billing-api" in system) == stands, f"{stands}: vocabulary in the prompt"
+        )
+        check(
+            post.calls[0][1]["messages"][-1]["content"] == said, "the transcript alone"
+        )
+        widened = "fast: repair widened by vocabulary" in LOGS
+        check(
+            widened == stands and ("fast: repair discarded" in LOGS) == (not stands),
+            f"{LOGS}",
+        )
+        ((rid, run),) = r.runs.items()
+        r.finish_run(rid, run["session"], "Done.", False, run["seq"])
+        shown = f"You: heard: {said} \u2192 understood: {wide}"
+        check((shown in posts(r)) == stands, f"{stands}: {posts(r)}")
+        check(f"You: {said}" in posts(r) or stands, f"{posts(r)}")
+        check(r.history[0][1] == said, f"the history keeps his words: {r.history}")
+        not_logged("billing", "ledger", "Bloodstream")
 
 
 def test_a_lookup_start_that_fails_is_retried_on_the_default_model():
@@ -1970,6 +2010,7 @@ test_a_repaired_music_command_runs_locally()
 test_a_repair_that_only_drops_words_or_is_a_grounded_local_command_stands()
 test_a_repair_that_rewrites_the_request_is_discarded()
 test_the_route_flag_only_selects_the_prompt()
+test_a_big_repair_into_his_own_terms_stands_and_the_room_shows_both()
 test_a_lookup_start_that_fails_is_retried_on_the_default_model()
 test_a_lookup_run_that_fails_later_is_retried_on_the_default_model()
 test_a_lookup_run_is_retried_only_when_it_failed_without_speaking()

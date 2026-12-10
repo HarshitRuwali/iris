@@ -108,6 +108,36 @@ JSONL, one line per script line:
 Lines are in the order they are read. `score.py` refuses a script with a missing key, an
 unknown kind, a duplicate `id`, or `no_wake` on an addressing line.
 
+## Repair eval
+
+`repair_eval.py` measures the fast tier's repair of a transcript (see "Repair with context" in
+[docs/voice/fast-tier.md](../../docs/voice/fast-tier.md#repair-with-context)) on real past
+requests:
+
+```
+python3 -I tools/voice-eval/repair_eval.py --dry-run --limit 5
+python3 -I tools/voice-eval/repair_eval.py [--limit N] [--out DIR] [--url URL]
+```
+
+It reads the session jsons in `~/.local/share/iris/voice-notes/` (`--notes`; real sessions of
+origin `wake` or `follow`, `--origins`, with some words), asks the model twice per request with
+the relay's own prompt code, once as the prompt was before the context and once with the
+reference block (his vocabulary of today, and the requests of the 15 minutes before as `He said`
+lines), and applies the relay's cap (`repaired_text`) to each repair. The model is the one at
+`IRIS_FAST_URL` (or `--url`); a hosted service's URL is refused. `--limit N` replays the newest
+N requests. `--dry-run` builds the prompts and calls nothing. Each call is one non-streamed
+request on a model the voice loop shares: keep `--limit` small and run it when the desk is
+quiet.
+
+`report.jsonl` in `~/.local/share/iris/eval/repair-<UTC time>/` (`--out`) has one object per
+request: `file`, `origin`, `raw`, and for `old` and `new` the `route`, the `repair` text,
+`accepted` (the cap let it stand) and `widened` (only the vocabulary rule did); `summary.json`
+holds the counts (answered, dropped, routed, repairs that differ from the raw words, accepted,
+widened, errors, and the requests where old and new differ). A call that fails is counted as an
+error and the replay goes on. The directory is mode 0700 and the files 0600; the report holds
+his words, so it never goes into the repository, a PR or the vault. The tool prints counts only.
+`python3 -I tools/voice-eval/test_repair_eval.py` tests it with a stand-in model server.
+
 ## Privacy
 
 Recordings and transcripts are his voice and his room. Keep them, the scripts for them and
@@ -120,6 +150,7 @@ and counts, and never the environment. The tests use hand-written text fixtures 
 ```
 python3 -I tools/voice-eval/test_score.py
 python3 -I tools/voice-eval/test_replay_config.py
+python3 -I tools/voice-eval/test_repair_eval.py
 ```
 
 The second one runs `replay.sh --print-config` against a fixture unit and the real unit, and

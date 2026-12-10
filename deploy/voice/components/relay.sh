@@ -10,6 +10,7 @@ files=(
   "0644 $r/aliases.json bin/aliases.json"
   "0644 $r/iris_weather.py bin/iris_weather.py"
   "0644 $r/iris_work.py bin/iris_work.py"
+  "0644 $r/iris_repair.py bin/iris_repair.py"
   "0755 $r/iris_morning.py bin/iris-morning"
   "0755 $r/iris_latency.py bin/iris-latency"
   "0755 $r/iris_spotify_search.py bin/iris_spotify_search.py"

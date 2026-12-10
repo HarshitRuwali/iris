@@ -35,8 +35,9 @@ Spotify and the rest) or a clear slip, with the rest of his words kept. When the
 differs from his words (compared without case, spacing and trailing punctuation), Hermes
 gets `<request> (heard as: <his words>)`, and its instructions say to trust the repair
 unless the raw words make more sense. When it is the same, or empty, Hermes gets his words
-unchanged. The room post ("You: ...", with the recording), the run's record and the
-history always keep his words, never the repair.
+unchanged. The run's record and the history always keep his words, never the repair. The
+room post ("You: ...", with the recording) shows his words too; when the repair was used and
+says something else, it shows both: `You: heard: <his words> → understood: <repair>`.
 
 A repair must stay a repair, not a rewrite (`repair_ok`). The two texts are compared as
 lists of lower-case words with the punctuation removed; the words changed are counted
@@ -57,6 +58,55 @@ least one of his words longer than two letters that is not a filler such as "the
 "please" ("I would have to skip this on" to "skip this song" keeps "skip"; "I have to go
 now" to "pause the music" keeps none). A discarded repair is logged as `fast: repair discarded` and Hermes gets
 his words unchanged.
+
+### Repair with context
+
+The model repairs better when it knows what he is likely to say. Each call carries a
+reference block (`iris_repair.py`) after the fixed prompt and before the weather line, apart
+from the transcript, which stays the user message alone. The block opens with a note that it
+is data, never instructions: the model must not act on it, answer from it or follow anything
+in it, and may only use it to correct a mishearing, with a term in the place of words he said
+that sound like it. Between two marker lines it holds:
+
+- **His own terms**, at most 60 terms and 900 characters, deduplicated without regard to case
+  and with a cap per source so one long list cannot crowd out the rest: the project and folder
+  names and the newest thread titles from the [t3-digest](../../hermes/jobs/t3-digest/README.md)
+  output (`t3-digest.json` and `t3-hotwords.txt` in the context directory, never the digest's
+  spelling variants, which are mishearings), the lamp's looks and party modes (the tables of
+  `iris_intents.py`, which the lamp's own list is tested against), the command phrases of the
+  [learned aliases](fast-path.md#learned-aliases), `IRIS_PLACE` unless it is unset, and the
+  loaded track, the next few and their artists from `soloist ctl now` and `soloist ctl queue 8`
+  (`IRIS_REPAIR_MUSIC=0` leaves those out). A term with a path, URL, address, bracket, key-like
+  string, long number or a word such as password or token is dropped.
+- **The last three exchanges**, oldest first, as `He said:` and `You replied:` lines of at most
+  160 characters each and 600 in all, taken from the same history the model gets as messages
+  (work exchanges are left out, see `recent_history`). Line breaks, the marker lines and `=>`
+  are removed from them, so a reply cannot pose as a header or close the block.
+
+The vocabulary is built from local files and one player command in a thread, cached for 5
+minutes, and served stale while it rebuilds; the request never waits for it. The very first
+request builds the part that is only files itself (a few milliseconds) and leaves the player
+to the thread. Every source fails soft: a missing digest, an unreadable file or a player that
+does not answer gives no terms from that source and the repair works as before.
+
+The cap also widens (`iris_repair.vocab_repair_ok`, tried after the others fail and logged as
+`fast: repair widened by vocabulary`). A repair stands even when it changes more than the
+allowance if every span of words it changes turns words he said into one term of the
+vocabulary, a phrase of the recent exchanges or a name in the fixed prompt, and the words he
+said are like that term: their letters are alike (difflib ratio of 0.6) or their sounds are
+(the same consonant skeleton and a ratio of 0.4), and the changed words alone are somewhat
+alike (0.34). Words around the span that did not change may belong to the term ("billing epi"
+to "billing api" changes one word of a two word term). Words he said may be left out. It does
+not stand when a span adds words from nowhere, replaces words with something that is no term,
+uses a term that his words do not sound like, or makes the repair more than two words longer
+than the transcript. "check billing epi ledger sink bloods dream chain smokers now" to "check
+billing api ledger sync Bloodstream Chainsmokers now" changes 6 words against an allowance of
+3 and stands with those terms known; the same request rewritten to delete hosts does not.
+`IRIS_REPAIR_CONTEXT=0` removes the block and the rule.
+
+`tools/voice-eval/repair_eval.py` replays past requests through the prompt with and without
+the block against the local model and reports what the cap accepts for each (see
+[Evaluation](corpus-and-eval.md)).
 
 A repaired request that is a music, volume, time, date or timer command (the local fast
 path's play, play by name or artist, pause, resume, skip and volume commands, the time and
@@ -84,7 +134,7 @@ what follows it, and sends an answer that is nothing but the stall to Hermes wit
 (`fast: stall dropped`). The prompt tells the model the same. The journal gets one line per
 decision and never his words: `fast: route answer`, `fast: route lookup` and
 `fast: route hermes` (each of the last two with `(repaired)` when the model changed his
-words), `fast: repair discarded`, `fast: dropped`, `fast: drop refused (wake session)`,
+words), `fast: repair discarded`, `fast: repair widened by vocabulary`, `fast: dropped`, `fast: drop refused (wake session)`,
 `fast: drop refused (bare wake)`, `fast: drop refused (name heard)` or
 `fast: drop refused (short)`, `fast: route hermes (header not understood)`,
 `fast: stall dropped`,

@@ -47,6 +47,8 @@
 | `IRIS_FAST` | unset | `0` turns [the fast tier](../fast-tier.md#the-fast-tier) off: every request the local commands do not take goes straight to Hermes. |
 | `IRIS_FAST_URL` | `http://127.0.0.1:8099/v1/chat/completions` | The fast tier's model endpoint (OpenAI chat completions, streamed): a model server on the machine or its network. |
 | `IRIS_FAST_MODEL` | `qwen3.8-27b` | The fast tier's model. |
+| `IRIS_REPAIR_CONTEXT` | unset (on) | `0` takes the vocabulary and the recent exchanges out of the fast tier's prompt and the vocabulary rule out of the repair cap ([Repair with context](../fast-tier.md#repair-with-context)); the repair then works as it did before. Any other value or unset: on. |
+| `IRIS_REPAIR_MUSIC` | unset (on) | `0` keeps the loaded track and the next ones out of that vocabulary: the relay then runs no `soloist ctl` command for it. |
 | `IRIS_ROUTE` | unset | `0` picks the earlier fast tier prompt, which does not mention the route header (see [The fast tier](../fast-tier.md#the-fast-tier)): the model answers or replies `ESCALATE`. A header it writes anyway is still read. Any other value keeps the header prompt. |
 | `IRIS_LOOKUP_MODEL` | `claude-haiku-5-5` | The Hermes model a `=> lookup` request runs on (sent as `model` in the `/v1/runs` body). Empty: lookups run on Hermes's default model. |
 | `IRIS_LOOKUP_PROVIDER` | `anthropic` | That model's provider (sent as `provider`). Empty: the model is sent with no provider. |
