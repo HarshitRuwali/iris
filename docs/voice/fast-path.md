@@ -167,7 +167,8 @@ and never spoken. The journal
 shows `local <intent> (<ms> ms)`, and `latency: local first_audio=... path=local ...` once she starts
 speaking a spoken reply. "Stop", "pause" and "resume" accept a plural player word ("stop the
 songs") and "sto" for "stop", which the speech model writes when the p runs into "the". A
-test session (`"test": true`) only logs what would have run and never touches the player.
+test session (`"test": true`) only logs what would have run and never touches the player
+(see [Test sessions](development.md#test-sessions)).
 
 Two rules keep ordinary talk and background audio away from the player:
 

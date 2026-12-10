@@ -24,6 +24,7 @@ next_steps() {
     hermes plugins enable matrix-outbox     (Matrix posts; see "Matrix sends" in docs/voice/matrix-sends.md)
     hermes plugins enable work-mark         (marks a run that used a work tool; see "Work room" in docs/voice/work-room.md)
     hermes plugins enable alerts-log        (records the Homelab Alerts room for iris-notify; see docs/voice/notifications.md)
+    hermes plugins enable test-session-guard   (a relay test session ("test": true) may only read; see docs/voice/development.md)
     a2a-handoff (adds --deliver to a background start in a Matrix session, see
     docs/voice/background-jobs.md) and sudo-approval-gate (also needs its approvals block, see
     docs/approval-bridge.md): add them to plugins.enabled in $hermes_dir/config.yaml

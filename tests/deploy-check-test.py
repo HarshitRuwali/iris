@@ -169,7 +169,12 @@ class Fakes(unittest.TestCase):
         argv = ["/b/iris-listen", "/kws", "/kw.txt", str(self.model)]
         (proc / "cmdline").write_bytes("\0".join(argv).encode() + b"\0")
         (proc / "cgroup").write_text("0::/user.slice/app.slice/iris-listen.service\n")
+        self.hermes = t / "hermes"
+        (self.hermes / "plugins/test-session-guard").mkdir(parents=True)
+        (self.hermes / "plugins/test-session-guard/plugin.yaml").write_text("name: x\n")
+        self.set_plugins("sudo-approval-gate", "test-session-guard")
         env = {
+            "HERMES_HOME": str(self.hermes),
             "STATE": str(self.state),
             "IRIS_DATA_DIR": str(self.data),
             "XDG_RUNTIME_DIR": str(t / "rt"),
@@ -199,6 +204,13 @@ class Fakes(unittest.TestCase):
         self.addCleanup(self.tts.server_close)
         self.addCleanup(self.tts.shutdown)
         self.relay = None
+
+    def set_plugins(self, *names):
+        lines = "".join(f"    - {n}\n" for n in names)
+        (self.hermes / "config.yaml").write_text(
+            f"model:\n  default: x\nplugins:\n  clone_timeout_seconds: 300\n  enabled:\n{lines}"
+            "display:\n  enabled:\n    - not-a-plugin\n"
+        )
 
     def start_relay(self, mode="normal"):
         self.relay = FakeRelay(self.data, self.state / "relay.log", mode)
@@ -361,14 +373,47 @@ class Whole(Fakes):
         self.assertEqual(code, 0, out)
         self.assertNotIn("FAIL", out)
         self.assertIn("SKIP relay model run", out)
-        # the units, the listener log and model dir, the hotwords, three phrases, two relay cases
-        checks = len(dc.DEFAULT_UNITS) + 8
+        self.assertIn("PASS test-session-guard plugin", out)
+        # the units, the guard plugin, the listener log and model dir, the hotwords, three
+        # phrases, two relay cases
+        checks = len(dc.DEFAULT_UNITS) + 9
         self.assertEqual(
             self.matrix().strip(), f"deploy check: pass ({checks} checks, 1 skipped)"
         )
         # nothing is left behind in the spool or in voice-notes
         self.assertEqual(list((self.data / "voice-spool").iterdir()), [])
         self.assertEqual(list((self.data / "voice-notes").iterdir()), [])
+
+    def test_guard_plugin_installed_but_not_enabled_fails(self):
+        self.start_relay()
+        self.set_plugins("sudo-approval-gate")
+        code, out, _ = self.run_main("--quiet")
+        self.assertEqual(code, 1, out)
+        self.assertIn("FAIL test-session-guard plugin", out)
+        self.assertIn("hermes plugins enable test-session-guard", out)
+
+    def test_guard_plugin_not_installed_is_skipped(self):
+        self.start_relay()
+        shutil.rmtree(self.hermes / "plugins")
+        code, out, _ = self.run_main("--quiet")
+        self.assertEqual(code, 0, out)
+        self.assertIn("SKIP test-session-guard plugin", out)
+
+    def test_guard_plugin_unreadable_config_fails(self):
+        self.start_relay()
+        (self.hermes / "config.yaml").unlink()
+        code, out, _ = self.run_main("--quiet")
+        self.assertEqual(code, 1, out)
+        self.assertIn("FAIL test-session-guard plugin: cannot read config.yaml", out)
+
+    def test_enabled_plugins_reads_block_and_inline_lists(self):
+        text = "plugins:\n  enabled:\n    - a  # note\n    - 'b'\n  other: 1\nx:\n  enabled:\n    - c\n"
+        self.assertEqual(dc.enabled_plugins(text), ["a", "b"])
+        self.assertEqual(
+            dc.enabled_plugins('plugins:\n  enabled: [a, "b"]\n'), ["a", "b"]
+        )
+        self.assertEqual(dc.enabled_plugins("plugins:\n  enabled:\n"), [])
+        self.assertEqual(dc.enabled_plugins("model: x\n"), [])
 
     def test_with_model_runs_the_third_session(self):
         self.start_relay()
@@ -384,7 +429,7 @@ class Whole(Fakes):
         self.assertIn("FAIL unit iris-lamp.service: inactive/running", out)
         self.assertEqual(
             self.matrix().strip(),
-            f"deploy check: fail ({len(dc.DEFAULT_UNITS) + 8} checks, 1 skipped)"
+            f"deploy check: fail ({len(dc.DEFAULT_UNITS) + 9} checks, 1 skipped)"
             " | fail: unit iris-lamp.service",
         )
 
@@ -404,7 +449,7 @@ class Whole(Fakes):
         self.assertNotIn("FAIL", out)
         for unit in dc.OPTIONAL_UNITS:
             self.assertIn(f"SKIP unit {unit}: not installed", out)
-        checks = len(dc.REQUIRED_UNITS) + 8
+        checks = len(dc.REQUIRED_UNITS) + 9
         self.assertEqual(
             self.matrix().strip(),
             f"deploy check: pass ({checks} checks, {len(dc.OPTIONAL_UNITS) + 1} skipped)",

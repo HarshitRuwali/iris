@@ -57,7 +57,8 @@ property that covers it and whether the bug, put back, made it fail.
 | `test_prop_relay.py` | a generated run of events: no I/O under the relay lock, no leaked slot, nobody stranded, a background note told once; approvals; failures said by their kind |
 | `test_prop_voice.py` | follow-up chains, fast-tier repairs and stalls, due timers, filler clips, synthesis leftovers, Matrix posts, docstrings, clip phrases |
 
-`hermes/plugins/work-mark/test_work_mark.py` covers the work-mark plugin and
+`hermes/plugins/test-session-guard/` holds the tests of the plugin that keeps a test session
+read-only ([Test sessions](development.md#test-sessions)). `hermes/plugins/work-mark/test_work_mark.py` covers the work-mark plugin and
 `tests/make-work-room-test.py` the room script (a fake homeserver).
 
 ## The relay lock
@@ -100,6 +101,53 @@ nothing that waits on the network or on a child process runs while it is held. T
   timers, announcements and every other thread do not.
 - **Order.** The relay lock is never taken while holding the speaker's condition lock, and the
   pending lock is only taken inside the relay lock; queued work never nests either.
+
+## Test sessions
+
+A spool file with `"test": true` (see [The spool directory](data-flow.md#the-spool-directory))
+is for testing the relay by hand, and `iris-deploy-check` writes them too. What such a run does:
+
+- **The relay's own work is only logged.** A local command (`test: local <intent> would run`),
+  a dropped `heard` session and an announcement are logged and not run. Nothing is spoken,
+  posted to Matrix, kept in `voice-notes/` or added to the owner's history, and the mic is
+  never opened.
+- **A session that reaches Hermes is a real run**, on a session of its own named
+  `iris-voice-test-<ms>`, and costs a real model call. The `test-session-guard` plugin
+  (`hermes/plugins/test-session-guard/`) limits what that run can do. In a session whose id
+  starts with `iris-voice-test-`, and only there, its `pre_tool_call` hook blocks every tool
+  call that could change anything outside the run. The model gets the block as the tool's
+  result, a line such as `test session: not run (would have run terminal: iris-lamp on)`, so
+  it can still answer with what it would have done.
+- **Allowed** in a test run: web search and extract, `session_search`, `tool_search` and
+  `tool_describe`, `skills_list` and `skill_view`, `read_file` and `search_files`, vision and
+  video analysis, `cronjob` with `action=list`, `process_manage` with a read action (`list`,
+  `poll`, `log`, `status`), read-only calls of the T3 Code MCP server (thread, project,
+  environment, worktree, issue and pull request reads), and `terminal` commands the matcher
+  finds free of side effects.
+- **Blocked**: `execute_code`, every other `cronjob` and `process_manage` action,
+  `send_message`, `delegate_task`, `a2a_call`, memory and skill writes, `write_file` and
+  `patch`, speech, Spotify playback, Home Assistant service calls, computer use, any other T3
+  tool, and every tool the plugin does not know (when unsure, it blocks). `terminal` is
+  blocked for `bg_task.py` (anything but `list` and `show`), `iris-lamp` (anything but
+  `status` and `list`), `iris-presence` (anything but `status`), `iris-matrix-send`,
+  `iris-notify` and any other `iris-*` command it does not list, `iris-google` and `iris-mail`
+  with a verb that acts (`create`, `send`, `delete`, ...) or `--deliver` anywhere but stdout,
+  `hermes send`, `systemctl` (anything but `status`, `is-active`, `is-enabled`, `is-failed`,
+  `show`, `cat` and `list-*`), `playerctl`, `crontab`, `rm`, `mv`, `kill`, `pkill`, `tee`,
+  `ssh`, package managers, `git` except read commands, `curl` or `wget` with a method other than
+  GET or with a body or an output file, `sed -i`, `find -delete` and `-exec`, interpreters
+  with inline code (`python3 -c`), and a redirection to a file other than `/dev/null`.
+  The matcher looks through `sudo`, `timeout`, `nice`, `env`, `bash -c`, `$(...)`, backticks
+  and chains (`;`, `&&`, `|`, newlines).
+- **Not covered.** This is a guard inside the agent, not a sandbox. A shell command the
+  matcher does not recognise, such as an unknown script that writes a file, still runs, and
+  a Hermes run that is not a test session is never touched. The plugin is copied by
+  `deploy/voice/install.sh hermes-plugins` but never enabled by it: run
+  `hermes plugins enable test-session-guard` and restart `hermes-gateway`. Until then a test
+  run is not limited, and `iris-deploy-check` fails its `test-session-guard plugin` check.
+
+Its tests are `test_guard.py` (the matcher table, the session check and the hook) and
+`test_properties.py` beside it.
 
 ## The speaker guard
 

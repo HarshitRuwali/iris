@@ -53,7 +53,9 @@ What it checks, in order. Each line prints as `PASS`, `FAIL` or `SKIP` with its 
      `test: heard session would be dropped`, with the same nothing-ran rule.
 
    A test session that goes to Hermes, such as "reply with the single word ok", starts a
-   real run on a session of its own (`-test-` in its id) and so costs a real model call.
+   real run on a session of its own (`-test-` in its id) and so costs a real model call;
+   what that run may do is limited by the test-session-guard plugin, which check 1 requires
+   to be enabled (see [Test sessions](development.md#test-sessions)).
    It is skipped unless `--with-model` is given (`SKIP relay model run` in the output and a
    skipped count in the summary); with it, the relay must log `test reply:` and nothing that
    shows it spoke. "Not spoken and not posted" is shown by the relay's own test lines and the
