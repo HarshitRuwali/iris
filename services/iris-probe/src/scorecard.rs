@@ -116,21 +116,13 @@ mod tests {
     use crate::history::CaseResult;
 
     fn case(id: &str, status: Status, first_s: Option<f64>, why: &str) -> CaseResult {
-        CaseResult {
-            id: id.to_owned(),
-            driver: "matrix".to_owned(),
-            status,
-            first_s,
-            messages: 1,
-            edits: 0,
-            tools: 0,
-            reasons: if why.is_empty() {
-                Vec::new()
-            } else {
-                vec![why.to_owned()]
-            },
-            reply: None,
-        }
+        let mut r = crate::history::tests::result(id, status, first_s);
+        r.reasons = if why.is_empty() {
+            Vec::new()
+        } else {
+            vec![why.to_owned()]
+        };
+        r
     }
 
     fn run(cases: Vec<CaseResult>) -> Run {

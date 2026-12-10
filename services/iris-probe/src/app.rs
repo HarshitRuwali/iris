@@ -632,16 +632,18 @@ mod tests {
         )
     }
 
-    fn run_args(dir: &Scratch, line: &str) -> (u8, String, String) {
-        let env = env_in(dir);
+    /// Run the command line `line` in `env`; (exit code, stdout, stderr).
+    fn capture(line: &str, env: &Env) -> (u8, String, String) {
         let args: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
-        let (mut out, mut err) = (Vec::new(), Vec::new());
-        let code = execute(&args, &env, &mut out, &mut err);
-        (
-            code,
-            String::from_utf8(out).unwrap(),
-            String::from_utf8(err).unwrap(),
-        )
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = execute(&args, env, &mut out, &mut err);
+        let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
+        (code, text(out), text(err))
+    }
+
+    fn run_args(dir: &Scratch, line: &str) -> (u8, String, String) {
+        capture(line, &env_in(dir))
     }
 
     #[test]
@@ -663,19 +665,8 @@ mod tests {
             ],
             Some(1),
         );
-        let run_it = |env: &Env| {
-            let args: Vec<String> = format!("run --dry-run --suite {}", suite.display())
-                .split_whitespace()
-                .map(str::to_owned)
-                .collect();
-            let (mut out, mut err) = (Vec::new(), Vec::new());
-            let code = execute(&args, env, &mut out, &mut err);
-            (
-                code,
-                String::from_utf8(out).unwrap(),
-                String::from_utf8(err).unwrap(),
-            )
-        };
+        let line = format!("run --dry-run --suite {}", suite.display());
+        let run_it = |env: &Env| capture(&line, env);
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&creds, std::fs::Permissions::from_mode(0o644)).unwrap();
         let (code, _, err) = run_it(&env);

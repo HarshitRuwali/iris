@@ -159,11 +159,11 @@ pub fn iso_utc(secs: u64) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use iris_core::scratch::Scratch;
 
-    fn result(id: &str, status: Status, first_s: Option<f64>) -> CaseResult {
+    pub(crate) fn result(id: &str, status: Status, first_s: Option<f64>) -> CaseResult {
         CaseResult {
             id: id.to_owned(),
             driver: "matrix".to_owned(),
