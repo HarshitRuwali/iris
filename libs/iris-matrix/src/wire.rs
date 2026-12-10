@@ -11,8 +11,8 @@
 //! ```
 
 use crate::target::Target;
-use iris_core::text;
-use iris_pyjson::{push_escaped, truthy};
+use iris_core::text::{self, push_json_escaped as push_escaped};
+use iris_pyjson::truthy;
 use serde_json::Value;
 
 /// The most bytes a request may have on the wire, newline included: the plugin refuses more.

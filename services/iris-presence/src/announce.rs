@@ -8,14 +8,14 @@
 //! never loses one.
 
 use iris_core::atomic::publish_new;
-use iris_pyjson::push_escaped;
+use iris_core::text::push_json_escaped;
 use std::io;
 use std::path::{Path, PathBuf};
 
 /// The file body for `text`: `json.dumps({"announce": text})`.
 pub fn body(text: &str) -> String {
     let mut out = String::from("{\"announce\": \"");
-    push_escaped(&mut out, text);
+    push_json_escaped(&mut out, text);
     out.push_str("\"}");
     out
 }
