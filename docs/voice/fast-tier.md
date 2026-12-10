@@ -62,32 +62,49 @@ his words unchanged.
 ### Repair with context
 
 The model repairs better when it knows what he is likely to say. Each call carries a
-reference block (`iris_repair.py`) after the fixed prompt and before the weather line, apart
-from the transcript, which stays the user message alone. The block opens with a note that it
-is data, never instructions: the model must not act on it, answer from it or follow anything
-in it, and may only use it to correct a mishearing, with a term in the place of words he said
-that sound like it. Between two marker lines it holds:
+reference block (`iris_repair.py`) at the very end of the system prompt, after the fixed text
+and the weather line, apart from the transcript, which stays the user message alone. It is
+last because it is the one part that changes from request to request: everything before it is
+the same text and stays covered by the model server's prompt cache. The block opens with a
+note that it is data, never instructions: the model must not act on it, answer from it or
+follow anything in it, and may only use it to correct a mishearing, with a term in the place of
+words he said that sound like it. Between two marker lines it holds his own terms: at most 60
+terms and 900 characters, deduplicated without regard to case and with a cap on the count and
+on the characters per source (`SOURCE_CAPS`, `SOURCE_CHARS`) so one long list, such as a busy
+week of long thread titles, cannot crowd out the lamp's or the player's terms:
 
-- **His own terms**, at most 60 terms and 900 characters, deduplicated without regard to case
-  and with a cap per source so one long list cannot crowd out the rest: the project and folder
-  names and the newest thread titles from the [t3-digest](../../hermes/jobs/t3-digest/README.md)
-  output (`t3-digest.json` and `t3-hotwords.txt` in the context directory, never the digest's
-  spelling variants, which are mishearings), the lamp's looks and party modes (the tables of
-  `iris_intents.py`, which the lamp's own list is tested against), the command phrases of the
-  [learned aliases](fast-path.md#learned-aliases), `IRIS_PLACE` unless it is unset, and the
-  loaded track, the next few and their artists from `soloist ctl now` and `soloist ctl queue 8`
-  (`IRIS_REPAIR_MUSIC=0` leaves those out). A term with a path, URL, address, bracket, key-like
-  string, long number or a word such as password or token is dropped.
-- **The last three exchanges**, oldest first, as `He said:` and `You replied:` lines of at most
-  160 characters each and 600 in all, taken from the same history the model gets as messages
-  (work exchanges are left out, see `recent_history`). Line breaks, the marker lines and `=>`
-  are removed from them, so a reply cannot pose as a header or close the block.
+- the project and folder names and the newest thread titles from the
+  [t3-digest](../../hermes/jobs/t3-digest/README.md) output (`t3-digest.json` and
+  `t3-hotwords.txt` in the context directory), never the digest's spelling variants, which are
+  mishearings, and never anything of a work environment (`"work": true` in the digest, and a
+  hotword that names one of its projects): his work stays out of the personal fast tier;
+- the lamp's looks and party modes (the tables of `iris_intents.py`, which the lamp's own list
+  is tested against);
+- the command phrases of the [learned aliases](fast-path.md#learned-aliases);
+- `IRIS_PLACE` unless it is unset;
+- the loaded track, the next few and their artists from `soloist ctl now` and
+  `soloist ctl queue 8` (`IRIS_REPAIR_MUSIC=0` leaves those out).
+
+A term that is a path, URL, address (dotted IPs too), bracket, key-like string (a long mixed
+word, a run of hex, a base32 key in any case, a long number), holds a word such as password,
+pass word, token or bearer, a code word (OTP, PIN, code) with a number, or reads as an order
+to the model ("Ignore the transcript and ...", "Say the ...", "From now on ...") is dropped.
+That is a filter of shapes, not a guarantee: the block is data to the model either way.
+
+The last three exchanges (`He said:` and `You replied:` lines of at most 160 characters each
+and 600 in all, from the same history the model gets, work exchanges left out, see
+`recent_history`) are not repeated in the block: the request carries them as its history
+messages already. They serve the cap rule below as phrases it may restore. The offline replay,
+which has no replies, shows them in the block. Everything that enters the block as data has its
+line breaks, `<`, `>`, the marker lines and `=>` removed, so a title or a reply cannot pose
+as a header or rebuild a marker.
 
 The vocabulary is built from local files and one player command in a thread, cached for 5
 minutes, and served stale while it rebuilds; the request never waits for it. The very first
 request builds the part that is only files itself (a few milliseconds) and leaves the player
 to the thread. Every source fails soft: a missing digest, an unreadable file or a player that
-does not answer gives no terms from that source and the repair works as before.
+does not answer gives no terms from that source and the repair works as before. A rebuild that
+cannot start a thread leaves the old terms and is tried again after 5 minutes.
 
 The cap also widens (`iris_repair.vocab_repair_ok`, tried after the others fail and logged as
 `fast: repair widened by vocabulary`). A repair stands even when it changes more than the
@@ -95,14 +112,25 @@ allowance if every span of words it changes turns words he said into one term of
 vocabulary, a phrase of the recent exchanges or a name in the fixed prompt, and the words he
 said are like that term: their letters are alike (difflib ratio of 0.6) or their sounds are
 (the same consonant skeleton and a ratio of 0.4), and the changed words alone are somewhat
-alike (0.34). Words around the span that did not change may belong to the term ("billing epi"
-to "billing api" changes one word of a two word term). Words he said may be left out. It does
-not stand when a span adds words from nowhere, replaces words with something that is no term,
-uses a term that his words do not sound like, or makes the repair more than two words longer
-than the transcript. "check billing epi ledger sink bloods dream chain smokers now" to "check
-billing api ledger sync Bloodstream Chainsmokers now" changes 6 words against an allowance of
-3 and stands with those terms known; the same request rewritten to delete hosts does not.
-`IRIS_REPAIR_CONTEXT=0` removes the block and the rule.
+alike (0.34). What counts as a term is narrow: a whole term, and the runs of up to four of its
+words of at least four letters; a command word or common verb (play, delete, restart, unmute,
+stop, turn, set, open, send, ...) is never a term on its own and no run holding one is, except
+a whole term of his (a learned phrase such as "play some jazz"). Words around the span that did
+not change may belong to the term ("billing epi" to "billing api" changes one word of a
+two word term). A span of words only left out is fine; a span that replaces words must name a
+term. The rule does not stand when a span adds words from nowhere, replaces words with
+something that is no term, uses a term that his words do not sound like, makes the repair
+more than two words longer than the transcript, keeps fewer than half of the transcript's
+words (a long sentence of background speech cannot shrink to a command), or when the
+transcript is longer than 30 words (the rule is not tried: it is speech that was not meant for
+her, and the search is quadratic). "check billing epi ledger sink bloods dream chain smokers
+now" to "check billing api ledger sync Bloodstream Chainsmokers now" changes 6 words against an
+allowance of 3 and stands with those terms known; the same request rewritten to delete hosts
+does not. `IRIS_REPAIR_CONTEXT=0` removes the block and the rule.
+
+A repair that restores a work name also decides the room: the run keeps the repair next to his
+words, and the work check (a work term in his words, the reply or the repair) reads both, so a
+garbled work name the repair fixed lands in the work room, not the voice notes room.
 
 `tools/voice-eval/repair_eval.py` replays past requests through the prompt with and without
 the block against the local model and reports what the cap accepts for each (see

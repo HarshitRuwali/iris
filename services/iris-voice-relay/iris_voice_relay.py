@@ -4185,18 +4185,21 @@ def fast_input(req):
 
 def fast_prompt(weather, reference=""):
     """The system prompt: the template with the time now (the route header one, or with
-    IRIS_ROUTE=0 the ESCALATE one), then, for the route header one, the reference block for
-    the repair when there is one (iris_repair.Context.block), then the weather report or the
-    line saying there is none."""
+    IRIS_ROUTE=0 the ESCALATE one), then the weather report or the line saying there is
+    none, then, for the route header one, the reference block for the repair when there is
+    one (iris_repair.Context.block). The block is last: it is the one part that changes
+    with every request, so everything before it stays the same text and the model server's
+    prompt cache covers it."""
     routed = route_enabled()
     template = FAST_PROMPT if routed else ESCALATE_PROMPT
     text = template.format(now=time.strftime("%A %d %B %Y, %H:%M %Z"))
-    if routed and reference:
-        text += "\n" + reference
     place = os.environ.get("IRIS_PLACE", "his place")
     none = NO_WEATHER if routed else ESCALATE_NO_WEATHER
     report = f"Weather report for {place}: {weather}." if weather else none
-    return text + "\n" + report
+    text += "\n" + report
+    if routed and reference:
+        text += "\n" + reference
+    return text
 
 
 def sse_delta(line):
@@ -6319,6 +6322,7 @@ class Relay:
         self.runs[rid] = {
             "session": session,
             "text": req.text,
+            "repair": getattr(req, "repair", "") or "",  # the fast tier's repair of it
             "seq": self.seq,
             "started": time.time(),
             "t0": req.at
@@ -6333,7 +6337,8 @@ class Relay:
     def work_decision(self, rid, session, reply, text=None, extra="", consume=False):
         """True when the run `rid` (Hermes session `session`) holds work content, by any of
         three signs: the work header in `reply` (is_work_reply, the model's mark), a work
-        term in `text` (his words), `reply` or `extra` (work_words), or a marker the
+        term in `text` (his words), the fast tier's repair of them (a work name the repair
+        restored from a garbled one), `reply` or `extra` (work_words), or a marker the
         work-mark plugin wrote for the session (work_marker). The signs only add: nothing
         here unmarks a reply. With `consume` the run is over and its marker is deleted,
         unless another run of the same session is still in flight, which it also covers.
@@ -6345,7 +6350,10 @@ class Relay:
             )
             if not busy:
                 clear_marker(session)
-        return bool(is_work_reply(reply) or marked or work_words(text, reply, extra))
+        repair = self.runs.get(rid, {}).get("repair")
+        return bool(
+            is_work_reply(reply) or marked or work_words(text, repair, reply, extra)
+        )
 
     def finish_run(self, rid, session, reply, test, seq, stream=None, spoke=False):
         """A run ended with `reply`: free its slot, then post the reply and speak what

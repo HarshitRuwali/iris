@@ -39,6 +39,12 @@ class Model(http.server.BaseHTTPRequestHandler):
     seen: ClassVar[list] = []
 
     def do_POST(self):
+        if self.path == "/redirect":
+            self.send_response(302)
+            self.send_header("Location", "/v1/chat/completions")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         system = body["messages"][0]["content"]
         said = body["messages"][-1]["content"]
@@ -59,6 +65,14 @@ class Model(http.server.BaseHTTPRequestHandler):
                 else "=> hermes: and ledger sink one"
             )
         data = json.dumps({"choices": [{"message": {"content": reply}}]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        """What a followed redirect would reach."""
+        data = json.dumps({"choices": [{"message": {"content": "followed"}}]}).encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
@@ -158,17 +172,73 @@ class Case(unittest.TestCase):
         ]
         self.assertEqual(repair_eval.earlier_lines(far, 2), [])
 
-    def test_a_hosted_url_is_refused(self):
+    def test_a_hosted_or_public_url_is_refused(self):
+        def public(host, port):
+            return [(2, 1, 6, "", ("93.184.216.34", 0))]
+
         for bad in (
             "https://api.openai.com/v1/chat",
-            "https://api.anthropic.com/v1/x",
+            "https://api.openai.com./v1/chat/completions",
+            "https://api.anthropic.com./v1/x",
+            "https://openrouter.ai/api/v1/chat/completions",
+            "https://api.groq.com/openai/v1/chat/completions",
+            "https://api.x.ai/v1/chat/completions",
+            "https://api.deepseek.com/chat/completions",
+            "https://api.together.xyz/v1/chat/completions",
+            "https://example.com/v1/chat/completions",
+            "http://8.8.8.8/v1/chat/completions",
+            "http://[2606:4700:4700::1111]/v1",
+            "https://bedrock-runtime.us-east-1.amazonaws.com/x",
             "",
             "file:///etc/passwd",
             "ftp://x/y",
         ):
             with self.assertRaises(repair_eval.EvalError, msg=bad):
-                repair_eval.check_url(bad)
-        self.assertEqual(repair_eval.check_url(self.url), self.url)
+                repair_eval.check_url(bad, resolve=public)
+
+        def nowhere(host, port):
+            raise OSError("no such name")
+
+        with self.assertRaises(repair_eval.EvalError):
+            repair_eval.check_url("http://model.invalid/v1", resolve=nowhere)
+
+    def test_a_local_or_private_url_is_allowed(self):
+        def private(host, port):
+            return [(2, 1, 6, "", ("10.1.2.3", 0))]
+
+        for good in (
+            self.url,
+            "http://localhost:8099/v1/chat/completions",
+            "http://localhost./v1",
+            "http://127.0.0.1:8099/v1",
+            "http://[::1]:8099/v1",
+            "http://10.20.30.40:8099/v1",
+            "http://192.168.1.5/v1",
+            "http://172.16.0.9/v1",
+            "http://100.64.0.7:8099/v1",
+            "https://box.example.ts.net/v1",
+            "https://box.example.ts.net./v1",
+        ):
+            self.assertEqual(repair_eval.check_url(good), good)
+        # a name that resolves to private addresses only is allowed
+        url = "http://model.lan:8099/v1"
+        self.assertEqual(repair_eval.check_url(url, resolve=private), url)
+
+    def test_the_model_call_ignores_proxy_variables_and_redirects(self):
+        saved = {k: os.environ.get(k) for k in ("http_proxy", "HTTP_PROXY")}
+        os.environ["http_proxy"] = os.environ["HTTP_PROXY"] = "http://127.0.0.1:9"
+        try:
+            got = repair_eval.ask(self.url, "m", "sys", "what is the capital", 5)
+            self.assertEqual(got, "=> answer\nParis.")
+            redirect = self.url.replace("/v1/chat/completions", "/redirect")
+            with self.assertRaises(repair_eval.EvalError):
+                repair_eval.ask(redirect, "m", "sys", "x", 5)
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
 
     def test_the_replay_scores_old_and_new_and_writes_a_private_report(self):
         rc, out, err, outdir = self.run_main()
@@ -224,6 +294,34 @@ class Case(unittest.TestCase):
         self.assertEqual(
             repair_eval.judge(relay, raw, "wake", "Paris.", ctx)["route"], "answer"
         )
+
+    def test_the_old_column_uses_only_the_old_guards(self):
+        relay = self.relay
+        raw = "ask her mess and prox mocks about tail scale and graph ana now"
+        reply = "=> hermes: ask Hermes and Proxmox about Tailscale and Grafana now"
+        # the relay as it runs now widens on the fixed prompt's own names ...
+        self.assertIsNotNone(relay.repaired_text(raw, reply[11:], "wake", None))
+        # ... the old column must not
+        got = repair_eval.judge(relay, raw, "wake", reply, None)
+        self.assertFalse(got["accepted"] or got["widened"], got)
+        # an old repair the old guards take stands
+        got = repair_eval.judge(
+            relay,
+            "irish what time is it",
+            "wake",
+            "=> hermes: Iris what time is it",
+            None,
+        )
+        self.assertTrue(got["accepted"], got)
+
+    def test_an_existing_output_directory_keeps_its_mode(self):
+        existing = self.root / "shared"
+        existing.mkdir()
+        existing.chmod(0o755)
+        repair_eval.private_dir(existing)
+        self.assertEqual(stat.S_IMODE(existing.stat().st_mode), 0o755)
+        fresh = repair_eval.private_dir(self.root / "new" / "dir")
+        self.assertEqual(stat.S_IMODE(fresh.stat().st_mode), 0o700)
 
     def test_a_dry_run_calls_no_model_and_writes_nothing(self):
         rc, out, err, outdir = self.run_main("--dry-run", "--limit", "2")

@@ -17,11 +17,15 @@ prompt code:
        and, as "He said" lines, the requests of the 15 minutes before it (the session jsons
        keep no replies)
 
-and judges each repair with the relay's cap (repaired_text): accepted, or discarded.
+and judges each repair: the old column with the relay's guards from before the vocabulary
+rule (only_drops, repair_ok, grounded_repair), the new column with the relay's cap as it runs
+now (repaired_text, the vocabulary rule included): accepted, or discarded.
 
-Local only. The model is the fast tier's, at IRIS_FAST_URL (or --url); a URL whose host is a
-hosted service is refused, and nothing else is contacted. The transcripts are his voice: the
-report goes under ~/.local/share/iris/eval/ (directory 0700, files 0600) and nowhere else, never
+Local only. The model is the fast tier's, at IRIS_FAST_URL (or --url); only a loopback,
+private (RFC 1918), tailnet (100.64.0.0/10), localhost or *.ts.net host is allowed (the
+t3-digest job's rule; a name must resolve to such addresses), anything else is refused, the
+call uses no proxy and follows no redirect, and nothing else is contacted. The transcripts are his voice: the
+report goes under ~/.local/share/iris/eval/ (directory 0700 when the tool creates it, files 0600) and nowhere else, never
 the repository. The tool prints counts and file names, never a transcript. `--dry-run` builds
 every prompt and calls no model. Run it with the desk quiet and `--limit` small: the model is
 shared with the voice loop.
@@ -40,6 +44,7 @@ import contextlib
 import importlib.util
 import json
 import os
+import socket
 import sys
 import tempfile
 import time
@@ -50,14 +55,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 RELAY_DIR = REPO / "services" / "iris-voice-relay"
-HOSTED = (
-    "openai.com",
-    "anthropic.com",
-    "googleapis.com",
-    "azure.com",
-    "mistral.ai",
-    "cohere.ai",
-)
+T3_DIGEST = REPO / "hermes" / "jobs" / "t3-digest" / "t3_digest.py"
 BEFORE_S = 900  # earlier requests this recent are given as context
 BEFORE_MAX = 3
 CALL_TIMEOUT_S = 60.0
@@ -67,10 +65,13 @@ class EvalError(Exception):
     """A usage or input problem, reported without a traceback."""
 
 
-def load(name):
-    """A module of the relay directory, loaded by path. The relay reads its settings from
-    the environment when it is imported, so its data directory is a throwaway one."""
-    spec = importlib.util.spec_from_file_location(name, RELAY_DIR / (name + ".py"))
+def load(name, path=None):
+    """A module of the relay directory (or of `path`), loaded by path. The relay reads its
+    settings from the environment when it is imported, so its data directory is a throwaway
+    one."""
+    spec = importlib.util.spec_from_file_location(
+        name, path or RELAY_DIR / (name + ".py")
+    )
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
@@ -84,19 +85,54 @@ def load_relay():
     return relay
 
 
-def check_url(url):
-    """`url` when it is an http(s) URL of a local or private model server, else EvalError."""
+def local_host(host, private_host, resolve=socket.getaddrinfo):
+    """True when `host` is a local or private address or name: `private_host` (the t3-digest
+    job's rule: localhost, *.ts.net, a loopback, private or tailnet address) says so, or it
+    is a name whose every address, resolved now, is one. A name that does not resolve is
+    not local."""
+    host = host.lower().rstrip(".")
+    if not host:
+        return False
+    if private_host(host):
+        return True
+    try:
+        found = {info[4][0] for info in resolve(host, None)}
+    except OSError:
+        return False
+    return bool(found) and all(private_host(a.split("%")[0]) for a in found)
+
+
+def check_url(url, resolve=socket.getaddrinfo):
+    """`url` when it is an http(s) URL of a local or private model server (see local_host),
+    else EvalError. An allowlist: anything else, a hosted service or a public address, is
+    refused, so the transcripts stay on this network."""
     parts = urllib.parse.urlsplit(url or "")
-    host = (parts.hostname or "").lower()
+    host = (parts.hostname or "").lower().rstrip(".")
     if parts.scheme not in ("http", "https") or not host:
         raise EvalError(
             "the fast tier's URL is not an http(s) URL (set IRIS_FAST_URL or --url)"
         )
-    if any(host == h or host.endswith("." + h) for h in HOSTED):
+    digest = load("t3_digest", T3_DIGEST)
+    if not local_host(host, digest.private_host, resolve):
         raise EvalError(
-            "refusing a hosted service: the transcripts stay on this network"
+            "refusing a URL that is not local or private (loopback, private, tailnet "
+            "or *.ts.net): the transcripts stay on this network"
         )
     return url
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A model server that answers with a redirect is not followed: the target was never
+    checked."""
+
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def opener():
+    """The URL opener of the model call: no proxy (the http(s)_proxy variables would send
+    the transcripts elsewhere) and no redirect."""
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect)
 
 
 def read_requests(notes, origins):
@@ -166,7 +202,7 @@ def ask(url, model, system, user, timeout):
         {"Content-Type": "application/json", "Authorization": "Bearer iris"},
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:  # URL checked
+        with opener().open(req, timeout=timeout) as resp:  # URL checked
             data = json.load(resp)
         return str(data["choices"][0]["message"]["content"] or "")
     except (
@@ -180,11 +216,25 @@ def ask(url, model, system, user, timeout):
         raise EvalError(f"model call failed: {type(e).__name__}") from e
 
 
+def old_guards(relay, raw, request, origin):
+    """True when the relay's guards from before the vocabulary rule (only_drops, repair_ok,
+    grounded_repair) let the repair `request` of `raw` stand: what the old column means."""
+    request = relay.squash(request)
+    if not request or relay.same_words(request, raw):
+        return False
+    return bool(
+        relay.only_drops(raw, request)
+        or relay.repair_ok(raw, request)
+        or relay.grounded_repair(raw, request, origin)
+    )
+
+
 def judge(relay, raw, origin, reply, context):
     """What one reply means for the repair: {"route", "repair", "accepted", "widened"}.
     `repair` is the model's request text for a hermes or lookup route ("" otherwise);
-    `accepted` is whether the relay would keep it (repaired_text); `widened` whether only
-    the vocabulary rule let it stand."""
+    `accepted` is whether the relay would keep it: with a `context` (the new column) by
+    repaired_text, with None (the old column) by the old guards alone, never the vocabulary
+    rule; `widened` whether only the vocabulary rule let it stand."""
     first = reply.strip().split("\n", 1)[0] if reply.strip() else ""
     route, request = (
         relay.parse_header(first)
@@ -195,9 +245,12 @@ def judge(relay, raw, origin, reply, context):
     if route not in ("hermes", "lookup") or not request.strip():
         return out
     out["repair"] = relay.squash(request)
-    out["accepted"] = relay.repaired_text(raw, request, origin, context) is not None
-    if out["accepted"] and context is not None:
-        out["widened"] = relay.repaired_text(raw, request, origin, None) is None
+    old = old_guards(relay, raw, request, origin)
+    if context is None:
+        out["accepted"] = old
+    else:
+        out["accepted"] = relay.repaired_text(raw, request, origin, context) is not None
+        out["widened"] = out["accepted"] and not old
     return out
 
 
@@ -266,9 +319,12 @@ def _same(a, b):
 
 
 def private_dir(path):
-    """`path` created (with parents) and made mode 0700."""
+    """`path` created (with parents) and, when this call created it, made mode 0700. A
+    directory that was there is left as it is (its files are written 0600 either way)."""
+    existed = path.is_dir()
     path.mkdir(parents=True, exist_ok=True)
-    path.chmod(0o700)
+    if not existed:
+        path.chmod(0o700)
     return path
 
 

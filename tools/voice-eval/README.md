@@ -123,8 +123,12 @@ It reads the session jsons in `~/.local/share/iris/voice-notes/` (`--notes`; rea
 origin `wake` or `follow`, `--origins`, with some words), asks the model twice per request with
 the relay's own prompt code, once as the prompt was before the context and once with the
 reference block (his vocabulary of today, and the requests of the 15 minutes before as `He said`
-lines), and applies the relay's cap (`repaired_text`) to each repair. The model is the one at
-`IRIS_FAST_URL` (or `--url`); a hosted service's URL is refused. `--limit N` replays the newest
+lines), and judges each repair: the old column by the relay's guards from before the
+vocabulary rule (`only_drops`, `repair_ok`, `grounded_repair`), the new column by the cap as it
+runs now (`repaired_text`). The model is the one at `IRIS_FAST_URL` (or `--url`); only a
+loopback, private, tailnet (`100.64.0.0/10`), `localhost` or `*.ts.net` host is accepted (a
+name must resolve to such addresses), anything else is refused, and the call uses no proxy and
+follows no redirect. `--limit N` replays the newest
 N requests. `--dry-run` builds the prompts and calls nothing. Each call is one non-streamed
 request on a model the voice loop shares: keep `--limit` small and run it when the desk is
 quiet.
@@ -134,7 +138,7 @@ request: `file`, `origin`, `raw`, and for `old` and `new` the `route`, the `repa
 `accepted` (the cap let it stand) and `widened` (only the vocabulary rule did); `summary.json`
 holds the counts (answered, dropped, routed, repairs that differ from the raw words, accepted,
 widened, errors, and the requests where old and new differ). A call that fails is counted as an
-error and the replay goes on. The directory is mode 0700 and the files 0600; the report holds
+error and the replay goes on. The directory is made mode 0700 when the tool creates it (an existing one keeps its mode) and the files are 0600; the report holds
 his words, so it never goes into the repository, a PR or the vault. The tool prints counts only.
 `python3 -I tools/voice-eval/test_repair_eval.py` tests it with a stand-in model server.
 
