@@ -3,3 +3,6 @@ xcuserdata/
 *.xcuserstate
 build/
 DerivedData/
+
+# Per-developer signing values (copy Config/Local.xcconfig.example)
+Config/Local.xcconfig

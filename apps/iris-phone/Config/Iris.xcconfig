@@ -1,0 +1,7 @@
+// Build settings that belong to one developer, not to the repository. The values here are
+// placeholders. Copy Local.xcconfig.example to Local.xcconfig (untracked) and put your own
+// bundle id and Apple team id there.
+IRIS_BUNDLE_ID = com.example.iris
+DEVELOPMENT_TEAM =
+
+#include? "Local.xcconfig"

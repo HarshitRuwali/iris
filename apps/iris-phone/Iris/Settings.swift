@@ -5,7 +5,7 @@ import Security
 /// the first unlock, so a watch request works while the phone is locked); the URL in
 /// UserDefaults.
 enum Settings {
-    static let defaultURL = "https://skullsaints.tail23173d.ts.net/iris"
+    static let defaultURL = "https://deskbox.example.ts.net/iris"
     private static let urlKey = "baseURL"
     private static let service = "iris.phone.token"
 
@@ -22,12 +22,11 @@ enum Settings {
 
     static var token: String {
         get { readToken() ?? "" }
-        set { saveToken(newValue) }
+        set { storeToken(newValue) }
     }
 
     static func client() throws -> IrisClient {
-        guard let url = URL(string: baseURL), url.scheme == "https" || url.scheme == "http",
-              !token.isEmpty
+        guard let url = URL(string: baseURL), url.scheme == "https", !token.isEmpty
         else { throw IrisError.notConfigured }
         return IrisClient(baseURL: url, token: token)
     }
@@ -46,17 +45,20 @@ enum Settings {
         return String(data: data, encoding: .utf8)
     }
 
-    private static func saveToken(_ token: String) {
+    /// Stores the token in the Keychain; the status is `errSecSuccess` when it is kept. An
+    /// empty token only deletes the old one.
+    @discardableResult
+    static func storeToken(_ token: String) -> OSStatus {
         let base: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
         ]
         SecItemDelete(base as CFDictionary)
         let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty else { return errSecSuccess }
         var add = base
         add[kSecValueData as String] = Data(trimmed.utf8)
         add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        SecItemAdd(add as CFDictionary, nil)
+        return SecItemAdd(add as CFDictionary, nil)
     }
 }

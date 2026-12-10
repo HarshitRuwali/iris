@@ -78,7 +78,7 @@ struct TalkWidget: Widget {
 /// listening, press again to send.
 struct TalkControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
-        StaticControlConfiguration(kind: "com.harshitruwali.iris.talk") {
+        StaticControlConfiguration(kind: "iris.talk") {
             ControlWidgetButton(action: TalkIntent()) {
                 Label("Talk to Iris", systemImage: "mic.fill")
             }

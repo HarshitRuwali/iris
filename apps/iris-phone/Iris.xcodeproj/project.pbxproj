@@ -54,6 +54,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		1A000000000000000000005A /* Iris.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Config/Iris.xcconfig; sourceTree = "<group>"; };
 		1A0000000000000000000007 /* Iris.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Iris.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		1A0000000000000000000008 /* IrisWatch.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = IrisWatch.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		1A0000000000000000000009 /* IrisWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = IrisWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -133,6 +134,7 @@
 				1A0000000000000000000006 /* Shared */,
 				1A000000000000000000000D /* Intents */,
 				1A000000000000000000000C /* IrisWidgets */,
+				1A000000000000000000005A /* Iris.xcconfig */,
 				1A0000000000000000000003 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -324,6 +326,7 @@
 /* Begin XCBuildConfiguration section */
 		1A0000000000000000000040 /* Debug */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = 1A000000000000000000005A /* Iris.xcconfig */;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ENABLE_MODULES = YES;
@@ -369,6 +372,7 @@
 		};
 		1A0000000000000000000041 /* Release */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = 1A000000000000000000005A /* Iris.xcconfig */;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ENABLE_MODULES = YES;
@@ -416,7 +420,6 @@
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = WF7252235W;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = Iris;
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Iris listens while you talk to her and sends the recording to your desk box.";
@@ -429,7 +432,7 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 0.1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.harshitruwali.iris;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(IRIS_BUNDLE_ID)";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -443,7 +446,6 @@
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = WF7252235W;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = Iris;
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Iris listens while you talk to her and sends the recording to your desk box.";
@@ -456,7 +458,7 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 0.1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.harshitruwali.iris;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(IRIS_BUNDLE_ID)";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -470,18 +472,17 @@
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = WF7252235W;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = Iris;
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Iris records when you tap and sends the recording to your desk box through the iPhone.";
-				INFOPLIST_KEY_WKCompanionAppBundleIdentifier = com.harshitruwali.iris;
+				INFOPLIST_KEY_WKCompanionAppBundleIdentifier = "$(IRIS_BUNDLE_ID)";
 				INFOPLIST_KEY_WKRunsIndependentlyOfCompanionApp = NO;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 0.1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.harshitruwali.iris.watchkitapp;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(IRIS_BUNDLE_ID).watchkitapp";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = watchos;
 				SKIP_INSTALL = YES;
@@ -496,18 +497,17 @@
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = WF7252235W;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = Iris;
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Iris records when you tap and sends the recording to your desk box through the iPhone.";
-				INFOPLIST_KEY_WKCompanionAppBundleIdentifier = com.harshitruwali.iris;
+				INFOPLIST_KEY_WKCompanionAppBundleIdentifier = "$(IRIS_BUNDLE_ID)";
 				INFOPLIST_KEY_WKRunsIndependentlyOfCompanionApp = NO;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 0.1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.harshitruwali.iris.watchkitapp;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(IRIS_BUNDLE_ID).watchkitapp";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = watchos;
 				SKIP_INSTALL = YES;
@@ -522,7 +522,6 @@
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = WF7252235W;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = IrisWidgets/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Iris;
@@ -533,7 +532,7 @@
 					"@executable_path/../../Frameworks",
 				);
 				MARKETING_VERSION = 0.1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.harshitruwali.iris.widgets;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(IRIS_BUNDLE_ID).widgets";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;
@@ -548,7 +547,6 @@
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = WF7252235W;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = IrisWidgets/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Iris;
@@ -559,7 +557,7 @@
 					"@executable_path/../../Frameworks",
 				);
 				MARKETING_VERSION = 0.1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.harshitruwali.iris.widgets;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(IRIS_BUNDLE_ID).widgets";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;
