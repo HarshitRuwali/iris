@@ -52,24 +52,32 @@ The retry queue: the homeserver is sometimes unreachable for minutes (its proxy 
 530 or 502). A send that fails for a transient reason is not lost: the plugin writes it to a
 queue on disk and answers `queued`. Transient means what the adapter reports as
 `Matrix <method> failed: <detail>` with an HTTP status of 5xx, 408 or 429 (also
-`M_LIMIT_EXCEEDED`), a timeout (an empty detail is one), a refused or reset connection or a
-DNS failure. Everything else is refused at once as before: any other 4xx (403, 404, a bad room),
-a media filter refusal, a missing media file, no home room, and `send still running after
-60s`, which may have gone out and so is never retried. A request whose text already went out and
-whose media upload then failed is refused too, because a retry would post the text twice.
+`M_LIMIT_EXCEEDED`), a timeout (an empty detail, or a detail that is only "timeout"), a
+homeserver's own 5xx text that arrives without its status (`Internal server error`, `Server is
+starting up`, a bare `M_UNKNOWN`), a refused or reset connection or a DNS failure. The word
+"timeout" inside an otherwise permanent error does not make it transient. A send that is still
+running after 60 s is cancelled and kept as transient: it stays at the head of its room and is
+retried. Everything else is refused at once as before: any other 4xx (403, 404, a bad room), a
+media filter refusal, a missing media file and no home room. A request whose text already went
+out and whose media upload then failed is refused too, because a retry would post the text twice.
+A text over 15000 bytes is refused, not queued: the adapter sends a long text in chunks and a
+retry could repeat the chunks that already went out. A send that finds its room's turn or the
+adapter busy for 20 s is queued (refused only when there is no usable queue).
 A send while the adapter is not connected is also still refused (the `--ping` flow).
 
 - Location: `$HERMES_MATRIX_OUTBOX_QUEUE`, else `$XDG_STATE_HOME/iris/matrix-outbox-queue`,
   else `~/.local/state/iris/matrix-outbox-queue`. State, not runtime, so it survives a
   reboot. The directory is 0700. One file per request, `<ns since epoch>-<sequence>-<room
   tag>.json`, written to a temporary name, synced and renamed (0600): a crash leaves a whole
-  file or none. The file holds the target, the text and `text_only` as the client sent them,
-  so it holds message text: keep it out of backups and the vault. A file that cannot be read
-  is renamed `*.json.bad` and kept for a look, never retried.
+  file or none. Temporary files older than a minute are removed once, when the gateway starts. The file holds the target, the text and `text_only` as the client sent them,
+  so it holds message text: keep it out of backups and the vault. A file that cannot be read,
+  and any other `*.json` file in the directory, is renamed `*.bad` and kept for a look, never
+  retried.
 - Order: a thread in the gateway drains the queue, oldest first, one room at a time (a room
   is the target without its thread; the home room counts as its own). While a room has queued
-  requests, every later send to it goes behind them without being tried, so order is kept.
-  Rooms wait independently.
+  requests, every later send to it goes behind them without being tried, so order is kept: one
+  lock per room is held across the check, the attempt and the enqueue. Rooms wait independently.
+  On unload the thread stops after the item it is on.
 - Backoff: after a failed attempt a room waits 15 s, then 30, 60, 120, 240 and 300 s, each
   with up to 20 % jitter added; it resets when a request goes out. A gateway whose adapter is
   not connected counts as a failed attempt and keeps the queue. On a gateway start the thread
@@ -83,7 +91,8 @@ A send while the adapter is not connected is also still refused (the `--ping` fl
   Set `$HERMES_MATRIX_OUTBOX_DELAY_NOTE` to `0`, `off`, `false` or `no` to switch it off.
 - Limits: at most 1000 requests wait; a send over that is refused ("the retry queue is full").
   Delivery is at least once: a crash between the send and the removal of its file can post it
-  twice. These settings are read from the gateway's environment (`~/.hermes/.env`).
+  twice, and so can a send that timed out (60 s) or answered 502 or 504 after the homeserver
+  had taken it. These settings are read from the gateway's environment (`~/.hermes/.env`).
 - Unreachable for longer than the max age: those requests are gone, and the log says so.
 
 Messages sent to Iris while the gateway restarts (the nightly update restarts it) are skipped

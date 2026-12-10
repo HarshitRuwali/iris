@@ -687,8 +687,8 @@ class Clock:
 class Net:
     """A fake sender whose answers a test scripts: `down` rooms answer with `error`."""
 
-    def __init__(self, error=ERR_530):
-        self.error, self.down, self.calls = error, True, []
+    def __init__(self, error=ERR_530, down=True):
+        self.error, self.down, self.calls = error, down, []
 
     def __call__(self, tool, args):
         self.calls.append(args)
@@ -729,6 +729,14 @@ def test_transient_vs_permanent_table():
         "Matrix send failed: Server disconnected": True,
         "Matrix send failed: Temporary failure in name resolution": True,
         "Matrix send_image_file failed: timed out": True,
+        # the homeserver's own 5xx texts arrive without their status
+        "Matrix send failed: Internal server error": True,
+        "Matrix send failed: Server is starting up": True,
+        "Matrix send failed: M_UNKNOWN: Internal server error": True,
+        "Matrix send failed: M_UNKNOWN": True,
+        "Matrix send failed: Timeout": True,
+        "Matrix send failed: asyncio.TimeoutError": True,
+        "Matrix send failed: read timeout": True,
         # permanent
         "Matrix send failed: 403: M_FORBIDDEN: not in the room": False,
         "Matrix send failed: 404: Not Found": False,
@@ -737,6 +745,10 @@ def test_transient_vs_permanent_table():
         "Matrix send failed: 413: M_TOO_LARGE": False,
         "Matrix send failed: M_FORBIDDEN: You do not have permission": False,
         "Matrix send failed: 403: the proxy timed out talking to auth": False,
+        "Matrix send failed: User @a:b not in room !x (timeout policy)": False,
+        "Matrix send failed: M_FORBIDDEN: timeout": False,
+        "Matrix send failed: M_UNKNOWN_TOKEN": False,
+        "Matrix send failed: Not connected": False,
         "no such room": False,
         "nothing to send": False,
         "no Matrix home room is configured": False,
@@ -1073,7 +1085,17 @@ def test_queue_full_and_bad_files():
     box.drain_once()
     left = sorted(p.name for p in (TMP / "q-bad").iterdir())
     check(any(n.endswith(".json.bad") for n in left), "bad file set aside", left)
-    check(".tmp-leftover" not in left, "temporary leftovers are removed", left)
+    check(
+        ".tmp-leftover" in left, "a temporary file is not touched while serving", left
+    )
+    old = time.time() - 3600
+    os.utime(TMP / "q-bad" / ".tmp-leftover", (old, old))
+    (TMP / "q-bad" / ".tmp-fresh").write_text("being written")
+    box.start_drain()
+    box.stop_drain()
+    left = sorted(p.name for p in (TMP / "q-bad").iterdir())
+    check(".tmp-leftover" not in left, "an old leftover is removed at start", left)
+    check(".tmp-fresh" in left, "a fresh temporary file is kept", left)
 
 
 def test_a_disk_failure_refuses_instead_of_losing_silently():
@@ -1145,6 +1167,235 @@ def test_queue_names_sort_in_arrival_order_even_if_the_clock_steps_back():
         clock.now += step
         ids.append(queue.add("matrix:!a:x", f"m{len(ids)}", False))
     check(queue.names() == ids, "sorted names are arrival order", queue.names())
+
+
+def test_names_never_takes_a_temp_file_from_an_add_in_progress():
+    # Review #106 finding 1: another thread listing the queue between add()'s write and its
+    # rename used to unlink the temp file, so the rename failed (159 of 400 adds, 2 threads).
+    queue = plugin.Queue(TMP / "q-race")
+    real_fsync = os.fsync
+    seen = []
+
+    def fsync(fd):
+        t = threading.Thread(target=lambda: seen.append(queue.names()))
+        t.start()
+        t.join()
+        return real_fsync(fd)
+
+    with mock.patch.object(os, "fsync", fsync):
+        try:
+            name = queue.add("matrix", "hello", False)
+        except OSError as e:
+            name = None
+            check(False, "add survives a concurrent names()", repr(e))
+    check(name is not None and queue.names() == [name], "the add landed", queue.names())
+
+
+def test_a_hanging_send_is_kept_at_the_head_not_dropped():
+    # Review #106 finding 2: "send still running" was permanent, so the drain dropped the item.
+    answers = [
+        json.dumps({"error": "send still running after 60s", "timed_out": True}),
+        json.dumps({"success": True, "message_id": "$e"}),
+    ]
+    calls = []
+
+    def send(_tool, args):
+        calls.append(args["message"])
+        return answers[min(len(calls), 2) - 1]
+
+    box, queue, clock = make_box(send, "q-hang")
+    queue.add("matrix", "important", False)
+    box.drain_once()
+    check(queue.count() == 1, "kept after the send timed out", queue.names())
+    check(queue.count() == 1 and box.rooms, "the room backs off", box.rooms)
+    clock.now += 600
+    box.drain_once()
+    check(queue.names() == [] and len(calls) == 2, "sent on the retry", calls)
+    # a first-try timeout is queued too (answered queued), not refused
+    answers[:] = [
+        json.dumps({"error": "send still running after 60s", "timed_out": True})
+    ]
+    calls.clear()
+    box2, _q2, _ = make_box(send, "q-hang2")
+    reply = box2.handle(req(target="matrix", message="x"))
+    check(reply.get("queued") is True, "a timed out send is queued", reply)
+
+
+def test_gateway_send_cancels_a_send_that_timed_out():
+    import asyncio
+    import types
+
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target=loop.run_forever, daemon=True)
+    thread.start()
+    state = {"cancelled": False, "posted": False}
+
+    async def slow_deliver(*_a):
+        try:
+            await asyncio.sleep(0.6)
+            state["posted"] = True
+        except asyncio.CancelledError:
+            state["cancelled"] = True
+            raise
+        return {"success": True}
+
+    cfg = types.ModuleType("gateway.config")
+    cfg.Platform = types.SimpleNamespace(MATRIX="matrix")
+    runner = types.SimpleNamespace(
+        _gateway_loop=loop,
+        adapters={"matrix": types.SimpleNamespace(is_connected=True)},
+    )
+    try:
+        with (
+            mock.patch.dict(
+                sys.modules,
+                {"gateway": types.ModuleType("gateway"), "gateway.config": cfg},
+            ),
+            mock.patch.object(plugin, "_runner", lambda: runner),
+            mock.patch.object(plugin, "deliver", slow_deliver),
+        ):
+            out = plugin.gateway_send(
+                "send_message", {"target": "matrix:!r:x", "message": "m"}, timeout=0.1
+            )
+        time.sleep(0.8)
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(2)
+    check(out.get("timed_out") is True, "marked timed_out", out)
+    check(
+        state["cancelled"] and not state["posted"], "the coroutine was cancelled", state
+    )
+
+
+def test_a_concurrent_send_cannot_overtake_a_failing_one():
+    # Review #106 finding 3: B, arriving while A's attempt was running, posted before A was queued.
+    gate = threading.Event()
+    posted = []
+    count = [0]
+
+    def send(_tool, args):
+        count[0] += 1
+        if count[0] == 1:
+            gate.wait(5)
+            return json.dumps({"error": ERR_530})
+        posted.append(args["message"])
+        return json.dumps({"success": True, "message_id": "$e"})
+
+    box, queue, _clock = make_box(send, "q-inv")
+    replies = {}
+    ta = threading.Thread(
+        target=lambda: replies.update(
+            A=box.handle(req(target="matrix:!a:x", message="A"))
+        )
+    )
+    ta.start()
+    time.sleep(0.2)
+    tb = threading.Thread(
+        target=lambda: replies.update(
+            B=box.handle(req(target="matrix:!a:x", message="B"))
+        )
+    )
+    tb.start()
+    time.sleep(0.2)
+    gate.set()
+    ta.join(5)
+    tb.join(5)
+    check(posted == [], "B was not posted ahead of A", posted)
+    check(
+        replies["A"].get("queued") and replies["B"].get("queued"),
+        "both queued",
+        replies,
+    )
+    check(
+        queued_messages(queue) == ["A", "B"],
+        "queued in arrival order",
+        queued_messages(queue),
+    )
+
+
+def test_a_busy_adapter_queues_instead_of_refusing_when_there_is_a_queue():
+    box, queue, _ = make_box(Net(down=False), "q-busy")
+    box.lock.acquire()
+    try:
+        with mock.patch.object(plugin, "LOCK_WAIT_S", 0.05):
+            reply = box.handle(req(target="matrix", message="hi"))
+    finally:
+        box.lock.release()
+    check(reply.get("queued") is True, "queued, not refused", reply)
+    check(queued_messages(queue) == ["hi"], "kept", queued_messages(queue))
+
+
+def test_a_text_too_long_to_chunk_safely_is_refused_not_queued():
+    box, queue, _ = make_box(Net(), "q-long")
+    reply = box.handle(
+        req(target="matrix", message="x" * (plugin.MAX_QUEUED_BYTES + 1))
+    )
+    check(reply["ok"] is False and "queued" not in reply, "refused", reply)
+    check(
+        "too long to queue" in reply["error"] and queue.names() == [],
+        "not queued",
+        reply,
+    )
+    reply = box.handle(req(target="matrix", message="é" * 5000))  # 10000 bytes: fits
+    check(reply.get("queued") is True, "under the byte limit is queued", reply)
+
+
+def test_a_stray_json_file_is_set_aside_not_fatal():
+    box, queue, clock = make_box(Net(down=False), "q-stray")
+    queue.add("matrix", "m", False)
+    (TMP / "q-stray" / "notes.json").write_text("{}")
+    clock.now += 1
+    try:
+        box.drain_once()
+        raised = None
+    except Exception as e:  # noqa: BLE001
+        raised = e
+    check(raised is None, "drain_once does not raise", repr(raised))
+    left = sorted(p.name for p in (TMP / "q-stray").iterdir())
+    check(left == ["notes.json.bad"], "stray moved aside, request sent", left)
+    check(
+        box.handle(req(target="matrix:!o:x", message="hi"))["ok"] is True,
+        "sends still work",
+    )
+
+
+def test_the_drain_stops_between_items_and_stop_joins_the_thread():
+    box, queue, _ = make_box(Net(down=False), "q-stop")
+    for i in range(3):
+        queue.add("matrix", f"m{i}", False)
+    net = box.send
+
+    def stop_after_first(tool, args):
+        out = net(tool, args)
+        box.stopping.set()
+        return out
+
+    box.send = stop_after_first
+    box.drain_once()
+    check(len(net.calls) == 1 and queue.count() == 2, "one item then stop", net.calls)
+    box2, _q2, _ = make_box(Net(down=False), "q-join")
+    box2.start_drain()
+    box2.stop_drain()
+    check(box2.thread is not None and not box2.thread.is_alive(), "joined")
+
+
+def test_rooms_survive_concurrent_updates():
+    box, _queue, _ = make_box(Net(), "q-rooms")
+    errors = []
+
+    def hammer(n):
+        try:
+            for i in range(300):
+                box._backoff(f"t{n}-{i % 7}")
+                with box.state_lock:
+                    box.rooms.pop(f"t{n}-{i % 5}", None)
+        except Exception as e:  # noqa: BLE001
+            errors.append(e)
+
+    threads = [threading.Thread(target=hammer, args=(n,)) for n in range(4)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    check(not errors, "no error", errors)
 
 
 for name, fn in list(globals().items()):

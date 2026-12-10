@@ -99,6 +99,14 @@ DEFAULT_MAX_AGE_S = 12 * 3600.0  # a queued request older than this is dropped
 DELAY_NOTE_AFTER_S = 120.0  # a request delayed longer than this gets a note
 MAX_QUEUED = 1000  # a full queue refuses new requests instead of growing the disk use
 IDLE_POLL_S = 60.0  # the drain thread looks at the queue at least this often
+DRAIN_LOCK_WAIT_S = 1.0  # the drain thread gives up a busy room's lock this fast
+STOP_JOIN_S = 5.0  # an unload waits this long for the drain thread
+TMP_MIN_AGE_S = (
+    60.0  # a leftover temporary file is removed at start when older than this
+)
+# A text over this many bytes is not queued: the adapter splits a long text into chunks, and
+# a retry after a later chunk failed would post the earlier ones again.
+MAX_QUEUED_BYTES = 15000
 
 
 def socket_path(env: dict[str, str] | None = None) -> str:
@@ -131,7 +139,6 @@ _TRANSIENT_WORDS = (
     "gateway time-out",
     "gateway timeout",
     "timed out",
-    "timeout",
     "connection refused",
     "connection reset",
     "connection aborted",
@@ -147,6 +154,15 @@ _TRANSIENT_WORDS = (
     "getaddrinfo",
     "clientconnectorerror",
     "clientoserror",
+    # the homeserver's own 5xx texts, which reach us without their status
+    "internal server error",
+    "server is starting up",
+)
+_M_UNKNOWN = re.compile(r"\bm_unknown\b")  # M_UNKNOWN itself, not M_UNKNOWN_TOKEN
+# "timeout" counts only when it is the whole detail ("Timeout", "asyncio.TimeoutError", "read
+# timeout"), not a word inside a permanent error ("... (timeout policy)")
+_TIMEOUT_ONLY = re.compile(
+    r"(?:(?:read|connect|connection|socket|request|total) )?(?:[\w.]*\.)?\w*timeout\w*(?: error)?[:.]?"
 )
 
 
@@ -155,8 +171,8 @@ def is_transient(error: Any) -> bool:
     homeserver could not be reached right now, so the same request may work later.
 
     Only a failure of the form ``Matrix <method> failed: <detail>`` can be transient: every
-    other text (policy, bad target, a media filter, "send still running", which may have gone
-    out) is permanent. An HTTP status decides first: 5xx, 408 and 429 are transient, every
+    other text (policy, bad target, a media filter) is permanent. (A send that timed out is
+    not told by its text: ``gateway_send`` marks it ``timed_out``.) An HTTP status decides first: 5xx, 408 and 429 are transient, every
     other 4xx is not. Without a status the detail is matched against the usual network
     failures; an empty detail is a timeout (``str(asyncio.TimeoutError())`` is empty)."""
     match = _FAILED.match(error) if isinstance(error, str) else None
@@ -170,7 +186,11 @@ def is_transient(error: Any) -> bool:
         code = int(status.group(1))
         return code >= 500 or code in (408, 429)
     low = detail.lower()
-    return any(word in low for word in _TRANSIENT_WORDS)
+    return (
+        any(word in low for word in _TRANSIENT_WORDS)
+        or _M_UNKNOWN.search(low) is not None
+        or _TIMEOUT_ONLY.fullmatch(low) is not None
+    )
 
 
 def backoff_base(failures: int) -> float:
@@ -251,6 +271,9 @@ def with_delay_note(
     return f"{message.rstrip()}\n\n{delay_note(queued_at, now)}"
 
 
+_QUEUE_NAME = re.compile(r"\d+-\d+-[0-9a-f]+\.json")
+
+
 class Queue:
     """Requests waiting for a retry: one JSON file each in one directory (0700), written to a
     temporary name and renamed into place (0600), so a crash leaves a whole file or none.
@@ -273,18 +296,46 @@ class Queue:
         os.chmod(self.path, 0o700)
 
     def names(self) -> list[str]:
-        """Queued file names, oldest first. Leftover temporary files are removed."""
+        """Queued file names, oldest first. A ``*.json`` file whose name is not one this
+        queue writes is renamed ``<name>.bad`` and left out. Temporary files (``.tmp-*``,
+        an `add` in progress) are never touched here: see `clean_temps`."""
         try:
             listing = os.listdir(self.path)
         except FileNotFoundError:
             return []
+        good = []
         for name in listing:
-            if name.startswith(".tmp-"):
+            if not name.endswith(".json") or name.startswith("."):
+                continue
+            if _QUEUE_NAME.fullmatch(name):
+                good.append(name)
+            else:
+                _log.warning(
+                    "matrix-outbox: stray file %s in the queue, set aside", name
+                )
                 with contextlib.suppress(OSError):
+                    os.replace(self.path / name, self.path / f"{name}.bad")
+        return sorted(good)
+
+    def clean_temps(self, min_age: float = TMP_MIN_AGE_S) -> int:
+        """Remove ``.tmp-*`` files older than `min_age` seconds: what a crash left between
+        the write and the rename. Called once at start, never while sends are served, so
+        it cannot take the file of an `add` in progress. Returns how many were removed."""
+        removed = 0
+        try:
+            listing = os.listdir(self.path)
+        except FileNotFoundError:
+            return 0
+        for name in listing:
+            if not name.startswith(".tmp-"):
+                continue
+            try:
+                if time.time() - os.stat(self.path / name).st_mtime > min_age:
                     os.unlink(self.path / name)
-        return sorted(
-            n for n in listing if n.endswith(".json") and not n.startswith(".")
-        )
+                    removed += 1
+            except OSError:
+                continue
+        return removed
 
     def count(self) -> int:
         return len(self.names())
@@ -399,6 +450,12 @@ class Outbox:
             random.random
         )  # the backoff jitter; a test pins it
         self.rooms: dict[str, dict] = {}  # room tag -> {"failures": n, "due": epoch}
+        self.state_lock = (
+            threading.Lock()
+        )  # nosafe: SAFE401  # guards `rooms`, `room_locks`
+        # One lock per room, held across "has it pending", the attempt and the enqueue (a
+        # client) or across one queued item (the drain), so the order of a room cannot invert.
+        self.room_locks: dict[str, threading.Lock] = {}
         self.wake = threading.Event()
         self.stopping = threading.Event()
         self.thread: threading.Thread | None = None
@@ -433,11 +490,36 @@ class Outbox:
             reason = f"{type(e).__name__}: {e}"[:300]
         return {"ok": True} if not reason else _fail(reason)
 
+    def _room_lock(self, tag: str) -> threading.Lock:
+        with self.state_lock:
+            return self.room_locks.setdefault(tag, threading.Lock())  # nosafe: SAFE401
+
     def _send(self, target: str, message: str, text_only: bool = False) -> dict:
+        if self.queue is None:
+            return self._send_locked(target, message, text_only)
+        room_lock = self._room_lock(_room_tag(room_key(target)))
+        started = time.monotonic()
+        if not room_lock.acquire(timeout=LOCK_WAIT_S):
+            # another send to this room is still running; this one waits its turn in the queue
+            return self._enqueue(
+                target, message, text_only, "another send to the room is running"
+            )
+        try:
+            # the two waits share one LOCK_WAIT_S, so a caller's total stays under its timeout
+            left = max(0.0, LOCK_WAIT_S - (time.monotonic() - started))
+            return self._send_locked(target, message, text_only, left)
+        finally:
+            room_lock.release()
+
+    def _send_locked(
+        self, target: str, message: str, text_only: bool, lock_wait: float | None = None
+    ) -> dict:
+        """The pending check, the attempt and the enqueue, under the room's lock (with no
+        queue there is nothing to order)."""
         if self.queue is not None and self.queue.has_pending(room_key(target)):
             # earlier requests to this room are still waiting: go behind them, keep the order
             return self._enqueue(target, message, text_only, "earlier requests wait")
-        state, detail = self._attempt(target, message, text_only)
+        state, detail = self._attempt(target, message, text_only, lock_wait=lock_wait)
         if state == "sent":
             _log.info("matrix-outbox: sent to %s (%d chars)", target, len(message))
             return {"ok": True, "result": detail}
@@ -458,13 +540,17 @@ class Outbox:
         message: str,
         text_only: bool,
         queued_at: float | None = None,
+        lock_wait: float | None = None,
     ) -> tuple[str, Any]:
-        """One try. ("sent", result), ("transient", error: retry later), ("unavailable",
-        reason: no live adapter or the lock is held, nothing was tried) or ("failed", error:
-        permanent). `queued_at` marks a retry: a long wait adds the delay note."""
-        if not self.lock.acquire(timeout=LOCK_WAIT_S):
-            return "unavailable", (
-                f"busy: another send is still running after {LOCK_WAIT_S:.0f}s"
+        """One try. ("sent", result), ("transient", error: retry later; also the adapter lock
+        held too long, nothing was tried, and a send that timed out, which may have been
+        delivered, so a retry can post it twice), ("unavailable", reason: no live adapter,
+        nothing was tried) or ("failed", error: permanent). `queued_at` marks a retry: a
+        long wait adds the delay note."""
+        wait = LOCK_WAIT_S if lock_wait is None else lock_wait
+        if not self.lock.acquire(timeout=wait):
+            return "transient", (
+                f"busy: another send is still running after {wait:.0f}s"
             )
         try:
             if not _safe_live(self.live):
@@ -494,6 +580,11 @@ class Outbox:
             return "failed", "the sender returned a reply that is not JSON"
         if isinstance(result, dict) and result.get("error"):
             error = str(result["error"])[:300]
+            if result.get("timed_out"):
+                return (
+                    "transient",
+                    error,
+                )  # cancelled, but it may have gone out: keep it
             posted = result.get("posted") or 0
             # a failure after part of the request went out would post that part twice
             if posted == 0 and is_transient(error):
@@ -502,6 +593,17 @@ class Outbox:
         return "sent", result
 
     def _enqueue(self, target: str, message: str, text_only: bool, why: str) -> dict:
+        size = len(message.encode("utf-8"))
+        if size > MAX_QUEUED_BYTES:
+            _log.warning(
+                "matrix-outbox: send to %s not queued: %d bytes is over the %d byte limit",
+                target,
+                size,
+                MAX_QUEUED_BYTES,
+            )
+            return _fail(
+                f"not sent and too long to queue ({size} bytes, limit {MAX_QUEUED_BYTES})"
+            )
         try:
             name = self.queue.add(target, message, text_only)
         except (QueueFull, OSError) as e:
@@ -518,16 +620,19 @@ class Outbox:
 
     # --- the drain thread ---------------------------------------------------------------
 
-    def _backoff(self, tag: str, only_new: bool = False) -> None:
+    def _backoff(self, tag: str, only_new: bool = False) -> float:
         """Record a failed attempt for a room: its next one is due after the backoff.
-        With `only_new` a room the drain already tracks is left alone."""
-        state = self.rooms.get(tag)
-        if state is not None and only_new:
-            return
-        if state is None:
-            state = self.rooms[tag] = {"failures": 0, "due": 0.0}
-        state["failures"] += 1
-        state["due"] = self.clock() + backoff_delay(state["failures"], self.rand)
+        With `only_new` a room the drain already tracks is left alone. Returns the seconds
+        until the room is due."""
+        with self.state_lock:
+            state = self.rooms.get(tag)
+            if state is not None and only_new:
+                return state["due"] - self.clock()
+            if state is None:
+                state = self.rooms[tag] = {"failures": 0, "due": 0.0}
+            state["failures"] += 1
+            state["due"] = self.clock() + backoff_delay(state["failures"], self.rand)
+            return state["due"] - self.clock()
 
     def drain_once(self) -> float | None:
         """One pass over the queue, oldest first, per room. A room whose attempt fails with
@@ -540,8 +645,9 @@ class Outbox:
         rooms: dict[str, list[str]] = {}
         for name in self.queue.names():
             rooms.setdefault(Queue.room_tag_of(name), []).append(name)
-        for tag in [t for t in self.rooms if t not in rooms]:
-            del self.rooms[tag]  # emptied: forget its backoff
+        with self.state_lock:
+            for tag in [t for t in self.rooms if t not in rooms]:
+                del self.rooms[tag]  # emptied: forget its backoff
         soonest: float | None = None
         for tag, names in rooms.items():
             if self.stopping.is_set():
@@ -552,52 +658,70 @@ class Outbox:
         return soonest
 
     def _drain_room(self, tag: str, names: list[str]) -> float | None:
+        room_lock = self._room_lock(tag)
         for name in names:
-            now = self.clock()
-            age = now - Queue.queued_at(name)
-            if age > self.max_age:
-                body = self.queue.load(name)
-                where = body["target"] if body else f"room tag {tag}"
-                _log.warning(
-                    "matrix-outbox: dropped a queued send to %s: %.0f s old, over the %.0f s limit",
-                    where,
-                    age,
-                    self.max_age,
-                )
-                self.queue.remove(name)
-                continue
-            state = self.rooms.get(tag)
-            if state and state["due"] > now:
-                return state["due"] - now
-            body = self.queue.load(name)
-            if body is None:
-                continue
-            outcome, detail = self._attempt(
-                body["target"],
-                body["message"],
-                body.get("text_only") is True,
-                queued_at=Queue.queued_at(name),
-            )
-            if outcome == "sent":
-                _log.info(
-                    "matrix-outbox: sent a queued request to %s (%d chars, waited %.0f s)",
-                    body["target"],
-                    len(body["message"]),
-                    self.clock() - Queue.queued_at(name),
-                )
-                self.queue.remove(name)
-                self.rooms.pop(tag, None)
-            elif outcome == "failed":
-                _log.warning(
-                    "matrix-outbox: dropped a queued send to %s: refused: %s",
-                    body["target"],
-                    " ".join(str(detail).split())[:100],
-                )
-                self.queue.remove(name)
-            else:  # transient or unavailable: this room waits, the order is kept
-                self._backoff(tag)
-                return self.rooms[tag]["due"] - self.clock()
+            if self.stopping.is_set():
+                return None
+            if not room_lock.acquire(timeout=DRAIN_LOCK_WAIT_S):
+                return DRAIN_LOCK_WAIT_S  # a client send to the room is running: look again soon
+            try:
+                stop, wait = self._drain_item(tag, name)
+            finally:
+                room_lock.release()
+            if stop:
+                return wait
         return None
+
+    def _drain_item(self, tag: str, name: str) -> tuple[bool, float | None]:
+        """One queued request, under its room's lock. (True, seconds) ends the room's turn."""
+        now = self.clock()
+        age = now - Queue.queued_at(name)
+        if age > self.max_age:
+            body = self.queue.load(name)
+            where = body["target"] if body else f"room tag {tag}"
+            _log.warning(
+                "matrix-outbox: dropped a queued send to %s: %.0f s old, over the %.0f s limit",
+                where,
+                age,
+                self.max_age,
+            )
+            self.queue.remove(name)
+            return False, None
+        with self.state_lock:
+            state = self.rooms.get(tag)
+            due = state["due"] if state else 0.0
+        if due > now:
+            return True, due - now
+        body = self.queue.load(name)
+        if body is None:
+            return False, None
+        outcome, detail = self._attempt(
+            body["target"],
+            body["message"],
+            body.get("text_only") is True,
+            queued_at=Queue.queued_at(name),
+        )
+        if outcome == "sent":
+            _log.info(
+                "matrix-outbox: sent a queued request to %s (%d chars, waited %.0f s)",
+                body["target"],
+                len(body["message"]),
+                self.clock() - Queue.queued_at(name),
+            )
+            self.queue.remove(name)
+            with self.state_lock:
+                self.rooms.pop(tag, None)
+            return False, None
+        if outcome == "failed":
+            _log.warning(
+                "matrix-outbox: dropped a queued send to %s: refused: %s",
+                body["target"],
+                " ".join(str(detail).split())[:100],
+            )
+            self.queue.remove(name)
+            return False, None
+        # transient or unavailable: this room waits, the order is kept
+        return True, self._backoff(tag)
 
     def _drain_loop(self) -> None:
         while not self.stopping.is_set():
@@ -617,14 +741,19 @@ class Outbox:
         """Start the thread that retries the queue (it resumes what an earlier run left)."""
         if self.queue is None or self.thread is not None:
             return
+        self.queue.clean_temps()  # only here: a temp file may be an `add` in progress later
         self.thread = threading.Thread(
             target=self._drain_loop, name="matrix-outbox-drain", daemon=True
         )
         self.thread.start()
 
-    def stop_drain(self) -> None:
+    def stop_drain(self, timeout: float = STOP_JOIN_S) -> None:
+        """Stop the drain thread after the item it is on, and wait up to `timeout` for it."""
         self.stopping.set()
         self.wake.set()
+        thread = self.thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout)
 
 
 AUDIO_EXTS = {".ogg", ".opus", ".mp3", ".m2a", ".wav", ".m4a", ".flac"}
@@ -754,8 +883,10 @@ def gateway_send(_tool: str, args: dict, timeout: float = SEND_TIMEOUT_S) -> dic
     try:
         result = future.result(timeout)
     except concurrent.futures.TimeoutError:
-        # not cancelled: it may still go out, and a retry could post it twice
-        return {"error": f"send still running after {timeout:.0f}s"}
+        # Cancel it so nothing posts after the caller was told. Part of it, or all of it,
+        # may already be out: the outbox keeps the request and retries it (at least once).
+        future.cancel()
+        return {"error": f"send still running after {timeout:.0f}s", "timed_out": True}
     if result.get("success"):
         mirror(room, thread, args["message"], bool(args.get("text_only")))
     return result
