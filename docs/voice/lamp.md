@@ -2,9 +2,8 @@
 
 Iris controls the desk RGB floor lamp over Bluetooth LE: a DoHome "VC-BLELIGHT" controller
 (the "Raingel" app protocol), RGB5050, so red, green and blue only, no white LEDs. It is
-reached through one command, `iris-lamp` (`services/iris-lamp/iris_lamp.py`, installed as
-`~/.local/bin/iris-lamp`, stdlib only), which the voice commands, the Hermes skill and the
-shell all use.
+reached through one command, `iris-lamp` (the Rust crate `services/iris-lamp`, installed as
+`~/.local/bin/iris-lamp`), which the voice commands, the Hermes skill and the shell all use.
 
 **How it talks to the lamp.** The lamp has one write characteristic (handle `0x0006`, write
 without response), no framing, no checksum and no way to report state, and accepts one
@@ -19,7 +18,7 @@ older than 90 s) and sent when the link is up; after two failed connects in a ro
 daemon answers "The lamp didn't answer" immediately instead. With no daemon running the
 command connects by itself, writes, waits a second for the write to leave (it has no
 response) and disconnects, which takes up to about 25 s. The packets, the opcodes and where
-they come from are in the header of `iris_lamp.py`; it never sends the opcodes F0, FE or FF
+they come from are in the header of `services/iris-lamp/src/packet.rs`; it never sends the opcodes F0, FE or FF
 (a factory reset on this chip family) and refuses any opcode it does not list.
 
 **The Bluetooth transport.** `iris-lamp` talks to the system BlueZ daemon over D-Bus by running
@@ -62,7 +61,7 @@ failed write marks the link lost at once. The device object path is
 
 Exit status 0 is done, 1 is "the lamp did not answer", 2 is a bad command or a missing setting (`IRIS_LAMP_MAC is not set`).
 
-**Looks.** One row each in `PRESETS` in `iris_lamp.py` (brightness 0 to 100, colour 0 to 255
+**Looks.** One row each in `PRESETS` in `services/iris-lamp/src/tables.rs` (brightness 0 to 100, colour 0 to 255
 per channel) and the aliases in `ALIASES`. `warm` was tuned by eye on the lamp and is exact:
 brightness 100, then `03 ff 5a 0f 00 00 00` (`255, 126, 30` reads too white on this lamp and
 `255, 80, 8` too orange). The others are first guesses: an RGB5050 mixes intermediate values
@@ -112,10 +111,10 @@ brightness, and `music` reacts to sound (sensitivity 50 was too low, 90 is right
 `music` is the lamp's microphone mode (effect 0, classic) and does not use the speaker.
 
 **Tuning a look.** Edit its row in `PRESETS` (or a mode's row in `PARTY_MODES`) in
-`services/iris-lamp/iris_lamp.py`, update the table above to match
-(`tests/lamp-vocab-test.sh` fails when they differ), run
-`python3 -I services/iris-lamp/tests/test_lamp.py`, then `deploy/voice/install.sh lamp` and
-`systemctl --user restart iris-lamp`. Look at the lamp, not at the numbers.
+`services/iris-lamp/src/tables.rs`, update the table above to match
+(`tests/lamp-vocab-test.sh` fails when they differ), run `cargo test -p iris-lamp`, then
+`deploy/voice/install.sh lamp` (it builds the crate) and `systemctl --user restart iris-lamp`.
+Look at the lamp, not at the numbers.
 
 **Voice.** The commands are in [The local fast path](fast-path.md#the-local-fast-path), with the
 origin rule: the lamp answers a `wake` or `follow` session, never a `heard` or `armed` one.
@@ -139,7 +138,7 @@ is started. The handle is the default of `IRIS_LAMP_HANDLE` (`0x0006`); the othe
 `IRIS_LAMP_ADAPTER` (the Bluetooth adapter, default `hci0`), `IRIS_LAMP_BUSCTL` and
 `IRIS_LAMP_BLUETOOTHCTL` (the two programs, default `busctl` and `bluetoothctl`),
 `IRIS_LAMP_SOCKET` and `IRIS_LAMP_STATE`; they are listed in the unit and in
-the header of `iris_lamp.py`. Requirements: `busctl` and `bluetoothctl` on the PATH and a running
+the header of `services/iris-lamp/src/config.rs`. Requirements: `busctl` and `bluetoothctl` on the PATH and a running
 `bluetooth.service`. The state file is `~/.local/share/iris/lamp-state.json`
 (mode 0600). Do not change `/etc/bluetooth/main.conf` for this: the lamp also advertises a
 classic serial service, which is why the transport connects over `org.bluez.Bearer.LE1` and not

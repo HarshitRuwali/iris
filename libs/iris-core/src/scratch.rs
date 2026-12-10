@@ -40,15 +40,20 @@ impl Scratch {
     /// The names of the entries directly in the directory, sorted: what a test compares before and
     /// after to show that a program created or removed nothing.
     pub fn names(&self) -> Vec<String> {
-        let mut all: Vec<String> = std::fs::read_dir(&self.dir)
-            .into_iter()
-            .flatten()
-            .filter_map(Result::ok)
-            .map(|entry| entry.file_name().to_string_lossy().into_owned())
-            .collect();
-        all.sort();
-        all
+        names_in(&self.dir)
     }
+}
+
+/// The names of the entries directly in `dir`, sorted; none when it cannot be read.
+pub fn names_in(dir: &Path) -> Vec<String> {
+    let mut all: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    all.sort();
+    all
 }
 
 impl AsRef<Path> for Scratch {

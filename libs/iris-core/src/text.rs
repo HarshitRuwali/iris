@@ -8,6 +8,8 @@
 //!   the separators U+001C to U+001E, NEL (U+0085), U+2028 and U+2029, and gives no empty
 //!   last line for a text that ends with a line ending. Rust's `str::lines` would end a line
 //!   at `\n` and `\r\n` only.
+//! - [`push_json_escaped`] is the body of a string as `json.dumps` writes it with its defaults:
+//!   ASCII only, every other character as `\uXXXX` (a surrogate pair above the basic plane).
 
 /// Whether Python's `str.isspace()` is true for `c`.
 pub fn is_space(c: char) -> bool {
@@ -56,9 +58,47 @@ pub fn lines(text: &str) -> Vec<&str> {
     found
 }
 
+/// Append `text` to `out` as a JSON string body (no quotes), as `json.dumps` with its defaults:
+/// the quote, the backslash and the control characters with a short escape (`\n`, `\t` and so on)
+/// are escaped, every character outside the printable ASCII range as `\uXXXX`.
+pub fn push_json_escaped(out: &mut String, text: &str) {
+    use std::fmt::Write;
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            ' '..='~' => out.push(c),
+            c => {
+                let mut units = [0u16; 2];
+                for unit in c.encode_utf16(&mut units) {
+                    let _ = write!(out, "\\u{unit:04x}");
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{is_space, lines, trim};
+    use super::{is_space, lines, push_json_escaped, trim};
+
+    #[test]
+    fn json_text_is_escaped_as_python_does() {
+        let mut out = String::new();
+        push_json_escaped(
+            &mut out,
+            "a\"b\\c\n\t\u{8}\u{c}\u{1}\u{7f}w\u{e4}\u{1f600}~ ",
+        );
+        assert_eq!(
+            out,
+            "a\\\"b\\\\c\\n\\t\\b\\f\\u0001\\u007fw\\u00e4\\ud83d\\ude00~ "
+        );
+    }
 
     #[test]
     fn white_space_is_the_set_python_strips() {

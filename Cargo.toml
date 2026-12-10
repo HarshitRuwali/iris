@@ -9,6 +9,7 @@ members = [
     "libs/iris-scenarios",
     "libs/iris-spool",
     "services/iris-google",
+    "services/iris-lamp",
     "services/iris-listen",
     "services/iris-matrix-send",
     "services/iris-relay",

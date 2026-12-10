@@ -11,7 +11,7 @@
 //! ```
 
 use crate::target::Target;
-use iris_core::text;
+use iris_core::text::{self, push_json_escaped as push_escaped};
 use iris_pyjson::truthy;
 use serde_json::Value;
 
@@ -42,28 +42,6 @@ fn escaped_bytes(c: char) -> usize {
         ' '..='~' => 1,
         c if u32::from(c) < 0x1_0000 => 6,
         _ => 12,
-    }
-}
-
-/// Append `text` to `out` as a JSON string body (no quotes), as `json.dumps` with its defaults.
-fn push_escaped(out: &mut String, text: &str) {
-    for c in text.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\u{8}' => out.push_str("\\b"),
-            '\u{c}' => out.push_str("\\f"),
-            ' '..='~' => out.push(c),
-            c => {
-                let mut units = [0u16; 2];
-                for unit in c.encode_utf16(&mut units) {
-                    out.push_str(&format!("\\u{unit:04x}"));
-                }
-            }
-        }
     }
 }
 

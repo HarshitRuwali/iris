@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The lamp's names live in four places that must agree: the lamp's own tables
-# (services/iris-lamp/iris_lamp.py), the relay's voice vocabulary
+# (services/iris-lamp/src/tables.rs), the relay's voice vocabulary
 # (services/iris-voice-relay/iris_intents.py), the Rust grammar that the listener uses
 # (libs/iris-intents) and the docs and Hermes skill that name them. The Rust grammar's lists are
 # held to the relay's by the parity test (services/iris-voice-relay/tests/test_intents_parity.py,
@@ -23,6 +23,7 @@ import importlib.util
 import re
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 fails = []
 
@@ -38,7 +39,42 @@ def load(name, path):
     return mod
 
 
-lamp = load("iris_lamp", "services/iris-lamp/iris_lamp.py")
+
+def rust_table(source, name):
+    """The text between `pub const NAME: ... = [` and the closing `];`."""
+    found = re.search(rf"pub const {name}: [^=]*= \[(.*?)\];", source, re.S)
+    if not found:
+        fail("lamp", f"services/iris-lamp/src/tables.rs has no table {name}")
+        return ""
+    return found.group(1)
+
+
+def lamp_tables():
+    """The lamp's own tables, read from the Rust source that holds them."""
+    source = Path("services/iris-lamp/src/tables.rs").read_text(encoding="utf-8")
+    presets = {
+        name: (int(level), (int(r), int(g), int(b)))
+        for name, level, r, g, b in re.findall(
+            r'\("(\w+)", (\d+), \[(\d+), (\d+), (\d+)\]\)', rust_table(source, "PRESETS")
+        )
+    }
+    party = {
+        name: (int(mode), int(speed), None)
+        for name, mode, speed in re.findall(
+            r'\("(\w+)", (\d+), (\d+), ', rust_table(source, "PARTY_MODES")
+        )
+    }
+    return SimpleNamespace(
+        PRESETS=presets,
+        ALIASES=dict(re.findall(r'\("(\w+)", "(\w+)"\)', rust_table(source, "ALIASES"))),
+        PARTY_MODES=party,
+        COMMANDS=set(re.findall(r'"(\w+)"', rust_table(source, "COMMANDS"))),
+    )
+
+
+lamp = lamp_tables()
+if not (lamp.PRESETS and lamp.ALIASES and lamp.PARTY_MODES and lamp.COMMANDS):
+    fail("lamp", "a lamp table is empty")
 intents = load("iris_intents", "services/iris-voice-relay/iris_intents.py")
 doc = Path("docs/voice/lamp.md").read_text(encoding="utf-8")
 wake_doc = Path("docs/voice/wake.md").read_text(encoding="utf-8")

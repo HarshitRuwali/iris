@@ -64,6 +64,7 @@ while [ $# -gt 0 ]; do
         echo "corpus ${CORPUS_ID:-1}" >"$rel/iris-corpus"
         ;;
       iris-tts) echo "tts ${TTS_ID:-1}" >"$rel/iris-tts" ;;
+      iris-lamp) echo "lamp ${LAMP_ID:-1}" >"$rel/iris-lamp" ;;
       iris-matrix-send) echo "matrix-send ${MATRIX_SEND_ID:-1}" >"$rel/iris-matrix-send" ;;
       iris-google) echo "google ${GOOGLE_ID:-1}" >"$rel/iris-google" ;;
       iris-relay) echo "relay ${RELAY_ID:-1}" >"$rel/iris-relay" ;;
@@ -156,8 +157,14 @@ case "$(json_field tts installed_at)" in 20??-??-??T??:??:??Z) ;; *) fail "deplo
 
 # 4. A component with no Rust package never runs cargo.
 reset_state
+inst notify
+{ [ "$rc" -eq 0 ] && [ ! -e "$CALLS/cargo" ]; } || fail "notify does not run cargo"
+reset_state
 inst lamp
-{ [ "$rc" -eq 0 ] && [ ! -e "$CALLS/cargo" ]; } || fail "lamp does not run cargo"
+[ "$rc" -eq 0 ] || fail "install lamp exits 0 (got $rc): $out"
+[ "$(count_lines "$CALLS/cargo" 'build --release -p iris-lamp$')" -eq 1 ] || fail "lamp builds only iris-lamp"
+grep -q '^lamp 1$' "$HOME/.local/bin/iris-lamp" 2>/dev/null || fail "lamp installs the built binary as iris-lamp"
+grep -q '^ExecStart=%h/.local/bin/iris-lamp daemon$' "$HOME/.config/systemd/user/iris-lamp.service" || fail "the lamp unit runs the binary itself"
 
 # 5. A second run reports everything unchanged and restarts nothing, even with --restart.
 reset_state
@@ -222,7 +229,7 @@ unset ACTIVE_UNITS
 reset_state
 inst tts
 first=$(git -C "$repo" rev-parse HEAD)
-echo "# next" >>"$repo/services/iris-lamp/iris_lamp.py"
+echo "# next" >>"$repo/services/iris-lamp/README.md"
 commit_all "touch lamp"
 second=$(git -C "$repo" rev-parse HEAD)
 inst lamp
@@ -412,7 +419,7 @@ inst --dry-run --restart all
 [ -z "$(find "$HOME" -type f)" ] || fail "--dry-run wrote files"
 [ ! -e "$CALLS/cargo" ] || fail "--dry-run ran cargo"
 lacks "$(cat "$CALLS/systemctl" 2>/dev/null | grep -v is-active)" "--user" || fail "--dry-run ran systemctl"
-contains "$out" "+ cargo build --release -p iris-listen -p iris-google -p iris-matrix-send -p iris-relay -p iris-tts" || fail "--dry-run plans one build of every package"
+contains "$out" "+ cargo build --release -p iris-listen -p iris-google -p iris-matrix-send -p iris-lamp -p iris-relay -p iris-tts" || fail "--dry-run plans one build of every package"
 contains "$out" "+ install -m 0755 $CARGO_TARGET_DIR/release/iris-matrix-send $HOME/.local/bin/iris-matrix-send" || fail "--dry-run plans the iris-matrix-send binary"
 contains "$out" "+ generate $HOME/.hermes/docs/voice-loop.md" || fail "--dry-run plans the runbook"
 inst --dry-run hermes-plugins
