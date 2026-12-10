@@ -549,6 +549,81 @@ impl SilenceWatch {
     }
 }
 
+/// Decides when `.mic-state` changes, one chunk at a time. It answers with the state to write
+/// only on a change: `silent` when the silence watch reports a silence (since its start),
+/// `ok` when sound comes back, and `ok` once at the first sound after the listener started.
+/// Never once per chunk.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MicStateTracker {
+    /// `ok` is what the file says now (or was just returned).
+    ok_written: bool,
+}
+
+impl MicStateTracker {
+    /// A tracker for a listener that has just started: no state is written yet.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Feed the watch's `event` for a chunk (`all_zero`: every sample was exactly 0.0) at unix
+    /// time `now_unix`. The state to write, if any; a new `silent` state says the unmute
+    /// command has not run (`Unmute::None`), which the command's own end updates.
+    pub fn on_chunk(
+        &mut self,
+        event: SilenceEvent,
+        all_zero: bool,
+        now_unix: u64,
+    ) -> Option<iris_spool::MicState> {
+        let state = |level, since, unmute| iris_spool::MicState {
+            level,
+            since,
+            unmute,
+        };
+        match event {
+            SilenceEvent::Silent { secs } => {
+                self.ok_written = false;
+                Some(state(
+                    iris_spool::MicLevel::Silent,
+                    now_unix.saturating_sub(secs.max(0.0) as u64),
+                    Some(iris_spool::Unmute::None),
+                ))
+            }
+            SilenceEvent::Recovered { .. } => {
+                self.ok_written = true;
+                Some(state(iris_spool::MicLevel::Ok, now_unix, None))
+            }
+            SilenceEvent::None if !all_zero && !self.ok_written => {
+                self.ok_written = true;
+                Some(state(iris_spool::MicLevel::Ok, now_unix, None))
+            }
+            SilenceEvent::None => None,
+        }
+    }
+}
+
+/// Write `state` to `path` (`.mic-state`) through a temp file of this process and a rename, so a
+/// reader never sees half a file. Called only on a change of state, never per chunk. A failure
+/// is ignored: the state is a report, and the audio loop must not stop for it.
+pub fn write_mic_state(path: &str, state: &iris_spool::MicState) {
+    let _ = iris_core::atomic::write(std::path::Path::new(path), state.to_json().as_bytes());
+}
+
+/// After the unmute command has ended: record its outcome in `.mic-state`, but only while the
+/// file still says `silent`, so a microphone that has come back meanwhile keeps its `ok`.
+pub fn record_unmute(path: &str, ran: bool) {
+    let p = std::path::Path::new(path);
+    if let Some(mut state) = iris_spool::read_mic_state(p) {
+        if state.level == iris_spool::MicLevel::Silent {
+            state.unmute = Some(if ran {
+                iris_spool::Unmute::Ran
+            } else {
+                iris_spool::Unmute::Failed
+            });
+            write_mic_state(path, &state);
+        }
+    }
+}
+
 /// Whether the open session is ready to leave the listener. While a capture that has heard
 /// speech is open (`capturing_speech`) nothing leaves, so a short pause inside one request
 /// ("Yes. ... but don't restart it") never splits it; that wait is bounded by the longest
@@ -3082,6 +3157,111 @@ mod silence_tests {
             let (e, _) = run(&mut w, false, 10, t);
             assert!(e.is_empty(), "{threshold}: {e:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod mic_state_tests {
+    use super::{record_unmute, write_mic_state, MicStateTracker, SilenceEvent};
+    use iris_core::scratch::Scratch;
+    use iris_spool::{read_mic_state, MicLevel, MicState, Unmute};
+
+    const NONE: SilenceEvent = SilenceEvent::None;
+    const SILENT: SilenceEvent = SilenceEvent::Silent { secs: 10.0 };
+    const BACK: SilenceEvent = SilenceEvent::Recovered { secs: 60.0 };
+
+    fn st(level: MicLevel, since: u64, unmute: Option<Unmute>) -> Option<MicState> {
+        Some(MicState {
+            level,
+            since,
+            unmute,
+        })
+    }
+
+    #[test]
+    fn the_state_changes_only_on_a_transition() {
+        let mut t = MicStateTracker::new();
+        // zeros before the threshold say nothing
+        assert_eq!(t.on_chunk(NONE, true, 100), None);
+        // the first sound after start: ok
+        assert_eq!(t.on_chunk(NONE, false, 101), st(MicLevel::Ok, 101, None));
+        // more sound: nothing, however many chunks
+        for s in 102..200 {
+            assert_eq!(t.on_chunk(NONE, false, s), None);
+        }
+        // silence reported 10 s after it began
+        assert_eq!(
+            t.on_chunk(SILENT, true, 300),
+            st(MicLevel::Silent, 290, Some(Unmute::None))
+        );
+        for s in 301..400 {
+            assert_eq!(t.on_chunk(NONE, true, s), None);
+        }
+        // sound again: ok from now, once
+        assert_eq!(t.on_chunk(BACK, false, 400), st(MicLevel::Ok, 400, None));
+        assert_eq!(t.on_chunk(NONE, false, 401), None);
+    }
+
+    #[test]
+    fn a_listener_that_starts_muted_writes_silent_then_ok() {
+        let mut t = MicStateTracker::new();
+        assert_eq!(t.on_chunk(NONE, true, 5), None);
+        assert_eq!(
+            t.on_chunk(SILENT, true, 15),
+            st(MicLevel::Silent, 5, Some(Unmute::None))
+        );
+        // the recovery is the one ok: the sound chunk that carries it does not write twice
+        assert_eq!(t.on_chunk(BACK, false, 50), st(MicLevel::Ok, 50, None));
+        assert_eq!(t.on_chunk(NONE, false, 50), None);
+    }
+
+    #[test]
+    fn the_state_file_is_whole_and_leaves_no_temp_file() {
+        let dir = Scratch::new("mic-state").unwrap();
+        let path = dir.join(".mic-state").display().to_string();
+        let p = std::path::Path::new(&path);
+        assert_eq!(read_mic_state(p), None);
+        let silent = MicState {
+            level: MicLevel::Silent,
+            since: 1_700_000_000,
+            unmute: Some(Unmute::None),
+        };
+        write_mic_state(&path, &silent);
+        assert_eq!(read_mic_state(p), Some(silent));
+        assert_eq!(dir.names(), [".mic-state"]);
+        // a destination that cannot be written is ignored, not a panic
+        write_mic_state(&format!("{path}/nope"), &silent);
+    }
+
+    #[test]
+    fn the_unmute_outcome_is_recorded_only_while_silent() {
+        let dir = Scratch::new("mic-unmute").unwrap();
+        let path = dir.join(".mic-state").display().to_string();
+        let p = std::path::Path::new(&path);
+        let silent = MicState {
+            level: MicLevel::Silent,
+            since: 90,
+            unmute: Some(Unmute::None),
+        };
+        write_mic_state(&path, &silent);
+        record_unmute(&path, true);
+        assert_eq!(read_mic_state(p).unwrap().unmute, Some(Unmute::Ran));
+        assert_eq!(read_mic_state(p).unwrap().since, 90);
+        record_unmute(&path, false);
+        assert_eq!(read_mic_state(p).unwrap().unmute, Some(Unmute::Failed));
+        // the microphone came back while the command ran: its ok is not overwritten
+        let ok = MicState {
+            level: MicLevel::Ok,
+            since: 95,
+            unmute: None,
+        };
+        write_mic_state(&path, &ok);
+        record_unmute(&path, false);
+        assert_eq!(read_mic_state(p), Some(ok));
+        // no file: nothing is created
+        std::fs::remove_file(&path).unwrap();
+        record_unmute(&path, true);
+        assert_eq!(dir.names(), Vec::<String>::new());
     }
 }
 

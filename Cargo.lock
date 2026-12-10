@@ -621,6 +621,7 @@ dependencies = [
  "anyhow",
  "iris-core",
  "iris-intents",
+ "iris-spool",
  "proptest",
  "sherpa-onnx",
 ]

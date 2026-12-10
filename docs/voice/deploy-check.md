@@ -61,7 +61,16 @@ What it checks, in order. Each line prints as `PASS`, `FAIL` or `SKIP` with its 
    out by the relay's code (`test` returns before posting), not by the check. A real
    utterance that reaches the relay during the few seconds of the check can show up in the
    same journal window and fail it; run the check again.
-4. **Matrix.** Unless `--quiet`, one line is posted with `iris-matrix-send`, the text on its
+4. **Microphone.** One check, `microphone`, from two independent signals, both read only. The listener's
+   `.mic-state` in the spool (see [The spool directory](data-flow.md#the-spool-directory)) must not say
+   `silent`: that fails with `microphone silent since <local time> (muted? press the EMEET button or run:
+   wpctl set-mute @DEFAULT_AUDIO_SOURCE@ 0)`; `ok` passes; an absent or unreadable file (a listener older
+   than the file) is a skip with its reason. Second, when `wpctl` is installed, the default source must not
+   be muted (`wpctl get-volume @DEFAULT_AUDIO_SOURCE@` prints `[MUTED]`), which fails even when the listener
+   has not noticed yet; without `wpctl` that signal is skipped. Either signal failing fails the check. The
+   check never runs an unmute command: a mute may be deliberate, and the unmute line above is only the
+   message.
+5. **Matrix.** Unless `--quiet`, one line is posted with `iris-matrix-send`, the text on its
    standard input (see [Matrix sends](matrix-sends.md#matrix-sends)):
    `deploy check: pass (N checks)` or `deploy check: fail (N checks) | fail: <names>`, with
    `, M skipped` inside the brackets when a check was skipped (the skipped ones are not
@@ -72,4 +81,4 @@ The exit status is 0 when no check failed and the post (when made) went through,
 It reports and does not repair: it never restarts a service. It does not compare installed files
 with the checkout: `deploy/voice/install.sh --check` does that (see [Install](install.md#install)).
 Tests: `tests/deploy-check-test.py` runs it against stub `systemctl`, `journalctl`, `ffmpeg`,
-`iris-listen` and `iris-matrix-send`, a fake `iris-tts` socket and a fake relay.
+`iris-listen`, `wpctl` and `iris-matrix-send`, a fake `iris-tts` socket and a fake relay.

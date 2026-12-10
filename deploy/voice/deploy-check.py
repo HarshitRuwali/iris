@@ -18,7 +18,11 @@ Checks (see docs/voice/deploy-check.md):
    and a `heard` test session must be set aside, each logged by the relay as a test and
    neither spoken nor posted. `--with-model` adds a session that goes to Hermes, which costs
    a real model call, so it is skipped otherwise.
-4. matrix: one line, `deploy check: pass (N checks)` or
+4. microphone: the listener's `.mic-state` in the spool must not say `silent` (absent: skipped,
+   a listener older than the file), and the default source must not be muted (`wpctl
+   get-volume @DEFAULT_AUDIO_SOURCE@` prints `[MUTED]`; no `wpctl`: that signal is skipped).
+   Nothing ever unmutes it: a mute may be deliberate.
+5. matrix: one line, `deploy check: pass (N checks)` or
    `deploy check: fail (N checks) | fail: <names>`, through iris-matrix-send.
 
 usage: iris-deploy-check [--quiet] [--dry-run] [--with-model] [--units a,b,c]
@@ -26,6 +30,7 @@ Standard library only; ffmpeg turns the synthetic speech into 16 kHz PCM.
 """
 
 import argparse
+import datetime
 import json
 import os
 import pathlib
@@ -460,6 +465,70 @@ def one_transcript(child, name, text, expected, pcm, why):
     return Result(name, "pass" if ok else "fail", f"{text!r} -> {detail}")
 
 
+# ---- microphone ------------------------------------------------------------------------
+
+MUTE_HINT = (
+    "muted? press the EMEET button or run: wpctl set-mute @DEFAULT_AUDIO_SOURCE@ 0"
+)
+
+
+def judge_mic_state(text):
+    """(status, detail) from the text of `.mic-state`; "skip" when there is none (None), and
+    for a file that is not the listener's json, which is treated like an absent one."""
+    if text is None:
+        return (
+            "skip",
+            "no .mic-state (a listener older than the file, or not yet started)",
+        )
+    try:
+        state = json.loads(text)
+        kind, since = state["state"], state["since"]
+        if kind not in ("silent", "ok") or isinstance(since, bool):
+            raise ValueError(kind)
+        utc = datetime.timezone.utc
+        when = datetime.datetime.fromtimestamp(float(since), utc).astimezone()
+    except (ValueError, KeyError, TypeError, OverflowError, OSError):
+        return "skip", ".mic-state is not readable"
+    if kind == "ok":
+        return "pass", "the listener hears sound"
+    return "fail", f"microphone silent since {when:%Y-%m-%d %H:%M} ({MUTE_HINT})"
+
+
+def judge_source_mute(rc, text):
+    """(status, detail) from `wpctl get-volume @DEFAULT_AUDIO_SOURCE@`; "skip" when wpctl is
+    missing or cannot answer."""
+    if rc == 127:
+        return "skip", "wpctl is not available"
+    if rc != 0:
+        return "skip", f"wpctl exited {rc}"
+    if "[MUTED]" in text:
+        return "fail", f"the default audio source is muted ({MUTE_HINT})"
+    return "pass", "the default audio source is not muted"
+
+
+def check_microphone():
+    """Fail when either the listener's own state or PipeWire says the microphone is muted.
+    Only reads; nothing here ever unmutes."""
+    name = "microphone"
+    try:
+        text = (data_dir() / "voice-spool" / ".mic-state").read_text()
+    except FileNotFoundError:
+        text = None
+    except (OSError, ValueError):
+        text = ""
+    rc, out = sh(
+        [tool("DEPLOY_CHECK_WPCTL", "wpctl"), "get-volume", "@DEFAULT_AUDIO_SOURCE@"]
+    )
+    parts = [judge_mic_state(text), judge_source_mute(rc, out)]
+    failed = [d for st, d in parts if st == "fail"]
+    if failed:
+        return Result(name, "fail", "; ".join(failed))
+    passed = [d for st, d in parts if st == "pass"]
+    if passed:
+        return Result(name, "pass", "; ".join(passed))
+    return Result(name, "skip", "; ".join(d for _, d in parts))
+
+
 # ---- relay path ------------------------------------------------------------------------
 
 
@@ -631,6 +700,8 @@ def plan(units, with_model, quiet, optional=()):
         "find the model dir in the running iris-listen process and check it exists",
         f"render {len(PHRASES)} phrases with the running iris-tts (files in a temporary dir)",
         "run them through `iris-listen --transcribe <model dir>` with the unit's hotwords",
+        "read the listener's .mic-state in the spool: fail when it says silent (never unmutes)",
+        "read `wpctl get-volume @DEFAULT_AUDIO_SOURCE@`: fail when the source is [MUTED]",
         f'spool a test session "{LOCAL_TEXT}" (origin wake) and read the relay journal',
         f'spool a test session "{HEARD_TEXT}" (origin heard) and read the relay journal',
     ]
@@ -685,6 +756,7 @@ def run_checks(args):
     model_result, model = check_model_dir()
     results.append(model_result)
     results += check_transcripts(model, unit_environment(LISTENER_UNIT))
+    results.append(check_microphone())
     results += check_relay(args.with_model)
     return results
 
