@@ -2,7 +2,7 @@
 //!
 //! It prints one `PASS <name>: <detail>`, `FAIL <name>: <detail>` or `SKIP <name>: <detail>` line
 //! per check and last the summary, `deploy check: fail (N checks) | fail: <name>, <name>`
-//! (`deploy/voice/deploy-check.py`, `summary_line`). A deploy is rolled back when the check
+//! (`deploy-check.py`, `summary_line`). A deploy is rolled back when the check
 //! fails, except when the only check that failed is the microphone one: a microphone that was
 //! muted on purpose says nothing about whether the deploy is sound, and restarting the listener
 //! again would not unmute it.
