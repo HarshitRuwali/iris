@@ -256,6 +256,23 @@ def delay_note(queued_at: float, now: float) -> str:
 _MEDIA_LINE = re.compile(r"^\s*MEDIA:", re.IGNORECASE)
 
 
+def _classify_reply(out: Any) -> tuple[str, Any]:
+    """The sender's reply as ("sent", result), ("transient", error) or ("failed", error)."""
+    try:
+        result = json.loads(out) if isinstance(out, (str, bytes)) else out
+    except ValueError:
+        return "failed", "the sender returned a reply that is not JSON"
+    if not (isinstance(result, dict) and result.get("error")):
+        return "sent", result
+    error = str(result["error"])[:300]
+    if result.get("timed_out"):
+        return "transient", error  # cancelled, but it may have gone out: keep it
+    # a failure after part of the request went out would post that part twice
+    if (result.get("posted") or 0) == 0 and is_transient(error):
+        return "transient", error
+    return "failed", error
+
+
 def with_delay_note(
     message: str, queued_at: float, now: float, enabled: bool = True
 ) -> str:
@@ -333,8 +350,8 @@ class Queue:
                 if time.time() - os.stat(self.path / name).st_mtime > min_age:
                     os.unlink(self.path / name)
                     removed += 1
-            except OSError:
-                continue
+            except OSError as e:
+                _log.debug("matrix-outbox: could not remove stale %s: %s", name, e)
         return removed
 
     def count(self) -> int:
@@ -450,9 +467,8 @@ class Outbox:
             random.random
         )  # the backoff jitter; a test pins it
         self.rooms: dict[str, dict] = {}  # room tag -> {"failures": n, "due": epoch}
-        self.state_lock = (
-            threading.Lock()
-        )  # nosafe: SAFE401  # guards `rooms`, `room_locks`
+        # state_lock guards `rooms` and `room_locks`.
+        self.state_lock = threading.Lock()  # nosafe: SAFE401
         # One lock per room, held across "has it pending", the attempt and the enqueue (a
         # client) or across one queued item (the drain), so the order of a room cannot invert.
         self.room_locks: dict[str, threading.Lock] = {}
@@ -574,23 +590,7 @@ class Outbox:
                 return "failed", text
         finally:
             self.lock.release()
-        try:
-            result = json.loads(out) if isinstance(out, (str, bytes)) else out
-        except ValueError:
-            return "failed", "the sender returned a reply that is not JSON"
-        if isinstance(result, dict) and result.get("error"):
-            error = str(result["error"])[:300]
-            if result.get("timed_out"):
-                return (
-                    "transient",
-                    error,
-                )  # cancelled, but it may have gone out: keep it
-            posted = result.get("posted") or 0
-            # a failure after part of the request went out would post that part twice
-            if posted == 0 and is_transient(error):
-                return "transient", error
-            return "failed", error
-        return "sent", result
+        return _classify_reply(out)
 
     def _enqueue(self, target: str, message: str, text_only: bool, why: str) -> dict:
         size = len(message.encode("utf-8"))
