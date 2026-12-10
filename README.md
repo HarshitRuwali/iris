@@ -128,7 +128,8 @@ on code. `tests/layout-test.sh` enforces the layout above and checks that code
 under `services/` and `libs/` does not name `deploy/`, `.github/`,
 `tests/` or another service, and does not climb with a literal `../..` or
 `parents[N]` (N >= 2); a component's own `tests/` folder may climb, to read a
-lib's fixtures and the build output.
+lib's fixtures and the build output. The one exception is `services/iris-autodeploy`, which
+runs the installer and so names it.
 
 Cargo workspace: the crates under `services/` and `libs/`,
 listed in `Cargo.toml`. CI runs `tests/duplicate-code-test.sh` over `services/` and `libs/`
@@ -167,7 +168,7 @@ are in its [README](hermes/jobs/t3-digest/README.md); the Hermes skill is
   `ruff-format`, `shellcheck`, `yamllint`. CI runs the same hooks. Rust
   `fmt`, `clippy`, `test` and `build` run in CI's `rust` job and, for development,
   through the `rust:1-slim` container, so nothing is installed on the host for them.
-  `deploy/voice/install.sh all` is the exception: its `listen`, `corpus`, `tts`, `google` and `hermes-plugins` components call `cargo build --release` themselves
+  `deploy/voice/install.sh all` is the exception: its `listen`, `corpus`, `tts`, `google`, `autodeploy` and `hermes-plugins` components call `cargo build --release` themselves
   (`hermes-plugins` for the `iris-matrix-send` command, `google` for `iris-google`), so
   installing the voice loop or the Hermes plugins on the box needs a Rust toolchain there. Run the
   hooks without installing anything:

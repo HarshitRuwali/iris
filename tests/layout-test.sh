@@ -12,7 +12,8 @@
 #      tests/, and does not climb out of its folder with a literal ../.. or parents[N]
 #      (N >= 2), except in a component's own tests/ folder, which may climb to read a
 #      lib's fixtures and the build output; libs/ do not name services/; a service does
-#      not name another
+#      not name another; services/iris-autodeploy may name deploy/voice/install.sh, the
+#      installer it runs
 #   f. files under deploy/ do not read tests/ or .github/
 # Markdown is exempt from e and f: a prose pointer is not a dependency.
 set -u
@@ -167,7 +168,11 @@ for p in code_files(parents):
     top_dir, name = p.split("/")[:2]
     for number, line in enumerate(text_lines(p), 1):
         where = f"{p}:{number}"
-        hit = deploy_ref.search(line)
+        # The one program that runs the installer names it; nothing else in deploy/ is read.
+        deploy_scan = line
+        if p.startswith("services/iris-autodeploy/"):
+            deploy_scan = deploy_scan.replace("deploy/voice/install.sh", "install.sh")
+        hit = deploy_ref.search(deploy_scan)
         if hit:
             fail("e", f"{where}: reference to {hit.group(3)}/")
         # A crate may reach a lib with path = "../../libs/<name>"; check d verifies those.

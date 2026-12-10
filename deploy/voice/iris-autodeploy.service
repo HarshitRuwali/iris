@@ -1,0 +1,19 @@
+[Unit]
+Description=Iris auto-deploy (deploy origin/master once CI is green and the voice loop is idle)
+
+[Service]
+Type=oneshot
+# A tick may build the Rust crates (the installer runs cargo) and may wait up to ten minutes for
+# the voice loop to go idle before it restarts the gateway; it never restarts a voice service
+# while a voice request is in flight. Keep it behind the voice services.
+Nice=15
+CPUWeight=20
+IOWeight=20
+IOSchedulingClass=idle
+TimeoutStartSec=1h
+# IRIS_DEPLOY_CHECKOUT (the deploy checkout) is set in this file; see docs/voice/autodeploy.md.
+EnvironmentFile=-%h/.config/iris/env
+# cargo (the installer builds with it), git, gh and systemctl, and the commands the installer
+# puts in ~/.local/bin.
+Environment=PATH=%h/.cargo/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.local/bin/iris-autodeploy tick
