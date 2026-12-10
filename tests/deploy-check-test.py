@@ -205,10 +205,13 @@ class Fakes(unittest.TestCase):
         self.addCleanup(self.tts.shutdown)
         self.relay = None
 
-    def set_plugins(self, *names):
-        lines = "".join(f"    - {n}\n" for n in names)
+    def set_plugins(self, *names, indent="    "):
+        """config.yaml with the given plugins enabled; ``indent=""`` writes the list level
+        with its key, the layout PyYAML emits by default."""
+        lines = "".join(f"{indent}- {n}\n" for n in names)
         (self.hermes / "config.yaml").write_text(
             f"model:\n  default: x\nplugins:\n  clone_timeout_seconds: 300\n  enabled:\n{lines}"
+            "  disabled:\n    - another\n"
             "display:\n  enabled:\n    - not-a-plugin\n"
         )
 
@@ -384,13 +387,38 @@ class Whole(Fakes):
         self.assertEqual(list((self.data / "voice-spool").iterdir()), [])
         self.assertEqual(list((self.data / "voice-notes").iterdir()), [])
 
-    def test_guard_plugin_installed_but_not_enabled_fails(self):
+    def test_guard_plugin_installed_but_not_enabled_warns_and_does_not_fail(self):
         self.start_relay()
         self.set_plugins("sudo-approval-gate")
+        code, out, _ = self.run_main()
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("FAIL", out)
+        self.assertIn("WARN test-session-guard plugin", out)
+        self.assertIn("hermes plugins enable test-session-guard", out)
+        self.assertIn("systemctl --user reload hermes-gateway", out)
+        self.assertNotIn("restart hermes-gateway", out)
+        checks = len(dc.DEFAULT_UNITS) + 9
+        self.assertEqual(
+            self.matrix().strip(),
+            f"deploy check: pass ({checks} checks, 1 skipped, 1 warned)"
+            " | warn: test-session-guard plugin",
+        )
+
+    def test_guard_plugin_enabled_in_the_unindented_list_layout_passes(self):
+        self.start_relay()
+        self.set_plugins("sudo-approval-gate", "test-session-guard", indent="  ")
+        code, out, _ = self.run_main("--quiet")
+        self.assertEqual(code, 0, out)
+        self.assertIn("PASS test-session-guard plugin", out)
+
+    def test_a_warning_does_not_hide_a_failure(self):
+        self.start_relay()
+        self.set_plugins("sudo-approval-gate")
+        (self.state / "iris-lamp.service.state").write_text("inactive")
         code, out, _ = self.run_main("--quiet")
         self.assertEqual(code, 1, out)
-        self.assertIn("FAIL test-session-guard plugin", out)
-        self.assertIn("hermes plugins enable test-session-guard", out)
+        self.assertIn("WARN test-session-guard plugin", out)
+        self.assertIn("FAIL unit iris-lamp.service", out)
 
     def test_guard_plugin_not_installed_is_skipped(self):
         self.start_relay()
@@ -406,6 +434,22 @@ class Whole(Fakes):
         self.assertEqual(code, 1, out)
         self.assertIn("FAIL test-session-guard plugin: cannot read config.yaml", out)
 
+    def test_summary_line_names_warnings(self):
+        results = [
+            dc.Result("a", "pass"),
+            dc.Result("b", "warn", "w"),
+            dc.Result("c", "skip"),
+        ]
+        self.assertEqual(
+            dc.summary_line(results),
+            "deploy check: pass (2 checks, 1 skipped, 1 warned) | warn: b",
+        )
+        results.append(dc.Result("d", "fail"))
+        self.assertEqual(
+            dc.summary_line(results),
+            "deploy check: fail (3 checks, 1 skipped, 1 warned) | fail: d | warn: b",
+        )
+
     def test_enabled_plugins_reads_block_and_inline_lists(self):
         text = "plugins:\n  enabled:\n    - a  # note\n    - 'b'\n  other: 1\nx:\n  enabled:\n    - c\n"
         self.assertEqual(dc.enabled_plugins(text), ["a", "b"])
@@ -413,6 +457,13 @@ class Whole(Fakes):
             dc.enabled_plugins('plugins:\n  enabled: [a, "b"]\n'), ["a", "b"]
         )
         self.assertEqual(dc.enabled_plugins("plugins:\n  enabled:\n"), [])
+        unindented = (
+            "plugins:\n  enabled:\n  - a\n  - 'b'  # note\n  disabled:\n  - x\ny: 1\n"
+        )
+        self.assertEqual(dc.enabled_plugins(unindented), ["a", "b"])
+        self.assertEqual(
+            dc.enabled_plugins("plugins:\n  enabled:\n  - a\nother:\n- z\n"), ["a"]
+        )
         self.assertEqual(dc.enabled_plugins("model: x\n"), [])
 
     def test_with_model_runs_the_third_session(self):

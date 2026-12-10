@@ -6,6 +6,7 @@ Pure functions only; nothing is run, written or sent.
 
 import importlib.util
 import pathlib
+import re
 import string
 import sys
 import unittest
@@ -80,7 +81,7 @@ class Properties(unittest.TestCase):
             parts.insert(rng.randint(0, len(parts)), rng.choice(EFFECTS))
             joiner = rng.choice(JOINERS)
             return joiner.join(parts), rng.choice(
-                ["", "sudo ", "timeout 5 ", "nice -n 5 "]
+                ["", "sudo ", "timeout 5 ", "nice -n 5 ", "env -u X ", "xargs -I {} "]
             )
 
         def prop(case):
@@ -111,6 +112,26 @@ class Properties(unittest.TestCase):
 
     def _some(self, value):
         assert value is not None
+
+    def test_a_passed_command_starts_every_segment_with_a_listed_program(self):
+        """Fail closed: random text without quotes, substitutions or redirections is passed
+        only when each `;`, `&`, `|` or newline segment begins with an allowlisted name."""
+        names = list(g._PROGRAMS)
+
+        def gen(rng):
+            parts = [
+                rng.choice(names + ["rm", "foo", "sudo", "x=1", "if"])
+                + rng.choice(["", " a", " -l", " --x"])
+                for _ in range(rng.randint(1, 4))
+            ]
+            return rng.choice([";", "&&", "|", "\n", "||"]).join(parts)
+
+        def prop(cmd):
+            if g.command_verdict(cmd) is None:
+                for seg in re.split(r"[;&|\n]+", cmd):
+                    assert seg.split()[0] in g._PROGRAMS, seg
+
+        forall(gen, prop, cases=500)
 
     def test_the_verdict_is_pure_and_never_raises(self):
         def prop(text):

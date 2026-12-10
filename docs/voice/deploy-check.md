@@ -19,7 +19,9 @@ iris-deploy-check [--quiet] [--dry-run] [--with-model] [--units a,b,c]
 | `--with-model` | Also run the one test session that goes to Hermes. Off by default, see below. |
 | `--units` | Replace the list of units (a name without a dot gets `.service`). Every unit named here is required, installed or not. Without it the list is `REQUIRED_UNITS` in the script (listener, relay, speech server, lamp, Hermes gateway) plus `OPTIONAL_UNITS` (the presence timer and the dashboard), which are checked only when installed. A box that does not run one of the required ones passes the list it does run. |
 
-What it checks, in order. Each line prints as `PASS`, `FAIL` or `SKIP` with its detail.
+What it checks, in order. Each line prints as `PASS`, `FAIL`, `WARN` or `SKIP` with its detail. A `WARN` counts as a check
+but is not a failure: it does not change the exit status or the `pass` in the Matrix line, and
+the line ends with `| warn: <names>`.
 
 1. **Units.** Each required unit is active (`systemctl --user show`; one that is not
    installed fails as `not installed`). An optional unit (`OPTIONAL_UNITS`: the units of features
@@ -28,7 +30,14 @@ What it checks, in order. Each line prints as `PASS`, `FAIL` or `SKIP` with its 
    that `--units` names is required. Then, from the journal of the listener's current
    invocation: it logged `READY` and `HOTWORDS on` since its last start (`HOTWORDS off`
    fails). Then the model directory is read from the arguments of the running `iris-listen`
-   process of the listener unit, and must exist.
+   process of the listener unit, and must exist. Then the `test-session-guard` Hermes plugin
+   (see [Test sessions](development.md#test-sessions)): not installed is a `SKIP`; installed
+   and listed under `plugins.enabled` in `$HERMES_HOME/config.yaml` (a block list indented or
+   level with its key, or an inline list) is a `PASS`; installed but not enabled is a `WARN`
+   naming `hermes plugins enable test-session-guard` and `systemctl --user reload
+   hermes-gateway`, because the plugin is copied by the installer and enabled by hand
+   afterwards, so a first deploy must not fail (and be rolled back) before that step; an
+   unreadable `config.yaml` fails.
 2. **Listener path.** Three phrases ("Iris, what time is it?", "Set a timer for ten minutes.",
    "Turn off the desk lamp.") are rendered by the running `iris-tts` over its socket into a
    temporary directory, converted to 16 kHz PCM with ffmpeg and sent through one
@@ -54,8 +63,8 @@ What it checks, in order. Each line prints as `PASS`, `FAIL` or `SKIP` with its 
 
    A test session that goes to Hermes, such as "reply with the single word ok", starts a
    real run on a session of its own (`-test-` in its id) and so costs a real model call;
-   what that run may do is limited by the test-session-guard plugin, which check 1 requires
-   to be enabled (see [Test sessions](development.md#test-sessions)).
+   what that run may do is limited by the test-session-guard plugin, which check 1 reports on
+   when it is installed but not enabled (see [Test sessions](development.md#test-sessions)).
    It is skipped unless `--with-model` is given (`SKIP relay model run` in the output and a
    skipped count in the summary); with it, the relay must log `test reply:` and nothing that
    shows it spoke. "Not spoken and not posted" is shown by the relay's own test lines and the

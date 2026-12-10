@@ -127,27 +127,61 @@ is for testing the relay by hand, and `iris-deploy-check` writes them too. What 
 - **Blocked**: `execute_code`, every other `cronjob` and `process_manage` action,
   `send_message`, `delegate_task`, `a2a_call`, memory and skill writes, `write_file` and
   `patch`, speech, Spotify playback, Home Assistant service calls, computer use, any other T3
-  tool, and every tool the plugin does not know (when unsure, it blocks). `terminal` is
-  blocked for `bg_task.py` (anything but `list` and `show`), `iris-lamp` (anything but
-  `status` and `list`), `iris-presence` (anything but `status`), `iris-matrix-send`,
-  `iris-notify` and any other `iris-*` command it does not list, `iris-google` and `iris-mail`
-  with a verb that acts (`create`, `send`, `delete`, ...) or `--deliver` anywhere but stdout,
-  `hermes send`, `systemctl` (anything but `status`, `is-active`, `is-enabled`, `is-failed`,
-  `show`, `cat` and `list-*`), `playerctl`, `crontab`, `rm`, `mv`, `kill`, `pkill`, `tee`,
-  `ssh`, package managers, `git` except read commands, `curl` or `wget` with a method other than
-  GET or with a body or an output file, `sed -i`, `find -delete` and `-exec`, interpreters
-  with inline code (`python3 -c`), and a redirection to a file other than `/dev/null`.
-  The matcher looks through `sudo`, `timeout`, `nice`, `env`, `bash -c`, `$(...)`, backticks
-  and chains (`;`, `&&`, `|`, newlines).
-- **Not covered.** This is a guard inside the agent, not a sandbox. A shell command the
-  matcher does not recognise, such as an unknown script that writes a file, still runs, and
-  a Hermes run that is not a test session is never touched. The plugin is copied by
-  `deploy/voice/install.sh hermes-plugins` but never enabled by it: run
-  `hermes plugins enable test-session-guard` and restart `hermes-gateway`. Until then a test
-  run is not limited, and `iris-deploy-check` fails its `test-session-guard plugin` check.
+  tool, and every tool the plugin does not know (when unsure, it blocks).
+- **`terminal` is an allowlist and fails closed.** A command passes only when every simple
+  command in it (split at `;`, `&`, `&&`, `||`, `|` and newlines, and inside `$(...)`,
+  backticks and `<(...)`) is a program from this list, called as described, and writes
+  nowhere but `/dev/null`:
+  - any arguments: `cat`, `head`, `tail`, `tac`, `ls`, `wc`, `stat`, `grep`, `egrep`, `fgrep`,
+    `cut`, `tr`, `jq`, `echo`, `printf`, `du`, `df`, `free`, `uptime`, `uname`, `id`,
+    `whoami`, `ps`, `pgrep`, `which`, `true`, `false`, `pwd`, `test`, `[`, `sleep`, `cd`,
+    `basename`, `dirname`, `realpath`, `readlink`, `sha256sum`, `md5sum`, `seq`, `nproc`;
+  - checked arguments: `date` (no clock setting), `hostname` (no name), `sort` (no `-o`),
+    `uniq` (at most one file), `file` (no `-C`), `rg` (no `--pre`), `find` (no `-delete`,
+    `-exec`, `-execdir`, `-ok`, `-okdir`, `-fprint*`, `-fls`), `command -v`, `curl` (flags
+    `-s -S -L -I -i -k -f -v -4 -6 -g`, `-m`, `--connect-timeout`, `--retry`, `-H`, `-A`; no
+    method, body, output or config option; `http` and `https` URLs only), `git` (`status`,
+    `log`, `show`, `diff`, `rev-parse`, `ls-files`, `describe`, and `branch` only to list;
+    no `-c`, no `--output`), `systemctl` (`status`, `is-active`, `is-enabled`, `is-failed`,
+    `show`, `cat`, `list-*`), `journalctl` (reading options only), `ip` (`addr`, `link`,
+    `route`, `neigh` with `show`, `list` or `get`), `ss` (no `-K`), `ping` (needs `-c`),
+    `dig`, `host`, `nslookup`, `iris-lamp status` and `list`, `iris-presence status`,
+    `iris-latency --since`, and `bg_task.py list` or `show` (bare, or as the only script
+    `python3` may run);
+  - nothing else. In particular these are blocked: every wrapper (`sudo`, `env`, `timeout`,
+    `nice`, `nohup`, `xargs`, `flock`, `stdbuf`, `watch`, `systemd-run`, `script`, `tmux`,
+    `su`, `busybox`, `coproc`, `trap`, `eval`, `exec`), every interpreter and shell
+    (`python3 -c` or a script file, `bash`, `sh`, `node`, `perl`, `sed`, `awk`, `uv run`),
+    `hermes` (the CLI has global options that hide the subcommand and no subcommand was
+    verified free of writes), `wget`, `iris-mail` and `iris-google`, any other `iris-*` command,
+    a heredoc or here-string, a shell function, group or subshell, a variable assignment, a
+    command name built by the shell (a variable, glob, brace or `$'...'`), a `${...}`
+    expansion, a comment, and a redirection to anything but `/dev/null` (`>`, `>>`, `>|`,
+    `&>`, `<>`, a network device). A glob or a substitution is allowed as an argument only
+    to the "any arguments" programs, since the shell then decides what that argument is.
+  - A command the matcher cannot parse with confidence (an unbalanced quote, nesting more
+    than four levels deep, more than 4000 characters) is blocked. If the hook itself fails
+    while judging, the call is blocked.
+- **How a test run is recognised.** By the session id Hermes passes to the hook, or by its
+  conversation id. Hermes renames the session when it compresses a long conversation, and the
+  new id no longer starts with `iris-voice-test-`; the conversation id stays the original
+  one (Hermes gives plugins the root of the compression lineage), so the run stays guarded. A
+  Hermes build that gives plugins no conversation id would lose the guard at a compression;
+  a short test run does not reach one. The process-wide `HERMES_SESSION_ID` is not consulted,
+  since one value for the whole gateway could switch the guard on for another session.
+- **Not covered.** This is a guard inside the agent, not a sandbox. A program on the list runs
+  with its own effects: `git status` may refresh the index, and a `curl` GET of a URL that
+  acts on a GET acts. A web tool is not judged by URL. A Hermes run that is not a test session
+  is never touched, and outside a test session the hook costs two string comparisons. The
+  plugin is copied by `deploy/voice/install.sh hermes-plugins` but never enabled by it: run
+  `hermes plugins enable test-session-guard` and `systemctl --user reload hermes-gateway`.
+  Until then a test run is not limited, and `iris-deploy-check` reports a `WARN` for its
+  `test-session-guard plugin` check (a warning is not a failure, so the first deploy after
+  the plugin lands is not rolled back; see [Deploy check](deploy-check.md#deploy-check)).
 
-Its tests are `test_guard.py` (the matcher table, the session check and the hook) and
-`test_properties.py` beside it.
+Its tests are `test_guard.py` (the matcher tables, including every command that leaked past
+an earlier denylist version, the session check and the hook) and `test_properties.py` beside
+it.
 
 ## The speaker guard
 

@@ -25,9 +25,21 @@ blocked, including a tool this plugin has never heard of: when unsure, block.
 Any other session (a real voice session ``iris-voice-<ms>``, a Matrix session, a cron run)
 is untouched: the hook returns after one string comparison.
 
-This is a guard inside the agent, not a sandbox: a shell command the matcher does not
-recognise (an unknown script that writes a file) still runs. The shell matcher is a
-denylist of the commands Iris is known to use for effects.
+The shell check is an allowlist and fails closed: a ``terminal`` command passes only when
+every simple command in it is a program on a short read-only list (``cat``, ``ls``, ``grep``,
+``git status``, ``systemctl status``, a plain ``curl`` GET, ``iris-lamp status``, ...) called
+with arguments the matcher proves harmless, and it redirects output nowhere but /dev/null.
+Wrappers (``sudo``, ``env``, ``xargs``, ``timeout`` ...), interpreters (``python3``, ``bash``,
+``sed``, ``awk`` ...), heredocs, shell functions, computed program names and anything the
+matcher cannot parse with confidence are blocked. If the check itself raises, the call is
+blocked, not let through.
+
+A test session is recognised by the session id Hermes passes to the hook or by the
+conversation id (the root of the compression lineage, which Hermes keeps when it renames a
+session on context compression). This is a guard inside the agent, not a sandbox: a tool on
+the allowlist runs with its own effects (``git status`` may refresh the index; a GET of a
+URL that acts on GET acts), and a Hermes that passes neither id for a renamed session would
+not be recognised.
 
 Config (``~/.hermes/config.yaml``)::
 
@@ -39,10 +51,8 @@ Config (``~/.hermes/config.yaml``)::
 from __future__ import annotations
 
 import json
-import os
 import re
-import shlex
-from typing import Any
+from typing import Any, NamedTuple
 
 # The relay's test session id is f"{SESSION}-test-{stamp}" with SESSION = "iris-voice".
 TEST_PREFIX = "iris-voice-test-"
@@ -101,397 +111,745 @@ SHELL_TOOLS = frozenset({"terminal"})
 ALWAYS_BLOCKED = frozenset({"execute_code", "code_execution"})
 
 _MAX_SUMMARY = 120
-_MAX_DEPTH = 4  # nested substitutions and `bash -c` payloads
+_MAX_DEPTH = 4  # nested `$(...)`, backtick and `<(...)` bodies
+_MAX_COMMAND = 4000  # characters; a longer command is not judged
 
 
 # ---- the shell matcher ----------------------------------------------------------------
+#
+# The matcher is an allowlist and fails closed. A command passes only when it lexes with
+# confidence into simple commands, every one of which is a program on `_PROGRAMS` called
+# with arguments its checker proves read-only, with no redirection except to /dev/null.
+# Anything else is blocked: an unknown program, a wrapper (sudo, env, xargs, ...), an
+# interpreter, a shell function, a heredoc, a program name the shell would compute, text it
+# cannot parse. The reason names what stopped it.
 
-# Programs that change something whatever their arguments.
-_BLOCKED_PROGRAMS = frozenset(
-    {
-        "rm", "rmdir", "mv", "cp", "ln", "touch", "mkdir", "chmod", "chown", "chgrp",
-        "truncate", "dd", "shred", "install", "rsync", "tee", "sponge",
-        "kill", "pkill", "killall", "crontab", "at", "ssh", "scp", "sftp", "playerctl",
-        "spotify", "spotifyd", "spt", "iris-matrix-send", "iris-tts", "iris-notify",
-        "iris-phone", "sendmail", "mail", "notify-send", "wall", "paplay", "aplay",
-        "pactl", "amixer", "wpctl", "nmcli", "reboot", "shutdown", "poweroff", "halt",
-        "apt", "apt-get", "dpkg", "snap", "pip", "pip3", "npm", "pnpm", "yarn", "gem",
-        "source", ".", "docker", "podman", "mount", "umount", "useradd", "usermod",
-        "passwd", "ufw", "iptables", "nft",
-    }
-)  # fmt: skip
-# Interpreters: running a script file is not judged, inline code is blocked.
-_INTERPRETERS = frozenset(
-    {
-        "python",
-        "python3",
-        "perl",
-        "ruby",
-        "node",
-        "php",
-        "lua",
-        "bash",
-        "sh",
-        "zsh",
-        "dash",
-    }
-)
-_INLINE_FLAGS = frozenset({"-c", "-e", "-E", "-r", "-"})
-# Programs that run the command that follows them; the matcher looks through them.
-_WRAPPERS = frozenset(
-    {
-        "sudo", "doas", "env", "nohup", "nice", "ionice", "timeout", "time", "command",
-        "exec", "setsid", "stdbuf", "xargs", "watch", "flock", "builtin", "chronic",
-    }
-)  # fmt: skip
-_KEYWORDS = frozenset(
-    {"if", "then", "else", "elif", "fi", "do", "done", "while", "until", "!", "{", "}"}
-)
-_SHELLS = frozenset({"bash", "sh", "zsh", "dash"})
-_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
-_NUMBER_RE = re.compile(r"^\d+(\.\d+)?[smhd]?$")
-_FD_DUP_RE = re.compile(r"^(\d+|-)$")
-_OPERATOR_CHARS = set("();<>|&")
 
-_SYSTEMCTL_READ = frozenset(
-    {"status", "is-active", "is-enabled", "is-failed", "show", "cat", "help"}
+class _Block(Exception):
+    """The command cannot be shown to be read-only; the message says why."""
+
+
+class _Word(NamedTuple):
+    text: str
+    dyn: bool  # the shell decides its value: $var, $(...), a glob or a brace
+    tilde: bool  # starts with an unquoted ~
+
+
+_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=")
+_REDIRECT_OPS = (">>", ">&", ">|", ">", "<<<", "<<-", "<<", "<>", "<&", "<")
+_SYSTEM_BIN = re.compile(r"^/(usr/)?(local/)?s?bin/[^/]+$")
+_USER_BIN = re.compile(r"^(~|/home/[A-Za-z0-9_.-]+)/\.local/bin/[^/]+$")
+_BG_TASK = re.compile(
+    r"^(~|/home/[A-Za-z0-9_.-]+)/\.hermes/skills/iris-background/bg_task\.py$"
 )
-_GIT_READ = frozenset(
-    {
-        "status", "log", "diff", "show", "ls-files", "rev-parse", "describe", "blame",
-        "grep", "shortlog", "ls-remote", "cat-file", "rev-list", "name-rev",
-    }
-)  # fmt: skip
-# Verbs that make `iris-google` or `iris-mail` act, anywhere in the arguments.
-_GOOGLE_MAIL_EFFECT = frozenset(
-    {
-        "create", "add", "insert", "update", "patch", "edit", "delete", "remove", "rm",
-        "send", "reply", "forward", "move", "trash", "archive", "label", "mark", "write",
-        "set", "accept", "decline", "import", "draft", "unsubscribe",
-    }
-)  # fmt: skip
-# iris-* commands judged above (or known read-only); any other is blocked.
-_IRIS_CHECKED = frozenset({"iris-lamp", "iris-presence", "iris-latency"})
-_HERMES_EFFECT = frozenset({"send", "cron", "plugins", "config", "update"})
-_BG_READ = frozenset({"list", "show"})
-_LAMP_READ = frozenset({"status", "list"})
-_HTTP_WRITE_FLAGS = frozenset(
-    {
-        "-d", "--data", "--data-raw", "--data-binary", "--data-urlencode", "--data-ascii",
-        "-F", "--form", "--form-string", "-T", "--upload-file", "--json",
-    }
-)  # fmt: skip
-_HTTP_WRITE_PREFIXES = ("--data", "--form", "--json", "--upload", "--post")
-_HTTP_METHODS_OK = frozenset({"GET", "HEAD", "OPTIONS"})
+_NETWORK_DEVICE = ("/dev/tcp/", "/dev/udp/")
+
+
+class _Lexer:
+    """Splits a command into simple commands of literal words, and judges each
+    substitution body on the way (see `_judge`). Raises `_Block` on anything it is not
+    sure of: unbalanced quotes, ``${``, a comment, a subshell, a heredoc, nesting past
+    `_MAX_DEPTH`."""
+
+    def __init__(self, text: str, depth: int):
+        if depth > _MAX_DEPTH:
+            raise _Block("nested too deeply to judge")
+        self.s, self.n, self.i, self.depth = text, len(text), 0, depth
+        self.commands: list[list[_Word]] = []
+        self.words: list[_Word] = []
+        self.redirect: str | None = None  # operator waiting for its target word
+        self._reset_word()
+
+    def _reset_word(self) -> None:
+        self.buf: list[str] = []
+        self.started = self.dyn = self.glob = self.tilde = self.quoted = False
+
+    # -- words and commands
+
+    def add(self, text: str) -> None:
+        self.buf.append(text)
+        self.started = True
+
+    def end_word(self) -> None:
+        if not self.started:
+            return
+        text = "".join(self.buf)
+        glob = self.glob and text not in {"[", "]"}  # `[ -f x ]` is the test program
+        word = _Word(text, self.dyn or glob, self.tilde)
+        self._reset_word()
+        if self.redirect is None:
+            self.words.append(word)
+        else:
+            op, self.redirect = self.redirect, None
+            self.check_target(op, word)
+
+    def end_command(self) -> None:
+        self.end_word()
+        if self.redirect is not None:
+            raise _Block("redirection without a target")
+        if self.words:
+            self.commands.append(self.words)
+        self.words = []
+
+    def check_target(self, op: str, word: _Word) -> None:
+        if "<" in op:
+            if word.text.startswith(_NETWORK_DEVICE):
+                raise _Block("redirects input from a network device")
+            if op == "<&" and not re.fullmatch(r"\d+|-", word.text):
+                raise _Block("redirects input from a descriptor it cannot judge")
+            return
+        if word.dyn:
+            raise _Block("redirects output to a file named by the shell")
+        if op == ">&" and re.fullmatch(r"\d+|-", word.text):
+            return  # 2>&1, >&-
+        if word.text != "/dev/null":
+            raise _Block(f"redirects output to {word.text or 'a file'}")
+
+    # -- the scan
+
+    def run(self) -> list[list[_Word]]:
+        while self.i < self.n:
+            self.step(self.s[self.i])
+        self.end_command()
+        return self.commands
+
+    def step(self, c: str) -> None:
+        if c in " \t":
+            self.end_word()
+            self.i += 1
+        elif c in "\n;":
+            self.end_command()
+            self.i += 1
+        elif c in "|&":
+            self.operator(c)
+        elif c in "<>":
+            self.redirection()
+        elif c in "()":
+            raise _Block("a subshell, group or function is not judged")
+        elif c == "#" and not self.started:
+            raise _Block("a comment hides text from the matcher")
+        elif c in "\\'\"`$":
+            self.quoted_or_expanded(c)
+        else:
+            self.plain(c)
+
+    def operator(self, c: str) -> None:
+        if c == "&":
+            self.ampersand()
+        else:
+            self.end_command()
+            self.i += 2 if self.s[self.i + 1 : self.i + 2] in {"|", "&"} else 1
+
+    def quoted_or_expanded(self, c: str) -> None:
+        if c == "\\":
+            self.escape()
+        elif c == "'":
+            end = self.s.find("'", self.i + 1)
+            if end < 0:
+                raise _Block("cannot be parsed (unbalanced quote)")
+            self.add(self.s[self.i + 1 : end])
+            self.quoted = True
+            self.i = end + 1
+        elif c == '"':
+            self.double_quoted()
+        elif c == "`":
+            self.backtick()
+        else:
+            self.dollar()
+
+    def plain(self, c: str) -> None:
+        if c == "~" and not self.started:
+            self.tilde = True
+        elif c in "*?[{}":
+            self.glob = True
+        self.add(c)
+        self.i += 1
+
+    def escape(self) -> None:
+        if self.i + 1 >= self.n:
+            raise _Block("cannot be parsed (trailing backslash)")
+        nxt = self.s[self.i + 1]
+        if nxt != "\n":  # backslash-newline joins lines
+            self.add(nxt)
+            self.quoted = True
+        self.i += 2
+
+    def ampersand(self) -> None:
+        s, i = self.s, self.i
+        if s.startswith("&>", i):  # &> and &>> send both streams to a file
+            self.end_word()
+            op = "&>>" if s.startswith("&>>", i) else "&>"
+            self.redirect = ">"
+            self.i += len(op)
+            return
+        self.end_command()
+        self.i += 2 if s.startswith("&&", i) else 1
+
+    def redirection(self) -> None:
+        s, i = self.s, self.i
+        digits = "".join(self.buf)
+        if self.started and digits.isdigit() and not (self.dyn or self.quoted):
+            self._reset_word()  # an fd prefix: 2>/dev/null
+        else:
+            self.end_word()
+        if s.startswith(("<(", ">("), i):  # process substitution
+            inner, self.i = self.scan_paren(i + 2)
+            self.judge(inner)
+            self.add("")
+            self.dyn = True
+            return
+        op = next(o for o in _REDIRECT_OPS if s.startswith(o, i))
+        if op in {"<<<", "<<-", "<<", "<>"}:
+            raise _Block(
+                "a heredoc, here-string or read-write redirection is not judged"
+            )
+        self.redirect = op
+        self.i += len(op)
+
+    def dollar(self) -> None:
+        s, i = self.s, self.i
+        if s.startswith("$(", i):
+            inner, self.i = self.scan_paren(i + 2)
+            self.judge(inner)
+            self.add("")
+        elif s.startswith(("${", "$["), i):
+            raise _Block("a ${...} or $[...] expansion is not judged")
+        else:
+            self.add("$")
+            self.i += 1
+        self.dyn = True
+
+    def backtick(self) -> None:
+        end = self.find_backtick(self.i + 1)
+        inner = re.sub(r"\\([`$\\])", r"\1", self.s[self.i + 1 : end])
+        self.judge(inner)
+        self.add("")
+        self.dyn = True
+        self.i = end + 1
+
+    def double_quoted(self) -> None:
+        s = self.s
+        self.i += 1
+        self.started = self.quoted = True
+        while True:
+            if self.i >= self.n:
+                raise _Block("cannot be parsed (unbalanced quote)")
+            c = s[self.i]
+            if c == '"':
+                self.i += 1
+                return
+            if c == "\\":
+                if self.i + 1 >= self.n:
+                    raise _Block("cannot be parsed (trailing backslash)")
+                nxt = s[self.i + 1]
+                if nxt in '$`"\\':
+                    self.add(nxt)
+                elif nxt != "\n":
+                    self.add("\\" + nxt)
+                self.i += 2
+            elif c == "$":
+                self.dollar()
+            elif c == "`":
+                self.backtick()
+            else:
+                self.add(c)
+                self.i += 1
+
+    # -- nested text
+
+    def find_backtick(self, start: int) -> int:
+        j = start
+        while j < self.n:
+            if self.s[j] == "\\":
+                j += 2
+            elif self.s[j] == "`":
+                return j
+            else:
+                j += 1
+        raise _Block("cannot be parsed (unbalanced backtick)")
+
+    def skip_double(self, j: int) -> int:
+        """Index after the double-quoted string whose opening quote is at ``j``."""
+        s = self.s
+        j += 1
+        while j < self.n:
+            c = s[j]
+            if c == "\\":
+                j += 2
+            elif c == '"':
+                return j + 1
+            elif s.startswith("$(", j):
+                j = self.scan_paren(j + 2)[1]
+            elif c == "`":
+                j = self.find_backtick(j + 1) + 1
+            else:
+                j += 1
+        raise _Block("cannot be parsed (unbalanced quote)")
+
+    def scan_paren(self, start: int) -> tuple[str, int]:
+        """(text, index after) of the body of a ``(...)`` opened just before ``start``,
+        reading quotes, nested ``$(`` and backticks the way the shell does."""
+        s, j, depth = self.s, start, 1
+        while j < self.n:
+            c = s[j]
+            if c == "\\":
+                j += 2
+            elif c == "'":
+                end = s.find("'", j + 1)
+                if end < 0:
+                    break
+                j = end + 1
+            elif c == '"':
+                j = self.skip_double(j)
+            elif c == "`":
+                j = self.find_backtick(j + 1) + 1
+            else:
+                depth += (c == "(") - (c == ")")
+                j += 1
+                if depth == 0:
+                    return s[start : j - 1], j
+        raise _Block("cannot be parsed (unbalanced parenthesis)")
+
+    def judge(self, inner: str) -> None:
+        _judge(inner, self.depth + 1)
+
+
+# ---- the programs ---------------------------------------------------------------------
 
 
 def _basename(word: str) -> str:
     return word.rsplit("/", 1)[-1]
 
 
-def _substitutions(command: str) -> list[str]:
-    """The text inside every ``$(...)`` and backtick pair, outside single quotes."""
-    found: list[str] = []
-    i, n, single = 0, len(command), False
-    while i < n:
-        c = command[i]
-        if c == "\\" and not single:
-            i += 2
-            continue
-        if c == "'":
-            single = not single
-        elif not single and command.startswith("$(", i):
-            depth, j = 1, i + 2
-            while j < n and depth:
-                depth += (command[j] == "(") - (command[j] == ")")
-                j += 1
-            found.append(command[i + 2 : j - 1 if depth == 0 else j])
-            i += 2  # keep scanning inside, so a nested one is found by recursion too
-            continue
-        elif not single and c == "`":
-            j = command.find("`", i + 1)
-            end = n if j < 0 else j
-            found.append(command[i + 1 : end])
-            i = end + 1
-            continue
-        i += 1
-    return found
+def _no_dyn(args: list[_Word]) -> list[str]:
+    if any(a.dyn for a in args):
+        raise _Block(
+            "an argument is built by the shell (a variable, glob or substitution)"
+        )
+    return [a.text for a in args]
 
 
-def _newlines_to_semicolons(command: str) -> str:
-    """``command`` with each newline outside quotes turned into ``;``, since a newline ends
-    a simple command like a semicolon does (shlex would read it as plain whitespace). A
-    heredoc body is read as commands too: over-blocking, the safe side."""
-    out: list[str] = []
-    quote = ""
+def _split_options(
+    name: str,
+    args: list[str],
+    flags: frozenset[str],
+    valued: frozenset[str] = frozenset(),
+) -> list[str]:
+    """The positional arguments of ``args`` once every option is accepted: an option is
+    allowed only when listed in ``flags`` (no value), or in ``valued`` (takes the next
+    word, or follows ``=`` or, for a short option, directly). Single-letter flags may be
+    clustered (``-sSL``). Any other option raises ``_Block``."""
+    positional: list[str] = []
     i = 0
-    while i < len(command):
-        c = command[i]
-        if c == "\\" and quote != "'" and i + 1 < len(command):
-            out.append(command[i : i + 2])
-            i += 2
-            continue
-        if quote:
-            quote = "" if c == quote else quote
-        elif c in "'\"":
-            quote = c
-        elif c == "\n":
-            c = ";"
-        out.append(c)
+    while i < len(args):
+        arg = args[i]
         i += 1
-    return "".join(out)
-
-
-def _split(command: str) -> list[list[str]] | None:
-    """Simple commands of ``command`` as word lists, operators kept as their own words
-    inside ``_redirect_problem``'s view; None when it cannot be tokenised."""
-    lexer = shlex.shlex(
-        _newlines_to_semicolons(command), posix=True, punctuation_chars=True
-    )
-    lexer.whitespace_split = True
-    lexer.commenters = ""
-    try:
-        words = list(lexer)
-    except ValueError:
-        return None
-    commands: list[list[str]] = [[]]
-    for word in words:
-        chars = set(word)
-        if word and chars <= _OPERATOR_CHARS and not chars & {"<", ">"}:
-            commands.append([])  # ; | || && & ( ) end a simple command
+        if arg == "--":
+            positional += args[i:]
+            break
+        if not arg.startswith("-") or arg == "-":
+            positional.append(arg)
+        elif arg.startswith("--"):
+            i += _long_option(name, arg, args, i, flags, valued)
         else:
-            commands[-1].append(word)
-    return [c for c in commands if c]
+            i += _short_options(name, arg, args, i, flags, valued)
+    return positional
 
 
-def _redirect_problem(words: list[str]) -> str | None:
-    """Why a redirection in this simple command writes to a file, else None."""
-    for i, word in enumerate(words):
-        if not word or not set(word) <= {"<", ">", "&"} or ">" not in word:
+def _long_option(name, arg, args, i, flags, valued) -> int:
+    """Extra words ``--opt`` takes (0 or 1), or ``_Block`` for an option not listed."""
+    opt, eq, _ = arg.partition("=")
+    if opt in flags and not eq:
+        return 0
+    if opt not in valued:
+        raise _Block(f"{name} {opt} is not known to be read-only")
+    if eq:
+        return 0
+    if i >= len(args):
+        raise _Block(f"{name} {opt} needs a value")
+    return 1
+
+
+def _short_options(name, arg, args, i, flags, valued) -> int:
+    """The same for a cluster of short options such as ``-sSL`` or ``-m10``."""
+    for k, letter in enumerate(arg[1:], start=2):
+        opt = "-" + letter
+        if opt in flags:
             continue
-        target = words[i + 1] if i + 1 < len(words) else ""
-        if word.endswith("&") and _FD_DUP_RE.match(target):
-            continue  # 2>&1, >&-
-        if target == "/dev/null":
-            continue
-        return f"redirects output to {target or 'a file'}"
-    return None
+        if opt not in valued:
+            raise _Block(f"{name} {opt} is not known to be read-only")
+        if k < len(arg):
+            return 0  # the rest of the cluster is the value
+        if i >= len(args):
+            raise _Block(f"{name} {opt} needs a value")
+        return 1
+    return 0
 
 
-def _skip_wrapper(words: list[str]) -> list[str]:
-    """``words`` without its wrapper, the wrapper's options and its VAR=value or number
-    arguments."""
-    rest = words[1:]
-    while rest and (
-        rest[0].startswith("-")
-        or _ASSIGN_RE.match(rest[0])
-        or _NUMBER_RE.match(rest[0])
-    ):
-        rest = rest[1:]
-    return rest
+def _sets(*names: str) -> frozenset[str]:
+    return frozenset(names)
 
 
-def _first_arg(words: list[str]) -> str:
-    """The first word that is not an option."""
-    return next((w for w in words if not w.startswith("-")), "")
+# Programs whose every argument is harmless data: no option of theirs writes a file or
+# runs a program, so an argument the shell builds (a glob, `$(date)`) cannot change that.
+_DATA_PROGRAMS = _sets(
+    "cat", "head", "tail", "tac", "ls", "wc", "stat", "grep", "egrep", "fgrep", "cut",
+    "tr", "jq", "echo", "printf", "du", "df", "free", "uptime", "uname", "id", "whoami",
+    "ps", "pgrep", "which", "true", "false", "pwd", "test", "[", "sleep", "cd",
+    "basename", "dirname", "realpath", "readlink", "sha256sum", "md5sum", "seq", "nproc",
+)  # fmt: skip
 
 
-def _method_problem(name: str, args: list[str]) -> str | None:
-    """Why a curl or wget call sends a method other than GET, HEAD or OPTIONS, else None."""
-    for i, arg in enumerate(args):
-        flag, _, inline = arg.partition("=")
-        if arg in {"-X", "--request", "--method"} or flag in {"--request", "--method"}:
-            method = inline or (args[i + 1] if i + 1 < len(args) else "")
-        elif arg.startswith("-X") and len(arg) > 2:
-            method = arg[2:]
+def _check_date(args: list[_Word]) -> None:
+    words = _no_dyn(args)
+    plain = _sets("-u", "--utc", "--universal", "-R", "--rfc-email")
+    i = 0
+    while i < len(words):
+        w = words[i]
+        i += 1
+        if w in {"-d", "-r"}:
+            i += 1
+        elif not (
+            w in plain
+            or w.startswith("+")
+            or re.fullmatch(r"-I\w*|--iso-8601(=\w+)?|--rfc-3339=\w+", w)
+            or re.match(r"--(date|reference)=", w)
+        ):
+            raise _Block(f"date {w} may set the clock")
+
+
+def _check_hostname(args: list[_Word]) -> None:
+    ok = _sets("-f", "-s", "-i", "-I", "-d", "-A", "-a", "-y", "--fqdn", "--short")
+    if _split_options("hostname", _no_dyn(args), ok):
+        raise _Block("hostname with a name sets it")
+
+
+def _check_uniq(args: list[_Word]) -> None:
+    words = _no_dyn(args)
+    ok = _sets("-c", "-d", "-D", "-i", "-u", "-z")
+    if len(_split_options("uniq", words, ok)) > 1:
+        raise _Block("uniq with an output file writes it")
+
+
+def _check_sort(args: list[_Word]) -> None:
+    for w in _no_dyn(args):
+        if w.startswith(("--output", "--compress")):
+            raise _Block("sort writes or runs a program")
+        if w.startswith("-") and not w.startswith("--") and "o" in w:
+            raise _Block("sort -o writes a file")
+
+
+def _check_file(args: list[_Word]) -> None:
+    for w in _no_dyn(args):
+        if w == "--compile" or (
+            w.startswith("-") and not w.startswith("--") and "C" in w
+        ):
+            raise _Block("file -C writes a magic file")
+
+
+def _check_rg(args: list[_Word]) -> None:
+    for w in _no_dyn(args):
+        if w.startswith(("--pre", "--hostname-bin")):
+            raise _Block("rg runs a program on the files")
+
+
+def _check_find(args: list[_Word]) -> None:
+    acts = _sets(
+        "-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0",
+        "-fprintf", "-fls",
+    )  # fmt: skip
+    if any(w in acts for w in _no_dyn(args)):
+        raise _Block("find acts on the files it finds")
+
+
+def _check_command(args: list[_Word]) -> None:
+    words = _no_dyn(args)
+    if not words or words[0] not in {"-v", "-V"}:
+        raise _Block("command runs a program")
+
+
+_CURL_FLAGS = _sets(
+    "-s", "-S", "-L", "-I", "-i", "-k", "-f", "-v", "-4", "-6", "-g", "--silent",
+    "--show-error", "--location", "--head", "--include", "--insecure", "--fail",
+    "--verbose", "--compressed", "--globoff", "--ipv4", "--ipv6", "--no-progress-meter",
+)  # fmt: skip
+_CURL_VALUED = _sets(
+    "-m", "--max-time", "--connect-timeout", "--retry", "-H", "--header", "-A",
+    "--user-agent",
+)  # fmt: skip
+
+
+def _check_curl(args: list[_Word]) -> None:
+    """A plain GET (or HEAD with -I): no body, no method flag, no output file, no config
+    file, http or https URLs only."""
+    urls = _split_options("curl", _no_dyn(args), _CURL_FLAGS, _CURL_VALUED)
+    if any(not re.match(r"https?://", u) for u in urls):
+        raise _Block("curl is allowed for http and https URLs only")
+
+
+# An option after `git`'s subcommand is allowed unless it is (a prefix of, git accepts
+# unambiguous abbreviations) or extends one of these: they write a file or run a program.
+_GIT_DANGEROUS = ("--output", "--ext-diff", "--textconv", "--exec", "--open-files")
+_GIT_SUBCOMMANDS = _sets(
+    "status", "log", "show", "diff", "rev-parse", "ls-files", "describe", "branch"
+)
+_GIT_BRANCH_FLAGS = _sets(
+    "-l", "--list", "-a", "--all", "-r", "--remotes", "-v", "-vv", "--verbose",
+    "--show-current", "--no-color", "--color", "--merged", "--no-merged",
+    "--contains", "--no-contains", "--sort", "--format",
+)  # fmt: skip
+
+
+def _git_subcommand(words: list[str]) -> tuple[str, list[str]]:
+    """(subcommand, its arguments) once the global options are skipped."""
+    i = 0
+    while i < len(words) and words[i].startswith("-"):
+        if words[i] == "-C" and i + 1 < len(words):
+            i += 2
+        elif words[i] in {"--no-pager", "--no-optional-locks", "-P"}:
+            i += 1
         else:
-            continue
-        if method.upper() not in _HTTP_METHODS_OK:
-            return f"{name} uses method {method or '?'}"
-    return None
+            raise _Block(f"git {words[i]} is not known to be read-only")
+    return (words[i], words[i + 1 :]) if i < len(words) else ("", [])
 
 
-def _wget_problem(args: list[str]) -> str | None:
-    """wget saves a file unless it writes to standard output (``-O -``, ``-qO-``)."""
-    to_stdout = any(re.fullmatch(r"-[A-Za-z]*O-", a) for a in args) or any(
-        a == "-" and re.fullmatch(r"-[A-Za-z]*O", args[i - 1])
-        for i, a in enumerate(args)
+def _git_dangerous(rest: list[str]) -> None:
+    for w in rest:
+        if w == "--":
+            return
+        opt = w.split("=", 1)[0]
+        long_opt = opt.startswith("--") and len(opt) >= 3
+        if long_opt and any(
+            d.startswith(opt) or opt.startswith(d) for d in _GIT_DANGEROUS
+        ):
+            raise _Block(f"git {opt} writes a file or runs a program")
+
+
+def _check_git(args: list[_Word]) -> None:
+    sub, rest = _git_subcommand(_no_dyn(args))
+    if sub not in _GIT_SUBCOMMANDS:
+        raise _Block(f"git {sub or '(no subcommand)'} is not known to be read-only")
+    _git_dangerous(rest)
+    if sub == "branch":
+        listing = any(w in {"-l", "--list"} for w in rest)
+        positional = [w for w in rest if not w.startswith("-")]
+        flags = [w.split("=", 1)[0] for w in rest if w.startswith("-")]
+        if any(f not in _GIT_BRANCH_FLAGS for f in flags) or (
+            positional and not listing
+        ):
+            raise _Block("git branch with that argument may change a branch")
+
+
+_SYSTEMCTL_READ = _sets(
+    "status", "is-active", "is-enabled", "is-failed", "show", "cat",
+)  # fmt: skip
+_SYSTEMCTL_FLAGS = _sets(
+    "--user", "--system", "--no-pager", "--no-legend", "-l", "--full", "-a", "--all",
+    "-q", "--quiet", "--value", "--failed", "--plain", "--no-ask-password",
+)  # fmt: skip
+_SYSTEMCTL_VALUED = _sets(
+    "-n", "--lines", "-t", "--type", "-p", "--property", "--state", "-o", "--output"
+)
+
+
+def _check_systemctl(args: list[_Word]) -> None:
+    positional = _split_options(
+        "systemctl", _no_dyn(args), _SYSTEMCTL_FLAGS, _SYSTEMCTL_VALUED
     )
-    if not (to_stdout or "--spider" in args):
-        return "wget writes a file"
-    if any(a in {"--output-document", "-P", "-r", "-m", "-b"} for a in args):
-        return "wget writes a file"
-    return None
+    sub = positional[0] if positional else ""
+    if sub not in _SYSTEMCTL_READ and not sub.startswith("list-"):
+        raise _Block(f"systemctl {sub or '(no subcommand)'} may change units")
 
 
-def _curl_problem(args: list[str]) -> str | None:
-    """curl with a body or an output file."""
-    for arg in args:
-        flag = arg.partition("=")[0]
-        if re.fullmatch(r"-[A-Za-z]*[dFT]", arg):
-            return "curl sends a body"
-        if arg in {"-o", "-O", "--output", "--remote-name"}:
-            return "curl writes a file"
-        if arg in _HTTP_WRITE_FLAGS or flag.startswith(_HTTP_WRITE_PREFIXES):
-            return "curl sends a body"
-    return None
+_JOURNAL_FLAGS = _sets(
+    "--user", "--system", "--no-pager", "-r", "--reverse", "-k", "--dmesg", "-x", "-q",
+    "--quiet", "-a", "--all", "--utc", "--case-sensitive", "-b", "--boot", "--no-hostname",
+)  # fmt: skip
+_JOURNAL_VALUED = _sets(
+    "-u", "--unit", "--user-unit", "-n", "--lines", "-o", "--output", "-p",
+    "--priority", "-S", "--since", "-U", "--until", "-g", "--grep", "-t", "--identifier",
+)  # fmt: skip
 
 
-def _http_problem(name: str, args: list[str]) -> str | None:
-    """Why a curl or wget call is not a plain GET, else None."""
-    own = _wget_problem(args) if name == "wget" else _curl_problem(args)
-    return own or _method_problem(name, args)
+def _check_journalctl(args: list[_Word]) -> None:
+    positional = _split_options(
+        "journalctl", _no_dyn(args), _JOURNAL_FLAGS, _JOURNAL_VALUED
+    )
+    if any(not re.fullmatch(r"[A-Za-z_]+=\S+|\+", p) for p in positional):
+        raise _Block("journalctl takes only field matches")
 
 
-def _bg_task_problem(words: list[str]) -> str | None:
-    """A ``bg_task.py`` word anywhere (it is often the argument of ``python3``) starts or
-    changes a job unless its subcommand is ``list`` or ``show``."""
-    for i, word in enumerate(words):
-        if _basename(word) == "bg_task.py":
-            sub = _first_arg(words[i + 1 :])
-            if sub not in _BG_READ:
-                return f"bg_task.py {sub or '(no subcommand)'} starts or changes a background job"
-    return None
+_IP_FLAGS = _sets(
+    "-4", "-6", "-br", "-brief", "-s", "-j", "-json", "-p", "-d", "-o", "-c"
+)
 
 
-def _iris_problem(name: str, rest: list[str]) -> str | None:
-    """The ``iris-*`` commands: lamp, presence, Google and mail judged by subcommand, any
-    other one blocked."""
-    sub = _first_arg(rest)
-    if name == "iris-lamp":
-        return None if sub in _LAMP_READ else "iris-lamp changes the lamp"
-    if name == "iris-presence":
-        return None if sub == "status" else "iris-presence changes the presence state"
-    if name in {"iris-google", "iris-mail"}:
-        return _account_problem(name, rest)
-    return None if name in _IRIS_CHECKED else f"{name} is not known to be read-only"
+def _check_ip(args: list[_Word]) -> None:
+    words = _no_dyn(args)
+    i = 0
+    while i < len(words) and words[i] in _IP_FLAGS:
+        i += 1
+    obj = words[i] if i < len(words) else ""
+    verb = words[i + 1] if i + 1 < len(words) else "show"
+    if obj not in {"a", "addr", "address", "l", "link", "r", "route", "n", "neigh"}:
+        raise _Block(f"ip {obj or '(no object)'} is not known to be read-only")
+    if verb not in {"show", "list", "ls", "get"}:
+        raise _Block(f"ip {obj} {verb} may change the network")
+    if any(not re.fullmatch(r"[A-Za-z0-9_.:/-]+", w) for w in words[i + 2 :]):
+        raise _Block("ip arguments are not plain words")
 
 
-def _account_problem(name: str, rest: list[str]) -> str | None:
-    effect = next((w for w in rest if w.lower() in _GOOGLE_MAIL_EFFECT), "")
-    if effect:
-        return f"{name} {effect} acts on the account"
-    if name == "iris-mail" and _first_arg(rest) not in {"fetch", "digest"}:
-        return "iris-mail subcommand is not a read"
-    if "--deliver" in rest and rest[rest.index("--deliver") + 1 :][:1] != ["stdout"]:
-        return "iris-mail --deliver posts the result"
-    return None
+_SS_LONG = _sets("--numeric", "--listening", "--all", "--processes", "--tcp", "--udp")
 
 
-def _systemctl_problem(rest: list[str]) -> str | None:
-    sub = _first_arg([w for w in rest if w not in {"--user", "--system", "--now"}])
-    if sub in _SYSTEMCTL_READ or sub.startswith("list-"):
-        return None
-    return f"systemctl {sub or '(no subcommand)'} changes units"
+def _check_ss(args: list[_Word]) -> None:
+    for w in _no_dyn(args):
+        if w.startswith("--"):
+            ok = w in _SS_LONG
+        elif w.startswith("-") and w != "-":
+            ok = bool(
+                re.fullmatch(r"-[tuwxnlpaoeimsHOr46]+", w)
+            )  # not -K (kill), -D, -F
+        else:
+            ok = bool(re.fullmatch(r"[A-Za-z0-9_.:/=-]+", w))
+        if not ok:
+            raise _Block(f"ss {w} is not known to be read-only")
 
 
-def _git_problem(rest: list[str]) -> str | None:
-    rest = _git_args(rest)
-    sub = rest[0] if rest else ""
-    if sub in _GIT_READ:
-        return None
-    if sub in {"branch", "remote", "config", "tag"} and not _write_flags(rest):
-        return None
-    return f"git {sub or '(no subcommand)'} changes things"
+def _check_ping(args: list[_Word]) -> None:
+    words = _no_dyn(args)
+    hosts = _split_options(
+        "ping", words, _sets("-4", "-6", "-n", "-q"), _sets("-c", "-W", "-w")
+    )
+    if not any(w == "-c" or re.fullmatch(r"-c\d+", w) for w in words):
+        raise _Block("ping without -c never stops")
+    if len(hosts) != 1 or not re.fullmatch(r"[A-Za-z0-9_.:-]+", hosts[0]):
+        raise _Block("ping takes one plain host name")
 
 
-def _file_tool_problem(name: str, rest: list[str]) -> str | None:
-    """``sed -i`` and ``find`` with an action."""
-    if name == "sed" and any(
-        re.fullmatch(r"-[A-Za-z]*i.*|--in-place.*", w) for w in rest
+def _check_dns(args: list[_Word]) -> None:
+    if any(w.startswith("-f") for w in _no_dyn(args)):
+        raise _Block("dns lookup reads a batch file")
+
+
+def _check_lamp(args: list[_Word]) -> None:
+    words = _no_dyn(args)
+    if len(words) != 1 or words[0].lower() not in {"status", "list"}:
+        raise _Block("iris-lamp changes the lamp (only status and list read)")
+
+
+def _check_presence(args: list[_Word]) -> None:
+    if _no_dyn(args) != ["status"]:
+        raise _Block("iris-presence changes the presence state (only status reads)")
+
+
+def _check_latency(args: list[_Word]) -> None:
+    words = _no_dyn(args)
+    if words and not (
+        (len(words) == 2 and words[0] == "--since")
+        or (len(words) == 1 and words[0].startswith("--since="))
     ):
-        return "sed -i edits a file"
-    acts = {"-delete", "-exec", "-execdir", "-ok", "-fprint", "-fprintf"}
-    if name == "find" and any(w in acts for w in rest):
-        return "find acts on the files it finds"
-    return None
+        raise _Block("iris-latency takes only --since")
 
 
-def _program_problem(words: list[str], depth: int) -> str | None:
-    """Why this simple command has an effect, else None."""
-    while words and (_ASSIGN_RE.match(words[0]) or words[0] in _KEYWORDS):
-        words = words[1:]
-    if not words:
-        return None
-    name = _basename(words[0])
-    rest = words[1:]
-    if name in _WRAPPERS:
-        inner = _skip_wrapper(words)
-        return _program_problem(inner, depth) if inner else None
-    if name == "eval":
-        return _command_problem(" ".join(rest), depth + 1)
-    if name in _SHELLS and "-c" in rest[:3] and rest.index("-c") + 1 < len(rest):
-        return _command_problem(rest[rest.index("-c") + 1], depth + 1)
-    return _bg_task_problem(words) or _named_problem(name, rest)
+def _check_bg_task(args: list[_Word]) -> None:
+    words = _no_dyn(args)
+    if not words or words[0] not in {"list", "show"}:
+        raise _Block(
+            f"bg_task.py {words[0] if words else '(no subcommand)'} "
+            "starts or changes a background job"
+        )
 
 
-def _named_problem(name: str, rest: list[str]) -> str | None:
-    """Why the program ``name`` with arguments ``rest`` has an effect, else None."""
-    if name in _BLOCKED_PROGRAMS:
-        return f"{name} changes things"
-    if name in _INTERPRETERS and any(w in _INLINE_FLAGS for w in rest):
-        return f"{name} runs inline code"
-    if name == "hermes" and _first_arg(rest) in _HERMES_EFFECT:
-        return f"hermes {_first_arg(rest)} changes things"
-    if name.startswith("iris-"):
-        return _iris_problem(name, rest)
-    simple = {
-        "systemctl": lambda: _systemctl_problem(rest),
-        "git": lambda: _git_problem(rest),
-        "curl": lambda: _http_problem("curl", rest),
-        "wget": lambda: _http_problem("wget", rest),
-    }
-    own = simple[name]() if name in simple else None
-    return own or _file_tool_problem(name, rest)
+def _check_python(args: list[_Word]) -> None:
+    """The one script a test session may run through an interpreter: bg_task.py list|show.
+    Any other use of python is inline or unknown code."""
+    if not args or not _BG_TASK.match(args[0].text) or args[0].dyn:
+        raise _Block("an interpreter runs code the matcher cannot judge")
+    _check_bg_task(args[1:])
 
 
-def _git_args(args: list[str]) -> list[str]:
-    """``args`` of a git call without the global options that precede the subcommand."""
-    rest = list(args)
-    while rest and rest[0].startswith("-"):
-        rest = rest[2:] if rest[0] in {"-C", "-c"} else rest[1:]
-    return rest
+_PROGRAMS: dict[str, Any] = {
+    **dict.fromkeys(_DATA_PROGRAMS, None),
+    "date": _check_date,
+    "hostname": _check_hostname,
+    "uniq": _check_uniq,
+    "sort": _check_sort,
+    "file": _check_file,
+    "rg": _check_rg,
+    "find": _check_find,
+    "command": _check_command,
+    "curl": _check_curl,
+    "git": _check_git,
+    "systemctl": _check_systemctl,
+    "journalctl": _check_journalctl,
+    "ip": _check_ip,
+    "ss": _check_ss,
+    "ping": _check_ping,
+    "dig": _check_dns,
+    "host": _check_dns,
+    "nslookup": _check_dns,
+    "iris-lamp": _check_lamp,
+    "iris-presence": _check_presence,
+    "iris-latency": _check_latency,
+    "bg_task.py": _check_bg_task,
+    "python3": _check_python,
+    "python": _check_python,
+}
 
 
-def _write_flags(args: list[str]) -> bool:
-    """For ``git branch|remote|config|tag``: any argument beyond a read flag or a
-    list-style subcommand means the call may create, delete or set something."""
-    plain = [a for a in args[1:] if not a.startswith("-")]
-    flags = [a for a in args[1:] if a.startswith("-")]
-    if args[0] in {"remote"}:
-        return bool(plain) and plain[0] not in {"show", "get-url"}
-    if args[0] == "config":
-        return not any(f in {"--get", "--list", "-l", "--get-all"} for f in flags)
-    if args[0] == "tag":
-        return bool(plain) or any(f in {"-d", "-a", "-s", "-f", "-m"} for f in flags)
-    return bool(plain) or any(
-        f in {"-d", "-D", "-m", "-M", "-c", "-C", "-f"} for f in flags
-    )
+def _program_name(word: _Word) -> str:
+    """The program a command word names, or ``_Block`` when it is not a plain name or one
+    of the few places a program may live."""
+    if word.dyn:
+        raise _Block("the program name is built by the shell")
+    text = word.text
+    if _ASSIGN_RE.match(text):
+        raise _Block("a variable assignment is not judged")
+    if "/" not in text:
+        return text
+    if _SYSTEM_BIN.match(text) or (
+        _USER_BIN.match(text) and (word.tilde or text.startswith("/"))
+    ):
+        return _basename(text)
+    if _BG_TASK.match(text):
+        return "bg_task.py"
+    raise _Block(f"{text} is not a program the matcher knows")
 
 
-def _command_problem(command: str, depth: int = 0) -> str | None:
-    if depth > _MAX_DEPTH:
-        return "nested too deeply to judge"
-    simple = _split(command)
-    if simple is None:
-        return "cannot be parsed"
-    for words in simple:
-        problem = _redirect_problem(words) or _program_problem(words, depth)
-        if problem:
-            return problem
-    for inner in _substitutions(command):
-        problem = _command_problem(inner, depth + 1)
-        if problem:
-            return problem
-    return None
+def _check_simple(words: list[_Word]) -> None:
+    name = _program_name(words[0])
+    if name not in _PROGRAMS:
+        raise _Block(f"{name} is not known to be read-only")
+    args = words[1:]
+    check = _PROGRAMS[name]
+    if check is None:
+        return
+    check(args)
+
+
+def _judge(command: str, depth: int) -> None:
+    for words in _Lexer(command, depth).run():
+        _check_simple(words)
 
 
 def command_verdict(command: str) -> str | None:
-    """Why a shell command may change something outside the run, or None when it looks
-    read-only. Pure: the same text always gives the same answer."""
+    """Why a shell command cannot be shown to be read-only, or None when it can. Pure: the
+    same text always gives the same answer. Fails closed: text that cannot be parsed with
+    confidence, or that makes the matcher itself fail, is blocked."""
     if not isinstance(command, str):
         return "command is not text"
-    return _command_problem(command)
+    if len(command) > _MAX_COMMAND:
+        return "command is too long to judge"
+    if any((ord(c) < 32 and c not in "\t\n") or ord(c) == 127 for c in command):
+        return "command holds control characters"
+    try:
+        _judge(command, 0)
+    except _Block as why:
+        return str(why)
+    except Exception as err:  # noqa: BLE001  fail closed, never open
+        return f"cannot be judged ({type(err).__name__})"
+    return None
 
 
 # ---- tool calls -----------------------------------------------------------------------
@@ -559,7 +917,10 @@ def tool_problem(tool_name: str, args: Any, depth: int = 0) -> str | None:
     if tool_name == "tool_call":
         return _bridge_problem(a, depth)
     if tool_name in SHELL_TOOLS:
-        return command_verdict(a.get("command", ""))
+        command = a.get("command")
+        if not isinstance(command, str):
+            return "terminal call has no command to judge"
+        return command_verdict(command)
     if tool_name in CRON_TOOLS:
         return (
             None
@@ -599,14 +960,28 @@ def is_test_session(session_id: Any) -> bool:
     return isinstance(session_id, str) and session_id.startswith(TEST_PREFIX)
 
 
-def check(tool_name: str, args: Any, session_id: Any = "") -> dict | None:
-    """A block directive for a side-effecting call in a test session, else None."""
-    if not is_test_session(session_id):
+def _in_test_run(session_id: Any, conversation_id: Any) -> bool:
+    """A test run is known by its session id, or by its conversation id: Hermes gives a
+    session that context compression renamed a new session id, and keeps the root of the
+    compression lineage (the original ``iris-voice-test-<ms>``) as the conversation id."""
+    return is_test_session(session_id) or is_test_session(conversation_id)
+
+
+def check(
+    tool_name: str, args: Any, session_id: Any = "", conversation_id: Any = ""
+) -> dict | None:
+    """A block directive for a side-effecting call in a test session, else None. Outside a
+    test session this is two string comparisons. Inside one, an error while judging blocks
+    the call."""
+    if not _in_test_run(session_id, conversation_id):
         return None
-    if tool_problem(tool_name, args) is None:
-        return None
-    what = _summary(tool_name, args)
-    shown = f"{tool_name}: {what}" if what else tool_name
+    try:
+        if tool_problem(tool_name, args) is None:
+            return None
+        what = _summary(tool_name, args)
+        shown = f"{tool_name}: {what}" if what else tool_name
+    except Exception:  # noqa: BLE001  fail closed
+        shown = str(tool_name)[:_MAX_SUMMARY]
     return {
         "action": "block",
         "message": f"test session: not run (would have run {shown})",
@@ -614,10 +989,13 @@ def check(tool_name: str, args: Any, session_id: Any = "") -> dict | None:
 
 
 def _pre_tool_call(
-    tool_name: str = "", args: Any = None, session_id: str = "", **_: Any
+    tool_name: str = "",
+    args: Any = None,
+    session_id: str = "",
+    conversation_id: str = "",
+    **_: Any,
 ) -> dict | None:
-    # Hermes hands the hook the session id; the tool environment carries the same value.
-    return check(tool_name, args, session_id or os.environ.get("HERMES_SESSION_ID", ""))
+    return check(tool_name, args, session_id, conversation_id)
 
 
 def register(ctx) -> None:

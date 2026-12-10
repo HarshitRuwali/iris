@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """End-to-end check of the live voice loop, for after any deploy. Safe to run at any time:
 it restarts nothing, plays nothing, never touches the lamp or the player and reads no
-secret. It reports each check as PASS, FAIL or SKIP and, unless --quiet, posts one line to
-Matrix with iris-matrix-send. Exit status 0 when nothing failed, 1 otherwise, 2 for a usage
-error.
+secret. It reports each check as PASS, FAIL, WARN or SKIP and, unless --quiet, posts one
+line to Matrix with iris-matrix-send. Exit status 0 when nothing failed (a warning is not a
+failure), 1 otherwise, 2 for a usage error.
 
 Checks (see docs/voice/deploy-check.md):
 
@@ -12,7 +12,8 @@ Checks (see docs/voice/deploy-check.md):
    `--units` names it); the listener logged READY and `HOTWORDS on`
    since its last start; the model directory in the running listener process exists; the
    test-session-guard Hermes plugin, when installed, is enabled in config.yaml (a test
-   session starts a real Hermes run, and the plugin is what stops that run from acting).
+   session starts a real Hermes run, and the plugin is what stops that run from acting; an
+   installed plugin that is not enabled yet is a WARN, so a first deploy is not rolled back).
 2. listener: three phrases rendered by the running iris-tts (synthetic speech, never a
    recording of anyone) go through `iris-listen --transcribe <that model dir>` with the
    listener unit's hotword settings; each transcript must hold the expected words.
@@ -21,7 +22,9 @@ Checks (see docs/voice/deploy-check.md):
    neither spoken nor posted. `--with-model` adds a session that goes to Hermes, which costs
    a real model call, so it is skipped otherwise.
 4. matrix: one line, `deploy check: pass (N checks)` or
-   `deploy check: fail (N checks) | fail: <names>`, through iris-matrix-send.
+   `deploy check: fail (N checks) | fail: <names>`, through iris-matrix-send. Checks that
+   skipped or warned add `, S skipped` / `, W warned` inside the brackets, and a warning
+   adds ` | warn: <names>`.
 
 usage: iris-deploy-check [--quiet] [--dry-run] [--with-model] [--units a,b,c]
 Standard library only; ffmpeg turns the synthetic speech into 16 kHz PCM.
@@ -91,7 +94,7 @@ def home():
 @dataclass
 class Result:
     name: str
-    status: str  # "pass", "fail" or "skip"
+    status: str  # "pass", "fail", "warn" (counted, not a failure) or "skip"
     detail: str = ""
 
 
@@ -212,9 +215,11 @@ def hermes_home():
 
 
 def enabled_plugins(config_text):
-    """The names under `plugins:` / `enabled:` in a Hermes config.yaml (block or inline
-    list); the file is read as lines, since this script is standard library only."""
-    names, in_plugins, indent = [], False, None
+    """The names under `plugins:` / `enabled:` in a Hermes config.yaml, a block list in
+    either indent style (items under the key, or level with it, which is what PyYAML
+    writes) or an inline `[a, b]` list. The file is read as lines, since this script is
+    standard library only."""
+    names, in_plugins, key_width = [], False, None
     for raw in config_text.splitlines():
         line = raw.split("#", 1)[0].rstrip()
         if not line.strip():
@@ -222,25 +227,28 @@ def enabled_plugins(config_text):
         width = len(line) - len(line.lstrip())
         text = line.strip()
         if width == 0:
-            in_plugins = text == "plugins:"
-            indent = None
-        elif in_plugins and indent is None and text.startswith("enabled:"):
-            inline = text[len("enabled:") :].strip()
-            if inline.startswith("["):
-                names += [x.strip(" '\"") for x in inline.strip("[]").split(",")]
-            else:
-                indent = width
-        elif in_plugins and indent is not None:
-            if width > indent and text.startswith("- "):
-                names.append(text[2:].strip(" '\""))
-            elif width <= indent:
-                indent = None
+            in_plugins, key_width = text == "plugins:", None
+        elif not in_plugins:
+            continue
+        elif key_width is None:
+            if text.startswith("enabled:"):
+                inline = text[len("enabled:") :].strip()
+                if inline.startswith("["):
+                    names += [x.strip(" '\"") for x in inline.strip("[]").split(",")]
+                elif not inline:
+                    key_width = width
+        elif text.startswith("- ") and width >= key_width:
+            names.append(text[2:].strip(" '\""))
+        elif width <= key_width:  # a sibling key ends the list
+            key_width = None
     return [n for n in names if n]
 
 
 def check_test_session_guard():
     """The plugin that keeps a relay test session from changing anything is installed and
-    enabled. Not installed (a box without the Hermes plugins) is a skip."""
+    enabled. Not installed (a box without the Hermes plugins) is a skip. Installed but not
+    enabled is a warning, not a failure: the plugin is copied by install.sh and enabled by
+    hand afterwards, so the first deploy after it lands has to pass."""
     name = "test-session-guard plugin"
     plugin = "test-session-guard"
     if not (hermes_home() / "plugins" / plugin / "plugin.yaml").is_file():
@@ -254,9 +262,10 @@ def check_test_session_guard():
     if plugin not in enabled_plugins(text):
         return Result(
             name,
-            "fail",
+            "warn",
             f"installed but not enabled: hermes plugins enable {plugin}, "
-            "then restart hermes-gateway; a test session could act until then",
+            "then systemctl --user reload hermes-gateway; a test session could act "
+            "until then",
         )
     return Result(name, "pass", "installed and enabled")
 
@@ -660,13 +669,18 @@ def summary_line(results):
     """The one line posted to Matrix (and printed last)."""
     counted = [r for r in results if r.status != "skip"]
     failed = [r.name for r in counted if r.status == "fail"]
+    warned = [r.name for r in counted if r.status == "warn"]
     skipped = len(results) - len(counted)
     extra = f", {skipped} skipped" if skipped else ""
-    if not failed:
-        return f"deploy check: pass ({len(counted)} checks{extra})"
-    return (
-        f"deploy check: fail ({len(counted)} checks{extra}) | fail: {', '.join(failed)}"
+    extra += f", {len(warned)} warned" if warned else ""
+    line = (
+        f"deploy check: {'fail' if failed else 'pass'} ({len(counted)} checks{extra})"
     )
+    if failed:
+        line += f" | fail: {', '.join(failed)}"
+    if warned:
+        line += f" | warn: {', '.join(warned)}"
+    return line
 
 
 def post_matrix(line):

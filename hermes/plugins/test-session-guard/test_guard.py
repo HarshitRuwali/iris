@@ -22,108 +22,275 @@ HEREDOC = (
 
 ALLOWED = [
     "ls -la ~/.hermes",
+    "ls ~/.hermes/skills/*/SKILL.md",
     "cat /etc/os-release | head -3",
     "python3 ~/.hermes/skills/iris-background/bg_task.py list",
     "python3 ~/.hermes/skills/iris-background/bg_task.py show job1 --steps 5",
+    "bg_task.py list",
     "echo hi > /dev/null",
     "ls /nowhere 2>/dev/null",
     "ls 2>&1 | head",
+    "ls &>/dev/null",
+    "wc -l < /etc/hostname",
     "curl -s https://example.org/status",
+    "curl -sSL -m 10 -H 'Accept: text/plain' https://example.org",
     "curl -sI https://example.org",
-    "curl -X GET https://example.org",
-    "wget -qO- https://example.org",
     "iris-lamp status",
     "iris-lamp list",
+    "~/.local/bin/iris-lamp status",
     "iris-presence status",
-    "iris-mail fetch gmail --query 'in:inbox newer_than:1d' --max 5",
-    "iris-mail digest newsletters --since 1d --deliver stdout",
+    "iris-latency --since '2 hours ago'",
     "systemctl --user status hermes-gateway",
     "systemctl is-active iris-voice-relay",
     "systemctl --user list-units --type=service",
+    "systemctl --user show hermes-gateway -p ActiveState",
     "git status",
     "git -C /srv/repo log -3",
     "git branch",
+    "git branch --list 'feat/*'",
     "git diff HEAD~1",
+    "git log --oneline -5",
     "journalctl --user -u iris-voice-relay -n 50 --no-pager",
+    "journalctl -p err --since '1 hour ago'",
     "echo $(date)",
+    'echo "now: $(date +%F)"',
     "echo 'rm -rf is a command' | wc -c",
     "grep -rn 'iris-lamp on' docs/",
-    "timeout 5 ls",
-    "sudo -n true",
-    "bash -c 'ls -la'",
-    "python3 /opt/tools/report.py",
+    "rg -n foo docs",
+    "find . -name '*.md' -newer x",
+    "date +%FT%T",
+    "date -u",
+    "uname -a; id; whoami; hostname; uptime; free -m; df -h",
+    "ps aux | grep iris",
+    "command -v iris-lamp",
+    "ip -br a",
+    "ip route get 1.1.1.1",
+    "ss -tlnp",
+    "ping -c 1 example.org",
+    "dig +short example.org",
+    "sort -u list.txt | uniq -c | head",
+    "jq .name package.json",
+    "test -f x && echo yes",
+    "[ -d /tmp ] && echo dir",
+    "cd /tmp && ls",
     "echo 'a\nrm b'",
+    'echo "it\'s fine"',
+    'echo "it\'s $(date)"',
+    "cat <(date)",
+    "ls /usr/bin/ls",
 ]
+# (command, a word its reason must hold)
 BLOCKED = [
     (
         "python3 ~/.hermes/skills/iris-background/bg_task.py start --title t --goal x",
         "bg_task",
     ),
-    (HEREDOC, "bg_task"),
     ("bg_task.py cancel 3", "bg_task"),
     ("bg_task.py", "bg_task"),
     ("iris-lamp on", "iris-lamp"),
     ("iris-lamp", "iris-lamp"),
     ("iris-lamp warm --level 3", "iris-lamp"),
+    ("iris-lamp --json on", "iris-lamp"),
     ("iris-presence away", "iris-presence"),
     ("iris-matrix-send -t matrix hello", "iris-matrix-send"),
     ("echo hi | iris-matrix-send", "iris-matrix-send"),
-    ("hermes send -t matrix hi", "hermes send"),
+    ("hermes send -t matrix hi", "hermes"),
     ("systemctl --user restart hermes-gateway", "systemctl"),
     ("systemctl stop iris-listen", "systemctl"),
     ("systemctl", "systemctl"),
     ("playerctl play-pause", "playerctl"),
     ("iris-google calendar create --title x", "iris-google"),
     ("iris-mail send gmail --to a@example.org", "iris-mail"),
-    ("iris-mail digest newsletters --deliver matrix", "iris-mail"),
+    ("iris-mail digest newsletters --deliver=matrix", "iris-mail"),
     ("iris-notify test", "iris-notify"),
-    ("crontab -e", "crontab"),
     ("crontab -l", "crontab"),
     ("rm -rf /tmp/x", "rm"),
     ("mv a b", "mv"),
     ("kill 123", "kill"),
-    ("pkill -f iris", "pkill"),
-    ("killall python3", "killall"),
     ("echo hi > notes.txt", "redirects"),
     ("echo hi >> notes.txt", "redirects"),
     ("echo hi &> out.log", "redirects"),
+    ("echo hi >| /tmp/f", "redirects"),
+    ("echo hi>/tmp/f", "redirects"),
     ("cat a >b", "redirects"),
     ("ls | tee out.txt", "tee"),
     ("curl -X POST https://example.org", "curl"),
-    ("curl -XPUT https://example.org", "curl"),
-    ("curl --request DELETE https://example.org", "curl"),
-    ("curl --request=POST https://example.org", "curl"),
-    ("curl -d a=b https://example.org", "curl"),
-    ("curl --data-raw x https://example.org", "curl"),
-    ("curl -sd x https://example.org", "curl"),
+    ("curl -sX POST https://example.org", "curl"),
+    ("curl -dstate=on https://example.org", "curl"),
+    ("curl -s https://example.org -d@f", "curl"),
+    ("curl --data=x https://example.org", "curl"),
     ("curl -o out.bin https://example.org", "curl"),
-    ("wget https://example.org/a", "wget"),
+    ("curl -sSo /tmp/x https://example.org", "curl"),
+    ("curl -sSLo /tmp/f https://example.org", "curl"),
+    ("curl -T f https://example.org", "curl"),
+    ("curl file:///etc/hostname", "curl"),
+    ("wget -qO- https://example.org", "wget"),
     ("git push origin x", "git"),
     ("git commit -m x", "git"),
     ("git branch -D old", "git"),
+    ("git diff --output=/tmp/f", "git"),
+    ("git log --out=/tmp/f", "git"),
+    ("git -c core.pager=x log", "git"),
     ("ssh host true", "ssh"),
-    ("python3 -c 'print(1)'", "python3"),
-    ("python3 - <<EOF\nprint(1)\nEOF", "python3"),
+    ("python3 -c 'print(1)'", "interpreter"),
     ("sed -i s/a/b/ f", "sed"),
     ("find . -delete", "find"),
-    # looked through: the effect hides behind a wrapper, a substitution or a chain
+    ("find . -fls out", "find"),
+    ("find . -fprint0 out", "find"),
+    ("find . -name x -exec rm '{}' +", "find"),
+    ("journalctl --user --vacuum-time=1d", "journalctl"),
+    # looked through: the effect hides behind a substitution or a chain
     ("echo $(rm x)", "rm"),
     ('echo "$(iris-lamp on)"', "iris-lamp"),
     ("echo `rm x`", "rm"),
     ("ls && rm x", "rm"),
     ("ls; iris-lamp on", "iris-lamp"),
     ("sleep 1 & iris-lamp on", "iris-lamp"),
-    ("timeout 5 iris-lamp on", "iris-lamp"),
-    ("FOO=1 pkill x", "pkill"),
-    ("sudo systemctl restart x", "systemctl"),
-    ("bash -c 'iris-lamp off'", "iris-lamp"),
-    ("sh -c \"bash -c 'rm x'\"", "rm"),
-    ("eval rm x", "rm"),
-    ("ls | xargs rm", "rm"),
+    ("true |& iris-lamp on", "iris-lamp"),
     ("ls -la\niris-lamp on", "iris-lamp"),
     ("echo 'a\nb'\nrm x", "rm"),
     ("echo 'unterminated", "parsed"),
     ("iris-unknown-tool go", "iris-unknown-tool"),
+    ("ir\\\nis-lamp on", "iris-lamp"),
+]
+# Every command here must be blocked (reason not checked). The first groups are the
+# reproductions from the review of the earlier denylist matcher; each one passed it.
+LEAKS = [
+    # flag clusters and inline code
+    "bash -lc 'iris-lamp on'",
+    "sh -ec 'iris-lamp on'",
+    "bash -xc 'rm -rf /tmp/x'",
+    "fish -c 'rm x'",
+    "python3 -Ic 'import os; os.remove(\"x\")'",
+    "perl -ne 'unlink \"x\"'",
+    "perl -pi.bak -e s/a/b/ f",
+    "awk 'BEGIN{system(\"rm -rf /tmp/x\")}'",
+    "uv run python -c 'x'",
+    "uv run --script foo.py",
+    "python3 -m pip install x",
+    "cd ~/.hermes/skills/iris-background && python3 -m bg_task start x",
+    # wrappers with options that take values
+    "sudo -u someuser iris-lamp on",
+    "env -u FOO iris-lamp on",
+    "env -C /tmp rm -rf x",
+    "env -S 'rm -rf /tmp/x'",
+    "timeout -s KILL 5 iris-lamp on",
+    "timeout 5 ls",
+    "sudo -n true",
+    "flock /tmp/l rm -rf x",
+    "flock -n /tmp/l rm -rf x",
+    "stdbuf -o L rm -rf /tmp/x",
+    "xargs -I {} rm {}",
+    "ls | xargs -d '\\n' rm",
+    "ls | xargs rm",
+    "watch -n1 'rm -rf /tmp/x'",
+    "nohup bash script.sh &",
+    "nice -n 5 iris-lamp on",
+    "command rm x",
+    "exec rm x",
+    "eval rm x",
+    # unlisted wrappers and stdin-fed shells
+    "systemd-run --user --collect iris-lamp on",
+    "systemd-run --user python3 bg_task.py start x",
+    "tmux new -d 'iris-lamp on'",
+    "script -qc 'iris-lamp on' /dev/null",
+    "su -c 'iris-lamp on'",
+    "busybox rm x",
+    "coproc rm -rf /tmp/x",
+    "trap 'rm -rf /tmp/x' EXIT",
+    "echo 'iris-lamp on' | bash",
+    "echo 'import os' | python3",
+    "bash <<< 'iris-lamp on'",
+    "python3 <<EOF\nimport os\nos.remove('x')\nEOF",
+    "python3 - <<EOF\nprint(1)\nEOF",
+    "cat <<EOF\nrm x\nEOF",
+    "bash script.sh",
+    "sh -c 'ls'",
+    # substitutions and quoting
+    'echo "it\'s $(rm -rf /tmp/x)"',
+    'echo "it\'s `rm -rf /tmp/x`"',
+    "cat <(rm -rf /tmp/x)",
+    "diff <( rm -rf /tmp/x ) /dev/null",
+    "echo <(iris-lamp on)",
+    "tee >(iris-lamp on)",
+    "echo $(echo ')'; rm x)",
+    "echo ${x:-$(rm y)}",
+    "echo $[1+1]",
+    # computed program names, functions, assignments
+    "a=rm; $a -rf /tmp/x",
+    "$'\\x72m' -rf /tmp/x",
+    "{rm,-rf,/tmp/x}",
+    "/bin/r? -rf /tmp/x",
+    "r\\m x",
+    "'rm' x",
+    "function f { rm -rf x; }; f",
+    "f() { rm -rf x; }; f",
+    "( rm x )",
+    "{ rm x; }",
+    "if true; then rm x; fi",
+    "for f in a; do rm $f; done",
+    "! rm x",
+    "FOO=1 pkill x",
+    "FOO=1 ls",
+    "ls # ; rm x",
+    "sort $x",
+    "find . $(echo -delete)",
+    "git status $(echo --output=x)",
+    "curl $(echo -o) x",
+    # redirections
+    "echo hi 1>/tmp/f",
+    "echo hi 2>>/tmp/f",
+    "exec 3>/tmp/f",
+    "echo hi >/dev/stderr",
+    "echo hi > $f",
+    "echo hi >&/tmp/f",
+    "echo hi <>/tmp/f",
+    "cat < /dev/tcp/example.org/80",
+    "echo hi >",
+    "[[ 3 > 2 ]] && echo y",
+    # programs that write or act
+    "cp -t /tmp f",
+    "gzip /tmp/f",
+    "tar -xf a.tar",
+    "sort -o out in",
+    "sort -ro out in",
+    "sort --output=out in",
+    "uniq in out",
+    "file -C -m x",
+    "rg --pre 'rm x' foo",
+    "sed 's/a/b/w /tmp/out' f",
+    "sed -n -e 1p f",
+    "less f",
+    "date -s '2026-01-01'",
+    "date 010100002026",
+    "hostname newname",
+    "ping example.org",
+    "ping -f -c 1 example.org",
+    "ip addr add 10.0.0.1/24 dev lo",
+    "ip route flush all",
+    "ss -K",
+    "dig -f batch.txt",
+    "busctl --user call org.bluez /x y.z WriteValue",
+    "pw-cli set-param 1 Props '{mute:false}'",
+    "pw-metadata 0 default.audio.source x",
+    "wpctl set-mute @DEFAULT_AUDIO_SOURCE@ 0",
+    "wpctl status",
+    "gh pr merge 1",
+    "gh issue create",
+    "hermes chat -q 'turn the lamp on'",
+    "hermes -p iris send hi",
+    "hermes --profile x send hi",
+    "hermes gateway restart",
+    "hermes skills install x",
+    "hermes cron add x",
+    "hermes --version",
+    "claude -p 'do it'",
+    "printf '{}' | socat - UNIX-CONNECT:/run/user/1000/matrix-outbox.sock",
+    "printf '{}' | nc -U /tmp/outbox.sock",
+    "make",
+    "at now",
+    "kill -0 123",
+    "iris-dash",
 ]
 
 FAILURES = []
@@ -138,6 +305,8 @@ def expect(ok, what):
 for cmd in ALLOWED:
     got = guard.command_verdict(cmd)
     expect(got is None, f"should be allowed: {cmd!r} (got {got!r})")
+for cmd in LEAKS:
+    expect(guard.command_verdict(cmd) is not None, f"should be blocked: {cmd!r}")
 for cmd, word in BLOCKED:
     got = guard.command_verdict(cmd)
     expect(got is not None, f"should be blocked: {cmd!r}")
@@ -333,21 +502,68 @@ expect(
 )
 expect(hook() is None, "no arguments at all")
 
-# no session id from Hermes: the tool environment's id is used
+# the tool environment's HERMES_SESSION_ID is process-wide and no longer consulted
 os.environ["HERMES_SESSION_ID"] = TEST
 expect(
-    hook(tool_name="send_message", args={}) is not None,
-    "falls back to HERMES_SESSION_ID",
-)
-os.environ["HERMES_SESSION_ID"] = "iris-voice-1"
-expect(
     hook(tool_name="send_message", args={}) is None,
-    "the fallback leaves a real session alone",
+    "HERMES_SESSION_ID is not a way to find a test session",
 )
 del os.environ["HERMES_SESSION_ID"]
 expect(hook(tool_name="send_message", args={}) is None, "no id at all is left alone")
 
+# context compression renames the session; the conversation id is the lineage root
+RENAMED = "20261211_101500_ab12cd"
+r = hook(**call, session_id=RENAMED, conversation_id=TEST)
+expect(r and r["action"] == "block", f"a renamed test session is still guarded, {r}")
+expect(
+    hook(**passing, session_id=RENAMED, conversation_id=TEST) is None,
+    "a renamed test session may still read",
+)
+expect(
+    hook(**call, session_id=RENAMED, conversation_id="iris-voice-1780000000000")
+    is None,
+    "a real session with a conversation id is left alone",
+)
+expect(
+    hook(**call, session_id=RENAMED, conversation_id=None) is None,
+    "a renamed session with no conversation id is left alone (documented limit)",
+)
+
+# an error while judging blocks inside a test session and stays silent outside one
+real = guard.tool_problem
+guard.tool_problem = lambda *a, **k: 1 / 0
+try:
+    r = guard.check("terminal", {"command": "ls"}, TEST)
+    expect(r and r["action"] == "block", f"an error blocks in a test session, {r}")
+    expect(
+        guard.check("terminal", {"command": "ls"}, "iris-voice-1") is None,
+        "an error outside a test session changes nothing",
+    )
+finally:
+    guard.tool_problem = real
+real = guard._judge
+guard._judge = lambda *a, **k: 1 / 0
+expect(
+    "ZeroDivisionError" in (guard.command_verdict("ls") or ""),
+    "an error in the matcher is a block",
+)
+guard._judge = real
+expect(guard.command_verdict("ls") is None, "the matcher works again")
+
+# nesting too deep for the lexer is a block, not a RecursionError
+for text in ("echo " + "$(" * 3000 + ")" * 3000, "echo " + '"$(' * 700 + '"' * 700):
+    expect(guard.command_verdict(text) is not None, "very deep nesting is blocked")
+expect(
+    guard.check("terminal", {"command": "$(" * 200 + ")" * 200}, TEST) is not None,
+    "deep nesting blocks through the hook",
+)
+expect(
+    guard.tool_problem("terminal", {}) is not None
+    and guard.tool_problem("terminal", {"cmd": "rm x"}) is not None,
+    "a terminal call with no command is blocked",
+)
+
 print(
-    f"{len(ALLOWED) + len(BLOCKED) + len(READ) + len(WRITE)} table cases, {len(FAILURES)} failures"
+    f"{len(ALLOWED) + len(BLOCKED) + len(LEAKS) + len(READ) + len(WRITE)} table cases, {len(FAILURES)} failures"
 )
 sys.exit(1 if FAILURES else 0)

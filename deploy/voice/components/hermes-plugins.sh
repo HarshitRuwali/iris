@@ -16,11 +16,11 @@ for plugin_dir in hermes/plugins/*/; do
   done < <(find "$plugin_dir" -type f ! -name 'test_*.py' ! -path '*/__pycache__/*' | sort)
 done
 unset plugin_dir plugin f
-# Plugins load when the gateway starts, and enabling one is the owner's step, so nothing is restarted.
+# Plugins load when the gateway starts, and enabling one is the owner's step, so nothing is restarted or reloaded.
 
 next_steps() {
   cat <<NEXT
-  The plugins are copied, not enabled; enabling takes effect when the gateway restarts:
+  The plugins are copied, not enabled; enabling takes effect when the gateway reloads:
     hermes plugins enable matrix-outbox     (Matrix posts; see "Matrix sends" in docs/voice/matrix-sends.md)
     hermes plugins enable work-mark         (marks a run that used a work tool; see "Work room" in docs/voice/work-room.md)
     hermes plugins enable alerts-log        (records the Homelab Alerts room for iris-notify; see docs/voice/notifications.md)
@@ -28,7 +28,7 @@ next_steps() {
     a2a-handoff (adds --deliver to a background start in a Matrix session, see
     docs/voice/background-jobs.md) and sudo-approval-gate (also needs its approvals block, see
     docs/approval-bridge.md): add them to plugins.enabled in $hermes_dir/config.yaml
-    systemctl --user restart hermes-gateway
+    systemctl --user reload hermes-gateway   (waits for runs in flight; never restart it)
     iris-matrix-send -t matrix "test"       (needs the gateway running)
   Work room (optional, once; see "Work room" in docs/voice/work-room.md):
     deploy/hermes/make-work-room.py              (dry run; --apply makes the encrypted room, owner invited)
