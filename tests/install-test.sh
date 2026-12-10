@@ -434,6 +434,22 @@ inst all
 contains "$out" "installed  $HOME/.local/bin/iris-matrix-send" || fail "a real run prints 'installed  <dest>' for a copied file"
 contains "$out" "Next steps:" || fail "the output has a 'Next steps:' line that ends the component sections"
 
+# 19. --build-only builds and stops (iris-autodeploy builds first, then plans with fresh binaries).
+reset_state
+rm -f "$CALLS/cargo"
+inst --build-only all
+{ [ "$rc" -eq 0 ] && [ -e "$CALLS/cargo" ] && contains "$out" "Built: nothing was installed"; } || fail "--build-only runs cargo and says so ($rc)"
+[ -z "$(find "$HOME" -type f)" ] || fail "--build-only installed or recorded something"
+lacks "$(cat "$CALLS/systemctl" 2>/dev/null | grep -v is-active)" "--user" || fail "--build-only ran systemctl"
+git -C "$repo" checkout -q -b buildonly
+inst --build-only tts
+[ "$rc" -eq 0 ] || fail "--build-only is allowed on a feature branch"
+git -C "$repo" checkout -q master
+for bad in --restart --dry-run --check --list; do
+  inst --build-only "$bad" all
+  { [ "$rc" -eq 2 ] && contains "$out" "--build-only cannot be combined"; } || fail "--build-only with $bad is refused ($rc)"
+done
+
 if [ "$fails" -ne 0 ]; then
   echo "install: $fails check(s) failed"
   exit 1

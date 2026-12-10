@@ -49,7 +49,10 @@ On the box, from a checkout of this repo (needs a Rust toolchain on the box):
    (`--force-branch` overrides that) and records the commit it installed, per component, in
    `~/.local/share/iris/deployed.json`; `deploy/voice/install.sh --check` compares what is
    installed with this checkout and prints `same`, `differs` or `missing` per file, without
-   writing anything. Hermes plugins are only copied: enabling one is a manual step (see
+   writing anything. `--build-only` runs the pre-install checks and the one cargo build and stops:
+   nothing is installed, recorded or restarted, so a later `--dry-run` compares the new binaries
+   (`iris-autodeploy` builds first for that reason; it does not combine with `--restart`,
+   `--dry-run`, `--list` or `--check`). Hermes plugins are only copied: enabling one is a manual step (see
    [Matrix sends](matrix-sends.md#matrix-sends) and [Work room](work-room.md#work-room)).
 2. The speech models: `deploy/voice/fetch-models.sh` downloads them, checks each against
    its sha256 and installs it (`--list` shows what is there, `--dry-run` what a run would
