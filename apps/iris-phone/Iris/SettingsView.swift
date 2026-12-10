@@ -53,7 +53,7 @@ struct SettingsView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { save(); dismiss() }
+                    Button("Done") { if save() { dismiss() } }
                 }
             }
         }
@@ -74,14 +74,20 @@ struct SettingsView: View {
         }
     }
 
-    private func save() {
+    /// False (and the reason shown) when the Keychain refused the token.
+    private func save() -> Bool {
         Settings.baseURL = url.trimmingCharacters(in: .whitespacesAndNewlines)
-        Settings.token = token
         Settings.followUpAlways = followUpAlways
+        let status = Settings.storeToken(token)
+        guard status == errSecSuccess else {
+            check = .failed("The token was not saved (Keychain error \(status)).")
+            return false
+        }
+        return true
     }
 
     private func saveAndTest() async {
-        save()
+        guard save() else { return }
         check = .testing
         do {
             check = .ok(try await Settings.client().ping())

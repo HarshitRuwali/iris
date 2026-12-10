@@ -5,6 +5,7 @@ struct IrisApp: App {
     @StateObject private var model = AppModel()
 
     init() {
+        Recorder.removeLeftovers()
         WatchBridge.shared.activate()
     }
 
