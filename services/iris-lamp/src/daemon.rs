@@ -358,7 +358,7 @@ impl Daemon {
             std::fs::create_dir_all(parent).map_err(fail)?;
         }
         let status = ["status".to_string()];
-        if path.exists() && client_call(&status, path, self.timing.probe).is_some() {
+        if path.exists() && ask_daemon(&status, path, self.timing.probe) != Call::NoDaemon {
             return Err(LampError::lamp("another iris-lamp daemon is running"));
         }
         // The socket is made in a directory only this user can enter, so it is never reachable
@@ -431,19 +431,44 @@ fn parse_reply(raw: Vec<u8>) -> Option<(bool, String)> {
     Some((truthy(object.get("ok")?), reply_text(object.get("text")?)))
 }
 
-/// Send a command line to the daemon at `path`: (ok, text), or none when none is listening.
-/// `wait` is how long the answer may take.
-pub fn client_call(argv: &[String], path: &Path, wait: Duration) -> Option<(bool, String)> {
-    let mut conn = UnixStream::connect(path).ok()?;
-    conn.set_read_timeout(Some(wait)).ok()?;
-    conn.set_write_timeout(Some(wait)).ok()?;
+/// What asking the daemon came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Call {
+    /// Nothing listens at the socket: the command may run directly.
+    NoDaemon,
+    /// A daemon took the command and the answer did not come, or was not a reply. It may have
+    /// run the command, so it is never sent again.
+    Unanswered,
+    Answered(bool, String),
+}
+
+/// Send a command line to the daemon at `path`. `wait` is how long the answer may take.
+pub fn ask_daemon(argv: &[String], path: &Path, wait: Duration) -> Call {
+    let Ok(mut conn) = UnixStream::connect(path) else {
+        return Call::NoDaemon;
+    };
     let items: Vec<String> = argv.iter().map(|a| json_string(a)).collect();
     let request = format!("{{\"argv\": [{}]}}\n", items.join(", "));
-    conn.write_all(request.as_bytes()).ok()?;
     let mut raw = Vec::new();
-    let line = BufReader::new(&conn)
-        .take(LINE_MAX)
-        .read_until(b'\n', &mut raw);
-    line.ok()?;
-    parse_reply(raw)
+    let sent = conn
+        .set_read_timeout(Some(wait))
+        .and_then(|()| conn.set_write_timeout(Some(wait)))
+        .and_then(|()| conn.write_all(request.as_bytes()))
+        .and_then(|()| {
+            BufReader::new(&conn)
+                .take(LINE_MAX)
+                .read_until(b'\n', &mut raw)
+        });
+    match sent.ok().and_then(|_| parse_reply(raw)) {
+        Some((ok, text)) => Call::Answered(ok, text),
+        None => Call::Unanswered,
+    }
+}
+
+/// The (ok, text) a daemon answered with; none when none is listening or it did not answer.
+pub fn client_call(argv: &[String], path: &Path, wait: Duration) -> Option<(bool, String)> {
+    match ask_daemon(argv, path, wait) {
+        Call::Answered(ok, text) => Some((ok, text)),
+        _ => None,
+    }
 }

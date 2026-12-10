@@ -527,6 +527,25 @@ fn a_program_that_does_not_finish_is_stopped_and_named() {
 }
 
 #[test]
+fn a_child_left_holding_the_pipes_does_not_outlast_the_limit() {
+    let start = Instant::now();
+    let e = SystemTools
+        .run(
+            "sh",
+            &sh("sleep 5 & echo started"),
+            Duration::from_millis(300),
+        )
+        .unwrap_err();
+    assert!(e.is_timeout() && e.code == 1, "{e}");
+    assert_eq!(e.text, "sh did not finish within 0.3 s");
+    assert!(
+        start.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        start.elapsed()
+    );
+}
+
+#[test]
 fn a_program_that_cannot_start_is_named_with_the_reason() {
     let e = SystemTools
         .run("/nonexistent-iris-lamp/busctl", &[], Duration::from_secs(1))

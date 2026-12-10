@@ -103,20 +103,30 @@ impl Tools for SystemTools {
                     "busctl ships with systemd, bluetoothctl with BlueZ",
                 )
             })?;
+        let deadline = Instant::now() + timeout;
         let out = drain(child.stdout.take());
         let err = drain(child.stderr.take());
+        let too_slow = || {
+            LampError::timeout(format!(
+                "{program} did not finish within {} s",
+                secs(timeout)
+            ))
+        };
         let Some(code) = wait_for(&mut child, timeout) else {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(LampError::timeout(format!(
-                "{program} did not finish within {} s",
-                secs(timeout)
-            )));
+            return Err(too_slow());
+        };
+        // The pipes can outlive the program: a child it left behind keeps them open. The limit
+        // covers them too, as `subprocess.run(timeout=...)` does.
+        let read = |rx: &std::sync::mpsc::Receiver<String>| {
+            rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .map_err(|_| too_slow())
         };
         Ok(Output {
             code,
-            stdout: out.recv().unwrap_or_default(),
-            stderr: err.recv().unwrap_or_default(),
+            stdout: read(&out)?,
+            stderr: read(&err)?,
         })
     }
 

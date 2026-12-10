@@ -168,3 +168,57 @@ fn the_address_is_required_and_nothing_starts_without_it() {
         );
     }
 }
+
+/// A stand-in daemon that takes every command, counts it and answers only after `delay`.
+fn slow_daemon(
+    sock: &std::path::Path,
+    delay: Duration,
+) -> (
+    Arc<std::sync::atomic::AtomicUsize>,
+    std::thread::JoinHandle<()>,
+) {
+    use std::io::{BufRead, Write};
+    let listener = std::os::unix::net::UnixListener::bind(sock).unwrap();
+    let seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = seen.clone();
+    let thread = std::thread::spawn(move || {
+        let (conn, _) = listener.accept().unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(&conn).read_line(&mut line).unwrap();
+        counted.fetch_add(1, Ordering::SeqCst);
+        std::thread::sleep(delay);
+        let _ = (&conn).write_all(b"{\"ok\": true, \"text\": \"late\"}\n");
+    });
+    (seen, thread)
+}
+
+#[test]
+fn a_daemon_that_is_slow_to_answer_is_not_replaced_by_a_direct_write() {
+    let dir = Scratch::new("lamp-cli").unwrap();
+    let lamps = Lamps::new();
+    let mut app = app_over(&dir, &lamps);
+    app.timing.client = Duration::from_millis(200);
+    let (seen, thread) = slow_daemon(&dir.join("d.sock"), Duration::from_millis(800));
+    let (code, text) = say(&app, "preset warm");
+    assert_eq!(
+        (code, text.as_str()),
+        (1, "the iris-lamp daemon did not answer within 0.2 s")
+    );
+    thread.join().unwrap();
+    assert_eq!(seen.load(Ordering::SeqCst), 1, "the daemon got it once");
+    assert!(lamps.made().is_empty(), "no link of its own was made");
+    assert!(
+        !dir.join("state.json").exists(),
+        "no state was written beside the daemon"
+    );
+}
+
+#[test]
+fn a_socket_nobody_listens_on_falls_back_to_a_direct_command() {
+    let dir = Scratch::new("lamp-cli").unwrap();
+    let lamps = Lamps::new();
+    let app = app_over(&dir, &lamps);
+    drop(std::os::unix::net::UnixListener::bind(dir.join("d.sock")).unwrap());
+    assert_eq!(say(&app, "preset warm"), (0, "warm".to_string()));
+    assert_eq!(lamps.made().len(), 1, "it connected by itself");
+}

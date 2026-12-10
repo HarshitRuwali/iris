@@ -9,10 +9,10 @@
 
 use crate::bluez::BlueZ;
 use crate::config::Config;
-use crate::daemon::{client_call, Daemon, Failure, LinkFactory};
+use crate::daemon::{ask_daemon, Call, Daemon, Failure, LinkFactory};
 use crate::error::LampError;
 use crate::plan::plan;
-use crate::pyfmt::strerror;
+use crate::pyfmt::{secs, strerror};
 use crate::state;
 use crate::tables::Timing;
 use crate::tools::{SystemTools, Tools};
@@ -134,11 +134,23 @@ pub fn run(argv: &[String], app: &App) -> (u8, String) {
         };
     }
     let reply = match (first.as_str(), app.config.socket()) {
-        ("list", _) | (_, Err(_)) => None,
-        (_, Ok(path)) => client_call(argv, path, app.timing.client),
+        ("list", _) | (_, Err(_)) => Call::NoDaemon,
+        (_, Ok(path)) => ask_daemon(argv, path, app.timing.client),
     };
-    if let Some((ok, text)) = reply {
-        return (u8::from(!ok), text);
+    match reply {
+        Call::Answered(ok, text) => return (u8::from(!ok), text),
+        // The daemon may have run the command: running it here too would write it twice and
+        // take the lamp's link from the daemon.
+        Call::Unanswered => {
+            return (
+                1,
+                format!(
+                    "the iris-lamp daemon did not answer within {} s",
+                    secs(app.timing.client)
+                ),
+            )
+        }
+        Call::NoDaemon => {}
     }
     match run_direct(argv, app) {
         Err(Failure::Lamp(e)) => (e.code, e.text),

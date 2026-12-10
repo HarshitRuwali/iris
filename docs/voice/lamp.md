@@ -17,7 +17,7 @@ A command that arrives while the daemon is still connecting is held (at most 16,
 older than 90 s) and sent when the link is up; after two failed connects in a row the
 daemon answers "The lamp didn't answer" immediately instead. With no daemon running the
 command connects by itself, writes, waits a second for the write to leave (it has no
-response) and disconnects, which takes up to about 25 s. The packets, the opcodes and where
+response) and disconnects, which takes up to about 25 s. Only a socket nobody listens on counts as "no daemon": a daemon that has taken a command and does not answer within 10 s makes the command fail with `the iris-lamp daemon did not answer within 10 s`, and the command is never run a second time beside it. The packets, the opcodes and where
 they come from are in the header of `services/iris-lamp/src/packet.rs`; it never sends the opcodes F0, FE or FF
 (a factory reset on this chip family) and refuses any opcode it does not list.
 
