@@ -34,5 +34,6 @@ the code here is its home in the repo.
 - [config/iris-notify.md](config/iris-notify.md): Environment variables of iris-notify.
 - [install.md](install.md): Hermes configuration and the install steps.
 - [deploy-check.md](deploy-check.md): The deploy check: an end-to-end check of the running loop after a deploy.
+- [probe.md](probe.md): The probe: questions asked of Iris as a person would, scored, with a nightly scorecard in Matrix.
 - [operations.md](operations.md): What is kept, the latency lines, troubleshooting and known limits.
 - [development.md](development.md): Running the voice loop's tests, and watching the relay with `iris-relay`.

@@ -1,0 +1,10 @@
+[Unit]
+Description=Iris probe every day at 04:30 local time (after the nightly Hermes update at 03:30)
+
+[Timer]
+OnCalendar=*-*-* 04:30:00
+Persistent=false
+RandomizedDelaySec=0
+
+[Install]
+WantedBy=timers.target

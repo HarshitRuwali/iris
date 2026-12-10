@@ -1,0 +1,17 @@
+[Unit]
+Description=Iris probe (asks Iris the suite's questions as a person would, scores the answers, posts a scorecard to Matrix)
+After=iris-voice-relay.service
+
+[Service]
+Type=oneshot
+# Installed by deploy/voice/install.sh from services/iris-probe; see docs/voice/probe.md.
+# The probe room, the account and the suite are set up by hand: IRIS_PROBE_CONFIG (default
+# ~/.config/iris/probe-matrix.json) and ~/.config/iris/probe-suite.toml.
+EnvironmentFile=-%h/.config/iris/env
+ExecStart=%h/.local/bin/iris-probe run --post
+# Below the voice loop. A run lasts as long as its slowest cases and, when a real request keeps
+# the voice spool busy, up to ten minutes more before the voice cases are skipped.
+Nice=15
+CPUWeight=20
+IOWeight=20
+TimeoutStartSec=3600
