@@ -144,7 +144,7 @@ with `IRIS_PRESENCE_TAILSCALE`, `IRIS_PRESENCE_LAMP_BIN`, `IRIS_PRESENCE_JOURNAL
 lookups with `IRIS_PRESENCE_IP` (`ip`) and `IRIS_PRESENCE_PING` (`ping`).
 
 **Install.** `deploy/voice/install.sh presence` builds `iris-presence` (one Rust binary,
-`services/iris-presence`; it writes its spool announcements itself, through `iris-spool`, so it
+`services/iris-presence`; it writes its spool announcements itself, so it
 needs no other file) and installs it with the unit and the timer, and
 `deploy/voice/install.sh hermes-skills` installs the skill; neither enables anything. Turn it on with
 `systemctl --user enable --now iris-presence.timer`, then `iris-presence status`. The timer is

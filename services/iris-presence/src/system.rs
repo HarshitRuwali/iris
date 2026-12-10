@@ -2,6 +2,7 @@
 //! `tailscale`, `ip`, `ping`, `journalctl`, `iris-lamp` and `iris-matrix-send`; a test
 //! substitutes a fake with the same methods (no tailscale, lamp, Matrix or clock).
 
+use crate::announce;
 use crate::clock::{stamp, system_now};
 use crate::config::Config;
 use crate::net::{
@@ -9,7 +10,7 @@ use crate::net::{
 };
 use crate::run::{run, Ran};
 use iris_core::text::trim;
-use iris_spool::{announce, python_float};
+use iris_spool::python_float;
 use serde_json::Value;
 use std::io::{Read, Seek, SeekFrom};
 use std::time::Duration;

@@ -12,6 +12,7 @@
 //! - [`system`]: the signals and actions as a trait, [`system::RealSystem`] runs the tools;
 //! - [`net`], [`state`], [`config`], [`clock`], [`run`], [`pytext`], [`help`]: the pieces.
 
+pub mod announce;
 pub mod cli;
 pub mod clock;
 pub mod commands;
