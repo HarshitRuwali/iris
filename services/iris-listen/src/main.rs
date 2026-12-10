@@ -192,8 +192,9 @@
 //! deletes it. `.mic-state` (json: `{"state": "silent", "since": <unix s>, "unmute": "ran"|"failed"|"none"}` or
 //! `{"state": "ok", "since": <unix s>}`) is the durable record, written on a change only: `silent` with the
 //! `MIC SILENT` line (and again when the unmute command ends), `ok` at the first sound after start and with
-//! `MIC OK`; nothing deletes it, so anything can tell how long the microphone has been silent
-//! (`iris-deploy-check`, `iris_spool::read_mic_state`). When it turns the music down (`DUCK`) it writes `.duck`, one line holding the
+//! `MIC OK`; a thread of its own writes it (the audio loop never waits on the disk), a restart during a
+//! mute keeps the old `since`, and nothing deletes it, so anything can tell how long the microphone has
+//! been silent (`iris-deploy-check`, `iris_spool::read_mic_state`). When it turns the music down (`DUCK`) it writes `.duck`, one line holding the
 //! original volume in percent, before it lowers the volume; the relay deletes `.duck` when it
 //! applies a volume command of its own (this program then forgets the duck and does not touch
 //! the volume), and this program deletes it once the duck is over (a restore that failed keeps it),
@@ -206,14 +207,14 @@ use iris_listen::spool::{self, SpoolError};
 use iris_listen::{
     bare_wake_counts, barge_words, call_passes, checked_num, db, decode_retrying, early_enabled,
     heard_at_ms, hotwords_score, is_call_start, match_line, name_at_field, non_negative, now_ms,
-    pick_ack, plan_bare_wake, plan_hotwords, positive, quiet_chunks, record_unmute, relay_intent,
+    pick_ack, plan_bare_wake, plan_hotwords, positive, quiet_chunks, relay_intent,
     route_utterance_kws, save_wav, serve_transcripts, session_due, session_origin,
     silero_vad_config, skip_decode, spool_body, starts_another, switch_enabled, take_if_due,
-    wav_bytes, write_mic_state, AckPlay, CallChange, CallState, Decision, EarlyAction, EarlyCfg,
-    EarlyState, Endpoint, Hotwords, Intent, KwsGate, KwsHits, KwsMode, MicStateTracker, NoiseFloor,
-    OpenSession, Origin, Route, RouteLimits, SilenceEvent, SilenceWatch, SpoolExtra, WakeInfo,
-    WakeStrength, Window, CALL_FILE, CALL_WAKE_FILE, CHUNK_S, HOTWORDS_PATHS, KWS_STEM, KWS_TAIL_S,
-    SR,
+    wav_bytes, AckPlay, CallChange, CallState, Decision, EarlyAction, EarlyCfg, EarlyState,
+    Endpoint, Hotwords, Intent, KwsGate, KwsHits, KwsMode, MicStateTracker, MicStateWriter,
+    NoiseFloor, OpenSession, Origin, Route, RouteLimits, SilenceEvent, SilenceWatch, SpoolExtra,
+    WakeInfo, WakeStrength, Window, CALL_FILE, CALL_WAKE_FILE, CHUNK_S, HOTWORDS_PATHS, KWS_STEM,
+    KWS_TAIL_S, SR,
 };
 use sherpa_onnx::{
     KeywordResult, KeywordSpotter, KeywordSpotterConfig, OfflineRecognizer,
@@ -954,7 +955,7 @@ fn unmute_in_background<L>(
     cmd: String,
     now: f64,
     silent_file: Option<String>,
-    state_file: Option<String>,
+    state: Option<MicStateWriter>,
     log: L,
 ) -> Option<std::thread::JoinHandle<()>>
 where
@@ -969,8 +970,8 @@ where
         if let Some(f) = &silent_file {
             write_mic_silent(f, outcome.is_ok());
         }
-        if let Some(f) = &state_file {
-            record_unmute(f, outcome.is_ok());
+        if let Some(w) = &state {
+            w.unmute(outcome.is_ok());
         }
     };
     let (worker_log, worker_report) = (log.clone(), report.clone());
@@ -996,6 +997,7 @@ fn on_mic_event<L>(
     event: SilenceEvent,
     now: f64,
     cfg: &Config,
+    state: Option<&MicStateWriter>,
     log: L,
 ) -> Option<std::thread::JoinHandle<()>>
 where
@@ -1016,7 +1018,7 @@ where
                 file.iter().for_each(|f| write_mic_silent(f, false));
                 return None;
             };
-            unmute_in_background(cmd, now, file, cfg.mic_state_file.clone(), log)
+            unmute_in_background(cmd, now, file, state.cloned(), log)
         }
     }
 }
@@ -1052,8 +1054,9 @@ struct Listener {
     floor: NoiseFloor,
     /// Digital silence on the input (a muted or dead microphone).
     silence: SilenceWatch,
-    /// When `.mic-state` needs writing ([`MicStateTracker`]).
+    /// When `.mic-state` needs writing ([`MicStateTracker`]) and the thread that writes it.
     mic_state: MicStateTracker,
+    mic_writer: Option<MicStateWriter>,
     meter: Meter,
     /// Audio of the utterance being captured, if one is open.
     capture: Option<Vec<f32>>,
@@ -1144,6 +1147,20 @@ impl Listener {
                 let file = Path::new(spool).join(duck::DUCK_FILE);
                 Ducking::start(d, file, log_event, mode == duck::Mode::On)
             });
+        let prior = cfg
+            .mic_state_file
+            .as_deref()
+            .and_then(|f| iris_spool::read_mic_state(Path::new(f)));
+        let mic_writer = cfg
+            .mic_state_file
+            .clone()
+            .and_then(|f| match MicStateWriter::start(f) {
+                Ok((writer, _)) => Some(writer),
+                Err(e) => {
+                    log_event(&format!("MIC STATE writer not started ({e})"));
+                    None
+                }
+            });
         let miss_writer = cfg
             .miss_dir
             .clone()
@@ -1157,7 +1174,8 @@ impl Listener {
             audio_n: 0,
             floor: NoiseFloor::new(),
             silence,
-            mic_state: MicStateTracker::new(),
+            mic_state: MicStateTracker::resume(prior),
+            mic_writer,
             meter: Meter::default(),
             capture: None,
             end: Endpoint::default(),
@@ -1240,15 +1258,16 @@ impl Listener {
         let now = self.now_s();
         let all_zero = s.iter().all(|&x| x == 0.0);
         let event = self.silence.feed(all_zero, now);
-        // `.mic-state` is written on a change only, before the unmute command can end
+        // `.mic-state` is decided on a change only and handed to its writer thread, before the
+        // unmute command can end: the loop never waits on the disk
         let unix_s = (now_ms() / 1000) as u64;
         if let Some(state) = self.mic_state.on_chunk(event, all_zero, unix_s) {
-            if let Some(f) = &self.cfg.mic_state_file {
-                write_mic_state(f, &state);
+            if let Some(w) = &self.mic_writer {
+                w.state(state);
             }
         }
         // the unmute command runs on a thread of its own: the loop keeps reading
-        let _ = on_mic_event(event, now, &self.cfg, log_event);
+        let _ = on_mic_event(event, now, &self.cfg, self.mic_writer.as_ref(), log_event);
     }
 
     /// Keep a chunk in the ring buffer, from which a later capture takes its lead-in.
@@ -2260,7 +2279,7 @@ mod tests {
     /// The lines `on_mic_event` logs for `event` at audio time `now`, once its thread is done.
     fn mic_lines(event: SilenceEvent, now: f64, cfg: &Config) -> Vec<String> {
         let (lines, log) = collecting_log();
-        if let Some(worker) = on_mic_event(event, now, cfg, log) {
+        if let Some(worker) = on_mic_event(event, now, cfg, None, log) {
             worker.join().unwrap();
         }
         let got = lines.lock().unwrap().clone();
@@ -2276,8 +2295,14 @@ mod tests {
         let (lines, log) = collecting_log();
         let silent = SilenceEvent::Silent { secs: 10.0 };
         let start = Instant::now();
-        let worker = on_mic_event(silent, 1.0, &mic_cfg(Some("sleep 0.6"), Some(&file)), log)
-            .expect("the command runs on a thread");
+        let worker = on_mic_event(
+            silent,
+            1.0,
+            &mic_cfg(Some("sleep 0.6"), Some(&file)),
+            None,
+            log,
+        )
+        .expect("the command runs on a thread");
         let waited = start.elapsed();
         assert!(
             waited < Duration::from_millis(300),
@@ -2313,18 +2338,20 @@ mod tests {
             (Some("exit 2"), Some(iris_spool::Unmute::Failed)),
             (None, Some(iris_spool::Unmute::None)),
         ] {
-            // the listener's watch wrote `silent` (none yet) before the command started
-            write_mic_state(
-                &path,
-                &iris_spool::MicState {
-                    level: iris_spool::MicLevel::Silent,
-                    since: 77,
-                    unmute: Some(iris_spool::Unmute::None),
-                },
-            );
-            let mut cfg = mic_cfg(cmd, None);
-            cfg.mic_state_file = Some(path.clone());
-            let _ = mic_lines(silent, 1.0, &cfg);
+            // the listener's watch handed `silent` (none yet) to the writer before the command ran
+            let (writer, thread) = MicStateWriter::start(path.clone()).unwrap();
+            writer.state(iris_spool::MicState {
+                level: iris_spool::MicLevel::Silent,
+                since: 77,
+                unmute: Some(iris_spool::Unmute::None),
+            });
+            let cfg = mic_cfg(cmd, None);
+            let (_, log) = collecting_log();
+            if let Some(worker) = on_mic_event(silent, 1.0, &cfg, Some(&writer), log) {
+                worker.join().unwrap();
+            }
+            drop(writer);
+            thread.join().unwrap();
             assert_eq!((read().since, read().unmute), (77, want), "{cmd:?}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
@@ -3485,7 +3512,7 @@ mod tests {
                 let file = format!("{}/.mic-silent", dir.display());
                 let cfg = mic_cfg(Some(&gated(code, &gate)), with_file.then_some(file.as_str()));
                 let (lines, log) = collecting_log();
-                let worker = on_mic_event(SilenceEvent::Silent { secs }, now, &cfg, log)
+                let worker = on_mic_event(SilenceEvent::Silent { secs }, now, &cfg, None, log)
                     .expect("the command runs on a thread");
                 let silent = format!("t={now:.1} MIC SILENT (digital silence for {secs:.0}s)");
                 // back in the audio loop, the command has not ended

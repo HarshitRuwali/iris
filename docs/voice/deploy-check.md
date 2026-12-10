@@ -19,7 +19,7 @@ iris-deploy-check [--quiet] [--dry-run] [--with-model] [--units a,b,c]
 | `--with-model` | Also run the one test session that goes to Hermes. Off by default, see below. |
 | `--units` | Replace the list of units (a name without a dot gets `.service`). Every unit named here is required, installed or not. Without it the list is `REQUIRED_UNITS` in the script (listener, relay, speech server, lamp, Hermes gateway) plus `OPTIONAL_UNITS` (the presence timer and the dashboard), which are checked only when installed. A box that does not run one of the required ones passes the list it does run. |
 
-What it checks, in order. Each line prints as `PASS`, `FAIL` or `SKIP` with its detail.
+What it checks, in order. Each line prints as `PASS`, `WARN`, `FAIL` or `SKIP` with its detail. A `WARN` is reported and counted but does not fail the run.
 
 1. **Units.** Each required unit is active (`systemctl --user show`; one that is not
    installed fails as `not installed`). An optional unit (`OPTIONAL_UNITS`: the units of features
@@ -62,21 +62,26 @@ What it checks, in order. Each line prints as `PASS`, `FAIL` or `SKIP` with its 
    utterance that reaches the relay during the few seconds of the check can show up in the
    same journal window and fail it; run the check again.
 4. **Microphone.** One check, `microphone`, from two independent signals, both read only. The listener's
-   `.mic-state` in the spool (see [The spool directory](data-flow.md#the-spool-directory)) must not say
-   `silent`: that fails with `microphone silent since <local time> (muted? press the EMEET button or run:
-   wpctl set-mute @DEFAULT_AUDIO_SOURCE@ 0)`; `ok` passes; an absent or unreadable file (a listener older
-   than the file) is a skip with its reason. Second, when `wpctl` is installed, the default source must not
-   be muted (`wpctl get-volume @DEFAULT_AUDIO_SOURCE@` prints `[MUTED]`), which fails even when the listener
-   has not noticed yet; without `wpctl` that signal is skipped. Either signal failing fails the check. The
-   check never runs an unmute command: a mute may be deliberate, and the unmute line above is only the
-   message.
+   `.mic-state` in the spool (see [The spool directory](data-flow.md#the-spool-directory)) saying `silent`
+   is a `WARN`, not a failure, because a mute may be deliberate (the EMEET button during a call): the
+   line says `microphone silent for <time> (since <local time>); muted? press the EMEET button or run:
+   wpctl set-mute <source> 0`, and the run still exits 0. `ok` passes; an absent or unreadable file (a
+   listener older than the file) is a skip with its reason. Second, when `wpctl` is installed, the source the
+   listener records from must not be muted (`wpctl get-volume` prints `[MUTED]`), a `WARN` too, even when
+   the listener has not noticed yet. That source is the `--target` of the listener's `pw-record` (the unit
+   passes `--target "$SRC"` when `SRC` is set in `~/.config/iris/env`), found as its id in `wpctl status -n`;
+   without `SRC` it is `@DEFAULT_AUDIO_SOURCE@`, and a `SRC` that `wpctl` does not list skips that signal.
+   Without `wpctl` that signal is skipped. The check never runs an unmute command: the line above is
+   only the message.
 5. **Matrix.** Unless `--quiet`, one line is posted with `iris-matrix-send`, the text on its
    standard input (see [Matrix sends](matrix-sends.md#matrix-sends)):
    `deploy check: pass (N checks)` or `deploy check: fail (N checks) | fail: <names>`, with
-   `, M skipped` inside the brackets when a check was skipped (the skipped ones are not
-   counted in N). The same line is printed last.
+   `, W warned` and `, M skipped` inside the brackets when a check warned or was skipped (the
+   skipped ones are not counted in N), and ` | warn: <names>` at the end when a check warned
+   (so a muted microphone reads `deploy check: pass (N checks, 1 warned) | warn: microphone`).
+   The same line is printed last.
 
-The exit status is 0 when no check failed and the post (when made) went through, 1 otherwise
+The exit status is 0 when no check failed (a warning does not count) and the post (when made) went through, 1 otherwise
 (a failed post, such as the gateway not running, also fails the run), 2 for a usage error.
 It reports and does not repair: it never restarts a service. It does not compare installed files
 with the checkout: `deploy/voice/install.sh --check` does that (see [Install](install.md#install)).

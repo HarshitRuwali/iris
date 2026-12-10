@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """End-to-end check of the live voice loop, for after any deploy. Safe to run at any time:
 it restarts nothing, plays nothing, never touches the lamp or the player and reads no
-secret. It reports each check as PASS, FAIL or SKIP and, unless --quiet, posts one line to
+secret. It reports each check as PASS, WARN, FAIL or SKIP and, unless --quiet, posts one line to
 Matrix with iris-matrix-send. Exit status 0 when nothing failed, 1 otherwise, 2 for a usage
 error.
 
@@ -18,12 +18,14 @@ Checks (see docs/voice/deploy-check.md):
    and a `heard` test session must be set aside, each logged by the relay as a test and
    neither spoken nor posted. `--with-model` adds a session that goes to Hermes, which costs
    a real model call, so it is skipped otherwise.
-4. microphone: the listener's `.mic-state` in the spool must not say `silent` (absent: skipped,
-   a listener older than the file), and the default source must not be muted (`wpctl
-   get-volume @DEFAULT_AUDIO_SOURCE@` prints `[MUTED]`; no `wpctl`: that signal is skipped).
-   Nothing ever unmutes it: a mute may be deliberate.
+4. microphone: the listener's `.mic-state` in the spool says `silent`, or the source it
+   records from is muted (`wpctl get-volume` prints `[MUTED]`; the `--target` of the
+   listener's `pw-record`, else the default source; no `wpctl`: that signal is skipped),
+   is a WARN, not a failure: a mute may be deliberate, so the run still exits 0. It says how
+   long the microphone has been silent and the one-line fix. Nothing ever unmutes it.
 5. matrix: one line, `deploy check: pass (N checks)` or
-   `deploy check: fail (N checks) | fail: <names>`, through iris-matrix-send.
+   `deploy check: fail (N checks) | fail: <names>`, with ` | warn: <names>` when a check
+   warned, through iris-matrix-send.
 
 usage: iris-deploy-check [--quiet] [--dry-run] [--with-model] [--units a,b,c]
 Standard library only; ffmpeg turns the synthetic speech into 16 kHz PCM.
@@ -94,7 +96,7 @@ def home():
 @dataclass
 class Result:
     name: str
-    status: str  # "pass", "fail" or "skip"
+    status: str  # "pass", "warn" (reported, does not fail the run), "fail" or "skip"
     detail: str = ""
 
 
@@ -467,14 +469,47 @@ def one_transcript(child, name, text, expected, pcm, why):
 
 # ---- microphone ------------------------------------------------------------------------
 
-MUTE_HINT = (
-    "muted? press the EMEET button or run: wpctl set-mute @DEFAULT_AUDIO_SOURCE@ 0"
-)
+
+def mute_hint(target="@DEFAULT_AUDIO_SOURCE@"):
+    """The one-line fix, for a person to run: this check never does."""
+    return f"muted? press the EMEET button or run: wpctl set-mute {target} 0"
 
 
-def judge_mic_state(text):
+def listener_source(procs):
+    """The source the listener records from: the `--target` of the `pw-record` in the listener
+    unit's cgroup (the unit passes `--target "$SRC"` when SRC is set), else None for the default
+    source."""
+    for argv, cgroup in procs:
+        recording = argv and os.path.basename(argv[0]) == "pw-record"
+        if recording and LISTENER_UNIT in cgroup and "--target" in argv[:-1]:
+            return argv[argv.index("--target") + 1]
+    return None
+
+
+def source_id(text, name):
+    """The wpctl id of the node called `name` in the text of `wpctl status -n`, else None."""
+    for line in text.splitlines():
+        m = re.search(r"\b(\d+)\.\s+(\S+)", line)
+        if m and m.group(2) == name:
+            return m.group(1)
+    return None
+
+
+def span(seconds):
+    """`3 min`, `2 h 5 min` or `1 d 4 h` for a number of seconds."""
+    mins = max(int(seconds) // 60, 0)
+    if mins < 60:
+        return f"{mins} min"
+    hours, mins = divmod(mins, 60)
+    if hours < 24:
+        return f"{hours} h {mins} min"
+    return f"{hours // 24} d {hours % 24} h"
+
+
+def judge_mic_state(text, target="@DEFAULT_AUDIO_SOURCE@", now=None):
     """(status, detail) from the text of `.mic-state`; "skip" when there is none (None), and
-    for a file that is not the listener's json, which is treated like an absent one."""
+    for a file that is not the listener's json, which is treated like an absent one; "warn"
+    for `silent`."""
     if text is None:
         return (
             "skip",
@@ -491,24 +526,45 @@ def judge_mic_state(text):
         return "skip", ".mic-state is not readable"
     if kind == "ok":
         return "pass", "the listener hears sound"
-    return "fail", f"microphone silent since {when:%Y-%m-%d %H:%M} ({MUTE_HINT})"
+    now = datetime.datetime.now(utc) if now is None else now
+    silent_for = span((now - when).total_seconds())
+    return "warn", (
+        f"microphone silent for {silent_for} (since {when:%Y-%m-%d %H:%M}); "
+        + mute_hint(target)
+    )
 
 
-def judge_source_mute(rc, text):
-    """(status, detail) from `wpctl get-volume @DEFAULT_AUDIO_SOURCE@`; "skip" when wpctl is
-    missing or cannot answer."""
+def judge_source_mute(rc, text, target="@DEFAULT_AUDIO_SOURCE@"):
+    """(status, detail) from `wpctl get-volume <source>`; "skip" when wpctl is missing or cannot
+    answer, "warn" when the source is muted."""
     if rc == 127:
         return "skip", "wpctl is not available"
     if rc != 0:
         return "skip", f"wpctl exited {rc}"
     if "[MUTED]" in text:
-        return "fail", f"the default audio source is muted ({MUTE_HINT})"
-    return "pass", "the default audio source is not muted"
+        return "warn", f"the audio source is muted; {mute_hint(target)}"
+    return "pass", "the audio source is not muted"
+
+
+def source_target():
+    """(wpctl target, why not) for the source the listener records from: its configured source
+    (`SRC`, seen as the `--target` of its `pw-record`) resolved to a wpctl id, else the default
+    source."""
+    default = "@DEFAULT_AUDIO_SOURCE@"
+    name = listener_source(read_procs())
+    if name is None:
+        return default, None
+    wpctl = tool("DEPLOY_CHECK_WPCTL", "wpctl")
+    rc, out = sh([wpctl, "status", "-n"])
+    found = source_id(out, name) if rc == 0 else None
+    if found is None:
+        return None, f"the listener's source {name} is not in wpctl status"
+    return found, None
 
 
 def check_microphone():
-    """Fail when either the listener's own state or PipeWire says the microphone is muted.
-    Only reads; nothing here ever unmutes."""
+    """Warn when either the listener's own state or PipeWire says the microphone is muted. The
+    run does not fail for it: a mute may be deliberate. Only reads; nothing here ever unmutes."""
     name = "microphone"
     try:
         text = (data_dir() / "voice-spool" / ".mic-state").read_text()
@@ -516,16 +572,18 @@ def check_microphone():
         text = None
     except (OSError, ValueError):
         text = ""
-    rc, out = sh(
-        [tool("DEPLOY_CHECK_WPCTL", "wpctl"), "get-volume", "@DEFAULT_AUDIO_SOURCE@"]
-    )
-    parts = [judge_mic_state(text), judge_source_mute(rc, out)]
-    failed = [d for st, d in parts if st == "fail"]
-    if failed:
-        return Result(name, "fail", "; ".join(failed))
-    passed = [d for st, d in parts if st == "pass"]
-    if passed:
-        return Result(name, "pass", "; ".join(passed))
+    target, why = source_target()
+    if target is None:
+        mute = ("skip", why)
+        target = "@DEFAULT_AUDIO_SOURCE@"
+    else:
+        rc, out = sh([tool("DEPLOY_CHECK_WPCTL", "wpctl"), "get-volume", target])
+        mute = judge_source_mute(rc, out, target)
+    parts = [judge_mic_state(text, target), mute]
+    for status in ("warn", "pass"):
+        found = [d for st, d in parts if st == status]
+        if found:
+            return Result(name, status, "; ".join(found))
     return Result(name, "skip", "; ".join(d for _, d in parts))
 
 
@@ -673,13 +731,18 @@ def summary_line(results):
     """The one line posted to Matrix (and printed last)."""
     counted = [r for r in results if r.status != "skip"]
     failed = [r.name for r in counted if r.status == "fail"]
+    warned = [r.name for r in counted if r.status == "warn"]
     skipped = len(results) - len(counted)
-    extra = f", {skipped} skipped" if skipped else ""
-    if not failed:
-        return f"deploy check: pass ({len(counted)} checks{extra})"
-    return (
-        f"deploy check: fail ({len(counted)} checks{extra}) | fail: {', '.join(failed)}"
+    extra = f", {len(warned)} warned" if warned else ""
+    extra += f", {skipped} skipped" if skipped else ""
+    line = (
+        f"deploy check: {'fail' if failed else 'pass'} ({len(counted)} checks{extra})"
     )
+    if failed:
+        line += f" | fail: {', '.join(failed)}"
+    if warned:
+        line += f" | warn: {', '.join(warned)}"
+    return line
 
 
 def post_matrix(line):
@@ -700,8 +763,8 @@ def plan(units, with_model, quiet, optional=()):
         "find the model dir in the running iris-listen process and check it exists",
         f"render {len(PHRASES)} phrases with the running iris-tts (files in a temporary dir)",
         "run them through `iris-listen --transcribe <model dir>` with the unit's hotwords",
-        "read the listener's .mic-state in the spool: fail when it says silent (never unmutes)",
-        "read `wpctl get-volume @DEFAULT_AUDIO_SOURCE@`: fail when the source is [MUTED]",
+        "read the listener's .mic-state in the spool: warn when it says silent (never unmutes)",
+        "read `wpctl get-volume` of the listener's source (the default one without SRC): warn when it is [MUTED]",
         f'spool a test session "{LOCAL_TEXT}" (origin wake) and read the relay journal',
         f'spool a test session "{HEARD_TEXT}" (origin heard) and read the relay journal',
     ]
