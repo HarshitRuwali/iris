@@ -120,3 +120,23 @@ pub fn lock(cfg: &Config, wait: bool) -> io::Result<Option<Lock>> {
         Err(std::fs::TryLockError::Error(e)) => Err(e),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{num, render, State};
+
+    /// Timestamps as Python's `repr()` writes them; each one is read one unit in the last place
+    /// off by serde_json's default float parser.
+    #[test]
+    fn a_float_python_wrote_is_read_and_written_back_unchanged() {
+        for text in [
+            "1762290169.4889703",
+            "1776572545.1629143",
+            "1779714699.1431205",
+        ] {
+            let st: State = serde_json::from_str(&format!("{{\"since\": {text}}}")).unwrap();
+            assert_eq!(num(&st, "since"), Some(text.parse().unwrap()), "{text}");
+            assert_eq!(render(&st), format!("{{\n  \"since\": {text}\n}}\n"));
+        }
+    }
+}

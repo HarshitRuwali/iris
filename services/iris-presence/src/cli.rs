@@ -143,6 +143,21 @@ fn looks_like_word(arg: &str) -> bool {
     negative || arg.contains(' ')
 }
 
+/// `-h` with `rest` glued on, as argparse reads it: the help shows at once unless the next
+/// character is `=` or `-`, which make an `ignored explicit argument` error (for `=` the value
+/// is what follows it); another `h` is `-h` again.
+fn short_help(rest: &str) -> Arg {
+    let mut rest = rest;
+    loop {
+        match rest.chars().next() {
+            Some('=') => return Arg::Opt(0, Some(rest[1..].to_owned())),
+            Some('-') => return Arg::Opt(0, Some(rest.to_owned())),
+            Some('h') => rest = &rest[1..],
+            _ => return Arg::Opt(0, None),
+        }
+    }
+}
+
 fn classify(arg: &str, opts: &[Opt]) -> Arg {
     if !arg.starts_with('-') || arg.len() == 1 || arg == "--" {
         return Arg::Word;
@@ -167,7 +182,7 @@ fn classify(arg: &str, opts: &[Opt]) -> Arg {
             return Arg::Opt(i, value);
         }
     } else if let Some(rest) = arg.strip_prefix("-h") {
-        return Arg::Opt(0, Some(rest.to_owned()));
+        return short_help(rest);
     }
     if looks_like_word(arg) {
         Arg::Word
@@ -301,7 +316,14 @@ fn parse_sub(cmd: &str, args: &[String]) -> Result<Sub, Parsed> {
         let arg = &args[i];
         i += 1;
         match kind_of(arg, words_only, &opts) {
-            Arg::Word if arg == "--" && !words_only => words_only = true,
+            Arg::Word if arg == "--" && !words_only => {
+                words_only = true;
+                // Only `away` has a positional for `--` to end the options of; elsewhere
+                // argparse reports it with the words after it.
+                if cmd != "away" {
+                    seen.extras.push(arg.clone());
+                }
+            }
             Arg::Word => take_word(cmd, arg, &mut seen)?,
             Arg::Unknown => seen.extras.push(arg.clone()),
             Arg::Opt(idx, explicit) => {
@@ -465,6 +487,10 @@ mod tests {
                 "away -h --for",
                 "usage: iris-presence away [-h] [--until UNTIL]",
             ),
+            ("tick -hx", "usage: iris-presence tick [-h] [--dry-run]"),
+            ("status -hjson", "usage: iris-presence status [-h] [--json]"),
+            ("tick -hh", "usage: iris-presence tick [-h] [--dry-run]"),
+            ("-hq", "usage: iris-presence [-h] {tick"),
             ("home -h", "usage: iris-presence home [-h]"),
             ("auto -h", "usage: iris-presence auto [-h]"),
             (
@@ -500,7 +526,14 @@ mod tests {
             ("away --for 2 weeks", format!("{away_usage}\niris-presence away: error: argument unit: invalid choice: 'weeks' (choose from 'day', 'days')\n")),
             ("away 3", format!("{away_usage}\niris-presence away: error: argument unit: invalid choice: '3' (choose from 'day', 'days')\n")),
             ("tick --dry-run=1", "usage: iris-presence tick [-h] [--dry-run]\niris-presence tick: error: argument --dry-run: ignored explicit argument '1'\n".to_owned()),
-            ("tick -hx", "usage: iris-presence tick [-h] [--dry-run]\niris-presence tick: error: argument -h/--help: ignored explicit argument 'x'\n".to_owned()),
+            ("tick -h=x", "usage: iris-presence tick [-h] [--dry-run]\niris-presence tick: error: argument -h/--help: ignored explicit argument 'x'\n".to_owned()),
+            ("tick -h-x", "usage: iris-presence tick [-h] [--dry-run]\niris-presence tick: error: argument -h/--help: ignored explicit argument '-x'\n".to_owned()),
+            ("tick -hh=x", "usage: iris-presence tick [-h] [--dry-run]\niris-presence tick: error: argument -h/--help: ignored explicit argument 'x'\n".to_owned()),
+            ("status --", format!("{main_usage}\niris-presence: error: unrecognized arguments: --\n")),
+            ("tick --dry-run --", format!("{main_usage}\niris-presence: error: unrecognized arguments: --\n")),
+            ("tick -- x", format!("{main_usage}\niris-presence: error: unrecognized arguments: -- x\n")),
+            ("status -- --json", format!("{main_usage}\niris-presence: error: unrecognized arguments: -- --json\n")),
+            ("auto -- -h", format!("{main_usage}\niris-presence: error: unrecognized arguments: -- -h\n")),
         ];
         for (line, want) in rows {
             assert_eq!(exit(line), (2, String::new(), want), "{line:?}");

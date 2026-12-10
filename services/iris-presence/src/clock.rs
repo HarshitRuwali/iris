@@ -57,10 +57,15 @@ pub fn local(epoch: f64) -> Local {
     }
 }
 
-/// The epoch seconds of a local wall-clock time (a naive `datetime.timestamp()`).
-pub fn mktime(year: i32, month: u32, day: u32, hour: u32, minute: u32, second: u32) -> f64 {
+/// `mktime` for the wall-clock time, with DST forced on (`1`), off (`0`) or left to the C
+/// library (`-1`).
+fn mktime_with(
+    (year, month, day): (i32, u32, u32),
+    (hour, minute, second): (u32, u32, u32),
+    isdst: i32,
+) -> libc::time_t {
     // SAFETY: as in `local`; `mktime` reads and normalises the struct it is given.
-    let secs = unsafe {
+    unsafe {
         let mut tm: libc::tm = std::mem::zeroed();
         tm.tm_year = year - 1900;
         tm.tm_mon = month as i32 - 1;
@@ -68,10 +73,25 @@ pub fn mktime(year: i32, month: u32, day: u32, hour: u32, minute: u32, second: u
         tm.tm_hour = hour as i32;
         tm.tm_min = minute as i32;
         tm.tm_sec = second as i32;
-        tm.tm_isdst = -1;
+        tm.tm_isdst = isdst;
         libc::mktime(&mut tm)
+    }
+}
+
+/// The epoch seconds of a local wall-clock time (a naive `datetime.timestamp()`). A time the
+/// clock shows twice (the hour a DST change repeats) is its first showing, as Python's `fold=0`.
+pub fn mktime(year: i32, month: u32, day: u32, hour: u32, minute: u32, second: u32) -> f64 {
+    let (date, time) = ((year, month, day), (hour, minute, second));
+    let shows = |at: libc::time_t| {
+        let wall = local(at as f64);
+        (wall.year, wall.month, wall.day) == date && (wall.hour, wall.minute, wall.second) == time
     };
-    secs as f64
+    let first = [0, 1]
+        .into_iter()
+        .map(|isdst| mktime_with(date, time, isdst))
+        .filter(|at| shows(*at))
+        .min();
+    first.unwrap_or_else(|| mktime_with(date, time, -1)) as f64
 }
 
 /// Days since 1970-01-01 of a proleptic Gregorian date.

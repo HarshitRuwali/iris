@@ -5,7 +5,9 @@
 
 use crate::pytext::repr;
 use std::io::{Read, Write};
+use std::os::unix::process::ExitStatusExt;
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -33,14 +35,16 @@ impl Ran {
 }
 
 /// Collect everything a pipe holds on a thread of its own, so a full pipe never blocks the child.
-fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> thread::JoinHandle<Vec<u8>> {
+fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> mpsc::Receiver<Vec<u8>> {
+    let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         let mut bytes = Vec::new();
         if let Some(mut pipe) = pipe {
             let _ = pipe.read_to_end(&mut bytes);
         }
-        bytes
-    })
+        let _ = tx.send(bytes);
+    });
+    rx
 }
 
 /// Python's text for a failed launch: `[Errno 2] No such file or directory: 'name'`.
@@ -88,15 +92,15 @@ pub fn run(argv: &[&str], timeout_s: u64, stdin: Option<&str>) -> Ran {
         Ok(child) => child,
         Err(err) => return Ran::failed(launch_error(&err, argv[0])),
     };
-    let feeder = child.stdin.take().zip(stdin).map(|(mut pipe, text)| {
+    if let Some((mut pipe, text)) = child.stdin.take().zip(stdin) {
         let bytes = text.as_bytes().to_vec();
         thread::spawn(move || {
             let _ = pipe.write_all(&bytes);
-        })
-    });
+        });
+    }
     let (stdout, stderr) = (drain(child.stdout.take()), drain(child.stderr.take()));
     let deadline = Instant::now() + Duration::from_secs(timeout_s);
-    let status = loop {
+    let mut status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
             Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
@@ -107,14 +111,25 @@ pub fn run(argv: &[&str], timeout_s: u64, stdin: Option<&str>) -> Ran {
             }
         }
     };
-    let mut out = String::from_utf8_lossy(&stdout.join().unwrap_or_default()).into_owned();
-    out.push_str(&String::from_utf8_lossy(&stderr.join().unwrap_or_default()));
-    if let Some(feeder) = feeder {
-        let _ = feeder.join();
+    // The pipes can outlive the command: a child it left behind keeps them open. The limit
+    // covers them too, as `subprocess.run(timeout=...)` does, so the command then counts as out
+    // of time. The feeder is not waited for: a left-behind child may never read its stdin.
+    let mut out = String::new();
+    for pipe in [stdout, stderr] {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match pipe.recv_timeout(left) {
+            Ok(bytes) => out.push_str(&String::from_utf8_lossy(&bytes)),
+            Err(_) => status = None,
+        }
     }
     match status {
         Some(status) => Ran {
-            code: Some(status.code().unwrap_or(-1)),
+            // A command a signal ended has no exit code; Python's `returncode` is minus the signal.
+            code: Some(
+                status
+                    .code()
+                    .unwrap_or_else(|| -status.signal().unwrap_or(1)),
+            ),
             out,
         },
         None => {
@@ -138,6 +153,15 @@ mod tests {
     }
 
     #[test]
+    fn a_command_a_signal_ended_has_minus_the_signal_for_its_code() {
+        let ran = run(&["sh", "-c", "kill -TERM $$"], 5, None);
+        assert_eq!(ran.code, Some(-15));
+        assert_eq!(ran.code_text(), "-15");
+        let ran = run(&["sh", "-c", "kill -KILL $$"], 5, None);
+        assert_eq!(ran.code, Some(-9));
+    }
+
+    #[test]
     fn the_text_goes_on_stdin() {
         let ran = run(&["cat"], 5, Some("--help me"));
         assert_eq!((ran.code, ran.out.as_str()), (Some(0), "--help me"));
@@ -151,6 +175,18 @@ mod tests {
             ran.out,
             "[Errno 2] No such file or directory: '/no/such/command'"
         );
+    }
+
+    #[test]
+    fn a_background_child_holding_the_pipes_ends_at_the_limit() {
+        let started = std::time::Instant::now();
+        let ran = run(&["sh", "-c", "sleep 8 & echo started"], 1, None);
+        assert_eq!(ran.code, None);
+        assert_eq!(
+            ran.out,
+            "Command '['sh', '-c', 'sleep 8 & echo started']' timed out after 1 seconds"
+        );
+        assert!(started.elapsed().as_secs() < 4, "{:?}", started.elapsed());
     }
 
     #[test]

@@ -3,8 +3,9 @@
 # never enabled). Its Hermes skill is installed by the hermes-skills component (a glob). Sourced by deploy/voice/install.sh; the
 # format is in deploy/voice/components/README.md.
 #
-# iris-presence is one Rust binary: it writes its announce files itself (iris-spool), so nothing
-# but the binary, the service and the timer is installed.
+# iris-presence is one Rust binary: it writes its announce files itself (src/announce.rs; the
+# iris-spool library only reads the spool), so nothing but the binary, the service and the timer
+# is installed.
 summary="iris-presence (home or away), its service and timer (installed, never enabled)"
 cargo=(iris-presence)
 files=(
