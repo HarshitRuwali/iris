@@ -54,7 +54,7 @@ pub trait Host {
     fn prepare_rollback(&self, sha: &str) -> Result<(), String>;
     /// `deploy/voice/install.sh <args>` from `tree`.
     fn run_installer(&self, tree: Tree, args: &[&str]) -> Run;
-    /// `systemctl --user restart hermes-gateway`.
+    /// `systemctl --user reload hermes-gateway`: a graceful restart that lets in-flight turns finish.
     fn restart_gateway(&self) -> Result<(), String>;
     /// `iris-deploy-check --quiet`.
     fn deploy_check(&self) -> Run;

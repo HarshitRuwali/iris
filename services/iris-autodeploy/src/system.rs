@@ -243,8 +243,11 @@ impl Host for System {
     }
 
     fn restart_gateway(&self) -> Result<(), String> {
+        // `reload` is the unit's ExecReload (SIGUSR1): Hermes stops taking new work, waits for
+        // in-flight chat, cron and API turns, then exits for systemd to start it again. A plain
+        // `restart` (SIGTERM) cuts a running Matrix turn off mid-way.
         let out = Command::new("systemctl")
-            .args(["--user", "restart", "hermes-gateway"])
+            .args(["--user", "reload", "hermes-gateway"])
             .stdin(Stdio::null())
             .output()
             .map_err(|e| format!("cannot run systemctl: {e}"))?;

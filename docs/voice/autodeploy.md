@@ -52,7 +52,9 @@ writes for every component it installs.
    units whose files changed, once each ([install](install.md)). It never enables a unit.
 4. If the installer copied a file under `$HERMES_HOME` for the `hermes-plugins` or
    `hermes-skills` component, `hermes-gateway` is restarted once, because plugins and skills load
-   when it starts. The tick checks the idle gate again first. When a voice request is in flight
+   when it starts. It uses `systemctl --user reload hermes-gateway`, the unit's graceful restart:
+   Hermes takes no new work, lets in-flight chat, cron and API turns finish, then restarts, so a
+   Matrix message being answered is not cut off. The tick checks the idle gate again first. When a voice request is in flight
    it looks again every 10 seconds for up to 10 minutes. Past that it does not restart: the
    restart stays pending (in the state file and in the deploy post), and the first later tick
    that finds the loop idle does it and posts that it did. The `iris-matrix-send` binary that
