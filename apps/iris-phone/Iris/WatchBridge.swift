@@ -37,7 +37,7 @@ final class WatchBridge: NSObject, WCSessionDelegate {
     static func answer(_ m4a: Data) async -> WatchReply {
         do {
             let wav = try AudioConvert.wav16k(from: m4a)
-            let ask = try await Settings.client().ask(wav: wav)
+            let ask = try await Settings.client().ask(wav: wav, press: true)
             var out = WatchReply(transcript: ask.transcript, reply: ask.reply, spoken: ask.spoken)
             out.audio = ask.audioData.flatMap { try? AudioConvert.aac(fromWAV: $0) }
             return out

@@ -13,8 +13,10 @@ struct Exchange: Identifiable {
 /// The talk loop. The orb works both ways: a quick tap starts listening and the next tap
 /// sends; a press held past `tapMax` sends when it is let go. After a reply that asks
 /// something (or after every reply, with the setting on) the app listens for the answer on
-/// its own and sends when he stops talking. A tap while Iris speaks cuts her off and
-/// listens.
+/// its own and sends when he stops talking, except after a "Yes or no?" question: that
+/// answer needs a press, and a recording the app started by itself is sent without the
+/// press mark, so the box never takes it as a yes or no. A tap while Iris speaks cuts her
+/// off and listens.
 @MainActor
 final class AppModel: ObservableObject {
     enum Phase: Equatable { case idle, listening, thinking, speaking }
@@ -35,6 +37,10 @@ final class AppModel: ObservableObject {
     @Published private(set) var followingUp = false
     @Published var error: String?
 
+    /// Reply audio kept for replay: the newest this many exchanges (it is base64-decoded
+    /// WAV, a few hundred KB each); older ones keep their text only.
+    static let keptAudio = 5
+
     private let recorder = Recorder()
     private let speaker = Speaker()
     private var meter: Timer?
@@ -48,6 +54,37 @@ final class AppModel: ObservableObject {
         // the widgets, the control and the Action Button toggle listening (TalkIntent)
         TalkRequests.register { [weak self] in self?.toggle() }
         speaker.onFinish = { [weak self] in self?.finishedSpeaking() }
+        // the 59 s limit ends a recording by itself; a call or Siri interrupts it
+        recorder.onEnd = { [weak self] in self?.recorderEnded() }
+        NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+            guard let raw, AVAudioSession.InterruptionType(rawValue: raw) == .began else { return }
+            Task { @MainActor in self?.interrupted() }
+        }
+    }
+
+    /// The recorder reached its time limit: what it has is a whole recording, send it.
+    private func recorderEnded() {
+        guard phase == .listening, !recorder.isRecording else { return }
+        send()
+    }
+
+    /// Another app took the audio session: listening and speaking end here, not stay stuck.
+    private func interrupted() {
+        switch phase {
+        case .listening:
+            stopListening()
+            error = "Listening was interrupted."
+        case .speaking:
+            speaker.stop()
+            stopMeter()
+            lastReply = nil
+            phase = .idle
+        case .idle, .thinking:
+            break
+        }
     }
 
     // MARK: - Input
@@ -126,6 +163,7 @@ final class AppModel: ObservableObject {
     }
 
     private func send() {
+        let press = !followingUp  // a recording the app started by itself is not a press
         let wav = recorder.stop()
         stopMeter()
         followingUp = false
@@ -134,7 +172,7 @@ final class AppModel: ObservableObject {
             error = IrisError.tooShort.errorDescription
             return
         }
-        ask { try await $0.ask(wav: wav) }
+        ask { try await $0.ask(wav: wav, press: press) }
     }
 
     private func stopListening() {
@@ -198,10 +236,11 @@ final class AppModel: ObservableObject {
                 let audio = reply.audioData
                 exchanges.append(Exchange(you: reply.transcript, iris: reply.reply,
                                           path: reply.path, audio: audio))
+                for i in exchanges.indices.dropLast(Self.keptAudio) { exchanges[i].audio = nil }
                 if let audio {
-                    speak(audio, reply: reply.reply)
+                    speak(audio, reply: reply)
                 } else {
-                    finishedSpeaking(reply: reply.reply)
+                    finishedSpeaking(reply: reply)
                 }
             } catch {
                 self.error = error.localizedDescription
@@ -210,9 +249,9 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private var lastReply: String?
+    private var lastReply: AskReply?
 
-    private func speak(_ audio: Data, reply: String?) {
+    private func speak(_ audio: Data, reply: AskReply?) {
         lastReply = reply
         guard speaker.play(audio) else {
             finishedSpeaking(reply: reply)
@@ -226,14 +265,27 @@ final class AppModel: ObservableObject {
         finishedSpeaking(reply: lastReply)
     }
 
+    /// True when the reply waits for a yes or no: the box says so (`asks_yes_no`), or the
+    /// text ends "Yes or no?" (an older box).
+    static func expectsYesNo(_ reply: AskReply) -> Bool {
+        if reply.asksYesNo == true { return true }
+        return reply.reply.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased().hasSuffix("yes or no?")
+    }
+
     /// After a reply: listen for the answer when Iris asked something, or always with the
-    /// setting on; a replayed reply (`reply` nil) never opens listening.
-    private func finishedSpeaking(reply: String?) {
+    /// setting on, but never after a "Yes or no?" question (that answer needs a press); a
+    /// replayed reply (`reply` nil) never opens listening.
+    private func finishedSpeaking(reply: AskReply?) {
+        guard phase == .speaking || phase == .thinking else { return }  // a late callback
         stopMeter()
         lastReply = nil
-        guard phase == .speaking || phase == .thinking else { return }
-        let asked = reply?.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?") ?? false
-        if reply != nil, asked || Settings.followUpAlways {
+        guard let reply, !Self.expectsYesNo(reply) else {
+            phase = .idle
+            return
+        }
+        let asked = reply.reply.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?")
+        if asked || Settings.followUpAlways {
             listen(followUp: true)
         } else {
             phase = .idle

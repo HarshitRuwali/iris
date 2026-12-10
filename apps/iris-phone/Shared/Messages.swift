@@ -9,6 +9,14 @@ struct AskReply: Codable, Equatable {
     /// Base64 WAV of the spoken part in Iris's voice, or nil when speech failed.
     var audio: String?
     var ms: Double?
+    /// A "Yes or no?" question of Iris's waits for the answer. The app never listens on its
+    /// own after such a reply, so the answer is always a press. Absent from older boxes.
+    var asksYesNo: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case transcript, reply, spoken, path, audio, ms
+        case asksYesNo = "asks_yes_no"
+    }
 
     var audioData: Data? { audio.flatMap { Data(base64Encoded: $0) } }
 }
