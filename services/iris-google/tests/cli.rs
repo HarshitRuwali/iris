@@ -578,18 +578,23 @@ fn creating_an_event_uses_the_write_token_and_never_notifies() {
     assert!(again.calls().iter().all(|(n, _)| n != "create_event"));
 }
 
-#[test]
-fn creating_needs_the_write_token_and_says_how_to_get_it() {
-    let cal = fake(Fixture::Calendar, ToolReply::Structured(json!({})));
-    let dir = account(&[TokenKind::Read]);
-    let out = create_run(dir.path(), &cal, "2026-12-05T11:00:00Z", &[]);
+/// A create that failed with exit 3 and the hint to sign the write token in; nothing was sent.
+fn assert_needs_write_sign_in(out: &Run, cal: &McpFake) {
     assert_eq!(out.code, 3, "{}", out.stderr);
     assert!(
         out.stderr.contains("auth --account personal --write"),
         "{}",
         out.stderr
     );
-    assert_eq!(cal.server.count(), 0);
+    assert_eq!(cal.server.count(), 0, "nothing was sent");
+}
+
+#[test]
+fn creating_needs_the_write_token_and_says_how_to_get_it() {
+    let cal = fake(Fixture::Calendar, ToolReply::Structured(json!({})));
+    let dir = account(&[TokenKind::Read]);
+    let out = create_run(dir.path(), &cal, "2026-12-05T11:00:00Z", &[]);
+    assert_needs_write_sign_in(&out, &cal);
     assert!(out.stdout.is_empty());
 }
 
@@ -830,6 +835,7 @@ fn adding_a_task_prints_the_request_on_a_dry_run_and_calls_nothing() {
     assert_eq!(dry["account"], "personal");
     assert_eq!(dry["tool"], "create_task");
     assert_eq!(dry["token"], "write");
+    assert_eq!(dry["due_utc"], "2026-12-12T07:30:00Z");
     assert_eq!(
         dry["arguments"],
         json!({"title": "T", "description": "the tap", "scheduledDate": "2026-12-12",
@@ -840,7 +846,12 @@ fn adding_a_task_prints_the_request_on_a_dry_run_and_calls_nothing() {
         !empty.join("google").exists(),
         "nothing was created on disk"
     );
+}
 
+#[test]
+fn the_due_offset_is_checked_against_the_zone_before_anything_is_sent() {
+    let tasks = fake(Fixture::Tasks, ToolReply::Structured(json!({})));
+    let empty = iris_core::scratch::Scratch::new("iris-google-task-zone").unwrap();
     // on a machine whose zone is Kolkata the zone is the default, and it is checked
     let zone = machine_zone(empty.path());
     let ist = "2026-12-12T13:00:00+05:30";
@@ -930,6 +941,7 @@ fn adding_a_task_uses_the_write_token_and_a_second_run_finds_it() {
     let out = add_run(dir.path(), &tasks, "2026-12-12T13:00:00+05:30", &[]);
     assert_eq!(out.code, 0, "{}", out.stderr);
     assert_eq!(out.of("task_created")[0]["task"]["id"], "new1");
+    assert_eq!(out.of("task_created")[0]["due_utc"], "2026-12-12T07:30:00Z");
     assert!(out.of("task_exists").is_empty());
     let names: Vec<String> = tasks.calls().into_iter().map(|(n, _)| n).collect();
     assert_eq!(names, ["list_tasks", "create_task"]);
@@ -1098,7 +1110,7 @@ fn a_token_signed_in_before_tasks_fails_with_status_3_and_names_the_scope() {
 }
 
 #[test]
-fn check_leaves_tasks_out_when_the_token_has_no_tasks_scope() {
+fn check_says_so_when_the_read_token_has_no_tasks_scope() {
     let mail = fake(Fixture::Gmail, ToolReply::Structured(json!({"labels": []})));
     let cal = fake(Fixture::Calendar, ToolReply::Structured(json!({})));
     let dir = account(&[TokenKind::Read]);
@@ -1119,7 +1131,55 @@ fn check_leaves_tasks_out_when_the_token_has_no_tasks_scope() {
         .iter()
         .map(|c| c["service"].as_str().unwrap().to_owned())
         .collect();
-    assert_eq!(services, ["gmail", "calendar"]);
+    assert_eq!(services, ["gmail", "calendar", "tasks"]);
+    let tasks = out.of("check").pop().unwrap();
+    assert_eq!(
+        (tasks["ok"].clone(), tasks["warning"].clone()),
+        (false.into(), true.into())
+    );
+    assert_eq!(tasks["error"]["class"], "scope-missing");
+    assert!(out.stderr.contains("warning: tasks"), "{}", out.stderr);
+    assert!(
+        out.stderr.contains("auth --account personal --listen"),
+        "{}",
+        out.stderr
+    );
+}
+
+#[test]
+fn a_write_token_without_the_calendar_scope_is_told_to_sign_in_with_write() {
+    let cal = fake(Fixture::Calendar, ToolReply::Structured(json!({})));
+    let dir = account(&[TokenKind::Write]);
+    narrow_scope(
+        dir.path(),
+        "write.json",
+        "https://www.googleapis.com/auth/tasks",
+    );
+    let out = create_run(dir.path(), &cal, "2026-12-05T11:00:00Z", &[]);
+    assert_needs_write_sign_in(&out, &cal);
+}
+
+#[test]
+fn a_task_the_server_returns_in_the_account_zone_is_found_as_the_duplicate() {
+    // nothing sent in the machine's zone: UTC 07:30; the server holds it as 13:00 Kolkata
+    let tasks = fake_answering(Fixture::Tasks, |tool, _| match tool {
+        "list_tasks" => ToolReply::Structured(json!({"tasks": [{"id": "old", "title": "T",
+            "scheduledDate": "2026-12-12", "scheduledTime": "13:00:00", "timeZone": "Asia/Kolkata"}]})),
+        _ => ToolReply::Structured(task("new1", "T", "2026-12-12", "07:30:00")),
+    });
+    let dir = account(&[TokenKind::Write]);
+    machine_zone(dir.path());
+    let out = add_run(
+        dir.path(),
+        &tasks,
+        "2026-12-12T07:30:00Z",
+        &["--timezone", "UTC"],
+    );
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(out.of("task_exists")[0]["task"]["id"], "old");
+    assert_eq!(out.of("task_exists")[0]["due_utc"], "2026-12-12T07:30:00Z");
+    let names: Vec<String> = tasks.calls().into_iter().map(|(n, _)| n).collect();
+    assert!(!names.contains(&"create_task".to_owned()), "{names:?}");
 }
 
 #[test]

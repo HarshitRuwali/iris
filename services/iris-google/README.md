@@ -80,8 +80,7 @@ the data belongs to.
    URL, approve, copy the whole address of the page the browser lands on (it says it cannot
    connect; that is expected) and paste it on stdin.
 7. Check it: `iris-google check --account personal` prints the granted scopes of each token,
-   then calls `list_labels`, `list_calendars` and, when the read token has `tasks.readonly`,
-   `list_task_lists`, and prints their counts only. A Tasks failure is a warning (`"warning":
+   then calls `list_labels`, `list_calendars` and `list_task_lists`, and prints their counts only. A Tasks failure, or a read token without `tasks.readonly`, is a warning (`"warning":
    true` on its `check` record and a line on stderr) and leaves the exit status alone, so Gmail
    and Calendar are never reported as unavailable because of it. With only a write token,
    `check` says the read token is missing and exits 3.
@@ -122,7 +121,8 @@ own project, client and files.
 - `calendar create` always sends `notificationLevel=NONE` (the server's default is `ALL`, which
   emails every attendee) and sends no attendees. `--dry-run` prints the request it would send
   and calls nothing; it reads no file either, so it works before any sign-in.
-- `tasks add` makes a reminder: a task with a date and time, which Google Calendar shows with
+- `tasks add` makes a reminder (its `dry_run`, `task_created` and `task_exists` records carry
+  `due_utc`, the instant in UTC, so the moment is stated whatever the zone): a task with a date and time, which Google Calendar shows with
   a checkbox. `--due` is RFC 3339 with an offset. The task's zone is `--timezone` when given,
   else this machine's zone (the target of `/etc/localtime`, for example `Asia/Kolkata`), so
   the day a Tasks app shows is the owner's day. The date and time go out as written in `--due`
@@ -134,10 +134,10 @@ own project, client and files.
   default, or the machine has no zone, the instant is sent in UTC (date, time and `timeZone`
   UTC), which is exact. No deadline, recurrence or attachment is ever set. `--dry-run` prints
   the request and calls nothing; it needs no account, only the zone files.
-- `tasks list` shows open tasks of every list, or of `--list`; `--show-completed` adds ticked
+- `tasks list` shows open tasks of every list unless `--list` names one; `--show-completed` adds ticked
   ones. `--due-by DATE` (`YYYY-MM-DD`) keeps tasks scheduled on or before that day, inclusive:
   `--due-by 2026-12-12` includes a task at 23:59 on the 12th, each in the zone it was saved
-  with. Task ids come from `tasks list`; they are not the REST API's ids. `tasks list` reads at
+  with (the system zone for tasks this command made). Task ids come from `tasks list`; they are not the REST API's ids. `tasks list` reads at
   most 20 pages of 100 and says `more_than_returned: true` on its closing `tasks` record when
   it stopped with a next page left. `tasks lists` asks for 100 lists and says
   `more_than_returned` when the server has more, since the tool has no page token for lists.
@@ -168,8 +168,9 @@ new one, and when one has exactly the title and the same moment prints `task_exi
 creates nothing. The limits:
 
 - Only the first few pages of that window are read.
-- A task made in a zone other than the one this command saves it in (UTC, the machine's zone
-  or the `--timezone` given) cannot be compared by instant, so it is not a match.
+- A task the server reports in another zone than the one sent (say the account's own) is
+  compared by instant, with that zone's offset read from the zone files; when this machine has
+  no file for it, only the same date and time of day as sent is a match.
 - Two runs at the same moment can both find nothing and both create.
 - A ticked or deleted task, or one whose title was edited, is not a match.
 
