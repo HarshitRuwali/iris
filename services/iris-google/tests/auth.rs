@@ -7,7 +7,9 @@ mod common;
 use common::{account, assert_no_secrets, spawn, Run};
 use iris_google_access::encode::{parse_query, query_get};
 use iris_google_access::oauth::pkce_challenge;
-use iris_google_access::scope::{CALENDAR_EVENTS, GMAIL_READONLY, READ_SCOPES};
+use iris_google_access::scope::{
+    CALENDAR_EVENTS, GMAIL_READONLY, READ_SCOPES, TASKS, WRITE_SCOPES,
+};
 use iris_google_access::testkit::{Reply, Server};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -123,7 +125,8 @@ fn paste_mode_signs_the_read_token_in() {
         json!([
             "gmail.readonly",
             "calendar.events.readonly",
-            "calendar.calendarlist.readonly"
+            "calendar.calendarlist.readonly",
+            "tasks.readonly"
         ])
     );
     let token = dir.join("google/personal/read.json");
@@ -138,13 +141,20 @@ fn paste_mode_signs_the_read_token_in() {
 }
 
 #[test]
-fn the_write_token_is_a_separate_sign_in_that_asks_only_for_calendar_events() {
+fn the_write_token_is_a_separate_sign_in_that_asks_only_for_the_write_scopes() {
     let dir = account(&[]);
-    let out = paste(dir.path(), CALENDAR_EVENTS, &["--write"]);
+    let out = paste(dir.path(), &WRITE_SCOPES.join(" "), &["--write"]);
     assert_eq!(out.code, 0, "{}", out.stderr);
     let pairs = query_of(out.of("auth_url")[0]["url"].as_str().unwrap());
-    assert_eq!(query_get(&pairs, "scope"), Some(CALENDAR_EVENTS));
+    assert_eq!(
+        query_get(&pairs, "scope"),
+        Some(format!("{CALENDAR_EVENTS} {TASKS}").as_str())
+    );
     assert_eq!(out.of("signed_in")[0]["kind"], "write");
+    assert_eq!(
+        out.of("signed_in")[0]["scopes"],
+        json!(["calendar.events", "tasks"])
+    );
     assert!(out.stderr.contains("WRITE token"), "{}", out.stderr);
     assert_eq!(mode(&dir.join("google/personal/write.json")), 0o600);
     assert!(!dir.join("google/personal/read.json").exists());
@@ -166,7 +176,7 @@ fn a_token_with_a_scope_outside_the_allowlist_is_refused_and_not_written() {
 
     let out = paste(
         dir.path(),
-        &format!("{CALENDAR_EVENTS} {GMAIL_READONLY}"),
+        &format!("{CALENDAR_EVENTS} {TASKS} {GMAIL_READONLY}"),
         &["--write"],
     );
     assert_eq!(out.code, 4, "{}", out.stderr);

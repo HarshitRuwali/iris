@@ -10,6 +10,12 @@
 //! iris-google calendar events --account NAME --from RFC3339 --to RFC3339 [--calendar ID]
 //! iris-google calendar create --account NAME --title T --start RFC3339 --end RFC3339
 //!     [--description D] [--calendar ID] [--dry-run]
+//! iris-google tasks lists --account NAME
+//! iris-google tasks list --account NAME [--list ID] [--due-before RFC3339] [--show-completed]
+//! iris-google tasks add --account NAME --title T --due RFC3339 [--notes N] [--list ID]
+//!     [--timezone IANA] [--dry-run]
+//! iris-google tasks done --account NAME --id ID
+//! iris-google tasks undone --account NAME --id ID
 //! ```
 //!
 //! Options may come in any order, as `--name value` or `--name=value`. A value is whatever
@@ -33,6 +39,12 @@ const OPTIONS: &[(&str, bool)] = &[
     ("--start", true),
     ("--end", true),
     ("--description", true),
+    ("--list", true),
+    ("--due-before", true),
+    ("--show-completed", false),
+    ("--due", true),
+    ("--notes", true),
+    ("--timezone", true),
     ("--dry-run", false),
     ("--help", false),
 ];
@@ -92,6 +104,29 @@ pub enum Command {
         calendar: Option<String>,
         dry_run: bool,
     },
+    /// List the task lists.
+    TasksLists { account: String },
+    /// List tasks.
+    TasksList {
+        account: String,
+        list: Option<String>,
+        due_before: Option<String>,
+        show_completed: bool,
+    },
+    /// Create a task (or show the request).
+    TasksAdd {
+        account: String,
+        title: String,
+        notes: Option<String>,
+        due: String,
+        list: Option<String>,
+        time_zone: Option<String>,
+        dry_run: bool,
+    },
+    /// Tick a task.
+    TasksDone { account: String, id: String },
+    /// Untick a task.
+    TasksUndone { account: String, id: String },
 }
 
 /// The default of `gmail search --max`.
@@ -303,6 +338,80 @@ fn parse_calendar_create(rest: &[String]) -> Result<Command, String> {
     })
 }
 
+fn parse_tasks(args: &[String]) -> Result<Command, String> {
+    let rest = args.get(1..).unwrap_or_default();
+    match args.first().map(String::as_str) {
+        Some("lists") => parse_tasks_lists(rest),
+        Some("list") => parse_tasks_list(rest),
+        Some("add") => parse_tasks_add(rest),
+        Some(word @ ("done" | "undone")) => parse_tasks_tick(word, rest),
+        other => Err(format!(
+            "tasks has no command {:?}; see --help",
+            other.unwrap_or("")
+        )),
+    }
+}
+
+fn parse_tasks_lists(rest: &[String]) -> Result<Command, String> {
+    let Some(given) = read_or_help(rest, &["--account"])? else {
+        return Ok(Command::Help);
+    };
+    Ok(Command::TasksLists {
+        account: given.required("--account")?,
+    })
+}
+
+fn parse_tasks_list(rest: &[String]) -> Result<Command, String> {
+    let allowed = ["--account", "--list", "--due-before", "--show-completed"];
+    let Some(given) = read_or_help(rest, &allowed)? else {
+        return Ok(Command::Help);
+    };
+    Ok(Command::TasksList {
+        account: given.required("--account")?,
+        list: given.value("--list"),
+        due_before: given.value("--due-before"),
+        show_completed: given.flag("--show-completed"),
+    })
+}
+
+fn parse_tasks_add(rest: &[String]) -> Result<Command, String> {
+    let allowed = [
+        "--account",
+        "--title",
+        "--due",
+        "--notes",
+        "--list",
+        "--timezone",
+        "--dry-run",
+    ];
+    let Some(given) = read_or_help(rest, &allowed)? else {
+        return Ok(Command::Help);
+    };
+    Ok(Command::TasksAdd {
+        account: given.required("--account")?,
+        title: given.required("--title")?,
+        notes: given.value("--notes"),
+        due: given.required("--due")?,
+        list: given.value("--list"),
+        time_zone: given.value("--timezone"),
+        dry_run: given.flag("--dry-run"),
+    })
+}
+
+/// `tasks done` and `tasks undone`, which take the account and a task id.
+fn parse_tasks_tick(word: &str, rest: &[String]) -> Result<Command, String> {
+    let Some(given) = read_or_help(rest, &["--account", "--id"])? else {
+        return Ok(Command::Help);
+    };
+    let account = given.required("--account")?;
+    let id = given.required("--id")?;
+    Ok(if word == "done" {
+        Command::TasksDone { account, id }
+    } else {
+        Command::TasksUndone { account, id }
+    })
+}
+
 /// Read a command line (without the program name). `Err` is a usage error.
 pub fn parse(args: &[String]) -> Result<Command, String> {
     let first = args.first().map(String::as_str).unwrap_or("--help");
@@ -313,6 +422,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         "check" | "tools" => parse_account_only(first, rest),
         "gmail" => parse_gmail(rest),
         "calendar" => parse_calendar(rest),
+        "tasks" => parse_tasks(rest),
         other => Err(format!("unknown command {other:?}; see --help")),
     }
 }
@@ -430,6 +540,83 @@ mod tests {
     }
 
     #[test]
+    fn tasks_commands() {
+        assert_eq!(
+            ok("tasks lists --account p"),
+            Command::TasksLists {
+                account: "p".into()
+            }
+        );
+        assert_eq!(
+            ok("tasks list --account p"),
+            Command::TasksList {
+                account: "p".into(),
+                list: None,
+                due_before: None,
+                show_completed: false,
+            }
+        );
+        assert_eq!(
+            ok("tasks list --account p --list L1 --due-before 2026-12-12T23:00:00+05:30 --show-completed"),
+            Command::TasksList {
+                account: "p".into(),
+                list: Some("L1".into()),
+                due_before: Some("2026-12-12T23:00:00+05:30".into()),
+                show_completed: true,
+            }
+        );
+        assert_eq!(
+            ok("tasks add --account p --title Call --due 2026-12-12T13:00:00+05:30 --dry-run"),
+            Command::TasksAdd {
+                account: "p".into(),
+                title: "Call".into(),
+                notes: None,
+                due: "2026-12-12T13:00:00+05:30".into(),
+                list: None,
+                time_zone: None,
+                dry_run: true,
+            }
+        );
+        assert_eq!(
+            ok("tasks add --account p --title Call --due d --notes n --list L --timezone Asia/Kolkata"),
+            Command::TasksAdd {
+                account: "p".into(),
+                title: "Call".into(),
+                notes: Some("n".into()),
+                due: "d".into(),
+                list: Some("L".into()),
+                time_zone: Some("Asia/Kolkata".into()),
+                dry_run: false,
+            }
+        );
+        assert_eq!(
+            ok("tasks done --account p --id t1"),
+            Command::TasksDone {
+                account: "p".into(),
+                id: "t1".into()
+            }
+        );
+        assert_eq!(
+            ok("tasks undone --id t1 --account p"),
+            Command::TasksUndone {
+                account: "p".into(),
+                id: "t1".into()
+            }
+        );
+        assert!(err("tasks add --account p --title T").contains("--due is required"));
+        assert!(err("tasks add --account p --due d").contains("--title is required"));
+        assert!(err("tasks done --account p").contains("--id is required"));
+        assert!(err("tasks lists --account p --list L").contains("not an option"));
+        assert!(err("tasks list --account p --dry-run").contains("not an option"));
+        assert!(err("tasks done --account p --id t --show-completed").contains("not an option"));
+        assert!(err("tasks delete --account p --id t").contains("no command"));
+        assert!(err("tasks").contains("no command"));
+        assert!(
+            err("calendar events --account p --from f --to t --due x").contains("not an option")
+        );
+    }
+
+    #[test]
     fn check_tools_and_help() {
         assert_eq!(
             ok("check --account p"),
@@ -450,6 +637,9 @@ mod tests {
             "help",
             "check --help",
             "gmail search --help",
+            "tasks add --help",
+            "tasks list --help",
+            "tasks done --help",
             "auth --help",
         ] {
             assert_eq!(ok(line), Command::Help, "{line:?}");

@@ -1,0 +1,1690 @@
+{
+ "jsonrpc": "2.0",
+ "id": 1,
+ "result": {
+  "tools": [
+   {
+    "name": "list_task_lists",
+    "description": "Returns the task lists of the authenticated user.\n\nUse this tool to find the ID of a task list from its title, for example to create or list tasks in a specific [cut]",
+    "annotations": {
+     "destructiveHint": false,
+     "idempotentHint": true,
+     "openWorldHint": false,
+     "readOnlyHint": true,
+     "title": "List task lists"
+    },
+    "inputSchema": {
+     "description": "Request to list task lists.",
+     "properties": {
+      "pageSize": {
+       "description": "Optional. The maximum number of task lists to return. Must be positive. Defaults to `100`.",
+       "format": "int32",
+       "type": "integer"
+      }
+     },
+     "type": "object"
+    },
+    "outputSchema": {
+     "$defs": {
+      "TaskList": {
+       "description": "Represents a task list containing tasks.",
+       "properties": {
+        "id": {
+         "description": "Output only. Unique ID of the task list. The user's default task list always has the ID `\"~default\"`. Task list IDs are not interchangeable with those of the Go [cut]",
+         "readOnly": true,
+         "type": "string"
+        },
+        "lastModified": {
+         "description": "Output only. ISO 8601 last modified timestamp in UTC (e.g. `2026-08-19T10:00:00Z`).",
+         "readOnly": true,
+         "type": "string"
+        },
+        "title": {
+         "description": "Required. Title of the task list.",
+         "type": "string"
+        }
+       },
+       "type": "object"
+      }
+     },
+     "description": "Response containing the list of task lists.",
+     "properties": {
+      "hasMoreItems": {
+       "description": "Whether there are more task lists available that were not returned.",
+       "type": "boolean"
+      },
+      "taskLists": {
+       "description": "List of task lists.",
+       "items": {
+        "$ref": "#/$defs/TaskList"
+       },
+       "type": "array"
+      }
+     },
+     "type": "object"
+    }
+   },
+   {
+    "name": "list_tasks",
+    "description": "Returns the user's tasks (to-dos and reminders).\n\nUse this tool when the user asks what's on their lists or what's due, or to find a task, for example to get it [cut]",
+    "annotations": {
+     "destructiveHint": false,
+     "idempotentHint": true,
+     "openWorldHint": false,
+     "readOnlyHint": true,
+     "title": "List tasks"
+    },
+    "inputSchema": {
+     "$defs": {
+      "TaskFilter": {
+       "description": "Defined criteria to filter returned tasks in an LLM-friendly structure. All populated filter fields are combined using logical AND evaluation.",
+       "properties": {
+        "includeDeleted": {
+         "description": "Optional. Whether to include deleted tasks. Deleted tasks are returned with `deleted` set to `true` and can be restored with `undelete_task`. Defaults to `false [cut]",
+         "type": "boolean"
+        },
+        "state": {
+         "description": "Optional. Filter tasks by completion state. Defaults to `UNCOMPLETED` (or `COMPLETED` when `timeFilter.property` is `COMPLETED_TIME`).",
+         "enum": [
+          "STATE_UNSPECIFIED",
+          "UNCOMPLETED",
+          "COMPLETED",
+          "ALL"
+         ],
+         "type": "string"
+        },
+        "taskListId": {
+         "description": "Optional. Filter tasks belonging to a specific task list. Use `list_task_lists` to find the ID, or `\"~default\"` for the user's default task list. If omitted, ta [cut]",
+         "type": "string"
+        },
+        "timeFilter": {
+         "$ref": "#/$defs/TimeFilter",
+         "description": "Optional. Filter tasks by one of their date properties falling into a time window."
+        }
+       },
+       "type": "object"
+      },
+      "TimeFilter": {
+       "description": "A date window together with the task property it applies to.",
+       "properties": {
+        "endDate": {
+         "description": "Optional. Inclusive last day of the window in `YYYY-MM-DD` format (e.g., `2026-10-25`). Set `startDate` and `endDate` to the same day to query a single day. Omi [cut]",
+         "type": "string"
+        },
+        "property": {
+         "description": "Required. The task property the date window applies to.",
+         "enum": [
+          "PROPERTY_UNSPECIFIED",
+          "SCHEDULED_TIME",
+          "COMPLETED_TIME"
+         ],
+         "type": "string"
+        },
+        "startDate": {
+         "description": "Optional. Inclusive first day of the window in `YYYY-MM-DD` format (e.g., `2026-10-25`). Omit `startDate` to query all tasks up to `endDate` (e.g. \"everything t [cut]",
+         "type": "string"
+        },
+        "timeZone": {
+         "description": "Optional. The IANA time zone ID (e.g., `\"America/New_York\"`, `\"UTC\"`) used to determine day boundaries for `COMPLETED_TIME`. Ignored for `SCHEDULED_TIME`.",
+         "type": "string"
+        }
+       },
+       "required": [
+        "property"
+       ],
+       "type": "object"
+      }
+     },
+     "description": "Request to list tasks, optionally filtered by task list.",
+     "properties": {
+      "filter": {
+       "$ref": "#/$defs/TaskFilter",
+       "description": "Optional. Structured filtering criteria to filter returned tasks."
+      },
+      "pageSize": {
+       "description": "Optional. The maximum number of tasks to return, from `1` to `100`. Defaults to `100`. If more tasks match, the response contains a `nextPageToken` to get the n [cut]",
+       "format": "int32",
+       "type": "integer"
+      },
+      "pageToken": {
+       "description": "Optional. The `nextPageToken` received from a previous `list_tasks` call. All other request fields must match the call that returned the token.",
+       "type": "string"
+      }
+     },
+     "type": "object"
+    },
+    "outputSchema": {
+     "$defs": {
+      "AssignmentInfo": {
+       "description": "Information about how a task is shared with others.",
+       "properties": {
+        "surfaceType": {
+         "description": "Output only. The surface the shared task originates from.",
+         "enum": [
+          "SURFACE_TYPE_UNSPECIFIED",
+          "DOCUMENT",
+          "SPACE"
+         ],
+         "readOnly": true,
+         "type": "string"
+        }
+       },
+       "type": "object"
+      },
+      "Attachment": {
+       "description": "Represents a resource attached to a task.",
+       "properties": {
+        "attachmentId": {
+         "description": "Output only. Unique ID of the attachment on a task. Scoped to that task (the same resource attached to multiple tasks may have different IDs). Use this ID in `r [cut]",
+         "readOnly": true,
+         "type": "string"
+        },
+        "driveAttachment": {
+         "$ref": "#/$defs/DriveAttachment",
+         "description": "A Google Drive file attached to the task."
+        }
+       },
+       "type": "object"
+      },
+      "DailySchedule": {
+       "description": "Daily recurrence schedule options. The task repeats every `interval` days, including weekends. For a task that repeats on weekdays only, use `weeklySchedule` wi [cut]",
+       "properties": {},
+       "type": "object"
+      },
+      "DriveAttachment": {
+       "description": "Represents a Google Drive file attached to a task.",
+       "properties": {
+        "fileUrl": {
+         "description": "Required. The Google Drive URL of the attached file (docs.google.com or drive.google.com). Folders are not supported.",
+         "type": "string"
+        },
+        "mimeType": {
+         "description": "Output only. MIME type of the attached file (e.g., `\"application/vnd.google-apps.document\"` or `\"application/pdf\"`). May be empty if unknown. Ignored when addin [cut]",
+         "readOnly": true,
+         "type": "string"
+        }
+       },
+       "type": "object"
+      },
+      "MonthlyDayOfWeek": {
+       "description": "Relative weekday rule within a month (e.g., \"3rd Tuesday\", \"last Friday\").",
+       "properties": {
+        "dayOfWeek": {
+         "description": "Required. Day of week (e.g., `\"TUESDAY\"`).",
+         "enum": [
+          "DAY_OF_WEEK_UNSPECIFIED",
+          "MONDAY",
+          "TUESDAY",
+          "WEDNESDAY",
+          "THURSDAY",
+          "FRIDAY",
+          "SATURDAY",
+          "SUNDAY"
+         ],
+         "type": "string"
+        },
+        "weekNumber": {
+         "description": "Required. Week of the month: 1 for 1st, 2 for 2nd, 3 for 3rd, 4 for 4th, -1 for last.",
+         "format": "int32",
+         "type": "integer"
+        }
+       },
+       "type": "object"
+      },
+      "MonthlySchedule": {
+       "description": "Monthly recurrence schedule options. Mutually exclusive between day of month vs relative weekday.",
+       "properties": {
+        "dayOfMonth": {
+         "description": "Optional. Specific day of the month (1 to 31, or -1 for last day of month). Only one of this field or monthlyDayOfWeek should be set.",
+         "format": "int32",
+         "type": "integer"
+        },
+        "monthlyDayOfWeek": {
+         "$ref": "#/$defs/MonthlyDayOfWeek",
+         "description": "Relative day of week in month (e.g. 3rd Tuesday). Only one of this field or dayOfMonth should be set."
+        }
+       },
+       "type": "object"
+      },
+      "RecurrenceRule": {
+       "description": "Represents a recurrence rule specifying how a task repeats. A schedule is required. For example, `{\"interval\": 2, \"dailySchedule\": {}}` repeats every 2 days.",
+       "properties": {
+        "countLimit": {
+         "description": "Optional. Number of occurrences before the recurrence ends. Only one of this field or endDate should be set.",
+         "format": "int32",
+         "type": "integer"
+        },
+        "dailySchedule": {
+         "$ref": "#/$defs/DailySchedule",
+         "description": "Daily schedule options. Set to an empty object (`{}`) to repeat the task every `interval` days. Only one of the following fields should be set: this field, week [cut]"
+        },
+        "endDate": {
+         "description": "Optional. End date of the recurrence in `YYYY-MM-DD` format (e.g., `2026-10-25`). Only one of this field or countLimit should be set.",
+         "type": "string"
+        },
+        "interval": {
+         "description": "Optional. Number of schedule units (days, weeks, months, or years) between occurrences. For example, 2 with `weeklySchedule` means every 2 weeks. Default is 1.",
+         "format": "int32",
+         "type": "integer"
+        },
+        "monthlySchedule": {
+         "$ref": "#/$defs/MonthlySchedule",
+         "description": "Monthly schedule options. Only one of the following fields should be set: this field, dailySchedule, weeklySchedule, yearlySchedule."
+        },
+        "weeklySchedule": {
+         "$ref": "#/$defs/WeeklySchedule",
+         "description": "Weekly schedule options. Only one of the following fields should be set: this field, dailySchedule, monthlySchedule, yearlySchedule."
+        },
+        "yearlySchedule": {
+         "$ref": "#/$defs/YearlySchedule",
+         "description": "Yearly schedule options. Set to an empty object (`{}`) to repeat the task every `interval` years on the month and day of its `scheduledDate`. Only one of the fo [cut]"
+        }
+       },
+       "type": "object"
+      },
+      "Task": {
+       "description": "Represents a task.",
+       "properties": {
+        "assignmentInfo": {
+         "$ref": "#/$defs/AssignmentInfo",
+         "description": "Output only. How the task is shared with others. Unset if the task is not shared. Changes to shared tasks are visible to other people.",
+         "readOnly": true
+        },
+        "attachments": {
+         "description": "Output only. Attachments on the task, such as Google Drive files.",
+         "items": {
+          "$ref": "#/$defs/Attachment"
+         },
+         "readOnly": true,
+         "type": "array"
+        },
+        "completed": {
+         "description": "Optional. Whether the task is completed.",
+         "type": "boolean"
+        },
+        "deadlineDate": {
+         "description": "Optional. Deadline date of the task in `YYYY-MM-DD` format.",
+         "type": "string"
+        },
+        "deleted": {
+         "description": "Optional. Whether the task is deleted.",
+         "type": "boolean"
+        },
+        "description": {
+         "description": "Optional. Description or notes for the task. May contain URLs.",
+         "type": "string"
+        },
+        "id": {
+         "description": "Output only. Unique ID of the task. Task IDs are not interchangeable with those of the Google Tasks REST API.",
+         "readOnly": true,
+         "type": "string"
+        },
+        "lastModified": {
+         "description": "Output only. ISO 8601 last modified timestamp in UTC (e.g. `2026-08-19T10:00:00Z`).",
+         "readOnly": true,
+         "type": "string"
+        },
+        "link": {
+         "description": "Output only. Web link to view the task in the Google Tasks web UI.",
+         "readOnly": true,
+         "type": "string"
+        },
+        "parentTaskId": {
+         "description": "Output only. ID of the parent task if this task is a subtask. Unset for top-level tasks. Only returned by `list_tasks`. Unset for completed and deleted tasks.",
+         "readOnly": true,
+         "type": "string"
+        },
+        "position": {
+         "description": "Output only. 0-based position of the task among its siblings in the user's custom order of the task list (\"My order\" in the Google Tasks apps): the task with po [cut]",
+         "format": "int32",
+         "readOnly": true,
+         "type": "integer"
+        },
+        "recurrenceRule": {
+         "$ref": "#/$defs/RecurrenceRule",
+         "description": "Optional. Recurrence rule describing the recurrence schedule for this task."
+        },
+        "scheduledDate": {
+         "description": "Optional. Scheduled date of the task in `YYYY-MM-DD` format.",
+         "type": "string"
+        },
+        "scheduledTime": {
+         "description": "Optional. Scheduled time of the task in ISO 8601 extended format (`HH:MM:SS`).",
+         "type": "string"
+        },
+        "taskListId": {
+         "description": "Optional. ID of the task list that this task belongs to.",
+         "type": "string"
+        },
+        "timeZone": {
+         "description": "Output only. The IANA time zone ID (e.g., `\"America/New_York\"`, `\"UTC\"`) of the task.",
+         "readOnly": true,
+         "type": "string"
+        },
+        "title": {
+         "description": "Optional. Title of the task. May contain URLs. Empty if the task has no title.",
+         "type": "string"
+        }
+       },
+       "type": "object"
+      },
+      "WeeklySchedule": {
+       "description": "Weekly recurrence schedule options.",
+       "properties": {
+        "daysOfWeek": {
+         "description": "Required. Days of the week this task occurs on (e.g., `[\"MONDAY\", \"WEDNESDAY\"]`, or `[\"MONDAY\", \"TUESDAY\", \"WEDNESDAY\", \"THURSDAY\", \"FRIDAY\"]` for weekdays only [cut]",
+         "items": {
+          "enum": [
+           "DAY_OF_WEEK_UNSPECIFIED",
+           "MONDAY",
+           "TUESDAY",
+           "WEDNESDAY",
+           "THURSDAY",
+           "FRIDAY",
+           "SATURDAY",
+           "SUNDAY"
+          ],
+          "type": "string"
+         },
+         "type": "array"
+        }
+       },
+       "type": "object"
+      },
+      "YearlySchedule": {
+       "description": "Yearly recurrence schedule options. This message has no fields; set it to an empty object (`{}`) to select a yearly schedule. The task repeats on the month and  [cut]",
+       "properties": {},
+       "type": "object"
+      }
+     },
+     "description": "Response containing the list of tasks.",
+     "properties": {
+      "nextPageToken": {
+       "description": "The token to pass as `pageToken` to get the next page of tasks. Empty if there are no more tasks.",
+       "type": "string"
+      },
+      "tasks": {
+       "description": "List of tasks returned.",
+       "items": {
+        "$ref": "#/$defs/Task"
+       },
+       "type": "array"
+      }
+     },
+     "type": "object"
+    }
+   },
+   {
+    "name": "get_task",
+    "description": "Returns a single task by its ID.\n\nUse this tool to get the current state of a task whose ID is known. Unlike `list_tasks`, completed and deleted tasks are alway [cut]",
+    "annotations": {
+     "destructiveHint": false,
+     "idempotentHint": true,
+     "openWorldHint": false,
+     "readOnlyHint": true,
+     "title": "Get task"
+    },
+    "inputSchema": {
+     "description": "Request to get a single task.",
+     "properties": {
+      "taskId": {
+       "description": "Required. The ID of the task to return. Use `list_tasks` to find the ID.",
+       "type": "string"
+      }
+     },
+     "required": [
+      "taskId"
+     ],
+     "type": "object"
+    },
+    "outputSchema": {
+     "$defs": {
+      "AssignmentInfo": {
+       "description": "Information about how a task is shared with others.",
+       "properties": {
+        "surfaceType": {
+         "description": "Output only. The surface the shared task originates from.",
+         "enum": [
+          "SURFACE_TYPE_UNSPECIFIED",
+          "DOCUMENT",
+          "SPACE"
+         ],
+         "readOnly": true,
+         "type": "string"
+        }
+       },
+       "type": "object"
+      },
+      "Attachment": {
+       "description": "Represents a resource attached to a task.",
+       "properties": {
+        "attachmentId": {
+         "description": "Output only. Unique ID of the attachment on a task. Scoped to that task (the same resource attached to multiple tasks may have different IDs). Use this ID in `r [cut]",
+         "readOnly": true,
+         "type": "string"
+        },
+        "driveAttachment": {
+         "$ref": "#/$defs/DriveAttachment",
+         "description": "A Google Drive file attached to the task."
+        }
+       },
+       "type": "object"
+      },
+      "DailySchedule": {
+       "description": "Daily recurrence schedule options. The task repeats every `interval` days, including weekends. For a task that repeats on weekdays only, use `weeklySchedule` wi [cut]",
+       "properties": {},
+       "type": "object"
+      },
+      "DriveAttachment": {
+       "description": "Represents a Google Drive file attached to a task.",
+       "properties": {
+        "fileUrl": {
+         "description": "Required. The Google Drive URL of the attached file (docs.google.com or drive.google.com). Folders are not supported.",
+         "type": "string"
+        },
+        "mimeType": {
+         "description": "Output only. MIME type of the attached file (e.g., `\"application/vnd.google-apps.document\"` or `\"application/pdf\"`). May be empty if unknown. Ignored when addin [cut]",
+         "readOnly": true,
+         "type": "string"
+        }
+       },
+       "type": "object"
+      },
+      "MonthlyDayOfWeek": {
+       "description": "Relative weekday rule within a month (e.g., \"3rd Tuesday\", \"last Friday\").",
+       "properties": {
+        "dayOfWeek": {
+         "description": "Required. Day of week (e.g., `\"TUESDAY\"`).",
+         "enum": [
+          "DAY_OF_WEEK_UNSPECIFIED",
+          "MONDAY",
+          "TUESDAY",
+          "WEDNESDAY",
+          "THURSDAY",
+          "FRIDAY",
+          "SATURDAY",
+          "SUNDAY"
+         ],
+         "type": "string"
+        },
+        "weekNumber": {
+         "description": "Required. Week of the month: 1 for 1st, 2 for 2nd, 3 for 3rd, 4 for 4th, -1 for last.",
+         "format": "int32",
+         "type": "integer"
+        }
+       },
+       "type": "object"
+      },
+      "MonthlySchedule": {
+       "description": "Monthly recurrence schedule options. Mutually exclusive between day of month vs relative weekday.",
+       "properties": {
+        "dayOfMonth": {
+         "description": "Optional. Specific day of the month (1 to 31, or -1 for last day of month). Only one of this field or monthlyDayOfWeek should be set.",
+         "format": "int32",
+         "type": "integer"
+        },
+        "monthlyDayOfWeek": {
+         "$ref": "#/$defs/MonthlyDayOfWeek",
+         "description": "Relative day of week in month (e.g. 3rd Tuesday). Only one of this field or dayOfMonth should be set."
+        }
+       },
+       "type": "object"
+      },
+      "RecurrenceRule": {
+       "description": "Represents a recurrence rule specifying how a task repeats. A schedule is required. For example, `{\"interval\": 2, \"dailySchedule\": {}}` repeats every 2 days.",
+       "properties": {
+        "countLimit": {
+         "description": "Optional. Number of occurrences before the recurrence ends. Only one of this field or endDate should be set.",
+         "format": "int32",
+         "type": "integer"
+        },
+        "dailySchedule": {
+         "$ref": "#/$defs/DailySchedule",
+         "description": "Daily schedule options. Set to an empty object (`{}`) to repeat the task every `interval` days. Only one of the following fields should be set: this field, week [cut]"
+        },
+        "endDate": {
+         "description": "Optional. End date of the recurrence in `YYYY-MM-DD` format (e.g., `2026-10-25`). Only one of this field or countLimit should be set.",
+         "type": "string"
+        },
+        "interval": {
+         "description": "Optional. Number of schedule units (days, weeks, months, or years) between occurrences. For example, 2 with `weeklySchedule` means every 2 weeks. Default is 1.",
+         "format": "int32",
+         "type": "integer"
+        },
+        "monthlySchedule": {
+         "$ref": "#/$defs/MonthlySchedule",
+         "description": "Monthly schedule options. Only one of the following fields should be set: this field, dailySchedule, weeklySchedule, yearlySchedule."
+        },
+        "weeklySchedule": {
+         "$ref": "#/$defs/WeeklySchedule",
+         "description": "Weekly schedule options. Only one of the following fields should be set: this field, dailySchedule, monthlySchedule, yearlySchedule."
+        },
+        "yearlySchedule": {
+         "$ref": "#/$defs/YearlySchedule",
+         "description": "Yearly schedule options. Set to an empty object (`{}`) to repeat the task every `interval` years on the month and day of its `scheduledDate`. Only one of the fo [cut]"
+        }
+       },
+       "type": "object"
+      },
+      "WeeklySchedule": {
+       "description": "Weekly recurrence schedule options.",
+       "properties": {
+        "daysOfWeek": {
+         "description": "Required. Days of the week this task occurs on (e.g., `[\"MONDAY\", \"WEDNESDAY\"]`, or `[\"MONDAY\", \"TUESDAY\", \"WEDNESDAY\", \"THURSDAY\", \"FRIDAY\"]` for weekdays only [cut]",
+         "items": {
+          "enum": [
+           "DAY_OF_WEEK_UNSPECIFIED",
+           "MONDAY",
+           "TUESDAY",
+           "WEDNESDAY",
+           "THURSDAY",
+           "FRIDAY",
+           "SATURDAY",
+           "SUNDAY"
+          ],
+          "type": "string"
+         },
+         "type": "array"
+        }
+       },
+       "type": "object"
+      },
+      "YearlySchedule": {
+       "description": "Yearly recurrence schedule options. This message has no fields; set it to an empty object (`{}`) to select a yearly schedule. The task repeats on the month and  [cut]",
+       "properties": {},
+       "type": "object"
+      }
+     },
+     "description": "Represents a task.",
+     "properties": {
+      "assignmentInfo": {
+       "$ref": "#/$defs/AssignmentInfo",
+       "description": "Output only. How the task is shared with others. Unset if the task is not shared. Changes to shared tasks are visible to other people.",
+       "readOnly": true
+      },
+      "attachments": {
+       "description": "Output only. Attachments on the task, such as Google Drive files.",
+       "items": {
+        "$ref": "#/$defs/Attachment"
+       },
+       "readOnly": true,
+       "type": "array"
+      },
+      "completed": {
+       "description": "Optional. Whether the task is completed.",
+       "type": "boolean"
+      },
+      "deadlineDate": {
+       "description": "Optional. Deadline date of the task in `YYYY-MM-DD` format.",
+       "type": "string"
+      },
+      "deleted": {
+       "description": "Optional. Whether the task is deleted.",
+       "type": "boolean"
+      },
+      "description": {
+       "description": "Optional. Description or notes for the task. May contain URLs.",
+       "type": "string"
+      },
+      "id": {
+       "description": "Output only. Unique ID of the task. Task IDs are not interchangeable with those of the Google Tasks REST API.",
+       "readOnly": true,
+       "type": "string"
+      },
+      "lastModified": {
+       "description": "Output only. ISO 8601 last modified timestamp in UTC (e.g. `2026-08-19T10:00:00Z`).",
+       "readOnly": true,
+       "type": "string"
+      },
+      "link": {
+       "description": "Output only. Web link to view the task in the Google Tasks web UI.",
+       "readOnly": true,
+       "type": "string"
+      },
+      "parentTaskId": {
+       "description": "Output only. ID of the parent task if this task is a subtask. Unset for top-level tasks. Only returned by `list_tasks`. Unset for completed and deleted tasks.",
+       "readOnly": true,
+       "type": "string"
+      },
+      "position": {
+       "description": "Output only. 0-based position of the task among its siblings in the user's custom order of the task list (\"My order\" in the Google Tasks apps): the task with po [cut]",
+       "format": "int32",
+       "readOnly": true,
+       "type": "integer"
+      },
+      "recurrenceRule": {
+       "$ref": "#/$defs/RecurrenceRule",
+       "description": "Optional. Recurrence rule describing the recurrence schedule for this task."
+      },
+      "scheduledDate": {
+       "description": "Optional. Scheduled date of the task in `YYYY-MM-DD` format.",
+       "type": "string"
+      },
+      "scheduledTime": {
+       "description": "Optional. Scheduled time of the task in ISO 8601 extended format (`HH:MM:SS`).",
+       "type": "string"
+      },
+      "taskListId": {
+       "description": "Optional. ID of the task list that this task belongs to.",
+       "type": "string"
+      },
+      "timeZone": {
+       "description": "Output only. The IANA time zone ID (e.g., `\"America/New_York\"`, `\"UTC\"`) of the task.",
+       "readOnly": true,
+       "type": "string"
+      },
+      "title": {
+       "description": "Optional. Title of the task. May contain URLs. Empty if the task has no title.",
+       "type": "string"
+      }
+     },
+     "type": "object"
+    }
+   },
+   {
+    "name": "create_task",
+    "description": "Creates a new task in a list.\n\nA task is a to-do or a reminder for an action the user needs to complete, usually with flexible timing. Tasks often start with a  [cut]",
+    "annotations": {
+     "destructiveHint": false,
+     "idempotentHint": false,
+     "openWorldHint": false,
+     "readOnlyHint": false,
+     "title": "Create task"
+    },
+    "inputSchema": {
+     "$defs": {
+      "Attachment": {
+       "description": "Represents a resource attached to a task.",
+       "properties": {
+        "attachmentId": {
+         "description": "Output only. Unique ID of the attachment on a task. Scoped to that task (the same resource attached to multiple tasks may have different IDs). Use this ID in `r [cut]",
+         "readOnly": true,
+         "type": "string"
+        },
+        "driveAttachment": {
+         "$ref": "#/$defs/DriveAttachment",
+         "description": "A Google Drive file attached to the task."
+        }
+       },
+       "type": "object"
+      },
+      "DailySchedule": {
+       "description": "Daily recurrence schedule options. The task repeats every `interval` days, including weekends. For a task that repeats on weekdays only, use `weeklySchedule` wi [cut]",
+       "properties": {},
+       "type": "object"
+      },
+      "DriveAttachment": {
+       "description": "Represents a Google Drive file attached to a task.",
+       "properties": {
+        "fileUrl": {
+         "description": "Required. The Google Drive URL of the attached file (docs.google.com or drive.google.com). Folders are not supported.",
+         "type": "string"
+        },
+        "mimeType": {
+         "description": "Output only. MIME type of the attached file (e.g., `\"application/vnd.google-apps.document\"` or `\"application/pdf\"`). May be empty if unknown. Ignored when addin [cut]",
+         "readOnly": true,
+         "type": "string"
+        }
+       },
+       "required": [
+        "fileUrl"
+       ],
+       "type": "object"
+      },
+      "MonthlyDayOfWeek": {
+       "description": "Relative weekday rule within a month (e.g., \"3rd Tuesday\", \"last Friday\").",
+       "properties": {
+        "dayOfWeek": {
+         "description": "Required. Day of week (e.g., `\"TUESDAY\"`).",
+         "enum": [
+          "DAY_OF_WEEK_UNSPECIFIED",
+          "MONDAY",
+          "TUESDAY",
+          "WEDNESDAY",
+          "THURSDAY",
+          "FRIDAY",
+          "SATURDAY",
+          "SUNDAY"
+         ],
+         "type": "string"
+        },
+        "weekNumber": {
+         "description": "Required. Week of the month: 1 for 1st, 2 for 2nd, 3 for 3rd, 4 for 4th, -1 for last.",
+         "format": "int32",
+         "type": "integer"
+        }
+       },
+       "required": [
+        "weekNumber",
+        "dayOfWeek"
+       ],
+       "type": "object"
+      },
+      "MonthlySchedule": {
+       "description": "Monthly recurrence schedule options. Mutually exclusive between day of month vs relative weekday.",
+       "properties": {
+        "dayOfMonth": {
+         "description": "Optional. Specific day of the month (1 to 31, or -1 for last day of month). Only one of this field or monthlyDayOfWeek should be set.",
+         "format": "int32",
+         "type": "integer"
+        },
+        "monthlyDayOfWeek": {
+         "$ref": "#/$defs/MonthlyDayOfWeek",
+         "description": "Relative day of week in month (e.g. 3rd Tuesday). Only one of this field or dayOfMonth should be set."
+        }
+       },
+       "type": "object"
+      },
+      "RecurrenceRule": {
+       "description": "Represents a recurrence rule specifying how a task repeats. A schedule is required. For example, `{\"interval\": 2, \"dailySchedule\": {}}` repeats every 2 days.",
+       "properties": {
+        "countLimit": {
+         "description": "Optional. Number of occurrences before the recurrence ends. Only one of this field or endDate should be set.",
+         "format": "int32",
+         "type": "integer"
+        },
+        "dailySchedule": {
+         "$ref": "#/$defs/DailySchedule",
+         "description": "Daily schedule options. Set to an empty object (`{}`) to repeat the task every `interval` days. Only one of the following fields should be set: this field, week [cut]"
+        },
+        "endDate": {
+         "description": "Optional. End date of the recurrence in `YYYY-MM-DD` format (e.g., `2026-10-25`). Only one of this field or countLimit should be set.",
+         "type": "string"
+        },
+        "interval": {
+         "description": "Optional. Number of schedule units (days, weeks, months, or years) between occurrences. For example, 2 with `weeklySchedule` means every 2 weeks. Default is 1.",
+         "format": "int32",
+         "type": "integer"
+        },
+        "monthlySchedule": {
+         "$ref": "#/$defs/MonthlySchedule",
+         "description": "Monthly schedule options. Only one of the following fields should be set: this field, dailySchedule, weeklySchedule, yearlySchedule."
+        },
+        "weeklySchedule": {
+         "$ref": "#/$defs/WeeklySchedule",
+         "description": "Weekly schedule options. Only one of the following fields should be set: this field, dailySchedule, monthlySchedule, yearlySchedule."
+        },
+        "yearlySchedule": {
+         "$ref": "#/$defs/YearlySchedule",
+         "description": "Yearly schedule options. Set to an empty object (`{}`) to repeat the task every `interval` years on the month and day of its `scheduledDate`. Only one of the fo [cut]"
+        }
+       },
+       "type": "object"
+      },
+      "WeeklySchedule": {
+       "description": "Weekly recurrence schedule options.",
+       "properties": {
+        "daysOfWeek": {
+         "description": "Required. Days of the week this task occurs on (e.g., `[\"MONDAY\", \"WEDNESDAY\"]`, or `[\"MONDAY\", \"TUESDAY\", \"WEDNESDAY\", \"THURSDAY\", \"FRIDAY\"]` for weekdays only [cut]",
+         "items": {
+          "enum": [
+           "DAY_OF_WEEK_UNSPECIFIED",
+           "MONDAY",
+           "TUESDAY",
+           "WEDNESDAY",
+           "THURSDAY",
+           "FRIDAY",
+           "SATURDAY",
+           "SUNDAY"
+          ],
+          "type": "string"
+         },
+         "type": "array"
+        }
+       },
+       "required": [
+        "daysOfWeek"
+       ],
+       "type": "object"
+      },
+      "YearlySchedule": {
+       "description": "Yearly recurrence schedule options. This message has no fields; set it to an empty object (`{}`) to select a yearly schedule. The task repeats on the month and  [cut]",
+       "properties": {},
+       "type": "object"
+      }
+     },
+     "description": "Request to create a new task. At least one of `title`, `description`, `scheduledDate`, `deadlineDate` or `attachments` must be set.",
+     "properties": {
+      "attachments": {
+       "description": "Optional. Attachments to add to the task. Currently, only Google Drive files (`driveAttachment`) are supported. At most 25 attachments can be added.",
+       "items": {
+        "$ref": "#/$defs/Attachment"
+       },
+       "type": "array"
+      },
+      "deadlineDate": {
+       "description": "Optional. Deadline/due date of the task in `YYYY-MM-DD` format (e.g., `2026-10-25`). Only use `deadlineDate` when the user explicitly specifies a deadline or du [cut]",
+       "type": "string"
+      },
+      "description": {
+       "description": "Optional. The description of the task. At most 8192 characters; characters outside the Basic Multilingual Plane, such as most emojis, count as two.",
+       "type": "string"
+      },
+      "recurrenceRule": {
+       "$ref": "#/$defs/RecurrenceRule",
+       "description": "Optional. The recurrence rule of the task if applicable. Leave empty for a non-recurring task. Requires `scheduledDate` and can't be set together with `deadline [cut]"
+      },
+      "scheduledDate": {
+       "description": "Optional. Scheduled date of the task in `YYYY-MM-DD` format (e.g., `2026-10-25`). Use this when the user specifies when to do the task (\"task for tomorrow\", \"do [cut]",
+       "type": "string"
+      },
+      "scheduledTime": {
+       "description": "Optional. The scheduled time of the task in ISO 8601 extended format (`HH:MM:SS`, e.g., `14:30:00`). Requires `scheduledDate`.",
+       "type": "string"
+      },
+      "taskListId": {
+       "description": "Optional. The ID of the task list in which the task is created. Use `list_task_lists` to find the ID. If omitted, the task is created in the user's default task [cut]",
+       "type": "string"
+      },
+      "timeZone": {
+       "description": "Optional. The IANA time zone ID (e.g., `\"America/New_York\"`, `\"UTC\"`) used to resolve `scheduledDate`, `scheduledTime`, and `deadlineDate`. Set this to the user [cut]",
+       "type": "string"
+      },
+      "title": {
+       "description": "Optional. The title of the task. At most 1024 characters; characters outside the Basic Multilingual Plane, such as most emojis, count as two.",
+       "type": "string"
+      }
+     },
+     "type": "object"
+    },
+    "outputSchema": {
+     "$defs": {
+      "AssignmentInfo": {
+       "description": "Information about how a task is shared with others.",
+       "properties": {
+        "surfaceType": {
+         "description": "Output only. The surface the shared task originates from.",
+         "enum": [
+          "SURFACE_TYPE_UNSPECIFIED",
+          "DOCUMENT",
+          "SPACE"
+         ],
+         "readOnly": true,
+         "type": "string"
+        }
+       },
+       "type": "object"
+      },
+      "Attachment": {
+       "description": "Represents a resource attached to a task.",
+       "properties": {
+        "attachmentId": {
+         "description": "Output only. Unique ID of the attachment on a task. Scoped to that task (the same resource attached to multiple tasks may have different IDs). Use this ID in `r [cut]",
+         "readOnly": true,
+         "type": "string"
+        },
+        "driveAttachment": {
+         "$ref": "#/$defs/DriveAttachment",
+         "description": "A Google Drive file attached to the task."
+        }
+       },
+       "type": "object"
+      },
+      "DailySchedule": {
+       "description": "Daily recurrence schedule options. The task repeats every `interval` days, including weekends. For a task that repeats on weekdays only, use `weeklySchedule` wi [cut]",
+       "properties": {},
+       "type": "object"
+      },
+      "DriveAttachment": {
+       "description": "Represents a Google Drive file attached to a task.",
+       "properties": {
+        "fileUrl": {
+         "description": "Required. The Google Drive URL of the attached file (docs.google.com or drive.google.com). Folders are not supported.",
+         "type": "string"
+        },
+        "mimeType": {
+         "description": "Output only. MIME type of the attached file (e.g., `\"application/vnd.google-apps.document\"` or `\"application/pdf\"`). May be empty if unknown. Ignored when addin [cut]",
+         "readOnly": true,
+         "type": "string"
+        }
+       },
+       "type": "object"
+      },
+      "MonthlyDayOfWeek": {
+       "description": "Relative weekday rule within a month (e.g., \"3rd Tuesday\", \"last Friday\").",
+       "properties": {
+        "dayOfWeek": {
+         "description": "Required. Day of week (e.g., `\"TUESDAY\"`).",
+         "enum": [
+          "DAY_OF_WEEK_UNSPECIFIED",
+          "MONDAY",
+          "TUESDAY",
+          "WEDNESDAY",
+          "THURSDAY",
+          "FRIDAY",
+          "SATURDAY",
+          "SUNDAY"
+         ],
+         "type": "string"
+        },
+        "weekNumber": {
+         "description": "Required. Week of the month: 1 for 1st, 2 for 2nd, 3 for 3rd, 4 for 4th, -1 for last.",
+         "format": "int32",
+         "type": "integer"
+        }
+       },
+       "type": "object"
+      },
+      "MonthlySchedule": {
+       "description": "Monthly recurrence schedule options. Mutually exclusive between day of month vs relative weekday.",
+       "properties": {
+        "dayOfMonth": {
+         "description": "Optional. Specific day of the month (1 to 31, or -1 for last day of month). Only one of this field or monthlyDayOfWeek should be set.",
+         "format": "int32",
+         "type": "integer"
+        },
+        "monthlyDayOfWeek": {
+         "$ref": "#/$defs/MonthlyDayOfWeek",
+         "description": "Relative day of week in month (e.g. 3rd Tuesday). Only one of this field or dayOfMonth should be set."
+        }
+       },
+       "type": "object"
+      },
+      "RecurrenceRule": {
+       "description": "Represents a recurrence rule specifying how a task repeats. A schedule is required. For example, `{\"interval\": 2, \"dailySchedule\": {}}` repeats every 2 days.",
+       "properties": {
+        "countLimit": {
+         "description": "Optional. Number of occurrences before the recurrence ends. Only one of this field or endDate should be set.",
+         "format": "int32",
+         "type": "integer"
+        },
+        "dailySchedule": {
+         "$ref": "#/$defs/DailySchedule",
+         "description": "Daily schedule options. Set to an empty object (`{}`) to repeat the task every `interval` days. Only one of the following fields should be set: this field, week [cut]"
+        },
+        "endDate": {
+         "description": "Optional. End date of the recurrence in `YYYY-MM-DD` format (e.g., `2026-10-25`). Only one of this field or countLimit should be set.",
+         "type": "string"
+        },
+        "interval": {
+         "description": "Optional. Number of schedule units (days, weeks, months, or years) between occurrences. For example, 2 with `weeklySchedule` means every 2 weeks. Default is 1.",
+         "format": "int32",
+         "type": "integer"
+        },
+        "monthlySchedule": {
+         "$ref": "#/$defs/MonthlySchedule",
+         "description": "Monthly schedule options. Only one of the following fields should be set: this field, dailySchedule, weeklySchedule, yearlySchedule."
+        },
+        "weeklySchedule": {
+         "$ref": "#/$defs/WeeklySchedule",
+         "description": "Weekly schedule options. Only one of the following fields should be set: this field, dailySchedule, monthlySchedule, yearlySchedule."
+        },
+        "yearlySchedule": {
+         "$ref": "#/$defs/YearlySchedule",
+         "description": "Yearly schedule options. Set to an empty object (`{}`) to repeat the task every `interval` years on the month and day of its `scheduledDate`. Only one of the fo [cut]"
+        }
+       },
+       "type": "object"
+      },
+      "WeeklySchedule": {
+       "description": "Weekly recurrence schedule options.",
+       "properties": {
+        "daysOfWeek": {
+         "description": "Required. Days of the week this task occurs on (e.g., `[\"MONDAY\", \"WEDNESDAY\"]`, or `[\"MONDAY\", \"TUESDAY\", \"WEDNESDAY\", \"THURSDAY\", \"FRIDAY\"]` for weekdays only [cut]",
+         "items": {
+          "enum": [
+           "DAY_OF_WEEK_UNSPECIFIED",
+           "MONDAY",
+           "TUESDAY",
+           "WEDNESDAY",
+           "THURSDAY",
+           "FRIDAY",
+           "SATURDAY",
+           "SUNDAY"
+          ],
+          "type": "string"
+         },
+         "type": "array"
+        }
+       },
+       "type": "object"
+      },
+      "YearlySchedule": {
+       "description": "Yearly recurrence schedule options. This message has no fields; set it to an empty object (`{}`) to select a yearly schedule. The task repeats on the month and  [cut]",
+       "properties": {},
+       "type": "object"
+      }
+     },
+     "description": "Represents a task.",
+     "properties": {
+      "assignmentInfo": {
+       "$ref": "#/$defs/AssignmentInfo",
+       "description": "Output only. How the task is shared with others. Unset if the task is not shared. Changes to shared tasks are visible to other people.",
+       "readOnly": true
+      },
+      "attachments": {
+       "description": "Output only. Attachments on the task, such as Google Drive files.",
+       "items": {
+        "$ref": "#/$defs/Attachment"
+       },
+       "readOnly": true,
+       "type": "array"
+      },
+      "completed": {
+       "description": "Optional. Whether the task is completed.",
+       "type": "boolean"
+      },
+      "deadlineDate": {
+       "description": "Optional. Deadline date of the task in `YYYY-MM-DD` format.",
+       "type": "string"
+      },
+      "deleted": {
+       "description": "Optional. Whether the task is deleted.",
+       "type": "boolean"
+      },
+      "description": {
+       "description": "Optional. Description or notes for the task. May contain URLs.",
+       "type": "string"
+      },
+      "id": {
+       "description": "Output only. Unique ID of the task. Task IDs are not interchangeable with those of the Google Tasks REST API.",
+       "readOnly": true,
+       "type": "string"
+      },
+      "lastModified": {
+       "description": "Output only. ISO 8601 last modified timestamp in UTC (e.g. `2026-08-19T10:00:00Z`).",
+       "readOnly": true,
+       "type": "string"
+      },
+      "link": {
+       "description": "Output only. Web link to view the task in the Google Tasks web UI.",
+       "readOnly": true,
+       "type": "string"
+      },
+      "parentTaskId": {
+       "description": "Output only. ID of the parent task if this task is a subtask. Unset for top-level tasks. Only returned by `list_tasks`. Unset for completed and deleted tasks.",
+       "readOnly": true,
+       "type": "string"
+      },
+      "position": {
+       "description": "Output only. 0-based position of the task among its siblings in the user's custom order of the task list (\"My order\" in the Google Tasks apps): the task with po [cut]",
+       "format": "int32",
+       "readOnly": true,
+       "type": "integer"
+      },
+      "recurrenceRule": {
+       "$ref": "#/$defs/RecurrenceRule",
+       "description": "Optional. Recurrence rule describing the recurrence schedule for this task."
+      },
+      "scheduledDate": {
+       "description": "Optional. Scheduled date of the task in `YYYY-MM-DD` format.",
+       "type": "string"
+      },
+      "scheduledTime": {
+       "description": "Optional. Scheduled time of the task in ISO 8601 extended format (`HH:MM:SS`).",
+       "type": "string"
+      },
+      "taskListId": {
+       "description": "Optional. ID of the task list that this task belongs to.",
+       "type": "string"
+      },
+      "timeZone": {
+       "description": "Output only. The IANA time zone ID (e.g., `\"America/New_York\"`, `\"UTC\"`) of the task.",
+       "readOnly": true,
+       "type": "string"
+      },
+      "title": {
+       "description": "Optional. Title of the task. May contain URLs. Empty if the task has no title.",
+       "type": "string"
+      }
+     },
+     "type": "object"
+    }
+   },
+   {
+    "name": "update_task",
+    "annotations": {
+     "destructiveHint": false,
+     "idempotentHint": true,
+     "openWorldHint": false,
+     "readOnlyHint": false,
+     "title": "Update task"
+    }
+   },
+   {
+    "name": "undelete_task",
+    "annotations": {
+     "destructiveHint": false,
+     "idempotentHint": true,
+     "openWorldHint": false,
+     "readOnlyHint": false,
+     "title": "Restore deleted task"
+    }
+   },
+   {
+    "name": "complete_task",
+    "description": "Marks a task as completed.\n\nUse this tool when the user says that they finished a task or asks to check it off. To reopen a completed task, use `uncomplete_task [cut]",
+    "annotations": {
+     "destructiveHint": false,
+     "idempotentHint": true,
+     "openWorldHint": false,
+     "readOnlyHint": false,
+     "title": "Complete task"
+    },
+    "inputSchema": {
+     "description": "Request to mark a task as completed.",
+     "properties": {
+      "taskId": {
+       "description": "Required. The ID of the task to complete. Use `list_tasks` to find the ID.",
+       "type": "string"
+      }
+     },
+     "required": [
+      "taskId"
+     ],
+     "type": "object"
+    },
+    "outputSchema": {
+     "$defs": {
+      "AssignmentInfo": {
+       "description": "Information about how a task is shared with others.",
+       "properties": {
+        "surfaceType": {
+         "description": "Output only. The surface the shared task originates from.",
+         "enum": [
+          "SURFACE_TYPE_UNSPECIFIED",
+          "DOCUMENT",
+          "SPACE"
+         ],
+         "readOnly": true,
+         "type": "string"
+        }
+       },
+       "type": "object"
+      },
+      "Attachment": {
+       "description": "Represents a resource attached to a task.",
+       "properties": {
+        "attachmentId": {
+         "description": "Output only. Unique ID of the attachment on a task. Scoped to that task (the same resource attached to multiple tasks may have different IDs). Use this ID in `r [cut]",
+         "readOnly": true,
+         "type": "string"
+        },
+        "driveAttachment": {
+         "$ref": "#/$defs/DriveAttachment",
+         "description": "A Google Drive file attached to the task."
+        }
+       },
+       "type": "object"
+      },
+      "DailySchedule": {
+       "description": "Daily recurrence schedule options. The task repeats every `interval` days, including weekends. For a task that repeats on weekdays only, use `weeklySchedule` wi [cut]",
+       "properties": {},
+       "type": "object"
+      },
+      "DriveAttachment": {
+       "description": "Represents a Google Drive file attached to a task.",
+       "properties": {
+        "fileUrl": {
+         "description": "Required. The Google Drive URL of the attached file (docs.google.com or drive.google.com). Folders are not supported.",
+         "type": "string"
+        },
+        "mimeType": {
+         "description": "Output only. MIME type of the attached file (e.g., `\"application/vnd.google-apps.document\"` or `\"application/pdf\"`). May be empty if unknown. Ignored when addin [cut]",
+         "readOnly": true,
+         "type": "string"
+        }
+       },
+       "type": "object"
+      },
+      "MonthlyDayOfWeek": {
+       "description": "Relative weekday rule within a month (e.g., \"3rd Tuesday\", \"last Friday\").",
+       "properties": {
+        "dayOfWeek": {
+         "description": "Required. Day of week (e.g., `\"TUESDAY\"`).",
+         "enum": [
+          "DAY_OF_WEEK_UNSPECIFIED",
+          "MONDAY",
+          "TUESDAY",
+          "WEDNESDAY",
+          "THURSDAY",
+          "FRIDAY",
+          "SATURDAY",
+          "SUNDAY"
+         ],
+         "type": "string"
+        },
+        "weekNumber": {
+         "description": "Required. Week of the month: 1 for 1st, 2 for 2nd, 3 for 3rd, 4 for 4th, -1 for last.",
+         "format": "int32",
+         "type": "integer"
+        }
+       },
+       "type": "object"
+      },
+      "MonthlySchedule": {
+       "description": "Monthly recurrence schedule options. Mutually exclusive between day of month vs relative weekday.",
+       "properties": {
+        "dayOfMonth": {
+         "description": "Optional. Specific day of the month (1 to 31, or -1 for last day of month). Only one of this field or monthlyDayOfWeek should be set.",
+         "format": "int32",
+         "type": "integer"
+        },
+        "monthlyDayOfWeek": {
+         "$ref": "#/$defs/MonthlyDayOfWeek",
+         "description": "Relative day of week in month (e.g. 3rd Tuesday). Only one of this field or dayOfMonth should be set."
+        }
+       },
+       "type": "object"
+      },
+      "RecurrenceRule": {
+       "description": "Represents a recurrence rule specifying how a task repeats. A schedule is required. For example, `{\"interval\": 2, \"dailySchedule\": {}}` repeats every 2 days.",
+       "properties": {
+        "countLimit": {
+         "description": "Optional. Number of occurrences before the recurrence ends. Only one of this field or endDate should be set.",
+         "format": "int32",
+         "type": "integer"
+        },
+        "dailySchedule": {
+         "$ref": "#/$defs/DailySchedule",
+         "description": "Daily schedule options. Set to an empty object (`{}`) to repeat the task every `interval` days. Only one of the following fields should be set: this field, week [cut]"
+        },
+        "endDate": {
+         "description": "Optional. End date of the recurrence in `YYYY-MM-DD` format (e.g., `2026-10-25`). Only one of this field or countLimit should be set.",
+         "type": "string"
+        },
+        "interval": {
+         "description": "Optional. Number of schedule units (days, weeks, months, or years) between occurrences. For example, 2 with `weeklySchedule` means every 2 weeks. Default is 1.",
+         "format": "int32",
+         "type": "integer"
+        },
+        "monthlySchedule": {
+         "$ref": "#/$defs/MonthlySchedule",
+         "description": "Monthly schedule options. Only one of the following fields should be set: this field, dailySchedule, weeklySchedule, yearlySchedule."
+        },
+        "weeklySchedule": {
+         "$ref": "#/$defs/WeeklySchedule",
+         "description": "Weekly schedule options. Only one of the following fields should be set: this field, dailySchedule, monthlySchedule, yearlySchedule."
+        },
+        "yearlySchedule": {
+         "$ref": "#/$defs/YearlySchedule",
+         "description": "Yearly schedule options. Set to an empty object (`{}`) to repeat the task every `interval` years on the month and day of its `scheduledDate`. Only one of the fo [cut]"
+        }
+       },
+       "type": "object"
+      },
+      "WeeklySchedule": {
+       "description": "Weekly recurrence schedule options.",
+       "properties": {
+        "daysOfWeek": {
+         "description": "Required. Days of the week this task occurs on (e.g., `[\"MONDAY\", \"WEDNESDAY\"]`, or `[\"MONDAY\", \"TUESDAY\", \"WEDNESDAY\", \"THURSDAY\", \"FRIDAY\"]` for weekdays only [cut]",
+         "items": {
+          "enum": [
+           "DAY_OF_WEEK_UNSPECIFIED",
+           "MONDAY",
+           "TUESDAY",
+           "WEDNESDAY",
+           "THURSDAY",
+           "FRIDAY",
+           "SATURDAY",
+           "SUNDAY"
+          ],
+          "type": "string"
+         },
+         "type": "array"
+        }
+       },
+       "type": "object"
+      },
+      "YearlySchedule": {
+       "description": "Yearly recurrence schedule options. This message has no fields; set it to an empty object (`{}`) to select a yearly schedule. The task repeats on the month and  [cut]",
+       "properties": {},
+       "type": "object"
+      }
+     },
+     "description": "Represents a task.",
+     "properties": {
+      "assignmentInfo": {
+       "$ref": "#/$defs/AssignmentInfo",
+       "description": "Output only. How the task is shared with others. Unset if the task is not shared. Changes to shared tasks are visible to other people.",
+       "readOnly": true
+      },
+      "attachments": {
+       "description": "Output only. Attachments on the task, such as Google Drive files.",
+       "items": {
+        "$ref": "#/$defs/Attachment"
+       },
+       "readOnly": true,
+       "type": "array"
+      },
+      "completed": {
+       "description": "Optional. Whether the task is completed.",
+       "type": "boolean"
+      },
+      "deadlineDate": {
+       "description": "Optional. Deadline date of the task in `YYYY-MM-DD` format.",
+       "type": "string"
+      },
+      "deleted": {
+       "description": "Optional. Whether the task is deleted.",
+       "type": "boolean"
+      },
+      "description": {
+       "description": "Optional. Description or notes for the task. May contain URLs.",
+       "type": "string"
+      },
+      "id": {
+       "description": "Output only. Unique ID of the task. Task IDs are not interchangeable with those of the Google Tasks REST API.",
+       "readOnly": true,
+       "type": "string"
+      },
+      "lastModified": {
+       "description": "Output only. ISO 8601 last modified timestamp in UTC (e.g. `2026-08-19T10:00:00Z`).",
+       "readOnly": true,
+       "type": "string"
+      },
+      "link": {
+       "description": "Output only. Web link to view the task in the Google Tasks web UI.",
+       "readOnly": true,
+       "type": "string"
+      },
+      "parentTaskId": {
+       "description": "Output only. ID of the parent task if this task is a subtask. Unset for top-level tasks. Only returned by `list_tasks`. Unset for completed and deleted tasks.",
+       "readOnly": true,
+       "type": "string"
+      },
+      "position": {
+       "description": "Output only. 0-based position of the task among its siblings in the user's custom order of the task list (\"My order\" in the Google Tasks apps): the task with po [cut]",
+       "format": "int32",
+       "readOnly": true,
+       "type": "integer"
+      },
+      "recurrenceRule": {
+       "$ref": "#/$defs/RecurrenceRule",
+       "description": "Optional. Recurrence rule describing the recurrence schedule for this task."
+      },
+      "scheduledDate": {
+       "description": "Optional. Scheduled date of the task in `YYYY-MM-DD` format.",
+       "type": "string"
+      },
+      "scheduledTime": {
+       "description": "Optional. Scheduled time of the task in ISO 8601 extended format (`HH:MM:SS`).",
+       "type": "string"
+      },
+      "taskListId": {
+       "description": "Optional. ID of the task list that this task belongs to.",
+       "type": "string"
+      },
+      "timeZone": {
+       "description": "Output only. The IANA time zone ID (e.g., `\"America/New_York\"`, `\"UTC\"`) of the task.",
+       "readOnly": true,
+       "type": "string"
+      },
+      "title": {
+       "description": "Optional. Title of the task. May contain URLs. Empty if the task has no title.",
+       "type": "string"
+      }
+     },
+     "type": "object"
+    }
+   },
+   {
+    "name": "uncomplete_task",
+    "description": "Marks a completed task as uncompleted.\n\nUse this tool when the user asks to reopen a task or says that a task isn't done yet.\n",
+    "annotations": {
+     "destructiveHint": false,
+     "idempotentHint": true,
+     "openWorldHint": false,
+     "readOnlyHint": false,
+     "title": "Uncomplete task"
+    },
+    "inputSchema": {
+     "description": "Request to mark a task as uncompleted.",
+     "properties": {
+      "taskId": {
+       "description": "Required. The ID of the completed task to uncomplete. Use `list_tasks` with `filter.state` set to `COMPLETED` to find the ID.",
+       "type": "string"
+      }
+     },
+     "required": [
+      "taskId"
+     ],
+     "type": "object"
+    },
+    "outputSchema": {
+     "$defs": {
+      "AssignmentInfo": {
+       "description": "Information about how a task is shared with others.",
+       "properties": {
+        "surfaceType": {
+         "description": "Output only. The surface the shared task originates from.",
+         "enum": [
+          "SURFACE_TYPE_UNSPECIFIED",
+          "DOCUMENT",
+          "SPACE"
+         ],
+         "readOnly": true,
+         "type": "string"
+        }
+       },
+       "type": "object"
+      },
+      "Attachment": {
+       "description": "Represents a resource attached to a task.",
+       "properties": {
+        "attachmentId": {
+         "description": "Output only. Unique ID of the attachment on a task. Scoped to that task (the same resource attached to multiple tasks may have different IDs). Use this ID in `r [cut]",
+         "readOnly": true,
+         "type": "string"
+        },
+        "driveAttachment": {
+         "$ref": "#/$defs/DriveAttachment",
+         "description": "A Google Drive file attached to the task."
+        }
+       },
+       "type": "object"
+      },
+      "DailySchedule": {
+       "description": "Daily recurrence schedule options. The task repeats every `interval` days, including weekends. For a task that repeats on weekdays only, use `weeklySchedule` wi [cut]",
+       "properties": {},
+       "type": "object"
+      },
+      "DriveAttachment": {
+       "description": "Represents a Google Drive file attached to a task.",
+       "properties": {
+        "fileUrl": {
+         "description": "Required. The Google Drive URL of the attached file (docs.google.com or drive.google.com). Folders are not supported.",
+         "type": "string"
+        },
+        "mimeType": {
+         "description": "Output only. MIME type of the attached file (e.g., `\"application/vnd.google-apps.document\"` or `\"application/pdf\"`). May be empty if unknown. Ignored when addin [cut]",
+         "readOnly": true,
+         "type": "string"
+        }
+       },
+       "type": "object"
+      },
+      "MonthlyDayOfWeek": {
+       "description": "Relative weekday rule within a month (e.g., \"3rd Tuesday\", \"last Friday\").",
+       "properties": {
+        "dayOfWeek": {
+         "description": "Required. Day of week (e.g., `\"TUESDAY\"`).",
+         "enum": [
+          "DAY_OF_WEEK_UNSPECIFIED",
+          "MONDAY",
+          "TUESDAY",
+          "WEDNESDAY",
+          "THURSDAY",
+          "FRIDAY",
+          "SATURDAY",
+          "SUNDAY"
+         ],
+         "type": "string"
+        },
+        "weekNumber": {
+         "description": "Required. Week of the month: 1 for 1st, 2 for 2nd, 3 for 3rd, 4 for 4th, -1 for last.",
+         "format": "int32",
+         "type": "integer"
+        }
+       },
+       "type": "object"
+      },
+      "MonthlySchedule": {
+       "description": "Monthly recurrence schedule options. Mutually exclusive between day of month vs relative weekday.",
+       "properties": {
+        "dayOfMonth": {
+         "description": "Optional. Specific day of the month (1 to 31, or -1 for last day of month). Only one of this field or monthlyDayOfWeek should be set.",
+         "format": "int32",
+         "type": "integer"
+        },
+        "monthlyDayOfWeek": {
+         "$ref": "#/$defs/MonthlyDayOfWeek",
+         "description": "Relative day of week in month (e.g. 3rd Tuesday). Only one of this field or dayOfMonth should be set."
+        }
+       },
+       "type": "object"
+      },
+      "RecurrenceRule": {
+       "description": "Represents a recurrence rule specifying how a task repeats. A schedule is required. For example, `{\"interval\": 2, \"dailySchedule\": {}}` repeats every 2 days.",
+       "properties": {
+        "countLimit": {
+         "description": "Optional. Number of occurrences before the recurrence ends. Only one of this field or endDate should be set.",
+         "format": "int32",
+         "type": "integer"
+        },
+        "dailySchedule": {
+         "$ref": "#/$defs/DailySchedule",
+         "description": "Daily schedule options. Set to an empty object (`{}`) to repeat the task every `interval` days. Only one of the following fields should be set: this field, week [cut]"
+        },
+        "endDate": {
+         "description": "Optional. End date of the recurrence in `YYYY-MM-DD` format (e.g., `2026-10-25`). Only one of this field or countLimit should be set.",
+         "type": "string"
+        },
+        "interval": {
+         "description": "Optional. Number of schedule units (days, weeks, months, or years) between occurrences. For example, 2 with `weeklySchedule` means every 2 weeks. Default is 1.",
+         "format": "int32",
+         "type": "integer"
+        },
+        "monthlySchedule": {
+         "$ref": "#/$defs/MonthlySchedule",
+         "description": "Monthly schedule options. Only one of the following fields should be set: this field, dailySchedule, weeklySchedule, yearlySchedule."
+        },
+        "weeklySchedule": {
+         "$ref": "#/$defs/WeeklySchedule",
+         "description": "Weekly schedule options. Only one of the following fields should be set: this field, dailySchedule, monthlySchedule, yearlySchedule."
+        },
+        "yearlySchedule": {
+         "$ref": "#/$defs/YearlySchedule",
+         "description": "Yearly schedule options. Set to an empty object (`{}`) to repeat the task every `interval` years on the month and day of its `scheduledDate`. Only one of the fo [cut]"
+        }
+       },
+       "type": "object"
+      },
+      "WeeklySchedule": {
+       "description": "Weekly recurrence schedule options.",
+       "properties": {
+        "daysOfWeek": {
+         "description": "Required. Days of the week this task occurs on (e.g., `[\"MONDAY\", \"WEDNESDAY\"]`, or `[\"MONDAY\", \"TUESDAY\", \"WEDNESDAY\", \"THURSDAY\", \"FRIDAY\"]` for weekdays only [cut]",
+         "items": {
+          "enum": [
+           "DAY_OF_WEEK_UNSPECIFIED",
+           "MONDAY",
+           "TUESDAY",
+           "WEDNESDAY",
+           "THURSDAY",
+           "FRIDAY",
+           "SATURDAY",
+           "SUNDAY"
+          ],
+          "type": "string"
+         },
+         "type": "array"
+        }
+       },
+       "type": "object"
+      },
+      "YearlySchedule": {
+       "description": "Yearly recurrence schedule options. This message has no fields; set it to an empty object (`{}`) to select a yearly schedule. The task repeats on the month and  [cut]",
+       "properties": {},
+       "type": "object"
+      }
+     },
+     "description": "Represents a task.",
+     "properties": {
+      "assignmentInfo": {
+       "$ref": "#/$defs/AssignmentInfo",
+       "description": "Output only. How the task is shared with others. Unset if the task is not shared. Changes to shared tasks are visible to other people.",
+       "readOnly": true
+      },
+      "attachments": {
+       "description": "Output only. Attachments on the task, such as Google Drive files.",
+       "items": {
+        "$ref": "#/$defs/Attachment"
+       },
+       "readOnly": true,
+       "type": "array"
+      },
+      "completed": {
+       "description": "Optional. Whether the task is completed.",
+       "type": "boolean"
+      },
+      "deadlineDate": {
+       "description": "Optional. Deadline date of the task in `YYYY-MM-DD` format.",
+       "type": "string"
+      },
+      "deleted": {
+       "description": "Optional. Whether the task is deleted.",
+       "type": "boolean"
+      },
+      "description": {
+       "description": "Optional. Description or notes for the task. May contain URLs.",
+       "type": "string"
+      },
+      "id": {
+       "description": "Output only. Unique ID of the task. Task IDs are not interchangeable with those of the Google Tasks REST API.",
+       "readOnly": true,
+       "type": "string"
+      },
+      "lastModified": {
+       "description": "Output only. ISO 8601 last modified timestamp in UTC (e.g. `2026-08-19T10:00:00Z`).",
+       "readOnly": true,
+       "type": "string"
+      },
+      "link": {
+       "description": "Output only. Web link to view the task in the Google Tasks web UI.",
+       "readOnly": true,
+       "type": "string"
+      },
+      "parentTaskId": {
+       "description": "Output only. ID of the parent task if this task is a subtask. Unset for top-level tasks. Only returned by `list_tasks`. Unset for completed and deleted tasks.",
+       "readOnly": true,
+       "type": "string"
+      },
+      "position": {
+       "description": "Output only. 0-based position of the task among its siblings in the user's custom order of the task list (\"My order\" in the Google Tasks apps): the task with po [cut]",
+       "format": "int32",
+       "readOnly": true,
+       "type": "integer"
+      },
+      "recurrenceRule": {
+       "$ref": "#/$defs/RecurrenceRule",
+       "description": "Optional. Recurrence rule describing the recurrence schedule for this task."
+      },
+      "scheduledDate": {
+       "description": "Optional. Scheduled date of the task in `YYYY-MM-DD` format.",
+       "type": "string"
+      },
+      "scheduledTime": {
+       "description": "Optional. Scheduled time of the task in ISO 8601 extended format (`HH:MM:SS`).",
+       "type": "string"
+      },
+      "taskListId": {
+       "description": "Optional. ID of the task list that this task belongs to.",
+       "type": "string"
+      },
+      "timeZone": {
+       "description": "Output only. The IANA time zone ID (e.g., `\"America/New_York\"`, `\"UTC\"`) of the task.",
+       "readOnly": true,
+       "type": "string"
+      },
+      "title": {
+       "description": "Optional. Title of the task. May contain URLs. Empty if the task has no title.",
+       "type": "string"
+      }
+     },
+     "type": "object"
+    }
+   }
+  ]
+ }
+}

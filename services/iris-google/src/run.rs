@@ -16,8 +16,9 @@ use iris_google_access::error::{Error, FileProblem, SignInProblem};
 use iris_google_access::gmail::Gmail;
 use iris_google_access::mcp::{is_allowed, McpClient};
 use iris_google_access::oauth::{parse_redirect, Loopback, Redirect, SignIn, PASTE_REDIRECT_URI};
-use iris_google_access::scope::{short, split, TokenKind};
+use iris_google_access::scope::{short, split, TokenKind, TASKS_READONLY};
 use iris_google_access::store::{default_root, Account, ClientSecret, Token};
+use iris_google_access::tasks::{create_task_arguments, NewTask, Task, Tasks};
 use iris_google_access::time::now_unix;
 use serde_json::{json, Map, Value};
 use std::io::{BufRead, Read, Write};
@@ -50,6 +51,15 @@ const CALENDAR_TOOLS: [&str; 5] = [
     "get_event",
     "search_events",
     "create_event",
+];
+
+const TASKS_TOOLS: [&str; 6] = [
+    "list_task_lists",
+    "list_tasks",
+    "get_task",
+    "create_task",
+    "complete_task",
+    "uncomplete_task",
 ];
 
 /// Why a command did not finish.
@@ -118,7 +128,17 @@ fn hint(error: &Error, account: &str) -> Option<String> {
             "the refresh token was revoked or expired ({status}); sign in again: iris-google auth --account {account} --listen PORT"
         )),
         Error::Http { class, .. } if class.contains("SERVICE_DISABLED") || class.contains("ACCESS_NOT_CONFIGURED") => {
-            Some("enable the Gmail MCP and Calendar MCP APIs in the Cloud project of this account's OAuth client (README, step 3)".to_owned())
+            Some("enable the Gmail MCP, Calendar MCP and Tasks MCP APIs in the Cloud project of this account's OAuth client (README, step 3)".to_owned())
+        }
+        Error::ScopeMissing { tool, .. } => {
+            let write = if is_allowed(TokenKind::Write, tool) && !is_allowed(TokenKind::Read, tool) {
+                " --write"
+            } else {
+                ""
+            };
+            Some(format!(
+                "this token was signed in before that scope was added; run: iris-google auth --account {account}{write} --listen PORT"
+            ))
         }
         Error::Http {
             status: 401 | 403 | 404,
@@ -141,6 +161,7 @@ fn config_from(env: &Env) -> Result<Config, Error> {
         ("IRIS_GOOGLE_TOKEN_URL", &mut config.token_url),
         ("IRIS_GOOGLE_GMAIL_URL", &mut config.gmail_mcp_url),
         ("IRIS_GOOGLE_CALENDAR_URL", &mut config.calendar_mcp_url),
+        ("IRIS_GOOGLE_TASKS_URL", &mut config.tasks_mcp_url),
     ] {
         if let Some(value) = env.get(variable) {
             let text = value
@@ -191,6 +212,23 @@ fn event_json(event: &Event) -> Value {
     })
 }
 
+fn task_json(task: &Task) -> Value {
+    json!({
+        "id": task.id,
+        "title": task.title,
+        "notes": task.description,
+        "completed": task.completed,
+        "deleted": task.deleted,
+        "scheduled_date": task.scheduled_date,
+        "scheduled_time": task.scheduled_time,
+        "time_zone": task.time_zone,
+        "deadline_date": task.deadline_date,
+        "list": task.task_list_id,
+        "recurring": task.recurring,
+        "link": task.link,
+    })
+}
+
 struct Ctx<'a> {
     config: Config,
     root: PathBuf,
@@ -232,6 +270,15 @@ impl Ctx<'_> {
         Ok(Calendar::new(McpClient::new(
             &self.config,
             &self.config.calendar_mcp_url,
+            auth,
+        )?))
+    }
+
+    fn tasks(&self, account: &Account, kind: TokenKind) -> Result<Tasks<Credentials>, Error> {
+        let auth = self.credentials(account, kind)?;
+        Ok(Tasks::new(McpClient::new(
+            &self.config,
+            &self.config.tasks_mcp_url,
             auth,
         )?))
     }
@@ -295,7 +342,12 @@ fn account_of(command: &Command) -> &str {
         | Command::GmailRaw { account, .. }
         | Command::GmailLabels { account }
         | Command::CalendarEvents { account, .. }
-        | Command::CalendarCreate { account, .. } => account,
+        | Command::CalendarCreate { account, .. }
+        | Command::TasksLists { account }
+        | Command::TasksList { account, .. }
+        | Command::TasksAdd { account, .. }
+        | Command::TasksDone { account, .. }
+        | Command::TasksUndone { account, .. } => account,
     }
 }
 
@@ -341,6 +393,39 @@ fn dispatch(ctx: &mut Ctx, command: &Command) -> Result<(), Failure> {
             };
             calendar_create(ctx, account, &new, *dry_run)
         }
+        Command::TasksLists { account } => tasks_lists(ctx, account),
+        Command::TasksList {
+            account,
+            list,
+            due_before,
+            show_completed,
+        } => tasks_list(
+            ctx,
+            account,
+            list.as_deref(),
+            due_before.as_deref(),
+            *show_completed,
+        ),
+        Command::TasksAdd {
+            account,
+            title,
+            notes,
+            due,
+            list,
+            time_zone,
+            dry_run,
+        } => {
+            let new = NewTask {
+                title: title.clone(),
+                notes: notes.clone(),
+                due: due.clone(),
+                list: list.clone(),
+                time_zone: time_zone.clone(),
+            };
+            tasks_add(ctx, account, &new, *dry_run)
+        }
+        Command::TasksDone { account, id } => tasks_tick(ctx, account, id, true),
+        Command::TasksUndone { account, id } => tasks_tick(ctx, account, id, false),
     }
 }
 
@@ -424,10 +509,71 @@ fn auth(ctx: &mut Ctx, name: &str, write: bool, mode: &AuthMode) -> Result<(), F
     ))
 }
 
+/// Call each server the read token can reach and print one `check` record per server (counts
+/// only). Returns the first failure, so the caller can end with its exit status.
+fn check_servers(
+    ctx: &mut Ctx,
+    account: &Account,
+    name: &str,
+    with_tasks: bool,
+) -> Result<Option<Error>, Failure> {
+    let mut failure: Option<Error> = None;
+    let gmail = ctx
+        .gmail(account, TokenKind::Read)
+        .and_then(|mut g| g.labels());
+    let calendar = ctx
+        .calendar(account, TokenKind::Read)
+        .and_then(|mut c| c.calendars());
+    let mut results = vec![
+        (
+            "gmail",
+            ctx.config.gmail_mcp_url.clone(),
+            "labels",
+            gmail.map(|l| l.len()),
+        ),
+        (
+            "calendar",
+            ctx.config.calendar_mcp_url.clone(),
+            "calendars",
+            calendar.map(|c| c.len()),
+        ),
+    ];
+    if with_tasks {
+        let lists = ctx
+            .tasks(account, TokenKind::Read)
+            .and_then(|mut t| t.lists());
+        results.push((
+            "tasks",
+            ctx.config.tasks_mcp_url.clone(),
+            "task_lists",
+            lists.map(|l| l.lists.len()),
+        ));
+    }
+    for (service, endpoint, noun, result) in results {
+        match result {
+            Ok(count) => ctx.emit(&record(
+                name,
+                "check",
+                json!({ "service": service, "endpoint": endpoint, "ok": true, noun: count }),
+            ))?,
+            Err(error) => {
+                ctx.emit(&record(
+                    name,
+                    "check",
+                    json!({ "service": service, "endpoint": endpoint, "ok": false, "error": error_json(&error) }),
+                ))?;
+                failure.get_or_insert(error);
+            }
+        }
+    }
+    Ok(failure)
+}
+
 fn check(ctx: &mut Ctx, name: &str) -> Result<(), Failure> {
     let account = ctx.account(name)?;
     let mut failure: Option<Error> = None;
     let mut read_ok = false;
+    let mut read_has_tasks = false;
     let mut any = false;
     for kind in [TokenKind::Read, TokenKind::Write] {
         if !account.has_token(kind) {
@@ -437,6 +583,8 @@ fn check(ctx: &mut Ctx, name: &str) -> Result<(), Failure> {
         match Token::load(&account, kind) {
             Ok(token) => {
                 read_ok |= kind == TokenKind::Read;
+                read_has_tasks |=
+                    kind == TokenKind::Read && split(&token.scope).contains(&TASKS_READONLY);
                 let expires_in = token.expires_at as i64 - now_unix() as i64;
                 ctx.emit(&record(
                     name,
@@ -462,42 +610,9 @@ fn check(ctx: &mut Ctx, name: &str) -> Result<(), Failure> {
         .into());
     }
     if read_ok {
-        let gmail = ctx
-            .gmail(&account, TokenKind::Read)
-            .and_then(|mut g| g.labels());
-        let calendar = ctx
-            .calendar(&account, TokenKind::Read)
-            .and_then(|mut c| c.calendars());
-        let results = [
-            (
-                "gmail",
-                ctx.config.gmail_mcp_url.clone(),
-                "labels",
-                gmail.map(|l| l.len()),
-            ),
-            (
-                "calendar",
-                ctx.config.calendar_mcp_url.clone(),
-                "calendars",
-                calendar.map(|c| c.len()),
-            ),
-        ];
-        for (service, endpoint, noun, result) in results {
-            match result {
-                Ok(count) => ctx.emit(&record(
-                    name,
-                    "check",
-                    json!({ "service": service, "endpoint": endpoint, "ok": true, noun: count }),
-                ))?,
-                Err(error) => {
-                    ctx.emit(&record(
-                        name,
-                        "check",
-                        json!({ "service": service, "endpoint": endpoint, "ok": false, "error": error_json(&error) }),
-                    ))?;
-                    failure.get_or_insert(error);
-                }
-            }
+        let found = check_servers(ctx, &account, name, read_has_tasks)?;
+        if failure.is_none() {
+            failure = found;
         }
     }
     failure.map_or(Ok(()), |error| Err(error.into()))
@@ -518,6 +633,7 @@ fn tools(ctx: &mut Ctx, name: &str) -> Result<(), Failure> {
             ctx.config.calendar_mcp_url.clone(),
             &CALENDAR_TOOLS[..],
         ),
+        ("tasks", ctx.config.tasks_mcp_url.clone(), &TASKS_TOOLS[..]),
     ];
     for (service, endpoint, ours) in services {
         let listed = ctx
@@ -703,6 +819,83 @@ fn calendar_create(
     ))
 }
 
+fn tasks_lists(ctx: &mut Ctx, name: &str) -> Result<(), Failure> {
+    let account = ctx.account(name)?;
+    let found = ctx.tasks(&account, TokenKind::Read)?.lists()?;
+    for list in &found.lists {
+        ctx.emit(&record(
+            name,
+            "task_list",
+            json!({ "id": list.id, "title": list.title }),
+        ))?;
+    }
+    ctx.emit(&record(
+        name,
+        "task_lists",
+        json!({ "count": found.lists.len(), "more_than_returned": found.has_more }),
+    ))
+}
+
+fn tasks_list(
+    ctx: &mut Ctx,
+    name: &str,
+    list: Option<&str>,
+    due_before: Option<&str>,
+    show_completed: bool,
+) -> Result<(), Failure> {
+    let account = ctx.account(name)?;
+    let found = ctx
+        .tasks(&account, TokenKind::Read)?
+        .list(list, due_before, show_completed)?;
+    for task in &found {
+        ctx.emit(&record(name, "task", task_json(task)))?;
+    }
+    ctx.emit(&record(
+        name,
+        "tasks",
+        json!({ "count": found.len(), "list": list, "due_before": due_before, "show_completed": show_completed }),
+    ))
+}
+
+fn tasks_add(ctx: &mut Ctx, name: &str, new: &NewTask, dry_run: bool) -> Result<(), Failure> {
+    if dry_run {
+        let arguments = create_task_arguments(new)?;
+        return ctx.emit(&record(
+            name,
+            "dry_run",
+            json!({
+                "tool": "create_task",
+                "token": "write",
+                "arguments": arguments,
+                "first": "list_tasks for open tasks of the list around that day; nothing is created if one has the same title and moment",
+            }),
+        ));
+    }
+    let account = ctx.account(name)?;
+    let created = ctx.tasks(&account, TokenKind::Write)?.create(new)?;
+    let kind = if created.existed {
+        "task_exists"
+    } else {
+        "task_created"
+    };
+    ctx.emit(&record(
+        name,
+        kind,
+        json!({ "task": task_json(&created.task) }),
+    ))
+}
+
+fn tasks_tick(ctx: &mut Ctx, name: &str, id: &str, done: bool) -> Result<(), Failure> {
+    let account = ctx.account(name)?;
+    let mut tasks = ctx.tasks(&account, TokenKind::Write)?;
+    let (task, kind) = if done {
+        (tasks.complete(id)?, "task_done")
+    } else {
+        (tasks.uncomplete(id)?, "task_undone")
+    };
+    ctx.emit(&record(name, kind, json!({ "task": task_json(&task) })))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{config_from, exit_code, hint, record};
@@ -783,6 +976,15 @@ mod tests {
             message: String::new(),
         };
         assert!(hint(&grant, "work").unwrap().contains("--account work"));
+        let missing = |tool: &str| Error::ScopeMissing {
+            tool: tool.into(),
+            needs: vec!["https://www.googleapis.com/auth/tasks".into()],
+        };
+        let write = hint(&missing("create_task"), "work").unwrap();
+        assert!(write.contains("auth --account work --write"), "{write}");
+        let read = hint(&missing("list_tasks"), "work").unwrap();
+        assert!(read.contains("auth --account work --listen"), "{read}");
+        assert_eq!(exit_code(&missing("create_task")), super::EXIT_NOT_SET_UP);
         assert!(hint(&Error::Protocol("x".into()), "p").is_none());
     }
 

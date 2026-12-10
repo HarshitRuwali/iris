@@ -81,18 +81,33 @@ pub fn account(kinds: &[TokenKind]) -> Scratch {
     scratch
 }
 
-/// The environment overrides that point the program at these fakes.
+/// A loopback address nothing listens on: the Tasks endpoint of a test that does not give one,
+/// so that no test ever reaches Google.
+const NO_TASKS_SERVER: &str = "http://127.0.0.1:9/mcp/v1self";
+
+/// The environment overrides that point the program at these fakes. The Tasks endpoint is a
+/// closed port until [`with_tasks`] sets it.
 pub fn endpoints(
     gmail: Option<&McpFake>,
     calendar: Option<&McpFake>,
 ) -> Vec<(&'static str, String)> {
-    let mut env = Vec::new();
+    let mut env = vec![("IRIS_GOOGLE_TASKS_URL", NO_TASKS_SERVER.to_owned())];
     if let Some(fake) = gmail {
         env.push(("IRIS_GOOGLE_GMAIL_URL", fake.url()));
     }
     if let Some(fake) = calendar {
         env.push(("IRIS_GOOGLE_CALENDAR_URL", fake.url()));
     }
+    env
+}
+
+/// `env` with the Tasks endpoint pointed at `tasks`.
+pub fn with_tasks(
+    mut env: Vec<(&'static str, String)>,
+    tasks: &McpFake,
+) -> Vec<(&'static str, String)> {
+    env.retain(|(name, _)| *name != "IRIS_GOOGLE_TASKS_URL");
+    env.push(("IRIS_GOOGLE_TASKS_URL", tasks.url()));
     env
 }
 

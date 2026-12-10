@@ -32,6 +32,8 @@ use std::time::Duration;
 pub const GMAIL_TOOLS: &str = include_str!("../tests/fixtures/gmail-self-tools.json");
 /// The recorded `tools/list` answer of the Calendar server (`/mcp/v1`).
 pub const CALENDAR_TOOLS: &str = include_str!("../tests/fixtures/calendar-tools.json");
+/// The recorded `tools/list` answer of the Tasks server (`/mcp/v1self`).
+pub const TASKS_TOOLS: &str = include_str!("../tests/fixtures/tasks-self-tools.json");
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
@@ -441,6 +443,8 @@ pub enum Fixture {
     Gmail,
     /// The Calendar server.
     Calendar,
+    /// The Tasks server.
+    Tasks,
 }
 
 /// How an [`McpFake`] behaves.
@@ -664,6 +668,7 @@ impl McpFake {
         let source = match options.fixture {
             Fixture::Gmail => GMAIL_TOOLS,
             Fixture::Calendar => CALENDAR_TOOLS,
+            Fixture::Tasks => TASKS_TOOLS,
         };
         let recorded: Value = serde_json::from_str(source).map_err(io::Error::other)?;
         let shared = Arc::new(McpShared {
@@ -726,14 +731,18 @@ impl StaticAuth {
         }
     }
 
-    /// A read token with all three read scopes.
+    /// A read token with all the read scopes.
     pub fn read(token: &str) -> StaticAuth {
         StaticAuth::new(TokenKind::Read, &crate::scope::READ_SCOPES.join(" "), token)
     }
 
-    /// A write token.
+    /// A write token with both write scopes.
     pub fn write(token: &str) -> StaticAuth {
-        StaticAuth::new(TokenKind::Write, crate::scope::CALENDAR_EVENTS, token)
+        StaticAuth::new(
+            TokenKind::Write,
+            &crate::scope::WRITE_SCOPES.join(" "),
+            token,
+        )
     }
 
     /// The token a refresh will switch to.

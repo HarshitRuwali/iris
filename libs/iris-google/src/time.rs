@@ -113,9 +113,41 @@ pub fn parse_rfc3339(text: &str) -> Option<i64> {
     Some(days_from_civil(year, month, day) * 86_400 + seconds - offset)
 }
 
+/// The date and the time of day of a Unix instant in UTC, as `yyyy-mm-dd` and `hh:mm:ss`.
+pub fn utc_date_time(unix: i64) -> (String, String) {
+    let days = unix.div_euclid(86_400);
+    let seconds = unix.rem_euclid(86_400);
+    let shifted = days + 719_468;
+    let era = shifted.div_euclid(146_097);
+    let doe = shifted - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    (
+        format!("{year:04}-{month:02}-{day:02}"),
+        format!(
+            "{:02}:{:02}:{:02}",
+            seconds / 3600,
+            seconds % 3600 / 60,
+            seconds % 60
+        ),
+    )
+}
+
+/// The date and the time of day of an RFC 3339 value as written, in its own offset and without
+/// the fraction: `("2026-12-05", "10:00:00")` for `2026-12-05T10:00:00+05:30`. `None` when the
+/// value is not RFC 3339 with an offset.
+pub fn wall_clock(text: &str) -> Option<(String, String)> {
+    parse_rfc3339(text)?;
+    Some((text.get(0..10)?.to_owned(), text.get(11..19)?.to_owned()))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{now_unix, parse_rfc3339};
+    use super::{now_unix, parse_rfc3339, utc_date_time, wall_clock};
 
     #[test]
     fn known_instants() {
@@ -161,5 +193,39 @@ mod tests {
     #[test]
     fn the_clock_is_after_2026() {
         assert!(now_unix() > 1_790_000_000);
+    }
+
+    #[test]
+    fn a_unix_instant_reads_back_as_a_utc_date_and_time() {
+        let date_time = |text: &str| utc_date_time(parse_rfc3339(text).unwrap());
+        assert_eq!(
+            date_time("2026-12-05T10:00:00+05:30"),
+            ("2026-12-05".to_owned(), "04:30:00".to_owned())
+        );
+        assert_eq!(
+            date_time("2026-12-06T01:00:00+05:30"),
+            ("2026-12-05".to_owned(), "19:30:00".to_owned())
+        );
+        assert_eq!(
+            date_time("2024-02-29T23:59:59Z"),
+            ("2024-02-29".to_owned(), "23:59:59".to_owned())
+        );
+        assert_eq!(
+            date_time("2000-03-01T00:00:00Z"),
+            ("2000-03-01".to_owned(), "00:00:00".to_owned())
+        );
+        assert_eq!(
+            utc_date_time(-1),
+            ("1969-12-31".to_owned(), "23:59:59".to_owned())
+        );
+    }
+
+    #[test]
+    fn the_wall_clock_is_taken_as_written() {
+        assert_eq!(
+            wall_clock("2026-12-05T10:00:00.5+05:30"),
+            Some(("2026-12-05".to_owned(), "10:00:00".to_owned()))
+        );
+        assert_eq!(wall_clock("2026-12-05T10:00:00"), None);
     }
 }
