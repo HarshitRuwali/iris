@@ -219,7 +219,7 @@ The gateway is restarted once, in step 7, after every setting and both rooms are
 7. **Restart the gateway once, then send a test line.** Every `.env` line and the plugin above load when the gateway starts. This is this skill's only restart:
 
    ```bash
-   systemctl --user restart hermes-gateway
+   systemctl --user reload hermes-gateway
    sleep 10; iris-matrix-send --ping; echo "exit $?"
    ```
 

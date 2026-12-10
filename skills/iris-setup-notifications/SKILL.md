@@ -111,7 +111,7 @@ ls -l ~/.local/share/iris/voice-notes-room ~/.local/share/iris/presence.json
    ```
    (Or `IRIS_ALERTS_ROOM_NAME=<exact name>` the same way, when the person gave only a name.)
    c. Admit the room, only with the person's yes from question 3. Hermes's Matrix adapter drops a message from a room that is not in `MATRIX_ALLOWED_ROOMS` before any plugin sees it, so the room id must be added there (not to `MATRIX_FREE_RESPONSE_ROOMS`: Hermes should not answer every alert). This changes which rooms the agent listens to. Use the room-admitting snippet of `iris-setup-matrix` step 5 with the alerts room id and only the name `MATRIX_ALLOWED_ROOMS` in its loop (it backs the file up, keeps the ids already there and prints only counts). Iris's account must also be a member of the room to see its messages: the person invites her from their client. Whether the gateway accepts that invite by itself was not checked here: if no `alerts.jsonl` appears after the test below, ask the person whether Iris shows as joined in that room.
-   d. Restart the gateway once: `systemctl --user restart hermes-gateway`.
+   d. Reload the gateway once (graceful, waits for running turns): `systemctl --user reload hermes-gateway`.
 
    Two things the repo itself says were never checked: the plugin parses `[FIRING:1] Name` and `[RESOLVED] Name` with the usual emoji and markdown around them and ignores any other message; and a room the adapter drops never reaches the plugin.
    After the restart, ask the person to post a test message such as `[FIRING:1] SetupTest` in the room, then check:

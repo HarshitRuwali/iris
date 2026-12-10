@@ -274,7 +274,7 @@ def options():
             },
             {
                 "unit": "hermes-gateway",
-                "command": "systemctl --user restart hermes-gateway",
+                "command": "systemctl --user reload hermes-gateway",
             },
         ],
     }

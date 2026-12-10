@@ -419,4 +419,15 @@ for c in $stub_names; do
   printf '%s\n' "${install_components[@]}" | grep -qxF -- "$c" || { echo "$stub names a component that does not exist: $c"; fail=1; }
 done
 
+# The Hermes gateway is restarted only gracefully: `systemctl --user reload hermes-gateway` (its
+# ExecReload lets running chat, cron and API turns finish). A plain restart cuts a running turn off,
+# so no doc, skill, hint or script may advise it for a running gateway. The rollback steps that stop
+# the gateway first and then start it again are the one exception (the line after a stop).
+while IFS=: read -r f n _; do
+  prev="$(sed -n "$((n - 5)),$((n - 1))p" "$f")"
+  grep -q 'systemctl --user stop hermes-gateway' <<<"$prev" && continue
+  echo "$f:$n advises 'systemctl --user restart hermes-gateway'; use 'systemctl --user reload hermes-gateway'"
+  fail=1
+done < <(git ls-files -z -- '*.md' '*.py' '*.sh' '*.rs' '*.service' | xargs -0 grep -n 'systemctl --user restart hermes-gateway' | grep -v '^CHANGELOG.md:')
+
 exit $fail
