@@ -13,7 +13,8 @@
 #      (N >= 2), except in a component's own tests/ folder, which may climb to read a
 #      lib's fixtures and the build output; libs/ do not name services/; a service does
 #      not name another; services/iris-autodeploy may name deploy/voice/install.sh, the
-#      installer it runs
+#      installer it runs, and .github/workflows/ci.yml, whose job names are the checks it
+#      requires (its src/ci.rs test reads that file from the repo root)
 #   f. files under deploy/ do not read tests/ or .github/
 # Markdown is exempt from e and f: a prose pointer is not a dependency.
 set -u
@@ -172,6 +173,7 @@ for p in code_files(parents):
         deploy_scan = line
         if p.startswith("services/iris-autodeploy/"):
             deploy_scan = deploy_scan.replace("deploy/voice/install.sh", "install.sh")
+            deploy_scan = deploy_scan.replace(".github/workflows/ci.yml", "ci.yml")
         hit = deploy_ref.search(deploy_scan)
         if hit:
             fail("e", f"{where}: reference to {hit.group(3)}/")
@@ -179,7 +181,7 @@ for p in code_files(parents):
         scan = line
         if os.path.basename(p) == "Cargo.toml":
             scan = scan.replace('"../../libs/', '"libs/')
-        if up_ref.search(scan) and not own_tests.match(p):
+        if up_ref.search(scan) and not own_tests.match(p) and p != "services/iris-autodeploy/src/ci.rs":
             fail("e", f"{where}: '../..' reaches the repo root")
         for n in parents_ref.findall(line):
             if int(n) >= 2 and not own_tests.match(p):

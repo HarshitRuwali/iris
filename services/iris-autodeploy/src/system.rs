@@ -1,5 +1,6 @@
 //! The real host: git, gh, the installer, systemctl, the spool and the Matrix client.
 
+use crate::ci;
 use crate::gitinfo::{self, LOG_FORMAT};
 use crate::host::{Host, Run, Smoke, Tree};
 use iris_core::paths::{self, Env};
@@ -12,6 +13,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The most of an installer's output that is kept (its end), in bytes.
 const OUTPUT_CAP: usize = 256 * 1024;
+/// The units the deployer waits for after a restart.
+const LISTEN_UNIT: &str = "iris-listen.service";
+const GATEWAY_UNIT: &str = "hermes-gateway.service";
 /// How long the Matrix post may take.
 const POST_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -20,13 +24,14 @@ pub struct System {
     rollback_tree: PathBuf,
     spool: PathBuf,
     local_bin: PathBuf,
-    suite: PathBuf,
+    /// The smoke suite, when `IRIS_AUTODEPLOY_SMOKE_SUITE` names one (relative to the checkout).
+    suite: Option<PathBuf>,
     target: String,
     env: Env,
 }
 
-/// Where the optional smoke suite is looked for when `IRIS_AUTODEPLOY_SMOKE_SUITE` is not set.
-pub const DEFAULT_SUITE: &str = "tools/iris-probe/smoke.toml";
+/// The workflow whose job names are the checks a commit must pass.
+const CI_WORKFLOW: &str = ".github/workflows/ci.yml";
 
 impl System {
     /// The host for the checkout named by `IRIS_DEPLOY_CHECKOUT`.
@@ -41,7 +46,7 @@ impl System {
         let local_bin = paths::local_bin(&env).map_err(|e| e.to_string())?;
         let suite = env
             .get("IRIS_AUTODEPLOY_SMOKE_SUITE")
-            .map_or_else(|| checkout.join(DEFAULT_SUITE), PathBuf::from);
+            .map(|path| checkout.join(path));
         let target = env
             .get("IRIS_AUTODEPLOY_MATRIX_TARGET")
             .and_then(|t| t.to_str())
@@ -122,6 +127,17 @@ impl System {
         let start = bytes.len().saturating_sub(OUTPUT_CAP);
         let output = String::from_utf8_lossy(bytes.get(start..).unwrap_or_default()).into_owned();
         Run { ok, output }
+    }
+
+    /// One property of a user unit, as `systemctl --user show -p <prop> --value` prints it.
+    fn systemctl_value(unit: &str, prop: &str) -> Option<String> {
+        let out = Command::new("systemctl")
+            .args(["--user", "show", "-p", prop, "--value", unit])
+            .stdin(Stdio::null())
+            .output()
+            .ok()?;
+        let value = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        (out.status.success() && !value.is_empty()).then_some(value)
     }
 
     fn owner_repo(&self) -> Result<(String, String), String> {
@@ -207,8 +223,31 @@ impl Host for System {
         gitinfo::pr_titles(&log.unwrap_or_default())
     }
 
-    fn fast_forward(&self) -> Result<(), String> {
-        self.git(&["merge", "--ff-only", "--quiet", "origin/master"])
+    fn required_checks(&self, sha: &str) -> Result<Vec<String>, String> {
+        if let Some(list) = self
+            .env
+            .get("IRIS_AUTODEPLOY_REQUIRED_CHECKS")
+            .and_then(|v| v.to_str())
+        {
+            let names: Vec<String> = list
+                .split(',')
+                .map(|n| n.trim().to_owned())
+                .filter(|n| !n.is_empty())
+                .collect();
+            if !names.is_empty() {
+                return Ok(names);
+            }
+        }
+        let text = self.git(&["show", &format!("{sha}:{CI_WORKFLOW}")])?;
+        let names = ci::workflow_job_names(&text);
+        if names.is_empty() {
+            return Err(format!("{CI_WORKFLOW} names no job"));
+        }
+        Ok(names)
+    }
+
+    fn fast_forward(&self, sha: &str) -> Result<(), String> {
+        self.git(&["merge", "--ff-only", "--quiet", sha])
             .map(|_| ())
     }
 
@@ -223,7 +262,6 @@ impl Host for System {
             std::fs::create_dir_all(dir)
                 .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
         }
-        self.git(&["worktree", "prune"])?;
         let path = tree.to_string_lossy();
         self.git(&["worktree", "add", "--force", "--detach", &path, sha])
             .map(|_| ())
@@ -240,6 +278,43 @@ impl Host for System {
             env.push(("CARGO_TARGET_DIR", target.as_path()));
         }
         System::run_merged(&script, args, dir, &env)
+    }
+
+    fn listener_ready(&self) -> bool {
+        if !self.unit_active(LISTEN_UNIT) {
+            return false;
+        }
+        let Some(id) = System::systemctl_value(LISTEN_UNIT, "InvocationID") else {
+            return false;
+        };
+        let out = Command::new("journalctl")
+            .args(["--user", "--no-pager", "-o", "cat", "-g", "^READY"])
+            .arg(format!("_SYSTEMD_INVOCATION_ID={id}"))
+            .stdin(Stdio::null())
+            .output();
+        out.is_ok_and(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .any(|l| l.starts_with("READY"))
+        })
+    }
+
+    fn unit_active(&self, unit: &str) -> bool {
+        Command::new("systemctl")
+            .args(["--user", "is-active", "--quiet", unit])
+            .stdin(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+
+    fn gateway_pid(&self) -> Option<u32> {
+        if !self.unit_active(GATEWAY_UNIT) {
+            return None;
+        }
+        System::systemctl_value(GATEWAY_UNIT, "MainPID")?
+            .parse()
+            .ok()
+            .filter(|pid| *pid != 0)
     }
 
     fn restart_gateway(&self) -> Result<(), String> {
@@ -266,10 +341,13 @@ impl Host for System {
 
     fn smoke(&self) -> Smoke {
         let bin = self.local_bin.join("iris-probe");
-        if !bin.is_file() || !self.suite.is_file() {
+        let Some(suite) = self.suite.as_ref().filter(|s| s.is_file()) else {
+            return Smoke::Skipped;
+        };
+        if !bin.is_file() {
             return Smoke::Skipped;
         }
-        let suite = self.suite.to_string_lossy();
+        let suite = suite.to_string_lossy();
         let run = System::run_merged(&bin, &["run", "--suite", &suite], &self.checkout, &[]);
         Smoke::Ran {
             ok: run.ok,

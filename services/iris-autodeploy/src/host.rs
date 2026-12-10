@@ -48,12 +48,23 @@ pub trait Host {
     fn is_idle(&self) -> bool;
     /// The titles of the pull requests merged after `prev` up to `new`, oldest first.
     fn merged_prs(&self, prev: Option<&str>, new: &str) -> Vec<String>;
-    /// `git merge --ff-only origin/master` in the checkout.
-    fn fast_forward(&self) -> Result<(), String>;
+    /// The check names a commit must have, successful, before it is deployed: the
+    /// `IRIS_AUTODEPLOY_REQUIRED_CHECKS` list when set, else the job names of `ci.yml` as `sha`
+    /// has it.
+    fn required_checks(&self, sha: &str) -> Result<Vec<String>, String>;
+    /// `git merge --ff-only <sha>` in the checkout: exactly the commit that passed the gate, not
+    /// whatever `origin/master` is by now.
+    fn fast_forward(&self, sha: &str) -> Result<(), String>;
     /// Make the rollback worktree hold `sha`, detached.
     fn prepare_rollback(&self, sha: &str) -> Result<(), String>;
     /// `deploy/voice/install.sh <args>` from `tree`.
     fn run_installer(&self, tree: Tree, args: &[&str]) -> Run;
+    /// `iris-listen` is active and its current run has logged a `READY` line.
+    fn listener_ready(&self) -> bool;
+    /// `systemctl --user is-active <unit>`.
+    fn unit_active(&self, unit: &str) -> bool;
+    /// The main process id of `hermes-gateway` while it is active, else `None`.
+    fn gateway_pid(&self) -> Option<u32>;
     /// `systemctl --user reload hermes-gateway`: a graceful restart that lets in-flight turns finish.
     fn restart_gateway(&self) -> Result<(), String>;
     /// `iris-deploy-check --quiet`.

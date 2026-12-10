@@ -2,8 +2,8 @@
 //!
 //! The installer's record (`deployed.json`) says what is installed. This file keeps what the
 //! installer does not: the commit whose deploy failed, the commit whose CI failure was posted,
-//! the last problem posted, the last result, whether a gateway restart is still owed, and when
-//! `iris-listen` was last restarted.
+//! the last problem posted, the last result, whether a gateway restart is still owed, when
+//! `iris-listen` was last restarted, and since when CI of one commit has been unfinished.
 
 use serde_json::{json, Value};
 use std::fs;
@@ -16,7 +16,7 @@ pub struct LastResult {
     /// Unix seconds.
     pub at: u64,
     pub sha: String,
-    /// `deployed`, `rolled-back`, `failed` or `rollback-failed`.
+    /// `deployed`, `rolled-back`, `rollback-check-failed`, `failed` or `rollback-failed`.
     pub outcome: String,
     pub detail: String,
 }
@@ -30,6 +30,10 @@ pub struct State {
     pub last_result: Option<LastResult>,
     pub gateway_restart_pending: bool,
     pub last_listen_restart: Option<u64>,
+    /// The commit whose CI the ticks are waiting for, and when the first tick saw it waiting
+    /// (unix seconds), so a CI that never finishes is posted once.
+    pub ci_waiting_sha: Option<String>,
+    pub ci_waiting_since: Option<u64>,
 }
 
 fn text(value: &Value, key: &str) -> Option<String> {
@@ -59,6 +63,8 @@ impl State {
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
             last_listen_restart: value.get("last_listen_restart").and_then(Value::as_u64),
+            ci_waiting_sha: text(&value, "ci_waiting_sha"),
+            ci_waiting_since: value.get("ci_waiting_since").and_then(Value::as_u64),
         })
     }
 
@@ -75,6 +81,8 @@ impl State {
             "last_result": last_result,
             "gateway_restart_pending": self.gateway_restart_pending,
             "last_listen_restart": self.last_listen_restart,
+            "ci_waiting_sha": self.ci_waiting_sha,
+            "ci_waiting_since": self.ci_waiting_since,
         });
         let mut out = serde_json::to_string_pretty(&value).unwrap_or_default();
         out.push('\n');
@@ -144,6 +152,8 @@ mod tests {
             }),
             gateway_restart_pending: true,
             last_listen_restart: Some(1_765_000_001),
+            ci_waiting_sha: Some("abc".into()),
+            ci_waiting_since: Some(1_765_000_002),
         }
     }
 

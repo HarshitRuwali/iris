@@ -2,6 +2,7 @@
 //! idle. A systemd timer runs `iris-autodeploy tick` every five minutes; the gates, the
 //! rollback and the reasons are in docs/voice/autodeploy.md.
 
+mod check;
 mod ci;
 mod cli;
 mod decide;
