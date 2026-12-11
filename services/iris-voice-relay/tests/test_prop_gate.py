@@ -13,6 +13,7 @@ scorer, and every answer is held against a small reference model of the rules:
   after a drop every follow-up is judged, in any room, until a wake or follow gets through
   with the owner-only policy on (mode and presence generated), any other session is judged
   last, as "owner", unless every command in it is allowed, and that drop holds nothing
+  while a fresh presence says away (and the policy is not switched off), the mark is 0.30
   while call mode is on, "call's over" is never judged by the gate, and nothing else changes
 """
 
@@ -84,10 +85,11 @@ def set_owner_state(mode, presence):
 AFTER_DROP_MAX_S = (
     120  # the gate forgets a drop this long after it (written out, not imported)
 )
-MIN, BUSY, HOLD = (
+MIN, BUSY, HOLD, AWAY_MIN = (
     0.12,
     3,
     600,
+    0.30,
 )  # the documented defaults, written here and not read back
 LOW, HIGH = -0.3, 0.5
 
@@ -110,7 +112,7 @@ def gen_event(rng):
         rng.choice([0, 0, 1, 2, 3, 5]),
         rng.choice(["", "", "alone", "first", "last"]),
         rng.random() < 0.5,
-        rng.choice([None, LOW, LOW, HIGH, MIN, MIN - 0.01]),
+        rng.choice([None, LOW, LOW, HIGH, MIN, MIN - 0.01, 0.2, 0.3]),
         rng.choice(OWNER_STATES),
         rng.random() < 0.5,
     )
@@ -140,7 +142,8 @@ class Model:
         if why is None:
             self.after_drop = False
             return False, False
-        low = score is not None and score < MIN
+        away = owner[0] != "0" and owner[1] == "away"  # fresh presence says away
+        low = score is not None and score < (max(MIN, AWAY_MIN) if away else MIN)
         self.after_drop = low
         if low:
             self.dropped_at = now
@@ -186,7 +189,7 @@ def gate_matches_model(run):
         want, want_asked = model.step(clock.now, run[i][1:])
         if (got, bool(asked)) != (want, want_asked):
             return f"step {i} {run[i]}: dropped {got}, scorer asked {bool(asked)}; model {want}, {want_asked}"
-        if got and not (score is not None and score < MIN):
+        if got and not (score is not None and score < AWAY_MIN):
             return f"step {i}: dropped without a low score"
     return None
 

@@ -475,6 +475,27 @@ def test_a_dropped_wake_leaves_no_follow_up_through_the_relay():
     check(not any(line.startswith("session (") for line in LOGS), f"{LOGS}")
 
 
+def test_the_mark_is_stricter_while_away():
+    """While presence says away, a score must reach VOICEPRINT_AWAY_MIN to be his voice: a TV
+    line scored 0.15. At home the usual mark stands; IRIS_OWNER_ONLY=0 keeps it too."""
+    try:
+        for mode, presence, score, dropped in (
+            ("away", "away", 0.15, True),
+            ("away", "away", 0.30, False),
+            ("away", "home", 0.15, False),
+            ("1", "home", 0.15, False),
+            ("0", "away", 0.15, False),
+        ):
+            set_mode(mode)
+            set_presence(presence)
+            gate = m.VoiceprintGate(lambda wav, s=score: s)
+            got = gate.rejects(wake("last", "quiet"), local=lambda: False)
+            check(got == dropped, f"{mode} {presence} {score}: dropped={got}")
+    finally:
+        set_mode(None)
+        (DATA / "presence.json").unlink(missing_ok=True)
+
+
 def test_the_switch_works_through_the_relay():
     os.environ["IRIS_VOICEPRINT_NAME"] = "0"
     try:
@@ -833,6 +854,7 @@ test_a_name_drop_leaves_the_room_quiet()
 test_a_follow_after_a_drop_is_judged()
 test_a_drop_is_forgotten_after_two_minutes()
 test_a_busy_room_is_named_before_a_drop()
+test_the_mark_is_stricter_while_away()
 test_a_dropped_wake_leaves_no_follow_up_through_the_relay()
 test_the_switch_works_through_the_relay()
 test_the_modes()

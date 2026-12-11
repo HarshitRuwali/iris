@@ -1150,13 +1150,23 @@ VOICEPRINT_AFTER_DROP_MAX_S = (
 )
 
 
+# While he is away, a recording must score at least this to count as his voice: a TV line
+# scored 0.15 (2026-12-11), and a false reject costs nothing when he is not there.
+VOICEPRINT_AWAY_MIN = 0.30
+
+
 def owner_only_on():
     """True when the relay answers only the owner's voice now: env IRIS_OWNER_ONLY "1" always,
-    "0" never, anything else ("away", the default) while presence.json in IRIS_DATA_DIR says
-    "away" and was checked in the last OWNER_AWAY_STALE_S. Read on each call."""
+    "0" never, anything else ("away", the default) while presence_away(). Read on each call."""
     mode = os.environ.get("IRIS_OWNER_ONLY", "away")
     if mode in ("0", "1"):
         return mode == "1"
+    return presence_away()
+
+
+def presence_away():
+    """True while presence.json in IRIS_DATA_DIR says "away" and was checked in the last
+    OWNER_AWAY_STALE_S. Read on each call."""
     try:
         path = pathlib.Path(os.environ.get("IRIS_DATA_DIR", DATA)) / "presence.json"
         seen = json.loads(path.read_text(encoding="utf-8"))
@@ -1262,6 +1272,16 @@ class VoiceprintGate:
             self.dropped_at = self.clock()
         return self.after_drop
 
+    @staticmethod
+    def mark():
+        """The score below which a recording is not his: IRIS_VOICEPRINT_MIN, raised to
+        VOICEPRINT_AWAY_MIN while presence says he is away (unless the gate is switched to
+        IRIS_OWNER_ONLY=0)."""
+        mark = env_float("IRIS_VOICEPRINT_MIN", VOICEPRINT_MIN_DEFAULT)
+        if os.environ.get("IRIS_OWNER_ONLY", "away") != "0" and presence_away():
+            mark = max(mark, VOICEPRINT_AWAY_MIN)
+        return mark
+
     def judge_owner(self, req, kind):
         """True when `req` is a hand-off to Hermes (`kind` says which, for the log) that the
         owner-only policy drops: the policy applies and the recording is not his voice. A
@@ -1281,7 +1301,7 @@ class VoiceprintGate:
         score = self.score(req.wav)
         if score is None:  # the one place that lets a session through without an answer
             return False
-        low = score < env_float("IRIS_VOICEPRINT_MIN", VOICEPRINT_MIN_DEFAULT)
+        low = score < self.mark()
         log(
             f"voiceprint: {req.origin} score {score:.2f} busy room: "
             + ("dropped, not his voice" if low else "his voice")

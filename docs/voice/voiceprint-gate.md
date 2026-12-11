@@ -66,6 +66,11 @@ below): an `armed` "yes" that would approve an open question of Iris's own. A se
   chain of follow sessions is covered, but a follow-up minutes later is no longer that voice. His own
   follow-up after a wrongly dropped wake is judged like any other and usually scores above
   the mark; a far-away or very short one can be dropped too, and he says her name again.
+- **A stricter mark while away.** While `presence.json` says `away` (fresh, and unless
+  `IRIS_OWNER_ONLY=0`), a judged recording must score at least 0.30 (`VOICEPRINT_AWAY_MIN` in
+  the relay), not `IRIS_VOICEPRINT_MIN`, to count as his voice. A TV follow-up scored 0.15 on
+  2026-12-11; a false reject costs nothing when he is not there. Presence uses the same 0.30
+  (`IRIS_PRESENCE_VOICE_MIN`) before a scored line may end `away`.
 - **Only the owner's voice (`owner`).** `IRIS_OWNER_ONLY` is read on each call. `away` (the
   default, also any other value or unset) applies the policy only while `presence.json` in
   `IRIS_DATA_DIR` says `away` and was checked in the last 6 hours (a stale `away` counts as
