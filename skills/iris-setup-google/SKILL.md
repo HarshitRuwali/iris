@@ -1,11 +1,11 @@
 ---
 name: iris-setup-google
-description: Sets up iris-google, the command that reads Gmail and Google Calendar (and can create calendar events) through Google's hosted MCP servers, with one sign-in per Google account. Use when the person wants Iris to see their Gmail or calendar and has a Google account.
+description: Sets up iris-google, the command that reads Gmail, Google Calendar and Google Tasks (and can create calendar events and tasks) through Google's hosted MCP servers, with one sign-in per Google account. Use when the person wants Iris to see their Gmail or calendar and has a Google account.
 ---
-# Set up Google mail and calendar (iris-google)
+# Set up Google mail, calendar and tasks (iris-google)
 
-`iris-google` is a Rust command that reads Gmail threads and messages and Calendar events, and
-can create calendar events, through Google's hosted MCP servers. It is the access layer that
+`iris-google` is a Rust command that reads Gmail threads and messages, Calendar events and
+Tasks, and can create calendar events and tasks and tick tasks, through Google's hosted MCP servers. It is the access layer that
 replaces REST calls to Gmail, which Google stops allowing for AI agents from 2027-02-01
 (as `services/iris-google/README.md` states, citing Google's pages read on 2026-12-02). When
 this part is done: `iris-google` is installed in `~/.local/bin`, one or two named Google
@@ -30,8 +30,9 @@ Collect all of this in one round.
    word (a letter first, then letters, digits, `-` or `_`, at most 32 characters). Usual:
    `personal`, and `work` for a second Google identity. Each account has its own Cloud
    project, client and tokens, so work data is never mixed into personal output.
-2. **Whether Iris may create calendar events.** Default no. Creating events needs a second,
-   separate sign-in (the write token, step 8). Reading never needs it.
+2. **Whether Iris may create calendar events and tasks (reminders).** Default no. Creating
+   events, adding tasks and ticking tasks need a second, separate sign-in (the write token,
+   step 8). Reading never needs it.
 3. **The OAuth client file** (secret) for each account, which the person creates in their own
    Google Cloud project (step 3 is theirs, in a browser). They tell you the path of the
    downloaded `.json`; you place it. It is stored as
@@ -116,15 +117,16 @@ deploy/voice/install.sh --check google
       a generic `invalid token` error. Personal mode makes a client that works only for that
       Google account and needs no app verification or consent-screen setup.
    3. Enable the services. The quick setup turns them on. For the custom setup (and for a work
-      account) enable these four in the project:
-      `gcloud services enable gmail.googleapis.com gmailmcp.googleapis.com calendar-json.googleapis.com calendarmcp.googleapis.com --project=PROJECT_ID`
-      (the Gmail API, the Gmail MCP API, the Google Calendar API and the Calendar MCP API).
+      account) enable these five in the project:
+      `gcloud services enable gmail.googleapis.com gmailmcp.googleapis.com calendar-json.googleapis.com calendarmcp.googleapis.com tasksmcp.googleapis.com --project=PROJECT_ID`
+      (the Gmail API, the Gmail MCP API, the Google Calendar API, the Calendar MCP API and the
+      Tasks MCP API; Google's guide says the Tasks MCP server needs no separate Tasks API).
       The custom setup also needs the Google Auth Platform branding and audience filled in,
       and for an External app, the account added as a test user. If you run `gcloud` for
       them, `PROJECT_ID` is theirs to give.
    4. Scopes (custom setup only), under Data Access: `gmail.readonly`,
-      `calendar.events.readonly`, `calendar.calendarlist.readonly`, and only if events will be
-      created `calendar.events`. Nothing else: a token that carries another scope is refused.
+      `calendar.events.readonly`, `calendar.calendarlist.readonly`, `tasks.readonly`, and only
+      if events or tasks will be created or ticked `calendar.events` and `tasks`. Nothing else: a token that carries another scope is refused.
    5. Download the client JSON.
 
    Quick way against custom way, and the exact console labels, are listed as not verified in
@@ -209,7 +211,7 @@ deploy/voice/install.sh --check google
 
    Give exactly one of `--listen PORT` and `--paste`; both or neither is a usage error
    (exit 2). Good: a final record with `"type":"signed_in"`, `"kind":"read"`, the read scopes
-   in short form (`"scopes":["gmail.readonly","calendar.events.readonly","calendar.calendarlist.readonly"]`)
+   in short form (`"scopes":["gmail.readonly","calendar.events.readonly","calendar.calendarlist.readonly","tasks.readonly"]`)
    and `path` of `~/.config/iris-google/personal/read.json`. The token file is created 0600
    in a 0700 directory. The `state` must match or nothing is sent to Google.
 
@@ -224,17 +226,21 @@ deploy/voice/install.sh --check google
    ```
 
    Good, exit 0: a `token` record per token present with `"ok":true` and the granted scopes,
-   then a `check` record for each server (Gmail `list_labels`, Calendar `list_calendars`) with
-   counts only. A read token with a scope outside its allowlist is refused (exit 4).
+   then a `check` record for each server (Gmail `list_labels`, Calendar `list_calendars`, and
+   Tasks `list_task_lists`, reported as a warning when the read token has no `tasks.readonly`) with counts only. A Tasks
+   failure (or a read token without `tasks.readonly`, which says so) is only a warning (`"warning":true` on its record, a line on stderr, exit 0), so say
+   it as "Tasks is not working" and do not call Gmail or Calendar unavailable. With only a
+   write token, `check` exits 3 and says the read token is missing. A read token with a scope outside its allowlist is refused (exit 4).
    Also useful: `iris-google tools --account personal` lists each server's tools next to the
    allowlist and marks the ones the command refuses to call (the servers list write tools
-   such as trash, labels, drafts, `update_event` and `delete_event`; the command never calls
-   them). Exit codes: 0 done, 1 failed, 2 usage, 3 not set up (a file or scope missing), 4
+   such as trash, labels, drafts, `update_event`, `delete_event` and `update_task`; the command
+   never calls them). Exit codes: 0 done, 1 failed, 2 usage, 3 not set up (a file or scope missing), 4
    refused by a safety rule, 5 an approval or policy stands in the way, 6 Google answered with
    an HTTP or OAuth error (status and class on stderr).
 
-8. **Write token (only if the person wants events created).** A separate, explicit sign-in
-   that asks for `calendar.events` and nothing else, used by `calendar create` only:
+8. **Write token (only if the person wants events or tasks created).** A separate, explicit
+   sign-in that asks for `calendar.events` and `tasks` and nothing else, used by
+   `calendar create`, `tasks add`, `tasks done` and `tasks undone` only:
 
    ```
    iris-google auth --account personal --write --listen 8765
@@ -242,8 +248,11 @@ deploy/voice/install.sh --check google
 
    Run it the same way as step 5a (or 5b with `--write --paste`), so it keeps running while
    the person approves. It prints a note that this stores the WRITE token (it can create
-   calendar events and read nothing else). Good: `signed_in` with `"kind":"write"` and scope `calendar.events` in
-   `~/.config/iris-google/personal/write.json`. Then try without creating anything:
+   calendar events and tasks and read nothing else). Good: `signed_in` with `"kind":"write"`
+   and scopes `calendar.events` and `tasks` in `~/.config/iris-google/personal/write.json`.
+   A token that was not granted the Tasks scopes (an older sign-in, or the scope unticked)
+   keeps working for Gmail and Calendar; a Tasks command on one exits 3 and names the missing
+   scope, and signing in again (read, and `--write`) grants it. Then try without creating anything:
 
    ```
    iris-google calendar create --account personal --title "Test" --start 2026-12-05T10:00:00+05:30 --end 2026-12-05T10:30:00+05:30 --dry-run
@@ -256,6 +265,20 @@ deploy/voice/install.sh --check google
    start first (`event_exists` means nothing was created). Its duplicate check can miss, see
    the README ("Creating an event: the duplicate check and its limits"). Do not create real
    events as a test without the person's yes.
+
+   A reminder is a task with a date and a time, which Google Calendar shows with a checkbox.
+   Try it the same way:
+
+   ```
+   iris-google tasks add --account personal --title "Test" --due 2026-12-05T10:00:00+05:30 --dry-run
+   ```
+
+   A real `tasks add` sends only a title, notes, the date, the time and a time zone (this
+   machine's zone unless `--timezone IANA` is given; `--due`'s offset must be that zone's
+   offset at that moment, or it exits 2), looks for an open task with the same title and moment
+   first (`task_exists` means nothing was created), and never sets a deadline or a repeat.
+   `tasks list`, `tasks lists`, `tasks done --id ID` and `tasks undone --id ID` are the rest.
+   Tasks are never edited or deleted. See the README ("Adding a task").
 
 9. **A first read** (optional, with the person's yes; it reads their mail metadata):
 
@@ -313,7 +336,7 @@ are served by the hosted MCP servers.
 - Exit 4: a safety rule. Cases: a scope outside the allowlist (do not work around it), a
   credential file readable by group or others (`chmod 600` it and its directory 0700), a URL
   that is not Google's (an `IRIS_GOOGLE_AUTH_URL`, `IRIS_GOOGLE_TOKEN_URL`,
-  `IRIS_GOOGLE_GMAIL_URL` or `IRIS_GOOGLE_CALENDAR_URL` override that is not https to
+  `IRIS_GOOGLE_GMAIL_URL`, `IRIS_GOOGLE_CALENDAR_URL` or `IRIS_GOOGLE_TASKS_URL` override that is not https to
   `googleapis.com` or `google.com`, or http to `127.0.0.1`), or `calendar create --calendar`
   with a calendar other than the primary one.
 - Exit 5: a human approval or an administrator policy stands in the way. The command never
