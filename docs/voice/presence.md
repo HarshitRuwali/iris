@@ -25,7 +25,11 @@ relay accepted), both read from the user journal for the last 12 hours. Only the
 count: the listener logs `SHADOW name wake` for every name it hears, including the wakes the
 relay then drops as not his voice (the voiceprint gate, a TV saying her name), so that line is
 not used. The relay writes `session (` only after the gate let the session through, and never
-for a test session. The voice is evidence for `home`, never for the evening lamp.
+for a test session. The voice is evidence for `home`, never for the evening lamp. From `away`, only
+the speaker-verified voice (the collector's index) brings the state back `home`: an accepted
+session or a local command in a quiet room is never scored against his voice, and a TV at an
+empty home makes them (seen 2026-12-11: a TV's follow-up flipped `away` to `home` and Iris
+greeted an empty room). At home they still count, and hold off `away` as before.
 
 **Wi-Fi address (a second way to see the phone at home).** A sleeping iPhone may not answer
 `tailscale ping`, but its Wi-Fi chip still answers the router and ARP. Whenever the ping
@@ -58,7 +62,7 @@ is not used. Nothing is looked up until a first pong on the LAN has taught the M
 
 | Signals | Result |
 |---|---|
-| phone `lan` or `neigh`, or his voice kept in the last 10 minutes | `home` at once, and the away clock is cleared |
+| phone `lan` or `neigh`, or his voice kept in the last 10 minutes (from `away`: his speaker-verified voice only) | `home` at once, and the away clock is cleared |
 | phone `off` or `unseen` without a break for 3 hours, and no voice for 3 hours | `away` |
 | phone `off` or `unseen` for less, or a voice less than 3 hours old | the last state (`unknown` before the first decision) |
 | `error` | the last state; the stretch it covers is not counted toward the 3 hours |

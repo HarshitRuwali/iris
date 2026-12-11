@@ -22,10 +22,12 @@ Signals (read on every tick, the box is the only place that sees them):
          follow session it accepted (`local <intent> (`, `session (N chars)`): a short command
          said at home counts too. The listener's own "name heard" line does not count: the
          relay may drop that wake as not his voice (the voiceprint gate, a TV saying her name).
+         Only the collector's speaker-verified voice brings an AWAY state back home: a short
+         command is never scored (a TV saying "Iris, pause" in a quiet room runs one).
 
 Rules (hysteresis, so a pocketed phone or a quiet evening never flips the state):
   HOME at once   the phone answered on the LAN (by ping or by its Wi-Fi address), or his voice
-                 was kept in the last 10 minutes.
+                 was kept in the last 10 minutes (from AWAY: his speaker-verified voice only).
   AWAY           the phone was off the LAN or unseen for 3 hours without a break AND no voice
                  for 3 hours. Until then the last state is kept.
   unknown        a signal that could not be read (tailscale down, the box offline, a gap of
@@ -318,9 +320,9 @@ def fmt_ts(epoch):
     return time.strftime("%Y-%m-%d %H:%M", time.localtime(epoch)) if epoch else "never"
 
 
-def observe(st, signal, voice_ts, now):
-    """Record this tick in a copy of the stored state: the tick time, the newest voice and
-    the last LAN sighting. A stretch nobody could see (an unreadable signal, or more than
+def observe(st, signal, voice_ts, now, verified_ts=None):
+    """Record this tick in a copy of the stored state: the tick time, the newest voice, the
+    newest speaker-verified voice and the last LAN sighting. A stretch nobody could see (an unreadable signal, or more than
     MAX_GAP_S since the last tick) is added to the away clock's start so it does not count."""
     st = dict(st)
     gap = now - st["last_tick"] if st.get("last_tick") else 0
@@ -329,20 +331,26 @@ def observe(st, signal, voice_ts, now):
         st["not_home_since"] = min(since + gap, now)
     st["last_tick"] = now
     st["last_voice"] = voice_ts or st.get("last_voice")
+    st["last_verified_voice"] = verified_ts or st.get("last_verified_voice")
     st["last_seen_lan"] = now if signal in LAN_SIGNALS else st.get("last_seen_lan")
     return st
 
 
 def home_evidence(st, signal, now):
     """Why he is home right now (the phone on the LAN, or a voice kept in the last
-    HOME_VOICE_S), or None."""
+    HOME_VOICE_S), or None. While the last automatic state is away, only his
+    speaker-verified voice counts: an accepted session or a local command is not scored
+    against his voice in a quiet room, and a TV at an empty home makes them too."""
     if signal == "lan":
         return "phone answered on the home LAN"
     if signal == "neigh":
         return "phone's Wi-Fi address answered on the home LAN"
-    voice_age = now - st["last_voice"] if st.get("last_voice") else None
+    away = st.get("auto_state") == "away"
+    voice = st.get("last_verified_voice" if away else "last_voice")
+    voice_age = now - voice if voice else None
     if voice_age is not None and voice_age <= HOME_VOICE_S:
-        return f"his voice was kept {fmt_age(voice_age)} ago"
+        verified = " (speaker-verified)" if away else ""
+        return f"his voice was kept {fmt_age(voice_age)} ago{verified}"
     return None
 
 
@@ -361,12 +369,13 @@ def away_verdict(st, signal, now, away_s):
     return kept, f"phone {seen} for {fmt_age(quiet)}, away after {fmt_age(away_s)}"
 
 
-def step(st, signal, voice_ts, now, away_s=AWAY_AFTER_S):
+def step(st, signal, voice_ts, now, away_s=AWAY_AFTER_S, verified_ts=None):
     """One tick of the hysteresis. Returns (new bookkeeping, auto state, reason).
 
     `st` is the stored state; `signal` is lan, neigh, off, unseen or error; `voice_ts` is the
-    newest kept voice (epoch seconds) or None. Pure: nothing is read or written here."""
-    st = observe(st, signal, voice_ts, now)
+    newest kept voice (epoch seconds) or None; `verified_ts` the newest speaker-verified one
+    (the collector's index) or None. Pure: nothing is read or written here."""
+    st = observe(st, signal, voice_ts, now, verified_ts)
     why = home_evidence(st, signal, now)
     if why:
         st["not_home_since"] = None
@@ -566,6 +575,11 @@ class System:
         collector's index and the last command or name wake in the journal."""
         times = [t for t in (self.last_corpus(), self.last_command()) if t is not None]
         return max(times) if times else None
+
+    def last_verified_voice(self):
+        """When his speaker-verified voice was last kept (the collector's index), as epoch
+        seconds, or None."""
+        return self.last_corpus()
 
     def last_command(self):
         """The newest relay `local <intent> (` or `session (N chars)` line in the last 12
@@ -841,7 +855,13 @@ def tick(cfg, system, force_home=False, dry_run=False):
         signal = None
     else:
         signal = phone_signal(system, st)
-        auto = step(st, signal, system.last_voice(), now)
+        auto = step(
+            st,
+            signal,
+            system.last_voice(),
+            now,
+            verified_ts=system.last_verified_voice(),
+        )
     st, auto_state, auto_reason = auto
     if returned(st, signal, auto_state):
         st["override"] = None

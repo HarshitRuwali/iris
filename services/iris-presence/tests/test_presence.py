@@ -66,6 +66,7 @@ class Fake:
         self.t = now
         self.signal = "lan"
         self.voice = None
+        self.verified = None  # the newest speaker-verified voice
         self.calls = []
         self.paused = False
         self.pong_ip = None  # the LAN address the ping answered from
@@ -84,6 +85,9 @@ class Fake:
 
     def last_voice(self):
         return self.voice
+
+    def last_verified_voice(self):
+        return self.verified
 
     def phone_lan_ip(self):
         return self.pong_ip
@@ -136,14 +140,19 @@ def make_cfg(**extra):
     return presence.Config(env, home=SCRATCH)
 
 
-def run(cfg, fake, signal, minutes, voice=None, every=2):
-    """Tick every `every` minutes for `minutes` minutes with a constant signal."""
+def run(cfg, fake, signal, minutes, voice=None, every=2, verified=None):
+    """Tick every `every` minutes for `minutes` minutes with a constant signal. `voice`
+    sets the newest voice of any kind; `verified` the newest speaker-verified voice (also
+    a voice of any kind)."""
     st = None
     for _ in range(max(1, minutes // every)):
         fake.t += every * 60
         fake.signal = signal
         if voice is not None:
             fake.voice = voice(fake.t) if callable(voice) else voice
+        if verified is not None:
+            fake.verified = verified(fake.t) if callable(verified) else verified
+            fake.voice = max(fake.voice or 0, fake.verified) or None
         st = presence.tick(cfg, fake)
     return st
 
@@ -328,9 +337,28 @@ class Override(unittest.TestCase):
         override holds until the phone is seen, or he says so."""
         self.set_override(None)
         run(self.cfg, self.fake, "off", 3 * 60 + 4)
-        st = run(self.cfg, self.fake, "off", 4, voice=lambda t: t - 60)
+        st = run(self.cfg, self.fake, "off", 4, verified=lambda t: t - 60)
         self.assertEqual((st["state"], st["auto_state"]), ("away", "home"))
         self.assertIsNotNone(st["override"])
+
+    def test_an_unverified_voice_does_not_bring_away_home(self):
+        """From away, an accepted session or a local command is no proof he is back: in a
+        quiet room it is never scored, and a TV at an empty home makes them. Only his
+        speaker-verified voice (or the phone) ends away."""
+        run(self.cfg, self.fake, "off", 3 * 60 + 4)
+        self.fake.calls.clear()
+        st = run(self.cfg, self.fake, "off", 10, voice=lambda t: t - 60)
+        self.assertEqual((st["state"], st["auto_state"]), ("away", "away"))
+        self.assertEqual(self.fake.acts("announce"), [])
+        st = run(self.cfg, self.fake, "off", 2, verified=lambda t: t - 60)
+        self.assertEqual(st["state"], "home")
+        self.assertIn("speaker-verified", st["reason"])
+
+    def test_an_unverified_voice_still_keeps_home(self):
+        """At home, a short command still counts: it holds off away as before."""
+        run(self.cfg, self.fake, "lan", 4)
+        st = run(self.cfg, self.fake, "off", 3 * 60 + 20, voice=lambda t: t - 60)
+        self.assertEqual(st["state"], "home")
 
     def test_a_short_absence_does_not_end_the_override(self):
         """The phone unseen for less than the away time is a sleeping phone, not a
@@ -656,7 +684,7 @@ class Dusk(unittest.TestCase):
         self.dark()
         run(self.cfg, self.fake, "off", 3 * 60 + 2)  # unknown, then away
         self.fake.calls.clear()
-        st = run(self.cfg, self.fake, "unseen", 4, voice=lambda t: t)
+        st = run(self.cfg, self.fake, "unseen", 4, verified=lambda t: t)
         self.assertEqual(st["state"], "home")
         self.assertEqual(self.fake.lamps(), [])
         self.assertTrue(self.fake.acts("matrix")[0][1].endswith("again."))
