@@ -300,8 +300,8 @@ player whether music plays, so it gives both answers: `intent` and `route` are f
 `if_playing` is what changes with music. What it cannot know and so models from the sessions it has
 seen: the focus, call mode, the follow chain and the voiceprint gate's busy hold. What it cannot
 model, and so a source of a later `differ`: a command that failed, the voiceprint score (a request
-dropped for `busy` or `weak` holds the room busy longer, and any drop has the follow-ups in
-the next 30 s judged for `after-drop`), the fast tier's own decision and the
+dropped for `busy` or `weak` holds the room busy longer, and after any drop the follow-ups
+are judged for `after-drop` until a session gets through), the fast tier's own decision and the
 breaker that switches it off after a failure, and an open yes/no question.
 
 ### Comparing a day of journal

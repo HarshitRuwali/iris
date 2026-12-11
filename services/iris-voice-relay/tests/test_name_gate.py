@@ -160,9 +160,9 @@ def follow():
 
 def test_a_follow_after_a_drop_is_judged():
     """The listener keeps its follow window open after a wake the relay dropped, and the
-    voice that was dropped keeps talking into it: a follow-up within
-    VOICEPRINT_AFTER_DROP_S of any drop is judged, in a quiet room too, and a drop starts
-    the time again. His own follow-up passes; one later than that is not judged."""
+    voice that was dropped keeps talking into it, for as long as a follow session can grow:
+    after a drop every follow-up is judged, in a quiet room too, however late it arrives,
+    until a wake or follow session gets through. His own follow-up passes and ends it."""
     now, score, asked = [100.0], [OTHERS], []
 
     def scorer(wav):
@@ -176,21 +176,37 @@ def test_a_follow_after_a_drop_is_judged():
         gate.rejects(wake("first", "quiet"), local=lambda: False),
         "the wake went through",
     )
-    now[0] += 5
+    now[0] += 40  # a 30 s follow session that arrives after the window of a timer
     del LOGS[:]
-    check(gate.rejects(follow()), "the follow-up right after a drop went through")
+    check(gate.rejects(follow()), "a long follow-up after a drop went through")
     check(LOGS[-1].endswith("reason=after-drop"), f"{LOGS}")
     check(gate.busy_until == 0.0, "an after-drop drop started the busy hold")
-    now[0] += (
-        m.VOICEPRINT_AFTER_DROP_S - 1
-    )  # inside the time the last drop started again
+    now[0] += 40
     score[0] = HIS
     check(not gate.rejects(follow()), "his own follow-up after a drop was dropped")
     check(len(asked) == 3, f"the follow-up was not judged: {len(asked)}")
-    now[0] += m.VOICEPRINT_AFTER_DROP_S + 1
     score[0] = OTHERS
-    check(not gate.rejects(follow()), "a follow-up long after the drop was judged")
-    check(len(asked) == 3, "a follow-up long after the drop was scored")
+    check(not gate.rejects(follow()), "a follow-up after his passed one was judged")
+    check(len(asked) == 3, "a follow-up after his passed one was scored")
+    # a wake that gets through unjudged ends it too
+    check(gate.rejects(wake("last", "quiet")), "the name-last wake went through")
+    check(not gate.rejects(wake("alone", "quiet")), "a bare wake was dropped")
+    check(not gate.rejects(follow()), "a follow-up after a passed wake was dropped")
+
+
+def test_a_busy_room_is_named_before_a_drop():
+    """In a busy room a follow-up after a drop is judged for "busy", which renews the hold,
+    not for "after-drop", which does not."""
+    now = [100.0]
+    gate = m.VoiceprintGate(lambda wav: OTHERS, clock=lambda: now[0])
+    check(gate.rejects(wake("", "busy")), "the busy wake went through")
+    now[0] += 30
+    del LOGS[:]
+    check(gate.rejects(follow()), "the follow-up in the busy room went through")
+    check(LOGS[-1].endswith("reason=busy"), f"{LOGS}")
+    check(
+        gate.busy_until == 130.0 + 600, "the busy follow-up drop did not renew the hold"
+    )
 
 
 def test_the_log_line_says_why():
@@ -442,6 +458,7 @@ test_a_name_alone_or_no_key_is_not_judged_for_its_position()
 test_no_answer_from_the_scorer_lets_a_session_through()
 test_a_name_drop_leaves_the_room_quiet()
 test_a_follow_after_a_drop_is_judged()
+test_a_busy_room_is_named_before_a_drop()
 test_a_dropped_wake_leaves_no_follow_up_through_the_relay()
 test_the_switch_works_through_the_relay()
 print("ok")

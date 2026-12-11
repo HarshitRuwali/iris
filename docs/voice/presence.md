@@ -26,7 +26,8 @@ count: the listener logs `SHADOW name wake` for every name it hears, including t
 relay then drops as not his voice (the voiceprint gate, a TV saying her name), so that line is
 not used. The relay writes `session (` only after the gate let the session through, and never
 for a test session. The voice is evidence for `home`, never for the evening lamp. From `away`, only
-the speaker-verified voice (the collector's index) brings the state back `home`: an accepted
+a speaker-verified voice (the collector's index, or a relay `voiceprint: <origin> score ...
+his voice` line for a request the gate scored as his) brings the state back `home`: an unscored
 session or a local command in a quiet room is never scored against his voice, and a TV at an
 empty home makes them (seen 2026-12-11: a TV's follow-up flipped `away` to `home` and Iris
 greeted an empty room). At home they still count, and hold off `away` as before.
@@ -165,7 +166,8 @@ gateway is never learned, but a router that answers for the phone only cannot be
 A DHCP change is handled, the MAC is looked up at any address. A stale entry confirmed within 5
 minutes counts, so leaving the LAN can show as `home` for up to 5 minutes longer, small
 next to the 3 hours. Without either signal, a night with no voice and no pong for 3 hours reads as
-`away` until the phone or his voice is seen again, which then says `home` at once (the Matrix
-lines make it visible). The voice signal needs the speech collector or the voice loop
-running. Nothing here
+`away` until the phone or his speaker-verified voice is seen again, which then says `home` at
+once (the Matrix lines make it visible). From `away` that voice is the collector's index or a
+request the voiceprint gate scored as his: an unscored short command in a quiet room does not
+end `away`. The voice signal needs the speech collector or the voice loop running. Nothing here
 knows where he is, only whether the phone is on the home LAN.

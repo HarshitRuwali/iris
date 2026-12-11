@@ -22,8 +22,9 @@ Signals (read on every tick, the box is the only place that sees them):
          follow session it accepted (`local <intent> (`, `session (N chars)`): a short command
          said at home counts too. The listener's own "name heard" line does not count: the
          relay may drop that wake as not his voice (the voiceprint gate, a TV saying her name).
-         Only the collector's speaker-verified voice brings an AWAY state back home: a short
-         command is never scored (a TV saying "Iris, pause" in a quiet room runs one).
+         Only a speaker-verified voice brings an AWAY state back home: the collector's index,
+         or a relay `voiceprint: ... his voice` line (a request the gate scored as his). An
+         unscored command does not (a TV saying "Iris, pause" in a quiet room runs one).
 
 Rules (hysteresis, so a pocketed phone or a quiet evening never flips the state):
   HOME at once   the phone answered on the LAN (by ping or by its Wi-Fi address), or his voice
@@ -339,8 +340,8 @@ def observe(st, signal, voice_ts, now, verified_ts=None):
 def home_evidence(st, signal, now):
     """Why he is home right now (the phone on the LAN, or a voice kept in the last
     HOME_VOICE_S), or None. While the last automatic state is away, only his
-    speaker-verified voice counts: an accepted session or a local command is not scored
-    against his voice in a quiet room, and a TV at an empty home makes them too."""
+    speaker-verified voice counts: an unscored session or local command in a quiet room may
+    be a TV at an empty home."""
     if signal == "lan":
         return "phone answered on the home LAN"
     if signal == "neigh":
@@ -577,9 +578,18 @@ class System:
         return max(times) if times else None
 
     def last_verified_voice(self):
-        """When his speaker-verified voice was last kept (the collector's index), as epoch
-        seconds, or None."""
-        return self.last_corpus()
+        """When his voice was last speaker-verified, as epoch seconds, or None: the newer of
+        the collector's index and the relay's `voiceprint: <origin> score ... his voice` line
+        (a request the voiceprint gate scored and let through, a short command included)."""
+        times = [t for t in (self.last_corpus(), self.last_scored()) if t is not None]
+        return max(times) if times else None
+
+    def last_scored(self):
+        """The newest relay line for a wake or follow session the voiceprint gate scored as
+        his voice, in the last 12 hours, as epoch seconds, or None."""
+        return self.relay_journal_last(
+            r"voiceprint: (wake|follow) score -?[0-9.]+ busy room: his voice"
+        )
 
     def last_command(self):
         """The newest relay `local <intent> (` or `session (N chars)` line in the last 12
@@ -589,6 +599,11 @@ class System:
         is written for every name wake, also the ones the gate then drops as not his voice. A
         short command is too short for the collector's voice check, but it is said by someone
         in the room."""
+        return self.relay_journal_last(r"local [a-z_]+ \(|session \([0-9]+ chars\)")
+
+    def relay_journal_last(self, pattern):
+        """The time of the newest iris-voice-relay journal line in the last 12 hours that
+        matches `pattern` (PCRE), as epoch seconds, or None."""
         code, out = self._run(
             [
                 self.cfg.journalctl,
@@ -601,7 +616,7 @@ class System:
                 "short-unix",
                 "--no-pager",
                 "-g",
-                r"local [a-z_]+ \(|session \([0-9]+ chars\)",
+                pattern,
             ],
             20,
         )

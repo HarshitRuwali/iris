@@ -19,7 +19,7 @@ and is never scored. A session is judged for one of these reasons, and the log l
 | `reason=` | A session is judged when | Dropping one |
 |---|---|---|
 | `busy` | the room is busy: any wake or follow-up while it is | keeps the room busy |
-| `after-drop` | a follow-up heard within 30 s of any request the gate dropped, in any room | leaves the room as it is |
+| `after-drop` | a follow-up while the last judged wake or follow session was dropped, in any room | leaves the room as it is |
 | `weak` | the wake is a sound-alike of her name (`"wake": "weak"`), in any room | keeps the room busy |
 | `name-first` | the wake is by her name, which stands first (`"name_at": "first"`), in any room, unless the request is a local command | leaves the room as it is |
 | `name-last` | the wake is by her name, which stands last (`"name_at": "last"`), in any room, a local command included | leaves the room as it is |
@@ -56,10 +56,12 @@ and is never scored. A session is judged for one of these reasons, and the log l
   it keeps its follow window open, and the voice that was dropped (a TV that said her name)
   keeps talking into it. Seen 2026-12-11: a TV wake dropped for `name-first`, then its
   "Thank you." got through as a follow-up in a quiet room and was answered at an empty house,
-  and the accepted follow-up counted as his voice for [presence](presence.md). So for 30 s
-  after any drop (`VOICEPRINT_AFTER_DROP_S` in the relay), a follow-up is judged too; a drop
-  then starts the 30 s again. His own wrongly dropped wake loses nothing: a follow-up in his
-  voice scores above the mark and runs.
+  and the accepted follow-up counted as his voice for [presence](presence.md). So after any
+  drop every follow-up is judged, until a wake or follow session gets through (scored as his,
+  or not judged at all). It is a state, not a time: a follow session grows for up to 30 s of
+  speech before the relay sees it, so a TV monologue would outlast any short window. His own
+  follow-up after a wrongly dropped wake is judged like any other and usually scores above
+  the mark; a far-away or very short one can be dropped too, and he says her name again.
 - **No `name_at` key.** A session from an older listener, a sound-alike wake and a "Friday"
   wake carry no position and are judged as before: only for `busy` and `weak`.
 

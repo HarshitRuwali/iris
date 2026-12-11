@@ -332,7 +332,7 @@ Environment variables (all optional):
                    off
   IRIS_VOICEPRINT_MIN
                    a wake or follow-up the voiceprint gate judges (a busy room, a weak wake,
-                   a name first or last, a follow-up within 30 s of a drop) whose recording scores below this is not his voice
+                   a name first or last, a follow-up after a drop) whose recording scores below this is not his voice
                    and is dropped, default 0.12
   IRIS_VOICEPRINT_NAME
                    "0" turns off the gate's name rule only: a wake by her name that stands
@@ -1024,10 +1024,6 @@ VOICEPRINT_BUSY_DEFAULT = (
 )
 # IRIS_VOICEPRINT_HOLD_S: how long a busy room stays busy
 VOICEPRINT_HOLD_S_DEFAULT = 600
-# After any drop, a follow-up heard within this many seconds is judged too, in any room: the
-# listener keeps its follow window open after a wake the relay then dropped, and the TV that
-# said her name keeps talking into it ("Thank you." answered at an empty house, 2026-12-11).
-VOICEPRINT_AFTER_DROP_S = 30
 VOICEPRINT_TIMEOUT_S = (
     0.5  # the scorer answers in under 0.1 s; slower means it is not there
 )
@@ -1114,10 +1110,12 @@ class VoiceprintGate:
     without a wake phrase in the 15 s before it) reaches IRIS_VOICEPRINT_BUSY, and stays busy
     for IRIS_VOICEPRINT_HOLD_S after that wake or after any request dropped for a reason that
     points at a TV: a TV keeps talking, and the speech a dropped wake took up no longer counts
-    toward the next wake's "busy". Any drop also has a follow-up in the next
-    VOICEPRINT_AFTER_DROP_S judged ("after-drop"): the listener's follow window outlives a
-    wake the relay dropped. No answer from the scorer lets the request through (fail open,
-    decided in `rejects` only)."""
+    toward the next wake's "busy". After any drop, every follow-up is judged ("after-drop")
+    until a wake or follow session gets through: the listener keeps its follow window open
+    after a wake the relay dropped, and the voice that was dropped (a TV that said her name)
+    keeps talking into it, for as long as a follow session can grow ("Thank you." answered at
+    an empty house, 2026-12-11). No answer from the scorer lets the request through (fail
+    open, decided in `judge` only)."""
 
     # Reasons whose drop keeps the room busy. A name drop does not: another voice saying her
     # name in a quiet room (a guest, a call) is no evidence of a TV.
@@ -1127,9 +1125,7 @@ class VoiceprintGate:
         self.score = score or voiceprint_score
         self.clock = clock
         self.busy_until = 0.0  # the room counts as busy until this clock time
-        self.dropped_at = (
-            None  # clock time of the last request dropped as not his voice
-        )
+        self.after_drop = False  # the last judged wake or follow session was dropped
 
     def hold(self):
         """Keep the room busy for IRIS_VOICEPRINT_HOLD_S from now."""
@@ -1139,9 +1135,9 @@ class VoiceprintGate:
 
     def reason(self, req, local=None):
         """Why `req` is judged, or None when it is not. The first that applies:
-        "busy" (the room is busy: any wake or follow-up), "after-drop" (a follow-up within
-        VOICEPRINT_AFTER_DROP_S of a drop, in any room: the voice that was dropped may still be
-        talking into the follow window), "weak" (a sound-alike wake, in any
+        "busy" (the room is busy: any wake or follow-up), "after-drop" (a follow-up while
+        the last wake or follow session was dropped, in any room: the voice that was dropped
+        may still be talking into the follow window), "weak" (a sound-alike wake, in any
         room: it is how a TV wakes her when little else was said just before), "name-first"
         or "name-last" (a wake by her name that stands first or last, in any room; a name
         that stands alone is never judged for its position, and a session with no `name_at`
@@ -1150,7 +1146,7 @@ class VoiceprintGate:
         they stay fast. `local` is asked only then."""
         if self.clock() < self.busy_until:
             return "busy"
-        if req.origin == "follow" and self.dropped_recently():
+        if req.origin == "follow" and self.after_drop:
             return "after-drop"
         if req.origin != "wake":
             return None
@@ -1172,8 +1168,12 @@ class VoiceprintGate:
         ):
             self.hold()
         why = self.reason(req, local)
-        if why is None:
-            return False
+        self.after_drop = why is not None and self.judge(req, why)
+        return self.after_drop
+
+    def judge(self, req, why):
+        """Score `req`, judged for `why`: True when it is not his voice. Logs the verdict and
+        keeps the room busy after a drop for a reason in HOLDS."""
         score = self.score(req.wav)
         if score is None:  # the one place that lets a session through without an answer
             return False
@@ -1183,19 +1183,9 @@ class VoiceprintGate:
             + ("dropped, not his voice" if low else "his voice")
             + f" reason={why}"
         )
-        if low:
-            self.dropped_at = self.clock()
         if low and why in self.HOLDS:
             self.hold()
         return low
-
-    def dropped_recently(self):
-        """True when a request was dropped as not his voice in the last
-        VOICEPRINT_AFTER_DROP_S."""
-        return (
-            self.dropped_at is not None
-            and self.clock() - self.dropped_at <= VOICEPRINT_AFTER_DROP_S
-        )
 
 
 def read_line(conn, limit=65536):

@@ -8,8 +8,9 @@ scorer, and every answer is held against a small reference model of the rules:
   a drop is only ever a score below the minimum, and no answer lets a session through
   a sound-alike wake is judged in any room (a TV wakes her that way)
   a busy wake, or a drop for a weak wake or in a busy room, keeps the room busy for the hold
-  a quiet room is never scored for a plain wake or a follow-up, and a name drop holds nothing
-  a follow-up within 30 s of any drop is judged, in any room, and a drop starts the 30 s again
+  a quiet room is never scored for a plain wake, nor for a follow-up unless the last judged
+  session was dropped, and a name drop holds nothing
+  after a drop every follow-up is judged, in any room, until a wake or follow gets through
   while call mode is on, "call's over" is never judged by the gate, and nothing else changes
 """
 
@@ -46,11 +47,10 @@ for key in (
 ):
     os.environ.pop(key, None)
 
-MIN, BUSY, HOLD, AFTER_DROP = (
+MIN, BUSY, HOLD = (
     0.12,
     3,
     600,
-    30,
 )  # the documented defaults, written here and not read back
 LOW, HIGH = -0.3, 0.5
 
@@ -66,7 +66,7 @@ class Clock:
 def gen_event(rng):
     """(seconds later, origin, weak, busy, name_at, local command, score)."""
     return (
-        rng.choice([0, 1, 5, 30, 31, 40, 299, 601, 700, 1300]),
+        rng.choice([0, 1, 5, 40, 299, 601, 700, 1300]),
         rng.choice(["wake", "wake", "wake", "follow", "heard"]),
         rng.random() < 0.3,
         rng.choice([0, 0, 1, 2, 3, 5]),
@@ -86,7 +86,7 @@ class Model:
 
     def __init__(self):
         self.busy_until = -1.0
-        self.dropped_at = None
+        self.after_drop = False
 
     def step(self, now, origin, weak, busy, name_at, local, score):
         """(dropped, scorer asked)."""
@@ -96,12 +96,10 @@ class Model:
             self.busy_until = now + HOLD
         why = self.why(now, origin, weak, name_at, local)
         if why is None:
+            self.after_drop = False
             return False, False
-        if score is None:
-            return False, True
-        low = score < MIN
-        if low:
-            self.dropped_at = now
+        low = score is not None and score < MIN
+        self.after_drop = low
         if low and why in ("busy", "weak"):
             self.busy_until = now + HOLD
         return low, True
@@ -111,8 +109,7 @@ class Model:
         if now < self.busy_until:
             return "busy"
         if origin == "follow":
-            recent = self.dropped_at is not None and now - self.dropped_at <= AFTER_DROP
-            return "after-drop" if recent else None
+            return "after-drop" if self.after_drop else None
         if weak:
             return "weak"
         if name_at in ("first", "last"):
