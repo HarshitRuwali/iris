@@ -1,5 +1,6 @@
 //! Ducking the music while Iris listens and thinks. Soloist (the Spotify Connect daemon on this
-//! box, driven with `soloist ctl`) is turned down to `DUCK_LEVEL` when a wake is heard, and
+//! box, driven with `soloist ctl`) is turned down to `DUCK_LEVEL` when a wake is heard while
+//! Soloist is the active Spotify Connect device (music playing on another device is left alone), and
 //! back to the volume it had when the room has been calm for `DUCK_HOLD_S`.
 //!
 //! The decisions are small pure functions ([`parse_now`], [`should_duck`], [`volume_unchanged`],
@@ -101,10 +102,15 @@ pub struct NowState {
     pub playing: bool,
     /// The volume in percent, when the output has one.
     pub volume: Option<u32>,
+    /// Soloist on this box is the active Spotify Connect device (`is_active`). When another
+    /// device plays (a laptop elsewhere), `status` and `volume` are that device's, and a
+    /// volume command would turn it down. A missing key counts as active (an older Soloist).
+    pub active: bool,
 }
 
 /// The state in the output of `soloist ctl now --json`: the top-level `status` and `volume`
-/// (the track and context objects are skipped, so a title cannot be mistaken for a key).
+/// and `is_active` (the track and context objects are skipped, so a title cannot be mistaken
+/// for a key).
 /// `None` when the text is not a JSON object with a `status`.
 pub fn parse_now(json: &str) -> Option<NowState> {
     let status = top_level_value(json, "status")?;
@@ -112,9 +118,11 @@ pub fn parse_now(json: &str) -> Option<NowState> {
         .and_then(|v| v.parse::<f64>().ok())
         .filter(|v| v.is_finite() && *v >= 0.0)
         .map(|v| v.round().min(100.0) as u32);
+    let active = top_level_value(json, "is_active").is_none_or(|v| v != "false");
     Some(NowState {
         playing: status.eq_ignore_ascii_case("playing"),
         volume,
+        active,
     })
 }
 
@@ -247,7 +255,7 @@ impl Cursor<'_> {
 /// Whether to turn the music down: it is playing, louder than `level`, and this listener has
 /// not ducked it already.
 pub fn should_duck(now: &NowState, level: u32, ducked: bool) -> bool {
-    !ducked && now.playing && now.volume.is_some_and(|v| v > level)
+    !ducked && now.active && now.playing && now.volume.is_some_and(|v| v > level)
 }
 
 /// Whether the volume is still the one the duck set: `level`, give or take one point (the
@@ -846,7 +854,8 @@ mod tests {
             parse_now(NOW_IDLE),
             Some(NowState {
                 playing: false,
-                volume: Some(60)
+                volume: Some(60),
+                active: false
             })
         );
         // the nested decorations hold a status and a volume of their own: not those
@@ -854,8 +863,18 @@ mod tests {
             parse_now(NOW_PLAYING),
             Some(NowState {
                 playing: true,
-                volume: Some(60)
+                volume: Some(60),
+                active: true
             })
+        );
+        // another device plays: the state is its own, and not this box's
+        let elsewhere = NOW_PLAYING.replace(r#""is_active":true"#, r#""is_active":false"#);
+        assert!(!parse_now(&elsewhere).unwrap().active);
+        // an older Soloist without the key counts as active
+        assert!(
+            parse_now(r#"{"status":"playing","volume":50}"#)
+                .unwrap()
+                .active
         );
     }
 
@@ -919,7 +938,11 @@ mod tests {
     }
 
     fn state(playing: bool, volume: Option<u32>) -> NowState {
-        NowState { playing, volume }
+        NowState {
+            playing,
+            volume,
+            active: true,
+        }
     }
 
     #[test]
@@ -933,6 +956,12 @@ mod tests {
         assert!(!should_duck(&state(false, Some(60)), 20, false));
         // volume unknown
         assert!(!should_duck(&state(true, None), 20, false));
+        // the music plays on another Spotify Connect device: its volume is not touched
+        let elsewhere = NowState {
+            active: false,
+            ..state(true, Some(60))
+        };
+        assert!(!should_duck(&elsewhere, 20, false));
         // already ducked by this listener
         assert!(!should_duck(&state(true, Some(60)), 20, true));
     }

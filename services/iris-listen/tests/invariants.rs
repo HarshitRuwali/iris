@@ -291,6 +291,7 @@ impl Player for Daemon {
         Ok(NowState {
             playing: true,
             volume: Some(state.volume),
+            active: true,
         })
     }
 

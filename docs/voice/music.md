@@ -101,8 +101,12 @@ logged once (`DUCK failed (...)`) and never stops the listener.
   "here it is" or "eris", in a quiet room or a busy one: the TV, a call or a stray phrase, see
   [Where her name stands](wake.md#where-her-name-stands)), and a bare weak wake ducks nothing
   either. Only her name (and "Friday") turns the music down.
-- **How.** If Soloist is playing at more than `DUCK_LEVEL` percent and this listener has not
-  ducked it already, the listener writes the volume it has to `SPOOL_DIR/.duck`, checks that
+- **Only this box's music.** When the account plays on another device (a laptop in an office),
+  `soloist ctl now` reports that device's state and `soloist ctl volume` would turn it down, so
+  nothing is ducked unless Soloist itself is the active device.
+- **How.** If Soloist is the active Spotify Connect device (`is_active` in `soloist ctl now
+  --json`), is playing at more than `DUCK_LEVEL` percent and this listener has not ducked it
+  already, the listener writes the volume it has to `SPOOL_DIR/.duck`, checks that
   the file is still there, then runs `soloist ctl volume <DUCK_LEVEL>` and logs
   `DUCK from=<n> to=<level>`. If the call fails (a timeout can come after the daemon applied
   it) the real volume is read: at `DUCK_LEVEL` the duck stands and the record is kept, anywhere
