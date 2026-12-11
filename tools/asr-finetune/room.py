@@ -5,7 +5,7 @@
                                               [--seed S]
   python3 -I tools/asr-bench/bench.py decode --out <work dir> --name live --model <live model> \\
           --env HOTWORDS_FILE=... --env HOTWORDS_SCORE=... --env BPE_VOCAB=...
-  python3 -I tools/asr-finetune/room.py stage <work dir> <stage dir> --hyp live
+  python3 -I tools/asr-finetune/room.py stage <work dir> <stage dir> --hyp live [--max-empty F]
 
 A fine-tune on reading takes alone learns the takes' habits: in the first one most lines began
 with "Iris", and the tuned model wrote the name on TV and on noise (85 false wakes on the bench
@@ -20,7 +20,9 @@ bench-format `manifest.jsonl` (with `split`: `room` to train on, `room-dev` held
 choosing settings) and `root.txt` into the work directory, so `bench.py decode` can label them.
 
 `stage` adds the labelled `room` clips to `<stage>/train/manifest.jsonl` (script `room`, so
-they never join the `dev` part) and writes `<stage>/room-dev/manifest.jsonl`, copying each clip
+they never join the `dev` part), with empty labels capped at --max-empty of them (default 0.1:
+an empty label is often speech the live model missed, and a run with half of them empty
+learned to drop speech), and writes `<stage>/room-dev/manifest.jsonl`, copying each clip
 beside its manifest as prep.py does. Private voice data: the work and stage directories stay
 under the data directory or on the training host, never in a repo, the vault or a hosted
 service.
@@ -103,13 +105,30 @@ def pick(data, n_train, n_dev, seed):
     return rows
 
 
-def stage_rows(work, data, stage, hyp):
-    """Stage the labelled room clips; returns {split: count}."""
+def cap_empty(rows, labels, share):
+    """The training rows with empty labels limited to `share` of the result (first ones kept).
+    An empty label is often speech the live recogniser missed, so many of them teach the model
+    to drop speech: the first room run, about half empty, lost 71 clips of speech on the bench
+    against the live model's 23."""
+    full = [r for r in rows if labels[r["id"]].strip()]
+    empty = [r for r in rows if not labels[r["id"]].strip()]
+    allowed = int(share * len(full) / (1 - share)) if share < 1 else len(empty)
+    keep = {r["id"] for r in full + empty[:allowed]}
+    return [r for r in rows if r["id"] in keep]
+
+
+def stage_rows(work, data, stage, hyp, max_empty=1.0):
+    """Stage the labelled room clips; returns {split: count}. `max_empty` caps the share of
+    empty labels among the training clips (the held-out clips are all kept)."""
     labels = {r["id"]: r["text"] for r in read_jsonl(work / "hyp" / f"{hyp}.jsonl")}
-    parts = {"room": [], "room-dev": []}
-    for r in read_jsonl(work / "manifest.jsonl"):
+    rows = read_jsonl(work / "manifest.jsonl")
+    for r in rows:
         if r["id"] not in labels:
             raise SystemExit(f"room.py: no label for {r['id']} in hyp/{hyp}.jsonl")
+    train = cap_empty([r for r in rows if r["split"] == "room"], labels, max_empty)
+    rows = train + [r for r in rows if r["split"] != "room"]
+    parts = {"room": [], "room-dev": []}
+    for r in rows:
         part = "train" if r["split"] == "room" else "room-dev"
         dest_dir = stage / part / "audio"
         dest_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -142,6 +161,12 @@ def main(argv=None):
     s.add_argument(
         "--hyp", required=True, help="hypothesis name under <work>/hyp to use as labels"
     )
+    s.add_argument(
+        "--max-empty",
+        type=float,
+        default=0.1,
+        help="largest share of empty labels among the training room clips (default 0.1)",
+    )
     a = ap.parse_args(argv)
     data = pathlib.Path(a.data).expanduser()
     work = private_dir(a.work)
@@ -152,7 +177,9 @@ def main(argv=None):
         mins = sum(r["secs"] for r in rows) / 60
         print(f"room.py: {len(rows)} clips, {mins:.1f} min, in {work}")
     else:
-        counts = stage_rows(work, data, pathlib.Path(a.stage).expanduser(), a.hyp)
+        counts = stage_rows(
+            work, data, pathlib.Path(a.stage).expanduser(), a.hyp, a.max_empty
+        )
         print(
             f"room.py: staged {counts['room']} training and {counts['room-dev']} held-out room clips"
         )

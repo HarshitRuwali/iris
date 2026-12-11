@@ -132,7 +132,10 @@ scored better on read-v1. `tools/asr-finetune/room.py` adds everyday room clips 
 `room.py pick <work dir>` chooses saved captures the bench does not use (`voice-samples/`, and
 `debug-empty/`, the captures the listener returned nothing for), `bench.py decode` labels them
 with the live recogniser, and `room.py stage <work dir> <stage dir> --hyp <name>` adds most of
-them to the training manifest and holds the rest out as the `room-dev` part. Training then
+them to the training manifest and holds the rest out as the `room-dev` part. Empty labels
+are capped at a tenth of the training room clips (`--max-empty`): an empty label is often
+speech the live model missed, and a run where half of them were empty learned to drop speech
+(71 clips of speech lost on the bench against the live model's 23). Training then
 holds the model to the live recogniser's own output on room audio. `run-gpu.sh` (with
 `STAGE_NAME` naming that stage) scores `room-dev` for every setting, and
 `tools/asr-finetune/choose.py` refuses a setting that writes the name, or writes text on an

@@ -140,6 +140,19 @@ class StageTest(unittest.TestCase):
         room.stage_rows(self.work, self.data.root, self.stage, "live")
         self.assertEqual(sum(r["script"] == "room" for r in self.manifest("train")), 4)
 
+    def test_empty_labels_are_capped_in_training_only(self):
+        counts = room.stage_rows(self.work, self.data.root, self.stage, "live", 0.1)
+        train = [r for r in self.manifest("train") if r["script"] == "room"]
+        self.assertTrue(train)
+        self.assertTrue(all(r["text"] for r in train))
+        self.assertEqual(counts["room-dev"], 2)
+
+    def test_a_cap_of_one_half_keeps_as_many_empty_as_full(self):
+        labels = {"a": "x", "b": "y", "c": "", "d": "", "e": ""}
+        rows = [{"id": k} for k in labels]
+        kept = room.cap_empty(rows, labels, 0.5)
+        self.assertEqual([r["id"] for r in kept], ["a", "b", "c", "d"])
+
     def test_a_missing_label_is_refused(self):
         jsonl(self.work / "hyp/live.jsonl", [])
         with self.assertRaises(SystemExit):
