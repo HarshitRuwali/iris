@@ -31,6 +31,7 @@ All under `services/iris-voice-relay/tests/`:
 | `test_spotify_search.py` | how the track search picks a result (an exact title over Spotify's first hit, artists, errors; made-up results, no network) |
 | `test_parallel.py` | the held Hermes run (adopted, stopped or restarted by the fast tier's decision, with a fake Hermes) and the weak wake in a busy room |
 | `test_duck_pending.py` | the `.duck` volume commands and the `.pending` claim |
+| `test_speaker_muted.py` | a spoken reply while the speaker is muted or turned down (the `wpctl` check: parsing, failing open, the 10 s cache) reaches the room once with the `(speaker muted) ` note (a local reply, a Hermes reply, an announcement, a timer, a line nothing posts, a streamed reply); nothing extra when audible or in a test session; `wpctl` and the poster are stubbed |
 | `test_announce.py` | what other programs hand the relay through the spool (announcements, the mic notice, the listener's `bare` and `heard_ms` keys) |
 | `test_background.py` | the background-job note (the data framing, workers that died, the long-work instruction) |
 | `test_work_room.py` | the work mark (the header and its near-misses, the work terms, the plugin's marker files) and its routing (the work room, no work room, a personal session, approvals, `[IGNORE]`, the "rest is in" notice, the fast tier's history; the real poster runs with a recording stand-in for `iris-matrix-send`) |
@@ -105,7 +106,7 @@ nothing that waits on the network or on a child process runs while it is held. T
 
 Every test file that loads the relay first calls `guard_speaker()` from
 `services/iris-voice-relay/tests/speaker_guard.py`. It puts stub `pw-play`, `hermes`,
-`iris-tts`, `soloist` and `playerctl` commands first on PATH and in the relay's settings,
+`iris-tts`, `soloist`, `playerctl` and `wpctl` commands first on PATH and in the relay's settings,
 sets `IRIS_DATA_DIR` to a fresh temporary directory, `HERMES_API` to `http://127.0.0.1:9/`
 (nothing listens there) and `HERMES_ENV_FILE` to a file that does not exist, all before the
 relay loads. It also pins `IRIS_PARALLEL_HERMES=0`, so a held Hermes run does not put a call
@@ -133,7 +134,7 @@ What a run is made of ([the crate's README](../../libs/iris-scenarios/README.md)
 - **Fakes for everything the relay touches.** The gateway's runs API (scripted events, output,
   status, failures, a start that is slow, an approval the run waits for), the fast tier's streamed
   chat completions, the speech socket and the voiceprint socket, and a shim for each command the
-  relay runs (`pw-play`, `soloist`, `playerctl`, `iris-lamp`, `iris-matrix-send`, the synthesiser
+  relay runs (`pw-play`, `wpctl`, `soloist`, `playerctl`, `iris-lamp`, `iris-matrix-send`, the synthesiser
   binary, and tripwires for `hermes`, `iris-listen` and `python3`). A fake listener consumes `.arm`
   and `.follow` and writes the control files a scenario asks for (`.barge`, `.mic-silent`,
   `.call-wake`, `.duck`).

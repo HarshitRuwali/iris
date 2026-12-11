@@ -3,7 +3,7 @@ iris state directory.
 
 Call `guard_speaker()` before the relay module is loaded (the relay reads its settings from
 the environment when it is imported). It creates a directory holding stub `pw-play`,
-`hermes`, `iris-matrix-send`, `iris-tts`, `soloist` and `playerctl` commands that do nothing, print nothing and
+`hermes`, `iris-matrix-send`, `iris-tts`, `soloist`, `playerctl` and `wpctl` commands that do nothing, print nothing and
 exit 0, puts it first on PATH, and sets the relay's environment so that whatever a test
 forgets to fake runs a stub or fails at once instead of touching the real thing:
 
@@ -56,7 +56,15 @@ import pathlib
 import shutil
 import tempfile
 
-STUBS = ("pw-play", "hermes", "iris-matrix-send", "iris-tts", "soloist", "playerctl")
+STUBS = (
+    "pw-play",
+    "hermes",
+    "iris-matrix-send",
+    "iris-tts",
+    "soloist",
+    "playerctl",
+    "wpctl",
+)
 DEAD_API = "http://127.0.0.1:9/"  # the discard port: nothing listens there
 
 
