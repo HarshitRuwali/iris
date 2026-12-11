@@ -9,6 +9,7 @@ scorer, and every answer is held against a small reference model of the rules:
   a sound-alike wake is judged in any room (a TV wakes her that way)
   a busy wake, or a drop for a weak wake or in a busy room, keeps the room busy for the hold
   a quiet room is never scored for a plain wake or a follow-up, and a name drop holds nothing
+  a follow-up within 30 s of any drop is judged, in any room, and a drop starts the 30 s again
   while call mode is on, "call's over" is never judged by the gate, and nothing else changes
 """
 
@@ -45,10 +46,11 @@ for key in (
 ):
     os.environ.pop(key, None)
 
-MIN, BUSY, HOLD = (
+MIN, BUSY, HOLD, AFTER_DROP = (
     0.12,
     3,
     600,
+    30,
 )  # the documented defaults, written here and not read back
 LOW, HIGH = -0.3, 0.5
 
@@ -64,7 +66,7 @@ class Clock:
 def gen_event(rng):
     """(seconds later, origin, weak, busy, name_at, local command, score)."""
     return (
-        rng.choice([0, 1, 5, 40, 299, 601, 700, 1300]),
+        rng.choice([0, 1, 5, 30, 31, 40, 299, 601, 700, 1300]),
         rng.choice(["wake", "wake", "wake", "follow", "heard"]),
         rng.random() < 0.3,
         rng.choice([0, 0, 1, 2, 3, 5]),
@@ -84,6 +86,7 @@ class Model:
 
     def __init__(self):
         self.busy_until = -1.0
+        self.dropped_at = None
 
     def step(self, now, origin, weak, busy, name_at, local, score):
         """(dropped, scorer asked)."""
@@ -91,22 +94,30 @@ class Model:
             return False, False
         if origin == "wake" and busy >= BUSY:
             self.busy_until = now + HOLD
-        if now < self.busy_until:
-            why = "busy"
-        elif origin == "wake" and weak:
-            why = "weak"
-        elif origin == "wake" and name_at in ("first", "last"):
-            why = None if name_at == "first" and local else "name"
-        else:
-            why = None
+        why = self.why(now, origin, weak, name_at, local)
         if why is None:
             return False, False
         if score is None:
             return False, True
         low = score < MIN
+        if low:
+            self.dropped_at = now
         if low and why in ("busy", "weak"):
             self.busy_until = now + HOLD
         return low, True
+
+    def why(self, now, origin, weak, name_at, local):
+        """Why the session is judged, or None."""
+        if now < self.busy_until:
+            return "busy"
+        if origin == "follow":
+            recent = self.dropped_at is not None and now - self.dropped_at <= AFTER_DROP
+            return "after-drop" if recent else None
+        if weak:
+            return "weak"
+        if name_at in ("first", "last"):
+            return None if name_at == "first" and local else "name"
+        return None
 
 
 def gate_matches_model(run):

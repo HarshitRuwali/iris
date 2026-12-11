@@ -152,6 +152,47 @@ def test_a_drop_for_the_name_does_not_hold_the_room():
     check(gate.busy_until == 100.0 + 600, "a busy drop did not hold")
 
 
+def follow():
+    return m.Utterance(
+        "thank you", "follow", pathlib.Path("/nonexistent.wav"), None, time.time()
+    )
+
+
+def test_a_follow_after_a_drop_is_judged():
+    """The listener keeps its follow window open after a wake the relay dropped, and the
+    voice that was dropped keeps talking into it: a follow-up within
+    VOICEPRINT_AFTER_DROP_S of any drop is judged, in a quiet room too, and a drop starts
+    the time again. His own follow-up passes; one later than that is not judged."""
+    now, score, asked = [100.0], [OTHERS], []
+
+    def scorer(wav):
+        asked.append(wav)
+        return score[0]
+
+    gate = m.VoiceprintGate(scorer, clock=lambda: now[0])
+    check(not gate.rejects(follow()), "a follow-up with no drop before it was dropped")
+    check(asked == [], "a follow-up in a quiet room with no drop was judged")
+    check(
+        gate.rejects(wake("first", "quiet"), local=lambda: False),
+        "the wake went through",
+    )
+    now[0] += 5
+    del LOGS[:]
+    check(gate.rejects(follow()), "the follow-up right after a drop went through")
+    check(LOGS[-1].endswith("reason=after-drop"), f"{LOGS}")
+    check(gate.busy_until == 0.0, "an after-drop drop started the busy hold")
+    now[0] += (
+        m.VOICEPRINT_AFTER_DROP_S - 1
+    )  # inside the time the last drop started again
+    score[0] = HIS
+    check(not gate.rejects(follow()), "his own follow-up after a drop was dropped")
+    check(len(asked) == 3, f"the follow-up was not judged: {len(asked)}")
+    now[0] += m.VOICEPRINT_AFTER_DROP_S + 1
+    score[0] = OTHERS
+    check(not gate.rejects(follow()), "a follow-up long after the drop was judged")
+    check(len(asked) == 3, "a follow-up long after the drop was scored")
+
+
 def test_the_log_line_says_why():
     """The line keeps its fields and ends with the reason; no transcript, no path."""
     cases = [
@@ -366,6 +407,17 @@ def test_a_name_drop_leaves_the_room_quiet():
     check(len(r.scored) == 1 and r.started != [], "the next wake was judged")
 
 
+def test_a_dropped_wake_leaves_no_follow_up_through_the_relay():
+    """A TV wake by name, dropped, then its "Thank you." as a follow-up: nothing runs, the
+    local thanks included, and no session line is written for presence to read."""
+    r = new_relay(OTHERS)
+    spool(r, "what is the capital of france", "first")
+    spool(r, "Thank you.", origin="follow")
+    check(len(r.scored) == 2, f"the follow-up was not judged: {r.scored}")
+    check(r.dispatched == [] and r.started == [], f"{r.dispatched} {r.started}")
+    check(not any(line.startswith("session (") for line in LOGS), f"{LOGS}")
+
+
 def test_the_switch_works_through_the_relay():
     os.environ["IRIS_VOICEPRINT_NAME"] = "0"
     try:
@@ -389,5 +441,7 @@ test_a_last_position_name_is_judged_even_for_a_local_command()
 test_a_name_alone_or_no_key_is_not_judged_for_its_position()
 test_no_answer_from_the_scorer_lets_a_session_through()
 test_a_name_drop_leaves_the_room_quiet()
+test_a_follow_after_a_drop_is_judged()
+test_a_dropped_wake_leaves_no_follow_up_through_the_relay()
 test_the_switch_works_through_the_relay()
 print("ok")

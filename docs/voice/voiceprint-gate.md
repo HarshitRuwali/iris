@@ -19,6 +19,7 @@ and is never scored. A session is judged for one of these reasons, and the log l
 | `reason=` | A session is judged when | Dropping one |
 |---|---|---|
 | `busy` | the room is busy: any wake or follow-up while it is | keeps the room busy |
+| `after-drop` | a follow-up heard within 30 s of any request the gate dropped, in any room | leaves the room as it is |
 | `weak` | the wake is a sound-alike of her name (`"wake": "weak"`), in any room | keeps the room busy |
 | `name-first` | the wake is by her name, which stands first (`"name_at": "first"`), in any room, unless the request is a local command | leaves the room as it is |
 | `name-last` | the wake is by her name, which stands last (`"name_at": "last"`), in any room, a local command included | leaves the room as it is |
@@ -51,6 +52,14 @@ and is never scored. A session is judged for one of these reasons, and the log l
   quiet room is no evidence of a TV, and a ten minute hold would put his own next wakes and
   follow-ups under the 0.12 mark, which a far-away "Good morning." misses (see the numbers
   below).
+- **A follow-up right after a drop.** The listener does not know the relay dropped a wake, so
+  it keeps its follow window open, and the voice that was dropped (a TV that said her name)
+  keeps talking into it. Seen 2026-12-11: a TV wake dropped for `name-first`, then its
+  "Thank you." got through as a follow-up in a quiet room and was answered at an empty house,
+  and the accepted follow-up counted as his voice for [presence](presence.md). So for 30 s
+  after any drop (`VOICEPRINT_AFTER_DROP_S` in the relay), a follow-up is judged too; a drop
+  then starts the 30 s again. His own wrongly dropped wake loses nothing: a follow-up in his
+  voice scores above the mark and runs.
 - **No `name_at` key.** A session from an older listener, a sound-alike wake and a "Friday"
   wake carry no position and are judged as before: only for `busy` and `weak`.
 
