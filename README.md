@@ -142,7 +142,8 @@ Its tests run in CI's `iris-mail` job.
 Gmail and Calendar access through Google's hosted MCP servers, which Google requires of AI
 agents from 2027-02-01, is the Rust command `iris-google` (read mail, events and tasks, create
 events and tasks) over the `libs/iris-google` library; setup, commands and limits are in its
-[README](services/iris-google/README.md). It does not change the mail job.
+[README](services/iris-google/README.md). Hermes calls it through the skill
+`hermes/skills/iris-google/`. It does not change the mail job.
 
 The T3 project digest (a background refresh of every T3 Code project's state, so "where are we
 on <project>" is answered from one file) lives in `hermes/jobs/t3-digest/`; setup and limits

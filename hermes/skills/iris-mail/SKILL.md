@@ -23,6 +23,14 @@ mail (codes, bank, medical and similar) is never shown to you: you only learn th
 - "Summarise today's newsletters", "anything worth reading in my Proton mail?"
 - Do not use it to send or answer mail, or to change mail in any way. Say so plainly if asked.
 
+## Calendar and Google mail
+
+Calendar questions ("what's on today?", "next meeting") go to the `iris-google` skill, not
+here. The rule, the same in the `iris-google` skill: Gmail reads stay on `iris-mail`, whose
+in-code sensitive-mail guard keeps codes, bank and medical mail from you; `iris-google` has no
+such guard yet, so its `gmail` commands are not used to answer mail questions until a guard
+runs over its output. Proton Mail and the newsletter digest stay here too.
+
 ## Prerequisites
 
 - Credentials are set up by the owner under `~/.config/iris-mail/` (Gmail token, Proton Bridge

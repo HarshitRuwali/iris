@@ -5,7 +5,10 @@ mail, calendar events and tasks, creates calendar events and tasks, and ticks or
 task; it does nothing else. It is the replacement for
 the REST calls of `hermes/jobs/iris-mail` (Python), which Google stops allowing for AI agents
 from 2027-02-01. This crate does not change that job; it is the access layer a Rust job, or the
-mail job through the command, can use instead. The OAuth flow, the MCP client, the tool
+mail job through the command, can use instead. Hermes calls it through the skill
+[`hermes/skills/iris-google`](../../hermes/skills/iris-google/SKILL.md), which answers calendar
+questions, creates an event after the owner confirms it, and adds a task to every "remind me"
+reminder; Gmail reads stay with the mail job's sensitive-mail guard. The OAuth flow, the MCP client, the tool
 allowlist and the scope rules are in the library, [libs/iris-google](../../libs/iris-google/README.md);
 this is the command line around it.
 
