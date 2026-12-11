@@ -36,6 +36,9 @@ spec = importlib.util.spec_from_file_location(
 )
 m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
+m.speaker_silent = lambda: (
+    False
+)  # the muted-speaker check has its own tests (test_speaker_muted.py)
 
 REAL_RUN, REAL_POPEN = subprocess.run, subprocess.Popen
 REAL_WATCHER, REAL_MAX_PARALLEL = m.RunWatcher, m.MAX_PARALLEL

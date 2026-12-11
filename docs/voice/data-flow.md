@@ -136,7 +136,14 @@ EMEET mic -> pw-record -> iris-listen -> voice-spool/<ms>.wav + <ms>.json
    the speaker; after that it is spoken without waiting. A local reply (see below) is
    spoken right away, ahead of Hermes replies that are held back, and is not cut at three
    sentences. Every handled session is also posted to the room: his words ("You:", with the
-   recording) and Iris's reply. A dropped session, and a run whose reply contains
+   recording) and Iris's reply. While the speaker is muted or turned down below 5 % (the
+   `wpctl get-volume` check of `IRIS_SINK`, else the default sink, reused for 10 s; a check
+   that fails counts as audible), each of those posts that is also spoken (a local reply,
+   a Hermes reply, an announcement, a timer, "didn't catch that", an approval) starts with
+   `(speaker muted) `, and a spoken line nothing posts (a failure notice, a reminder, the
+   "slow" notice) is posted that way by the speaker, once; the journal says
+   `speaker muted: reply posted to Matrix` and never the text. Playback still runs. Test
+   sessions are neither checked nor posted. A dropped session, and a run whose reply contains
    `[IGNORE]` (the bare-wake exception above aside), post nothing.
 6. Once a reply has been spoken to the end (the last piece of a Hermes reply, a local
    reply, the "didn't catch that" line) the relay touches `.follow`: for `FOLLOW_S` his
