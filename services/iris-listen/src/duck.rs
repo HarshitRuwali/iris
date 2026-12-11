@@ -1,5 +1,6 @@
 //! Ducking the music while Iris listens and thinks. Soloist (the Spotify Connect daemon on this
-//! box, driven with `soloist ctl`) is turned down to `DUCK_LEVEL` when a wake is heard, and
+//! box, driven with `soloist ctl`) is turned down to `DUCK_LEVEL` when a wake is heard while
+//! Soloist is the active Spotify Connect device (music playing on another device is left alone), and
 //! back to the volume it had when the room has been calm for `DUCK_HOLD_S`.
 //!
 //! The decisions are small pure functions ([`parse_now`], [`should_duck`], [`volume_unchanged`],
@@ -16,6 +17,14 @@
 //! deleted only once the volume is known to be right: a restore the player could not take is
 //! tried again ([`MAX_RESTORE_TRIES`] times, with growing pauses), and a duck whose `volume`
 //! call failed is checked against the real volume before its record is dropped.
+//!
+//! The volume is only ever set while Soloist on this box is the active device. When the account
+//! plays elsewhere at restore time (or at start, or when a wake finds a kept record), nothing
+//! is set, the duck and its record stay as they are, and the player is asked again every
+//! [`INACTIVE_RECHECK_S`] seconds. Those looks are not failed tries: they never count toward
+//! [`MAX_RESTORE_TRIES`] and never give up, so the volume still goes back whenever this box
+//! plays again (at the duck level), and the record goes when the relay applies a volume command
+//! of its own or the volume then differs.
 
 use crate::{relay_intent, OpenSession, Origin, Window};
 use std::io::Read;
@@ -40,6 +49,8 @@ pub const MAX_RESTORE_TRIES: u32 = 6;
 const RETRY_BASE_S: f64 = 1.0;
 /// Longest pause between two tries.
 const RETRY_MAX_S: f64 = 16.0;
+/// Pause between two looks at the player while another device is the active one.
+const INACTIVE_RECHECK_S: f64 = 5.0;
 /// The record of a duck in the spool directory.
 pub const DUCK_FILE: &str = ".duck";
 /// `SOLOIST_BIN` default, as the relay has it.
@@ -101,10 +112,15 @@ pub struct NowState {
     pub playing: bool,
     /// The volume in percent, when the output has one.
     pub volume: Option<u32>,
+    /// Soloist on this box is the active Spotify Connect device (`is_active`). When another
+    /// device plays (a laptop elsewhere), `status` and `volume` are that device's, and a
+    /// volume command would turn it down. A missing key counts as active (an older Soloist).
+    pub active: bool,
 }
 
 /// The state in the output of `soloist ctl now --json`: the top-level `status` and `volume`
-/// (the track and context objects are skipped, so a title cannot be mistaken for a key).
+/// and `is_active` (the track and context objects are skipped, so a title cannot be mistaken
+/// for a key).
 /// `None` when the text is not a JSON object with a `status`.
 pub fn parse_now(json: &str) -> Option<NowState> {
     let status = top_level_value(json, "status")?;
@@ -112,9 +128,11 @@ pub fn parse_now(json: &str) -> Option<NowState> {
         .and_then(|v| v.parse::<f64>().ok())
         .filter(|v| v.is_finite() && *v >= 0.0)
         .map(|v| v.round().min(100.0) as u32);
+    let active = top_level_value(json, "is_active").is_none_or(|v| v != "false");
     Some(NowState {
         playing: status.eq_ignore_ascii_case("playing"),
         volume,
+        active,
     })
 }
 
@@ -247,7 +265,7 @@ impl Cursor<'_> {
 /// Whether to turn the music down: it is playing, louder than `level`, and this listener has
 /// not ducked it already.
 pub fn should_duck(now: &NowState, level: u32, ducked: bool) -> bool {
-    !ducked && now.playing && now.volume.is_some_and(|v| v > level)
+    !ducked && now.active && now.playing && now.volume.is_some_and(|v| v > level)
 }
 
 /// Whether the volume is still the one the duck set: `level`, give or take one point (the
@@ -459,7 +477,8 @@ fn backoff_s(fails: u32) -> f64 {
 /// A record is only dropped once the volume is known to be right. A restore that cannot reach
 /// the player keeps the record and the duck, and is tried again after a growing pause, up to
 /// [`MAX_RESTORE_TRIES`] times; then the duck is let go and the record stays (the next wake that
-/// finds the music still at the duck level takes it over, and a restart puts it back).
+/// finds the music still at the duck level takes it over, and a restart puts it back). While
+/// another device is the active one the restore waits without counting a try (module docs).
 pub struct DuckWorker<P> {
     player: P,
     cfg: DuckCfg,
@@ -471,6 +490,16 @@ pub struct DuckWorker<P> {
     fails: u32,
     /// Audio time before which no new try is made.
     retry_at: f64,
+    /// The last look found another device active: the duck waits for this box to play again.
+    away: bool,
+}
+
+/// What a try at giving the volume back found.
+enum Put {
+    /// The duck is over; the line to log, if any.
+    Done(Option<String>),
+    /// Another device is the active one: nothing was set.
+    Away,
 }
 
 impl<P: Player> DuckWorker<P> {
@@ -485,6 +514,7 @@ impl<P: Player> DuckWorker<P> {
             warned_restore: false,
             fails: 0,
             retry_at: 0.0,
+            away: false,
         }
     }
 
@@ -493,9 +523,10 @@ impl<P: Player> DuckWorker<P> {
         self.ducked
     }
 
-    /// Whether a restore failed and will be tried again.
+    /// Whether a restore failed or waits for this box to be the active device, and will be
+    /// tried again.
     pub fn retrying(&self) -> bool {
-        self.ducked && self.fails > 0
+        self.ducked && (self.fails > 0 || self.away)
     }
 
     /// A failure of `kind` is reported once; its next success arms the report again.
@@ -590,15 +621,17 @@ impl<P: Player> DuckWorker<P> {
 
     /// A record left by a restore that gave up (see [`DuckWorker`]) while the music still is at
     /// the duck level: the duck is this worker's again, so the next calm restores it.
+    /// Never against another device that happens to be at that volume.
     fn adopt(&mut self, now: &NowState) -> bool {
-        self.ducked = self.at_level(now) && self.recorded().is_some();
+        self.ducked = now.active && self.at_level(now) && self.recorded().is_some();
         self.ducked
     }
 
     /// Give the volume back at audio time `at`: the original in the record, but only when the
     /// volume is still the duck level. A record that is gone (the relay applied a volume command
     /// of its own and deleted it) just ends the duck. After a failed try nothing is done before
-    /// the pause is over. The record is removed once the duck is over, never before.
+    /// the pause is over. While another device is the active one nothing is set and the record
+    /// stays (see the module docs). The record is removed once the duck is over, never before.
     pub fn restore(&mut self, at: f64) -> Option<String> {
         if !self.ducked || at < self.retry_at {
             return None;
@@ -606,8 +639,14 @@ impl<P: Player> DuckWorker<P> {
         let Some(original) = self.recorded() else {
             return self.finish(None);
         };
-        match self.put_back(original) {
-            Ok(line) => self.finish(line),
+        let tried = self.put_back(original);
+        self.away = matches!(tried, Ok(Put::Away));
+        match tried {
+            Ok(Put::Done(line)) => self.finish(line),
+            Ok(Put::Away) => {
+                self.retry_at = at + INACTIVE_RECHECK_S;
+                None
+            }
             Err(why) => self.restore_failed(at, &why),
         }
     }
@@ -618,6 +657,7 @@ impl<P: Player> DuckWorker<P> {
         self.warned_restore = false;
         self.fails = 0;
         self.retry_at = 0.0;
+        self.away = false;
         let _ = std::fs::remove_file(&self.file);
         line
     }
@@ -631,6 +671,7 @@ impl<P: Player> DuckWorker<P> {
             self.warned_restore = false;
             self.fails = 0;
             self.retry_at = 0.0;
+            self.away = false;
             return Some(format!("UNDUCK gave up ({why}), {DUCK_FILE} kept"));
         }
         self.retry_at = at + backoff_s(self.fails);
@@ -649,17 +690,24 @@ impl<P: Player> DuckWorker<P> {
         self.restore(0.0)
     }
 
-    /// Set the volume to `original` if it still is the duck level. `Ok(None)` when the record
-    /// went while the player was asked (the relay took the volume over); `Err` when the player
-    /// could not be reached or did not take the volume.
-    fn put_back(&mut self, original: u32) -> Result<Option<String>, String> {
+    /// Set the volume to `original` if this box is the active device and the volume still is
+    /// the duck level. `Done(None)` when the record went while the player was asked (the relay
+    /// took the volume over); `Away` when another device is active (that device's volume is not
+    /// this duck's to judge or set); `Err` when the player could not be reached or did not take
+    /// the volume.
+    fn put_back(&mut self, original: u32) -> Result<Put, String> {
         // the volume is read right before it is written
         let now = self.player.now()?;
+        if !now.active {
+            return Ok(Put::Away);
+        }
         if !self.at_level(&now) {
-            return Ok(Some("UNDUCK skipped (volume changed)".to_string()));
+            return Ok(Put::Done(Some(
+                "UNDUCK skipped (volume changed)".to_string(),
+            )));
         }
         let set = self.set_if_recorded(original)?;
-        Ok(set.then(|| format!("UNDUCK to={original}")))
+        Ok(Put::Done(set.then(|| format!("UNDUCK to={original}"))))
     }
 }
 
@@ -788,7 +836,8 @@ impl Ducking {
     /// deleted it, so the duck is only forgotten). A restore in flight is waited for, so a
     /// duck begun right after it is not restored by a second request. After a restore that
     /// failed the calm is kept, so the request is repeated at every check; the worker holds
-    /// the pauses between tries and gives up in the end.
+    /// the pauses between tries and gives up in the end (it only waits, with no end, while
+    /// another device is the active one).
     pub fn poll(&mut self, now: f64, activity: Activity) {
         let served = self.shared.served.load(Ordering::SeqCst);
         if let Some(sent_at) = self.restoring {
@@ -846,7 +895,8 @@ mod tests {
             parse_now(NOW_IDLE),
             Some(NowState {
                 playing: false,
-                volume: Some(60)
+                volume: Some(60),
+                active: false
             })
         );
         // the nested decorations hold a status and a volume of their own: not those
@@ -854,8 +904,18 @@ mod tests {
             parse_now(NOW_PLAYING),
             Some(NowState {
                 playing: true,
-                volume: Some(60)
+                volume: Some(60),
+                active: true
             })
+        );
+        // another device plays: the state is its own, and not this box's
+        let elsewhere = NOW_PLAYING.replace(r#""is_active":true"#, r#""is_active":false"#);
+        assert!(!parse_now(&elsewhere).unwrap().active);
+        // an older Soloist without the key counts as active
+        assert!(
+            parse_now(r#"{"status":"playing","volume":50}"#)
+                .unwrap()
+                .active
         );
     }
 
@@ -919,7 +979,11 @@ mod tests {
     }
 
     fn state(playing: bool, volume: Option<u32>) -> NowState {
-        NowState { playing, volume }
+        NowState {
+            playing,
+            volume,
+            active: true,
+        }
     }
 
     #[test]
@@ -933,6 +997,12 @@ mod tests {
         assert!(!should_duck(&state(false, Some(60)), 20, false));
         // volume unknown
         assert!(!should_duck(&state(true, None), 20, false));
+        // the music plays on another Spotify Connect device: its volume is not touched
+        let elsewhere = NowState {
+            active: false,
+            ..state(true, Some(60))
+        };
+        assert!(!should_duck(&elsewhere, 20, false));
         // already ducked by this listener
         assert!(!should_duck(&state(true, Some(60)), 20, true));
     }
@@ -1114,6 +1184,14 @@ mod tests {
             }
         }
 
+        /// Spotify moves to another device that plays at `volume` (or back to this box).
+        fn elsewhere(&self, volume: u32) {
+            *self.state.borrow_mut() = Ok(NowState {
+                active: false,
+                ..state(true, Some(volume))
+            });
+        }
+
         /// Someone else sets the volume: the daemon now reports it.
         fn user_sets(&self, volume: u32) {
             *self.state.borrow_mut() = Ok(state(true, Some(volume)));
@@ -1154,6 +1232,15 @@ mod tests {
     fn assert_ducked_from_60(w: &mut DuckWorker<Fake>, dir: &std::path::Path) {
         assert_eq!(w.duck().as_deref(), Some("DUCK from=60 to=20"));
         assert!(w.ducked());
+        assert_eq!(
+            std::fs::read_to_string(dir.join(DUCK_FILE)).unwrap(),
+            "60\n"
+        );
+    }
+
+    /// The duck stands, waiting to be put back, and its record still holds 60.
+    fn assert_pending_from_60(w: &DuckWorker<Fake>, dir: &std::path::Path) {
+        assert!(w.ducked() && w.retrying());
         assert_eq!(
             std::fs::read_to_string(dir.join(DUCK_FILE)).unwrap(),
             "60\n"
@@ -1283,11 +1370,7 @@ mod tests {
             w.restore(10.0).as_deref(),
             Some("UNDUCK failed (timed out after 2s)")
         );
-        assert!(w.ducked() && w.retrying());
-        assert_eq!(
-            std::fs::read_to_string(dir.join(DUCK_FILE)).unwrap(),
-            "60\n"
-        );
+        assert_pending_from_60(&w, &dir);
         // within the pause nothing is asked of the player
         let reads = *fake.reads.borrow();
         assert_eq!(w.restore(10.5), None);
@@ -1324,6 +1407,90 @@ mod tests {
         *fake.refuse_set.borrow_mut() = true;
         assert!(w.restore(20.0).unwrap().starts_with("UNDUCK failed"));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_restore_never_sets_the_volume_of_another_device() {
+        // the laptop plays at the duck level: the record does not make it 60
+        let fake = Fake::playing(60);
+        let (mut w, dir) = worker("away-level", &fake);
+        assert_ducked_from_60(&mut w, &dir);
+        fake.elsewhere(20);
+        assert_eq!(w.restore(T), None);
+        assert_eq!(*fake.sets.borrow(), [20], "only the duck set a volume");
+        assert!(w.ducked() && dir.join(DUCK_FILE).exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn another_device_playing_keeps_the_record_and_is_not_a_changed_volume() {
+        let fake = Fake::playing(60);
+        let (mut w, dir) = worker("away-changed", &fake);
+        assert_ducked_from_60(&mut w, &dir);
+        fake.elsewhere(45);
+        assert_eq!(w.restore(T), None, "no skipped line");
+        assert_pending_from_60(&w, &dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_desk_is_restored_once_it_is_the_active_device_again() {
+        let fake = Fake::playing(60);
+        let (mut w, dir) = worker("away-back", &fake);
+        assert_ducked_from_60(&mut w, &dir);
+        fake.elsewhere(45);
+        // far more looks than there are tries: none of them is a failure
+        let mut at = T;
+        for _ in 0..(MAX_RESTORE_TRIES * 3) {
+            assert_eq!(w.restore(at), None);
+            at += INACTIVE_RECHECK_S;
+        }
+        assert!(w.ducked() && dir.join(DUCK_FILE).exists());
+        // the pause between looks holds: no `soloist` call inside it
+        let reads = *fake.reads.borrow();
+        assert_eq!(w.restore(at - 0.5), None);
+        assert_eq!(*fake.reads.borrow(), reads);
+        // playback comes back to the desk at the duck level
+        *fake.state.borrow_mut() = Ok(state(true, Some(20)));
+        assert_eq!(w.restore(at).as_deref(), Some("UNDUCK to=60"));
+        assert_eq!(*fake.sets.borrow(), [20, 60]);
+        assert!(!w.ducked() && !w.retrying());
+        assert_no_record_and_clean(&dir);
+    }
+
+    #[test]
+    fn a_kept_record_is_not_adopted_while_another_device_plays() {
+        let fake = Fake::playing(60);
+        let (mut w, dir) = worker("away-adopt", &fake);
+        std::fs::write(dir.join(DUCK_FILE), "70\n").unwrap();
+        fake.elsewhere(20);
+        assert_eq!(w.duck(), None);
+        assert!(!w.ducked());
+        assert!(fake.sets.borrow().is_empty());
+        assert!(dir.join(DUCK_FILE).exists());
+        // the desk plays at the duck level: now it is adopted, and the restore uses the record
+        *fake.state.borrow_mut() = Ok(state(true, Some(20)));
+        assert_eq!(w.duck(), None);
+        assert!(w.ducked());
+        assert_eq!(w.restore(T).as_deref(), Some("UNDUCK to=70"));
+        assert_no_record_and_clean(&dir);
+    }
+
+    #[test]
+    fn a_stale_record_at_start_waits_while_another_device_plays() {
+        let fake = Fake::playing(60);
+        let (mut w, dir) = worker("away-recover", &fake);
+        std::fs::write(dir.join(DUCK_FILE), "70\n").unwrap();
+        fake.elsewhere(20);
+        assert_eq!(w.recover(), None);
+        assert!(fake.sets.borrow().is_empty());
+        assert!(w.ducked() && dir.join(DUCK_FILE).exists());
+        *fake.state.borrow_mut() = Ok(state(true, Some(20)));
+        assert_eq!(
+            w.restore(T + INACTIVE_RECHECK_S).as_deref(),
+            Some("UNDUCK to=70")
+        );
+        assert_no_record_and_clean(&dir);
     }
 
     #[test]
