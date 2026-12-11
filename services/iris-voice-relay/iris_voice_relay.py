@@ -1145,6 +1145,9 @@ OWNER_LOCAL = frozenset(
     }
 )
 OWNER_AWAY_STALE_S = 6 * 3600  # an "away" not re-checked this long is not believed
+VOICEPRINT_AFTER_DROP_MAX_S = (
+    120  # a drop judges follow-ups for this long, then is forgotten
+)
 
 
 def owner_only_on():
@@ -1175,19 +1178,21 @@ def owner_allows(found):
 
 
 class VoiceprintGate:
-    """Drops a request that is not his voice. Every reason a session is judged is in
-    `reason`; a judged session whose recording scores below IRIS_VOICEPRINT_MIN is not his and
-    the caller drops it. The room turns busy with a wake whose "busy" count (utterances
-    without a wake phrase in the 15 s before it) reaches IRIS_VOICEPRINT_BUSY, and stays busy
-    for IRIS_VOICEPRINT_HOLD_S after that wake or after any request dropped for a reason that
-    points at a TV: a TV keeps talking, and the speech a dropped wake took up no longer counts
-    toward the next wake's "busy". After any drop, every follow-up is judged ("after-drop")
-    until a wake or follow session gets through: the listener keeps its follow window open
-    after a wake the relay dropped, and the voice that was dropped (a TV that said her name)
-    keeps talking into it, for as long as a follow session can grow ("Thank you." answered at
-    an empty house, 2026-12-11). The owner-only policy (IRIS_OWNER_ONLY) judges the rest, as
-    "owner", and its drops never hold the room. No answer from the scorer lets the request
-    through (fail open, decided in `judge` only)."""
+    """Drops a request that is not his voice. Every reason a session is judged is in `reason`; a
+    judged session whose recording scores below IRIS_VOICEPRINT_MIN is not his and the
+    caller drops it. The room turns busy with a wake whose "busy" count (utterances without
+    a wake phrase in the 15 s before it) reaches IRIS_VOICEPRINT_BUSY, and stays busy for
+    IRIS_VOICEPRINT_HOLD_S after that wake or after any request dropped for a reason that
+    points at a TV: a TV keeps talking, and the speech a dropped wake took up no longer
+    counts toward the next wake's "busy". After any drop, every follow-up is judged
+    ("after-drop") until a wake or follow session gets through: the listener keeps its
+    follow window open after a wake the relay dropped, and the voice that was dropped (a TV
+    that said her name) keeps talking into it, for as long as a follow session can grow
+    ("Thank you." answered at an empty house, 2026-12-11), and forgotten
+    VOICEPRINT_AFTER_DROP_MAX_S after the last drop. The owner-only policy (IRIS_OWNER_ONLY)
+    judges the rest, as "owner", and its drops never hold the room; `judge_owner` applies it
+    to a local command that declined and goes to Hermes after all, and to an armed "yes". No
+    answer from the scorer lets the request through (fail open, decided in `judge` only)."""
 
     # Reasons whose drop keeps the room busy. A name drop does not: another voice saying her
     # name in a quiet room (a guest, a call) is no evidence of a TV.
@@ -1198,6 +1203,7 @@ class VoiceprintGate:
         self.clock = clock
         self.busy_until = 0.0  # the room counts as busy until this clock time
         self.after_drop = False  # the last judged wake or follow session was dropped
+        self.dropped_at = 0.0  # the clock time of that drop
 
     def hold(self):
         """Keep the room busy for IRIS_VOICEPRINT_HOLD_S from now."""
@@ -1219,6 +1225,7 @@ class VoiceprintGate:
         (skip, pause, lamp, timers): anyone may run those, and they stay fast. `local` is asked
         only then; `allowed()` says whether every command is in OWNER_LOCAL and is asked only
         when the policy applies."""
+        self.forget_old_drop()
         if self.clock() < self.busy_until:
             return "busy"
         if req.origin == "follow" and self.after_drop:
@@ -1233,6 +1240,13 @@ class VoiceprintGate:
             return "owner"
         return None
 
+    def forget_old_drop(self):
+        """Clear `after_drop` once VOICEPRINT_AFTER_DROP_MAX_S have passed since the last
+        drop: no follow session can still be that voice's."""
+        age = self.clock() - self.dropped_at
+        if self.after_drop and age > VOICEPRINT_AFTER_DROP_MAX_S:
+            self.after_drop = False
+
     def rejects(self, req, local=None, allowed=None):
         """True when `req` (a wake or follow session) should be dropped as not his voice.
         `local` and `allowed` are functions, see reason."""
@@ -1244,7 +1258,22 @@ class VoiceprintGate:
             self.hold()
         why = self.reason(req, local, allowed)
         self.after_drop = why is not None and self.judge(req, why)
+        if self.after_drop:
+            self.dropped_at = self.clock()
         return self.after_drop
+
+    def judge_owner(self, req, kind):
+        """True when `req` is a hand-off to Hermes (`kind` says which, for the log) that the
+        owner-only policy drops: the policy applies and the recording is not his voice. A
+        session the gate scored as his voice already (`Utterance.verdict`) is not scored
+        again; no answer from the scorer lets it through, as in `judge`."""
+        verdict = getattr(req, "verdict", None)
+        if not owner_only_on() or (verdict is not None and verdict.his):
+            return False
+        if not self.judge(req, "owner"):
+            return False
+        log(f"owner-only: {kind} dropped, not his voice")
+        return True
 
     def judge(self, req, why):
         """Score `req`, judged for `why`: True when it is not his voice. Logs the verdict and
@@ -1258,6 +1287,9 @@ class VoiceprintGate:
             + ("dropped, not his voice" if low else "his voice")
             + f" reason={why}"
         )
+        verdict = getattr(req, "verdict", None)
+        if not low and verdict is not None:
+            verdict.his = True
         if low and why in self.HOLDS:
             self.hold()
         return low
@@ -2140,6 +2172,9 @@ class Utterance(NamedTuple):
     # Her question when this follow session is taken as the answer to it (Expecting): Hermes is
     # given ANSWER_HERMES_NOTE with it, and an [IGNORE] to it is not silent (Relay.ignored).
     answers: str = ""
+    # Whether the voiceprint gate scored this session as his voice (a Verdict, None for a caller
+    # that makes none), shared by every copy: a hand-off to Hermes is not scored twice.
+    verdict: object = None
 
     def weak_busy(self):
         """True for a weak wake heard in a busy room: a wake session whose wake was a
@@ -2170,6 +2205,13 @@ class Utterance(NamedTuple):
         for path in (self.wav,) if audio_only else (self.wav, self.note):
             if path and path.is_file():
                 path.unlink(missing_ok=True)
+
+
+class Verdict:
+    """The voiceprint gate's finding for one session, see Utterance.verdict."""
+
+    def __init__(self):
+        self.his = False  # True once a score said it is his voice
 
 
 class PendingToken:
@@ -3517,6 +3559,9 @@ class Local:
             log(f"local {intent.name} declined")
             if req.spec == "stopped":  # the held run was stopped for this repair
                 req = req._replace(spec="restarted")
+            if self.relay.voiceprint.judge_owner(req, "declined local command"):
+                req.release()
+                return
             self.relay.hand_to_hermes(req)
             return
         if not failed:
@@ -3595,6 +3640,9 @@ class Local:
         already ran; with none run it is the whole sentence as said. His words were posted
         already, so the run does not post them again (`posted`)."""
         req = req._replace(posted=True)
+        if self.relay.voiceprint.judge_owner(req, "declined part of a command"):
+            req.release()  # what ran stays done; the rest is not his to ask of Hermes
+            return
         if not done:
             self.relay.hand_to_hermes(req)
             return
@@ -6979,18 +7027,36 @@ class Relay:
         else:
             self.new_input(req)
 
+    def open_confirm_answer(self, req):
+        """ "yes" or "no" when `req` is a short answer inside the window to an open question of
+        Iris's own ("confirm"), else None (caller holds the lock)."""
+        q = self.pending_yes["q"] if self.pending_yes else self.yesno
+        ans = spoken_answer(req.text)
+        if q is None or ans is None or len(req.text.split()) > ANSWER_MAX_WORDS:
+            return None
+        if q["kind"] != "confirm":
+            return None
+        if q["spoken_at"] is None or time.time() - q["spoken_at"] > ANSWER_WINDOW_S:
+            return None
+        return ans
+
+    def armed_yes_foreign(self, req):
+        """True when `req`, an armed session, would approve an open question of Iris's own
+        and the owner-only policy drops it: judged first (before the lock, as the scorer may
+        be slow) and not his voice. A "no" only denies, so it is never judged."""
+        if req.origin != "armed" or not owner_only_on():
+            return False
+        with self.lock:
+            approves = self.open_confirm_answer(req) == "yes"
+        return approves and self.voiceprint.judge_owner(req, "armed approval")
+
     def answers_open_question(self, req):
         """True when an "armed" session answered the open question (caller holds the
         lock): a short yes or no, at most ANSWER_WINDOW_S after the question was spoken.
         Only to a question of Iris's own ("confirm"). A Hermes approval needs a wake or
         follow session: an armed one might be the TV, and the approval lapses as a deny."""
-        q = self.pending_yes["q"] if self.pending_yes else self.yesno
-        ans = spoken_answer(req.text)
-        if q is None or ans is None or len(req.text.split()) > ANSWER_MAX_WORDS:
-            return False
-        if q["kind"] != "confirm":
-            return False
-        if q["spoken_at"] is None or time.time() - q["spoken_at"] > ANSWER_WINDOW_S:
+        ans = self.open_confirm_answer(req)
+        if ans is None:
             return False
         req.post_you(self.voice)
         if self.pending_yes:
@@ -7057,6 +7123,7 @@ class Relay:
             pend=pend,
             name_at=name_at,
             plan=LocalPlan(text, origin),
+            verdict=Verdict(),
         )
         if test:
             self.local_plan(
@@ -7067,6 +7134,8 @@ class Relay:
         if origin in WAKE_ORIGINS and self.gate_rejects(req):
             req.release()  # dropped unheard; the recording stays in voice-notes
             return
+        if self.armed_yes_foreign(req):
+            return  # an approval in another voice: unheard, the question stays open
         self.local_plan(req)  # before the lock, as above; try_local reads the answer
         self.follow_chain.heard(origin)
         if origin == "wake":

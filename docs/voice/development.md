@@ -259,7 +259,7 @@ honours where it can set up a mount namespace; if it cannot, the unit fails at s
 `status=226/NAMESPACE` and the line can be reset with `systemctl --user edit iris-relay-shadow`.
 Settings are the relay's own variables (see [the relay's configuration](config/iris-voice-relay.md)):
 `IRIS_DATA_DIR`, `IRIS_VOICEPRINT_SOCKET`, `IRIS_VOICEPRINT_NAME`, `IRIS_VOICEPRINT_BUSY`,
-`IRIS_VOICEPRINT_HOLD_S`, `IRIS_OWNER_ONLY`, `IRIS_CALL_MAX_MIN`, `IRIS_FOLLOW_CHAIN`, `IRIS_QUESTION_CHAIN`, `IRIS_CONTEXT_S`,
+`IRIS_VOICEPRINT_HOLD_S`, `IRIS_CALL_MAX_MIN`, `IRIS_FOLLOW_CHAIN`, `IRIS_QUESTION_CHAIN`, `IRIS_CONTEXT_S`,
 `IRIS_LAMP_STATE`, `IRIS_FAST` and `IRIS_FAST_URL`, plus `XDG_STATE_HOME`; the learned aliases are
 read from `aliases.learned.json` in the data directory. `--env-file <path>` fills in what the
 process environment lacks from a `KEY=value` file, and `--interval <seconds>` sets how often it
@@ -301,7 +301,7 @@ player whether music plays, so it gives both answers: `intent` and `route` are f
 seen: the focus, call mode, the follow chain and the voiceprint gate's busy hold. What it cannot
 model, and so a source of a later `differ`: a command that failed, the voiceprint score (a request
 dropped for `busy` or `weak` holds the room busy longer, and after any drop the follow-ups
-are judged for `after-drop` until a session gets through), the owner-only rule (it depends on `presence.json` and
+are judged for `after-drop` until a session gets through or 120 s pass), the owner-only rule (it depends on `presence.json` and
 on the score, and the `gate` field never says `owner`), the fast tier's own decision and the
 breaker that switches it off after a failure, and an open yes/no question.
 

@@ -32,7 +32,8 @@ relay then drops as not his voice (the voiceprint gate, a TV saying her name), s
 not used. The relay writes `session (` only after the gate let the session through, and never
 for a test session. The voice is evidence for `home`, never for the evening lamp. From `away`, only
 a speaker-verified voice (the collector's index, or a relay `voiceprint: <origin> score ...
-his voice` line for a request the gate scored as his) brings the state back `home`: an unscored
+his voice` line for a request the gate scored as his, with a score of at least
+`IRIS_PRESENCE_VOICE_MIN`, default 0.30) brings the state back `home`: an unscored
 session or a local command in a quiet room is never scored against his voice, and a TV at an
 empty home makes them (seen 2026-12-11: a TV's follow-up flipped `away` to `home` and Iris
 greeted an empty room). At home they still count, and hold off `away` as before.
@@ -147,7 +148,9 @@ set himself stays. The pause also stops the voice signal; the phone alone then b
 **Settings** are read from the environment, then from `~/.config/iris/env`
 (`deploy/voice/iris.env.example` lists them): `IRIS_PRESENCE_PHONE` (required, no default: the phone's tailnet name, for example `my-phone`),
 `IRIS_PRESENCE_LAN`, `IRIS_PRESENCE_LAMP`, `IRIS_PRESENCE_MATRIX`, `IRIS_PRESENCE_GREET`,
-`IRIS_PRESENCE_PAUSE_CORPUS`, `IRIS_PRESENCE_DUSK` (on: the evening lamp), `IRIS_WEATHER_LATLON`
+`IRIS_PRESENCE_PAUSE_CORPUS`, `IRIS_PRESENCE_VOICE_MIN` (default 0.30: the lowest score of a relay
+`voiceprint: ... his voice` line that counts as his speaker-verified voice, above the relay's own
+`IRIS_VOICEPRINT_MIN` of 0.12, so one lucky score of a TV does not end `away`), `IRIS_PRESENCE_DUSK` (on: the evening lamp), `IRIS_WEATHER_LATLON`
 (the place, for the evening lamp and the weather). The commands can be pointed elsewhere
 with `IRIS_PRESENCE_TAILSCALE`, `IRIS_PRESENCE_LAMP_BIN`, `IRIS_PRESENCE_JOURNALCTL` and
 `IRIS_MATRIX_SEND`, the corpus index with `IRIS_PRESENCE_CORPUS_INDEX`, and the Wi-Fi address

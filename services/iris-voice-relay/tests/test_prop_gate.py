@@ -81,6 +81,9 @@ def set_owner_state(mode, presence):
         path.write_text(f'{{"state": "{state}", "checked": {time.time() - age}}}')
 
 
+AFTER_DROP_MAX_S = (
+    120  # the gate forgets a drop this long after it (written out, not imported)
+)
 MIN, BUSY, HOLD = (
     0.12,
     3,
@@ -101,7 +104,7 @@ def gen_event(rng):
     """(seconds later, origin, weak, busy, name_at, local command, score, owner state,
     allowed command)."""
     return (
-        rng.choice([0, 1, 5, 40, 299, 601, 700, 1300]),
+        rng.choice([0, 1, 5, 40, 119, 121, 299, 601, 700, 1300]),
         rng.choice(["wake", "wake", "wake", "follow", "heard"]),
         rng.random() < 0.3,
         rng.choice([0, 0, 1, 2, 3, 5]),
@@ -124,6 +127,7 @@ class Model:
     def __init__(self):
         self.busy_until = -1.0
         self.after_drop = False
+        self.dropped_at = 0.0
 
     def step(self, now, event):
         """(dropped, scorer asked) for `event`, a generated event without its delay."""
@@ -138,12 +142,16 @@ class Model:
             return False, False
         low = score is not None and score < MIN
         self.after_drop = low
+        if low:
+            self.dropped_at = now
         if low and why in ("busy", "weak"):  # not "owner"
             self.busy_until = now + HOLD
         return low, True
 
     def why(self, now, origin, weak, name_at, local, owner):
         """Why the session is judged, or None."""
+        if self.after_drop and now - self.dropped_at > AFTER_DROP_MAX_S:
+            self.after_drop = False  # forgotten 120 s after the last drop
         if now < self.busy_until:
             return "busy"
         if origin == "follow":

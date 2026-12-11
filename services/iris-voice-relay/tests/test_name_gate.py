@@ -20,8 +20,10 @@ import json
 import os
 import pathlib
 import shutil
+import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -201,6 +203,31 @@ def test_a_follow_after_a_drop_is_judged():
     check(not gate.rejects(follow()), "a follow-up after a passed wake was dropped")
 
 
+def test_a_drop_is_forgotten_after_two_minutes():
+    """The after-drop state lapses 120 s after the last drop: a follow-up at +119 s is
+    judged, one at +121 s is not (written out here, not read from the relay)."""
+    for gap, judged in ((119, True), (121, False)):
+        now, asked = [100.0], []
+        gate = m.VoiceprintGate(
+            lambda wav, asked=asked: asked.append(wav) or OTHERS,
+            clock=lambda now=now: now[0],
+        )
+        check(gate.rejects(wake("first", "quiet"), local=lambda: False), "wake")
+        del asked[:]
+        now[0] += gap
+        got = gate.rejects(follow())
+        check(got == judged and bool(asked) == judged, f"+{gap} s: {got} {asked}")
+        check(gate.after_drop == judged, f"+{gap} s: state {gate.after_drop}")
+    # a drop at +119 s renews it: the clock runs from the last drop
+    now = [100.0]
+    gate = m.VoiceprintGate(lambda wav: OTHERS, clock=lambda: now[0])
+    gate.rejects(wake("first", "quiet"), local=lambda: False)
+    now[0] += 119
+    check(gate.rejects(follow()), "+119 s")
+    now[0] += 119
+    check(gate.rejects(follow()), "+238 s, 119 s after the second drop")
+
+
 def test_a_busy_room_is_named_before_a_drop():
     """In a busy room a follow-up after a drop is judged for "busy", which renews the hold,
     not for "after-drop", which does not."""
@@ -334,6 +361,12 @@ def new_relay(score):
     return r
 
 
+def settle(r):
+    """Wait for the local handler threads of a live_relay."""
+    for t in getattr(r, "threads", []):
+        t.join(10)
+
+
 def spool(r, text, name_at=None, origin="wake", **extra):
     """A session json in the spool, as the listener writes it, taken by the relay."""
     COUNTER[0] += 1
@@ -346,6 +379,7 @@ def spool(r, text, name_at=None, origin="wake", **extra):
     (m.SPOOL / f"{name}.wav").write_bytes(b"RIFF")
     del LOGS[:], MATCHED[:]
     r.take_job(job)
+    settle(r)
 
 
 def drop_lines():
@@ -655,6 +689,134 @@ def test_calls_over_is_never_judged_for_the_owner():
         m.CALL.unlink(missing_ok=True)
 
 
+# ---- the owner-only policy on a hand-off to Hermes and on an armed yes -------------------
+
+
+def live_relay(score):
+    """new_relay, but the local handlers run for real (in the calling thread, the player
+    stubbed) and only the Hermes start is a recorder."""
+    r = new_relay(score)
+    del r.local.dispatch, r.local.dispatch_several  # the class methods again
+    r.threads = []
+
+    def spawn(fn):  # a thread, as in the relay: it runs once the relay lock is free
+        r.threads.append(threading.Thread(target=fn))
+        r.threads[-1].start()
+
+    r.local.spawn = spawn
+    r.local.runner = lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "", "")
+    return r
+
+
+LONG_TIMER = "remind me in 25 hours to email my boss"
+
+
+def test_a_declined_command_is_judged_before_it_reaches_hermes():
+    set_mode("1")
+    try:
+        # the gate lets the timer through (an allowed command); the handler declines it
+        r = live_relay(OTHERS)
+        spool(r, LONG_TIMER)
+        check(
+            r.started == [], f"a declined command of another voice went on: {r.started}"
+        )
+        check(len(r.scored) == 1, f"scored {len(r.scored)} times")
+        owner = [x for x in LOGS if "owner-only: declined local command" in x]
+        check(len(owner) == 1, f"{LOGS}")
+        check(not any("boss" in x for x in LOGS), f"transcript in the log: {LOGS}")
+        check(not m.PENDING.exists(), "the pending claim was kept")
+        # his own voice goes on
+        r = live_relay(HIS)
+        spool(r, LONG_TIMER)
+        check(
+            r.started == [LONG_TIMER] and len(r.scored) == 1, f"{r.started} {r.scored}"
+        )
+        # no answer from the scorer: fail open
+        r = live_relay(None)
+        spool(r, LONG_TIMER)
+        check(r.started == [LONG_TIMER], f"{r.started}")
+        # a session the gate scored as his voice already is not scored again
+        r = live_relay(HIS)
+        spool(r, LONG_TIMER, "last")
+        check(r.started == [LONG_TIMER], f"{r.started}")
+        check(len(r.scored) == 1, f"scored again at the hand-off: {len(r.scored)}")
+        # the policy off: nothing is scored for it
+        set_mode("0")
+        r = live_relay(OTHERS)
+        spool(r, LONG_TIMER)
+        check(r.started == [LONG_TIMER] and r.scored == [], f"{r.started} {r.scored}")
+    finally:
+        set_mode(None)
+
+
+def test_a_declined_part_of_a_compound_is_judged_before_it_reaches_hermes():
+    set_mode("1")
+    try:
+        text = f"pause the music and {LONG_TIMER}"
+        r = live_relay(OTHERS)
+        spool(r, text)
+        check(
+            r.started == [], f"the declined part of another voice went on: {r.started}"
+        )
+        check(len(r.scored) == 1, f"scored {len(r.scored)} times")
+        check(
+            any("owner-only: declined part of a command" in x for x in LOGS),
+            f"{LOGS}",
+        )
+        check(any(x.startswith("local pause") or "pause" in x for x in LOGS), f"{LOGS}")
+        r = live_relay(HIS)
+        spool(r, text)
+        check(len(r.started) == 1 and "boss" in r.started[0], f"{r.started}")
+    finally:
+        set_mode(None)
+
+
+def open_question(r):
+    """An open, spoken question of Iris's own on `r`."""
+    q = m.new_question("confirm", "r1", "s1", "Shall I?")
+    q["spoken_at"] = time.time()
+    r.questions.append(q)
+    return q
+
+
+def test_an_armed_yes_in_another_voice_does_not_approve():
+    set_mode("1")
+    try:
+        r = new_relay(OTHERS)
+        q = open_question(r)
+        spool(r, "yes", origin="armed")
+        check(len(r.scored) == 1, f"the yes was not scored: {r.scored}")
+        check(r.questions == [q] and r.pending_yes is None, "another voice approved")
+        check(any("owner-only: armed approval" in x for x in LOGS), f"{LOGS}")
+        # his voice approves, scored once
+        r = new_relay(HIS)
+        open_question(r)
+        spool(r, "yes", origin="armed")
+        check(r.pending_yes is not None and len(r.scored) == 1, f"{r.scored}")
+        # no answer from the scorer: fail open
+        r = new_relay(None)
+        open_question(r)
+        spool(r, "yes", origin="armed")
+        check(r.pending_yes is not None, "no answer blocked the yes")
+        # a no only denies: never scored, whoever says it
+        r = new_relay(OTHERS)
+        open_question(r)
+        spool(r, "no", origin="armed")
+        check(r.scored == [] and not r.questions, f"{r.scored} {r.questions}")
+        # no question open: nothing is scored for it
+        r = new_relay(OTHERS)
+        spool(r, "yes", origin="armed")
+        check(r.scored == [], f"{r.scored}")
+        # the policy off
+        set_mode("0")
+        r = new_relay(OTHERS)
+        open_question(r)
+        spool(r, "yes", origin="armed")
+        check(r.pending_yes is not None and r.scored == [], f"{r.scored}")
+    finally:
+        set_mode(None)
+
+
 sandbox()
 test_the_table()
 test_a_drop_for_the_name_does_not_hold_the_room()
@@ -669,6 +831,7 @@ test_a_name_alone_or_no_key_is_not_judged_for_its_position()
 test_no_answer_from_the_scorer_lets_a_session_through()
 test_a_name_drop_leaves_the_room_quiet()
 test_a_follow_after_a_drop_is_judged()
+test_a_drop_is_forgotten_after_two_minutes()
 test_a_busy_room_is_named_before_a_drop()
 test_a_dropped_wake_leaves_no_follow_up_through_the_relay()
 test_the_switch_works_through_the_relay()
@@ -678,4 +841,7 @@ test_a_drop_for_the_owner_holds_nothing()
 test_the_owner_rule_through_the_relay()
 test_a_tv_thank_you_while_away_runs_nothing_through_the_relay()
 test_calls_over_is_never_judged_for_the_owner()
+test_a_declined_command_is_judged_before_it_reaches_hermes()
+test_a_declined_part_of_a_compound_is_judged_before_it_reaches_hermes()
+test_an_armed_yes_in_another_voice_does_not_approve()
 print("ok")

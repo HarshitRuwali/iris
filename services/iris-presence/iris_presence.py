@@ -67,7 +67,9 @@ Settings are environment variables, read from the environment and then from
 ~/.config/iris/env: IRIS_PRESENCE_PHONE (required, no default: the phone's tailnet name),
 IRIS_PRESENCE_LAN (192.168.0.0/24),
 IRIS_PRESENCE_LAMP, IRIS_PRESENCE_MATRIX, IRIS_PRESENCE_DUSK (all 1), IRIS_PRESENCE_GREET,
-IRIS_PRESENCE_PAUSE_CORPUS (both 0), IRIS_WEATHER_LATLON (the place, for sunset; required for
+IRIS_PRESENCE_PAUSE_CORPUS (both 0), IRIS_PRESENCE_VOICE_MIN (0.30: the lowest voiceprint
+score of a relay `voiceprint: ... his voice` line that counts as his speaker-verified voice; the
+relay's own mark, IRIS_VOICEPRINT_MIN, is lower), IRIS_WEATHER_LATLON (the place, for sunset; required for
 the evening lamp), IRIS_PRESENCE_TAILSCALE,
 IRIS_PRESENCE_LAMP_BIN, IRIS_PRESENCE_JOURNALCTL, IRIS_PRESENCE_IP, IRIS_PRESENCE_PING,
 IRIS_MATRIX_SEND (the commands),
@@ -178,6 +180,7 @@ class Config:
         self.use_dusk = flag(env, "IRIS_PRESENCE_DUSK", True)
         self.greet = flag(env, "IRIS_PRESENCE_GREET", False)
         self.pause_corpus = flag(env, "IRIS_PRESENCE_PAUSE_CORPUS", False)
+        self.voice_min = parse_float(env.get("IRIS_PRESENCE_VOICE_MIN"), VOICE_MIN)
         self.latlon = parse_latlon(env.get("IRIS_WEATHER_LATLON", ""))
         self.tailscale = env.get("IRIS_PRESENCE_TAILSCALE", "tailscale")
         self.journalctl = env.get("IRIS_PRESENCE_JOURNALCTL", "journalctl")
@@ -199,6 +202,15 @@ class Config:
     @property
     def state_file(self):
         return self.data / "presence.json"
+
+
+def parse_float(text, default):
+    """`text` as a number, or `default` when it is empty or no number."""
+    try:
+        value = float(text)
+    except (TypeError, ValueError):
+        return default
+    return value if math.isfinite(value) else default
 
 
 def parse_latlon(text):
@@ -466,6 +478,10 @@ def is_dark(when, latlon):
 # ---- reading and writing the world ---------------------------------------------------------
 
 
+VOICE_MIN = (
+    0.30  # a gate score below this is no proof it was him, see System.last_scored
+)
+VOICE_SCORE = re.compile(r" score (-?[0-9.]+) ")
 JOURNAL_STAMP = re.compile(r"^(\d+\.\d+) ", re.MULTILINE)  # `-o short-unix` line start
 
 
@@ -586,9 +602,12 @@ class System:
 
     def last_scored(self):
         """The newest relay line for a wake or follow session the voiceprint gate scored as
-        his voice, in the last 12 hours, as epoch seconds, or None."""
+        his voice, with a score of at least IRIS_PRESENCE_VOICE_MIN (the gate lets a score from
+        0.12 through, and one lucky TV score must not end away), in the last 12 hours, as
+        epoch seconds, or None."""
         return self.relay_journal_last(
-            r"voiceprint: (wake|follow) score -?[0-9.]+ busy room: his voice"
+            r"voiceprint: (wake|follow) score -?[0-9.]+ busy room: his voice",
+            self.cfg.voice_min,
         )
 
     def last_command(self):
@@ -601,9 +620,10 @@ class System:
         in the room."""
         return self.relay_journal_last(r"local [a-z_]+ \(|session \([0-9]+ chars\)")
 
-    def relay_journal_last(self, pattern):
+    def relay_journal_last(self, pattern, score_min=None):
         """The time of the newest iris-voice-relay journal line in the last 12 hours that
-        matches `pattern` (PCRE), as epoch seconds, or None."""
+        matches `pattern` (PCRE), as epoch seconds, or None. With `score_min`, a line must
+        also carry ` score S ` with S at least that."""
         code, out = self._run(
             [
                 self.cfg.journalctl,
@@ -622,7 +642,16 @@ class System:
         )
         if code != 0:
             return None
-        stamps = [float(m.group(1)) for m in JOURNAL_STAMP.finditer(out)]
+        stamps = []
+        for line in out.splitlines():
+            stamp = JOURNAL_STAMP.match(line)
+            if not stamp:
+                continue
+            if score_min is not None:
+                score = VOICE_SCORE.search(line)
+                if not score or float(score.group(1)) < score_min:
+                    continue
+            stamps.append(float(stamp.group(1)))
         return max(stamps) if stamps else None
 
     def last_corpus(self):
