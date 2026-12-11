@@ -7,7 +7,10 @@ room, busy or quiet, except a first-position name whose command is a local one (
 lamp, timers), which anyone may run and which stays fast; a name that stands alone is never
 judged for its position; a session with no key (an older listener, a sound-alike, "Friday")
 is judged as before; IRIS_VOICEPRINT_NAME=0 turns only this rule off; no answer from the
-scorer lets a session through. Everything is stubbed: the scorer is a function, the local
+scorer lets a session through. Last of all comes the owner-only rule (IRIS_OWNER_ONLY: "0"
+never, "1" always, "away" while a fresh presence.json says away): another voice may run a
+lamp, music, volume, timer or stop command, and anything else it says is judged as "owner",
+a drop that holds nothing. Everything is stubbed: the scorer is a function, the local
 handlers and the Hermes start are recorders, and the only files are in a temporary directory.
 """
 
@@ -37,6 +40,10 @@ def load(name):
 
 
 m = load("iris_voice_relay")
+os.environ.pop("IRIS_OWNER_ONLY", None)
+DATA = pathlib.Path(tempfile.mkdtemp(prefix="iris-owner-gate-data-"))
+atexit.register(shutil.rmtree, DATA, True)
+os.environ["IRIS_DATA_DIR"] = str(DATA)  # no presence.json: the owner rule is off
 intents = m.iris_intents
 LOGS = []
 m.log = LOGS.append
@@ -444,6 +451,210 @@ def test_the_switch_works_through_the_relay():
         del os.environ["IRIS_VOICEPRINT_NAME"]
 
 
+# ---- the owner-only rule ---------------------------------------------------------------
+
+
+def set_presence(state, age=60):
+    """presence.json in the data directory: `state` ("away", "home") checked `age` s ago,
+    or no file for None."""
+    path = DATA / "presence.json"
+    path.unlink(missing_ok=True)
+    if state is not None:
+        path.write_text(json.dumps({"state": state, "checked": time.time() - age}))
+
+
+def set_mode(mode):
+    if mode is None:
+        os.environ.pop("IRIS_OWNER_ONLY", None)
+    else:
+        os.environ["IRIS_OWNER_ONLY"] = mode
+
+
+def owner_gate(score):
+    """A gate and a plain "play the song" wake of another voice, no name, quiet room."""
+    asked = []
+    return m.VoiceprintGate(lambda wav: asked.append(wav) or score), asked
+
+
+def test_the_modes():
+    # (IRIS_OWNER_ONLY, presence state, age in s) -> is another voice judged?
+    table = [
+        ("0", "away", 60, False),
+        ("0", None, 0, False),
+        ("1", "home", 60, True),
+        ("1", None, 0, True),
+        ("away", "away", 60, True),
+        ("away", "home", 60, False),
+        ("away", "away", 7 * 3600, False),  # a dead timer's "away" is not believed
+        ("away", None, 0, False),
+        (None, "away", 60, True),  # unset is "away"
+        ("nonsense", "away", 60, True),  # so is any other value
+        ("nonsense", "home", 60, False),
+    ]
+    try:
+        for mode, state, age, judged in table:
+            set_mode(mode)
+            set_presence(state, age)
+            row = f"mode={mode!r} presence={state} age={age}"
+            gate, asked = owner_gate(OTHERS)
+            req = wake("", "quiet")
+            check(
+                gate.reason(req, allowed=lambda: False)
+                == ("owner" if judged else None),
+                f"{row}: reason",
+            )
+            check(gate.rejects(req, allowed=lambda: False) == judged, f"{row}: drop")
+            check(len(asked) == (1 if judged else 0), f"{row}: scored {len(asked)}")
+            gate, asked = owner_gate(HIS)
+            check(not gate.rejects(wake("", "quiet"), allowed=lambda: False), row)
+    finally:
+        set_mode(None)
+        set_presence(None)
+
+
+def test_the_allowed_commands():
+    allowed = [
+        "lamp_on lamp_off lamp_brighter lamp_dimmer lamp_level lamp_look lamp_music",
+        "lamp_party lamp_party_stop lamp_toggle play_music play_artist play_named pause resume",
+        "next previous now_playing mute unmute volume_up volume_down set_volume",
+        "timer_set timer_cancel timer_left stop_speech",
+    ]
+    names = " ".join(allowed).split()
+    check(
+        m.OWNER_LOCAL == frozenset(names), f"the allowed set is {sorted(m.OWNER_LOCAL)}"
+    )
+    every = {name for name, *_ in intents.INTENTS}
+    check(m.OWNER_LOCAL <= every | {"stop_speech"}, "an allowed name is no intent")
+    for name in ("thanks", "goodbye", "time", "date", "good_morning", "call_start"):
+        check(name not in m.OWNER_LOCAL, f"{name} is allowed")
+    intent = lambda n: m.LocalCommand(intents.Intent(n, "x", {}, ""))
+    check(m.owner_allows(intent("pause")), "pause")
+    check(not m.owner_allows(intent("thanks")), "thanks")
+    check(not m.owner_allows(m.LocalCommand()), "no command at all")
+    pair = lambda *ns: m.LocalCommand(
+        several=tuple(("p", intents.Intent(n, "x", {}, "")) for n in ns)
+    )
+    check(m.owner_allows(pair("pause", "lamp_on")), "two allowed commands")
+    check(not m.owner_allows(pair("pause", "time")), "one allowed, one not")
+
+
+def test_a_drop_for_the_owner_holds_nothing():
+    set_mode("1")
+    try:
+        now = [100.0]
+        gate = m.VoiceprintGate(lambda wav: OTHERS, lambda: now[0])
+        check(gate.rejects(wake("", "quiet"), allowed=lambda: False), "not dropped")
+        check(gate.clock() >= gate.busy_until, "the owner drop made the room busy")
+        check(gate.after_drop, "the owner drop left no after-drop state")
+        del LOGS[:]
+        gate.rejects(wake("", "quiet"), allowed=lambda: False)
+        check(LOGS[-1].endswith("reason=owner"), f"{LOGS}")
+        # a follow-up after it is judged for the drop, an older reason
+        follow = m.Utterance("x", "follow", None, None, 0.0)
+        check(gate.reason(follow, allowed=lambda: True) == "after-drop", "after-drop")
+        # the older rules keep their order: a name beats owner, busy beats both
+        check(
+            gate.reason(wake("last", "quiet"), allowed=lambda: False) == "name-last",
+            "name",
+        )
+        gate.hold()
+        check(
+            gate.reason(wake("", "quiet"), allowed=lambda: False) == "busy",
+            "busy",
+        )
+    finally:
+        set_mode(None)
+
+
+def test_the_owner_rule_through_the_relay():
+    set_mode("1")
+    try:
+        # another voice: a lamp, music, timer or volume command runs
+        r = new_relay(OTHERS)
+        for text, want in (
+            ("skip the song", "next"),
+            ("turn on the lamp", "lamp_on"),
+            ("set a timer for five minutes", "timer_set"),
+            ("volume up", "volume_up"),
+        ):
+            spool(r, text)
+            check(r.dispatched[-1:] == [want], f"{text!r}: {r.dispatched} {LOGS}")
+        check(r.started == [], f"{r.started}")
+        check(drop_lines() == [], f"{LOGS}")
+        # several commands, all allowed
+        spool(r, "pause the music and turn on the lamp")
+        check(r.dispatched[-1] == ["pause", "lamp_on"], f"{r.dispatched}")
+        # not allowed: thanks, the time, one bad part, a request for Hermes
+        r = new_relay(OTHERS)
+        for text in (
+            "Thank you.",
+            "what time is it",
+            "pause the music and what time is it",
+            "what is the capital of france",
+        ):
+            for origin in ("wake", "follow"):
+                r = new_relay(OTHERS)
+                spool(r, text, origin=origin)
+                check(
+                    r.dispatched == [] and r.started == [], f"{text!r}: {r.dispatched}"
+                )
+                check(len(drop_lines()) == 1, f"{text!r} {origin}: {LOGS}")
+                check(
+                    LOGS[-1].endswith("reason=owner")
+                    or "reason=owner" in drop_lines()[0],
+                    f"{LOGS}",
+                )
+        # his own voice passes, whatever he says
+        r = new_relay(HIS)
+        spool(r, "Thank you.", origin="follow")
+        spool(r, "what is the capital of france")
+        check(
+            len(r.dispatched) == 1 and len(r.started) == 1,
+            f"{r.dispatched} {r.started}",
+        )
+        # no answer from the scorer lets another voice through
+        r = new_relay(None)
+        spool(r, "what is the capital of france")
+        check(r.started == ["what is the capital of france"], f"{r.started}")
+    finally:
+        set_mode(None)
+
+
+def test_a_tv_thank_you_while_away_runs_nothing_through_the_relay():
+    """The default mode: away and fresh, a follow-up "Thank you." from a voice that is not
+    the owner's runs nothing and writes no session line; at home it runs as before."""
+    set_presence("away")
+    try:
+        r = new_relay(OTHERS)
+        spool(r, "Thank you.", origin="follow")
+        check(len(r.scored) == 1, f"not judged: {r.scored}")
+        check(r.dispatched == [] and r.started == [], f"{r.dispatched} {r.started}")
+        check(not any(x.startswith("session (") for x in LOGS), f"{LOGS}")
+        check("reason=owner" in drop_lines()[0], f"{LOGS}")
+        set_presence("home")
+        r = new_relay(OTHERS)
+        spool(r, "Thank you.", origin="follow")
+        check(
+            r.scored == [] and r.dispatched == ["thanks"], f"{r.scored} {r.dispatched}"
+        )
+    finally:
+        set_presence(None)
+
+
+def test_calls_over_is_never_judged_for_the_owner():
+    set_mode("1")
+    m.CALL = TMP / ".call"
+    m.CALL.write_text(f"{time.time() + 600}\n")
+    try:
+        r = new_relay(OTHERS)
+        spool(r, "call's over")
+        check(r.scored == [], f"call's over was judged: {r.scored}")
+        check(drop_lines() == [], f"{LOGS}")
+    finally:
+        set_mode(None)
+        m.CALL.unlink(missing_ok=True)
+
+
 sandbox()
 test_the_table()
 test_a_drop_for_the_name_does_not_hold_the_room()
@@ -461,4 +672,10 @@ test_a_follow_after_a_drop_is_judged()
 test_a_busy_room_is_named_before_a_drop()
 test_a_dropped_wake_leaves_no_follow_up_through_the_relay()
 test_the_switch_works_through_the_relay()
+test_the_modes()
+test_the_allowed_commands()
+test_a_drop_for_the_owner_holds_nothing()
+test_the_owner_rule_through_the_relay()
+test_a_tv_thank_you_while_away_runs_nothing_through_the_relay()
+test_calls_over_is_never_judged_for_the_owner()
 print("ok")

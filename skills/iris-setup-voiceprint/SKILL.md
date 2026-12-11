@@ -154,6 +154,7 @@ grep -n '^IRIS_VOICEPRINT' ~/.config/iris/env
    | `IRIS_VOICEPRINT_MIN` | `0.12` | A judged session scoring below this is dropped. A value that is no number gets the default. |
    | `IRIS_VOICEPRINT_BUSY` | `3` | A wake's `busy` count (utterances without a wake phrase in the 15 s before it) from which the room counts as busy. |
    | `IRIS_VOICEPRINT_HOLD_S` | `600` | Seconds the room stays busy after a busy wake or a request dropped for `busy` or `weak`. |
+   | `IRIS_OWNER_ONLY` | `away` | `1`: the relay answers only the owner's voice, always (another voice may still run lamp, music, volume, timer and stop commands). `0`: any voice. `away`, or unset: only the owner's voice while presence says away. |
    | `IRIS_VOICEPRINT_NAME` | unset (on) | `0` turns off only the name rule (a wake by name standing first or last is judged in any room). |
 
    These names are listed in `docs/voice/config/iris-voice-relay.md`; the relay needs one restart after the last change (`systemctl --user restart iris-voice-relay.service`), once, after everything is changed. Do not edit them if the defaults work.

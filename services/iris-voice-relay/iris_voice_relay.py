@@ -344,6 +344,13 @@ Environment variables (all optional):
   IRIS_VOICEPRINT_HOLD_S
                    seconds the room stays busy after a busy wake or a dropped request,
                    default 600 (a value that is no positive number gets the default)
+  IRIS_OWNER_ONLY  who the relay answers: "1" only the owner's voice, always; "0" any voice;
+                   "away" (the default, also any other value or unset) only the owner's voice
+                   while presence.json says away and was checked in the last 6 hours. A
+                   wake or follow-up the other rules leave alone is then judged by the
+                   voiceprint (reason "owner") unless every command in it is a lamp, music,
+                   volume, timer or stop command (OWNER_LOCAL); anything else another voice
+                   says is dropped silently
   IRIS_ROUTE       "0" picks the fast tier prompt that does not mention the route header:
                    the model answers or replies ESCALATE; a header it writes anyway is
                    still read; any other value or unset keeps the header prompt
@@ -1103,6 +1110,70 @@ def voiceprint_name_on():
     return os.environ.get("IRIS_VOICEPRINT_NAME", "1") != "0"
 
 
+# What another voice may still ask for while the owner-only policy applies (IRIS_OWNER_ONLY):
+# the intents of the lamp, the music, the volume, the timers and "stop". Anything else a
+# wake or follow-up says (thanks, the time, calls, a request for Hermes) is judged.
+OWNER_LOCAL = frozenset(
+    {
+        "lamp_on",
+        "lamp_off",
+        "lamp_brighter",
+        "lamp_dimmer",
+        "lamp_level",
+        "lamp_look",
+        "lamp_music",
+        "lamp_party",
+        "lamp_party_stop",
+        "lamp_toggle",
+        "play_music",
+        "play_artist",
+        "play_named",
+        "pause",
+        "resume",
+        "next",
+        "previous",
+        "now_playing",
+        "mute",
+        "unmute",
+        "volume_up",
+        "volume_down",
+        "set_volume",
+        "timer_set",
+        "timer_cancel",
+        "timer_left",
+        "stop_speech",
+    }
+)
+OWNER_AWAY_STALE_S = 6 * 3600  # an "away" not re-checked this long is not believed
+
+
+def owner_only_on():
+    """True when the relay answers only the owner's voice now: env IRIS_OWNER_ONLY "1" always,
+    "0" never, anything else ("away", the default) while presence.json in IRIS_DATA_DIR says
+    "away" and was checked in the last OWNER_AWAY_STALE_S. Read on each call."""
+    mode = os.environ.get("IRIS_OWNER_ONLY", "away")
+    if mode in ("0", "1"):
+        return mode == "1"
+    try:
+        path = pathlib.Path(os.environ.get("IRIS_DATA_DIR", DATA)) / "presence.json"
+        seen = json.loads(path.read_text(encoding="utf-8"))
+        return (
+            seen["state"] == "away"
+            and time.time() - float(seen["checked"]) <= OWNER_AWAY_STALE_S
+        )
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def owner_allows(found):
+    """True when every command in the LocalCommand `found` is in OWNER_LOCAL (a session that
+    is no local command is not)."""
+    names = [i.name for _, i in found.several] or [
+        found.intent.name if found.intent is not None else None
+    ]
+    return all(name in OWNER_LOCAL for name in names)
+
+
 class VoiceprintGate:
     """Drops a request that is not his voice. Every reason a session is judged is in
     `reason`; a judged session whose recording scores below IRIS_VOICEPRINT_MIN is not his and
@@ -1114,8 +1185,9 @@ class VoiceprintGate:
     until a wake or follow session gets through: the listener keeps its follow window open
     after a wake the relay dropped, and the voice that was dropped (a TV that said her name)
     keeps talking into it, for as long as a follow session can grow ("Thank you." answered at
-    an empty house, 2026-12-11). No answer from the scorer lets the request through (fail
-    open, decided in `judge` only)."""
+    an empty house, 2026-12-11). The owner-only policy (IRIS_OWNER_ONLY) judges the rest, as
+    "owner", and its drops never hold the room. No answer from the scorer lets the request
+    through (fail open, decided in `judge` only)."""
 
     # Reasons whose drop keeps the room busy. A name drop does not: another voice saying her
     # name in a quiet room (a guest, a call) is no evidence of a TV.
@@ -1133,7 +1205,7 @@ class VoiceprintGate:
             "IRIS_VOICEPRINT_HOLD_S", VOICEPRINT_HOLD_S_DEFAULT
         )
 
-    def reason(self, req, local=None):
+    def reason(self, req, local=None, allowed=None):
         """Why `req` is judged, or None when it is not. The first that applies:
         "busy" (the room is busy: any wake or follow-up), "after-drop" (a follow-up while
         the last wake or follow session was dropped, in any room: the voice that was dropped
@@ -1141,33 +1213,36 @@ class VoiceprintGate:
         room: it is how a TV wakes her when little else was said just before), "name-first"
         or "name-last" (a wake by her name that stands first or last, in any room; a name
         that stands alone is never judged for its position, and a session with no `name_at`
-        has no position). A first-position name is let through when `local()` says the
-        request is a local command (skip, pause, lamp, timers): anyone may run those, and
-        they stay fast. `local` is asked only then."""
+        has no position), and last "owner" (the owner-only policy applies, see
+        owner_only_on, and the session is not wholly a command of OWNER_LOCAL). A
+        first-position name is let through when `local()` says the request is a local command
+        (skip, pause, lamp, timers): anyone may run those, and they stay fast. `local` is asked
+        only then; `allowed()` says whether every command is in OWNER_LOCAL and is asked only
+        when the policy applies."""
         if self.clock() < self.busy_until:
             return "busy"
         if req.origin == "follow" and self.after_drop:
             return "after-drop"
-        if req.origin != "wake":
-            return None
-        if req.weak:
-            return "weak"
-        if req.name_at not in ("first", "last") or not voiceprint_name_on():
-            return None
-        if req.name_at == "first" and local is not None and local():
-            return None
-        return f"name-{req.name_at}"
+        if req.origin == "wake":
+            if req.weak:
+                return "weak"
+            named = req.name_at in ("first", "last") and voiceprint_name_on()
+            if named and not (req.name_at == "first" and local is not None and local()):
+                return f"name-{req.name_at}"
+        if owner_only_on() and not (allowed is not None and allowed()):
+            return "owner"
+        return None
 
-    def rejects(self, req, local=None):
+    def rejects(self, req, local=None, allowed=None):
         """True when `req` (a wake or follow session) should be dropped as not his voice.
-        `local` is a function that says whether the request is a local command, see reason."""
+        `local` and `allowed` are functions, see reason."""
         if req.origin not in WAKE_ORIGINS:
             return False
         if req.origin == "wake" and req.busy >= env_int(
             "IRIS_VOICEPRINT_BUSY", VOICEPRINT_BUSY_DEFAULT
         ):
             self.hold()
-        why = self.reason(req, local)
+        why = self.reason(req, local, allowed)
         self.after_drop = why is not None and self.judge(req, why)
         return self.after_drop
 
@@ -7013,7 +7088,11 @@ class Relay:
         LocalPlan: asked only then, and try_local reuses the answer."""
         if self.call.until() is not None and self.is_call_end(req):
             return False
-        return self.voiceprint.rejects(req, lambda: self.local_plan(req).is_local)
+        return self.voiceprint.rejects(
+            req,
+            lambda: self.local_plan(req).is_local,
+            lambda: owner_allows(self.local_plan(req)),
+        )
 
     def call_command(self, req):
         """The call command `req` carries: "call_start" or "call_end" when it says

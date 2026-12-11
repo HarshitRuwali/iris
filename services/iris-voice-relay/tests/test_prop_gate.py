@@ -11,6 +11,8 @@ scorer, and every answer is held against a small reference model of the rules:
   a quiet room is never scored for a plain wake, nor for a follow-up unless the last judged
   session was dropped, and a name drop holds nothing
   after a drop every follow-up is judged, in any room, until a wake or follow gets through
+  with the owner-only policy on (mode and presence generated), any other session is judged
+  last, as "owner", unless every command in it is allowed, and that drop holds nothing
   while call mode is on, "call's over" is never judged by the gate, and nothing else changes
 """
 
@@ -44,8 +46,40 @@ for key in (
     "IRIS_VOICEPRINT_BUSY",
     "IRIS_VOICEPRINT_HOLD_S",
     "IRIS_VOICEPRINT_NAME",
+    "IRIS_OWNER_ONLY",
 ):
     os.environ.pop(key, None)
+DATA = pathlib.Path(tempfile.mkdtemp(prefix="iris-prop-gate-data-"))
+os.environ["IRIS_DATA_DIR"] = str(
+    DATA
+)  # no presence.json: the policy is off by default
+
+# the owner-only policy: (IRIS_OWNER_ONLY, presence.json) -> does it apply?
+OWNER_STATES = [
+    ("0", "away", False),
+    ("1", "none", True),
+    ("away", "away", True),
+    ("away", "home", False),
+    ("away", "stale", False),
+    ("away", "none", False),
+    ("", "away", True),  # unset is the default mode
+    ("", "home", False),
+]
+
+
+def set_owner_state(mode, presence):
+    """Put the mode in the environment and presence.json in the data directory."""
+    if mode:
+        os.environ["IRIS_OWNER_ONLY"] = mode
+    else:
+        os.environ.pop("IRIS_OWNER_ONLY", None)
+    path = DATA / "presence.json"
+    path.unlink(missing_ok=True)
+    if presence != "none":
+        age = 7 * 3600 if presence == "stale" else 60
+        state = "away" if presence == "stale" else presence
+        path.write_text(f'{{"state": "{state}", "checked": {time.time() - age}}}')
+
 
 MIN, BUSY, HOLD = (
     0.12,
@@ -64,7 +98,8 @@ class Clock:
 
 
 def gen_event(rng):
-    """(seconds later, origin, weak, busy, name_at, local command, score)."""
+    """(seconds later, origin, weak, busy, name_at, local command, score, owner state,
+    allowed command)."""
     return (
         rng.choice([0, 1, 5, 40, 299, 601, 700, 1300]),
         rng.choice(["wake", "wake", "wake", "follow", "heard"]),
@@ -73,6 +108,8 @@ def gen_event(rng):
         rng.choice(["", "", "alone", "first", "last"]),
         rng.random() < 0.5,
         rng.choice([None, LOW, LOW, HIGH, MIN, MIN - 0.01]),
+        rng.choice(OWNER_STATES),
+        rng.random() < 0.5,
     )
 
 
@@ -88,33 +125,34 @@ class Model:
         self.busy_until = -1.0
         self.after_drop = False
 
-    def step(self, now, origin, weak, busy, name_at, local, score):
-        """(dropped, scorer asked)."""
+    def step(self, now, event):
+        """(dropped, scorer asked) for `event`, a generated event without its delay."""
+        origin, weak, busy, name_at, local, score, owner, allowed = event
         if origin not in ("wake", "follow"):
             return False, False
         if origin == "wake" and busy >= BUSY:
             self.busy_until = now + HOLD
-        why = self.why(now, origin, weak, name_at, local)
+        why = self.why(now, origin, weak, name_at, local, owner[2] and not allowed)
         if why is None:
             self.after_drop = False
             return False, False
         low = score is not None and score < MIN
         self.after_drop = low
-        if low and why in ("busy", "weak"):
+        if low and why in ("busy", "weak"):  # not "owner"
             self.busy_until = now + HOLD
         return low, True
 
-    def why(self, now, origin, weak, name_at, local):
+    def why(self, now, origin, weak, name_at, local, owner):
         """Why the session is judged, or None."""
         if now < self.busy_until:
             return "busy"
         if origin == "follow":
-            return "after-drop" if self.after_drop else None
+            return "after-drop" if self.after_drop else ("owner" if owner else None)
         if weak:
             return "weak"
-        if name_at in ("first", "last"):
-            return None if name_at == "first" and local else "name"
-        return None
+        if name_at in ("first", "last") and not (name_at == "first" and local):
+            return "name"
+        return "owner" if owner else None
 
 
 def gate_matches_model(run):
@@ -126,17 +164,18 @@ def gate_matches_model(run):
         return answer[0]
 
     gate = m.VoiceprintGate(scorer, clock)
-    for i, (dt, origin, weak, busy, name_at, local, score) in enumerate(run):
+    for i, (dt, origin, weak, busy, name_at, local, score, owner, allowed) in enumerate(
+        run
+    ):
+        set_owner_state(owner[0], owner[1])
         clock.now += dt
         answer[:] = [score]
         del asked[:]
         req = m.Utterance(
             "some words", origin, wav=f"w{i}", weak=weak, busy=busy, name_at=name_at
         )
-        got = gate.rejects(req, lambda local=local: local)
-        want, want_asked = model.step(
-            clock.now, origin, weak, busy, name_at, local, score
-        )
+        got = gate.rejects(req, lambda local=local: local, lambda a=allowed: a)
+        want, want_asked = model.step(clock.now, run[i][1:])
         if (got, bool(asked)) != (want, want_asked):
             return f"step {i} {run[i]}: dropped {got}, scorer asked {bool(asked)}; model {want}, {want_asked}"
         if got and not (score is not None and score < MIN):
@@ -213,6 +252,7 @@ def gen_session(rng):
 
 def call_end_is_never_judged_in_call_mode(case):
     text, origin, call_on, busy, score = case
+    set_owner_state("0", "none")  # the owner policy has its own properties above
     clock, asked = Clock(), []
 
     def scorer(wav):
@@ -247,6 +287,14 @@ def test_the_gate_never_drops_calls_over_in_call_mode():
         name="call's over is never judged in call mode",
         shrinks=False,
     )
+
+
+def test_the_owner_policy_applies_as_the_mode_and_presence_say():
+    for mode, presence, want in OWNER_STATES:
+        set_owner_state(mode, presence)
+        if m.owner_only_on() != want:
+            raise SystemExit(f"FAIL owner_only_on {mode!r} {presence}: want {want}")
+    set_owner_state("", "none")
 
 
 m.CALL = pathlib.Path(tempfile.mkdtemp(prefix="iris-prop-gate-")) / ".call"

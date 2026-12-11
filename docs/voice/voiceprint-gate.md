@@ -23,6 +23,7 @@ and is never scored. A session is judged for one of these reasons, and the log l
 | `weak` | the wake is a sound-alike of her name (`"wake": "weak"`), in any room | keeps the room busy |
 | `name-first` | the wake is by her name, which stands first (`"name_at": "first"`), in any room, unless the request is a local command | leaves the room as it is |
 | `name-last` | the wake is by her name, which stands last (`"name_at": "last"`), in any room, a local command included | leaves the room as it is |
+| `owner` | the owner-only policy applies (`IRIS_OWNER_ONLY`, below) and no rule above judged the session, unless every command in it is one another voice may run | leaves the room as it is |
 
 - **Busy room.** The room turns busy with a wake session whose `busy` count (utterances
   without a wake phrase in the 15 s before it, see
@@ -62,6 +63,22 @@ and is never scored. A session is judged for one of these reasons, and the log l
   speech before the relay sees it, so a TV monologue would outlast any short window. His own
   follow-up after a wrongly dropped wake is judged like any other and usually scores above
   the mark; a far-away or very short one can be dropped too, and he says her name again.
+- **Only the owner's voice (`owner`).** `IRIS_OWNER_ONLY` is read on each call. `away` (the
+  default, also any other value or unset) applies the policy only while `presence.json` in
+  `IRIS_DATA_DIR` says `away` and was checked in the last 6 hours (a stale `away` counts as
+  not away, as in [presence](presence.md)); `1` applies it always; `0` never. Then every wake
+  or follow-up that no rule above judged is judged, whatever the room: a guest or a TV is
+  dropped silently. Another voice may still run a short list of local commands, and a session
+  is not judged for `owner` when every command in it is one of them (`OWNER_LOCAL` in the
+  relay): the lamp (`lamp_*`), music (`play_music`, `play_artist`, `play_named`, `pause`,
+  `resume`, `next`, `previous`, `now_playing`), volume (`mute`, `unmute`, `volume_up`,
+  `volume_down`, `set_volume`), timers (`timer_set`, `timer_cancel`, `timer_left`) and
+  `stop_speech`. A request said as several commands needs all of its parts in the list.
+  Everything else is judged, including thanks, goodbye, the time and date, good morning,
+  calls, and anything that goes to the fast tier or Hermes. A drop for `owner` does not make
+  the room busy (it is no evidence of a TV), and like any drop it has the
+  follow-ups after it judged for `after-drop`. "call's
+  over" is still never judged in call mode.
 - **No `name_at` key.** A session from an older listener, a sound-alike wake and a "Friday"
   wake carry no position and are judged as before: only for `busy` and `weak`.
 

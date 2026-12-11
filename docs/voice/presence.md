@@ -10,6 +10,11 @@ address (`phone_lan_ip`, `phone_lan_mac`, see Signals), the automatic decision
 (`auto_state`), the override and the counters the rules need. One log line per change goes
 to the journal: `journalctl --user -u iris-presence`.
 
+Besides the morning brief and the notifier, the voice relay reads `presence.json` (`state` and
+`checked`, a stale `away` counting as not away): while he is away, the default
+`IRIS_OWNER_ONLY=away` makes it answer only his voice, see
+[The voiceprint gate](voiceprint-gate.md#when-a-session-is-judged).
+
 **Signals.** `tailscale ping -c 3 my-phone` shows the path of each pong. A pong via an
 address in the home LAN (`IRIS_PRESENCE_LAN`, default `192.168.0.0/24`) is `lan`; any one
 such pong in the run counts, because the first pong of a run usually goes through DERP
