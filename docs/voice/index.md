@@ -35,5 +35,6 @@ the code here is its home in the repo.
 - [config/iris-notify.md](config/iris-notify.md): Environment variables of iris-notify.
 - [install.md](install.md): Hermes configuration and the install steps.
 - [deploy-check.md](deploy-check.md): The deploy check: an end-to-end check of the running loop after a deploy.
+- [autodeploy.md](autodeploy.md): Auto-deploy: how a merge to master becomes a deploy, the gates, rollback and pause.
 - [operations.md](operations.md): What is kept, the latency lines, troubleshooting and known limits.
 - [development.md](development.md): Running the voice loop's tests, and watching the relay with `iris-relay`.

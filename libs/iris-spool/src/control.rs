@@ -11,6 +11,7 @@
 //! | `.duck` | listener | a whole number from 0 to 100 ([`read_duck`]) |
 //! | `.call` | relay | the unix time at which call mode ends ([`read_call`]) |
 //! | `.mic-silent` | listener | one word, `unmuted` or `silent` ([`read_mic_silent`]) |
+//! | `.mic-state` | listener | json, the microphone's state and since when ([`read_mic_state`]); kept, never deleted |
 
 use iris_core::text::{is_space, trim};
 use std::io;
@@ -191,6 +192,89 @@ pub fn read_mic_silent(path: &Path) -> MicSilent {
     }
 }
 
+/// Whether the microphone delivers sound, as `.mic-state` says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MicLevel {
+    /// Digital silence for `MIC_SILENT_S`: muted or dead.
+    Silent,
+    /// Sound has been heard.
+    Ok,
+}
+
+/// What the listener's unmute command did about a silent microphone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unmute {
+    /// `MIC_UNMUTE_CMD` ran and exited 0.
+    Ran,
+    /// `MIC_UNMUTE_CMD` ran and failed, timed out or could not start.
+    Failed,
+    /// No command is set, or it has not ended yet.
+    None,
+}
+
+/// The durable state of the microphone, `.mic-state`: written by the listener on each change
+/// (never per audio chunk), so any program can tell that the microphone has been silent and
+/// since when. Unlike `.mic-silent` nothing consumes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MicState {
+    /// Silent or ok.
+    pub level: MicLevel,
+    /// Unix seconds at which this state began: for `Silent` the start of the digital silence,
+    /// for `Ok` the moment sound came back (or was first heard after the listener started).
+    pub since: u64,
+    /// For `Silent` only: what the unmute command did. Always `None` for `Ok`.
+    pub unmute: Option<Unmute>,
+}
+
+impl MicState {
+    /// The json the listener writes: `{"state": "silent", "since": 1, "unmute": "none"}` or
+    /// `{"state": "ok", "since": 1}`.
+    pub fn to_json(&self) -> String {
+        let since = self.since;
+        match self.level {
+            MicLevel::Ok => format!("{{\"state\": \"ok\", \"since\": {since}}}\n"),
+            MicLevel::Silent => {
+                let word = match self.unmute.unwrap_or(Unmute::None) {
+                    Unmute::Ran => "ran",
+                    Unmute::Failed => "failed",
+                    Unmute::None => "none",
+                };
+                format!("{{\"state\": \"silent\", \"since\": {since}, \"unmute\": \"{word}\"}}\n")
+            }
+        }
+    }
+}
+
+/// Read `.mic-state`. `None` for a missing file, an unreadable one, text that is not a json
+/// object, an unknown `state` or a `since` that is not a non-negative number. An unknown or
+/// absent `unmute` is left out (`None` inside the state).
+pub fn read_mic_state(path: &Path) -> Option<MicState> {
+    let Text::Content(raw) = read_text(path) else {
+        return None;
+    };
+    let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let level = match value.get("state")?.as_str()? {
+        "silent" => MicLevel::Silent,
+        "ok" => MicLevel::Ok,
+        _ => return None,
+    };
+    let since = value.get("since")?;
+    let since = since
+        .as_u64()
+        .or_else(|| since.as_f64().filter(|f| *f >= 0.0).map(|f| f as u64))?;
+    let unmute = match (level, value.get("unmute").and_then(|u| u.as_str())) {
+        (MicLevel::Silent, Some("ran")) => Some(Unmute::Ran),
+        (MicLevel::Silent, Some("failed")) => Some(Unmute::Failed),
+        (MicLevel::Silent, Some("none")) => Some(Unmute::None),
+        _ => None,
+    };
+    Some(MicState {
+        level,
+        since,
+        unmute,
+    })
+}
+
 /// The control files of one spool directory at one moment.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Controls {
@@ -357,6 +441,87 @@ mod tests {
         std::fs::remove_file(&mic).unwrap();
         std::fs::create_dir(&mic).unwrap();
         assert_eq!(read_mic_silent(&mic), MicSilent::Unreadable);
+    }
+
+    #[test]
+    fn the_mic_state_is_read_tolerantly() {
+        let dir = Scratch::new("spool-mic-state").unwrap();
+        let path = dir.join(".mic-state");
+        assert_eq!(read_mic_state(&path), None, "missing file");
+        let silent = |unmute| {
+            Some(MicState {
+                level: MicLevel::Silent,
+                since: 1700000000,
+                unmute,
+            })
+        };
+        let ok = Some(MicState {
+            level: MicLevel::Ok,
+            since: 5,
+            unmute: None,
+        });
+        for (content, want) in [
+            (
+                r#"{"state": "silent", "since": 1700000000, "unmute": "ran"}"#,
+                silent(Some(Unmute::Ran)),
+            ),
+            (
+                r#"{"state":"silent","since":1700000000,"unmute":"failed"}"#,
+                silent(Some(Unmute::Failed)),
+            ),
+            (
+                r#"{"state": "silent", "since": 1700000000.9, "unmute": "none"}"#,
+                silent(Some(Unmute::None)),
+            ),
+            (r#"{"state": "silent", "since": 1700000000}"#, silent(None)),
+            (
+                r#"{"state": "silent", "since": 1700000000, "unmute": "bogus"}"#,
+                silent(None),
+            ),
+            (r#"{"state": "ok", "since": 5, "extra": true}"#, ok),
+            (r#"{"state": "muted", "since": 5}"#, None),
+            (r#"{"state": "ok"}"#, None),
+            (r#"{"state": "ok", "since": -3}"#, None),
+            (r#"{"state": "ok", "since": "5"}"#, None),
+            (r#"{"state": 1, "since": 5}"#, None),
+            (r#"["ok"]"#, None),
+            (r#"{"state": "ok", "since": 5"#, None),
+            ("", None),
+            ("silent\n", None),
+        ] {
+            file(&dir, ".mic-state", content.as_bytes());
+            assert_eq!(read_mic_state(&path), want, "{content:?}");
+        }
+        file(&dir, ".mic-state", b"\xff");
+        assert_eq!(read_mic_state(&path), None);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert_eq!(read_mic_state(&path), None);
+    }
+
+    #[test]
+    fn what_the_listener_writes_is_what_the_reader_reads() {
+        let dir = Scratch::new("spool-mic-roundtrip").unwrap();
+        let path = dir.join(".mic-state");
+        let state = |level, since, unmute| MicState {
+            level,
+            since,
+            unmute,
+        };
+        for s in [
+            state(MicLevel::Ok, 1700000123, None),
+            state(MicLevel::Silent, 42, Some(Unmute::None)),
+            state(MicLevel::Silent, 42, Some(Unmute::Ran)),
+            state(MicLevel::Silent, 0, Some(Unmute::Failed)),
+        ] {
+            file(&dir, ".mic-state", s.to_json().as_bytes());
+            assert_eq!(read_mic_state(&path), Some(s), "{}", s.to_json());
+        }
+        assert_eq!(
+            state(MicLevel::Ok, 7, Some(Unmute::Ran)).to_json(),
+            "{\"state\": \"ok\", \"since\": 7}\n",
+            "an ok state carries no unmute"
+        );
     }
 
     #[test]

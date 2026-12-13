@@ -1,0 +1,24 @@
+    Finished `release` profile [optimized] target(s) in 0.31s
+== corpus
+unchanged  /home/u/.local/bin/iris-corpus
+unchanged  /home/u/.config/systemd/user/iris-corpus.service
+== hermes-plugins
+unchanged  /home/u/.local/bin/iris-matrix-send
+installed  /home/u/.hermes/plugins/matrix-outbox/__init__.py
+unchanged  /home/u/.hermes/plugins/matrix-outbox/plugin.yaml
+== hermes-skills
+unchanged  /home/u/.hermes/skills/iris-background/SKILL.md
+installed  /home/u/.hermes/skills/iris-lamp/SKILL.md
+== learn
+installed  /home/u/.local/bin/iris-learn
+unchanged  /home/u/.config/systemd/user/iris-learn.service
+== listen
+unchanged  /home/u/.local/bin/iris-listen
+
+Recorded corpus hermes-plugins hermes-skills learn listen in /home/u/.local/share/iris/deployed.json.
+
+Next steps:
+
+[learn]
+  Weekly learning (Fridays at 22:00 local time; see "Learned aliases" in docs/fast-path.md):
+    systemctl --user enable --now iris-learn.timer

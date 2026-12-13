@@ -51,6 +51,7 @@ print_components() {
 usage() {
   cat <<'USAGE'
 usage: deploy/voice/install.sh [--dry-run] [--restart] [--force-branch] <component>... | all
+       deploy/voice/install.sh --build-only <component>... | all
        deploy/voice/install.sh --list
        deploy/voice/install.sh --check [<component>... | all]
 
@@ -59,6 +60,8 @@ usage: deploy/voice/install.sh [--dry-run] [--restart] [--force-branch] <compone
                   run; without it the services that need a restart are only listed
   --force-branch  install from a branch other than master, or from a dirty tree (a real run
                   stops without it)
+  --build-only    run the pre-install checks and the one cargo build, then stop: nothing is
+                  installed, recorded or restarted (so a later --dry-run sees the new binaries)
   --list          list the components and their summaries
   --check         compare what the components would install with what is installed, print
                   same, differs or missing per file and the commit recorded in deployed.json;
@@ -348,6 +351,7 @@ PY
 dry=0
 restart_flag=0
 force=0
+build_only=0
 mode=install
 args=()
 while [ $# -gt 0 ]; do
@@ -355,6 +359,7 @@ while [ $# -gt 0 ]; do
     --dry-run) dry=1 ;;
     --restart) restart_flag=1 ;;
     --force-branch) force=1 ;;
+    --build-only) build_only=1 ;;
     --list) mode=list ;;
     --check) mode=check ;;
     -h | --help)
@@ -371,6 +376,10 @@ while [ $# -gt 0 ]; do
   shift
 done
 
+if [ "$build_only" -eq 1 ] && { [ "$mode" != install ] || [ "$restart_flag" -eq 1 ] || [ "$dry" -eq 1 ]; }; then
+  echo "error: --build-only cannot be combined with --restart, --dry-run, --list or --check" >&2
+  exit 2
+fi
 if [ "$mode" = list ]; then
   bad=0
   for name in "${all_components[@]}"; do
@@ -416,6 +425,7 @@ if [ "${#selected[@]}" -eq 0 ]; then
     print_components
     echo
     echo "usage: deploy/voice/install.sh [--dry-run] [--restart] [--force-branch] <component>... | all"
+    echo "       (--build-only <component>... | all builds and stops)"
     echo "       (--list and --check [<component>... | all]; --help for the options)"
   } >&2
   exit 2
@@ -471,7 +481,7 @@ fi
 need install
 need cmp
 need stat
-if [ "$dry" -eq 0 ]; then
+if [ "$dry" -eq 0 ] && [ "$build_only" -eq 0 ]; then
   need systemctl
   need python3
   # A real run installs from master with a clean tree, so what is deployed is what is reviewed.
@@ -503,6 +513,10 @@ if [ "${#packages[@]}" -gt 0 ]; then
     pkg_args+=(-p "$p")
   done
   run cargo build --release "${pkg_args[@]}"
+fi
+if [ "$build_only" -eq 1 ]; then
+  echo "Built: nothing was installed, recorded or restarted."
+  exit 0
 fi
 
 units_changed=0
