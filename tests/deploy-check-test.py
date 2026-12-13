@@ -75,8 +75,26 @@ if [ "$1 $2" = "status -n" ]; then
   echo " ├─ Sources:"
   echo " │  *   51. alsa_input.default [vol: 0.40]"
   echo " │      77. alsa_input.emeet [vol: 0.40]"
+  echo " ├─ Sinks:"
+  echo " │  *   35. alsa_output.desk [vol: 0.80]"
   exit 0
 fi
+# the sink: an `inspect` shows no ALSA card (so the hardware is never read, never the real one)
+[ "$1" = inspect ] && exit 1
+# like WirePlumber 0.5, a node name is refused: only an id or an alias is a valid target
+case "$2" in
+  [0-9]*|@*) ;;
+  *) echo "Error: '$2' is not a valid number" >&2; exit 1 ;;
+esac
+[ "$1 $2" = "get-volume 35" ] && {
+  if [ -e "$STATE/sink-muted" ]; then echo "Volume: 0.80 [MUTED]"; else echo "Volume: 0.80"; fi
+  echo "$2" >>"$STATE/wpctl.asked"
+  exit 0
+}
+[ "$1 $2" = "get-volume @DEFAULT_AUDIO_SINK@" ] && {
+  if [ -e "$STATE/sink-muted" ]; then echo "Volume: 0.80 [MUTED]"; else echo "Volume: 0.80"; fi
+  exit 0
+}
 [ "$1" = get-volume ] || { echo "unexpected: $*" >&2; exit 2; }
 case "$2" in
   @DEFAULT_AUDIO_SOURCE@) f=source-muted ;;
@@ -194,6 +212,8 @@ class Fakes(unittest.TestCase):
         env = {
             "STATE": str(self.state),
             "IRIS_DATA_DIR": str(self.data),
+            "HOME": str(t / "home"),  # never the real ~/.config/iris/env
+            "IRIS_SINK": "",
             "XDG_RUNTIME_DIR": str(t / "rt"),
             "DEPLOY_CHECK_SYSTEMCTL": str(t / "systemctl"),
             "DEPLOY_CHECK_JOURNALCTL": str(t / "journalctl"),
@@ -222,6 +242,7 @@ class Fakes(unittest.TestCase):
         self.addCleanup(self.tts.server_close)
         self.addCleanup(self.tts.shutdown)
         self.relay = None
+        dc.load_speaker_module().reset()  # no node id or card cached from another test
 
     def start_relay(self, mode="normal"):
         self.relay = FakeRelay(self.data, self.state / "relay.log", mode)
@@ -362,6 +383,46 @@ class Pure(unittest.TestCase):
         self.assertEqual(set(dc.OPTIONAL_UNITS) & set(dc.REQUIRED_UNITS), set())
 
 
+class SpeakerPure(unittest.TestCase):
+    """judge_speaker maps the reader's Diagnosis onto a status; the reader is tested on its own
+    in services/iris-voice-relay/tests/test_speaker_hw.py."""
+
+    def diagnosis(self, state, problems=(), hardware=True):
+        return dc.load_speaker_module().Diagnosis(state, list(problems), hardware)
+
+    def test_the_verdict_becomes_a_status(self):
+        describe = lambda found: "; ".join(f"{w} -> {f}" for w, f in found)
+        status, detail = dc.judge_speaker(self.diagnosis("ok"), describe)
+        self.assertEqual(status, "pass")
+        self.assertIn("volume and switch are up", detail)
+        status, detail = dc.judge_speaker(
+            self.diagnosis("silent", [("card volume 0", "run the fix")]), describe
+        )
+        self.assertEqual(status, "warn")
+        self.assertIn("speaker silent: card volume 0 -> run the fix", detail)
+        status, detail = dc.judge_speaker(
+            self.diagnosis("risk", [("no rule", "install it")]), describe
+        )
+        self.assertEqual(status, "warn")
+        self.assertIn("speaker at risk: no rule -> install it", detail)
+        self.assertNotIn("silent", detail)
+        self.assertEqual(
+            dc.judge_speaker(self.diagnosis("unknown"), describe)[0], "skip"
+        )
+
+    def test_a_pass_does_not_claim_a_card_it_could_not_read(self):
+        status, detail = dc.judge_speaker(self.diagnosis("ok", hardware=False), str)
+        self.assertEqual(status, "pass")
+        self.assertIn("could not be read", detail)
+        self.assertNotIn("switch are up", detail)
+
+    def test_the_real_reader_is_found_in_a_checkout(self):
+        self.assertTrue(hasattr(dc.load_speaker_module(), "diagnose"))
+
+    def test_source_id_lives_in_the_shared_module_only(self):
+        self.assertFalse(hasattr(dc, "source_id"))
+
+
 class MicrophonePure(unittest.TestCase):
     def test_state_file_judgement(self):
         ok = '{"state": "ok", "since": 1700000000}'
@@ -417,8 +478,12 @@ class MicrophonePure(unittest.TestCase):
         procs.append((rec, "0::/app.slice/iris-listen.service"))
         self.assertEqual(dc.listener_source(procs), "alsa_input.emeet")
         status = " │  *   51. alsa_input.default [vol: 1.00]\n │      77. alsa_input.emeet [vol: 1]"
-        self.assertEqual(dc.source_id(status, "alsa_input.emeet"), "77")
-        self.assertEqual(dc.source_id(status, "alsa_input.eme"), None)
+        self.assertEqual(
+            dc.load_speaker_module().source_id(status, "alsa_input.emeet"), "77"
+        )
+        self.assertEqual(
+            dc.load_speaker_module().source_id(status, "alsa_input.eme"), None
+        )
 
 
 class Transcribing(Fakes):
@@ -459,9 +524,9 @@ class Whole(Fakes):
         self.assertEqual(code, 0, out)
         self.assertNotIn("FAIL", out)
         self.assertIn("SKIP relay model run", out)
-        # the units, the listener log and model dir, the hotwords, three phrases, the microphone,
-        # two relay cases
-        checks = len(dc.DEFAULT_UNITS) + 9
+        # the units, the listener log and model dir, the hotwords, three phrases, the microphone, the
+        # speaker, two relay cases
+        checks = len(dc.DEFAULT_UNITS) + 10
         self.assertEqual(
             self.matrix().strip(), f"deploy check: pass ({checks} checks, 1 skipped)"
         )
@@ -490,13 +555,44 @@ class Whole(Fakes):
         self.assertNotIn("FAIL", out)
         self.assertRegex(out, r"WARN microphone: microphone silent for \d+ d \d+ h")
         self.assertIn("wpctl set-mute @DEFAULT_AUDIO_SOURCE@ 0", out)
-        checks = len(dc.DEFAULT_UNITS) + 9
+        checks = len(dc.DEFAULT_UNITS) + 10
         self.assertEqual(
             self.matrix().strip(),
             f"deploy check: pass ({checks} checks, 1 warned, 1 skipped) | warn: microphone",
         )
         # reading only: the state file is left as the listener wrote it
         self.assertIn("silent", (self.data / "voice-spool" / ".mic-state").read_text())
+
+    def test_a_muted_sink_warns_with_the_fix_and_does_not_fail_the_run(self):
+        self.start_relay()
+        (self.state / "sink-muted").write_text("")
+        code, out, _ = self.run_main()
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("FAIL", out)
+        self.assertIn("WARN speaker: speaker silent: the sink is muted", out)
+        self.assertIn("wpctl set-mute @DEFAULT_AUDIO_SINK@ 0", out)
+        self.assertIn("| warn: speaker", self.matrix())
+
+    def test_a_named_sink_from_the_env_file_reaches_wpctl_as_an_id(self):
+        # IRIS_SINK is a node name in ~/.config/iris/env; wpctl 0.5 refuses names
+        self.start_relay()
+        (self.t / "home" / ".config" / "iris").mkdir(parents=True)
+        (self.t / "home" / ".config" / "iris" / "env").write_text(
+            "IRIS_SINK=alsa_output.desk\n"
+        )
+        (self.state / "sink-muted").write_text("")
+        code, out, _ = self.run_main("--quiet")
+        self.assertEqual(code, 0, out)
+        self.assertIn("WARN speaker: speaker silent: the sink is muted", out)
+        self.assertIn("wpctl set-mute 35 0", out)
+        self.assertNotIn("alsa_output.desk 0", out)
+        self.assertIn("35", (self.state / "wpctl.asked").read_text().split())
+
+    def test_an_audible_speaker_passes(self):
+        self.start_relay()
+        code, out, _ = self.run_main("--quiet")
+        self.assertEqual(code, 0, out)
+        self.assertIn("PASS speaker:", out)
 
     def test_a_warning_does_not_hide_a_failure(self):
         self.start_relay()
@@ -597,7 +693,7 @@ class Whole(Fakes):
         self.assertIn("FAIL unit iris-lamp.service: inactive/running", out)
         self.assertEqual(
             self.matrix().strip(),
-            f"deploy check: fail ({len(dc.DEFAULT_UNITS) + 9} checks, 1 skipped)"
+            f"deploy check: fail ({len(dc.DEFAULT_UNITS) + 10} checks, 1 skipped)"
             " | fail: unit iris-lamp.service",
         )
 
@@ -617,7 +713,7 @@ class Whole(Fakes):
         self.assertNotIn("FAIL", out)
         for unit in dc.OPTIONAL_UNITS:
             self.assertIn(f"SKIP unit {unit}: not installed", out)
-        checks = len(dc.REQUIRED_UNITS) + 9
+        checks = len(dc.REQUIRED_UNITS) + 10
         self.assertEqual(
             self.matrix().strip(),
             f"deploy check: pass ({checks} checks, {len(dc.OPTIONAL_UNITS) + 1} skipped)",

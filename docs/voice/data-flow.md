@@ -136,11 +136,15 @@ EMEET mic -> pw-record -> iris-listen -> voice-spool/<ms>.wav + <ms>.json
    the speaker; after that it is spoken without waiting. A local reply (see below) is
    spoken right away, ahead of Hermes replies that are held back, and is not cut at three
    sentences. Every handled session is also posted to the room: his words ("You:", with the
-   recording) and Iris's reply. While the speaker is muted or turned down below 5 % (the
-   `wpctl get-volume` check of `IRIS_SINK`, else the default sink, reused for 10 s; a check
-   that fails counts as audible), each of those posts that is also spoken (a local reply,
+   recording) and Iris's reply. While the speaker is silent, each of those posts that is also spoken (a local reply,
    a Hermes reply, an announcement, a timer, "didn't catch that", an approval) starts with
-   `(speaker muted) `, and a spoken line nothing posts (a failure notice, a reminder, the
+   `(speaker muted) `. Silent means muted or turned down below 5 % (`wpctl get-volume` of
+   `IRIS_SINK`, else the default sink), or the card's own hardware level is silent: its playback
+   switch is off or its playback volume is at a minimum that is silence (a card whose dB range is
+   unknown, bogus or starts at mute; read through libasound by
+   `iris_speaker.py`; a speakerphone with a bogus dB range gets 0 at any sink volume under 100 %
+   unless the soft-mixer rule of `install.sh speaker` is active). The answer is reused for 10 s, and
+   a check that fails or is slow counts as audible. A spoken line nothing posts (a failure notice, a reminder, the
    "slow" notice) is posted that way by the speaker, once; the journal says
    `speaker muted: reply posted to Matrix` and never the text. Playback still runs. Test
    sessions are neither checked nor posted. A dropped session, and a run whose reply contains

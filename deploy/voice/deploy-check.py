@@ -23,7 +23,18 @@ Checks (see docs/voice/deploy-check.md):
    listener's `pw-record`, else the default source; no `wpctl`: that signal is skipped),
    is a WARN, not a failure: a mute may be deliberate, so the run still exits 0. It says how
    long the microphone has been silent and the one-line fix. Nothing ever unmutes it.
-5. matrix: one line, `deploy check: pass (N checks)` or
+5. speaker: the sink replies play on (IRIS_SINK from this environment, `~/.config/iris/env` or the
+   relay unit, else the default sink; a node name is resolved to its wpctl id) is muted or under
+   5 %; the card's playback switch is off or its playback volume is at a minimum that is silence
+   (read through libasound, the relay's reader iris_speaker.py; a card whose dB range is unknown,
+   bogus or starts at mute, not one whose minimum is a real audible level); or the card reports a
+   bogus dB range (a span under 1 dB, the EMEET OfficeCore M0 Plus does) and `wpctl inspect` of
+   its device was read without `api.alsa.soft-mixer = "true"`, so any sink volume under 100 %
+   would silence it (reported as "at risk", not as silent, while the hardware is up). Each is a
+   WARN, not a failure, with the one-line fix; a property that could not be read warns of
+   nothing; a speaker that cannot be read at all is SKIP. Nothing is ever changed and no sound is
+   played.
+6. matrix: one line, `deploy check: pass (N checks)` or
    `deploy check: fail (N checks) | fail: <names>`, with ` | warn: <names>` when a check
    warned, through iris-matrix-send.
 
@@ -33,6 +44,7 @@ Standard library only; ffmpeg turns the synthetic speech into 16 kHz PCM.
 
 import argparse
 import datetime
+import importlib.util
 import json
 import os
 import pathlib
@@ -486,15 +498,6 @@ def listener_source(procs):
     return None
 
 
-def source_id(text, name):
-    """The wpctl id of the node called `name` in the text of `wpctl status -n`, else None."""
-    for line in text.splitlines():
-        m = re.search(r"\b(\d+)\.\s+(\S+)", line)
-        if m and m.group(2) == name:
-            return m.group(1)
-    return None
-
-
 def span(seconds):
     """`3 min`, `2 h 5 min` or `1 d 4 h` for a number of seconds."""
     mins = max(int(seconds) // 60, 0)
@@ -556,7 +559,8 @@ def source_target():
         return default, None
     wpctl = tool("DEPLOY_CHECK_WPCTL", "wpctl")
     rc, out = sh([wpctl, "status", "-n"])
-    found = source_id(out, name) if rc == 0 else None
+    reader = load_speaker_module()  # source_id lives there, once, for both checks
+    found = reader.source_id(out, name) if rc == 0 and reader else None
     if found is None:
         return None, f"the listener's source {name} is not in wpctl status"
     return found, None
@@ -585,6 +589,81 @@ def check_microphone():
         if found:
             return Result(name, status, "; ".join(found))
     return Result(name, "skip", "; ".join(d for _, d in parts))
+
+
+# ---- speaker ---------------------------------------------------------------------------
+
+
+SPEAKER_MODULE = []  # the loaded iris_speaker module, once
+
+
+def load_speaker_module():
+    """iris_speaker.py (the relay's reader of the card's hardware volume), from beside this
+    file once installed, else from the relay's folder of a checkout. Loaded once. None when it
+    is in neither place."""
+    if SPEAKER_MODULE:
+        return SPEAKER_MODULE[0]
+    here = pathlib.Path(__file__).resolve().parent
+    for folder in (here, here.parent.parent / "services" / "iris-voice-relay"):
+        path = folder / "iris_speaker.py"
+        if path.is_file():
+            found = importlib.util.spec_from_file_location("iris_speaker", path)
+            module = importlib.util.module_from_spec(found)
+            found.loader.exec_module(module)
+            SPEAKER_MODULE.append(module)
+            return module
+    return None
+
+
+def judge_speaker(diagnosis, describe):
+    """(status, detail) from the reader's `Diagnosis`: "pass" for ok, "warn" for silent now or
+    at risk (the detail names what is wrong and the one-line fix), "skip" when nothing could
+    be read. `describe` turns the [(what, fix)] list into text."""
+    if diagnosis.state == "ok":
+        read = (
+            "the card's volume and switch are up"
+            if diagnosis.hardware
+            else "the card's own volume could not be read"
+        )
+        return "pass", f"the speaker is audible: the sink is not muted, {read}"
+    if diagnosis.state == "silent":
+        return "warn", "speaker silent: " + describe(diagnosis.problems)
+    if diagnosis.state == "risk":
+        return "warn", "speaker at risk: " + describe(diagnosis.problems)
+    return (
+        "skip",
+        "the speaker could not be read (no wpctl, or no ALSA card behind the sink)",
+    )
+
+
+def env_file_value(key):
+    """The value of `key` in ~/.config/iris/env (the file the units load), else ""."""
+    try:
+        lines = (home() / ".config/iris/env").read_text().splitlines()
+    except OSError:
+        return ""
+    for line in lines:
+        name, sep, value = line.strip().partition("=")
+        if sep and name == key:
+            return value.strip().strip("'\"")
+    return ""
+
+
+def check_speaker():
+    """Warn when the speaker cannot be heard whatever the relay thinks, or would not be heard
+    at a lower volume. Only reads."""
+    reader = load_speaker_module()
+    if reader is None:
+        return Result(
+            "speaker", "skip", "iris_speaker.py is not beside iris-deploy-check"
+        )
+    sink = (
+        os.environ.get("IRIS_SINK")
+        or env_file_value("IRIS_SINK")
+        or unit_environment(RELAY_UNIT).get("IRIS_SINK", "")
+    )
+    found = reader.diagnose(sink, timeout=5, wpctl=tool("DEPLOY_CHECK_WPCTL", "wpctl"))
+    return Result("speaker", *judge_speaker(found, reader.describe_problems))
 
 
 # ---- relay path ------------------------------------------------------------------------
@@ -765,6 +844,7 @@ def plan(units, with_model, quiet, optional=()):
         "run them through `iris-listen --transcribe <model dir>` with the unit's hotwords",
         "read the listener's .mic-state in the spool: warn when it says silent (never unmutes)",
         "read `wpctl get-volume` of the listener's source (the default one without SRC): warn when it is [MUTED]",
+        "read the speaker: warn when the sink is muted or under 5 %, the card's playback switch is off or its volume at a silent minimum, or (as a risk) a bogus-dB card has no soft-mixer rule (changes nothing, plays nothing)",
         f'spool a test session "{LOCAL_TEXT}" (origin wake) and read the relay journal',
         f'spool a test session "{HEARD_TEXT}" (origin heard) and read the relay journal',
     ]
@@ -820,6 +900,7 @@ def run_checks(args):
     results.append(model_result)
     results += check_transcripts(model, unit_environment(LISTENER_UNIT))
     results.append(check_microphone())
+    results.append(check_speaker())
     results += check_relay(args.with_model)
     return results
 

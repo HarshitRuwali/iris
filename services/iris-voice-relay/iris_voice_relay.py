@@ -248,11 +248,14 @@ Environment variables (all optional):
                    unset). One JSON line {"text", "out"} in, one {"ok", ...} line out; when
                    the socket is missing or fails, IRIS_TTS_BIN is spawned instead
   IRIS_TTS_MODEL   Kokoro model directory, default ~/.local/share/iris/models/kokoro-multi-lang-v1_0
-  IRIS_SINK        PipeWire sink replies are played on, default the default sink. While it is
-                   muted or below 5 % (`wpctl get-volume`, reused for 10 s, a failing check
-                   counts as audible), each spoken text is also posted to the voice notes
+  IRIS_SINK        PipeWire sink replies are played on (a node name; wpctl is asked by the
+                   id it resolves to), default the default sink. While it is
+                   muted or below 5 % (`wpctl get-volume`), or while the card's own playback
+                   switch is off or its volume is at a silent minimum (read through libasound,
+                   see iris_speaker.py), each spoken text is also posted to the voice notes
                    room, once, with "(speaker muted) " in front; the journal says
-                   "speaker muted: reply posted to Matrix". Test sessions are never checked
+                   "speaker muted: reply posted to Matrix". The answer is reused for 10 s and
+                   a failing or slow check counts as audible. Test sessions are never checked
   SOLOIST_BIN      the `soloist` binary, default ~/.local/bin/soloist
   IRIS_LAMP_BIN    the `iris-lamp` command the lamp voice commands run, default
                    ~/.local/bin/iris-lamp
@@ -422,6 +425,7 @@ def load_intents():
 
 iris_intents = load_intents()
 iris_weather = load_sibling("iris_weather.py")
+iris_speaker = load_sibling("iris_speaker.py")  # the hardware volume behind the sink
 iris_work = load_sibling(
     "iris_work.py"
 )  # the work mark's rules, shared with bg_task.py
@@ -544,11 +548,16 @@ def play_command(wav):
 
 
 # A reply spoken to a muted or all but silent sink is posted to the room with this note. The
-# check is `wpctl get-volume` on the sink (cached, fails open), see speaker_silent.
+# check is `wpctl get-volume` on the sink and then the card's own mixer (iris_speaker), cached,
+# failing open, see speaker_silent. wpctl takes a node id, not a node name (IRIS_SINK is one):
+# iris_speaker resolves it once.
 MUTED_NOTE = "(speaker muted) "
-SPEAKER_QUIET_BELOW = 0.05  # a volume under this counts as silent
+SPEAKER_QUIET_BELOW = iris_speaker.QUIET_BELOW  # a volume under this counts as silent
 SPEAKER_CHECK_TIMEOUT_S = (
     0.5  # wpctl answers within this, else the speaker counts as audible
+)
+SPEAKER_HW_TIMEOUT_S = (
+    0.3  # the card's mixer is read within this, else it counts as audible
 )
 SPEAKER_CHECK_TTL_S = 10  # how long a check is reused, so a streamed reply asks once
 SPEAKER_CHECK = {"at": None, "silent": False}  # the last check (time.monotonic())
@@ -558,32 +567,34 @@ SPEAKER_LOCK = threading.Lock()  # nosafe: SAFE401
 def volume_is_silent(out):
     """True when `wpctl get-volume` output ("Volume: 0.40 [MUTED]") says muted or under
     SPEAKER_QUIET_BELOW. Output that cannot be read is not silent (fails open)."""
-    m = re.search(r"Volume:\s*([0-9]*\.?[0-9]+)", out)
-    if m is None:
-        return False
-    return "[MUTED]" in out or float(m.group(1)) < SPEAKER_QUIET_BELOW
+    return iris_speaker.is_quiet(*iris_speaker.parse_volume(out))
+
+
+def hardware_is_silent():
+    """True when the sink's card makes no sound whatever PipeWire says: its playback switch
+    is off or its playback volume is at a minimum that is silence (a speakerphone with a bogus
+    dB range gets 0 at any sink volume below 100 %, see iris_speaker). A card that cannot be
+    read in SPEAKER_HW_TIMEOUT_S is not silent (fails open)."""
+    found = iris_speaker.read(SINK, timeout=SPEAKER_HW_TIMEOUT_S)
+    return found is not None and found.silent
 
 
 def speaker_silent():
-    """True when the sink replies play on is muted or nearly silent. One `wpctl get-volume`
-    call with a short timeout, reused for SPEAKER_CHECK_TTL_S. A failing, missing or slow
-    wpctl, or output that cannot be read, counts as audible: the check never blocks a reply
-    and never posts on a guess."""
+    """True when the sink replies play on is muted or nearly silent for PipeWire
+    (`wpctl get-volume`) or for the hardware (the card's playback switch off or its volume at
+    a silent minimum). A short timeout on each, the answer reused for SPEAKER_CHECK_TTL_S. A
+    failing, missing or slow wpctl or mixer, a sink name wpctl does not list, or output that
+    cannot be read, counts as audible: the check never blocks a reply and never posts on a
+    guess."""
     with SPEAKER_LOCK:
         now = time.monotonic()
         at = SPEAKER_CHECK["at"]
         if at is not None and now - at < SPEAKER_CHECK_TTL_S:
             return SPEAKER_CHECK["silent"]
         try:
-            r = subprocess.run(
-                ["wpctl", "get-volume", SINK or "@DEFAULT_AUDIO_SINK@"],
-                capture_output=True,
-                text=True,
-                timeout=SPEAKER_CHECK_TIMEOUT_S,
-                check=False,
-            )
-            silent = r.returncode == 0 and volume_is_silent(r.stdout)
-        except (OSError, subprocess.SubprocessError):
+            rc, text, _ = iris_speaker.get_volume(SINK, SPEAKER_CHECK_TIMEOUT_S)
+            silent = rc == 0 and (volume_is_silent(text) or hardware_is_silent())
+        except Exception:  # noqa: BLE001  # the check must never block or break a reply
             silent = False
         SPEAKER_CHECK["at"], SPEAKER_CHECK["silent"] = now, silent
         return silent

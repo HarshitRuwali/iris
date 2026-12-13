@@ -294,6 +294,29 @@ done
 head -c 4096 "$HERMES_HOME/docs/voice-loop.md" | grep -q . || fail "the runbook is not empty"
 unset HERMES_HOME
 
+# 12b. The speaker component installs the WirePlumber rule under ~/.config/wireplumber and its
+# module under ~/.local/bin, never restarts WirePlumber (it carries every audio stream), and
+# says how to restart it once.
+reset_state
+inst speaker
+[ "$rc" -eq 0 ] || fail "speaker exits 0 (got $rc): $out"
+rule=$HOME/.config/wireplumber/wireplumber.conf.d/51-emeet-soft-volume.conf
+[ -f "$rule" ] || fail "the WirePlumber rule is installed under ~/.config/wireplumber/wireplumber.conf.d"
+grep -q 'api.alsa.soft-mixer = true' "$rule" || fail "the rule turns the soft mixer on"
+grep -q 'alsa_card.usb-EMEET_OfficeCore_M0_Plus' "$rule" || fail "the rule matches the card by model"
+! grep -q 'EM[0-9a-f]\{10,\}' "$rule" || fail "the rule holds no device serial"
+[ -f "$HOME/.local/bin/iris_speaker.py" ] || fail "iris_speaker.py is installed beside the commands"
+! grep -q wireplumber "$CALLS/systemctl" 2>/dev/null || fail "the installer never restarts WirePlumber"
+inst --restart speaker
+! grep -q wireplumber "$CALLS/systemctl" 2>/dev/null || fail "--restart never restarts WirePlumber either"
+contains "$out" "systemctl --user restart wireplumber" || fail "the next steps say to restart WirePlumber once"
+contains "$out" "within about 30 s" || fail "the next steps say the listener returns by itself"
+for c in relay notify deploy-check; do
+  reset_state
+  inst "$c"
+  [ -f "$HOME/.local/bin/iris_speaker.py" ] || fail "$c installs iris_speaker.py beside itself"
+done
+
 # 13. Every plugin folder is copied (tests are not); the Matrix client goes to ~/.local/bin; none is enabled.
 reset_state
 inst hermes-plugins
@@ -356,7 +379,7 @@ contains "$out" "expected 'MODE SRC DEST'" || fail "a short files entry is repor
 bad zz-bad 'summary="x"
 files=("0644 deploy/voice/iris-tts.service etc/x")'
 inst zz-bad
-contains "$out" "DEST must start with bin/, data/, units/ or hermes/" || fail "an unknown root is reported"
+contains "$out" "DEST must start with bin/, data/, units/, hermes/ or wireplumber/" || fail "an unknown root is reported"
 bad zz-bad 'summary="x"
 files=("0644 deploy/voice/nope.service units/nope.service")'
 inst zz-bad

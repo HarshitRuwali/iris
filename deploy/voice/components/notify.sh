@@ -14,6 +14,7 @@ files=(
   "0755 services/iris-notify/iris_notify.py bin/iris-notify"
   "0644 $r/iris_morning.py bin/iris_morning.py"
   "0644 $r/iris_weather.py bin/iris_weather.py"
+  "0644 $r/iris_speaker.py bin/iris_speaker.py"
   "0644 $r/iris_work.py bin/iris_work.py"
   "0644 $r/iris_latency.py bin/iris_latency.py"
   "0644 deploy/voice/iris-notify.service units/iris-notify.service"

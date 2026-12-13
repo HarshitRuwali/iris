@@ -18,6 +18,7 @@ from iris_notify_core import ANNOUNCE_MAX_CHARS, log, relay_module
 MATRIX_TIMEOUT_S = 130
 MAIL_TIMEOUT_S = 60
 JOURNAL_TIMEOUT_S = 40
+SPEAKER_TIMEOUT_S = 5
 ROOM_ID = re.compile(r"![\w.=+/-]+(:[\w.-]+(:\d+)?)?")
 
 
@@ -127,6 +128,21 @@ class Deps:
         return relay_module("iris_work").work_terms_regex(
             self.cfg.work_terms_file, self.work_cache, log
         )
+
+    def speaker(self):
+        """(verdict, text) of the desk speaker by the relay's reader (iris_speaker): verdict
+        "ok", "silent", "risk" (audible now, silent at a lower sink volume) or "unknown" (it
+        could not be read, which includes the module being absent). The text names what is wrong
+        and the fix. Read only."""
+        try:
+            reader = relay_module("iris_speaker")
+            found = reader.diagnose(self.cfg.sink, timeout=SPEAKER_TIMEOUT_S)
+        except (ImportError, OSError, ValueError) as err:
+            log(f"speaker check failed: {type(err).__name__}: {err}")
+            return "unknown", ""
+        return found.state, reader.describe_problems(
+            found.problems
+        ) if found.problems else ""
 
     def journal(self, unit, since, grep):
         """The unit's user journal since `since` ("YYYY-MM-DD HH:MM:SS", local time) with
