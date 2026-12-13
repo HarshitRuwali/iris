@@ -428,7 +428,7 @@ lacks "$out" "+ install" || fail "a dry run after an install plans no copy"
 reset_state
 inst --dry-run --restart all
 contains "$out" "== hermes-plugins" || fail "the output has a '== <component>' header"
-{ contains "$out" "+ install -m 0755 $CARGO_TARGET_DIR/release/iris-listen $HOME/.local/bin/iris-listen" && contains "$out" "+ systemctl --user restart iris-listen.service"; } || fail "a dry run prints the copy and the restart lines iris-autodeploy reads"
+{ contains "$out" "+ install -m 0755 $CARGO_TARGET_DIR/release/iris-listen $HOME/.local/bin/iris-listen" && printf '%s\n' "$out" | grep -qE '^\+ systemctl --user restart (.* )?iris-listen\.service( |$)'; } || fail "a dry run prints the copy and the restart lines iris-autodeploy reads"
 reset_state
 inst all
 contains "$out" "installed  $HOME/.local/bin/iris-matrix-send" || fail "a real run prints 'installed  <dest>' for a copied file"
