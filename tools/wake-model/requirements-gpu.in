@@ -1,0 +1,9 @@
+# Top-level packages of the GPU host environment. requirements-gpu.lock is compiled from this file
+# (see README "Pinned environments"); both environments are built with uv.
+numpy
+torch
+transformers
+accelerate
+onnx
+onnxruntime
+soundfile

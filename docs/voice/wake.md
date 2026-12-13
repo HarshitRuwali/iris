@@ -371,3 +371,107 @@ guided session, and `labels.csv`, where `take` is the number of the take a clip 
 `note` is `long`, `short` or empty. The cuts are not checked: someone has to listen to the
 clips, or run them through Whisper, before they train anything. A `long` clip may need
 splitting or dropping, and so may any clip with the wrong word in it.
+
+## Proposed: an acoustic wake model
+
+**Status: proposed. Nothing here is implemented or deployed.** The research tooling that built and
+measured the candidate models is [tools/wake-model/README.md](../../tools/wake-model/README.md); the
+numbers of that measurement are in its output (`bench.py table`), not repeated here.
+
+### The gap it would close
+
+Every wake above starts from the recogniser's transcript. When Parakeet writes a misheard call of
+the name as ordinary words ("I think", "I will bring you") the matcher has nothing to match, and
+neither the keyword spotter in shadow nor a later judge can recover the call, because the call is
+gone before they run. The keyword spotter is the one component that listens to the audio, and on
+real calls it misses most of what the transcript misses. In a busy room the voiceprint gate then
+drops a real name wake whose score lands below the bar.
+
+An acoustic wake model reads the audio itself, as the keyword spotter does, but is trained on the
+owner's own calls of the name (and on the room's speech as negatives) instead of a generic
+vocabulary. The candidate is openWakeWord's frozen mel and embedding models with a small trained
+head over the last 16 embeddings (about 2 s), run every 80 ms. The head is about thirty thousand
+weights; the front end dominates its cost.
+
+### What it may and may not do
+
+The model fires on the word wherever it stands in an utterance, so it cannot decide whether the
+word was a call or a mention. Position stays with the transcript ([Where her name
+stands](#where-her-name-stands)). The model therefore only ever adds wakes the transcript cannot
+make, and never overrides it:
+
+| Transcript says | Model fires | Outcome |
+|---|---|---|
+| a wake (name or sound-alike) | yes or no | as today; the model changes nothing |
+| name in the middle of a sentence | yes | as today: not a wake (a mention) |
+| no name at all | yes, in the utterance's span | a **rescued wake**: treated like a weak wake |
+| no name at all | no | as today |
+
+A rescued wake is a weak wake in every respect of this page: silent (no acknowledgement clip, no
+music duck), it opens the follow window and waits for the command, the relay judges it with the
+voiceprint gate (`reason=weak`), and a TV or a stray phrase cannot turn it into a command by itself.
+Only the cheap, reversible outcome is allowed to depend on the model.
+
+### Where it runs
+
+- **A sidecar first.** A separate process with its own `pw-record` stream computes the features and
+  the head, and appends one line per hit (audio time and score, never audio or text) to a file the
+  listener can read. The collector `iris-corpus` already reads the microphone next to the listener,
+  so a second reader is established practice. The sidecar can be stopped at any time with no effect
+  on the listener, which is why the first phases use it.
+- **Inside `iris-listen` later**, only if the sidecar proves worth keeping. The listener would have
+  to run two ONNX models and the head; sherpa-onnx carries its own ONNX runtime, so this means
+  either the `ort` crate beside it or a head and front end converted to what sherpa-onnx can load.
+  The head is small enough to port to Rust by hand (it is two convolutions and two dense layers),
+  and the numpy version in `tools/wake-model/heads_np.py` is the reference to test it against.
+  This decision is deferred until the shadow numbers say the model earns a place in the hot path.
+
+Either way the hit is matched to an utterance the way the keyword spotter's hits are
+([KWS_MODE and the rollout plan](#kws_mode-and-the-rollout-plan)): a hit between 0.3 s before the
+start of the utterance's audio and 0.8 s after its end belongs to it, and counts for one utterance
+only.
+
+### The command of a rescued wake
+
+The transcript of a rescued wake holds a mishearing where the name was, followed (maybe) by the
+command, and the boundary is unknown. Three ways, in order of effort:
+
+1. Treat it as a bare wake: the follow window opens and the owner says the request again. No
+   transcript guess is used. This is the first phase.
+2. Cut the audio at the end of the hit and decode the rest again, so the mishearing does not reach
+   the matcher and the relay.
+3. Use the hit time to drop the leading words of the transcript up to the hit.
+
+### Combining with the voiceprint gate
+
+The gate judges a session from its whole recording and, in a busy room, scores the owner's real
+calls low (the film evening of the room log had them at about -0.2 to 0.35 against a bar of 0.12).
+The `speaker` head of the research tooling takes the voiceprint score as one more input, so a high
+score from the owner raises the head's confidence rather than acting as a separate pass or fail.
+Whether that beats "generic head AND the gate" is part of the measurement. In the proposal the gate
+stays as it is for every other kind of wake, and a rescued wake is judged by the gate as a weak wake.
+
+### Rollout
+
+1. **Shadow sidecar.** The sidecar logs its hits; nothing reads them. Compare against the `WAKE`,
+   `ignored` and `SHADOW` lines of the journal and the room log after a few days: hits in
+   utterances with no transcript wake are the would-be rescues, and each is checked by ear.
+2. **Collect.** Keep the audio of every would-be rescue and of the hits on other speech for review;
+   fold the confirmed calls and the false hits into the next training run.
+3. **Enforce rescue as a weak wake.** Only when the false hits per day, counted in the shadow phase,
+   are low enough that a silent weak wake costs nothing worth noticing, and the recovered calls are
+   many enough to matter. A switch (a setting like `KWS_MODE`) selects off, shadow or enforce, so a
+   bad day is undone by one setting and a restart of the sidecar.
+4. **Decide about the listener.** Only after step 3 has run for a while.
+
+Rollback at any step is stopping the sidecar. The proposal changes no unit, setting, wake rule or
+service until step 3, and step 3 is a new setting that defaults to off.
+
+### What the measurement could not settle
+
+- The labels are the owner's calls found by rule, with a second recogniser as a witness; a call he
+  made once and never repeated is in no set, so recall is an upper bound for the current rule too.
+- Out-of-fold scores come from a single room-log day and a few months of wake samples; a different
+  room, mic position or TV would need a fresh measurement before the numbers are trusted.
+- The false-accept rates are per hour of captured utterance audio and per wall-clock hour of the
+  log; the listener's own hours (the TV on at length, music, a call) can differ from the log day.
