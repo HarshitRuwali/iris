@@ -583,6 +583,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "iris-autodeploy"
+version = "0.1.0"
+dependencies = [
+ "iris-core",
+ "iris-matrix",
+ "iris-spool",
+ "serde_json",
+]
+
+[[package]]
 name = "iris-core"
 version = "0.1.0"
 

@@ -27,7 +27,7 @@ next_steps() {
     a2a-handoff (adds --deliver to a background start in a Matrix session, see
     docs/voice/background-jobs.md) and sudo-approval-gate (also needs its approvals block, see
     docs/approval-bridge.md): add them to plugins.enabled in $hermes_dir/config.yaml
-    systemctl --user restart hermes-gateway
+    systemctl --user reload hermes-gateway     (graceful: in-flight turns finish)
     iris-matrix-send -t matrix "test"       (needs the gateway running)
   Work room (optional, once; see "Work room" in docs/voice/work-room.md):
     deploy/hermes/make-work-room.py              (dry run; --apply makes the encrypted room, owner invited)
