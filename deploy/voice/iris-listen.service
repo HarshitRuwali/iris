@@ -21,6 +21,7 @@ Wants=pipewire.service wireplumber.service
 # defaults here; see docs/voice/data-flow.md, "Early close".
 Environment=WAKE_TEXT=1
 Environment=SAVE_DIR=%h/.local/share/iris/voice-samples
+Environment=ROOM_DIR=%h/.local/share/iris/room
 Environment=SPOOL_DIR=%h/.local/share/iris/voice-spool
 Environment=ACK_WAV=%h/.local/share/iris/ack
 # The microphone and the speaker are this machine's own: SRC (a PipeWire source) and

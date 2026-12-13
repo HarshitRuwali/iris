@@ -622,6 +622,7 @@ dependencies = [
  "iris-core",
  "iris-intents",
  "proptest",
+ "serde_json",
  "sherpa-onnx",
 ]
 

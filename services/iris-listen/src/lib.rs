@@ -7,6 +7,7 @@
 
 pub mod duck;
 pub mod room;
+pub mod roomlog;
 pub mod spool;
 pub mod wake;
 pub use iris_intents::{

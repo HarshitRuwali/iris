@@ -162,6 +162,8 @@ const NAME_AT: &[&str] = &[
     "5",
     "[]",
 ];
+const JUDGED: &[&str] = &["true", "false", "null", "1", r#""true""#, "[true]"];
+const JUDGE_MODE: &[&str] = &[r#""name""#, r#""all""#, r#""""#, "null", "3", "true", "[]"];
 const ANNOUNCE: &[&str] = &[
     r#""Your tea is ready""#,
     r#""  padded  ""#,
@@ -182,7 +184,7 @@ const EXTRA: &[(&str, &str)] = &[
 
 /// One generated file: a json object text.
 fn generated(rng: &mut Rng) -> String {
-    let keys: [(&str, &[&str], usize); 12] = [
+    let keys: [(&str, &[&str], usize); 14] = [
         ("text", TEXT, 90),
         ("audio", AUDIO, 80),
         ("origin", ORIGIN, 85),
@@ -195,6 +197,8 @@ fn generated(rng: &mut Rng) -> String {
         ("wake", WAKE, 40),
         ("busy", BUSY, 40),
         ("name_at", NAME_AT, 40),
+        ("judged", JUDGED, 40),
+        ("judge_mode", JUDGE_MODE, 40),
     ];
     let mut parts: Vec<String> = Vec::new();
     for (key, pool, percent) in keys {
@@ -321,6 +325,8 @@ fn rust_view(bytes: &[u8]) -> Value {
                 "weak": s.weak,
                 "busy": s.busy,
                 "name_at": s.name_at.map_or("", |n| n.as_str()),
+                "judged": s.judged,
+                "judge_mode": s.judge_mode,
             },
             "announce": null,
         }),

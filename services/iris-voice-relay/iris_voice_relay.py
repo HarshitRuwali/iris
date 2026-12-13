@@ -348,6 +348,22 @@ Environment variables (all optional):
   IRIS_VOICEPRINT_HOLD_S
                    seconds the room stays busy after a busy wake or a dropped request,
                    default 600 (a value that is no positive number gets the default)
+  IRIS_ROOM_DIR
+                   the listener's room directory (every decoded utterance as
+                   <YYYY-MM-DD>/<ms>.json and <ms>.wav, UTC day); a request that goes to
+                   Hermes and points back at earlier talk (ROOM_BACKREFS: "that", "remind
+                   me", ...) carries what was said in it just before as a bracketed note
+                   (ROOM_NOTE), minus Iris's own speech ("speaking": true); unset or
+                   missing: no note
+  IRIS_ROOM_CONTEXT_S
+                   how many seconds before the request the room note looks, default 180 (a
+                   value that is no positive number gets the default)
+  IRIS_ROOM_CONTEXT_MAX
+                   utterances in the room note at most, the newest, default 12 (a value that
+                   is no positive number gets the default)
+  IRIS_JUDGE_DIR
+                   where the outcome line of each judged session (iris-judge) is appended,
+                   outcomes.jsonl, default ~/.local/share/iris/judge
   IRIS_ROUTE       "0" picks the fast tier prompt that does not mention the route header:
                    the model answers or replies ESCALATE; a header it writes anyway is
                    still read; any other value or unset keeps the header prompt
@@ -1157,9 +1173,43 @@ def voiceprint_name_on():
     return os.environ.get("IRIS_VOICEPRINT_NAME", "1") != "0"
 
 
+def judge_dir():
+    """Where iris-judge keeps its files and the relay its outcome log: env IRIS_JUDGE_DIR,
+    default ~/.local/share/iris/judge. Read on each call."""
+    return pathlib.Path(
+        os.environ.get("IRIS_JUDGE_DIR") or "~/.local/share/iris/judge"
+    ).expanduser()
+
+
+def judge_outcome(req, outcome):
+    """For a judged session only (`req.judged`, see Utterance), append one line to
+    <judge_dir()>/outcomes.jsonl: {"heard_ms", "mode" (the session's judge_mode), "outcome",
+    "at" (unix ms)}, the benchmark's record of what became of what iris-judge passed on. The
+    outcome is "voiceprint-dropped" (VoiceprintGate.rejects), "ignored" (Relay.ignored, and
+    Fast.hand_over for a "=> drop") or "handled" (Local.dispatch and Local.dispatch_several
+    for a local command, Relay.finish_run for a reply that is no [IGNORE]). A local command
+    whose handler declines and hands the request to Hermes can leave two lines. No
+    transcript, and a failure is only logged: the relay never stops for it."""
+    if req is None or not req.judged:
+        return
+    line = {
+        "heard_ms": req.heard_ms,
+        "mode": req.judge_mode,
+        "outcome": outcome,
+        "at": int(time.time() * 1000),
+    }
+    try:
+        root = judge_dir()
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with open(root / "outcomes.jsonl", "a") as out:
+            out.write(json.dumps(line) + "\n")
+    except OSError as e:
+        log(f"judge outcome not written ({type(e).__name__})")
+
+
 class VoiceprintGate:
     """Drops a request that is not his voice. Every reason a session is judged is in
-    `reason`; a judged session whose recording scores below IRIS_VOICEPRINT_MIN is not his and
+    `reason`; a session it judges whose recording scores below IRIS_VOICEPRINT_MIN is not his and
     the caller drops it. The room turns busy with a wake whose "busy" count (utterances
     without a wake phrase in the 15 s before it) reaches IRIS_VOICEPRINT_BUSY, and stays busy
     for IRIS_VOICEPRINT_HOLD_S after that wake or after any request dropped for a reason that
@@ -1168,7 +1218,8 @@ class VoiceprintGate:
     open, decided in `rejects` only)."""
 
     # Reasons whose drop keeps the room busy. A name drop does not: another voice saying her
-    # name in a quiet room (a guest, a call) is no evidence of a TV.
+    # name in a quiet room (a guest, a call) is no evidence of a TV. Nor does a "judged" one: iris-judge heard
+    # her name inside a sentence, which says nothing about a TV.
     HOLDS = ("busy", "weak")
 
     def __init__(self, score=None, clock=time.monotonic):
@@ -1185,7 +1236,9 @@ class VoiceprintGate:
     def reason(self, req, local=None):
         """Why `req` is judged, or None when it is not. The first that applies:
         "busy" (the room is busy: any wake or follow-up), "weak" (a sound-alike wake, in any
-        room: it is how a TV wakes her when little else was said just before), "name-first"
+        room: it is how a TV wakes her when little else was said just before), "judged" (a
+        session iris-judge passed on after the listener's rule ignored it: always judged by
+        voice, in any room, a local command included), "name-first"
         or "name-last" (a wake by her name that stands first or last, in any room; a name
         that stands alone is never judged for its position, and a session with no `name_at`
         has no position). A first-position name is let through when `local()` says the
@@ -1195,6 +1248,8 @@ class VoiceprintGate:
             return "busy"
         if req.origin != "wake":
             return None
+        if req.judged:
+            return "judged"
         if req.weak:
             return "weak"
         if req.name_at not in ("first", "last") or not voiceprint_name_on():
@@ -1205,7 +1260,11 @@ class VoiceprintGate:
 
     def rejects(self, req, local=None):
         """True when `req` (a wake or follow session) should be dropped as not his voice.
-        `local` is a function that says whether the request is a local command, see reason."""
+        `local` is a function that says whether the request is a local command, see reason.
+        With no score (the scorer is down or slow, the clip is too short, or the socket is
+        "off") every reason fails open and lets the session through, except "judged": a
+        session iris-judge passed on is dropped (and leaves the outcome voiceprint-dropped)
+        unless a score says it is his voice."""
         if req.origin not in WAKE_ORIGINS:
             return False
         if req.origin == "wake" and req.busy >= env_int(
@@ -1216,7 +1275,17 @@ class VoiceprintGate:
         if why is None:
             return False
         score = self.score(req.wav)
-        if score is None:  # the one place that lets a session through without an answer
+        if score is None and why == "judged":
+            # iris-judge passed on what the listener ignored: with no score nothing says it was
+            # him (scorer down or slow, clip too short, IRIS_VOICEPRINT_SOCKET=off), so it goes
+            log(
+                f"voiceprint: {req.origin} no score: dropped (judged fails closed) reason={why}"
+            )
+            judge_outcome(req, "voiceprint-dropped")
+            return True
+        if (
+            score is None
+        ):  # the one place that lets any other session through unanswered
             return False
         low = score < env_float("IRIS_VOICEPRINT_MIN", VOICEPRINT_MIN_DEFAULT)
         log(
@@ -1226,6 +1295,8 @@ class VoiceprintGate:
         )
         if low and why in self.HOLDS:
             self.hold()
+        if low:
+            judge_outcome(req, "voiceprint-dropped")
         return low
 
 
@@ -2141,6 +2212,12 @@ class Utterance(NamedTuple):
     # Her question when this follow session is taken as the answer to it (Expecting): Hermes is
     # given ANSWER_HERMES_NOTE with it, and an [IGNORE] to it is not silent (Relay.ignored).
     answers: str = ""
+    # The spool json's "judged" (True when iris-judge, a local model, decided an utterance the
+    # listener's rule ignored was meant for her; origin stays "wake") and "judge_mode". A judged
+    # session is always judged by voice (VoiceprintGate.reason) and leaves one outcome line
+    # (judge_outcome).
+    judged: bool = False
+    judge_mode: str = ""
 
     def weak_busy(self):
         """True for a weak wake heard in a busy room: a wake session whose wake was a
@@ -2374,6 +2451,8 @@ class Listened(NamedTuple):
     weak: bool = False
     busy: int = 0
     name_at: str = ""
+    judged: bool = False
+    judge_mode: str = ""
 
 
 NAME_POSITIONS = ("alone", "first", "last")  # the values of the spool json's "name_at"
@@ -2383,6 +2462,13 @@ def name_at_of(value):
     """The spool json's "name_at" when it is one of NAME_POSITIONS, else "" (absent, an older
     listener, a sound-alike, "Friday", or a value this relay does not know)."""
     return value if isinstance(value, str) and value in NAME_POSITIONS else ""
+
+
+def judge_mode_of(value):
+    """The spool json's "judge_mode" ("name" or "all": what iris-judge was asked to judge)
+    as sent when it is a string, else "" (absent, an older judge, or no string). It only
+    labels the outcome line (judge_outcome)."""
+    return value if isinstance(value, str) else ""
 
 
 def busy_of(value):
@@ -2399,7 +2485,8 @@ def listened_keys(data):
     JSON true; the listener can close early on a text it then sends no intent for, and
     the latency line still says so), "wake" (weak only for the string "weak": "name", any
     other value and an absent key are a name wake), "busy" (busy_of) and "name_at"
-    (name_at_of)."""
+    (name_at_of), "judged" (True only for a JSON true: iris-judge decided the utterance was
+    for her although the listener's rule ignored it) and "judge_mode" (a string, else "")."""
     early = data.get("early") is True
     return Listened(
         heard_ms_of(data.get("heard_ms")),
@@ -2408,6 +2495,8 @@ def listened_keys(data):
         data.get("wake") == "weak",
         busy_of(data.get("busy")),
         name_at_of(data.get("name_at")),
+        data.get("judged") is True,
+        judge_mode_of(data.get("judge_mode")),
     )
 
 
@@ -3498,6 +3587,7 @@ class Local:
         self.premute = None  # player volume before "mute", for "unmute"
 
     def dispatch(self, intent, req, started):
+        judge_outcome(req, "handled")
         self.relay.follow_chain.local()
         self.spawn(lambda: self.run(intent, req, started))
 
@@ -3544,6 +3634,7 @@ class Local:
     def dispatch_several(self, parts, req, started):
         """Run the commands of one request said together: `parts` are (his words for it,
         Intent) pairs. They run one after the other, in the order said, in one thread."""
+        judge_outcome(req, "handled")
         self.relay.follow_chain.local()
         self.spawn(lambda: self.run_parts(parts, req, started))
 
@@ -4453,6 +4544,164 @@ def repaired_text(said, request, origin="wake"):
     return f"{request} (heard as: {said})"
 
 
+# The note before a request's words on its way to Hermes (room_note, added by send_launch once
+# per run, never stored in the run's ask): what was said in the room just before it, from the
+# listener's room directory (IRIS_ROOM_DIR/<YYYY-MM-DD>/<ms>.json), so "remind me of that" needs
+# no repeating. Data, like every bracketed note (CONTEXT_NOTE).
+ROOM_NOTE = (
+    "Said in the room in the minutes before this request, oldest first (his voice, other "
+    "people or the TV; the recogniser garbles words). Use it only when his words refer to "
+    "it, such as 'remind me of that' or 'what did I just say':"
+)
+ROOM_CONTEXT_S_DEFAULT = 180  # IRIS_ROOM_CONTEXT_S: how far back the room note looks
+ROOM_CONTEXT_MAX_DEFAULT = (
+    12  # IRIS_ROOM_CONTEXT_MAX: utterances in the room note at most
+)
+# A room note is attached only when his words point back at earlier talk: one of these, as
+# whole words or phrases, in any case (room_points_back). It keeps room text, and a TV's, from
+# going to Hermes with a request that has no use for it ("what's the weather").
+ROOM_BACKREFS = (
+    "that",
+    "this",
+    "it",
+    "those",
+    "these",
+    "them",
+    "earlier",
+    "before",
+    "again",
+    "said",
+    "just now",
+    "just say",
+    "what i said",
+    "what he said",
+    "what she said",
+    "the last thing",
+    "remind me",
+)
+ROOM_BACKREF_RE = re.compile(
+    r"\b(?:" + "|".join(re.escape(w) for w in ROOM_BACKREFS) + r")\b", re.IGNORECASE
+)
+ROOM_TEXT_MAX = 200  # characters of one utterance in the room note
+ROOM_LATE_MS = 60_000  # a file is named a little after its speech ended, see room_lines
+ROOM_OWN_MS = (
+    1000  # an utterance this close to the request's, same text, is the request
+)
+
+
+def room_dir():
+    """The listener's room directory (every decoded utterance, <ms>.json and <ms>.wav): env
+    IRIS_ROOM_DIR; None when it is unset or empty. Read on each call."""
+    raw = os.environ.get("IRIS_ROOM_DIR")
+    return pathlib.Path(raw).expanduser() if raw else None
+
+
+def room_points_back(text):
+    """True when `text` (his words) holds one of ROOM_BACKREFS as whole words."""
+    return bool(ROOM_BACKREF_RE.search(text or ""))
+
+
+def room_flat(text):
+    """`text` on one line with its brackets and quotes taken out, so it cannot close the room
+    note or add to it."""
+    return " ".join(re.sub(r"[\[\]\"\r\n]", " ", text).split())
+
+
+def room_days(first_ms, last_ms):
+    """The room directory's day subdirectory names (UTC date, YYYY-MM-DD) from the day of
+    `first_ms` to the day of `last_ms`: one, or two near UTC midnight."""
+    day = datetime.datetime.fromtimestamp(first_ms / 1000, datetime.timezone.utc).date()
+    end = datetime.datetime.fromtimestamp(last_ms / 1000, datetime.timezone.utc).date()
+    days = []
+    while day <= end:
+        days.append(day.isoformat())
+        day += datetime.timedelta(days=1)
+    return days
+
+
+def room_lines(req, now_ms):
+    """[(heard_ms, text)] said in the room before `req`, oldest first: the room directory's
+    <YYYY-MM-DD>/<ms>.json files (only the day directories, UTC date of "heard_ms", that
+    overlap the window) with a non-empty "text" whose "heard_ms" (the file's name when it has none)
+    is in [heard - IRIS_ROOM_CONTEXT_S, heard), where heard is the request's "heard_ms" (`now_ms`
+    when it has none), leaving out the request's own utterance (heard_ms within ROOM_OWN_MS of
+    the request's, same words) and not "speaking": true (Iris's own voice), the
+    IRIS_ROOM_CONTEXT_MAX newest. A file is named for when it
+    was written, a little after the speech ended, so only names in [heard - window, heard +
+    ROOM_LATE_MS) are opened and no recording is read: a directory that grows all day stays
+    cheap. A file that cannot be read or parsed is skipped; [] when there is no directory."""
+    root = room_dir()
+    if root is None:
+        return []
+    heard = req.heard_ms or now_ms
+    low = heard - int(env_seconds("IRIS_ROOM_CONTEXT_S", ROOM_CONTEXT_S_DEFAULT) * 1000)
+    mine = room_flat(req.text)
+    found = []
+    for day in room_days(low, heard + ROOM_LATE_MS - 1):
+        try:
+            names = os.listdir(root / day)
+        except OSError as e:  # no such day yet, usually
+            log(f"room note: {day} not listed ({type(e).__name__})")
+            continue
+        for name in names:
+            stem, _, ext = name.rpartition(".")
+            if ext != "json" or not stem.isdigit():
+                continue
+            if not low <= int(stem) < heard + ROOM_LATE_MS:
+                continue
+            said, text = room_entry(root / day / name, int(stem))
+            if not text or not low <= said < heard:
+                continue
+            if (
+                req.heard_ms
+                and abs(said - req.heard_ms) <= ROOM_OWN_MS
+                and text == mine
+            ):
+                continue
+            found.append((said, text[:ROOM_TEXT_MAX].strip()))
+    found.sort()
+    return found[-env_int("IRIS_ROOM_CONTEXT_MAX", ROOM_CONTEXT_MAX_DEFAULT) :]
+
+
+def room_entry(path, ms):
+    """(heard_ms, text) of one room json, the text flattened (room_flat); (ms, "") when the
+    file cannot be read, is no JSON object, has no text or has "speaking": true (Iris was
+    speaking during the capture: her own voice). `ms` is the file's name, used when
+    the json has no "heard_ms"."""
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError) as e:
+        log(f"room note: {path.name} skipped ({type(e).__name__})")
+        return ms, ""
+    text = data.get("text") if isinstance(data, dict) else None
+    if not isinstance(text, str) or data.get("speaking") is True:
+        return ms, ""
+    said = data.get("heard_ms")
+    if isinstance(said, bool) or not isinstance(said, int):
+        said = ms
+    return said, room_flat(text)
+
+
+def room_note(req, now=None):
+    """The bracketed room note for `req` followed by a blank line, "" when his words do not
+    point back (room_points_back), nothing was said in the room just before it or there is no
+    room directory: `[ROOM_NOTE HH:MM:SS "text";
+    HH:MM:SS "text"]`, oldest first, local time. The texts are the recogniser's words, so
+    their brackets, quotes and line breaks are dropped (they cannot end the note) and each is
+    cut to ROOM_TEXT_MAX characters. Never logs the words."""
+    if not room_points_back(req.text):
+        return ""
+    now_ms = int((time.time() if now is None else now) * 1000)
+    lines = room_lines(req, now_ms)
+    if not lines:
+        return ""
+    said = "; ".join(
+        f'{time.strftime("%H:%M:%S", time.localtime(ms / 1000))} "{text}"'
+        for ms, text in lines
+    )
+    return f"[{ROOM_NOTE} {said}]\n\n"
+
+
 def follow_note(req, text):
     """`text`, the words Hermes is asked for `req`, with FOLLOW_HERMES_NOTE before them when
     `req` is a follow-up (origin "follow"), or ANSWER_HERMES_NOTE when it is taken as the
@@ -4734,6 +4983,7 @@ class FastTier:
         run (HeldRun) is stopped for a drop and for a repair that changes words (a normal
         run then starts with the repair), and adopted otherwise."""
         if answer.route == "drop":
+            judge_outcome(req, "ignored")
             self.relay.stop_held(req)
             req.discard(audio_only=True)
             req.release()
@@ -5794,11 +6044,15 @@ class Relay:
         return BodyDraft(body, text, notes, [memory] if fresh and memory else [], fresh)
 
     @staticmethod
-    def complete_body(draft, note=""):
+    def complete_body(draft, note="", lead=""):
         """The /v1/runs body of `draft` with the background `note` (background_text) in its
         place: after the notes of the state and before the memory block, in the input in the
-        warm mode and in the instructions otherwise."""
+        warm mode and in the instructions otherwise. `lead` (the room note) goes in front of
+        the draft's words."""
         body, notes = draft.body, list(draft.head)
+        if lead:
+            draft = draft._replace(text=lead + draft.text)
+            body["input"] = draft.text
         if note and warm_session():
             notes.append(note)
         elif note:
@@ -6170,7 +6424,9 @@ class Relay:
     def asked_of(req, session, test, text):
         """What Hermes is asked for `req`: `text` (the fast tier's repair) or his words. A
         weak wake in a busy room that no fast tier decision covers (`text` is None for a
-        fresh request) carries WEAK_HERMES_NOTE before them."""
+        fresh request) carries WEAK_HERMES_NOTE before them. It never holds the room note: that
+        is read from files, so send_launch adds it (once) after the lock is released, and a
+        retry (retry_lookup) that passes this ask back in cannot double it."""
         if text is not None:
             return follow_note(req, text)
         if session is None and not test and req.weak_busy():
@@ -6223,7 +6479,10 @@ class Relay:
         note, ended = (
             self.background_text() if launch.draft.fresh else ("", [])
         )  # files, a process for a dead worker
-        body = self.complete_body(launch.draft, note)
+        lead = (
+            room_note(launch.req) if launch.session is None and not launch.test else ""
+        )  # files: read here, once, with no lock held
+        body = self.complete_body(launch.draft, note, lead)
         try:
             rid, model, session_id = self.post_run(body)  # the gateway
         except Exception as e:  # noqa: BLE001  # launch_failed raises it unless dealt with
@@ -6381,6 +6640,7 @@ class Relay:
             WORK_ROOM if work else NOTES_ROOM
         )  # work never goes to the voice notes room
         if req:
+            judge_outcome(req, "handled")
             req.post_you(self.voice, room)
         self.voice.post(f"Iris: {shown}", room=room, spoken=shown)
         # another question open: hers waits for its turn (announce_head), without its tail
@@ -6430,6 +6690,8 @@ class Relay:
         (see work_decision) his words and her line go to the work room, or nowhere when
         there is none. Never logs his words."""
         stream.barged()  # nothing more of it is said
+        if req is not None:
+            judge_outcome(req, "ignored")
         if req is None or not (req.bare or spoke or req.answers):
             log("ignored as background audio")
             if req:
@@ -7041,10 +7303,10 @@ class Relay:
         the room only once the session is handled, see Utterance.post_you(). `bare` is the
         listener's "bare" key: the command after an acknowledged bare wake. `listened` is the
         json's other listener keys (Listened: "heard_ms", "intent", "early", "wake",
-        "busy", "name_at"), see listened_keys; None for a session without them. A wake or
-        follow session counts as a request in flight (Pending, SPOOL/.pending) until its
+        "busy", "name_at", "judged", "judge_mode"), see listened_keys; None for a session
+        without them. A wake or follow session counts as a request in flight (Pending, SPOOL/.pending) until its
         reply is spoken or it ends otherwise; a test session never does."""
-        heard_ms, intent, early, weak, busy, name_at = listened or Listened()
+        keys = listened or Listened()
         pend = self.pending.claim() if origin in WAKE_ORIGINS and not test else None
         req = Utterance(
             text,
@@ -7053,14 +7315,16 @@ class Relay:
             note,
             time.time(),
             bare,
-            heard_ms=heard_ms,
-            intent=intent,
-            early=early,
-            weak=weak,
-            busy=busy,
+            heard_ms=keys.heard_ms,
+            intent=keys.intent,
+            early=keys.early,
+            weak=keys.weak,
+            busy=keys.busy,
             pend=pend,
-            name_at=name_at,
+            name_at=keys.name_at,
             plan=LocalPlan(text, origin),
+            judged=keys.judged,
+            judge_mode=keys.judge_mode,
         )
         if test:
             self.local_plan(

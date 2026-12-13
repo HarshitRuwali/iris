@@ -267,7 +267,7 @@ that ended in the `MISS_WINDOW_S` (10 s) before the wake's capture began are wri
 to the newest `MISS_KEEP` (200) `*-miss.wav` files. The writing and pruning run on a small
 writer thread, not in the audio loop, so the acknowledgement is not delayed. When no wake
 follows, nothing is written: the clips stay in memory until newer empties push them out (or a
-wake clears them) and are lost when the listener ends, so room audio is never stored otherwise.
+wake clears them) and are lost when the listener ends, so room audio is not stored otherwise unless `ROOM_DIR` is set (see [Wake-free listening](wake-free.md)).
 A weak wake over other talk (above) keeps none. The unit sets `MISS_DIR=%h/.local/share/iris/wake-misses`; the
 files are for studying what the recognizer made of the missed try.
 

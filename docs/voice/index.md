@@ -9,6 +9,7 @@ the code here is its home in the repo.
 
 - [behaviour.md](behaviour.md): Hybrid mode, the Friday rule, the yes/no rules and the rules that were set for the loop.
 - [wake.md](wake.md): Wake detection: the transcript, hotwords, the keyword spotter, sound-alikes, missed wakes and recording sessions.
+- [wake-free.md](wake-free.md): Wake-free listening: a local model judges talk the wake rule ignored, the modes, settings, log and benchmark.
 - [fast-path.md](fast-path.md): The local fast path: intents the relay answers without Hermes, spoken-word aliases, follow-ups and focus.
 - [fast-tier.md](fast-tier.md): The fast tier, the held Hermes run, a weak wake in a busy room and the warm desk session.
 - [pieces.md](pieces.md): The programs and files that make up the loop.
