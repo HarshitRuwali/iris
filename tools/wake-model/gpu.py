@@ -192,7 +192,7 @@ def _collect(gpu: Gpu, a: argparse.Namespace, batch_name: str) -> None:
             file=sys.stderr,
         )
         return
-    gpu.run(f"rm -rf {shlex.quote(gpu.w)}/batches/{shlex.quote(batch_name)}")
+    gpu.run(f"sudo -n rm -rf {shlex.quote(gpu.w)}/batches/{shlex.quote(batch_name)}")
     print("results copied back, batch deleted on the GPU host", file=sys.stderr)
 
 
@@ -204,7 +204,7 @@ def main(argv=None) -> int:
     gpu = Gpu(a.gpu_host, a.via)
     if a.job == "clean":
         gpu.run(
-            f"rm -rf {shlex.quote(gpu.w)}/batches {shlex.quote(gpu.w)}/hf {shlex.quote(gpu.w)}/audio"
+            f"sudo -n rm -rf {shlex.quote(gpu.w)}/batches {shlex.quote(gpu.w)}/hf {shlex.quote(gpu.w)}/audio"
         )
         print(
             "batches, audio and caches deleted (the environment is kept)",

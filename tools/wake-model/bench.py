@@ -163,6 +163,9 @@ def _op_point(clips: list[bl.Clip], det: str, target: float) -> list[str]:
             f"| false accepts: {sub} | {r['n']} clips, {r['audio_h']:.2f} h | "
             f"{r['hits']} ({r['per_audio_h']:.2f}/h of audio{wall_txt}) |"
         )
+    for reason in sorted({c.reason for c in clips if c.label == wl.POS}):
+        row = bl.recall_row(clips, det, th, f"reason:{reason}")
+        lines.append(f"| recall by label reason: {reason} | {row['n']} | {ci(row)} |")
     tv = bl.tv_name_row(clips, det, th)
     lines.append(
         f"| name said by others (probable) | {tv['n']} | fires on {tv['hits']} |"

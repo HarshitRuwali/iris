@@ -58,7 +58,7 @@ def in_film_window(local_hour: float) -> bool:
 
 def positive_subsets(c: Clip) -> list[str]:
     """Names of the positive subsets a clip is in."""
-    out = ["all"]
+    out = ["all", f"reason:{c.reason}"]
     if c.busy_n is None:
         out.append("desk_samples")
     else:

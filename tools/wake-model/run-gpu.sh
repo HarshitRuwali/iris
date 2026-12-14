@@ -64,8 +64,11 @@ trap restore EXIT
 rm -f "$W/status-$JOB.json"
 
 # dock <args...>: the job container, the work dir mounted at /w, the environment at /venv.
+# It runs in the background and the script waits for it, so a TERM (the unit being stopped)
+# reaches the trap at once instead of after the container ends; the trap removes the container.
 dock() {
-  docker run --rm --name "$NAME" "$@"
+  docker run --rm --name "$NAME" "$@" &
+  wait $!
 }
 
 if [ "$JOB" = setup ]; then

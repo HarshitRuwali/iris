@@ -261,10 +261,13 @@ class Bench(unittest.TestCase):
     def test_positive_subsets(self):
         busy = clip(source="room", busy_n=3, text_has_name=False, rule_woke=False)
         self.assertEqual(
-            set(bl.positive_subsets(busy)), {"all", "busy", "not_woken", "misheard"}
+            set(bl.positive_subsets(busy)),
+            {"all", "reason:r", "busy", "not_woken", "misheard"},
         )
         quiet = clip(source="room", busy_n=2, text_has_name=True, rule_woke=True)
-        self.assertEqual(set(bl.positive_subsets(quiet)), {"all", "quiet", "caught"})
+        self.assertEqual(
+            set(bl.positive_subsets(quiet)), {"all", "reason:r", "quiet", "caught"}
+        )
         desk = clip(busy_n=None, text_has_name=True)
         self.assertIn("desk_samples", bl.positive_subsets(desk))
         film = clip(source="room", busy_n=0, local_hour=21.0, text_has_name=True)
