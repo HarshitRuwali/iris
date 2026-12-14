@@ -6,7 +6,9 @@
 # work built (mounted read-only).
 #
 # Environment (systemd-run --setenv): W work dir (under sudo $HOME may be root's, so it is
-# passed), BATCH batch name under $W/batches, VENV the NeMo venv (default $W/../iris-asr-ft/venv).
+# passed), BATCH batch name under $W/batches, VENV the NeMo venv (default $W/../iris-asr-ft/venv),
+# GPU_BUDGET_S the most seconds the model may be stopped for (default 1200): a teacher still
+# running then is killed, the run fails and the model is started again.
 # Expects in $W: teach.py, textmetrics.py, batches/$BATCH/{manifest.jsonl,*.wav}.
 # Writes $W/batches/$BATCH/{canary.jsonl,whisper.jsonl,out.jsonl,meta.json,log,status.json}. status.json is the last
 # thing written: {"state": "ok"|"failed", "rc": N, "llama": "<systemctl is-active>"}.
@@ -15,6 +17,7 @@ set -uo pipefail
 VENV=${VENV:-$W/../iris-asr-ft/venv}
 B=$W/batches/$BATCH
 LLAMA=${LLAMA_UNIT:-llama-server}
+GPU_BUDGET_S=${GPU_BUDGET_S:-1200}
 IMAGE=python:3.11
 NAME=iris-room-label-job-$BATCH
 mkdir -p "$B" "$W/hf"
@@ -55,8 +58,9 @@ done
 [ -f "$VENV/pyvenv.cfg" ] || { log "missing NeMo venv $VENV"; exit 1; }
 systemctl is-active --quiet "$LLAMA" && was_active=yes
 
+limit=()  # set to (timeout N) around a GPU run; the EXIT trap removes a container left behind
 job() {  # job <args...>: one teach.py call in the container; GPU only for `run`
-  docker run --rm --name "$NAME" --gpus all --shm-size 4g -e HF_HOME=/w/hf -e HF_HUB_DISABLE_XET=1 -e HOME=/tmp \
+  "${limit[@]}" docker run --rm --name "$NAME" --gpus all --shm-size 4g -e HF_HOME=/w/hf -e HF_HUB_DISABLE_XET=1 -e HOME=/tmp \
     -v "$W:/w" -v "$VENV:/venv:ro" -w /w "$IMAGE" /venv/bin/python /w/teach.py "$@"
 }
 
@@ -77,12 +81,16 @@ t0=$(date +%s)
 rc=0
 declare -A res
 for t in canary whisper; do
-  log "run $t"
-  res[$t]=$(job run --batch "/w/batches/$BATCH" --teacher "$t" --out "/w/batches/$BATCH/$t.jsonl" | tail -n 1) || { rc=1; break; }
+  left=$(( GPU_BUDGET_S - ($(date +%s) - t0) ))
+  [ "$left" -gt 0 ] || { log "GPU budget of ${GPU_BUDGET_S} s used up before $t"; rc=1; break; }
+  log "run $t (${left} s of the GPU budget left)"
+  limit=(timeout -k 15 "$left")  # TERM at the budget, KILL 15 s later
+  res[$t]=$(job run --batch "/w/batches/$BATCH" --teacher "$t" --out "/w/batches/$BATCH/$t.jsonl" | tail -n 1) || { rc=1; log "$t failed or ran past the GPU budget"; break; }
   echo "${res[$t]}"
 done
 gpu_s=$(( $(date +%s) - t0 ))
 log "GPU part rc=$rc after $gpu_s s with the GPU taken"
+limit=()
 if [ "$rc" -eq 0 ]; then
   res[merge]=$(job merge --batch "/w/batches/$BATCH" --out "/w/batches/$BATCH/out.jsonl" | tail -n 1) || rc=1
   echo "${res[merge]}"

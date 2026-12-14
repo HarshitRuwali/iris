@@ -190,7 +190,7 @@ class RemoteTest(Base):
             self.run_job(gpu, boom)
         self.assertIn("real cause", str(ctx.exception))
 
-    def test_systemd_run_gets_a_long_stop_timeout(self):
+    def test_systemd_run_gets_a_long_stop_timeout_and_the_gpu_budget(self):
         gpu = FakeGpu()
         real = label.wait_status
         label.wait_status = lambda *a: {"state": "failed", "rc": 1}
@@ -202,7 +202,7 @@ class RemoteTest(Base):
         with self.assertRaises(label.Failure):
             label._run_batch(
                 gpu,
-                type("A", (), {"venv": None, "timeout": 1}),
+                type("A", (), {"venv": None, "timeout": 1, "gpu_budget": 900}),
                 [],
                 "n",
                 "/w",
@@ -211,6 +211,17 @@ class RemoteTest(Base):
             )
         unit_call = next(c for c in gpu.calls if "systemd-run" in c)
         self.assertIn("--property=TimeoutStopSec=360", unit_call)
+        self.assertIn("--setenv=GPU_BUDGET_S=900", unit_call)
+
+    def test_defaults_keep_a_night_short(self):
+        import inspect
+
+        self.assertEqual(
+            inspect.signature(label.pick).parameters["max_hours"].default, 1.0
+        )
+        src = inspect.getsource(label.main)
+        self.assertIn('"--gpu-budget"', src)
+        self.assertIn("default=1200", src)
 
 
 class AgreeTest(unittest.TestCase):

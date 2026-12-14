@@ -27,8 +27,10 @@ downloaded, from Hugging Face.
 1. Skips the night when `~/.config/iris/room-label-paused` exists, and refuses to overlap
    another run (lock file in the labels directory).
 2. Picks the clips with `audio_s` of at least 0.4 s that have no label yet and are not in the
-   skip file (oldest first), up to `--max-hours` of audio (default 4). It reads the json only
+   skip file (oldest first), up to `--max-hours` of audio (default 1). It reads the json only
    of clips that are not labelled yet, so a fully labelled day costs one directory listing.
+   The GPU host's model is stopped for at most `--gpu-budget` seconds (default 1200): a
+   teacher still running then is killed, the run fails and the model is started again.
 3. Copies them with a manifest to `~/build/iris-room-label/batches/<stamp>/` on the GPU host
    and starts `run-gpu.sh` there with `sudo -n systemd-run` (with `TimeoutStopSec=360`, so the
    exit trap's wait of up to 300 s for the model to load again is not cut by the unit's

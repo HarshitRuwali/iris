@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Nightly teacher labelling of the room clips on the GPU host. Standard library only.
 
-    label.py [--room DIR | --wav-dir DIR] [--max-hours 4] [--max-clips N] [--skip-ids FILE]
+    label.py [--room DIR | --wav-dir DIR] [--max-hours 1] [--max-clips N] [--gpu-budget S] [--skip-ids FILE]
              [--dry-run]
 
 Picks the room clips (in the day directories `DIR/YYYY-MM-DD/` the listener writes; clips of
@@ -150,7 +150,7 @@ def _candidates(room, wav_dir, done=()):
     yield from _day_clips(room, done)
 
 
-def pick(room, labels, min_s=0.4, max_hours=4.0, max_clips=None, wav_dir=None, skip=()):
+def pick(room, labels, min_s=0.4, max_hours=1.0, max_clips=None, wav_dir=None, skip=()):
     """The clips to label tonight, oldest first: long enough (`min_s`), with the wav present,
     not in `labels` or `skip`, and at most `max_hours` of audio (and `max_clips` clips) in total. A clip
     that would cross the cap ends the pick, so nothing later jumps the queue."""
@@ -306,7 +306,7 @@ def _run_batch(gpu, a, clips, name, work, batch, unit):
     # TimeoutStopSec: run-gpu.sh's exit trap waits up to 300 s for the model to load again.
     gpu.run(
         "sudo", "-n", "systemd-run", f"--unit={unit}", "--collect", "--property=TimeoutStopSec=360",
-        f"--setenv=W={work}", f"--setenv=BATCH={name}", f"--setenv=VENV={a.venv or work + '/../iris-asr-ft/venv'}",
+        f"--setenv=W={work}", f"--setenv=BATCH={name}", f"--setenv=GPU_BUDGET_S={a.gpu_budget}", f"--setenv=VENV={a.venv or work + '/../iris-asr-ft/venv'}",
         "bash", f"{work}/run-gpu.sh",
     )  # fmt: skip
     status = wait_status(gpu, unit, f"{batch}/status.json", a.timeout)
@@ -372,9 +372,15 @@ def main(argv=None):
     )
     p.add_argument("--labels-dir", default=str(DATA / "room-labels"))
     p.add_argument(
-        "--max-hours", type=float, default=4.0, help="audio cap per run (default 4)"
+        "--max-hours", type=float, default=1.0, help="audio cap per run (default 1)"
     )
     p.add_argument("--max-clips", type=int, help="clip cap per run")
+    p.add_argument(
+        "--gpu-budget",
+        type=int,
+        default=1200,
+        help="most seconds the GPU host's model may be stopped for (default 1200)",
+    )
     p.add_argument("--min-seconds", type=float, default=0.4)
     p.add_argument(
         "--skip-ids",
@@ -391,7 +397,7 @@ def main(argv=None):
         "--venv", default=env("ROOM_LABEL_VENV"), help="NeMo venv on the GPU host"
     )
     p.add_argument(
-        "--timeout", type=int, default=3 * 3600, help="seconds to wait for the GPU job"
+        "--timeout", type=int, default=3600, help="seconds to wait for the GPU job"
     )
     p.add_argument(
         "--pause-file", default=str(Path.home() / ".config/iris/room-label-paused")

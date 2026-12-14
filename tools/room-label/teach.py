@@ -142,8 +142,15 @@ def run_canary(clips):
     return texts, load, run
 
 
+# Room clips are short (one utterance each), so whisper runs greedy with a token cap: with beam
+# search and no cap, noise and TV clips sent it into repeat loops of hundreds of tokens and one
+# night's batch held the GPU for hours.
+WHISPER_MAX_NEW_TOKENS = 128
+
+
 def run_whisper(clips):
-    """Whisper large-v3 transcripts (English, fp16, no timestamps), load and run seconds."""
+    """Whisper large-v3 transcripts (English, fp16, greedy, at most WHISPER_MAX_NEW_TOKENS tokens
+    per clip, no timestamps), load and run seconds."""
     import soundfile
     import torch
     from transformers import pipeline
@@ -163,10 +170,14 @@ def run_whisper(clips):
     ]
     out = asr(
         audio,
-        batch_size=8,
-        chunk_length_s=30,
+        batch_size=16,
         return_timestamps=False,
-        generate_kwargs={"language": "en", "task": "transcribe", "num_beams": 5},
+        generate_kwargs={
+            "language": "en",
+            "task": "transcribe",
+            "num_beams": 1,
+            "max_new_tokens": WHISPER_MAX_NEW_TOKENS,
+        },
     )
     run = time.time() - t0
     texts = [" ".join(o["text"].split()) for o in out]
