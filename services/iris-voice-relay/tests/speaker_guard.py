@@ -17,6 +17,8 @@ forgets to fake runs a stub or fails at once instead of touching the real thing:
                                               clips and the room id are not the live ones)
   IRIS_BG_DIR                                  a directory inside it (the background-job
                                               records are not the live ones)
+  IRIS_DIALOG_FILE                             a file inside it (the conversation export
+                                              is not the live iris-judge's input)
   HERMES_API                                   http://127.0.0.1:9/ (nothing listens on port
                                               9, so a forgotten fake never reaches Hermes)
   HERMES_ENV_FILE                              a file that does not exist (the API key
@@ -83,6 +85,7 @@ def guard_speaker():
     os.environ["IRIS_TTS_SOCKET"] = str(stubs / "no-such-tts.sock")
     os.environ["IRIS_DATA_DIR"] = str(data)
     os.environ["IRIS_BG_DIR"] = str(data / "background")
+    os.environ["IRIS_DIALOG_FILE"] = str(data / "dialog.json")  # not the judge's
     os.environ["IRIS_LAMP_STATE"] = str(data / "lamp-state.json")  # not the live lamp's
     os.environ["HERMES_API"] = DEAD_API
     os.environ["HERMES_ENV_FILE"] = str(stubs / "no-such.env")

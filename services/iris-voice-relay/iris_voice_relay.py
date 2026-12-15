@@ -157,6 +157,9 @@ the run finishes (a local command's pair when it ran); "[IGNORE]" replies and te
 nothing, and pairs older than HISTORY_TTL_S are not sent to Hermes. The history only grows
 at its end (Hermes's prompt cache needs the same prefix on the next run): when it passes
 HISTORY_MAX messages it is cut back at once to the newest HISTORY_KEEP, pairs kept together.
+After each pair is added, the exchanges of the last HISTORY_TTL_S (the newest HISTORY_MAX / 2,
+each text cut to 300 characters) are also written to IRIS_DIALOG_FILE for iris-judge, so it can
+tell that what he says next continues a conversation with her (export_dialog).
 
 Replies. Hermes replies are spoken one at a time, in request order; a later reply waits for
 an earlier request only while that request is younger than HOLD_S (20 s, counted from when
@@ -364,6 +367,10 @@ Environment variables (all optional):
   IRIS_JUDGE_DIR
                    where the outcome line of each judged session (iris-judge) is appended,
                    outcomes.jsonl, default ~/.local/share/iris/judge
+  IRIS_DIALOG_FILE
+                   where the recent conversation is exported for iris-judge after every
+                   finished exchange (a JSON file, replaced atomically, mode 0600), default
+                   <IRIS_JUDGE_DIR>/dialog.json; a failure to write is logged once per kind
   IRIS_ROUTE       "0" picks the fast tier prompt that does not mention the route header:
                    the model answers or replies ESCALATE; a header it writes anyway is
                    still read; any other value or unset keeps the header prompt
@@ -396,6 +403,7 @@ printed. The Matrix room id is read from IRIS_DATA_DIR/voice-notes-room on first
 """
 
 import collections
+import contextlib
 import datetime
 import difflib
 import functools
@@ -1205,6 +1213,58 @@ def judge_outcome(req, outcome):
             out.write(json.dumps(line) + "\n")
     except OSError as e:
         log(f"judge outcome not written ({type(e).__name__})")
+
+
+DIALOG_TEXT_MAX = 300  # characters of one said or reply text in the dialog file
+_dialog_failed = set()  # the kinds of dialog-file failure already logged (once each)
+
+
+def _private_opener(path, flags):
+    """An `open` opener that creates the file with mode 0600."""
+    return os.open(path, flags, 0o600)  # nosafe: SAFE401
+
+
+def dialog_file():
+    """Where the relay exports the recent conversation for iris-judge: env IRIS_DIALOG_FILE,
+    default <judge_dir()>/dialog.json. Read on each call."""
+    given = os.environ.get("IRIS_DIALOG_FILE")
+    return pathlib.Path(given).expanduser() if given else judge_dir() / "dialog.json"
+
+
+def export_dialog(history, now=None):
+    """Write the exchanges of `history` ((time, his words, her reply), oldest first) that are at
+    most HISTORY_TTL_S old, the newest HISTORY_MAX // 2, to dialog_file() as {"updated" (epoch
+    s), "exchanges": [{"at", "said", "reply"}]}, each text cut to DIALOG_TEXT_MAX characters:
+    what iris-judge reads to know he is in a conversation with her. The file is made private
+    (0600, in a 0700 directory) and replaced atomically. A failure is logged once per kind
+    (the exception's type) and never raised: the relay does not stop for it."""
+    now = time.time() if now is None else now
+    recent = [e for e in history if e[0] >= now - HISTORY_TTL_S][-(HISTORY_MAX // 2) :]
+    body = {
+        "updated": int(now),
+        "exchanges": [
+            {
+                "at": round(at, 3),
+                "said": str(said)[:DIALOG_TEXT_MAX],
+                "reply": str(reply)[:DIALOG_TEXT_MAX],
+            }
+            for at, said, reply in recent
+        ],
+    }
+    path = dialog_file()
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with open(tmp, "w", encoding="utf-8", opener=_private_opener) as out:
+            json.dump(body, out, ensure_ascii=False)
+        os.replace(tmp, path)
+    except OSError as e:
+        kind = type(e).__name__
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        if kind not in _dialog_failed:
+            _dialog_failed.add(kind)
+            log(f"dialog file not written ({kind})")
 
 
 class VoiceprintGate:
@@ -5981,6 +6041,7 @@ class Relay:
         self.history.append((time.time(), said, reply))
         if 2 * len(self.history) > HISTORY_MAX:
             del self.history[: -(HISTORY_KEEP // 2)]
+        export_dialog(self.history)
         if work:
             self.work_at.add(self.history[-1][0])
         self.work_at.intersection_update(at for at, _, _ in self.history)

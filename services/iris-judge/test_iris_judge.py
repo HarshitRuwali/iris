@@ -249,19 +249,24 @@ class DaemonStep(Helpers):
 
     def test_other_routes_are_context_only(self):
         seen = []
-        judge, room, _spool, jdir = self.make(ask=lambda *a: seen.append(a) or "NO")
+        judge, room, _spool, jdir = self.make(
+            ask=lambda *a, **k: seen.append(a) or "NO"
+        )
         now = ij.now_ms()
         room_files(room, now - 3000, "Iris what's the weather", route="wake")
         room_files(room, now - 1000, "and tomorrow", route="ignored")
         judge.poll_once()
         judge.work_one()
         self.assertEqual(len(seen), 1)
-        self.assertEqual(seen[0][2][0][1], "Iris what's the weather")
+        # his line to her is a conversation: it is marked as said to her
+        self.assertEqual(seen[0][2][0][1], "(to Iris) Iris what's the weather")
         self.assertEqual(len(self.log(jdir)), 1)
 
     def test_name_mode_skips_plain_talk_and_logs_it(self):
         called = []
-        judge, room, _spool, jdir = self.make(ask=lambda *a: called.append(a) or "NO")
+        judge, room, _spool, jdir = self.make(
+            ask=lambda *a, **k: called.append(a) or "NO"
+        )
         os.environ["IRIS_JUDGE_MODE"] = "name"
         room_files(room, ij.now_ms() - 500, "what do you want for dinner")
         judge.poll_once()
@@ -271,7 +276,7 @@ class DaemonStep(Helpers):
         self.assertEqual((row["verdict"], row["sent"]), ("skipped", False))
 
     def test_off_judges_nothing(self):
-        judge, room, _spool, jdir = self.make(ask=lambda *a: "YES")
+        judge, room, _spool, jdir = self.make(ask=lambda *a, **k: "YES")
         os.environ["IRIS_JUDGE_MODE"] = "off"
         room_files(room, ij.now_ms() - 500, "hello Iris")
         judge.poll_once()
@@ -279,7 +284,7 @@ class DaemonStep(Helpers):
         self.assertEqual(self.log(jdir), [])
 
     def test_late_yes_is_not_spooled(self):
-        judge, room, spool, jdir = self.make(ask=lambda *a: "YES")
+        judge, room, spool, jdir = self.make(ask=lambda *a, **k: "YES")
         room_files(room, ij.now_ms() - 20000, "hello Iris")
         os.environ["IRIS_JUDGE_MAX_AGE_S"] = "6"
         judge.config = ij.Config()
@@ -290,7 +295,7 @@ class DaemonStep(Helpers):
         self.assertFalse(os.path.exists(spool) and os.listdir(spool))
 
     def test_answer_that_arrives_late_is_late(self):
-        def slow(*_args):
+        def slow(*_args, **_kw):
             time.sleep(0.3)
             return "YES"
 
@@ -306,7 +311,7 @@ class DaemonStep(Helpers):
         self.assertFalse(os.path.exists(spool) and os.listdir(spool))
 
     def test_connection_error_backs_off(self):
-        def down(*_args):
+        def down(*_args, **_kw):
             raise ij.JudgeError("refused", connection=True)
 
         judge, room, _spool, jdir = self.make(ask=down)
@@ -321,7 +326,7 @@ class DaemonStep(Helpers):
         self.assertEqual([r["sent"] for r in rows], [True, False])
 
     def test_unparsed_is_not_a_yes(self):
-        judge, room, spool, jdir = self.make(ask=lambda *a: "perhaps")
+        judge, room, spool, jdir = self.make(ask=lambda *a, **k: "perhaps")
         room_files(room, ij.now_ms() - 100, "hello Iris")
         judge.poll_once()
         judge.work_one()
@@ -329,7 +334,7 @@ class DaemonStep(Helpers):
         self.assertFalse(os.path.exists(spool) and os.listdir(spool))
 
     def test_queue_sheds_the_oldest(self):
-        judge, room, _spool, jdir = self.make(ask=lambda *a: "NO")
+        judge, room, _spool, jdir = self.make(ask=lambda *a, **k: "NO")
         now = ij.now_ms()
         for i in range(5):
             room_files(room, now - 1000 + i, f"hello Iris number {i}")
@@ -340,7 +345,7 @@ class DaemonStep(Helpers):
         self.assertEqual(len(judge.jobs), ij.QUEUE_MAX)
 
     def test_bad_json_and_missing_wav_do_not_crash(self):
-        judge, room, spool, jdir = self.make(ask=lambda *a: "YES")
+        judge, room, spool, jdir = self.make(ask=lambda *a, **k: "YES")
         now = ij.now_ms()
         folder = os.path.join(room, ij.utc_day(now))
         os.makedirs(folder, exist_ok=True)
@@ -552,7 +557,7 @@ class Bench(Base):
         )
         self.assertEqual(row[:5], ["llm all", "3", "1", "0", "1"])
         self.assertEqual(row[-1], "3")
-        row, _ = ij.bench_mode("name", loaded, cfg, 1, lambda *a: "YES")
+        row, _ = ij.bench_mode("name", loaded, cfg, 1, lambda *a, **k: "YES")
         self.assertEqual(row[-1], "2")  # "plain talk" never reaches the model
         self.assertEqual(len(wrong), 1)
 
@@ -571,7 +576,7 @@ def write_json(path, obj):
 
 class Layout(Helpers):
     def test_only_today_and_yesterday_are_polled(self):
-        judge, room, _spool, _jdir = self.make(ask=lambda *a: "NO")
+        judge, room, _spool, _jdir = self.make(ask=lambda *a, **k: "NO")
         now = ij.now_ms()
         room_files(room, now - 3 * ij.DAY_MS, "hello Iris old")
         write_json(os.path.join(room, f"{now - 500}.json"), {"text": "flat hello Iris"})
@@ -593,7 +598,7 @@ class Layout(Helpers):
         self.assertTrue(ij.is_ms_stem("1700000000000"))
 
     def test_yes_spools_the_wav_from_the_day_directory(self):
-        judge, room, spool, _jdir = self.make(ask=lambda *a: "YES")
+        judge, room, spool, _jdir = self.make(ask=lambda *a, **k: "YES")
         room_files(room, ij.now_ms() - 300, "hello Iris")
         judge.poll_once()
         judge.work_one()
@@ -601,7 +606,9 @@ class Layout(Helpers):
 
     def test_speaking_entries_are_neither_candidates_nor_context(self):
         seen = []
-        judge, room, _spool, jdir = self.make(ask=lambda *a: seen.append(a) or "NO")
+        judge, room, _spool, jdir = self.make(
+            ask=lambda *a, **k: seen.append(a) or "NO"
+        )
         now = ij.now_ms()
         room_files(room, now - 3000, "SELF turn on the lamp", speaking=True)
         room_files(room, now - 2000, "hello Iris", speaking=False)
@@ -616,7 +623,7 @@ class Layout(Helpers):
 
 class LogText(Helpers):
     def test_text_only_for_sent_candidates(self):
-        judge, room, _spool, jdir = self.make(ask=lambda *a: "NO")
+        judge, room, _spool, jdir = self.make(ask=lambda *a, **k: "NO")
         os.environ["IRIS_JUDGE_MODE"] = "name"
         now = ij.now_ms()
         room_files(room, now - 800, "SKIPPEDTEXT plain talk")
@@ -632,7 +639,7 @@ class LogText(Helpers):
 class Superseded(Helpers):
     def run_case(self, route, offset_ms):
         self.home = self.tmp()
-        judge, room, spool, jdir = self.make(ask=lambda *a: "YES")
+        judge, room, spool, jdir = self.make(ask=lambda *a, **k: "YES")
         now = ij.now_ms()
         room_files(room, now - 1500, "hello Iris please")
         room_files(room, now - 1500 + offset_ms, "Iris stop", route=route)
@@ -672,7 +679,9 @@ class RateCap(Helpers):
     def test_over_the_cap_is_logged_shed_and_not_sent(self):
         os.environ["IRIS_JUDGE_MAX_PER_MIN"] = "2"
         calls = []
-        judge, room, _spool, jdir = self.make(ask=lambda *a: calls.append(a) or "NO")
+        judge, room, _spool, jdir = self.make(
+            ask=lambda *a, **k: calls.append(a) or "NO"
+        )
         judge.config = ij.Config()
         now = ij.now_ms()
         for i in range(3):
@@ -685,6 +694,281 @@ class RateCap(Helpers):
         shed = [r for r in rows if r["verdict"] == "shed"]
         self.assertEqual(len(shed), 1)
         self.assertEqual((shed[0]["sent"], "text" in shed[0]), (False, False))
+
+
+def write_dialog(path, exchanges, updated=None):
+    """The relay's dialog.json; `exchanges` is [(at seconds, said, reply)]."""
+    body = {
+        "updated": updated or int(time.time()),
+        "exchanges": [{"at": a, "said": s, "reply": r} for a, s, r in exchanges],
+    }
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as fh:
+        fh.write(json.dumps(body))
+
+
+class Conversation(Helpers):
+    """A line said while he is talking with Iris goes to the model, with that talk as context."""
+
+    def setUp(self):
+        super().setUp()
+        self.dialog = os.path.join(self.home, "dialog", "dialog.json")
+        os.environ["IRIS_DIALOG_FILE"] = self.dialog
+
+    def run_line(self, text, mode="all", dialog=(), routes=(), ask=None):
+        """Judge one ignored line `text` heard now; `dialog` as [(seconds ago, said, reply)],
+        `routes` as [(seconds ago, route, text)] in the room log. Returns (judge, jdir, spool, seen)."""
+        seen = []
+
+        def fake(*args, **kwargs):
+            seen.append((args, kwargs))
+            return "YES"
+
+        self.home = self.tmp()  # a fresh room, spool and judge dir for every line
+        os.environ["IRIS_DIALOG_FILE"] = self.dialog = os.path.join(
+            self.home, "dialog", "dialog.json"
+        )
+        judge, room, spool, jdir = self.make(ask=ask or fake)
+        os.environ["IRIS_JUDGE_MODE"] = mode
+        now = ij.now_ms()
+        if dialog:
+            write_dialog(
+                self.dialog, [(now / 1000 - ago, s, r) for ago, s, r in dialog]
+            )
+        for ago, route, said in routes:
+            room_files(room, now - int(ago * 1000) - 800, said, route=route)
+        room_files(room, now - 800, text)
+        judge.poll_once()
+        while judge.work_one():
+            pass
+        return judge, jdir, spool, seen
+
+    def test_dialog_file_missing_bad_or_partial_is_no_conversation(self):
+        self.assertEqual(ij.load_dialog(self.dialog), [])
+        os.makedirs(os.path.dirname(self.dialog))
+        for body in (
+            "{not json",
+            "[]",
+            '{"exchanges": 3}',
+            '{"exchanges": [1, "x", {}]}',
+            "",
+        ):
+            with open(self.dialog, "w") as fh:
+                fh.write(body)
+            self.assertEqual(ij.load_dialog(self.dialog), [], body)
+        with open(self.dialog, "w") as fh:
+            fh.write(
+                '{"exchanges": [{"at": 5, "said": "hi", "reply": 3}, {"at": "x", "said": "y"}'
+            )
+        self.assertEqual(ij.load_dialog(self.dialog), [])  # cut off mid-write
+
+    def test_dialog_file_parses_and_orders_exchanges(self):
+        write_dialog(self.dialog, [(20.5, "b", "rb"), (10, "a", "ra")])
+        self.assertEqual(
+            ij.load_dialog(self.dialog), [(10000, "a", "ra"), (20500, "b", "rb")]
+        )
+        self.assertEqual(
+            ij.load_dialog(), ij.load_dialog(self.dialog)
+        )  # the env default
+
+    def test_dialog_default_path_is_in_the_judge_dir(self):
+        del os.environ["IRIS_DIALOG_FILE"]
+        os.environ["IRIS_JUDGE_DIR"] = self.home
+        self.assertEqual(ij.dialog_path(), os.path.join(self.home, "dialog.json"))
+
+    def test_recent_exchange_is_a_conversation(self):
+        _j, jdir, _s, seen = self.run_line(
+            "play from the playlist hrc", dialog=[(30, "play some songs", "Playing.")]
+        )
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(len(seen[0][1]["dialog"]), 1)
+        row = self.log(jdir)[0]
+        self.assertTrue(row["convo"])
+
+    def test_old_exchange_is_not_a_conversation(self):
+        _j, jdir, _s, seen = self.run_line(
+            "play from the playlist hrc", dialog=[(400, "play some songs", "Playing.")]
+        )
+        self.assertEqual(seen[0][1], {})  # sent (mode all), but with no conversation
+        self.assertNotIn("convo", self.log(jdir)[0])
+
+    def test_window_edge_follows_the_setting(self):
+        os.environ["IRIS_JUDGE_CONVO_S"] = "20"
+        _j, _jdir, _s, seen = self.run_line(
+            "and tomorrow", dialog=[(40, "weather", "Sunny.")]
+        )
+        self.assertEqual(seen[0][1], {})
+        _j, _jdir, _s, seen = self.run_line(
+            "and tomorrow", dialog=[(10, "weather", "Sunny.")]
+        )
+        self.assertIn("dialog", seen[0][1])
+
+    def test_room_route_to_her_is_a_conversation_before_the_relay_is_done(self):
+        for route in ("wake", "bare", "follow"):
+            _j, jdir, _s, seen = self.run_line(
+                "and tomorrow", routes=[(10, route, "Iris what's the weather")]
+            )
+            self.assertEqual(seen[0][1]["dialog"], [], route)
+            self.assertTrue(self.log(jdir)[0]["convo"], route)
+        _j, jdir, _s, seen = self.run_line(
+            "and tomorrow", routes=[(10, "ignored", "the weather is bad")]
+        )
+        self.assertEqual(seen[0][1], {})
+        _j, jdir, _s, seen = self.run_line(
+            "and tomorrow", routes=[(200, "wake", "Iris what's the weather")]
+        )
+        self.assertEqual(seen[0][1], {})  # too long ago
+
+    def test_name_mode_still_sends_a_conversation_candidate(self):
+        _j, jdir, _s, seen = self.run_line(
+            "make it ten", mode="name", dialog=[(20, "set a timer", "Timer set.")]
+        )
+        self.assertEqual(len(seen), 1)
+        row = self.log(jdir)[0]
+        self.assertEqual(
+            (row["verdict"], row["sent"], row["convo"]), ("yes", True, True)
+        )
+        _j, jdir, _s, seen = self.run_line("make it ten", mode="name")
+        self.assertEqual(seen, [])
+        self.assertEqual(self.log(jdir)[0]["verdict"], "skipped")
+
+    def test_off_sends_nothing_even_in_a_conversation(self):
+        _j, jdir, _s, seen = self.run_line(
+            "make it ten", mode="off", dialog=[(20, "set a timer", "Timer set.")]
+        )
+        self.assertEqual(seen, [])
+        self.assertEqual(self.log(jdir), [])
+
+    def test_a_conversation_yes_is_spooled_with_the_reason(self):
+        _j, jdir, spool, _seen = self.run_line(
+            "make it ten", mode="name", dialog=[(20, "set a timer", "Timer set.")]
+        )
+        names = [f for f in os.listdir(spool) if f.endswith(".json")]
+        with open(os.path.join(spool, names[0])) as fh:
+            session = json.load(fh)
+        self.assertTrue(session["judged"])
+        self.assertEqual(session["judge_reason"], "conversation")
+        self.assertEqual(session["judge_mode"], "name")
+        self.assertTrue(self.log(jdir)[0]["spooled"])
+        # a yes outside a conversation has no reason
+        self.home = self.tmp()
+        os.environ["IRIS_DIALOG_FILE"] = os.path.join(self.home, "none.json")
+        _j, _jdir, spool, _seen = self.run_line("hello Iris, lamp")
+        names = [f for f in os.listdir(spool) if f.endswith(".json")]
+        with open(os.path.join(spool, names[0])) as fh:
+            self.assertNotIn("judge_reason", json.load(fh))
+
+    def test_conversation_candidates_rank_with_name_like_ones(self):
+        os.environ["IRIS_JUDGE_MAX_PER_MIN"] = "2"
+        judge, room, _spool, jdir = self.make(ask=lambda *a, **k: "NO")
+        judge.config = ij.Config()
+        now = ij.now_ms()
+        judge.recent.extend([judge.clock()] * 2)  # the plain cap is reached
+        room_files(room, now - 900, "plain talk")
+        judge.poll_once()
+        self.assertEqual([r["verdict"] for r in self.log(jdir)], ["shed"])
+        write_dialog(self.dialog, [(now / 1000 - 5, "set a timer", "Timer set.")])
+        room_files(room, now - 800, "make it ten")
+        judge.poll_once()
+        self.assertEqual(len(judge.jobs), 1)  # a conversation candidate may still go
+        self.assertEqual(len(self.log(jdir)), 1)
+
+    def test_prompt_lists_the_conversation_before_the_room(self):
+        dialog = [(60.0, "play some music", "Playing."), (12.0, "next", "x" * 400)]
+        text = ij.build_user_prompt([(5.0, "(to Iris) next")], "the last one", dialog)
+        self.assertTrue(text.startswith("His conversation with Iris, oldest first:"))
+        self.assertLess(text.index("He: play some music"), text.index("He: next"))
+        self.assertLess(text.index("He: next"), text.index("Earlier in the room"))
+        self.assertIn("[60 s ago] He: play some music\nIris: Playing.", text)
+        self.assertIn("Iris: " + "x" * 200 + "\n", text)
+        self.assertNotIn("x" * 201, text)
+        self.assertLess(text.index("(to Iris) next"), text.index("the last one"))
+
+    def test_prompt_is_unchanged_outside_a_conversation(self):
+        context = [(30.0, "first line"), (5.0, "second line")]
+        expected = (
+            "Earlier in the room, oldest first:\n[30 s ago] first line\n"
+            "[5 s ago] second line\n\nLAST utterance:\n<<<\nthe last one\n>>>\n\n"
+            "Is the LAST utterance for Iris? YES or NO."
+        )
+        self.assertEqual(ij.build_user_prompt(context, "the last one"), expected)
+        self.assertEqual(ij.build_user_prompt(context, "the last one", None), expected)
+        empty = ij.build_user_prompt([], "x")
+        self.assertIn("(nothing)", empty)
+        self.assertEqual(ij.system_prompt(), ij.SYSTEM_PROMPT)
+        self.assertEqual(ij.system_prompt(None), ij.SYSTEM_PROMPT)
+        self.assertEqual(ij.system_prompt([]), ij.SYSTEM_PROMPT + ij.CONVO_RULE)
+
+    def test_the_request_body_uses_the_conversation_prompt_only_in_one(self):
+        bodies = []
+        model = FakeModel(lambda prompt: "NO")
+        self.addCleanup(model.close)
+        for dialog in (None, [(9.0, "hi", "Hello.")]):
+            ij.ask_model(model.url, "m", [], "text", 2.0, dialog=dialog)
+        bodies = model.requests
+        self.assertEqual(bodies[0]["messages"][0]["content"], ij.SYSTEM_PROMPT)
+        self.assertNotIn("conversation", bodies[0]["messages"][1]["content"])
+        self.assertIn(ij.CONVO_RULE, bodies[1]["messages"][0]["content"])
+        self.assertIn("He: hi", bodies[1]["messages"][1]["content"])
+
+    def test_report_counts_convo(self):
+        h = int(time.mktime((2026, 12, 12, 10, 0, 0, 0, 0, -1)) * 1000)
+        rows = [
+            {
+                "heard_ms": h,
+                "mode": "name",
+                "sent": True,
+                "verdict": "yes",
+                "latency_s": 0.5,
+                "spooled": True,
+                "convo": True,
+            },
+            {
+                "heard_ms": h + 1,
+                "mode": "name",
+                "sent": True,
+                "verdict": "no",
+                "latency_s": 0.5,
+                "spooled": False,
+            },
+        ]
+        stats = ij.summarise(rows, [])
+        self.assertEqual(stats[("2026-12-12", "name")]["convo"], 1)
+        report = ij.build_report(rows, [], days=3, today=datetime.date(2026, 12, 13))
+        self.assertIn("| convo |", report)
+        self.assertIn("## Totals by mode", report)
+
+    def test_bench_passes_the_dialog_to_the_model(self):
+        cases = os.path.join(self.home, "cases.jsonl")
+        rows = [
+            {
+                "context": [],
+                "text": "and tomorrow",
+                "for_iris": True,
+                "dialog": [{"ago": 8, "said": "weather", "reply": "Sunny."}],
+            },
+            {"context": [], "text": "plain talk", "for_iris": False},
+        ]
+        with open(cases, "w") as fh:
+            fh.write("".join(json.dumps(r) + "\n" for r in rows))
+        loaded = ij.load_cases(cases)
+        got = []
+
+        def ask(url, model, ctx, text, t, dialog=None):
+            got.append((text, dialog))
+            return "YES" if dialog else "NO"
+
+        row, wrong = ij.bench_mode("name", loaded, ij.Config(), 1, ask)
+        self.assertEqual(got, [("and tomorrow", [(8.0, "weather", "Sunny.")])])
+        self.assertEqual((row[2], row[3], row[4]), ("1", "0", "0"))  # TP FP FN
+        self.assertEqual(wrong, [])
+        got.clear()
+        ij.bench_mode("name", loaded, ij.Config(), 1, ask, use_dialog=False)
+        self.assertEqual(got, [])  # without the dialog "and tomorrow" is not name-like
+        with open(cases, "w") as fh:
+            fh.write(json.dumps({"text": "x", "for_iris": True, "dialog": "no"}) + "\n")
+        with self.assertRaises(TypeError):
+            ij.load_cases(cases)
 
 
 class Settings(Base):
