@@ -144,11 +144,13 @@ with "Friday" as "On Friday" (`speech_text` in `iris_voice_relay.py`). The rule 
   ("Friday, stop") or saying a stop word
   (stop, wait, quiet, enough, cancel, pause) over a reply stops it (barge-in): while
   `.speaking` exists the listener transcribes the first seconds of speech (at 1.2 s and
-  again at 2.4 s) and touches `.barge` when the partial transcript holds one of those
-  words. The relay then drops the rest of that reply, the sentences already queued and
-  those still streaming in. Other speech, such as a TV, does not interrupt her. The
+  again at 2.4 s) and writes `.barge` (kind `name`) when the partial transcript holds one
+  of those words. The relay then drops the rest of that reply, the sentences already queued
+  and those still streaming in. Other speech, such as a TV, does not interrupt her. The
   utterance itself is then routed like any other, so it still needs a wake phrase or an
-  open window to become a request.
+  open window to become a request, except for the whole-utterance phrases of the
+  section below.
+
 - The mic stays open, but only a wake phrase (or the window right after one, or right
   after a reply she spoke) lets speech reach Hermes; a `heard` or `armed` session never does. Background audio can still get
   through right after a wake, so the Hermes instructions say that when the text is not a
@@ -161,3 +163,32 @@ with "Friday" as "On Friday" (`speech_text` in `iris_voice_relay.py`). The rule 
   gets his words and that line (Data flow, step 5).
 - Calls: he mutes the EMEET with its button; the mic then hears silence.
 - Never restart the Hermes gateway from a voice run (it kills the run). Ask Argus over A2A.
+
+### Stop and hold
+
+The listener also reads the finished transcript of an utterance for a stop or hold phrase,
+without a wake word, in two situations: while `.speaking` exists (or a barge-in was written
+for that very utterance), and while `.pending` exists and she is silent (a request is working).
+Anywhere else routing is exactly as before, so a bare "stop" with nothing of hers working
+still reaches the relay's music and lamp rules.
+
+The text is normalised first: lower case, punctuation dropped, leading "hey", "hi", "ok",
+"okay", "so", "um", "uh", "hmm", her name and a leading "Friday" skipped, a trailing "please"
+or her name dropped. The lists are `STOP_PHRASES` and `HOLD_PHRASES` in
+`services/iris-listen/src/wake.rs`.
+
+| What he says (whole utterance, once or twice) | `.barge` | The utterance |
+|---|---|---|
+| stop, stop it, stop that, stop talking, cancel, cancel it, cancel that, never mind, nevermind, forget it, forget that, enough, that's enough, shut up, be quiet, quiet | `stop` | consumed |
+| wait, wait a sec, wait a second, wait a minute, hold on, hold up, one sec, one second, just a sec, just a second, hang on, pause | `hold` | consumed |
+| a stop phrase that starts a longer utterance after a punctuation break ("Stop, play some jazz instead.") | `stop` | routed as before |
+| a hold phrase that starts a longer utterance ("Wait, make it Tuesday.") while she speaks | `name` | routed as before |
+| "Stop playing", "wait for me", "pause the music", "stop the music", "cancel the timer" | none of these | routed as before |
+
+A consumed utterance is not spooled, is not a wake or a follow-up and opens no window, and the
+room log, where one is kept, records it with `route` `barge`. Its log line is `BARGE stop` or
+`BARGE hold`, never the words. `.barge` is written through a temp file and a rename and a
+weaker kind never replaces a stronger one, so a `stop` is not lost to the `name` a partial
+transcript wrote a moment earlier. In call mode these phrases are not acted on (the far end
+may say them). If `.barge` cannot be written the utterance is routed as before. `STOP_HOLD=0`
+turns all of this off. The relay acts on the kind it reads from `.barge`.

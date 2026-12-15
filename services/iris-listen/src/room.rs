@@ -223,6 +223,7 @@ mod tests {
         assert!(counts_as_busy(&Route::Heard));
         assert!(!counts_as_busy(&Route::FollowUp));
         assert!(!counts_as_busy(&Route::BareWake));
+        assert!(!counts_as_busy(&Route::Barge(crate::BargeKind::Stop)));
         assert!(!counts_as_busy(&Route::WakeCommand("play".into())));
     }
 
