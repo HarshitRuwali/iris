@@ -429,7 +429,10 @@ def waiting_plays_nothing_unless_asked(case):
     del Timer.made[:]
     try:
         relay = types.SimpleNamespace(
-            voice=ClipVoice(), runs={}, call=types.SimpleNamespace(active=lambda: False)
+            voice=ClipVoice(),
+            runs={},
+            requests=m.Requests(),
+            call=types.SimpleNamespace(active=lambda: False),
         )
         w = m.RunWatcher(relay, "r1", "s1", False, 1)
         w.stream = NoStream()
@@ -492,7 +495,10 @@ def a_tool_clip_waits_and_is_skipped_when_the_tool_ends_first(case):
     del Timer.made[:]
     try:
         relay = types.SimpleNamespace(
-            voice=ClipVoice(), runs={}, call=types.SimpleNamespace(active=lambda: False)
+            voice=ClipVoice(),
+            runs={},
+            requests=m.Requests(),
+            call=types.SimpleNamespace(active=lambda: False),
         )
         w = m.RunWatcher(relay, "r1", "s1", False, 1)
         w.stream = NoStream()

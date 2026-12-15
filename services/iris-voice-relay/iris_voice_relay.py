@@ -155,6 +155,31 @@ a lapsed question's queued prompt is skipped. Checked on every pass of the serve
 silence too. A "no" applies at once; a "yes" waits YES_GRACE_S for a "but don't ..."
 fragment.
 
+Stop and hold (docs/voice/stop-hold.md). SPOOL/.barge holds one word, "stop", "hold" or "name" (an
+empty file, an unknown word or IRIS_STOP_HOLD=0 is "name": the plain barge-in, the rest of the
+reply dropped and "Iris (interrupted)" posted). The speaker takes it while she speaks (Voice.barged)
+and the serve loop while she is silent (Relay.check_barge), through one rename, so a word is read
+once. "stop" cancels every voice request in flight (Relay.cancel_locked): the registry (Requests, one
+Flight per PendingToken) finds what each started in the relay's own state: its runs (a Hermes run is
+stopped with POST /v1/runs/<id>/stop, which interrupts the tool it is in; an adopted run and a
+held one the same), the HeldRun not decided yet, a request queued for a slot, the open questions of
+its runs (an approval is answered "no"), its queued and held sentences, the bridge timer, and the
+background jobs its Hermes sessions started (bg_task.py records HERMES_SESSION_ID as `session`;
+`bg_task.py cancel JOB_ID` for each running one that started after the request). The request's
+token is marked cancelled first, so a thread still on its way (the fast tier's decision, a run
+whose POST is out, the run's last events) starts, says, posts and remembers nothing for it, and
+its claim on .pending is released. Exactly one "Iris (stopped)" goes to the voice notes room; no
+follow window opens. A run with no token (phone, Matrix) is never touched. "hold" pauses the reply
+of every request in flight (Relay.hold_locked, Voice.pause): the cut sentence is kept from its start
+with the queued ones and what still streams in, or, when she is silent, the reply is buffered when
+it arrives; the follow window opens. A resume phrase ("go on", iris_intents.RESUME_PHRASES) within
+IRIS_HOLD_RESUME_S speaks it from the cut sentence; a stop cancels it; any other request or the
+timeout drops it and posts "Iris (held): ..." (Relay.drop_held_locked). A wake or follow session
+that is a stop, hold or resume phrase and nothing else (iris_intents.barge_phrase) does the same
+(Relay.barge_session), consumed before any other handling; with nothing worked on (a request only a
+local command took counts only while she speaks) and nothing held, a bare "stop" is today's
+music and lamp focus rule. Fails open: an exception in the hook is a plain barge-in.
+
 Conversation history. A request and its reply are added to the history as one pair when
 the run finishes (a local command's pair when it ran); "[IGNORE]" replies and test runs add
 nothing, and pairs older than HISTORY_TTL_S are not sent to Hermes. The history only grows
@@ -296,6 +321,11 @@ Environment variables (all optional):
                    seconds after the hand-off to Hermes with no reply text at which the
                    bridge line is said, default 1.0 (a value that is no positive number
                    gets the default)
+  IRIS_STOP_HOLD   "0" turns stop and hold off: every .barge is a plain barge-in and a stop or
+                   hold phrase is handled as before (default on, see Stop and hold above)
+  IRIS_HOLD_RESUME_S
+                   seconds a held reply is kept for a resume phrase, default 20 (a value that is
+                   no positive number gets the default)
   IRIS_WARM_MAX_TURNS
                    turns after which the desk session is rolled over, default 12
   IRIS_WARM_MAX_CHARS
@@ -725,6 +755,7 @@ COVER_S = (
 )
 COVER_MAX = 64  # and how many such posts are remembered
 HOLD_S = 20  # a later reply waits at most this long for an earlier request
+HOLD_RESUME_S = 20  # IRIS_HOLD_RESUME_S: a held reply is kept this long for "go on"
 MAX_PARALLEL = 4  # runs at once, a held run (HeldRun) counts as one
 HELD_START_S = (
     35  # the fast tier's decision waits at most this long for a held run to start
@@ -1644,6 +1675,18 @@ class CallMode:
         return bool(items)
 
 
+def owner_token(owner):
+    """The PendingToken of the request whose reply `owner` (the Mark of a queued item) is, or
+    None: a reply's own `pend`, a bridge line's through its stream. An item with no owner (a
+    timer, an announcement) belongs to no request."""
+    if owner is None:
+        return None
+    token = getattr(owner, "pend", None)
+    if token is None:
+        token = getattr(getattr(owner, "stream", None), "pend", None)
+    return token
+
+
 class Voice:
     """Everything that makes sound or writes to the room. Hermes replies are spoken in
     request order, local replies (seq 0) right away, and never two at once; `active()`
@@ -1665,6 +1708,19 @@ class Voice:
         self._pipelined = False  # True once start() runs the synthesis thread
         self._wav_ids = itertools.count(1)
         self._owner = None  # the Mark of the reply being played, for barge-in
+        # Stop and hold (Relay.cancel_all, Relay.hold_all). `paused` maps the PendingToken of
+        # each held request to when it was held (time.monotonic()); `_held` keeps what they
+        # were about to say, (seq, text, question, owner) in the order to say it on resume.
+        self.paused = {}
+        self._held = []
+        self._silenced = threading.Event()  # set: stop the audio that is playing, now
+        self._playing = None  # the queued item the speaker has taken (seq, text, ...)
+        self._skip_spoken = (
+            False  # the item cut for a hold is not "spoken" (Mark.spoken)
+        )
+        self.on_barge = (
+            None  # Relay.on_barge: (kind, playing item) -> True when it acted
+        )
         # call mode: holds what is said while he is on a call
         self.call = CallMode(self)
 
@@ -1679,6 +1735,8 @@ class Voice:
         (CallMode.hold). Together with the speaker's own check in _next_item (items queued
         before the call began) and the clips of play_working and play_progress, this is
         every way sound reaches the speaker, and each checks call mode."""
+        if self.diverted(seq, text, question, owner):
+            return
         if self.call.hold((seq, text, question, owner)):
             return
         clip = Clip() if self._pipelined else None
@@ -1728,6 +1786,124 @@ class Voice:
         if SPEAKING.exists():
             BARGE.touch()
 
+    @staticmethod
+    def take_barge():
+        """Take the listener's .barge: None when there is none, else its word, "stop" or
+        "hold" (IRIS_STOP_HOLD not 0) or "name" (an empty or unknown content, an unreadable
+        file, or IRIS_STOP_HOLD=0: today's barge-in). The file is renamed away first, so the
+        listener writing a new one meanwhile is never lost, and only one reader gets it."""
+        taken = BARGE.with_name(f"{BARGE.name}-{threading.get_ident()}")
+        try:
+            os.rename(BARGE, taken)
+        except FileNotFoundError:
+            return None
+        except OSError:
+            remove_control_file(BARGE)
+            return "name"
+        try:
+            word = taken.read_text().strip().lower()
+        except (OSError, UnicodeDecodeError):
+            word = ""
+        remove_control_file(taken)
+        return word if word in ("stop", "hold") and stop_hold_enabled() else "name"
+
+    def is_paused(self, owner):
+        """True when `owner`'s request is held (see pause)."""
+        token = owner_token(owner)
+        return token is not None and token in self.paused
+
+    def diverted(self, seq, text, question, owner, front=False):
+        """True when the item belongs to a request that was cancelled (it is dropped) or is
+        held (it is kept for the resume, `front` before what is kept already; a bridge line
+        is dropped). False for anything else, which is said as usual."""
+        token = owner_token(owner)
+        if token is None:
+            return False
+        if token.cancelled:
+            return True
+        with self._cv:
+            if token not in self.paused:
+                return False
+            if not isinstance(owner, BridgeMark):
+                item = (seq, text, question, owner)
+                if front:
+                    self._held.insert(0, item)
+                else:
+                    self._held.append(item)
+        return True
+
+    def pause(self, tokens, playing=None):
+        """Hold the replies of the requests `tokens`: what is queued for them and what they
+        say from now on is kept, not spoken. `playing` is the queued item cut in the middle
+        (it is said again from its start); it goes first. The audio made ahead for the kept
+        items is thrown away. Paused already: the held time is not restarted."""
+        now = time.monotonic()
+        moved = []
+        with self._cv:
+            for token in tokens:
+                self.paused.setdefault(token, now)
+            kept = []
+            for item in self._q:
+                (moved if owner_token(item[3]) in tokens else kept).append(item)
+            self._q[:] = kept
+        moved.sort(
+            key=lambda item: item[0]
+        )  # request order, first in first out within it
+        for item in moved:
+            if item[4] is not None:
+                item[4].dropped = True
+            self._discard(item[4])
+        if playing is not None and owner_token(playing[3]) in tokens:
+            self._skip_spoken = True
+            self.diverted(*playing[:4], front=True)
+        for item in moved:
+            self.diverted(*item[:4])
+
+    def take_held(self, tokens=None):
+        """Take back the kept items of the requests `tokens` (all when None), in the order
+        to say them, and stop holding those requests."""
+        with self._cv:
+            wanted = set(self.paused) if tokens is None else set(tokens)
+            items = [it for it in self._held if owner_token(it[3]) in wanted]
+            self._held[:] = [
+                it for it in self._held if owner_token(it[3]) not in wanted
+            ]
+            for token in wanted:
+                self.paused.pop(token, None)
+        return items
+
+    def resume(self, tokens=None):
+        """Say what the held requests kept, from the sentence that was cut; True when there
+        was anything."""
+        items = self.take_held(tokens)
+        for seq, text, question, owner in items:
+            self.say(text, seq, question, owner)
+        return bool(items)
+
+    def cancel(self, tokens):
+        """Drop everything the cancelled requests `tokens` have queued or kept, and stop the
+        audio that is playing (silence now; the speaker does not tell the replies they were
+        spoken, so no follow window opens). Their questions are closed by the relay."""
+
+        def dead(it):
+            """queued for a cancelled request, or a prompt whose question is now closed"""
+            return owner_token(it[3]) in tokens or bool(it[2] and it[2]["closed"])
+
+        with self._cv:
+            gone = [it for it in self._q if dead(it)]
+            self._q[:] = [it for it in self._q if not dead(it)]
+        self.take_held(tokens)
+        for item in gone:
+            if item[4] is not None:
+                item[4].dropped = True
+            self._discard(item[4])
+        if SPEAKING.exists():
+            self._silenced.set()
+
+    def paused_since(self):
+        """time.monotonic() at which the oldest held request was held, None when none is."""
+        return min(self.paused.values(), default=None)
+
     def _held_back(self, item, active):
         """True while an earlier request is still running and has not waited HOLD_S yet."""
         return any(sq < item[0] and time.time() - st < HOLD_S for sq, st in active)
@@ -1775,10 +1951,17 @@ class Voice:
         try:
             item = self._next_item()
             if item is not None:
-                self.speak(item[1], item[2], item[3], item[4])
+                self._playing = item
+                if self.diverted(*item[:4], front=True):
+                    # held or cancelled between its being taken and its turn
+                    self._discard(item[4])
+                else:
+                    self.speak(item[1], item[2], item[3], item[4])
         except Exception as e:  # noqa: BLE001  # the speaker thread must never die
             log(f"speaker error: {type(e).__name__}: {e}")
             time.sleep(0.3)  # no hot loop if the failure repeats
+        finally:
+            self._playing = None
 
     # ---- audio: made ahead of its turn, so sentence N+1 is ready when N ends ----
 
@@ -1852,7 +2035,10 @@ class Voice:
         try:
             self._speak(text, question, owner, clip)
         finally:
-            if owner is not None:
+            skip, self._skip_spoken = self._skip_spoken, False
+            token = owner_token(owner)
+            cancelled = token is not None and token.cancelled
+            if owner is not None and not skip and not cancelled:
                 owner.spoken(question is not None)
 
     def _speak(self, text, question, owner, clip):
@@ -1878,12 +2064,16 @@ class Voice:
             self._play_interruptibly(wav, owner, synth_s)
         finally:
             pathlib.Path(wav).unlink(missing_ok=True)
-        if question is not None:
+        if question is not None and not self._skip_spoken:
             question_asked(question)
 
     def _play_interruptibly(self, wav, owner=None, synth_s=0.0):
         with self._speech:
-            BARGE.unlink(missing_ok=True)
+            # a stop or hold that came in the gap before this item: act on it now
+            before = self.take_barge()
+            if before in ("stop", "hold") and self.barged(before, quiet=True):
+                return
+            self._silenced.clear()
             SPEAKING.touch()
             self._owner = owner
             try:
@@ -1892,7 +2082,8 @@ class Voice:
             finally:
                 self._owner = None
                 SPEAKING.unlink(missing_ok=True)
-                BARGE.unlink(missing_ok=True)
+                # a .barge that came as the item ended is taken by the next item or the
+                # serve loop (Relay.check_barge): a stop must not be lost here
 
     @staticmethod
     def _announce(owner, synth_s):
@@ -1917,14 +2108,37 @@ class Voice:
         """Wait for playback to end, or stop it when he talks over her."""
         while p.poll() is None:
             # he talked over her: stop, his words arrive as the next session
-            if BARGE.exists():
+            kind = self.take_barge()
+            if kind is not None:
                 p.terminate()
-                log("barge-in: stopped speaking")
-                self.post("Iris (interrupted)")
-                self._drop_rest(self._owner)
+                self.barged(kind)
+                break
+            if self._silenced.is_set():  # the request was cancelled: silence now
+                p.terminate()
+                log("stopped speaking (request cancelled)")
                 break
             time.sleep(0.1)
         p.wait(timeout=5)
+
+    def barged(self, kind, quiet=False):
+        """.barge arrived while speaking (or in the gap before an item). "stop" and "hold"
+        go to the relay (on_barge), which cancels or holds the requests in flight; True when
+        it acted. Anything else, or a relay that has nothing in flight or fails, is today's
+        barge-in: the rest of the reply is dropped and the room is told ("Iris
+        (interrupted)"); that returns False. `quiet`: the gap before an item, where only an
+        acted-on stop or hold means anything."""
+        if kind in ("stop", "hold") and self.on_barge is not None:
+            try:
+                if self.on_barge(kind, self._playing):
+                    return True
+            except Exception as e:  # noqa: BLE001  # fall back to the plain barge-in
+                log(f"barge {kind} failed: {type(e).__name__}")
+        if quiet:
+            return False
+        log("barge-in: stopped speaking")
+        self.post("Iris (interrupted)")
+        self._drop_rest(self._owner)
+        return False
 
     def _drop_rest(self, owner):
         """He talked over a reply: the rest of it (queued now or streamed later) is not
@@ -2207,6 +2421,10 @@ class PendingToken:
     def __init__(self, owner):
         self.owner = owner
         self.born = time.time()
+        self.closed = False  # released (or expired): no longer a request in flight
+        # Relay.cancel_all ended the request: nothing more of it may be started, spoken,
+        # posted or remembered, wherever a thread of it still is (see Relay.is_cancelled).
+        self.cancelled = False
 
     def release(self):
         """The request is over (its reply was spoken, or it was dropped, declined, ignored
@@ -2223,8 +2441,11 @@ class Pending:
     reached cannot hold the file for good. A file that cannot be written is logged by
     exception name; the listener's own cap then restores the music."""
 
-    def __init__(self):
+    def __init__(self, closed=None):
         self.tokens = set()
+        self.on_closed = (
+            closed  # called with each token that stops counting (Requests.forget)
+        )
         # Process-lifetime lock owned by this object: nothing to close or release.
         self._lock = threading.Lock()  # nosafe: SAFE401
 
@@ -2242,6 +2463,14 @@ class Pending:
             if token in self.tokens:
                 self.tokens.discard(token)
                 self.write()
+        self.forget(token)
+
+    def forget(self, *tokens):
+        """`tokens` no longer count as requests in flight."""
+        for token in tokens:
+            token.closed = True
+            if self.on_closed is not None:
+                self.on_closed(token)
 
     def sweep(self, now):
         """Drop the tokens older than PENDING_MAX_S (called by the serve loop)."""
@@ -2252,6 +2481,7 @@ class Pending:
                 log(f"pending: {len(old)} request(s) expired after {limit:g} s")
                 self.tokens.difference_update(old)
                 self.write()
+        self.forget(*old)
 
     def write(self):
         """Make PENDING exist exactly while there are tokens (caller holds the lock)."""
@@ -2262,6 +2492,102 @@ class Pending:
                 PENDING.unlink(missing_ok=True)
         except OSError as e:
             log(f"cannot update {PENDING.name}: {type(e).__name__}")
+
+
+class Flight:
+    """One voice request in flight: a wake or follow request (or the answer that carries a
+    yes or no back into a session), from the moment its session is taken until its reply has
+    been spoken or it ended otherwise. Its PendingToken is its identity: every copy of its
+    Utterance shares it. Almost everything the request started stays where it already lives
+    and is found through the token (Relay.flight_parts): its entries in `Relay.runs` (Hermes
+    run ids, adopted and held runs, fast tier answers), a HeldRun not decided yet
+    (`HeldRun.pend`), a request waiting for a slot, the questions of its runs, its queued
+    sentences (`owner_token` of a queued item), and the background jobs its Hermes sessions
+    started (job records carry the session). What nothing else holds is kept here: the
+    RunWatchers that follow its runs (the bridge timer, the progress clip) and the
+    ReplyStreams that speak for it."""
+
+    def __init__(self, req):
+        self.token = req.pend
+        self.req = req
+        self.born = time.time()
+        self.watchers = []
+        self.streams = []
+        # set once the request heads for work (Relay.start_run: the fast tier, a Hermes run, a
+        # queue): a request only a local command took stays False, it is instant
+        self.work = False
+
+
+class Requests:
+    """The registry of the requests in flight, one Flight per PendingToken (Relay.requests).
+    `Pending` forgets a token when its request ends (released, or expired by the sweep), so
+    a Flight lives exactly as long as the request counts for SPOOL/.pending. Cancel and hold
+    (Relay.cancel_all, Relay.hold_all) start from here."""
+
+    def __init__(self):
+        # Held for a dict update, never across a call; owned by this object for its life.
+        self._lock = threading.Lock()  # nosafe: SAFE401
+        self.flights = {}
+
+    def register(self, req):
+        """Register `req`'s Flight (once, whatever copy of the request this is). None for a
+        request that has no token (a test session, a phone request) or whose token has
+        already ended."""
+        token = req.pend if req is not None else None
+        if token is None or token.closed:
+            return None
+        with self._lock:
+            if token.closed:
+                return None
+            flight = self.flights.get(token)
+            if flight is None:
+                flight = self.flights[token] = Flight(req)
+            return flight
+
+    def attach(self, req, watcher=None, stream=None):
+        """Note a RunWatcher or ReplyStream that works for `req` (no-op for a request that is
+        not in flight)."""
+        flight = self.register(req)
+        if flight is None:
+            return
+        with self._lock:
+            if watcher is not None:
+                flight.watchers.append(watcher)
+            if stream is not None:
+                flight.streams.append(stream)
+
+    def mark_work(self, req):
+        """`req` is going to be worked on (the fast tier, Hermes, a queue for a slot): its
+        Flight counts as work in progress. A stop or hold phrase while only requests that
+        no work was started for are in flight (a local command's reply) is read as today's."""
+        flight = self.register(req)
+        if flight is not None:
+            flight.work = True
+
+    def forget(self, token):
+        """The request of `token` is over."""
+        with self._lock:
+            self.flights.pop(token, None)
+
+    def active(self, exclude=None):
+        """The Flights of the requests in flight, oldest first, without the one of the
+        PendingToken `exclude` (the session that is asking: a stop must not cancel itself)."""
+        with self._lock:
+            flights = [f for t, f in self.flights.items() if t is not exclude]
+        return sorted(flights, key=lambda f: f.born)
+
+
+class Parts(NamedTuple):
+    """What the requests of some Flights started, found in the relay's own state (see
+    Relay.flight_parts). `runs` is (key, entry) of `Relay.runs`; `held` the HeldRuns not
+    decided yet; `waiting` the requests queued for a slot; `questions` the open yes/no
+    questions of their runs; `sessions` the Hermes sessions their runs are in."""
+
+    runs: list
+    held: list
+    waiting: list
+    questions: list
+    sessions: set
 
 
 def is_ignore(reply):
@@ -2736,6 +3062,9 @@ class RunWatcher:
         self.bridge_said = False  # the bridge line was queued: no clip follows it
         self.bridge_mark = None  # its BridgeMark, which knows whether it was played
         self.approval_asked = False  # an approval question was queued: no bridge line
+        self.cancelled = (
+            False  # he said stop: nothing more of this run is said, see cancel
+        )
         self.stream = (
             None
             if test
@@ -2743,6 +3072,7 @@ class RunWatcher:
                 relay, rid, seq, run.get("t0"), tags, req.pend if req else None
             )
         )
+        relay.requests.attach(req, watcher=self, stream=self.stream)
         if held and held.events.first_text and self.stream:
             # the text came while the fast tier decided: first_text is when it arrived
             self.stream.timing.mark(
@@ -2763,6 +3093,20 @@ class RunWatcher:
         if self.bridge_timer is not None:
             self.bridge_timer.cancel()
         self.finish(reply)
+
+    def cancel(self):
+        """He said stop (Relay.cancel_all): no bridge line, no clip, no approval question and
+        nothing of the reply from now on. The watcher still follows the run to its end, which
+        is cut short at Hermes, so its slot and thread are freed the usual way; finish_run
+        says and posts nothing for a cancelled request."""
+        self.cancelled = True
+        if self.bridge_timer is not None:
+            self.bridge_timer.cancel()
+        pending, self.pending_clip = self.pending_clip, None
+        if pending:
+            pending[1].cancel()
+        if self.stream is not None:
+            self.stream.barged()
 
     def start_bridge(self):
         """Arm the bridge line: after bridge_after_s() with no reply text, say the one line
@@ -2791,6 +3135,8 @@ class RunWatcher:
         never talked over, and is skipped at its turn when the reply has begun (BridgeMark)."""
         try:
             stream, req = self.stream, self.req
+            if self.cancelled or self.relay.voice.is_paused(stream):
+                return
             if (
                 stream.handed
                 or stream.cut
@@ -2814,7 +3160,11 @@ class RunWatcher:
         """The run is over with `reply`. One that failed on a lookup model is started again
         on the default one (Relay.retry_lookup) and says nothing; any other is handed to
         the relay."""
-        if self.failed and self.relay.retry_lookup(self.rid, self.test, self.stream):
+        if (
+            self.failed
+            and not self.cancelled
+            and self.relay.retry_lookup(self.rid, self.test, self.stream)
+        ):
             return
         self.relay.finish_run(
             self.rid,
@@ -2846,7 +3196,7 @@ class RunWatcher:
         not started talking yet and no clip has played for the run (progress() plays one
         sooner), the short "on it" clip, once. After RUN_DEADLINE_S with no text at all, she says once that Hermes is slow; the run is still watched, and its reply,
         when it comes, is posted (and spoken only if it is not too late, see ReplyStream)."""
-        if self.test:
+        if self.test or self.cancelled:
             return
         age = time.time() - self.started
         if (
@@ -2872,6 +3222,8 @@ class RunWatcher:
         name = ev.get("event", "")
         if name not in QUIET_EVENTS:
             log(f"event {name}")
+        if self.cancelled and name not in END_EVENTS:
+            return None  # stopped: the run's last events are not acted on
         if name == "message.delta" and self.stream:
             self.stream.feed(ev.get("delta", ev.get("text")))
         elif name == "tool.started" and self.stream:
@@ -2922,7 +3274,12 @@ class RunWatcher:
         """The tool progress() saw start is still running: play its kind's clip, unless she
         has spoken for the run in the meantime."""
         self.pending_clip = None
-        if self.said_working or self.bridge_said or self.stream.handed:
+        if (
+            self.cancelled
+            or self.said_working
+            or self.bridge_said
+            or self.stream.handed
+        ):
             return
         self.said_working = True
         log(f"progress {kind}")
@@ -3022,6 +3379,7 @@ class HeldRun:
         # Held for a flag, never across a call; owned by this object for its whole life.
         self.once = threading.Lock()  # nosafe: SAFE401
         self.state = "held"
+        self.pend = None  # the PendingToken of the request it was started for
         self.rid = None
         self.session = None
         self.started = time.time()
@@ -3610,6 +3968,9 @@ class Local:
         return reply, intent.handler in QUIET, False
 
     def run(self, intent, req, started):
+        if self.relay.is_cancelled(req):  # he said stop while the fast tier decided
+            log(f"local {intent.name} not run: the request was stopped")
+            return
         reply, quiet, failed = self.attempt(intent)
         if reply is DECLINE:
             log(f"local {intent.name} declined")
@@ -4888,6 +5249,7 @@ class Answer:
         self.stream = ReplyStream(
             self.relay, self.rid, self.seq, self.req.at, tags, self.req.pend
         )
+        self.relay.requests.attach(self.req, stream=self.stream)
         self.stream.feed(body)
         return TAKE_SPEAK
 
@@ -5124,6 +5486,10 @@ class FastTier:
 
     def consume(self, resp, answer, deadline):
         for delta in deltas(resp, deadline):
+            if self.relay.is_cancelled(answer.req):  # he said stop: read no more
+                log("fast: request cancelled")
+                self.relay.forget_runs(answer.req)
+                return True
             outcome = answer.take(delta)
             if outcome == TAKE_ESCALATE:
                 log("fast: escalated")
@@ -5489,6 +5855,20 @@ def wait_clips():
     clip and the per-tool ones); anything else (the default) says nothing until the reply.
     Read on each call."""
     return os.environ.get("IRIS_WAIT_CLIPS") == "1"
+
+
+def stop_hold_enabled():
+    """True unless IRIS_STOP_HOLD=0: the listener's .barge words `stop` and `hold` and the
+    stop, hold and resume phrases of a session act on the requests in flight (Relay.cancel_all,
+    Relay.hold_all). Off, every .barge is a plain barge-in and a stop or hold phrase is handled
+    as before. Read on each call."""
+    return os.environ.get("IRIS_STOP_HOLD", "1") != "0"
+
+
+def hold_resume_s():
+    """Seconds a held reply is kept for a resume phrase: env IRIS_HOLD_RESUME_S, default
+    HOLD_RESUME_S. Read on each call."""
+    return env_seconds("IRIS_HOLD_RESUME_S", HOLD_RESUME_S)
 
 
 def parallel_hermes():
@@ -5923,7 +6303,9 @@ class Relay:
         self.draining = None
         # HeldRuns started beside the fast tier and not decided yet; each holds a slot
         self.held = []
-        self.pending = Pending()  # the requests in flight, see PENDING
+        self.requests = Requests()  # every voice request in flight, see Flight
+        # the requests in flight, see PENDING; a token that ends leaves the registry too
+        self.pending = Pending(self.requests.forget)
         self.skipped = set()  # spool files that could neither be handled nor moved
         self.history = []  # finished exchanges, oldest first: (time, his words, her reply)
         self.work_at = set()  # the times of the history's work exchanges (add_exchange)
@@ -5952,6 +6334,7 @@ class Relay:
             memory_post  # replaced in tests: no test reaches the memory service
         )
         self.voice = Voice(self.active_runs)
+        self.voice.on_barge = self.on_barge
         self.local = Local(self)
         self.fast = FastTier(self)
         self.timers = Timers(self.voice)
@@ -6345,6 +6728,10 @@ class Relay:
         with `text` (what Hermes is asked, when the model repaired the transcript; his words
         stay `req.text`) and `model` (a Hermes model to run it on) when it chose them. A
         request that has to queue keeps both, see Utterance.ask."""
+        if self.is_cancelled(req):
+            log("run not started: the request was stopped")
+            return
+        self.requests.mark_work(req)
         if not test and session is None and req.origin not in WAKE_ORIGINS:
             self.drop(req, "no wake phrase, no run")
             return
@@ -6406,6 +6793,7 @@ class Relay:
         if not self.holds_run(req):
             return req
         held = HeldRun()
+        held.pend = req.pend
         draft = self.draft_body(req.text, None, False)
         held.sid = draft.body["session_id"]
         if self.desk and held.sid == self.desk["id"]:
@@ -6549,6 +6937,9 @@ class Relay:
         the background jobs, file and process work), POST it, and then register the run and
         start its watcher. A POST that fails frees the reserved slot (so a request waiting
         for it starts) and is raised, unless launch.fail dealt with it."""
+        if self.is_cancelled(launch.req):  # stopped before the POST: it is never sent
+            self.drop_reservation(launch)
+            return
         note, ended = (
             self.background_text() if launch.draft.fresh else ("", [])
         )  # files, a process for a dead worker
@@ -6559,9 +6950,24 @@ class Relay:
             self.launch_failed(launch, e)
             return
         mark_mentioned(ended)  # the run exists, so Hermes has the note
+        if self.is_cancelled(
+            launch.req
+        ):  # stopped while the POST was out: stop the run
+            self.drop_reservation(launch)
+            self.fast.spawn(lambda: self.stop_runs([rid]))
+            return
         seq = self.launch_done(launch, rid, model, session_id, len(body["input"]))
         watcher = RunWatcher(self, rid, session_id, launch.test, seq)
         threading.Thread(target=watcher.run, daemon=True).start()
+
+    def drop_reservation(self, launch):
+        """A run reserved for a request that was stopped before it started: free its slot (the
+        request has no run now) and let a waiting request have it."""
+        with self.lock:
+            if launch.key is not None:
+                self.runs.pop(launch.key, None)
+            self.drain_waiting()
+        log("run not started: the request was stopped")
 
     def launch_done(self, launch, rid, model, session_id, sent):
         """The gateway started run `rid` (for a reservation: move its entry to the run id,
@@ -6683,6 +7089,15 @@ class Relay:
         she had already spoken for the run (`spoke`: a clip was played, see ignored). A
         reply too late to be spoken (see ReplyStream.late) is posted and puts no
         question: nobody would hear it."""
+        if stream is not None and stream.pend is not None and stream.pend.cancelled:
+            # he said stop: its run ended (or was cut short); nothing is said, posted or
+            # remembered for it
+            with self.lock:
+                self.runs.pop(rid, None)
+                clear_marker(session)
+                self.drain_waiting()
+            log("run ended after stop: nothing said, posted or remembered")
+            return
         with self.lock:
             run = self.runs.get(rid, {})
             work = self.work_decision(
@@ -6851,6 +7266,318 @@ class Relay:
         req.release()
         return True
 
+    # ---- stop and hold ----
+
+    @staticmethod
+    def is_cancelled(req):
+        """True when the request `req` was stopped (cancel_all): nothing more of it may be
+        started, said, posted or remembered. Any copy of its Utterance answers the same."""
+        token = req.pend if req is not None else None
+        return token is not None and token.cancelled
+
+    def flight_parts(self, tokens):
+        """What the requests of `tokens` started, found in the relay's own state (caller holds
+        the lock): see Parts. The registry (Requests) holds no copy of it."""
+        runs = [
+            (key, run)
+            for key, run in self.runs.items()
+            if run.get("req") is not None and run["req"].pend in tokens
+        ]
+        keys = {key for key, _ in runs}
+        sessions = {run.get("session") for _, run in runs}
+        held = [h for h in self.held if h.pend in tokens]
+        sessions.update(h.session or h.sid for h in held)
+        waiting = [r for r in self.waiting if r.pend in tokens]
+        asked = list(self.questions)
+        if self.pending_yes:
+            asked.append(self.pending_yes["q"])
+        questions = [q for q in asked if q["run_id"] in keys]
+        sessions.discard(None)
+        return Parts(runs, held, waiting, questions, sessions)
+
+    def forget_runs(self, req):
+        """Drop the run entries of the stopped request `req` that are still in `runs` (a fast
+        tier answer that registered itself just after the stop)."""
+        with self.lock:
+            for key, run in list(self.runs.items()):
+                got = run.get("req")
+                if got is not None and got.pend is req.pend and not run.get("starting"):
+                    del self.runs[key]
+            self.drain_waiting()
+
+    def cancel_all(self, exclude=None):
+        """Stop every voice request in flight; the number stopped. See cancel_locked."""
+        with self.lock:
+            return self.cancel_locked(exclude)
+
+    def cancel_locked(self, exclude=None):
+        """He said stop (caller holds the lock). Every request in flight, except the one of
+        the PendingToken `exclude` (the session that said it), is ended: silence now, its
+        Hermes runs stopped (the held parallel run and an adopted one too), its queued
+        sentences, bridge line and the rest still streaming in dropped, an open question of
+        its runs closed (an approval is denied), the background jobs its sessions started
+        cancelled, its claim on SPOOL/.pending released, and exactly one "Iris (stopped)"
+        line posted. Nothing is said and no follow window opens. What it already did (a message
+        sent, a lamp switched) is not undone. Phone and Matrix runs never have a token, so
+        they are not touched. The network and process work goes to a thread. Returns how many
+        requests were stopped."""
+        flights = self.requests.active(exclude)
+        if not flights:
+            return 0
+        tokens = {f.token for f in flights}
+        for token in tokens:
+            token.cancelled = True  # first: every thread of these requests sees it
+        parts = self.flight_parts(tokens)
+        for q in parts.questions:
+            self.close_question(q)
+        stop_ids = self.end_runs(parts)
+        self.waiting[:] = [r for r in self.waiting if r.pend not in tokens]
+        if self.desk and self.desk["id"] in parts.sessions:
+            self.roll_desk("stopped")  # Hermes keeps the cut turn: start a clean one
+        for flight in flights:
+            for watcher in flight.watchers:
+                watcher.cancel()
+            for stream in flight.streams:
+                stream.barged()
+        self.voice.cancel(tokens)
+        since = min(f.born for f in flights)
+        sessions = set(parts.sessions)
+        self.fast.spawn(lambda: self.stop_work(stop_ids, sessions, since))
+        for token in tokens:
+            token.release()  # SPOOL/.pending goes with the last one
+        self.drain_waiting()
+        self.voice.post("Iris (stopped)")
+        log(
+            f"stop: {len(flights)} request(s) cancelled, {len(stop_ids)} run(s) stopped"
+        )
+        return len(flights)
+
+    def end_runs(self, parts):
+        """Take the stopped requests' runs out of `runs` and stop their held runs (caller
+        holds the lock); the ids of the Hermes runs to POST a stop for. A reservation whose
+        POST is not sent yet stays: send_launch sees the cancelled request. A fast tier answer
+        has no Hermes run."""
+        stop_ids = []
+        for key, run in parts.runs:
+            if run.get("starting"):
+                continue
+            self.runs.pop(key, None)
+            if not key.startswith("fast-"):
+                stop_ids.append(key)
+        for held in parts.held:
+            if self.claim_held(held, "stopped"):
+                self.dirty_desk(held)
+                self.fast.spawn(held.stop)
+        return stop_ids
+
+    def close_question(self, q):
+        """A question of a stopped request is over (caller holds the lock): an approval is
+        answered "no" at the gateway, silently; a question of Iris's own is just closed."""
+        if q in self.questions:
+            self.questions.remove(q)
+        if self.pending_yes and self.pending_yes["q"] is q:
+            pend = self.pending_yes.get("pend")
+            self.pending_yes = None
+            if pend is not None:
+                pend.release()
+        q["closed"] = True
+        if q["kind"] == "approval":
+            self.deliver_approval(q, "no", lapsed=True)
+
+    def stop_work(self, run_ids, sessions, since):
+        """The work a stop leaves to do outside the lock (a thread): POST /v1/runs/<id>/stop
+        for each run (Hermes interrupts the tool it is in and ends the run), then cancel the
+        background jobs the requests' sessions started, looked for twice because a job may
+        be started just as the stop lands. A failure is logged by exception name only."""
+        self.stop_runs(run_ids)
+        for delay in (0.0, 2.0):
+            self.fast.sleep(delay)
+            self.cancel_jobs(sessions, since)
+
+    def stop_runs(self, run_ids):
+        """POST the stop of each of the Hermes runs `run_ids`; failures are logged."""
+        for rid in run_ids:
+            try:
+                api("POST", f"/v1/runs/{rid}/stop")
+            except Exception as e:  # noqa: BLE001  # the others are still stopped
+                log(f"run {rid} stop failed: {type(e).__name__}")
+
+    def cancel_jobs(self, sessions, since):
+        """Run `bg_task.py cancel JOB_ID` for each running background job whose record names
+        one of the Hermes `sessions` and that started at or after `since` (unix seconds, the
+        request's start: a job of an earlier request in the same warm session is left). The
+        link is the `session` bg_task.py writes into the record from HERMES_SESSION_ID."""
+        if not sessions:
+            return
+        found = []
+        for path, job in read_jobs(background_dir()):
+            started = job_number(job.get("started_ts")) or 0
+            if (
+                job.get("status") in ("running", "starting")
+                and job.get("session") in sessions
+                and started >= since - 1
+            ):
+                found.append(str(job.get("id") or path.stem))
+        for job_id in found:
+            command = [
+                "python3",
+                str(pathlib.Path(BG_TASK).expanduser()),
+                "cancel",
+                job_id,
+            ]
+            try:
+                self.local.runner(
+                    command,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    timeout=60,
+                    check=False,
+                )
+            except Exception as e:  # noqa: BLE001  # the other jobs are still cancelled
+                log(f"background job cancel failed: {type(e).__name__}")
+        if found:
+            log(f"stop: {len(found)} background job(s) cancelled")
+
+    def hold_all(self, playing=None, exclude=None):
+        """He said wait: see hold_locked. True when anything was in flight."""
+        with self.lock:
+            return self.hold_locked(playing, exclude)
+
+    def hold_locked(self, playing=None, exclude=None):
+        """Pause the reply of every voice request in flight (caller holds the lock), except
+        the one of the PendingToken `exclude`; True when there was any. What she is saying
+        stops (the speaker did that: `playing` is the item cut, said again from its start on
+        resume), what is queued and what still streams in is kept, not spoken, and the follow
+        window opens so "go on" needs no wake word. The work underneath goes on. Silent
+        when she was: the reply is buffered when it arrives. After IRIS_HOLD_RESUME_S
+        (expire_hold) or any other request it is dropped and posted (drop_held_locked)."""
+        flights = self.requests.active(exclude)
+        if not flights:
+            return False
+        tokens = {f.token for f in flights}
+        fresh = tokens - set(self.voice.paused)
+        if fresh:
+            self.voice.pause(fresh, playing)
+            if playing is not None and owner_token(playing[3]) not in tokens:
+                self.voice._drop_rest(
+                    playing[3]
+                )  # not a request's reply: plain barge-in
+            log(f"hold: {len(fresh)} request(s) paused for up to {hold_resume_s():g} s")
+        FOLLOW.touch()
+        return True
+
+    def resume_replies(self):
+        """He said go on: speak the held replies from the sentence that was cut. True when
+        something was held."""
+        with self.lock:
+            return self.resume_locked()
+
+    def resume_locked(self):
+        """resume_replies, caller holds the lock."""
+        if not self.voice.paused:
+            return False
+        self.voice.resume()
+        log("hold: resumed")
+        return True
+
+    def drop_held_locked(self, why):
+        """The held replies are not wanted any more (caller holds the lock): `why` is "a new
+        request" or "timeout". What they were about to say is not spoken and is posted to the
+        voice notes room as "Iris (held): ..."; their streams are cut, so what still arrives
+        is not spoken either (the whole reply is posted when its run ends, as always), and
+        their claim on SPOOL/.pending is released. The runs themselves go on. A question that
+        reply put is closed. True when anything was held."""
+        tokens = set(self.voice.paused)
+        if not tokens:
+            return False
+        items = self.voice.take_held(tokens)
+        said = " ".join(
+            squash(text)
+            for _, text, question, owner in items
+            if text.strip() and not isinstance(owner, BridgeMark)
+        )
+        for flight in self.requests.active():
+            if flight.token in tokens:
+                for stream in flight.streams:
+                    stream.barged()
+        for _, _, question, owner in items:
+            if question is not None and question in self.questions:
+                self.questions.remove(question)
+                question["closed"] = True
+            if owner is not None:
+                owner.barged()
+                owner.cut_off()
+        for token in tokens:
+            token.release()
+        if said:
+            self.voice.post(f"Iris (held): {said}")
+        log(f"hold: dropped ({why})")
+        return True
+
+    def expire_hold(self):
+        """Serve-loop step (caller holds the lock): a hold that has lasted
+        IRIS_HOLD_RESUME_S is dropped."""
+        since = self.voice.paused_since()
+        if since is not None and time.monotonic() - since > hold_resume_s():
+            self.drop_held_locked("timeout")
+
+    def check_barge(self):
+        """Serve-loop step: a .barge that arrives while she is silent (the listener writes
+        it while a request is still working, not only while she speaks). While she speaks
+        the speaker takes it (Voice.barged). "stop" cancels the requests in flight, "hold"
+        pauses them, anything else has nothing to stop and is deleted. A failure is logged
+        and today's behaviour stands."""
+        if SPEAKING.exists() or not BARGE.exists():
+            return
+        kind = "?"
+        try:
+            kind = self.voice.take_barge()
+            if kind == "stop":
+                self.cancel_all()
+            elif kind == "hold":
+                self.hold_all()
+        except Exception as e:  # noqa: BLE001  # the serve loop must not die
+            log(f"barge {kind} failed: {type(e).__name__}")
+
+    def on_barge(self, kind, playing):
+        """Voice.barged: .barge said "stop" or "hold" while she was speaking. True when the
+        requests in flight were cancelled or held; False when there are none, which leaves
+        the plain barge-in."""
+        if kind == "stop":
+            return self.cancel_all() > 0
+        return self.hold_all(playing)
+
+    def barge_session(self, req):
+        """A wake or follow session that is a stop, hold or resume phrase and the whole of
+        what was said (iris_intents.barge_phrase) acts on the other requests in flight
+        (caller holds the lock; True when the session was consumed). Stop: everything in
+        flight or held is cancelled. Hold: the replies are held. Resume: only while something
+        is held. Requests no work was started for (a local command's reply) count as in flight
+        only while she is speaking. With nothing in flight, and nothing she is saying, the phrase is not
+        consumed: a bare "stop" then follows today's music and lamp focus rules (and, when she
+        speaks something no request owns, cuts it off, as today), and the other phrases are
+        ordinary words. Off with IRIS_STOP_HOLD=0."""
+        if not stop_hold_enabled():
+            return False
+        kind = iris_intents.barge_phrase(req.text)
+        if kind is None:
+            return False
+        flights = self.requests.active(exclude=req.pend)
+        held = bool(self.voice.paused)
+        # work in flight: a request work was started for, or any request while she speaks
+        busy = held or any(f.work for f in flights) or (SPEAKING.exists() and flights)
+        if kind == "stop" and busy:
+            self.cancel_locked(exclude=req.pend)
+        elif kind == "hold" and busy:
+            self.hold_locked(exclude=req.pend)
+        elif kind == "resume" and held:
+            self.resume_locked()
+        else:
+            return False
+        log(f"{kind} phrase acted on ({len(req.text.split())} words)")
+        req.release()
+        return True
+
     # ---- yes/no questions ----
 
     def add_question(self, q):
@@ -7001,6 +7728,7 @@ class Relay:
         pend = pend or self.pending.claim()
         try:
             answer = Utterance("Yes." if ans == "yes" else "No.", pend=pend)
+            self.requests.register(answer)
             self.start_run(answer, session=q["session"])
         except Exception:
             pend.release()
@@ -7068,6 +7796,9 @@ class Relay:
         A session with no wake phrase may be the TV, so it is dropped instead."""
         # a request the fast tier repaired keeps its repair (Utterance.ask)
         text = text or req.ask or None
+        if self.is_cancelled(req):
+            log("hand-off to Hermes dropped: the request was stopped")
+            return
         if req.origin not in WAKE_ORIGINS:
             self.drop(req, "declined")
             return
@@ -7264,6 +7995,10 @@ class Relay:
             log(f"session skipped (filler only, {len(words)} words)")
             req.release()
             return
+        if (
+            self.voice.paused
+        ):  # any other request ends a hold: the held reply is dropped
+            self.drop_held_locked("a new request")
         # never remind about a prompt that is still waiting to be spoken, nor over a call
         # command
         q = self.asked
@@ -7300,7 +8035,10 @@ class Relay:
     def handle_conversation(self, req):
         """A wake or follow session (caller holds the lock): an answer to the open
         question whenever it is a yes or no and the question has been spoken, else a
-        request. A music command ("stop the song") is a request, never an answer."""
+        request. A music command ("stop the song") is a request, never an answer. A stop,
+        hold or resume phrase acts on the requests in flight first (barge_session)."""
+        if self.barge_session(req):
+            return
         ans = spoken_answer(req.text)
         if self.pending_yes and self.settle_pending(ans):
             req.post_you(self.voice)
@@ -7391,6 +8129,7 @@ class Relay:
             name_at=name_at,
             plan=LocalPlan(text, origin),
         )
+        self.requests.register(req)
         if test:
             self.local_plan(
                 req
@@ -7529,6 +8268,8 @@ class Relay:
             time.sleep(SPOOL_POLL_S)
         self.flush_pending()
         self.lapse_questions()
+        self.check_barge()
+        self.housekeeping(self.expire_hold)
         self.check_mic()
         self.call.tick()
         self.check_call_notice()

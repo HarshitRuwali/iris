@@ -84,7 +84,7 @@ The skill is in `hermes/skills/iris-background/`; `install.sh hermes-skills` cop
 reads the records and writes only `mentioned` and, for a job whose worker died, `status`,
 `error` and `spoken`. The fields it uses: `id`, `title` (a few words), `status` (`running`,
 `done`, `failed`, `stopped` or `cancelled`), `pid`, `started_ts` (epoch seconds),
-`budget_s` (the helper's time budget in seconds), `model` and `provider` (what the helper runs on; the relay does not read them), `steps`, `spoken` (the one-sentence
+`budget_s` (the helper's time budget in seconds), `model` and `provider` (what the helper runs on; the relay does not read them), `session` (the Hermes session that ran `start`, from `HERMES_SESSION_ID`; when he says "stop" the relay cancels the running jobs whose `session` is one of the stopped request's sessions and that started after it, see [Stop and hold](stop-hold.md#background-jobs-the-link)), `steps`, `spoken` (the one-sentence
 outcome: said aloud in `speak` mode, posted to Matrix otherwise) and `result` (`matrix` or `speak`, the mode the job
 was started in; the relay treats only `matrix` as not spoken).
 

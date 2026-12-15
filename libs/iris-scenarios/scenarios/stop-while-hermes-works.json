@@ -1,0 +1,44 @@
+{
+  "about": "Stop while a request is still working and she is silent: the run is stopped at the gateway, .pending is released, one stopped line is posted, nothing is said and what the run reports later is dropped.",
+  "gateway": {"runs": [{"events": [{"event": "message.delta", "delta": "It is all quiet. Nothing is firing.", "delay_ms": 2500}, {"event": "run.completed", "delay_ms": 100}]}]},
+  "steps": [
+    {"drop": {"session": {"text": "check the latest alert in the homelab", "origin": "wake", "heard_ms": "auto"}}},
+    {"wait": {"journal": "run run-1 (1 in parallel)", "timeout_s": 10}},
+    {"wait": {"lane": "gateway:run-1", "contains": "events", "timeout_s": 10}},
+    {"wait": {"file": ".pending", "exists": true, "timeout_s": 10}},
+    {"write": {"file": ".barge", "content": "stop\n"}},
+    {"wait": {"lane": "gateway:run-1", "contains": "stop", "timeout_s": 10}},
+    {"wait": {"lane": "matrix", "contains": "Iris (stopped)", "timeout_s": 10}},
+    {"wait": {"lane": "ctl:.barge", "contains": "removed", "timeout_s": 10}},
+    {"wait": {"file": ".pending", "exists": false, "timeout_s": 10}},
+    {"wait": {"journal": "run ended after stop", "timeout_s": 10}},
+    {"quiet": {"ms": 600, "timeout_s": 10}}
+  ],
+  "expect": {
+    "ctl:.barge": [
+      "created",
+      "removed"
+    ],
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav"]}
+    ],
+    "gateway:run-1": [
+      {"POST":"/v1/runs","body":{"conversation_history":[],"input":"check the latest alert in the homelab","instructions":{"base":"fnv:4968fb0355","tail":"It is now <time>. Answer a question about the time, the date or the day from this, without a tool."},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-<stamp>"}},
+      {"GET":"/v1/runs/run-1/events"},
+      {"POST":"/v1/runs/run-1/stop"},
+      {"GET":"/v1/runs/run-1"}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "session (37 chars)",
+      "run run-1 (1 in parallel)",
+      "stop: 1 request(s) cancelled, 1 run(s) stopped",
+      "event run.completed",
+      "run ended after stop: nothing said, posted or remembered"
+    ],
+    "matrix": [
+      {"flags":["-q","--text-only"],"text":"Iris (stopped)","to":"matrix:!notes:sandbox.test"}
+    ]
+  }
+}
