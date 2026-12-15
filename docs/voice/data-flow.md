@@ -290,6 +290,17 @@ has ended.
 timer for an hour ... and a half"). A pause that long after words that already make a whole
 command still closes the capture; a longer request has to be said without one.
 
+### Semantic end of turn
+
+The early close only helps a plain command. For any other request the listener waits
+`END_SILENCE_S` and then `DISPATCH_S` after his last word. `TURN` (off unless set) asks a small
+end-of-turn model at a pause of `TURN_PAUSE_S` inside a wake or follow request whether he has
+finished, and closes the capture at once when the answer is confident, skipping both timers
+(spooled at once, ` turn=model p=<score>` at the end of the `SESSION` line, no new key in the
+json). Anything else, an unfinished turn included, keeps the timers above exactly. How it works,
+the settings and the measurement that decided it ships off are in [Semantic end of
+turn](turn.md).
+
 A session spooled the normal way carries `"intent"` too, without `"early"`, when the
 relay's own matcher would run the text locally for the session's origin: the same intent
 and arguments, only an exact match (a command word one edit off is never written), a bare

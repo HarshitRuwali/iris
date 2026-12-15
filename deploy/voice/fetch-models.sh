@@ -89,6 +89,7 @@ done
 fetch() {
   local name=$1 marker=$2 kind=$3 path=$4 sha=$5 megabytes=$6
   local url="$base/$path" tmp
+  case "$path" in http://* | https://*) url=$path ;; esac
   if [ -e "$dir/$marker" ]; then
     echo "present    $name ($dir/$marker)"
     return 0

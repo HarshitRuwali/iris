@@ -85,6 +85,15 @@ run "$tmp/good.tsv" --dir "$tmp/m3" nosuch >/dev/null 2>&1
 out=$(run "$tmp/good.tsv" --list --dir "$tmp/m1")
 case "$out" in *"a "*installed*"speaker "*installed*) ;; *) bad "--list printed: $out" ;; esac
 
+# A row whose path is a full URL is fetched from that URL, not from the base.
+echo "hosted elsewhere" >"$tmp/remote/extra/elsewhere.onnx"
+printf 'elsewhere\textra\telsewhere.onnx\tfile\thttp://fake/extra/elsewhere.onnx\t%s\t1\tfull url\n' "$(sha "$tmp/remote/extra/elsewhere.onnx")" >"$tmp/url.tsv"
+before=$(downloads)
+IRIS_MODELS_URL=http://not-this-base run "$tmp/url.tsv" --dir "$tmp/m4" elsewhere >/dev/null 2>&1 || bad "a full URL row failed"
+[ "$(cat "$tmp/m4/elsewhere.onnx" 2>/dev/null)" = "hosted elsewhere" ] || bad "a full URL row was not installed"
+[ "$(tail -1 "$tmp/log")" = "http://fake/extra/elsewhere.onnx" ] || bad "a full URL row used a base: $(tail -1 "$tmp/log")"
+[ "$(downloads)" -eq $((before + 1)) ] || bad "a full URL row made the wrong number of downloads"
+
 # The real table: the checksums the installer prints, and every model the units name.
 real=deploy/voice/models.tsv
 for var in kws_sha256 asr_sha256; do

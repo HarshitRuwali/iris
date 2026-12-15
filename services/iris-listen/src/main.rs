@@ -81,6 +81,12 @@
 //! | `EARLY_POLL_S` | `0.3` | Seconds of audio between two partial decodes of an open capture. The same decode serves barge-in, so a capture is never decoded twice in one chunk. |
 //! | `EARLY_CONFIRM_S` | `0.4` | Seconds without speech (the VAD or level, at least one 100 ms chunk) that confirm a complete command is finished. A pause inside a request shorter than this does not cut it ("set a timer for an hour ... and a half"); one longer than this does, when the words so far are a whole command. |
 //! | `EARLY_MAX_S` | `8.0` | A capture this long or longer is no longer decoded for the early close. |
+//! | `TURN` | unset (off) | Semantic end-of-turn check; needs `WAKE_TEXT` and `VAD_MODEL`. `1`, `on`, `true` or `yes` turn it on, `0`, `off`, `false` or `no` leave it off, any other value stops the listener at start. At a pause of `TURN_PAUSE_S` inside a wake or follow request (a capture of a conversation, or one that carries a keyword-spotter hit) the last 8 s of the capture go to the `iris-turn` scorer over `TURN_SOCKET`; when it answers P(complete) at or above `TURN_THRESHOLD` the capture closes at once and the session is spooled at once, skipping `END_SILENCE_S` and `DISPATCH_S`, and the `SESSION` line ends ` turn=model p=<score>`. An answer below the threshold, no scorer, a slow one (over `TURN_TIMEOUT_MS`) or a bad reply leaves the timers in charge, as without `TURN` (one `TURN failed (<reason>), the timers decide` line when it starts failing, `TURN ok again` when it works). A bare wake closed this way is not spooled: it waits for its command as before. See [Semantic end of turn](../turn.md). |
+//! | `TURN_SOCKET` | `$XDG_RUNTIME_DIR/iris-turn.sock` | The scorer's unix socket (`iris-turn.service`). |
+//! | `TURN_PAUSE_S` | `0.3` | Seconds without speech (at least one 100 ms chunk) at which the scorer is asked, once per pause. A number of 0.1 or more. Counted in the VAD's chunks, so a value of `END_SILENCE_S` or more never asks. |
+//! | `TURN_THRESHOLD` | `0.98` | P(complete) at or above which the capture closes. A number above 0 and at most 1. |
+//! | `TURN_MIN_S` | `3.0` | The capture must be this many seconds long (audio up to the pause, its half second of lead-in included) before the scorer is asked, so a pause right after her name or after the first words is never the end. A number of 0 or more. |
+//! | `TURN_TIMEOUT_MS` | `150` | The longest the audio loop waits for the scorer. A whole number from 10 to 1000. A scorer that has not answered the previous request is not asked again until it has. |
 //! | `DUCK` | `1` | Turn the music down while she listens and thinks. `0`, `off`, `false` or `no` turn it off, `1`, `on`, `true` or `yes` leave it on, any other value stops the listener at start. Needs `SPOOL_DIR` (the record of a duck, `.duck`, lives there); without it nothing is touched. With `DUCK` off and `SPOOL_DIR` set, no duck is made, but a `.duck` left by the previous run is still put back at start (otherwise the music would stay low and the relay would take the stale file for a live duck). A bare name wake (`WAKE ... (waiting for command)`; a weak wake ducks nothing), and a `wake` or `follow` session whose text the relay's matcher would not run locally (the listener asks `relay_intent` itself, whatever `EARLY` is; the `intent` key in the json follows `EARLY`, this does not), so one that goes to the models, run `soloist ctl now --json` on a worker thread, never in the audio loop. If Soloist is playing at more than `DUCK_LEVEL` percent and this listener has not ducked it already, the original volume is written to `SPOOL_DIR/.duck` (through a temp file and a rename), the file is checked once more, and `soloist ctl volume <DUCK_LEVEL>` runs; if the file has gone by then (the relay applied a volume command of his own and deleted it) nothing is set. A session the relay would run locally (a local command) is not ducked, and neither is anything a weak wake opened (a sound-alike, in a quiet room or a busy one: a bare weak wake plays no ack and ducks nothing; a name wake in the session outranks the weak one). Each `soloist` call is killed after 2 s; a failure is logged once as `DUCK failed (<reason>)` and never stops the listener. A call that failed after the daemon applied the volume (a timeout) is checked: if the volume is at `DUCK_LEVEL` the duck stands and its record is kept. |
 //! | `DUCK_LEVEL` | `20` | The volume, in percent, the music is turned down to: a whole number from 0 to 99; anything else stops the listener at start (with `DUCK` off a bad value is ignored and the default used, it only says which volume a stale duck is expected at). |
 //! | `DUCK_HOLD_S` | `1.0` | Seconds, in a row, with no wake or follow session open, no follow or answer window open (or covering the start of the open capture), no `.speaking` and no `.pending` in `SPOOL_DIR`, after which the volume is given back. A capture with no wake phrase outside any window (lyrics, the TV) does not count. Checked twice a second. A number of 0 or more; anything else stops the listener at start. |
@@ -115,7 +121,10 @@
 //! `EARLY_CONFIRM_S` silence that closed it), `EARLY` (`EARLY intent=<name> after_s=<capture seconds>`: a finished
 //! command was followed by `EARLY_CONFIRM_S` of silence and the capture was closed; no transcript. `EARLY unconfirmed
 //! (...)`: the final transcript was not a finished command after all, so the session waits for `DISPATCH_S` as usual,
-//! and its `SESSION` line still gives the `EARLY_CONFIRM_S` the capture waited as ` silence_s=`), `ARMED`
+//! and its `SESSION` line still gives the `EARLY_CONFIRM_S` the capture waited as ` silence_s=`), `TURN` (once at start:
+//! `TURN on pause_s=... threshold=... min_s=... timeout_ms=...` or `TURN off`, and `TURN needs VAD_MODEL` when it was asked for
+//! without the VAD; later `TURN failed (<reason>), the timers decide` and `TURN ok again`, see `TURN`; a session closed by the
+//! model ends its `SESSION` line ` turn=model p=<score>`, never the transcript), `ARMED`
 //! (the relay touched `.arm`; `ARMED (answer without wake word)` when that opened the answer
 //! window, `ARMED (follow window kept ...)` when his own wake or follow window was open and
 //! only got longer), `FOLLOW` (the relay touched `.follow`: a reply was spoken, his follow
@@ -204,6 +213,7 @@ use anyhow::{anyhow, bail, Result};
 use iris_listen::duck::{self, DuckCfg, Ducking};
 use iris_listen::room::{self, Busy, MissBuf, MissWriter};
 use iris_listen::spool::{self, SpoolError};
+use iris_listen::turn::{self, FailLog, TurnCfg, TurnClient};
 use iris_listen::{
     bare_wake_counts, barge_words, call_passes, checked_num, db, decode_retrying, early_enabled,
     heard_at_ms, hotwords_score, is_call_start, match_line, name_at_field, non_negative, now_ms,
@@ -284,6 +294,9 @@ struct Config {
     kws_mode: KwsMode,
     /// Early close: `EARLY` (needs `WAKE_TEXT`), `EARLY_POLL_S`, `EARLY_CONFIRM_S`, `EARLY_MAX_S`.
     early: EarlyCfg,
+    /// The semantic end-of-turn check: `TURN`, `TURN_SOCKET`, `TURN_PAUSE_S`, `TURN_THRESHOLD`,
+    /// `TURN_TIMEOUT_MS`.
+    turn: TurnCfg,
 }
 
 /// The commands and audio of the session that is open: opened by a wake phrase, by speech
@@ -315,6 +328,8 @@ struct Session {
     early: bool,
     /// The silence that closed the last capture, when it was not `END_SILENCE_S` (an early close).
     silence_s: Option<f64>,
+    /// P(complete) of the end-of-turn model that closed the last capture (`TURN`), for the log.
+    turn_p: Option<f32>,
     /// How the wake that opened it was heard (strength, and how busy the room was); `None`
     /// until a wake phrase joins. Spooled for a `wake` origin only.
     wake: Option<WakeInfo>,
@@ -339,6 +354,7 @@ impl Session {
         self.last_end = now;
         self.pushes += 1;
         self.silence_s = None;
+        self.turn_p = None;
     }
 
     /// The text of the whole session, as it is spooled.
@@ -366,6 +382,13 @@ impl Session {
         self.silence_s = Some(silence_s);
         self.early = self.closable_intent().is_some();
         self.early
+    }
+
+    /// After a close by the end-of-turn model (`TURN`): remember the silence that closed the
+    /// capture and the score, for the `SESSION` line.
+    fn mark_turn(&mut self, silence_s: f64, p: f32) {
+        self.silence_s = Some(silence_s);
+        self.turn_p = Some(p);
     }
 
     /// Woken by a weak wake only ([`WakeInfo::silent`]): a name wake in the session outranks it
@@ -574,6 +597,12 @@ fn load_config() -> Result<Config> {
             env_num("EARLY_CONFIRM_S", EarlyCfg::CONFIRM_S),
             env_num("EARLY_MAX_S", EarlyCfg::MAX_S),
         ),
+        turn: TurnCfg::from_env(
+            &env_get,
+            std::env::var("XDG_RUNTIME_DIR").ok().as_deref(),
+            wake_text,
+        )
+        .map_err(|e| anyhow!(e))?,
         save_dir,
         spool_dir,
     })
@@ -885,12 +914,14 @@ fn spool_session(
     spool_report(now, written, |spooled_ms| {
         let wait_s = spooled_ms.saturating_sub(sess.heard_ms) as f64 / 1000.0;
         format!(
-            "t={now:.1} SESSION audio_s={:.1} text={text:?} origin={}{}{} silence_s={silence_s:.2} decode_s={:.2} wait_s={wait_s:.2}",
+            "t={now:.1} SESSION audio_s={:.1} text={text:?} origin={}{}{} silence_s={silence_s:.2} decode_s={:.2} wait_s={wait_s:.2}{}",
             sess.audio.len() as f32 / SR as f32,
             origin.as_str(),
             if sess.bare { " bare=yes" } else { "" },
             if sess.early { " early=yes" } else { "" },
-            sess.decode_s
+            sess.decode_s,
+            sess.turn_p
+                .map_or(String::new(), |p| format!(" turn=model p={p:.2}"))
         )
     })
 }
@@ -1093,6 +1124,9 @@ struct Listener {
     ducking: Option<Ducking>,
     /// Call mode, as read from the relay's `.call` (see [`Listener::call_on`]).
     call: CallState,
+    /// The end-of-turn scorer's client (`None`: `TURN` is off) and its failure log.
+    turn: Option<TurnClient>,
+    turn_log: FailLog,
 }
 
 /// How a wake of `strength` whose capture began at audio time `start` was heard: the
@@ -1121,13 +1155,15 @@ struct Ended {
     silence_s: f64,
     /// The command that closed it early.
     early: Option<Intent>,
+    /// P(complete) of the end-of-turn model that closed it at a short pause (`TURN`).
+    turn: Option<f32>,
 }
 
 /// Whether the final transcript of a capture closed early (`ended`) joined the open session,
 /// which had `before` commands pushed and has `after` now: only then is there a session to spool
 /// at once. A transcript that was dropped or went to a heard command leaves the count alone.
 fn joined_after_early(ended: &Ended, before: u32, after: u32) -> bool {
-    ended.early.is_some() && after > before
+    (ended.early.is_some() || ended.turn.is_some()) && after > before
 }
 
 impl Listener {
@@ -1139,6 +1175,11 @@ impl Listener {
     ) -> Self {
         let stream = kws.create_stream();
         let silence = SilenceWatch::new(cfg.mic_silent_s);
+        let turn = cfg
+            .turn
+            .socket
+            .clone()
+            .and_then(|sock| TurnClient::start(sock, cfg.turn.timeout));
         let ducking = cfg
             .duck
             .clone()
@@ -1195,6 +1236,8 @@ impl Listener {
             miss_writer,
             ducking,
             call: CallState::default(),
+            turn,
+            turn_log: FailLog::default(),
         }
     }
 
@@ -1313,20 +1356,26 @@ impl Listener {
         let secs = c.len() as f32 / SR as f32;
         self.end.push(speech);
         let early = self.tick_partials(secs);
-        if let Some(ended) = self.capture_end(secs, early) {
+        let turn = if early.is_none() {
+            self.turn_verdict()
+        } else {
+            None
+        };
+        if let Some(ended) = self.capture_end(secs, early, turn) {
             self.finish_capture(secs, ended);
         }
     }
 
     /// Whether the capture ends at this chunk: early (the command `early` is complete and the
-    /// silence is confirmed), by `END_SILENCE_S` of silence, or at `MAX_UTTERANCE_S`.
-    fn capture_end(&self, secs: f32, early: Option<Intent>) -> Option<Ended> {
-        if early.is_some() {
+    /// silence is confirmed), by the end-of-turn model (`turn`, see [`Listener::turn_verdict`]), by `END_SILENCE_S` of silence, or at `MAX_UTTERANCE_S`.
+    fn capture_end(&self, secs: f32, early: Option<Intent>, turn: Option<f32>) -> Option<Ended> {
+        if early.is_some() || turn.is_some() {
             let silence_s = self.end.quiet() as f64 * CHUNK_S;
             return Some(Ended {
                 by_silence: true,
                 silence_s,
                 early,
+                turn,
             });
         }
         let by_silence = self.end.ended(self.cfg.end_quiet);
@@ -1334,6 +1383,7 @@ impl Listener {
             by_silence,
             silence_s: self.cfg.end_silence_s,
             early: None,
+            turn: None,
         })
     }
 
@@ -1482,7 +1532,10 @@ impl Listener {
             let pushes = self.pushes();
             self.handle_utterance(&c, secs, hit, heard_ms);
             if joined_after_early(&ended, pushes, self.pushes()) {
-                self.dispatch_early(ended.silence_s);
+                match ended.turn {
+                    Some(p) => self.dispatch_turn(ended.silence_s, p),
+                    None => self.dispatch_early(ended.silence_s),
+                }
             }
         }
         self.stream = self.kws.create_stream();
@@ -1520,6 +1573,47 @@ impl Listener {
                 "t={now:.1} EARLY unconfirmed (final text is not a finished command)"
             ));
         }
+    }
+
+    /// After a close by the end-of-turn model: the final transcript joined the open session.
+    /// With a command in it the session is spooled at once, skipping `DISPATCH_S`; a bare wake
+    /// (no command yet) stays open for the command that follows.
+    fn dispatch_turn(&mut self, silence_s: f64, p: f32) {
+        let now = self.now_s();
+        let ready = self.session.as_mut().is_some_and(|s| {
+            s.mark_turn(silence_s, p);
+            s.has_text()
+        });
+        if ready {
+            self.dispatch_session(now);
+        }
+    }
+
+    /// The end-of-turn check (`TURN`): at the pause of `TURN_PAUSE_S`, in a capture that belongs
+    /// to a wake or follow conversation (or carries a keyword-spotter hit, so may be a wake), ask
+    /// the scorer whether the turn is finished. `Some(p)` closes the capture now. Any failure,
+    /// and a score under `TURN_THRESHOLD`, leave the capture to the timers (`END_SILENCE_S`, then
+    /// `DISPATCH_S`) exactly as without `TURN`.
+    fn turn_verdict(&mut self) -> Option<f32> {
+        let client = self.turn.as_ref()?;
+        let (quiet, heard, now) = (self.end.quiet(), self.end.heard(), self.now_s());
+        let (conversation, hit) = (
+            self.in_conversation(),
+            self.hits.any(self.capture_start, now),
+        );
+        let audio = self.capture.as_deref()?;
+        let v = turn::decide(
+            &self.cfg.turn,
+            audio.len() as f64 / SR as f64,
+            quiet,
+            heard,
+            || conversation || hit,
+            || client.score(audio),
+        );
+        if let Some(line) = v.asked.as_ref().and_then(|r| self.turn_log.note(r)) {
+            log_event(&format!("t={now:.1} {line}"));
+        }
+        v.close
     }
 
     /// Transcribe a finished capture. `None` when there is nothing to route: it held only the
@@ -2148,6 +2242,20 @@ fn match_mode() -> Result<()> {
     Ok(())
 }
 
+/// The start-up `TURN` line: on with its settings, or off.
+fn turn_ready_line(t: &TurnCfg) -> String {
+    if !t.on() {
+        return "TURN off".to_string();
+    }
+    format!(
+        "TURN on pause_s={} threshold={} min_s={} timeout_ms={}",
+        t.pause_s,
+        t.threshold,
+        t.min_s,
+        t.timeout.as_millis()
+    )
+}
+
 fn main() -> Result<()> {
     let a: Vec<String> = std::env::args().collect();
     match a.iter().map(String::as_str).collect::<Vec<_>>()[..] {
@@ -2163,7 +2271,7 @@ fn main() -> Result<()> {
 
 /// The listener proper: `a` is `[program, <kws-dir>, <keywords.txt>, <parakeet-dir>]`.
 fn listen(a: &[String]) -> Result<()> {
-    let cfg = load_config()?;
+    let mut cfg = load_config()?;
     let (kws, ready) = build_spotter(&a[1], &a[2], cfg.kws_mode)?;
     let hotwords = hotwords_from_env()?;
     let rec = build_recognizer(&a[3], &hotwords)?;
@@ -2173,6 +2281,12 @@ fn listen(a: &[String]) -> Result<()> {
     if vad.is_some() {
         log_event(&format!("VAD silero end_silence_chunks={}", cfg.end_quiet));
     }
+    if vad.is_none() && cfg.turn.on() {
+        // without the VAD a pause is a level guess: the check is not worth its risk there
+        log_event("TURN needs VAD_MODEL");
+        cfg.turn = TurnCfg::off();
+    }
+    log_event(&turn_ready_line(&cfg.turn));
     Listener::new(cfg, rec, kws, vad).run();
     Ok(())
 }
@@ -3112,11 +3226,13 @@ mod tests {
             by_silence: true,
             silence_s: 0.4,
             early: iris_listen::match_intent(n),
+            turn: None,
         };
         let usual = Ended {
             by_silence: true,
             silence_s: 0.6,
             early: None,
+            turn: None,
         };
         let time = early("what time is it");
         assert!(joined_after_early(&time, 0, 1));
@@ -3126,6 +3242,12 @@ mod tests {
             "dropped or heard: nothing joined"
         );
         assert!(!joined_after_early(&usual, 0, 1), "not an early close");
+        let turn = Ended {
+            turn: Some(0.95),
+            ..usual
+        };
+        assert!(joined_after_early(&turn, 0, 1));
+        assert!(!joined_after_early(&turn, 1, 1));
     }
 
     #[test]
@@ -3182,6 +3304,32 @@ mod tests {
             assert!(!json.contains("bare"), "{name}: {json}");
             assert!(!line.contains("bare"), "{name}: {line}");
         }
+    }
+
+    #[test]
+    fn a_close_by_the_turn_model_is_in_the_session_line_and_not_in_the_json() {
+        let audio = [0.1f32; 1600];
+        let mut s = wake_session();
+        s.push("what is the weather like".into(), &audio, 12.0);
+        let (plain_line, plain_json) = spooled("turn-plain", &s);
+        assert!(!plain_line.contains(" turn="), "{plain_line}");
+        s.mark_turn(0.3, 0.934);
+        let (line, json) = spooled("turn-model", &s);
+        assert!(line.contains(" silence_s=0.30 "), "{line}");
+        assert!(line.ends_with(" turn=model p=0.93"), "{line}");
+        assert!(
+            !line.contains("weather like\" turn"),
+            "no text in the field: {line}"
+        );
+        let (a, b) = (json.expect("written"), plain_json.expect("written"));
+        assert!(!a.contains("turn"), "the spool json keeps its schema: {a}");
+        // only the names and times (digits) differ
+        let strip = |j: &str| j.replace(|c: char| c.is_ascii_digit(), "");
+        assert_eq!(strip(&a), strip(&b));
+        // a later command in the session is not closed by the model any more
+        s.push("and tomorrow".into(), &audio, 14.0);
+        let (line, _) = spooled("turn-after", &s);
+        assert!(!line.contains(" turn="), "{line}");
     }
 
     #[test]
