@@ -18,15 +18,15 @@
       "touched"
     ],
     "fast": [
-      {"request":{"max_tokens":200,"messages":[{"prompt":"fnv:a07ffdc843","role":"system"},{"content":"[Now: <time>. No weather report is available: a weather question is => hermes.]\n\nwhat is the capital of France","role":"user"}],"model":"qwen3.8-27b","reasoning_effort":"none","stream":true}}
+      {"request":{"max_tokens":200,"messages":[{"prompt":"fnv:628decbb14","role":"system"},{"content":"[Now: <time>. No weather report is available: a weather question is => hermes.]\n\nwhat is the capital of France","role":"user"}],"model":"qwen3.8-27b","reasoning_effort":"none","stream":true}}
     ],
     "fs": [
       {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav"]}
     ],
     "gateway:run-1": [
       {"POST":"/v1/runs","body":{"conversation_history":[],"input":"what is the capital of France","instructions":{"base":"fnv:4968fb0355","tail":"It is now <time>. Answer a question about the time, the date or the day from this, without a tool."},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-<stamp>"}},
-      {"POST":"/v1/runs/run-1/stop"},
-      {"GET":"/v1/runs/run-1/events"}
+      {"GET":"/v1/runs/run-1/events"},
+      {"POST":"/v1/runs/run-1/stop"}
     ],
     "journal": [
       "phone endpoint off",
@@ -36,8 +36,8 @@
       "held run stopped",
       "fast: answered (31 chars)",
       "work terms file missing: only the site terms apply",
-      "held run run-1 started",
-      "latency: first_text=<s> first_audio=<s> synth=<s> run=<s> path=fast listen=<s> fast=<s> spec=stopped"
+      "latency: first_text=<s> first_audio=<s> synth=<s> run=<s> path=fast listen=<s> fast=<s> spec=stopped",
+      "held run run-1 started"
     ],
     "matrix": [
       {"flags":["-q","--text-only"],"text":"You: what is the capital of France","to":"matrix:!notes:sandbox.test"},
