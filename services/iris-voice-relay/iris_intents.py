@@ -115,7 +115,14 @@ NOT_A_TRACK_REQUEST = (
 # A playlist name said before the word "playlist" ("play the chill playlist"): not a
 # determiner or "songs ..." (that is the request's own words), and no "from" in it ("play party
 # music from my playlist" names no playlist).
-LEAD_NAME = r"(?P<q>(?!(?:the|my|some|songs|music|tracks|from) )(?!from )[^ ]+(?: (?!from )[^ ]+)*?)"
+# A place in the queue is no name: "switch to the next playlist" is the player's, not a list "next".
+PLAYLIST_REFERENCE = r"(?:the next|next|the previous|previous|the last|last|another)"
+LEAD_NAME = (
+    rf"(?!{PLAYLIST_REFERENCE} playlist(?: |$))"
+    r"(?P<q>(?!(?:the|my|some|songs|music|tracks|from) )(?!from )[^ ]+(?: (?!from )[^ ]+)*?)"
+)
+# The name after the word "playlist", unless that is all a place in the queue.
+PLAYLIST_NAME = rf"(?!{PLAYLIST_REFERENCE}$)(?P<q>.+?)"
 # What may follow a playlist's name, as for a track.
 PLAY_SUFFIX = (
     r"(?: (?:on|from|in|with|using) (?:my )?spotify)?(?: on the(?: desk)? speaker)?"
@@ -123,7 +130,7 @@ PLAY_SUFFIX = (
 # A verb that does something else to a playlist is not a misheard "play".
 NOT_A_PLAYLIST_VERB = (
     r"(?!(?:add|remove|delete|clear|copy|move|save|share|merge|import|export|rename"
-    r"|show|find|open|list|create|make) )"
+    r"|show|find|open|list|create|make|stop|pause|skip|next|not|dont|no) )"
 )
 # Timers: a count (digits or the words below) and a unit, or "half an hour".
 NUMBER_WORDS = {
@@ -381,19 +388,19 @@ INTENTS = [
         "play_playlist",
         rows(
             rf"play(?: me)?(?: some| the)?(?: songs| music| tracks)? from(?: the| my)? playlist"
-            rf" (?P<q>.+?){PLAY_SUFFIX}",
-            rf"play(?: the| my)? playlist (?P<q>.+?){PLAY_SUFFIX}",
+            rf" {PLAYLIST_NAME}{PLAY_SUFFIX}",
+            rf"play(?: the| my)? playlist {PLAYLIST_NAME}{PLAY_SUFFIX}",
             rf"play(?: me)?(?: some| the)?(?: songs| music| tracks)? from(?: the| my)?"
             rf" {LEAD_NAME} playlist{PLAY_SUFFIX}",
             rf"play(?: the| my)? {LEAD_NAME} playlist{PLAY_SUFFIX}",
             rf"(?:switch|change)(?: it| the music| the playlist)? to(?: the| my)? playlist"
-            rf" (?P<q>.+?){PLAY_SUFFIX}",
+            rf" {PLAYLIST_NAME}{PLAY_SUFFIX}",
             rf"(?:switch|change)(?: it| the music| the playlist)? to(?: the| my)?"
             rf" {LEAD_NAME} playlist{PLAY_SUFFIX}",
-            rf"put on(?: the| my)? playlist (?P<q>.+?){PLAY_SUFFIX}",
+            rf"put on(?: the| my)? playlist {PLAYLIST_NAME}{PLAY_SUFFIX}",
             rf"put on(?: the| my)? {LEAD_NAME} playlist{PLAY_SUFFIX}",
             rf"(?:{NOT_A_PLAYLIST_VERB}[a-z0-9]+ )?(?:songs |music )?from(?: the| my)? playlist"
-            rf" (?P<q>.+?){PLAY_SUFFIX}",
+            rf" {PLAYLIST_NAME}{PLAY_SUFFIX}",
         ),
         "play_playlist",
     ),
@@ -626,7 +633,7 @@ def strip_edges(s):
     return s
 
 
-SPLIT_PLAYLIST = re.compile(r"\b(the|my|a) play list\b")
+SPLIT_PLAYLIST = re.compile(r"\b(the|my|a|from|this|that) play list\b")
 
 
 def normalize(text):
@@ -1219,6 +1226,12 @@ def name_forms(name):
 def playlist_score(query, name):
     """How well the normalised `query` says the playlist `name`, 0 to 1 (see match_playlist)."""
     flat = query.replace(" ", "")
+    plain = plain_name(name)
+    if len(plain.replace(" ", "")) < 2:  # "I", "U": said as a name only exactly
+        return 1.0 if query == plain else 0.0
+    # numbers name the playlist: "daily mix three" is not "Daily Mix 1", "party 2019" not "Party 2025"
+    if re.findall(r"\d+", query) != re.findall(r"\d+", plain):
+        return 0.0
     best = 0.0
     for form in name_forms(name):
         if query == form:
@@ -1260,24 +1273,30 @@ def match_playlist(query, playlists):
     best, first = scored[0]
     if len(q.replace(" ", "")) < 2:
         return playlists[first] if best >= 1.0 else None
+    exact = [p for p in playlists if p.get("name") and plain_name(p["name"]) == q]
+    # said exactly: no lead needed ("chill" beside "Chill 2"); the first of a name
+    if exact:
+        return exact[0]
     if best < PLAYLIST_ACCEPT:
         return None
-    # two entries of one name are one playlist to the voice: the next name is another one
+    return playlists[first] if leads_the_rest(scored, playlists) else None
+
+
+def leads_the_rest(scored, playlists):
+    """Whether the best of `scored` ((score, index), best first) leads the next name by the
+    margin. Two entries of one name are one playlist to the voice: the next name is another one."""
+    best, first = scored[0]
     rest = [
         t
         for t in scored[1:]
         if plain_name(playlists[t[1]]["name"]) != plain_name(playlists[first]["name"])
     ]
-    if rest:
-        lead = best - rest[0][0]
-        tight = (
-            best >= PLAYLIST_SUBSTRING
-            and rest[0][0] >= PLAYLIST_SUBSTRING
-            and best < 1.0
-        )
-        if lead < (PLAYLIST_TIGHT_MARGIN if tight else PLAYLIST_MARGIN):
-            return None
-    return playlists[first]
+    if not rest:
+        return True
+    tight = (
+        best >= PLAYLIST_SUBSTRING and rest[0][0] >= PLAYLIST_SUBSTRING and best < 1.0
+    )
+    return best - rest[0][0] >= (PLAYLIST_TIGHT_MARGIN if tight else PLAYLIST_MARGIN)
 
 
 ALIASES_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "aliases.json")

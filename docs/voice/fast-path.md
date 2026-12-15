@@ -126,9 +126,11 @@ not, because it is an everyday word):
 - "play the playlist <name>" (`play_playlist`): one of his own Spotify playlists, by name, with or
   without the word "playlist" in front ("play from the playlist ABC", "play my road trip
   playlist", "switch to the playlist ABC", "put on the ABC playlist"), and the same with a
-  misheard verb ("leave from the playlist ABC"); the speech model's "play list" is read as one
-  word. The name is matched against his playlists, which the relay fetches with
-  `iris_spotify_search.py --playlists`, and the playlist starts on Soloist as a context. The
+  misheard verb ("leave from the playlist ABC": one word that is not stop, pause, skip, next,
+  not, don't, no or an action on a playlist); the speech model's "play list" is read as one word
+  after the, my, a, from, this and that. "next", "previous", "last" and "another" are no
+  playlist name ("switch to the next playlist" is not this intent). The name is matched against
+  his playlists, which the relay fetches with `iris_spotify_search.py --playlists`, and the playlist starts on Soloist as a context. The
   matching, the cache and the rule for a request without the wake word are in
   [Music](music.md#playing-one-of-his-own-playlists). The reply ("Playing ABC.") is posted, not
   spoken. When no playlist matches confidently, the list cannot be fetched or Soloist cannot

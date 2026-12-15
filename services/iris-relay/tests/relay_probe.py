@@ -126,6 +126,13 @@ def new_relay(seen):
         return found
 
     relay.voiceprint.reason = reason
+    genuine_no_wake = relay.voiceprint.rejects_no_wake
+
+    def rejects_no_wake(req):
+        seen.gate.append(relay.voiceprint.NO_WAKE)
+        return genuine_no_wake(req)
+
+    relay.voiceprint.rejects_no_wake = rejects_no_wake
 
     def ran(intent, origin, logs=True):
         """What a local handler does to the relay when it works (Local.run). A single command logs

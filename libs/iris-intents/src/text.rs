@@ -131,15 +131,33 @@ pub fn normalize(text: &str) -> String {
     strip_edges(join_playlist(&words).join(" "))
 }
 
-/// `words` with every "the play list", "my play list" and "a play list" written with
-/// "playlist": the speech model splits the word in two. The relay's `SPLIT_PLAYLIST`.
+/// Words that, before "play list", make it the one word "playlist" (the relay's
+/// `SPLIT_PLAYLIST`).
+const BEFORE_SPLIT_PLAYLIST: &[&str] = &["the", "my", "a", "from", "this", "that"];
+
+/// Whether `words[at..]` is a split "playlist": one of [`BEFORE_SPLIT_PLAYLIST`], then "play"
+/// "list". The one rule the relay's normaliser and the listener's heard rule share.
+pub fn split_playlist_at(words: &[&str], at: usize) -> bool {
+    words
+        .get(at)
+        .is_some_and(|w| BEFORE_SPLIT_PLAYLIST.contains(w))
+        && words.get(at + 1) == Some(&"play")
+        && words.get(at + 2) == Some(&"list")
+}
+
+/// Whether `words` hold a split "playlist" (see [`split_playlist_at`]).
+pub fn has_split_playlist(words: &[&str]) -> bool {
+    (0..words.len()).any(|at| split_playlist_at(words, at))
+}
+
+/// `words` with every "the play list", "my play list", "a play list", "from play list", "this
+/// play list" and "that play list" written with "playlist": the speech model splits the word in
+/// two. The relay's `SPLIT_PLAYLIST`.
 fn join_playlist<'a>(words: &[&'a str]) -> Vec<&'a str> {
     let mut out = Vec::with_capacity(words.len());
     let mut at = 0;
     while at < words.len() {
-        let split = matches!(words[at], "the" | "my" | "a")
-            && words.get(at + 1) == Some(&"play")
-            && words.get(at + 2) == Some(&"list");
+        let split = split_playlist_at(words, at);
         out.push(words[at]);
         if split {
             out.push("playlist");
@@ -170,6 +188,14 @@ mod tests {
         assert_eq!(normalize("bathe play list"), "bathe play list");
         assert_eq!(normalize("the play lists"), "the play lists");
         assert_eq!(normalize("play list"), "play list");
+        // the listener's heard rule and this agree on the words before it
+        assert_eq!(normalize("from play list abc"), "from playlist abc");
+        assert_eq!(normalize("this play list"), "this playlist");
+        assert_eq!(normalize("that play list x"), "that playlist x");
+        assert_eq!(normalize("of play list"), "of play list");
+        assert!(has_split_playlist(&["from", "play", "list", "abc"]));
+        assert!(!has_split_playlist(&["play", "list", "abc"]));
+        assert!(!has_split_playlist(&["of", "play", "list"]));
     }
 
     #[test]

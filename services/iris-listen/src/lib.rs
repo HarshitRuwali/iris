@@ -318,13 +318,14 @@ pub const PLAYLIST_EXTRA_WORDS: usize = 4;
 /// A lone utterance with no wake phrase that is nevertheless a media command: not empty, at
 /// most `max_words` words, at most `max_s` seconds of audio, and at least one of
 /// [`MEDIA_WORDS`] ("stop the song", "volume down"). The speech model often writes "playlist"
-/// as two words, so "play" "list" side by side count as that media word; an utterance with one
+/// as two words, so "play" "list" after the, my, a, from, this or that (the relay's rule, see
+/// [`iris_intents::text::has_split_playlist`]) count as that media word; an utterance with one
 /// may hold [`PLAYLIST_EXTRA_WORDS`] more words than `max_words`. Long sentences that merely
 /// mention music are TV or talk, not a command.
 pub fn heard_command(text: &str, audio_s: f64, max_words: usize, max_s: f64) -> bool {
     let words = wake::words(text);
     let said: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
-    let split_playlist = said.windows(2).any(|pair| pair == ["play", "list"]);
+    let split_playlist = iris_intents::text::has_split_playlist(&said);
     let playlist = split_playlist || said.contains(&"playlist");
     let cap = max_words + if playlist { PLAYLIST_EXTRA_WORDS } else { 0 };
     !words.is_empty()
@@ -2234,6 +2235,21 @@ mod heard_tests {
             3.0
         ));
         assert!(!heard("Please songs from the playlist richer si war", 4.5));
+    }
+
+    #[test]
+    fn play_list_counts_as_a_media_word_after_the_words_the_relay_joins_it_after() {
+        // the relay joins "play list" into "playlist" after the, my, a, from, this and that
+        for before in ["the", "my", "a", "from", "this", "that"] {
+            let said = format!("{before} play list abc");
+            assert!(heard(&said, 2.0), "{said:?} should be heard");
+        }
+        assert!(heard("from play list abc", 2.0));
+        assert!(heard("Play from play list a b c d e f", 3.0));
+        // after any other word, or alone, it is two ordinary words
+        assert!(!heard("play list abc", 2.0));
+        assert!(!heard("of play list abc", 2.0));
+        assert!(!heard("they play list", 2.0));
     }
 
     #[test]

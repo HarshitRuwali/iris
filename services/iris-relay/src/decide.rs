@@ -9,7 +9,7 @@
 //! | 1 | `take_job`: a file that does not parse | `unreadable:<why>` | |
 //! | 2 | `take_job`: `{"announce": ...}` | `announce` (or why it is dropped) | |
 //! | 3 | `handle_test` (`"test": true`), before everything below | `test:` before the route | |
-//! | 4 | `VoiceprintGate.reason` / `rejects`, only for `wake` and `follow` | `gate=<reason>`, never a score | the score, so whether the session is then dropped; a hold the gate sets for a dropped request |
+//! | 4 | `VoiceprintGate.reason` / `rejects` for `wake` and `follow`, and `rejects_no_wake` for a `heard` or `armed` session that would run a playlist request | `gate=<reason>`, never a score | the score, so whether the session is then dropped; a hold the gate sets for a dropped request |
 //! | 5 | `FollowChain.heard` | `chain=<n>` | when a reply to a follow session was spoken (`FollowChain.answered`, which is what counts); a wake or a local command starts it again here as there, so the value compared is what sessions alone leave of it |
 //! | 6 | `route_session`: call mode, only "call's over" passes | `dropped:call` | the `.call` file at that moment (its change time stands in) |
 //! | 7 | `new_input`: filler only | `skipped:filler` | |
@@ -32,7 +32,7 @@ use crate::settings::Settings;
 use iris_intents::matcher::FREE_TEXT;
 use iris_intents::{
     has_media_word, listener_intent, normalize, repeatable_subject, short_unmatched, subject_of,
-    Intent, Matcher, Origin, Subject, MUSIC_CONTEXT_INTENTS,
+    Intent, Matcher, Origin, Subject, HEARD_IN_CONTEXT, MUSIC_CONTEXT_INTENTS,
 };
 use iris_spool::{Kept, NameAt, ParseError, Session};
 use serde_json::{Map, Value};
@@ -70,6 +70,9 @@ pub enum Gate {
     NameFirst,
     /// Her name stands last.
     NameLast,
+    /// No wake phrase, and the session would run a playlist request (`HEARD_IN_CONTEXT`): it
+    /// must be his voice (`VoiceprintGate.rejects_no_wake`).
+    NoWake,
 }
 
 impl Gate {
@@ -82,6 +85,7 @@ impl Gate {
             Gate::Weak => "weak",
             Gate::NameFirst => "name-first",
             Gate::NameLast => "name-last",
+            Gate::NoWake => "no-wake",
         }
     }
 }
@@ -593,7 +597,16 @@ impl Engine {
         t: f64,
         call_on: bool,
         is_local: bool,
+        runs_playlist: bool,
     ) -> Gate {
+        if !session.test && !wake_origin(session.origin) && runs_playlist {
+            // `no_wake_needs_voice`: scored in any room, whatever the scorer says is not seen here
+            return if self.settings.voiceprint_off {
+                Gate::Off
+            } else {
+                Gate::NoWake
+            };
+        }
         let exempt =
             session.test || !wake_origin(session.origin) || (call_on && self.is_call_end(session));
         if exempt {
@@ -628,7 +641,13 @@ impl Engine {
         let ctx = self.context(model, world, t);
         let primary = self.outcome(session, &ctx, call_on, false);
         let playing = self.outcome(session, &ctx, call_on, true);
-        let gate = self.gate_of(model, session, t, call_on, primary.is_local);
+        // `no_wake_needs_voice`: what the text would be inside a music context, whether or not
+        // there is one, so the gate does not depend on whether music plays
+        let runs_playlist = !wake_origin(session.origin)
+            && self
+                .matched(&session.text, session.origin, false, true)
+                .is_some_and(|i| HEARD_IN_CONTEXT.contains(&i.name));
+        let gate = self.gate_of(model, session, t, call_on, primary.is_local, runs_playlist);
         if !session.test {
             if wake_origin(session.origin) {
                 let origin = session.origin;

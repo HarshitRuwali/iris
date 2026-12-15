@@ -550,6 +550,16 @@ fn the_gate_judges_a_session_for_the_first_reason_that_applies() {
             "none",
         ),
         (r#""busy":9"#, "yes", "armed", "none"),
+        // except one that would run a playlist request: his voice decides, in any room
+        (
+            r#""busy":9"#,
+            "play from the playlist abc",
+            "heard",
+            "no-wake",
+        ),
+        ("", "play from the playlist abc", "armed", "no-wake"),
+        ("", "play from the playlist abc", "wake", "none"),
+        ("", "play from the playlist abc", "follow", "none"),
         // a missing key is a name wake with no position
         ("", "what is the weather", "wake", "none"),
     ] {

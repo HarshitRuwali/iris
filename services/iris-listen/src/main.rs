@@ -143,8 +143,8 @@
 //! follow window and with no wake or follow session open (or inside only the relay's answer
 //! window), of at most `HEARD_MAX_WORDS` words and `HEARD_MAX_S` seconds that holds one of
 //! `song songs music track spotify player playback volume louder quieter softer playlist` ("play"
-//! and "list" side by side count as `playlist`, which the speech model often writes as two
-//! words). An utterance with `playlist` may hold four more words than `HEARD_MAX_WORDS`: the
+//! "list" after the, my, a, from, this or that counts as `playlist`, which the speech model often
+//! writes as two words). An utterance with `playlist` may hold four more words than `HEARD_MAX_WORDS`: the
 //! playlist's name is free text. Inside a wake or follow window, or while a wake or follow
 //! session is open, the same words are an ordinary follow-up.
 //!

@@ -52,7 +52,7 @@ property that covers it and whether the bug, put back, made it fail.
 | Test | Rule it checks |
 |---|---|
 | `test_prop_intents.py` | free text is never rewritten by an alias; a heard or armed session needs a media word in what was said; every bent pause and skip is repaired, and only while music plays |
-| `test_prop_gate.py` | the voiceprint gate against a model of its rules (weak wakes, the busy hold, no answer lets a session through); call's over is never judged in call mode |
+| `test_prop_gate.py` | the voiceprint gate against a model of its rules (weak wakes, the busy hold, no answer lets a session through; the playlist request without a wake phrase is in `test_intents.py`); call's over is never judged in call mode |
 | `test_prop_files.py` | the morning brief never replaces another writer's spool file; the call end time announced is the one stored |
 | `test_prop_work.py` | work content reaches the work room or nowhere, never the voice notes room; the rest notice; `speech_text` only strips markup |
 | `test_prop_relay.py` | a generated run of events: no I/O under the relay lock, no leaked slot, nobody stranded, a background note told once; approvals; failures said by their kind |
@@ -281,7 +281,7 @@ transcript text in it (lengths, command names and arguments with free text shown
 | `name_at` | where her name stood: `alone`, `first`, `last`, or `none` |
 | `busy` | the json's `busy` count |
 | `call` | call mode as the shadow models it at that moment: `on` or `off` |
-| `gate` | why the voiceprint gate would judge the session: `busy`, `weak`, `name-first`, `name-last`, `none` (not judged) or `off` (the gate is switched off); it never scores |
+| `gate` | why the voiceprint gate would judge the session: `busy`, `weak`, `name-first`, `name-last`, `no-wake` (a `heard` or `armed` session that would run a playlist request), `none` (not judged) or `off` (the gate is switched off); it never scores |
 | `chain` | follow-ups answered in a row, after this session: a wake or a local command starts it again, and the relay adds one when a spoken reply to a follow session ends, which the shadow does not see |
 | `route` | what the relay does with it, see below |
 | `intent` | the local command or commands (joined by `+`), `none` |

@@ -1236,6 +1236,31 @@ class VoiceprintGate:
             self.hold()
         return low
 
+    # The reason a session with no wake phrase is judged: it would run a playlist request
+    # (iris_intents.HEARD_IN_CONTEXT), whose name is free text a TV can say.
+    NO_WAKE = "no-wake"
+
+    def rejects_no_wake(self, req):
+        """True when `req`, a heard or armed session that would run a HEARD_IN_CONTEXT intent
+        (a playlist request), should be dropped: it must be his voice, scored against the same
+        IRIS_VOICEPRINT_MIN as a wake or follow session. No answer from the scorer drops it too
+        (fail closed, unlike `rejects`): the one thing standing between a TV line and the
+        speaker is this score. Never holds the room busy."""
+        score = self.score(req.wav)
+        if score is None:
+            log(
+                f"voiceprint: {req.origin} no score busy room: dropped, not his voice"
+                f" reason={self.NO_WAKE}"
+            )
+            return True
+        low = score < env_float("IRIS_VOICEPRINT_MIN", VOICEPRINT_MIN_DEFAULT)
+        log(
+            f"voiceprint: {req.origin} score {score:.2f} busy room: "
+            + ("dropped, not his voice" if low else "his voice")
+            + f" reason={self.NO_WAKE}"
+        )
+        return low
+
 
 def read_line(conn, limit=65536):
     """Bytes from `conn` up to the first newline (or its end, or `limit` bytes)."""
@@ -7201,6 +7226,9 @@ class Relay:
             req.release()  # dropped unheard; the recording stays in voice-notes
             return
         self.local_plan(req)  # before the lock, as above; try_local reads the answer
+        if self.no_wake_needs_voice(req) and self.voiceprint.rejects_no_wake(req):
+            self.drop(req, "not his voice")  # a TV line, or no answer from the scorer
+            return
         self.follow_chain.heard(origin)
         if origin == "wake":
             self.expecting.clear()  # her name: not an answer to what she asked
@@ -7211,6 +7239,17 @@ class Relay:
         except Exception:
             req.release()  # take_job reports it; the music must not stay ducked
             raise
+
+    def no_wake_needs_voice(self, req):
+        """True when `req` has no wake phrase (heard, armed) and says an intent of
+        iris_intents.HEARD_IN_CONTEXT (a playlist request), as it would inside a music context
+        whether or not there is one: the one command from such a session whose words are free
+        text, so the voiceprint decides whether it was him (VoiceprintGate.rejects_no_wake).
+        Independent of the music, so the gate's reason is too."""
+        if req.origin in WAKE_ORIGINS:
+            return False
+        found = iris_intents.heard_command(req.text, None, lambda: True)
+        return found is not None and found.name in iris_intents.HEARD_IN_CONTEXT
 
     def gate_rejects(self, req):
         """True when the voiceprint gate drops the wake or follow session `req`. While call

@@ -28,7 +28,7 @@ started (the relay's source calls the same rules "basic mode"):
   origin `heard` and the relay runs only the music and volume intents for it, locally,
   never through Hermes. A request to play a playlist ("play from the playlist ABC", with
   "play list" written as two words too) may be four words longer, because the name is free
-  text, and the relay runs it only while music is on (see
+  text, and the relay runs it only while music is on and only when it is his voice (see
   [Music](music.md#playing-one-of-his-own-playlists)).
 - **Any other speech without a wake word is dropped.** The listener drops it before the
   spool, or the relay deletes the session without a word, a post or a history entry.

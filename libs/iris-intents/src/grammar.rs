@@ -286,8 +286,20 @@ const NOT_A_PLAYLIST_LEAD: &[&str] = &["the", "my", "some", "songs", "music", "t
 /// relay's `NOT_A_PLAYLIST_VERB`.
 const NOT_A_PLAYLIST_VERB: &[&str] = &[
     "add", "remove", "delete", "clear", "copy", "move", "save", "share", "merge", "import",
-    "export", "rename", "show", "find", "open", "list", "create", "make",
+    "export", "rename", "show", "find", "open", "list", "create", "make", "stop", "pause", "skip",
+    "next", "not", "dont", "no",
 ];
+
+/// How many words at the start of `rest` are a place in the queue ("next", "the previous",
+/// "another"), 0 if none: not a playlist's name. The relay's `PLAYLIST_REFERENCE`.
+fn place_in_queue(rest: &[&str]) -> usize {
+    let lead = usize::from(rest.first() == Some(&"the") && rest.len() > 1);
+    match rest.get(lead) {
+        Some(&("next" | "previous" | "last")) => lead + 1,
+        Some(&"another") if lead == 0 => 1,
+        _ => 0,
+    }
+}
 
 /// The relay's `NOT_A_NAME`: the name may not begin with one of [`NOT_A_NAME`] followed by
 /// more words, nor with "the next", "the previous" or "the last" followed by more words.
@@ -397,7 +409,18 @@ impl Slot {
                 not_a_name(rest, tolerant) && !any_word(rest, NOT_A_TRACK_REQUEST, tolerant)
             }
             Slot::Artist => not_my_playlist(rest, tolerant),
+            // the relay's `(?!PLAYLIST_REFERENCE$)`: "play playlist next" names no list
+            Slot::Playlist => {
+                let at = place_in_queue(rest);
+                at == 0 || at != rest.len()
+            }
             Slot::PlaylistLead => {
+                // "switch to the next playlist" is the player's: the relay's
+                // `(?!PLAYLIST_REFERENCE playlist(?: |$))`
+                let at = place_in_queue(rest);
+                if at > 0 && rest.get(at) == Some(&"playlist") {
+                    return false;
+                }
                 // the relay's `(?!(?:the|my|some|songs|music|tracks|from) )`: a word that is
                 // the request's own, with more words after it
                 !(rest.len() >= 2 && NOT_A_PLAYLIST_LEAD.contains(&rest[0]))
