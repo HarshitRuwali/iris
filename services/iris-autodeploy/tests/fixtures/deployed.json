@@ -1,0 +1,22 @@
+{
+  "components": {
+    "listen": {
+      "branch": "master",
+      "commit": "1111111111111111111111111111111111111111",
+      "dirty": false,
+      "installed_at": "2026-12-08T09:00:00Z"
+    },
+    "relay": {
+      "branch": "master",
+      "commit": "2222222222222222222222222222222222222222",
+      "dirty": false,
+      "installed_at": "2026-12-09T10:00:00Z"
+    },
+    "tts": {
+      "branch": "master",
+      "commit": "1111111111111111111111111111111111111111",
+      "dirty": false,
+      "installed_at": "2026-12-08T09:00:00Z"
+    }
+  }
+}

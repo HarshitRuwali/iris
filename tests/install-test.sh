@@ -67,6 +67,7 @@ while [ $# -gt 0 ]; do
       iris-lamp) echo "lamp ${LAMP_ID:-1}" >"$rel/iris-lamp" ;;
       iris-matrix-send) echo "matrix-send ${MATRIX_SEND_ID:-1}" >"$rel/iris-matrix-send" ;;
       iris-google) echo "google ${GOOGLE_ID:-1}" >"$rel/iris-google" ;;
+      iris-autodeploy) echo "autodeploy ${AUTODEPLOY_ID:-1}" >"$rel/iris-autodeploy" ;;
       iris-relay) echo "relay ${RELAY_ID:-1}" >"$rel/iris-relay" ;;
     esac
     shift
@@ -419,7 +420,7 @@ inst --dry-run --restart all
 [ -z "$(find "$HOME" -type f)" ] || fail "--dry-run wrote files"
 [ ! -e "$CALLS/cargo" ] || fail "--dry-run ran cargo"
 lacks "$(cat "$CALLS/systemctl" 2>/dev/null | grep -v is-active)" "--user" || fail "--dry-run ran systemctl"
-contains "$out" "+ cargo build --release -p iris-listen -p iris-google -p iris-matrix-send -p iris-lamp -p iris-relay -p iris-tts" || fail "--dry-run plans one build of every package"
+contains "$out" "+ cargo build --release -p iris-autodeploy -p iris-listen -p iris-google -p iris-matrix-send -p iris-lamp -p iris-relay -p iris-tts" || fail "--dry-run plans one build of every package"
 contains "$out" "+ install -m 0755 $CARGO_TARGET_DIR/release/iris-matrix-send $HOME/.local/bin/iris-matrix-send" || fail "--dry-run plans the iris-matrix-send binary"
 contains "$out" "+ generate $HOME/.hermes/docs/voice-loop.md" || fail "--dry-run plans the runbook"
 inst --dry-run hermes-plugins
@@ -427,6 +428,34 @@ inst --dry-run hermes-plugins
 inst all
 inst --dry-run all
 lacks "$out" "+ install" || fail "a dry run after an install plans no copy"
+
+# 18. The lines iris-autodeploy reads (services/iris-autodeploy/src/installer.rs): a "== <name>"
+# header per component, "installed  <dest>" for a copied file, and "+ install -m <mode> <src> <dest>"
+# and "+ systemctl --user restart <units>" in a dry run.
+reset_state
+inst --dry-run --restart all
+contains "$out" "== hermes-plugins" || fail "the output has a '== <component>' header"
+{ contains "$out" "+ install -m 0755 $CARGO_TARGET_DIR/release/iris-listen $HOME/.local/bin/iris-listen" && contains "$out" "+ systemctl --user restart iris-listen.service"; } || fail "a dry run prints the copy and the restart lines iris-autodeploy reads"
+reset_state
+inst all
+contains "$out" "installed  $HOME/.local/bin/iris-matrix-send" || fail "a real run prints 'installed  <dest>' for a copied file"
+contains "$out" "Next steps:" || fail "the output has a 'Next steps:' line that ends the component sections"
+
+# 19. --build-only builds and stops (iris-autodeploy builds first, then plans with fresh binaries).
+reset_state
+rm -f "$CALLS/cargo"
+inst --build-only all
+{ [ "$rc" -eq 0 ] && [ -e "$CALLS/cargo" ] && contains "$out" "Built: nothing was installed"; } || fail "--build-only runs cargo and says so ($rc)"
+[ -z "$(find "$HOME" -type f)" ] || fail "--build-only installed or recorded something"
+lacks "$(cat "$CALLS/systemctl" 2>/dev/null | grep -v is-active)" "--user" || fail "--build-only ran systemctl"
+git -C "$repo" checkout -q -b buildonly
+inst --build-only tts
+[ "$rc" -eq 0 ] || fail "--build-only is allowed on a feature branch"
+git -C "$repo" checkout -q master
+for bad in --restart --dry-run --check --list; do
+  inst --build-only "$bad" all
+  { [ "$rc" -eq 2 ] && contains "$out" "--build-only cannot be combined"; } || fail "--build-only with $bad is refused ($rc)"
+done
 
 if [ "$fails" -ne 0 ]; then
   echo "install: $fails check(s) failed"

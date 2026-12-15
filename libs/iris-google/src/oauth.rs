@@ -566,7 +566,7 @@ mod tests {
         assert_eq!(
             get("scope"),
             TokenKind::Read.requested_scopes().join(" "),
-            "a read sign-in asks for the three read scopes"
+            "a read sign-in asks for the four read scopes"
         );
         let write = SignIn::start(
             &client(),
@@ -578,7 +578,10 @@ mod tests {
         let (_, query) = write.url().split_once('?').unwrap();
         assert_eq!(
             query_get(&parse_query(query), "scope"),
-            Some("https://www.googleapis.com/auth/calendar.events")
+            Some(
+                "https://www.googleapis.com/auth/calendar.events \
+                 https://www.googleapis.com/auth/tasks"
+            )
         );
     }
 

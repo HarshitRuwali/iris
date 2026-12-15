@@ -5,6 +5,7 @@ mod fixtures;
 mod mcp_client;
 mod oauth_flow;
 mod redaction;
+mod tasks;
 mod wrappers;
 
 use crate::config::Config;

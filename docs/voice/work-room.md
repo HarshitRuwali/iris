@@ -13,7 +13,7 @@ nothing removes it, and a session with none of them is personal.
    `=> work`, the same header shape the fast tier uses for its routes. The rule is in
    `INSTRUCTIONS` in the relay, which every voice run reads, and repeated in the skills that
    produce work content on master (`hermes/skills/t3-code/SKILL.md`,
-   `hermes/skills/iris-mail/SKILL.md`, `hermes/skills/t3-status/SKILL.md`). The relay fails closed on near-misses: any line that starts with
+   `hermes/skills/iris-mail/SKILL.md`, `hermes/skills/iris-google/SKILL.md`, `hermes/skills/t3-status/SKILL.md`). The relay fails closed on near-misses: any line that starts with
    `=>` (after blanks, quotes, backticks, `*`, `_` or a `>` quote mark) and whose first word
    after the arrow is `work` marks the reply, whatever follows (`=> work.`,
    `=> work The build failed.`, `**=> work**`, `"=> work"`). The line is read wherever it
