@@ -1087,9 +1087,6 @@ struct Listener {
     capture_sound: f64,
     /// Barge-in checkpoints passed for this utterance (at 1.2 s and 2.4 s).
     barge_checks: u8,
-    /// `capture_start` of the capture a barge-in was written for, so its final transcript is
-    /// still taken for a stop or hold phrase after the relay cut her off and `.speaking` went.
-    barged_at: Option<f64>,
     /// Early close state of the open capture.
     early: EarlyState,
     /// Audio time at which the open capture began (its lead-in included).
@@ -1104,6 +1101,9 @@ struct Listener {
     ducking: Option<Ducking>,
     /// Call mode, as read from the relay's `.call` (see [`Listener::call_on`]).
     call: CallState,
+    /// `capture_start` of the capture a barge-in was written for, so its final transcript is
+    /// still taken for a stop or hold phrase after the relay cut her off and `.speaking` went.
+    barged_at: Option<f64>,
 }
 
 /// How a wake of `strength` whose capture began at audio time `start` was heard: the
@@ -1199,7 +1199,6 @@ impl Listener {
             ack_play: None,
             capture_sound: 0.0,
             barge_checks: 0,
-            barged_at: None,
             early: EarlyState::new(0.0),
             capture_start: 0.0,
             busy: Busy::default(),
@@ -1207,6 +1206,7 @@ impl Listener {
             miss_writer,
             ducking,
             call: CallState::default(),
+            barged_at: None,
         }
     }
 
