@@ -166,16 +166,27 @@ with "Friday" as "On Friday" (`speech_text` in `iris_voice_relay.py`). The rule 
 
 ### Stop and hold
 
-The listener also reads the finished transcript of an utterance for a stop or hold phrase,
-without a wake word, in two situations: while `.speaking` exists (or a barge-in was written
-for that very utterance), and while `.pending` exists and she is silent (a request is working).
-Anywhere else routing is exactly as before, so a bare "stop" with nothing of hers working
-still reaches the relay's music and lamp rules.
+The listener reads a stop or hold phrase, without a wake word, in three situations: while
+`.speaking` exists (or a barge-in was written for that very utterance), while `.pending`
+exists and she is silent (a request is working), and while the listener holds an open session
+with a command in it that is not spooled yet ("Iris, check my mail ... never mind"). Anywhere
+else routing is exactly as before, so a bare "stop" with nothing of hers working still reaches
+the relay's music and lamp rules.
 
-The text is normalised first: lower case, punctuation dropped, leading "hey", "hi", "ok",
-"okay", "so", "um", "uh", "hmm", her name and a leading "Friday" skipped, a trailing "please"
-or her name dropped. The lists are `STOP_PHRASES` and `HOLD_PHRASES` in
-`services/iris-listen/src/wake.rs`.
+While she speaks the listener checks the partial transcript at 1.2 s and 2.4 s as well as the
+final one, and a partial is classified with the same rules: a partial that already is a whole
+stop phrase, or leads with one, writes `stop`; a whole hold phrase writes `hold`; her name or a
+stop word anywhere else writes `name`, as before. This matters because "Stop." is shorter than
+the lead-in and the closing silence, so it is still open at the first checkpoint and the relay
+would otherwise act on a `name` and let the request go before the final transcript arrives.
+The final transcript is classified too, and a `stop` replaces the `name` written earlier.
+
+The text is normalised first: lower case, punctuation and apostrophes dropped ("that's" is
+"thats", and "Iris's" is "iriss", which is not her name here or in the relay), leading "hey",
+"hi", "ok", "okay", "so", "um", "uh", "hmm", her name and "Friday" skipped, a trailing "please",
+her name or "Friday" dropped. The lists are `STOP_PHRASES` and `HOLD_PHRASES` in
+`services/iris-listen/src/wake.rs`, kept equal to the relay's by
+`services/iris-voice-relay/tests/test_phrase_lists_match.py`.
 
 | What he says (whole utterance, once or twice) | `.barge` | The utterance |
 |---|---|---|
@@ -185,10 +196,28 @@ or her name dropped. The lists are `STOP_PHRASES` and `HOLD_PHRASES` in
 | a hold phrase that starts a longer utterance ("Wait, make it Tuesday.") while she speaks | `name` | routed as before |
 | "Stop playing", "wait for me", "pause the music", "stop the music", "cancel the timer" | none of these | routed as before |
 
+Other voices. While she speaks a bare phrase is taken (the device removes her own voice from
+the audio, and speed matters). While she is silent, a TV or the far end of a call could say a
+bare "Stop." too, so when the room is busy the phrase needs her name ("Iris, stop"): busy is
+the weak-wake rule's count, at least 2 utterances with words in them, without a wake phrase,
+in the `WAKE_BUSY_S` before the capture. In a quiet room the bare phrase is enough. In the
+silent window an `ignored` utterance that only starts with a stop phrase ("Stop, play some
+jazz.") does not cancel unless her name leads it ("Iris, stop, ..."), and a leading hold
+phrase does nothing there.
+
 A consumed utterance is not spooled, is not a wake or a follow-up and opens no window, and the
 room log, where one is kept, records it with `route` `barge`. Its log line is `BARGE stop` or
-`BARGE hold`, never the words. `.barge` is written through a temp file and a rename and a
-weaker kind never replaces a stronger one, so a `stop` is not lost to the `name` a partial
-transcript wrote a moment earlier. In call mode these phrases are not acted on (the far end
-may say them). If `.barge` cannot be written the utterance is routed as before. `STOP_HOLD=0`
-turns all of this off. The relay acts on the kind it reads from `.barge`.
+`BARGE hold`, never the words. A consumed stop also drops the listener's own open session that
+is not spooled yet (`SESSION dropped (stop)`, no text); with only that session open and no
+request in flight nothing is written to `.barge`, as there is nothing for the relay to cancel,
+and a bare wake that has no command yet is left alone, so "Iris", then "stop" still reaches the
+relay's music rules. A hold leaves the session. `.barge` is written through a temp file and a
+rename and a weaker kind never replaces a stronger one, so a `stop` is not lost to a `name`
+written a moment earlier. In call mode these phrases are not acted on (the far end may say
+them). If `.barge` cannot be written the utterance is routed as before.
+
+The listener's `STOP_HOLD` and the relay's `IRIS_STOP_HOLD` must be on or off together: with
+only one off, `.barge` carries kinds the other side ignores or phrases it no longer consumes.
+Deploy the relay first: it reads an empty or unknown `.barge` as `name`, so the old listener
+keeps working against it, while a new listener writing `stop` or `hold` to an old relay would
+be read as a plain barge-in. The relay acts on the kind it reads from `.barge`.

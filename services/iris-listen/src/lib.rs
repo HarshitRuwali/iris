@@ -15,9 +15,9 @@ pub use iris_intents::{
 };
 pub use wake::{
     barge_action, barge_words, friday_wake, leading_barge, loose_bare_wake, match_wake,
-    name_position, wake_command, wake_strength, whole_barge, BargeAction, BargeKind, NamePos,
-    WakeMatch, WakeRule, WakeStrength, FILLER, HOLD_PHRASES, LEAD_WORDS, NAMES, SLOW_WAKES,
-    STOP_PHRASES, STOP_WORDS, WAKE,
+    name_position, partial_barge, wake_command, wake_strength, whole_barge, BargeAction, BargeCtx,
+    BargeKind, NamePos, WakeMatch, WakeRule, WakeStrength, FILLER, HOLD_PHRASES, LEAD_WORDS, NAMES,
+    SLOW_WAKES, STOP_PHRASES, STOP_WORDS, WAKE,
 };
 
 /// Sample rate of the PCM stream and of every WAV written, in Hz.
