@@ -506,6 +506,9 @@ fn places_env(p: &Paths, gateway_port: u16) -> Vec<(&'static str, String)> {
         ),
         ("IRIS_LAMP_BIN", bin("iris-lamp")),
         ("IRIS_LAMP_STATE", path(&p.data.join("lamp-state.json"))),
+        // the conversation export for iris-judge, next to IRIS_JUDGE_DIR and outside the
+        // recorded data directory
+        ("IRIS_DIALOG_FILE", path(&p.root.join("judge/dialog.json"))),
         (
             "IRIS_DAYLIST_URI",
             "spotify:playlist:37i9dQZF1EP6YuccBxUcC1".to_string(),
