@@ -1500,3 +1500,136 @@ def heard_command(text, playing=None):
     if intent and allowed(intent, "heard") and has_media_word(normalize(text)):
         return intent
     return None
+
+
+# ---- the reference for the fast tier: what he usually asks ------------------------------
+#
+# The fast tier's constant system prompt carries a short list of his usual commands and a few
+# sound-alikes, so it can read a garbled far-field transcript by how it sounds. The list is
+# built at import from this table and from aliases.json, never typed into the prompt: a phrase
+# that the matcher no longer maps to its intent is left out, and `reference_gaps` (a test)
+# names the intents the table does not cover. Each entry is (intent name, the phrase shown,
+# a concrete utterance the matcher must map to that intent).
+REFERENCE = (
+    (
+        "Music commands",
+        (
+            ("pause", "pause", "pause the music"),
+            ("resume", "resume", "resume the music"),
+            ("next", "next", "next song"),
+            ("previous", "previous", "previous song"),
+            ("now_playing", "what's playing", "what is playing"),
+            ("volume_up", "volume up", "volume up"),
+            ("volume_down", "volume down", "volume down"),
+            ("set_volume", "volume 40", "set volume to 40"),
+            ("mute", "mute", "mute"),
+            ("play_music", "play music", "play some music"),
+            ("play_named", "play <song>", "play hotel california"),
+            ("play_artist", "play music by <artist>", "play music by metallica"),
+        ),
+    ),
+    (
+        "Lamp commands",
+        (
+            ("lamp_on", "on", "lamp on"),
+            ("lamp_off", "off", "lamp off"),
+            ("lamp_brighter", "brighter", "lamp brighter"),
+            ("lamp_dimmer", "dimmer", "lamp dimmer"),
+            ("lamp_look", "warm, red", "lamp warm"),
+            ("lamp_party", "party, disco, rainbow mode", "lamp party mode"),
+        ),
+    ),
+    (
+        "Timers",
+        (
+            ("timer_set", "timer for 5 minutes", "set a timer for 5 minutes"),
+            ("timer_cancel", "cancel the timer", "cancel the timer"),
+            ("timer_left", "time left", "how long is left on the timer"),
+        ),
+    ),
+    (
+        "Also",
+        (
+            ("time", "what time is it", "what time is it"),
+            ("date", "what's the date", "what is the date"),
+            ("stop_speech", "stop talking", "stop talking"),
+        ),
+    ),
+)
+# Intents that are no usual request to list (pleasantries, call mode, or one the entries above
+# already cover in other words, which keeps the reference short); every other INTENTS row must be in REFERENCE.
+REFERENCE_SKIPPED = frozenset(
+    {
+        "thanks",
+        "goodbye",
+        "good_morning",
+        "call_start",
+        "call_end",
+        "lamp_toggle",
+        "lamp_party_stop",
+        "unmute",  # said like "mute", which is listed
+        "lamp_level",  # "lamp ... percent", said like the other lamp commands
+        "lamp_music",
+    }
+)
+# The "replace" targets whose misheard words are shown, and the "bent" words shown for the
+# lost first sound of "pause the music" (kept only while aliases.json still lists them).
+SOUND_ALIKE_TARGETS = ("lamp",)
+SOUND_ALIKE_BENT = ("person", "puzzle")
+SOUND_ALIKE_PER_TARGET = 2
+
+
+def reference_gaps():
+    """The INTENTS names that are neither in REFERENCE nor in REFERENCE_SKIPPED: a new
+    intent must be listed for the fast tier or skipped on purpose."""
+    shown = {name for _, entries in REFERENCE for name, _, _ in entries}
+    return sorted({r[0] for r in INTENTS} - shown - REFERENCE_SKIPPED)
+
+
+def sound_alikes(path=None):
+    """The sound-alike line of the reference from the alias file `path` (default
+    ALIASES_PATH): "lamb, lump = lamp", the misheard words of SOUND_ALIKE_TARGETS (single
+    words, SOUND_ALIKE_PER_TARGET of each), then the bent words as "person songs, puzzle songs
+    = pause the music (while music plays)". "" when the file is absent or has none."""
+    try:
+        with open(path or ALIASES_PATH, encoding="utf-8") as f:
+            raw = json.load(f)
+    except (OSError, ValueError):
+        return ""
+    parts = []
+    table = {k.lower(): v.lower() for k, v in raw.get("replace", {}).items()}
+    for target in SOUND_ALIKE_TARGETS:
+        heard = [k for k, v in table.items() if v == target and " " not in k]
+        if heard:
+            parts.append(f"{', '.join(heard[:SOUND_ALIKE_PER_TARGET])} = {target}")
+    for entry in raw.get("bent", []):
+        words = [w for w in SOUND_ALIKE_BENT if w in entry.get("heard", [])]
+        objects = entry.get("objects", [])
+        if (
+            words
+            and "songs" in objects
+            and normalize(entry.get("to", "")) == "pause the music"
+        ):
+            shown = ", ".join(f"{w} songs" for w in words)
+            parts.append(f"{shown} = pause the music (while music plays)")
+    return "; ".join(parts)
+
+
+def usual_commands(path=None):
+    """The fast tier's reference of his usual commands: one line per family of REFERENCE
+    ("Music: pause, resume, ..."), only the phrases the matcher still maps to their intent,
+    then the sound-alikes. Pure, and the same bytes on every call (the prompt that holds it
+    must stay cacheable)."""
+    lines = []
+    for family, entries in REFERENCE:
+        shown = [
+            phrase
+            for name, phrase, sample in entries
+            if (found := match(sample, "wake")) is not None and found.name == name
+        ]
+        if shown:
+            lines.append(f"{family}: {', '.join(shown)}.")
+    alikes = sound_alikes(path)
+    if alikes:
+        lines.append(f"Sound-alikes: {alikes}.")
+    return "\n".join(lines)
