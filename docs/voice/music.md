@@ -71,6 +71,17 @@ from it, without a tool): a sentence at the end of the instructions, or a bracke
 in the input while the warm session is on. Without it Hermes ran `date` in a terminal for
 "what's the time", which cost a tool round trip and the terminal progress clip.
 
+The player's state comes with each new request too: one line, `Music: playing "<title>" by
+<artist>.` or `Music: paused.`, and nothing when there is no player or it cannot be read
+(`Local.music_line`). A Hermes run gets it as a bracketed paragraph of its input in either
+mode (never in the instructions, so their prompt cache holds), and the fast tier gets it in
+its bracketed line. The title and artist have brackets and line breaks stripped and are cut
+short. The line is read through the same backend choice as a music command (Soloist when it
+is the active device, else `playerctl`) with a one-second limit per player command, and it is
+reused for a few seconds, so a burst of requests asks the player once. A failure gives no
+line and never holds up the request. With the line, "pause songs" heard as "puzzle songs"
+is read as a pause, not a search for a playlist of that name.
+
 The relay tells Hermes (`INSTRUCTIONS` in the relay) that a TV may be on, that "Friday" is
 another name for her (and that she never starts a reply with the word, so her own voice
 cannot wake her), and to play on the Spotify Connect device of the desk speaker unless

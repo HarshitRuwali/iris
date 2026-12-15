@@ -24,6 +24,7 @@
 | `IRIS_MEMORY_URL` | empty (off) | The open-memory service the relay searches for each request, e.g. `http://100.64.0.3:8080` (see [Memory](../memory.md#memory)). Empty: no search. |
 | `IRIS_MEMORY_MIN_SCORE` | `0.75` | The score a memory hit needs to go into a request (the service's cosine score). A value that is no number gets the default. Not measured: look at real hits before turning the search on. |
 | `IRIS_MEMORY_AGENTS` | `hermes` | The agent ids a search is scoped to, comma separated. Empty gets the default. |
+| `IRIS_MUSIC_LINE` | unset (on) | `0` leaves the player's line (`Music: playing "<title>" by <artist>.` or `Music: paused.`) out of the fast tier's bracketed line and of the input of a Hermes run. See [Music](../music.md). Read on every request. |
 | `IRIS_BRIDGE_LINE` | unset (on) | `0` turns off [the bridge line](../fast-tier.md#the-bridge-line): the one short line about the request (from the fast tier's header) said while a Hermes run has no reply text yet. Also drops the paragraph asking for it from the fast tier's prompt. Not the retired filler clips (`IRIS_WAIT_CLIPS`). Read on every request. |
 | `IRIS_BRIDGE_AFTER_S` | `1.0` | Seconds after a request is handed to Hermes with no reply text yet at which the bridge line is said. A value that is no positive number gets the default. |
 | `IRIS_STOP_HOLD` | unset (on) | `0` turns off [stop and hold](../stop-hold.md): every `.barge` is then a plain barge-in (the rest of the reply dropped, `Iris (interrupted)` posted) and a stop or hold phrase is handled as before. Read on every use. |

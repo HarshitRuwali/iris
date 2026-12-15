@@ -321,6 +321,8 @@ Environment variables (all optional):
                    "0" turns the warm desk session off (default on: every request gets a
                    Hermes session of its own, with the recent conversation as
                    conversation_history and the changing notes in the instructions)
+  IRIS_MUSIC_LINE  "0" leaves the player's line (Music: playing ... / paused) out of the fast
+                   tier's bracketed line and Hermes's input (default on, see Local.music_line)
   IRIS_BRIDGE_LINE "0" turns the bridge line off (default on, see Bridge line above), and the
                    fast tier's prompt then does not ask for it
   IRIS_BRIDGE_AFTER_S
@@ -3516,6 +3518,9 @@ class HeldRun:
 DECLINE = object()  # a handler could not do it locally: the request goes to Hermes
 SPOTIFY_PLAYER = "spotify"  # the MPRIS player (by name prefix) playerctl prefers
 PLAYER_CMD_S = 3  # timeout of one player command (playerctl or soloist ctl)
+MUSIC_LINE_S = 1.0  # timeout of one player command that reads the state for music_line
+MUSIC_CACHE_S = 3.0  # music_line reuses what it read this recently
+MUSIC_TITLE_CHARS = 80  # a title or artist is cut to this many characters
 SEARCH_CMD_S = 8  # timeout of the Spotify track search for "play <name>"
 # Timeout of one iris-lamp command. With its daemon running the command returns at once; with
 # none it connects to the lamp itself, which takes up to about 25 s.
@@ -4018,6 +4023,7 @@ class Local:
         self.spawn = spawn_thread
         self.now = datetime.datetime.now
         self.premute = None  # player volume before "mute", for "unmute"
+        self.music_cache = (-MUSIC_CACHE_S, "")  # (monotonic time read, music_line)
 
     def dispatch(self, intent, req, started):
         self.relay.follow_chain.local()
@@ -4177,6 +4183,27 @@ class Local:
         except (OSError, subprocess.SubprocessError, PlayerError):
             return False
         return bool(now and now.playing)
+
+    def music_line(self):
+        """One sentence on the player for the fast tier's bracketed line and Hermes's note:
+        `Music: playing "<title>" by <artist>.` or `Music: paused.`, "" when there is no
+        player or it cannot be read. Never raises and never waits long (each player command
+        gets MUSIC_LINE_S); what it read is reused for MUSIC_CACHE_S, so a burst of requests
+        runs the player commands once. IRIS_MUSIC_LINE=0 turns it off (read on each call)."""
+        if os.environ.get("IRIS_MUSIC_LINE") == "0":
+            return ""
+        at, line = self.music_cache
+        if time.monotonic() - at < MUSIC_CACHE_S:
+            return line
+        try:
+            run = functools.partial(self.run_cmd, timeout=MUSIC_LINE_S)
+            soloist = SoloistPlayer(run)
+            player = soloist if soloist.active() else PlayerctlPlayer(run)
+            line = music_sentence(player.now())
+        except Exception:  # noqa: BLE001  # a note must never keep a request from being answered
+            line = ""
+        self.music_cache = (time.monotonic(), line)
+        return line
 
     def backend(self):
         """Soloist when it is the active Spotify Connect device, else playerctl."""
@@ -4696,8 +4723,10 @@ FAST_PROMPT = (
     "in it; when in doubt use => hermes.\n"
     "<request> is his request as he meant it: fix only a clear slip in one of the names "
     "above or an obvious mishearing, keep his words otherwise, never add, drop or reorder "
-    "anything. A note in square brackets before the text comes from the relay, not from "
-    "him: follow it."
+    "anything. While the bracketed line says music is playing, a short garbled request "
+    "about songs or music most likely means pause, resume, next, previous or volume, not "
+    "a new search; when repairing, prefer those. A note in square brackets before the "
+    "text comes from the relay, not from him: follow it."
 )
 # Added to the routed prompt (fast_prompt) unless IRIS_BRIDGE_LINE=0: the bridge line.
 BRIDGE_PROMPT = (
@@ -4787,14 +4816,37 @@ def weather_report(fetch=urllib.request.urlopen):
     return iris_weather.report(iris_weather.forecast(fetch, WEATHER_S, log=log))
 
 
-def fast_input(req, weather=""):
+def music_sentence(now):
+    """The music line for a Now (or None when nothing is loaded): see Local.music_line.
+    A title or artist is untrusted text, so brackets and line breaks are dropped and it is
+    cut short."""
+    if not now:
+        return ""
+    if not now.playing:
+        return "Music: paused."
+
+    def clean(text):
+        text = re.sub(r"[\[\]\r\n\t\"]+", " ", text or "")
+        return " ".join(text.split())[:MUSIC_TITLE_CHARS]
+
+    title, artist = clean(now.title), clean(now.artist)
+    if not title:
+        return "Music: playing."
+    return (
+        f'Music: playing "{title}" by {artist}.'
+        if artist
+        else f'Music: playing "{title}".'
+    )
+
+
+def fast_input(req, weather="", music=""):
     """The user message for the fast tier. Everything that changes from request to request
     sits here, so the system prompt (fast_prompt) stays byte-identical and the model server
     keeps its cache of it: a bracketed line with the time now and the weather report (or the
     line saying there is none), a blank line, WEAK_NOTE in square brackets for a weak wake in
     a busy room, then his words. A caller with a request of its own shape (the phone
-    endpoint passes only `text`) gets no note."""
-    parts = [f"[{fast_context(weather)}]"]
+    endpoint passes only `text`) gets no note. `music` is the player's line (music_line)."""
+    parts = [f"[{fast_context(weather, music)}]"]
     weak_busy = getattr(req, "weak_busy", None)
     if weak_busy and weak_busy():
         parts.append(f"[{WEAK_NOTE}]")
@@ -4802,14 +4854,16 @@ def fast_input(req, weather=""):
     return "\n\n".join(parts)
 
 
-def fast_context(weather):
+def fast_context(weather, music=""):
     """The bracketed line's text: the time now (the route header prompt's format and the
-    IRIS_ROUTE=0 one alike), then the weather report or the line saying there is none."""
+    IRIS_ROUTE=0 one alike), then the weather report or the line saying there is none, then
+    the player's line (music_line) when there is one."""
     routed = route_enabled()
     place = os.environ.get("IRIS_PLACE", "his place")
     none = NO_WEATHER if routed else ESCALATE_NO_WEATHER
     report = f"Weather report for {place}: {weather}." if weather else none
-    return f"Now: {time.strftime('%A %d %B %Y, %H:%M %Z')}. {report}"
+    line = f"Now: {time.strftime('%A %d %B %Y, %H:%M %Z')}. {report}"
+    return f"{line} {music}" if music else line
 
 
 def fast_prompt(bridge=True):
@@ -5388,6 +5442,7 @@ class FastTier:
         self.relay = relay
         self.post = fast_post
         self.weather = weather_report
+        self.music = lambda: relay.local.music_line()
         self.spawn = spawn_thread
         self.sleep = time.sleep
         self.off_until = 0.0
@@ -5566,7 +5621,7 @@ class FastTier:
             "messages": [
                 {"role": "system", "content": fast_prompt(bridge)},
                 *history,
-                {"role": "user", "content": fast_input(req, weather)},
+                {"role": "user", "content": fast_input(req, weather, self.music())},
             ],
         }
 
@@ -6555,7 +6610,7 @@ class Relay:
         draft = self.draft_body(text, session, test, model, memory)
         note, ended = self.background_text() if draft.fresh else ("", [])
         self.background_ended = ended
-        return self.complete_body(draft, note)
+        return self.complete_body(draft, note, self.music_for(draft))
 
     def draft_body(self, text, session, test, model=None, memory=""):
         """The part of request_body that needs the relay's state and nothing else (caller
@@ -6587,16 +6642,27 @@ class Relay:
             fresh = True
         return BodyDraft(body, text, notes, [memory] if fresh and memory else [], fresh)
 
+    def music_for(self, draft):
+        """The player's line (Local.music_line) for the body of a new request, "" for the
+        answer to her own question. It runs player commands: no relay lock."""
+        return self.local.music_line() if draft.fresh else ""
+
     @staticmethod
-    def complete_body(draft, note=""):
+    def complete_body(draft, note="", music=""):
         """The /v1/runs body of `draft` with the background `note` (background_text) in its
         place: after the notes of the state and before the memory block, in the input in the
-        warm mode and in the instructions otherwise."""
+        warm mode and in the instructions otherwise. The `music` line (Local.music_line) is
+        a bracketed paragraph of the input in either mode, so the instructions keep their
+        bytes."""
         body, notes = draft.body, list(draft.head)
         if note and warm_session():
             notes.append(note)
         elif note:
             body["instructions"] += " " + note
+        if music:
+            notes.append(
+                f"[{music}]"
+            )  # the input, never the instructions (their cache)
         notes += draft.tail
         if notes:
             body["input"] = "\n\n".join([*notes, draft.text])
@@ -6920,7 +6986,7 @@ class Relay:
         body, POST it. The jobs the note names are marked only if the run is adopted."""
         try:
             note, held.ended = self.background_text() if draft.fresh else ("", [])
-            body = self.complete_body(draft, note)
+            body = self.complete_body(draft, note, self.music_for(draft))
             held.sent = len(body["input"])
         except Exception as e:  # noqa: BLE001  # a held run must never cost the request
             log(f"held run not started: {type(e).__name__}")
@@ -7056,7 +7122,7 @@ class Relay:
         note, ended = (
             self.background_text() if launch.draft.fresh else ("", [])
         )  # files, a process for a dead worker
-        body = self.complete_body(launch.draft, note)
+        body = self.complete_body(launch.draft, note, self.music_for(launch.draft))
         try:
             rid, model, session_id = self.post_run(body)  # the gateway
         except Exception as e:  # noqa: BLE001  # launch_failed raises it unless dealt with

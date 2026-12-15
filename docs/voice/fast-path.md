@@ -55,7 +55,8 @@ missing copy means no aliases.
 - `bent`: a whole utterance that is one command with its first sound lost. The entry for "pause
   the music" lists up to three lead words ("yeah", "it", "is", ...), the sounds the recogniser
   wrote for "pause" ("or", "all", "for", "are", "what are", "whyd", "paws", "pose", "pours",
-  "position", "positions", "was", "pass", "post", "posts", "pauses", "paused", "pulse", "polls"),
+  "position", "positions", "was", "pass", "post", "posts", "pauses", "paused", "pulse", "polls",
+  "person", "persons", "puzzle", "puzzles"),
   then an optional "the", "this", "these" or "that" and "song", "songs", "music" or "track" with
   an optional "for me", "please" or "now", or "all", "all the song", "all the songs". It
   matches the whole utterance only, and only while Soloist plays: `match` calls its `playing`
