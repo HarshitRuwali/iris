@@ -13,6 +13,7 @@ import re
 import sys
 import tempfile
 import threading
+import types
 import time
 from unittest import mock
 
@@ -249,17 +250,20 @@ def test_a_plain_question_is_answered_without_hermes():
         f"{url} {timeout}",
     )
     check(body["model"] == m.fast_model() and body["stream"] is True, f"{body}")
+    last = body["messages"][-1]
     check(
-        body["messages"][-1]
-        == {"role": "user", "content": "What's the capital of Australia?"},
-        f"{body['messages']}",
+        last["role"] == "user"
+        and last["content"].startswith("[Now: ")
+        and last["content"].endswith("]\n\nWhat's the capital of Australia?"),
+        f"{last}",
     )
     check(
         body["messages"][0]["role"] == "system"
         and "=> hermes" in body["messages"][0]["content"],
         "system prompt",
     )
-    check(m.NO_WEATHER in body["messages"][0]["content"], "no weather line")
+    check(m.NO_WEATHER in last["content"], "no weather line")
+    check(m.NO_WEATHER not in body["messages"][0]["content"], "prompt holds it")
     check(
         queued(r) == ["The capital of Australia is Canberra.", "It is inland."],
         f"{queued(r)}",
@@ -362,21 +366,21 @@ def test_a_stream_that_breaks_while_speaking_ends_with_what_came():
     check(r.fast.available() and r.runs == {}, "breaker tripped or run left behind")
 
 
-def test_weather_report_goes_into_the_prompt_only_for_weather_questions():
+def test_weather_report_goes_into_the_user_message_only_for_weather_questions():
     post = FakePost(FakeStream(["Clear and 24 degrees."]), FakeStream(["Lima."]))
     r = new_relay(
         post,
         weather="now 24 degrees, clear; today clear, high 30, low 20, rain chance 0 percent",
     )
     say_to(r, "Is it going to rain tomorrow?")
-    sys_text = post.calls[0][1]["messages"][0]["content"]
+    sys_text = post.calls[0][1]["messages"][-1]["content"]
     check(
         "Weather report for his place: now 24 degrees, clear;" in sys_text,
         f"{sys_text}",
     )
     check(m.NO_WEATHER not in sys_text, "no-weather line with a report")
     say_to(r, "What's the capital of Peru?")
-    sys_text = post.calls[1][1]["messages"][0]["content"]
+    sys_text = post.calls[1][1]["messages"][-1]["content"]
     check("Weather report" not in sys_text and m.NO_WEATHER in sys_text, f"{sys_text}")
     os.environ["IRIS_PLACE"] = "Greenwich"
     try:
@@ -385,7 +389,7 @@ def test_weather_report_goes_into_the_prompt_only_for_weather_questions():
         say_to(r, "How hot is it?")
     finally:
         os.environ.pop("IRIS_PLACE")
-    sys_text = place_post.calls[0][1]["messages"][0]["content"]
+    sys_text = place_post.calls[0][1]["messages"][-1]["content"]
     check(
         "Weather report for Greenwich: now 30 degrees, clear." in sys_text,
         f"the place is not in the report: {sys_text}",
@@ -522,7 +526,10 @@ def test_a_keepalive_posts_one_minimal_request():
         "stream": False,
         "max_tokens": 1,
         "reasoning_effort": "none",
-        "messages": [{"role": "user", "content": "ping"}],
+        "messages": [
+            {"role": "system", "content": m.fast_prompt()},
+            {"role": "user", "content": "ping"},
+        ],
     }
     check(body == want, f"{body}")
     check(r.fast.last_request > before, "a working keepalive did not note the request")
@@ -531,6 +538,14 @@ def test_a_keepalive_posts_one_minimal_request():
         hermes_inputs() == [] and queued(r) == [] and posts(r) == [],
         "it said something",
     )
+
+
+def test_the_keepalive_carries_the_system_prompt_of_a_real_request():
+    r, _ = keepalive_relay(FakeStream([]))
+    system = r.fast.keepalive_body()["messages"][0]
+    real = r.fast.body(types.SimpleNamespace(text="what is two plus two"), [])
+    check(system == real["messages"][0], "the keepalive's system message differs")
+    check(system["content"] == m.fast_prompt(), "not fast_prompt()")
 
 
 def test_a_failing_keepalive_logs_the_name_and_never_trips_the_breaker():
@@ -885,6 +900,47 @@ def test_a_drop_is_refused_unless_it_hits_a_long_follow_up_without_her_name():
     check("fast: dropped" in LOGS, f"{LOGS}")
 
 
+def test_the_system_prompt_is_the_same_every_minute_so_the_model_reuses_its_cache():
+    """Two requests a minute apart, one of them about the weather: the system message is
+    byte-identical and the history only grows by whole exchanges (his words alone); only the
+    last user message (the bracketed time and weather line, then his words) differs."""
+    post = FakePost(*(FakeStream(["Lima."]) for _ in range(3)))
+    r = new_relay(post, weather="now 24 degrees, clear")
+    r.add_exchange("what's the capital of Chile", "Santiago.")
+    with mock.patch.object(
+        time, "strftime", return_value="Monday 14 December 2026, 12:00 UTC"
+    ):
+        say_to(r, "What's the capital of Peru?")
+    with mock.patch.object(
+        time, "strftime", return_value="Monday 14 December 2026, 12:01 UTC"
+    ):
+        say_to(r, "What's the capital of Peru?")
+        say_to(r, "Is it going to rain?")
+    first, second, rain = (c[1]["messages"] for c in post.calls[:3])
+    check(
+        first[0]
+        == second[0]
+        == rain[0]
+        == {"role": "system", "content": m.FAST_PROMPT},
+        "system",
+    )
+    # the history only grows by the finished exchanges: the earlier messages stay a prefix
+    check(second[: len(first) - 1] == first[:-1], "history prefix is not stable")
+    check(rain[: len(second) - 1] == second[:-1], "history prefix is not stable")
+    check(
+        first[1] == {"role": "user", "content": "what's the capital of Chile"},
+        f"{first[1]}",
+    )
+    check(first[-1] != second[-1] and "12:00" in first[-1]["content"], f"{first[-1]}")
+    check("12:01" in second[-1]["content"] and "12:01" in rain[-1]["content"], "time")
+    check("Weather report" not in second[-1]["content"], "weather asked for")
+    check("Weather report" in rain[-1]["content"], f"{rain[-1]}")
+    for msg in rain[:-1]:
+        check(
+            "Now:" not in msg["content"] and "Weather" not in msg["content"], f"{msg}"
+        )
+
+
 NOON = "Thursday 22 October 2026, 12:00 UTC"
 
 
@@ -896,10 +952,12 @@ def test_the_route_flag_only_selects_the_prompt():
         say_to(r, "What's the capital of Peru?")
         new_prompt = post.calls[0][1]["messages"][0]["content"]
         check("=> lookup:" in new_prompt and "=> drop" in new_prompt, f"{new_prompt}")
-        check(f"Now: {NOON}." in new_prompt, f"{new_prompt}")
+        check("Now:" not in new_prompt, f"the time is in the prompt: {new_prompt}")
+        said = post.calls[0][1]["messages"][-1]["content"]
+        check(said.startswith(f"[Now: {NOON}. "), f"{said}")
         starts = "You are Iris, the owner's voice assistant"
         check(new_prompt.startswith(starts), "start")
-        check(m.NO_WEATHER in new_prompt and "{now}" not in new_prompt, new_prompt)
+        check(m.NO_WEATHER in said and m.NO_WEATHER not in new_prompt, said)
         os.environ["IRIS_ROUTE"] = "1"  # only "0" turns it off
         say_to(r, "What's the capital of Peru?")
         check(post.calls[1][1]["messages"][0]["content"] == new_prompt, "IRIS_ROUTE=1")
@@ -909,10 +967,11 @@ def test_the_route_flag_only_selects_the_prompt():
             r = new_relay(post, weather="")
             say_to(r, "What's the capital of Peru?")
             old = post.calls[0][1]["messages"][0]["content"]
+            old_said = post.calls[0][1]["messages"][-1]["content"]
         finally:
             os.environ.pop("IRIS_ROUTE")
-    want = m.ESCALATE_PROMPT.format(now=NOON)
-    check(old == want + "\n" + m.ESCALATE_NO_WEATHER, f"{old}")
+    check(old == m.ESCALATE_PROMPT, f"{old}")
+    check(old_said.startswith(f"[Now: {NOON}. {m.ESCALATE_NO_WEATHER}]"), old_said)
     check("ESCALATE" in old and "=>" not in old and old != new_prompt, f"{old}")
     os.environ["IRIS_ROUTE"] = ""  # empty is not "0": the header protocol stays on
     check(m.route_enabled(), "an empty IRIS_ROUTE turned the header off")
@@ -1559,7 +1618,7 @@ def test_a_request_of_another_shape_gets_his_words_alone():
     from types import SimpleNamespace
 
     got = m.fast_input(SimpleNamespace(text="what's the time"))
-    if got != "what's the time":
+    if not got.endswith("]\n\nwhat's the time") or m.WEAK_NOTE in got:
         raise SystemExit(f"FAIL fast_input on a text-only request: {got!r}")
 
 
@@ -1938,11 +1997,12 @@ test_a_plain_question_is_answered_without_hermes()
 test_escalate_goes_to_hermes_and_says_nothing()
 test_a_failure_hands_over_and_trips_the_breaker()
 test_a_stream_that_breaks_while_speaking_ends_with_what_came()
-test_weather_report_goes_into_the_prompt_only_for_weather_questions()
+test_weather_report_goes_into_the_user_message_only_for_weather_questions()
 test_weather_report_from_open_meteo()
 test_off_switch_and_test_sessions_skip_the_fast_tier()
 test_a_keepalive_is_due_only_after_a_quiet_spell()
 test_a_keepalive_posts_one_minimal_request()
+test_the_keepalive_carries_the_system_prompt_of_a_real_request()
 test_a_failing_keepalive_logs_the_name_and_never_trips_the_breaker()
 test_the_keepalive_loop_pings_when_due_and_sleeps_until_it_could_be_again()
 test_the_keepalive_loop_starts_only_when_the_setting_is_positive()
@@ -1970,6 +2030,7 @@ test_a_repaired_music_command_runs_locally()
 test_a_repair_that_only_drops_words_or_is_a_grounded_local_command_stands()
 test_a_repair_that_rewrites_the_request_is_discarded()
 test_the_route_flag_only_selects_the_prompt()
+test_the_system_prompt_is_the_same_every_minute_so_the_model_reuses_its_cache()
 test_a_lookup_start_that_fails_is_retried_on_the_default_model()
 test_a_lookup_run_that_fails_later_is_retried_on_the_default_model()
 test_a_lookup_run_is_retried_only_when_it_failed_without_speaking()

@@ -6,9 +6,14 @@ Between the local commands and Hermes sits a small model: `qwen3.8-27b` by defau
 (`IRIS_FAST_MODEL`), on a model server of the owner's own (`IRIS_FAST_URL`, default
 `http://127.0.0.1:8099/v1/chat/completions`, the OpenAI chat completions shape,
 streamed). Every fresh request the local commands do not take goes to it first (`FastTier`
-in the relay): it gets a short prompt (who she is, the time now, the names the recogniser
-mangles, the four routes, the weather report when the request mentions the weather), the
-same recent conversation Hermes gets, and the request. Its reply starts with one header
+in the relay): it gets a short prompt (who she is, the names the recogniser mangles, the four
+routes), the same recent conversation Hermes gets, and the request. The prompt is the same
+bytes for every request (it holds no time and no weather), so the model server keeps its
+cache of it and of the history after it. What changes comes with his words, in the last user
+message: a bracketed line with the time now and the weather report (or the line saying there is
+none; the report is fetched only when the request mentions the weather), a blank line, the
+weak-wake note in brackets when there is one, then his words. The history holds his words
+alone. Its reply starts with one header
 line that routes the request:
 
 - `=> answer`, then the answer on the following lines: what general knowledge answers
@@ -134,8 +139,13 @@ The model has to be loaded for that speed. The first request after a quiet spell
 started talking after a pause. So, while the tier is available and no request has gone to
 the model for `FAST_KEEPALIVE_S` (default 240 s; `0` turns the keepalive off), the relay
 sends one minimal request from a background thread: the same model, `stream: false`,
-`max_tokens: 1`, `reasoning_effort: "none"` and the single message "ping", 10 s to
-answer, through the same `http.client` code as every fast request. The first one goes out
+`max_tokens: 1`, `reasoning_effort: "none"`, the same system prompt as a real request
+(`fast_prompt()`) and the user message "ping", 10 s to answer, through the same
+`http.client` code as every fast request. With the system prompt in it, the first request
+after a quiet spell finds that prompt in the model server's cache. Other clients of the same
+model server (the wake-free judge, for one) send other prompts, and on a server with few
+slots they can still evict this one; the keepalive then warms it again after the next quiet
+spell, not before. The first one goes out
 soon after the relay starts. Only a failure is logged (`fast: keepalive failed:
 <exception name>`, at most once per interval), and a keepalive never turns the tier off:
 only a real request that fails does.
@@ -143,7 +153,7 @@ only a real request that fails does.
 The weather comes from Open-Meteo (no key) for `IRIS_WEATHER_LATLON` ("latitude,longitude"
 of his place, named by `IRIS_PLACE`): the temperature and sky now, today's and tomorrow's
 high, low and rain chance, fetched (3 s) only when the request holds a weather word.
-Without the variable, or when the fetch fails, the prompt says there is no report and a
+Without the variable, or when the fetch fails, the bracketed line says there is no report and a
 weather question is `=> hermes`, so Hermes answers it from the web as before.
 
 The relay talks to the queue with `http.client` and its own headers: urllib adds
