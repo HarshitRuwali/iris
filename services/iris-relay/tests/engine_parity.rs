@@ -491,7 +491,7 @@ fn sequences_leave_the_same_state_for_the_next_session() {
         println!("skipped: the phrase fixture is not next to this workspace");
         return;
     };
-    let mut rng = Rng::new(0x2545_f491_4f6c_dd1d);
+    let mut rng = Rng::new(16);
     let t0 = 1_800_000_000.0;
     let cases: Vec<Value> = (0..900)
         .map(|id| sequence(&mut rng, id, &texts, t0))
