@@ -146,7 +146,8 @@ with "Friday" as "On Friday" (`speech_text` in `iris_voice_relay.py`). The rule 
   `.speaking` exists the listener transcribes the first seconds of speech (at 1.2 s and
   again at 2.4 s) and touches `.barge` when the partial transcript holds one of those
   words. The relay then drops the rest of that reply, the sentences already queued and
-  those still streaming in. Other speech, such as a TV, does not interrupt her. The
+  those still streaming in, after IRIS_BARGE_SETTLE_S (1.5 s) in which a `stop` or `hold` that the
+  listener decides on once the whole utterance is in can still reach the request. Other speech, such as a TV, does not interrupt her. The
   utterance itself is then routed like any other, so it still needs a wake phrase or an
   open window to become a request. A stop or hold phrase that is the whole utterance is a
   different thing: `.barge` then says `stop` or `hold`, and the relay cancels or pauses the

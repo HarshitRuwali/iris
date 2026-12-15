@@ -386,6 +386,10 @@ class ClipVoice:
         self.said.append(text)  # the 40 s "Hermes is slow" notice: not a clip
 
     @staticmethod
+    def is_paused(owner):
+        return False  # nothing is held
+
+    @staticmethod
     def progress_clip(kind):
         return pathlib.Path(f"/nonexistent/{kind}.wav")
 

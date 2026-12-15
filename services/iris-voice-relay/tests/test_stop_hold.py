@@ -70,11 +70,15 @@ class Hermes:
         self.posts, self.stops, self.approvals = [], [], []
         self.status, self.feeds = {}, {}
         self.slow_stop = False  # a stop that takes a while: the stream stays open
+        self.on_post = None  # called while a POST /v1/runs is out
+        self.fail_approval = False
 
     def __call__(self, method, path, body=None, timeout=30):
         if method == "POST" and path == "/v1/runs":
             rid = f"h{len(self.posts) + 1}"
             self.posts.append((rid, json.loads(json.dumps(body))))
+            if self.on_post is not None:
+                self.on_post()
             self.feeds[rid] = queue.Queue()
             self.status[rid] = {"status": "running", "output": ""}
             return {"run_id": rid}
@@ -86,6 +90,8 @@ class Hermes:
                 self.feeds[rid].put(None)
             return {"run_id": rid, "status": "stopping"}
         if method == "POST" and path.endswith("/approval"):
+            if self.fail_approval:
+                raise OSError("gateway unreachable")
             self.approvals.append((path.split("/")[3], body["choice"]))
             return {}
         if method == "GET":
@@ -209,6 +215,7 @@ def sandbox():
         "IRIS_BUSY_WAKE_MIN",
         "IRIS_STOP_HOLD",
         "IRIS_HOLD_RESUME_S",
+        "IRIS_BARGE_SETTLE_S",
     ):
         os.environ.pop(name, None)
     os.environ["IRIS_FAST"] = "0"  # most tests go straight to Hermes
@@ -304,6 +311,11 @@ def kept(r):
 
 def posts(r):
     return [p[0] for p in list(r.voice._posts.queue)]
+
+
+def iris_posts(r):
+    """The posts that are hers (not his words with the recording)."""
+    return [p for p in posts(r) if p.startswith("Iris")]
 
 
 SAID = "check the latest alert in the homelab"
@@ -412,7 +424,8 @@ def test_the_phrase_lists_are_the_contract():
 
 
 def test_take_barge_reads_the_word_and_removes_the_file():
-    check(m.Voice.take_barge() is None, "no file, no barge")
+    r0 = new_relay()
+    check(r0.voice.take_barge() is None, "no file, no barge")
     for content, want in [
         ("stop\n", "stop"),
         ("hold", "hold"),
@@ -422,13 +435,13 @@ def test_take_barge_reads_the_word_and_removes_the_file():
         ("  STOP  ", "stop"),
     ]:
         m.BARGE.write_text(content)
-        check(m.Voice.take_barge() == want, f"{content!r} reads as {want}")
+        check(r0.voice.take_barge() == want, f"{content!r} reads as {want}")
         check(not m.BARGE.exists(), "the file is taken")
         check(not list(m.SPOOL.glob(".barge*")), "no leftover file")
     os.environ["IRIS_STOP_HOLD"] = "0"
     m.BARGE.write_text("stop\n")
     check(
-        m.Voice.take_barge() == "name", "IRIS_STOP_HOLD=0: a stop is a plain barge-in"
+        r0.voice.take_barge() == "name", "IRIS_STOP_HOLD=0: a stop is a plain barge-in"
     )
 
 
@@ -780,22 +793,98 @@ def test_a_go_on_with_nothing_held_is_an_ordinary_request():
 # ---- legacy and focus -------------------------------------------------------------------------
 
 
-def test_an_empty_barge_is_todays_barge_in():
+def name_barge(r, rid, content="name"):
+    """Hermes streams, the speaker starts, and the listener writes a plain barge-in."""
+    t, proc, _ = speaking_reply(r, rid)
+    m.BARGE.write_text(content)
+    t.join(5)
+    check(proc.terminated and not t.is_alive(), "the audio stopped")
+    return proc
+
+
+def test_a_plain_barge_in_is_provisional_then_todays_barge_in():
+    os.environ["IRIS_BARGE_SETTLE_S"] = "0.3"
     for content in ("", "name"):
         r = new_relay()
         rid = start_run(r)
-        t, proc, _ = speaking_reply(r, rid)
-        m.BARGE.write_text(content)
-        t.join(5)
-        check(proc.terminated, "the audio stopped")
+        name_barge(r, rid, content)
         check(H.stops == [] and r.runs != {}, "the run goes on")
+        check(posts(r) == [] and kept(r) != [], f"the rest waits: {posts(r)}")
+        check(
+            m.PENDING.exists() and r.requests.active(),
+            "the request is not released yet",
+        )
+        time.sleep(0.4)
+        r.housekeeping(r.expire_hold)
         check(posts(r) == ["Iris (interrupted)"], f"{posts(r)}")
         check(queued(r) == [] and kept(r) == [], "the rest of the reply is dropped")
         check(
-            not m.PENDING.exists(), "cut off: the claim is released at once, as before"
+            not m.PENDING.exists(), "released after the settle time, as a barge-in was"
         )
+        check(not any(p.startswith("Iris (held)") for p in posts(r)), "no held post")
         H.end(rid, SENTENCES)
         wait_for(lambda r=r: finished(r), "the run to end")
+        H.reset()
+
+
+def test_a_stop_after_a_plain_barge_in_still_finds_the_run():
+    """The listener writes name from the first partial and stop when the utterance ends,
+    about half a second later."""
+    r = new_relay()
+    rid = start_run(r)
+    name_barge(r, rid)
+    time.sleep(0.4)
+    stop_file()
+    r.check_barge()
+    join(r)
+    check(H.stops == [rid], f"the run is stopped: {H.stops}")
+    check(posts(r) == ["Iris (stopped)"], f"stopped, not interrupted: {posts(r)}")
+    check(not m.PENDING.exists() and r.settling == set(), "released")
+    wait_for(lambda: finished(r), "the watcher to end")
+
+
+def test_a_hold_after_a_plain_barge_in_keeps_the_pause():
+    os.environ["IRIS_BARGE_SETTLE_S"] = "0.3"
+    r = new_relay()
+    rid = start_run(r)
+    name_barge(r, rid)
+    time.sleep(0.2)
+    stop_file("hold")
+    r.check_barge()
+    check(r.settling == set() and m.FOLLOW.exists(), "a hold now")
+    time.sleep(0.4)  # past the settle time
+    r.housekeeping(r.expire_hold)
+    check(kept(r) != [] and posts(r) == [], f"still held: {posts(r)}")
+    say_to(r, "go on", origin="follow")
+    check(queued(r)[0] == PARTS[0], f"{queued(r)}")
+
+
+def test_a_new_session_ends_a_plain_barge_in_as_interrupted():
+    r = new_relay()
+    rid = start_run(r)
+    name_barge(r, rid)
+    say_to(r, "look at the second thing for me")
+    check(posts(r) == ["Iris (interrupted)"], f"{posts(r)}")
+    check(r.settling == set() and kept(r) == [], "")
+    check(rid and len(H.posts) == 2, "the new request runs")
+
+
+def test_the_registry_keeps_a_request_until_its_run_has_ended():
+    os.environ["IRIS_BARGE_SETTLE_S"] = "0.2"
+    r = new_relay()
+    rid = start_run(r)
+    name_barge(r, rid)
+    time.sleep(0.3)
+    r.housekeeping(r.expire_hold)  # the barge-in is final: the token is released
+    check(not m.PENDING.exists(), "released")
+    check(len(r.requests.active()) == 1, "the run is still going: the flight stays")
+    stop_file()
+    r.check_barge()
+    join(r)
+    check(H.stops == [rid], f"a stop still reaches the run: {H.stops}")
+    wait_for(lambda: finished(r), "the watcher to end")
+    r.requests.sweep()
+    check(r.requests.active() == [], "gone once the run ended")
 
 
 def test_stop_and_hold_off_makes_every_barge_a_plain_one():
@@ -877,7 +966,263 @@ def test_the_registry_knows_everything_a_request_started():
     check(flights[0].watchers and flights[0].streams, "watcher and stream are attached")
     H.end(rid, "All done.")
     wait_for(lambda: finished(r), "the run to end")
-    check(r.requests.active() == [] or not m.PENDING.exists() or True, "")
+    check(
+        flights[0].sessions == {H.posts[0][1]["session_id"]},
+        f"the session of its run is kept on the flight: {flights[0].sessions}",
+    )
+    check(len(r.requests.active()) == 1, "the reply is not spoken yet: still in flight")
+    flights[0].token.release()
+    r.requests.sweep()
+    check(r.requests.active() == [], "token released and run ended: the flight is gone")
+
+
+def confirm_question(r, rid):
+    """The run ends asking Yes or no?; the request is spoken and over, the question is open
+    and its prompt has been said."""
+    H.end(rid, "Shall I restart the thing? Yes or no?")
+    wait_for(lambda: r.questions, "the confirm question")
+    r.questions[0]["spoken_at"] = time.time()
+    for token in list(r.pending.tokens):
+        token.release()
+
+
+def test_stop_or_wait_in_the_grace_after_a_yes_vetoes_it():
+    for word in ("stop", "hold"):
+        r = new_relay()
+        rid = start_run(r)
+        confirm_question(r, rid)
+        say_to(r, "yes", origin="follow")
+        check(r.pending_yes is not None, "the yes waits out its veto window")
+        pend = r.pending_yes["pend"]
+        stop_file(word)
+        r.check_barge()
+        join(r)
+        check(r.pending_yes is None, f"{word}: the yes is gone")
+        check(pend.closed and not m.PENDING.exists(), f"{word}: its claim is released")
+        r.expire_questions()
+        r.deliver_due_yes()
+        time.sleep(0.1)
+        check(len(H.posts) == 1, f"{word}: the action did not run: {len(H.posts)} runs")
+        if word == "stop":
+            check(posts(r).count("Iris (stopped)") == 1, f"{posts(r)}")
+        H.reset()
+
+
+def test_a_stop_finds_the_jobs_after_the_run_has_ended():
+    r = new_relay()
+    rid = start_run(r)
+    session = H.posts[0][1]["session_id"]
+    write_job("started-by-it", session, time.time() + 1)
+    H.say(rid, "Started it. ")
+    H.end(rid, "Started it.")
+    wait_for(lambda: finished(r), "the run to end")
+    check(queued(r) == ["Started it."], f"she is about to say it: {queued(r)}")
+    stop_file()
+    r.check_barge()
+    join(r)
+    check(
+        r.cancelled_jobs == ["started-by-it"] * len(r.cancelled_jobs)
+        and r.cancelled_jobs,
+        f"{r.cancelled_jobs}",
+    )
+    check(posts(r)[-1] == "Iris (stopped)", f"{posts(r)}")
+
+
+def test_go_on_after_fifteen_seconds_still_has_a_follow_window():
+    r = new_relay()
+    start_run(r)
+    say_to(r, "hold on")
+    m.FOLLOW.unlink(missing_ok=True)  # the listener's window ran out
+    for token in r.voice.paused:
+        r.voice.paused[token] -= 15
+    r.follow_at = time.monotonic() - 15
+    r.housekeeping(r.expire_hold)
+    check(m.FOLLOW.exists(), "the window is opened again while a reply is held")
+    check(r.voice.paused, "not dropped yet: 15 s is inside IRIS_HOLD_RESUME_S")
+    m.FOLLOW.unlink()
+    r.housekeeping(r.expire_hold)
+    check(not m.FOLLOW.exists(), "not every pass")
+    say_to(r, "go on", origin="follow")
+    check(r.voice.paused == {}, "resumed")
+
+
+def test_a_stopped_local_reply_posts_and_remembers_nothing():
+    r = new_relay()
+    req = m.Utterance("what time is it", "wake", pend=r.pending.claim())
+    r.requests.register(req)
+    req.pend.cancelled = True
+    r.local.finish(req, "It is four.", time.monotonic())
+    parts = [("what time is it", "It is four.", False)]
+    r.local.finish_parts(req, time.monotonic(), parts, [])
+    r.local.run_parts(
+        [("what time is it", m.iris_intents.match("what time is it"))], req, 0
+    )
+    check(
+        posts(r) == [] and queued(r) == [] and r.history == [],
+        f"{posts(r)} {queued(r)}",
+    )
+    check(not m.PENDING.exists(), "released")
+
+
+def test_a_stop_is_not_for_a_request_that_began_after_it():
+    r = new_relay()
+    start_run(r)
+    stop_file()
+    old = time.time() - 30
+    os.utime(m.BARGE, (old, old))
+    r.check_barge()
+    join(r)
+    check(H.stops == [] and r.runs, "the request began after the stop was said")
+    # in the serve loop: the stop is taken before the session that came after it
+    stop_file()
+    flight_born = r.requests.active()[0].born
+    os.utime(m.BARGE, (flight_born + 0.01, flight_born + 0.01))
+    (m.SPOOL / "1.json").write_text(
+        json.dumps({"text": "look at the second thing", "origin": "wake"})
+    )
+    time.sleep(0.05)
+    r.serve_once()
+    join(r)
+    wait_for(lambda: len(H.posts) == 2, "the later request to start")
+    check(H.stops == ["h1"], f"only the first request was stopped: {H.stops}")
+    check(
+        "h2" in H.feeds and "h2" not in H.stops and "h2" in {k for k in r.runs},
+        f"{list(r.runs)}",
+    )
+
+
+def play_with_hook(r, token, hook):
+    """The speaker takes an item and, while its audio is made, `hook` runs."""
+    played = []
+    owner = m.Mark()
+    owner.pend = token
+    r.voice.say("A sentence of hers.", 1, None, owner)
+
+    def audio(text, clip):
+        hook()
+        wav = TMP / f"clip-{time.monotonic_ns()}.wav"
+        wav.write_bytes(b"")
+        return str(wav), 0.0
+
+    r.voice._audio = audio
+    r.voice._run_player = lambda wav: played.append(wav)
+    r.voice._speak_next()
+    return owner, played
+
+
+def test_the_speaker_checks_again_before_playing_a_stopped_or_held_item():
+    r = new_relay()
+    token = r.pending.claim()
+    owner, played = play_with_hook(r, token, lambda: setattr(token, "cancelled", True))
+    check(
+        played == [] and owner.played == 0, "a stopped request's sentence is not played"
+    )
+    check(not m.FOLLOW.exists(), "and opens no window")
+    r = new_relay()
+    token = r.pending.claim()
+    owner, played = play_with_hook(r, token, lambda: r.voice.pause({token}))
+    check(played == [] and owner.played == 0, "a held request's sentence is not played")
+    check(kept(r) == ["A sentence of hers."], f"it is kept for the resume: {kept(r)}")
+
+
+def test_a_hold_while_silent_suppresses_the_slow_notice_and_the_clips():
+    os.environ["IRIS_WAIT_CLIPS"] = "1"
+    m.RUN_DEADLINE_S, m.WORKING_AFTER_S = 0.2, 0.2
+    try:
+        for held in (False, True):
+            r = new_relay()
+            clips = []
+            r.voice.play_working = lambda clips=clips: clips.append("on it")
+            start_run(r)
+            if held:
+                say_to(r, "hold on")
+            time.sleep(1.5)
+            said = m.SLOW_NOTICE in queued(r) or clips
+            check(
+                bool(said) != held,
+                f"held={held}: slow notice or clip said: {queued(r)} {clips}",
+            )
+            H.end("h1", "done")
+            H.reset()
+    finally:
+        m.RUN_DEADLINE_S, m.WORKING_AFTER_S = 40, 3.5
+        os.environ["IRIS_WAIT_CLIPS"] = "0"
+
+
+def test_a_held_reply_is_posted_once():
+    os.environ["IRIS_HOLD_RESUME_S"] = "0.2"
+    # the run ends while held; the timeout posts the held text and no "Iris:" line
+    r = new_relay()
+    rid = start_run(r)
+    say_to(r, "hold on")
+    H.say(rid, SENTENCES)
+    H.end(rid, SENTENCES)
+    wait_for(lambda: finished(r), "the run to end")
+    check(iris_posts(r) == [], f"nothing posted while held: {iris_posts(r)}")
+    time.sleep(0.3)
+    r.housekeeping(r.expire_hold)
+    check(
+        [p.split(":")[0] for p in iris_posts(r)] == ["Iris (held)"], f"{iris_posts(r)}"
+    )
+    # the timeout comes first, then the run ends: its whole reply is not posted again
+    r = new_relay()
+    rid = start_run(r)
+    say_to(r, "hold on")
+    H.say(rid, SENTENCES)
+    wait_for(lambda: kept(r), "the held sentences")
+    time.sleep(0.3)
+    r.housekeeping(r.expire_hold)
+    H.end(rid, SENTENCES)
+    wait_for(lambda: finished(r), "the run to end")
+    check(
+        [p.split(":")[0] for p in iris_posts(r)] == ["Iris (held)"], f"{iris_posts(r)}"
+    )
+    # resumed: the reply is posted then, once
+    os.environ["IRIS_HOLD_RESUME_S"] = "20"
+    r = new_relay()
+    rid = start_run(r)
+    say_to(r, "hold on")
+    H.end(rid, SENTENCES)
+    wait_for(lambda: finished(r), "the run to end")
+    say_to(r, "go on", origin="follow")
+    check([p.split(":")[0] for p in iris_posts(r)] == ["Iris"], f"{iris_posts(r)}")
+
+
+def test_a_run_whose_post_was_stopped_midway_is_stopped_at_hermes():
+    r = new_relay()
+    req = m.Utterance("x", "wake", pend=r.pending.claim())
+    r.requests.register(req)
+    r.runs["starting-1"] = {
+        "req": req,
+        "starting": True,
+        "session": "s",
+        "seq": 1,
+        "started": 0,
+    }
+    launch = m.Launch("starting-1", req, None, False, None, "", None)
+    r.cancel_all()  # the stop lands while the POST is out
+    check(r.launch_done(launch, "h9", None, "s", 1) is None, "no watcher is started")
+    check("starting-1" not in r.runs, "the reservation is freed")
+    # and through send_launch: the stop comes during the POST itself
+    r = new_relay()
+    H.on_post = lambda: r.cancel_all()
+    say_to(r, SAID)
+    wait_for(lambda: H.stops == ["h1"], "the run to be stopped")
+    check(r.runs == {} and r.watchers == [], f"{r.runs}")
+
+
+def test_a_failed_approval_deny_is_not_a_second_failure():
+    r = new_relay()
+    rid = start_run(r)
+    H.feeds[rid].put({"event": "approval.request", "description": "restart the router"})
+    wait_for(lambda: r.questions, "the approval question")
+    H.fail_approval = True
+    stop_file()
+    r.check_barge()
+    join(r)
+    check(not any("barge stop failed" in line for line in LOGS), f"{LOGS[-5:]}")
+    check(posts(r).count("Iris (stopped)") == 1, f"{posts(r)}")
+    check(any("approval deny failed" in line for line in LOGS), "logged by name")
 
 
 def run(*tests):
@@ -912,7 +1257,21 @@ run(
     test_hold_then_another_request_drops_the_held_reply,
     test_a_stop_while_held_cancels,
     test_a_go_on_with_nothing_held_is_an_ordinary_request,
-    test_an_empty_barge_is_todays_barge_in,
+    test_a_plain_barge_in_is_provisional_then_todays_barge_in,
+    test_a_stop_after_a_plain_barge_in_still_finds_the_run,
+    test_a_hold_after_a_plain_barge_in_keeps_the_pause,
+    test_a_new_session_ends_a_plain_barge_in_as_interrupted,
+    test_the_registry_keeps_a_request_until_its_run_has_ended,
+    test_stop_or_wait_in_the_grace_after_a_yes_vetoes_it,
+    test_a_stop_finds_the_jobs_after_the_run_has_ended,
+    test_go_on_after_fifteen_seconds_still_has_a_follow_window,
+    test_a_stopped_local_reply_posts_and_remembers_nothing,
+    test_a_stop_is_not_for_a_request_that_began_after_it,
+    test_the_speaker_checks_again_before_playing_a_stopped_or_held_item,
+    test_a_hold_while_silent_suppresses_the_slow_notice_and_the_clips,
+    test_a_held_reply_is_posted_once,
+    test_a_run_whose_post_was_stopped_midway_is_stopped_at_hermes,
+    test_a_failed_approval_deny_is_not_a_second_failure,
     test_stop_and_hold_off_makes_every_barge_a_plain_one,
     test_a_stop_with_nothing_in_flight_does_nothing,
     test_a_bare_stop_with_nothing_in_flight_keeps_the_focus_rules,
