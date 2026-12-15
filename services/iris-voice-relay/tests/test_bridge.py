@@ -311,6 +311,18 @@ def test_the_prompt_asks_for_a_line_only_while_the_switch_is_on():
     finally:
         del os.environ["IRIS_ROUTE"]
     check(len(m.BRIDGE_PROMPT.split(" || say: ")) >= 2, "the prompt shows the syntax")
+    for verb in m.BRIDGE_VERBS:
+        check(verb in m.BRIDGE_PROMPT, f"the prompt names {verb}")
+    check(
+        "only looks something up" in m.BRIDGE_PROMPT
+        and "changes something" in m.BRIDGE_PROMPT
+        and "leave ' || say:' out" in m.BRIDGE_PROMPT,
+        "the prompt limits the line to look-up requests",
+    )
+    check(
+        m.BRIDGE_PROMPT not in m.fast_prompt("", bridge=False),
+        "no paragraph for the phone",
+    )
 
 
 # ---- which lines are accepted ------------------------------------------------------------------
@@ -330,6 +342,32 @@ def test_good_lines_are_kept():
         m.bridge_line("Checking tomorrow's calendar", "calendar tomorrow")
         == "Checking tomorrow's calendar.",
         "stop added",
+    )
+
+
+def test_only_look_up_verbs_start_a_line():
+    for verb in m.BRIDGE_VERBS:
+        line = m.bridge_line(
+            f"{verb} tomorrow's calendar.", "what's on my calendar tomorrow"
+        )
+        check(line == f"{verb} tomorrow's calendar.", f"{verb}: {line!r}")
+    check(
+        set(m.BRIDGE_VERBS)
+        == {
+            "Checking",
+            "Looking",
+            "Searching",
+            "Reading",
+            "Finding",
+            "Fetching",
+            "Pulling",
+        },
+        f"{m.BRIDGE_VERBS}",
+    )
+    # the lead verb must be the whole first word
+    check(
+        m.bridge_line("Checkingly the calendar tomorrow.", "calendar tomorrow") == "",
+        "prefix",
     )
 
 
@@ -360,6 +398,23 @@ def test_an_answer_a_promise_a_number_or_a_filler_is_refused():
         "Friday checking tomorrow's calendar.",  # her wake word
         "=> Checking tomorrow's calendar.",
         "Checking tomorrow's calendar || and more.",
+        # a noun or an adjective ending in -ing, or any verb that is not a look-up verb, is an
+        # answer or a claim, never a line about the work
+        "Nothing on your calendar tomorrow.",
+        "Raining tomorrow afternoon.",
+        "Morning standup cancelled tomorrow.",
+        "Everything looks clear tomorrow.",
+        "Bring tomorrow's calendar.",
+        "Getting tomorrow's calendar.",
+        "Evening calendar tomorrow.",
+        # an action verb claims a side effect that Hermes may refuse or ask approval for
+        "Deleting tomorrow's calendar events.",
+        "Sending the message to Mom.",
+        "Turning off the lamp.",
+        "Booking the flight.",
+        "Restarting the calendar sync tomorrow.",
+        "Playing tomorrow's calendar.",
+        "Setting a calendar reminder tomorrow.",
     ):
         check(m.bridge_line(bad, said) == "", f"{bad!r} was kept")
     check(
@@ -572,6 +627,156 @@ def test_bridge_allowed_reads_the_request():
         os.environ["IRIS_BRIDGE_LINE"] = "1"
 
 
+def approval_run(rid="h1"):
+    """Run `rid` asks for an approval and then waits for him."""
+    H.scripts[rid] = [{"event": "approval.request", "description": "restart the proxy"}]
+    H.status[rid] = {"status": "completed", "output": "Done."}
+    H.ends[rid] = threading.Event()
+    H.gates.setdefault(rid, threading.Event())
+
+
+def test_no_line_after_an_approval_question_direct():
+    os.environ["IRIS_PARALLEL_HERMES"] = "0"
+    try:
+        r = new_relay(route(ROUTED))
+        approval_run()
+        H.gates["h1"].set()
+        say_to(r, SAID)
+        wait_for(lambda: len(r.questions) == 1, "the approval question")
+        settle()
+        check(bridged(r) == [], f"{LOGS}")
+        check(not any(t == LINE for t in queued(r)), f"{queued(r)}")
+        check(
+            any("approval" in t for t in queued(r)),
+            f"the question is asked: {queued(r)}",
+        )
+        H.ends["h1"].set()
+    finally:
+        os.environ["IRIS_PARALLEL_HERMES"] = "1"
+
+
+def test_no_line_after_an_approval_question_replayed_at_adoption():
+    gate = threading.Event()
+    r = new_relay(GatedStream([f"=> hermes: {ROUTED}\n"], gate))
+    approval_run()
+    H.gates["h1"].set()  # the held run asks while the fast tier still decides
+    r.on_session(SAID, pathlib.Path("/x.wav"), origin="wake")
+    wait_for(lambda: len(H.posts) == 1, "the held run to start")
+    time.sleep(0.2)  # the approval request is in the buffer
+    check(queued(r) == [] and r.questions == [], "nothing reaches him while held")
+    gate.set()
+    join(r)
+    wait_for(lambda: len(r.questions) == 1, "the approval asked on adoption")
+    settle()
+    check(bridged(r) == [] and LINE not in queued(r), f"{queued(r)} {LOGS}")
+    H.ends["h1"].set()
+
+
+def test_an_ignore_after_a_played_line_is_answered_with_the_not_caught_line():
+    for played, expect in ((True, [LINE, m.NOT_CAUGHT]), (False, [LINE])):
+        r = new_relay(route(ROUTED))
+        script("h1", "[IGNORE]")
+        say_to(r, SAID)
+        wait_for(lambda r=r: LINE in queued(r), "the bridge line")
+        item = next(it for it in r.voice._q if it[1] == LINE)
+        if played:
+            item[3].on_audio(0.1)  # the speaker started it
+            check(item[3].played, "played is recorded")
+        H.gates["h1"].set()
+        wait_for(lambda r=r: finished(r), "the run to finish")
+        got = [t for t in queued(r) if t in (LINE, m.NOT_CAUGHT)]
+        check(got == expect, f"played={played}: {queued(r)}")
+        if not played:
+            check(item[3].cut, "an unplayed line is skipped once the run was ignored")
+
+
+def test_a_line_waiting_behind_another_item_is_skipped_when_the_run_ends_done():
+    r = new_relay(route(ROUTED))
+    script("h1", "Done.")
+    say_to(r, SAID)
+    wait_for(lambda: LINE in queued(r), "the bridge line")
+    item = next(it for it in r.voice._q if it[1] == LINE)
+    check(not item[3].cut and not r.voice._skipped(item), "fresh while the run works")
+    H.gates["h1"].set()
+    wait_for(lambda: finished(r), "the run to finish")
+    check(queued(r) == [LINE], f"'Done.' is not spoken: {queued(r)}")
+    check(
+        item[3].cut and r.voice._skipped(item), "the line is stale once the run is over"
+    )
+
+
+def test_a_line_is_stale_when_the_reply_is_too_late_to_speak():
+    stream = m.ReplyStream(m.Relay(), "h9", 1, t0=time.time() - 10_000)
+    check(stream.late() and m.BridgeMark(stream).cut, "late")
+    check(not m.BridgeMark(m.ReplyStream(m.Relay(), "h9", 1)).cut, "fresh")
+
+
+def test_held_back_text_counts_as_the_reply_having_begun():
+    """The first delta came ("[IGN" may be [IGNORE], held until the run ends) but nothing
+    is queued yet: no line."""
+    for first in ("[IGN", "Hm"):  # also text under MIN_STREAM_CHARS
+        r = new_relay(route(ROUTED))
+        H.scripts["h1"] = [text(first)]
+        H.status["h1"] = {"status": "completed", "output": "[IGNORE]"}
+        H.gates["h1"] = threading.Event()
+        H.ends["h1"] = threading.Event()
+        say_to(r, SAID)
+        H.gates["h1"].set()
+        time.sleep(0.05)
+        check(queued(r) == [], f"{first!r}: text is held back: {queued(r)}")
+        settle()
+        check(bridged(r) == [] and queued(r) == [], f"{first!r}: {queued(r)} {LOGS}")
+        H.ends["h1"].set()
+        wait_for(lambda r=r: finished(r), "the run to finish")
+
+
+def test_a_bridge_line_is_never_posted_to_the_room():
+    r = m.Relay()
+    stream = m.ReplyStream(r, "h9", 1)
+    m.speaker_silent = lambda: True
+    try:
+        r.voice._note_unposted(LINE, m.BridgeMark(stream))
+        check(r.voice._posts.empty(), "a bridge line was posted")
+        r.voice._note_unposted("Some other line.", None)
+        check(
+            not r.voice._posts.empty(),
+            "a plain line is posted when the speaker is muted",
+        )
+    finally:
+        m.speaker_silent = lambda: False
+
+
+def test_no_on_it_clip_after_a_bridge_line():
+    os.environ["IRIS_WAIT_CLIPS"] = "1"
+    plain = m.WORKING_AFTER_S
+    m.WORKING_AFTER_S = 0.4
+    played = []
+    try:
+        r = new_relay(route(ROUTED))
+        r.voice.play_working = lambda: played.append("on it")
+        script("h1", "All quiet.")
+        say_to(r, SAID)
+        wait_for(lambda: LINE in queued(r), "the bridge line")
+        time.sleep(
+            1.6
+        )  # past WORKING_AFTER_S and a watcher pass (it wakes every second)
+        check(played == [], f"the generic clip followed the line: {played}")
+        H.gates["h1"].set()
+        wait_for(lambda: finished(r), "the run to finish")
+        # control: without a line the clip still plays
+        r = new_relay(FakeStream(["=> hermes\n"]))
+        r.voice.play_working = lambda: played.append("on it")
+        script("h1", "All quiet.")
+        say_to(r, SAID)
+        time.sleep(1.6)
+        check(played == ["on it"], f"the clip still plays without a line: {played}")
+        H.gates["h1"].set()
+        wait_for(lambda: finished(r), "the run to finish")
+    finally:
+        m.WORKING_AFTER_S = plain
+        os.environ["IRIS_WAIT_CLIPS"] = "0"
+
+
 def test_the_line_is_said_at_most_once_per_request():
     bridge = m.Bridge(LINE)
     check(bridge.take() and not bridge.take() and not bridge.take(), "take is once")
@@ -662,7 +867,16 @@ run(
     test_it_is_said_for_a_normal_run_too,
     test_it_is_not_said_in_the_excluded_cases,
     test_it_is_not_said_when_the_fast_tier_gave_no_line_or_a_refused_one,
+    test_only_look_up_verbs_start_a_line,
     test_bridge_allowed_reads_the_request,
+    test_no_line_after_an_approval_question_direct,
+    test_no_line_after_an_approval_question_replayed_at_adoption,
+    test_an_ignore_after_a_played_line_is_answered_with_the_not_caught_line,
+    test_a_line_waiting_behind_another_item_is_skipped_when_the_run_ends_done,
+    test_a_line_is_stale_when_the_reply_is_too_late_to_speak,
+    test_held_back_text_counts_as_the_reply_having_begun,
+    test_a_bridge_line_is_never_posted_to_the_room,
+    test_no_on_it_clip_after_a_bridge_line,
     test_the_line_is_said_at_most_once_per_request,
     test_the_line_opens_the_follow_window_and_is_skipped_once_the_reply_began,
     test_a_second_request_runs_in_parallel_and_the_first_reply_is_still_spoken,

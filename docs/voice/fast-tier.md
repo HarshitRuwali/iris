@@ -319,7 +319,13 @@ A [held run](#parallel-hermes) goes into the desk session when it is free, so th
   rolled over (`desk session: rolled over (held run stopped)`) and the next request starts a
   new one with the recent conversation as the note. The cost is the same as every request had
   before the warm session, and only for requests the fast tier did not send on. A held run
-  whose start failed never reached Hermes and leaves the session alone.
+  whose start failed before any POST was sent (its body could not be built) leaves the
+  session alone; a POST that was sent and then failed, on a read timeout say, may have made
+  a run and rolls it over. The journal phrase is fixed, `desk session: rolled over (held run
+  stopped)`: count it per day against `(adopted)`. Each roll costs the next request a new
+  desk session (the cost every request paid before the warm session); if the rolls are
+  more than about half of the held runs, the warm session is not paying for itself and
+  `IRIS_WARM_SESSION=0` is the way back.
 - **Busy**: while a held run holds the desk session, a request that arrives gets a session of
   its own (`(session busy)`), as with a run in flight.
 
@@ -371,19 +377,32 @@ them: it is one short line about this request, built from his words, said at mos
 When the fast tier routes a request to Hermes (`=> hermes` or `=> lookup`) its header may end
 with ` || say: <line>`, for example `=> hermes: what's on my calendar tomorrow || say:
 Checking tomorrow's calendar.` The relay cuts it off the request (it never reaches Hermes)
-and checks it (`bridge_line`): two to eight words, starting with a verb in -ing, ending in a
-full stop, sharing at least one word with what he said (or the repair), no question, no answer
+and checks it (`bridge_line`): two to eight words, starting with one of the look-up verbs
+Checking, Looking, Searching, Reading, Finding, Fetching or Pulling (any other word, even one
+ending in -ing, is refused: "Raining tomorrow" is an answer, and "Deleting", "Sending",
+"Turning off" or "Booking" would claim a side effect that Hermes may refuse or ask approval
+for), ending in a full stop, sharing at least one word with what he said (or the repair), no question, no answer
 or promise (a first-person word, a future, a state like "is" or "have", a number, "done",
 "found", "here"), no comma or colon, and no filler ("Looking into it."). A line that fails is
 dropped (`fast: bridge line refused`; the journal never holds the line) and nothing is said.
+The prompt asks for a line only for a request that looks something up, names those verbs, and
+says to leave the line out for anything that changes something. The phone endpoint's prompt
+never asks for one.
 
 When the run has produced no reply text `IRIS_BRIDGE_AFTER_S` (default 1.0 s) after the
 request was handed to Hermes (an adopted held run counts from its adoption), the line is said:
 
 - once per request, whatever happens to the run (a retry, a queue, a held run adopted late);
-- never when Hermes's first text has come or a sentence of its reply is queued, also if it
-  came while the fast tier decided; a line still waiting in the speaker's queue when the
-  reply's first sentence is queued is skipped at its turn;
+- never when Hermes's first text has come (also text held back as a possible `[IGNORE]`) or a
+  sentence of its reply is queued, also if it came while the fast tier decided, and never
+  once an approval question was asked for the run (also one replayed at adoption); a line
+  still waiting in the speaker's queue when the reply's first sentence is queued, the run
+  ended (a bare "Done." is not spoken) or the reply is too late to speak is skipped at its
+  turn;
+- a line that was played counts as something said for the request: a later `[IGNORE]` from
+  Hermes is answered with the not-caught line, as after a clip, not with silence;
+- no "on it" or tool clip (`IRIS_WAIT_CLIPS=1`) follows it; it is never posted to the room,
+  also when the speaker is muted;
 - never for a held run before it is adopted, and never for a stopped one;
 - only for a wake request (not a follow-up, which may be the TV and then ends `[IGNORE]`; not
   a weak wake in a busy room, not a session that a local model judged was meant for her in

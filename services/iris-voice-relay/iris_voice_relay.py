@@ -179,9 +179,10 @@ only "Done." are posted, not spoken.
     calendar." It is one line about this request, not the filler clips below, and it is said
     once: IRIS_BRIDGE_AFTER_S (1.0 s) after the request was handed to Hermes, when the run has
     produced no reply text and no sentence of it is queued (RunWatcher.say_bridge). The relay
-    checks the line (bridge_line: two to eight words, a verb in -ing first, a word of his, no
-    answer, promise, number, first person, question or filler) and says nothing when it
-    fails, when the fast tier gave none (it never invents one), for a follow-up, a weak wake
+    checks the line (bridge_line: two to eight words, one of the look-up verbs Checking,
+    Looking, Searching, Reading, Finding, Fetching or Pulling first, a word of his, no answer,
+    promise, number, first person, question or filler) and says nothing when it
+    fails, after an approval question was asked for the run, when the fast tier gave none (it never invents one), for a follow-up, a weak wake
     in a busy room or a session a local model judged was meant for her, in call mode, while the speaker is muted, for a test session, for a held
     run before it is adopted (it has no watcher yet), or with IRIS_BRIDGE_LINE=0. It is queued
     under the run's own order number (never over an earlier reply), skipped at its turn when the
@@ -1717,8 +1718,8 @@ class Voice:
         """About to play `text` (the raw item text): when the speaker is silent and no post
         stands for it, post it with MUTED_NOTE. A streamed reply is posted whole by its run,
         which is where the note goes. The log line never holds the text."""
-        if isinstance(owner, ReplyStream) or self._covered_by_post(text):
-            return
+        if isinstance(owner, (ReplyStream, BridgeMark)) or self._covered_by_post(text):
+            return  # a bridge line is never posted: it stands for nothing in the room
         if speaker_silent():  # the poster adds the note and logs it
             self._posts.put((f"Iris: {text}", None, NOTES_ROOM, True))
 
@@ -2732,6 +2733,9 @@ class RunWatcher:
         req = run.get("req")
         self.req = req
         self.bridge_timer = None  # the timer of the bridge line, see start_bridge
+        self.bridge_said = False  # the bridge line was queued: no clip follows it
+        self.bridge_mark = None  # its BridgeMark, which knows whether it was played
+        self.approval_asked = False  # an approval question was queued: no bridge line
         self.stream = (
             None
             if test
@@ -2780,7 +2784,8 @@ class RunWatcher:
 
     def say_bridge(self):
         """Timer body: say the bridge line unless the reply is on its way (any text came, a
-        sentence was handed to the speaker, the run was cut off or a clip played), call mode
+        sentence was handed to the speaker, the run was cut off, a clip played or an approval
+        question was asked), call mode
         is on or the speaker is muted (nothing is said, nothing posted), or the line was
         said already. It is queued under the run's own order number, so an earlier reply is
         never talked over, and is skipped at its turn when the reply has begun (BridgeMark)."""
@@ -2792,12 +2797,16 @@ class RunWatcher:
                 or stream.timing.marks.get("first_text") is not None
             ):
                 return
-            if self.said_working or self.relay.voice.call.active() or speaker_silent():
+            if self.approval_asked or self.said_working:
+                return  # the run waits for him: a line now would sit before the question
+            if self.relay.voice.call.active() or speaker_silent():
                 return
             if not req.bridge.take():
                 return
             log("bridge line said")
-            self.relay.voice.say(req.bridge.line, self.seq, None, BridgeMark(stream))
+            self.bridge_said = True
+            self.bridge_mark = BridgeMark(stream)
+            self.relay.voice.say(req.bridge.line, self.seq, None, self.bridge_mark)
         except Exception as e:  # noqa: BLE001  # the run goes on without its bridge line
             log(f"bridge line failed: {type(e).__name__}")
 
@@ -2814,7 +2823,8 @@ class RunWatcher:
             self.test,
             self.seq,
             self.stream,
-            spoke=self.said_working,
+            spoke=self.said_working
+            or bool(self.bridge_mark and self.bridge_mark.played),
         )
 
     def wait_for_reply(self):
@@ -2842,6 +2852,7 @@ class RunWatcher:
         if (
             wait_clips()
             and not self.said_working
+            and not self.bridge_said
             and age > WORKING_AFTER_S
             and not self.stream.handed
         ):
@@ -2885,6 +2896,7 @@ class RunWatcher:
         if (
             not wait_clips()
             or self.said_working
+            or self.bridge_said
             or self.stream.handed
             or self.pending_clip
         ):
@@ -2910,7 +2922,7 @@ class RunWatcher:
         """The tool progress() saw start is still running: play its kind's clip, unless she
         has spoken for the run in the meantime."""
         self.pending_clip = None
-        if self.said_working or self.stream.handed:
+        if self.said_working or self.bridge_said or self.stream.handed:
             return
         self.said_working = True
         log(f"progress {kind}")
@@ -2920,6 +2932,8 @@ class RunWatcher:
         what = ev.get("description") or ev.get("command") or "a protected action"
         if self.test:
             return
+        # no bridge line from here on (say_bridge): the run waits for him
+        self.approval_asked = True
         self.said_slow = True  # the run waits for him, it is not slow
         q = new_question(
             "approval",
@@ -3017,6 +3031,10 @@ class HeldRun:
         self.sid = None
         self.sent = 0
         self.taken = []
+        # True only when the start failed before any POST was sent (the body could not be
+        # built): such a run never reached Hermes. A POST that was sent and then failed (a
+        # read timeout) may still have made a run, so it counts as reached.
+        self.unsent = False
 
     def launch(self, relay, body):
         """Thread body: POST the run and follow its events into the buffer. A start that
@@ -4244,12 +4262,15 @@ FAST_PROMPT = (
 )
 # Added to the routed prompt (fast_prompt) unless IRIS_BRIDGE_LINE=0: the bridge line.
 BRIDGE_PROMPT = (
-    "On a => lookup or => hermes line you may add ' || say: <line>' after the request: what "
-    "you are doing for him, said aloud while the work runs. It is one present-tense phrase "
-    "of at most 8 words that starts with a verb ending in -ing and names his subject in his "
-    "own words, like: => hermes: what's on my calendar tomorrow || say: Checking tomorrow's "
-    "calendar. Never an answer, a result, a number or a promise, never a first-person "
-    "sentence, never a generic phrase like 'on it'. When unsure, leave ' || say:' out."
+    "On a => lookup or => hermes line for a request that only looks something up (his "
+    "calendar, mail, alerts, status, a search) you may add ' || say: <line>' after the "
+    "request: what you are doing, said aloud while the work runs. It is one phrase of at most "
+    "8 words that starts with exactly one of Checking, Looking, Searching, Reading, Finding, "
+    "Fetching or Pulling and names his subject in his own words, like: => hermes: what's on "
+    "my calendar tomorrow || say: Checking tomorrow's calendar. Never an answer, a result, a "
+    "number or a promise, never a first-person sentence, never a generic phrase like 'on "
+    "it'. For anything that changes something (play, send, delete, turn on or off, set, "
+    "book, restart) or when unsure, leave ' || say:' out."
 )
 # The reply is ESCALATE or an answer: what IRIS_ROUTE=0 switches back to.
 ESCALATE_PROMPT = (
@@ -4334,7 +4355,7 @@ def fast_input(req):
     return f"[{WEAK_NOTE}]\n\n{req.text}" if weak_busy and weak_busy() else req.text
 
 
-def fast_prompt(weather):
+def fast_prompt(weather, bridge=True):
     """The system prompt: the template with the time now (the route header one, or with
     IRIS_ROUTE=0 the ESCALATE one), then the weather report or the line saying there is
     none."""
@@ -4344,7 +4365,7 @@ def fast_prompt(weather):
     place = os.environ.get("IRIS_PLACE", "his place")
     none = NO_WEATHER if routed else ESCALATE_NO_WEATHER
     report = f"Weather report for {place}: {weather}." if weather else none
-    if routed and bridge_enabled():
+    if routed and bridge and bridge_enabled():
         text += "\n" + BRIDGE_PROMPT
     return text + "\n" + report
 
@@ -4437,8 +4458,20 @@ STALL_HOLD_CHARS = 60  # a first sentence still open after this much is no stall
 BRIDGE_AFTER_DEFAULT_S = 1.0
 BRIDGE_MAX_WORDS = 8
 BRIDGE_SAY = re.compile(r"\s*\|\|\s*say\s*:\s*(.*)$", re.IGNORECASE | re.DOTALL)
-# It says what she is doing, in the present tense: "Checking tomorrow's calendar."
-BRIDGE_LEAD = re.compile(r"[A-Za-z]{2,}ing\b")
+# It starts with one of the verbs that only describe looking something up: "Checking
+# tomorrow's calendar." Any other verb, and any word that merely ends in -ing, is refused: an
+# action verb ("Deleting", "Sending", "Turning off") would claim a side effect that Hermes may
+# refuse or ask approval for, and a noun or adjective ("Raining", "Morning") is an answer.
+BRIDGE_VERBS = (
+    "Checking",
+    "Looking",
+    "Searching",
+    "Reading",
+    "Finding",
+    "Fetching",
+    "Pulling",
+)
+BRIDGE_LEAD = re.compile(r"(?:" + "|".join(BRIDGE_VERBS) + r")\b", re.IGNORECASE)
 # Words that make a line an answer, a promise, a reply to him or about herself (and so never a
 # line about the work), a state ("is", "have": a report); any digit counts too, since a number
 # is a result, and a comma, semicolon or colon, since a second clause is where an answer hides.
@@ -4522,13 +4555,13 @@ def parse_header(line):
 def bridge_line(raw, said="", request=""):
     """The bridge line to say for the model's `raw` offer, or "" when it is refused. A line
     says what she is doing, in his terms: two to BRIDGE_MAX_WORDS words that start with a
-    verb in -ing, name something he said (`said` is his transcript, `request` the model's
+    look-up verb (BRIDGE_VERBS), name something he said (`said` is his transcript, `request` the model's
     repair of it: at least one word of the line, past the verb, shares its first five
     letters with them), and are no filler (a verb with only "it", "that" and the like to
     work on: "Looking into it."), no question, no answer or promise (BRIDGE_REFUSE: a
     first-person word, a future, a state, a number, "done", "found", "here"). The line comes
-    back with its full stop. It starts with a word in -ing, so it is never a local command
-    that her own voice could trigger. Pure."""
+    back with its full stop. It starts with a look-up verb, so it never claims an action that
+    may be refused and is never a local command. Pure."""
     line = squash(raw or "").strip(" \t\"'`*_").rstrip(".!\u2026 ")
     words = line.split()
     if not line or "?" in line or "=>" in line or "||" in line:
@@ -4581,16 +4614,25 @@ class BridgeMark(Mark):
     """The owner of a bridge line in the speaker's queue. It is spoken like any line (the
     follow window opens after it) unless the run's own reply has begun by then
     (`stream.handed`: its first sentence is queued, so the line would be stale) or has been
-    cut off, and he can talk over it like over any reply; the reply is a different owner
-    and goes on."""
+    cut off, or is over, or too late to be spoken (a run that ends "Done." says nothing), and
+    he can talk over it like over any reply; the reply is a different owner and goes on.
+    `played` is True once its sound started, which is what makes a later [IGNORE] from Hermes
+    answerable with the not-caught line (she has spoken for the request)."""
 
     def __init__(self, stream):
         self.stream = stream
+        self.played = False
 
     @property
     def cut(self):
-        """True when the line must not be said: the reply has started, or was cut off."""
-        return self.stream.handed > 0 or self.stream.cut
+        """True when the line must not be said: the reply has started, was cut off, is over
+        or is too late to be spoken."""
+        s = self.stream
+        return s.handed > 0 or s.cut or s.done or s.late()
+
+    def on_audio(self, synth_s):
+        """The line's sound has started."""
+        self.played = True
 
 
 def same_words(a, b):
@@ -5056,7 +5098,9 @@ class FastTier:
         self.trip(f"{type(exc).__name__}{detail}")
         return False
 
-    def body(self, req, history):
+    def body(self, req, history, bridge=True):
+        """The fast tier's request body. `bridge` False leaves the paragraph asking for a
+        bridge line out of the prompt (the phone endpoint speaks nothing at the desk)."""
         weather = self.weather() if WEATHER_WORDS.search(req.text) else ""
         return {
             "model": fast_model(),
@@ -5064,7 +5108,7 @@ class FastTier:
             "max_tokens": FAST_MAX_TOKENS,
             "reasoning_effort": "none",
             "messages": [
-                {"role": "system", "content": fast_prompt(weather)},
+                {"role": "system", "content": fast_prompt(weather, bridge)},
                 *history,
                 {"role": "user", "content": fast_input(req)},
             ],
@@ -6192,9 +6236,11 @@ class Relay:
         was adopted (caller holds the lock). Hermes stores the turn it was given, finished
         or cut off, and would show the next request in that session a question that was
         never answered, so the desk session is rolled over: the next request starts a new
-        one with the recent conversation as a note. A held run whose start failed never
-        reached Hermes and leaves the session as it was."""
-        if self.desk and held.sid == self.desk["id"] and not held.failed():
+        one with the recent conversation as a note. Only a held run whose start failed before
+        a POST was sent (`unsent`) leaves the session as it was: a POST that was sent and
+        then failed, on a read timeout say, may have made a run. The log phrase "desk session:
+        rolled over (held run stopped)" is fixed: count it per day against "(adopted)"."""
+        if self.desk and held.sid == self.desk["id"] and not held.unsent:
             self.roll_desk("held run stopped")
 
     def roll_desk(self, why):
@@ -6377,6 +6423,7 @@ class Relay:
             held.sent = len(body["input"])
         except Exception as e:  # noqa: BLE001  # a held run must never cost the request
             log(f"held run not started: {type(e).__name__}")
+            held.unsent = True
             held.ready.set()
             return
         held.launch(self, body)

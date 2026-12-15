@@ -13,8 +13,9 @@ What that must keep true, against a fake Hermes that records every body and ever
     (Hermes queues runs of one session first in, first out), and leaves the desk alone;
   - an exchange that came while the fast tier decided is still told to the desk session after
     an adopted held run, which carried only the exchanges known when it was drafted;
-  - a held run whose start failed never reached Hermes: the desk session stays; one too slow
-    to start is given up and stops itself when it lands: the desk session is rolled over.
+  - a held run whose start failed before any POST was sent never reached Hermes: the desk
+    session stays; a POST that was sent and failed, and one too slow to start (given up, it
+    stops itself when it lands), may have made a run: the desk session is rolled over.
 
 Everything is faked: no Hermes, no fast tier model, no audio. The real Relay, Voice queue and
 RunWatcher run.
@@ -434,12 +435,23 @@ def test_an_exchange_that_came_meanwhile_is_still_told_to_the_desk():
 # ---- failed and slow starts ------------------------------------------------------------------
 
 
-def test_a_held_run_that_failed_to_start_leaves_the_desk_alone():
+def test_a_held_start_that_failed_after_its_post_was_sent_rolls_the_desk():
+    """A POST that failed (a read timeout say) may still have made a run in the desk
+    session: the desk is rolled over, with the log phrase that is counted per day."""
     r = new_relay(FakeStream(["=> answer\nIt is four."]))
     H.fail_starts = 1
     say_to(r, "what is two plus two")
     check(H.posts == [] and H.stops == [], f"{H.posts} {H.stops}")
-    check(r.desk is not None, "a run that never reached Hermes did not dirty the desk")
+    check(r.desk is None, "a sent POST that failed may have made a run")
+    check("desk session: rolled over (held run stopped)" in LOGS, f"{LOGS}")
+
+
+def test_a_held_start_that_failed_before_any_post_leaves_the_desk_alone():
+    r = new_relay(FakeStream(["=> answer\nIt is four."]))
+    r.complete_body = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no body"))
+    say_to(r, "what is two plus two")
+    check(H.posts == [] and H.stops == [], f"{H.posts} {H.stops}")
+    check(r.desk is not None, "nothing was sent, so the desk is clean")
     check(not any("rolled over" in line for line in LOGS), f"{LOGS}")
 
 
@@ -490,7 +502,9 @@ test_a_request_during_a_held_run_gets_a_session_of_its_own()
 sandbox()
 test_an_exchange_that_came_meanwhile_is_still_told_to_the_desk()
 sandbox()
-test_a_held_run_that_failed_to_start_leaves_the_desk_alone()
+test_a_held_start_that_failed_after_its_post_was_sent_rolls_the_desk()
+sandbox()
+test_a_held_start_that_failed_before_any_post_leaves_the_desk_alone()
 sandbox()
 test_a_slow_held_start_is_given_up_and_the_desk_rolled_over()
 print(
