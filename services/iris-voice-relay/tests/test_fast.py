@@ -13,8 +13,8 @@ import re
 import sys
 import tempfile
 import threading
-import types
 import time
+import types
 from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
