@@ -29,6 +29,7 @@ for _var in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
 import socket
 import struct
 import sys
+import time
 import wave
 from functools import lru_cache
 
@@ -40,6 +41,7 @@ HOP = 160
 N_MELS = 80
 # A client may send at most a minute; one longer than that is refused unread.
 MAX_SAMPLES = SR * 60
+# The whole request (header and samples) must arrive within this many seconds.
 READ_TIMEOUT_S = 2.0
 
 
@@ -141,11 +143,16 @@ class TurnModel:
         )
 
 
-def read_exact(conn: socket.socket, n: int) -> bytes | None:
-    """Exactly n bytes from `conn`, or None when the peer stops short or times out."""
+def read_exact(conn: socket.socket, n: int, deadline: float) -> bytes | None:
+    """Exactly n bytes from `conn`, or None when the peer stops short or `deadline` (a
+    `time.monotonic()` value for the whole request, not for each read) passes."""
     buf = bytearray()
     while len(buf) < n:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return None
         try:
+            conn.settimeout(left)
             part = conn.recv(min(65536, n - len(buf)))
         except OSError:
             return None
@@ -157,15 +164,15 @@ def read_exact(conn: socket.socket, n: int) -> bytes | None:
 
 def handle(conn: socket.socket, model) -> None:
     """Answer one request on `conn`; `model` needs `predict_pcm(bytes) -> float`."""
-    conn.settimeout(READ_TIMEOUT_S)
-    head = read_exact(conn, 4)
+    deadline = time.monotonic() + READ_TIMEOUT_S
+    head = read_exact(conn, 4, deadline)
     if head is None:
         return
     (n,) = struct.unpack("<I", head)
     if n == 0 or n > MAX_SAMPLES:
         conn.sendall(b"ERR size\n")
         return
-    raw = read_exact(conn, n * 2)
+    raw = read_exact(conn, n * 2, deadline)
     if raw is None:
         return
     try:

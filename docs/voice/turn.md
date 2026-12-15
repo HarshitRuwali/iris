@@ -14,7 +14,7 @@ missing, nothing about the listener changes.
 ## How it works
 
 - The model is Pipecat's open Smart Turn v3.2 (`smart-turn-v3.2-cpu.onnx`, BSD-2-Clause,
-  Hugging Face `pipecat-ai/smart-turn-v3`): a Whisper Tiny encoder with a linear head, 8 MB.
+  Hugging Face `pipecat-ai/smart-turn-v3`): a Whisper Tiny encoder with a linear head, about 9 MB.
   Its input is the last 8 s of audio, 16 kHz mono, zero padded at the front, scaled to zero
   mean and unit variance, then Whisper log-mel features (80 bins, 400 sample window, hop 160,
   800 frames); its output is one number, P(the turn is complete). It is not language specific,
@@ -45,8 +45,10 @@ missing, nothing about the listener changes.
   a timeout, `ERR`, a bad reply and a score under the threshold all leave `END_SILENCE_S` and
   then `DISPATCH_S` in charge, exactly as without `TURN`. The journal says
   `TURN failed (<reason>), the timers decide` once when it starts failing and `TURN ok again`.
-  Room segmentation is untouched: a capture that is not part of a conversation is never asked
-  about, so the wake-free judge sees the same utterances.
+  A capture outside a conversation is asked about only when it carries a keyword-spotter hit,
+  so with `TURN` on a room utterance that sounds like her name can be split at a pause
+  and reach the wake-free judge as two shorter utterances;
+  the rest of the room log is segmented as before. With `TURN` off nothing changes.
 - The spool json has no new key: a reader cannot tell a session closed by the model from any
   other, except in the log.
 
@@ -55,8 +57,9 @@ missing, nothing about the listener changes.
 All in [iris-listen](config/iris-listen.md): `TURN`, `TURN_SOCKET`, `TURN_PAUSE_S`,
 `TURN_THRESHOLD`, `TURN_MIN_S`, `TURN_TIMEOUT_MS`. The scorer's own: `IRIS_TURN_THREADS`
 (onnxruntime threads, default 2) in `iris-turn.service`. To turn it on: install the component,
-fetch the model, start the scorer, set `TURN=1` for the listener (the next steps the installer
-prints for `turn` say how), and restart the listener once.
+fetch the model, start the scorer, set `TURN=1` in iris-listen's environment and restart
+iris-listen (the next steps the installer prints for `turn` say the same). The check is off
+unless `TURN` is set.
 
 ## Measuring it
 
@@ -71,7 +74,15 @@ over its socket.
 
 The gate for shipping it on: at most 2 % of real requests cut, and a median saving of at least
 0.3 s. It was run on his saved wake and follow captures and on the relay's saved sessions
-(2026-12-15). What it showed:
+(2026-12-15).
+
+**Conclusion: `TURN` ships off. On this room's far-field audio the model splits mid-request
+pauses too often.** The headline numbers are those for requests of 8 s or less (a request is a
+chain of captures the timers would join), with pauses right after her name and bare-wake
+captures not counted as cuts: at thresholds 0.9 to 0.95 and a 0.3 s pause, about 10 to 16 % of
+requests are cut in the middle; at 0.98 with no minimum length, 27 % close early and 5.6 % are
+cut. Only settings that close early on a few percent of requests get the cut rate to 2 % or
+below. Numbers measured on 2026-12-15; rerun `replay.py` for current ones. What it showed:
 
 - A pause of 0.3 s is enough for the model to decide, and the saving per early close is
   `END_SILENCE_S` minus the pause plus `DISPATCH_S`.
@@ -83,8 +94,7 @@ The gate for shipping it on: at most 2 % of real requests cut, and a median savi
 - Raising the threshold and the minimum length trades one for the other. The settings where the
   share of cut requests falls to the limit (the defaults of `TURN_THRESHOLD` and `TURN_MIN_S`
   are the most careful ones measured) close early on only a few requests in a hundred, so the
-  median saving is zero. No setting met both limits, which is why `TURN` ships off. Rerun
-  `replay.py` for the numbers.
+  median saving is zero. No setting met both limits.
 - The scorer answers in a few tens of milliseconds over its socket (two threads are faster
   than one), which is why `TURN_TIMEOUT_MS` is 150: a limit of 60 ms would fail on one thread.
 

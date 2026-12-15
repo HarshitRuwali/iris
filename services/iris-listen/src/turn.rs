@@ -16,7 +16,7 @@ use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -33,6 +33,8 @@ pub const MIN_S: f64 = 3.0;
 pub const THRESHOLD: f32 = 0.98;
 /// `TURN_TIMEOUT_MS` when unset.
 pub const TIMEOUT_MS: u64 = 150;
+/// The most `TURN_TIMEOUT_MS` may be: the audio loop is held this long at worst.
+pub const MAX_TIMEOUT_MS: u64 = 300;
 
 /// The settings of the check.
 #[derive(Clone, Debug, PartialEq)]
@@ -65,10 +67,13 @@ impl TurnCfg {
         }
     }
 
-    /// Read `TURN` (off when unset), `TURN_SOCKET`, `TURN_PAUSE_S`, `TURN_THRESHOLD` and `TURN_TIMEOUT_MS`
-    /// through `get`; `runtime_dir` is `XDG_RUNTIME_DIR`, where the default socket lives.
-    /// `Err` names a setting that is out of range, so a typo stops the listener at start.
-    /// `wake_text` is false when nothing is spooled: the check is then off.
+    /// Read `TURN` (off when unset), `TURN_SOCKET`, `TURN_PAUSE_S`, `TURN_THRESHOLD`,
+    /// `TURN_MIN_S` and `TURN_TIMEOUT_MS` through `get`; `runtime_dir` is `XDG_RUNTIME_DIR`,
+    /// where the default socket lives. With `TURN` unset or off the other settings are not
+    /// read at all (a bad one is ignored, as `DUCK_*` are with `DUCK` off); with it on, `Err`
+    /// names a setting that is out of range, so a typo stops the listener at start.
+    /// `wake_text` is false when nothing is spooled: the check is then off ([`requested`]
+    /// tells the caller to say why).
     pub fn from_env(
         get: &dyn Fn(&str) -> Option<String>,
         runtime_dir: Option<&str>,
@@ -80,6 +85,9 @@ impl TurnCfg {
             None => false,
             Some(v) => switch_enabled("TURN", Some(&v))?,
         };
+        if !on {
+            return Ok(TurnCfg::off());
+        }
         let pause_s = checked_num(
             "TURN_PAUSE_S",
             get("TURN_PAUSE_S").as_deref(),
@@ -105,8 +113,8 @@ impl TurnCfg {
             "TURN_TIMEOUT_MS",
             get("TURN_TIMEOUT_MS").as_deref(),
             TIMEOUT_MS,
-            |v: &u64| (10..=1000).contains(v),
-            "a whole number of milliseconds from 10 to 1000",
+            |v: &u64| (10..=MAX_TIMEOUT_MS).contains(v),
+            "a whole number of milliseconds from 10 to 300",
         )?;
         let socket = get("TURN_SOCKET")
             .filter(|s| !s.trim().is_empty())
@@ -125,6 +133,12 @@ impl TurnCfg {
     pub fn on(&self) -> bool {
         self.socket.is_some()
     }
+}
+
+/// Whether `TURN` is set to on (a bad or unset value is false), so the caller can say why a
+/// requested check is not running.
+pub fn requested(raw: Option<&str>) -> bool {
+    raw.is_some_and(|v| switch_enabled("TURN", Some(v)).unwrap_or(false))
 }
 
 /// Whether the scorer is asked at this chunk: speech was heard in the capture, exactly
@@ -293,6 +307,11 @@ impl TurnClient {
     /// means: use the timers.
     pub fn score(&self, audio: &[f32]) -> Result<f32, String> {
         if self.busy.swap(true, Ordering::SeqCst) {
+            // a worker that died mid-request never clears the flag: say so, and stop asking
+            if let Err(TryRecvError::Disconnected) = self.rx.try_recv() {
+                self.busy.store(false, Ordering::SeqCst);
+                return Err("worker gone".to_string());
+            }
             return Err("scorer busy".to_string());
         }
         // the worker sends its answer before it clears the flag, so after the swap above any
@@ -302,9 +321,14 @@ impl TurnClient {
             self.busy.store(false, Ordering::SeqCst);
             return Err("worker gone".to_string());
         }
-        self.rx
-            .recv_timeout(self.timeout)
-            .unwrap_or_else(|_| Err("timed out".to_string()))
+        match self.rx.recv_timeout(self.timeout) {
+            Ok(r) => r,
+            Err(RecvTimeoutError::Timeout) => Err("timed out".to_string()),
+            Err(RecvTimeoutError::Disconnected) => {
+                self.busy.store(false, Ordering::SeqCst);
+                Err("worker gone".to_string())
+            }
+        }
     }
 }
 
@@ -470,6 +494,13 @@ mod tests {
 
     #[test]
     fn the_settings_default_and_reject_what_is_out_of_range() {
+        let with_turn_on = |bad: (&'static str, &'static str)| {
+            if bad.0 == "TURN" {
+                vec![bad]
+            } else {
+                vec![("TURN", "1"), bad]
+            }
+        };
         let c = TurnCfg::from_env(&env(&[]), Some("/run/u"), true).unwrap();
         assert!(!c.on(), "off unless TURN is set");
         let c = TurnCfg::from_env(&env(&[("TURN", "1")]), Some("/run/u"), true).unwrap();
@@ -493,10 +524,11 @@ mod tests {
             ("TURN_THRESHOLD", "1.5"),
             ("TURN_MIN_S", "-1"),
             ("TURN_TIMEOUT_MS", "5"),
+            ("TURN_TIMEOUT_MS", "301"),
             ("TURN_TIMEOUT_MS", "x"),
         ] {
             assert!(
-                TurnCfg::from_env(&env(&[bad]), Some("/r"), true).is_err(),
+                TurnCfg::from_env(&env(&with_turn_on(bad)), Some("/r"), true).is_err(),
                 "{bad:?}"
             );
         }
@@ -563,6 +595,40 @@ mod tests {
             t.elapsed() < Duration::from_millis(200),
             "the loop is never held for long"
         );
+    }
+
+    #[test]
+    fn bad_settings_are_ignored_while_turn_is_off_and_fatal_while_it_is_on() {
+        let bad = [("TURN_THRESHOLD", "9"), ("TURN_TIMEOUT_MS", "x")];
+        assert!(!TurnCfg::from_env(&env(&bad), Some("/r"), true)
+            .unwrap()
+            .on());
+        let mut on = bad.to_vec();
+        on.push(("TURN", "1"));
+        assert!(TurnCfg::from_env(&env(&on), Some("/r"), true).is_err());
+        assert!(requested(Some("1")) && requested(Some("on")));
+        assert!(!requested(None) && !requested(Some("0")) && !requested(Some("maybe")));
+    }
+
+    #[test]
+    fn a_dead_worker_is_reported_and_does_not_leave_the_client_busy_forever() {
+        // the request channel's receiver is gone: sending fails
+        let (tx, req_rx) = channel::<Vec<u8>>();
+        let (rep_tx, rx) = channel();
+        drop(req_rx);
+        let c = TurnClient {
+            tx,
+            rx,
+            busy: Arc::new(AtomicBool::new(false)),
+            timeout: Duration::from_millis(50),
+        };
+        assert_eq!(c.score(&[0.0; 1600]), Err("worker gone".to_string()));
+        assert!(!c.busy.load(Ordering::SeqCst));
+        // the worker died while busy: the reply channel is closed and the flag stayed set
+        drop(rep_tx);
+        c.busy.store(true, Ordering::SeqCst);
+        assert_eq!(c.score(&[0.0; 1600]), Err("worker gone".to_string()));
+        assert!(!c.busy.load(Ordering::SeqCst));
     }
 
     #[test]

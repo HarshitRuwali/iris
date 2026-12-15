@@ -93,6 +93,41 @@ class Protocol(unittest.TestCase):
         self.assertEqual(m.seen, [])
 
 
+class Deadline(unittest.TestCase):
+    def test_a_client_that_dribbles_bytes_is_cut_off_at_the_whole_request_deadline(
+        self,
+    ):
+        import time
+
+        old = turn.READ_TIMEOUT_S
+        turn.READ_TIMEOUT_S = 0.5
+        try:
+            a, b = socket.socketpair()
+            m = Fake()
+            t = threading.Thread(target=turn.handle, args=(b, m))
+            start = time.monotonic()
+            t.start()
+            a.sendall(struct.pack("<I", 50))
+            # one byte every 0.2 s: each read is well inside a per-read timeout of 0.5 s
+            for _ in range(20):
+                if not t.is_alive():
+                    break
+                try:
+                    a.sendall(b"\0")
+                except OSError:
+                    break
+                time.sleep(0.2)
+            t.join(3)
+            took = time.monotonic() - start
+            a.close()
+            b.close()
+        finally:
+            turn.READ_TIMEOUT_S = old
+        self.assertFalse(t.is_alive())
+        self.assertLess(took, 1.5)
+        self.assertEqual(m.seen, [], "the model is never run on a short request")
+
+
 @unittest.skipIf(np is None, "numpy is not installed")
 class Features(unittest.TestCase):
     def test_the_window_is_the_last_eight_seconds_padded_at_the_front(self):

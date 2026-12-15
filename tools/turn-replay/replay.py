@@ -477,6 +477,9 @@ def cmd_latency(a) -> int:
     files = sorted(glob.glob(os.path.join(os.path.expanduser(a.audio_dir), "*.wav")))[
         : a.n
     ]
+    if not files:
+        print(f"no .wav files in {a.audio_dir}", file=sys.stderr)
+        return 1
     pcms = []
     for f in files:
         audio = iris_turn.read_wav(f)

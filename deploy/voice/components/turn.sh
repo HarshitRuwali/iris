@@ -13,8 +13,8 @@ next_steps() {
   cat <<'NEXT'
   End-of-turn check (see docs/voice/turn.md):
     deploy/voice/fetch-models.sh smartturn      (the model, checked against its sha256)
-    uv run --no-project --with numpy==2.5.5 --with onnxruntime==1.32.0 python -c pass   (once: caches the two wheels the unit starts with --offline)
+    uv run --no-project --python 3.12 --with numpy==2.5.5 --with onnxruntime==1.32.0 python -c pass   (once: caches the two wheels the unit starts with --offline)
     systemctl --user enable --now iris-turn
-    (the listener asks it from its next start; TURN=0 in its environment turns the check off)
+    then set TURN=1 in iris-listen's environment and restart iris-listen (the check is off unless TURN is set)
 NEXT
 }

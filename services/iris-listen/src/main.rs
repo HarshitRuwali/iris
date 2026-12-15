@@ -81,12 +81,12 @@
 //! | `EARLY_POLL_S` | `0.3` | Seconds of audio between two partial decodes of an open capture. The same decode serves barge-in, so a capture is never decoded twice in one chunk. |
 //! | `EARLY_CONFIRM_S` | `0.4` | Seconds without speech (the VAD or level, at least one 100 ms chunk) that confirm a complete command is finished. A pause inside a request shorter than this does not cut it ("set a timer for an hour ... and a half"); one longer than this does, when the words so far are a whole command. |
 //! | `EARLY_MAX_S` | `8.0` | A capture this long or longer is no longer decoded for the early close. |
-//! | `TURN` | unset (off) | Semantic end-of-turn check; needs `WAKE_TEXT` and `VAD_MODEL`. `1`, `on`, `true` or `yes` turn it on, `0`, `off`, `false` or `no` leave it off, any other value stops the listener at start. At a pause of `TURN_PAUSE_S` inside a wake or follow request (a capture of a conversation, or one that carries a keyword-spotter hit) the last 8 s of the capture go to the `iris-turn` scorer over `TURN_SOCKET`; when it answers P(complete) at or above `TURN_THRESHOLD` the capture closes at once and the session is spooled at once, skipping `END_SILENCE_S` and `DISPATCH_S`, and the `SESSION` line ends ` turn=model p=<score>`. An answer below the threshold, no scorer, a slow one (over `TURN_TIMEOUT_MS`) or a bad reply leaves the timers in charge, as without `TURN` (one `TURN failed (<reason>), the timers decide` line when it starts failing, `TURN ok again` when it works). A bare wake closed this way is not spooled: it waits for its command as before. See [Semantic end of turn](../turn.md). |
+//! | `TURN` | unset (off) | Semantic end-of-turn check; needs `WAKE_TEXT` and `VAD_MODEL`. `1`, `on`, `true` or `yes` turn it on, `0`, `off`, `false` or `no` leave it off, any other value stops the listener at start; with `TURN` off the other `TURN_*` values are not read. At a pause of `TURN_PAUSE_S` inside a wake or follow request (a capture of a conversation, or one that carries a keyword-spotter hit) the last 8 s of the capture go to the `iris-turn` scorer over `TURN_SOCKET`; when it answers P(complete) at or above `TURN_THRESHOLD` the capture closes at once and the session is spooled at once, skipping `END_SILENCE_S` and `DISPATCH_S`, and the `SESSION` line ends ` turn=model p=<score>`. An answer below the threshold, no scorer, a slow one (over `TURN_TIMEOUT_MS`) or a bad reply leaves the timers in charge, as without `TURN` (one `TURN failed (<reason>), the timers decide` line when it starts failing, `TURN ok again` when it works). A bare wake closed this way is not spooled: it waits for its command as before. See [Semantic end of turn](../turn.md). |
 //! | `TURN_SOCKET` | `$XDG_RUNTIME_DIR/iris-turn.sock` | The scorer's unix socket (`iris-turn.service`). |
 //! | `TURN_PAUSE_S` | `0.3` | Seconds without speech (at least one 100 ms chunk) at which the scorer is asked, once per pause. A number of 0.1 or more. Counted in the VAD's chunks, so a value of `END_SILENCE_S` or more never asks. |
 //! | `TURN_THRESHOLD` | `0.98` | P(complete) at or above which the capture closes. A number above 0 and at most 1. |
 //! | `TURN_MIN_S` | `3.0` | The capture must be this many seconds long (audio up to the pause, its half second of lead-in included) before the scorer is asked, so a pause right after her name or after the first words is never the end. A number of 0 or more. |
-//! | `TURN_TIMEOUT_MS` | `150` | The longest the audio loop waits for the scorer. A whole number from 10 to 1000. A scorer that has not answered the previous request is not asked again until it has. |
+//! | `TURN_TIMEOUT_MS` | `150` | The longest the audio loop waits for the scorer. A whole number from 10 to 300. A scorer that has not answered the previous request is not asked again until it has. |
 //! | `DUCK` | `1` | Turn the music down while she listens and thinks. `0`, `off`, `false` or `no` turn it off, `1`, `on`, `true` or `yes` leave it on, any other value stops the listener at start. Needs `SPOOL_DIR` (the record of a duck, `.duck`, lives there); without it nothing is touched. With `DUCK` off and `SPOOL_DIR` set, no duck is made, but a `.duck` left by the previous run is still put back at start (otherwise the music would stay low and the relay would take the stale file for a live duck). A bare name wake (`WAKE ... (waiting for command)`; a weak wake ducks nothing), and a `wake` or `follow` session whose text the relay's matcher would not run locally (the listener asks `relay_intent` itself, whatever `EARLY` is; the `intent` key in the json follows `EARLY`, this does not), so one that goes to the models, run `soloist ctl now --json` on a worker thread, never in the audio loop. If Soloist is playing at more than `DUCK_LEVEL` percent and this listener has not ducked it already, the original volume is written to `SPOOL_DIR/.duck` (through a temp file and a rename), the file is checked once more, and `soloist ctl volume <DUCK_LEVEL>` runs; if the file has gone by then (the relay applied a volume command of his own and deleted it) nothing is set. A session the relay would run locally (a local command) is not ducked, and neither is anything a weak wake opened (a sound-alike, in a quiet room or a busy one: a bare weak wake plays no ack and ducks nothing; a name wake in the session outranks the weak one). Each `soloist` call is killed after 2 s; a failure is logged once as `DUCK failed (<reason>)` and never stops the listener. A call that failed after the daemon applied the volume (a timeout) is checked: if the volume is at `DUCK_LEVEL` the duck stands and its record is kept. |
 //! | `DUCK_LEVEL` | `20` | The volume, in percent, the music is turned down to: a whole number from 0 to 99; anything else stops the listener at start (with `DUCK` off a bad value is ignored and the default used, it only says which volume a stale duck is expected at). |
 //! | `DUCK_HOLD_S` | `1.0` | Seconds, in a row, with no wake or follow session open, no follow or answer window open (or covering the start of the open capture), no `.speaking` and no `.pending` in `SPOOL_DIR`, after which the volume is given back. A capture with no wake phrase outside any window (lyrics, the TV) does not count. Checked twice a second. A number of 0 or more; anything else stops the listener at start. |
@@ -122,8 +122,8 @@
 //! command was followed by `EARLY_CONFIRM_S` of silence and the capture was closed; no transcript. `EARLY unconfirmed
 //! (...)`: the final transcript was not a finished command after all, so the session waits for `DISPATCH_S` as usual,
 //! and its `SESSION` line still gives the `EARLY_CONFIRM_S` the capture waited as ` silence_s=`), `TURN` (once at start:
-//! `TURN on pause_s=... threshold=... min_s=... timeout_ms=...` or `TURN off`, and `TURN needs VAD_MODEL` when it was asked for
-//! without the VAD; later `TURN failed (<reason>), the timers decide` and `TURN ok again`, see `TURN`; a session closed by the
+//! `TURN on pause_s=... threshold=... min_s=... timeout_ms=...` or `TURN off`, and `TURN needs VAD_MODEL` or `TURN needs WAKE_TEXT` when it was asked for
+//! without the VAD or `WAKE_TEXT`; later `TURN failed (<reason>), the timers decide` and `TURN ok again`, see `TURN`; a session closed by the
 //! model ends its `SESSION` line ` turn=model p=<score>`, never the transcript), `ARMED`
 //! (the relay touched `.arm`; `ARMED (answer without wake word)` when that opened the answer
 //! window, `ARMED (follow window kept ...)` when his own wake or follow window was open and
@@ -295,7 +295,7 @@ struct Config {
     /// Early close: `EARLY` (needs `WAKE_TEXT`), `EARLY_POLL_S`, `EARLY_CONFIRM_S`, `EARLY_MAX_S`.
     early: EarlyCfg,
     /// The semantic end-of-turn check: `TURN`, `TURN_SOCKET`, `TURN_PAUSE_S`, `TURN_THRESHOLD`,
-    /// `TURN_TIMEOUT_MS`.
+    /// `TURN_MIN_S`, `TURN_TIMEOUT_MS`.
     turn: TurnCfg,
 }
 
@@ -2272,6 +2272,8 @@ fn main() -> Result<()> {
 /// The listener proper: `a` is `[program, <kws-dir>, <keywords.txt>, <parakeet-dir>]`.
 fn listen(a: &[String]) -> Result<()> {
     let mut cfg = load_config()?;
+    let turn_wanted_without_wake_text =
+        !cfg.wake_text && turn::requested(std::env::var("TURN").ok().as_deref());
     let (kws, ready) = build_spotter(&a[1], &a[2], cfg.kws_mode)?;
     let hotwords = hotwords_from_env()?;
     let rec = build_recognizer(&a[3], &hotwords)?;
@@ -2280,6 +2282,9 @@ fn listen(a: &[String]) -> Result<()> {
     let vad = cfg.vad_model.as_deref().map(build_vad).transpose()?;
     if vad.is_some() {
         log_event(&format!("VAD silero end_silence_chunks={}", cfg.end_quiet));
+    }
+    if turn_wanted_without_wake_text {
+        log_event("TURN needs WAKE_TEXT");
     }
     if vad.is_none() && cfg.turn.on() {
         // without the VAD a pause is a level guess: the check is not worth its risk there

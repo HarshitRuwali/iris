@@ -1,7 +1,7 @@
 # iris-turn
 
 `iris-turn`: answers whether a request is finished speaking, for the listener's optional
-`TURN` check. It keeps Pipecat's Smart Turn v3.2 model (8 MB ONNX) loaded and answers one request
+`TURN` check. It keeps Pipecat's Smart Turn v3.2 model (about 9 MB ONNX) loaded and answers one request
 per connection on `$XDG_RUNTIME_DIR/iris-turn.sock`: the last 8 s of audio in, one line
 `P <probability>` out. It is one Python file, `iris_turn.py` (numpy and onnxruntime, which the
 unit gets from uv at pinned versions), installed as `~/.local/bin/iris-turn` and run by
