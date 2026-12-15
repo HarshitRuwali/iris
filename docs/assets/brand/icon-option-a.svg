@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-labelledby="t">
+  <title id="t">Iris app icon</title>
+  <defs><linearGradient id="a" gradientUnits="userSpaceOnUse" x1="4" y1="4" x2="60" y2="60"><stop offset="0" stop-color="#7C5CFF"/><stop offset="1" stop-color="#22D3EE"/></linearGradient></defs>
+  <rect width="512" height="512" rx="112" fill="#0B1020"/>
+  <g transform="translate(96 96) scale(5)"><g fill="none" stroke="url(#a)" stroke-linecap="round">
+      <circle cx="32" cy="32" r="28" stroke-width="5"/>
+      <g stroke-width="5"><path d="M16 27.0V37.0"/><path d="M24 21.0V43.0"/><path d="M32 15.0V49.0"/><path d="M40 21.0V43.0"/><path d="M48 27.0V37.0"/></g>
+    </g></g>
+</svg>

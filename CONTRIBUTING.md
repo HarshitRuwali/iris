@@ -15,6 +15,8 @@ Everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md).
 The pages below own the steps; this file only points at them.
 
 - What the repo holds and how it is laid out: [README.md](README.md).
+- The folder layout, the dependency rules between folders and where the extras live:
+  [docs/contributing.md](docs/contributing.md).
 - Building, running and testing the voice loop (Rust and Python), including the relay's
   tests: [docs/voice/development.md](docs/voice/development.md).
 - The test runner, its naming rules and the repo-level checks: [tests/README.md](tests/README.md).
