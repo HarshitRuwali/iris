@@ -186,7 +186,7 @@ The text is normalised first: lower case, punctuation and apostrophes dropped ("
 "hi", "ok", "okay", "so", "um", "uh", "hmm", her name and "Friday" skipped, a trailing "please",
 her name or "Friday" dropped. The lists are `STOP_PHRASES` and `HOLD_PHRASES` in
 `services/iris-listen/src/wake.rs`, kept equal to the relay's by
-`services/iris-voice-relay/tests/test_phrase_lists_match.py`.
+`tests/phrase-lists-match-test.py`.
 
 | What he says (whole utterance, once or twice) | `.barge` | The utterance |
 |---|---|---|

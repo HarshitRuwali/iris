@@ -1,4 +1,5 @@
-"""Run: python3 -I services/iris-voice-relay/tests/test_phrase_lists_match.py (from the repo root).
+#!/usr/bin/env python3
+"""Run: python3 -I tests/phrase-lists-match-test.py (from the repo root).
 
 The stop and hold phrase lists live twice: STOP_PHRASES and HOLD_PHRASES (and the address
 words BARGE_LEAD) in services/iris-listen/src/wake.rs, which decides what the listener writes to
@@ -18,7 +19,7 @@ import pathlib
 import re
 import sys
 
-ROOT = pathlib.Path(__file__).resolve().parents[3]
+ROOT = pathlib.Path(__file__).resolve().parents[1]
 WAKE_RS = ROOT / "services/iris-listen/src/wake.rs"
 INTENTS_PY = ROOT / "services/iris-voice-relay/iris_intents.py"
 
