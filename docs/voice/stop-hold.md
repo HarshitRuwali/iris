@@ -12,7 +12,9 @@ listener's half (which utterances become a `.barge`, and when it checks) is in
 One list per kind, in `iris_intents.py` (`STOP_PHRASES`, `HOLD_PHRASES`, `RESUME_PHRASES`,
 `barge_phrase`), the same words the listener uses. A phrase counts only as the whole
 utterance, after dropping a leading "hey", "hi", "ok", "okay", "so", "um", "uh", "hmm", her
-names and a trailing "please" or her name; said twice ("stop stop") it is the same phrase.
+names ("iris", "friday") and a trailing "please" or her name; said twice ("stop stop") it is the same
+phrase. Punctuation and apostrophes are dropped first, so "iris's" becomes "iriss": it is not her
+name and is not stripped (a phrase around it matches nothing).
 
 | Kind | Whole utterance is one of |
 |---|---|
@@ -20,9 +22,19 @@ names and a trailing "please" or her name; said twice ("stop stop") it is the sa
 | hold | wait, wait a sec, wait a second, wait a minute, hold on, hold up, one sec, one second, just a sec, just a second, hang on, pause |
 | resume | go on, continue, carry on, go ahead, resume, keep going, ok go on, okay go on, yes go on, you can continue, please continue |
 
-A phrase with an object ("stop the music", "cancel the timer") is the command it names, and a
-stop or hold word that only starts a longer request ("stop, play some jazz instead") is not a
-stop: the request is handled as usual.
+A phrase with an object ("stop the music", "cancel the timer") is the command it names. A stop
+phrase that only leads a longer utterance ("stop, play some jazz instead") is a stop for the
+listener, which writes `stop` into `.barge` and still spools the utterance; the relay acts on the
+file, and the session is then handled as any session is. A hold phrase that leads a longer
+utterance is a plain barge-in (`name`). A session that is only a phrase is consumed by the relay
+too (below). While she is silent and the room is busy, the listener takes a bare stop or hold
+phrase only with her name: "Iris, stop". While she speaks, no name is needed.
+
+The listener has its own switch for all of this (`STOP_HOLD`, see
+[config/iris-listen.md](config/iris-listen.md)); it and the relay's `IRIS_STOP_HOLD` go on and off
+together, and the relay is deployed first: a relay that reads `.barge` words with a listener that
+only writes empty files behaves as before, the other way round a `stop` word would be read as a
+plain barge-in.
 
 ## `.barge`
 
@@ -34,8 +46,16 @@ and only one of the speaker and the serve loop gets it), reads it and acts:
 - While she speaks, the speaker takes it (checked every 0.1 s, and before each item starts).
 - While she is silent, the serve loop takes it on every pass (`Relay.check_barge`). The listener
   writes it then too, while `.pending` exists.
-- `name` is the plain barge-in: the audio stops, the rest of that reply is dropped, the room
-  gets `Iris (interrupted)` and nothing is cancelled.
+- `name` is the plain barge-in, but provisional. The listener writes it from the first partial,
+  and `stop` or `hold` follows about half a second later, when the whole utterance is known. So
+  the audio stops and the rest of the reply is paused like a hold, but the request is not
+  released for `IRIS_BARGE_SETTLE_S` (1.5 s). A `stop` in that time cancels the request, a
+  `hold` keeps the pause (a real hold from then on), and a new session or the timeout drops the
+  rest and posts `Iris (interrupted)`, as a barge-in always did. Nothing is cancelled by a
+  `name` itself. With no request in flight it is today's barge-in at once.
+- A `.barge` only acts on the requests that began at or before the file's modification time: a
+  session taken after the stop was said is not the one he stopped. The serve loop also checks
+  `.barge` before it takes a session file.
 - With `IRIS_STOP_HOLD=0` every `.barge` counts as `name`, and a stop or hold phrase in a
   session is handled as before.
 
@@ -49,7 +69,7 @@ speaks.
 ## Stop
 
 Every voice request in flight is cancelled, except the stop session itself (`Relay.cancel_locked`).
-The registry (`Relay.requests`, one `Flight` per `.pending` token) finds what each started in
+The registry (`Relay.requests`, one `Flight` per `.pending` token, kept after the token is released for as long as one of its runs is going) finds what each started in
 the relay's own state, so nothing is kept twice:
 
 | What | Cancelled by |
@@ -60,7 +80,8 @@ the relay's own state, so nothing is kept twice:
 | queued sentences, kept (held) sentences, the bridge line, text still arriving | `Voice.cancel` drops the queue; the request's `RunWatcher` and streams are cut (`RunWatcher.cancel`), its bridge timer stopped |
 | the audio now playing | the speaker stops it (`Voice._silenced`) |
 | an open approval or question | the question is closed; an approval is answered "no" at the gateway, silently |
-| background helper jobs | `bg_task.py cancel JOB_ID` for each running job whose record names one of the request's Hermes sessions and that started after the request did |
+| background helper jobs | `bg_task.py cancel JOB_ID` for each running job whose record names one of the request's Hermes sessions and that started after the request did; the sessions are kept on the request when its run is registered, so a job is still found after the run ended and she is saying "Started it" |
+| a "yes" in its veto window | a stop or hold counts as the no those words always were: the confirm is closed and nothing runs |
 | `.pending` | the request's token is released |
 | a request waiting for a slot | removed from the queue |
 
@@ -118,7 +139,11 @@ lands.
   them is thrown away.
 - Silent (the request is still working): the requests are marked paused, and their reply is
   buffered when it arrives instead of spoken.
-- The follow window opens, so a resume phrase needs no wake word. A bridge line is dropped, not
+- The follow window opens, so a resume phrase needs no wake word, and it is opened again every
+  4 s while a reply is held (the listener's window is shorter than the hold), so "go on" works
+  at any time inside `IRIS_HOLD_RESUME_S`. While held, the run's slow notice, "on it" and
+  progress clips are not said, and its `Iris: ...` post waits: it is posted on resume, or the
+  held text takes its place, so the room never gets the same reply twice. A bridge line is dropped, not
   held. An approval question is still asked.
 - Resume (within `IRIS_HOLD_RESUME_S`, default 20) speaks what was kept from the cut sentence on,
   in order. A resume phrase when nothing is held is an ordinary request.
@@ -134,6 +159,7 @@ lands.
 |---|---|---|
 | `IRIS_STOP_HOLD` | unset (on) | `0` turns this page off: every `.barge` is a plain barge-in and stop and hold phrases are handled as before. |
 | `IRIS_HOLD_RESUME_S` | `20` | Seconds a held reply is kept for a resume phrase. A value that is no positive number gets the default. |
+| `IRIS_BARGE_SETTLE_S` | `1.5` | Seconds a plain barge-in stays provisional (see `.barge`). A value that is no positive number gets the default. |
 
 Both are listed with the other relay variables in [config/iris-voice-relay.md](config/iris-voice-relay.md).
 

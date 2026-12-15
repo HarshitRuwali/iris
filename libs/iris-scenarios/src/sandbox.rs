@@ -546,6 +546,7 @@ fn settings_env(p: &Paths, plan: &EnvPlan) -> Vec<(&'static str, String)> {
         ("IRIS_BRIDGE_AFTER_S", "1".to_string()),
         ("IRIS_STOP_HOLD", "1".to_string()),
         ("IRIS_HOLD_RESUME_S", "20".to_string()),
+        ("IRIS_BARGE_SETTLE_S", "1.5".to_string()),
         ("IRIS_VOICE_REASONING", "low".to_string()),
         ("IRIS_MEMORY_URL", String::new()),
         ("IRIS_MEMORY_MIN_SCORE", "0.75".to_string()),

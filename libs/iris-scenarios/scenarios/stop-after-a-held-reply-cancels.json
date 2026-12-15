@@ -1,5 +1,5 @@
 {
-  "about": "A hold phrase while a request is still working buffers its reply (the run ends, the reply is posted but not spoken); a stop then cancels the held request, so nothing is ever said and no held line is posted.",
+  "about": "A hold phrase while a request is still working buffers its reply (the run ends, its post waits, nothing is spoken); a stop then cancels the held request, so nothing is ever said and no held line is posted.",
   "gateway": {"runs": [{"events": [{"event": "message.delta", "delta": "It is all quiet. Nothing is firing.", "delay_ms": 1500}, {"event": "run.completed", "delay_ms": 100}]}]},
   "steps": [
     {"drop": {"session": {"text": "check the latest alert in the homelab", "origin": "wake", "heard_ms": "auto"}}},
@@ -8,7 +8,7 @@
     {"drop": {"session": {"text": "hold on", "origin": "wake", "heard_ms": "auto"}}},
     {"wait": {"journal": "hold: 1 request(s) paused", "timeout_s": 10}},
     {"wait": {"journal": "event run.completed", "timeout_s": 10}},
-    {"wait": {"lane": "matrix", "contains": "Iris: It is all quiet.", "timeout_s": 10}},
+    {"wait": {"lane": "matrix", "contains": "You: check the latest alert", "timeout_s": 10}},
     {"write": {"file": ".barge", "content": "stop\n"}},
     {"wait": {"lane": "matrix", "contains": "Iris (stopped)", "timeout_s": 10}},
     {"wait": {"file": ".pending", "exists": false, "timeout_s": 10}},
@@ -44,7 +44,6 @@
     "matrix": [
       {"flags":["-q","--text-only"],"text":"You: check the latest alert in the homelab","to":"matrix:!notes:sandbox.test"},
       {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
-      {"flags":["-q","--text-only"],"text":"Iris: It is all quiet. Nothing is firing.","to":"matrix:!notes:sandbox.test"},
       {"flags":["-q","--text-only"],"text":"Iris (stopped)","to":"matrix:!notes:sandbox.test"}
     ]
   }
