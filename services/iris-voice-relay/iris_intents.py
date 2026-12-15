@@ -1400,6 +1400,97 @@ def listener_intent(raw, text, origin):
     return (None, why) if why else (intent, "")
 
 
+# ---- stop, hold and resume: whole-utterance phrases ----------------------------------------
+# The contract with iris-listen (docs/voice/behaviour.md "Stop and hold"): the listener
+# writes SPOOL/.barge as `stop`, `hold` or `name` from these same lists, and the relay reads
+# the same lists for a session that reaches it. A phrase counts only as the WHOLE utterance
+# (said twice is the same phrase: "stop stop"). Apostrophes are dropped before matching.
+BARGE_LEAD = frozenset(
+    {"hey", "hi", "ok", "okay", "so", "um", "uh", "hmm", "iris", "friday"}
+)
+BARGE_TRAIL = frozenset({"please", "iris", "friday"})
+STOP_PHRASES = frozenset(
+    {
+        "stop",
+        "stop it",
+        "stop that",
+        "stop talking",
+        "cancel",
+        "cancel it",
+        "cancel that",
+        "never mind",
+        "nevermind",
+        "forget it",
+        "forget that",
+        "enough",
+        "thats enough",
+        "shut up",
+        "be quiet",
+        "quiet",
+    }
+)
+HOLD_PHRASES = frozenset(
+    {
+        "wait",
+        "wait a sec",
+        "wait a second",
+        "wait a minute",
+        "hold on",
+        "hold up",
+        "one sec",
+        "one second",
+        "just a sec",
+        "just a second",
+        "hang on",
+        "pause",
+    }
+)
+RESUME_PHRASES = frozenset(
+    {
+        "go on",
+        "continue",
+        "carry on",
+        "go ahead",
+        "resume",
+        "keep going",
+        "ok go on",
+        "okay go on",
+        "yes go on",
+        "you can continue",
+        "please continue",
+    }
+)
+
+
+def barge_words(text):
+    """The words of `text` for stop, hold and resume matching: lower case, no punctuation or
+    apostrophes, leading address words (BARGE_LEAD) and a trailing "please" or her name
+    dropped, and a phrase said twice reduced to one."""
+    t = re.sub(r"[^a-z0-9 ]", " ", text.lower().replace("\u2019", "").replace("'", ""))
+    words = t.split()
+    while words and words[0] in BARGE_LEAD:
+        words.pop(0)
+    while words and words[-1] in BARGE_TRAIL:
+        words.pop()
+    half = len(words) // 2
+    if len(words) % 2 == 0 and half and words[:half] == words[half:]:
+        words = words[:half]
+    return " ".join(words)
+
+
+def barge_phrase(text):
+    """ "stop", "hold" or "resume" when the whole of `text` is one of those phrases (the
+    lists above), else None. Pure; the relay decides whether anything is in flight."""
+    core = barge_words(text)
+    if core in STOP_PHRASES:
+        return "stop"
+    if core in HOLD_PHRASES:
+        return "hold"
+    if core in RESUME_PHRASES:
+        return "resume"
+    return None
+
+
 def heard_command(text, playing=None):
     """The Intent a session without a wake phrase ("heard", "armed") may run, or None
     (drop it): a HEARD_OK intent when the words that were said hold a media word. The test

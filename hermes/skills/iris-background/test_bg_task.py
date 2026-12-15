@@ -1910,6 +1910,28 @@ def t_goal_refused_when_empty():
     )
 
 
+def t_record_names_the_hermes_session_that_started_it():
+    """The voice relay cancels the jobs a stopped request started by this field."""
+    fresh("session", IRIS_BG_MAX_RUNNING="50")
+    os.environ.pop("HERMES_SESSION_ID", None)
+    check(
+        "session" not in bg._new_job(TITLE, "g"), "a start from a shell has no session"
+    )
+    for bad in ("", "  ", "has space", "a/b", "x" * 200, "-lead", "semi;colon"):
+        os.environ["HERMES_SESSION_ID"] = bad
+        check("session" not in bg._new_job(TITLE, "g"), "not a plain session id", bad)
+    os.environ["HERMES_SESSION_ID"] = " iris-voice-desk-1797341479740 "
+    job = bg._new_job(TITLE, "g")
+    check(
+        job.get("session") == "iris-voice-desk-1797341479740",
+        "the session is recorded",
+        job,
+    )
+    saved = read_record(pathlib.Path(os.environ["IRIS_BG_DIR"]), job["id"])
+    check(saved.get("session") == "iris-voice-desk-1797341479740", "and saved", saved)
+    os.environ.pop("HERMES_SESSION_ID", None)
+
+
 def t_budget_recorded():
     fresh("budget", FAKE_HERMES_MODE="ok", IRIS_BG_BUDGET_S="900")
     job = bg._new_job(TITLE, "g")
@@ -3107,7 +3129,7 @@ TESTS = [
     t_deliver_slow_send_does_not_delay_the_announcement, t_deliver_absent, t_deliver_dead_worker,
     t_deliver_command_is_idempotent, t_helper_prompt_stops_before_critical_actions,
     t_goal_from_stdin, t_goal_trailing_newline, t_goal_refused_when_empty, t_budget_recorded,
-    t_cli_basics, t_cli_show_default_steps, t_helper_session_that_used_a_work_tool_is_work,
+    t_record_names_the_hermes_session_that_started_it, t_cli_basics, t_cli_show_default_steps, t_helper_session_that_used_a_work_tool_is_work,
     t_deliver_is_text_only_and_the_text_travels_on_stdin,
     t_update_is_serialised_by_the_record_lock,
     t_cancel_during_the_finish_stands_and_nothing_is_delivered,

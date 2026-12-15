@@ -148,7 +148,9 @@ with "Friday" as "On Friday" (`speech_text` in `iris_voice_relay.py`). The rule 
   words. The relay then drops the rest of that reply, the sentences already queued and
   those still streaming in. Other speech, such as a TV, does not interrupt her. The
   utterance itself is then routed like any other, so it still needs a wake phrase or an
-  open window to become a request.
+  open window to become a request. A stop or hold phrase that is the whole utterance is a
+  different thing: `.barge` then says `stop` or `hold`, and the relay cancels or pauses the
+  requests in flight, also while she is silent. See [Stop and hold](stop-hold.md).
 - The mic stays open, but only a wake phrase (or the window right after one, or right
   after a reply she spoke) lets speech reach Hermes; a `heard` or `armed` session never does. Background audio can still get
   through right after a wake, so the Hermes instructions say that when the text is not a
