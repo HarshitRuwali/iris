@@ -158,8 +158,9 @@ Hermes's first text then came 6 to 11 s later. So a request the fast tier takes 
 starts a Hermes run at once, held, and the decision only chooses what happens to it.
 `IRIS_PARALLEL_HERMES=0` turns this off.
 
-The held run has a Hermes session of its own and his raw transcript, exactly the body a
-normal run for the request gets. While it is held the relay reads its event stream into a
+The held run has the session and his raw transcript that a normal run for the request gets:
+a session of its own with `IRIS_WARM_SESSION=0`, otherwise [the warm desk
+session](#the-warm-desk-session) when it is free. While it is held the relay reads its event stream into a
 buffer and does nothing with it: no speech, no clip, no Matrix post, no history entry, no
 approval prompt or yes/no question and no follow window. Then:
 
@@ -201,9 +202,8 @@ default model (the held run was started before the route was known), not on
 
 A held run is started only when all of this holds: the request is a fresh `wake` request
 (not a follow-up, an answer to her question or a test session) that the fast tier takes;
-it is not [a weak wake in a busy room](#a-weak-wake-in-a-busy-room); `IRIS_WARM_SESSION`
-is not `1` and `IRIS_MEMORY_URL` is empty (those paths keep working as they are); and a
-slot of the 4 parallel runs is free. A held run holds a slot, so a request that arrives
+it is not [a weak wake in a busy room](#a-weak-wake-in-a-busy-room); `IRIS_MEMORY_URL` is
+empty (that path keeps working as it is); and a slot of the 4 parallel runs is free. A held run holds a slot, so a request that arrives
 while it is held queues if the others are busy, and starts when the held run is settled.
 A held run whose start fails is logged as `held run not started: <exception name>`, and
 the request goes the normal way.
@@ -245,12 +245,16 @@ gate](voiceprint-gate.md) judges every weak wake by its voice and drops one that
 
 ## The warm desk session
 
-Off by default (`IRIS_WARM_SESSION` unset): every voice request starts a new Hermes session
-`iris-voice-<ms>`, so the gateway rebuilds its prompt and reads about 11,000 tokens again each
-time. With `IRIS_WARM_SESSION=1`, new requests share one session,
-`iris-voice-desk-<ms of its start>`. The switch stays off until the warm mode has been measured
-at real desk gaps: it saves the rebuild only when the next request comes soon enough for
-Hermes's prompt cache to still hold, which has not been measured yet.
+On by default; `IRIS_WARM_SESSION=0` gives every voice request a new Hermes session
+`iris-voice-<ms>` instead, so the gateway builds its session and prompt again each time. With
+the default, new requests share one session, `iris-voice-desk-<ms of its start>`. What it
+saves is the per-request session build (measured on the gateway: about 0.5 s before the first
+model call of a fresh session, none in a session that already ran a turn) and the changing
+text in the instructions, which breaks the provider's prompt cache every minute (the time
+note), see below. It does not shorten a model call or a tool round: measured with a
+one-turn-apart pair of runs the first text came at the same time within noise (1.8 s against
+1.3 to 1.5 s), so the gain is small and is not the 7.6 s the Hermes path takes at the median,
+most of which is tool rounds, see [the Hermes path](#where-the-hermes-path-spends-its-time).
 
 For a run in an existing session Hermes loads the conversation from its own store, so the relay
 sends no `conversation_history` (a history in the body is used for that one turn and is not
@@ -301,13 +305,95 @@ recent conversation) when:
 Test runs, answers to her own questions and lookups keep their own sessions. An `[IGNORE]`d run
 in a session of its own leaves the desk session alone.
 
+### With the held run
+
+A [held run](#parallel-hermes) goes into the desk session when it is free, so the common path
+(a wake request the fast tier sends to Hermes) uses the warm session and the held run together:
+
+- **Adopted**: the held run is the desk session's turn. The desk counts it (turns, characters)
+  and marks as seen only the exchanges its body carried, so an exchange handled while the
+  fast tier decided is still told to the session on its next turn.
+- **Stopped** (the fast tier answers, a drop, a repair that changes words, a held run that was
+  too slow to start): Hermes stores the turn the held run was given, finished or cut off, and
+  would show the next request in that session a question nobody answered. The desk session is
+  rolled over (`desk session: rolled over (held run stopped)`) and the next request starts a
+  new one with the recent conversation as the note. The cost is the same as every request had
+  before the warm session, and only for requests the fast tier did not send on. A held run
+  whose start failed never reached Hermes and leaves the session alone.
+- **Busy**: while a held run holds the desk session, a request that arrives gets a session of
+  its own (`(session busy)`), as with a run in flight.
+
 Every voice run also carries `model_options.reasoning.effort` (`IRIS_VOICE_REASONING`, default
 `low`; empty sends nothing), a separate switch from the warm session. Hermes's
 `agent.reasoning_overrides` in `~/.hermes/config.yaml` already maps the Sonnet, Opus and Haiku
 5.5 models to `low`, and the API server applies it to `/v1/runs` when the body names no effort,
 so the setting is a guarantee that does not depend on that file.
 
-With only `IRIS_WARM_SESSION` unset or not `1` (and the memory pre-fetch at its default, off), a
-request body is what the relay sent before the warm session: a session of its own, the recent
-conversation as `conversation_history`, the changing notes in the instructions and nothing in
-the input but his words (plus `model_options` while the reasoning switch is on).
+With `IRIS_WARM_SESSION=0` (and the memory pre-fetch at its default, off), a request body is
+what the relay sent before the warm session: a session of its own, the recent conversation as
+`conversation_history`, the changing notes in the instructions and nothing in the input but
+his words (plus `model_options` while the reasoning switch is on).
+
+### Where the Hermes path spends its time
+
+Measured on 2026-12-15 from the gateway's own log and session store (timings, token counts and
+tool names only; no transcript or secret read): the 57 voice runs on Sonnet since 2026-12-11
+(14 replies with a result in the 50 the log holds call timings for, the rest `[IGNORE]`
+verdicts), the relay's `latency:` lines, and 10 harmless read-only runs sent for the purpose.
+The first text of a Hermes-path request is, in order:
+
+| Stage | Seconds | Note |
+|---|---|---|
+| fast tier decides | 0.6 to 2.8, median about 1.6 | a held run overlaps it; a follow-up gets no held run, so there it is added in front of the run |
+| run start to the first model call | 0.4 to 1.1, median 0.8 | the gateway builds the session and its prompt; about 0 in a session that already ran a turn |
+| one model call | 0.6 to 1.0 for a verdict or a short sentence, 1.3 to 3.6 for a reply | a cold prompt cache adds about 0.8 s (verdict-only runs: 3.0 s against 2.3 s at the median); 11 of the 57 runs were cold (the cache holds 1 hour) |
+| each tool round | 2 to 3 | one model call plus the tool (0.1 to 0.9 s) |
+
+A run with no tool call is 1.3 to 2.5 s; one with two tool calls 5 to 8 s (the two-step song
+search and play is the common one); a run that hunts for a tool takes 9 to 19 s (a calendar
+question run with the `iris-google` skill missing from the gateway took five command rounds
+before it found a way). The relay's own part is the 0.01 s POST. So the median 7.6 s comes from
+tool rounds and from the serial fast-tier wait on requests that get no held run, not from the
+model or the gateway start. Whether the reply text streams while the model writes it is not
+settled: on 200-character replies all deltas of the run arrived within 0.1 s of its end.
+
+What the relay changed for it: the warm session and the held run work together (above), the
+time note and every other changing note ride in the input, so the instructions (and with them
+the cached prefix) are byte-identical from request to request, and the [bridge
+line](#the-bridge-line) covers the wait that remains.
+
+### The bridge line
+
+While a request that was sent to Hermes works, nothing is said by default, and the
+[filler clips](data-flow.md) stay off (`IRIS_WAIT_CLIPS`). The bridge line is not one of
+them: it is one short line about this request, built from his words, said at most once.
+
+When the fast tier routes a request to Hermes (`=> hermes` or `=> lookup`) its header may end
+with ` || say: <line>`, for example `=> hermes: what's on my calendar tomorrow || say:
+Checking tomorrow's calendar.` The relay cuts it off the request (it never reaches Hermes)
+and checks it (`bridge_line`): two to eight words, starting with a verb in -ing, ending in a
+full stop, sharing at least one word with what he said (or the repair), no question, no answer
+or promise (a first-person word, a future, a state like "is" or "have", a number, "done",
+"found", "here"), no comma or colon, and no filler ("Looking into it."). A line that fails is
+dropped (`fast: bridge line refused`; the journal never holds the line) and nothing is said.
+
+When the run has produced no reply text `IRIS_BRIDGE_AFTER_S` (default 1.0 s) after the
+request was handed to Hermes (an adopted held run counts from its adoption), the line is said:
+
+- once per request, whatever happens to the run (a retry, a queue, a held run adopted late);
+- never when Hermes's first text has come or a sentence of its reply is queued, also if it
+  came while the fast tier decided; a line still waiting in the speaker's queue when the
+  reply's first sentence is queued is skipped at its turn;
+- never for a held run before it is adopted, and never for a stopped one;
+- only for a wake request (not a follow-up, which may be the TV and then ends `[IGNORE]`; not
+  a weak wake in a busy room), never for a test session, in call mode or while the speaker is
+  muted (nothing is said or posted);
+- never when the fast tier did not run or gave no line: the relay invents no generic line.
+
+It is queued under the request's own order number, so it never talks over an earlier reply,
+and he can talk over it like over any reply. After it is spoken the follow window opens as
+after any spoken line (`.follow`), so he can say the next thing; a second request that arrives
+while the first run works is a run of its own (up to the 4 parallel runs), and the first
+run's reply is spoken, in request order, when it lands. A line costs the fast tier about ten
+more tokens before it decides. `IRIS_BRIDGE_LINE=0` turns it off, and the prompt then has no
+paragraph asking for it.

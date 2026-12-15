@@ -89,8 +89,8 @@ EMEET mic -> pw-record -> iris-listen -> voice-spool/<ms>.wav + <ms>.json
    model that routes it (see [The fast tier](fast-tier.md#the-fast-tier)): it answers a plain question,
    sends a question that needs the web to Hermes on the lookup model, drops a follow-up
    that was clearly not meant for her, and hands the rest to Hermes. A Hermes run starts at once
-   (`POST /v1/runs`, its own session `iris-voice-<ms>`, or the warm desk session when
-   `IRIS_WARM_SESSION=1`, see [The warm desk session](fast-tier.md#the-warm-desk-session)), in parallel with
+   (`POST /v1/runs`, the warm desk session or, with `IRIS_WARM_SESSION=0`, its own session
+   `iris-voice-<ms>`, see [The warm desk session](fast-tier.md#the-warm-desk-session)), in parallel with
    runs still going (up to 4; more wait for a slot, and a run holds its slot from the moment it
    is decided, while its POST is still in flight, see [The relay lock](development.md#the-relay-lock)). A `heard` or `armed`
    session may be the TV, so it never starts a request of its own: an `armed` one can
@@ -100,7 +100,8 @@ EMEET mic -> pw-record -> iris-listen -> voice-spool/<ms>.wav + <ms>.json
    does not know), whoever asks, so no code path can send one to Hermes (see
    [Origin gating](fast-path.md#the-local-fast-path) and [The rules the owner set](behaviour.md#the-rules-the-owner-set)).
    The relay keeps its own conversation (it feeds the fast tier, and a run in a session of its
-   own, which is every run unless `IRIS_WARM_SESSION=1`): each finished exchange is added at
+   own, which is every run with `IRIS_WARM_SESSION=0` and a request that arrives while the desk
+   session is busy): each finished exchange is added at
    the end, so a run that gets it as `conversation_history` sees the same start of it every
    time and Hermes's prompt cache can match that start. When it passes 24 messages it is cut back in one go to the newest 12
    (whole exchanges), rather than losing its oldest pair on every request.
@@ -173,8 +174,11 @@ EMEET mic -> pw-record -> iris-listen -> voice-spool/<ms>.wav + <ms>.json
    once per question, and only for one whose prompt has been spoken. A prompt whose
    question was answered or lapsed while it waited is skipped and arms nothing. An
    ordinary reply, playback or a busy run never arms it, and neither does a test session.
-7. A run that takes time says nothing until its reply: the clips below are off by default
-   and `IRIS_WAIT_CLIPS=1` brings them back. With them on, it gets two notices at most.
+7. A run that takes time says nothing until its reply, except for [the bridge
+   line](fast-tier.md#the-bridge-line): when the fast tier gave the request one, it is said once
+   if no reply text has come 1 s after the hand-off. That is one line about this request
+   ("Checking tomorrow's calendar."), not the generic clips below, which are off by default
+   and `IRIS_WAIT_CLIPS=1` brings back. With them on, it gets two notices at most.
    At the first `tool.started` event of a
    known kind (the event on the run stream carries `tool`, the tool's name, `preview` and
    `tool_call_id`; `tool` and `preview` match web, mail, calendar, schedule, music,

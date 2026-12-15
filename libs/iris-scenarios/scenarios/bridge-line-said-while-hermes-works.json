@@ -1,0 +1,57 @@
+{
+  "about": "A request the fast tier sends to the gateway with a bridge line: while no reply text has come the line is said once, then the reply follows.",
+  "env": {"IRIS_BRIDGE_LINE": "1", "IRIS_BRIDGE_AFTER_S": "0.3"},
+  "gateway": {"runs": [{"events": [{"event": "message.delta", "delta": "All quiet. ", "delay_ms": 1500}, {"event": "message.delta", "delta": "Nothing is firing.", "delay_ms": 100}, {"event": "run.completed", "delay_ms": 100}]}]},
+  "fast": {"replies": [{"deltas": ["=> hermes: check the latest alert in the homelab || say: Looking at the latest alert.\n"]}]},
+  "steps": [
+    {"drop": {"session": {"text": "check the latest alert in the homelab", "origin": "wake", "heard_ms": "auto"}}},
+    {"wait": {"lane": "audio", "contains": "Nothing is firing.", "timeout_s": 10}},
+    {"wait": {"lane": "matrix", "contains": "Iris: All quiet.", "timeout_s": 10}},
+    {"wait": {"lane": "ctl:.follow", "contains": "touched", "timeout_s": 10}}
+  ],
+  "expect": {
+    "audio": [
+      {"say":"Looking at the latest alert.","speaking":true},
+      {"say":"All quiet.","speaking":true},
+      {"say":"Nothing is firing.","speaking":true}
+    ],
+    "ctl:.follow": [
+      "touched",
+      "touched"
+    ],
+    "fast": [
+      {"request":{"max_tokens":200,"messages":[{"prompt":"fnv:f919c3f6e3","report":"No weather report is available: a weather question is => hermes.","role":"system"},{"content":"check the latest alert in the homelab","role":"user"}],"model":"qwen3.8-27b","reasoning_effort":"none","stream":true}}
+    ],
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav"]}
+    ],
+    "gateway:run-1": [
+      {"POST":"/v1/runs","body":{"conversation_history":[],"input":"check the latest alert in the homelab","instructions":{"base":"fnv:4968fb0355","tail":"It is now <time>. Answer a question about the time, the date or the day from this, without a tool."},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-<stamp>"}},
+      {"GET":"/v1/runs/run-1/events"},
+      {"GET":"/v1/runs/run-1"}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "session (37 chars)",
+      "fast: bridge line kept",
+      "fast: route hermes",
+      "held run run-1 started",
+      "run run-1 (1 in parallel) (adopted)",
+      "bridge line said",
+      "event run.completed",
+      "work terms file missing: only the site terms apply",
+      "latency: first_text=<s> first_audio=<s> synth=<s> run=<s> path=hermes listen=<s> fast=<s> spec=adopted"
+    ],
+    "matrix": [
+      {"flags":["-q","--text-only"],"text":"You: check the latest alert in the homelab","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: All quiet. Nothing is firing.","to":"matrix:!notes:sandbox.test"}
+    ],
+    "tts": [
+      {"result":"ok","text":"Looking at the latest alert.","via":"socket"},
+      {"result":"ok","text":"All quiet.","via":"socket"},
+      {"result":"ok","text":"Nothing is firing.","via":"socket"}
+    ]
+  }
+}

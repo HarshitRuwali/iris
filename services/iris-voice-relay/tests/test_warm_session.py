@@ -16,8 +16,8 @@ reply, and nothing of a conversation_history, which Hermes uses for the one turn
   - the desk session rolls over after HISTORY_TTL_S idle, after an announcement (whose words
     the new session is told), after an [IGNORE]d run in it, after IRIS_WARM_MAX_TURNS turns or
     IRIS_WARM_MAX_CHARS characters and when its first run could not be posted;
-  - with only IRIS_WARM_SESSION left at its default the relay sends what it sent before the
-    warm session; the defaults are warm off, memory off, reasoning low;
+  - with IRIS_WARM_SESSION=0 the relay sends what it sent before the
+    warm session; the defaults are warm on, memory off, reasoning low;
   - the memory block holds only hits above the score (the first three), goes in the input, is
     scoped to the agent ids, never waited for under the relay's lock or longer than
     MEMORY_WAIT_S, a failure logs no content, and a failure pauses the searches;
@@ -531,7 +531,7 @@ def test_with_only_the_warm_switch_off_the_body_is_what_it_was_before():
         check(m.instructions() == before_instructions(), "instructions() changed")
 
 
-def test_the_defaults_are_warm_off_memory_off_reasoning_low():
+def test_the_defaults_are_warm_on_memory_off_reasoning_low():
     names = (
         "IRIS_WARM_SESSION",
         "IRIS_MEMORY_URL",
@@ -540,7 +540,7 @@ def test_the_defaults_are_warm_off_memory_off_reasoning_low():
         "IRIS_VOICE_REASONING",
     )
     with unset(*names):
-        check(not m.warm_session(), "the warm session is on by default")
+        check(m.warm_session(), "the warm session is off by default")
         check(m.memory_url() == "", "the memory pre-fetch is on by default")
         check(m.memory_min_score() == 0.75, f"{m.memory_min_score()}")
         check(m.memory_agents() == "hermes", f"{m.memory_agents()!r}")
@@ -552,8 +552,10 @@ def test_the_defaults_are_warm_off_memory_off_reasoning_low():
             r.with_memory(m.Utterance("hi", "wake")).memory is None,
             "a search started by default",
         )
+    with settings(IRIS_WARM_SESSION="0"):
+        check(not m.warm_session(), "0 turns the warm session off")
     with settings(IRIS_WARM_SESSION="true"):
-        check(not m.warm_session(), "only 1 turns the warm session on")
+        check(m.warm_session(), "only 0 turns the warm session off")
 
 
 def test_the_reasoning_effort():
@@ -871,7 +873,7 @@ test_an_ignored_run_in_the_desk_session_rolls_it_over()
 test_a_yes_follows_its_question_directly()
 test_a_restart_starts_a_new_desk_session()
 test_with_only_the_warm_switch_off_the_body_is_what_it_was_before()
-test_the_defaults_are_warm_off_memory_off_reasoning_low()
+test_the_defaults_are_warm_on_memory_off_reasoning_low()
 test_the_reasoning_effort()
 test_memory_block_holds_only_hits_above_the_score()
 test_the_search_is_scoped_to_the_agents()
