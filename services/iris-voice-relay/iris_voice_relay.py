@@ -265,7 +265,15 @@ Environment variables (all optional):
                    the newest Hermes environment named in HERMES_HOME/installs/*/facts.json
   IRIS_SPOTIFY_SEARCH
                    the track search helper run with HERMES_PYTHON, default
-                   iris_spotify_search.py next to this file
+                   iris_spotify_search.py next to this file (also run with --playlists,
+                   for "play the playlist <name>")
+  IRIS_PLAYLIST_CACHE_S
+                   seconds his playlist list is reused before it is fetched again,
+                   default 600; a name that matches none refetches it (once a minute)
+  IRIS_MUSIC_CONTEXT_S
+                   seconds after a music command of a wake or follow session during which a
+                   playlist can be asked for without the wake word (the player playing now
+                   counts too), default 900
   IRIS_WAIT_CLIPS  "1" brings back the clips said while a run works (the "on it" clip after
                    WORKING_AFTER_S, the per-tool clips); default off: nothing until the reply
   IRIS_WARM_SESSION
@@ -2995,6 +3003,16 @@ DECLINE = object()  # a handler could not do it locally: the request goes to Her
 SPOTIFY_PLAYER = "spotify"  # the MPRIS player (by name prefix) playerctl prefers
 PLAYER_CMD_S = 3  # timeout of one player command (playerctl or soloist ctl)
 SEARCH_CMD_S = 8  # timeout of the Spotify track search for "play <name>"
+PLAYLIST_CMD_S = (
+    20  # timeout of the fetch of his playlists (a few pages of the Spotify API)
+)
+PLAYLIST_REFETCH_S = 60  # a miss refetches the playlists at most this often
+PLAYLIST_CACHE_DEFAULT_S = (
+    600  # how long the fetched playlists are used (IRIS_PLAYLIST_CACHE_S)
+)
+MUSIC_CONTEXT_DEFAULT_S = (
+    900  # how long a music command opens the context (IRIS_MUSIC_CONTEXT_S)
+)
 # Timeout of one iris-lamp command. With its daemon running the command returns at once; with
 # none it connects to the lamp itself, which takes up to about 25 s.
 LAMP_CMD_S = 45
@@ -3079,6 +3097,7 @@ REPAIR_LOCAL = iris_intents.HEARD_OK | {
     "play_music",
     "play_named",
     "play_artist",
+    "play_playlist",
     "time",
     "date",
     "timer_set",
@@ -3087,7 +3106,7 @@ REPAIR_LOCAL = iris_intents.HEARD_OK | {
 }
 # Of those, the ones whose arguments are all checkable against his words (no free text):
 # a repair into one of these may change more words than repair_ok allows (grounded_repair).
-REPAIR_GROUNDED = REPAIR_LOCAL - {"play_named", "play_artist"}
+REPAIR_GROUNDED = REPAIR_LOCAL - {"play_named", "play_artist", "play_playlist"}
 # Words too common to tie a repair without values to what he said (grounded_repair).
 REPAIR_STOP = frozenset(
     {"the", "and", "you", "can", "for", "please", "now", "this", "that"}
@@ -3099,6 +3118,7 @@ QUIET = frozenset(
         "play",
         "play_named",
         "play_artist",
+        "play_playlist",
         "resume",
         "next",
         "previous",
@@ -3496,6 +3516,10 @@ class Local:
         self.spawn = spawn_thread
         self.now = datetime.datetime.now
         self.premute = None  # player volume before "mute", for "unmute"
+        # his playlists, [{"name", "uri"}], as last fetched; the time of that fetch (or of the
+        # last failed try) on time.monotonic(); the time a miss last refetched them
+        self.playlists, self.playlists_at, self.playlists_miss_at = None, None, None
+        self.playlists_lock = threading.Lock()  # nosafe: SAFE401
 
     def dispatch(self, intent, req, started):
         self.relay.follow_chain.local()
@@ -3521,7 +3545,7 @@ class Local:
             self.relay.hand_to_hermes(req)
             return
         if not failed:
-            self.relay.focus_after(intent)
+            self.relay.focus_after(intent, req.origin)
         self.finish(req, reply, started, not quiet)
         log(f"local {intent.name} ({(time.monotonic() - started) * 1000:.0f} ms)")
 
@@ -3561,7 +3585,7 @@ class Local:
                 continue
             ran.append((words, reply, quiet))
             if not failed:
-                self.relay.focus_after(intent)
+                self.relay.focus_after(intent, req.origin)
         self.finish_parts(req, started, ran, declined)
         log(
             f"local: {len(parts)} commands done ({(time.monotonic() - started) * 1000:.0f} ms)"
@@ -3634,6 +3658,70 @@ class Local:
             log(f"track search failed: {type(e).__name__}: {e}")
             return None
         return found if isinstance(found, dict) and found.get("uri") else None
+
+    def fetch_playlists(self):
+        """All of his Spotify playlists, [{"name", "uri"}], from the search helper's
+        --playlists run with Hermes's Python; None when that could not run (no helper, no
+        Hermes Python, a failure or a timeout), logged without any name."""
+        python, helper = hermes_python(), search_helper()
+        if not python or not helper.is_file():
+            log("playlist fetch unavailable: no Hermes Python or no helper")
+            return None
+        try:
+            r = self.run_cmd([python, "-I", str(helper), "--playlists"], PLAYLIST_CMD_S)
+            if r.returncode:
+                log(f"playlist fetch failed: {r.stderr.strip()[:200]}")
+                return None
+            found = json.loads(r.stdout)
+        except (OSError, subprocess.SubprocessError, ValueError) as e:
+            log(f"playlist fetch failed: {type(e).__name__}: {e}")
+            return None
+        if not isinstance(found, list):
+            return None
+        return [
+            p
+            for p in found
+            if isinstance(p, dict)
+            and isinstance(p.get("name"), str)
+            and isinstance(p.get("uri"), str)
+            and p["uri"]
+        ]
+
+    def playlist_list(self, miss=False):
+        """His playlists: the cached list while it is younger than IRIS_PLAYLIST_CACHE_S,
+        else a fresh fetch. `miss` (a name matched none) refetches too, at most once per
+        PLAYLIST_REFETCH_S. A failed fetch keeps the old list (None when there is none) and
+        counts as a try, so a broken helper is not run for every command."""
+        with self.playlists_lock:
+            now = time.monotonic()
+            ttl = env_seconds("IRIS_PLAYLIST_CACHE_S", PLAYLIST_CACHE_DEFAULT_S)
+            if self.playlists is None:
+                ttl = min(ttl, PLAYLIST_REFETCH_S)  # nothing to use: try again soon
+            stale = self.playlists_at is None or now - self.playlists_at >= ttl
+            refetch = miss and (
+                self.playlists_miss_at is None
+                or now - self.playlists_miss_at >= PLAYLIST_REFETCH_S
+            )
+            if refetch:
+                self.playlists_miss_at = now
+            if stale or refetch:
+                got = self.fetch_playlists()
+                self.playlists_at = time.monotonic()
+                if got is not None:
+                    self.playlists = got
+            return self.playlists
+
+    def find_playlist(self, query):
+        """The playlist of his that `query` names ({"name", "uri"}), or None: no match (the
+        list is fetched again once for a miss, see playlist_list, unless it was fetched for
+        this very command) or no list."""
+        before = self.playlists_at
+        known = self.playlist_list()
+        found = iris_intents.match_playlist(query, known or [])
+        if found is None and known is not None and self.playlists_at == before:
+            again = self.playlist_list(miss=True)
+            found = iris_intents.match_playlist(query, again or [])
+        return found
 
     def soloist_playing(self):
         """True when Soloist has a track loaded and playing; any failure means no."""
@@ -3733,6 +3821,16 @@ class Local:
         if artist is None or not SoloistPlayer(self.run_cmd).start(artist["uri"]):
             return DECLINE
         return f"Playing {artist.get('name') or 'it'}."
+
+    def do_play_playlist(self, intent):
+        """ "Play the playlist <name>": one of his own playlists, matched by name (see
+        iris_intents.match_playlist) and started on Soloist as a context. Declined to Hermes
+        (which has spotify_playlists) when no playlist matched confidently, the list could
+        not be fetched or Soloist could not play it; a heard session is then dropped."""
+        found = self.find_playlist(intent.args["q"])
+        if found is None or not SoloistPlayer(self.run_cmd).start(found["uri"]):
+            return DECLINE
+        return f"Playing {found['name'].strip() or 'it'}."
 
     def do_resume(self, intent):
         """Resume whatever is loaded, in Soloist, Spotify or playerctl's default player;
@@ -5246,6 +5344,13 @@ def context_window_s():
     return env_int("IRIS_CONTEXT_S", CONTEXT_DEFAULT_S)
 
 
+def music_context_s():
+    """Seconds a music command of a wake or follow session keeps the music context open
+    (a playlist can then be asked for without the wake word): env IRIS_MUSIC_CONTEXT_S,
+    default MUSIC_CONTEXT_DEFAULT_S. Read on each call."""
+    return env_int("IRIS_MUSIC_CONTEXT_S", MUSIC_CONTEXT_DEFAULT_S)
+
+
 def lamp_state_file():
     """The lamp daemon's state file: env IRIS_LAMP_STATE, default LAMP_STATE_DEFAULT."""
     return pathlib.Path(
@@ -5267,8 +5372,21 @@ class Focus:
         self.step = (
             None  # its last directional intent ("volume_up"), what "again" repeats
         )
+        self.music_at = None  # when a wake or follow session last ran a music command
         # Process-lifetime lock owned by this object: nothing to close or release.
         self.lock = threading.Lock()  # nosafe: SAFE401
+
+    def note_music(self):
+        """A wake or follow session ran a music command: the music context opens."""
+        with self.lock:
+            self.music_at = self.clock()
+
+    def music_recent(self):
+        """True when a wake or follow session ran a music command within
+        music_context_s()."""
+        with self.lock:
+            at = self.music_at
+        return at is not None and self.clock() - at <= music_context_s()
 
     def note(self, subject, step=None):
         """An action on `subject` just ran; `step` is its intent name when it is one "again"
@@ -6808,13 +6926,22 @@ class Relay:
             return LocalCommand(several=tuple(several))
         return LocalCommand(self.matched_intent(req))
 
-    def focus_after(self, intent):
+    def focus_after(self, intent, origin=None):
         """A local handler ran `intent`: its subject is the focus now (the step "again"
-        repeats is kept for the directional ones)."""
+        repeats is kept for the directional ones). A music intent of a wake or follow
+        session (`origin`) also opens the music context (music_in_context)."""
+        if intent.name in iris_intents.MUSIC_CONTEXT_INTENTS and origin in WAKE_ORIGINS:
+            self.focus.note_music()
         subject = iris_intents.subject_of(intent)
         if subject:
             step = intent.name if intent.name in iris_intents.REPEATABLE else None
             self.focus.note(subject, step)
+
+    def music_in_context(self):
+        """True when a playlist may be asked for without a wake phrase: a wake or follow
+        session ran a music command within IRIS_MUSIC_CONTEXT_S, or the player is playing
+        now (asked only when the first does not hold)."""
+        return self.focus.music_recent() or self.local.soloist_playing()
 
     def context_intent(self, req):
         """The Intent a follow-up means given the focus (iris_intents.context_match), or
@@ -6880,7 +7007,7 @@ class Relay:
             return asked[-1]
 
         if req.origin not in WAKE_ORIGINS:
-            found = iris_intents.heard_command(req.text, playing)
+            found = iris_intents.heard_command(req.text, playing, self.music_in_context)
         else:
             found = iris_intents.match(req.text, req.origin, playing)
         if found is not None and any(asked):
@@ -6912,7 +7039,9 @@ class Relay:
         logged with the reason, never the transcript."""
         if req.intent is None:
             return None
-        intent, why = iris_intents.listener_intent(req.intent, req.text, req.origin)
+        intent, why = iris_intents.listener_intent(
+            req.intent, req.text, req.origin, self.music_in_context
+        )
         if why:
             log(f"listener intent ignored ({why})")
         return intent

@@ -18,6 +18,7 @@
 //! | `IRIS_FOLLOW_CHAIN` | `2` | follow-ups answered in a row before a model reply stops reopening the window |
 //! | `IRIS_QUESTION_CHAIN` | `4` | replies in a row that ended in a question and still reopen the window then |
 //! | `IRIS_CONTEXT_S` | `120` | seconds the focus lasts |
+//! | `IRIS_MUSIC_CONTEXT_S` | `900` | seconds a music command keeps the music context open |
 //! | `IRIS_LAMP_STATE` | `~/.local/share/iris/lamp-state.json` | the lamp's last commanded state |
 //! | `IRIS_FAST`, `IRIS_FAST_URL` | on | whether the fast tier takes a request |
 //! | `XDG_STATE_HOME` | `~/.local/state` | where the shadow keeps its own state |
@@ -50,6 +51,7 @@ pub const VARIABLES: &[&str] = &[
     "IRIS_FOLLOW_CHAIN",
     "IRIS_QUESTION_CHAIN",
     "IRIS_CONTEXT_S",
+    "IRIS_MUSIC_CONTEXT_S",
     "IRIS_FAST",
     "IRIS_FAST_URL",
 ];
@@ -83,6 +85,8 @@ pub struct Settings {
     pub question_chain: u64,
     /// Seconds the focus lasts.
     pub context_s: u64,
+    /// Seconds a music command of a wake or follow session keeps the music context open.
+    pub music_context_s: u64,
     /// Whether the fast tier is on (it may still be off for a while after a failure, which the
     /// shadow cannot see).
     pub fast_on: bool,
@@ -258,6 +262,7 @@ impl Settings {
             follow_chain: env_int(env, "IRIS_FOLLOW_CHAIN", 2),
             question_chain: env_int(env, "IRIS_QUESTION_CHAIN", 4),
             context_s: env_int(env, "IRIS_CONTEXT_S", 120),
+            music_context_s: env_int(env, "IRIS_MUSIC_CONTEXT_S", 900),
             fast_on: fast_on(env),
         })
     }
@@ -353,6 +358,7 @@ mod tests {
             ),
             (3, 600, 30, 2, 4, 120)
         );
+        assert_eq!(s.music_context_s, 900);
     }
 
     #[test]

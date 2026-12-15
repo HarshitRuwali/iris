@@ -23,10 +23,13 @@ started (the relay's source calls the same rules "basic mode"):
 - **Without a wake word, a short music command still works**: "stop the song", "next
   song", "volume down", "louder", "pause the music". It must be one utterance of at most
   `HEARD_MAX_WORDS` words and `HEARD_MAX_S` seconds, hold a media word (song, songs,
-  music, track, spotify, player, playback, volume, louder, quieter, softer) and be said
+  music, track, spotify, player, playback, volume, louder, quieter, softer, playlist) and be said
   outside a wake window, with no wake or follow session open. It is spooled on its own as
   origin `heard` and the relay runs only the music and volume intents for it, locally,
-  never through Hermes.
+  never through Hermes. A request to play a playlist ("play from the playlist ABC", with
+  "play list" written as two words too) may be four words longer, because the name is free
+  text, and the relay runs it only while music is on (see
+  [Music](music.md#playing-one-of-his-own-playlists)).
 - **Any other speech without a wake word is dropped.** The listener drops it before the
   spool, or the relay deletes the session without a word, a post or a history entry.
 - **The answer window.** When Iris puts a yes/no question to him (a reply of hers ending

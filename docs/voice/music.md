@@ -84,6 +84,42 @@ then one to `spotify_playback` with `action` `play`, the first track's URI and t
 it to look the id of the device named Iris up with `spotify_devices` first. It never just
 resumes.
 
+## Playing one of his own playlists
+
+"Play from the playlist ABC", "play my road trip playlist" and the other phrasings of
+[the local fast path](fast-path.md#the-local-fast-path) start one of his Spotify playlists
+without a Hermes run. The relay fetches the list of his playlists by running
+`iris_spotify_search.py --playlists` with Hermes's Python (one JSON line, `name` and `uri`
+of every playlist of the logged-in user, paged until the total) and keeps it in memory for
+`IRIS_PLAYLIST_CACHE_S` seconds. A name that matches nothing fetches the list again, once
+a minute at most, so a playlist made a moment ago is found. The match is by score, not by
+equality, because the speech model writes a short or odd name by its sound ("chr c" for an
+acronym):
+
+- both sides are compared in a plain form (lower case, accents, punctuation and emoji gone,
+  the number words zero to twenty as digits);
+- the best of two similarities counts: the spelling and a crude sound key (vowel runs as
+  one vowel, doubled letters as one, "ch", "ck" and "c" as "k", "z" as "s", no "w");
+- a name that looks like an acronym (two to five letters, all capitals or no vowel) is also
+  compared as its letters spoken ("aitch ar see") and spelled ("h r c");
+- the query equal to the name scores 1.0 and the query as whole words inside a longer name at
+  least 0.9;
+- the best name is taken when it scores at least 0.70 and leads the next one by at least
+  0.05 (0.02 when both hold the query as whole words, so "orbit" is the short name and not
+  every longer name with it in). A query of one character matches an exact name only.
+
+No match, no list (no Hermes login, no network) or a Soloist that cannot start it declines
+the command: a wake or follow request then goes to Hermes, which has `spotify_playlists`.
+
+**Without the wake word.** A playlist request is a command that names free text, so a
+session without a wake phrase (origin `heard` or `armed`; maybe the TV) runs it only inside
+a music context: a wake or follow session ran a music command (play, play by name, artist or
+playlist, resume, next, previous) in the last `IRIS_MUSIC_CONTEXT_S` seconds, or Soloist is
+playing now. The listener lets such a request through as `heard` when it holds "playlist"
+(or "play" "list" side by side, which the speech model writes) and is up to four words
+longer than `HEARD_MAX_WORDS`, because the name is free text. Outside the context the relay
+drops it, as it drops any other command that is not a music or volume one.
+
 ## Ducking the music
 
 When she is woken while Soloist plays, the listener turns the music down so the next words are

@@ -311,16 +311,26 @@ pub fn lev(a: &str, b: &str) -> usize {
     prev[b.len()]
 }
 
+/// Words a lone utterance may hold beyond `max_words` when it names a playlist: the name is
+/// free text ("play from the playlist ABC").
+pub const PLAYLIST_EXTRA_WORDS: usize = 4;
+
 /// A lone utterance with no wake phrase that is nevertheless a media command: not empty, at
 /// most `max_words` words, at most `max_s` seconds of audio, and at least one of
-/// [`MEDIA_WORDS`] ("stop the song", "volume down"). Long sentences that merely mention music
-/// are TV or talk, not a command.
+/// [`MEDIA_WORDS`] ("stop the song", "volume down"). The speech model often writes "playlist"
+/// as two words, so "play" "list" side by side count as that media word; an utterance with one
+/// may hold [`PLAYLIST_EXTRA_WORDS`] more words than `max_words`. Long sentences that merely
+/// mention music are TV or talk, not a command.
 pub fn heard_command(text: &str, audio_s: f64, max_words: usize, max_s: f64) -> bool {
     let words = wake::words(text);
+    let said: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
+    let split_playlist = said.windows(2).any(|pair| pair == ["play", "list"]);
+    let playlist = split_playlist || said.contains(&"playlist");
+    let cap = max_words + if playlist { PLAYLIST_EXTRA_WORDS } else { 0 };
     !words.is_empty()
-        && words.len() <= max_words
+        && words.len() <= cap
         && audio_s <= max_s
-        && words.iter().any(|w| MEDIA_WORDS.contains(&w.text.as_str()))
+        && (split_playlist || said.iter().any(|w| MEDIA_WORDS.contains(w)))
 }
 
 /// Encode mono float samples (-1.0 to 1.0) as a 16-bit PCM WAV at [`SR`].
@@ -2198,7 +2208,32 @@ mod heard_tests {
         assert!(!heard("Turn off the lights", 1.5));
         // whole words only
         assert!(!heard("a musical about songbirds", 1.5));
-        assert!(!heard("a playful playlist or two", 1.5));
+        assert!(!heard("a playful playlists or two", 1.5));
+        assert!(!heard("a play of a list", 1.5));
+    }
+
+    #[test]
+    fn a_playlist_request_is_heard_with_room_for_the_name() {
+        // the three transcripts of one request, as the speech model wrote them
+        assert!(heard("Leave from the play list chr c.", 3.5));
+        assert!(heard("Please songs from the playlist richer si war", 3.3));
+        assert!(heard("They from the playlist Rachasi", 3.0));
+        assert!(heard("play from the playlist ABC", 2.5));
+        // the extra words are for a playlist only, and only so many
+        assert!(!heard(
+            "she said a lot about the song and the film again",
+            3.0
+        ));
+        // ten words (six and the four more) is the most
+        assert!(heard(
+            "play from the playlist one two three four five six",
+            3.0
+        ));
+        assert!(!heard(
+            "play from the playlist one two three four five six seven",
+            3.0
+        ));
+        assert!(!heard("Please songs from the playlist richer si war", 4.5));
     }
 
     #[test]
@@ -2236,7 +2271,7 @@ mod heard_tests {
             MEDIA_WORDS,
             [
                 "song", "songs", "music", "track", "spotify", "player", "playback", "volume",
-                "louder", "quieter", "softer"
+                "louder", "quieter", "softer", "playlist"
             ]
         );
     }

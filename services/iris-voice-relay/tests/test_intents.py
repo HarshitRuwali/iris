@@ -596,6 +596,265 @@ def test_play_artist_plays_the_artist_on_soloist():
         restore_env(saved)
 
 
+# Invented playlist names (one acronym): never a real list.
+PLAYLISTS = [
+    {"name": n, "uri": f"spotify:playlist:{i:02d}"}
+    for i, n in enumerate(
+        [
+            "Calm soothing",
+            "ABC",
+            "Chill Hindi",
+            "Hindi",
+            "Only for Deep Focus",
+            "Deep Focus  - music for studying, concentration & work",
+            "Just ORBIT",
+            "orbit songs to scream to",
+            "Gym Workout Devotional",
+            "Road Trip Anthems",
+            "Late Night Drive",
+            "Morning Run",
+            "Covers",
+            "Moody",
+            "4",
+            "3",
+            "Waay tooo backkk.....",
+        ]
+    )
+]
+
+
+def playlist_named(query):
+    found = intents.match_playlist(query, PLAYLISTS)
+    return found["name"] if found else None
+
+
+def test_match_playlist_on_a_fixture_list():
+    """The matcher on made-up names: a spelling or a sound close to the name (an acronym said
+    as letters, as the recogniser wrote it, or as a number), the query inside a longer name,
+    and no match when nothing is close or two names are as close."""
+    for query, want in (
+        ("abc", "ABC"),
+        ("a b c", "ABC"),
+        ("ay bee see", "ABC"),
+        ("abs", "ABC"),
+        ("chill hindi", "Chill Hindi"),
+        ("hindi", "Hindi"),
+        ("deep focus", "Only for Deep Focus"),
+        ("orbit", "Just ORBIT"),
+        ("orbit songs to scream to", "orbit songs to scream to"),
+        ("road trip anthems", "Road Trip Anthems"),
+        ("roadtrip anthems", "Road Trip Anthems"),
+        ("late night drive", "Late Night Drive"),
+        ("late night drives", "Late Night Drive"),
+        ("four", "4"),
+        ("3", "3"),
+        ("three", "3"),
+        ("WAY TOO BACK", "Waay tooo backkk....."),
+    ):
+        check(playlist_named(query) == want, f"{query!r}: {playlist_named(query)!r}")
+    for query in (
+        "party mix",  # nothing is near it
+        "workout morning",  # two names hold one of the words
+        "a",  # one character: only an exact name
+        "5",
+        "",
+        "the",
+    ):
+        check(playlist_named(query) is None, f"{query!r}: {playlist_named(query)!r}")
+    # the score and the margin are what the spec says: accepted at 0.70 and a lead of 0.05
+    check(intents.PLAYLIST_ACCEPT == 0.70 and intents.PLAYLIST_MARGIN == 0.05, "spec")
+    check(intents.playlist_score("abc", "ABC") == 1.0, "an exact name is 1.0")
+    check(
+        intents.playlist_score("deep focus", "Only for Deep Focus") >= 0.9,
+        "the query as whole words inside a name scores at least 0.9",
+    )
+    check(
+        intents.plain_name("Mo\u00f6d \U0001f600 Mix!") == "mood mix",
+        "emoji and accents",
+    )
+    check(intents.plain_name("Four to ten") == "4 to 10", "number words become digits")
+    # a name that sounds alike but is another name is not taken when two are as near
+    two = [{"name": "Chill Mix", "uri": "a"}, {"name": "Chill Mixes", "uri": "b"}]
+    check(intents.match_playlist("chill mixs", two) is None, "two names as close")
+    # the same name twice (two playlists of one name) is one choice
+    dup = [{"name": "ABC", "uri": "a"}, {"name": "abc", "uri": "b"}]
+    check(intents.match_playlist("abc", dup)["uri"] == "a", "the first of a name")
+
+
+class FakePlaylists:
+    """Wraps a player fake: the search helper's --playlists run answers `playlists` (a list,
+    or None for a failure) and is counted in `fetches`; other commands go on to `inner`."""
+
+    def __init__(self, inner, playlists=PLAYLISTS):
+        self.inner, self.playlists, self.fetches = inner, playlists, 0
+
+    def __call__(self, cmd, **kwargs):
+        if cmd[1:2] == ["-I"] and cmd[2].endswith("iris_spotify_search.py"):
+            check(cmd[3:] == ["--playlists"], f"{cmd}")
+            self.fetches += 1
+            if self.playlists is None:
+                return subprocess.CompletedProcess(cmd, 1, "", "no login")
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(self.playlists), "")
+        return self.inner(cmd, **kwargs)
+
+    @property
+    def cmds(self):
+        return self.inner.cmds
+
+
+def with_playlist_env(fn):
+    saved = {k: os.environ.get(k) for k in ("HERMES_PYTHON", "IRIS_PLAYLIST_CACHE_S")}
+    os.environ["HERMES_PYTHON"] = sys.executable
+    try:
+        fn()
+    finally:
+        restore_env(saved)
+
+
+def test_play_playlist_plays_one_of_his_playlists_on_soloist():
+    """ "Play the playlist X" resolves X against his list (fetched once and cached, refetched
+    for a miss at most once a minute), starts its URI on Soloist, and says nothing; no match,
+    no list or a Soloist that fails is Hermes's."""
+
+    def run():
+        fake = FakePlaylists(FakeSoloist(active="no"))
+        r = new_relay(fake)
+        say_to(r, "Iris, play from the play list a b c.")
+        check(r.started == [], f"went to Hermes: {r.started}")
+        want = [SOLOIST, "ctl", "play", "spotify:playlist:01"]
+        check(want in fake.cmds, f"playlist not played: {fake.cmds}")
+        check([SOLOIST, "ctl", "activate"] in fake.cmds, "Soloist did not take over")
+        check(r.history[-1][2] == "Playing ABC.", f"{r.history}")
+        check(queued(r) == [], f"a working play was spoken: {queued(r)}")
+        say_to(r, "play my chill hindi playlist")
+        check(fake.fetches == 1, f"the list was not cached: {fake.fetches}")
+        check(
+            [SOLOIST, "ctl", "play", "spotify:playlist:02"] in fake.cmds,
+            f"{fake.cmds}",
+        )
+        # a miss refetches, but not twice within a minute
+        say_to(r, "play the playlist zzzz qqqq")
+        check(fake.fetches == 2, f"a miss did not refetch: {fake.fetches}")
+        check(r.started == [("play the playlist zzzz qqqq", False)], f"{r.started}")
+        say_to(r, "play the playlist xxxx wwww")
+        check(fake.fetches == 2, f"refetched within a minute: {fake.fetches}")
+        # a list older than IRIS_PLAYLIST_CACHE_S is fetched again
+        os.environ["IRIS_PLAYLIST_CACHE_S"] = "5"
+        r.local.playlists_at -= 10
+        say_to(r, "play the playlist abc")
+        check(fake.fetches == 3, f"an old list was kept: {fake.fetches}")
+        # no list at all, a failing Soloist: Hermes's
+        broken = FakePlaylists(FakeSoloist(), None)
+        r = new_relay(broken)
+        say_to(r, "play the playlist abc")
+        check(r.started == [("play the playlist abc", False)], f"{r.started}")
+        check(broken.fetches == 1, "one try")
+        say_to(r, "play the playlist abc")
+        check(broken.fetches == 1, "a broken helper is not run for every command")
+        down = FakePlaylists(FakeSoloist(missing=True))
+        r = new_relay(down)
+        say_to(r, "play the playlist abc")
+        check(r.started == [("play the playlist abc", False)], f"{r.started}")
+
+    with_playlist_env(run)
+
+
+def test_a_heard_playlist_needs_a_music_context():
+    """Without a wake phrase a playlist request runs only inside a music context: a wake or
+    follow session ran a music command within IRIS_MUSIC_CONTEXT_S, or the player is playing
+    now. Outside it the session is dropped, as every other command that is not in HEARD_OK."""
+
+    def run():
+        idle = "Nothing - Nobody\n  paused | 0:00 / 3:00 | vol 50% | shuffle:on\n"
+        text = "play from the playlist abc"
+        # no context: a heard session is dropped
+        fake = FakePlaylists(FakeSoloist(now=idle))
+        r = new_relay(fake)
+        say_to(r, text, origin="heard")
+        check(r.started == [] and fake.fetches == 0, f"{r.started} {fake.fetches}")
+        check(
+            not fake.cmds
+            or all(c[2] in ("status", "now") for c in fake.cmds if c[0] == SOLOIST),
+            f"{fake.cmds}",
+        )
+        check(r.history == [], f"a dropped session was remembered: {r.history}")
+        # the player is playing: runs
+        fake = FakePlaylists(FakeSoloist())
+        r = new_relay(fake)
+        say_to(r, text, origin="heard")
+        want = [SOLOIST, "ctl", "play", "spotify:playlist:01"]
+        check(want in fake.cmds, f"playing now is a context: {fake.cmds}")
+        # a wake session ran a music command lately: runs even when paused
+        for origin in ("wake", "follow"):
+            fake = FakePlaylists(FakeSoloist(now=idle))
+            r = new_relay(fake)
+            say_to(r, "play some music", origin=origin)
+            check(r.focus.music_recent(), f"{origin}: the music context did not open")
+            say_to(r, text, origin="heard")
+            check(want in fake.cmds, f"{origin}: after music: {fake.cmds}")
+            # and lapses after IRIS_MUSIC_CONTEXT_S
+            r.focus.music_at -= m.MUSIC_CONTEXT_DEFAULT_S + 5
+            check(not r.focus.music_recent(), "the context did not lapse")
+            fake.cmds.clear()
+            say_to(r, text, origin="heard")
+            check(want not in fake.cmds, f"{origin}: after it lapsed: {fake.cmds}")
+        # a heard command that is not a music command does not open the context
+        fake = FakePlaylists(FakeSoloist(now=idle))
+        r = new_relay(fake)
+        say_to(r, "next song", origin="heard")
+        check(not r.focus.music_recent(), "a heard command opened the context")
+        # a wake session's lamp command does not either
+        say_to(r, "turn the lamp on", origin="wake")
+        check(not r.focus.music_recent(), "a lamp command opened the context")
+        # the other commands keep to HEARD_OK: no context lets a heard timer run
+        say_to(r, "set a timer for 5 minutes", origin="heard")
+        check(r.started == [], "dropped, not handed to Hermes")
+        fake = FakePlaylists(FakeSoloist())
+        r = new_relay(fake)
+        say_to(r, "play the playlist abc", origin="armed")
+        check(want in fake.cmds, f"armed sessions are the same: {fake.cmds}")
+        # the env value
+        os.environ["IRIS_MUSIC_CONTEXT_S"] = "30"
+        check(m.music_context_s() == 30, "IRIS_MUSIC_CONTEXT_S")
+        os.environ["IRIS_MUSIC_CONTEXT_S"] = "nope"
+        check(m.music_context_s() == m.MUSIC_CONTEXT_DEFAULT_S, "a bad value")
+
+    saved = os.environ.get("IRIS_MUSIC_CONTEXT_S")
+    try:
+        with_playlist_env(run)
+    finally:
+        restore_env({"IRIS_MUSIC_CONTEXT_S": saved})
+
+
+def test_the_heard_gate_is_allowed_with_a_context_probe():
+    """`allowed` asks the probe only for an intent that can use it, and only once."""
+    asked = []
+
+    def probe():
+        asked.append(1)
+        return True
+
+    playlist = intents.Intent("play_playlist", "play_playlist", {"q": "x"}, "x")
+    check(intents.allowed(playlist, "wake"), "wake runs any intent")
+    check(not intents.allowed(playlist, "heard"), "no probe: not allowed")
+    check(not intents.allowed(playlist, "heard", lambda: False), "no context")
+    check(intents.allowed(playlist, "heard", probe), "context")
+    check(asked == [1], f"the probe ran {asked}")
+    other = intents.Intent("timer_set", "timer_set", {}, "x")
+    check(
+        not intents.allowed(other, "heard", probe), "a timer needs no context to fail"
+    )
+    check(asked == [1], "the probe was asked for an intent that cannot use it")
+    text = "play from the playlist abc"
+    check(intents.heard_command(text) is None, "dropped without a probe")
+    check(intents.heard_command(text, None, lambda: False) is None, "no context")
+    got = intents.heard_command(text, None, lambda: True)
+    check(got is not None and got.name == "play_playlist", f"{got}")
+    # a playlist request still needs the media word of what was said: "playlist" is one
+    check("playlist" in intents.MEDIA_WORDS, "playlist is a media word")
+    check(intents.heard_command("play the abc", None, lambda: True) is None, "no media")
+
+
 def restore_env(saved):
     """Put the environment variables in `saved` (name -> value or None) back."""
     for k, v in saved.items():
@@ -1759,6 +2018,10 @@ test_soloist_volume_steps()
 test_soloist_play_declines_when_nothing_loaded()
 test_soloist_takes_over_when_another_device_is_active()
 test_play_artist_plays_the_artist_on_soloist()
+test_match_playlist_on_a_fixture_list()
+test_play_playlist_plays_one_of_his_playlists_on_soloist()
+test_a_heard_playlist_needs_a_music_context()
+test_the_heard_gate_is_allowed_with_a_context_probe()
 test_play_named_finds_the_track_and_plays_it_on_soloist()
 test_timers_and_reminders()
 test_hermes_python_from_facts()

@@ -1,12 +1,13 @@
 //! The listener's small-things grammar: the same plain commands the relay runs locally in
 //! `iris_intents.py` of iris-voice-relay (time, date, music transport and volume, play
-//! by name or artist, timers, thanks, goodbye, stop talking), matched on the transcript so the
+//! by name, artist or playlist, timers, thanks, goodbye, stop talking), matched on the transcript so the
 //! listener can close a capture early (`early_decision` in iris-listen) and tell the relay what it
 //! heard (`"intent"` in the spool json).
 //!
 //! The patterns are a port of the relay's: the same intent names, the same argument names
 //! (`n`, `u`, `half`, `what`, `q`), the same guards (`NOT_A_NAME`, `NOT_A_TRACK_REQUEST`, no
-//! "my ..." / playlist / album / radio on `play_artist`), the same order (`play_music` before
+//! "my ..." / playlist / album / radio on `play_artist`, a playlist's name free text on
+//! `play_playlist`), the same order (`play_music` before
 //! `play_artist` before `play_named`) and the same whole-utterance rule: a pattern must cover
 //! the whole text after the wake and filler words are stripped, so anything compound is left
 //! alone. The one difference is on purpose: a command word (not a slot value) of five letters
@@ -18,14 +19,15 @@
 //! "stop the time" `timer_cancel`). The exact matcher is tried first and is the relay's. The
 //! phrase tables in the fixture file `cases.json` hold both grammars to the same answers.
 //!
-//! A match that fills a free-text slot (`play_named`, `play_artist`, the `what` of a reminder)
+//! A match that fills a free-text slot (`play_named`, `play_artist`, `play_playlist`, the `what`
+//! of a reminder)
 //! is never closed on early either: the slot takes any words, so a pause inside the name ("play
 //! Bohemian ... Rhapsody") or the reminder is indistinguishable from its end. Those are left to
 //! the normal end of the utterance.
 //!
 //! The patterns are written in a tiny word-level notation: words separated by spaces,
 //! `(a|b c)` for a choice, `(...)?` for an optional part, `{n}` `{pct}` `{u}` `{half}` `{what}`
-//! `{artist}` `{name}` `{look}` `{nlook}` `{pmode}` for slots, and `$PLAYER` `$TRACK` `$DUR`
+//! `{artist}` `{name}` `{playlist}` `{plead}` `{verb}` `{look}` `{nlook}` `{pmode}` for slots, and `$PLAYER` `$TRACK` `$DUR`
 //! `$MINS` `$ENDS` `$SUFFIX` `$LAMP` `$LAMPW` `$LITTLE` `$PMODE` for shared parts (`{rest}` takes
 //! any words after a command's start and fills no group).
 //!
@@ -277,6 +279,16 @@ fn any_word(rest: &[&str], words: &[&str], tolerant: bool) -> bool {
         .any(|t| words.iter().any(|w| word_eq(w, t, tolerant)))
 }
 
+/// Words a playlist name said before "playlist" may not begin with: the relay's `LEAD_NAME`.
+const NOT_A_PLAYLIST_LEAD: &[&str] = &["the", "my", "some", "songs", "music", "tracks", "from"];
+
+/// Verbs that do something else to a playlist: never a misheard "play" ([`Slot::Verb`]), the
+/// relay's `NOT_A_PLAYLIST_VERB`.
+const NOT_A_PLAYLIST_VERB: &[&str] = &[
+    "add", "remove", "delete", "clear", "copy", "move", "save", "share", "merge", "import",
+    "export", "rename", "show", "find", "open", "list", "create", "make",
+];
+
 /// The relay's `NOT_A_NAME`: the name may not begin with one of [`NOT_A_NAME`] followed by
 /// more words, nor with "the next", "the previous" or "the last" followed by more words.
 fn not_a_name(rest: &[&str], tolerant: bool) -> bool {
@@ -314,6 +326,14 @@ pub(crate) enum Slot {
     Artist,
     /// A track name: any words, under the `play_named` guards. Group `q`.
     Name,
+    /// A playlist name: any words. Group `q`.
+    Playlist,
+    /// A playlist name said before the word "playlist": any words but "from", not beginning with
+    /// a determiner or "songs ..." (the relay's `LEAD_NAME`). Group `q`.
+    PlaylistLead,
+    /// One word that is not a verb that does something else to a playlist
+    /// ([`NOT_A_PLAYLIST_VERB`]): a misheard "play". Fills no group.
+    Verb,
     /// Whatever words are left, none included, taken by no group: the tail of a command that
     /// is recognised by how it starts (`call_start`).
     Rest,
@@ -336,7 +356,8 @@ impl Slot {
             Slot::Unit => "u",
             Slot::Half => "half",
             Slot::What => "what",
-            Slot::Artist | Slot::Name => "q",
+            Slot::Artist | Slot::Name | Slot::Playlist | Slot::PlaylistLead => "q",
+            Slot::Verb => "verb",
             Slot::Rest => "rest",
             Slot::Look | Slot::NightLook | Slot::BareLook => "look",
             Slot::PartyMode => "mode",
@@ -353,6 +374,9 @@ impl Slot {
             ("what", Slot::What),
             ("artist", Slot::Artist),
             ("name", Slot::Name),
+            ("playlist", Slot::Playlist),
+            ("plead", Slot::PlaylistLead),
+            ("verb", Slot::Verb),
             ("rest", Slot::Rest),
             ("look", Slot::Look),
             ("nlook", Slot::NightLook),
@@ -373,6 +397,11 @@ impl Slot {
                 not_a_name(rest, tolerant) && !any_word(rest, NOT_A_TRACK_REQUEST, tolerant)
             }
             Slot::Artist => not_my_playlist(rest, tolerant),
+            Slot::PlaylistLead => {
+                // the relay's `(?!(?:the|my|some|songs|music|tracks|from) )`: a word that is
+                // the request's own, with more words after it
+                !(rest.len() >= 2 && NOT_A_PLAYLIST_LEAD.contains(&rest[0]))
+            }
             _ => true,
         }
     }
@@ -594,6 +623,23 @@ const TABLE: &[(&str, &[&str])] = &[
     ("mute", &["mute (the)? (music|player|spotify)?"]),
     ("unmute", &["unmute (the)? (music|player|spotify)?"]),
     (
+        // one of his own playlists, before play_artist and play_named, which leave a playlist
+        // request alone. The last pattern is a misheard "play" ("leave from the playlist X"):
+        // one optional word that is not a verb that changes a playlist
+        "play_playlist",
+        &[
+            "play (me)? (some|the)? (songs|music|tracks)? from (the|my)? playlist {playlist} $SUFFIX",
+            "play (me)? (some|the)? (songs|music|tracks)? from (the|my)? {plead} playlist $SUFFIX",
+            "play (the|my)? playlist {playlist} $SUFFIX",
+            "play (the|my)? {plead} playlist $SUFFIX",
+            "(switch|change) (it|the music|the playlist)? to (the|my)? playlist {playlist} $SUFFIX",
+            "(switch|change) (it|the music|the playlist)? to (the|my)? {plead} playlist $SUFFIX",
+            "put on (the|my)? playlist {playlist} $SUFFIX",
+            "put on (the|my)? {plead} playlist $SUFFIX",
+            "({verb})? (songs|music)? from (the|my)? playlist {playlist} $SUFFIX",
+        ],
+    ),
+    (
         // after play_music, so "... from spotify" is not an artist
         "play_artist",
         &[
@@ -786,7 +832,7 @@ fn groups_of(nodes: &[Node]) -> Vec<&'static str> {
     for node in nodes {
         let inner = match node {
             Node::Word(_) => Vec::new(),
-            Node::Slot(Slot::Rest) => Vec::new(),
+            Node::Slot(Slot::Rest | Slot::Verb) => Vec::new(),
             Node::Slot(slot) => vec![slot.key()],
             Node::Group { alts, .. } => alts.iter().flat_map(|a| groups_of(a)).collect(),
         };
@@ -913,7 +959,13 @@ impl Run<'_> {
             Slot::PartyMode => {
                 self.one_word(s, |t| PARTY_MODES.contains(&t), PARTY_MODES, pos, caps, k)
             }
-            Slot::What | Slot::Artist | Slot::Name => self.free(s, pos, caps, k),
+            Slot::What | Slot::Artist | Slot::Name | Slot::Playlist | Slot::PlaylistLead => {
+                self.free(s, pos, caps, k)
+            }
+            Slot::Verb => match self.toks.get(pos) {
+                Some(t) if !NOT_A_PLAYLIST_VERB.contains(t) => k(pos + 1, caps),
+                _ => false,
+            },
             Slot::Rest => (pos..=self.toks.len()).any(|end| k(end, caps)),
         }
     }
@@ -974,7 +1026,12 @@ impl Run<'_> {
         if self.mode.prefix {
             return self.mode.free;
         }
-        (1..=rest.len()).any(|n| self.take(s.key(), rest[..n].join(" "), pos + n, caps, k))
+        // a name before "playlist" never holds "from" (it ends the request's own words)
+        let most = match s {
+            Slot::PlaylistLead => rest.iter().position(|w| *w == "from").unwrap_or(rest.len()),
+            _ => rest.len(),
+        };
+        (1..=most).any(|n| self.take(s.key(), rest[..n].join(" "), pos + n, caps, k))
     }
 }
 
@@ -1114,6 +1171,21 @@ pub const HEARD_OK: &[&str] = &[
     "set_volume",
     "mute",
     "unmute",
+];
+
+/// The intents a session without a wake phrase may also run, but only inside a music context (the
+/// relay's `HEARD_IN_CONTEXT`): the name of a playlist is free text.
+pub const HEARD_IN_CONTEXT: &[&str] = &["play_playlist"];
+/// The intents that, run by a `Wake` or `Follow` session, open the music context (the relay's
+/// `MUSIC_CONTEXT_INTENTS`).
+pub const MUSIC_CONTEXT_INTENTS: &[&str] = &[
+    "play_music",
+    "play_named",
+    "play_artist",
+    "play_playlist",
+    "resume",
+    "next",
+    "previous",
 ];
 
 /// What the relay's `match(text, origin)` plus its origin rules (`allowed`, `heard_command`)
@@ -1556,8 +1628,6 @@ mod tests {
             "tell me a joke",
             "pause the music and check",
             "pause the music and",
-            "play my discover weekly",
-            "play the chill playlist",
             "volume 150",
             "set a timer for 5 minutes and",
             "good evening",

@@ -14,7 +14,7 @@
 
 use crate::aliases::Aliases;
 use crate::context::{context_with, Subject};
-use crate::grammar::{exact_row, Args, HEARD_OK, WAKE_ONLY};
+use crate::grammar::{exact_row, Args, HEARD_IN_CONTEXT, HEARD_OK, WAKE_ONLY};
 use crate::lamp::match_repaired_lamp;
 use crate::learned::{LearnedAliases, LearnedEntry};
 use crate::text::normalize;
@@ -91,9 +91,12 @@ pub(crate) fn first_intent(core: &str, origin: Origin) -> Option<Intent> {
 }
 
 /// Whether a session of this `origin` may run `intent` locally: one without a wake phrase
-/// (`Heard`, `Armed`; maybe the TV) runs only the music and volume intents of [`HEARD_OK`].
-pub fn allowed(intent: &Intent, origin: Origin) -> bool {
-    !matches!(origin, Origin::Heard | Origin::Armed) || HEARD_OK.contains(&intent.name)
+/// (`Heard`, `Armed`; maybe the TV) runs only the music and volume intents of [`HEARD_OK`], and
+/// the ones of [`HEARD_IN_CONTEXT`] while `in_context` says music is going.
+pub fn allowed(intent: &Intent, origin: Origin, in_context: bool) -> bool {
+    !matches!(origin, Origin::Heard | Origin::Armed)
+        || HEARD_OK.contains(&intent.name)
+        || (in_context && HEARD_IN_CONTEXT.contains(&intent.name))
 }
 
 /// True when the normalised text holds a player or volume word.
@@ -165,12 +168,14 @@ impl Matcher {
     }
 
     /// The intent a session without a wake phrase (`Heard`, `Armed`) may run, or `None` (drop
-    /// it): an intent of [`HEARD_OK`] when the words that were said hold a media word. The test
-    /// is on what was said, not on the intent's text: an alias rewrites "or all" into "pause the
-    /// music", and that "music" is not something that was said.
-    pub fn heard_command(&self, text: &str, playing: bool) -> Option<Intent> {
+    /// it): an intent of [`HEARD_OK`] when the words that were said hold a media word, or one of
+    /// [`HEARD_IN_CONTEXT`] while `in_context` says music is going. The test is on what was said,
+    /// not on the intent's text: an alias rewrites "or all" into "pause the music", and that
+    /// "music" is not something that was said.
+    pub fn heard_command(&self, text: &str, playing: bool, in_context: bool) -> Option<Intent> {
         let intent = self.matches(text, Origin::Heard, playing)?;
-        (allowed(&intent, Origin::Heard) && has_media_word(&normalize(text))).then_some(intent)
+        (allowed(&intent, Origin::Heard, in_context) && has_media_word(&normalize(text)))
+            .then_some(intent)
     }
 
     /// The relay's `context_match`: the follow-up a short utterance means after the last
@@ -203,6 +208,27 @@ mod tests {
 
     fn name(text: &str, origin: Origin, playing: bool) -> Option<&'static str> {
         matcher().matches(text, origin, playing).map(|i| i.name)
+    }
+
+    #[test]
+    fn a_playlist_without_a_wake_phrase_runs_only_in_a_music_context() {
+        let m = Matcher::builtin(LearnedAliases::none());
+        let said = "play from the playlist abc";
+        assert!(m.heard_command(said, false, false).is_none());
+        assert!(m.heard_command(said, true, false).is_none());
+        let got = m.heard_command(said, false, true).expect("in a context");
+        assert_eq!((got.name, got.arg("q")), ("play_playlist", Some("abc")));
+        // the context lets in the playlist and nothing else, and the media word is still needed
+        assert!(m.heard_command("what time is it", false, true).is_none());
+        assert!(m
+            .heard_command("set a timer for 5 minutes", false, true)
+            .is_none());
+        assert!(m.heard_command("play the abc", false, true).is_none());
+        let at = |name: &'static str| Intent::new(name, Default::default(), "x");
+        assert!(allowed(&at("play_playlist"), Origin::Wake, false));
+        assert!(!allowed(&at("play_playlist"), Origin::Armed, false));
+        assert!(allowed(&at("play_playlist"), Origin::Armed, true));
+        assert!(!allowed(&at("timer_set"), Origin::Heard, true));
     }
 
     #[test]
@@ -269,14 +295,14 @@ mod tests {
         }
         assert_eq!(name("all songs by Coldplay", Origin::Wake, true), None);
         let heard = matcher()
-            .heard_command("Yeah it is all songs.", true)
+            .heard_command("Yeah it is all songs.", true, false)
             .expect("a bent pause");
         assert_eq!(
             (heard.name, heard.text.as_str()),
             ("pause", "pause the music")
         );
         assert!(matcher()
-            .heard_command("Yeah it is all songs.", false)
+            .heard_command("Yeah it is all songs.", false, false)
             .is_none());
     }
 
@@ -284,7 +310,7 @@ mod tests {
     fn a_session_without_a_wake_phrase_runs_music_with_a_media_word_only() {
         let m = matcher();
         for said in ["stop the song", "louder", "volume 40", "what song is this"] {
-            assert!(m.heard_command(said, false).is_some(), "{said}");
+            assert!(m.heard_command(said, false, false).is_some(), "{said}");
         }
         for said in [
             "pause",
@@ -294,7 +320,7 @@ mod tests {
             "thanks",
             "turn off the lights",
         ] {
-            assert!(m.heard_command(said, false).is_none(), "{said}");
+            assert!(m.heard_command(said, false, false).is_none(), "{said}");
         }
     }
 
@@ -311,7 +337,7 @@ mod tests {
                 "{said}"
             );
             assert!(
-                m.heard_command(said, true).is_none(),
+                m.heard_command(said, true, false).is_none(),
                 "{said} said no media"
             );
         }
@@ -322,13 +348,13 @@ mod tests {
             ("next song", "next"),
             ("louder", "volume_up"),
         ] {
-            let got = m.heard_command(said, true).map(|i| i.name);
+            let got = m.heard_command(said, true, false).map(|i| i.name);
             assert_eq!(got, Some(want), "{said} said a media word");
         }
         // an alias can supply the media word as well: "pause sponifier" is "pause spotify"
         assert!(m.matches("pause sponifier", Origin::Heard, false).is_some());
-        assert!(m.heard_command("pause sponifier", false).is_none());
-        assert!(m.heard_command("pause spotify", false).is_some());
+        assert!(m.heard_command("pause sponifier", false, false).is_none());
+        assert!(m.heard_command("pause spotify", false, false).is_some());
     }
 
     #[test]

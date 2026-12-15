@@ -127,12 +127,50 @@ pub fn normalize(text: &str) -> String {
             }
         })
         .collect();
-    strip_edges(spaced.split_whitespace().collect::<Vec<_>>().join(" "))
+    let words: Vec<&str> = spaced.split_whitespace().collect();
+    strip_edges(join_playlist(&words).join(" "))
+}
+
+/// `words` with every "the play list", "my play list" and "a play list" written with
+/// "playlist": the speech model splits the word in two. The relay's `SPLIT_PLAYLIST`.
+fn join_playlist<'a>(words: &[&'a str]) -> Vec<&'a str> {
+    let mut out = Vec::with_capacity(words.len());
+    let mut at = 0;
+    while at < words.len() {
+        let split = matches!(words[at], "the" | "my" | "a")
+            && words.get(at + 1) == Some(&"play")
+            && words.get(at + 2) == Some(&"list");
+        out.push(words[at]);
+        if split {
+            out.push("playlist");
+            at += 3;
+        } else {
+            at += 1;
+        }
+    }
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_split_playlist_is_one_word_again() {
+        assert_eq!(
+            normalize("Leave from the play list HRC"),
+            "leave from the playlist hrc"
+        );
+        assert_eq!(normalize("my play list"), "my playlist");
+        assert_eq!(normalize("a play list x"), "a playlist x");
+        assert_eq!(
+            normalize("the play list play list"),
+            "the playlist play list"
+        );
+        assert_eq!(normalize("bathe play list"), "bathe play list");
+        assert_eq!(normalize("the play lists"), "the play lists");
+        assert_eq!(normalize("play list"), "play list");
+    }
 
     #[test]
     fn case_punctuation_and_apostrophes_go() {

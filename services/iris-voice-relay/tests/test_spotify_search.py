@@ -84,9 +84,64 @@ def test_plain():
     check(search.plain("Love Story (Taylor's Version)") == "love story", "brackets")
 
 
+def page(names, total, wrap=False):
+    items = [{"name": n, "uri": f"spotify:playlist:{n}"} for n in names]
+    body = {"items": items, "total": total}
+    return json.dumps({"result": json.dumps(body)} if wrap else body)
+
+
+def test_playlists_are_paged_until_the_total():
+    pages = {0: page(["a", "b"], 5), 2: page(["c", "d"], 5), 4: page(["e"], 5)}
+    asked = []
+
+    def fetch(offset):
+        asked.append(offset)
+        return pages[offset]
+
+    got = search.all_playlists(fetch)
+    check([p["name"] for p in got] == list("abcde"), f"{got}")
+    check(got[0] == {"name": "a", "uri": "spotify:playlist:a"}, f"{got[0]}")
+    check(asked == [0, 2, 4], f"paged {asked}")
+    # the payload wrapped in "result" is read like a bare one, and a dict like a string
+    wrapped = search.all_playlists(lambda o: page(["x"], 1, wrap=True))
+    check([p["name"] for p in wrapped] == ["x"], f"{wrapped}")
+    check(
+        search.all_playlists(lambda o: json.loads(page(["y"], 1)))[0]["name"] == "y",
+        "dict",
+    )
+    # an empty page ends it even when the total says more; so does a missing total
+    check(search.all_playlists(lambda o: page([], 9)) == [], "empty first page")
+    asked.clear()
+    stop = search.all_playlists(
+        lambda o: asked.append(o) or page(["z"] * (o == 0), None)
+    )
+    check(len(stop) == 1 and asked == [0, 1], f"no total: {asked}")
+    # items without a name or a uri (an unavailable playlist is a null) are left out
+    odd = json.dumps(
+        {
+            "items": [None, {"name": "k", "uri": ""}, {"name": "ok", "uri": "u"}],
+            "total": 3,
+        }
+    )
+    check(
+        search.all_playlists(lambda o: odd) == [{"name": "ok", "uri": "u"}], "odd items"
+    )
+
+
+def test_playlist_errors():
+    error = json.dumps({"error": "no login"})
+    check(raises(ValueError, search.all_playlists, lambda o: error), "a tool error")
+    check(raises(TypeError, search.all_playlists, lambda o: "[]"), "a wrong shape")
+    check(raises(TypeError, search.all_playlists, lambda o: "{}"), "no items")
+
+
 test_an_exact_title_wins()
 test_the_first_result_otherwise()
 test_empty_and_errors()
 test_artist()
 test_plain()
-print("ok: the Spotify search pickers (exact title, first result, artists, errors)")
+test_playlists_are_paged_until_the_total()
+test_playlist_errors()
+print(
+    "ok: the Spotify search pickers (exact title, first result, artists, playlists, errors)"
+)

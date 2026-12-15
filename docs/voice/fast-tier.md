@@ -59,7 +59,7 @@ now" to "pause the music" keeps none). A discarded repair is logged as `fast: re
 his words unchanged.
 
 A repaired request that is a music, volume, time, date or timer command (the local fast
-path's play, play by name or artist, pause, resume, skip and volume commands, the time and
+path's play, play by name, artist or playlist, pause, resume, skip and volume commands, the time and
 the date, and setting, checking or cancelling a timer) runs locally instead of on Hermes:
 "Leave from a chelsea", repaired to "Play music by Chelsea", plays the artist on Soloist in
 about a second, logged as `fast: repair is a local command (play_artist)`. No other local
