@@ -10,10 +10,14 @@ in the relay): it gets a short prompt (who she is, the names the recogniser mang
 routes), the same recent conversation Hermes gets, and the request. The prompt is the same
 bytes for every request (it holds no time and no weather), so the model server keeps its
 cache of it and of the history after it. What changes comes with his words, in the last user
-message: a bracketed line with the time now and the weather report (or the line saying there is
-none; the report is fetched only when the request mentions the weather), a blank line, the
+message: a bracketed line with the time now, the weather report (or the line saying there is
+none; the report is fetched only when the request mentions the weather) and, when a player is
+loaded, what it is doing (`Music: playing "<title>" by <artist>.` or `Music: paused.`, see
+[Music](music.md)), a blank line, the
 weak-wake note in brackets when there is one, then his words. The history holds his words
-alone. Its reply starts with one header
+alone. While the line says music is playing, the prompt tells the model that a short
+garbled request about songs or music most likely means pause, resume, next, previous or
+volume, not a new search, and that a repair prefers those. Its reply starts with one header
 line that routes the request:
 
 - `=> answer`, then the answer on the following lines: what general knowledge answers
