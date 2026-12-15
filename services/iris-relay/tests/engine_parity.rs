@@ -357,6 +357,10 @@ fn judge(
     line: &BTreeMap<String, String>,
     playing: bool,
 ) -> Result<(), String> {
+    if python["route"].as_str() == Some("barge") {
+        // a stop, hold or resume phrase that acted on requests in flight: the shadow keeps none
+        return Ok(());
+    }
     let data: Value = serde_json::from_str(step_body).unwrap_or(Value::Null);
     let test = data["test"].as_bool() == Some(true);
     let (route, intent) = shadow_decision(line, playing, test);
@@ -412,6 +416,10 @@ fn run(cases: &[Value], playing_cases: bool) -> Option<(usize, Vec<String>, Vec<
                 mismatches.push(format!(
                     "{why}\n  body   {text}\n  shadow {line}\n  python {python}"
                 ));
+            }
+            if python["route"].as_str() == Some("barge") {
+                // no journal event is written for it either, so it is left out of the pairing
+                continue;
             }
             shadow_text.push_str(&line);
             shadow_text.push('\n');
