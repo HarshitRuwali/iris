@@ -112,7 +112,9 @@ skills/      agent skills that set Iris up on a machine, one per part (see "Sett
 ```
 
 At the root: `release-please-config.json` and `.release-please-manifest.json`
-configure releases (see `docs/releasing.md`).
+configure releases (see `docs/releasing.md`); [CONTRIBUTING.md](CONTRIBUTING.md),
+[SECURITY.md](SECURITY.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) are the
+community files.
 
 The rules the code relies on without a type or a test saying so, how strongly each is known
 (enumerated, argued, bounded or refuted) and the checks that hold them are catalogued in
@@ -180,5 +182,7 @@ are in its [README](hermes/jobs/t3-digest/README.md); the Hermes skill is
 
 ## Licence
 
-Apache License 2.0, see [LICENSE](LICENSE). Files that come from other projects (the
+Apache License 2.0, see [LICENSE](LICENSE). How to contribute is in
+[CONTRIBUTING.md](CONTRIBUTING.md); report a vulnerability privately as
+[SECURITY.md](SECURITY.md) describes. Files that come from other projects (the
 recogniser vocabularies under `services/iris-listen/data/`) keep the licence of their source.
