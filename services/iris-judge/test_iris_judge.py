@@ -858,7 +858,7 @@ class Conversation(Helpers):
         with open(os.path.join(spool, names[0])) as fh:
             self.assertNotIn("judge_reason", json.load(fh))
 
-    def test_conversation_candidates_rank_with_name_like_ones(self):
+    def test_conversation_candidates_get_no_cap_priority(self):
         os.environ["IRIS_JUDGE_MAX_PER_MIN"] = "2"
         judge, room, _spool, jdir = self.make(ask=lambda *a, **k: "NO")
         judge.config = ij.Config()
@@ -870,8 +870,53 @@ class Conversation(Helpers):
         write_dialog(self.dialog, [(now / 1000 - 5, "set a timer", "Timer set.")])
         room_files(room, now - 800, "make it ten")
         judge.poll_once()
-        self.assertEqual(len(judge.jobs), 1)  # a conversation candidate may still go
-        self.assertEqual(len(self.log(jdir)), 1)
+        self.assertEqual(
+            len(judge.jobs), 0
+        )  # a conversation line is shed like plain talk
+        rows = self.log(jdir)
+        self.assertEqual([r["verdict"] for r in rows], ["shed", "shed"])
+        self.assertTrue(rows[1]["convo"])
+        room_files(
+            room, now - 700, "hey Iris turn it down"
+        )  # name-like keeps its priority
+        judge.poll_once()
+        self.assertEqual(len(judge.jobs), 1)
+
+    def test_a_stale_exchange_is_never_shown_as_the_conversation(self):
+        # only a room line to her opens the conversation: the day-old exchange stays out
+        _j, _jdir, _s, seen = self.run_line(
+            "and tomorrow",
+            dialog=[(86400, "old question", "Old answer.")],
+            routes=[(10, "wake", "Iris what's the weather")],
+        )
+        self.assertEqual(seen[0][1]["dialog"], [])
+        # a stale one beside a fresh one: only the fresh one
+        _j, _jdir, _s, seen = self.run_line(
+            "and tomorrow",
+            dialog=[(86400, "old question", "Old answer."), (20, "weather", "Sunny.")],
+            routes=[(10, "wake", "Iris what's the weather")],
+        )
+        self.assertEqual([d[1] for d in seen[0][1]["dialog"]], ["weather"])
+
+    def test_an_exchange_newer_than_the_line_is_not_shown(self):
+        _j, _jdir, _s, seen = self.run_line(
+            "and tomorrow",
+            dialog=[(-3600, "later", "Later."), (-2, "just after", "Fine.")],
+        )
+        self.assertEqual([d[1] for d in seen[0][1]["dialog"]], ["just after"])
+
+    def test_room_route_alone_has_a_shorter_window(self):
+        _j, _jdir, _s, seen = self.run_line(
+            "and tomorrow", routes=[(60, "wake", "Iris what's the weather")]
+        )
+        self.assertEqual(
+            seen[0][1], {}
+        )  # past the 45 s default, within IRIS_JUDGE_CONVO_S
+        os.environ["IRIS_JUDGE_CONVO_ROOM_S"] = "90"
+        _j, _jdir, _s, seen = self.run_line(
+            "and tomorrow", routes=[(60, "wake", "Iris what's the weather")]
+        )
+        self.assertEqual(seen[0][1]["dialog"], [])
 
     def test_prompt_lists_the_conversation_before_the_room(self):
         dialog = [(60.0, "play some music", "Playing."), (12.0, "next", "x" * 400)]

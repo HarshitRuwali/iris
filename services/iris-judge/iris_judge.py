@@ -12,8 +12,8 @@ voice before anything runs.
   iris-judge report [--days N]        a markdown report of the judge's log and the relay's outcomes
   iris-judge prune                    free disk: oldest room days (only over the limits), trim the logs
 
-A line said while he is in a conversation with Iris (the relay's exchanges in IRIS_DIALOG_FILE, or
-a wake, bare or follow line of his, in the last IRIS_JUDGE_CONVO_S seconds) goes to the model in
+A line said while he is in a conversation with Iris (an exchange in IRIS_DIALOG_FILE within IRIS_JUDGE_CONVO_S, or
+a wake, bare or follow line of his, in the last IRIS_JUDGE_CONVO_ROOM_S seconds) goes to the model in
 every mode but `off`, with that conversation in the prompt.
 
 Standard library only. Settings and files: docs/voice/wake-free.md.
@@ -46,6 +46,7 @@ ANSWERED_ROUTES = frozenset(
     {"wake", "bare", "follow"}
 )  # the relay answers these itself
 DIALOG_SHOWN = 4  # exchanges of the conversation shown to the model, the newest
+DIALOG_SLACK_MS = 5000  # an exchange may end this long after the candidate was heard
 DIALOG_REPLY_CHARS = 200  # characters of her reply shown
 QUEUE_MAX = 3  # candidates waiting for the model; the oldest is shed beyond this
 BACKOFF_S = 30.0  # quiet period after a connection error
@@ -504,6 +505,7 @@ class Config:
         self.timeout_s = env_float("IRIS_JUDGE_TIMEOUT_S", 4.0)
         self.max_age_s = env_float("IRIS_JUDGE_MAX_AGE_S", 6.0)
         self.convo_s = env_float("IRIS_JUDGE_CONVO_S", 180.0)
+        self.convo_room_s = env_float("IRIS_JUDGE_CONVO_ROOM_S", 45.0)
         self.max_per_min = env_int("IRIS_JUDGE_MAX_PER_MIN", 20)
         self.log_days = env_int("IRIS_JUDGE_LOG_DAYS", 30)
 
@@ -610,14 +612,16 @@ class Judge:
         he has not been talking with her, else a list of (seconds ago, said, reply), the newest
         DIALOG_SHOWN exchanges the relay exported, oldest first (empty when only a line of his
         to her in the room log shows it, the relay not having finished that exchange). He has
-        when the newest exchange ended, or a wake, bare or follow line of his was heard, at most
-        IRIS_JUDGE_CONVO_S seconds before."""
+        when an exchange ended at most IRIS_JUDGE_CONVO_S seconds before (and at most
+        DIALOG_SLACK_MS after: older and newer ones are never shown), or a wake, bare or follow
+        line of his was heard at most IRIS_JUDGE_CONVO_ROOM_S seconds before."""
         window = self.config.convo_s * 1000
-        dialog = load_dialog()
-        said_to_her = any(0 <= heard_ms - h <= window for h in tuple(self.answered))
+        room = self.config.convo_room_s * 1000
+        dialog = [
+            e for e in load_dialog() if -DIALOG_SLACK_MS <= heard_ms - e[0] <= window
+        ]
+        said_to_her = any(0 <= heard_ms - h <= room for h in tuple(self.answered))
         if not dialog and not said_to_her:
-            return None
-        if dialog and heard_ms - dialog[-1][0] > window and not said_to_her:
             return None
         return [
             (max(0, heard_ms - at) / 1000.0, said, reply)
@@ -661,14 +665,15 @@ class Judge:
         if not (convo or eligible(mode, text)):
             self.record(entry, mode, sent=False, verdict="skipped")
             return
-        if self.over_cap(like or convo):
+        if self.over_cap(like):
             self.record(entry, mode, sent=False, verdict="shed", convo=convo)
             return
         self.enqueue(Job(entry, mode, context, dialog))
 
     def over_cap(self, like):
         """Whether a candidate goes over the rate cap (IRIS_JUDGE_MAX_PER_MIN accepted in the last
-        minute; a name-like one may go on up to twice that). One that is let through is counted."""
+        minute; a name-like one may go on up to twice that, a conversation one has no priority). One
+        that is let through is counted."""
         now, cap = self.clock(), self.config.max_per_min
         while self.recent and now - self.recent[0] > 60.0:
             self.recent.popleft()
