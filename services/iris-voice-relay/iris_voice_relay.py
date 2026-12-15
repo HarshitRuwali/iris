@@ -181,8 +181,8 @@ only "Done." are posted, not spoken.
     produced no reply text and no sentence of it is queued (RunWatcher.say_bridge). The relay
     checks the line (bridge_line: two to eight words, a verb in -ing first, a word of his, no
     answer, promise, number, first person, question or filler) and says nothing when it
-    fails, when the fast tier gave none (it never invents one), for a follow-up or a weak wake
-    in a busy room, in call mode, while the speaker is muted, for a test session, for a held
+    fails, when the fast tier gave none (it never invents one), for a follow-up, a weak wake
+    in a busy room or a session a local model judged was meant for her, in call mode, while the speaker is muted, for a test session, for a held
     run before it is adopted (it has no watcher yet), or with IRIS_BRIDGE_LINE=0. It is queued
     under the run's own order number (never over an earlier reply), skipped at its turn when the
     reply has begun (BridgeMark.cut), opens the follow window once spoken like any line, and
@@ -2147,6 +2147,10 @@ class Utterance(NamedTuple):
     # "stopped" or "restarted" ("" when no held run existed).
     held: object = None
     spec: str = ""
+    # The Bridge the fast tier's header gave this request (None when it gave none, or the line
+    # was refused): the one line said while Hermes works, see RunWatcher.start_bridge. Shared by
+    # every copy, so it is said at most once whatever happens to the run.
+    bridge: object = None
     # This request's PendingToken, None for a test session or one that is no request; shared
     # by every copy, released once (see Relay.pending).
     pend: object = None
@@ -2164,10 +2168,6 @@ class Utterance(NamedTuple):
     # Her question when this follow session is taken as the answer to it (Expecting): Hermes is
     # given ANSWER_HERMES_NOTE with it, and an [IGNORE] to it is not silent (Relay.ignored).
     answers: str = ""
-    # The Bridge the fast tier's header gave this request (None when it gave none, or the line
-    # was refused): the one line said while Hermes works, see RunWatcher.bridge. Shared by
-    # every copy, so it is said at most once whatever happens to the run.
-    bridge: object = None
 
     def weak_busy(self):
         """True for a weak wake heard in a busy room: a wake session whose wake was a
@@ -2768,9 +2768,7 @@ class RunWatcher:
         only when IRIS_BRIDGE_LINE is not 0. This runs once the run is the request's own, so
         a held run that is stopped never speaks. A failure is logged by name only."""
         req = self.req
-        if self.test or self.stream is None or req is None or req.bridge is None:
-            return
-        if not bridge_enabled() or req.origin != "wake" or req.weak_busy():
+        if self.test or self.stream is None or not bridge_allowed(req):
             return
         try:
             timer = threading.Timer(bridge_after_s(), self.say_bridge)
@@ -4542,6 +4540,23 @@ def bridge_line(raw, said="", request=""):
     subject = [w for w in plain_words(line)[1:] if w not in BRIDGE_GENERIC]
     heard = {w[:5] for w in plain_words(f"{said} {request}")}
     return line + "." if any(w[:5] in heard for w in subject) else ""
+
+
+def bridge_allowed(req):
+    """True when `req` may get its bridge line: it has one (Utterance.bridge), the switch is
+    on, and it came with her name (origin "wake"), is not a weak wake in a busy room and is not
+    a session a local model judged was meant for her (`judged`, set by the wake-free
+    listener): a follow-up or a judged one may be the TV, and Hermes then answers [IGNORE]
+    after a line has been spoken. `judged` is read with getattr, so a request without it (the
+    field is not in every build) counts as not judged."""
+    return (
+        req is not None
+        and req.bridge is not None
+        and bridge_enabled()
+        and req.origin == "wake"
+        and not req.weak_busy()
+        and not getattr(req, "judged", False)
+    )
 
 
 class Bridge:

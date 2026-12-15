@@ -30,6 +30,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from speaker_guard import guard_speaker
@@ -547,6 +548,30 @@ def test_it_is_not_said_when_the_fast_tier_gave_no_line_or_a_refused_one():
         del os.environ["IRIS_FAST"]
 
 
+def test_bridge_allowed_reads_the_request():
+    ok = m.Utterance(SAID, "wake", bridge=m.Bridge(LINE))
+    check(m.bridge_allowed(ok), "a wake request with a line")
+    check(not m.bridge_allowed(None), "no request")
+    check(not m.bridge_allowed(m.Utterance(SAID, "wake")), "no line")
+    check(not m.bridge_allowed(ok._replace(origin="follow")), "a follow-up")
+    check(
+        not m.bridge_allowed(ok._replace(weak=True, busy=9)), "a weak wake, busy room"
+    )
+    # a session a local model judged was meant for her (a field of the wake-free listener, not
+    # of every build): the line is not said, and a request without the field counts as not judged
+    judged = types.SimpleNamespace(
+        bridge=ok.bridge, origin="wake", weak_busy=lambda: False, judged=True
+    )
+    check(not m.bridge_allowed(judged), "a judged session")
+    judged.judged = False
+    check(m.bridge_allowed(judged), "a session that was not judged")
+    os.environ["IRIS_BRIDGE_LINE"] = "0"
+    try:
+        check(not m.bridge_allowed(ok), "switched off")
+    finally:
+        os.environ["IRIS_BRIDGE_LINE"] = "1"
+
+
 def test_the_line_is_said_at_most_once_per_request():
     bridge = m.Bridge(LINE)
     check(bridge.take() and not bridge.take() and not bridge.take(), "take is once")
@@ -637,6 +662,7 @@ run(
     test_it_is_said_for_a_normal_run_too,
     test_it_is_not_said_in_the_excluded_cases,
     test_it_is_not_said_when_the_fast_tier_gave_no_line_or_a_refused_one,
+    test_bridge_allowed_reads_the_request,
     test_the_line_is_said_at_most_once_per_request,
     test_the_line_opens_the_follow_window_and_is_skipped_once_the_reply_began,
     test_a_second_request_runs_in_parallel_and_the_first_reply_is_still_spoken,

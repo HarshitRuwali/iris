@@ -386,7 +386,8 @@ request was handed to Hermes (an adopted held run counts from its adoption), the
   reply's first sentence is queued is skipped at its turn;
 - never for a held run before it is adopted, and never for a stopped one;
 - only for a wake request (not a follow-up, which may be the TV and then ends `[IGNORE]`; not
-  a weak wake in a busy room), never for a test session, in call mode or while the speaker is
+  a weak wake in a busy room, not a session that a local model judged was meant for her in
+  a build that has the wake-free listener), never for a test session, in call mode or while the speaker is
   muted (nothing is said or posted);
 - never when the fast tier did not run or gave no line: the relay invents no generic line.
 
