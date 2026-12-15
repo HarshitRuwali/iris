@@ -41,7 +41,8 @@ Environment=HEARD_MAX_WORDS=6
 Environment=HEARD_MAX_S=4.0
 # The EMEET's touch mute button (its HID consumer-control key) mutes the default source, which
 # then delivers digital silence. After MIC_SILENT_S seconds of it the listener logs MIC SILENT
-# and tells the relay through .mic-silent. MIC_UNMUTE_CMD is deliberately not set: he mutes the
+# and tells the relay through .mic-silent; .mic-state in the spool keeps the state and since
+# when (iris-deploy-check warns on it, without failing the run). MIC_UNMUTE_CMD is deliberately not set: he mutes the
 # EMEET on purpose during calls, so nothing unmutes it unasked (see docs/voice/behaviour.md).
 Environment=MIC_SILENT_S=10
 # Missed wake tries: the empty captures just before a wake are written here, and only when a wake

@@ -78,6 +78,13 @@ ci: pin the release action by commit SHA
 docs: releasing guide
 ```
 
+## After the merge
+
+A merge to `master` is also deployed on the machine that runs Iris, by a timer there: once the
+merge commit's CI is green and the voice loop is idle, `iris-autodeploy` runs the installer, verifies
+and posts to Matrix. It does not depend on a release, and a release PR merge goes the same way.
+See [Auto-deploy](voice/autodeploy.md).
+
 ## PR titles and merge method
 
 Every PR title must be a Conventional Commit, including PRs Iris opens from

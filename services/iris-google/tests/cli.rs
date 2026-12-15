@@ -4,7 +4,9 @@
 
 mod common;
 
-use common::{account, assert_no_secrets, endpoints, fake, fake_answering, run, Run};
+use common::{
+    account, assert_no_secrets, endpoints, fake, fake_answering, machine_zone, run, with_tasks, Run,
+};
 use iris_google_access::encode::base64url_encode;
 use iris_google_access::scope::TokenKind;
 use iris_google_access::testkit::{Fixture, McpFake, ToolReply};
@@ -264,10 +266,14 @@ fn check_shows_the_scopes_of_each_token_and_counts_only() {
         Fixture::Calendar,
         ToolReply::Structured(json!({"calendars": [{"id": "me@example.com"}, {"id": "w@x"}]})),
     );
+    let task_server = fake(
+        Fixture::Tasks,
+        ToolReply::Structured(json!({"taskLists": [{"id": "~default", "title": "My Tasks"}]})),
+    );
     let dir = account(&[TokenKind::Read, TokenKind::Write]);
     let out = run(
         dir.path(),
-        &endpoints(Some(&mail), Some(&cal)),
+        &with_tasks(endpoints(Some(&mail), Some(&cal)), &task_server),
         &["check", "--account", "personal"],
         "",
     );
@@ -279,12 +285,18 @@ fn check_shows_the_scopes_of_each_token_and_counts_only() {
         json!([
             "gmail.readonly",
             "calendar.events.readonly",
-            "calendar.calendarlist.readonly"
+            "calendar.calendarlist.readonly",
+            "tasks.readonly"
         ])
     );
-    assert_eq!(scopes("write"), json!(["calendar.events"]));
+    assert_eq!(scopes("write"), json!(["calendar.events", "tasks"]));
     let checks = out.of("check");
-    assert_eq!(checks.len(), 2);
+    assert_eq!(checks.len(), 3);
+    assert_eq!(
+        checks.iter().find(|c| c["service"] == "tasks").unwrap()["task_lists"],
+        1
+    );
+    assert_eq!(task_server.calls().len(), 1, "one call: counts only");
     assert_eq!(
         checks.iter().find(|c| c["service"] == "gmail").unwrap()["labels"],
         1
@@ -311,7 +323,8 @@ fn a_server_that_refuses_the_account_is_reported_with_its_status_and_class() {
     })
     .unwrap();
     let dir = account(&[TokenKind::Read]);
-    let mut env = endpoints(Some(&mail), None);
+    let task_server = fake(Fixture::Tasks, ToolReply::Structured(json!({})));
+    let mut env = with_tasks(endpoints(Some(&mail), None), &task_server);
     env.push(("IRIS_GOOGLE_CALENDAR_URL", denied.url_for("/mcp/v1")));
     let out = run(dir.path(), &env, &["check", "--account", "personal"], "");
     assert_eq!(out.code, 6, "{}", out.stderr);
@@ -346,13 +359,81 @@ fn a_server_that_refuses_the_account_is_reported_with_its_status_and_class() {
 }
 
 #[test]
+fn a_tasks_failure_in_check_is_a_warning_and_gmail_and_calendar_stay_available() {
+    let mail = fake(Fixture::Gmail, ToolReply::Structured(json!({"labels": []})));
+    let cal = fake(Fixture::Calendar, ToolReply::Structured(json!({})));
+    let denied = iris_google_access::testkit::Server::start(|_| {
+        iris_google_access::testkit::Reply::status_json(
+            403,
+            &json!({"error": {"code": 403, "message": "Tasks MCP API has not been used", "status": "PERMISSION_DENIED"}}),
+        )
+    })
+    .unwrap();
+    let dir = account(&[TokenKind::Read]);
+    let mut env = endpoints(Some(&mail), Some(&cal));
+    env.retain(|(name, _)| *name != "IRIS_GOOGLE_TASKS_URL");
+    env.push(("IRIS_GOOGLE_TASKS_URL", denied.url_for("/mcp/v1self")));
+    let out = run(dir.path(), &env, &["check", "--account", "personal"], "");
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let checks = out.of("check");
+    let ok = |service: &str| {
+        checks
+            .iter()
+            .find(|c| c["service"] == service)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(
+        (ok("gmail")["ok"].clone(), ok("calendar")["ok"].clone()),
+        (true.into(), true.into())
+    );
+    let tasks = ok("tasks");
+    assert_eq!(
+        (tasks["ok"].clone(), tasks["warning"].clone()),
+        (false.into(), true.into())
+    );
+    assert_eq!(tasks["error"]["status"], 403);
+    assert!(out.stderr.contains("warning: tasks"), "{}", out.stderr);
+    assert!(
+        out.stderr.contains("Gmail and Calendar are unaffected"),
+        "{}",
+        out.stderr
+    );
+    assert_no_secrets(&out);
+}
+
+#[test]
+fn check_with_only_a_write_token_says_the_read_token_is_missing() {
+    let dir = account(&[TokenKind::Write]);
+    let out = run(
+        dir.path(),
+        &endpoints(None, None),
+        &["check", "--account", "personal"],
+        "",
+    );
+    assert_eq!(out.code, 3, "{}", out.stderr);
+    let read = out
+        .of("token")
+        .into_iter()
+        .find(|t| t["kind"] == "read")
+        .unwrap();
+    assert_eq!(read["ok"], false);
+    assert!(out.stderr.contains("read.json"), "{}", out.stderr);
+    assert!(
+        out.of("check").is_empty(),
+        "no server is called without a read token"
+    );
+}
+
+#[test]
 fn tools_lists_each_server_next_to_the_allowlist_and_marks_what_is_refused() {
     let mail = fake(Fixture::Gmail, ToolReply::Structured(json!({})));
     let cal = fake(Fixture::Calendar, ToolReply::Structured(json!({})));
+    let task_server = fake(Fixture::Tasks, ToolReply::Structured(json!({})));
     let dir = account(&[TokenKind::Read]);
     let out = run(
         dir.path(),
-        &endpoints(Some(&mail), Some(&cal)),
+        &with_tasks(endpoints(Some(&mail), Some(&cal)), &task_server),
         &["tools", "--account", "personal"],
         "",
     );
@@ -377,7 +458,16 @@ fn tools_lists_each_server_next_to_the_allowlist_and_marks_what_is_refused() {
             .as_u64()
             .unwrap()
     };
-    assert_eq!((refused("gmail"), refused("calendar")), (21, 4));
+    assert_eq!(
+        (refused("gmail"), refused("calendar"), refused("tasks")),
+        (21, 4, 2)
+    );
+    assert_eq!(find("tasks", "update_task")["refused"], true);
+    assert_eq!(find("tasks", "undelete_task")["refused"], true);
+    assert_eq!(find("tasks", "create_task")["write_allowed"], true);
+    assert_eq!(find("tasks", "create_task")["read_allowed"], false);
+    assert_eq!(find("tasks", "list_tasks")["read_allowed"], true);
+    assert_eq!(find("tasks", "list_tasks")["refused"], false);
     // an allowlisted tool the server does not offer is shown as not offered
     assert_eq!(find("gmail", "search_threads")["offered"], true);
     assert!(tools.iter().all(|t| t["account"] == "personal"));
@@ -488,18 +578,23 @@ fn creating_an_event_uses_the_write_token_and_never_notifies() {
     assert!(again.calls().iter().all(|(n, _)| n != "create_event"));
 }
 
-#[test]
-fn creating_needs_the_write_token_and_says_how_to_get_it() {
-    let cal = fake(Fixture::Calendar, ToolReply::Structured(json!({})));
-    let dir = account(&[TokenKind::Read]);
-    let out = create_run(dir.path(), &cal, "2026-12-05T11:00:00Z", &[]);
+/// A create that failed with exit 3 and the hint to sign the write token in; nothing was sent.
+fn assert_needs_write_sign_in(out: &Run, cal: &McpFake) {
     assert_eq!(out.code, 3, "{}", out.stderr);
     assert!(
         out.stderr.contains("auth --account personal --write"),
         "{}",
         out.stderr
     );
-    assert_eq!(cal.server.count(), 0);
+    assert_eq!(cal.server.count(), 0, "nothing was sent");
+}
+
+#[test]
+fn creating_needs_the_write_token_and_says_how_to_get_it() {
+    let cal = fake(Fixture::Calendar, ToolReply::Structured(json!({})));
+    let dir = account(&[TokenKind::Read]);
+    let out = create_run(dir.path(), &cal, "2026-12-05T11:00:00Z", &[]);
+    assert_needs_write_sign_in(&out, &cal);
     assert!(out.stdout.is_empty());
 }
 
@@ -602,4 +697,502 @@ fn a_missing_account_says_what_to_do() {
         out.stderr
     );
     assert!(out.stdout.is_empty());
+}
+
+// ---- tasks --------------------------------------------------------------------------------
+
+fn task(id: &str, title: &str, date: &str, time: &str) -> Value {
+    json!({"id": id, "title": title, "scheduledDate": date, "scheduledTime": time,
+        "timeZone": "UTC", "taskListId": "~default", "link": "https://tasks.example/t"})
+}
+
+/// `tasks add` for the account `personal`: a task titled T due at `due`, with `extra` after it.
+fn add_run(dir: &Path, tasks: &McpFake, due: &str, extra: &[&str]) -> Run {
+    add_run_on(dir, tasks, &[], due, extra)
+}
+
+/// `add_run` with more environment overrides (a machine zone, for one).
+fn add_run_on(
+    dir: &Path,
+    tasks: &McpFake,
+    more: &[(&'static str, String)],
+    due: &str,
+    extra: &[&str],
+) -> Run {
+    let mut args = vec![
+        "tasks",
+        "add",
+        "--account",
+        "personal",
+        "--title",
+        "T",
+        "--due",
+        due,
+    ];
+    args.extend_from_slice(extra);
+    let mut env = with_tasks(endpoints(None, None), tasks);
+    env.extend(more.iter().cloned());
+    run(dir, &env, &args, "")
+}
+
+/// Rewrite the scope of the account's token file, as a token signed in earlier would have it.
+fn narrow_scope(root: &Path, file: &str, scope: &str) {
+    let path = root.join("google/personal").join(file);
+    let text = std::fs::read_to_string(&path).unwrap();
+    let mut token: Value = serde_json::from_str(&text).unwrap();
+    token["scope"] = json!(scope);
+    std::fs::write(&path, token.to_string()).unwrap();
+}
+
+#[test]
+fn tasks_lists_and_list_print_one_record_each_and_a_summary() {
+    let tasks = fake_answering(Fixture::Tasks, |tool, _| match tool {
+        "list_task_lists" => ToolReply::Structured(json!({
+            "taskLists": [{"id": "~default", "title": "My Tasks"}, {"id": "L2", "title": "Home"}]
+        })),
+        _ => ToolReply::Structured(json!({"tasks": [
+            task("t1", "Call the plumber", "2026-12-12", "07:30:00"),
+            {"id": "t2", "title": "Done one", "completed": true}]})),
+    });
+    let dir = account(&[TokenKind::Read]);
+    let env = with_tasks(endpoints(None, None), &tasks);
+
+    let lists = run(
+        dir.path(),
+        &env,
+        &["tasks", "lists", "--account", "personal"],
+        "",
+    );
+    assert_eq!(lists.code, 0, "{}", lists.stderr);
+    assert_eq!(lists.of("task_list").len(), 2);
+    assert_eq!(lists.of("task_list")[1]["title"], "Home");
+    assert_eq!(lists.of("task_lists")[0]["count"], 2);
+    assert_eq!(lists.of("task_lists")[0]["more_than_returned"], false);
+
+    let list = run(
+        dir.path(),
+        &env,
+        &[
+            "tasks",
+            "list",
+            "--account",
+            "personal",
+            "--list",
+            "L2",
+            "--due-by",
+            "2026-12-13",
+            "--show-completed",
+        ],
+        "",
+    );
+    assert_eq!(list.code, 0, "{}", list.stderr);
+    let found = list.of("task");
+    assert_eq!(found.len(), 2);
+    assert_eq!(found[0]["account"], "personal");
+    assert_eq!(found[0]["title"], "Call the plumber");
+    assert_eq!(found[0]["scheduled_time"], "07:30:00");
+    assert_eq!(found[1]["completed"], true);
+    assert_eq!(list.of("tasks")[0]["count"], 2);
+    assert_eq!(list.of("tasks")[0]["more_than_returned"], false);
+    assert_eq!(list.of("tasks")[0]["due_by"], "2026-12-13");
+    let sent = &tasks.calls()[1].1;
+    assert_eq!(sent["filter"]["taskListId"], "L2");
+    assert_eq!(sent["filter"]["state"], "ALL");
+    assert_eq!(sent["filter"]["timeFilter"]["endDate"], "2026-12-13");
+    assert!(tasks.violations().is_empty(), "{:?}", tasks.violations());
+    assert_no_secrets(&list);
+
+    let bad = run(
+        dir.path(),
+        &env,
+        &[
+            "tasks",
+            "list",
+            "--account",
+            "personal",
+            "--due-by",
+            "2026-12-13T00:00:00+05:30",
+        ],
+        "",
+    );
+    assert_eq!(bad.code, 2, "{}", bad.stderr);
+    assert!(bad.stderr.contains("YYYY-MM-DD"), "{}", bad.stderr);
+}
+
+#[test]
+fn adding_a_task_prints_the_request_on_a_dry_run_and_calls_nothing() {
+    let tasks = fake(Fixture::Tasks, ToolReply::Structured(json!({})));
+    // no account directory at all: a dry run must not need one
+    let empty = iris_core::scratch::Scratch::new("iris-google-task-dry").unwrap();
+    let out = add_run(
+        empty.path(),
+        &tasks,
+        "2026-12-12T13:00:00+05:30",
+        &["--notes", "the tap", "--dry-run"],
+    );
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let dry = &out.of("dry_run")[0];
+    assert_eq!(dry["account"], "personal");
+    assert_eq!(dry["tool"], "create_task");
+    assert_eq!(dry["token"], "write");
+    assert_eq!(dry["due_utc"], "2026-12-12T07:30:00Z");
+    assert_eq!(
+        dry["arguments"],
+        json!({"title": "T", "description": "the tap", "scheduledDate": "2026-12-12",
+            "scheduledTime": "07:30:00", "timeZone": "UTC"})
+    );
+    assert_eq!(tasks.server.count(), 0, "nothing was called");
+    assert!(
+        !empty.join("google").exists(),
+        "nothing was created on disk"
+    );
+}
+
+#[test]
+fn the_due_offset_is_checked_against_the_zone_before_anything_is_sent() {
+    let tasks = fake(Fixture::Tasks, ToolReply::Structured(json!({})));
+    let empty = iris_core::scratch::Scratch::new("iris-google-task-zone").unwrap();
+    // on a machine whose zone is Kolkata the zone is the default, and it is checked
+    let zone = machine_zone(empty.path());
+    let ist = "2026-12-12T13:00:00+05:30";
+    for extra in [
+        &["--list", "L1", "--dry-run"][..],
+        &["--timezone", "Asia/Kolkata", "--list", "L1", "--dry-run"],
+    ] {
+        let zoned = add_run_on(empty.path(), &tasks, &zone, ist, extra);
+        assert_eq!(zoned.code, 0, "{}", zoned.stderr);
+        let args = &zoned.of("dry_run")[0]["arguments"];
+        assert_eq!(
+            (
+                args["scheduledDate"].as_str(),
+                args["scheduledTime"].as_str(),
+                args["timeZone"].as_str()
+            ),
+            (Some("2026-12-12"), Some("13:00:00"), Some("Asia/Kolkata"))
+        );
+        assert_eq!(args["taskListId"], "L1");
+    }
+    // an offset that is not the zone's offset is refused, with the system zone or a given one
+    for (due, extra) in [
+        ("2026-12-12T13:00:00Z", &["--dry-run"][..]),
+        (
+            "2026-12-12T13:00:00Z",
+            &["--timezone", "Asia/Kolkata", "--dry-run"],
+        ),
+        (ist, &["--timezone", "UTC", "--dry-run"]),
+    ] {
+        let wrong = add_run_on(empty.path(), &tasks, &zone, due, extra);
+        assert_eq!(wrong.code, 2, "{due} {extra:?}: {}", wrong.stderr);
+        assert!(wrong.stderr.contains("offset"), "{}", wrong.stderr);
+        assert!(wrong.stdout.is_empty());
+    }
+    // another zone than the machine's, with its own offset, stands as given
+    let utc = add_run_on(
+        empty.path(),
+        &tasks,
+        &zone,
+        "2026-12-12T13:00:00Z",
+        &["--timezone", "UTC", "--dry-run"],
+    );
+    let utc = &utc.of("dry_run")[0]["arguments"];
+    assert_eq!(
+        (utc["scheduledTime"].as_str(), utc["timeZone"].as_str()),
+        (Some("13:00:00"), Some("UTC"))
+    );
+    // a zone this machine has no file for cannot be checked, so it is refused
+    let unknown = add_run_on(
+        empty.path(),
+        &tasks,
+        &zone,
+        ist,
+        &["--timezone", "Europe/Paris", "--dry-run"],
+    );
+    assert_eq!(unknown.code, 2, "{}", unknown.stderr);
+    assert!(
+        unknown.stderr.contains("cannot check"),
+        "{}",
+        unknown.stderr
+    );
+
+    for bad in [
+        add_run(empty.path(), &tasks, "Saturday", &["--dry-run"]),
+        add_run(
+            empty.path(),
+            &tasks,
+            "2026-12-12T13:00:00Z",
+            &["--timezone", "IST", "--dry-run"],
+        ),
+    ] {
+        assert_eq!(bad.code, 2, "a dry run checks the task too: {}", bad.stderr);
+    }
+}
+
+#[test]
+fn adding_a_task_uses_the_write_token_and_a_second_run_finds_it() {
+    let tasks = fake_answering(Fixture::Tasks, |tool, args| match tool {
+        // the second run: the task is there
+        "list_tasks" if args["filter"]["timeFilter"]["startDate"] == "2026-12-20" => {
+            ToolReply::Structured(json!({"tasks": [task("old", "T", "2026-12-20", "07:30:00")]}))
+        }
+        "list_tasks" => ToolReply::Structured(json!({})),
+        _ => ToolReply::Structured(task("new1", "T", "2026-12-12", "07:30:00")),
+    });
+    let dir = account(&[TokenKind::Write]);
+    let out = add_run(dir.path(), &tasks, "2026-12-12T13:00:00+05:30", &[]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(out.of("task_created")[0]["task"]["id"], "new1");
+    assert_eq!(out.of("task_created")[0]["due_utc"], "2026-12-12T07:30:00Z");
+    assert!(out.of("task_exists").is_empty());
+    let names: Vec<String> = tasks.calls().into_iter().map(|(n, _)| n).collect();
+    assert_eq!(names, ["list_tasks", "create_task"]);
+    let tokens: Vec<String> = tasks
+        .server
+        .requests()
+        .iter()
+        .filter_map(|r| r.header("authorization").map(str::to_owned))
+        .collect();
+    assert!(
+        tokens.iter().all(|t| t == "Bearer fake-write-access"),
+        "{tokens:?}"
+    );
+    assert_no_secrets(&out);
+
+    let again = add_run(dir.path(), &tasks, "2026-12-20T13:00:00+05:30", &[]);
+    assert_eq!(again.code, 0, "{}", again.stderr);
+    assert_eq!(again.of("task_exists")[0]["task"]["id"], "old");
+    assert!(again.of("task_created").is_empty());
+    let created = tasks
+        .calls()
+        .iter()
+        .filter(|(n, _)| n == "create_task")
+        .count();
+    assert_eq!(created, 1, "the second run created nothing");
+    assert!(tasks.violations().is_empty(), "{:?}", tasks.violations());
+}
+
+#[test]
+fn a_task_is_saved_in_the_machines_zone_and_a_listing_that_hits_the_cap_says_so() {
+    let created = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = created.clone();
+    let tasks = fake_answering(Fixture::Tasks, move |tool, args| match tool {
+        "list_tasks" => ToolReply::Structured(json!({})),
+        _ => {
+            seen.lock().unwrap().push(args.clone());
+            ToolReply::Structured(task("new1", "T", "2026-12-12", "13:00:00"))
+        }
+    });
+    let dir = account(&[TokenKind::Write]);
+    let zone = machine_zone(dir.path());
+    let out = add_run_on(dir.path(), &tasks, &zone, "2026-12-12T13:00:00+05:30", &[]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let sent = created.lock().unwrap()[0].clone();
+    assert_eq!(sent["timeZone"], "Asia/Kolkata");
+    assert_eq!(sent["scheduledTime"], "13:00:00");
+    assert_eq!(sent["scheduledDate"], "2026-12-12");
+    // a wrong offset sends nothing, not even the duplicate check
+    let before = tasks.calls().len();
+    let wrong = add_run_on(dir.path(), &tasks, &zone, "2026-12-12T13:00:00Z", &[]);
+    assert_eq!(wrong.code, 2, "{}", wrong.stderr);
+    assert_eq!(tasks.calls().len(), before);
+
+    let mut n = 0;
+    let endless = fake_answering(Fixture::Tasks, move |_, _| {
+        n += 1;
+        ToolReply::Structured(json!({
+            "tasks": [task(&format!("t{n}"), "T", "2026-12-12", "07:30:00")],
+            "nextPageToken": format!("p{n}"),
+        }))
+    });
+    let reader = account(&[TokenKind::Read]);
+    let env = with_tasks(endpoints(None, None), &endless);
+    let list = run(
+        reader.path(),
+        &env,
+        &["tasks", "list", "--account", "personal"],
+        "",
+    );
+    assert_eq!(list.code, 0, "{}", list.stderr);
+    assert_eq!(list.of("tasks")[0]["more_than_returned"], true);
+    assert_eq!(list.of("task").len(), 20);
+}
+
+#[test]
+fn done_and_undone_tick_a_task_with_the_write_token() {
+    let tasks = fake_answering(Fixture::Tasks, |tool, _| {
+        ToolReply::Structured(
+            json!({"id": "t1", "title": "T", "completed": tool == "complete_task"}),
+        )
+    });
+    let dir = account(&[TokenKind::Write]);
+    let env = with_tasks(endpoints(None, None), &tasks);
+    let done = run(
+        dir.path(),
+        &env,
+        &["tasks", "done", "--account", "personal", "--id", "t1"],
+        "",
+    );
+    assert_eq!(done.code, 0, "{}", done.stderr);
+    assert_eq!(done.of("task_done")[0]["task"]["completed"], true);
+    let undone = run(
+        dir.path(),
+        &env,
+        &["tasks", "undone", "--account", "personal", "--id", "t1"],
+        "",
+    );
+    assert_eq!(undone.code, 0, "{}", undone.stderr);
+    assert_eq!(undone.of("task_undone")[0]["task"]["completed"], false);
+    let names: Vec<String> = tasks.calls().into_iter().map(|(n, _)| n).collect();
+    assert_eq!(names, ["complete_task", "uncomplete_task"]);
+    assert!(tasks.violations().is_empty(), "{:?}", tasks.violations());
+}
+
+#[test]
+fn a_token_signed_in_before_tasks_fails_with_status_3_and_names_the_scope() {
+    let tasks = fake(Fixture::Tasks, ToolReply::Structured(json!({})));
+    let env = with_tasks(endpoints(None, None), &tasks);
+    let dir = account(&[TokenKind::Read, TokenKind::Write]);
+    // the tokens as an older version of the program stored them
+    let (gmail, events) = (
+        "https://www.googleapis.com/auth/gmail.readonly",
+        "https://www.googleapis.com/auth/calendar.events.readonly",
+    );
+    narrow_scope(dir.path(), "read.json", &format!("{gmail} {events}"));
+    narrow_scope(
+        dir.path(),
+        "write.json",
+        "https://www.googleapis.com/auth/calendar.events",
+    );
+    let read = run(
+        dir.path(),
+        &env,
+        &["tasks", "lists", "--account", "personal"],
+        "",
+    );
+    assert_eq!(read.code, 3, "{}", read.stderr);
+    assert!(
+        read.stderr.contains("tasks.readonly")
+            && read
+                .stderr
+                .contains("iris-google auth --account personal --listen"),
+        "{}",
+        read.stderr
+    );
+    assert!(!read.stderr.contains("--write"), "{}", read.stderr);
+    assert!(
+        read.stderr.contains("does not hold that scope")
+            && !read.stderr.contains("signed in before"),
+        "the hint does not guess why the scope is missing: {}",
+        read.stderr
+    );
+    let write = add_run(dir.path(), &tasks, "2026-12-12T13:00:00+05:30", &[]);
+    assert_eq!(write.code, 3, "{}", write.stderr);
+    assert!(
+        write.stderr.contains("/auth/tasks") || write.stderr.contains("tasks)"),
+        "{}",
+        write.stderr
+    );
+    assert!(
+        write.stderr.contains("auth --account personal --write"),
+        "{}",
+        write.stderr
+    );
+    assert!(read.stdout.is_empty() && write.stdout.is_empty());
+    assert_eq!(tasks.server.count(), 0, "nothing was sent");
+    // Gmail and Calendar still work with the old read token
+    let mail = fake(Fixture::Gmail, ToolReply::Structured(json!({"labels": []})));
+    let ok = run(
+        dir.path(),
+        &endpoints(Some(&mail), None),
+        &["gmail", "labels", "--account", "personal"],
+        "",
+    );
+    assert_eq!(ok.code, 0, "{}", ok.stderr);
+}
+
+#[test]
+fn check_says_so_when_the_read_token_has_no_tasks_scope() {
+    let mail = fake(Fixture::Gmail, ToolReply::Structured(json!({"labels": []})));
+    let cal = fake(Fixture::Calendar, ToolReply::Structured(json!({})));
+    let dir = account(&[TokenKind::Read]);
+    narrow_scope(
+        dir.path(),
+        "read.json",
+        "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/calendar.calendarlist.readonly",
+    );
+    let out = run(
+        dir.path(),
+        &endpoints(Some(&mail), Some(&cal)),
+        &["check", "--account", "personal"],
+        "",
+    );
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let services: Vec<String> = out
+        .of("check")
+        .iter()
+        .map(|c| c["service"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(services, ["gmail", "calendar", "tasks"]);
+    let tasks = out.of("check").pop().unwrap();
+    assert_eq!(
+        (tasks["ok"].clone(), tasks["warning"].clone()),
+        (false.into(), true.into())
+    );
+    assert_eq!(tasks["error"]["class"], "scope-missing");
+    assert!(out.stderr.contains("warning: tasks"), "{}", out.stderr);
+    assert!(
+        out.stderr.contains("auth --account personal --listen"),
+        "{}",
+        out.stderr
+    );
+}
+
+#[test]
+fn a_write_token_without_the_calendar_scope_is_told_to_sign_in_with_write() {
+    let cal = fake(Fixture::Calendar, ToolReply::Structured(json!({})));
+    let dir = account(&[TokenKind::Write]);
+    narrow_scope(
+        dir.path(),
+        "write.json",
+        "https://www.googleapis.com/auth/tasks",
+    );
+    let out = create_run(dir.path(), &cal, "2026-12-05T11:00:00Z", &[]);
+    assert_needs_write_sign_in(&out, &cal);
+}
+
+#[test]
+fn a_task_the_server_returns_in_the_account_zone_is_found_as_the_duplicate() {
+    // nothing sent in the machine's zone: UTC 07:30; the server holds it as 13:00 Kolkata
+    let tasks = fake_answering(Fixture::Tasks, |tool, _| match tool {
+        "list_tasks" => ToolReply::Structured(json!({"tasks": [{"id": "old", "title": "T",
+            "scheduledDate": "2026-12-12", "scheduledTime": "13:00:00", "timeZone": "Asia/Kolkata"}]})),
+        _ => ToolReply::Structured(task("new1", "T", "2026-12-12", "07:30:00")),
+    });
+    let dir = account(&[TokenKind::Write]);
+    machine_zone(dir.path());
+    let out = add_run(
+        dir.path(),
+        &tasks,
+        "2026-12-12T07:30:00Z",
+        &["--timezone", "UTC"],
+    );
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(out.of("task_exists")[0]["task"]["id"], "old");
+    assert_eq!(out.of("task_exists")[0]["due_utc"], "2026-12-12T07:30:00Z");
+    let names: Vec<String> = tasks.calls().into_iter().map(|(n, _)| n).collect();
+    assert!(!names.contains(&"create_task".to_owned()), "{names:?}");
+}
+
+#[test]
+fn the_tasks_tools_that_edit_or_delete_have_no_command() {
+    let dir = account(&[TokenKind::Write]);
+    for word in ["delete", "update", "undelete", "edit"] {
+        let out = run(
+            dir.path(),
+            &[],
+            &["tasks", word, "--account", "personal", "--id", "t1"],
+            "",
+        );
+        assert_eq!(out.code, 2, "{word}: {}", out.stderr);
+        assert!(out.stderr.contains("no command"), "{}", out.stderr);
+    }
 }

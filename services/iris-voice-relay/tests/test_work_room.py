@@ -31,6 +31,9 @@ def load(name):
 
 
 m = load("iris_voice_relay")
+m.speaker_silent = lambda: (
+    False
+)  # the muted-speaker check has its own tests (test_speaker_muted.py)
 LOGS = []
 m.log = LOGS.append
 REAL_RUN = subprocess.run

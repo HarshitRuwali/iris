@@ -248,7 +248,11 @@ Environment variables (all optional):
                    unset). One JSON line {"text", "out"} in, one {"ok", ...} line out; when
                    the socket is missing or fails, IRIS_TTS_BIN is spawned instead
   IRIS_TTS_MODEL   Kokoro model directory, default ~/.local/share/iris/models/kokoro-multi-lang-v1_0
-  IRIS_SINK        PipeWire sink replies are played on, default the default sink
+  IRIS_SINK        PipeWire sink replies are played on, default the default sink. While it is
+                   muted or below 5 % (`wpctl get-volume`, reused for 10 s, a failing check
+                   counts as audible), each spoken text is also posted to the voice notes
+                   room, once, with "(speaker muted) " in front; the journal says
+                   "speaker muted: reply posted to Matrix". Test sessions are never checked
   SOLOIST_BIN      the `soloist` binary, default ~/.local/bin/soloist
   IRIS_LAMP_BIN    the `iris-lamp` command the lamp voice commands run, default
                    ~/.local/bin/iris-lamp
@@ -539,6 +543,52 @@ def play_command(wav):
     return ["pw-play", *(["--target", SINK] if SINK else []), str(wav)]
 
 
+# A reply spoken to a muted or all but silent sink is posted to the room with this note. The
+# check is `wpctl get-volume` on the sink (cached, fails open), see speaker_silent.
+MUTED_NOTE = "(speaker muted) "
+SPEAKER_QUIET_BELOW = 0.05  # a volume under this counts as silent
+SPEAKER_CHECK_TIMEOUT_S = (
+    0.5  # wpctl answers within this, else the speaker counts as audible
+)
+SPEAKER_CHECK_TTL_S = 10  # how long a check is reused, so a streamed reply asks once
+SPEAKER_CHECK = {"at": None, "silent": False}  # the last check (time.monotonic())
+SPEAKER_LOCK = threading.Lock()  # nosafe: SAFE401
+
+
+def volume_is_silent(out):
+    """True when `wpctl get-volume` output ("Volume: 0.40 [MUTED]") says muted or under
+    SPEAKER_QUIET_BELOW. Output that cannot be read is not silent (fails open)."""
+    m = re.search(r"Volume:\s*([0-9]*\.?[0-9]+)", out)
+    if m is None:
+        return False
+    return "[MUTED]" in out or float(m.group(1)) < SPEAKER_QUIET_BELOW
+
+
+def speaker_silent():
+    """True when the sink replies play on is muted or nearly silent. One `wpctl get-volume`
+    call with a short timeout, reused for SPEAKER_CHECK_TTL_S. A failing, missing or slow
+    wpctl, or output that cannot be read, counts as audible: the check never blocks a reply
+    and never posts on a guess."""
+    with SPEAKER_LOCK:
+        now = time.monotonic()
+        at = SPEAKER_CHECK["at"]
+        if at is not None and now - at < SPEAKER_CHECK_TTL_S:
+            return SPEAKER_CHECK["silent"]
+        try:
+            r = subprocess.run(
+                ["wpctl", "get-volume", SINK or "@DEFAULT_AUDIO_SINK@"],
+                capture_output=True,
+                text=True,
+                timeout=SPEAKER_CHECK_TIMEOUT_S,
+                check=False,
+            )
+            silent = r.returncode == 0 and volume_is_silent(r.stdout)
+        except (OSError, subprocess.SubprocessError):
+            silent = False
+        SPEAKER_CHECK["at"], SPEAKER_CHECK["silent"] = now, silent
+        return silent
+
+
 DEVICE_NAME = "Iris"  # the Spotify Connect device name, used when its id is unknown
 DEVICE_ID_OK = re.compile(r"[A-Za-z0-9_.-]{1,128}")
 # The warm desk session, the voice reasoning effort and the memory pre-fetch (see Relay.pick_session,
@@ -646,6 +696,10 @@ FILLER = {
     "and",
     "right",
 }
+COVER_S = (
+    600  # how long a post stands for the spoken text it was made with (Voice.post)
+)
+COVER_MAX = 64  # and how many such posts are remembered
 HOLD_S = 20  # a later reply waits at most this long for an earlier request
 MAX_PARALLEL = 4  # runs at once, a held run (HeldRun) counts as one
 HELD_START_S = (
@@ -1582,6 +1636,7 @@ class Voice:
         self._cv = threading.Condition()
         self._q = []  # (seq, text, question, owner, clip) waiting; seq 0 = say now
         self._posts = queue.Queue()
+        self._covered = []  # (time, text) of posts that stand for spoken output, see post
         self._ahead = queue.Queue()  # items whose audio the synthesis thread makes
         self._pipelined = False  # True once start() runs the synthesis thread
         self._wav_ids = itertools.count(1)
@@ -1610,10 +1665,39 @@ class Voice:
         if clip is not None:
             self._ahead.put(item)
 
-    def post(self, text, media=None, room=NOTES_ROOM):
+    def post(self, text, media=None, room=NOTES_ROOM, spoken=None):
         """Queue a post for `room`: NOTES_ROOM (the voice notes room, the default) or
-        WORK_ROOM (the work room; nothing is posted when there is none)."""
-        self._posts.put((text, media, room))
+        WORK_ROOM (the work room; nothing is posted when there is none). `spoken` is the
+        text this post stands for when that text is also said aloud: with the speaker muted
+        the post gets MUTED_NOTE in front, and the speaker does not post the text again."""
+        if spoken:
+            with self._cv:
+                now = time.monotonic()
+                self._covered = [c for c in self._covered if now - c[0] < COVER_S]
+                self._covered.append((now, spoken))
+                del self._covered[:-COVER_MAX]
+        self._posts.put((text, media, room, bool(spoken)))
+
+    def _covered_by_post(self, text):
+        """True when a post already stands for `text` (said aloud); that entry is used up.
+        A "Also, " lead (a queued question announced later) is ignored."""
+        text = text.removeprefix("Also, ")
+        with self._cv:
+            now = time.monotonic()
+            for entry in self._covered:
+                if now - entry[0] < COVER_S and text in entry[1]:
+                    self._covered.remove(entry)
+                    return True
+        return False
+
+    def _note_unposted(self, text, owner):
+        """About to play `text` (the raw item text): when the speaker is silent and no post
+        stands for it, post it with MUTED_NOTE. A streamed reply is posted whole by its run,
+        which is where the note goes. The log line never holds the text."""
+        if isinstance(owner, ReplyStream) or self._covered_by_post(text):
+            return
+        if speaker_silent():  # the poster adds the note and logs it
+            self._posts.put((f"Iris: {text}", None, NOTES_ROOM, True))
 
     def stop(self):
         """Cut off what is being said right now, the way a barge-in does."""
@@ -1751,6 +1835,7 @@ class Voice:
         """The text goes through speech_text (markup, the "Friday" guard), so each piece of
         a streamed reply gets it on its own. An item whose text is empty or that he cut
         still puts its question, so the mic is armed for the answer."""
+        raw = text
         text = "" if owner is not None and owner.cut else speech_text(text)
         if question is not None and question["closed"]:
             log("prompt skipped (its question is no longer open)")
@@ -1761,6 +1846,7 @@ class Voice:
             if question is not None:
                 question_asked(question)
             return
+        self._note_unposted(raw, owner)
         wav, synth_s = self._audio(text, clip)
         if wav is None:
             return
@@ -1871,7 +1957,7 @@ class Voice:
     def _post_next(self):
         """Send the next queued post (the text, then its recording). A failed message is
         logged and does not stop the rest."""
-        text, media, room = self._posts.get()
+        text, media, room, spoken = self._posts.get()
         try:
             target = work_room_id() if room == WORK_ROOM else room_id()
         except Exception as e:  # noqa: BLE001  # the poster thread must never die
@@ -1880,6 +1966,9 @@ class Voice:
         if target is None:  # a work post with no work room: never the voice notes room
             log("work post dropped: no work room")
             return
+        if spoken and speaker_silent():
+            log("speaker muted: reply posted to Matrix")
+            text = MUTED_NOTE + text
         for n, msg in enumerate(post_messages(text, media)):
             try:
                 self._send_to_room(msg, target, upload=n > 0)
@@ -2759,22 +2848,22 @@ class RunWatcher:
         if self.test:
             return
         self.said_slow = True  # the run waits for him, it is not slow
-        self.relay.ask(
-            new_question(
-                "approval",
-                self.rid,
-                self.session,
-                f"Hermes needs your approval to run: {what}. Yes or no? {APPROVE_HINT}",
-            ),
-            self.seq,
+        q = new_question(
+            "approval",
+            self.rid,
+            self.session,
+            f"Hermes needs your approval to run: {what}. Yes or no? {APPROVE_HINT}",
         )
         # an approval for work (a work tool ran, or the action names work) is posted like
-        # the reply would be: to the work room, never the voice notes room
+        # the reply would be: to the work room, never the voice notes room. The post is
+        # queued first: it stands for the spoken prompt (see Voice.post).
         work = self.stream is not None and self.stream.is_work(extra=what)
         self.relay.voice.post(
             f"Iris (approval needed): {what}. Yes or no?",
             room=WORK_ROOM if work else NOTES_ROOM,
+            spoken=q["prompt"],
         )
+        self.relay.ask(q, self.seq)
 
     def final_reply(self, name, ev):
         """The run's output, once its status has settled."""
@@ -3446,7 +3535,7 @@ class Local:
         self.relay.record_local(req.text, reply or "(stopped talking)")
         req.post_you(self.relay.voice)
         if reply:
-            self.relay.voice.post(f"Iris: {reply}")
+            self.relay.voice.post(f"Iris: {reply}", spoken=reply if speak else None)
         if reply and speak:
             self.relay.voice.say(reply, 0, None, LocalMark(started, req))
         else:
@@ -3488,9 +3577,9 @@ class Local:
         if ran:
             said = " and ".join(w for w, _, _ in ran) if declined else req.text
             self.relay.record_local(said, " ".join(replies) or "(stopped talking)")
-        if replies:
-            self.relay.voice.post(f"Iris: {' '.join(replies)}")
         spoken = [reply for _, reply, quiet in ran if reply and not quiet]
+        if replies:
+            self.relay.voice.post(f"Iris: {' '.join(replies)}", spoken=" ".join(spoken))
         for i, reply in enumerate(spoken):
             holds = i == len(spoken) - 1 and not declined
             mark_req = req if holds else req._replace(pend=None)
@@ -3922,10 +4011,10 @@ class Timers:
                 f"Your {duration_words(item['seconds'], plural=False)} timer is done."
             )
         log("timer due")
+        self.voice.post(f"Iris: {text}", spoken=text)
         self.voice.say(
             text, owner=Mark()
         )  # said to the end: his answer needs no wake word
-        self.voice.post(f"Iris: {text}")
 
     def cancel_latest(self):
         """Cancel the one set last; returns it, or None when none is running."""
@@ -5920,8 +6009,8 @@ class Relay:
         started): say so at once, like a due timer, and post it. Takes only the speaker's own
         lock, so it is safe under the relay's."""
         log("background job died")
+        self.voice.post(f"Iris: {sentence}", spoken=sentence)
         self.voice.say(sentence)
-        self.voice.post(f"Iris: {sentence}")
 
     def start_run(
         self, req, session=None, test=False, fast=True, text=None, model=None
@@ -6293,7 +6382,7 @@ class Relay:
         )  # work never goes to the voice notes room
         if req:
             req.post_you(self.voice, room)
-        self.voice.post(f"Iris: {shown}", room=room)
+        self.voice.post(f"Iris: {shown}", room=room, spoken=shown)
         # another question open: hers waits for its turn (announce_head), without its tail
         stream.finish(reply, question)
 
@@ -6350,8 +6439,11 @@ class Relay:
         why = "a bare wake" if req.bare else "a clip" if spoke else "an answer"
         room = WORK_ROOM if work else NOTES_ROOM
         req.post_you(self.voice, room)
-        self.voice.post(f"Iris: {NOT_CAUGHT}", room=room)
-        if stream.late():
+        late = stream.late()
+        self.voice.post(
+            f"Iris: {NOT_CAUGHT}", room=room, spoken=None if late else NOT_CAUGHT
+        )
+        if late:
             log(f"ignored after {why}: too late to say so")
             self.release_stream(stream)
             return
@@ -7078,8 +7170,8 @@ class Relay:
                 self.roll_desk("announcement")
                 self.unseen.append((time.time(), "", text))
                 del self.unseen[:-HISTORY_MAX]
+            self.voice.post(f"Iris: {text}", spoken=text)
             self.voice.say(text, owner=Mark())  # like a reply: opens the follow window
-            self.voice.post(f"Iris: {text}")
 
     def quarantine(self, j):
         """A spool file that failed before it was moved (malformed JSON, say) would be

@@ -14,6 +14,6 @@ next_steps() {
   Google (once per account; the numbered steps are in services/iris-google/README.md):
     iris-google auth --account personal --listen PORT      (read token; PORT is forwarded with ssh -L)
     iris-google check --account personal                   (scopes, then one call to each server)
-    iris-google auth --account personal --write --listen PORT   (only if events should be created)
+    iris-google auth --account personal --write --listen PORT   (only if events or tasks should be created)
 NEXT
 }

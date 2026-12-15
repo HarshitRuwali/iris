@@ -1,10 +1,14 @@
 # iris-google
 
-Gmail and Google Calendar for Iris, through Google's hosted MCP servers. It reads mail and
-calendar events, and creates calendar events; it does nothing else. It is the replacement for
+Gmail, Google Calendar and Google Tasks for Iris, through Google's hosted MCP servers. It reads
+mail, calendar events and tasks, creates calendar events and tasks, and ticks or unticks a
+task; it does nothing else. It is the replacement for
 the REST calls of `hermes/jobs/iris-mail` (Python), which Google stops allowing for AI agents
 from 2027-02-01. This crate does not change that job; it is the access layer a Rust job, or the
-mail job through the command, can use instead. The OAuth flow, the MCP client, the tool
+mail job through the command, can use instead. Hermes calls it through the skill
+[`hermes/skills/iris-google`](../../hermes/skills/iris-google/SKILL.md), which answers calendar
+questions, creates an event after the owner confirms it, and adds a task to every "remind me"
+reminder; Gmail reads stay with the mail job's sensitive-mail guard. The OAuth flow, the MCP client, the tool
 allowlist and the scope rules are in the library, [libs/iris-google](../../libs/iris-google/README.md);
 this is the command line around it.
 
@@ -23,11 +27,18 @@ Each account has two tokens, from two separate sign-ins:
 
 | Token | File | Scopes | Used by |
 |---|---|---|---|
-| read | `read.json` | `gmail.readonly`, `calendar.events.readonly`, `calendar.calendarlist.readonly` | everything except `calendar create` |
-| write | `write.json` | exactly `calendar.events` | `calendar create` only |
+| read | `read.json` | `gmail.readonly`, `calendar.events.readonly`, `calendar.calendarlist.readonly`, `tasks.readonly` | every read command |
+| write | `write.json` | `calendar.events`, `tasks` | `calendar create`, `tasks add`, `tasks done`, `tasks undone` |
+
+A token that was not granted the Tasks scopes (an older sign-in, or the scope unticked on the
+consent screen) holds fewer scopes and stays valid: Gmail and Calendar keep working, and a
+Tasks command fails with exit 3 and names the scope it lacks. Sign in again (step 6, and step
+8 for the write token) to grant it.
 
 The read commands never load the write token. Files live in `~/.config/iris-google/<account>/`
-(directory mode 0700, files 0600; `IRIS_GOOGLE_DIR` moves the whole tree).
+(directory mode 0700, files 0600; `IRIS_GOOGLE_DIR` moves the whole tree). `IRIS_GOOGLE_LOCALTIME`
+and `IRIS_GOOGLE_ZONEINFO` point the time zone lookup of `tasks add` at another link and
+zone directory (tests use them).
 
 ## Setup, once per account
 
@@ -43,14 +54,17 @@ the data belongs to.
    requests fail with a generic `invalid token` error. Personal mode makes a client that works
    only for that Google account and needs no app verification or consent-screen setup.
 3. Enable the services. The quick setup turns them on. For the custom setup (and for a work
-   account), enable these four in the project:
-   `gcloud services enable gmail.googleapis.com gmailmcp.googleapis.com calendar-json.googleapis.com calendarmcp.googleapis.com --project=PROJECT_ID`
-   (the Gmail API, the Gmail MCP API, the Google Calendar API and the Calendar MCP API). The
+   account), enable these five in the project:
+   `gcloud services enable gmail.googleapis.com gmailmcp.googleapis.com calendar-json.googleapis.com calendarmcp.googleapis.com tasksmcp.googleapis.com --project=PROJECT_ID`
+   (the Gmail API, the Gmail MCP API, the Google Calendar API, the Calendar MCP API and the
+   Tasks MCP API; Google's guide says the Tasks MCP server needs no separate Tasks API, read
+   2026-12-10). The
    custom setup also needs the Google Auth Platform branding and audience filled in, and, for
    an External app, the account added as a test user.
 4. Scopes. In the custom setup, add them under Data Access: `gmail.readonly`,
-   `calendar.events.readonly`, `calendar.calendarlist.readonly`, and, only if events will be
-   created, `calendar.events`. Do not add anything else; a token that carries another scope is
+   `calendar.events.readonly`, `calendar.calendarlist.readonly`, `tasks.readonly`, and, only
+   if events or tasks will be created or ticked, `calendar.events` and `tasks`. Do not add
+   anything else; a token that carries another scope is
    refused (see What is refused).
 5. Put the client where the command looks for it: `~/.config/iris-google/<account>/client_secret.json`,
    mode 0600 (`chmod 600`). It is the JSON the console downloads for the client, with an
@@ -66,10 +80,13 @@ the data belongs to.
    URL, approve, copy the whole address of the page the browser lands on (it says it cannot
    connect; that is expected) and paste it on stdin.
 7. Check it: `iris-google check --account personal` prints the granted scopes of each token,
-   then calls `list_labels` and `list_calendars` and prints their counts only.
-8. Only if events should be created: sign the write token in with a separate, explicit
-   `iris-google auth --account personal --write --listen 8765`. It asks for `calendar.events`
-   and nothing else.
+   then calls `list_labels`, `list_calendars` and `list_task_lists`, and prints their counts only. A Tasks failure, or a read token without `tasks.readonly`, is a warning (`"warning":
+   true` on its `check` record and a line on stderr) and leaves the exit status alone, so Gmail
+   and Calendar are never reported as unavailable because of it. With only a write token,
+   `check` says the read token is missing and exits 3.
+8. Only if events or tasks should be created or ticked: sign the write token in with a
+   separate, explicit `iris-google auth --account personal --write --listen 8765`. It asks for
+   `calendar.events` and `tasks` and nothing else.
 
 Setup that is repeated per account: a second account (`work`) repeats steps 1 to 8 with its
 own project, client and files.
@@ -86,6 +103,11 @@ own project, client and files.
 | `gmail labels --account NAME` | read | `label` per label, then `labels` |
 | `calendar events --account NAME --from T --to T [--calendar ID]` | read | `event` per event, then `events` |
 | `calendar create --account NAME --title T --start T --end T [--description D] [--calendar ID] [--dry-run]` | write | `event_created` or `event_exists`; `dry_run` with `--dry-run` |
+| `tasks lists --account NAME` | read | `task_list` per list, then `task_lists` |
+| `tasks list --account NAME [--list ID] [--due-by DATE] [--show-completed]` | read | `task` per task, then `tasks` |
+| `tasks add --account NAME --title T --due T [--notes N] [--list ID] [--timezone IANA] [--dry-run]` | write | `task_created` or `task_exists`; `dry_run` with `--dry-run` |
+| `tasks done --account NAME --id ID` | write | `task_done` |
+| `tasks undone --account NAME --id ID` | write | `task_undone` |
 
 `iris-google --help` has the flags and the exit status. Times are RFC 3339 with an offset, like
 `2026-12-05T10:00:00+05:30`.
@@ -99,6 +121,26 @@ own project, client and files.
 - `calendar create` always sends `notificationLevel=NONE` (the server's default is `ALL`, which
   emails every attendee) and sends no attendees. `--dry-run` prints the request it would send
   and calls nothing; it reads no file either, so it works before any sign-in.
+- `tasks add` makes a reminder (its `dry_run`, `task_created` and `task_exists` records carry
+  `due_utc`, the instant in UTC, so the moment is stated whatever the zone): a task with a date and time, which Google Calendar shows with
+  a checkbox. `--due` is RFC 3339 with an offset. The task's zone is `--timezone` when given,
+  else this machine's zone (the target of `/etc/localtime`, for example `Asia/Kolkata`), so
+  the day a Tasks app shows is the owner's day. The date and time go out as written in `--due`
+  with that zone, and the offset in `--due` must be the zone's offset at that instant, read
+  from the zone files under `/usr/share/zoneinfo`: `Z` with `Asia/Kolkata` is refused (exit 2),
+  because it would create 13:00 Kolkata, not 13:00 UTC. A zone the machine has no file for, or
+  one whose daylight saving rule for that date is not read, is refused when `--timezone` names
+  it (give the time in UTC with `--timezone UTC` instead); when it is only the machine's
+  default, or the machine has no zone, the instant is sent in UTC (date, time and `timeZone`
+  UTC), which is exact. No deadline, recurrence or attachment is ever set. `--dry-run` prints
+  the request and calls nothing; it needs no account, only the zone files.
+- `tasks list` shows open tasks of every list unless `--list` names one; `--show-completed` adds ticked
+  ones. `--due-by DATE` (`YYYY-MM-DD`) keeps tasks scheduled on or before that day, inclusive:
+  `--due-by 2026-12-12` includes a task at 23:59 on the 12th, each in the zone it was saved
+  with (the system zone for tasks this command made). Task ids come from `tasks list`; they are not the REST API's ids. `tasks list` reads at
+  most 20 pages of 100 and says `more_than_returned: true` on its closing `tasks` record when
+  it stopped with a next page left. `tasks lists` asks for 100 lists and says
+  `more_than_returned` when the server has more, since the tool has no page token for lists.
 - `tools` lists each server's tools next to the allowlist and marks the ones this command
   refuses to call, whatever the server offers.
 
@@ -118,6 +160,20 @@ title and, when it finds an event with exactly that title and the same start ins
   has not caught up with an event made a moment ago has the same effect.
 - An event whose title was edited, or that was deleted, is not a match.
 
+### Adding a task: the duplicate check and its limits
+
+`create_task` takes no client-chosen id. So `tasks add` first runs `list_tasks` for the open
+tasks of the list (the default list unless `--list`) scheduled on the day or days around the
+new one, and when one has exactly the title and the same moment prints `task_exists` and
+creates nothing. The limits:
+
+- Only the first few pages of that window are read.
+- A task the server reports in another zone than the one sent (say the account's own) is
+  compared by instant, with that zone's offset read from the zone files; when this machine has
+  no file for it, only the same date and time of day as sent is a match.
+- Two runs at the same moment can both find nothing and both create.
+- A ticked or deleted task, or one whose title was edited, is not a match.
+
 ## Exit status
 
 | Code | Meaning |
@@ -132,16 +188,20 @@ title and, when it finds an event with exactly that title and the same start ins
 
 ## What is refused, and why
 
-- **A token with a scope outside its allowlist.** A read token may carry only the three read
-  scopes, a write token exactly `calendar.events`. The check runs on every sign-in, every load
+- **A token with a scope outside its allowlist.** A read token may carry only the four read
+  scopes, a write token only `calendar.events` and `tasks`. The check runs on every sign-in, every load
   and every refresh; a refused token is not written. Reason: the scopes Google grants can be
   wider than what was asked for, and a read path must never hold a token that can write.
 - **A tool off the allowlist.** A read token may call `search_threads`, `get_thread`,
-  `get_message`, `list_labels`, `list_calendars`, `list_events`, `get_event` and
-  `search_events`; a write token only `create_event` and `search_events`. Any other name is
-  refused before a byte is sent, even though the servers list it. The Gmail server still lists
-  its write tools on `/mcp/v1self` (trash, labels, filters, drafts), and the Calendar server
-  lists `update_event`, `delete_event` and `respond_to_event`. `tools` shows them.
+  `get_message`, `list_labels`, `list_calendars`, `list_events`, `get_event`,
+  `search_events`, `list_task_lists`, `list_tasks` and `get_task`; a write token only
+  `create_event`, `create_task`, `complete_task`, `uncomplete_task` and the two searches
+  `search_events` and `list_tasks`. Any other name is refused before a byte is sent, even
+  though the servers list it. The Gmail server still lists its write tools on `/mcp/v1self`
+  (trash, labels, filters, drafts), the Calendar server lists `update_event`, `delete_event`
+  and `respond_to_event`, and the Tasks server lists `update_task` and `undelete_task` (and,
+  on `/mcp/v1`, `delete_task`). Tasks are never edited or deleted: nothing here needs it, and a
+  deleted task is gone from the owner's lists. `tools` shows them.
 - **An approval.** The client declares no elicitation capability and never answers one. A
   call that needs a human's approval ends with exit 5; it is not replayed.
 - **A credential file open to others.** Group or world access to `client_secret.json` or a
@@ -194,6 +254,18 @@ was read or created. Everything below is therefore unconfirmed:
 - Whether consumer `@gmail.com` accounts are served by the hosted MCP servers. Google's pages
   say nothing either way; if they are not, `check` reports the exact HTTP status and error
   class the server answers with.
+- Whether `/mcp/v1self` is the right Tasks endpoint for this use. Google's guide names only
+  `/mcp/v1` for Tasks and says `/mcp/v1self` is the fallback for hosts without form
+  elicitation, which it withholds only from People and Classroom; an unauthenticated
+  tools/list on 2026-12-10 answered on `/mcp/v1self` with eight tools, without
+  `delete_task`. That is the default, for the same reason as Gmail's: no approval prompt can
+  be answered here. Override with `IRIS_GOOGLE_TASKS_URL`.
+- How a Tasks app shows a task whose zone is UTC and whose time falls on another date at the
+  owner's place (for example 01:00 local is the previous day in UTC). The machine's zone, or
+  `--timezone`, sends the local wall clock instead, which is why it is the default. No real
+  account was used to look.
+- Whether `create_task` needs a human approval for a client with no elicitation capability;
+  if it does, `tasks add` ends with exit 5 and nothing is created.
 - Whether the Calendar server has a `/mcp/v1self` endpoint. Google documents only `/mcp/v1`
   for Calendar, so that is the default; the Gmail default is `/mcp/v1self`. Override with
   `IRIS_GOOGLE_CALENDAR_URL`.
@@ -229,6 +301,10 @@ Read on 2026-12-02:
   the setup steps and the service names to enable.
 - <https://developers.google.com/workspace/gmail/api/reference/mcp.md.txt> and
   <https://developers.google.com/workspace/calendar/api/v3/reference/mcp.md.txt>: the tool lists.
+- <https://developers.google.com/workspace/guides/configure-mcp-servers>, again on
+  2026-12-10: the Tasks MCP server (`tasksmcp.googleapis.com`, no separate Tasks API needed,
+  scopes `tasks` and `tasks.readonly`). The Tasks tool schemas are from an unauthenticated
+  tools/list of `/mcp/v1self` on the same day.
 - <https://developers.google.com/workspace/guides/mcp-elicitation.md.txt>: what a client with
   no elicitation capability receives (the `-32021` error), and the shapes of denied and
   blocked results.

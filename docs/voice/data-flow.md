@@ -136,7 +136,14 @@ EMEET mic -> pw-record -> iris-listen -> voice-spool/<ms>.wav + <ms>.json
    the speaker; after that it is spoken without waiting. A local reply (see below) is
    spoken right away, ahead of Hermes replies that are held back, and is not cut at three
    sentences. Every handled session is also posted to the room: his words ("You:", with the
-   recording) and Iris's reply. A dropped session, and a run whose reply contains
+   recording) and Iris's reply. While the speaker is muted or turned down below 5 % (the
+   `wpctl get-volume` check of `IRIS_SINK`, else the default sink, reused for 10 s; a check
+   that fails counts as audible), each of those posts that is also spoken (a local reply,
+   a Hermes reply, an announcement, a timer, "didn't catch that", an approval) starts with
+   `(speaker muted) `, and a spoken line nothing posts (a failure notice, a reminder, the
+   "slow" notice) is posted that way by the speaker, once; the journal says
+   `speaker muted: reply posted to Matrix` and never the text. Playback still runs. Test
+   sessions are neither checked nor posted. A dropped session, and a run whose reply contains
    `[IGNORE]` (the bare-wake exception above aside), post nothing.
 6. Once a reply has been spoken to the end (the last piece of a Hermes reply, a local
    reply, the "didn't catch that" line) the relay touches `.follow`: for `FOLLOW_S` his
@@ -321,6 +328,7 @@ two programs.
 | `.call-wake` | listener | Touched when the listener drops a wake that said her name (not a sound-alike) during [call mode](call-mode.md). The relay deletes it and, at most once per 2 minutes while call mode is on, posts `Iris: Still in call mode until HH:MM. Say: Iris, call's over.` to the room. Never spoken. |
 | `.barge` | listener | Her name (Iris), a "Friday" wake at the start of the utterance or a stop word was heard while `.speaking` existed. The relay stops talking and deletes it. |
 | `.mic-silent` | listener | The microphone delivered digital silence for `MIC_SILENT_S` seconds. One line: `unmuted` when `MIC_UNMUTE_CMD` ran and exited 0 (the mute is lifted), `silent` otherwise (no command set, or it failed). Written via `.mic-silent.tmp` and a rename, when `MIC_UNMUTE_CMD` has ended (at most 5 s after the silence is noticed; at once when no command is set); the relay reads and deletes it. |
+| `.mic-state` | listener | The microphone's durable state, json: `{"state": "silent", "since": <unix seconds>, "unmute": "ran"|"failed"|"none"}` when `MIC SILENT` is logged (`since` is when the digital silence began; `unmute` says what `MIC_UNMUTE_CMD` did, `none` when no command is set or it has not ended yet, rewritten when it ends) and `{"state": "ok", "since": <unix seconds>}` at the first sound after the listener starts and at `MIC OK`. Written by one thread of its own (the audio loop only hands it the new state, and the end of the unmute command goes through the same thread, so the file never goes back to `silent` once `ok` was handed over) through a temp file and a rename, without `fsync`, on a change only (never per audio chunk). A listener that starts while the file says `silent` keeps that `since` for its first silence, so a restart during a mute does not reset it. Unlike `.mic-silent` nothing deletes it, so it says how long the microphone has been silent. Read by `iris-deploy-check` (the `microphone` check, a `WARN`) and, in Rust, by `iris_spool::read_mic_state`; a missing or malformed file reads as unknown. The listener never unmutes the microphone on its own. |
 
 The listener writes the two session files through temp files of its own, `.<pid>-<n>.wav.tmp`
 and `.<pid>-<n>.json.tmp` (other writers in the directory use `.<ms>.json.tmp`, and two that

@@ -22,8 +22,8 @@ pub mod names;
 pub mod session;
 
 pub use control::{
-    call_until, python_float, read_call, read_duck, read_mic_silent, Call, CallOff, Controls, Duck,
-    DuckProblem, MicSilent,
+    call_until, python_float, read_call, read_duck, read_mic_silent, read_mic_state, Call, CallOff,
+    Controls, Duck, DuckProblem, MicLevel, MicSilent, MicState, Unmute,
 };
 pub use iris_pyjson::truthy;
 pub use names::{list, parse_name, Entry, Kind};

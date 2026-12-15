@@ -453,7 +453,8 @@ class WireTests(IsolatedCase):
         out = io.StringIO()
         with self.server() as srv:
             self.write_config(srv)
-            self.assertEqual(cli.main(["proton", "pin-cert"]), 0)
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(cli.main(["proton", "pin-cert"]), 0)
             with redirect_stdout(out):
                 code = cli.main(
                     [
@@ -497,7 +498,8 @@ class WireTests(IsolatedCase):
         out = io.StringIO()
         with self.server() as srv:
             self.write_config(srv)
-            cli.main(["proton", "pin-cert"])
+            with redirect_stdout(io.StringIO()):
+                cli.main(["proton", "pin-cert"])
             with redirect_stdout(out):
                 self.assertEqual(cli.main(["proton", "check"]), 0)
             self.assertIn("EXAMINE", srv.verbs())

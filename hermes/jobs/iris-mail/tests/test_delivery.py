@@ -90,6 +90,29 @@ class DeliveryTests(IsolatedCase):
         self.assertEqual(out.getvalue(), "body text\n")
         self.assertFalse(self.log.with_name("hermes-log.argv").exists())
 
+    def test_media_tags_never_reach_matrix(self) -> None:
+        deliver(
+            "Digest\n- file MEDIA:/home/user/Documents/passport-scan.pdf here\n"
+            "- media: /etc/passwd\n- bare MEDIA:\nMEDIA:/x",
+            "matrix",
+            load_settings(),
+        )
+        sent = self.stdin()
+        self.assertNotRegex(sent, r"(?i)media\s*:")
+        self.assertIn("Digest", sent)
+        self.assertIn("file", sent)
+
+    def test_a_tag_built_by_truncation_free_nesting_is_removed_too(self) -> None:
+        deliver("MEMEDIA:DIA:/home/user/x.pdf", "matrix", load_settings())
+        self.assertNotRegex(self.stdin(), r"(?i)media\s*:")
+
+    def test_media_tags_are_removed_from_stdout_mode_as_well(self) -> None:
+        out = io.StringIO()
+        with redirect_stdout(out):
+            deliver("a MEDIA:/home/user/x.pdf b", "stdout", load_settings())
+        self.assertNotIn("MEDIA", out.getvalue())
+        self.assertIn("a", out.getvalue())
+
     def test_very_long_messages_are_truncated(self) -> None:
         deliver("x" * (MAX_MESSAGE_CHARS + 5000), "matrix", load_settings())
         sent = self.stdin()

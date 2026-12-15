@@ -1,0 +1,7 @@
+PASS unit iris-listen.service: active/running
+PASS unit iris-voice-relay.service: active/running
+PASS unit iris-tts.service: active/running
+PASS listener READY and HOTWORDS on: READY and HOTWORDS on logged since the last start
+PASS relay local test: ok
+FAIL microphone: microphone silent since 2026-12-09 14:02 (muted in PipeWire; unmute with wpctl)
+deploy check: fail (6 checks) | fail: microphone

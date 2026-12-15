@@ -1,0 +1,5 @@
+PASS unit iris-listen.service: active/running
+FAIL unit iris-tts.service: failed/failed
+PASS listener READY and HOTWORDS on: READY and HOTWORDS on logged since the last start
+FAIL microphone: microphone silent since 2026-12-09 14:02 (muted in PipeWire; unmute with wpctl)
+deploy check: fail (4 checks) | fail: unit iris-tts.service, microphone

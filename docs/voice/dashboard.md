@@ -57,7 +57,7 @@ clears every path, T3 Code's included.
   presence (`~/.local/share/iris/presence.json`, "not installed" when absent; only the fields
   `state`, `reason`, `since`, `checked`, `last_voice` and `last_seen_lan` are shown); the lamp
   (`iris-lamp status`); now playing (`soloist ctl now --json`); the microphone (the listener's
-  last `MIC SILENT` or `MIC OK` line in 24 h); the speech model (the directory name in the
+  last `MIC SILENT` or `MIC OK` line in 24 h; the durable `.mic-state` in the spool says the same, with the time since); the speech model (the directory name in the
   running `iris-listen`'s own arguments); the speech corpus today (clip count and seconds from
   `~/.local/share/iris/corpus/index.jsonl`, and whether it is paused).
 - **Stats**, 24 hours (hourly) or 7 days (daily), from the journals of `iris-listen`,

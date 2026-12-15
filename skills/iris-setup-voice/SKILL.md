@@ -299,7 +299,8 @@ or restart of each unit: never restart `iris-listen` twice in a row.
    ```
 
    Good: only `PASS` lines (and `SKIP` for the relay model run, which is expected: it would
-   cost a real model call), then a `deploy check: pass (N checks)` line and `exit 0`. A real
+   cost a real model call; a `WARN microphone` means the microphone is muted, which the run
+   reports without failing), then a `deploy check: pass (N checks)` line and `exit 0`. A real
    utterance during the few seconds of the check can fail it: run it once more before
    believing a relay failure. Without `--quiet` the same command also posts its summary
    line through `iris-matrix-send` to the gateway's Matrix home room (`iris-setup-matrix`
