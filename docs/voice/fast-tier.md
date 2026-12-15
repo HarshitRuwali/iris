@@ -38,8 +38,7 @@ line that routes the request:
   the json kept. Only a session of the follow-up window can be dropped, see the guards
   below.
 - `=> ask: <guess>` and nothing else: the words are garbled, her name was said, and one
-  reading of them as one of his usual commands or a short request is plausible but not
-  certain. She asks him, see [A garbled request, and a question when unsure](#a-garbled-request-and-a-question-when-unsure).
+  reading of them as one of his usual commands is plausible but not certain. She asks him, see [A garbled request, and a question when unsure](#a-garbled-request-and-a-question-when-unsure).
 
 The system prompt tells the model that the text is a noisy far-field transcript in which
 words are often replaced by sound-alikes, and to read it the way a person would: by how it
@@ -96,20 +95,37 @@ repair as usual.
 Offered only when the wake session said her name first, last or alone (`name_at` in the
 spool json); the request then carries a note in brackets, "She was addressed by name, so
 => ask is allowed for garbled words." and nothing else gets one. The relay refuses an
-`=> ask` for any other session (a follow, a sound-alike wake, a bare wake) and for an
-empty guess: the request goes to Hermes with his words (`fast: ask refused (<why>)`). A
-heard or armed session never reaches the tier. For a valid ask the held Hermes run is
+`=> ask` for any other session (a follow, a heard or armed one, or a wake with no name in
+it: a sound-alike, "Friday", an older listener; her name said with nothing else does
+count), for an empty guess and for a guess that is not one of the usual local commands
+(`iris_intents.reference_intent`: music, volume, lamp, timers, time and date, stop talking;
+never a call, a goodbye, a message or anything Hermes does): the request goes to Hermes with
+his words (`fast: ask refused (<why>)`). A heard or armed session never reaches the tier. A
+request is not asked about when a newer wake or follow session arrived while the tier
+thought (he repeated himself): nothing is asked or said. For a valid ask the held Hermes run is
 stopped and she says "Did you mean <guess>?", the guess cut to 8 words and cleaned like
 any spoken text. The mic is armed once it has been said (the answer window), and the guess
 stands for `IRIS_ASK_TTL_S` seconds (default 12) from then.
 
 - A "yes" (the same yes/no matcher as her other questions, at most 6 words, from a wake or
-  follow session, or an armed one in the answer window) runs the guess as a new request
-  with the original origin: the local matcher first, so "pause the music" runs locally,
-  and otherwise the fast tier and Hermes as usual. The guess carries no name, so it can
-  never be asked about again.
+  follow session, or an armed one in the answer window) in his voice runs the guess as a new
+  request with the original origin: the local matcher first, so "pause the music" runs
+  locally, and otherwise the fast tier and Hermes as usual. The recording of the yes is
+  judged by the voiceprint scorer in every room and for every origin; a yes in another voice
+  (a TV), or one the scorer gave no answer for, is dropped with the guess
+  (`ask: yes not verified as his voice, dropped`). The guess carries no name, so it can
+  never be asked about again, and if Hermes answers it with `[IGNORE]` she says "Sorry, I
+  didn't catch that." (his yes counts as addressing her).
 - A "no", anything else, or the time running out drops the guess; nothing more is said.
-  A new request supersedes it, and a stop or hold phrase works as always.
+  A new request supersedes it. A stop phrase ends the request the question belongs to: the
+  guess is dropped and the mic is not armed (a hold phrase works as always).
+- With another yes/no question open, the one asked most recently owns a short yes or no. A
+  guess whose prompt was not said yet cannot be answered, so a yes then is for the older
+  question and the guess is dropped; a question asked after the guess was said takes the
+  answer and the guess stays for its time.
+- A guess that timed out, was refused (a no, another voice, a new request) or was stopped
+  leaves its outcome in the history pair ("Did you mean X? (no answer)", "(answered no)",
+  "(not confirmed)", "(not answered)", "(cancelled)"), so a later turn does not act on it.
 - The voice notes room gets `You: heard: <raw> -> asked: <guess>` (with the recording)
   and her line; the history holds his raw words and "Did you mean <guess>?". The guess's
   own run is posted without a "You:" line, since the room already has it.

@@ -1586,6 +1586,20 @@ def reference_gaps():
     return sorted({r[0] for r in INTENTS} - shown - REFERENCE_SKIPPED)
 
 
+def reference_names():
+    """The intent names the reference lists: the usual local commands (music, volume, lamp,
+    timers, time and date, stop talking). Call start and end, goodbye and the rest of
+    REFERENCE_SKIPPED are not among them."""
+    return {name for _, entries in REFERENCE for name, _, _ in entries}
+
+
+def reference_intent(text):
+    """The Intent that `text` is when it is one of the usual commands the reference lists
+    (matched as a wake session would), else None: what a "Did you mean ...?" guess may be."""
+    found = match(text, "wake")
+    return found if found is not None and found.name in reference_names() else None
+
+
 def sound_alikes(path=None):
     """The sound-alike line of the reference from the alias file `path` (default
     ALIASES_PATH): "lamb, lump = lamp", the misheard words of SOUND_ALIKE_TARGETS (single

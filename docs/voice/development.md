@@ -183,6 +183,13 @@ for a behaviour none covers. Never `record` to make a red run green without read
 `record` is for the reference relay: a transcript recorded from a new implementation proves
 nothing about it.
 
+The fast tier's system prompt is recorded as a hash (`fnv:...`), and it is built from the
+relay's code, from the command table (`iris_intents.REFERENCE`) and from `aliases.json` (the
+sound-alike line of the usual-commands reference). Editing any of them, `aliases.json`
+included, changes the hash in every scenario that has a fast tier request: re-record all of
+them (`iris-scenarios list`, then `record` each one that fails) and read that only the hash
+moved.
+
 To add a scenario, write `libs/iris-scenarios/scenarios/<name>.json` (name it for the behaviour;
 the format is described in `libs/iris-scenarios/src/scenario.rs`), run `iris-scenarios record <name>`,
 read the transcript against the docs (where it contradicts them, the relay is the reference: say so in the

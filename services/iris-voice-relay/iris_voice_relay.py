@@ -80,10 +80,13 @@ holds a short reference of his usual commands and sound-alikes, built at import 
 intent table and aliases.json (iris_intents.usual_commands), so it never drifts from them.
 
 Garbled requests. The fast tier may answer "=> ask: <guess>" for a wake session whose name
-stood first, last or alone (ask_refusal; any other session gets his words to Hermes). She
-says "Did you mean <guess>?" (Relay.ask_guess), the mic is armed, and for IRIS_ASK_TTL_S
-(default 12) seconds from when it was said a short yes runs the guess as a new request (local
-matcher first), while a no, any other request or the time running out drops it in silence.
+stood first, last or alone (ask_refusal; any other session gets his words to Hermes), and
+the guess must be one of the usual local commands (iris_intents.reference_intent; any other
+guess is Hermes's, with his words). She says "Did you mean <guess>?" (Relay.ask_guess), the
+mic is armed, and for IRIS_ASK_TTL_S (default 12) seconds from when it was said a short yes
+in his voice runs the guess as a new request (a yes in another voice, or with no answer
+from the voiceprint scorer, is dropped), while a no, any other request or the time running
+out drops it in silence.
 The room gets "You: heard: <raw> -> asked: <guess>"; the history, his raw words and her
 question.
 
@@ -2135,7 +2138,10 @@ class Voice:
             self._play_interruptibly(wav, owner, synth_s)
         finally:
             pathlib.Path(wav).unlink(missing_ok=True)
+        token = owner_token(owner)
         if question is not None and not self._skip_spoken:
+            if token is not None and token.cancelled:
+                return  # stopped while it was said: nothing is waiting for an answer
             question_asked(question)
 
     def _play_interruptibly(self, wav, owner=None, synth_s=0.0):
@@ -2473,6 +2479,9 @@ class Utterance(NamedTuple):
     # Her question when this follow session is taken as the answer to it (Expecting): Hermes is
     # given ANSWER_HERMES_NOTE with it, and an [IGNORE] to it is not silent (Relay.ignored).
     answers: str = ""
+    # True for the request a confirmed "Did you mean ...?" guess runs as (Relay.guess_request):
+    # his yes counts as having addressed her, so an [IGNORE] to it is not silent.
+    confirmed: bool = False
 
     def weak_busy(self):
         """True for a weak wake heard in a busy room: a wake session whose wake was a
@@ -4753,8 +4762,9 @@ ADDRESSED_NOTE = "She was addressed by name, so => ask is allowed for garbled wo
 
 def ask_refusal(req):
     """Why a "=> ask" for `req` is not offered, or None when it may be. Only a wake session
-    in which her name stood first, last or alone: a follow, heard or armed session, a bare
-    wake and a sound-alike wake have no name to say she was addressed."""
+    in which her name stood first, last or alone (her name said with nothing else is
+    allowed): a follow, heard or armed session and a wake with no name in it (a sound-alike,
+    "Friday", an older listener) have no name to say she was addressed."""
     origin = getattr(req, "origin", "")
     if origin != "wake":
         return f"{origin or 'unknown'} session"
@@ -4803,7 +4813,7 @@ FAST_PROMPT = (
     "statement about someone, a full request or an answer to her (use the route that fits); "
     "never when no usual command sounds like them (use => hermes).\n"
     "Examples: 'necks song' while music plays is => ask: next song; 'lamp of' is => ask: "
-    "turn the lamp off; 'I told Iris about it yesterday' is => drop (a statement); "
+    "turn the lamp off; 'the meeting went well yesterday' is => drop (a statement); "
     "'remind me to call mom at six' is => hermes: remind me to call mom at six.\n"
     "The text is a noisy far-field transcript: words are often replaced by sound-alikes. "
     "Read it the way a person would, not literally: by how it SOUNDS, using the bracketed "
@@ -5458,7 +5468,15 @@ class Answer:
             return TAKE_ROUTE
         if route == "ask":
             guess = guess_words(request)
-            refusal = ask_refusal(self.req) or ("no guess" if not guess else None)
+            refusal = (
+                ask_refusal(self.req)
+                or ("no guess" if not guess else None)
+                or (
+                    "not a usual command"
+                    if iris_intents.reference_intent(guess) is None
+                    else None
+                )
+            )
             if refusal is None:
                 self.route, self.guess = "ask", guess
                 log("fast: route ask")
@@ -6585,8 +6603,13 @@ class Relay:
         self.questions = []  # open yes/no questions, oldest first, see new_question()
         # The "Did you mean <guess>?" question put to him (ask_guess), None when there is none:
         # {"q": its question dict, "guess": str, "req": the Utterance it came from, "run": the
-        # guess as an Utterance once his yes is being prepared (prepare_guess)}.
+        # guess as an Utterance and "checked": the verdict on his yes (prepare_guess), "at": the
+        # time of the history pair it left (amend_guess), "token": the PendingToken of its
+        # request (a stop of that request drops the guess, cancel_locked)}.
         self.guessing = None
+        # time.time() of the newest wake or follow session that reached on_session: a guess
+        # for an older one is not asked (ask_guess)
+        self.latest_session_at = 0.0
         self.pending_yes = (
             None  # a "yes" in its grace window: {"q": question, "due": time}
         )
@@ -7517,6 +7540,8 @@ class Relay:
             return "a clip"
         if req.answers:
             return "an answer"
+        if req.confirmed:
+            return "a confirmed guess"
         return "an addressed request" if self.addressed_ignore(req) else ""
 
     def addressed_ignore(self, req):
@@ -7691,6 +7716,8 @@ class Relay:
         tokens = {f.token for f in flights}
         for token in tokens:
             token.cancelled = True  # first: every thread of these requests sees it
+        if self.guessing is not None and self.guessing["token"] in tokens:
+            self.drop_guess("stopped", "cancelled")  # its prompt must not arm the mic
         self.settling -= tokens
         parts = self.flight_parts(tokens)
         for q in parts.questions:
@@ -8052,17 +8079,28 @@ class Relay:
         armed once it is spoken, and the guess stands for IRIS_ASK_TTL_S after that (see
         live_guess); a new request, or anything but a short yes or no, drops it. The room
         gets "You: heard: <raw> -> asked: <guess>" and her line, and the history the
-        exchange (his raw words, her question). A request he stopped meanwhile asks
-        nothing."""
+        exchange (his raw words, her question; amend_guess says how it ended). A request he
+        stopped meanwhile asks nothing, nor does one he repeated (a newer wake or follow
+        session arrived while the fast tier thought)."""
         if self.is_cancelled(req):
             log("ask: the request was stopped")
+            req.release()
+            return
+        if self.latest_session_at > req.at:
+            log("ask: a newer session arrived, nothing asked")
             req.release()
             return
         prompt = f"Did you mean {guess}?"
         q = new_question("guess", "", "", prompt)
         with self.lock:
-            self.guessing = {"q": q, "guess": guess, "req": req}
-        self.record_local(req.text, prompt)
+            self.add_exchange(req.text, prompt)
+            self.guessing = {
+                "q": q,
+                "guess": guess,
+                "req": req,
+                "at": self.history[-1][0],
+                "token": req.pend,
+            }
         wav = req.wav
         self.voice.post(
             f"You: heard: {req.text} -> asked: {guess}",
@@ -8072,12 +8110,23 @@ class Relay:
         self.voice.say(prompt, 0, q, LocalMark(time.monotonic(), req))
         log(f"ask: put a guess of {len(guess.split())} words")
 
-    def drop_guess(self, why):
+    def amend_guess(self, g, outcome):
+        """The history pair of the guess `g` says how it ended ("Did you mean X? (no
+        answer)"), so a later turn does not act on a question he never confirmed (caller
+        holds the lock)."""
+        reply = f"{g['q']['prompt']} ({outcome})"
+        for pairs in (self.history, self.unseen):
+            for i, (at, said, _) in enumerate(pairs):
+                if at == g.get("at"):
+                    pairs[i] = (at, said, reply)
+
+    def drop_guess(self, why, outcome="no answer"):
         """Forget the open guess (caller holds the lock): its prompt, if still unspoken, is
-        skipped."""
+        skipped, and its history pair says `outcome`."""
         g, self.guessing = self.guessing, None
         if g is not None:
             g["q"]["closed"] = True
+            self.amend_guess(g, outcome)
             log(f"ask: dropped ({why})")
 
     def live_guess(self):
@@ -8098,18 +8147,38 @@ class Relay:
             return None
         return g
 
+    def other_question(self):
+        """The open question of another kind that a yes or no could answer now (a spoken one:
+        the one in its veto window, else the oldest), or None (caller holds the lock)."""
+        q = self.pending_yes["q"] if self.pending_yes else self.yesno
+        return q if q is not None and q["spoken_at"] is not None else None
+
     def guess_answer(self, req):
         """ "yes" or "no" when `req` answers the open guess: a short yes or no (at most
-        ANSWER_MAX_WORDS words), else None. Reads under the lock; never for a guess that
-        cannot be answered yet."""
-        if self.live_guess() is None or len(req.text.split()) > ANSWER_MAX_WORDS:
+        ANSWER_MAX_WORDS words), else None (caller holds the lock). With another question
+        open too, the one asked most recently owns a short yes or no. A guess asked after it
+        and spoken takes it. A guess still being said was not heard yet, so the yes is for
+        the older question and the guess is dropped. A question asked after the guess keeps
+        the answer and the guess stays for its time."""
+        if self.guessing is None or len(req.text.split()) > ANSWER_MAX_WORDS:
             return None
-        return spoken_answer(req.text)
+        ans = spoken_answer(req.text)
+        if ans is None:
+            return None
+        live, other = self.live_guess(), self.other_question()
+        if other is not None and (
+            live is None or other["asked_at"] > live["q"]["asked_at"]
+        ):
+            if live is None and self.guessing is not None:
+                self.drop_guess("answer to an older question", "not answered")
+            return None
+        return ans if live is not None else None
 
     def guess_request(self, g):
         """The guess as a request of its own: the original's origin, no recording, no name
         (so the fast tier cannot ask again), his words not posted (the room has "heard ->
-        asked"). It carries its own LocalPlan, so the matcher runs for it once."""
+        asked"), `confirmed` (his yes addressed her). It carries its own LocalPlan, so the
+        matcher runs for it once."""
         orig = g["req"]
         return Utterance(
             g["guess"],
@@ -8119,36 +8188,50 @@ class Relay:
             time.time(),
             posted=True,
             plan=LocalPlan(g["guess"], orig.origin),
+            confirmed=True,
         )
 
     def prepare_guess(self, req):
-        """Before the lock, for every session: when it is his yes to the open guess, resolve
-        what the guess means as a local command now (the matcher may ask Soloist, which
-        must not happen under the lock, as local_plan in on_session). The result waits in
-        the guess ("run")."""
+        """Before the lock, for every session: when it is a yes to the open guess, judge
+        whose voice it is (the voiceprint scorer is a socket call) and resolve what the guess
+        means as a local command (the matcher may ask Soloist), neither of which may happen
+        under the lock. The verdict waits in the guess ("checked", for this very session);
+        settle_guess runs the guess only for his voice. No answer from the scorer is not his
+        voice."""
         if req.origin == "heard":
             return
         with self.lock:
-            g = self.guess_answer(req) == "yes" and self.guessing
-        if g and "run" not in g:
-            greq = self.guess_request(g)
-            self.local_plan(greq)
-            g["run"] = greq
+            g = self.guessing if self.guess_answer(req) == "yes" else None
+        if g is None:
+            return
+        his = self.voiceprint.his_voice(req)
+        run = None
+        if his:
+            run = self.guess_request(g)
+            self.local_plan(run)
+        g["checked"] = {"req": req, "his": his, "run": run}
 
     def settle_guess(self, req, ans):
-        """`req` answered the open guess with `ans` (caller holds the lock): a yes runs the
-        guess as a new request, a no drops it; nothing more is said either way. His
-        answer is posted with its recording, as any answer to a question is."""
+        """`req` answered the open guess with `ans` (caller holds the lock): a yes in his
+        voice runs the guess as a new request, a no drops it; nothing more is said either
+        way. A yes that prepare_guess did not judge as his voice (another voice, no answer
+        from the scorer, a session it did not see) is dropped with the guess, never run.
+        His answer is posted with its recording, as any answer to a question is."""
         g, self.guessing = self.guessing, None
         g["q"]["closed"] = True
         req.post_you(self.voice)
         req.release()
         if ans != "yes":
+            self.amend_guess(g, "answered no")
             log("ask: no")
             return
+        checked = g.get("checked")
+        if checked is None or checked["req"] is not req or not checked["his"]:
+            self.amend_guess(g, "not confirmed")
+            log("ask: yes not verified as his voice, dropped")
+            return
         log("ask: yes, running the guess")
-        greq = g.get("run") or self.guess_request(g)
-        greq = greq._replace(pend=self.pending.claim())
+        greq = checked["run"]._replace(pend=self.pending.claim())
         self.requests.register(greq)
         try:
             self.new_input(greq)
@@ -8164,10 +8247,24 @@ class Relay:
             return False
         ans = self.guess_answer(req)
         if ans is None:
-            self.drop_guess("superseded")
+            if self.guessing is not None and not self.guess_is_outranked(req):
+                self.drop_guess("superseded", "not answered")
             return False
         self.settle_guess(req, ans)
         return True
+
+    def guess_is_outranked(self, req):
+        """True when `req` is a short yes or no that a question asked after the guess takes:
+        the guess stays open for its time (caller holds the lock)."""
+        g, other = self.guessing, self.other_question()
+        short = len(req.text.split()) <= ANSWER_MAX_WORDS
+        return bool(
+            g
+            and other is not None
+            and short
+            and spoken_answer(req.text) is not None
+            and other["asked_at"] > g["q"]["asked_at"]
+        )
 
     # ---- yes/no questions ----
 
@@ -8728,6 +8825,8 @@ class Relay:
             plan=LocalPlan(text, origin),
         )
         self.requests.register(req)
+        if origin in WAKE_ORIGINS and not test:
+            self.latest_session_at = max(self.latest_session_at, req.at)
         if test:
             self.local_plan(
                 req

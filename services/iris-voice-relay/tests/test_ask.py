@@ -296,20 +296,20 @@ def ask_for(text="puzzle songs", guess="pause the music", **kw):
 
 
 def test_an_addressed_garbled_request_gets_one_question():
-    r, post = ask_for("I resist not posting this house", "pause the music")
+    r, post = ask_for("my pillow knit sing that mouse", "pause the music")
     check(queued(r) == ["Did you mean pause the music?"], f"{queued(r)} {LOGS}")
     check(
-        "You: heard: I resist not posting this house -> asked: pause the music"
+        "You: heard: my pillow knit sing that mouse -> asked: pause the music"
         in posts(r),
         f"{posts(r)}",
     )
     check("Iris: Did you mean pause the music?" in posts(r), f"{posts(r)}")
     check(
         r.history[-1][1:]
-        == ("I resist not posting this house", "Did you mean pause the music?"),
+        == ("my pillow knit sing that mouse", "Did you mean pause the music?"),
         f"{r.history}",
     )
-    check(r.started == [("I resist not posting this house", True)], f"{r.started}")
+    check(r.started == [("my pillow knit sing that mouse", True)], f"{r.started}")
     check(
         r.guessing is not None and r.guessing["guess"] == "pause the music", "no guess"
     )
@@ -323,16 +323,18 @@ def test_an_addressed_garbled_request_gets_one_question():
         body["messages"][0]["content"] == m.fast_prompt(), "the system prompt changed"
     )
     last = body["messages"][-1]["content"]
-    check(m.ADDRESSED_NOTE in last and last.endswith("this house"), f"{last}")
-    check(not any("resist" in line for line in LOGS), f"his words were logged: {LOGS}")
+    check(m.ADDRESSED_NOTE in last and last.endswith("that mouse"), f"{last}")
+    check(not any("pillow" in line for line in LOGS), f"his words were logged: {LOGS}")
 
 
-def test_the_guess_is_cut_to_eight_words_and_cleaned():
-    r, _ = ask_for("blah", "turn the lamp to a warm cozy colour and then dim it a lot")
+def test_the_guess_is_cleaned_before_it_is_asked():
+    r, _ = ask_for("blah", '"could you please *pause* the music?"')
     check(
-        queued(r) == ["Did you mean turn the lamp to a warm cozy colour?"],
-        f"{queued(r)}",
+        queued(r) == ["Did you mean could you please pause the music?"], f"{queued(r)}"
     )
+    # a guess cut to eight words is judged as cut: this one loses its command
+    r, _ = ask_for("blah", "please could you turn the lamp off right now thanks")
+    check(queued(r) == [] and r.guessing is None, f"{queued(r)}")
 
 
 def test_yes_runs_the_guess_locally_with_the_original_origin():
@@ -354,28 +356,45 @@ def test_yes_runs_the_guess_locally_with_the_original_origin():
     check(len(r.dispatched) == 1, f"{r.dispatched}")
 
 
-def test_a_yes_for_a_guess_that_is_no_command_goes_to_the_fast_tier_unable_to_ask_again():
-    post = FakePost(
-        FakeStream(["=> ask: what is the weather tomorrow\n"]),
-        FakeStream(["=> ask: what is the weather tomorrow\n"]),
-    )
-    r = new_relay(post)
-    hear(r, "wetter tomorrow")
-    spoken(r)
-    hear(r, "yes please", name_at="")
-    check(r.dispatched == [], f"{r.dispatched}")
-    # the fast tier took it first, then (its ask refused) Hermes got it as the guess said it
-    check(
-        r.started[-2:]
-        == [
-            ("what is the weather tomorrow", True),
-            ("what is the weather tomorrow", False),
-        ],
-        f"{r.started}",
-    )
-    # the guess carries no name: the fast tier's ask is refused, not asked again
-    check(r.guessing is None, "it asked again")
-    check(any("fast: ask refused" in line for line in LOGS), f"{LOGS}")
+def test_a_guess_that_is_no_local_command_is_never_asked():
+    # S3: only the usual local commands can be a guess; anything else is Hermes's with his
+    # words, whatever the fast tier made of them
+    for guess in (
+        "what is the weather tomorrow",
+        "send the report to mom",
+        "delete my files",
+        "call mom",
+        "goodbye",
+        "start a call",
+        "thanks",
+    ):
+        post = FakePost(FakeStream([f"=> ask: {guess}\n"]))
+        r = new_relay(post)
+        hear(r, "sand the ripple to mum")
+        check(r.guessing is None and queued(r) == [], f"{guess}: asked {queued(r)}")
+        check(
+            r.started
+            == [("sand the ripple to mum", True), ("sand the ripple to mum", False)],
+            f"{guess}: {r.started}",
+        )
+        check(
+            any("fast: ask refused (not a usual command)" in l for l in LOGS),
+            f"{guess}: {LOGS}",
+        )
+        check(r.dispatched == [], f"{guess}: {r.dispatched}")
+    # a usual command is still asked, every kind the reference lists
+    for guess in (
+        "pause the music",
+        "turn the lamp off",
+        "set a timer for 5 minutes",
+        "what time is it",
+        "stop talking",
+    ):
+        r, _ = ask_for("blah blah", guess)
+        check(queued(r) == [f"Did you mean {guess}?"], f"{guess}: {queued(r)} {LOGS}")
+    names = intents.reference_names()
+    check("call_start" not in names and "goodbye" not in names, f"{names}")
+    check(intents.reference_intent("start a call") is None, "a call is a usual command")
 
 
 def test_no_and_anything_else_drop_the_guess_in_silence():
@@ -436,6 +455,34 @@ def test_an_armed_yes_answers_inside_the_time_and_a_heard_one_never_does():
     spoken(r)
     hear(r, "yes", origin="heard", name_at="")
     check(r.dispatched == [] and r.guessing is not None, f"{r.dispatched}")
+    # B1: a yes in another voice (a TV) never runs the guess, whatever the origin
+    for origin in ("armed", "follow", "wake"):
+        for score in (OTHERS, None):
+            r, _ = ask_for()
+            spoken(r)
+            r.voiceprint.score = lambda wav, score=score: score
+            hear(r, "yes", origin=origin, name_at="")
+            check(
+                r.dispatched == [] and r.guessing is None,
+                f"{origin}/{score}: {r.dispatched} {r.guessing}",
+            )
+            check(any("not verified as his voice" in l for l in LOGS), f"{LOGS}")
+            check(
+                r.history[-1][2] == "Did you mean pause the music? (not confirmed)",
+                f"{r.history}",
+            )
+    # B1: a non-local guess is never asked, so a yes in another voice has nothing to run
+    post = FakePost(FakeStream(["=> ask: send the report to mom\n"]))
+    r = new_relay(post)
+    hear(r, "sand the ripple to mum", name_at="alone")
+    spoken(r)
+    r.voiceprint.score = lambda wav: OTHERS
+    hear(r, "yes", origin="armed", name_at="")
+    check(
+        r.started
+        == [("sand the ripple to mum", True), ("sand the ripple to mum", False)],
+        f"{r.started}",
+    )
     # an armed session that is no yes or no leaves the guess for its time
     r, _ = ask_for()
     spoken(r)
@@ -481,13 +528,159 @@ def test_ask_is_never_offered_without_her_name_or_for_heard_and_armed():
     check(r.guessing is None and queued(r) == [], f"{queued(r)}")
 
 
-def test_stop_and_hold_still_work_while_a_guess_is_open():
+def test_stop_over_the_prompt_drops_the_guess_and_arms_nothing():
+    # S1, with the real barge_session: the stop ends the request the guess belongs to
+    r, _ = ask_for()
+    item = r.voice._q.pop(0)  # the speaker took the prompt and is playing it
+    m.SPEAKING.touch()
+    m.ARM.unlink(missing_ok=True)
+    hear(r, "stop", name_at="first")
+    m.SPEAKING.unlink(missing_ok=True)
+    check(r.guessing is None and item[2]["closed"], f"guess open: {r.guessing}")
+    check(any("ask: dropped (stopped)" in l for l in LOGS), f"{LOGS}")
+    check(
+        r.history[-1][2] == "Did you mean pause the music? (cancelled)", f"{r.history}"
+    )
+    # what Voice._speak does after the silenced play: the closed question arms nothing
+    m.question_asked(item[2])
+    check(not m.ARM.exists(), "the mic was armed after a stop")
+    hear(r, "yes", origin="armed", name_at="")
+    check(r.dispatched == [], f"a yes after the stop ran it: {r.dispatched}")
+    # and the speaker itself: a question whose request was cancelled arms nothing even when
+    # nothing closed the question
+    r, _ = ask_for()
+    q = r.guessing["q"]
+    r.guessing["token"].cancelled = True
+    r.voice._audio = lambda text, clip: (TMP / "spoken.wav", 0.0)
+    r.voice._play_interruptibly = lambda *a, **k: None
+    m.ARM.unlink(missing_ok=True)
+    item = r.voice._q.pop(0)
+    r.voice._speak(item[1], item[2], item[3], item[4])
+    check(
+        not m.ARM.exists() and q["spoken_at"] is None,
+        "a cancelled prompt armed the mic",
+    )
+    # with no request in flight a bare stop is a no to the guess, as before
     r, _ = ask_for()
     spoken(r)
-    r.barge_session = lambda req: req.text == "stop"
+    r.requests.forget(r.guessing["token"])
     hear(r, "stop", name_at="")
-    check(r.dispatched == [] and r.guessing is not None, f"{r.dispatched}")
-    check(r.live_guess() is not None, "stop dropped the guess")
+    check(r.dispatched == [] and r.guessing is None, f"{r.dispatched}")
+
+
+def test_the_most_recent_question_owns_a_short_yes_or_no():
+    # S2 / P3: an older spoken question and a guess whose prompt was not heard yet: the yes is
+    # for the older question, and the guess is dropped (it can never be confirmed by it)
+    r, _ = ask_for()
+    with r.lock:
+        old = m.new_question(
+            "confirm", "run-x", "s", "Should I restart the server? Yes or no?"
+        )
+        old["asked_at"] -= 5
+        r.add_question(old)
+        old["spoken_at"] = time.time()
+    hear(r, "yes", origin="follow", name_at="")
+    check(r.pending_yes is not None and r.pending_yes["q"] is old, f"{r.pending_yes}")
+    check(r.guessing is None and r.dispatched == [], f"{r.guessing} {r.dispatched}")
+    check(
+        r.history[-1][2] == "Did you mean pause the music? (not answered)",
+        f"{r.history}",
+    )
+    # the guess spoken after an older pending yes: a no is for the guess (asked last), and the
+    # older yes still goes through after its veto window
+    r, _ = ask_for()
+    with r.lock:
+        old = m.new_question(
+            "confirm", "run-x", "s", "Should I restart the server? Yes or no?"
+        )
+        old["asked_at"] -= 5
+        r.pending_yes = {"q": old, "due": time.time() + 60, "pend": None}
+        old["spoken_at"] = time.time() - 4
+    spoken(r)
+    hear(r, "no", origin="follow", name_at="")
+    check(r.guessing is None and r.dispatched == [], f"{r.dispatched}")
+    check(
+        r.pending_yes is not None and r.pending_yes["q"] is old,
+        "the no vetoed the older yes",
+    )
+    # a question asked after the guess was spoken owns the answer; the guess stays
+    for origin in ("follow", "armed"):
+        r, _ = ask_for()
+        spoken(r)
+        with r.lock:
+            new = m.new_question(
+                "confirm", "run-y", "s", "Should I restart the server? Yes or no?"
+            )
+            r.add_question(new)
+            new["spoken_at"] = time.time()
+        hear(r, "yes", origin=origin, name_at="")
+        check(
+            r.pending_yes is not None and r.pending_yes["q"] is new,
+            f"{origin}: {r.pending_yes}",
+        )
+        check(
+            r.guessing is not None and r.dispatched == [], f"{origin}: {r.dispatched}"
+        )
+
+
+def test_a_repeated_request_is_not_asked_about():
+    # N3: a newer wake or follow session arrived while the fast tier thought
+    r = new_relay(FakePost())
+    req = m.Utterance(
+        "garbled",
+        "wake",
+        None,
+        None,
+        time.time(),
+        name_at="first",
+        pend=r.pending.claim(),
+    )
+    r.latest_session_at = req.at + 1
+    r.ask_guess(req, "pause the music")
+    check(r.guessing is None and queued(r) == [], f"{queued(r)}")
+    check(any("newer session" in l for l in LOGS), f"{LOGS}")
+    check(r.history == [], f"{r.history}")
+    # the session itself does not count as newer
+    r.latest_session_at = req.at
+    r.ask_guess(req._replace(pend=r.pending.claim()), "pause the music")
+    check(r.guessing is not None, f"{LOGS}")
+
+
+def test_an_expired_or_refused_guess_is_noted_in_the_history():
+    # N6
+    os.environ["IRIS_ASK_TTL_S"] = "0.2"
+    try:
+        r, _ = ask_for()
+        spoken(r)
+        time.sleep(0.4)
+        with r.lock:
+            r.expire_questions()
+        check(
+            r.history[-1][2] == "Did you mean pause the music? (no answer)",
+            f"{r.history}",
+        )
+        check(r.unseen[-1][2] == r.history[-1][2], f"{r.unseen}")
+    finally:
+        os.environ.pop("IRIS_ASK_TTL_S")
+    r, _ = ask_for()
+    spoken(r)
+    hear(r, "no", name_at="")
+    check(
+        r.history[-1][2] == "Did you mean pause the music? (answered no)",
+        f"{r.history}",
+    )
+    r, _ = ask_for()
+    spoken(r)
+    hear(r, "skip the song", name_at="first")
+    check(
+        r.history[0][2] == "Did you mean pause the music? (not answered)",
+        f"{r.history}",
+    )
+    # a yes leaves the question as asked: the guess's own run follows it
+    r, _ = ask_for()
+    spoken(r)
+    hear(r, "yes", name_at="")
+    check(r.history[0][2] == "Did you mean pause the music?", f"{r.history}")
 
 
 # ---- the not-caught line ----------------------------------------------------------------
@@ -549,6 +742,38 @@ def test_an_ignored_request_stays_silent_when_she_was_not_addressed_or_he_was_no
         check(any("ignored as background audio" in l for l in LOGS), f"{label}: {LOGS}")
 
 
+def test_an_ignored_confirmed_guess_says_not_caught():
+    # N7: the guess he confirmed counts as addressed; Hermes answering [IGNORE] is not silent
+    r = new_relay(FakePost())
+    r.start_run = m.Relay.start_run.__get__(r)
+    r.fast.takes = lambda *a, **k: False
+    m.api = lambda method, path, body=None, timeout=30: {"run_id": "r1"}
+    saved = m.RunWatcher
+    m.RunWatcher = type(
+        "NoWatcher",
+        (),
+        {"__init__": lambda self, *a, **k: None, "run": lambda self: None},
+    )
+    try:
+        greq = r.guess_request(
+            {
+                "guess": "what time is it",
+                "req": m.Utterance("x", "wake", name_at="first"),
+            }
+        )
+        check(greq.confirmed and greq.name_at == "", f"{greq}")
+        greq = greq._replace(pend=r.pending.claim())
+        r.requests.register(greq)
+        with r.lock:
+            r.start_run(greq, fast=False)
+    finally:
+        m.RunWatcher = saved
+    ((rid, run),) = r.runs.items()
+    finish_ignored(r, rid, run)
+    check(queued(r) == [m.NOT_CAUGHT], f"{queued(r)} {LOGS}")
+    check(any("a confirmed guess" in l for l in LOGS), f"{LOGS}")
+
+
 def test_the_gate_remembers_the_recordings_it_scored_as_his():
     asked = []
     gate = m.VoiceprintGate(lambda wav: asked.append(wav) or HIS)
@@ -574,15 +799,19 @@ test_the_sound_alikes_come_from_the_alias_file()
 test_the_prompt_is_constant_and_carries_the_reference_and_the_route()
 test_the_ask_route_is_parsed_and_the_guess_cleaned()
 test_an_addressed_garbled_request_gets_one_question()
-test_the_guess_is_cut_to_eight_words_and_cleaned()
+test_the_guess_is_cleaned_before_it_is_asked()
 test_yes_runs_the_guess_locally_with_the_original_origin()
-test_a_yes_for_a_guess_that_is_no_command_goes_to_the_fast_tier_unable_to_ask_again()
+test_a_guess_that_is_no_local_command_is_never_asked()
 test_no_and_anything_else_drop_the_guess_in_silence()
 test_the_guess_times_out()
 test_an_armed_yes_answers_inside_the_time_and_a_heard_one_never_does()
 test_ask_is_never_offered_without_her_name_or_for_heard_and_armed()
-test_stop_and_hold_still_work_while_a_guess_is_open()
+test_stop_over_the_prompt_drops_the_guess_and_arms_nothing()
+test_the_most_recent_question_owns_a_short_yes_or_no()
+test_a_repeated_request_is_not_asked_about()
+test_an_expired_or_refused_guess_is_noted_in_the_history()
 test_an_ignored_addressed_request_says_not_caught()
 test_an_ignored_request_stays_silent_when_she_was_not_addressed_or_he_was_not_heard()
+test_an_ignored_confirmed_guess_says_not_caught()
 test_the_gate_remembers_the_recordings_it_scored_as_his()
 print("ok: the reference, the ask route and its flow, the not-caught line")
