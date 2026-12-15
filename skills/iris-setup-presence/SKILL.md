@@ -96,7 +96,7 @@ Good (already done): the three files exist, both settings are there (do not prin
    ```
    sleep 30
    iris-presence status
-   journalctl --user -u iris-presence -n 10 --no-pager
+   journalctl --no-pager --user -u iris-presence -n 10
    ```
    Good: `status` prints a state (`home` when the phone is on the home network), `reason:`, `last seen on the LAN:`, a line about the phone's Wi-Fi address (`not learned yet` is normal until one ping has been answered on the LAN) and `checked 0m ago`. The journal has one line per change of state.
 
