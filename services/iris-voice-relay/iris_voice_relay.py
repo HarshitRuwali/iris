@@ -73,6 +73,10 @@ too-short refusals stay); no Hermes run is held for it. When the fast tier gives
 (it is off, down, too slow or escalates) the request goes to Hermes with WEAK_HERMES_NOTE
 before his words, which Hermes may answer with [IGNORE].
 
+Fast tier prompt cache. The fast tier's system prompt (fast_prompt) is constant for a given
+configuration: the time now and the weather report come in the last user message (fast_input),
+so the model server reuses its cache of the prompt and the history after it.
+
 Parallel Hermes. The fast tier needs 1.4 s (median) to decide, and only then did a Hermes run
 start. With IRIS_PARALLEL_HERMES on (the default), a request the fast tier takes also starts
 a Hermes run at once, held (HeldRun): the session (the warm desk session when it is free, else
@@ -4667,7 +4671,8 @@ REPAIR_FREE_WORDS = 3
 LOOKUP_MODEL_DEFAULT = "claude-haiku-5-5"
 LOOKUP_PROVIDER_DEFAULT = "anthropic"
 FAST_PROMPT = (
-    "You are Iris, the owner's voice assistant at his desk. Now: {now}. The text is a "
+    "You are Iris, the owner's voice assistant at his desk. The time now, and a weather "
+    "report when there is one, come in square brackets before his words. The text is a "
     "speech transcript from a desk microphone in a room where a TV may be on. The "
     "recogniser mangles names: Iris comes out as Irish, Eris, Ires or Iras, Friday as "
     "Frady, Fried day or Freddy, and Argus, Hermes, Ansible, Proxmox, Tailscale, Grafana, "
@@ -4677,7 +4682,7 @@ FAST_PROMPT = (
     "=> answer   then the answer on the next lines: one or two short plain sentences, "
     "no markdown, lists, code, URLs or emoji, read aloud; only for what general knowledge "
     "answers well: facts, definitions, conversions, arithmetic, dates, small talk, jokes, "
-    "and the weather when a report is given below. Never start it with the word Friday. "
+    "and the weather when the bracketed line gives a report. Never start it with the word Friday. "
     "Never answer that you will check, look or do something (one moment, let me check): "
     "you cannot act, that is => hermes.\n"
     "=> lookup: <request>   nothing else: a question that needs the web right now "
@@ -4708,11 +4713,12 @@ BRIDGE_PROMPT = (
 )
 # The reply is ESCALATE or an answer: what IRIS_ROUTE=0 switches back to.
 ESCALATE_PROMPT = (
-    "You are Iris, the owner's voice assistant at his desk. Now: {now}. Your reply is read "
+    "You are Iris, the owner's voice assistant at his desk. The time now, and a weather "
+    "report when there is one, come in square brackets before his words. Your reply is read "
     "aloud by text to speech, so answer in one or two short plain sentences: no markdown, "
     "lists, code, URLs or emoji. Answer only what general knowledge answers well: facts, "
     "definitions, conversions, arithmetic, dates, small talk, jokes, and the weather when "
-    "a report is given below. Reply with exactly ESCALATE and nothing else when the "
+    "a report is in the bracketed line. Reply with exactly ESCALATE and nothing else when the "
     "request needs anything more: his devices, services, files, mail, calendar, rooms, "
     "alerts, logs, music, notes, reminders, memory of earlier conversations, the web, "
     "news, prices, any action, anything about him you do not know, or when it is unclear "
@@ -4781,27 +4787,42 @@ def weather_report(fetch=urllib.request.urlopen):
     return iris_weather.report(iris_weather.forecast(fetch, WEATHER_S, log=log))
 
 
-def fast_input(req):
-    """The user message for the fast tier: his words, with WEAK_NOTE in square brackets
-    before them for a weak wake in a busy room. A caller with a request of its own shape (the
-    phone endpoint passes only `text`) gets his words alone."""
+def fast_input(req, weather=""):
+    """The user message for the fast tier. Everything that changes from request to request
+    sits here, so the system prompt (fast_prompt) stays byte-identical and the model server
+    keeps its cache of it: a bracketed line with the time now and the weather report (or the
+    line saying there is none), a blank line, WEAK_NOTE in square brackets for a weak wake in
+    a busy room, then his words. A caller with a request of its own shape (the phone
+    endpoint passes only `text`) gets no note."""
+    parts = [f"[{fast_context(weather)}]"]
     weak_busy = getattr(req, "weak_busy", None)
-    return f"[{WEAK_NOTE}]\n\n{req.text}" if weak_busy and weak_busy() else req.text
+    if weak_busy and weak_busy():
+        parts.append(f"[{WEAK_NOTE}]")
+    parts.append(req.text)
+    return "\n\n".join(parts)
 
 
-def fast_prompt(weather, bridge=True):
-    """The system prompt: the template with the time now (the route header one, or with
-    IRIS_ROUTE=0 the ESCALATE one), then the weather report or the line saying there is
-    none."""
+def fast_context(weather):
+    """The bracketed line's text: the time now (the route header prompt's format and the
+    IRIS_ROUTE=0 one alike), then the weather report or the line saying there is none."""
     routed = route_enabled()
-    template = FAST_PROMPT if routed else ESCALATE_PROMPT
-    text = template.format(now=time.strftime("%A %d %B %Y, %H:%M %Z"))
     place = os.environ.get("IRIS_PLACE", "his place")
     none = NO_WEATHER if routed else ESCALATE_NO_WEATHER
     report = f"Weather report for {place}: {weather}." if weather else none
+    return f"Now: {time.strftime('%A %d %B %Y, %H:%M %Z')}. {report}"
+
+
+def fast_prompt(bridge=True):
+    """The system prompt: the route header one, or with IRIS_ROUTE=0 the ESCALATE one, plus
+    BRIDGE_PROMPT when routed, `bridge` and bridge_enabled(). It holds nothing that changes
+    from request to request (the time and the weather come with his words, see fast_input),
+    so the model server reuses its cache of it. `bridge` False leaves the paragraph asking
+    for a bridge line out (the phone endpoint speaks nothing at the desk)."""
+    routed = route_enabled()
+    text = FAST_PROMPT if routed else ESCALATE_PROMPT
     if routed and bridge and bridge_enabled():
         text += "\n" + BRIDGE_PROMPT
-    return text + "\n" + report
+    return text
 
 
 def sse_delta(line):
@@ -5543,9 +5564,9 @@ class FastTier:
             "max_tokens": FAST_MAX_TOKENS,
             "reasoning_effort": "none",
             "messages": [
-                {"role": "system", "content": fast_prompt(weather, bridge)},
+                {"role": "system", "content": fast_prompt(bridge)},
                 *history,
-                {"role": "user", "content": fast_input(req)},
+                {"role": "user", "content": fast_input(req, weather)},
             ],
         }
 
@@ -5580,13 +5601,18 @@ class FastTier:
         return every > 0 and self.available(now) and now - self.last_request >= every
 
     def keepalive_body(self):
-        """The smallest request that makes the model answer: one token."""
+        """The smallest request that makes the model answer: one token. It carries the same
+        system prompt as a real request (fast_prompt()), so the first request after a quiet
+        spell finds that prompt in the model server's cache."""
         return {
             "model": fast_model(),
             "stream": False,
             "max_tokens": 1,
             "reasoning_effort": "none",
-            "messages": [{"role": "user", "content": "ping"}],
+            "messages": [
+                {"role": "system", "content": fast_prompt()},
+                {"role": "user", "content": "ping"},
+            ],
         }
 
     def keepalive_request(self):

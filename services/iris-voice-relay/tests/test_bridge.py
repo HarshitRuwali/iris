@@ -299,15 +299,15 @@ def test_the_header_carries_the_line_and_parse_header_keeps_its_two_values():
 
 
 def test_the_prompt_asks_for_a_line_only_while_the_switch_is_on():
-    check(m.BRIDGE_PROMPT in m.fast_prompt(""), "on: the prompt asks for a line")
+    check(m.BRIDGE_PROMPT in m.fast_prompt(), "on: the prompt asks for a line")
     os.environ["IRIS_BRIDGE_LINE"] = "0"
     try:
-        check(m.BRIDGE_PROMPT not in m.fast_prompt(""), "off: no paragraph")
+        check(m.BRIDGE_PROMPT not in m.fast_prompt(), "off: no paragraph")
     finally:
         os.environ["IRIS_BRIDGE_LINE"] = "1"
     os.environ["IRIS_ROUTE"] = "0"
     try:
-        check(m.BRIDGE_PROMPT not in m.fast_prompt(""), "no header prompt, no line")
+        check(m.BRIDGE_PROMPT not in m.fast_prompt(), "no header prompt, no line")
     finally:
         del os.environ["IRIS_ROUTE"]
     check(len(m.BRIDGE_PROMPT.split(" || say: ")) >= 2, "the prompt shows the syntax")
@@ -320,7 +320,7 @@ def test_the_prompt_asks_for_a_line_only_while_the_switch_is_on():
         "the prompt limits the line to look-up requests",
     )
     check(
-        m.BRIDGE_PROMPT not in m.fast_prompt("", bridge=False),
+        m.BRIDGE_PROMPT not in m.fast_prompt(bridge=False),
         "no paragraph for the phone",
     )
 
