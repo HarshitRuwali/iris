@@ -174,7 +174,7 @@ with "Friday" as "On Friday" (`speech_text` in `iris_voice_relay.py`). The rule 
 - **When the context is clear.** She also reads the whole situation: the conversation so far,
   what is playing, the lamp, the timers. When her name was said (or in a follow-up) and the
   words are garbled but one reading is clearly the meant one, she does it instead of asking
-  ("make it fist teen" after a timer, "next wan" while a playlist plays), when it is his
+  ("how much tie is left on the timer" after a timer, "next wan" while a playlist plays), when it is his
   voice: a local command runs, anything else goes to Hermes as the interpreted request, and
   a destructive or outward action still waits for his spoken yes. While music plays, a
   garbled pause, skip or volume request is acted on at once. The room gets `You: heard: <raw>

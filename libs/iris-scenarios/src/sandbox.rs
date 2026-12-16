@@ -510,6 +510,7 @@ fn places_env(p: &Paths, gateway_port: u16) -> Vec<(&'static str, String)> {
         // store beside the data directory so the recordings of its listing do not hold it.
         ("IRIS_REPAIR_LOG_DIR", path(&p.root.join("repairs"))),
         ("CORPUS_PAUSE_FILE", path(&p.data.join("corpus-paused"))),
+        ("IRIS_REPAIR_LOG_MAX_GB", "5".to_string()),
         (
             "IRIS_DAYLIST_URI",
             "spotify:playlist:37i9dQZF1EP6YuccBxUcC1".to_string(),

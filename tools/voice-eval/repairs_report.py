@@ -10,11 +10,12 @@ docs/voice/corpus-and-eval.md for the fields. A later `amend` line for the same 
 (his stop, no, undo or don't, or another command of the same family, within IRIS_UNDO_S)
 turns the record into `corrected`, which is never a label.
 
-The report prints counts by how, by outcome and by intent, and the share of records whose
-`understood` words are a label (`label_ok`: the command ran or was confirmed and was not
-corrected). With --export it writes the label_ok pairs as a NeMo manifest (one JSON object per
-line: audio_filepath, duration, text), the format tools/asr-finetune/prep.py reads and writes;
-`text` is `understood` as the model writes it (numbers spelled out, prep.spoken). The audio
+The report prints counts by how, by outcome and by intent, and the share of records that
+are a label (`label_ok`: the command ran or was confirmed, was not corrected and has a
+`label_text`). With --export it writes the label_ok pairs as a NeMo manifest (one JSON object
+per line: audio_filepath, duration, text), the format tools/asr-finetune/prep.py reads and
+writes; `text` is `label_text`, the words close to what was said, never `understood` (what he
+meant, often a paraphrase), spelled as the model writes it (numbers spelled out, prep.spoken). The audio
 paths are absolute paths into the store. Nothing is uploaded and no file in the store is
 changed; the store is never pruned by age, so the audio stays as long as he keeps it.
 
@@ -118,7 +119,7 @@ def manifest_rows(records, folder):
     `folder` and is a readable WAV; `skipped` counts the label_ok records that are not."""
     rows, skipped = [], 0
     for r in records:
-        if not r.get("label_ok") or not r.get("understood"):
+        if not r.get("label_ok") or not r.get("label_text"):
             continue
         wav = pathlib.Path(folder) / str(r.get("wav") or "")
         secs = duration_s(wav) if r.get("wav") else None
@@ -129,7 +130,7 @@ def manifest_rows(records, folder):
             {
                 "audio_filepath": str(wav.resolve()),
                 "duration": round(secs, 3),
-                "text": spoken(r["understood"]),
+                "text": spoken(r["label_text"]),
             }
         )
     return rows, skipped

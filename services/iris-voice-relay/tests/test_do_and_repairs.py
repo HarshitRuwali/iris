@@ -10,6 +10,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import shutil
 import sys
 import tempfile
 import threading
@@ -125,9 +126,16 @@ def new_relay(reply, score=HIS, music="", lamp=""):
     scorer = score if callable(score) else (lambda wav: score)
     r.voiceprint = m.VoiceprintGate(scorer)
     r.repairs = m.RepairLog(sync=True)
-    r.local.dispatch = lambda intent, req, started: r.dispatched.append(
-        (intent.name, req.origin, req.text, req.acted)
-    )
+    r.declines = set()  # intent names whose handler declines (hands the request on)
+
+    def dispatch(intent, req, started):
+        r.dispatched.append((intent.name, req.origin, req.text, req.acted))
+        if intent.name in r.declines:
+            r.hand_to_hermes(req._replace(on_done=None, acted=""))
+        elif req.on_done is not None:
+            req.on_done("ran")  # the handler ran, as Local.run says
+
+    r.local.dispatch = dispatch
     r.local.soloist_playing = lambda: "playing" in music
 
     def start_run(req, session=None, test=False, fast=True, **kw):
@@ -279,44 +287,107 @@ def test_do_in_a_follow_session_runs_for_his_voice_and_is_dropped_for_another():
     check(any("follow not verified" in line for line in LOGS), f"{LOGS}")
     r = new_relay("=> do: what time is it", score=None)
     hear(r, "what tie is it", origin="follow", name_at="")
+    check(r.dispatched == [], "a follow with no scorer answer ran")
+    runs = hermes_runs(r)
     check(
-        r.dispatched == [] and not hermes_runs(r), "a follow with no scorer answer ran"
+        len(runs) == 1 and runs[0][2] is None,
+        f"no scorer answer: his words must go to Hermes as said: {r.runs_started}",
     )
 
 
 def test_do_that_is_no_local_command_goes_to_hermes_with_the_words_heard():
+    # a close repair (one word changed) goes with his words after it
     r = new_relay("=> do: what is the weather tomorrow")
-    hear(r, "and to mullah")
+    hear(r, "what is the weather tomorow")
     runs = hermes_runs(r)
     check(len(runs) == 1, f"{r.runs_started} {LOGS}")
     check(
-        runs[0][2] == "what is the weather tomorrow (heard as: and to mullah)",
+        runs[0][2]
+        == "what is the weather tomorrow (heard as: what is the weather tomorow)",
         runs[0][2],
     )
     check(r.dispatched == [], "a local command ran")
     check(not runs[0][3].confirmed, "a do carries a confirmation it never got")
     check(
-        "You: heard: and to mullah -> did: what is the weather tomorrow" in posts(r),
+        "You: heard: what is the weather tomorow -> did: what is the weather tomorrow"
+        in posts(r),
         f"{posts(r)}",
     )
     check(runs[0][3].posted, "his words would be posted twice")
+    check(runs[0][3].fast_s is not None and runs[0][3].route == "hermes", "latency")
 
 
-def test_do_never_pre_approves_a_destructive_request():
+def test_a_do_for_hermes_is_held_to_the_repair_limits():
+    """The interpreted request goes to Hermes only as a close repair of his words
+    (repaired_text); a long rewrite is not sent, his words are, exactly as the hermes route
+    sends them."""
+    long_rewrite = (
+        "delete every backup older than a week and empty the trash folder now"
+    )
+    r = new_relay(f"=> do: {long_rewrite}")
+    hear(r, "and to mullah")
+    runs = hermes_runs(r)
+    check(len(runs) == 1, f"{r.runs_started} {LOGS}")
+    check(runs[0][2] is None, f"an injected rewrite reached Hermes: {runs[0][2]}")
+    check(
+        not any(long_rewrite in str(x) for x in r.runs_started),
+        "the rewrite is in a started run",
+    )
+    check(any("not a close repair" in line for line in LOGS), f"{LOGS}")
+    check(
+        not any("-> did:" in p for p in posts(r)),
+        f"a rewrite that was not used was posted as done: {posts(r)}",
+    )
+    got = records()
+    check(got == [], f"a request sent as said is no repair: {got}")
+
+
+def test_do_never_stands_in_for_his_yes_or_pre_approves_anything():
+    # a question is open (a guess waiting for his answer): the do does nothing of its own
+    r = new_relay("=> ask: turn the lamp off")
+    hear(r, "lamb of")
+    check(r.guessing is not None, "no guess was open")
+    r.fast.post = FakePost(FakeStream(["=> do: yes"]))
+    r.dispatched.clear()
+    del r.runs_started[:]
+    hear(r, "yez shore thing", name_at="first")
+    check(r.dispatched == [], f"a do acted while a question was open: {r.dispatched}")
+    check(
+        any("do: refused (a question is open" in line for line in LOGS)
+        or r.guessing is None,
+        f"{LOGS}",
+    )
+    # a do that reads as a yes or a no is refused even with nothing open
+    for word in ("yes", "no", "yes please"):
+        r = new_relay(f"=> do: {word}")
+        hear(r, "yez pliz now", name_at="first")
+        check(r.dispatched == [], f"{word}: a do ran: {r.dispatched}")
+        check(
+            any("it reads as a yes or no" in line for line in LOGS),
+            f"{word}: {LOGS}",
+        )
+        runs = hermes_runs(r)
+        check(
+            len(runs) == 1 and runs[0][2] is None,
+            f"{word}: his words must go as said: {r.runs_started}",
+        )
+    # an open approval question (the run's own) blocks a do the same way
+    r = new_relay("=> do: next song", music=PLAYING)
+    with r.lock:
+        q = m.new_question("confirm", "r1", "s1", "Delete the files. Yes or no?")
+        r.add_question(q)
+    hear(r, "necks song", name_at="first")
+    check(r.dispatched == [], f"a do ran over an open approval: {r.dispatched}")
+    # a destructive request goes the ordinary Hermes way: nothing confirmed, nothing acted
     r = new_relay("=> do: delete the old backups")
-    hear(r, "delight the cold bag ups")
+    hear(r, "delete the old back ups")
     runs = hermes_runs(r)
     check(r.dispatched == [], f"a destructive request ran locally: {r.dispatched}")
-    check(
-        len(runs) == 1 and runs[0][2].startswith("delete the old backups (heard as:"),
-        f"{runs}",
-    )
+    check(len(runs) == 1, f"{r.runs_started} {LOGS}")
     req = runs[0][3]
     check(
         not req.confirmed and not req.acted, "the request is marked confirmed or acted"
     )
-    # it is the ordinary Hermes run: any approval it needs is asked and answered as always
-    check(req.origin == "wake" and req.pend is None or req.origin == "wake", f"{req}")
 
 
 def test_do_with_a_play_command_needs_the_conversation_to_name_it():
@@ -335,7 +406,7 @@ def test_do_with_a_play_command_needs_the_conversation_to_name_it():
 
 def test_do_not_in_his_voice_asks_for_a_wake_and_hands_over_the_words_otherwise():
     # the gate drops another voice that said her name first: only "alone" gets this far
-    for score in (OTHERS, None):
+    for score in (OTHERS,):
         r = new_relay("=> do: turn the lamp off", score=score)
         hear(r, "lamb of", name_at="alone")
         check(r.dispatched == [], f"{score}: ran {r.dispatched}")
@@ -348,6 +419,16 @@ def test_do_not_in_his_voice_asks_for_a_wake_and_hands_over_the_words_otherwise(
     runs = hermes_runs(r)
     check(len(runs) == 1 and runs[0][2] is None, f"{r.runs_started} {LOGS}")
     check(queued(r) == [], "asked about a request that is no usual command")
+    # no scorer answer is not a low score: his words go to Hermes as said (wake and follow)
+    for origin, name_at in (("wake", "alone"), ("follow", "")):
+        r = new_relay("=> do: turn the lamp off", score=None)
+        hear(r, "lamb of", origin=origin, name_at=name_at)
+        runs = hermes_runs(r)
+        check(r.dispatched == [] and queued(r) == [], f"{origin}: {LOGS}")
+        check(
+            len(runs) == 1 and runs[0][2] is None,
+            f"{origin}: no scorer answer must hand his words over: {r.runs_started}",
+        )
 
 
 # ---- ask: acted directly while music plays -------------------------------------------------
@@ -445,7 +526,7 @@ def test_every_kind_of_repair_is_written_with_its_fields_and_the_recording():
     check(oct(copy.stat().st_mode & 0o777) == "0o600", oct(copy.stat().st_mode))
     check(oct((TMP / "repairs").stat().st_mode & 0o777) == "0o700", "folder mode")
     check(got["wav"] == f"{got['heard_ms']}.wav", got)
-    # do, local and Hermes
+    # do, local: a paraphrase is no label
     r = new_relay("=> do: make the lamp brighter")
     hear(r, "brighter the lump")
     got = records()[-1]
@@ -453,14 +534,32 @@ def test_every_kind_of_repair_is_written_with_its_fields_and_the_recording():
         (got["how"], got["intent"], got["outcome"]) == ("do", "lamp_brighter", "ran"),
         got,
     )
+    check(
+        got["understood"] == "make the lamp brighter"
+        and got["label_text"] == ""
+        and got["label_ok"] is False,
+        f"a paraphrase became a label: {got}",
+    )
+    # do, to Hermes: intent hermes, never a label, written when the run ends
     r = new_relay("=> do: what is the weather tomorrow")
-    hear(r, "and to mullah")
+    count = len(records())
+    hear(r, "what is the weather tomorow")
+    check(len(records()) == count, "written before Hermes answered")
+    runs = hermes_runs(r)
+    runs[0][3].on_done("ran")
     got = records()[-1]
     check(
-        (got["how"], got["intent"], got["understood"])
-        == ("do", "hermes", "what is the weather tomorrow"),
+        (got["how"], got["intent"], got["understood"], got["outcome"])
+        == ("do", "hermes", "what is the weather tomorrow", "ran"),
         got,
     )
+    check(got["label_ok"] is False, f"a do handed to Hermes is a label: {got}")
+    for outcome in ("no_answer", "failed"):
+        r = new_relay("=> do: what is the weather tomorrow")
+        hear(r, "what is the weather tomorow")
+        hermes_runs(r)[0][3].on_done(outcome)
+        check(records()[-1]["outcome"] == outcome, records()[-1])
+        check(records()[-1]["label_ok"] is False, records()[-1])
     # a local repair of the fast tier
     r = new_relay("=> hermes: set a timer for five minutes")
     hear(r, "send a name up for five minutes")
@@ -498,7 +597,7 @@ def test_an_ask_is_written_when_it_ends_as_confirmed_refused_or_unanswered():
 
     for answer, outcome, ok in (("yes", "confirmed", True), ("no", "refused", False)):
         r = new_relay("=> ask: turn the lamp off")
-        hear(r, "lamb of")
+        hear(r, "lamp of")
         spoken(r)
         hear(r, answer, name_at="")
         got = records()[-1]
@@ -518,7 +617,7 @@ def test_an_ask_is_written_when_it_ends_as_confirmed_refused_or_unanswered():
         score=lambda wav: OTHERS if "yes" in str(wav) else HIS,
     )
     # another voice says yes: the guess does not run and is written as refused
-    hear(r, "lamb of")
+    hear(r, "lamp of")
     spoken(r)
     r.voiceprint.score = lambda wav: OTHERS
     hear(r, "yes", name_at="")
@@ -527,7 +626,7 @@ def test_an_ask_is_written_when_it_ends_as_confirmed_refused_or_unanswered():
     try:
         r = new_relay("=> ask: turn the lamp off")
         os.environ["IRIS_ASK_TTL_S"] = "0.2"
-        hear(r, "lamb of")
+        hear(r, "lamp of")
         spoken(r)
         time.sleep(0.4)
         with r.lock:
@@ -609,7 +708,14 @@ def test_a_failing_store_logs_once_and_never_breaks_the_request():
         hear(r, "necks song")
         req = m.Utterance("a b", "wake", None, None, time.time())
         for _ in range(3):
-            r.repairs.note(req, m.Repair("do", "c", "next"), "ran", "none")
+            r.repairs.note(
+                req,
+                m.Repair("do", "c", "next", "c"),
+                "ran",
+                "none",
+                None,
+                lambda: (True, 0.5),
+            )
     finally:
         os.environ["IRIS_REPAIR_LOG_DIR"] = str(TMP / "repairs")
         blocker.unlink()
@@ -622,7 +728,7 @@ def test_the_writer_is_off_the_relay_lock():
     the calling thread, and the writer thread does write."""
     sandbox()
     r = m.Relay()
-    r.local.dispatch = lambda intent, req, started: None
+    r.local.dispatch = lambda intent, req, started: req.on_done and req.on_done("ran")
     r.local.soloist_playing = lambda: False
     r.local.music_line = lambda: ""
     r.voiceprint = m.VoiceprintGate(lambda wav: HIS)
@@ -664,17 +770,438 @@ def test_the_writer_is_off_the_relay_lock():
     check(len(records()) == 1, f"the writer did not write: {records()}")
 
 
-def test_the_music_state_is_read_by_the_writer_not_the_caller():
-    probes = []
-    log = m.RepairLog(sync=True)
-    req = m.Utterance("x y", "wake", None, None, time.time())
-    sandbox()
+def test_the_music_state_is_the_one_at_decision_time():
+    """The record says what the player did when the request was decided, not what it did
+    because of the command (a pause that ran is "playing" there)."""
+    r = new_relay("=> ask: pause the music", music=PLAYING)
+    line = [PLAYING]
+    r.local.music_line = lambda: line[0]
+    plain = r.dispatched.append
+
+    def dispatch(intent, req, started):
+        line[0] = (
+            "Music: paused."  # the command took effect before the record is queued
+        )
+        plain((intent.name,))
+        req.on_done("ran")
+
+    r.local.dispatch = dispatch
+    hear(r, "pours the music")
+    check(r.dispatched, f"nothing ran: {LOGS}")
+    got = records()[-1]
+    check(got["music"] == "playing", f"the state after the action was recorded: {got}")
+    # an ask answered later keeps the state when it was asked
+    r = new_relay("=> ask: turn the lamp off", music=PLAYING)
+    line = [PLAYING]
+    r.local.music_line = lambda: line[0]
+    hear(r, "lamp of")
+    line[0] = "Music: paused."
+    for item in list(r.voice._q):
+        if item[2] is not None:
+            m.question_asked(item[2])
+    hear(r, "yes", name_at="")
+    check(records()[-1]["how"] == "ask", records()[-1])
+    check(records()[-1]["music"] == "playing", records()[-1])
+
+
+def note_with(log, voice, text="necks song", understood="next song", fresh=True):
+    if fresh:
+        sandbox()
+    COUNTER[0] += 1
+    wav = m.NOTES / f"{COUNTER[0]}.wav"
+    wav.write_bytes(b"RIFF")
+    req = m.Utterance(text, "wake", wav, None, time.time())
     log.note(
-        req, m.Repair("do", "z", "next"), "ran", lambda: probes.append(1) or "paused"
+        req,
+        m.Repair("do", understood, "next", m.label_text_of(text, understood)),
+        "ran",
+        "playing",
+        None,
+        voice,
     )
-    check(records()[-1]["music"] == "paused" and probes == [1], f"{records()}")
-    log.note(req, m.Repair("do", "z", "next"), "ran", lambda: 1 / 0)
-    check(records()[-1]["music"] == "none", f"{records()[-1]}")
+    return req
+
+
+def test_only_his_voice_is_kept_in_the_store():
+    """Another voice, a low score, no scorer answer and a scorer that breaks all leave no
+    record and no audio; his voice leaves both; the scorer is asked in the writer."""
+    for name, voice in (
+        ("another voice", lambda: (False, -0.05)),
+        ("no answer", lambda: (None, None)),
+        ("no check", None),
+        ("a broken scorer", lambda: 1 / 0),
+    ):
+        log = m.RepairLog(sync=True)
+        note_with(log, voice)
+        check(records() == [], f"{name}: a record was written: {records()}")
+        check(
+            not list((TMP / "repairs").glob("*.wav")),
+            f"{name}: audio was copied",
+        )
+    log = m.RepairLog(sync=True)
+    req = note_with(log, lambda: (True, 0.5))
+    got = records()
+    check(len(got) == 1 and got[0]["voice_score"] == 0.5, f"{got}")
+    check((TMP / "repairs" / got[0]["wav"]).read_bytes() == b"RIFF", "no audio")
+    check(req.wav.exists(), "the spool copy was moved")
+    # every kind of record the relay makes is checked: alias, repair, ask
+    for text, reply, how in (
+        ("lamb off", "=> answer\nno", "alias"),
+        (
+            "send a name up for five minutes",
+            "=> hermes: set a timer for five minutes",
+            "repair",
+        ),
+    ):
+        r = new_relay(reply, score=OTHERS)
+        hear(r, text, name_at="alone" if how == "repair" else "first")
+        check(
+            not [x for x in records() if x["how"] == how],
+            f"{how}: another voice was kept: {records()}",
+        )
+    r = new_relay("=> answer\nno", score=None)
+    hear(r, "lamb off")
+    check(
+        not [x for x in records() if x["how"] == "alias"],
+        "an alias with no scorer answer was kept",
+    )
+    r = new_relay("=> ask: turn the lamp off")
+    hear(r, "lamp of")
+    r.voiceprint.score = lambda wav: OTHERS
+    r.voiceprint.scores.clear()
+    r.voiceprint.verified.clear()
+    with r.lock:
+        r.drop_guess("test")
+    check(
+        not [x for x in records() if x["how"] == "ask"],
+        f"an ask of another voice was kept: {records()}",
+    )
+
+
+def test_a_label_is_close_to_what_was_said_never_a_paraphrase():
+    cases = (
+        # (heard, understood, label)
+        ("necks song", "next song", "next song"),
+        (
+            "uh no not that what's the time right now",
+            "what's the time right now",
+            "what's the time right now",
+        ),
+        ("brighter the lump", "make the lamp brighter", ""),
+        ("make it fist teen", "make the timer fifteen minutes", ""),
+    )
+    for heard, understood, label in cases:
+        got = m.label_text_of(heard, understood)
+        check(got == label, f"{heard!r} -> {understood!r}: {got!r}, wanted {label!r}")
+    # the file keeps both, and a paraphrase is never label_ok
+    log = m.RepairLog(sync=True)
+    note_with(log, lambda: (True, 0.5), "brighter the lump", "make the lamp brighter")
+    got = records()[-1]
+    check(
+        got["understood"] == "make the lamp brighter"
+        and got["label_text"] == ""
+        and got["label_ok"] is False,
+        got,
+    )
+    # an alias rewrite is close verbatim
+    r = new_relay("=> answer\nno")
+    hear(r, "lamb off")
+    got = records()[-1]
+    check(got["label_text"] == "lamp off" and got["label_ok"] is True, got)
+
+
+def test_a_record_is_made_only_when_the_handler_ran():
+    r = new_relay("=> hermes: set a timer for five minutes")
+    r.declines.add("timer_set")
+    hear(r, "send a name up for five minutes")
+    check(records() == [], f"a declined handler was recorded as ran: {records()}")
+    check(len(hermes_runs(r)) == 1, "the declined command did not reach Hermes")
+    check(hermes_runs(r)[0][3].on_done is None, "Hermes would record it again")
+
+
+def test_a_correction_for_a_record_not_yet_written_is_not_lost():
+    """The writer is started on the first item; a stop that arrives while the record is
+    still queued is written after it, so the amendment finds its record."""
+    now = [1000.0]
+    gate = threading.Event()
+    log = m.RepairLog(clock=lambda: now[0])
+    sandbox()
+    real = log.write
+
+    def slow(item):
+        gate.wait(5)
+        real(item)
+
+    log.write = slow
+    req = note_with(log, lambda: (True, 0.5))
+    now[0] += 1
+    log.observe("stop", None)
+    gate.set()
+    log.drain()
+    got = records()
+    check(
+        [bool(x.get("amend")) for x in got] == [False, True],
+        f"the amendment was lost or came first: {got}",
+    )
+    # one writer however many threads note at once
+    log = m.RepairLog(clock=lambda: now[0])
+    sandbox()
+    threads = [
+        threading.Thread(
+            target=note_with,
+            args=(log, lambda: (True, 0.5), "necks song", "next song", False),
+        )
+        for _ in range(8)
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(5)
+    log.drain()
+    check(
+        len(records()) == 8,
+        f"a record was lost with 8 threads noting: {len(records())}",
+    )
+    del req
+
+
+def test_the_audio_cap_and_a_missing_source():
+    sandbox()
+    os.environ["IRIS_REPAIR_LOG_MAX_GB"] = "0.000000003"  # 3 bytes
+    try:
+        log = m.RepairLog(sync=True)
+        note_with(log, lambda: (True, 0.5))
+        note_with(log, lambda: (True, 0.5), "again song", "next song", fresh=False)
+        got = records()
+        check(len(got) == 2 and [x["wav"] for x in got] == ["", ""], f"{got}")
+        check(not list((TMP / "repairs").glob("*.wav")), "copied above the cap")
+        check(sum("audio cap" in line for line in LOGS) == 1, f"{LOGS}")
+    finally:
+        os.environ.pop("IRIS_REPAIR_LOG_MAX_GB", None)
+    # the source is gone: the record has no wav name
+    sandbox()
+    log = m.RepairLog(sync=True)
+    req = note_with(log, lambda: (True, 0.5))
+    req.wav.unlink()
+    sandbox()
+    for old in (TMP / "repairs").glob("*"):
+        old.unlink()
+    log.note(
+        req,
+        m.Repair("do", "next song", "next", "next song"),
+        "ran",
+        "none",
+        None,
+        lambda: (True, 0.5),
+    )
+    check(records()[-1]["wav"] == "", f"a wav name for a missing file: {records()[-1]}")
+
+
+def test_the_store_folder_is_made_private_once():
+    sandbox()
+    deep = TMP / "newroot" / "a" / "b"
+    os.environ["IRIS_REPAIR_LOG_DIR"] = str(deep)
+    calls = []
+    real = os.chmod
+    os.chmod = lambda *a, **k: (calls.append(str(a[0])), real(*a, **k))[1]
+    try:
+        log = m.RepairLog(sync=True)
+        note_with(log, lambda: (True, 0.5), fresh=False)
+        first = [c for c in calls if "newroot" in c and not c.endswith(".part")]
+        note_with(log, lambda: (True, 0.5), fresh=False)
+        second = [c for c in calls if "newroot" in c and not c.endswith(".part")]
+    finally:
+        os.chmod = real
+        os.environ["IRIS_REPAIR_LOG_DIR"] = str(TMP / "repairs")
+    check(len(first) == 3, f"each new folder is chmodded once as made: {first}")
+    check(second == first, f"chmod on every write: {second}")
+    for path in (TMP / "newroot", TMP / "newroot" / "a", deep):
+        check(oct(path.stat().st_mode & 0o777) == "0o700", f"{path}")
+    shutil.rmtree(TMP / "newroot", True)
+
+
+def test_the_held_run_is_stopped_once_and_every_how_is_known():
+    for how in ("alias", "repair", "ask", "acted", "do"):
+        check(how in m.REPAIR_HOWS, f"{how} is not in REPAIR_HOWS")
+    for reply, music, text in (
+        ("=> ask: next song", PLAYING, "necks song"),
+        ("=> do: make the lamp brighter", "", "brighter the lump"),
+    ):
+        r = new_relay(reply, music=music)
+        calls = []
+        r.stop_held = lambda req, calls=calls, real=r.stop_held: (
+            calls.append(1),
+            real(req),
+        )[1]
+        hear(r, text)
+        check(r.dispatched, f"{reply}: nothing ran {LOGS}")
+        check(len(calls) <= 2, f"{reply}: stop_held called {len(calls)} times")
+    # the ask route: the fast tier's hand-over and its closing no-op, never the action too
+    r = new_relay("=> ask: next song", music=PLAYING)
+    calls = []
+    r.stop_held = lambda req: (calls.append(1), False)[1]
+    hear(r, "necks song")
+    check(len(calls) == 2, f"the ask route stopped the held run {len(calls)} times")
+
+
+def test_a_do_run_reports_how_it_ended_to_the_store():
+    for reply, failed, want in (
+        ("It is sunny.", False, "ran"),
+        ("[IGNORE]", False, "no_answer"),
+        ("The run ended as failed.", True, "failed"),
+    ):
+        r = new_relay("=> do: what is the weather tomorrow")
+        hear(r, "what is the weather tomorow")
+        req = hermes_runs(r)[0][3]
+        r.runs["run-x"] = {"req": req}
+        r.run_outcome("run-x", reply, failed)
+        got = records()[-1]
+        check(got["outcome"] == want and got["intent"] == "hermes", got)
+        check(got["label_ok"] is False, got)
+    # a stopped request has no outcome
+    r = new_relay("=> do: what is the weather tomorrow")
+    hear(r, "what is the weather tomorow")
+    count = len(records())
+    req = hermes_runs(r)[0][3]
+    req = req._replace(pend=m.PendingToken(r.pending))
+    req.pend.cancelled = True
+    r.runs["run-y"] = {"req": req}
+    r.run_outcome("run-y", "It is sunny.", False)
+    check(len(records()) == count, "a stopped run was recorded")
+
+
+def test_an_alias_the_listener_sent_is_recorded_too():
+    r = new_relay("=> answer\nno")
+    COUNTER[0] += 1
+    wav = m.NOTES / f"{COUNTER[0]}.wav"
+    wav.write_bytes(b"RIFF")
+    r.on_session(
+        "lamb off",
+        wav,
+        origin="wake",
+        listened=m.Listened(
+            name_at="first", intent={"name": "lamp_off", "args": {}}, early=True
+        ),
+    )
+    for t in r.threads:
+        t.join(5)
+    check([d[0] for d in r.dispatched] == ["lamp_off"], f"{r.dispatched} {LOGS}")
+    got = records()
+    check(
+        len(got) == 1
+        and got[0]["how"] == "alias"
+        and got[0]["understood"] == "lamp off",
+        f"a listener intent that rewrote the words was not recorded: {got}",
+    )
+
+
+def test_nothing_is_done_when_the_request_is_overtaken_while_the_voice_is_scored():
+    """The scorer takes time: a stop or a newer session that came meanwhile wins."""
+
+    def newer(r):
+        def score(wav):
+            r.latest_session_at = time.time() + 100
+            return HIS
+
+        return score
+
+    def stopped(r):
+        def score(wav):
+            r.runs_started[0][3].pend.cancelled = True
+            return HIS
+
+        return score
+
+    for name, make in (("newer session", newer), ("stop", stopped)):
+        for reply, music, text in (
+            ("=> do: make the lamp brighter", "", "brighter the lump"),
+            ("=> do: what is the weather tomorrow", "", "what is the weather tomorow"),
+            ("=> ask: next song", PLAYING, "necks song"),
+        ):
+            r = new_relay(reply, music=music)
+            r.voiceprint = m.VoiceprintGate(make(r))
+            hear(r, text, name_at="alone")  # alone: the gate does not score it first
+            check(
+                r.dispatched == [],
+                f"{name}, {reply}: acted after being overtaken: {r.dispatched}",
+            )
+            check(
+                not hermes_runs(r) and queued(r) == [],
+                f"{name}, {reply}: {r.runs_started} {queued(r)}",
+            )
+            check(not records(), f"{name}, {reply}: recorded {records()}")
+
+
+def test_a_do_to_hermes_adopts_the_held_run_and_keeps_the_latency_line():
+    r = new_relay("=> do: what is the weather tomorrow")
+    adopted, stopped = [], []
+    held = type("H", (), {})()
+    r.adopt_held = lambda req: (adopted.append(req), True)[1]
+    r.stop_held = lambda req: (stopped.append(req), False)[1]
+    # the held run carries his raw words: the do that only leaves words out may adopt it
+    req = m.Utterance(
+        "uh what is the weather tomorrow", "wake", None, None, time.time()
+    )
+    req = req._replace(held=held, fast_s=0.4)
+    r.hand_do_to_hermes(req, "what is the weather tomorrow", "none")
+    check(len(adopted) == 1 and not stopped, f"{adopted} {stopped}")
+    check(adopted[0].fast_s == 0.4 and adopted[0].route == "hermes", adopted[0])
+    check(adopted[0].spec == "adopted", adopted[0])
+    # no scorer answer: the same held run is adopted, not stopped and restarted
+    del adopted[:]
+    r.hand_raw(req)
+    check(len(adopted) == 1 and not stopped, f"{adopted} {stopped}")
+    # a do that changes words stops the held run (it has the raw words) and starts afresh
+    del adopted[:]
+    req = req._replace(text="what is the weather tomorow")
+    r.hand_do_to_hermes(req, "what is the weather tomorrow", "none")
+    check(not adopted and len(stopped) == 1, f"{adopted} {stopped}")
+    run = hermes_runs(r)[-1]
+    check(
+        run[3].spec == "" and run[3].fast_s == 0.4 and run[3].route == "hermes", run[3]
+    )
+
+
+def test_a_value_he_did_not_say_is_not_acted_on():
+    # "fifteen" is in his words: it runs; a count that is not is asked
+    r = new_relay("=> do: set a timer for fifteen minutes")
+    hear(r, "set a timer for fifteen minutes uh")
+    check([d[0] for d in r.dispatched] == ["timer_set"], f"{r.dispatched} {LOGS}")
+    r = new_relay("=> do: set a timer for fifteen minutes")
+    hear(r, "send a name up for fist teen")
+    check(r.dispatched == [], f"an invented value ran: {r.dispatched}")
+    check(
+        queued(r) == ["Did you mean set a timer for fifteen minutes?"], f"{queued(r)}"
+    )
+    r = new_relay("=> ask: set the volume to fifty", music=PLAYING)
+    hear(r, "set the volume to fif tea")
+    check(r.dispatched == [], f"an invented level ran at once: {r.dispatched}")
+
+
+def test_unmute_is_never_acted_on_and_a_play_query_matches_whole_words():
+    r = new_relay("=> do: unmute", music=PLAYING)
+    hear(r, "on mute")
+    check(r.dispatched == [], f"{r.dispatched}")
+    r = new_relay("=> ask: unmute", music=PLAYING)
+    hear(r, "on mute")
+    check(r.dispatched == [], f"{r.dispatched}")
+    r = new_relay("=> do: play queen")
+    r.add_exchange("a queenly thing", "ok")
+    hear(r, "pray clean now")
+    check(
+        r.dispatched == [],
+        f"a query that is part of a word was grounded: {r.dispatched}",
+    )
+
+
+def test_the_prompt_example_for_a_local_command_is_a_local_command():
+    prompt = m.FAST_PROMPT
+    marker = "is => do: "
+    start = prompt.index("Examples:")
+    first = prompt[prompt.index(marker, start) + len(marker) :].split(";")[0]
+    found = intents.match(first.strip().rstrip("."), "wake")
+    check(found is not None, f"the lead example matches no local intent: {first!r}")
+    check("fist teen" not in prompt, "the old example is still in the prompt")
 
 
 tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]

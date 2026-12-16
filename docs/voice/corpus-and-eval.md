@@ -95,35 +95,46 @@ Every time the words acted on differ from the words heard, the voice relay keeps
 labelled training example: the recording and what he meant. It is local only, append only and
 never uploaded, and it is never pruned by age (the audio stays as long as he keeps it).
 
-- **Where.** `IRIS_REPAIR_LOG_DIR` (default `~/.local/share/iris/corpus/repairs`, folder mode
+- **Where.** `IRIS_REPAIR_LOG_DIR` (default `~/.local/share/iris/corpus/repairs`, folders mode
   0700, files 0600): `repairs.jsonl` and a copy of each session's recording as `<heard_ms>.wav`
   (a copy: the spool deletes its own). While `~/.config/iris/corpus-paused`
   (`CORPUS_PAUSE_FILE`, the file `iris-corpus` honours) exists nothing is written. The writes
   are made by a small writer thread, never under the relay lock; a failure is logged once per
-  kind and never breaks a request.
+  kind and never breaks a request. The audio is capped at `IRIS_REPAIR_LOG_MAX_GB` (default 5):
+  above it records are still written, with an empty `wav`, and the relay logs it once.
+- **Only his voice.** Like `iris-corpus`, the store keeps only his voice. The writer thread
+  asks the voiceprint scorer about the recording (reusing a score already known for the
+  session); a recording that is not his voice, or that the scorer gave no answer for, gets no
+  audio and no record at all.
 - **What is a repair (`how`).** `repair`: the fast tier repaired the words to a local command.
-  `alias`: the matcher read an alias or a bent command ("lamb off" as "lamp off") and it ran.
-  `ask`: "Did you mean ...?" was asked. `acted`: an ask acted on at once while music plays.
-  `do`: the fast tier's `=> do` ran a local command or went to Hermes. (`playlist`, a fuzzy
-  playlist match, is reserved for the playlist change and is not written by this branch.) A
-  follow-up the focus read ("again") is not a repair.
-- **Fields.** `heard_ms`, `wav`, `heard` (the raw transcript), `understood` (the guess or
-  command words), `intent`, `how`, `outcome`, `music` (`playing`, `paused`, `none`),
-  `voice_score` (when the scorer was asked), `origin`, `label_ok`.
-- **Outcome.** `ran` (it ran), `confirmed` (his yes in his voice), `refused` (a no, another
-  voice, or a yes that was not verified), `no_answer` (the question timed out or was
-  superseded) and `corrected`. A correction is a second line with `"amend": true` for the same
-  `heard_ms`: his stop, no, undo or don't, or a different command of the same family (music
-  transport, volume, lamp, timers), within `IRIS_UNDO_S` (default 8) seconds of a repair that
-  ran.
-- **The label.** `understood` is a training label when the outcome is `ran` or `confirmed` and
-  not corrected; `label_ok` says so.
+  `alias`: the matcher read an alias or a bent command ("lamb off" as "lamp off"), the
+  relay's own or the listener's, and it ran. `ask`: "Did you mean ...?" was asked. `acted`: an
+  ask acted on at once while music plays. `do`: the fast tier's `=> do` ran a local command or
+  went to Hermes. (`playlist`, a fuzzy playlist match, is reserved for the playlist change and
+  is not written by this branch.) A follow-up the focus read ("again") is not a repair.
+- **Fields.** `heard_ms`, `wav`, `heard` (the raw transcript), `understood` (what he meant,
+  often a paraphrase: the guess or command words), `label_text`, `intent`, `how`, `outcome`,
+  `music` (`playing`, `paused`, `none`: the player when the request was decided, not after the
+  action), `voice_score` (when the scorer was asked), `origin`, `label_ok`.
+- **Outcome.** `ran` (the local handler ran and did not decline it, or Hermes answered a `do`),
+  `confirmed` (his yes in his voice), `refused` (a no, another voice, or a yes that was not
+  verified), `no_answer` (the question timed out or was superseded, or Hermes answered a `do`
+  with [IGNORE]), `failed` (the handler or the Hermes run failed) and `corrected`. A correction
+  is a second line with `"amend": true` for the same `heard_ms`: his stop, no, undo or don't, or
+  a different command of the same family (music transport, volume, lamp, timers), within
+  `IRIS_UNDO_S` (default 8) seconds of a repair that ran. A `do` handed to Hermes has the intent
+  `hermes` and is never a label.
+- **The label.** `label_text` is set only when `understood` is close to the words said: it
+  leaves words out, changes at most three words or a third of them, or is an alias rewrite. A
+  paraphrase ("make the lamp brighter" for "brighter the lump") says what he meant, not what he
+  said, so its `label_text` is empty. `label_ok` is true when the outcome is `ran` or `confirmed`,
+  there is a `label_text` and it was not corrected.
 - **Report and export.** `python3 -I tools/voice-eval/repairs_report.py [--dir DIR]` prints the
   counts by `how`, `outcome`, `intent` and `music` and the share with `label_ok`. With
   `--export MANIFEST` it writes the `label_ok` pairs as a NeMo manifest (`audio_filepath`,
-  `duration`, `text`, the format `tools/asr-finetune/prep.py` reads; the text is spelled as
-  the training manifests spell it), mode 0600. It changes nothing in the store and uploads
-  nothing.
+  `duration`, `text`, the format `tools/asr-finetune/prep.py` reads; the text is `label_text`,
+  spelled as the training manifests spell it), mode 0600. It changes nothing in the store and
+  uploads nothing.
 
 ## Recording a reading take
 

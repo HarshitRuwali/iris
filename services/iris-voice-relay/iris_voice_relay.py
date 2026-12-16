@@ -1316,16 +1316,25 @@ class VoiceprintGate:
         """True when the recording of `req` is known to be his voice: the gate scored it high
         enough already (a session it judged), else the scorer is asked now. False when it is
         not his or there is no answer (no scorer, gate off): she never claims to have
-        heard him on a guess."""
+        heard him on a guess. `verdict` tells the two apart."""
+        return self.verdict(req)[0] is True
+
+    def verdict(self, req):
+        """(True, False or None, score) for the recording of `req`: True when it is his voice
+        (judged by the gate already, or scored now), False when the score is below the
+        minimum, None when there is no answer (no recording, no scorer, gate off). A score
+        known for the recording is reused; the scorer is asked only when there is none."""
         if req.wav is None:
-            return False
+            return None, None
         if str(req.wav) in self.verified:
-            return True
-        score = self.score(req.wav)
+            return True, self.scores.get(str(req.wav))
+        score = self.scores.get(str(req.wav))
         if score is None:
-            return False
-        self.remember(req.wav, score)
-        return score >= env_float("IRIS_VOICEPRINT_MIN", VOICEPRINT_MIN_DEFAULT)
+            score = self.score(req.wav)
+            if score is None:
+                return None, None
+            self.remember(req.wav, score)
+        return score >= env_float("IRIS_VOICEPRINT_MIN", VOICEPRINT_MIN_DEFAULT), score
 
     def remember(self, wav, score):
         """Keep the score of the recording `wav` (the newest VERIFIED_KEEP ones)."""
@@ -1371,7 +1380,10 @@ class VoiceprintGate:
 
 UNDO_S_DEFAULT = 8.0  # IRIS_UNDO_S: how long after a repair his stop or other command is a correction
 ACTED_NOTE = "acted on a garbled request"  # the history's note on a reply to a repair
-REPAIR_HOWS = ("alias", "repair", "ask", "do", "playlist")  # the "how" field
+REPAIR_HOWS = ("alias", "repair", "ask", "acted", "do", "playlist")  # the "how" field
+REPAIR_MAX_GB_DEFAULT = (
+    5.0  # IRIS_REPAIR_LOG_MAX_GB: audio copied into the store stops here
+)
 REPAIR_FILE = "repairs.jsonl"
 REPAIR_RECENT = 12  # repairs kept in memory while a correction could still come
 # Whole-utterance words that undo what just ran (a short text that starts with one of them)
@@ -1418,12 +1430,53 @@ def private_opener(path, flags):
     return os.open(path, flags, 0o600)  # nosafe: SAFE401
 
 
+def repair_max_bytes():
+    """The most audio the repairs store keeps: env IRIS_REPAIR_LOG_MAX_GB (gigabytes, default
+    REPAIR_MAX_GB_DEFAULT; a value that is no positive number gets the default). Above it
+    records are still written, without a copy of the recording. Read on each call."""
+    gigabytes = env_float("IRIS_REPAIR_LOG_MAX_GB", REPAIR_MAX_GB_DEFAULT)
+    if not gigabytes > 0:
+        gigabytes = REPAIR_MAX_GB_DEFAULT
+    return int(gigabytes * 1e9)
+
+
+def make_private_dirs(folder):
+    """Create `folder` and every missing parent mode 0700 (os.makedirs gives the parents the
+    umask's mode), each chmodded once, as it is made."""
+    missing = []
+    here = pathlib.Path(folder)
+    while not here.exists():
+        missing.append(here)
+        if here.parent == here:
+            break
+        here = here.parent
+    for path in reversed(missing):
+        path.mkdir(mode=0o700, exist_ok=True)
+        os.chmod(path, 0o700)
+
+
+def label_text_of(heard, understood):
+    """The words of `understood` as an ASR label for the recording of `heard`, or "": only
+    when they are close to what was said (the repair leaves words out, only_drops, or changes
+    few, repair_ok). A paraphrase ("make the lamp brighter" for "brighter the lump") says
+    what he meant, not what he said, and is no label."""
+    if not understood or same_words(understood, heard):
+        return understood or ""
+    if only_drops(heard, understood) or repair_ok(heard, understood):
+        return understood
+    return ""
+
+
 class Repair(NamedTuple):
-    """What a repair did: how it was made (REPAIR_HOWS), the words acted on and the intent."""
+    """What a repair did: how it was made (REPAIR_HOWS), the words acted on (`understood`:
+    what he meant, often a paraphrase), the intent and `label_text`, the words that may
+    stand as the recording's transcript ("" when `understood` is not close enough to what he
+    said, see label_text_of)."""
 
     how: str
     understood: str
     intent: str | None
+    label_text: str = ""
 
 
 class RepairLog:
@@ -1434,49 +1487,65 @@ class RepairLog:
 
     `note` and `observe` only queue: the writer thread does every file operation, so nothing
     here touches the disk under the relay lock, and a failure there is logged once per kind
-    and never reaches a request. While the corpus pause file exists nothing is written. A
-    correction (`observe`: a stop, no, undo or don't, or another command of the same family,
-    within undo_s() of a repair that ran) is appended as an amendment line for the same
-    heard_ms, which readers fold over the record."""
+    and never reaches a request. While the corpus pause file exists nothing is written.
+    Only his voice is kept (the speech corpus keeps only his voice): the writer asks the
+    voice check of the note (a verdict already known for the session, else the scorer) and a
+    recording that is not his, or that the scorer gave no answer for, gets no audio and no
+    record. A correction (`observe`: a stop, no, undo or don't, or another command of the
+    same family, within undo_s() of a repair that ran) is appended as an amendment line for
+    the same heard_ms, which readers fold over the record. The audio copied is capped
+    (repair_max_bytes): above it a record is written with no recording."""
+
+    STORED_KEEP = 256  # heard_ms of the latest records written, for the amendments
 
     def __init__(self, clock=time.time, sync=False):
         self.clock = clock
         self.sync = sync  # tests: write in the calling thread
         self.queue = queue.Queue()
-        self.started = False
+        self.writer = None
         # Process-lifetime lock owned by this object: nothing to close or release.
         self.lock = threading.Lock()  # nosafe: SAFE401
         self.recent = collections.deque(maxlen=REPAIR_RECENT)
+        self.stored = collections.deque(maxlen=self.STORED_KEEP)
         self.failed = set()
+        self.ready = None  # the folder made private already
+        self.audio_bytes = None  # the wav bytes in the folder, counted once
 
-    def note(self, req, repair, outcome, music="none", score=None):
+    def note(self, req, repair, outcome, music="none", score=None, voice=None):
         """Queue the record of one repair: `repair` (Repair) says how it was made, what was
-        understood and which intent; `outcome` is one of ran, confirmed, refused, no_answer;
-        `music` is the player's state or a function that reads it (called in the writer
-        thread); `score` the voiceprint score when known. Never blocks and never raises."""
-        how, understood, intent = repair
+        understood, which intent and the label text; `outcome` is one of ran, confirmed,
+        refused, no_answer, failed; `music` is the player's state when it was decided
+        (playing, paused or none); `score` the voiceprint score when known; `voice` a function
+        for the writer thread that returns (True, False or None for no answer, the score):
+        the record is kept only for True (no `voice`, no record). Never blocks and never
+        raises."""
+        how, understood, intent, label_text = repair
         try:
             heard_ms = req.heard_ms or int(req.at * 1000) or int(self.clock() * 1000)
             wav = req.wav
+            ran = outcome in ("ran", "confirmed")
             record = {
                 "heard_ms": heard_ms,
                 "wav": f"{heard_ms}.wav" if wav else "",
                 "heard": req.text,
                 "understood": understood,
+                "label_text": label_text,
                 "intent": intent or "",
                 "how": how,
                 "outcome": outcome,
-                "music": music,
+                "music": music if isinstance(music, str) else "none",
                 "voice_score": None if score is None else round(float(score), 3),
                 "origin": req.origin,
-                "label_ok": outcome in ("ran", "confirmed"),
+                "label_ok": ran and bool(label_text),
             }
-            if outcome in ("ran", "confirmed"):
-                with self.lock:
+            # queued before it can be corrected: observe finds it in `recent` only after
+            # this, and the one writer takes the queue in order
+            with self.lock:
+                self.submit(("record", record, str(wav) if wav else "", voice))
+                if ran:
                     self.recent.append(
                         {"heard_ms": heard_ms, "at": self.clock(), "intent": intent}
                     )
-            self.submit(("record", record, str(wav) if wav else ""))
         except Exception as e:  # noqa: BLE001  # a note must never keep a request from running
             self.fail("note", e)
 
@@ -1497,20 +1566,21 @@ class RepairLog:
                     elif undo or self.same_family(entry["intent"], intent_name):
                         self.recent.remove(entry)
                         fixed.append(entry)
-            for entry in fixed:
-                self.submit(
-                    (
-                        "amend",
-                        {
-                            "heard_ms": entry["heard_ms"],
-                            "amend": True,
-                            "outcome": "corrected",
-                            "label_ok": False,
-                            "by": "undo" if undo else "other command",
-                        },
-                        "",
+                for entry in fixed:
+                    self.submit(
+                        (
+                            "amend",
+                            {
+                                "heard_ms": entry["heard_ms"],
+                                "amend": True,
+                                "outcome": "corrected",
+                                "label_ok": False,
+                                "by": "undo" if undo else "other command",
+                            },
+                            "",
+                            None,
+                        )
                     )
-                )
         except Exception as e:  # noqa: BLE001  # as note
             self.fail("observe", e)
 
@@ -1524,12 +1594,15 @@ class RepairLog:
         ) == iris_intents.transport_or_volume(now)
 
     def submit(self, item):
+        """Queue `item` for the writer (started on the first one). The caller holds
+        self.lock, so two items queued from two threads keep the order their callers
+        decided and only one writer ever starts."""
         if self.sync:
             self.write(item)
             return
-        if not self.started:
-            self.started = True
-            threading.Thread(target=self.loop, daemon=True).start()
+        if self.writer is None:
+            self.writer = threading.Thread(target=self.loop, daemon=True)
+            self.writer.start()
         self.queue.put(item)
 
     def loop(self):
@@ -1552,50 +1625,83 @@ class RepairLog:
             log(f"repairs: {kind} failed ({type(exc).__name__})")
 
     def write(self, item):
-        """Append one line (and copy the recording) unless the pause file exists. Runs in the
-        writer thread; every failure is logged once per kind and swallowed."""
-        kind, record, wav = item
+        """Append one line (and copy the recording) unless the pause file exists or the
+        recording is not known to be his voice. Runs in the writer thread; every failure is
+        logged once per kind and swallowed."""
+        kind, record, wav, voice = item
         try:
             if corpus_pause_file().exists():
                 return
-            if callable(record.get("music")):
-                record["music"] = self.music_of(record["music"])
+            if kind == "amend" and record["heard_ms"] not in self.stored:
+                return  # its record was never written (not his voice, or a failure)
+            if kind == "record" and not self.his_voice(record, voice):
+                return
             folder = repair_dir()
-            os.makedirs(folder, mode=0o700, exist_ok=True)
-            os.chmod(folder, 0o700)
+            if self.ready != folder:
+                make_private_dirs(folder)
+                self.ready = folder
         except OSError as e:
             self.fail("folder", e)
             return
-        if kind == "record" and wav:
-            self.copy_wav(wav, folder / record["wav"])
+        if kind == "record":
+            if not (wav and self.copy_wav(wav, folder / record["wav"])):
+                record["wav"] = ""
+            self.stored.append(record["heard_ms"])
         line = json.dumps(record, ensure_ascii=False) + "\n"
         try:
             with open(folder / REPAIR_FILE, "ab", opener=private_opener) as f:
                 f.write(line.encode())
         except OSError as e:
             self.fail("write", e)
+            if kind == "record":
+                self.stored.remove(record["heard_ms"])
 
-    @staticmethod
-    def music_of(probe):
-        """The player's state from `probe` (in the writer thread: it may run a player
-        command): playing, paused or none."""
+    def his_voice(self, record, voice):
+        """True when the recording of `record` is his voice, from the check `voice` (None, or
+        an answer that is not True, keeps nothing); the score it gave goes into the record."""
         try:
-            return probe()
-        except Exception:  # noqa: BLE001  # a state that cannot be read is no state
-            return "none"
+            verdict, score = voice() if voice is not None else (None, None)
+        except Exception as e:  # noqa: BLE001  # a scorer that breaks is no answer
+            self.fail("voice", e)
+            return False
+        if verdict is not True:
+            return False
+        if score is not None:
+            record["voice_score"] = round(float(score), 3)
+        return True
 
     def copy_wav(self, source, dest):
         """Copy the recording (never move it: the spool deletes its own) to `dest`, mode
-        0600, unless it is there already."""
+        0600, unless it is there already. True when `dest` holds the recording after it
+        (False: the source is gone, or the store's audio is at its cap, or the copy failed)."""
         try:
-            if dest.exists() or not pathlib.Path(source).is_file():
-                return
+            if dest.exists():
+                return True
+            if not pathlib.Path(source).is_file():
+                return False
+            size = pathlib.Path(source).stat().st_size
+            if self.audio_used(dest.parent) + size > repair_max_bytes():
+                if "cap" not in self.failed:
+                    self.failed.add("cap")
+                    log("repairs: audio cap reached, no more recordings are copied")
+                return False
             tmp = dest.with_name(dest.name + ".part")
             shutil.copyfile(source, tmp)
             os.chmod(tmp, 0o600)
             os.replace(tmp, dest)
+            self.audio_bytes += size
+            return True
         except OSError as e:
             self.fail("copy", e)
+            return False
+
+    def audio_used(self, folder):
+        """The bytes of the .wav files in `folder`, counted once and then kept up to date."""
+        if self.audio_bytes is None:
+            self.audio_bytes = sum(
+                f.stat().st_size for f in pathlib.Path(folder).glob("*.wav")
+            )
+        return self.audio_bytes
 
 
 def read_line(conn, limit=65536):
@@ -2733,6 +2839,10 @@ class Utterance(NamedTuple):
     # directly while music plays), "" for none: Local.finish remembers the exchange as
     # "(acted on a garbled request)" and his words are posted as "heard: ... -> did: ...".
     acted: str = ""
+    # A function called once with how the request ended ("ran": the local handler did not
+    # decline, or Hermes answered; "no_answer": Hermes said [IGNORE]; "failed"), None when
+    # nothing waits for it: the repairs store writes its record then (Relay.noted).
+    on_done: object = None
 
     def weak_busy(self):
         """True for a weak wake heard in a busy room: a wake session whose wake was a
@@ -3540,6 +3650,8 @@ class RunWatcher:
             and self.relay.retry_lookup(self.rid, self.test, self.stream)
         ):
             return
+        if not self.test:
+            self.relay.run_outcome(self.rid, reply, self.failed)
         self.relay.finish_run(
             self.rid,
             self.session,
@@ -3909,7 +4021,10 @@ def skip_slip(text):
 
 # The intents a garbled "=> ask" may be acted on directly while music plays: transport and
 # volume, never a new search.
-DIRECT_MUSIC = iris_intents.HEARD_OK
+DIRECT_MUSIC = iris_intents.HEARD_OK - {"unmute"}  # unmute is no usual command to guess
+# The intents whose argument (a level, a count) the fast tier must not invent: a "=> do" or an
+# ask acted on at once runs one only when every value is a word of his (values_grounded).
+VALUE_INTENTS = frozenset({"set_volume", "timer_set"})
 # The play intents: a "=> do" runs one only when the conversation already named what it plays.
 PLAY_INTENTS = frozenset({"play", "play_music", "play_named", "play_artist"})
 
@@ -4362,11 +4477,14 @@ class Local:
             log(f"local {intent.name} declined")
             if req.spec == "stopped":  # the held run was stopped for this repair
                 req = req._replace(spec="restarted")
-            self.relay.hand_to_hermes(req)
+            # nothing ran: no repair to keep, and Hermes answers his words as said
+            self.relay.hand_to_hermes(req._replace(on_done=None, acted=""))
             return
         if not failed:
             self.relay.focus_after(intent)
         self.finish(req, reply, started, not quiet)
+        if req.on_done is not None:
+            req.on_done("failed" if failed else "ran")
         log(f"local {intent.name} ({(time.monotonic() - started) * 1000:.0f} ms)")
 
     def finish(self, req, reply, started=None, speak=True):
@@ -5114,8 +5232,8 @@ FAST_PROMPT = (
     "in plain words. Never for words that already make sense: a question, a statement about "
     "someone, a full request or an answer to her (use the route that fits); never when no "
     "usual command sounds like them (use => hermes).\n"
-    "Examples: after he set a timer for ten minutes, 'make it fist teen' is => do: make the "
-    "timer fifteen minutes; while talking about the weather, 'and to mullah' is => do: what "
+    "Examples: after he set a timer for ten minutes, 'how much tie is left on the timer' "
+    "is => do: how much time is left on the timer; while talking about the weather, 'and to mullah' is => do: what "
     "is the weather tomorrow; with the lamp on in warm, 'brighter the lump' is => do: make "
     "the lamp brighter; 'necks song' while music plays is => do: next song; 'lamp of' with "
     "no lamp in the conversation is => ask: turn the lamp off; 'the meeting went well "
@@ -5279,7 +5397,8 @@ def fast_context(weather, music="", state=""):
 def lamp_sentence():
     """The lamp's line for the fast tier's bracketed text, from the lamp daemon's state file
     (a cheap read, no lamp command): `Lamp: on, warm, brightness 60.` or `Lamp: off.`, ""
-    when there is no readable file. Never raises."""
+    when there is no readable file. It is the state the daemon last commanded, not a reading
+    of the lamp itself. Never raises."""
     try:
         state = json.loads(lamp_state_file().read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -5630,6 +5749,16 @@ def only_drops(said, request):
     return all(word in rest for word in plain_words(request))
 
 
+def values_grounded(said, intent):
+    """True when every argument word of `intent` (the timer's count and unit, a volume level)
+    is one of his words in `said`: the request named the command he meant and invented none
+    of its values."""
+    heard = set(plain_words(said))
+    return all(
+        word in heard for v in intent.args.values() if v for word in plain_words(v)
+    )
+
+
 def grounded_repair(said, request, origin):
     """True when `request` is a REPAIR_GROUNDED local command for `origin` whose every
     argument word (the timer's count and unit, a volume level) is one of his words in
@@ -5645,7 +5774,7 @@ def grounded_repair(said, request, origin):
             len(w) > 2 and w not in REPAIR_STOP
             for w in heard & set(plain_words(request))
         )
-    return all(word in heard for v in values for word in plain_words(v))
+    return values_grounded(said, intent)
 
 
 def repaired_text(said, request, origin="wake"):
@@ -6002,21 +6131,22 @@ class FastTier:
             req.discard(audio_only=True)
             req.release()
             return
+        # the fast tier ran: its time is the decision, or how long it held the request
+        fast_s = answer.decided_s
+        if fast_s is None:
+            fast_s = time.monotonic() - answer.started
         if answer.route == "do":
-            self.relay.act_on_do(req, answer.guess)
+            self.relay.act_on_do(req._replace(fast_s=fast_s), answer.guess)
             return
         if answer.route == "ask":
-            self.relay.stop_held(req)
-            if not self.relay.act_directly(req, answer.guess):
+            stopped = self.relay.stop_held(req)
+            timed = req._replace(fast_s=fast_s, spec="stopped" if stopped else "")
+            if not self.relay.act_directly(timed, answer.guess):
                 self.relay.ask_guess(req, answer.guess)
             return
         if answer.route == "hermes" and self.local_repair(req, answer):
             return
         model = lookup_model() if answer.route == "lookup" else ""
-        # the fast tier ran: its time is the decision, or how long it held the request
-        fast_s = answer.decided_s
-        if fast_s is None:
-            fast_s = time.monotonic() - answer.started
         route = "lookup" if answer.route == "lookup" else "hermes"
         req = req._replace(
             fast_s=fast_s,
@@ -6070,17 +6200,16 @@ class FastTier:
         if intent is None or intent.name not in REPAIR_LOCAL:
             return False
         log(f"fast: repair is a local command ({intent.name})")
-        self.relay.repairs.note(
-            req,
-            Repair("repair", answer.repair, intent.name),
-            "ran",
-            self.relay.music_state,
-            self.relay.voiceprint.score_of(req),
-        )
+        music = self.relay.music_state()  # before the command changes it
         spec = "stopped" if self.relay.stop_held(req) else ""
-        self.relay.local.dispatch(
-            intent, req._replace(ask=answer.ask, spec=spec), time.monotonic()
+        repair = Repair(
+            "repair",
+            answer.repair,
+            intent.name,
+            label_text_of(req.text, answer.repair),
         )
+        noted = self.relay.noted(req._replace(ask=answer.ask, spec=spec), repair, music)
+        self.relay.local.dispatch(intent, noted, time.monotonic())
         return True
 
     def failed(self, answer, exc):
@@ -6910,6 +7039,9 @@ class LocalCommand(NamedTuple):
     # The words the relay's matcher read the session as when they are not the words said (an
     # alias, a bent command): what the repairs store records as understood, "" otherwise.
     rewritten: str = ""
+    # The player's state ("playing", "paused", "none") when the session was resolved, read
+    # only for a rewrite (the repairs store records it as the state at decision time).
+    music: str = "none"
 
     @property
     def is_local(self):
@@ -7835,6 +7967,18 @@ class Relay:
         # another question open: hers waits for its turn (announce_head), without its tail
         stream.finish(reply, question)
 
+    def run_outcome(self, rid, reply, failed):
+        """The run `rid` ended with `reply`: tell its request (Utterance.on_done) how, as
+        "failed" (the run's status), "no_answer" (Hermes said [IGNORE]) or "ran". Only a
+        request that asked to hear it, such as a "=> do" handed to Hermes, has one."""
+        with self.lock:
+            req = self.runs.get(rid, {}).get("req")
+        done = getattr(req, "on_done", None)
+        if done is not None and not self.is_cancelled(
+            req
+        ):  # a stopped run is no outcome
+            done("failed" if failed else "no_answer" if is_ignore(reply) else "ran")
+
     def retry_lookup(self, rid, test, stream):
         """A run ended failed (RunWatcher.finish): when it ran on a lookup model, said
         nothing yet and still holds his request, free its slot and start the same request
@@ -8471,14 +8615,14 @@ class Relay:
 
     def do_intent(self, req, request):
         """The Intent a "=> do" request runs as, or None (it goes to Hermes). Only the usual
-        local commands (iris_intents.reference_names and REPAIR_LOCAL), and a play command
-        only when the conversation or the player already named what it plays."""
+        local commands (iris_intents.reference_names and REPAIR_LOCAL, no unmute), and a play
+        command only when the conversation or the player already named what it plays."""
         found = self.matched_intent(
             req._replace(text=request, origin="wake", intent=None)
         )
         if found is None:
             return None
-        allowed = iris_intents.reference_names() | REPAIR_LOCAL
+        allowed = (iris_intents.reference_names() | REPAIR_LOCAL) - {"unmute"}
         if found.name not in allowed:
             return None
         if found.name in PLAY_INTENTS and not self.play_grounded(found):
@@ -8488,117 +8632,221 @@ class Relay:
 
     def play_grounded(self, intent):
         """True when a play intent names something the recent conversation or the player's
-        line already holds (every word of its query), or has no query and the player has a
-        track loaded."""
+        line already holds (every word of its query, as a whole word), or has no query and
+        the player has a track loaded."""
         context = self.conversation_text()
-        query = (intent.args.get("q") or "").lower().split()
+        query = plain_words(intent.args.get("q") or "")
         if query:
-            return all(word in context for word in query)
+            held = set(plain_words(context))
+            return all(word in held for word in query)
         return "music:" in context
+
+    def overtaken(self, req):
+        """Why nothing may be done for `req` now: he stopped it, or a newer wake or follow
+        session arrived since it (the fast tier and the scorer take time). None when it
+        stands."""
+        if self.is_cancelled(req):
+            return "the request was stopped"
+        if self.latest_session_at > req.at:
+            return "a newer session arrived"
+        return None
 
     def act_directly(self, req, guess):
         """The fast tier asked about `guess` ("=> ask") for a wake by her name: when music is
-        playing, the guess is a transport or volume command and the recording is his voice,
-        run it at once instead of asking. True when it ran (called from the fast thread, no
-        lock held: the scorer and the player are called here). No answer from the scorer,
-        paused music and any other command are asked as before."""
-        if self.is_cancelled(req) or self.latest_session_at > req.at:
-            return False
+        playing, the guess is a transport or volume command (a level or number in it is one
+        he said) and the recording is his voice, run it at once instead of asking. True when
+        it ran or the request was overtaken meanwhile (called from the fast thread, no lock
+        held: the scorer and the player are called here). No answer from the scorer, paused
+        music and any other command are asked as before."""
+        if self.overtaken(req):
+            return False  # ask_guess says so and releases the request
         found = iris_intents.reference_intent(guess)
         if found is None or found.name not in DIRECT_MUSIC:
             return False
-        if self.music_state() != "playing" or not self.voiceprint.his_voice(req):
+        if found.name in VALUE_INTENTS and not values_grounded(req.text, found):
             return False
+        state = self.music_state()
+        if state != "playing" or not self.voiceprint.his_voice(req):
+            return False
+        why = self.overtaken(req)  # the scorer took time
+        if why:
+            log(f"ask: {why} while the voice was scored, nothing done")
+            self.stop_held(req)
+            req.release()
+            return True
         log(f"ask: acted directly (music playing): {found.name}")
-        self.run_acted(req, guess, found, "acted", "playing")
+        self.run_acted(req, guess, found, "acted", state, held_done=True)
         return True
 
-    def run_acted(self, req, request, intent, how, music):
+    def run_acted(self, req, request, intent, how, music, held_done=False):
         """Run `intent` for the garbled session `req` that `request` stands for: the room gets
-        "You: heard: <raw> -> did: <request>" with the recording, the repairs store the pair,
-        and the local handler replies as it would for the plain command (a quiet one is
-        posted, not said)."""
+        "You: heard: <raw> -> did: <request>" with the recording, the repairs store gets the
+        pair once the handler ran (`music` is the player's state when it was decided), and
+        the local handler replies as it would for the plain command (a quiet one is posted,
+        not said). `held_done`: the caller stopped the held run already (req.spec says so),
+        so it is stopped once."""
         wav = req.wav
         self.voice.post(
             f"You: heard: {req.text} -> did: {request}",
             media=str(wav) if wav and wav.is_file() else None,
         )
+        spec = req.spec if held_done else ("stopped" if self.stop_held(req) else "")
+        acted = req._replace(posted=True, acted=request, spec=spec)
+        repair = Repair(how, request, intent.name, label_text_of(req.text, request))
+        self.local.dispatch(intent, self.noted(acted, repair, music), time.monotonic())
+
+    def noted(self, req, repair, music):
+        """`req` with an on_done that gives the repairs store `repair` once the request ended,
+        with the outcome it ended in (a local handler that declined, or a stopped request,
+        never calls it). `music` is the player's state read when it was decided."""
+        done = []
+
+        def on_done(outcome):
+            if not done:
+                done.append(outcome)
+                self.note_repair(req, repair, outcome, music)
+
+        return req._replace(on_done=on_done)
+
+    def note_repair(self, req, repair, outcome, music):
+        """Queue the repairs store's record of `repair` for `req`: only a recording that is his
+        voice is kept, and the writer thread asks the scorer for it (see RepairLog.note).
+        Only queues: safe under the lock."""
         self.repairs.note(
             req,
-            Repair(how, request, intent.name),
-            "ran",
+            repair,
+            outcome,
             music,
             self.voiceprint.score_of(req),
+            lambda: self.voiceprint.verdict(req),
         )
-        spec = "stopped" if self.stop_held(req) else ""
-        acted = req._replace(posted=True, acted=request, spec=spec)
-        self.local.dispatch(intent, acted, time.monotonic())
+
+    def do_blocked(self, request):
+        """Why a "=> do" must not run, or None: a question is open (an approval, a "Did you
+        mean ...?", a veto window) or the request reads as a yes or no, so a garbled word must
+        never stand in for his answer."""
+        with self.lock:
+            asked = bool(
+                self.questions or self.pending_yes is not None or self.guessing
+            )
+        if asked:
+            return "a question is open"
+        if spoken_answer(request) is not None:
+            return "it reads as a yes or no"
+        return None
 
     def act_on_do(self, req, request):
         """The fast tier read `req` as garbled but clear from the context ("=> do: <request>").
-        Called from the fast thread, no lock held. A request that is newer-superseded or stopped
-        does nothing. The voiceprint decides first (the scorer is a socket call): in his voice
-        the request runs as a local command when it is one of the usual ones, else it goes to
-        Hermes as the interpreted request with his raw words after it ("heard as"), so Hermes
-        answers it with its own tools and approval rules, unchanged. Not his voice, or no
-        answer from the scorer: a wake session asks "Did you mean ...?" when the request is a
-        usual command (else Hermes gets his words as said); a follow session is dropped."""
-        if self.is_cancelled(req):
-            log("do: the request was stopped")
-            self.stop_held(req)
-            req.release()
+        Called from the fast thread, no lock held. A request that is newer-superseded or
+        stopped does nothing, before and after the voiceprint scorer (a socket call) has
+        answered. A question open, or a request that reads as a yes or no, sends his words as
+        said to Hermes (a do never stands in for his answer). The voiceprint decides next: in
+        his voice the request runs as a local command when it is one of the usual ones (a level
+        or a number in it must be one he said, else he is asked), else it goes to Hermes as the
+        interpreted request with his raw words after it ("heard as") when that is a close
+        repair of them (repaired_text), else his words go as said; Hermes answers with its own
+        tools and approval rules, unchanged. Not his voice: see do_unverified."""
+        if not self.do_may_go_on(req):
             return
-        if self.latest_session_at > req.at:
-            log("do: a newer session arrived, nothing done")
-            self.stop_held(req)
-            req.release()
+        why = self.do_blocked(request)
+        if why:
+            log(f"do: refused ({why}), his words go to Hermes")
+            self.hand_raw(req)
             return
-        if not self.voiceprint.his_voice(req):
-            self.do_unverified(req, request)
+        verdict, _ = self.voiceprint.verdict(req)
+        if not self.do_may_go_on(req):  # the scorer took time
             return
+        if verdict is not True:
+            self.do_unverified(req, request, verdict)
+            return
+        music = self.music_state()
         found = self.do_intent(req, request)
+        if (
+            found is not None
+            and found.name in VALUE_INTENTS
+            and not values_grounded(req.text, found)
+        ):
+            log(f"do: {found.name} holds a value he did not say, asked instead")
+            self.stop_held(req)
+            self.ask_guess(req, request)
+            return
         if found is not None:
             log(f"do: acted ({found.name})")
-            self.run_acted(req, request, found, "do", self.music_state)
+            self.run_acted(req, request, found, "do", music)
             return
         log("do: handed to Hermes")
-        self.hand_do_to_hermes(req, request)
+        self.hand_do_to_hermes(req, request, music)
 
-    def do_unverified(self, req, request):
-        """A "=> do" whose recording is not known to be his voice: see act_on_do."""
-        stopped = self.stop_held(req)
+    def do_may_go_on(self, req):
+        """False (and the request is over, its held run stopped) when `req` was stopped or a
+        newer session arrived."""
+        why = self.overtaken(req)
+        if why:
+            log(f"do: {why}, nothing done")
+            self.stop_held(req)
+            req.release()
+        return why is None
+
+    def do_unverified(self, req, request, verdict):
+        """A "=> do" whose recording is not known to be his voice (`verdict` False: the
+        scorer said it is not; None: it gave no answer). No answer: his words go to Hermes as
+        for any request when the scorer is out (a wake or a follow). Not his voice: a follow
+        session is dropped; a wake asks "Did you mean ...?" when the request is a usual
+        command, else Hermes gets his words as said."""
+        if verdict is None:
+            log("do: no answer from the voice scorer, his words go to Hermes")
+            self.hand_raw(req)
+            return
         if req.origin == "follow":
             log("do: follow not verified as his voice, dropped")
+            self.stop_held(req)
             req.discard(audio_only=True)
             req.release()
             return
         guess = guess_words(request)
         if guess and iris_intents.reference_intent(guess) is not None:
             log("do: not verified as his voice, asked instead")
+            self.stop_held(req)
             self.ask_guess(req, guess)
             return
         log("do: not verified as his voice, his words go to Hermes")
-        self.hand_to_hermes(req._replace(spec="restarted" if stopped else ""))
+        self.hand_raw(req)
 
-    def hand_do_to_hermes(self, req, request):
-        """Hermes gets the interpreted request, then "(heard as: <his words>)", like any
-        repaired request (repaired_text); nothing about it is pre-approved."""
+    def hand_raw(self, req):
+        """His words go to Hermes as said, the way the fast tier's "=> hermes" sends them with
+        no repair: the held run (it has his raw transcript) is adopted, else a normal run
+        starts. The latency line keeps the fast tier's time and the route."""
+        req = req._replace(route=req.route or "hermes")
+        if req.held is not None:
+            adopted = req._replace(spec="adopted", route="hermes")
+            if self.adopt_held(adopted):
+                return
+        self.hand_to_hermes(req)
+
+    def hand_do_to_hermes(self, req, request, music):
+        """Hermes gets the interpreted request, then "(heard as: <his words>)", only when that
+        is as close a repair of his words as the fast tier's own repairs must be
+        (repaired_text: it leaves words out, changes few, or is a local command built from his
+        words); a longer rewrite is not sent, his words go as said. Nothing is pre-approved.
+        The repairs store hears how the run ended (the intent "hermes", never a label)."""
+        text = repaired_text(req.text, request, req.origin)
+        if text is None:
+            log("do: not a close repair of his words, his words go to Hermes")
+            self.hand_raw(req)
+            return
         wav = req.wav
         self.voice.post(
             f"You: heard: {req.text} -> did: {request}",
             media=str(wav) if wav and wav.is_file() else None,
         )
-        self.repairs.note(
-            req,
-            Repair("do", request, "hermes"),
-            "ran",
-            self.music_state,
-            self.voiceprint.score_of(req),
+        req = self.noted(
+            req._replace(posted=True), Repair("do", request, "hermes"), music
         )
-        spec = "restarted" if self.stop_held(req) else ""
-        self.hand_to_hermes(
-            req._replace(posted=True, spec=spec), f"{request} (heard as: {req.text})"
-        )
+        if only_drops(req.text, request):  # the held run has these words: keep it
+            self.hand_raw(req)
+            return
+        spec = "restarted" if self.stop_held(req) else req.spec
+        self.hand_to_hermes(req._replace(spec=spec, route="hermes"), text)
 
     # ---- "Did you mean ...?": a garbled request the fast tier guessed at ----
 
@@ -8622,6 +8870,7 @@ class Relay:
         prompt = f"Did you mean {guess}?"
         q = new_question("guess", "", "", prompt)
         found = iris_intents.reference_intent(guess)
+        music = self.music_state()  # as it is now, not as it is when he answers
         with self.lock:
             self.add_exchange(req.text, prompt)
             self.guessing = {
@@ -8629,6 +8878,7 @@ class Relay:
                 "guess": guess,
                 "intent": found.name if found else "",
                 "req": req,
+                "music": music,
                 "at": self.history[-1][0],
                 "token": req.pend,
             }
@@ -8645,13 +8895,10 @@ class Relay:
         """The repairs store gets the guess `g` and how it ended (caller may hold the lock:
         this only queues)."""
         req = g["req"]
-        self.repairs.note(
-            req,
-            Repair("ask", g["guess"], g.get("intent")),
-            outcome,
-            self.music_state,
-            self.voiceprint.score_of(req),
+        repair = Repair(
+            "ask", g["guess"], g.get("intent"), label_text_of(req.text, g["guess"])
         )
+        self.note_repair(req, repair, outcome, g.get("music", "none"))
 
     def amend_guess(self, g, outcome):
         """The history pair of the guess `g` says how it ended ("Did you mean X? (no
@@ -9073,18 +9320,14 @@ class Relay:
         if test:
             log(f"test: local {intent.name} would run do_{intent.handler}, not run")
         else:
-            self.local.dispatch(intent, req, started)
             if found.rewritten:
-                self.repairs.note(
-                    req,
-                    Repair("alias", found.rewritten, intent.name),
-                    "ran",
-                    self.music_state,
-                    self.voiceprint.score_of(req),
-                )
+                repair = Repair("alias", found.rewritten, intent.name, found.rewritten)
+                req = self.noted(req, repair, found.music)
+            self.local.dispatch(intent, req, started)
         if found.listened:
             # the matcher may ask Soloist: after the lock is released, and after the dispatch
-            self.lock.later(lambda: self.note_drift(req, intent))
+            music = self.cached_music_state()  # as it was when the command was decided
+            self.lock.later(lambda: self.note_drift(req, intent, music))
         return True
 
     def local_plan(self, req):
@@ -9112,7 +9355,18 @@ class Relay:
             return LocalCommand(several=tuple(several))
         found = self.matched_intent(req)
         rewritten = iris_intents.rewrite_of(req.text, req.origin, found) or ""
-        return LocalCommand(found, rewritten=rewritten)
+        # read only for a rewrite, resolved before the lock as every plan is: the player
+        # may be asked
+        music = self.music_state() if rewritten else "none"
+        return LocalCommand(found, rewritten=rewritten, music=music)
+
+    def cached_music_state(self):
+        """The player's state as the last music_line read it (no player command, so safe
+        under the lock): "none" when it was never read."""
+        line = self.local.music_cache[1]
+        if line.startswith("Music: playing"):
+            return "playing"
+        return "paused" if line.startswith("Music: paused") else "none"
 
     def focus_after(self, intent):
         """A local handler ran `intent`: its subject is the focus now (the step "again"
@@ -9223,15 +9477,23 @@ class Relay:
             log(f"listener intent ignored ({why})")
         return intent
 
-    def note_drift(self, req, intent):
+    def note_drift(self, req, intent, music="none"):
         """Log, by name only, when the relay's matcher would not have found `intent`: the
-        listener's patterns and iris_intents have drifted apart."""
+        listener's patterns and iris_intents have drifted apart. When it found the same
+        command through an alias (the words were read, not said), the repairs store gets the
+        pair: the listener's intent carries the words said, so only now, after the dispatch,
+        is the relay's own reading known (`music` is the player's state at decision time)."""
         found = self.matched_intent(req)
         if found is None or found.name != intent.name:
             log(
                 f"listener intent differs (listener={intent.name} "
                 f"relay={found.name if found else 'none'})"
             )
+            return
+        rewritten = iris_intents.rewrite_of(req.text, req.origin, found)
+        if rewritten:
+            repair = Repair("alias", rewritten, intent.name, rewritten)
+            self.note_repair(req, repair, "ran", music)
 
     def new_input(self, req):
         """Anything that is not an answer, from a wake or follow session: a request of its

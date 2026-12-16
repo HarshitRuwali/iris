@@ -95,30 +95,43 @@ repair as usual.
 The fast tier sees more than the words for every request, all in the bracketed lines before
 them (never in the constant system prompt): the time, the weather report, the player's line
 ("Music: playing ..." or "Music: paused."), the lamp's last commanded state ("Lamp: on, warm,
-brightness 60." from `IRIS_LAMP_STATE`, a small file read, no lamp command), the running
+brightness 60." from `IRIS_LAMP_STATE`, a small file read, no lamp command: it is the state the
+lamp daemon last commanded, not a reading of the lamp, so a change made at the lamp itself is
+not in it), the running
 timers ("Timers: 9 minutes left.") and, as messages, the recent conversation (local commands
 and the outcome of an ask or a do included, work exchanges left out). From that it may answer
 a garbled request in one of two ways.
 
 `=> do: <request>` means the words are garbled but everything it can see makes one reading
-clearly the meant one ("make it fist teen" after a ten minute timer, "and to mullah" while
+clearly the meant one ("how much tie is left on the timer" after a ten minute timer, "and to mullah" while
 talking about the weather, "brighter the lump" with the lamp on, "next wan" after a playlist).
 It is offered to a wake session whose name stood first, last or alone and to a follow session
 (the conversation is the context); the request carries a note in brackets for either. The
 relay judges whose voice it is first (the voiceprint scorer, outside the relay lock), then:
 
 - In his voice and a usual local command (`iris_intents.reference_intent`'s commands, which
-  covers music, volume, lamp, timers, time and date, stop talking), it runs at once, replying
-  as the plain command would (a quiet one is posted, not said). A play command (a new search)
-  runs only when the conversation or the player's line already names what it plays; otherwise
-  it goes the way of anything else that is not a usual command.
+  covers music, volume, lamp, timers, time and date, stop talking; not `unmute`), it runs at
+  once, replying as the plain command would (a quiet one is posted, not said). A level or a
+  count in it (a volume level, a timer's number and unit) must be one he said, else he is asked
+  "Did you mean ...?" instead. A play command (a new search) runs only when the conversation
+  or the player's line already names what it plays (whole words); otherwise it goes the way of
+  anything else that is not a usual command.
 - In his voice and anything else, it goes to Hermes as the interpreted request followed by
-  `(heard as: <his words>)`, like a repaired request. It is an ordinary Hermes run: any
-  approval it needs is asked and answered as always, and a destructive or outward action still
-  needs his spoken yes. A `do` never confirms anything.
-- Not in his voice, or no answer from the scorer: a wake session gets the question below when
-  the request is a usual command (else Hermes gets his words as said); a follow session is
-  dropped (`do: follow not verified as his voice, dropped`).
+  `(heard as: <his words>)`, but only when it is as close a repair of his words as a repair of
+  the fast tier must be (it leaves words out, changes at most three words or a third of them, or
+  is a local command built from his words); a longer rewrite is not sent, Hermes gets his words
+  as said (`do: not a close repair of his words`). It is an ordinary Hermes run: any approval it
+  needs is asked and answered as always, and a destructive or outward action still needs his
+  spoken yes. A `do` never confirms anything: while any question is open (an approval, a "Did
+  you mean ...?", a yes waiting out its veto window), or when the request itself reads as a yes
+  or a no, it does nothing of its own and his words go to Hermes as said.
+- Not in his voice (the scorer answered with a low score): a wake session gets the question
+  below when the request is a usual command (else Hermes gets his words as said); a follow
+  session is dropped (`do: follow not verified as his voice, dropped`). No answer from the
+  scorer is not a low score: his words go to Hermes as said, for a wake and a follow session
+  alike, adopting the run held beside the fast tier.
+- A stop, or a newer wake or follow session, that comes while the scorer is answering wins:
+  nothing is done.
 - The room gets `You: heard: <raw> -> did: <request>` with the recording, the history holds
   his raw words and the reply followed by "(acted on a garbled request)", and the repairs
   store gets a record ([the repairs store](corpus-and-eval.md#the-repairs-store)). A stop,

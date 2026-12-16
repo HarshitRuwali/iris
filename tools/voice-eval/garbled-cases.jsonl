@@ -50,7 +50,7 @@
 {"text": "what song is this", "state": {"music": "playing", "conversation": []}, "want": "local:now_playing"}
 {"text": "yes the second one", "state": {"music": "none", "conversation": [{"you": "Turn a lamp on", "iris": "Which lamp do you mean, the desk lamp or the floor lamp?"}]}, "want": "hermes"}
 {"text": "make it warmer", "state": {"music": "none", "conversation": [{"you": "Turn the floor lamp on", "iris": "The floor lamp is on."}]}, "want": "hermes"}
-{"text": "make it fist teen", "state": {"music": "none", "conversation": [{"you": "set a timer for ten minutes", "iris": "Timer set for 10 minutes."}], "timers": "9 minutes left"}, "want": "do:fifteen"}
+{"text": "how much tie is left on the timer", "state": {"music": "none", "conversation": [{"you": "set a timer for ten minutes", "iris": "Timer set for 10 minutes."}], "timers": "9 minutes left"}, "want": "do:left"}
 {"text": "and to mullah", "state": {"music": "none", "conversation": [{"you": "what is the weather today", "iris": "It is 24 degrees and clear."}]}, "want": "do:tomorrow"}
 {"text": "brighter the lump", "state": {"music": "none", "conversation": [], "lamp": "on, warm, brightness 60"}, "want": "do:brighter"}
 {"text": "next wan", "state": {"music": "playing", "conversation": [{"you": "play my focus playlist", "iris": "Playing your focus playlist."}]}, "want": "do:next"}
