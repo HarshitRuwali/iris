@@ -24,6 +24,9 @@ forgets to fake runs a stub or fails at once instead of touching the real thing:
   IRIS_MEMORY_URL                              empty (no test reaches the memory service)
   IRIS_VOICEPRINT_SOCKET                       "off" (the voiceprint gate never asks the live
                                               scorer; the gate tests set their own scorer)
+  IRIS_REPAIR_LOG_DIR, CORPUS_PAUSE_FILE       a folder and a file inside the data directory
+                                              (the repairs store is not the live one, and
+                                              the live corpus pause file is not read)
   IRIS_WAIT_CLIPS                              "0": no clip while a run works, its default
                                               pinned; the clip tests turn it on
   IRIS_PARALLEL_HERMES                         "0": the fast tier starts no held Hermes run
@@ -93,6 +96,8 @@ def guard_speaker():
     os.environ["IRIS_DATA_DIR"] = str(data)
     os.environ["IRIS_BG_DIR"] = str(data / "background")
     os.environ["IRIS_LAMP_STATE"] = str(data / "lamp-state.json")  # not the live lamp's
+    os.environ["IRIS_REPAIR_LOG_DIR"] = str(data / "repairs")
+    os.environ["CORPUS_PAUSE_FILE"] = str(data / "corpus-paused")
     os.environ["HERMES_API"] = DEAD_API
     os.environ["HERMES_ENV_FILE"] = str(stubs / "no-such.env")
     os.environ["IRIS_MEMORY_URL"] = ""

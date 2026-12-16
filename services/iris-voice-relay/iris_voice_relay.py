@@ -475,6 +475,7 @@ import pathlib
 import queue
 import random
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -1281,6 +1282,8 @@ class VoiceprintGate:
         self.verified = collections.deque(
             maxlen=VERIFIED_KEEP
         )  # his recordings, see his_voice
+        # the last scores the scorer gave, recording -> score, for score_of
+        self.scores = collections.OrderedDict()
 
     def hold(self):
         """Keep the room busy for IRIS_VOICEPRINT_HOLD_S from now."""
@@ -1321,7 +1324,19 @@ class VoiceprintGate:
         score = self.score(req.wav)
         if score is None:
             return False
+        self.remember(req.wav, score)
         return score >= env_float("IRIS_VOICEPRINT_MIN", VOICEPRINT_MIN_DEFAULT)
+
+    def remember(self, wav, score):
+        """Keep the score of the recording `wav` (the newest VERIFIED_KEEP ones)."""
+        self.scores[str(wav)] = score
+        while len(self.scores) > VERIFIED_KEEP:
+            self.scores.popitem(last=False)
+
+    def score_of(self, req):
+        """The score the scorer gave the recording of `req`, None when it was not scored. Asks
+        nobody: a lookup in memory."""
+        return self.scores.get(str(req.wav)) if req.wav is not None else None
 
     def rejects(self, req, local=None):
         """True when `req` (a wake or follow session) should be dropped as not his voice.
@@ -1338,6 +1353,7 @@ class VoiceprintGate:
         score = self.score(req.wav)
         if score is None:  # the one place that lets a session through without an answer
             return False
+        self.remember(req.wav, score)
         low = score < env_float("IRIS_VOICEPRINT_MIN", VOICEPRINT_MIN_DEFAULT)
         if not low:
             self.verified.append(str(req.wav))
@@ -1349,6 +1365,237 @@ class VoiceprintGate:
         if low and why in self.HOLDS:
             self.hold()
         return low
+
+
+# ---- the repairs store: every request whose words were fixed before it ran -----------------
+
+UNDO_S_DEFAULT = 8.0  # IRIS_UNDO_S: how long after a repair his stop or other command is a correction
+ACTED_NOTE = "acted on a garbled request"  # the history's note on a reply to a repair
+REPAIR_HOWS = ("alias", "repair", "ask", "do", "playlist")  # the "how" field
+REPAIR_FILE = "repairs.jsonl"
+REPAIR_RECENT = 12  # repairs kept in memory while a correction could still come
+# Whole-utterance words that undo what just ran (a short text that starts with one of them)
+UNDO_WORDS = frozenset(
+    {"stop", "no", "undo", "dont", "don't", "wait", "cancel", "nope", "not"}
+)
+UNDO_MAX_WORDS = 4
+
+
+def undo_s():
+    """Seconds after a repair in which his "stop", "no", "undo" or "don't", or a different
+    command of the same family, marks it corrected: env IRIS_UNDO_S, default UNDO_S_DEFAULT.
+    Read on each call."""
+    return env_seconds("IRIS_UNDO_S", UNDO_S_DEFAULT)
+
+
+def repair_dir():
+    """The repairs store folder: env IRIS_REPAIR_LOG_DIR, default
+    ~/.local/share/iris/corpus/repairs. Read on each call."""
+    explicit = os.environ.get("IRIS_REPAIR_LOG_DIR")
+    if explicit:
+        return pathlib.Path(explicit).expanduser()
+    return pathlib.Path.home() / ".local/share/iris/corpus/repairs"
+
+
+def corpus_pause_file():
+    """The file whose presence stops the speech corpus (and the repairs store): env
+    CORPUS_PAUSE_FILE when it is not empty, else ~/.config/iris/corpus-paused, the same rule
+    as iris-corpus. Read on each call."""
+    explicit = os.environ.get("CORPUS_PAUSE_FILE")
+    if explicit:
+        return pathlib.Path(explicit)
+    return pathlib.Path.home() / ".config/iris/corpus-paused"
+
+
+def undo_phrase(text):
+    """True when `text` is a short "stop", "no", "undo" or "don't ..." (UNDO_WORDS first)."""
+    words = re.sub(r"[^a-z' ]", " ", text.lower().replace("’", "'")).split()
+    return 0 < len(words) <= UNDO_MAX_WORDS and words[0] in UNDO_WORDS
+
+
+def private_opener(path, flags):
+    """open() opener: the file is created mode 0600 (the umask cannot widen it)."""
+    return os.open(path, flags, 0o600)  # nosafe: SAFE401
+
+
+class Repair(NamedTuple):
+    """What a repair did: how it was made (REPAIR_HOWS), the words acted on and the intent."""
+
+    how: str
+    understood: str
+    intent: str | None
+
+
+class RepairLog:
+    """The repairs store: one JSON line per request whose words heard and words acted on
+    differ (a fast tier repair, a question asked, an act on the context, an alias), with a
+    copy of the session's recording, so his stored voice can later fine-tune the recogniser
+    on what he meant. Local only, append only, never uploaded and never pruned by age.
+
+    `note` and `observe` only queue: the writer thread does every file operation, so nothing
+    here touches the disk under the relay lock, and a failure there is logged once per kind
+    and never reaches a request. While the corpus pause file exists nothing is written. A
+    correction (`observe`: a stop, no, undo or don't, or another command of the same family,
+    within undo_s() of a repair that ran) is appended as an amendment line for the same
+    heard_ms, which readers fold over the record."""
+
+    def __init__(self, clock=time.time, sync=False):
+        self.clock = clock
+        self.sync = sync  # tests: write in the calling thread
+        self.queue = queue.Queue()
+        self.started = False
+        # Process-lifetime lock owned by this object: nothing to close or release.
+        self.lock = threading.Lock()  # nosafe: SAFE401
+        self.recent = collections.deque(maxlen=REPAIR_RECENT)
+        self.failed = set()
+
+    def note(self, req, repair, outcome, music="none", score=None):
+        """Queue the record of one repair: `repair` (Repair) says how it was made, what was
+        understood and which intent; `outcome` is one of ran, confirmed, refused, no_answer;
+        `music` is the player's state or a function that reads it (called in the writer
+        thread); `score` the voiceprint score when known. Never blocks and never raises."""
+        how, understood, intent = repair
+        try:
+            heard_ms = req.heard_ms or int(req.at * 1000) or int(self.clock() * 1000)
+            wav = req.wav
+            record = {
+                "heard_ms": heard_ms,
+                "wav": f"{heard_ms}.wav" if wav else "",
+                "heard": req.text,
+                "understood": understood,
+                "intent": intent or "",
+                "how": how,
+                "outcome": outcome,
+                "music": music,
+                "voice_score": None if score is None else round(float(score), 3),
+                "origin": req.origin,
+                "label_ok": outcome in ("ran", "confirmed"),
+            }
+            if outcome in ("ran", "confirmed"):
+                with self.lock:
+                    self.recent.append(
+                        {"heard_ms": heard_ms, "at": self.clock(), "intent": intent}
+                    )
+            self.submit(("record", record, str(wav) if wav else ""))
+        except Exception as e:  # noqa: BLE001  # a note must never keep a request from running
+            self.fail("note", e)
+
+    def observe(self, text, intent_name):
+        """A session of his arrived (`text`, and the local intent it means, None when it is
+        none): within undo_s() of a repair that ran, a stop, no, undo or don't, or another
+        command of the same family, is a correction of it."""
+        if not self.recent:
+            return
+        try:
+            now, limit = self.clock(), undo_s()
+            undo = undo_phrase(text)
+            with self.lock:
+                fixed = []
+                for entry in list(self.recent):
+                    if now - entry["at"] > limit:
+                        self.recent.remove(entry)
+                    elif undo or self.same_family(entry["intent"], intent_name):
+                        self.recent.remove(entry)
+                        fixed.append(entry)
+            for entry in fixed:
+                self.submit(
+                    (
+                        "amend",
+                        {
+                            "heard_ms": entry["heard_ms"],
+                            "amend": True,
+                            "outcome": "corrected",
+                            "label_ok": False,
+                            "by": "undo" if undo else "other command",
+                        },
+                        "",
+                    )
+                )
+        except Exception as e:  # noqa: BLE001  # as note
+            self.fail("observe", e)
+
+    @staticmethod
+    def same_family(ran, now):
+        """True when intent `now` is a different command of the family of `ran`."""
+        if not ran or not now or ran == now:
+            return False
+        return iris_intents.transport_or_volume(
+            ran
+        ) == iris_intents.transport_or_volume(now)
+
+    def submit(self, item):
+        if self.sync:
+            self.write(item)
+            return
+        if not self.started:
+            self.started = True
+            threading.Thread(target=self.loop, daemon=True).start()
+        self.queue.put(item)
+
+    def loop(self):
+        """Thread body: write what is queued, forever."""
+        while True:
+            item = self.queue.get()
+            try:
+                self.write(item)
+            finally:
+                self.queue.task_done()
+
+    def drain(self):
+        """Wait until everything queued is written (tests)."""
+        self.queue.join()
+
+    def fail(self, kind, exc):
+        """Log a failure once per kind, by exception name only."""
+        if kind not in self.failed:
+            self.failed.add(kind)
+            log(f"repairs: {kind} failed ({type(exc).__name__})")
+
+    def write(self, item):
+        """Append one line (and copy the recording) unless the pause file exists. Runs in the
+        writer thread; every failure is logged once per kind and swallowed."""
+        kind, record, wav = item
+        try:
+            if corpus_pause_file().exists():
+                return
+            if callable(record.get("music")):
+                record["music"] = self.music_of(record["music"])
+            folder = repair_dir()
+            os.makedirs(folder, mode=0o700, exist_ok=True)
+            os.chmod(folder, 0o700)
+        except OSError as e:
+            self.fail("folder", e)
+            return
+        if kind == "record" and wav:
+            self.copy_wav(wav, folder / record["wav"])
+        line = json.dumps(record, ensure_ascii=False) + "\n"
+        try:
+            with open(folder / REPAIR_FILE, "ab", opener=private_opener) as f:
+                f.write(line.encode())
+        except OSError as e:
+            self.fail("write", e)
+
+    @staticmethod
+    def music_of(probe):
+        """The player's state from `probe` (in the writer thread: it may run a player
+        command): playing, paused or none."""
+        try:
+            return probe()
+        except Exception:  # noqa: BLE001  # a state that cannot be read is no state
+            return "none"
+
+    def copy_wav(self, source, dest):
+        """Copy the recording (never move it: the spool deletes its own) to `dest`, mode
+        0600, unless it is there already."""
+        try:
+            if dest.exists() or not pathlib.Path(source).is_file():
+                return
+            tmp = dest.with_name(dest.name + ".part")
+            shutil.copyfile(source, tmp)
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, dest)
+        except OSError as e:
+            self.fail("copy", e)
 
 
 def read_line(conn, limit=65536):
@@ -2482,6 +2729,10 @@ class Utterance(NamedTuple):
     # True for the request a confirmed "Did you mean ...?" guess runs as (Relay.guess_request):
     # his yes counts as having addressed her, so an [IGNORE] to it is not silent.
     confirmed: bool = False
+    # The words the relay acted on for this garbled session ("=> do", or an ask acted on
+    # directly while music plays), "" for none: Local.finish remembers the exchange as
+    # "(acted on a garbled request)" and his words are posted as "heard: ... -> did: ...".
+    acted: str = ""
 
     def weak_busy(self):
         """True for a weak wake heard in a busy room: a wake session whose wake was a
@@ -3656,6 +3907,12 @@ def skip_slip(text):
     return False
 
 
+# The intents a garbled "=> ask" may be acted on directly while music plays: transport and
+# volume, never a new search.
+DIRECT_MUSIC = iris_intents.HEARD_OK
+# The play intents: a "=> do" runs one only when the conversation already named what it plays.
+PLAY_INTENTS = frozenset({"play", "play_music", "play_named", "play_artist"})
+
 # Intents a repaired request may run locally (FastTier.local_repair): music and volume, the
 # time and date, and timers, so a repair never starts any other command.
 REPAIR_LOCAL = iris_intents.HEARD_OK | {
@@ -4123,7 +4380,10 @@ class Local:
         if self.relay.is_cancelled(req):
             req.release()
             return
-        self.relay.record_local(req.text, reply or "(stopped talking)")
+        said = reply or "(stopped talking)"
+        self.relay.record_local(
+            req.text, f"{said} ({ACTED_NOTE})" if getattr(req, "acted", "") else said
+        )
         req.post_you(self.relay.voice)
         if reply:
             self.relay.voice.post(f"Iris: {reply}", spoken=reply if speak else None)
@@ -4668,6 +4928,11 @@ class Timers:
         clock.start()
         return item
 
+    def snapshot(self):
+        """A copy of the running timers' entries, soonest first."""
+        with self.lock:
+            return sorted(self.items, key=lambda i: i["due"])
+
     def soonest(self):
         """The one due next, or None."""
         with self.lock:
@@ -4694,12 +4959,14 @@ ESCALATE = "ESCALATE"
 # goes. "=> answer" is followed by the answer; "=> lookup: <request>" and
 # "=> hermes: <request>" go to Hermes, the first on the lookup model; "=> drop" means the
 # text was not meant for her; "=> ask: <guess>" means the words are garbled and the guess is
-# what he probably meant (she asks him, see Relay.ask_guess). <request> is the model's repair
+# what he probably meant (she asks him, see Relay.ask_guess); "=> do: <request>" means they
+# are garbled but the conversation and the state of the room make one reading clearly the
+# meant one (Relay.act_on_do runs it, for his voice only). <request> is the model's repair
 # of the transcript. The prompt
 # asks for it unless IRIS_ROUTE=0, but a header is read whatever the flag says: a reply with
 # none is read the old way (ESCALATE, else an answer).
 ROUTE_HEADER = re.compile(
-    r"=>\s*(answer|lookup|hermes|drop|ask)\b\s*(?::\s*(.*))?", re.IGNORECASE
+    r"=>\s*(answer|lookup|hermes|drop|ask|do)\b\s*(?::\s*(.*))?", re.IGNORECASE
 )
 # The work header: Hermes starts a reply that holds content from his work (a T3 project on
 # a work environment, the work Google account) with the line "=> work". Like every
@@ -4757,7 +5024,33 @@ LOOKUP_MODEL_DEFAULT = "claude-haiku-5-5"
 LOOKUP_PROVIDER_DEFAULT = "anthropic"
 # The note before his words when a wake session said her name (ask_allowed): the only
 # sessions that may get "=> ask".
-ADDRESSED_NOTE = "She was addressed by name, so => ask is allowed for garbled words."
+ADDRESSED_NOTE = (
+    "She was addressed by name, so => ask and => do are allowed for garbled words."
+)
+# The same for a follow-up (no name: he is answering or carrying on a conversation with her).
+FOLLOW_NOTE = (
+    "This is a follow-up in a conversation with her, so => do is allowed for garbled words "
+    "when the conversation makes one reading clearly the meant one."
+)
+DO_WORDS = 30  # the request of a "=> do" is cut to this many words
+
+
+def do_refusal(req):
+    """Why a "=> do" for `req` is not offered, or None when it may be: a wake session in
+    which her name stood first, last or alone, or a follow session (the conversation is the
+    context). A heard or armed session, and a wake with no name in it, are refused."""
+    origin = getattr(req, "origin", "")
+    if origin == "follow":
+        return None
+    return ask_refusal(req)
+
+
+def do_words(raw):
+    """The request of a "=> do" cleaned for use: markup and line breaks out, cut to DO_WORDS
+    words, no final punctuation; "" when nothing is left."""
+    text = speech_text(squash(without_headers(raw or "")))
+    text = text.replace('"', "").replace("=>", "").strip(" \t'`*_?!.,;:")
+    return " ".join(text.split()[:DO_WORDS]).strip(" ,;:.")
 
 
 def ask_refusal(req):
@@ -4806,15 +5099,28 @@ FAST_PROMPT = (
     "=> drop   nothing else, only when you are sure the text is not addressed to Iris or "
     "Friday at all because it is clearly other people or the TV, and neither name occurs "
     "in it; when in doubt use => hermes.\n"
-    "=> ask: <guess>   nothing else: only when a note in square brackets says she was "
-    "addressed by name, the words are not sensible English as they stand, and one reading of "
-    "them as one of his usual commands below is plausible but not certain. <guess> is that "
-    "command in plain words. Never for words that already make sense: a question, a "
-    "statement about someone, a full request or an answer to her (use the route that fits); "
-    "never when no usual command sounds like them (use => hermes).\n"
-    "Examples: 'necks song' while music plays is => ask: next song; 'lamp of' is => ask: "
-    "turn the lamp off; 'the meeting went well yesterday' is => drop (a statement); "
-    "'remind me to call mom at six' is => hermes: remind me to call mom at six.\n"
+    "=> do: <request>   nothing else: only when a note in square brackets says she was "
+    "addressed by name or that this is a follow-up in a conversation, the words are not "
+    "sensible as they stand, and everything you can see (the conversation so far, what he "
+    "just asked, what is playing, the lamp, the timers, the time) makes ONE reading of them "
+    "clearly the meant one. <request> is that request in plain words, as he would have said "
+    "it. The context must point to the reading: when only the sound suggests it, and nothing "
+    "in the conversation or the state does, it is => ask. Never for words that already make "
+    "sense (use the route that fits), never for an answer to a question she asked, and never "
+    "when two readings are about as likely (use => ask, or => hermes).\n"
+    "=> ask: <guess>   nothing else: only when a note says she was addressed by name, the "
+    "words are not sensible English as they stand, and one reading of them as one of his "
+    "usual commands below is plausible but you are genuinely unsure. <guess> is that command "
+    "in plain words. Never for words that already make sense: a question, a statement about "
+    "someone, a full request or an answer to her (use the route that fits); never when no "
+    "usual command sounds like them (use => hermes).\n"
+    "Examples: after he set a timer for ten minutes, 'make it fist teen' is => do: make the "
+    "timer fifteen minutes; while talking about the weather, 'and to mullah' is => do: what "
+    "is the weather tomorrow; with the lamp on in warm, 'brighter the lump' is => do: make "
+    "the lamp brighter; 'necks song' while music plays is => do: next song; 'lamp of' with "
+    "no lamp in the conversation is => ask: turn the lamp off; 'the meeting went well "
+    "yesterday' is => drop (a statement); 'remind me to call mom at six' is => hermes: "
+    "remind me to call mom at six.\n"
     "The text is a noisy far-field transcript: words are often replaced by sound-alikes. "
     "Read it the way a person would, not literally: by how it SOUNDS, using the bracketed "
     "state (time, music playing or paused), the conversation so far and what he usually "
@@ -4937,33 +5243,70 @@ def music_sentence(now):
     )
 
 
-def fast_input(req, weather="", music=""):
+def fast_input(req, weather="", music="", state=""):
     """The user message for the fast tier. Everything that changes from request to request
     sits here, so the system prompt (fast_prompt) stays byte-identical and the model server
     keeps its cache of it: a bracketed line with the time now and the weather report (or the
     line saying there is none), a blank line, WEAK_NOTE in square brackets for a weak wake in
     a busy room, then his words. A caller with a request of its own shape (the phone
-    endpoint passes only `text`) gets no note. `music` is the player's line (music_line)."""
-    parts = [f"[{fast_context(weather, music)}]"]
+    endpoint passes only `text`) gets no note. `music` is the player's line (music_line);
+    `state` the rest of what is going on (lamp and timers, FastTier.state)."""
+    parts = [f"[{fast_context(weather, music, state)}]"]
     weak_busy = getattr(req, "weak_busy", None)
     if weak_busy and weak_busy():
         parts.append(f"[{WEAK_NOTE}]")
     if ask_refusal(req) is None:
         parts.append(f"[{ADDRESSED_NOTE}]")
+    elif getattr(req, "origin", "") == "follow":
+        parts.append(f"[{FOLLOW_NOTE}]")
     parts.append(req.text)
     return "\n\n".join(parts)
 
 
-def fast_context(weather, music=""):
+def fast_context(weather, music="", state=""):
     """The bracketed line's text: the time now (the route header prompt's format and the
     IRIS_ROUTE=0 one alike), then the weather report or the line saying there is none, then
-    the player's line (music_line) when there is one."""
+    the player's line (music_line), then the lamp and timer lines (`state`) when there are
+    any."""
     routed = route_enabled()
     place = os.environ.get("IRIS_PLACE", "his place")
     none = NO_WEATHER if routed else ESCALATE_NO_WEATHER
     report = f"Weather report for {place}: {weather}." if weather else none
     line = f"Now: {time.strftime('%A %d %B %Y, %H:%M %Z')}. {report}"
-    return f"{line} {music}" if music else line
+    return " ".join(part for part in (line, music, state) if part)
+
+
+def lamp_sentence():
+    """The lamp's line for the fast tier's bracketed text, from the lamp daemon's state file
+    (a cheap read, no lamp command): `Lamp: on, warm, brightness 60.` or `Lamp: off.`, ""
+    when there is no readable file. Never raises."""
+    try:
+        state = json.loads(lamp_state_file().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(state, dict) or "power" not in state:
+        return ""
+    if not state.get("power"):
+        return "Lamp: off."
+    look = state.get("mode") or state.get("preset") or ""
+    parts = ["on"]
+    if isinstance(look, str) and re.fullmatch(r"[\w -]{1,30}", look):
+        parts.append(look)
+    level = state.get("brightness")
+    if isinstance(level, (int, float)) and not isinstance(level, bool):
+        parts.append(f"brightness {int(level)}")
+    return f"Lamp: {', '.join(parts)}."
+
+
+def timers_sentence(items, now=None):
+    """The timers' line: `Timers: 9 minutes left; 2 hours left.` (soonest first, at most
+    three), "" when none runs. `items` are Timers.items entries."""
+    now = time.time() if now is None else now
+    left = sorted(max(0, round(i["due"] - now)) for i in items)
+    if not left:
+        return ""
+    shown = "; ".join(f"{duration_words(max(s, 1))} left" for s in left[:3])
+    return f"Timers: {shown}."
 
 
 def fast_prompt(bridge=True):
@@ -5466,7 +5809,32 @@ class Answer:
             self.route = "drop"
             log("fast: dropped")
             return TAKE_ROUTE
-        if route == "ask":
+        if route in ("do", "ask"):
+            refusal = self.take_guess(route, request)
+            if refusal is None:
+                return TAKE_ROUTE
+        self.route = "lookup" if route == "lookup" else "hermes"
+        if route in ("lookup", "hermes"):
+            self.ask = repaired_text(self.req.text, request, self.req.origin)
+            self.repair = squash(request) if self.ask else None
+            self.bridge(say, request)
+        notes = {
+            "drop": f"fast: drop refused ({refusal})",
+            "ask": f"fast: ask refused ({refusal})",
+            "do": f"fast: do refused ({refusal})",
+            "unknown": "fast: route hermes (header not understood)",
+        }
+        repaired = " (repaired)" if self.ask else ""
+        log(notes.get(route, f"fast: route {route}{repaired}"))
+        return TAKE_ROUTE
+
+    def take_guess(self, route, request):
+        """A "=> do" or "=> ask" header: set `route` and `guess` and return None when the
+        session may have one, else the reason it is refused (a fixed phrase)."""
+        if route == "do":
+            guess = do_words(request)
+            refusal = do_refusal(self.req) or (None if guess else "no request")
+        else:
             guess = guess_words(request)
             refusal = (
                 ask_refusal(self.req)
@@ -5477,23 +5845,10 @@ class Answer:
                     else None
                 )
             )
-            if refusal is None:
-                self.route, self.guess = "ask", guess
-                log("fast: route ask")
-                return TAKE_ROUTE
-        self.route = "lookup" if route == "lookup" else "hermes"
-        if route in ("lookup", "hermes"):
-            self.ask = repaired_text(self.req.text, request, self.req.origin)
-            self.repair = squash(request) if self.ask else None
-            self.bridge(say, request)
-        notes = {
-            "drop": f"fast: drop refused ({refusal})",
-            "ask": f"fast: ask refused ({refusal})",
-            "unknown": "fast: route hermes (header not understood)",
-        }
-        repaired = " (repaired)" if self.ask else ""
-        log(notes.get(route, f"fast: route {route}{repaired}"))
-        return TAKE_ROUTE
+        if refusal is None:
+            self.route, self.guess = route, guess
+            log(f"fast: route {route}")
+        return refusal
 
     def bridge(self, say, request):
         """Keep the bridge line `say` for a request routed to Hermes when bridge_enabled()
@@ -5562,6 +5917,7 @@ class FastTier:
         self.post = fast_post
         self.weather = weather_report
         self.music = lambda: relay.local.music_line()
+        self.state = lambda: relay.state_line()
         self.spawn = spawn_thread
         self.sleep = time.sleep
         self.off_until = 0.0
@@ -5646,9 +6002,13 @@ class FastTier:
             req.discard(audio_only=True)
             req.release()
             return
+        if answer.route == "do":
+            self.relay.act_on_do(req, answer.guess)
+            return
         if answer.route == "ask":
             self.relay.stop_held(req)
-            self.relay.ask_guess(req, answer.guess)
+            if not self.relay.act_directly(req, answer.guess):
+                self.relay.ask_guess(req, answer.guess)
             return
         if answer.route == "hermes" and self.local_repair(req, answer):
             return
@@ -5710,6 +6070,13 @@ class FastTier:
         if intent is None or intent.name not in REPAIR_LOCAL:
             return False
         log(f"fast: repair is a local command ({intent.name})")
+        self.relay.repairs.note(
+            req,
+            Repair("repair", answer.repair, intent.name),
+            "ran",
+            self.relay.music_state,
+            self.relay.voiceprint.score_of(req),
+        )
         spec = "stopped" if self.relay.stop_held(req) else ""
         self.relay.local.dispatch(
             intent, req._replace(ask=answer.ask, spec=spec), time.monotonic()
@@ -5744,7 +6111,10 @@ class FastTier:
             "messages": [
                 {"role": "system", "content": fast_prompt(bridge)},
                 *history,
-                {"role": "user", "content": fast_input(req, weather, self.music())},
+                {
+                    "role": "user",
+                    "content": fast_input(req, weather, self.music(), self.state()),
+                },
             ],
         }
 
@@ -6537,6 +6907,9 @@ class LocalCommand(NamedTuple):
     intent: object = None
     several: tuple = ()
     listened: bool = False
+    # The words the relay's matcher read the session as when they are not the words said (an
+    # alias, a bent command): what the repairs store records as understood, "" otherwise.
+    rewritten: str = ""
 
     @property
     def is_local(self):
@@ -6644,6 +7017,7 @@ class Relay:
         # when the last "still in call mode" notice went to the room
         self.call_notice_at = 0.0
         self.focus = Focus()
+        self.repairs = RepairLog()  # the labelled repairs, see RepairLog
         self.mic_notice_at = 0.0  # when the last mic notice was posted, see check_mic
         self.mic_retry_at = (
             0.0  # a control file that cannot be removed waits until then
@@ -8071,6 +8445,161 @@ class Relay:
         req.release()
         return True
 
+    # ---- a garbled request the context explains: "=> do" and the music shortcut ----
+
+    def state_line(self):
+        """The lamp's and the timers' lines for the fast tier's bracketed text (no lock; the
+        lamp is a small file read). "" when there is nothing to say."""
+        parts = (lamp_sentence(), timers_sentence(self.timers.snapshot()))
+        return " ".join(p for p in parts if p)
+
+    def music_state(self):
+        """ "playing", "paused" or "none", from the player's line (Local.music_line, cached
+        for MUSIC_CACHE_S; it may run a player command: never call it with the lock held)."""
+        line = self.local.music_line()
+        if line.startswith("Music: playing"):
+            return "playing"
+        return "paused" if line.startswith("Music: paused") else "none"
+
+    def conversation_text(self):
+        """The recent conversation (the fast tier's view, no work exchanges) and the player's
+        line as one lower-case string, for deciding whether a search was talked about."""
+        with self.lock:
+            turns = self.recent_history(fast=True)
+        said = " ".join(t["content"] for t in turns)
+        return f"{said} {self.local.music_line()}".lower()
+
+    def do_intent(self, req, request):
+        """The Intent a "=> do" request runs as, or None (it goes to Hermes). Only the usual
+        local commands (iris_intents.reference_names and REPAIR_LOCAL), and a play command
+        only when the conversation or the player already named what it plays."""
+        found = self.matched_intent(
+            req._replace(text=request, origin="wake", intent=None)
+        )
+        if found is None:
+            return None
+        allowed = iris_intents.reference_names() | REPAIR_LOCAL
+        if found.name not in allowed:
+            return None
+        if found.name in PLAY_INTENTS and not self.play_grounded(found):
+            log(f"do: {found.name} not grounded in the conversation")
+            return None
+        return found
+
+    def play_grounded(self, intent):
+        """True when a play intent names something the recent conversation or the player's
+        line already holds (every word of its query), or has no query and the player has a
+        track loaded."""
+        context = self.conversation_text()
+        query = (intent.args.get("q") or "").lower().split()
+        if query:
+            return all(word in context for word in query)
+        return "music:" in context
+
+    def act_directly(self, req, guess):
+        """The fast tier asked about `guess` ("=> ask") for a wake by her name: when music is
+        playing, the guess is a transport or volume command and the recording is his voice,
+        run it at once instead of asking. True when it ran (called from the fast thread, no
+        lock held: the scorer and the player are called here). No answer from the scorer,
+        paused music and any other command are asked as before."""
+        if self.is_cancelled(req) or self.latest_session_at > req.at:
+            return False
+        found = iris_intents.reference_intent(guess)
+        if found is None or found.name not in DIRECT_MUSIC:
+            return False
+        if self.music_state() != "playing" or not self.voiceprint.his_voice(req):
+            return False
+        log(f"ask: acted directly (music playing): {found.name}")
+        self.run_acted(req, guess, found, "acted", "playing")
+        return True
+
+    def run_acted(self, req, request, intent, how, music):
+        """Run `intent` for the garbled session `req` that `request` stands for: the room gets
+        "You: heard: <raw> -> did: <request>" with the recording, the repairs store the pair,
+        and the local handler replies as it would for the plain command (a quiet one is
+        posted, not said)."""
+        wav = req.wav
+        self.voice.post(
+            f"You: heard: {req.text} -> did: {request}",
+            media=str(wav) if wav and wav.is_file() else None,
+        )
+        self.repairs.note(
+            req,
+            Repair(how, request, intent.name),
+            "ran",
+            music,
+            self.voiceprint.score_of(req),
+        )
+        spec = "stopped" if self.stop_held(req) else ""
+        acted = req._replace(posted=True, acted=request, spec=spec)
+        self.local.dispatch(intent, acted, time.monotonic())
+
+    def act_on_do(self, req, request):
+        """The fast tier read `req` as garbled but clear from the context ("=> do: <request>").
+        Called from the fast thread, no lock held. A request that is newer-superseded or stopped
+        does nothing. The voiceprint decides first (the scorer is a socket call): in his voice
+        the request runs as a local command when it is one of the usual ones, else it goes to
+        Hermes as the interpreted request with his raw words after it ("heard as"), so Hermes
+        answers it with its own tools and approval rules, unchanged. Not his voice, or no
+        answer from the scorer: a wake session asks "Did you mean ...?" when the request is a
+        usual command (else Hermes gets his words as said); a follow session is dropped."""
+        if self.is_cancelled(req):
+            log("do: the request was stopped")
+            self.stop_held(req)
+            req.release()
+            return
+        if self.latest_session_at > req.at:
+            log("do: a newer session arrived, nothing done")
+            self.stop_held(req)
+            req.release()
+            return
+        if not self.voiceprint.his_voice(req):
+            self.do_unverified(req, request)
+            return
+        found = self.do_intent(req, request)
+        if found is not None:
+            log(f"do: acted ({found.name})")
+            self.run_acted(req, request, found, "do", self.music_state)
+            return
+        log("do: handed to Hermes")
+        self.hand_do_to_hermes(req, request)
+
+    def do_unverified(self, req, request):
+        """A "=> do" whose recording is not known to be his voice: see act_on_do."""
+        stopped = self.stop_held(req)
+        if req.origin == "follow":
+            log("do: follow not verified as his voice, dropped")
+            req.discard(audio_only=True)
+            req.release()
+            return
+        guess = guess_words(request)
+        if guess and iris_intents.reference_intent(guess) is not None:
+            log("do: not verified as his voice, asked instead")
+            self.ask_guess(req, guess)
+            return
+        log("do: not verified as his voice, his words go to Hermes")
+        self.hand_to_hermes(req._replace(spec="restarted" if stopped else ""))
+
+    def hand_do_to_hermes(self, req, request):
+        """Hermes gets the interpreted request, then "(heard as: <his words>)", like any
+        repaired request (repaired_text); nothing about it is pre-approved."""
+        wav = req.wav
+        self.voice.post(
+            f"You: heard: {req.text} -> did: {request}",
+            media=str(wav) if wav and wav.is_file() else None,
+        )
+        self.repairs.note(
+            req,
+            Repair("do", request, "hermes"),
+            "ran",
+            self.music_state,
+            self.voiceprint.score_of(req),
+        )
+        spec = "restarted" if self.stop_held(req) else ""
+        self.hand_to_hermes(
+            req._replace(posted=True, spec=spec), f"{request} (heard as: {req.text})"
+        )
+
     # ---- "Did you mean ...?": a garbled request the fast tier guessed at ----
 
     def ask_guess(self, req, guess):
@@ -8092,11 +8621,13 @@ class Relay:
             return
         prompt = f"Did you mean {guess}?"
         q = new_question("guess", "", "", prompt)
+        found = iris_intents.reference_intent(guess)
         with self.lock:
             self.add_exchange(req.text, prompt)
             self.guessing = {
                 "q": q,
                 "guess": guess,
+                "intent": found.name if found else "",
                 "req": req,
                 "at": self.history[-1][0],
                 "token": req.pend,
@@ -8109,6 +8640,18 @@ class Relay:
         self.voice.post(f"Iris: {prompt}", spoken=prompt)
         self.voice.say(prompt, 0, q, LocalMark(time.monotonic(), req))
         log(f"ask: put a guess of {len(guess.split())} words")
+
+    def note_guess(self, g, outcome):
+        """The repairs store gets the guess `g` and how it ended (caller may hold the lock:
+        this only queues)."""
+        req = g["req"]
+        self.repairs.note(
+            req,
+            Repair("ask", g["guess"], g.get("intent")),
+            outcome,
+            self.music_state,
+            self.voiceprint.score_of(req),
+        )
 
     def amend_guess(self, g, outcome):
         """The history pair of the guess `g` says how it ended ("Did you mean X? (no
@@ -8127,6 +8670,7 @@ class Relay:
         if g is not None:
             g["q"]["closed"] = True
             self.amend_guess(g, outcome)
+            self.note_guess(g, "no_answer")
             log(f"ask: dropped ({why})")
 
     def live_guess(self):
@@ -8223,13 +8767,16 @@ class Relay:
         req.release()
         if ans != "yes":
             self.amend_guess(g, "answered no")
+            self.note_guess(g, "refused")
             log("ask: no")
             return
         checked = g.get("checked")
         if checked is None or checked["req"] is not req or not checked["his"]:
             self.amend_guess(g, "not confirmed")
+            self.note_guess(g, "refused")
             log("ask: yes not verified as his voice, dropped")
             return
+        self.note_guess(g, "confirmed")
         log("ask: yes, running the guess")
         greq = checked["run"]._replace(pend=self.pending.claim())
         self.requests.register(greq)
@@ -8527,6 +9074,14 @@ class Relay:
             log(f"test: local {intent.name} would run do_{intent.handler}, not run")
         else:
             self.local.dispatch(intent, req, started)
+            if found.rewritten:
+                self.repairs.note(
+                    req,
+                    Repair("alias", found.rewritten, intent.name),
+                    "ran",
+                    self.music_state,
+                    self.voiceprint.score_of(req),
+                )
         if found.listened:
             # the matcher may ask Soloist: after the lock is released, and after the dispatch
             self.lock.later(lambda: self.note_drift(req, intent))
@@ -8555,7 +9110,9 @@ class Relay:
         several = self.compound_intents(req)
         if several:
             return LocalCommand(several=tuple(several))
-        return LocalCommand(self.matched_intent(req))
+        found = self.matched_intent(req)
+        rewritten = iris_intents.rewrite_of(req.text, req.origin, found) or ""
+        return LocalCommand(found, rewritten=rewritten)
 
     def focus_after(self, intent):
         """A local handler ran `intent`: its subject is the focus now (the step "again"
@@ -8837,6 +9394,7 @@ class Relay:
             req.release()  # dropped unheard; the recording stays in voice-notes
             return
         self.local_plan(req)  # before the lock, as above; try_local reads the answer
+        self.observe_repairs(req)
         self.prepare_guess(
             req
         )  # his yes to "Did you mean ...?" resolves its guess here
@@ -8850,6 +9408,13 @@ class Relay:
         except Exception:
             req.release()  # take_job reports it; the music must not stay ducked
             raise
+
+    def observe_repairs(self, req):
+        """A session of his: it may correct a repair that just ran (RepairLog.observe)."""
+        if req.origin not in WAKE_ORIGINS:
+            return
+        found = self.local_plan(req)
+        self.repairs.observe(req.text, found.intent.name if found.intent else None)
 
     def gate_rejects(self, req):
         """True when the voiceprint gate drops the wake or follow session `req`. While call

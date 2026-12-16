@@ -506,6 +506,10 @@ fn places_env(p: &Paths, gateway_port: u16) -> Vec<(&'static str, String)> {
         ),
         ("IRIS_LAMP_BIN", bin("iris-lamp")),
         ("IRIS_LAMP_STATE", path(&p.data.join("lamp-state.json"))),
+        // The repairs store and the corpus pause file the relay reads: both inside the sandbox, the
+        // store beside the data directory so the recordings of its listing do not hold it.
+        ("IRIS_REPAIR_LOG_DIR", path(&p.root.join("repairs"))),
+        ("CORPUS_PAUSE_FILE", path(&p.data.join("corpus-paused"))),
         (
             "IRIS_DAYLIST_URI",
             "spotify:playlist:37i9dQZF1EP6YuccBxUcC1".to_string(),

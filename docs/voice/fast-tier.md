@@ -92,9 +92,47 @@ repair as usual.
 
 ### A garbled request, and a question when unsure
 
-Offered only when the wake session said her name first, last or alone (`name_at` in the
-spool json); the request then carries a note in brackets, "She was addressed by name, so
-=> ask is allowed for garbled words." and nothing else gets one. The relay refuses an
+The fast tier sees more than the words for every request, all in the bracketed lines before
+them (never in the constant system prompt): the time, the weather report, the player's line
+("Music: playing ..." or "Music: paused."), the lamp's last commanded state ("Lamp: on, warm,
+brightness 60." from `IRIS_LAMP_STATE`, a small file read, no lamp command), the running
+timers ("Timers: 9 minutes left.") and, as messages, the recent conversation (local commands
+and the outcome of an ask or a do included, work exchanges left out). From that it may answer
+a garbled request in one of two ways.
+
+`=> do: <request>` means the words are garbled but everything it can see makes one reading
+clearly the meant one ("make it fist teen" after a ten minute timer, "and to mullah" while
+talking about the weather, "brighter the lump" with the lamp on, "next wan" after a playlist).
+It is offered to a wake session whose name stood first, last or alone and to a follow session
+(the conversation is the context); the request carries a note in brackets for either. The
+relay judges whose voice it is first (the voiceprint scorer, outside the relay lock), then:
+
+- In his voice and a usual local command (`iris_intents.reference_intent`'s commands, which
+  covers music, volume, lamp, timers, time and date, stop talking), it runs at once, replying
+  as the plain command would (a quiet one is posted, not said). A play command (a new search)
+  runs only when the conversation or the player's line already names what it plays; otherwise
+  it goes the way of anything else that is not a usual command.
+- In his voice and anything else, it goes to Hermes as the interpreted request followed by
+  `(heard as: <his words>)`, like a repaired request. It is an ordinary Hermes run: any
+  approval it needs is asked and answered as always, and a destructive or outward action still
+  needs his spoken yes. A `do` never confirms anything.
+- Not in his voice, or no answer from the scorer: a wake session gets the question below when
+  the request is a usual command (else Hermes gets his words as said); a follow session is
+  dropped (`do: follow not verified as his voice, dropped`).
+- The room gets `You: heard: <raw> -> did: <request>` with the recording, the history holds
+  his raw words and the reply followed by "(acted on a garbled request)", and the repairs
+  store gets a record ([the repairs store](corpus-and-eval.md#the-repairs-store)). A stop,
+  "no", "undo" or "don't" within `IRIS_UNDO_S` seconds, or a different command of the same
+  family, marks that record `corrected`; nothing is undone for him (pause and skip are undone
+  by his next command).
+- `=> do` is refused (`fast: do refused (<why>)`) for a heard or armed session, a wake with no
+  name in it and an empty request; the request then goes to Hermes with his words.
+
+`=> ask: <guess>` is for when the tier is genuinely unsure. Offered only when the wake
+session said her name first, last or alone (`name_at` in the spool json); the request then
+carries a note in brackets, "She was addressed by name, so => ask and => do are allowed for
+garbled words." and a follow session gets its own note for `=> do`; no other session gets
+one. The relay refuses an
 `=> ask` for any other session (a follow, a heard or armed one, or a wake with no name in
 it: a sound-alike, "Friday", an older listener; her name said with nothing else does
 count), for an empty guess and for a guess that is not one of the usual local commands
@@ -130,7 +168,15 @@ stands for `IRIS_ASK_TTL_S` seconds (default 12) from then.
   and her line; the history holds his raw words and "Did you mean <guess>?". The guess's
   own run is posted without a "You:" line, since the room already has it.
 
-The journal says `fast: route ask`, `ask: put a guess of <n> words`, `ask: yes, running the
+One case is acted on without asking: while music is playing (the player's line, not paused),
+a guess that is a transport or volume command (pause, resume, next, previous, volume up,
+volume down, set volume, mute, unmute, now playing; never a new search) for a wake by her name
+whose recording is his voice (the scorer answered and it scored as his) runs at once, as for a
+`do` (`ask: acted directly (music playing): <intent>`). Paused music, a lamp or timer guess,
+another voice and no answer from the scorer ask as above.
+
+The journal says `fast: route ask`, `fast: route do`, `do: acted (<intent>)`, `do: handed to
+Hermes`, `ask: put a guess of <n> words`, `ask: yes, running the
 guess`, `ask: no` or `ask: dropped (timed out | superseded | never spoken)`, never the words.
 
 The prompt keeps `=> drop` for text that is clearly not for her, and `=> ask` for what could
