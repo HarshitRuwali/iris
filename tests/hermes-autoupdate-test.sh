@@ -174,6 +174,10 @@ if [[ " $* " == *" --ping "* ]]; then
   exit "$rc"
 fi
 { echo "=== send $*"; cat; } >>"$S/sent.txt"
+# send.queued: the gateway took the post and will retry it (exit 0, one stderr line)
+if [[ -f $S/send.queued ]]; then
+  echo "queued: the homeserver is unreachable; the gateway will retry" >&2
+fi
 exit "$(cat "$S/send.rc")"
 STUB
 printf '#!/usr/bin/env bash\nexit 0\n' >"$T/bin/sleep"
@@ -593,6 +597,16 @@ run worker
 assert_eq "send fails after a good update: exit is the unsent status" "$RC" 4
 assert_has "send fails: logged" "$OUT" "matrix send FAILED"
 assert_has "send fails: the report is kept" "$UNSENT" "all checks pass"
+
+fresh send-queued
+available
+: >"$STUB/send.queued"
+run worker
+assert_eq "send queued by the gateway: not a failure" "$RC" 0
+assert_has "send queued: the journal says queued, not sent" "$OUT" "matrix report queued by the gateway"
+assert_lacks "send queued: not logged as sent" "$OUT" "matrix report sent"
+assert_nofile "send queued: nothing is kept as unsent" "$UNSENT"
+rm -f "$STUB/send.queued"
 
 fresh lock
 mkdir -p "$HOME/.hermes/logs/autoupdate"

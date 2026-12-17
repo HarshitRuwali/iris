@@ -171,3 +171,21 @@ and always starts `llama-server` again. The tokenizer is unchanged, so `tokens.t
 vocabulary and the "Iris" hotword stay valid; check `tokens.txt` matches before installing.
 `run-gpu.sh` expects `tools/textmetrics.py` beside `ft.py` in its work directory: every tool
 normalises text and counts word errors with that one module, so their numbers compare.
+
+Reading takes alone are not enough to train on. Most lines of the first takes began with
+"Iris", and the model tuned on them wrote the name on TV and on noise: on the asr-bench clips
+it woke 85 times where the labels hold no wake, against the live model's 17, although it
+scored better on read-v1. `tools/asr-finetune/room.py` adds everyday room clips to the stage:
+`room.py pick <work dir>` chooses saved captures the bench does not use (`voice-samples/`, and
+`debug-empty/`, the captures the listener returned nothing for), `bench.py decode` labels them
+with the live recogniser, and `room.py stage <work dir> <stage dir> --hyp <name>` adds most of
+them to the training manifest and holds the rest out as the `room-dev` part. Empty labels
+are capped at a tenth of the training room clips (`--max-empty`): an empty label is often
+speech the live model missed, and a run where half of them were empty learned to drop speech
+(71 clips of speech lost on the bench against the live model's 23). Training then
+holds the model to the live recogniser's own output on room audio. `run-gpu.sh` (with
+`STAGE_NAME` naming that stage) scores `room-dev` for every setting, and
+`tools/asr-finetune/choose.py` refuses a setting that writes the name, or writes text on an
+empty clip, on more held-out room clips than the untuned model does (a slack of 2). Before
+installing a tuned model, run it through `tools/asr-bench` too and compare the `false wk`
+column with the live model's: read-v1 alone cannot show a false-wake regression.

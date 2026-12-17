@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 224 80" width="224" height="80" role="img" aria-labelledby="t">
+  <title id="t">Iris</title>
+  <defs><radialGradient id="o" cx="0.36" cy="0.3" r="0.85"><stop offset="0" stop-color="#FFB4E1"/><stop offset="0.45" stop-color="#C026D3"/><stop offset="1" stop-color="#5B21B6"/></radialGradient>
+    <linearGradient id="r" gradientUnits="userSpaceOnUse" x1="4" y1="60" x2="60" y2="4"><stop offset="0" stop-color="#F472B6"/><stop offset="1" stop-color="#8B5CF6"/></linearGradient></defs>
+  <g transform="translate(6 8)"><circle cx="32" cy="32" r="22" fill="url(#o)" opacity="0.28"/>
+    <circle cx="32" cy="32" r="16" fill="url(#o)"/>
+    <ellipse cx="26.5" cy="25.5" rx="5" ry="3" transform="rotate(-35 26.5 25.5)" fill="#FFFFFF" opacity="0.6"/>
+    <circle cx="32" cy="32" r="28" fill="none" stroke="url(#r)" stroke-width="4.5" stroke-linecap="round" stroke-dasharray="152 24" transform="rotate(-50 32 32)"/></g>
+  <g transform="translate(92 10)"><g fill="none" stroke="#F1F5F9" stroke-width="9" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M5 22V58"/>
+      <path d="M30 58V22M30 40C30 28 38 22 50 22"/>
+      <path d="M68 22V58"/>
+      <path d="M116 29C113 24 108 22 104 22C97 22 94 26 94 31C94 36 99 38 105 40C111 41 116 43 116 50C116 55 111 58 104 58C98 58 94 56 91 52"/>
+    </g>
+    <g fill="#F1F5F9">
+      <circle cx="5" cy="4" r="5.5"/><circle cx="68" cy="4" r="5.5"/>
+    </g></g>
+</svg>
