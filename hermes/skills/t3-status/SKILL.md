@@ -1,6 +1,6 @@
 ---
 name: t3-status
-description: Use when the user asks where things stand on a project or what T3 Code is doing, for example "where are we on ardia", "is the iris build complete", "what's pending on skills patrol", "what is running", "did that thread finish". Answers from a digest file refreshed every five minutes instead of walking T3 live.
+description: Use when the user asks where things stand on a project or what T3 Code is doing, for example "where are we on atlas", "is the iris build complete", "what's pending on docs build", "what is running", "did that thread finish". Answers from a digest file refreshed every five minutes instead of walking T3 live.
 ---
 
 # Project status from the T3 digest
@@ -15,7 +15,7 @@ faster than calling the `t3_*` tools, which a voice turn cannot afford.
 1. Read the file (one `read_file` or `cat`). Its second line says when it was generated; compare
    with `date -u`.
 2. Find the project. Each section is `## <title> @<machine>` and a `heard as:` line lists the
-   spellings speech recognition may produce ("aria" and "arya" for ardia). The same table, with
+   spellings speech recognition may produce ("atlas" for "at lass"). The same table, with
    every project, is `~/.local/share/iris/context/t3-aliases.json`. A name on several machines:
    take the section with the newest activity, and say which machine. No match: say you do not
    see that project and name the closest one.

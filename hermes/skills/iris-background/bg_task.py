@@ -593,6 +593,9 @@ def _deliver(job: dict) -> None:
         failure, failed = f"{type(exc).__name__}: {exc}", True
     if failed:
         _log_stderr(job["id"], f"deliver to {target} failed ({failure})")
+    elif done.stderr.startswith("queued:"):
+        # exit 0: the gateway took the post and retries it itself, so it is not repeated here
+        _log_stderr(job["id"], f"deliver to {target} queued by the gateway for a retry")
     _update(job["id"], delivered=True)  # the send was tried; it is never repeated
 
 
