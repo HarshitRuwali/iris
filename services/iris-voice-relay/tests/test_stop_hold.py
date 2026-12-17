@@ -448,6 +448,19 @@ def test_take_barge_reads_the_word_and_removes_the_file():
 # ---- stop -------------------------------------------------------------------------------------
 
 
+def test_stop_written_in_the_same_clock_tick_still_stops_the_run():
+    # A file's modification time comes from the kernel's coarse clock and can read a few
+    # milliseconds earlier than the request's time.time() birth although it was written after.
+    r = new_relay()
+    rid = start_run(r)
+    stop_file()
+    born = r.requests.active()[0].born
+    os.utime(m.BARGE, (born - 0.004, born - 0.004))
+    r.check_barge()
+    join(r)
+    check(H.stops == [rid], f"the run is stopped at Hermes: {H.stops}")
+
+
 def test_stop_while_silent_kills_the_run_and_says_nothing():
     r = new_relay()
     rid = start_run(r)
@@ -743,8 +756,14 @@ def test_hold_then_timeout_drops_the_reply_and_posts_it():
     r.housekeeping(r.expire_hold)
     check(r.voice.paused != {}, "not yet")
     time.sleep(0.3)
-    r.housekeeping(r.expire_hold)
-    check(r.voice.paused == {} and kept(r) == [], "dropped")
+
+    def expired():
+        # a loaded host can deliver the held sentences late: keep running the serve loop's
+        # housekeeping step until the hold is dropped, as the relay does every loop
+        r.housekeeping(r.expire_hold)
+        return r.voice.paused == {} and kept(r) == []
+
+    wait_for(expired, "the held reply to be dropped")
     held = [p for p in posts(r) if p.startswith("Iris (held): ")]
     check(len(held) == 1 and all(x in held[0] for x in PARTS), f"{posts(r)}")
     check(queued(r) == [], "nothing is spoken")
@@ -1239,6 +1258,7 @@ def run(*tests):
 run(
     test_the_phrase_lists_are_the_contract,
     test_take_barge_reads_the_word_and_removes_the_file,
+    test_stop_written_in_the_same_clock_tick_still_stops_the_run,
     test_stop_while_silent_kills_the_run_and_says_nothing,
     test_stop_while_speaking_cuts_the_audio_and_the_rest,
     test_stop_during_an_approval_question_denies_it,

@@ -567,6 +567,10 @@ SPEAKING = (
     SPOOL / ".speaking"
 )  # exists while Iris talks; iris-listen then watches for barge-in
 BARGE = SPOOL / ".barge"  # iris-listen: he started talking over her, stop
+# A file's modification time comes from the kernel's coarse clock, which can trail
+# time.time() by a clock tick (up to 10 ms): a request taken within that much after a .barge
+# still counts as begun before it (Relay.in_flight).
+BARGE_CLOCK_SLACK_S = 0.05
 # The relay touches it once a reply has been spoken to the end (the last piece of a Hermes
 # reply, a local reply, the not-caught line, a due timer or reminder, an announcement):
 # iris-listen then takes his follow-up without the wake word for its FOLLOW_S window, as
@@ -8892,11 +8896,11 @@ class Relay:
 
     def in_flight(self, exclude=None, before=None):
         """The Flights of the requests in flight (see Requests.active) that began at or
-        before `before` (unix seconds; None: any): a request taken after the .barge was
-        written is not the one he meant."""
+        before `before` (unix seconds; None: any), give or take BARGE_CLOCK_SLACK_S for the
+        file clock: a request taken after the .barge was written is not the one he meant."""
         flights = self.requests.active(exclude)
         if before is not None:
-            flights = [f for f in flights if f.born <= before]
+            flights = [f for f in flights if f.born <= before + BARGE_CLOCK_SLACK_S]
         return flights
 
     def token_has_runs(self, token):
