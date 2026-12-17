@@ -13,7 +13,7 @@ for cron only).
 line and
 reads one::
 
-    -> {"target": "push" | "matrix" | "matrix:<room>[:<thread>]", "message": "text, may carry MEDIA:/abs/path lines"}
+    -> {"target": "matrix" | "matrix:<room>[:<thread>]" | "push" | "<platform>[:<chat_id>]", "message": "text, may carry MEDIA:/abs/path lines"}
     <- {"ok": true, "result": {"success": true, "message_id": "$event"}}
     <- {"ok": true, "queued": true, "result": {"queued": true, "id": "..."}}
     <- {"ok": false, "error": "short reason"}
@@ -26,14 +26,17 @@ adapter), else ``{"ok": false, "error": "reason"}``. A request without ``type`` 
 
 ``push`` sends the text (always verbatim, never media) through the gateway's ``push`` platform
 adapter (the hermes-mobile-app-connector plugin) to the push home channel, within
-``$HERMES_MATRIX_OUTBOX_PUSH_TIMEOUT`` seconds (default 20). When that adapter is missing, not
+``$HERMES_MATRIX_OUTBOX_CHANNEL_TIMEOUT`` seconds (default 20; the older name
+``$HERMES_MATRIX_OUTBOX_PUSH_TIMEOUT`` still works). Any other gateway platform works the same
+way: ``<platform>`` (``telegram``, ``discord``, ``ntfy``...; ``^[a-z][a-z0-9_]{0,31}$``, not
+``matrix``) goes to that platform's home channel, ``<platform>:<chat_id>`` to that chat. When that adapter is missing, not
 connected or fails, the text goes into the Matrix retry queue for the home room (a synchronous
 Matrix send when there is no usable queue) and the reply carries ``"fallback": "matrix",
 "reason": "..."`` in ``result``. A push still running at the budget is answered ok with
 ``"uncertain": true`` and no fallback, so it cannot post twice. A push is never queued itself. ``{"type": "ping", "target": "push"}`` answers ``{"ok": true}`` when push could send,
 or ``{"ok": true, "fallback": "matrix", "reason": "..."}`` when only Matrix could.
 
-The target must be exactly ``push`` or ``matrix``, or start with ``matrix:``; an empty message, bad
+The target must be ``matrix``, start with ``matrix:``, or name a channel (above); an empty message, bad
 JSON and a request over 256 KiB are refused without sending. ``matrix`` is the gateway's
 Matrix home room; ``matrix:<room>:$<event>`` posts in that thread. ``MEDIA:<path>`` lines
 are taken out of the text and uploaded after it (audio as a voice message), with Hermes's
@@ -131,11 +134,27 @@ def is_gateway_run(argv: list[str]) -> bool:
 
 
 PUSH_TARGET = "push"
+# <platform> or <platform>:<chat_id>: any other channel the gateway is connected to. A chat id
+# is one non-empty run without white space or control characters.
+_CHANNEL = re.compile(r"([a-z][a-z0-9_]{0,31})(?::([^\s\x00-\x1f\x7f]+))?")
+
+
+def parse_channel(target: Any) -> tuple[str, str | None] | None:
+    """(platform, chat_id or None) of a non-matrix target (``push``, ``telegram``,
+    ``telegram:12345``), else None. ``matrix`` and ``matrix:...`` are the Matrix path."""
+    if not isinstance(target, str):
+        return None
+    m = _CHANNEL.fullmatch(target)
+    if m is None or m.group(1) == "matrix":
+        return None
+    return m.group(1), m.group(2)
 
 
 def valid_target(target: Any) -> bool:
     return isinstance(target, str) and (
-        target == "matrix" or target.startswith("matrix:") or target == PUSH_TARGET
+        target == "matrix"
+        or target.startswith("matrix:")
+        or parse_channel(target) is not None
     )
 
 
@@ -463,10 +482,10 @@ class Outbox:
         note: bool = True,
     ):
         self.send = send
-        # push(message) -> {"success": True} or {"error": reason}; push_ping() -> "" or a reason
-        # (a test replaces both)
-        self.push: Callable[[str], Any] = gateway_push_send
-        self.push_ping: Callable[[], str] = gateway_push_reason
+        # channel_send(target, message) -> {"success": True} or {"error": reason};
+        # channel_ping(target) -> "" or a reason (a test replaces both)
+        self.channel_send: Callable[[str, str], Any] = gateway_channel_send
+        self.channel_ping: Callable[[str], str] = gateway_channel_reason
         self.live = live or _matrix_live
         if ping is not None:
             self.ping = ping
@@ -507,11 +526,14 @@ class Outbox:
                 return self._ping(req.get("target"))
             target, message = req.get("target"), req.get("message")
             if not valid_target(target):
-                return _fail("target must be 'push', 'matrix' or start with 'matrix:'")
+                return _fail(
+                    "target must be 'matrix', 'matrix:<room>', 'push', '<platform>' "
+                    "or '<platform>:<chat_id>'"
+                )
             if not isinstance(message, str) or not message.strip():
                 return _fail("message is empty")
-            if target == PUSH_TARGET:
-                return self._send_push(message)
+            if parse_channel(target) is not None:
+                return self._send_channel(target, message)
             return self._send(target, message, req.get("text_only") is True)
         except Exception as e:  # noqa: BLE001  # a request must never kill the server
             _log.warning("matrix-outbox: request failed: %s", e)
@@ -525,9 +547,9 @@ class Outbox:
         return {"ok": True} if not reason else _fail(reason)
 
     def _ping(self, target: Any = None) -> dict:
-        if target == PUSH_TARGET:
+        if parse_channel(target) is not None:
             try:
-                push_reason = self.push_ping()
+                push_reason = self.channel_ping(target)
             except Exception as e:  # noqa: BLE001
                 push_reason = f"{type(e).__name__}: {e}"[:300]
             if not push_reason:
@@ -538,47 +560,56 @@ class Outbox:
             return reply
         return self._ping_matrix()
 
-    def _send_push(self, message: str) -> dict:
-        """Text only, through the gateway's push adapter, within the push budget.
+    def _send_channel(self, target: str, message: str) -> dict:
+        """Text only, through the gateway's adapter for another platform (``push``,
+        ``telegram``, ``telegram:<chat>``...), within the channel budget.
         - sent: answered ok.
         - still running at the budget (it may arrive): answered ok with `uncertain`, never
           followed by a Matrix post, so the text cannot arrive twice.
-        - failed for certain: the text goes into the Matrix retry queue for the home room (the
-          caller is answered at once); with no usable queue it is sent to Matrix synchronously.
-        A push itself is never queued."""
+        - failed for certain (no such platform, not connected, no chat id, the adapter says no
+          or raises): the text goes into the Matrix retry queue for the home room (the caller
+          is answered at once); with no usable queue it is sent to Matrix synchronously.
+        Such a request is itself never queued."""
+        platform = parse_channel(target)[0]
         try:
-            reason = self.push_ping()
+            reason = self.channel_ping(target)
             if not reason:
-                out = self.push(message)
+                out = self.channel_send(target, message)
                 if isinstance(out, dict) and out.get("success"):
-                    _log.info("matrix-outbox: sent a push (%d chars)", len(message))
+                    _log.info(
+                        "matrix-outbox: sent to %s (%d chars)", platform, len(message)
+                    )
                     return {"ok": True, "result": out}
                 if isinstance(out, dict) and out.get("timed_out"):
-                    why = " ".join(str(out.get("error") or "push timed out").split())[
-                        :200
-                    ]
+                    why = " ".join(
+                        str(out.get("error") or f"{platform} timed out").split()
+                    )[:200]
                     _log.warning(
-                        "matrix-outbox: push unconfirmed, not falling back: %s", why
+                        "matrix-outbox: %s unconfirmed, not falling back: %s",
+                        platform,
+                        why,
                     )
                     result = {
                         "success": True,
-                        "platform": PUSH_TARGET,
+                        "platform": platform,
                         "uncertain": True,
                         "reason": why,
                     }
                     return {"ok": True, "result": result}
                 reason = (
-                    str(out.get("error") or "push send failed")
+                    str(out.get("error") or f"{platform} send failed")
                     if isinstance(out, dict)
-                    else "push send failed"
+                    else f"{platform} send failed"
                 )
         except Exception as e:  # noqa: BLE001
             reason = f"{type(e).__name__}: {e}"
         reason = " ".join(reason.split())[:200]
-        _log.warning("matrix-outbox: push not sent, falling back to Matrix: %s", reason)
+        _log.warning(
+            "matrix-outbox: %s not sent, falling back to Matrix: %s", platform, reason
+        )
         reply = _fail("no usable queue")
         if self.queue is not None:
-            reply = self._enqueue("matrix", message, True, f"push: {reason}")
+            reply = self._enqueue("matrix", message, True, f"{platform}: {reason}")
         if not reply.get("ok"):
             reply = self._send("matrix", message, True)
         if not reply.get("ok"):
@@ -844,9 +875,10 @@ VIDEO_EXTS = {".mp4", ".mov", ".avi", ".mkv", ".webm", ".3gp"}
 SEND_TIMEOUT_S = (
     60.0  # with LOCK_WAIT_S, under the shortest caller timeout (iris-mail, 90 s)
 )
-# A push gets its own short budget so the caller always has an answer well inside its own
-# timeout (the adapter's relay request times out at 15 s). $HERMES_MATRIX_OUTBOX_PUSH_TIMEOUT.
-PUSH_SEND_TIMEOUT_S = 20.0
+# A push (or any other channel) gets its own short budget so the caller always has an answer
+# well inside its own timeout (the push adapter's relay request times out at 15 s).
+# $HERMES_MATRIX_OUTBOX_CHANNEL_TIMEOUT, or its older name $HERMES_MATRIX_OUTBOX_PUSH_TIMEOUT.
+CHANNEL_SEND_TIMEOUT_S = 20.0
 LOCK_WAIT_S = 20.0  # a request queued behind a slow upload is refused rather than left to time out
 
 
@@ -899,84 +931,129 @@ def gateway_ping_reason() -> str:
         return f"cannot check the gateway: {type(e).__name__}: {e}"[:300]
 
 
-def _push_platform() -> Any:
-    from gateway.config import Platform
+def _platform(name: str) -> Any:
+    """Hermes's ``Platform(name)``, or None when it cannot be made (an unknown name)."""
+    try:
+        from gateway.config import Platform
 
-    return Platform(PUSH_TARGET)
+        return Platform(name)
+    except Exception as e:  # noqa: BLE001  # ValueError for an unknown platform, or a rename
+        _log.info("matrix-outbox: no platform %r: %s", name, e)
+        return None
 
 
-def live_push(runner: Any) -> Any:
-    """The gateway's own push adapter (hermes-mobile-app-connector) when connected, else None."""
-    adapter = runner.adapters.get(_push_platform()) if runner is not None else None
+def live_channel(runner: Any, name: str) -> Any:
+    """The gateway's adapter for platform `name` when it is connected, else None."""
+    platform = _platform(name)
+    if runner is None or platform is None:
+        return None
+    adapter = runner.adapters.get(platform)
     return adapter if adapter is not None and adapter.is_connected else None
 
 
-def push_chat_id(runner: Any) -> str:
-    """The push home channel: the gateway's configured one, else
-    $HERMES_MOBILE_PUSH_HOME_CHANNEL, else "device"."""
+def channel_chat_id(runner: Any, name: str, explicit: str | None) -> str | None:
+    """The chat to send to: the explicit one, else the platform's home channel from the
+    gateway's config, else (``push`` only) $HERMES_MOBILE_PUSH_HOME_CHANNEL, else "device".
+    None when a platform has no chat id at all."""
+    if explicit:
+        return explicit
     try:
-        home = runner.config.get_home_channel(_push_platform())
+        home = runner.config.get_home_channel(_platform(name))
         if home and home.chat_id:
             return str(home.chat_id)
     except Exception as e:  # noqa: BLE001
-        _log.info("matrix-outbox: no configured push home channel: %s", e)
-    return os.environ.get("HERMES_MOBILE_PUSH_HOME_CHANNEL", "").strip() or "device"
+        _log.info("matrix-outbox: no configured %s home channel: %s", name, e)
+    if name == PUSH_TARGET:
+        return os.environ.get("HERMES_MOBILE_PUSH_HOME_CHANNEL", "").strip() or "device"
+    return None
 
 
-def gateway_push_reason() -> str:
-    """ "" when a push could go out now, else why not. Never raises."""
+def _no_chat(name: str) -> str:
+    return f"no chat id for {name}: give {name}:<chat_id> or set a {name} home channel"
+
+
+def gateway_channel_reason(target: str) -> str:
+    """ "" when a send to `target` could go out now, else why not. Never raises."""
     try:
+        platform, chat = parse_channel(target) or (None, None)
+        if platform is None:
+            return "not a channel target"
         runner = _runner()
         if runner is None:
             return "the gateway runner is not up yet"
         loop = getattr(runner, "_gateway_loop", None)
         if loop is None or not loop.is_running():
             return "the gateway event loop is not running"
-        if live_push(runner) is None:
-            return "the gateway's push adapter is missing or not connected"
+        if live_channel(runner, platform) is None:
+            return f"the gateway's {platform} adapter is missing or not connected"
+        if channel_chat_id(runner, platform, chat) is None:
+            return _no_chat(platform)
         return ""
     except Exception as e:  # noqa: BLE001
         return f"cannot check the gateway: {type(e).__name__}: {e}"[:300]
 
 
-def push_timeout_s(env: dict[str, str] | None = None) -> float:
-    """``$HERMES_MATRIX_OUTBOX_PUSH_TIMEOUT`` seconds (above zero), else PUSH_SEND_TIMEOUT_S."""
-    env = os.environ if env is None else env
+def _positive_seconds(raw: str) -> float | None:
+    """`raw` as seconds above zero and finite, else None."""
     try:
-        value = float(env.get("HERMES_MATRIX_OUTBOX_PUSH_TIMEOUT", ""))
+        value = float(raw)
     except ValueError:
-        return PUSH_SEND_TIMEOUT_S
-    return value if 0 < value < float("inf") else PUSH_SEND_TIMEOUT_S
+        return None
+    return value if 0 < value < float("inf") else None
 
 
-def gateway_push_send(message: str, timeout: float | None = None) -> dict:
-    """Send `message` (verbatim, no MEDIA: handling) through the push adapter on the gateway
-    loop. {"success": True}, {"error": reason}, or, when it is still running after `timeout`
-    (it may yet be delivered), {"error": reason, "timed_out": True}."""
+def channel_timeout_s(env: dict[str, str] | None = None) -> float:
+    """``$HERMES_MATRIX_OUTBOX_CHANNEL_TIMEOUT`` (else the older
+    ``$HERMES_MATRIX_OUTBOX_PUSH_TIMEOUT``) seconds, above zero, else CHANNEL_SEND_TIMEOUT_S."""
+    env = os.environ if env is None else env
+    for name in (
+        "HERMES_MATRIX_OUTBOX_CHANNEL_TIMEOUT",
+        "HERMES_MATRIX_OUTBOX_PUSH_TIMEOUT",
+    ):
+        value = _positive_seconds(env.get(name, ""))
+        if value is not None:
+            return value
+    return CHANNEL_SEND_TIMEOUT_S
+
+
+def gateway_channel_send(
+    target: str, message: str, timeout: float | None = None
+) -> dict:
+    """Send `message` (verbatim, no MEDIA: handling) through the gateway's adapter for
+    `target`'s platform, on the gateway loop. {"success": True, "platform": name},
+    {"error": reason}, or, when it is still running after `timeout` (it may yet be
+    delivered), {"error": reason, "timed_out": True}."""
     import asyncio
     import concurrent.futures
 
-    timeout = push_timeout_s() if timeout is None else timeout
-
+    timeout = channel_timeout_s() if timeout is None else timeout
+    platform, explicit = parse_channel(target) or (None, None)
+    if platform is None:
+        return {"error": "not a channel target"}
     runner = _runner()
     loop = getattr(runner, "_gateway_loop", None)
-    adapter = live_push(runner)
+    adapter = live_channel(runner, platform)
     if loop is None or not loop.is_running() or adapter is None:
-        return {"error": "the gateway's push adapter is missing or not connected"}
-    future = asyncio.run_coroutine_threadsafe(
-        adapter.send(push_chat_id(runner), message), loop
-    )
+        return {
+            "error": f"the gateway's {platform} adapter is missing or not connected"
+        }
+    chat = channel_chat_id(runner, platform, explicit)
+    if chat is None:
+        return {"error": _no_chat(platform)}
+    future = asyncio.run_coroutine_threadsafe(adapter.send(chat, message), loop)
     try:
         result = future.result(timeout)
     except concurrent.futures.TimeoutError:
-        future.cancel()  # the adapter's worker thread may still finish the POST
+        future.cancel()  # the adapter's worker thread may still finish the request
         return {
-            "error": f"push send still running after {timeout:.0f}s",
+            "error": f"{platform} send still running after {timeout:.0f}s",
             "timed_out": True,
         }
     if getattr(result, "success", False):
-        return {"success": True, "platform": PUSH_TARGET}
-    return {"error": f"push failed: {getattr(result, 'error', None) or 'unknown'}"}
+        return {"success": True, "platform": platform}
+    return {
+        "error": f"{platform} failed: {getattr(result, 'error', None) or 'unknown'}"
+    }
 
 
 def _matrix_live() -> bool:

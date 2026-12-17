@@ -2,7 +2,7 @@
 
 `iris-notify` says things nobody asked for: the heads-up before a meeting, a thread that
 finished in T3 Code, a new infrastructure alert, the evening wrap and the weekly summary. A
-notice is **spoken** when he is home and **posted to the owner target** (`IRIS_OWNER_TARGET`, the Hermes app by default, the Matrix home room as its fallback) when he is away. It is one
+notice is **spoken** when he is home and **posted to the owner target** (the owner channel, `IRIS_OWNER_TARGET`, set during setup in `iris-setup-site`; Matrix by default, and the Matrix home room is the fallback of any other channel) when he is away. It is one
 short pass a minute (`iris-notify.timer` starts `iris-notify.service`, `Type=oneshot`, at
 `Nice=15`, `CPUWeight=20`), stdlib Python only, in `services/iris-notify/`. `install.sh notify`
 installs the program, its modules and the two units and enables nothing (see
@@ -43,7 +43,7 @@ every pass, so one held while he was home is posted if he has left by then.
 
 **Matrix posts** go through `iris-matrix-send` only (never `hermes send`, see
 [Matrix sends](matrix-sends.md#matrix-sends)), with the text on its standard input and never in an
-argument, to the owner target (`IRIS_OWNER_TARGET`, `push` by default; with `matrix`, to the room in
+argument, to the owner target (the owner channel, `IRIS_OWNER_TARGET`, `matrix` by default: the room in
 `~/.local/share/iris/voice-notes-room`, else the gateway's home room). Work notices go to the work room. A failed post stays in the outbox and is retried
 on the next pass; one that keeps failing is given up after 6 hours.
 

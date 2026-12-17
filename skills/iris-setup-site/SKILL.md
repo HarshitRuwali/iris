@@ -4,7 +4,7 @@ description: Owns `~/.config/iris/env`, the file of settings that name this pers
 ---
 # Set up the site settings
 
-The repo names no one's place, machines or accounts. Each such value is a setting in a file under `~/.config/iris/` on the machine that runs Iris (`docs/site-settings.md` is the list; `tests/site-details-test.py` fails when a site value is written into a tracked file). This skill owns `~/.config/iris/env` as a file: it creates it from `deploy/voice/iris.env.example`, gives the helper `iris_env_set` that every other skill uses to set one line, and writes the lines that belong to no other part: the microphone and the speaker (`SRC`, `IRIS_SINK`), the place (`IRIS_WEATHER_LATLON`, `IRIS_PLACE`) and the fast tier (`IRIS_FAST`, `IRIS_FAST_URL`, `IRIS_FAST_MODEL`, and the lookup model). It also creates the optional `~/.config/iris/work-terms`.
+The repo names no one's place, machines or accounts. Each such value is a setting in a file under `~/.config/iris/` on the machine that runs Iris (`docs/site-settings.md` is the list; `tests/site-details-test.py` fails when a site value is written into a tracked file). This skill owns `~/.config/iris/env` as a file: it creates it from `deploy/voice/iris.env.example`, gives the helper `iris_env_set` that every other skill uses to set one line, and writes the lines that belong to no other part: the microphone and the speaker (`SRC`, `IRIS_SINK`), the place (`IRIS_WEATHER_LATLON`, `IRIS_PLACE`) the fast tier (`IRIS_FAST`, `IRIS_FAST_URL`, `IRIS_FAST_MODEL`, and the lookup model) and the owner channel (`IRIS_OWNER_TARGET`). It also creates the optional `~/.config/iris/work-terms`.
 
 It is the fourth core part: it runs after `iris-setup-machine` (which found the device node names), `iris-setup-hermes` and `iris-setup-matrix`, and before `iris-setup-voice`, which starts the units that read this file. Run again later, it changes single lines and restarts what reads them, once.
 
@@ -21,6 +21,8 @@ Collect these in one round, with the other skills' questions.
 3. **Do they run a local model server** for the "fast tier" (a small model that answers simple questions in under a second: an LM Studio, llama.cpp or Ollama style server with an OpenAI-compatible chat completions endpoint)? If yes: its address (for example `http://127.0.0.1:8099/v1/chat/completions`) and the model name it serves. Most people do not: the fast tier is then turned off (step 5) and nothing breaks. The fast tier sends no real API key (it sends the bearer token `iris`), so a hosted service that needs a key cannot be used for it.
 4. **Only if the person keeps work apart** (the question is asked once, in `iris-setup-matrix`, which makes the work room): which names always mean work, for example an employer's name. Stored in `~/.config/iris/work-terms`.
 
+5. **Where Iris sends things meant for the person** (notices, reports, results of background jobs): "Where should Iris send things meant for you (notices, reports, results of background jobs): your Matrix room (the default, already set up), the Hermes Mobile app, or another channel your Hermes is connected to (Telegram, Discord, Slack, Signal, ntfy and so on)?" Matrix when they do not care. For another channel, also the chat id if they want one other than that platform's home channel.
+
 Nothing here is secret, but the place is personal: the files are created private (mode 0600) and never put in the repo. The T3 files under `~/.config/iris/` (`t3-aliases.json`, `t3-links`, `machines.md`) belong to `iris-setup-t3`; nothing about them is asked here.
 
 ## Needs root
@@ -34,7 +36,7 @@ Run these from the checkout root. None of them prints a value that is not this s
 ```bash
 ls -ld ~/.config/iris; ls -l ~/.config/iris/ 2>&1          # does env exist, and work-terms?
 stat -c '%a %n' ~/.config/iris ~/.config/iris/env 2>&1     # expect 700 and 600
-grep -E '^(SRC|IRIS_SINK|IRIS_WEATHER_LATLON|IRIS_PLACE|IRIS_FAST|IRIS_FAST_URL|IRIS_FAST_MODEL|IRIS_LOOKUP_MODEL|IRIS_LOOKUP_PROVIDER)=' ~/.config/iris/env 2>/dev/null
+grep -E '^(SRC|IRIS_SINK|IRIS_OWNER_TARGET|IRIS_WEATHER_LATLON|IRIS_PLACE|IRIS_FAST|IRIS_FAST_URL|IRIS_FAST_MODEL|IRIS_LOOKUP_MODEL|IRIS_LOOKUP_PROVIDER)=' ~/.config/iris/env 2>/dev/null
 systemctl --user is-active iris-listen iris-voice-relay iris-corpus iris-lamp iris-relay-shadow 2>&1   # which daemons that read the file run now
 ```
 
@@ -44,7 +46,7 @@ What the answers mean:
 - A file that exists is the person's own, even when it is only the template: never overwrite it. Lines are changed one at a time with `iris_env_set` (step 2), which keeps a dated copy beside the file before the first change of the day.
 - An active line (not starting with `#`) of one of the names above that already holds a value: the person chose it before. `iris_env_set` refuses to change it without `replace`; ask the person before you pass it.
 - The template's lines all start with `#`: a setting that is only in the template is not set, and its default applies.
-- On a first setup every daemon is `inactive` (or the unit does not exist yet): nothing will be restarted in step 9.
+- On a first setup every daemon is `inactive` (or the unit does not exist yet): nothing will be restarted in step 10.
 
 ## Steps
 
@@ -201,9 +203,20 @@ How far this was checked: the function was run against a copy of `deploy/voice/i
 
    Skip this step when the tier is off or the person's Hermes provider is Anthropic (`iris-setup-hermes`, question 1).
 
-7. **Lines owned by other parts.** Each of these is written by its own skill with `iris_env_set`, never here: `IRIS_LAMP_MAC` (`iris-setup-lamp`), `IRIS_PRESENCE_*` (`iris-setup-presence`), `IRIS_NOTIFY_*` (`iris-setup-notifications`), `IRIS_MEMORY_*` (`iris-setup-memory`), `IRIS_VOICEPRINT_*` (`iris-setup-voiceprint`), `IRIS_PHONE_*` (`iris-setup-phone`). Leave their template lines commented.
+7. **The owner channel.** `IRIS_OWNER_TARGET` is where everything meant for the person goes: `iris-notify` notices, presence lines, the weekly `iris-learn` report, the morning brief when away, `iris-mail` digests and to-dos, background-job results, `t3-links-renew` failures, the `hermes-autoupdate` report and the `deploy-check` summary (`docs/voice/matrix-sends.md`, "Other channels"). A sender's own setting (for example `IRIS_MAIL_MATRIX_TARGET`) wins over it. Work posts, the voice notes room's session log, the alerts room, agent rooms, A2A hand-off acknowledgements and spoken approval questions stay where they are whatever this says (approvals Hermes asks in a chat appear in that chat). Matrix is the default, so when the person chose Matrix (or did not care) write nothing: an unset line means exactly the rooms Iris used before (the voice notes room, else the home room, per sender). Otherwise write the one value:
 
-8. **Work terms, only when the person keeps work apart** (question 4). `~/.config/iris/work-terms` is plain text, one term per line; blank lines and lines starting with `#` are ignored and whitespace around a term is stripped (`docs/voice/work-room.md`). Each line is a term that always counts as work, and also the label of a T3 environment that is always work (the relay, `iris-notify`, the background helper, the `work-mark` plugin and `t3-digest` all read the same file; `IRIS_SITE_WORK_TERMS` moves it). Terms are matched case-insensitively as whole words or phrases after hyphens and underscores become spaces, and the relay, the notifier, the background helper and `t3-digest` ignore a term shorter than five characters, so a short name needs a longer form. No term is built into the code: with no file the always-work list is empty. Create it private, only when it does not exist:
+   - **The Hermes Mobile app:** `IRIS_OWNER_TARGET` is `push`. Before it can work the person must, in the app, connect to the Hermes gateway and then open Settings, Notifications, Instances, pick the server and tap Set up notifications. Do not restate the rest: point them to Hermes's own "Hermes Mobile" page in its user guide (it covers the connection and the notification pairing). People who use the app also want `hermes-session-tidy` (component `hermes-session-tidy` of `deploy/hermes`), which hides Iris's machine sessions in Hermes's session lists.
+   - **Another channel:** `<platform>` (that platform's home channel in Hermes) or `<platform>:<chat_id>` (one chat), the platform being the lowercase Hermes name (`telegram`, `discord`, `slack`, `signal`, `ntfy`). The platform must already be set up and connected in Hermes (its own messaging docs, under "Messaging Gateway"); a `<platform>` alone needs a home channel set there, else give the explicit `platform:chat_id`.
+
+   ```bash
+   iris_env_set IRIS_OWNER_TARGET 'push'
+   ```
+
+   (or `'telegram:123456'` and so on). A platform name is lowercase (`[a-z][a-z0-9_]{0,31}`) and a chat id has no spaces; an invalid value is read as `matrix`, so a typo is silent apart from one stderr line from the sender. When a channel send fails for certain, the outbox queues the text for the Matrix home room (`fell back to Matrix: <reason>`); a send still running after its 20 s budget is reported `push unconfirmed:` and is not sent twice. Nothing needs a restart for the one-shot units; step 10 restarts the relay, which reads the line when it starts.
+
+8. **Lines owned by other parts.** Each of these is written by its own skill with `iris_env_set`, never here: `IRIS_LAMP_MAC` (`iris-setup-lamp`), `IRIS_PRESENCE_*` (`iris-setup-presence`), `IRIS_NOTIFY_*` (`iris-setup-notifications`), `IRIS_MEMORY_*` (`iris-setup-memory`), `IRIS_VOICEPRINT_*` (`iris-setup-voiceprint`), `IRIS_PHONE_*` (`iris-setup-phone`). Leave their template lines commented.
+
+9. **Work terms, only when the person keeps work apart** (question 4). `~/.config/iris/work-terms` is plain text, one term per line; blank lines and lines starting with `#` are ignored and whitespace around a term is stripped (`docs/voice/work-room.md`). Each line is a term that always counts as work, and also the label of a T3 environment that is always work (the relay, `iris-notify`, the background helper, the `work-mark` plugin and `t3-digest` all read the same file; `IRIS_SITE_WORK_TERMS` moves it). Terms are matched case-insensitively as whole words or phrases after hyphens and underscores become spaces, and the relay, the notifier, the background helper and `t3-digest` ignore a term shorter than five characters, so a short name needs a longer form. No term is built into the code: with no file the always-work list is empty. Create it private, only when it does not exist:
 
    ```bash
    [ -e ~/.config/iris/work-terms ] || ( umask 077; printf '%s\n' '# names that always mean work, one per line' 'acme corp' 'billing portal' > ~/.config/iris/work-terms )
@@ -211,7 +224,7 @@ How far this was checked: the function was run against a copy of `deploy/voice/i
 
    Use the person's real terms. When the file exists, add lines to it (`printf '%s\n' 'new term' >> ~/.config/iris/work-terms`), never overwrite it; `iris-setup-t3` may add T3 environment labels to the same file. No restart is needed: the relay reads it again when its modification time changes, `work-mark` reads it on every call and `t3-digest` on its next run. It only has an effect together with a work room (`iris-setup-matrix`, step 6) and, for tool-based marking, the `work-mark` plugin (`iris-setup-hermes`, step 8).
 
-9. **Restart what reads the file, once, after all edits.** Daemons read the file only when they start; the timers' one-shot units read it on each run and need nothing. On a first setup none of the daemons runs yet (this skill comes before `iris-setup-voice`), so this step does nothing. On a later run, restart only the daemons that run and read a line you changed, each once:
+10. **Restart what reads the file, once, after all edits.** Daemons read the file only when they start; the timers' one-shot units read it on each run and need nothing. On a first setup none of the daemons runs yet (this skill comes before `iris-setup-voice`), so this step does nothing. On a later run, restart only the daemons that run and read a line you changed, each once:
 
    ```bash
    systemctl --user is-active --quiet iris-voice-relay && systemctl --user restart iris-voice-relay
@@ -236,11 +249,12 @@ grep -c -E '^(SRC|IRIS_SINK)=' ~/.config/iris/env                      # 2
 grep -E '^(SRC|IRIS_SINK)=' ~/.config/iris/env | cut -d= -f2- | tr -d '"' | while read -r n; do
   pw-dump | grep -q "\"node.name\": \"$n\"" && echo "node present: $n" || echo "NODE MISSING: $n"
 done
-grep -E '^IRIS_(WEATHER_LATLON|PLACE|FAST|FAST_URL|FAST_MODEL|LOOKUP_MODEL|LOOKUP_PROVIDER)=' ~/.config/iris/env
+grep -E '^IRIS_(WEATHER_LATLON|PLACE|FAST|FAST_URL|FAST_MODEL|LOOKUP_MODEL|LOOKUP_PROVIDER|OWNER_TARGET)=' ~/.config/iris/env
+( set -a; . ~/.config/iris/env; set +a; iris-matrix-send --ping -t "${IRIS_OWNER_TARGET:-matrix}"; echo "exit=$?" )   # the owner channel can take a message now
 ( set -a; . ~/.config/iris/env; set +a; printf 'SRC=%s IRIS_SINK=%s\n' "$SRC" "$IRIS_SINK" )   # the file parses in a shell
 ```
 
-Done when: the modes are as shown; both device lines are set and both nodes are present in `pw-dump`; the place lines are set (or the person gave no place); either `IRIS_FAST="0"` is set or the model server answered the test call in step 5 and `IRIS_FAST_URL` and `IRIS_FAST_MODEL` are set; the shell line prints the two node names. Two checks wait for `iris-setup-voice` on a first setup and are part of its Verify: `iris-morning --dry-run` ending with the weather sentence for the right place, and the relay journal showing no repeated `fast: off` or `fast: keepalive failed` lines when the tier is on. On a later run of this skill, run both here after step 9:
+Done when: the modes are as shown; both device lines are set and both nodes are present in `pw-dump`; the place lines are set (or the person gave no place); either `IRIS_FAST="0"` is set or the model server answered the test call in step 5 and `IRIS_FAST_URL` and `IRIS_FAST_MODEL` are set; the shell line prints the two node names. The owner channel check needs the gateway from `iris-setup-hermes` running. Its outcomes (`docs/voice/matrix-sends.md`, "Other channels"): `ready` and exit 0 means the channel can take a message now; `ready` with `fell back to Matrix: <reason>` on stderr, exit 0, means the chosen channel cannot but Matrix can, so notices will reach the Matrix home room until the reason is fixed (for the app: not connected or notifications not set up in it; for another platform: not connected in Hermes, or no home channel and no chat id), and the person should be told; exit 1 means refused, neither the channel nor Matrix could be reached (gateway down, or the Matrix pieces not set up). A ping sends nothing to the person. With no `IRIS_OWNER_TARGET` line it is the plain Matrix ping. Two checks wait for `iris-setup-voice` on a first setup and are part of its Verify: `iris-morning --dry-run` ending with the weather sentence for the right place, and the relay journal showing no repeated `fast: off` or `fast: keepalive failed` lines when the tier is on. On a later run of this skill, run both here after step 10:
 
 ```bash
 ( set -a; . ~/.config/iris/env; set +a; ~/.local/bin/iris-morning --dry-run )
@@ -251,6 +265,7 @@ journalctl --user -u iris-voice-relay --since '-5 min' --no-pager | grep -E 'rel
 
 - What was set: the microphone and the speaker (by description), the place (name and the rounded coordinates, not secret but say them back), the fast tier on or off and why, the work terms if any, and where the file is (`~/.config/iris/env`, private, with a dated copy beside it from before the change).
 - What changes by voice: weather questions use their place; without a fast tier simple questions take a little longer, nothing else is lost.
+- Which channel was set for things meant for them (the Matrix room by default, the Hermes Mobile app, or another platform and chat), what the ping said (ready, or fell back to Matrix and why), and that work posts, the voice notes room log, the alerts room and agent rooms stay in Matrix whatever they choose. To change it later: run this skill again (with `replace`), then one restart of `iris-voice-relay`; setting it back to Matrix is `iris_env_set IRIS_OWNER_TARGET matrix replace`.
 - What was skipped: the place (no weather), the work terms, and the lines that belong to other parts.
 - How to change something later: run this skill again; it changes single lines and asks before replacing one they set. A model server added later means `IRIS_FAST_URL` and `IRIS_FAST_MODEL` set and `IRIS_FAST` set to `1` (with `replace`), then one restart of `iris-voice-relay`.
 
@@ -261,14 +276,14 @@ journalctl --user -u iris-voice-relay --since '-5 min' --no-pager | grep -E 'rel
 | `iris_env_set: ... does not exist` | The file was not created | Step 1 |
 | `... already holds another value; not changed` | The person set that line before | Ask; then the same call with `replace` |
 | `iris_env_set: the value for ... holds ...` | A character that the readers would treat differently | Use a form without it (a place name without the apostrophe at its start or end, for example) |
-| No acknowledgement clip after a bare "Iris" | `IRIS_SINK` unset, or the listener has not been restarted since it was set | Step 3, then step 9 |
-| Replies play on the wrong device | `IRIS_SINK` names another sink, or is unset and the default sink changed | Step 3 with the right node name and `replace`, then step 9 |
-| The listener records the wrong microphone or none (`MIC SILENT`, or `pw-record` errors in `journalctl --user -u iris-listen`) | `SRC` names another node or one that is gone | List the nodes again (`iris-setup-machine`, step 6), step 3 with `replace`, step 9 |
-| A change in the file has no effect | The daemon was not restarted (a value in this file wins over `Environment=` lines of the unit and its drop-ins, so a drop-in is not the cause), or the line is commented out, or the name is misspelt | Step 9; `grep -c '^NAME=' ~/.config/iris/env` must print `1` |
+| No acknowledgement clip after a bare "Iris" | `IRIS_SINK` unset, or the listener has not been restarted since it was set | Step 3, then step 10 |
+| Replies play on the wrong device | `IRIS_SINK` names another sink, or is unset and the default sink changed | Step 3 with the right node name and `replace`, then step 10 |
+| The listener records the wrong microphone or none (`MIC SILENT`, or `pw-record` errors in `journalctl --user -u iris-listen`) | `SRC` names another node or one that is gone | List the nodes again (`iris-setup-machine`, step 6), step 3 with `replace`, step 10 |
+| A change in the file has no effect | The daemon was not restarted (a value in this file wins over `Environment=` lines of the unit and its drop-ins, so a drop-in is not the cause), or the line is commented out, or the name is misspelt | Step 10; `grep -c '^NAME=' ~/.config/iris/env` must print `1` |
 | Weather is for the wrong place | The wrong town was picked | Step 4 with `replace` |
 | Weather questions go to Hermes and the morning brief has no weather | `IRIS_WEATHER_LATLON` unset or unreadable (it needs two numbers separated by a comma) | Step 4 |
 | `weather unavailable: ...` in the journal | The Open-Meteo fetch failed or took over 3 seconds | Check the network; nothing to change in the file |
 | `fast: off for 60 s: ...` and `fast: keepalive failed: ...` repeat | The fast tier's server is unreachable or answers an error | Fix the server, or `iris_env_set IRIS_FAST 0 replace` and restart `iris-voice-relay` once |
 | `iris-morning --dry-run` ignores the file | It does not read `~/.config/iris/env` itself; only its unit does | Load the file in the subshell as shown |
-| Work posts go to the personal room | A term is under five characters, the label does not match the T3 environment label, or no work room exists | Step 8; `iris-setup-matrix` step 6 |
+| Work posts go to the personal room | A term is under five characters, the label does not match the T3 environment label, or no work room exists | Step 9; `iris-setup-matrix` step 6 |
 | Lookups ("what's the news") fail the first time | `IRIS_LOOKUP_MODEL` names a model the person's Hermes has no credential for | Step 6 |

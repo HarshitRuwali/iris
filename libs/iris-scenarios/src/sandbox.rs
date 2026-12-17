@@ -495,8 +495,9 @@ fn places_env(p: &Paths, gateway_port: u16) -> Vec<(&'static str, String)> {
         ("HERMES_PYTHON", path(&p.hermes.join("no-python"))),
         ("IRIS_SPOTIFY_SEARCH", path(&p.hermes.join("no-search.py"))),
         ("IRIS_MATRIX_SEND", bin("iris-matrix-send")),
-        // Where owner notices go (the morning brief when he is away): the app, as deployed.
-        ("IRIS_OWNER_TARGET", "push".to_string()),
+        // Where owner notices go (the morning brief when he is away): the default, the Matrix
+        // voice notes room, else the home room.
+        ("IRIS_OWNER_TARGET", "matrix".to_string()),
         ("IRIS_TTS_BIN", bin("iris-tts")),
         ("IRIS_TTS_MODEL", path(&p.root.join("models/tts"))),
         ("IRIS_TTS_SOCKET", path(&p.run.join("iris-tts.sock"))),

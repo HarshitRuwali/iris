@@ -27,9 +27,10 @@ upload a local file. Every sender in this repository that posts text it did not 
 does so: the relay (his words and a reply, on stdin; only the recording of a session is an
 upload, as a `MEDIA:` message of its own), the morning brief, the presence and notify services,
 the weekly learning report, the mail job, the background skill, the hand-off plugin and
-`hermes-autoupdate`. `matrix` is the home room, `matrix:<room>:$<event>` a thread, and `push` a
-push notification to the Hermes Mobile app (below). A target other than
-`push`, `matrix` or `matrix:<room>[:<thread>]`, an empty message and a request over 256 KiB are
+`hermes-autoupdate`. `matrix` is the home room, `matrix:<room>:$<event>` a thread, and `push`,
+`<platform>` or `<platform>:<chat_id>` another channel the gateway is connected to (see "Other
+channels" at the end). A target that is none of `matrix`, `matrix:<room>[:<thread>]` and a channel
+target (a platform name is `[a-z][a-z0-9_]{0,31}` and not `matrix`), an empty message and a request over 256 KiB are
 refused, and so is every request while the Matrix adapter is not connected (a restart or a
 reconnect): Hermes's `send_message` tool would fall back to a one-shot connect then, and from
 a thread other than the gateway loop it cannot use the live adapter at all, so the plugin does
@@ -96,49 +97,6 @@ A send while the adapter is not connected is also still refused (the `--ping` fl
   had taken it. These settings are read from the gateway's environment (`~/.hermes/.env`).
 - Unreachable for longer than the max age: those requests are gone, and the log says so.
 
-The `push` target: the owner reads Iris on the official Hermes Mobile app, so a notification meant
-for the owner goes to `iris-matrix-send -t push` (the same chokepoint, so every sender keeps one
-way to post). The plugin sends the text through the gateway's own `push` platform adapter (from
-the `hermes-mobile-app-connector` plugin: `gateway_runner.adapters[Platform("push")]`, on the
-gateway event loop, like the Matrix adapter) to the push home channel (the gateway's configured
-`push` home channel, else `$HERMES_MOBILE_PUSH_HOME_CHANNEL`, else `device`). The adapter keeps
-the full text in a `push_delivery_*` session, so the app shows the whole message while the
-notification carries a preview. Push is text only: a `push` request is always handled as
-`text_only`, so a `MEDIA:` line is sent as plain text and nothing is uploaded, whatever the client
-asked.
-
-- Success: `{"ok": true, "result": {"success": true, "platform": "push"}}`. The command prints
-  `sent` (unless `-q`) and exits 0.
-- Budget: a push waits at most `$HERMES_MATRIX_OUTBOX_PUSH_TIMEOUT` seconds (default 20; the
-  adapter's own relay request times out at 15 s), so the caller always has an answer well inside
-  its own timeout (the shortest is 30 s, `iris-presence`). The Matrix send's 60 s and 20 s waits
-  never add to it, because a failed push is not sent to Matrix synchronously.
-- Failed for certain (adapter missing or not connected, the adapter reports a failure, or it
-  raises): the same text goes into the Matrix retry queue for the home room (text only; the
-  delay note, backoff and max age above apply), and the reply is the queued shape with two keys
-  added: `{"ok": true, "queued": true, "result": {"queued": true, "id": "...", "fallback":
-  "matrix", "reason": "..."}}`. The plugin logs one line naming the reason, never the text. The
-  Rust client returns `Delivery::Fallback { reason, queued: true }`; the command exits 0, prints
-  no `sent`, and writes the `queued:` line and then `fell back to Matrix: <reason>` to stderr.
-  Only when there is no usable queue (none configured, full, or a text over 15000 bytes) is the
-  text sent to Matrix synchronously, and the reply is the Matrix reply with `fallback` and
-  `reason` added to its `result` (`{"ok": true, "result": {"success": true, "message_id": "...",
-  "fallback": "matrix", "reason": "..."}}`; the command prints `sent` and the same stderr line).
-  If that also fails, the reply is the normal refusal (exit 1).
-- Still running at the budget: the push may yet reach the app, so the gateway does not fall back
-  (that could post the text twice). The reply is `{"ok": true, "result": {"success": true,
-  "platform": "push", "uncertain": true, "reason": "push send still running after 20s"}}`. The
-  client returns `Delivery::Unconfirmed { reason }`; the command exits 0, prints `sent` (unless
-  `-q`) and writes `push unconfirmed: <reason>` to stderr. It is not retried: the text is
-  delivered at most once.
-- A `push` is never put in the retry queue itself; only the Matrix post made for a failed push
-  is.
-- Ping: `iris-matrix-send --ping -t push` sends `{"type": "ping", "target": "push"}` and sends
-  nothing. `{"ok": true}` means push could send now (`ready`). `{"ok": true, "fallback": "matrix",
-  "reason": "..."}` means push could not but Matrix could: the command prints `ready` and the
-  `fell back to Matrix:` line, exit 0. When neither could, exit 1 with the Matrix reason. A ping
-  without `-t push` (or with any other target) is the plain ping and ignores push.
-
 Messages sent to Iris while the gateway restarts (the nightly update restarts it) are skipped
 at start: the log says `initial sync skipped N message(s) older than startup`. Hermes can replay
 them. In `~/.hermes/config.yaml` set:
@@ -179,7 +137,7 @@ a socket another live server answers on is never taken over.
 Limits: a Matrix target is a room id (`!id:server` or a v12 `!id`), not a room name or `#alias`. A
 send waits at most 20 s behind another one and 60 s for itself, so every caller's timeout
 (90 s in `iris-mail`, 120 s elsewhere) is longer: a failure the caller reports was not sent
-later. A `push` is answered within its own budget (20 s by default, see above), never the sum
+later. A channel target (`push`, `telegram`...) is answered within its own budget (20 s by default, see "Other channels"), never the sum
 of a push wait and a Matrix send. Text is copied into the room's (or thread's) gateway session, as `send_message`
 does, so a reply in that thread sees what was posted.
 
@@ -191,3 +149,71 @@ journal and to `~/.local/state/hermes-autoupdate/unsent-report.txt`, the run exi
 unit shows as failed, and the next run that can send says that an earlier report was not
 sent. A host whose gateway does not load the plugin therefore cannot report: install and
 enable the plugin there first.
+
+## Other channels: push and any gateway platform
+
+The owner reads Iris wherever they chose at onboarding: the Matrix home room, the official Hermes
+Mobile app, or another platform the Hermes gateway is connected to (telegram, discord, slack,
+signal, ntfy, email...). A notification meant for the owner goes to `iris-matrix-send -t <target>`
+(the same chokepoint, so every sender keeps one way to post).
+
+Target grammar (the Rust client and the plugin accept exactly the same strings):
+
+| Target | Goes to |
+|---|---|
+| `matrix`, `matrix:<room>[:<thread>]` | Matrix, as everywhere above (nothing changed) |
+| `push` | the gateway's `push` platform (the Hermes Mobile app) |
+| `<platform>` | that platform's home channel |
+| `<platform>:<chat_id>` | that chat of that platform |
+
+A platform is `^[a-z][a-z0-9_]{0,31}$` and not `matrix`. A chat id is one non-empty run without
+white space or control characters: a plain chat id as the platform names it (`telegram:-100123`). A
+thread or topic suffix is not split out; it is passed to the adapter as part of the id, which
+the platform then refuses, so the send falls back. Anything else
+(`Push`, `telegram:`, `tele gram`) is refused before it is sent.
+
+The plugin sends the text through `runner.adapters[Platform(<platform>)]` on the gateway event
+loop, like the Matrix adapter. Text only: such a request is always handled as `text_only`, so a
+`MEDIA:` line is sent as plain text and nothing is uploaded, whatever the client asked. The chat
+is the explicit `:<chat_id>`, else the platform's home channel from the gateway config
+(`get_home_channel`), else, for `push` only, `$HERMES_MOBILE_PUSH_HOME_CHANNEL`, else `device`. A
+platform other than `push` with neither a chat id nor a home channel is a definite failure
+(below). `push` comes from the `hermes-mobile-app-connector` plugin, which keeps the full text in
+a `push_delivery_*` session, so the app shows the whole message while the notification carries a
+preview. A platform name Hermes does not know is a failure like any other, never an error: the
+lookup of `Platform(<name>)` is guarded.
+
+- Success: `{"ok": true, "result": {"success": true, "platform": "<platform>"}}`. The command
+  prints `sent` (unless `-q`) and exits 0.
+- Budget: a send waits at most `$HERMES_MATRIX_OUTBOX_CHANNEL_TIMEOUT` seconds (default 20; the
+  older name `$HERMES_MATRIX_OUTBOX_PUSH_TIMEOUT` still works; the push adapter's own relay
+  request times out at 15 s), so the caller always has an answer well inside its own timeout (the
+  shortest is 30 s, `iris-presence`). The Matrix send's 60 s and 20 s waits never add to it,
+  because a failed channel send is not sent to Matrix synchronously.
+- Failed for certain (no such platform, adapter missing or not connected, no chat id, the adapter
+  reports a failure, or it raises): the same text goes into the Matrix retry queue for the home
+  room (text only; the delay note, backoff and max age above apply), and the reply is the queued
+  shape with two keys added: `{"ok": true, "queued": true, "result": {"queued": true, "id":
+  "...", "fallback": "matrix", "reason": "..."}}`. The reason names the platform (for example
+  `the gateway's telegram adapter is missing or not connected`). The plugin logs one line naming
+  the reason, never the text. The Rust client returns `Delivery::Fallback { reason, queued: true
+  }`; the command exits 0, prints no `sent`, and writes the `queued:` line and then `fell back to
+  Matrix: <reason>` to stderr. Only when there is no usable queue (none configured, full, or a
+  text over 15000 bytes) is the text sent to Matrix synchronously, and the reply is the Matrix
+  reply with `fallback` and `reason` added to its `result` (`{"ok": true, "result": {"success":
+  true, "message_id": "...", "fallback": "matrix", "reason": "..."}}`; the command prints `sent`
+  and the same stderr line). If that also fails, the reply is the normal refusal (exit 1).
+- Still running at the budget: the text may yet arrive, so the gateway does not fall back (that
+  could deliver it twice). The reply is `{"ok": true, "result": {"success": true, "platform":
+  "<platform>", "uncertain": true, "reason": "<platform> send still running after 20s"}}`. The
+  client returns `Delivery::Unconfirmed { reason }`; the command exits 0, prints `sent` (unless
+  `-q`) and writes `push unconfirmed: <reason>` to stderr (the word `push` is fixed, whatever the
+  platform). It is not retried: the text is delivered at most once.
+- A channel request is never put in the retry queue itself; only the Matrix post made for a
+  failed one is.
+- Ping: `iris-matrix-send --ping -t <target>` for a channel target sends `{"type": "ping",
+  "target": "<target>"}` and sends nothing. `{"ok": true}` means the send could go out now
+  (`ready`). `{"ok": true, "fallback": "matrix", "reason": "..."}` means it could not but Matrix
+  could: the command prints `ready` and the `fell back to Matrix:` line, exit 0. When neither
+  could, exit 1 with the Matrix reason. A ping without a channel target (or with an invalid one)
+  is the plain Matrix ping.

@@ -398,9 +398,9 @@ def _build_digest(sub: Any) -> None:
     )
     news.add_argument(
         "--deliver",
-        choices=("push", "matrix", "stdout"),
+        choices=("owner", "push", "matrix", "stdout"),
         default="stdout",
-        help="push: the owner target (the Hermes app, the Matrix home room as its fallback); "
+        help="owner: the owner target (IRIS_OWNER_TARGET, matrix by default; push is an alias); "
         "matrix: the Matrix home room; stdout: print",
     )
     _add_llm_options(news)
@@ -422,9 +422,9 @@ def _build_todos(sub: Any) -> None:
     gm.add_argument("--sink", choices=SINKS, default="queue")
     gm.add_argument(
         "--deliver",
-        choices=("push", "matrix", "stdout"),
+        choices=("owner", "push", "matrix", "stdout"),
         default="stdout",
-        help="push: the owner target (the Hermes app, the Matrix home room as its fallback); "
+        help="owner: the owner target (IRIS_OWNER_TARGET, matrix by default; push is an alias); "
         "matrix: the Matrix home room; stdout: print",
     )
     gm.add_argument(

@@ -207,9 +207,14 @@ def test_post_target_is_the_matrix_room_or_the_owner_target():
         check(h.post_target(dm) == f"matrix:{ROOM}", "DM target")
     os.environ.pop("IRIS_OWNER_TARGET", None)
     for row in ({"source": "api_server", "chat_id": "x"}, {"source": "cli"}, {}):
-        check(h.post_target(row) == "push", f"the default owner target: {row}")
-    os.environ["IRIS_OWNER_TARGET"] = "matrix"
-    check(h.post_target({"source": "cli"}) == "matrix", "IRIS_OWNER_TARGET switches it")
+        check(h.post_target(row) == "matrix", f"the default owner target: {row}")
+    for value, want in (
+        ("push", "push"),
+        ("telegram:7", "telegram:7"),
+        ("No Way", "matrix"),
+    ):
+        os.environ["IRIS_OWNER_TARGET"] = value
+        check(h.post_target({"source": "cli"}) == want, f"IRIS_OWNER_TARGET={value}")
     os.environ.pop("IRIS_OWNER_TARGET")
     # a Matrix session still acks into its own thread through the hooks
     home()

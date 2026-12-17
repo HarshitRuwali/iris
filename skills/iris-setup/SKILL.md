@@ -33,12 +33,12 @@ the person wants.
 | `iris-setup-music` | "Play ...", "pause", "next" on a speaker named Iris | Spotify Premium, access to Spotify's Soloist client |
 | `iris-setup-lamp` | "Lamp on", looks and modes | One kind of Bluetooth lamp controller, named in the skill |
 | `iris-setup-presence` | Home or away from the phone, acts on leaving and arriving; also puts the lamp on at sunset, or on arrival after dark, when they are home | Tailscale on the box and the phone |
-| `iris-setup-notifications` | Notices nobody asked for, and a weekday morning brief | The Matrix room; some notices need other parts; the meeting heads-up does not work yet (see below) |
+| `iris-setup-notifications` | Notices nobody asked for, and a weekday morning brief | The owner channel (Matrix by default; the Matrix core is still required); some notices need other parts; the meeting heads-up does not work yet (see below) |
 | `iris-setup-memory` | A store of facts and daily summaries, readable by Hermes | Nothing, a model server for the writer if wanted; nothing logs voice exchanges into it yet (see below) |
 | `iris-setup-voiceprint` | Wakes that are not the owner's voice are dropped in a noisy room | A cohort mean file the repo cannot make (see below), then about ten minutes of the person speaking |
 | `iris-setup-dashboard` | A status page on the person's own devices | Tailscale |
 | `iris-setup-phone` | Push to talk from a phone or watch | Tailscale, a client app |
-| `iris-setup-learning` | A weekly job that learns misheard commands | The Matrix room |
+| `iris-setup-learning` | A weekly job that learns misheard commands | The owner channel (Matrix by default; the Matrix core is still required) |
 | `iris-setup-mail` | A newsletter digest and to-dos from Gmail, read-only | A Google Cloud project of the person's own, a model server on their own machine or network |
 | `iris-setup-google` | Gmail and Calendar through Google's hosted MCP servers | A Google Cloud project of the person's own |
 | `iris-setup-t3` | Coding work sent to T3 Code, "where are we on ..." | A running T3 Code with the provider and models its Hermes skill names (see below) |
@@ -87,6 +87,10 @@ For the core that list is short:
 - the Matrix homeserver, Iris's account and its password, and the person's own Matrix id;
 - whether they keep work apart (a separate work room), and if so the names that mean work;
 - the nearest city;
+- where Iris should send things meant for them (notices, reports, results of background
+  jobs): their Matrix room (the default, already set up), the Hermes Mobile app,
+  or another channel their Hermes is connected to (Telegram, Discord, Slack, Signal, ntfy and
+  so on); `iris-setup-site` writes the answer;
 - whether they have a model server on their network for the fast tier (most people do not:
   it is then turned off).
 

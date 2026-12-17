@@ -168,15 +168,15 @@ impl Client {
             .map(|_| ())
     }
 
-    /// Like [`Client::ping`] for `target`: with [`Target::push`] it asks whether a push could go
-    /// out. `Ok(Delivery::Sent)` means it could, `Ok(Delivery::Fallback { .. })` that only the
-    /// Matrix home room could take it, and [`Error::Refused`] that neither could. Any other target
-    /// is the plain ping.
+    /// Like [`Client::ping`] for `target`: with a channel target (`push`, `telegram:1`...) it asks
+    /// whether a send there could go out. `Ok(Delivery::Sent)` means it could,
+    /// `Ok(Delivery::Fallback { .. })` that only the Matrix home room could take it, and
+    /// [`Error::Refused`] that neither could. A Matrix target is the plain ping.
     pub fn ping_target(&self, target: &Target, timeout: Duration) -> Result<Delivery, Error> {
-        let line = if target.is_push() {
-            wire::PUSH_PING_LINE
+        let line = if target.is_channel() {
+            wire::ping_line(target)
         } else {
-            wire::PING_LINE
+            wire::PING_LINE.to_owned()
         };
         self.answer(line.as_bytes(), timeout, "not ready")
     }

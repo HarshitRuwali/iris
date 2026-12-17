@@ -112,7 +112,7 @@ fn what_the_constructors_build_the_plugin_reads_back() {
 
 /// The pieces of a target string that matter to the accept check: the three prefixes, a near miss
 /// of each, the separator and a letter.
-const TARGET_PIECES: &[&str] = &["push", "matrix", "matrix:", ":", "x", "Push", " "];
+const TARGET_PIECES: &[&str] = &["push", "matrix", "matrix:", ":", "x", "Push", " ", "_", "1"];
 
 /// The client accepts a target string exactly when the gateway plugin's own `valid_target` does
 /// (every string of up to four pieces of [`TARGET_PIECES`], bounded), so a target the client lets
@@ -138,5 +138,33 @@ fn the_client_accepts_the_targets_the_plugin_accepts() {
         assert_eq!(ours, plugin_says, "{target:?}");
     }
     assert!(Target::parse("push").is_ok());
-    assert!(Target::parse("pushx").is_err());
+    assert!(Target::parse("Push").is_err());
+}
+
+/// Every character below U+3100 (all the white space and control characters that matter, and
+/// the C1 range, U+0085, U+00A0, U+2028 and U+3000 among them) as the one character of a chat id,
+/// and as a platform name: the client and the plugin's `valid_target` agree on each.
+#[test]
+fn the_client_and_the_plugin_agree_on_every_chat_id_character() {
+    let mut targets = Vec::new();
+    for c in all_chars().filter(|c| *c < '\u{3100}') {
+        targets.push(format!("telegram:{c}"));
+        targets.push(format!("a{c}"));
+    }
+    let Some(out) = python(
+        targets
+            .iter()
+            .map(|t| format!("v:{}", hex(t.as_bytes())))
+            .collect(),
+    ) else {
+        return;
+    };
+    for (target, plugin_says) in targets.iter().zip(&out) {
+        let ours = if Target::parse(target).is_ok() {
+            "1"
+        } else {
+            "0"
+        };
+        assert_eq!(ours, plugin_says, "{target:?}");
+    }
 }

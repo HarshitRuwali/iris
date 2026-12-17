@@ -19,6 +19,7 @@ The units of the voice loop load this file (`EnvironmentFile=`). The template is
 | Setting | What it names | Without it | Owned by |
 |---|---|---|---|
 | `SRC`, `IRIS_SINK` | The microphone and the speaker, as PipeWire node names | The default source and sink; no acknowledgement clip | [Listener settings](voice/config/iris-listen.md), [Relay settings](voice/config/iris-voice-relay.md) |
+| `IRIS_OWNER_TARGET` | The owner channel: where things meant for the owner go (notices, reports, background-job results), chosen in `iris-setup-site` | `matrix`: the voice notes room, else the home room | [Matrix sends](voice/matrix-sends.md#other-channels-push-and-any-gateway-platform) |
 | `IRIS_WEATHER_LATLON`, `IRIS_PLACE` | The place, for the weather and the sunset | No weather report | [Morning brief](voice/morning-brief.md), [Presence](voice/presence.md) |
 | `IRIS_LAMP_MAC` | The lamp's Bluetooth address | Lamp commands stop with a message | [Lamp](voice/lamp.md) |
 | `IRIS_PRESENCE_PHONE` | The phone's tailnet name | Presence does nothing | [Presence](voice/presence.md) |

@@ -22,7 +22,7 @@ wait for the thread and post its outcome.
 
 A request to look into something (look into, investigate, check why, find a fix for) is handed
 over in one turn: Hermes starts the helper in that turn and answers with one plain sentence
-("On it; the result will come to your phone."), with no "if", "but" or "not sure" and no question, and the turn ends. It never waits,
+("On it; I'll send you the result."), with no "if", "but" or "not sure" and no question, and the turn ends. It never waits,
 polls or asks what he means first: it picks the most likely meaning and the goal tells the
 helper to say which one it chose. The "Yes or no?" rule in `INSTRUCTIONS` comes first: a
 request whose fix is itself a critical action gets the question and nothing starts until he
@@ -37,11 +37,11 @@ The result is posted, never spoken: a finished job does not interrupt the room. 
 through `iris-matrix-send -q -t TARGET --text-only -`, the text on stdin (see [Matrix sends](matrix-sends.md#matrix-sends)): the first line is the
 one-sentence outcome, led by `Done:`, `Stopped:` or, for a worker that vanished, `Lost:`, then the
 helper's fuller answer without its `SPOKEN:` line, capped. TARGET is the job's `--deliver` target
-when it has one (`push`, the Hermes app, or a `matrix:` room or thread), else the owner target
-(`IRIS_OWNER_TARGET`, `push` by default; `matrix` means the voice notes room, whose id is read from
+when it has one (`push`, the Hermes Mobile app, `<platform>[:<chat_id>]` of another gateway platform, or a `matrix:` room or thread), else the owner channel
+(`IRIS_OWNER_TARGET`, set during setup in `iris-setup-site`; `matrix` by default and means the voice notes room, whose id is read from
 `IRIS_DATA_DIR/voice-notes-room`, the file the relay reads, and when that file is missing the post is
 skipped, the reason goes to the job's `<id>.stderr` and the result stays in `bg_task.py show JOB_ID`). A job about his work is posted
-to the work room instead, never to the app or the voice notes room (see [Work room](work-room.md#work-room)). A request made in a Matrix
+to the work room instead, never to the owner channel or the voice notes room (see [Work room](work-room.md#work-room)). A request made in a Matrix
 thread is handed over with `bg_task.py start --deliver matrix:!room[:server][:$thread]` (room
 versions 12 and later have no `:server` part): the `a2a-handoff` Hermes plugin
 (`hermes/plugins/a2a-handoff/`) adds `--deliver` for the session's room and thread to a
@@ -86,7 +86,7 @@ reads the records and writes only `mentioned` and, for a job whose worker died, 
 `error` and `spoken`. The fields it uses: `id`, `title` (a few words), `status` (`running`,
 `done`, `failed`, `stopped` or `cancelled`), `pid`, `started_ts` (epoch seconds),
 `budget_s` (the helper's time budget in seconds), `model` and `provider` (what the helper runs on; the relay does not read them), `steps`, `spoken` (the one-sentence
-outcome: said aloud in `speak` mode, sent to his phone otherwise) and `result` (`matrix` or `speak`, the mode the job
+outcome: said aloud in `speak` mode, sent to the owner channel otherwise) and `result` (`matrix` or `speak`, the mode the job
 was started in; the relay treats only `matrix` as not spoken).
 
 Every fresh request (not a test run, not an answer to her own question) gets a short
@@ -97,7 +97,7 @@ mention it only if asked or relevant, and carries only what the skill recorded a
 state: the running jobs as `<title> (<id>, <N> min so far, <S> steps)` and the jobs that
 ended (`done`, `failed`, `stopped`) and were not mentioned yet as `<title> (<id>, <status>)`,
 followed by `: <the outcome sentence>` when the job has one. A job whose `result` is `matrix` is
-listed under "Ended, result sent to his phone and not spoken (say it only if asked)"; one that was
+listed under "Ended, result sent to the owner channel and not spoken (say it only if asked)"; one that was
 spoken under "Ended, result already announced aloud". A job that ended without an `announce` is
 therefore still reported once, as just ended, and Iris answers about it by voice. It never carries a job's latest step, goal or error: they
 come from tool inputs and fetched pages, and `bg_task.py show JOB_ID` has them for Hermes to

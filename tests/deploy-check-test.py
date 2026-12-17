@@ -59,7 +59,7 @@ esac
 """
 MATRIX_STUB = """#!/usr/bin/env bash
 # the text comes on stdin, never as an argument
-[ "$*" = "-t ${EXPECT_TARGET:-push} --text-only -" ] || { echo "unexpected arguments: $*" >&2; exit 2; }
+[ "$*" = "-t ${EXPECT_TARGET:-matrix} --text-only -" ] || { echo "unexpected arguments: $*" >&2; exit 2; }
 cat >>"$STATE/matrix.log"
 echo >>"$STATE/matrix.log"
 [ -z "$MATRIX_QUEUED" ] || echo "queued: the homeserver is unreachable; the gateway will retry" >&2
@@ -723,13 +723,13 @@ class Whole(Fakes):
         self.assertEqual(code, 1)
         self.assertIn("matrix post failed: iris-matrix-send exited 3", err)
 
-    def test_the_summary_goes_to_push_by_default_and_matrix_when_asked(self):
+    def test_the_summary_goes_to_matrix_by_default_and_push_when_asked(self):
         self.start_relay()
         self.assertEqual(self.run_main()[0], 0)
         self.assertIn("deploy check: pass", self.matrix())
         (self.state / "matrix.log").unlink()
-        os.environ["IRIS_OWNER_TARGET"] = "matrix"
-        os.environ["EXPECT_TARGET"] = "matrix"
+        os.environ["IRIS_OWNER_TARGET"] = "push"
+        os.environ["EXPECT_TARGET"] = "push"
         self.addCleanup(os.environ.pop, "IRIS_OWNER_TARGET", None)
         self.addCleanup(os.environ.pop, "EXPECT_TARGET", None)
         self.assertEqual(self.run_main()[0], 0)

@@ -11,8 +11,8 @@ has less than --days left (default 7), or that is missing:
   revoke the older Hermes sessions.
 
 A pairing code is never printed, logged or put on a command line. Any failure is sent to the
-owner target (IRIS_OWNER_TARGET, `push` by default: the Hermes app, the Matrix home room as
-its fallback) with iris-matrix-send and the exit status is 1. See docs/hermes-t3code.md.
+owner target (IRIS_OWNER_TARGET, `matrix` by default: the Matrix home room; or `push`, the
+Hermes app, or another gateway platform) with iris-matrix-send and the exit status is 1. See docs/hermes-t3code.md.
 
 usage: t3-links-renew [--days N] [--config PATH] [--dry-run]
 """
@@ -22,6 +22,7 @@ import datetime as dt
 import json
 import os
 import pathlib
+import re
 import socket
 import subprocess
 import sys
@@ -172,8 +173,18 @@ def renew_hermes(now, days, dry):
 
 
 def owner_target():
-    """Where a notice for the owner goes: IRIS_OWNER_TARGET, else `push`."""
-    return os.environ.get("IRIS_OWNER_TARGET", "").strip() or "push"
+    """Where a notice for the owner goes: IRIS_OWNER_TARGET when it fits the outbox's target
+    grammar (matrix, matrix:<room>[:<thread>], push, <platform>, <platform>:<chat_id>), else
+    `matrix`, the Matrix home room (said once on stderr for an invalid value)."""
+    value = os.environ.get("IRIS_OWNER_TARGET", "").strip()
+    if not value:
+        return "matrix"
+    if re.fullmatch(r"[a-z][a-z0-9_]{0,31}(:[^\s\x00-\x1f\x7f]+)?", value):
+        return value
+    if not getattr(owner_target, "said", False):
+        owner_target.said = True
+        print("IRIS_OWNER_TARGET is not a valid target, using matrix", file=sys.stderr)
+    return "matrix"
 
 
 def notify(text):

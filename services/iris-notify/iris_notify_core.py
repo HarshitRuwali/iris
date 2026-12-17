@@ -222,7 +222,7 @@ def merge_spoken(texts, limit=ANNOUNCE_MAX_CHARS):
 
 def post(notice, target, cfg, deps):
     """Post a notice: to the work room for WORK (a Matrix room), else to the owner target
-    (IRIS_OWNER_TARGET, `push` by default; `matrix` is the voice notes room, else the home
+    (IRIS_OWNER_TARGET, `matrix` by default: the voice notes room, else the home
     room). True when it was sent or is deliberately sent nowhere (a work notice with no
     work room)."""
     if target == WORK:

@@ -170,8 +170,8 @@ def expected_target(case, is_work):
     matrix = case["result"] in ("matrix",)
     deliver = case["deliver"]
     if not is_work:
-        # no --deliver and no IRIS_OWNER_TARGET: the owner target, push
-        return deliver or ("push" if matrix else None)
+        # no --deliver and no IRIS_OWNER_TARGET: the owner target, matrix, the voice notes room
+        return deliver or (personal if matrix else None)
     in_personal = deliver == "push" or bool(
         deliver
         and personal

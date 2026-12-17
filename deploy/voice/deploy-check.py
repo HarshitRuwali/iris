@@ -2,7 +2,7 @@
 """End-to-end check of the live voice loop, for after any deploy. Safe to run at any time:
 it restarts nothing, plays nothing, never touches the lamp or the player and reads no
 secret. It reports each check as PASS, WARN, FAIL or SKIP and, unless --quiet, sends one line to
-the owner target (IRIS_OWNER_TARGET, push by default) with iris-matrix-send. Exit status 0 when nothing failed, 1 otherwise, 2 for a usage
+the owner target (IRIS_OWNER_TARGET, matrix by default) with iris-matrix-send. Exit status 0 when nothing failed, 1 otherwise, 2 for a usage
 error.
 
 Checks (see docs/voice/deploy-check.md):
@@ -749,9 +749,18 @@ QUEUED_NOTE = "matrix post queued: the gateway will send it when the homeserver 
 
 
 def owner_target():
-    """Where a notice for the owner goes: IRIS_OWNER_TARGET, else `push` (the Hermes app, with
-    the Matrix home room as its fallback)."""
-    return os.environ.get("IRIS_OWNER_TARGET", "").strip() or "push"
+    """Where a notice for the owner goes: IRIS_OWNER_TARGET when it fits the outbox's target
+    grammar (matrix, matrix:<room>[:<thread>], push, <platform>, <platform>:<chat_id>), else
+    `matrix`, the Matrix home room (said once on stderr for an invalid value)."""
+    value = os.environ.get("IRIS_OWNER_TARGET", "").strip()
+    if not value:
+        return "matrix"
+    if re.fullmatch(r"[a-z][a-z0-9_]{0,31}(:[^\s\x00-\x1f\x7f]+)?", value):
+        return value
+    if not getattr(owner_target, "said", False):
+        owner_target.said = True
+        print("IRIS_OWNER_TARGET is not a valid target, using matrix", file=sys.stderr)
+    return "matrix"
 
 
 def post_matrix(line):

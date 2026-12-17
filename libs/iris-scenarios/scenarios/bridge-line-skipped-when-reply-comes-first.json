@@ -24,7 +24,7 @@
       {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav"]}
     ],
     "gateway:run-1": [
-      {"POST":"/v1/runs","body":{"conversation_history":[],"input":"check the latest alert in the homelab","instructions":{"base":"fnv:0a46de2d6a","tail":"It is now <time>. Answer a question about the time, the date or the day from this, without a tool."},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-<stamp>"}},
+      {"POST":"/v1/runs","body":{"conversation_history":[],"input":"check the latest alert in the homelab","instructions":{"base":"fnv:46c4b6c514","tail":"It is now <time>. Answer a question about the time, the date or the day from this, without a tool."},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-<stamp>"}},
       {"GET":"/v1/runs/run-1/events"},
       {"GET":"/v1/runs/run-1"}
     ],

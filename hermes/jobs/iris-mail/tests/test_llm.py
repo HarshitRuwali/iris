@@ -29,7 +29,7 @@ class SettingsTests(IsolatedCase):
         self.assertEqual(settings.llm_extra_body, {"reasoning_effort": "none"})
         self.assertEqual(settings.llm_api_key, "")
         self.assertEqual(settings.matrix_target, "")
-        self.assertEqual(settings.owner_target, "push")
+        self.assertEqual(settings.owner_target, "matrix")
         self.assertEqual(settings.reminders_list, "Iris")
 
     def test_precedence_is_flag_then_env_then_file_then_default(self) -> None:

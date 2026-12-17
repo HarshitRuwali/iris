@@ -1,10 +1,12 @@
-//! Where a post goes: the app (push), the home room, a room, or a thread in a room.
+//! Where a post goes: the home room, a room, a thread in a room, or another channel.
 //!
-//! On the wire a target is one string: `push` (a push notification to the Hermes Mobile app, with
-//! the gateway falling back to the Matrix home room), `matrix` (the gateway's home room),
-//! `matrix:<room>`, or `matrix:<room>:$<event>` (a thread). The client checks only that the
-//! string is `push`, `matrix` or starts with `matrix:`; the plugin in the gateway decides the rest. [`Target::parse`] applies
-//! exactly that check, so the command line accepts what the Python client accepts. The
+//! On the wire a target is one string: `matrix` (the gateway's home room), `matrix:<room>`,
+//! `matrix:<room>:$<event>` (a thread), `push` (a push notification to the Hermes Mobile app) or
+//! `<platform>` and `<platform>:<chat_id>` for any other platform the gateway is connected to
+//! (`telegram`, `discord`, `ntfy`...; the platform is `[a-z][a-z0-9_]{0,31}` and not `matrix`, the
+//! chat id one run without white space or control characters). A channel target the gateway
+//! cannot deliver goes to the Matrix home room instead. The client checks only the shape; the
+//! plugin in the gateway decides the rest. [`Target::parse`] applies exactly that check. The
 //! constructors [`Target::room`] and [`Target::thread`] are stricter: they build the string from
 //! parts and refuse a part that is not a Matrix id.
 
@@ -19,7 +21,8 @@ pub struct Target(String);
 /// Why a target could not be built.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TargetError {
-    /// The string is not `push` or `matrix` and does not start with `matrix:`.
+    /// The string is not `matrix`, does not start with `matrix:` and is not a channel target
+    /// (`<platform>` or `<platform>:<chat_id>`).
     NotMatrix,
     /// The room id is empty, does not start with `!`, or has a space, a control character or
     /// `:$` (the plugin splits a thread off at the first `:$`).
@@ -32,7 +35,7 @@ impl fmt::Display for TargetError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             TargetError::NotMatrix => {
-                "the target must be 'push', 'matrix' or 'matrix:<room>[:<thread>]'"
+                "the target must be 'matrix', 'matrix:<room>[:<thread>]', 'push', '<platform>' or '<platform>:<chat_id>'"
             }
             TargetError::BadRoom => {
                 "a Matrix room id starts with '!' and has no spaces, control characters or ':$'"
@@ -53,6 +56,27 @@ fn is_id(id: &str, sigil: char) -> bool {
         && !id.chars().any(|c| text::is_space(c) || c.is_control())
 }
 
+/// `(platform, chat)` of a channel target: `<platform>` or `<platform>:<chat_id>`, the platform
+/// `[a-z][a-z0-9_]{0,31}` and not `matrix`, the chat one non-empty run without white space or
+/// control characters (the plugin's `parse_channel`).
+fn channel_parts(raw: &str) -> Option<(&str, Option<&str>)> {
+    let (platform, chat) = match raw.split_once(':') {
+        Some((platform, chat)) => (platform, Some(chat)),
+        None => (raw, None),
+    };
+    let mut chars = platform.chars();
+    let shape = chars.next().is_some_and(|c| c.is_ascii_lowercase())
+        && platform.len() <= 32
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+    let chat_ok = chat.is_none_or(|chat| {
+        !chat.is_empty()
+            && !chat
+                .chars()
+                .any(|c| text::is_space(c) || c <= '\u{1f}' || c == '\u{7f}')
+    });
+    (shape && platform != "matrix" && chat_ok).then_some((platform, chat))
+}
+
 impl Target {
     /// A push notification to the app (`push`): text only, and the gateway sends it to the
     /// Matrix home room instead when the push adapter cannot.
@@ -63,6 +87,24 @@ impl Target {
     /// Whether this is [`Target::push`].
     pub fn is_push(&self) -> bool {
         self.0 == "push"
+    }
+
+    /// Whether this is a channel target (`push`, `telegram:123`...) and not a Matrix one.
+    pub fn is_channel(&self) -> bool {
+        channel_parts(&self.0).is_some()
+    }
+
+    /// A channel target for `platform` (not `matrix`) and, when given, one `chat` of it.
+    pub fn channel(platform: &str, chat: Option<&str>) -> Result<Target, TargetError> {
+        let raw = match chat {
+            Some(chat) => format!("{platform}:{chat}"),
+            None => platform.to_owned(),
+        };
+        if channel_parts(&raw).is_some() {
+            Ok(Target(raw))
+        } else {
+            Err(TargetError::NotMatrix)
+        }
     }
 
     /// The gateway's Matrix home room (`matrix`).
@@ -87,10 +129,10 @@ impl Target {
         Ok(Target(format!("{}:{event}", room.0)))
     }
 
-    /// A target written as a string, with the check the client applies and no other: `push`,
-    /// `matrix` or anything that starts with `matrix:`.
+    /// A target written as a string, with the check the client applies and no other: `matrix`,
+    /// anything that starts with `matrix:`, or a channel target.
     pub fn parse(raw: &str) -> Result<Target, TargetError> {
-        if raw == "push" || raw == "matrix" || raw.starts_with("matrix:") {
+        if raw == "matrix" || raw.starts_with("matrix:") || channel_parts(raw).is_some() {
             Ok(Target(raw.to_owned()))
         } else {
             Err(TargetError::NotMatrix)
@@ -136,6 +178,13 @@ mod tests {
     fn the_client_check_is_matrix_or_matrix_colon_anything() {
         for good in [
             "push",
+            "pushx",
+            "telegram",
+            "telegram:12345",
+            "telegram:-100123:topic9",
+            "discord:abc",
+            "a",
+            "matrixx",
             "matrix",
             "matrix:",
             "matrix:!r:example.org",
@@ -147,20 +196,65 @@ mod tests {
         }
         for bad in [
             "",
-            "matrixx",
-            "pushx",
             "Push",
             "push:",
             "push ",
+            "push:a b",
+            "push:\n",
+            "Telegram:1",
+            "TELEGRAM",
+            "1push",
+            "_push",
+            "tele-gram",
+            "tele.gram",
             "Matrix",
-            "telegram:1",
             " matrix",
             "matrix ",
-            "mat",
             ":matrix",
             "#alias:server",
         ] {
             assert_eq!(Target::parse(bad), Err(TargetError::NotMatrix), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_channel_target_has_a_short_lowercase_platform_and_one_chat_id() {
+        let long_ok = format!("a{}", "b".repeat(31));
+        let long_bad = format!("a{}", "b".repeat(32));
+        assert!(Target::parse(&long_ok).is_ok());
+        assert_eq!(Target::parse(&long_bad), Err(TargetError::NotMatrix));
+        assert_eq!(Target::parse("telegram:"), Err(TargetError::NotMatrix));
+        assert_eq!(
+            Target::parse("telegram:a\u{7f}"),
+            Err(TargetError::NotMatrix)
+        );
+        assert_eq!(
+            Target::parse("telegram:a\u{a0}"),
+            Err(TargetError::NotMatrix)
+        );
+        // the chat id may hold colons and anything else that is not white space or a control
+        assert!(Target::parse("telegram:-100:7").is_ok());
+        assert!(Target::parse("ntfy:caf\u{e9}").is_ok());
+        for channel in ["push", "telegram", "telegram:1", "pushx"] {
+            assert!(Target::parse(channel).unwrap().is_channel(), "{channel}");
+        }
+        for matrix in ["matrix", "matrix:", "matrix:!r:x", "matrix:!r:x:$e"] {
+            assert!(!Target::parse(matrix).unwrap().is_channel(), "{matrix}");
+        }
+        assert_eq!(
+            Target::channel("telegram", Some("42")).unwrap().as_str(),
+            "telegram:42"
+        );
+        assert_eq!(
+            Target::channel("telegram", None).unwrap().as_str(),
+            "telegram"
+        );
+        for (platform, chat) in [("matrix", None), ("Telegram", None), ("t", Some(""))] {
+            assert_eq!(
+                Target::channel(platform, chat),
+                Err(TargetError::NotMatrix),
+                "{platform} {chat:?}"
+            );
         }
     }
 
@@ -242,7 +336,7 @@ mod tests {
     fn the_error_text_for_a_bad_string_is_the_python_clients() {
         assert_eq!(
             TargetError::NotMatrix.to_string(),
-            "the target must be 'push', 'matrix' or 'matrix:<room>[:<thread>]'"
+            "the target must be 'matrix', 'matrix:<room>[:<thread>]', 'push', '<platform>' or '<platform>:<chat_id>'"
         );
     }
 }

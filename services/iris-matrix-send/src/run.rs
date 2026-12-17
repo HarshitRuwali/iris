@@ -103,9 +103,10 @@ fn deliver(options: &Options, env: &Env, stdin: &mut dyn Read) -> Result<Deliver
     if options.ping {
         let client = client_for(options, env)?;
         let timeout = timeout_of(options.timeout)?;
-        // only `-t push` changes what a ping asks; any other target is ignored, as it always was
+        // only a channel target (`-t push`, `-t telegram:1`) changes what a ping asks; any other
+        // target is ignored, as it always was
         return Ok(match Target::parse(&options.target) {
-            Ok(target) if target.is_push() => client.ping_target(&target, timeout)?,
+            Ok(target) if target.is_channel() => client.ping_target(&target, timeout)?,
             _ => {
                 client.ping(timeout)?;
                 Delivery::Sent
@@ -228,11 +229,11 @@ mod tests {
             (2, true),
             "{err}"
         );
-        let (code, _, err) = run(&["-t", "telegram:1", "hi"], b"");
+        let (code, _, err) = run(&["-t", "Telegram:1", "hi"], b"");
         assert_eq!(code, 2);
         assert!(
             err.ends_with(
-                "iris-matrix-send: the target must be 'push', 'matrix' or 'matrix:<room>[:<thread>]'\n"
+                "iris-matrix-send: the target must be 'matrix', 'matrix:<room>[:<thread>]', 'push', '<platform>' or '<platform>:<chat_id>'\n"
             ),
             "{err}"
         );
@@ -243,7 +244,7 @@ mod tests {
 
     #[test]
     fn a_ping_checks_no_message_and_no_target() {
-        let (code, out, err) = run(&["--ping", "-t", "telegram:1", ""], b"");
+        let (code, out, err) = run(&["--ping", "-t", "Telegram:1", ""], b"");
         assert_eq!((code, out.as_str()), (3, ""));
         assert!(
             err.contains("no gateway at /nonexistent-dir/iris/s.sock (FileNotFoundError)"),

@@ -8,6 +8,7 @@ every notice a Matrix post). The names and defaults are listed in docs/voice-loo
 
 import pathlib
 import re
+import sys
 
 DEFAULT_SOURCES = ("meetings", "t3", "wrap", "weekly", "alerts")
 WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
@@ -23,6 +24,25 @@ def load_env_file(path, env):
         key, sep, value = line.strip().partition("=")
         if sep and re.fullmatch(r"[A-Z][A-Z0-9_]*", key) and key not in env:
             env[key] = value.strip().strip("'\"")
+
+
+# The owner target grammar of the outbox: matrix, matrix:<room>[:<thread>], push, <platform>
+# or <platform>:<chat_id>, the platform being [a-z][a-z0-9_]{0,31}.
+OWNER_TARGET = re.compile(r"[a-z][a-z0-9_]{0,31}(:[^\s\x00-\x1f\x7f]+)?")
+
+
+def owner_target(env):
+    """IRIS_OWNER_TARGET when it fits the grammar, else `matrix` (said once on stderr)."""
+    value = (env.get("IRIS_OWNER_TARGET") or "").strip()
+    if not value:
+        return "matrix"
+    if OWNER_TARGET.fullmatch(value):
+        return value
+    print(
+        "iris-notify: IRIS_OWNER_TARGET is not a valid target, using matrix",
+        file=sys.stderr,
+    )
+    return "matrix"
 
 
 def flag(env, key, default):
@@ -84,10 +104,9 @@ class Config:
         self.matrix_bin = env.get(
             "IRIS_MATRIX_SEND", str(home / ".local/bin/iris-matrix-send")
         )
-        # Where a notice for the owner goes: `push` (the Hermes app, which falls back to the
-        # Matrix home room by itself) unless IRIS_OWNER_TARGET says otherwise. `matrix` keeps
-        # the old route: the voice notes room, else the home room.
-        self.owner_target = (env.get("IRIS_OWNER_TARGET") or "").strip() or "push"
+        # Where a notice for the owner goes: IRIS_OWNER_TARGET, `matrix` by default. `matrix`
+        # is the voice notes room, else the home room; any other valid target is used as is.
+        self.owner_target = owner_target(env)
         self.journalctl = env.get("IRIS_NOTIFY_JOURNALCTL", "journalctl")
         self.latency_dir = env.get("IRIS_NOTIFY_LATENCY_DIR", "")
 

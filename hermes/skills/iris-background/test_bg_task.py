@@ -2125,35 +2125,47 @@ def t_result_speak_restores_the_old_ending():
     check(bg._result_mode() == "matrix", "an unknown value is the default")
 
 
-def t_owner_target_default_is_push_and_matrix_switches_back():
+def t_owner_target_default_is_matrix_and_push_or_a_platform_is_used_as_is():
     name = "res-owner"
     jobs, _spool = fresh(
         name, IRIS_BG_RESULT=None, IRIS_OWNER_TARGET=None, FAKE_HERMES_MODE="ok"
     )
     room = write_room(name)
     sends_after(name)
-    check(bg._owner_target() == "push", "the default owner target is push")
+    check(
+        bg._owner_target() == room, "the default owner target is the voice notes room"
+    )
     out, _, _ = capture(bg.cmd_start, start_args())
     job_id = out.split(":")[0].split()[-1]
     finished(jobs, job_id)
-    want = [["-q", "-t", "push", "--text-only", "-"]]
+    want = [["-q", "-t", room, "--text-only", "-"]]
     check(
         wait_for(lambda: [c[:5] for c in send_calls()]) == want,
-        "no --deliver and no setting: the result goes to push",
+        "no --deliver and no setting: the result goes to the voice notes room",
         send_calls(),
     )
-    os.environ["IRIS_OWNER_TARGET"] = "matrix"
-    check(
-        bg._owner_target() == room, "IRIS_OWNER_TARGET=matrix is the voice notes room"
-    )
-    os.environ["IRIS_OWNER_TARGET"] = "bad target;id"
-    check(bg._owner_target() == "push", "an unusable value is push")
+    for value, expect in (
+        ("push", "push"),
+        ("telegram", "telegram"),
+        ("telegram:42", "telegram:42"),
+        ("matrix:!r:x", "matrix:!r:x"),
+        ("matrix", room),
+        ("bad target;id", room),
+        ("Push", room),
+    ):
+        os.environ["IRIS_OWNER_TARGET"] = value
+        check(bg._owner_target() == expect, f"IRIS_OWNER_TARGET={value!r} -> {expect}")
     os.environ["IRIS_OWNER_TARGET"] = "matrix"
     # --deliver push is accepted and stored; --deliver wins over the owner target
     out, _, _ = capture(bg.cmd_start, start_args(deliver="push"))
     job_id = out.split(":")[0].split()[-1]
     check(read_record(jobs, job_id).get("deliver") == "push", "push is stored")
     check(bg._destination(read_record(jobs, job_id)) == "push", "--deliver wins")
+    out, _, _ = capture(bg.cmd_start, start_args(deliver="telegram:42"))
+    job_id = out.split(":")[0].split()[-1]
+    check(
+        bg._destination(read_record(jobs, job_id)) == "telegram:42", "a platform target"
+    )
     # work content never goes to the app, whatever the target
     work = "matrix:!work:matrix.example.org"
     (TMP / name / "data" / "work-room").write_text("!work:matrix.example.org\n")
@@ -2164,6 +2176,8 @@ def t_owner_target_default_is_push_and_matrix_switches_back():
         bg._destination(job) == work,
         "a work job with --deliver push goes to the work room",
     )
+    job["deliver"] = "telegram:42"
+    check(bg._destination(job) == work, "a work job never goes to a platform target")
 
 
 def t_owner_target_from_the_env_file_and_stored_at_start():
@@ -2183,7 +2197,7 @@ def t_owner_target_from_the_env_file_and_stored_at_start():
     check("SRC" not in os.environ and "IRIS_LAMP_MAC" not in os.environ, "no other key")
     for line, want in (
         ('IRIS_OWNER_TARGET="push"', "push"),
-        ("IRIS_OWNER_TARGET=bad;x", "push"),
+        ("IRIS_OWNER_TARGET=bad;x", "matrix"),
     ):
         env_file.write_text(line + "\n")
         check(bg._owner_setting() == want, f"{line} -> {want}")
@@ -2640,7 +2654,7 @@ def t_deliver_validation():
     for target in bad:
         check(bg.DELIVER_TARGET.fullmatch(target) is None, f"refused {target!r}")
     jobs, _spool = fresh("deliver-cli")
-    for target in ("telegram:123", "matrix:!a:b;id"):
+    for target in ("Telegram:123", "matrix:!a:b;id"):
         done = cli("start", "--title", "t", "--goal", "x", "--deliver", target)
         check(
             done.returncode == 2 and "a matrix: target" in done.stderr,
@@ -3212,7 +3226,7 @@ TESTS = [
     t_work_flag_is_stored_and_posts_to_the_work_room,
     t_work_job_without_a_work_room_posts_nowhere,
     t_work_job_ignores_a_deliver_target_that_is_the_personal_room,
-    t_owner_target_default_is_push_and_matrix_switches_back,
+    t_owner_target_default_is_matrix_and_push_or_a_platform_is_used_as_is,
     t_owner_target_from_the_env_file_and_stored_at_start,
     t_unflagged_job_is_work_by_its_terms, t_unflagged_job_is_work_by_its_header,
     t_personal_job_still_goes_to_the_personal_room,

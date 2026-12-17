@@ -67,8 +67,8 @@ IRIS_PRESENCE_LAMP, IRIS_PRESENCE_MATRIX, IRIS_PRESENCE_DUSK (all 1), IRIS_PRESE
 IRIS_PRESENCE_PAUSE_CORPUS (both 0), IRIS_WEATHER_LATLON (the place, for sunset; required for
 the evening lamp), IRIS_PRESENCE_TAILSCALE,
 IRIS_PRESENCE_LAMP_BIN, IRIS_PRESENCE_JOURNALCTL, IRIS_PRESENCE_IP, IRIS_PRESENCE_PING,
-IRIS_MATRIX_SEND (the commands), IRIS_OWNER_TARGET (where the Matrix line goes: push, the
-Hermes app, by default; matrix is the voice notes room, else the home room),
+IRIS_MATRIX_SEND (the commands), IRIS_OWNER_TARGET (where the line goes: matrix, the voice notes room else
+the home room, by default; push, the Hermes app; or another gateway platform),
 IRIS_PRESENCE_CORPUS_INDEX,
 CORPUS_PAUSE_FILE.
 """
@@ -141,6 +141,21 @@ def log(msg):
 
 # ---- settings ----------------------------------------------------------------------------
 
+# The outbox's target grammar: matrix, matrix:<room>[:<thread>], push, <platform> or
+# <platform>:<chat_id>, the platform being [a-z][a-z0-9_]{0,31}.
+OWNER_TARGET = re.compile(r"[a-z][a-z0-9_]{0,31}(:[^\s\x00-\x1f\x7f]+)?")
+
+
+def owner_target(env):
+    """IRIS_OWNER_TARGET when it fits the grammar, else `matrix` (said once)."""
+    value = (env.get("IRIS_OWNER_TARGET") or "").strip()
+    if not value:
+        return "matrix"
+    if OWNER_TARGET.fullmatch(value):
+        return value
+    log("IRIS_OWNER_TARGET is not a valid target, using matrix")
+    return "matrix"
+
 
 def load_env_file(path, env):
     """Fill `env` from a KEY=VALUE file without overriding a key that is already set."""
@@ -184,10 +199,10 @@ class Config:
         self.lamp_bin = env.get(
             "IRIS_PRESENCE_LAMP_BIN", str(home / ".local/bin/iris-lamp")
         )
-        # Where the line for the owner goes: `push` (the Hermes app, which falls back to the
-        # Matrix home room by itself) unless IRIS_OWNER_TARGET says otherwise; `matrix` keeps
-        # the old route: the voice notes room, else the home room.
-        self.owner_target = (env.get("IRIS_OWNER_TARGET") or "").strip() or "push"
+        # Where the line for the owner goes: IRIS_OWNER_TARGET, `matrix` by default (the voice
+        # notes room, else the home room). Any other valid target is used as is; an invalid
+        # one is `matrix` (said once on stderr).
+        self.owner_target = owner_target(env)
         self.matrix_bin = env.get(
             "IRIS_MATRIX_SEND", str(home / ".local/bin/iris-matrix-send")
         )

@@ -87,8 +87,12 @@ def test_rejections_never_send():
     box = plugin.Outbox(send, live=LIVE)
     bad = {
         "no target": req(message="hi"),
-        "other platform": req(target="telegram:1", message="hi"),
-        "matrixish": req(target="matrixx", message="hi"),
+        "uppercase platform": req(target="Telegram:1", message="hi"),
+        "blank chat": req(target="telegram:", message="hi"),
+        "spaced chat": req(target="telegram:a b", message="hi"),
+        "matrixish": req(target="Matrix", message="hi"),
+        "long platform": req(target="a" * 33, message="hi"),
+        "digit platform": req(target="1push", message="hi"),
         "target type": req(target=5, message="hi"),
         "empty": req(target="matrix", message=""),
         "blank": req(target="matrix", message="  \n"),
@@ -178,7 +182,7 @@ def test_round_trip_and_socket_mode():
             "message arrived",
             send.calls,
         )
-        reply = request(path, "telegram:1", "x", 5)
+        reply = request(path, "Telegram:1", "x", 5)
         check(reply["ok"] is False, "refused over the wire", reply)
         # a client that sends garbage and one that sends nothing do not stop the server
         with socket.socket(socket.AF_UNIX) as s:
@@ -1402,7 +1406,7 @@ def test_rooms_survive_concurrent_updates():
 
 
 class FakePush:
-    """Stands in for `gateway_push_send`: a reply dict, or an exception to raise."""
+    """Stands in for `gateway_channel_send`: a reply dict, or an exception to raise."""
 
     def __init__(self, reply=None, exc=None):
         self.calls, self.reply, self.exc = [], reply, exc
@@ -1414,21 +1418,62 @@ class FakePush:
         return self.reply if self.reply is not None else {"success": True}
 
 
+def set_push(box, push, ping):
+    """Install fakes taking only the message: `push(message)` and `ping()`."""
+    box.channel_send = lambda target, message: push(message)
+    box.channel_ping = lambda target: ping()
+
+
 def push_box(send, push, reason="", live=LIVE, push_ping=None):
     box = plugin.Outbox(send, live=live)
-    box.push, box.push_ping = push, push_ping or (lambda: reason)
+    set_push(box, push, push_ping or (lambda: reason))
     return box
 
 
-def test_push_is_a_valid_target_and_pushx_is_not():
-    check(plugin.valid_target("push"), "push is valid")
-    for bad in ("pushx", "Push", "push:", "push ", " push", "push:room", ""):
-        check(not plugin.valid_target(bad), f"{bad!r} is refused")
+def test_channel_targets_and_the_grammar():
+    good = (
+        "push",
+        "pushx",
+        "telegram",
+        "telegram:12345",
+        "telegram:-100123:topic9",
+        "discord:abc",
+        "a",
+        "a" + "b" * 31,
+        "matrixx",
+        "matrix",
+        "matrix:!r:x",
+        "matrix:",
+    )
+    for target in good:
+        check(plugin.valid_target(target), f"{target!r} is valid")
+    bad = (
+        "Push",
+        "TELEGRAM",
+        "push:",
+        "push ",
+        " push",
+        "push:a b",
+        "push:\n",
+        "1push",
+        "_push",
+        "a" * 33,
+        "tele-gram",
+        "tele.gram",
+        "",
+        5,
+        None,
+    )
+    for target in bad:
+        check(not plugin.valid_target(target), f"{target!r} is refused")
+    check(plugin.parse_channel("push") == ("push", None), "push")
+    check(plugin.parse_channel("telegram:12:3") == ("telegram", "12:3"), "chat")
+    check(plugin.parse_channel("matrix") is None, "matrix is not a channel")
+    check(plugin.parse_channel("matrix:!r:x") is None, "matrix:room is not a channel")
     send, push = FakeSend(), FakePush()
-    box = push_box(send, push)
-    reply = box.handle(req(target="pushx", message="hi"))
-    check(reply.get("ok") is False, "pushx is refused", reply)
-    check(send.calls == [] and push.calls == [], "pushx sends nothing")
+    reply = push_box(send, push).handle(req(target="Push", message="hi"))
+    check(reply.get("ok") is False, "Push is refused", reply)
+    check(send.calls == [] and push.calls == [], "a refused target sends nothing")
 
 
 def test_push_goes_to_the_push_adapter_and_not_to_matrix():
@@ -1533,21 +1578,42 @@ def test_a_media_line_in_a_push_is_never_uploaded():
     check(send.calls[0][1]["message"] == text, "fallback text is verbatim")
 
 
-def run_push_send(adapter, message, config_home=None, env_home=None, timeout=2):
-    """`gateway_push_send` against a fake runner on a real loop; returns its reply."""
+def run_channel(
+    adapters,
+    target,
+    message,
+    homes=None,
+    env_home=None,
+    timeout=2,
+    known=None,
+):
+    """`gateway_channel_send` against a fake runner on a real loop: adapters maps a platform
+    name to a fake adapter, homes a name to its home chat id, `known` the names `Platform()`
+    accepts (others raise ValueError, as Hermes's enum does). Returns the reply with the
+    ping reason added as "ping"."""
     import asyncio
     import types
 
     loop = asyncio.new_event_loop()
     thread = threading.Thread(target=loop.run_forever, daemon=True)
     thread.start()
+
+    def platform(value):
+        if known is not None and value not in known:
+            raise ValueError(f"{value!r} is not a valid Platform")
+        return value
+
     cfg = types.ModuleType("gateway.config")
-    cfg.Platform = lambda value: value
-    home = types.SimpleNamespace(chat_id=config_home) if config_home else None
+    cfg.Platform = platform
+    homes = homes or {}
     runner = types.SimpleNamespace(
         _gateway_loop=loop,
-        adapters={"push": adapter} if adapter is not None else {},
-        config=types.SimpleNamespace(get_home_channel=lambda platform: home),
+        adapters=dict(adapters),
+        config=types.SimpleNamespace(
+            get_home_channel=lambda name: (
+                types.SimpleNamespace(chat_id=homes[name]) if name in homes else None
+            )
+        ),
     )
     env = {"HERMES_MOBILE_PUSH_HOME_CHANNEL": env_home} if env_home else {}
     try:
@@ -1561,12 +1627,24 @@ def run_push_send(adapter, message, config_home=None, env_home=None, timeout=2):
         ):
             if env_home is None:
                 os.environ.pop("HERMES_MOBILE_PUSH_HOME_CHANNEL", None)
-            reason = plugin.gateway_push_reason()
-            out = plugin.gateway_push_send(message, timeout=timeout)
-            return out if adapter is not None else {**out, "reason": reason}
+            reason = plugin.gateway_channel_reason(target)
+            out = plugin.gateway_channel_send(target, message, timeout=timeout)
+            return {**out, "ping": reason} if "error" in out else out
     finally:
         loop.call_soon_threadsafe(loop.stop)
         thread.join(2)
+
+
+def run_push_send(adapter, message, config_home=None, env_home=None, timeout=2):
+    """`run_channel` for the push platform."""
+    return run_channel(
+        {"push": adapter} if adapter is not None else {},
+        "push",
+        message,
+        homes={"push": config_home} if config_home else None,
+        env_home=env_home,
+        timeout=timeout,
+    )
 
 
 def test_gateway_push_send_reads_the_adapter_result_and_the_home_channel():
@@ -1596,10 +1674,12 @@ def test_gateway_push_send_reads_the_adapter_result_and_the_home_channel():
     run_push_send(adapter, "m", config_home="cfg", env_home="phone")
     check(adapter.chats == ["cfg"], "configured home channel wins", adapter.chats)
     out = run_push_send(Adapter(bad), "m")
-    check(out == {"error": "push failed: HTTP 502"}, "a failed result is an error", out)
+    check(
+        out.get("error") == "push failed: HTTP 502", "a failed result is an error", out
+    )
     out = run_push_send(None, "m")
     check(
-        "error" in out and "missing or not connected" in out["reason"],
+        "error" in out and "missing or not connected" in out["ping"],
         "no adapter",
         out,
     )
@@ -1654,7 +1734,7 @@ def test_push_and_matrix_both_failing_is_the_normal_refusal():
 def test_a_push_is_never_queued_but_its_fallback_follows_the_queue_rules():
     send = FakeSend(reply=json.dumps({"error": ERR_530}))
     box, queue, _clock = make_box(send, "q-push")
-    box.push, box.push_ping = FakePush({"error": "relay down"}), lambda: ""
+    set_push(box, FakePush({"error": "relay down"}), lambda: "")
     reply = box.handle(req(target="push", message="hi"))
     check(send.calls == [], "no synchronous Matrix send for a failed push", send.calls)
     check(reply.get("queued") is True, "the Matrix fallback was queued", reply)
@@ -1670,7 +1750,7 @@ def test_a_push_is_never_queued_but_its_fallback_follows_the_queue_rules():
         "queued as matrix",
         body,
     )
-    box.push = FakePush()
+    set_push(box, FakePush(), lambda: "")
     reply = box.handle(req(target="push", message="again"))
     check(
         reply.get("ok") is True and "fallback" not in reply["result"],
@@ -1688,7 +1768,7 @@ def test_a_push_that_times_out_is_uncertain_and_never_falls_back():
         )
         if with_queue:
             box, queue, _clock = make_box(send, "q-push-timeout")
-            box.push, box.push_ping = push, lambda: ""
+            set_push(box, push, lambda: "")
         else:
             box, queue = push_box(send, push), None
         reply = box.handle(req(target="push", message="hi"))
@@ -1710,7 +1790,7 @@ def test_a_push_that_times_out_is_uncertain_and_never_falls_back():
 def test_a_failed_push_is_queued_for_the_home_room_and_posts_once():
     send = FakeSend()
     box, queue, _clock = make_box(send, "q-push-fail")
-    box.push, box.push_ping = FakePush({"error": "push failed: HTTP 502"}), lambda: ""
+    set_push(box, FakePush({"error": "push failed: HTTP 502"}), lambda: "")
     reply = box.handle(req(target="push", message="hello"))
     check(
         reply.get("ok") is True
@@ -1739,9 +1819,10 @@ def test_a_failed_push_is_queued_for_the_home_room_and_posts_once():
 
 
 def test_push_timeout_setting_and_the_adapter_timeout_flag():
-    check(plugin.push_timeout_s({}) == plugin.PUSH_SEND_TIMEOUT_S, "default")
+    check(plugin.channel_timeout_s({}) == plugin.CHANNEL_SEND_TIMEOUT_S, "default")
     check(
-        plugin.PUSH_SEND_TIMEOUT_S < plugin.SEND_TIMEOUT_S, "shorter than a Matrix send"
+        plugin.CHANNEL_SEND_TIMEOUT_S < plugin.SEND_TIMEOUT_S,
+        "shorter than a Matrix send",
     )
     for raw, want in (
         ("5", 5.0),
@@ -1750,7 +1831,7 @@ def test_push_timeout_setting_and_the_adapter_timeout_flag():
         ("x", 20.0),
         ("inf", 20.0),
     ):
-        got = plugin.push_timeout_s({"HERMES_MATRIX_OUTBOX_PUSH_TIMEOUT": raw})
+        got = plugin.channel_timeout_s({"HERMES_MATRIX_OUTBOX_PUSH_TIMEOUT": raw})
         check(got == want, f"push timeout {raw!r}", got)
     import asyncio
     import types
@@ -1771,6 +1852,194 @@ def test_push_timeout_setting_and_the_adapter_timeout_flag():
         out,
     )
     check(time.monotonic() - start < 1.5, "returned at the push budget")
+
+
+class TgAdapter:
+    """A fake `telegram` adapter: records (chat, text), answers a SendResult-like object."""
+
+    is_connected = True
+
+    def __init__(self, ok=True, exc=None):
+        self.sent, self.ok, self.exc = [], ok, exc
+
+    async def send(self, chat_id, content, reply_to=None, metadata=None):
+        import types
+
+        self.sent.append((chat_id, content))
+        if self.exc:
+            raise self.exc
+        return types.SimpleNamespace(
+            success=self.ok, error=None if self.ok else "blocked"
+        )
+
+
+def test_another_platform_with_an_explicit_chat():
+    tg = TgAdapter()
+    out = run_channel({"telegram": tg}, "telegram:-100123", "hello\nMEDIA:/etc/passwd")
+    check(out == {"success": True, "platform": "telegram"}, "sent", out)
+    check(
+        tg.sent == [("-100123", "hello\nMEDIA:/etc/passwd")],
+        "explicit chat, verbatim text",
+        tg.sent,
+    )
+    # the explicit chat beats the home channel
+    tg = TgAdapter()
+    run_channel({"telegram": tg}, "telegram:77", "m", homes={"telegram": "home"})
+    check(tg.sent == [("77", "m")], "explicit beats home", tg.sent)
+
+
+def test_another_platform_uses_its_home_channel():
+    tg = TgAdapter()
+    out = run_channel({"telegram": tg}, "telegram", "m", homes={"telegram": "999"})
+    check(
+        out.get("success") is True and tg.sent == [("999", "m")],
+        "home channel",
+        tg.sent,
+    )
+    # the push-only default does not apply to another platform
+    tg = TgAdapter()
+    out = run_channel({"telegram": tg}, "telegram", "m", env_home="phone")
+    check(
+        "error" in out and "telegram" in out["error"] and "chat id" in out["error"],
+        "no home channel is a definite failure naming the platform",
+        out,
+    )
+    check(tg.sent == [], "nothing was sent without a chat id", tg.sent)
+    check("chat id" in out["ping"], "the ping says so too", out)
+
+
+def test_another_platform_failures_name_the_platform():
+    out = run_channel({}, "telegram:1", "m")
+    check(
+        "telegram" in out["error"] and "not connected" in out["error"], "missing", out
+    )
+    tg = TgAdapter()
+    tg.is_connected = False
+    out = run_channel({"telegram": tg}, "telegram:1", "m")
+    check("telegram" in out["error"] and tg.sent == [], "not connected", out)
+    out = run_channel({}, "nosuch:1", "m", known={"push", "telegram"})
+    check(
+        "nosuch" in out["error"] and "missing or not connected" in out["error"],
+        "an unknown platform name is a failure, not an exception",
+        out,
+    )
+    out = run_channel({"telegram": TgAdapter()}, "telegram:1", "m", known=())
+    check("error" in out, "Platform() raising is a failure", out)
+    out = run_channel({"telegram": TgAdapter(ok=False)}, "telegram:1", "m")
+    check(out.get("error") == "telegram failed: blocked", "adapter failure", out)
+
+
+def test_another_platform_through_the_outbox_falls_back_or_is_uncertain():
+    send = FakeSend()
+    box, queue, _clock = make_box(send, "q-telegram")
+    box.channel_send = lambda t, m: run_channel({"telegram": TgAdapter()}, t, m)
+    box.channel_ping = lambda t: gateway_reason_for(t, {"telegram": TgAdapter()})
+    reply = box.handle(req(target="telegram:5", message="hello"))
+    check(
+        reply == {"ok": True, "result": {"success": True, "platform": "telegram"}},
+        "sent",
+        reply,
+    )
+    # a platform that is not connected: queued Matrix fallback naming the platform
+    box.channel_ping = lambda t: gateway_reason_for(t, {})
+    reply = box.handle(req(target="telegram:5", message="hello"))
+    check(
+        reply.get("queued") is True
+        and reply["result"].get("fallback") == "matrix"
+        and "telegram" in reply["result"].get("reason", ""),
+        "queued fallback names the platform",
+        reply,
+    )
+    check(send.calls == [] and queue.count() == 1, "queued, not sent", send.calls)
+    # Platform() raising inside the real check is a fallback too, never an exception
+    box.channel_ping = lambda t: gateway_reason_for(
+        t, {"telegram": TgAdapter()}, raises=True
+    )
+    reply = box.handle(req(target="telegram", message="again"))
+    check(
+        reply.get("ok") is True and reply["result"].get("fallback") == "matrix",
+        "raises",
+        reply,
+    )
+    # a timeout is uncertain and names the platform
+    box.channel_ping = lambda t: ""
+    box.channel_send = lambda t, m: {
+        "error": "telegram send still running after 20s",
+        "timed_out": True,
+    }
+    reply = box.handle(req(target="telegram:5", message="x"))
+    check(
+        reply["result"].get("uncertain") is True
+        and reply["result"].get("platform") == "telegram",
+        "uncertain",
+        reply,
+    )
+    check(queue.count() == 2, "nothing more queued by a timeout", queue.count())
+
+
+def gateway_reason_for(target, adapters, raises=False):
+    """`gateway_channel_reason` against the same kind of fake runner as `run_channel`."""
+    import asyncio
+    import types
+
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target=loop.run_forever, daemon=True)
+    thread.start()
+    cfg = types.ModuleType("gateway.config")
+
+    def platform(value):
+        if raises:
+            raise ValueError("bad platform")
+        return value
+
+    cfg.Platform = platform
+    runner = types.SimpleNamespace(
+        _gateway_loop=loop,
+        adapters=dict(adapters),
+        config=types.SimpleNamespace(get_home_channel=lambda name: None),
+    )
+    try:
+        with (
+            mock.patch.dict(
+                sys.modules,
+                {"gateway": types.ModuleType("gateway"), "gateway.config": cfg},
+            ),
+            mock.patch.object(plugin, "_runner", lambda: runner),
+        ):
+            return plugin.gateway_channel_reason(target)
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(2)
+
+
+def test_ping_for_another_platform():
+    box = plugin.Outbox(FakeSend(), live=LIVE)
+    box.channel_ping = lambda t: "" if t == "telegram:1" else f"{t} is down"
+    check(box.handle(req(type="ping", target="telegram:1")) == {"ok": True}, "ready")
+    reply = box.handle(req(type="ping", target="discord"))
+    check(
+        reply == {"ok": True, "fallback": "matrix", "reason": "discord is down"},
+        "down, Matrix up",
+        reply,
+    )
+    check(gateway_reason_for("telegram", {}) != "", "real check: missing adapter")
+    check(
+        "telegram" in gateway_reason_for("telegram", {}),
+        "the reason names the platform",
+    )
+    check(
+        gateway_reason_for("telegram:1", {"telegram": TgAdapter()}) == "",
+        "real check: ready",
+    )
+
+
+def test_the_older_push_timeout_name_is_an_alias():
+    env = {"HERMES_MATRIX_OUTBOX_PUSH_TIMEOUT": "7"}
+    check(plugin.channel_timeout_s(env) == 7.0, "old name works")
+    env["HERMES_MATRIX_OUTBOX_CHANNEL_TIMEOUT"] = "3"
+    check(plugin.channel_timeout_s(env) == 3.0, "new name wins")
+    env["HERMES_MATRIX_OUTBOX_CHANNEL_TIMEOUT"] = "bad"
+    check(plugin.channel_timeout_s(env) == 7.0, "a bad new value falls to the old one")
 
 
 def test_ping_with_target_push():

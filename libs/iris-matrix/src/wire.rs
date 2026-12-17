@@ -7,8 +7,9 @@
 //! -> {"target": "matrix", "message": "text"}              a post
 //! -> {"target": "matrix", "message": "text", "text_only": true}
 //! -> {"target": "push", "message": "text"}                 a push notification (text only)
+//! -> {"target": "telegram:123", "message": "text"}         any other gateway platform, text only
 //! -> {"type": "ping"}                                      a readiness check
-//! -> {"type": "ping", "target": "push"}                    a readiness check for push
+//! -> {"type": "ping", "target": "push"}                    a readiness check for a channel
 //! <- {"ok": true, ...}   or   {"ok": false, "error": "reason"}
 //! <- {"ok": true, "queued": true, ...}   the homeserver is unreachable; the gateway will retry
 //! <- {"ok": true, "result": {"fallback": "matrix", "reason": "..."}}   a push that went to Matrix
@@ -29,8 +30,14 @@ pub const MAX_REPLY_BYTES: usize = 1024 * 1024;
 /// The request that asks whether the gateway could send now.
 pub const PING_LINE: &str = "{\"type\": \"ping\"}\n";
 
-/// The request that asks whether a push could go out now (or would fall back to Matrix).
-pub const PUSH_PING_LINE: &str = "{\"type\": \"ping\", \"target\": \"push\"}\n";
+/// The request that asks whether a send to the channel `target` (`push`, `telegram:1`...) could
+/// go out now, or would fall back to Matrix.
+pub fn ping_line(target: &Target) -> String {
+    let mut line = String::from("{\"type\": \"ping\", \"target\": \"");
+    push_escaped(&mut line, target.as_str());
+    line.push_str("\"}\n");
+    line
+}
 
 /// The bytes of a post that are not target or message, newline included.
 const FRAME_BYTES: usize = "{\"target\": \"\", \"message\": \"\"}\n".len();
@@ -447,10 +454,12 @@ mod tests {
     }
 
     #[test]
-    fn the_push_ping_line_is_the_ping_with_the_push_target() {
+    fn the_channel_ping_line_is_the_ping_with_the_target() {
+        let line = |t: &str| super::ping_line(&Target::parse(t).unwrap());
+        assert_eq!(line("push"), "{\"type\": \"ping\", \"target\": \"push\"}\n");
         assert_eq!(
-            super::PUSH_PING_LINE,
-            "{\"type\": \"ping\", \"target\": \"push\"}\n"
+            line("telegram:caf\u{e9}"),
+            "{\"type\": \"ping\", \"target\": \"telegram:caf\\u00e9\"}\n"
         );
     }
 }

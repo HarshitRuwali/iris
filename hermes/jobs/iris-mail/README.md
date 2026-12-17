@@ -3,7 +3,7 @@
 Read-only mail access for Iris (the desk assistant, a Hermes Agent on the box).
 
 - **Newsletters:** read the day's newsletters (from a Gmail label by default), keep what is
-  worth attention, drop the filler, send a glance to the owner target (the Hermes app by default).
+  worth attention, drop the filler, send a glance to the owner target (the Matrix home room by default).
 - **Gmail to-dos:** read new inbox mail, extract real action items (bills, deadlines,
   replies owed, appointments, deliveries) and queue them. An iPhone Shortcut pulls the
   queue into Apple Reminders.
@@ -374,8 +374,8 @@ Settings resolve in this order: flag, environment variable, `config.json`, defau
 | Request timeout (s) | | | `llm.timeout` | `600` |
 | Allow a non-local model endpoint | | `IRIS_MAIL_ALLOW_REMOTE_LLM` | `llm.allow_remote` | off |
 | Newsletter label | `--label` | `IRIS_MAIL_NEWSLETTER_LABEL` | `gmail.newsletter_label` | `Newsletters` |
-| Delivery target | | `IRIS_MAIL_MATRIX_TARGET` | `matrix.target` | unset: `--deliver push` uses `IRIS_OWNER_TARGET`, else `push`; `--deliver matrix` uses `matrix` (home channel). When set it wins over both |
-| Owner target | | `IRIS_OWNER_TARGET` | | `push` (the Hermes app; falls back to the Matrix home room by itself) |
+| Delivery target | | `IRIS_MAIL_MATRIX_TARGET` | `matrix.target` | unset: `--deliver owner` (alias `push`) uses `IRIS_OWNER_TARGET`, else `matrix`; `--deliver matrix` uses `matrix` (home channel). When set it wins over both |
+| Owner target | | `IRIS_OWNER_TARGET` | | `matrix` (the home room). Also `push` (the Hermes app), `matrix:<room>[:<thread>]`, or another gateway platform, `<platform>[:<chat_id>]`; an invalid value is `matrix` |
 | `iris-matrix-send` command | | `IRIS_MAIL_MATRIX_SEND` | `matrix.send_bin` | `iris-matrix-send` |
 | Reminders ssh host | `--ssh-host` | `IRIS_MAIL_REMINDERS_HOST` | `reminders.ssh_host` | none |
 | Reminders list | `--reminders-list` | `IRIS_MAIL_REMINDERS_LIST` | `reminders.list` | `Iris` |
@@ -386,7 +386,7 @@ characters, calls are batched to about 20,000 characters of mail, replies are ca
 `max_tokens`, and thinking is off through `extra_body`. Other file locations can be moved
 with `IRIS_MAIL_CONFIG_DIR` and `IRIS_MAIL_STATE_DIR`.
 
-Delivery (`--deliver push`, the default of the units; `--deliver matrix` for the home room only) is `iris-matrix-send -t TARGET --text-only -q` with the message on stdin. TARGET is the job's own target when set (`IRIS_MAIL_MATRIX_TARGET`, `matrix.target`), else for `push` the owner target (`IRIS_OWNER_TARGET`, default `push`) and for `matrix` the home room. The units read `~/.config/iris/env`, where `IRIS_OWNER_TARGET` lives
+Delivery (`--deliver owner`, used by the units, with `push` kept as an alias; `--deliver matrix` for the home room only) is `iris-matrix-send -t TARGET --text-only -q` with the message on stdin. TARGET is the job's own target when set (`IRIS_MAIL_MATRIX_TARGET`, `matrix.target`), else for `owner` the owner target (`IRIS_OWNER_TARGET`, default `matrix`) and for `matrix` the home room. The units read `~/.config/iris/env`, where `IRIS_OWNER_TARGET` lives
 (`--text-only`: a `MEDIA:<path>` line in mail or model text is posted as text and uploads
 nothing). The message starts with the headline; nothing precedes it. The client hands the message to the running
 Hermes gateway (the `matrix-outbox` plugin), which posts it with its own encrypted session.

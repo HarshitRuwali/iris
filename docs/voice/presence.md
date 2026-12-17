@@ -93,7 +93,7 @@ nothing):
 | to `home` | none of its own: the evening lamp rule below lights it in the same tick when it applies | "Welcome back: spoken briefs are on again", with ", lamp on" when the evening lamp rule switched the lamp in that tick |
 
 Nothing is spoken on arrival; `IRIS_PRESENCE_GREET=1` makes the spool say "Welcome back."
-The line goes to the owner target (`IRIS_OWNER_TARGET`, `push` by default: the Hermes app, falling back to the Matrix home room by itself; with `matrix` it is the voice notes room, else the home room) through `iris-matrix-send` (the text on its stdin, never in an argument), never
+The line goes to the owner target (the owner channel, `IRIS_OWNER_TARGET`, set during setup in `iris-setup-site`: `matrix` by default, the voice notes room, else the home room; another channel falls back to the Matrix home room by itself) through `iris-matrix-send` (the text on its stdin, never in an argument), never
 `hermes send`. A failed Matrix call, or a failed `iris-lamp off`, is logged and not retried.
 
 **Evening lamp.** The lamp comes on at sunset when he is home, and when he comes home after

@@ -91,7 +91,7 @@ def gen_case(rng):
         "mode": rng.choice(("matrix", "matrix", "matrix", "none", "dry")),
         "send_test": rng.random() < 0.2,
         "client": rng.choice(("path", "path", "path", "local", "absent")),
-        "owner": rng.choice(("push", "matrix", "push")),
+        "owner": rng.choice(("matrix", "push", "telegram:42", "matrix")),
         "pings": [rng.choice(("ok", "fail")) for _ in range(rng.randrange(1, 5))],
         "wait": rng.choice((0, 1, 3, 6)),
         "send_rc": rng.choice((0, 0, 0, 1, 2, 3)),
@@ -217,7 +217,7 @@ def check_ready(case, calls, sleeps, rc, ready_at):
     assert rc == (0 if case["send_rc"] == 0 else 4), (rc, case["send_rc"])
     if case["send_rc"] != 0:
         # exit 2 on `-t push` (an old client) is retried once with `-t matrix`, nothing else is
-        retried = case["owner"] == "push" and case["send_rc"] == 2
+        retried = case["owner"] != "matrix" and case["send_rc"] == 2
         assert int((calls / "sends").read_text()) == (2 if retried else 1), "retry rule"
         if retried:
             assert (calls / "send.2.args").read_text().strip() == (
@@ -262,7 +262,7 @@ def check_outcome(case, t, done):
 class DeliveryTest(unittest.TestCase):
     def test_a_report_is_never_sent_with_hermes_and_is_kept_when_it_cannot_go_out(self):
         """For every ping script, send status, report and earlier file: exit 0/4 and files follow the rules."""
-        forall(gen_case, assert_delivery, cases=120)
+        forall(gen_case, assert_delivery, cases=400)
 
 
 if __name__ == "__main__":

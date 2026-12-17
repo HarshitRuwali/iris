@@ -131,34 +131,47 @@ class Delivery(unittest.TestCase):
         self.assertEqual(self.deps.spoken, ["Standup starts in 15 minutes."])
         self.assertEqual(self.deps.posts, [])
 
-    def test_away_meeting_goes_to_the_owner_target_push_by_default(self):
+    def test_away_meeting_goes_to_the_notes_room_by_default(self):
         self.deps.set_presence("away")
         self.flush(meeting())
         self.assertEqual(self.deps.spoken, [])
-        self.assertEqual(self.deps.posts, [("push", "Standup starts in 15 minutes.")])
-
-    def test_owner_target_matrix_posts_to_the_notes_room(self):
-        box = Sandbox({"IRIS_OWNER_TARGET": "matrix"})
-        self.addCleanup(box.cleanup)
-        self.deps.set_presence("away")
-        flush(box.state, [meeting()], box.cfg, self.deps)
         self.assertEqual(
             self.deps.posts,
             [(f"matrix:{fakes.NOTES_ROOM}", "Standup starts in 15 minutes.")],
         )
 
-    def test_owner_target_matrix_without_a_notes_room_posts_to_the_home_room(self):
-        box = Sandbox({"IRIS_OWNER_TARGET": "matrix"})
-        self.addCleanup(box.cleanup)
+    def test_no_notes_room_posts_to_the_home_room(self):
         self.deps.set_presence("away")
         self.deps.notes = None
-        flush(box.state, [meeting()], box.cfg, self.deps)
+        self.flush(meeting())
         self.assertEqual(self.deps.posts[0][0], "matrix")
 
-    def test_an_empty_owner_target_is_push(self):
+    def test_owner_target_push_or_another_platform_is_used_as_is(self):
+        for target in ("push", "telegram", "telegram:12345", "ntfy"):
+            box = Sandbox({"IRIS_OWNER_TARGET": target})
+            self.addCleanup(box.cleanup)
+            deps = FakeDeps()
+            deps.set_presence("away")
+            flush(box.state, [meeting()], box.cfg, deps)
+            self.assertEqual(deps.posts, [(target, "Standup starts in 15 minutes.")])
+
+    def test_an_invalid_owner_target_is_matrix(self):
+        for bad in (
+            "Push",
+            "tele gram",
+            "-t",
+            "1abc",
+            "a" * 33,
+            ":x",
+            "push:a\x7f",
+            "tg:\x01x",
+        ):
+            box = Sandbox({"IRIS_OWNER_TARGET": bad})
+            self.addCleanup(box.cleanup)
+            self.assertEqual(box.cfg.owner_target, "matrix", bad)
         box = Sandbox({"IRIS_OWNER_TARGET": " "})
         self.addCleanup(box.cleanup)
-        self.assertEqual(box.cfg.owner_target, "push")
+        self.assertEqual(box.cfg.owner_target, "matrix")
 
     def test_work_goes_to_the_work_room_only(self):
         self.flush(Notice("t3", "proj: thing finished", work=True))

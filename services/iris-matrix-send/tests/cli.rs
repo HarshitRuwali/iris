@@ -72,9 +72,9 @@ fn a_queued_reply_does_not_change_a_ping_or_the_other_exit_codes() {
 fn a_request_that_is_not_valid_never_reaches_the_server() {
     let cases: [(&[&str], &[u8], &str); 6] = [
         (
-            &["-t", "telegram:1", "hi"],
+            &["-t", "Telegram:1", "hi"],
             b"",
-            "the target must be 'push', 'matrix' or 'matrix:<room>[:<thread>]'\n",
+            "the target must be 'matrix', 'matrix:<room>[:<thread>]', 'push', '<platform>' or '<platform>:<chat_id>'\n",
         ),
         (&[], b"  ", "the message is empty\n"),
         (&[""], b"", "the message is empty\n"),
@@ -229,7 +229,7 @@ fn a_ping_asks_whether_the_gateway_could_send_and_sends_nothing() {
         .against(&server)
         .expect(0, "", "");
     // the message, the target and stdin are ignored by a ping
-    Cmd::new(&["--ping", "-t", "telegram:1", ""])
+    Cmd::new(&["--ping", "-t", "Telegram:1", ""])
         .against(&server)
         .expect(0, "ready\n", "");
     assert_eq!(server.requests(), ["{\"type\": \"ping\"}\n"; 3]);
@@ -484,6 +484,25 @@ fn a_push_that_fell_back_into_the_retry_queue_says_queued_not_sent() {
 fn a_push_that_both_paths_refused_is_exit_1() {
     let (ran, _) = run_against(Answer::refuse("both down"), &["-t", "push", "hi"]);
     ran.expect(1, "", "iris-matrix-send: both down\n");
+}
+
+#[test]
+fn a_channel_post_and_ping_name_the_platform_and_chat() {
+    let (ran, server) = run_against(Answer::ok(), &["-t", "telegram:-100123", "hi"]);
+    ran.expect(0, "sent\n", "");
+    assert_eq!(server.requests(), [post("telegram:-100123", "hi")]);
+    let server = FakeOutbox::start(Answer::Line(r#"{"ok": true}"#.to_owned()));
+    Cmd::new(&["--ping", "-t", "discord"])
+        .against(&server)
+        .expect(0, "ready\n", "");
+    assert_eq!(
+        server.requests(),
+        ["{\"type\": \"ping\", \"target\": \"discord\"}\n"]
+    );
+    // a target of the wrong shape never reaches the gateway
+    let (ran, server) = run_against(Answer::ok(), &["-t", "telegram:", "hi"]);
+    assert_eq!(ran.code, 2);
+    assert!(server.requests().is_empty());
 }
 
 #[test]

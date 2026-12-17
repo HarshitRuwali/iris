@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """iris-learn: learn from the week's voice sessions which misheard whole utterances meant
 which local command. Stdlib only; nothing leaves the box except the report, sent to the owner
-target (IRIS_OWNER_TARGET, push by default) through the same client the relay uses.
+target (IRIS_OWNER_TARGET, matrix by default) through the same client the relay uses.
 
 Subcommands (each takes the path flags below):
   mine      one row per spooled session in the window, with its outcome from the relay journal
@@ -107,9 +107,9 @@ class Config(NamedTuple):
     relay_dir: pathlib.Path
     journalctl: str
     matrix_send: str
-    # Where the report goes: push (the Hermes app, falling back to the Matrix home room by
-    # itself), or matrix (the voice notes room, which must exist).
-    owner_target: str = "push"
+    # Where the report goes: matrix (the voice notes room, which must exist), push (the Hermes
+    # app), or another gateway platform (<platform> or <platform>:<chat_id>).
+    owner_target: str = "matrix"
 
 
 class LearnError(Exception):
@@ -621,9 +621,24 @@ def report(cfg, rows, applied, days, today):
     return "\n".join(lines)
 
 
+OWNER_TARGET = re.compile(r"[a-z][a-z0-9_]{0,31}(:[^\s\x00-\x1f\x7f]+)?")
+
+
+def owner_target_of(value):
+    """`value` when it fits the outbox's target grammar, `matrix` when it is empty, else
+    `matrix` with a note on stderr (a value is never passed on unchecked)."""
+    value = (value or "").strip()
+    if not value:
+        return "matrix"
+    if OWNER_TARGET.fullmatch(value):
+        return value
+    log("IRIS_OWNER_TARGET / --owner-target is not a valid target, using matrix")
+    return "matrix"
+
+
 def post(cfg, text):
     """Send `text` to the owner target with the matrix client; a LearnError on failure."""
-    target = cfg.owner_target or "push"
+    target = cfg.owner_target or "matrix"
     if target == "matrix":
         try:
             room = (pathlib.Path(cfg.data_dir) / "voice-notes-room").read_text().strip()
@@ -765,9 +780,10 @@ def path_flags():
     )
     paths.add_argument(
         "--owner-target",
-        default=os.environ.get("IRIS_OWNER_TARGET", "").strip() or "push",
-        help="where --post sends the report: push (the Hermes app, the Matrix home room "
-        "as its fallback) or matrix (the voice notes room) (env IRIS_OWNER_TARGET)",
+        default=os.environ.get("IRIS_OWNER_TARGET", ""),
+        help="where --post sends the report: matrix (the voice notes room, the default), "
+        "push (the Hermes app) or another gateway platform, <platform>[:<chat_id>] "
+        "(env IRIS_OWNER_TARGET)",
     )
     paths.add_argument(
         "--now-ms", type=int, default=0, help="the clock in unix ms (tests)"
@@ -822,7 +838,7 @@ def main(argv=None):
         pathlib.Path(args.relay_dir),
         args.journalctl,
         args.matrix_send,
-        args.owner_target,
+        owner_target_of(args.owner_target),
     )
     try:
         return dispatch(args, cfg)

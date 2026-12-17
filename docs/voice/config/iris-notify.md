@@ -20,7 +20,7 @@ is `deploy/voice/iris.env.example`). A bad value falls back to the default.
 | `IRIS_NOTIFY_HOLD_S` | `600` | A spoken notice held this long is posted to the owner target instead. |
 | `IRIS_NOTIFY_UNKNOWN_VOICE_S` | `7200` | With presence `unknown`, speak only if his voice was seen this recently. |
 | `IRIS_ALERTS_ROOM_NAME`, `IRIS_ALERTS_ROOMS` | `Homelab Alerts`, empty | Which room the alerts-log plugin records (the plugin reads these from the gateway's environment). |
-| `IRIS_OWNER_TARGET` | `push` | Where a notice for the owner is posted: `push` (the Hermes app, falling back to the Matrix home room by itself), or `matrix` (the voice notes room, else the home room). Work notices always go to the work room. |
+| `IRIS_OWNER_TARGET` | `matrix` | The owner channel, where a notice for the owner is posted (set during setup in `iris-setup-site`): `matrix` (the voice notes room, else the home room), `push` (the Hermes Mobile app) or another gateway platform, `<platform>` or `<platform>:<chat_id>`. A channel that cannot send falls back to the Matrix home room by itself (see [Matrix sends](../matrix-sends.md#other-channels-push-and-any-gateway-platform)). Work notices always go to the work room. |
 | `IRIS_NOTIFY_MAIL`, `IRIS_MATRIX_SEND`, `IRIS_NOTIFY_JOURNALCTL` | `~/.local/bin/iris-mail`, `~/.local/bin/iris-matrix-send`, `journalctl` | The commands it runs. |
 | `IRIS_NOTIFY_LATENCY_DIR` | empty | A folder holding `iris_latency.py`, for a checkout; otherwise it is imported from beside the program. |
 | `IRIS_DATA_DIR` | `~/.local/share/iris` | The data directory. |

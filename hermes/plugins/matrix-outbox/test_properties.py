@@ -117,10 +117,9 @@ TARGETS = (
 )
 BAD_TARGETS = (
     "",
-    "matrixx",
-    "pushx",
     "Push",
-    "telegram:1",
+    "Telegram:1",
+    "telegram:",
     "Matrix",
     " matrix",
     5,

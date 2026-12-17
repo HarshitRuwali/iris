@@ -46,22 +46,30 @@ class DeliveryTests(IsolatedCase):
             "Postgres", " ".join(self.argv()), "message text must not be in argv"
         )
 
-    def test_push_defaults_to_the_owner_target_push(self) -> None:
-        deliver("hello", "push", load_settings())
-        self.assertEqual(self.argv(), ["-t", "push", "--text-only", "-q"])
-        self.assertEqual(self.stdin(), "hello")
+    def test_owner_defaults_to_the_home_room_and_push_is_its_alias(self) -> None:
+        for mode in ("owner", "push"):
+            deliver("hello", mode, load_settings())
+            self.assertEqual(self.argv(), ["-t", "matrix", "--text-only", "-q"])
+            self.assertEqual(self.stdin(), "hello")
 
-    def test_owner_target_matrix_switches_push_delivery_back_to_matrix(self) -> None:
-        with mock.patch.dict(os.environ, {"IRIS_OWNER_TARGET": "matrix"}):
-            deliver("hello", "push", load_settings())
-        self.assertEqual(self.argv(), ["-t", "matrix", "--text-only", "-q"])
+    def test_owner_target_comes_from_the_environment_as_is(self) -> None:
+        for target in ("push", "telegram", "telegram:123", "matrix:!r:x"):
+            with mock.patch.dict(os.environ, {"IRIS_OWNER_TARGET": target}):
+                deliver("hello", "owner", load_settings())
+            self.assertEqual(self.argv(), ["-t", target, "--text-only", "-q"])
+
+    def test_an_invalid_owner_target_is_matrix(self) -> None:
+        for bad in ("Push", "a b", "-x", "9"):
+            with mock.patch.dict(os.environ, {"IRIS_OWNER_TARGET": bad}):
+                deliver("hello", "owner", load_settings())
+            self.assertEqual(self.argv(), ["-t", "matrix", "--text-only", "-q"])
 
     def test_the_jobs_own_target_wins_over_the_owner_target(self) -> None:
         with mock.patch.dict(
             os.environ,
-            {"IRIS_OWNER_TARGET": "matrix", "IRIS_MAIL_MATRIX_TARGET": "matrix:!r:x"},
+            {"IRIS_OWNER_TARGET": "push", "IRIS_MAIL_MATRIX_TARGET": "matrix:!r:x"},
         ):
-            deliver("hello", "push", load_settings())
+            deliver("hello", "owner", load_settings())
         self.assertEqual(self.argv(), ["-t", "matrix:!r:x", "--text-only", "-q"])
 
     def test_deliver_matrix_ignores_the_owner_target(self) -> None:

@@ -1,8 +1,9 @@
 """Deliver a finished message: print it, or hand it to `iris-matrix-send`.
 
-`push` goes to the owner target (this job's own `matrix.target` when set, else
-`IRIS_OWNER_TARGET`, else `push`: the Hermes app, with the Matrix home room as its fallback);
-`matrix` goes to this job's own target, else the Matrix home room.
+`owner` goes to the owner target (this job's own `matrix.target` when set, else
+`IRIS_OWNER_TARGET`, else `matrix`: the Matrix home room); `push` is an alias of `owner` kept
+for units installed earlier; `matrix` goes to this job's own target, else the Matrix home
+room. The owner target can also be `push` (the Hermes app) or another gateway platform.
 
 Never `hermes send`: a one-shot process shares the gateway's Matrix encryption device and
 corrupts it. `iris-matrix-send` posts through the running gateway's own session.
@@ -36,10 +37,10 @@ def resolve_command(name: str) -> str:
     raise IrisMailError(f"cannot find the {name!r} command; set IRIS_MAIL_MATRIX_SEND")
 
 
-def target_for(settings: Settings, mode: str = "push") -> str:
+def target_for(settings: Settings, mode: str = "owner") -> str:
     """The `iris-matrix-send -t` target. Lookup order: this job's own target
-    (IRIS_MAIL_MATRIX_TARGET / `matrix.target`), then for `push` the owner target
-    (IRIS_OWNER_TARGET), then `push`; for `matrix` the Matrix home room."""
+    (IRIS_MAIL_MATRIX_TARGET / `matrix.target`), then for `owner` (and `push`) the owner
+    target (IRIS_OWNER_TARGET), then `matrix`; for `matrix` the Matrix home room."""
     if settings.matrix_target:
         return settings.matrix_target
     if mode == "matrix":
@@ -47,7 +48,7 @@ def target_for(settings: Settings, mode: str = "push") -> str:
     return settings.owner_target or DEFAULT_OWNER_TARGET
 
 
-def matrix_argv(settings: Settings, mode: str = "push") -> list[str]:
+def matrix_argv(settings: Settings, mode: str = "owner") -> list[str]:
     """Argv for `iris-matrix-send`; the message itself goes on stdin, never in argv.
 
     `--text-only`: the digest is built from mail and model text, so a `MEDIA:<path>` line in it
@@ -61,7 +62,7 @@ def matrix_argv(settings: Settings, mode: str = "push") -> list[str]:
     ]
 
 
-def send_matrix(text: str, settings: Settings, mode: str = "push") -> None:
+def send_matrix(text: str, settings: Settings, mode: str = "owner") -> None:
     """Send `text` through `iris-matrix-send` (the gateway posts it or pushes it)."""
     text = strip_media_tags(text)
     if len(text) > MAX_MESSAGE_CHARS:
@@ -83,13 +84,13 @@ def send_matrix(text: str, settings: Settings, mode: str = "push") -> None:
 
 
 def deliver(text: str, mode: str, settings: Settings) -> None:
-    """Deliver `text` to stdout, the owner target (`push`) or Matrix (`matrix`). The text starts with its headline; nothing precedes it.
+    """Deliver `text` to stdout, the owner target (`owner`, or its alias `push`) or Matrix (`matrix`). The text starts with its headline; nothing precedes it.
 
     Every message passes through here last, so this is where `MEDIA:<path>` tags are removed:
     the Matrix gateway would upload the named local file.
     """
     text = strip_media_tags(text)
-    if mode in ("push", "matrix"):
+    if mode in ("owner", "push", "matrix"):
         send_matrix(text, settings, mode)
         return
     sys.stdout.write(text.rstrip() + "\n")

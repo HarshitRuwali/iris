@@ -1404,7 +1404,8 @@ class RealSystem(unittest.TestCase):
         self.assertIsNone(status("echo nonsense\n"))
 
     def test_lamp_and_matrix_commands(self):
-        system = self.system(IRIS_OWNER_TARGET="matrix")
+        system = self.system()
+        self.assertEqual(system.cfg.owner_target, "matrix")
         system.lamp("preset", "default")
         room = system.cfg.data / "voice-notes-room"
         room.parent.mkdir(parents=True, exist_ok=True)
@@ -1424,9 +1425,8 @@ class RealSystem(unittest.TestCase):
             ],
         )
 
-    def test_the_owner_line_goes_to_push_by_default_even_with_a_notes_room(self):
-        system = self.system()
-        self.assertEqual(system.cfg.owner_target, "push")
+    def test_the_owner_line_goes_to_push_when_asked_even_with_a_notes_room(self):
+        system = self.system(IRIS_OWNER_TARGET="push")
         room = system.cfg.data / "voice-notes-room"
         room.parent.mkdir(parents=True, exist_ok=True)
         room.write_text("!abc:example.org\n")
@@ -1437,18 +1437,25 @@ class RealSystem(unittest.TestCase):
         )
 
     def test_the_owner_target_comes_from_the_environment(self):
-        system = self.system(IRIS_OWNER_TARGET="matrix:!r:example.org")
-        system.matrix("hi")
-        self.assertEqual(
-            self.log.read_text().splitlines()[0],
-            "-q --timeout 60 --to matrix:!r:example.org --text-only -",
-        )
+        for target in ("matrix:!r:example.org", "telegram:42", "ntfy"):
+            self.log.unlink(missing_ok=True)
+            self.system(IRIS_OWNER_TARGET=target).matrix("hi")
+            self.assertEqual(
+                self.log.read_text().splitlines()[0],
+                f"-q --timeout 60 --to {target} --text-only -",
+            )
+
+    def test_an_invalid_owner_target_is_matrix(self):
+        for bad in ("Push", "a b", "-t", "9x", "x" * 40):
+            self.assertEqual(
+                self.system(IRIS_OWNER_TARGET=bad).cfg.owner_target, "matrix"
+            )
 
     def test_matrix_text_goes_on_stdin_not_in_argv(self):
         system = self.system()
         system.matrix("--help me, I am a dash line")
         lines = self.log.read_text().splitlines()
-        self.assertEqual(lines[0], "-q --timeout 60 --to push --text-only -")
+        self.assertEqual(lines[0], "-q --timeout 60 --to matrix --text-only -")
         self.assertEqual(lines[1], "--help me, I am a dash line")
 
     def test_announce_goes_through_a_temporary_name(self):

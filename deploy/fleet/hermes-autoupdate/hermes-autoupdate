@@ -19,8 +19,8 @@ Usage: hermes-autoupdate --role worker|box [--dry-run] [--notify none|matrix] [-
                         against the current install: no update, nothing sent to
                         the owner target, the report is printed instead
   --notify none|matrix  where the report goes (default: matrix, meaning iris-matrix-send to the
-                        owner target: IRIS_OWNER_TARGET, default push, the Hermes app
-                        with the Matrix home room as its fallback)
+                        owner target: IRIS_OWNER_TARGET, default matrix, the Matrix home
+                        room; push, the Hermes app, or another platform also work)
   --send-test           send one test message through --notify and exit
   -h, --help            show this help
 
@@ -46,10 +46,16 @@ ROLE=""
 DRY_RUN=0
 NOTIFY=matrix
 SEND_TEST=0
-# Where a notice for the owner goes: IRIS_OWNER_TARGET, else push (the Hermes app, which falls
-# back to the Matrix home room by itself).
+# Where a notice for the owner goes: IRIS_OWNER_TARGET, else matrix (the Matrix home room). Any
+# value in the outbox's target grammar (matrix, matrix:<room>[:<thread>], push, <platform>,
+# <platform>:<chat_id>) is used as is; anything else is matrix, said once.
 OWNER_TARGET="${IRIS_OWNER_TARGET:-}"
-[[ -n $OWNER_TARGET ]] || OWNER_TARGET=push
+if [[ -z $OWNER_TARGET ]]; then
+  OWNER_TARGET=matrix
+elif ! [[ $OWNER_TARGET =~ ^[a-z][a-z0-9_]{0,31}(:[^[:space:][:cntrl:]]+)?$ ]]; then
+  printf 'hermes-autoupdate: IRIS_OWNER_TARGET is not a valid target, using matrix\n' >&2
+  OWNER_TARGET=matrix
+fi
 while (($# > 0)); do
   case "$1" in
     --role)
@@ -305,12 +311,12 @@ deliver() {
   fi
   out="$(printf '%s\n' "$text" | timeout 120 "$MATRIX_CLIENT" -q -t "$OWNER_TARGET" --text-only - 2>&1)"
   rc=$?
-  # An old iris-matrix-send rejects `-t push` (exit 2) and an old matrix-outbox plugin refuses
-  # it (exit 1, an error that names the target), though both answer the ping. Then the report
-  # goes to the Matrix home room once, and so does the rest of this run.
-  if ((rc != 0)) && [[ $OWNER_TARGET == push ]] &&
+  # An old iris-matrix-send rejects any target but matrix (exit 2) and an old matrix-outbox plugin
+  # refuses it (exit 1, an error that names the target), though both answer the ping. Then the
+  # report goes to the Matrix home room once, and so does the rest of this run.
+  if ((rc != 0)) && [[ $OWNER_TARGET != matrix ]] &&
     { ((rc == 2)) || { ((rc == 1)) && [[ ${out,,} == *target* ]]; }; }; then
-    log "matrix send refused target push (exit $rc: $(printf '%s' "$out" | oneline 200)); retrying with -t matrix"
+    log "matrix send refused target $OWNER_TARGET (exit $rc: $(printf '%s' "$out" | oneline 200)); retrying with -t matrix"
     OWNER_TARGET=matrix
     out="$(printf '%s\n' "$text" | timeout 120 "$MATRIX_CLIENT" -q -t "$OWNER_TARGET" --text-only - 2>&1)"
     rc=$?

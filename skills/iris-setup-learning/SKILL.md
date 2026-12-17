@@ -1,10 +1,10 @@
 ---
 name: iris-setup-learning
-description: Sets up the weekly job (`iris-learn`) that learns which misheard whole utterances meant which local command and sends a plain-text report to the owner target (the Hermes Mobile app by default). Use when the person wants Iris to get better at commands the speech recogniser keeps mishearing, or as one optional part of setting the whole project up.
+description: Sets up the weekly job (`iris-learn`) that learns which misheard whole utterances meant which local command and sends a plain-text report to the owner target (Matrix by default). Use when the person wants Iris to get better at commands the speech recogniser keeps mishearing, or as one optional part of setting the whole project up.
 ---
 # Set up weekly learning of misheard commands
 
-`iris-learn` reads the week's voice sessions and the voice relay's journal, finds the cases where a wake or follow-up utterance went nowhere (Hermes asked to repeat it, it ended in `[IGNORE]`, or it was dropped) and the next session within 90 seconds ran a local command, and adds the short, recurring ones to a file of learned aliases. Example from the repo: "Scoop the soul." heard for "skip the song". The relay reloads that file by itself. It then sends a plain-text report to the owner target: by default the Hermes Mobile app (`IRIS_OWNER_TARGET=push`), the Matrix home room when no app is paired, and the voice notes room with `IRIS_OWNER_TARGET=matrix`. When this is done `iris-learn.timer` runs the job every Friday at 22:00 local time. It is optional. It needs the relay installed and used for a while (it learns from `voice-notes/` and the relay journal, so a new install has nothing to learn from for the first week), `iris_intents.py` installed beside the commands (the relay component does that), and, for the report, `iris-matrix-send` (`iris-setup-hermes`) and, for the app's fallback, the Matrix home room (`iris-setup-matrix`); the voice notes room id file is needed only with `IRIS_OWNER_TARGET=matrix`.
+`iris-learn` reads the week's voice sessions and the voice relay's journal, finds the cases where a wake or follow-up utterance went nowhere (Hermes asked to repeat it, it ended in `[IGNORE]`, or it was dropped) and the next session within 90 seconds ran a local command, and adds the short, recurring ones to a file of learned aliases. Example from the repo: "Scoop the soul." heard for "skip the song". The relay reloads that file by itself. It then sends a plain-text report to the owner target: the owner channel, `IRIS_OWNER_TARGET`, set during setup in `iris-setup-site`: the voice notes room (else the home room) by default, the Hermes Mobile app with `push`, or another platform; the Matrix home room is the fallback when that channel cannot send. When this is done `iris-learn.timer` runs the job every Friday at 22:00 local time. It is optional. It needs the relay installed and used for a while (it learns from `voice-notes/` and the relay journal, so a new install has nothing to learn from for the first week), `iris_intents.py` installed beside the commands (the relay component does that), and, for the report, `iris-matrix-send` (`iris-setup-hermes`) and, for a channel's fallback, the Matrix home room (`iris-setup-matrix`); the voice notes room id file is needed only when the target is `matrix`.
 
 Follow the ground rules in `skills/iris-setup/RULES.md`.
 
@@ -17,7 +17,7 @@ Privacy: nothing leaves the machine except the report, which goes to the owner t
 Nothing is needed from them to install it. Do ask for their yes to two things, because the job changes how Iris understands them without asking each time:
 
 1. That the weekly run may add learned phrases by itself (the repo documents no "report only" mode of `weekly`: a run applies what it finds and then reports; `--post` only controls the posting). The safeguards are in the code: only texts of at most 6 words that the matcher does not handle yet, only for media and volume commands and the lamp's on and off, only when seen at least 2 times, never the lamp toggle, and each is listed in the report with the command that removes it.
-2. That the report goes to the owner target: the Hermes app by default, the Matrix home room if no app is paired, or the voice notes room if they set `IRIS_OWNER_TARGET=matrix`.
+2. That the report goes to the owner target: the owner channel they chose in `iris-setup-site` (the voice notes room, else the home room, by default), with the Matrix home room as the fallback when another channel cannot send.
 
 ## Needs root
 
@@ -34,7 +34,7 @@ systemctl --user is-enabled iris-learn.timer; systemctl --user list-timers 'iris
 ls -l ~/.local/share/iris/aliases.learned.json
 ```
 - `--check learn` prints `same`, `differs` or `missing` for `iris-learn` and the two units; exit 0 means all current.
-- `iris_intents.py` missing means the relay component is not installed (the job stops with `no iris_intents.py in <dir>`). `iris-matrix-send` missing means the report cannot be sent (`post failed (...)`); `voice-notes-room` missing matters only with `IRIS_OWNER_TARGET=matrix` or `--owner-target matrix` (`no voice notes room (...)`; with the default `push` the job does not read it). Finish the Matrix setup first, or install the job without enabling the timer and say so.
+- `iris_intents.py` missing means the relay component is not installed (the job stops with `no iris_intents.py in <dir>`). `iris-matrix-send` missing means the report cannot be sent (`post failed (...)`); `voice-notes-room` missing matters only with the target `matrix` (the default, `IRIS_OWNER_TARGET=matrix` or `--owner-target matrix`) (`no voice notes room (...)`; with another channel the job does not read it). Finish the Matrix setup first, or install the job without enabling the timer and say so.
 - `enabled` means the timer is on; `list-timers` shows its next run (a Friday, 22:00 local time).
 - `aliases.learned.json` present means something was already learned. Count the entries without printing them:
   ```bash
@@ -97,12 +97,12 @@ systemctl --user list-timers 'iris-learn*' --no-pager
 ```
 - `--check` exits 0, the test prints `ok: ...`, the timer is `enabled` and lists a next Friday 22:00 run.
 - The dry run of step 3 completed with no error line (a `failed:` line on standard error is the job's way of saying what is missing).
-- If the person agreed to a manual run: the journal of `iris-learn.service` shows no `failed:` line and the report appeared in the app, or in the Matrix home room if it fell back (ask the person to look; you cannot read the room from here unless the Matrix side gives you a reader).
+- If the person agreed to a manual run: the journal of `iris-learn.service` shows no `failed:` line and the report appeared on the owner channel, or in the Matrix home room if it fell back (ask the person to look; you cannot read the room from here unless the Matrix side gives you a reader).
 Done means: the command is installed and tested, the dry run ran cleanly, the timer is enabled (or the person declined it, reported as such), and the person knows where learned entries live and how to remove one.
 
 ## Tell the person
 
-- What it does and when: every Friday at 22:00 (local time) it reads the week's sessions, adds the recurring misheard commands it is sure about, and sends a report to the owner target (the app) with the counts (sessions by origin, share handled locally, share sent to Hermes, clarifications, ignored, follow chains of three or more), each phrase learned that week with its removal command, and training-audio readiness (minutes of wake and follow audio this week, minutes in the speech corpus).
+- What it does and when: every Friday at 22:00 (local time) it reads the week's sessions, adds the recurring misheard commands it is sure about, and sends a report to the owner target (the owner channel) with the counts (sessions by origin, share handled locally, share sent to Hermes, clarifications, ignored, follow chains of three or more), each phrase learned that week with its removal command, and training-audio readiness (minutes of wake and follow audio this week, minutes in the speech corpus).
 - That nothing leaves the machine except that text report.
 - That on a new install it will find nothing for the first week or so.
 - Where the learned entries live: `aliases.learned.json` in the data directory (`~/.local/share/iris/aliases.learned.json` unless `IRIS_DATA_DIR` moves it), a JSON file of `heard`, `to`, `while_playing`, `count` and `added`. The relay reloads it when it changes, with no restart. `install.sh` never writes or overwrites it. To remove an entry: `iris-learn forget "<heard phrase>"` (prints `removed`, or `no such entry` and exits 1).
@@ -112,7 +112,7 @@ Done means: the command is installed and tested, the dry run ran cleanly, the ti
 ## When it goes wrong
 
 - `iris-learn: failed: no iris_intents.py in <dir>`: the relay component is not installed (or `IRIS_RELAY_DIR` is wrong). `deploy/voice/install.sh relay`.
-- `iris-learn: failed: no voice notes room (FileNotFoundError)`: only with the target `matrix` (`IRIS_OWNER_TARGET=matrix` or `--owner-target matrix`): `~/.local/share/iris/voice-notes-room` does not exist, the Matrix room is not set up (`iris-setup-matrix`, step 4). With the default `push` this error cannot occur; a push that cannot be sent falls back to the Matrix home room inside the outbox.
+- `iris-learn: failed: no voice notes room (FileNotFoundError)`: only with the target `matrix` (the default, `IRIS_OWNER_TARGET=matrix` or `--owner-target matrix`): `~/.local/share/iris/voice-notes-room` does not exist, the Matrix room is not set up (`iris-setup-matrix`, step 4). With another channel this error cannot occur; a send that cannot go out falls back to the Matrix home room inside the outbox.
 - `iris-learn: failed: post failed (exit N)` or `(FileNotFoundError)`: `iris-matrix-send` is missing or failing (the `hermes-plugins` component installs it; `IRIS_MATRIX_SEND` points elsewhere). Do not send with `hermes send`: it forks the gateway's encrypted device; use `iris-matrix-send` only.
 - `0 sessions` although the relay has been used: there is no `voice-notes/*.json` in the window in the data directory the job reads (a hand run does not read `~/.config/iris/env`, so an `IRIS_DATA_DIR` set there is not seen: pass `--data-dir`). Sessions come only from those files.
 - `iris-learn: failed: journal unavailable (exit N)`: `journalctl --user -u iris-voice-relay` failed for the person's user (the job reads the relay journal for each session's outcome). Check `journalctl --user -u iris-voice-relay -n 5 --no-pager`; a journal with no outcome lines does not fail, it gives the outcome `unknown`.

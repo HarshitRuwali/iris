@@ -28,7 +28,7 @@ helpers:
   through the ``send_message`` tool: from a thread that is not the gateway's loop that tool
   builds a second Matrix connection, which damages the gateway's end-to-end encryption
   device. A failed post is logged and the hand-off goes on. A message for a conversation
-  that did not come from Matrix goes to the owner target (``IRIS_OWNER_TARGET``, ``push`` by
+  that did not come from Matrix goes to the owner target (``IRIS_OWNER_TARGET``, ``matrix`` by
   default) instead of a room; the ack itself is posted for Matrix sessions only, so a voice
   or app conversation gets no extra notice.
 
@@ -282,9 +282,20 @@ def matrix_target(row: dict) -> str:
 
 
 def owner_target() -> str:
-    """Where a message for the owner goes: IRIS_OWNER_TARGET, else `push` (the Hermes app,
-    with the Matrix home room as its fallback)."""
-    return os.environ.get("IRIS_OWNER_TARGET", "").strip() or "push"
+    """Where a message for the owner goes: IRIS_OWNER_TARGET when it fits the outbox's target
+    grammar (matrix, matrix:<room>[:<thread>], push, <platform>, <platform>:<chat_id>), else
+    `matrix` (the Matrix home room; an invalid value is logged once)."""
+    value = os.environ.get("IRIS_OWNER_TARGET", "").strip()
+    if not value:
+        return "matrix"
+    if re.fullmatch(r"[a-z][a-z0-9_]{0,31}(:[^\s\x00-\x1f\x7f]+)?", value):
+        return value
+    if not getattr(owner_target, "said", False):
+        owner_target.said = True
+        _log.warning(
+            "a2a-handoff: IRIS_OWNER_TARGET is not a valid target, using matrix"
+        )
+    return "matrix"
 
 
 def post_target(row: dict) -> str:

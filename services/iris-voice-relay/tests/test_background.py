@@ -419,7 +419,7 @@ def test_a_job_posted_to_matrix_is_noted_as_posted_not_as_said():
     job(folder, "p2", "done", title="Old one", spoken="Old sentence.")
     note = note_and_mark(folder, NOW)
     check(
-        "Ended, result sent to his phone and not spoken (say it only if asked): "
+        "Ended, result sent to him in writing and not spoken (say it only if asked): "
         "Mail digest (p1, done): Your helper finished the mail digest: four new items."
         in note,
         f"{note}",
@@ -463,7 +463,7 @@ def test_a_dead_worker_of_a_posted_job_is_not_spoken_and_its_post_is_started():
     check(on_disk(sent)["status"] == "failed", "the delivered one is failed too")
     check(on_disk(spoken)["status"] == "failed", "the spoken job is failed")
     check(
-        "Title of m1 (m1, failed)" in note and "sent to his phone" in note,
+        "Title of m1 (m1, failed)" in note and "sent to him in writing" in note,
         f"the dead posted job is noted: {note}",
     )
 
@@ -687,14 +687,14 @@ def test_the_long_work_instruction_names_the_skill_and_the_quoted_heredoc():
         "is about his work (the same content that gets the => work line), add --work to "
         "that command, so its result goes to the work room and never to the voice notes "
         "room. Start it in this same turn, then reply with one plain sentence, like: On "
-        "it; the result will come to your phone (a --work job: the work room). "
+        "it; I'll send you the result (a --work job: the work room). "
         "It holds "
         'no "if", "but" or "not sure" and asks no question. Never wait, poll or ask what '
         "he means first: pick the most likely meaning and have the goal tell the helper "
         "to say which it chose. The helper investigates and proposes; it never applies a "
         "critical change, it reports the exact action and you ask yes or no. Answer "
         "questions about running jobs from the background note when one is attached. A "
-        "finished job is never spoken unprompted: its result is sent to his phone, and you "
+        "finished job is never spoken unprompted: its result is sent to him in writing, and you "
         "say it aloud only when he asks."
     )
     check(want in text, "the long-work sentence is not in the instructions")
@@ -734,7 +734,7 @@ def test_the_one_turn_hand_off_rule_keeps_the_critical_action_rule_first():
     for part in (
         "any request to look into, investigate, check why, or find a fix for something",
         "Start it in this same turn",
-        "On it; the result will come to your phone",
+        "On it; I'll send you the result",
         'holds no "if", "but" or "not sure"',
         "asks no question",
         "Never wait, poll or ask what he means first",

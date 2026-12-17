@@ -73,8 +73,8 @@ What it checks, in order. Each line prints as `PASS`, `WARN`, `FAIL` or `SKIP` w
    without `SRC` it is `@DEFAULT_AUDIO_SOURCE@`, and a `SRC` that `wpctl` does not list skips that signal.
    Without `wpctl` that signal is skipped. The check never runs an unmute command: the line above is
    only the message.
-5. **Notice.** Unless `--quiet`, one line is sent to the owner target (`IRIS_OWNER_TARGET`, `push` by default:
-   the Hermes app, with the Matrix home room as its fallback) with `iris-matrix-send -t TARGET --text-only -`, the text on its
+5. **Notice.** Unless `--quiet`, one line is sent to the owner target (the owner channel, `IRIS_OWNER_TARGET`, set during setup in `iris-setup-site`:
+   Matrix by default, and the Matrix home room is the fallback of any other channel) with `iris-matrix-send -t TARGET --text-only -`, the text on its
    standard input (see [Matrix sends](matrix-sends.md#matrix-sends)):
    `deploy check: pass (N checks)` or `deploy check: fail (N checks) | fail: <names>`, with
    `, W warned` and `, M skipped` inside the brackets when a check warned or was skipped (the

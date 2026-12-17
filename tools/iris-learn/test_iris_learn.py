@@ -642,8 +642,8 @@ def test_weekly_post_calls_the_sender():
         check(r.returncode == 0, f"weekly --post exit {r.returncode}: {r.stderr}")
         sent = w.sent.read_text().splitlines()
         check(
-            sent[:5] == ["-q", "--to", "push", "--text-only", "-"],
-            f"the default target is push: {sent[:5]}",
+            sent[:5] == ["-q", "--to", "matrix:!room:test", "--text-only", "-"],
+            f"the default target is the voice notes room: {sent[:5]}",
         )
         check(
             sent[5].startswith("Iris weekly learning report"),
@@ -657,22 +657,33 @@ def test_weekly_post_calls_the_sender():
             "the report is also printed",
         )
         w.sent.unlink()
-        code, _, err = w.run("weekly", "--post", "--owner-target", "matrix")
+        for flag_value in ("push", "telegram:42"):
+            code, _, err = w.run("weekly", "--post", "--owner-target", flag_value)
+            sent = w.sent.read_text().splitlines()
+            check(
+                code == 0
+                and sent[:5] == ["-q", "--to", flag_value, "--text-only", "-"],
+                f"--owner-target {flag_value} is used as is: {code} {sent[:5]} {err!r}",
+            )
+            w.sent.unlink()
+        code, _, err = w.run("weekly", "--post", "--owner-target", "Bad Target")
         sent = w.sent.read_text().splitlines()
         check(
             code == 0
-            and sent[:5] == ["-q", "--to", "matrix:!room:test", "--text-only", "-"],
-            f"--owner-target matrix is the voice notes room: {code} {sent[:5]} {err!r}",
+            and sent[:5] == ["-q", "--to", "matrix:!room:test", "--text-only", "-"]
+            and "not a valid target" in err,
+            f"an invalid target is matrix, said once: {code} {sent[:5]} {err!r}",
         )
-        env["IRIS_OWNER_TARGET"] = "matrix"
+        w.sent.unlink()
+        env["IRIS_OWNER_TARGET"] = "push"
         r2 = subprocess.run(
             argv, env=env, capture_output=True, text=True, check=False, timeout=60
         )
         check(
             r2.returncode == 0
             and w.sent.read_text().splitlines()[:5]
-            == ["-q", "--to", "matrix:!room:test", "--text-only", "-"],
-            f"IRIS_OWNER_TARGET=matrix is read: {r2.returncode} {r2.stderr!r}",
+            == ["-q", "--to", "push", "--text-only", "-"],
+            f"IRIS_OWNER_TARGET=push is read: {r2.returncode} {r2.stderr!r}",
         )
         w.sent.unlink()
         w.run("weekly")

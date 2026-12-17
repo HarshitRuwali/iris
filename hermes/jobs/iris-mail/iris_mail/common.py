@@ -21,7 +21,10 @@ DEFAULT_LLM_MODEL = "qwen3.8-27b"
 DEFAULT_LLM_EXTRA_BODY: dict[str, Any] = {"reasoning_effort": "none"}
 DEFAULT_LLM_TIMEOUT = 600
 DEFAULT_MATRIX_TARGET = "matrix"
-DEFAULT_OWNER_TARGET = "push"
+DEFAULT_OWNER_TARGET = "matrix"
+# The outbox's target grammar: matrix, matrix:<room>[:<thread>], push, <platform> or
+# <platform>:<chat_id>, the platform being [a-z][a-z0-9_]{0,31}.
+OWNER_TARGET_RE = re.compile(r"[a-z][a-z0-9_]{0,31}(:[^\s\x00-\x1f\x7f]+)?")
 DEFAULT_REMINDERS_LIST = "Iris"
 DEFAULT_REMINDCTL = "remindctl"
 DEFAULT_NEWSLETTER_LABEL = "Newsletters"
@@ -115,10 +118,10 @@ class Settings:
         default_factory=lambda: dict(DEFAULT_LLM_EXTRA_BODY)
     )
     llm_timeout: int = DEFAULT_LLM_TIMEOUT
-    # This job's own target. Empty means unset: `--deliver push` then goes to `owner_target`
+    # This job's own target. Empty means unset: `--deliver owner` then goes to `owner_target`
     # and `--deliver matrix` to the Matrix home room (DEFAULT_MATRIX_TARGET).
     matrix_target: str = ""
-    # IRIS_OWNER_TARGET: where a notice for the owner goes (the Hermes app by default).
+    # IRIS_OWNER_TARGET: where a notice for the owner goes (`matrix`, the home room, by default).
     owner_target: str = DEFAULT_OWNER_TARGET
     matrix_send_bin: str = "iris-matrix-send"
     reminders_host: str = ""
@@ -223,6 +226,12 @@ def _validated(settings: Settings) -> Settings:
             "only if you mean it."
         )
     settings.llm_timeout = int(settings.llm_timeout)
+    owner = str(settings.owner_target).strip()
+    if not OWNER_TARGET_RE.fullmatch(owner):
+        if owner:
+            log.warning("IRIS_OWNER_TARGET is not a valid target, using matrix")
+        owner = DEFAULT_OWNER_TARGET
+    settings.owner_target = owner
     return settings
 
 

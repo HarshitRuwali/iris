@@ -3,8 +3,8 @@
 A weekly job that learns, from the week's voice sessions, which misheard whole utterances
 meant which local command ("Scoop the soul." for "skip the song"), applies the safe ones
 and posts a plain-text report. Standard library only. Nothing leaves the box except the
-report, which goes to the owner target (the Hermes app by default, with the Matrix home room
-as its fallback) through `iris-matrix-send`.
+report, which goes to the owner target (`IRIS_OWNER_TARGET`: the Matrix voice notes room by
+default, or the Hermes app or another gateway platform) through `iris-matrix-send`.
 
 Installed by `deploy/voice/install.sh learn` as `~/.local/bin/iris-learn`, run by
 `iris-learn.timer` (Fridays at 22:00 local time, not persistent). The learned entries live
@@ -58,7 +58,7 @@ Paths and tools, each with a flag and an environment variable:
 | `--relay-dir` | `IRIS_RELAY_DIR` | `~/.local/bin` (`iris_intents.py`, and the old place of `aliases.learned.json`, read only) |
 | `--journalctl` | `IRIS_JOURNALCTL` | `journalctl` |
 | `--matrix-send` | `IRIS_MATRIX_SEND` | `~/.local/bin/iris-matrix-send` |
-| `--owner-target` | `IRIS_OWNER_TARGET` | `push`; `matrix` sends to the voice notes room instead (it must exist) |
+| `--owner-target` | `IRIS_OWNER_TARGET` | `matrix`: the voice notes room (it must exist); `push` (the Hermes app) or another gateway platform, `<platform>[:<chat_id>]`, is used as is; an invalid value is `matrix` |
 
 ## Report and privacy
 
