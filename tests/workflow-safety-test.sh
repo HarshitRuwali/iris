@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # The workflows are safe to run in a public repository (docs/publishing.md, "Workflows"):
 # every workflow sets `permissions:`, none is triggered by `pull_request_target`, every
-# `uses:` names a full commit SHA, every checkout drops its credentials, and every runner is
-# GitHub-hosted. WORKFLOW_DIR points the check at another directory (how it is tested).
+# `uses:` names a full commit SHA, every checkout drops its credentials, every job runs on the
+# self-hosted runner labels and none on a GitHub-hosted label, and every job skips a pull
+# request from a fork (the job-level `if:` names the head repository), because a self-hosted
+# runner must never run code from a fork. WORKFLOW_DIR points the check at another directory
+# (how it is tested).
 set -u
 cd "$(dirname "$0")/.." || exit 1
 dir=${WORKFLOW_DIR:-.github/workflows}
@@ -15,7 +18,6 @@ files=("$dir"/*.yml "$dir"/*.yaml)
 for f in "${files[@]}"; do
   grep -qE '^permissions:' "$f" || bad "$f: no top-level permissions"
   grep -qE 'pull_request_target' "$f" && bad "$f: uses pull_request_target"
-  grep -qE 'runs-on:.*self-hosted' "$f" && bad "$f: self-hosted runner"
   while IFS= read -r line; do
     case "$line" in ./*|docker://*) continue ;; esac
     grep -qE '@[0-9a-f]{40}( |$)' <<<"$line" || bad "$f: not pinned to a commit SHA: $line"
@@ -37,6 +39,43 @@ for i, line in enumerate(lines):
         block.append(nxt)
     if not any(re.search(r"persist-credentials:\s*false", b) for b in block):
         print(f"FAIL: {sys.argv[1]}:{i + 1}: checkout keeps its credentials")
+        bad = 1
+sys.exit(bad)
+PY
+  python3 -I - "$f" <<'PY' || fail=1
+import re
+import sys
+
+RUNNER = "[self-hosted, linux, x64, iris-ci]"
+GUARD = "github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository"
+path = sys.argv[1]
+lines = open(path, encoding="utf-8").read().splitlines()
+jobs = {}
+name = None
+in_jobs = False
+for line in lines:
+    if re.match(r"^\S", line):
+        in_jobs = line.rstrip() == "jobs:"
+        name = None
+    elif in_jobs:
+        found = re.match(r"^  ([A-Za-z0-9_-]+):\s*$", line)
+        if found:
+            name = found.group(1)
+            jobs[name] = []
+        elif name:
+            jobs[name].append(line)
+bad = 0
+if not jobs:
+    print(f"FAIL: {path}: no jobs found")
+    bad = 1
+for job, body in jobs.items():
+    runs_on = [m.group(1).strip() for m in map(re.compile(r"^    runs-on:\s*(.*?)\s*(#.*)?$").match, body) if m]
+    if runs_on != [RUNNER]:
+        print(f"FAIL: {path}: job {job}: runs-on must be exactly {RUNNER}, found {runs_on}")
+        bad = 1
+    guards = [b for b in body if re.match(r"^    if:", b) and GUARD in b]
+    if not guards:
+        print(f"FAIL: {path}: job {job}: no job-level `if:` that skips pull requests from forks")
         bad = 1
 sys.exit(bad)
 PY

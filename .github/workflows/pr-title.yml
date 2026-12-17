@@ -10,10 +10,17 @@ on:
     types: [opened, edited, synchronize, reopened]
 permissions:
   contents: read
+# A newer push or title edit replaces the run in progress.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   title:
     name: conventional title
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64, iris-ci]
+    # A pull request from a fork never runs on the self-hosted runner.
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
