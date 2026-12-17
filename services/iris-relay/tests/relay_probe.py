@@ -184,8 +184,10 @@ LOG_ROUTES = (
     # a stop, hold or resume phrase that acted on requests in flight (Relay.barge_session): the
     # shadow keeps no requests in flight, so the engine test does not compare such a session
     (
-        lambda msg: " phrase acted on (" in msg
-        and msg.split(" ")[0] in ("stop", "hold", "resume"),
+        lambda msg: (
+            " phrase acted on (" in msg
+            and msg.split(" ")[0] in ("stop", "hold", "resume")
+        ),
         "barge",
     ),
     (lambda msg: msg.startswith("session skipped (filler only"), "skipped:filler"),
