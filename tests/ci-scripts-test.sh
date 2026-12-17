@@ -4,6 +4,11 @@
 # and the sherpa-onnx library fetch (fetch-sherpa.sh, against a local archive). Runs against a
 # throwaway git repository and cache root; needs git, tar and bzip2.
 set -u
+# Under GitHub Actions the scripts write to these files instead of stdout, and a write would
+# leak this test's scratch paths into the rest of the job: run them as outside a workflow.
+unset GITHUB_ENV GITHUB_OUTPUT GITHUB_PATH GITHUB_EVENT_NAME CI_CACHE_ROOT CI_CACHE_SCOPE \
+  CARGO_HOME RUSTUP_HOME CARGO_TARGET_DIR UV_CACHE_DIR UV_PYTHON_INSTALL_DIR PRE_COMMIT_HOME \
+  CI_SHERPA_DIR SHERPA_ONNX_LIB_DIR CI_TARGET_MAX_GB
 cd "$(dirname "$0")/.." || exit 1
 repo=$PWD
 fail=0
