@@ -72,7 +72,10 @@ The pre-commit hook `check-added-large-files` keeps new files under 512 KB.
 
 ## Workflows
 
-- Runners: `ubuntu-latest` only; no self-hosted runner can pick up a pull request.
+- Runners: every job runs on one self-hosted runner (labels `self-hosted`, `linux`, `x64`,
+  `iris-ci`; see [Contributing](contributing.md), "CI runner"). A job-level `if:` skips every job
+  of a pull request from a fork, so fork code never reaches the runner; a maintainer pushes
+  the branch into this repository to get it checked. There is no `pull_request_target`.
 - Triggers: `pull_request`, `push` to `master` and `workflow_dispatch`. There is no
   `pull_request_target`, so pull request code never runs with the repository's secrets.
 - Token scope: `contents: read` for the whole workflow; the one job that needs more says so.
@@ -81,7 +84,8 @@ The pre-commit hook `check-added-large-files` keeps new files under 512 KB.
   update one, look the tag up with `git ls-remote --tags https://github.com/<owner>/<action>`
   and replace both the SHA and the comment.
 - `tests/workflow-safety-test.sh` fails on an unpinned action, a missing `permissions:`, a
-  `pull_request_target` trigger, a self-hosted runner or a checkout that keeps its
+  `pull_request_target` trigger, a job whose `runs-on` is not exactly the runner labels above
+  (a GitHub-hosted label included), a job without the fork guard or a checkout that keeps its
   credentials; CI runs it with the other shell tests.
 - Secrets: the only secret used is the automatic `GITHUB_TOKEN`; no step prints it.
 
@@ -100,5 +104,7 @@ The pre-commit hook `check-added-large-files` keeps new files under 512 KB.
    reporting (Settings, Code security), which `SECURITY.md` and `CODE_OF_CONDUCT.md` rely
    on; protect `master` and require the CI checks; set the default workflow token to read-only
    (Settings, Actions, General) and keep "Allow GitHub Actions to create and approve pull
-   requests" on for release-please; require approval for workflows from outside collaborators.
+   requests" on for release-please; set "Require approval for all external contributors"
+   (Settings, Actions, General, fork pull request workflows), so no workflow of an outside
+   contributor starts unreviewed.
 3. **Run the checks above once more** on the exact commit that is published.
