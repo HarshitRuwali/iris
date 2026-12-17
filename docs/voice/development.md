@@ -39,7 +39,7 @@ All under `services/iris-voice-relay/tests/`:
 | `test_work_room.py` | the work mark (the header and its near-misses, the work terms, the plugin's marker files) and its routing (the work room, no work room, a personal session, approvals, `[IGNORE]`, the "rest is in" notice, the fast tier's history; the real poster runs with a recording stand-in for `iris-matrix-send`) |
 | `test_compound.py` | commands said together in one request (his words posted once, the parts in order, a declined part alone to Hermes with a note of what ran) |
 | `test_failures.py` | failures said once and by their kind (a refused approval answer, the gateway line against the plain one, a hand-over that raises, a failed synthesis leaving no file, misplaced docstrings) |
-| `test_name_gate.py` | the voiceprint gate's name rule: a table over where her name stands, a local command, the room, the score and the scorer; the log reason, the busy hold, the switch, the matcher running once |
+| `test_name_gate.py` | the voiceprint gate's name rule: a table over where her name stands, a local command, the room, the score and the scorer; the log reason, the busy hold, the switch, the matcher running once; the owner-only rule: each mode against presence, the allowed commands, a drop that holds nothing, a TV follow-up while away |
 | `test_lock_io.py` | nothing that can block runs under the relay lock (see [The relay lock](#the-relay-lock)): a slow gateway, a stop in the gap, a failed POST, the parallel limit, an approval answered twice, and a record of every gateway call, process start and job-file read with whether the lock was held |
 
 ### Property tests
@@ -54,7 +54,7 @@ property that covers it and whether the bug, put back, made it fail.
 | Test | Rule it checks |
 |---|---|
 | `test_prop_intents.py` | free text is never rewritten by an alias; a heard or armed session needs a media word in what was said; every bent pause and skip is repaired, and only while music plays |
-| `test_prop_gate.py` | the voiceprint gate against a model of its rules (weak wakes, the busy hold, no answer lets a session through); call's over is never judged in call mode |
+| `test_prop_gate.py` | the voiceprint gate against a model of its rules (weak wakes, the busy hold, the owner-only rule with generated mode and presence, no answer lets a session through); call's over is never judged in call mode |
 | `test_prop_files.py` | the morning brief never replaces another writer's spool file; the call end time announced is the one stored |
 | `test_prop_work.py` | work content reaches the work room or nowhere, never the voice notes room; the rest notice; `speech_text` only strips markup |
 | `test_prop_relay.py` | a generated run of events: no I/O under the relay lock, no leaked slot, nobody stranded, a background note told once; approvals; failures said by their kind |
@@ -306,7 +306,8 @@ player whether music plays, so it gives both answers: `intent` and `route` are f
 seen: the focus, call mode, the follow chain and the voiceprint gate's busy hold. What it cannot
 model, and so a source of a later `differ`: a command that failed, the voiceprint score (a request
 dropped for `busy` or `weak` holds the room busy longer, and after any drop the follow-ups
-are judged for `after-drop` until a session gets through), the fast tier's own decision and the
+are judged for `after-drop` until a session gets through or 120 s pass), the owner-only rule (it depends on `presence.json` and
+on the score, and the `gate` field never says `owner`), the fast tier's own decision and the
 breaker that switches it off after a failure, and an open yes/no question.
 
 ### Comparing a day of journal

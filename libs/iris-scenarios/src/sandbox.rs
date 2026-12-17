@@ -565,6 +565,7 @@ fn settings_env(p: &Paths, plan: &EnvPlan) -> Vec<(&'static str, String)> {
         ("IRIS_VOICEPRINT_NAME", "1".to_string()),
         ("IRIS_VOICEPRINT_BUSY", "3".to_string()),
         ("IRIS_VOICEPRINT_HOLD_S", "600".to_string()),
+        ("IRIS_OWNER_ONLY", "0".to_string()),
         ("IRIS_PHONE_PORT", "0".to_string()),
         (
             "IRIS_PHONE_TOKENS",

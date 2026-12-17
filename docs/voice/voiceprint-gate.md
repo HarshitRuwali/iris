@@ -13,7 +13,8 @@ is judged like any other session.
 ## When a session is judged
 
 Only a `wake` or `follow` session is judged; an `armed` or `heard` session has its own limits
-and is never scored. A session is judged for one of these reasons, and the log line names it
+and is never scored, with one exception under the owner-only policy (see the `owner` rule
+below): an `armed` "yes" that would approve an open question of Iris's own. A session is judged for one of these reasons, and the log line names it
 (`reason=`). When more than one applies, the first in this list is the one logged.
 
 | `reason=` | A session is judged when | Dropping one |
@@ -23,6 +24,7 @@ and is never scored. A session is judged for one of these reasons, and the log l
 | `weak` | the wake is a sound-alike of her name (`"wake": "weak"`), in any room | keeps the room busy |
 | `name-first` | the wake is by her name, which stands first (`"name_at": "first"`), in any room, unless the request is a local command | leaves the room as it is |
 | `name-last` | the wake is by her name, which stands last (`"name_at": "last"`), in any room, a local command included | leaves the room as it is |
+| `owner` | the owner-only policy applies (`IRIS_OWNER_ONLY`, below) and no rule above judged the session, unless every command in it is one another voice may run | leaves the room as it is |
 
 - **Busy room.** The room turns busy with a wake session whose `busy` count (utterances
   without a wake phrase in the 15 s before it, see
@@ -58,10 +60,43 @@ and is never scored. A session is judged for one of these reasons, and the log l
   "Thank you." got through as a follow-up in a quiet room and was answered at an empty house,
   and the accepted follow-up counted as his voice for [presence](presence.md). So after any
   drop every follow-up is judged, until a wake or follow session gets through (scored as his,
-  or not judged at all). It is a state, not a time: a follow session grows for up to 30 s of
-  speech before the relay sees it, so a TV monologue would outlast any short window. His own
+  or not judged at all). It is a state that also lapses 120 s after the last drop
+  (`VOICEPRINT_AFTER_DROP_MAX_S`): a follow session grows for up to 30 s of
+  speech before the relay sees it, so a TV monologue would outlast a short window, and a
+  chain of follow sessions is covered, but a follow-up minutes later is no longer that voice. His own
   follow-up after a wrongly dropped wake is judged like any other and usually scores above
   the mark; a far-away or very short one can be dropped too, and he says her name again.
+- **A stricter mark while away.** While `presence.json` says `away` (fresh, and unless
+  `IRIS_OWNER_ONLY=0`), a judged recording must score at least 0.30 (`VOICEPRINT_AWAY_MIN` in
+  the relay), not `IRIS_VOICEPRINT_MIN`, to count as his voice. A TV follow-up scored 0.15 on
+  2026-12-11; a false reject costs nothing when he is not there. Presence uses the same 0.30
+  (`IRIS_PRESENCE_VOICE_MIN`) before a scored line may end `away`.
+- **Only the owner's voice (`owner`).** `IRIS_OWNER_ONLY` is read on each call. `away` (the
+  default, also any other value or unset) applies the policy only while `presence.json` in
+  `IRIS_DATA_DIR` says `away` and was checked in the last 6 hours (a stale `away` counts as
+  not away, as in [presence](presence.md)); `1` applies it always; `0` never. Then every wake
+  or follow-up that no rule above judged is judged, whatever the room: a guest or a TV is
+  dropped silently. Another voice may still run a short list of local commands, and a session
+  is not judged for `owner` when every command in it is one of them (`OWNER_LOCAL` in the
+  relay): the lamp (`lamp_*`), music (`play_music`, `play_artist`, `play_named`, `pause`,
+  `resume`, `next`, `previous`, `now_playing`), volume (`mute`, `unmute`, `volume_up`,
+  `volume_down`, `set_volume`), timers (`timer_set`, `timer_cancel`, `timer_left`) and
+  `stop_speech`. A request said as several commands needs all of its parts in the list.
+  Everything else is judged, including thanks, goodbye, the time and date, good morning,
+  calls, and anything that goes to the fast tier or Hermes. A drop for `owner` does not make
+  the room busy (it is no evidence of a TV), and like any drop it has the
+  follow-ups after it judged for `after-drop`. "call's
+  over" is still never judged in call mode.
+  Two more places apply the policy, as reason `owner`, because the command list only names
+  intents: a local command that declines (a timer over 24 hours, a search that finds
+  nothing, "play" with nothing loaded) is about to go to Hermes, whole or as the declined
+  part of a request said as several commands, and is scored first. A voice that is not his
+  is dropped silently (the log says `owner-only: declined local command dropped, not his
+  voice`, never the words); what already ran stays done. And an `armed` "yes" to an open
+  question of Iris's own is scored before it approves, and dropped when it is not his voice
+  (the question stays open). A session is never scored twice: one the gate already scored
+  as his voice goes on unscored. When the scorer gives no answer, both let the request
+  through. An `armed` "no" or "stop" only denies, so it is never scored.
 - **No `name_at` key.** A session from an older listener, a sound-alike wake and a "Friday"
   wake carry no position and are judged as before: only for `busy` and `weak`.
 

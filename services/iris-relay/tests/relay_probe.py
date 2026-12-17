@@ -119,8 +119,8 @@ def new_relay(seen):
     relay.voiceprint = m.VoiceprintGate(score=lambda wav: 1.0, clock=lambda: Clock.now)
     genuine_reason = relay.voiceprint.reason
 
-    def reason(req, local=None):
-        found = genuine_reason(req, local)
+    def reason(req, local=None, allowed=None):
+        found = genuine_reason(req, local, allowed)
         seen.gate.append(found)
         return found
 

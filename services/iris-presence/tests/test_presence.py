@@ -1398,6 +1398,24 @@ class RealSystem(unittest.TestCase):
         index.write_text('{"ms": 1795799999000}\n')
         self.assertEqual(system.last_verified_voice(), 1795799999.0)
 
+    def test_a_gate_score_below_the_voice_mark_is_not_verified(self):
+        def line(score):
+            return (
+                f"1795756095.200000 box python3[2]: voiceprint: wake score {score} "
+                "busy room: his voice reason=owner\n"
+            )
+
+        for score, expected in (("0.29", None), ("0.30", 1795756095.2)):
+            system = self.system(
+                IRIS_PRESENCE_JOURNALCTL=journal_stub(self.dir, line(score))
+            )
+            self.assertEqual(system.last_verified_voice(), expected, score)
+        low = self.system(
+            IRIS_PRESENCE_JOURNALCTL=journal_stub(self.dir, line("0.20")),
+            IRIS_PRESENCE_VOICE_MIN="0.15",
+        )
+        self.assertEqual(low.last_verified_voice(), 1795756095.2)
+
     def test_an_unscored_command_is_not_verified(self):
         journal = (
             "1795756085.773780 box python3[2]: 10:40:13 local pause (54 ms)\n"

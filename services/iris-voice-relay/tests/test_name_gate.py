@@ -7,7 +7,10 @@ room, busy or quiet, except a first-position name whose command is a local one (
 lamp, timers), which anyone may run and which stays fast; a name that stands alone is never
 judged for its position; a session with no key (an older listener, a sound-alike, "Friday")
 is judged as before; IRIS_VOICEPRINT_NAME=0 turns only this rule off; no answer from the
-scorer lets a session through. Everything is stubbed: the scorer is a function, the local
+scorer lets a session through. Last of all comes the owner-only rule (IRIS_OWNER_ONLY: "0"
+never, "1" always, "away" while a fresh presence.json says away): another voice may run a
+lamp, music, volume, timer or stop command, and anything else it says is judged as "owner",
+a drop that holds nothing. Everything is stubbed: the scorer is a function, the local
 handlers and the Hermes start are recorders, and the only files are in a temporary directory.
 """
 
@@ -17,8 +20,10 @@ import json
 import os
 import pathlib
 import shutil
+import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -37,6 +42,10 @@ def load(name):
 
 
 m = load("iris_voice_relay")
+os.environ.pop("IRIS_OWNER_ONLY", None)
+DATA = pathlib.Path(tempfile.mkdtemp(prefix="iris-owner-gate-data-"))
+atexit.register(shutil.rmtree, DATA, True)
+os.environ["IRIS_DATA_DIR"] = str(DATA)  # no presence.json: the owner rule is off
 intents = m.iris_intents
 LOGS = []
 m.log = LOGS.append
@@ -194,6 +203,31 @@ def test_a_follow_after_a_drop_is_judged():
     check(not gate.rejects(follow()), "a follow-up after a passed wake was dropped")
 
 
+def test_a_drop_is_forgotten_after_two_minutes():
+    """The after-drop state lapses 120 s after the last drop: a follow-up at +119 s is
+    judged, one at +121 s is not (written out here, not read from the relay)."""
+    for gap, judged in ((119, True), (121, False)):
+        now, asked = [100.0], []
+        gate = m.VoiceprintGate(
+            lambda wav, asked=asked: asked.append(wav) or OTHERS,
+            clock=lambda now=now: now[0],
+        )
+        check(gate.rejects(wake("first", "quiet"), local=lambda: False), "wake")
+        del asked[:]
+        now[0] += gap
+        got = gate.rejects(follow())
+        check(got == judged and bool(asked) == judged, f"+{gap} s: {got} {asked}")
+        check(gate.after_drop == judged, f"+{gap} s: state {gate.after_drop}")
+    # a drop at +119 s renews it: the clock runs from the last drop
+    now = [100.0]
+    gate = m.VoiceprintGate(lambda wav: OTHERS, clock=lambda: now[0])
+    gate.rejects(wake("first", "quiet"), local=lambda: False)
+    now[0] += 119
+    check(gate.rejects(follow()), "+119 s")
+    now[0] += 119
+    check(gate.rejects(follow()), "+238 s, 119 s after the second drop")
+
+
 def test_a_busy_room_is_named_before_a_drop():
     """In a busy room a follow-up after a drop is judged for "busy", which renews the hold,
     not for "after-drop", which does not."""
@@ -327,6 +361,12 @@ def new_relay(score):
     return r
 
 
+def settle(r):
+    """Wait for the local handler threads of a live_relay."""
+    for t in getattr(r, "threads", []):
+        t.join(10)
+
+
 def spool(r, text, name_at=None, origin="wake", **extra):
     """A session json in the spool, as the listener writes it, taken by the relay."""
     COUNTER[0] += 1
@@ -339,6 +379,7 @@ def spool(r, text, name_at=None, origin="wake", **extra):
     (m.SPOOL / f"{name}.wav").write_bytes(b"RIFF")
     del LOGS[:], MATCHED[:]
     r.take_job(job)
+    settle(r)
 
 
 def drop_lines():
@@ -434,6 +475,27 @@ def test_a_dropped_wake_leaves_no_follow_up_through_the_relay():
     check(not any(line.startswith("session (") for line in LOGS), f"{LOGS}")
 
 
+def test_the_mark_is_stricter_while_away():
+    """While presence says away, a score must reach VOICEPRINT_AWAY_MIN to be his voice: a TV
+    line scored 0.15. At home the usual mark stands; IRIS_OWNER_ONLY=0 keeps it too."""
+    try:
+        for mode, presence, score, dropped in (
+            ("away", "away", 0.15, True),
+            ("away", "away", 0.30, False),
+            ("away", "home", 0.15, False),
+            ("1", "home", 0.15, False),
+            ("0", "away", 0.15, False),
+        ):
+            set_mode(mode)
+            set_presence(presence)
+            gate = m.VoiceprintGate(lambda wav, s=score: s)
+            got = gate.rejects(wake("last", "quiet"), local=lambda: False)
+            check(got == dropped, f"{mode} {presence} {score}: dropped={got}")
+    finally:
+        set_mode(None)
+        (DATA / "presence.json").unlink(missing_ok=True)
+
+
 def test_the_switch_works_through_the_relay():
     os.environ["IRIS_VOICEPRINT_NAME"] = "0"
     try:
@@ -442,6 +504,338 @@ def test_the_switch_works_through_the_relay():
         check(r.scored == [] and len(r.started) == 1, f"{r.scored} {r.started}")
     finally:
         del os.environ["IRIS_VOICEPRINT_NAME"]
+
+
+# ---- the owner-only rule ---------------------------------------------------------------
+
+
+def set_presence(state, age=60):
+    """presence.json in the data directory: `state` ("away", "home") checked `age` s ago,
+    or no file for None."""
+    path = DATA / "presence.json"
+    path.unlink(missing_ok=True)
+    if state is not None:
+        path.write_text(json.dumps({"state": state, "checked": time.time() - age}))
+
+
+def set_mode(mode):
+    if mode is None:
+        os.environ.pop("IRIS_OWNER_ONLY", None)
+    else:
+        os.environ["IRIS_OWNER_ONLY"] = mode
+
+
+def owner_gate(score):
+    """A gate and a plain "play the song" wake of another voice, no name, quiet room."""
+    asked = []
+    return m.VoiceprintGate(lambda wav: asked.append(wav) or score), asked
+
+
+def test_the_modes():
+    # (IRIS_OWNER_ONLY, presence state, age in s) -> is another voice judged?
+    table = [
+        ("0", "away", 60, False),
+        ("0", None, 0, False),
+        ("1", "home", 60, True),
+        ("1", None, 0, True),
+        ("away", "away", 60, True),
+        ("away", "home", 60, False),
+        ("away", "away", 7 * 3600, False),  # a dead timer's "away" is not believed
+        ("away", None, 0, False),
+        (None, "away", 60, True),  # unset is "away"
+        ("nonsense", "away", 60, True),  # so is any other value
+        ("nonsense", "home", 60, False),
+    ]
+    try:
+        for mode, state, age, judged in table:
+            set_mode(mode)
+            set_presence(state, age)
+            row = f"mode={mode!r} presence={state} age={age}"
+            gate, asked = owner_gate(OTHERS)
+            req = wake("", "quiet")
+            check(
+                gate.reason(req, allowed=lambda: False)
+                == ("owner" if judged else None),
+                f"{row}: reason",
+            )
+            check(gate.rejects(req, allowed=lambda: False) == judged, f"{row}: drop")
+            check(len(asked) == (1 if judged else 0), f"{row}: scored {len(asked)}")
+            gate, asked = owner_gate(HIS)
+            check(not gate.rejects(wake("", "quiet"), allowed=lambda: False), row)
+    finally:
+        set_mode(None)
+        set_presence(None)
+
+
+def test_the_allowed_commands():
+    allowed = [
+        "lamp_on lamp_off lamp_brighter lamp_dimmer lamp_level lamp_look lamp_music",
+        "lamp_party lamp_party_stop lamp_toggle play_music play_artist play_named pause resume",
+        "next previous now_playing mute unmute volume_up volume_down set_volume",
+        "timer_set timer_cancel timer_left stop_speech",
+    ]
+    names = " ".join(allowed).split()
+    check(
+        m.OWNER_LOCAL == frozenset(names), f"the allowed set is {sorted(m.OWNER_LOCAL)}"
+    )
+    every = {name for name, *_ in intents.INTENTS}
+    check(m.OWNER_LOCAL <= every | {"stop_speech"}, "an allowed name is no intent")
+    for name in ("thanks", "goodbye", "time", "date", "good_morning", "call_start"):
+        check(name not in m.OWNER_LOCAL, f"{name} is allowed")
+    intent = lambda n: m.LocalCommand(intents.Intent(n, "x", {}, ""))
+    check(m.owner_allows(intent("pause")), "pause")
+    check(not m.owner_allows(intent("thanks")), "thanks")
+    check(not m.owner_allows(m.LocalCommand()), "no command at all")
+    pair = lambda *ns: m.LocalCommand(
+        several=tuple(("p", intents.Intent(n, "x", {}, "")) for n in ns)
+    )
+    check(m.owner_allows(pair("pause", "lamp_on")), "two allowed commands")
+    check(not m.owner_allows(pair("pause", "time")), "one allowed, one not")
+
+
+def test_a_drop_for_the_owner_holds_nothing():
+    set_mode("1")
+    try:
+        now = [100.0]
+        gate = m.VoiceprintGate(lambda wav: OTHERS, lambda: now[0])
+        check(gate.rejects(wake("", "quiet"), allowed=lambda: False), "not dropped")
+        check(gate.clock() >= gate.busy_until, "the owner drop made the room busy")
+        check(gate.after_drop, "the owner drop left no after-drop state")
+        del LOGS[:]
+        gate.rejects(wake("", "quiet"), allowed=lambda: False)
+        check(LOGS[-1].endswith("reason=owner"), f"{LOGS}")
+        # a follow-up after it is judged for the drop, an older reason
+        follow = m.Utterance("x", "follow", None, None, 0.0)
+        check(gate.reason(follow, allowed=lambda: True) == "after-drop", "after-drop")
+        # the older rules keep their order: a name beats owner, busy beats both
+        check(
+            gate.reason(wake("last", "quiet"), allowed=lambda: False) == "name-last",
+            "name",
+        )
+        gate.hold()
+        check(
+            gate.reason(wake("", "quiet"), allowed=lambda: False) == "busy",
+            "busy",
+        )
+    finally:
+        set_mode(None)
+
+
+def test_the_owner_rule_through_the_relay():
+    set_mode("1")
+    try:
+        # another voice: a lamp, music, timer or volume command runs
+        r = new_relay(OTHERS)
+        for text, want in (
+            ("skip the song", "next"),
+            ("turn on the lamp", "lamp_on"),
+            ("set a timer for five minutes", "timer_set"),
+            ("volume up", "volume_up"),
+        ):
+            spool(r, text)
+            check(r.dispatched[-1:] == [want], f"{text!r}: {r.dispatched} {LOGS}")
+        check(r.started == [], f"{r.started}")
+        check(drop_lines() == [], f"{LOGS}")
+        # several commands, all allowed
+        spool(r, "pause the music and turn on the lamp")
+        check(r.dispatched[-1] == ["pause", "lamp_on"], f"{r.dispatched}")
+        # not allowed: thanks, the time, one bad part, a request for Hermes
+        r = new_relay(OTHERS)
+        for text in (
+            "Thank you.",
+            "what time is it",
+            "pause the music and what time is it",
+            "what is the capital of france",
+        ):
+            for origin in ("wake", "follow"):
+                r = new_relay(OTHERS)
+                spool(r, text, origin=origin)
+                check(
+                    r.dispatched == [] and r.started == [], f"{text!r}: {r.dispatched}"
+                )
+                check(len(drop_lines()) == 1, f"{text!r} {origin}: {LOGS}")
+                check(
+                    LOGS[-1].endswith("reason=owner")
+                    or "reason=owner" in drop_lines()[0],
+                    f"{LOGS}",
+                )
+        # his own voice passes, whatever he says
+        r = new_relay(HIS)
+        spool(r, "Thank you.", origin="follow")
+        spool(r, "what is the capital of france")
+        check(
+            len(r.dispatched) == 1 and len(r.started) == 1,
+            f"{r.dispatched} {r.started}",
+        )
+        # no answer from the scorer lets another voice through
+        r = new_relay(None)
+        spool(r, "what is the capital of france")
+        check(r.started == ["what is the capital of france"], f"{r.started}")
+    finally:
+        set_mode(None)
+
+
+def test_a_tv_thank_you_while_away_runs_nothing_through_the_relay():
+    """The default mode: away and fresh, a follow-up "Thank you." from a voice that is not
+    the owner's runs nothing and writes no session line; at home it runs as before."""
+    set_presence("away")
+    try:
+        r = new_relay(OTHERS)
+        spool(r, "Thank you.", origin="follow")
+        check(len(r.scored) == 1, f"not judged: {r.scored}")
+        check(r.dispatched == [] and r.started == [], f"{r.dispatched} {r.started}")
+        check(not any(x.startswith("session (") for x in LOGS), f"{LOGS}")
+        check("reason=owner" in drop_lines()[0], f"{LOGS}")
+        set_presence("home")
+        r = new_relay(OTHERS)
+        spool(r, "Thank you.", origin="follow")
+        check(
+            r.scored == [] and r.dispatched == ["thanks"], f"{r.scored} {r.dispatched}"
+        )
+    finally:
+        set_presence(None)
+
+
+def test_calls_over_is_never_judged_for_the_owner():
+    set_mode("1")
+    m.CALL = TMP / ".call"
+    m.CALL.write_text(f"{time.time() + 600}\n")
+    try:
+        r = new_relay(OTHERS)
+        spool(r, "call's over")
+        check(r.scored == [], f"call's over was judged: {r.scored}")
+        check(drop_lines() == [], f"{LOGS}")
+    finally:
+        set_mode(None)
+        m.CALL.unlink(missing_ok=True)
+
+
+# ---- the owner-only policy on a hand-off to Hermes and on an armed yes -------------------
+
+
+def live_relay(score):
+    """new_relay, but the local handlers run for real (in the calling thread, the player
+    stubbed) and only the Hermes start is a recorder."""
+    r = new_relay(score)
+    del r.local.dispatch, r.local.dispatch_several  # the class methods again
+    r.threads = []
+
+    def spawn(fn):  # a thread, as in the relay: it runs once the relay lock is free
+        r.threads.append(threading.Thread(target=fn))
+        r.threads[-1].start()
+
+    r.local.spawn = spawn
+    r.local.runner = lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "", "")
+    return r
+
+
+LONG_TIMER = "remind me in 25 hours to email my boss"
+
+
+def test_a_declined_command_is_judged_before_it_reaches_hermes():
+    set_mode("1")
+    try:
+        # the gate lets the timer through (an allowed command); the handler declines it
+        r = live_relay(OTHERS)
+        spool(r, LONG_TIMER)
+        check(
+            r.started == [], f"a declined command of another voice went on: {r.started}"
+        )
+        check(len(r.scored) == 1, f"scored {len(r.scored)} times")
+        owner = [x for x in LOGS if "owner-only: declined local command" in x]
+        check(len(owner) == 1, f"{LOGS}")
+        check(not any("boss" in x for x in LOGS), f"transcript in the log: {LOGS}")
+        check(not m.PENDING.exists(), "the pending claim was kept")
+        # his own voice goes on
+        r = live_relay(HIS)
+        spool(r, LONG_TIMER)
+        check(
+            r.started == [LONG_TIMER] and len(r.scored) == 1, f"{r.started} {r.scored}"
+        )
+        # no answer from the scorer: fail open
+        r = live_relay(None)
+        spool(r, LONG_TIMER)
+        check(r.started == [LONG_TIMER], f"{r.started}")
+        # a session the gate scored as his voice already is not scored again
+        r = live_relay(HIS)
+        spool(r, LONG_TIMER, "last")
+        check(r.started == [LONG_TIMER], f"{r.started}")
+        check(len(r.scored) == 1, f"scored again at the hand-off: {len(r.scored)}")
+        # the policy off: nothing is scored for it
+        set_mode("0")
+        r = live_relay(OTHERS)
+        spool(r, LONG_TIMER)
+        check(r.started == [LONG_TIMER] and r.scored == [], f"{r.started} {r.scored}")
+    finally:
+        set_mode(None)
+
+
+def test_a_declined_part_of_a_compound_is_judged_before_it_reaches_hermes():
+    set_mode("1")
+    try:
+        text = f"pause the music and {LONG_TIMER}"
+        r = live_relay(OTHERS)
+        spool(r, text)
+        check(
+            r.started == [], f"the declined part of another voice went on: {r.started}"
+        )
+        check(len(r.scored) == 1, f"scored {len(r.scored)} times")
+        check(
+            any("owner-only: declined part of a command" in x for x in LOGS),
+            f"{LOGS}",
+        )
+        check(any(x.startswith("local pause") or "pause" in x for x in LOGS), f"{LOGS}")
+        r = live_relay(HIS)
+        spool(r, text)
+        check(len(r.started) == 1 and "boss" in r.started[0], f"{r.started}")
+    finally:
+        set_mode(None)
+
+
+def open_question(r):
+    """An open, spoken question of Iris's own on `r`."""
+    q = m.new_question("confirm", "r1", "s1", "Shall I?")
+    q["spoken_at"] = time.time()
+    r.questions.append(q)
+    return q
+
+
+def test_an_armed_yes_in_another_voice_does_not_approve():
+    set_mode("1")
+    try:
+        r = new_relay(OTHERS)
+        q = open_question(r)
+        spool(r, "yes", origin="armed")
+        check(len(r.scored) == 1, f"the yes was not scored: {r.scored}")
+        check(r.questions == [q] and r.pending_yes is None, "another voice approved")
+        check(any("owner-only: armed approval" in x for x in LOGS), f"{LOGS}")
+        # his voice approves, scored once
+        r = new_relay(HIS)
+        open_question(r)
+        spool(r, "yes", origin="armed")
+        check(r.pending_yes is not None and len(r.scored) == 1, f"{r.scored}")
+        # no answer from the scorer: fail open
+        r = new_relay(None)
+        open_question(r)
+        spool(r, "yes", origin="armed")
+        check(r.pending_yes is not None, "no answer blocked the yes")
+        # a no only denies: never scored, whoever says it
+        r = new_relay(OTHERS)
+        open_question(r)
+        spool(r, "no", origin="armed")
+        check(r.scored == [] and not r.questions, f"{r.scored} {r.questions}")
+        # no question open: nothing is scored for it
+        r = new_relay(OTHERS)
+        spool(r, "yes", origin="armed")
+        check(r.scored == [], f"{r.scored}")
+        # the policy off
+        set_mode("0")
+        r = new_relay(OTHERS)
+        open_question(r)
+        spool(r, "yes", origin="armed")
+        check(r.pending_yes is not None and r.scored == [], f"{r.scored}")
+    finally:
+        set_mode(None)
 
 
 sandbox()
@@ -458,7 +852,18 @@ test_a_name_alone_or_no_key_is_not_judged_for_its_position()
 test_no_answer_from_the_scorer_lets_a_session_through()
 test_a_name_drop_leaves_the_room_quiet()
 test_a_follow_after_a_drop_is_judged()
+test_a_drop_is_forgotten_after_two_minutes()
 test_a_busy_room_is_named_before_a_drop()
+test_the_mark_is_stricter_while_away()
 test_a_dropped_wake_leaves_no_follow_up_through_the_relay()
 test_the_switch_works_through_the_relay()
+test_the_modes()
+test_the_allowed_commands()
+test_a_drop_for_the_owner_holds_nothing()
+test_the_owner_rule_through_the_relay()
+test_a_tv_thank_you_while_away_runs_nothing_through_the_relay()
+test_calls_over_is_never_judged_for_the_owner()
+test_a_declined_command_is_judged_before_it_reaches_hermes()
+test_a_declined_part_of_a_compound_is_judged_before_it_reaches_hermes()
+test_an_armed_yes_in_another_voice_does_not_approve()
 print("ok")
