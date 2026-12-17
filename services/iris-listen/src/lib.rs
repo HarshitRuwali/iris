@@ -1918,40 +1918,31 @@ mod endpoint_tests {
         assert_eq!(dispatch_wait("Restart the server.", false, 0.6, 0.4), 0.4);
     }
 
+    /// Whether an unarmed session whose speech ended at 10.0 s (follow window to 18.0 s) is due
+    /// at `now`, with DISPATCH_S 0.6 and DISPATCH_FINAL_S 0.4 applied to `text`.
+    fn due_after_speech_ended_at_10(text: &str, now: f64) -> bool {
+        session_due(
+            true,
+            now,
+            10.0,
+            18.0,
+            super::dispatch_wait(text, false, 0.6, 0.4),
+            false,
+        )
+    }
+
     #[test]
     fn a_correction_right_after_yes_joins_it() {
-        use super::dispatch_wait;
-        let due = |text: &str, now: f64| {
-            session_due(
-                true,
-                now,
-                10.0,
-                18.0,
-                dispatch_wait(text, false, 0.6, 0.4),
-                false,
-            )
-        };
         // "Yes." is still open 0.5 s after it ended, so the correction can still join it
-        assert!(!due("Yes.", 10.5));
-        assert!(due("Yes.", 10.6));
+        assert!(!due_after_speech_ended_at_10("Yes.", 10.5));
+        assert!(due_after_speech_ended_at_10("Yes.", 10.6));
     }
 
     #[test]
     fn finished_sentence_dispatches_sooner_through_session_due() {
-        use super::dispatch_wait;
-        let due = |text: &str, now: f64| {
-            session_due(
-                true,
-                now,
-                10.0,
-                18.0,
-                dispatch_wait(text, false, 0.6, 0.4),
-                false,
-            )
-        };
-        assert!(due("Pause the music.", 10.4));
-        assert!(!due("Pause the music", 10.4));
-        assert!(due("Pause the music", 10.6));
+        assert!(due_after_speech_ended_at_10("Pause the music.", 10.4));
+        assert!(!due_after_speech_ended_at_10("Pause the music", 10.4));
+        assert!(due_after_speech_ended_at_10("Pause the music", 10.6));
     }
 
     #[test]
