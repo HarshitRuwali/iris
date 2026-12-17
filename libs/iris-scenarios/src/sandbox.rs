@@ -546,6 +546,8 @@ fn settings_env(p: &Paths, plan: &EnvPlan) -> Vec<(&'static str, String)> {
         ("IRIS_WAIT_CLIPS", "0".to_string()),
         ("IRIS_PARALLEL_HERMES", "1".to_string()),
         ("IRIS_BRIDGE_LINE", "0".to_string()),
+        // The music line would run extra `soloist ctl` calls the scripted shim does not expect.
+        ("IRIS_MUSIC_LINE", "0".to_string()),
         ("IRIS_BRIDGE_AFTER_S", "1".to_string()),
         ("IRIS_STOP_HOLD", "1".to_string()),
         ("IRIS_HOLD_RESUME_S", "20".to_string()),

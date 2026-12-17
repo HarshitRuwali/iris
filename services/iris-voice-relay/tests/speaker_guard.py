@@ -41,6 +41,11 @@ forgets to fake runs a stub or fails at once instead of touching the real thing:
                                               by default, so this pin is what keeps those
                                               tests on the per-request sessions.
                                               test_warm_session.py turns them on
+  IRIS_MUSIC_LINE                              "0": no player command is run to word the
+                                              music line of a request (on by default, which
+                                              would run `soloist ctl` in front of every
+                                              test with a forbidden runner); the music-line
+                                              tests turn it on
   IRIS_BRIDGE_LINE                             "0": the fast tier's prompt has no bridge
                                               paragraph and no line is said while a run
                                               works (on by default); test_bridge.py turns
@@ -99,6 +104,7 @@ def guard_speaker():
     os.environ["IRIS_PARALLEL_HERMES"] = "0"
     os.environ["IRIS_WARM_SESSION"] = "0"
     os.environ["IRIS_BRIDGE_LINE"] = "0"
+    os.environ["IRIS_MUSIC_LINE"] = "0"
     os.environ["IRIS_VOICE_REASONING"] = ""
     atexit.register(shutil.rmtree, stubs, True)
     atexit.register(shutil.rmtree, data, True)

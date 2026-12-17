@@ -103,7 +103,8 @@ def fast_input_reads_any_request(case):
     text, kind, busy = case
     if kind == "text-only":  # the phone endpoint's shape: nothing but `text`
         got = m.fast_input(types.SimpleNamespace(text=text))
-        return got == text or f"{got!r} is not {text!r}"
+        ok = got.endswith(f"]\n\n{text}") and m.WEAK_NOTE not in got
+        return ok or f"{got!r} is not the line and {text!r}"
     req = m.Utterance(
         text,
         "wake",
@@ -112,7 +113,7 @@ def fast_input_reads_any_request(case):
     )
     got = m.fast_input(req)
     noted = req.weak_busy()
-    if noted != got.startswith(f"[{m.WEAK_NOTE}]\n\n"):
+    if noted != (f"\n\n[{m.WEAK_NOTE}]\n\n" in got):
         return f"weak_busy {noted} but the input is {got!r}"
     return got.endswith(text) or f"the words are lost: {got!r}"
 
