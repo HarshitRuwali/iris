@@ -282,7 +282,7 @@ class FakeVoice:
     def say(self, text, seq=0, question=None, owner=None):
         self.said.append((text, owner))
 
-    def post(self, text, media=None, room=None):
+    def post(self, text, media=None, room=None, spoken=None):
         self.posted.append(text)
 
 

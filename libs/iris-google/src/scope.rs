@@ -1,9 +1,9 @@
 //! The OAuth scopes this crate will hold, and the rule that keeps a token to them.
 //!
-//! There are two kinds of token and they never mix. A **read** token may carry the three read
-//! scopes and nothing else. A **write** token carries exactly `calendar.events` and is obtained
-//! by a separate sign-in, so the code path that reads mail and events never holds a token that
-//! could create one. [`check_scopes`] runs on every sign-in, every load and every refresh; a
+//! There are two kinds of token and they never mix. A **read** token may carry the four read
+//! scopes and nothing else. A **write** token may carry `calendar.events` and `tasks` and nothing
+//! else; it is obtained by a separate sign-in, so the code path that reads mail, events and tasks
+//! never holds a token that could create or change one. [`check_scopes`] runs on every sign-in, every load and every refresh; a
 //! token that fails it is refused and never written.
 
 use crate::error::{Error, ScopeProblem};
@@ -19,22 +19,28 @@ pub const CALENDAR_CALENDARLIST_READONLY: &str =
 /// Create events (and read them). Held by the write token only.
 pub const CALENDAR_EVENTS: &str = "https://www.googleapis.com/auth/calendar.events";
 
+/// Read task lists and tasks.
+pub const TASKS_READONLY: &str = "https://www.googleapis.com/auth/tasks.readonly";
+/// Create, complete and reopen tasks (and read them). Held by the write token only.
+pub const TASKS: &str = "https://www.googleapis.com/auth/tasks";
+
 /// The scopes of a read token: the only ones it may carry.
-pub const READ_SCOPES: [&str; 3] = [
+pub const READ_SCOPES: [&str; 4] = [
     GMAIL_READONLY,
     CALENDAR_EVENTS_READONLY,
     CALENDAR_CALENDARLIST_READONLY,
+    TASKS_READONLY,
 ];
 
-/// The scope of a write token: the only one it may carry.
-pub const WRITE_SCOPES: [&str; 1] = [CALENDAR_EVENTS];
+/// The scopes of a write token: the only ones it may carry.
+pub const WRITE_SCOPES: [&str; 2] = [CALENDAR_EVENTS, TASKS];
 
 /// Which of the two tokens of an account.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenKind {
-    /// `read.json`: Gmail and Calendar reads.
+    /// `read.json`: Gmail, Calendar and Tasks reads.
     Read,
-    /// `write.json`: creating calendar events.
+    /// `write.json`: creating calendar events and tasks, completing tasks.
     Write,
 }
 
@@ -71,10 +77,12 @@ pub fn split(granted: &str) -> Vec<&str> {
 
 /// Refuse a scope set that is not allowed for `kind`.
 ///
-/// A read token must hold at least one scope, and every scope must be one of [`READ_SCOPES`]; a
-/// token that was granted fewer than all three (the consent screen lets a user untick one) is
-/// accepted, and the calls it cannot make fail locally with a clear message. A write token must
-/// hold exactly [`CALENDAR_EVENTS`]: extra scopes and a missing one are both refused.
+/// A token must hold at least one scope, and every scope must be one of the scopes of its kind
+/// ([`READ_SCOPES`], [`WRITE_SCOPES`]). A token that was granted fewer than all of them is
+/// accepted, and the calls it cannot make fail locally with a clear message. That covers the
+/// consent screen (a user can untick one) and a token signed in before Tasks was added, which
+/// keeps working for Gmail and Calendar. A scope outside the set is refused, and so is a token
+/// with none.
 pub fn check_scopes(kind: TokenKind, granted: &str) -> Result<(), Error> {
     let scopes = split(granted);
     let allowed = kind.requested_scopes();
@@ -83,14 +91,10 @@ pub fn check_scopes(kind: TokenKind, granted: &str) -> Result<(), Error> {
         .filter(|s| !allowed.contains(s))
         .map(|s| (*s).to_owned())
         .collect();
-    let missing: Vec<String> = match kind {
-        TokenKind::Read if scopes.is_empty() => allowed.iter().map(|s| (*s).to_owned()).collect(),
-        TokenKind::Read => Vec::new(),
-        TokenKind::Write => allowed
-            .iter()
-            .filter(|s| !scopes.contains(s))
-            .map(|s| (*s).to_owned())
-            .collect(),
+    let missing: Vec<String> = if scopes.is_empty() {
+        allowed.iter().map(|s| (*s).to_owned()).collect()
+    } else {
+        Vec::new()
     };
     if extra.is_empty() && missing.is_empty() {
         return Ok(());
@@ -111,6 +115,8 @@ pub fn scopes_for_tool(tool: &str) -> &'static [&'static str] {
             &[CALENDAR_EVENTS_READONLY, CALENDAR_EVENTS]
         }
         "create_event" => &[CALENDAR_EVENTS],
+        "list_task_lists" | "list_tasks" | "get_task" => &[TASKS_READONLY, TASKS],
+        "create_task" | "complete_task" | "uncomplete_task" => &[TASKS],
         _ => &[],
     }
 }
@@ -125,8 +131,9 @@ pub fn short(scope: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::{
-        check_scopes, scopes_for_tool, short, TokenKind, CALENDAR_EVENTS, CALENDAR_EVENTS_READONLY,
-        GMAIL_READONLY, READ_SCOPES,
+        check_scopes, scopes_for_tool, short, TokenKind, CALENDAR_CALENDARLIST_READONLY,
+        CALENDAR_EVENTS, CALENDAR_EVENTS_READONLY, GMAIL_READONLY, READ_SCOPES, TASKS,
+        TASKS_READONLY, WRITE_SCOPES,
     };
 
     fn joined(scopes: &[&str]) -> String {
@@ -137,14 +144,30 @@ mod tests {
     fn a_read_token_may_hold_any_non_empty_subset_of_the_read_scopes() {
         assert!(check_scopes(TokenKind::Read, &joined(&READ_SCOPES)).is_ok());
         assert!(check_scopes(TokenKind::Read, GMAIL_READONLY).is_ok());
+        assert!(check_scopes(TokenKind::Read, TASKS_READONLY).is_ok());
         assert!(check_scopes(TokenKind::Read, "").is_err());
     }
 
     #[test]
+    fn a_read_token_signed_in_before_tasks_existed_is_still_accepted() {
+        let old = joined(&[
+            GMAIL_READONLY,
+            CALENDAR_EVENTS_READONLY,
+            CALENDAR_CALENDARLIST_READONLY,
+        ]);
+        assert!(check_scopes(TokenKind::Read, &old).is_ok());
+        assert!(scopes_for_tool("list_tasks")
+            .iter()
+            .all(|needed| !old.contains(needed)));
+    }
+
+    #[test]
     fn a_read_token_with_one_extra_scope_is_refused() {
-        let mut scopes = READ_SCOPES.to_vec();
-        scopes.push(CALENDAR_EVENTS);
-        assert!(check_scopes(TokenKind::Read, &joined(&scopes)).is_err());
+        for extra in [CALENDAR_EVENTS, TASKS] {
+            let mut scopes = READ_SCOPES.to_vec();
+            scopes.push(extra);
+            assert!(check_scopes(TokenKind::Read, &joined(&scopes)).is_err());
+        }
         let wider = format!("{GMAIL_READONLY} https://www.googleapis.com/auth/gmail.modify");
         assert!(check_scopes(TokenKind::Read, &wider).is_err());
         let identity = format!("{GMAIL_READONLY} openid email");
@@ -152,12 +175,23 @@ mod tests {
     }
 
     #[test]
-    fn a_write_token_must_hold_exactly_calendar_events() {
+    fn a_write_token_may_hold_calendar_events_and_tasks_and_nothing_else() {
+        assert!(check_scopes(TokenKind::Write, &joined(&WRITE_SCOPES)).is_ok());
         assert!(check_scopes(TokenKind::Write, CALENDAR_EVENTS).is_ok());
+        assert!(check_scopes(TokenKind::Write, TASKS).is_ok());
         assert!(check_scopes(TokenKind::Write, "").is_err());
         assert!(check_scopes(TokenKind::Write, CALENDAR_EVENTS_READONLY).is_err());
-        let both = format!("{CALENDAR_EVENTS} {GMAIL_READONLY}");
-        assert!(check_scopes(TokenKind::Write, &both).is_err());
+        assert!(check_scopes(TokenKind::Write, TASKS_READONLY).is_err());
+        for extra in [GMAIL_READONLY, TASKS_READONLY] {
+            let wider = format!("{CALENDAR_EVENTS} {TASKS} {extra}");
+            assert!(check_scopes(TokenKind::Write, &wider).is_err(), "{extra}");
+        }
+    }
+
+    #[test]
+    fn a_sign_in_asks_for_exactly_the_scopes_of_its_kind() {
+        assert_eq!(TokenKind::Read.requested_scopes(), READ_SCOPES);
+        assert_eq!(TokenKind::Write.requested_scopes(), WRITE_SCOPES);
     }
 
     #[test]
@@ -172,15 +206,38 @@ mod tests {
             "get_event",
             "search_events",
             "create_event",
+            "list_task_lists",
+            "list_tasks",
+            "get_task",
+            "create_task",
+            "complete_task",
+            "uncomplete_task",
         ] {
             assert!(!scopes_for_tool(tool).is_empty(), "{tool}");
         }
-        assert!(scopes_for_tool("trash_message").is_empty());
+        for tool in [
+            "trash_message",
+            "delete_task",
+            "update_task",
+            "undelete_task",
+        ] {
+            assert!(scopes_for_tool(tool).is_empty(), "{tool}");
+        }
+    }
+
+    #[test]
+    fn task_writes_need_the_write_scope_and_task_reads_take_either() {
+        assert_eq!(scopes_for_tool("create_task"), [TASKS]);
+        assert_eq!(scopes_for_tool("complete_task"), [TASKS]);
+        assert_eq!(scopes_for_tool("uncomplete_task"), [TASKS]);
+        assert!(scopes_for_tool("list_tasks").contains(&TASKS_READONLY));
+        assert!(scopes_for_tool("list_tasks").contains(&TASKS));
     }
 
     #[test]
     fn short_names_drop_the_google_prefix() {
         assert_eq!(short(GMAIL_READONLY), "gmail.readonly");
+        assert_eq!(short(TASKS), "tasks");
         assert_eq!(short("openid"), "openid");
     }
 }

@@ -1,0 +1,9 @@
+{
+  "total_count": 4,
+  "check_runs": [
+    {"id": 1, "name": "gitleaks", "status": "completed", "conclusion": "success"},
+    {"id": 2, "name": "pre-commit hooks", "status": "completed", "conclusion": "success"},
+    {"id": 3, "name": "repo checks", "status": "in_progress", "conclusion": null},
+    {"id": 4, "name": "rust", "status": "queued", "conclusion": null}
+  ]
+}

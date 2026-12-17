@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import fcntl
+import io
 import json
 import os
 import shlex
 import unittest
+from contextlib import redirect_stderr
 from typing import ClassVar
 from unittest import mock
 
@@ -318,8 +320,10 @@ class DrainTests(SinkCase):
                 0,
             )
         self.assertIn("1 added", printed.call_args[0][0])
-        with self.assertRaises(SystemExit):
+        usage = io.StringIO()
+        with redirect_stderr(usage), self.assertRaises(SystemExit):
             cli.main(["drain-queue", "--sink", "queue"])
+        self.assertIn("invalid choice: 'queue'", usage.getvalue())
 
     def test_cli_drain_exit_code_reflects_failures(self) -> None:
         append_queue(self.items(1))

@@ -3,7 +3,7 @@ iris state directory.
 
 Call `guard_speaker()` before the relay module is loaded (the relay reads its settings from
 the environment when it is imported). It creates a directory holding stub `pw-play`,
-`hermes`, `iris-matrix-send`, `iris-tts`, `soloist` and `playerctl` commands that do nothing, print nothing and
+`hermes`, `iris-matrix-send`, `iris-tts`, `soloist`, `playerctl` and `wpctl` commands that do nothing, print nothing and
 exit 0, puts it first on PATH, and sets the relay's environment so that whatever a test
 forgets to fake runs a stub or fails at once instead of touching the real thing:
 
@@ -35,10 +35,14 @@ forgets to fake runs a stub or fails at once instead of touching the real thing:
                                               before the warm desk session and the
                                               reasoning effort (whose default, low, adds
                                               model_options to every body), which the
-                                              older tests assert; the warm session is off
-                                              by default too, pinned so a later default
-                                              moves no test. test_warm_session.py turns
-                                              them on
+                                              older tests assert; the warm session is on
+                                              by default, so this pin is what keeps those
+                                              tests on the per-request sessions.
+                                              test_warm_session.py turns them on
+  IRIS_BRIDGE_LINE                             "0": the fast tier's prompt has no bridge
+                                              paragraph and no line is said while a run
+                                              works (on by default); test_bridge.py turns
+                                              it on
 
 Tests keep faking players, synthesisers and the Hermes API for their own assertions (and
 their sandboxes point the spool, the notes and IRIS_BG_DIR at their own temporary
@@ -56,7 +60,15 @@ import pathlib
 import shutil
 import tempfile
 
-STUBS = ("pw-play", "hermes", "iris-matrix-send", "iris-tts", "soloist", "playerctl")
+STUBS = (
+    "pw-play",
+    "hermes",
+    "iris-matrix-send",
+    "iris-tts",
+    "soloist",
+    "playerctl",
+    "wpctl",
+)
 DEAD_API = "http://127.0.0.1:9/"  # the discard port: nothing listens there
 
 
@@ -83,6 +95,7 @@ def guard_speaker():
     os.environ["IRIS_WAIT_CLIPS"] = "0"
     os.environ["IRIS_PARALLEL_HERMES"] = "0"
     os.environ["IRIS_WARM_SESSION"] = "0"
+    os.environ["IRIS_BRIDGE_LINE"] = "0"
     os.environ["IRIS_VOICE_REASONING"] = ""
     atexit.register(shutil.rmtree, stubs, True)
     atexit.register(shutil.rmtree, data, True)

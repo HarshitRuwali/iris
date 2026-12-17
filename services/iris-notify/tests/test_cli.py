@@ -195,6 +195,7 @@ STUB = """#!/bin/sh
 printf '%s\\n' "$@" > "$STUB_ARGS"
 cat > "$STUB_IN"
 cat "$STUB_OUT" 2>/dev/null
+[ -z "$STUB_QUEUED" ] || echo "queued: the homeserver is unreachable; the gateway will retry" >&2
 exit "${STUB_RC:-0}"
 """
 
@@ -270,6 +271,13 @@ class RealDeps(unittest.TestCase):
             ["-q", "--to", "matrix:!r:example.org", "--text-only", "-"],
         )
         self.assertEqual(self.stdin.read_text(), "--hello")
+
+    def test_a_post_the_gateway_queued_counts_as_sent_and_is_logged(self):
+        os.environ["STUB_QUEUED"] = "1"
+        self.addCleanup(os.environ.pop, "STUB_QUEUED", None)
+        with unittest.mock.patch.object(deps_mod, "log") as log:
+            self.assertTrue(self.deps.matrix("matrix", "x"))
+        log.assert_called_once_with("matrix post queued by the gateway for a retry")
 
     def test_a_failed_send_is_false(self):
         os.environ["STUB_RC"] = "3"

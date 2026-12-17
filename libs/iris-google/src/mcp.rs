@@ -7,7 +7,8 @@
 //! - **A tool allowlist, checked before anything is sent.** A read token may call [`READ_TOOLS`]
 //!   and nothing else; a write token may call [`WRITE_TOOLS`] and nothing else. Any other name is
 //!   refused with [`Error::Refused`] even when the server lists it (the Gmail server still lists
-//!   its write tools on `/mcp/v1self`, and the Calendar server lists `delete_event`).
+//!   its write tools on `/mcp/v1self`, the Calendar server lists `delete_event`, and the Tasks
+//!   server lists `update_task` and `undelete_task`).
 //! - **No approvals.** The client declares no elicitation capability. A server that asks for one
 //!   (the `-32021` `MissingRequiredClientCapability` error, a result of type `input_required`,
 //!   an `elicitation/create` request on the stream) gets [`Error::NeedsApproval`]. Nothing is
@@ -34,7 +35,7 @@ use std::io::{BufRead, BufReader, Read};
 pub const PROTOCOL_VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
 
 /// The tools a read token may call.
-pub const READ_TOOLS: [&str; 8] = [
+pub const READ_TOOLS: [&str; 11] = [
     "search_threads",
     "get_thread",
     "get_message",
@@ -43,10 +44,22 @@ pub const READ_TOOLS: [&str; 8] = [
     "list_events",
     "get_event",
     "search_events",
+    "list_task_lists",
+    "list_tasks",
+    "get_task",
 ];
 
-/// The tools a write token may call: the one write, and the search that checks for a duplicate.
-pub const WRITE_TOOLS: [&str; 2] = ["create_event", "search_events"];
+/// The tools a write token may call: the writes (`create_event`, `create_task`, `complete_task`,
+/// `uncomplete_task`), and the searches that check for a duplicate (`search_events`,
+/// `list_tasks`). Not `delete_task`, `undelete_task` or `update_task`.
+pub const WRITE_TOOLS: [&str; 6] = [
+    "create_event",
+    "search_events",
+    "create_task",
+    "complete_task",
+    "uncomplete_task",
+    "list_tasks",
+];
 
 /// The tools a token of `kind` may call.
 pub fn allowed_tools(kind: TokenKind) -> &'static [&'static str] {
@@ -203,6 +216,22 @@ impl<A: Auth> McpClient<A> {
         })
     }
 
+    /// Whether the token holds a scope that lets `tool` run; [`Error::ScopeMissing`] names the
+    /// scopes that would. Nothing is sent. [`McpClient::call_tool`] runs this first, and a
+    /// caller that makes several calls can run it for the one that matters most before the rest.
+    pub fn check_scope(&self, tool: &str) -> Result<(), Error> {
+        let needs = scopes_for_tool(tool);
+        let granted = split(self.auth.scope());
+        if !needs.is_empty() && !needs.iter().any(|scope| granted.contains(scope)) {
+            return Err(Error::ScopeMissing {
+                tool: tool.to_owned(),
+                kind: self.auth.kind(),
+                needs: needs.iter().map(|s| (*s).to_owned()).collect(),
+            });
+        }
+        Ok(())
+    }
+
     /// Call `tool` with `arguments` and return what it produced: the `structuredContent`, or the
     /// JSON in its text content. The allowlist and the scope check run first; a refused call
     /// sends nothing.
@@ -214,14 +243,7 @@ impl<A: Auth> McpClient<A> {
                 kind,
             });
         }
-        let needs = scopes_for_tool(tool);
-        let granted = split(self.auth.scope());
-        if !needs.is_empty() && !needs.iter().any(|scope| granted.contains(scope)) {
-            return Err(Error::ScopeMissing {
-                tool: tool.to_owned(),
-                needs: needs.iter().map(|s| (*s).to_owned()).collect(),
-            });
-        }
+        self.check_scope(tool)?;
         self.with_session(|client| {
             client.ensure_initialized()?;
             let result = client.rpc(
@@ -550,7 +572,7 @@ mod tests {
     use std::io::Cursor;
 
     #[test]
-    fn a_read_token_may_not_call_a_write_tool_and_a_write_token_only_two() {
+    fn a_read_token_may_not_call_a_write_tool_and_a_write_token_only_its_own() {
         for tool in READ_TOOLS {
             assert!(is_allowed(TokenKind::Read, tool), "{tool}");
         }
@@ -565,6 +587,12 @@ mod tests {
             "create_filter",
             "create_draft",
             "suggest_time",
+            "create_task",
+            "complete_task",
+            "uncomplete_task",
+            "update_task",
+            "delete_task",
+            "undelete_task",
             "",
         ] {
             assert!(!is_allowed(TokenKind::Read, tool), "{tool}");
@@ -573,6 +601,20 @@ mod tests {
         assert!(!is_allowed(TokenKind::Write, "get_message"));
         assert!(!is_allowed(TokenKind::Write, "list_events"));
         assert!(!is_allowed(TokenKind::Write, "delete_event"));
+        for tool in ["list_task_lists", "get_task"] {
+            assert!(!is_allowed(TokenKind::Write, tool), "{tool}");
+        }
+    }
+
+    #[test]
+    fn task_deletes_and_edits_are_refused_for_both_tokens() {
+        for tool in ["delete_task", "undelete_task", "update_task"] {
+            assert!(!is_allowed(TokenKind::Read, tool), "{tool}");
+            assert!(!is_allowed(TokenKind::Write, tool), "{tool}");
+        }
+        for tool in ["create_task", "complete_task", "uncomplete_task"] {
+            assert!(is_allowed(TokenKind::Write, tool), "{tool}");
+        }
     }
 
     #[test]

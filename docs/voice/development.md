@@ -30,7 +30,10 @@ All under `services/iris-voice-relay/tests/`:
 | `test_latency.py` | the `iris-latency` report (made-up journal lines, no journalctl) |
 | `test_spotify_search.py` | how the track search picks a result (an exact title over Spotify's first hit, artists, errors; made-up results, no network) |
 | `test_parallel.py` | the held Hermes run (adopted, stopped or restarted by the fast tier's decision, with a fake Hermes) and the weak wake in a busy room |
+| `test_warm_held.py` | the warm desk session with the held run (adopted as the desk's turn, stopped so the desk is rolled over, a restart in a new desk session, a request that arrives while a held run holds the desk, exchanges that came while the fast tier decided, failed and slow starts) |
+| `test_bridge.py` | the bridge line (the header and its checks, which lines are refused, once after the delay, not when the reply came first or for a held run, a follow-up, call mode, a muted speaker or a refused line, the follow window after it, a second request while the first works) |
 | `test_duck_pending.py` | the `.duck` volume commands and the `.pending` claim |
+| `test_speaker_muted.py` | a spoken reply while the speaker is muted or turned down (the `wpctl` check: parsing, failing open, the 10 s cache) reaches the room once with the `(speaker muted) ` note (a local reply, a Hermes reply, an announcement, a timer, a line nothing posts, a streamed reply); nothing extra when audible or in a test session; `wpctl` and the poster are stubbed |
 | `test_announce.py` | what other programs hand the relay through the spool (announcements, the mic notice, the listener's `bare` and `heard_ms` keys) |
 | `test_background.py` | the background-job note (the data framing, workers that died, the long-work instruction) |
 | `test_work_room.py` | the work mark (the header and its near-misses, the work terms, the plugin's marker files) and its routing (the work room, no work room, a personal session, approvals, `[IGNORE]`, the "rest is in" notice, the fast tier's history; the real poster runs with a recording stand-in for `iris-matrix-send`) |
@@ -105,11 +108,13 @@ nothing that waits on the network or on a child process runs while it is held. T
 
 Every test file that loads the relay first calls `guard_speaker()` from
 `services/iris-voice-relay/tests/speaker_guard.py`. It puts stub `pw-play`, `hermes`,
-`iris-tts`, `soloist` and `playerctl` commands first on PATH and in the relay's settings,
+`iris-tts`, `soloist`, `playerctl` and `wpctl` commands first on PATH and in the relay's settings,
 sets `IRIS_DATA_DIR` to a fresh temporary directory, `HERMES_API` to `http://127.0.0.1:9/`
 (nothing listens there) and `HERMES_ENV_FILE` to a file that does not exist, all before the
 relay loads. It also pins `IRIS_PARALLEL_HERMES=0`, so a held Hermes run does not put a call
-in front of every test that counts them (`test_parallel.py` turns it on), and
+in front of every test that counts them (`test_parallel.py` turns it on), `IRIS_WARM_SESSION=0`
+and `IRIS_BRIDGE_LINE=0` (both on by default; `test_warm_held.py` and `test_bridge.py` turn them
+on), and
 `IRIS_VOICEPRINT_SOCKET=off`, so the voiceprint gate never asks the live scorer (the gate
 tests pass their own). A test that
 forgets a fake can therefore never play through the desk speaker, post to the room, call
@@ -133,7 +138,7 @@ What a run is made of ([the crate's README](../../libs/iris-scenarios/README.md)
 - **Fakes for everything the relay touches.** The gateway's runs API (scripted events, output,
   status, failures, a start that is slow, an approval the run waits for), the fast tier's streamed
   chat completions, the speech socket and the voiceprint socket, and a shim for each command the
-  relay runs (`pw-play`, `soloist`, `playerctl`, `iris-lamp`, `iris-matrix-send`, the synthesiser
+  relay runs (`pw-play`, `wpctl`, `soloist`, `playerctl`, `iris-lamp`, `iris-matrix-send`, the synthesiser
   binary, and tripwires for `hermes`, `iris-listen` and `python3`). A fake listener consumes `.arm`
   and `.follow` and writes the control files a scenario asks for (`.barge`, `.mic-silent`,
   `.call-wake`, `.duck`).

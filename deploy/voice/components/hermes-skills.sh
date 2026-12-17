@@ -21,5 +21,6 @@ next_steps() {
   cat <<'NEXT'
   Hermes reads a skill from its folder on the next session; nothing to enable.
   The T3 Code skill needs the t3code MCP server signed in (docs/hermes-t3code.md).
+  The iris-google skill needs the iris-google command signed in (skills/iris-setup-google).
 NEXT
 }

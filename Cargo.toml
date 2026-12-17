@@ -8,6 +8,7 @@ members = [
     "libs/iris-pyjson",
     "libs/iris-scenarios",
     "libs/iris-spool",
+    "services/iris-autodeploy",
     "services/iris-google",
     "services/iris-listen",
     "services/iris-matrix-send",

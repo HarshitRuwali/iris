@@ -16,6 +16,11 @@ The relay talks to Hermes, so Hermes needs:
 - the `t3-status` skill and the `t3-digest` timer for "where are we on <project>" questions,
   answered from a file refreshed every five minutes (`hermes/jobs/t3-digest/README.md`);
   `install.sh hermes-skills` and `install.sh t3-digest` install them, and the timer is enabled by hand;
+- the `iris-google` skill, which answers calendar questions and adds a Google Task to every
+  "remind me" reminder through the `iris-google` command once an account is signed in
+  (`skills/iris-setup-google`); Gmail reads stay with `iris-mail`; the Hermes `google-workspace`
+  skill should be in `skills.disabled`, since it uses the REST path Google stops allowing for
+  AI agents from 2027-02-01;
 - the `matrix-outbox` plugin enabled (`hermes plugins enable matrix-outbox`, then restart
   `hermes-gateway`), so every Matrix post goes through the gateway's live session, see
   [Matrix sends](matrix-sends.md#matrix-sends);
@@ -49,7 +54,10 @@ On the box, from a checkout of this repo (needs a Rust toolchain on the box):
    (`--force-branch` overrides that) and records the commit it installed, per component, in
    `~/.local/share/iris/deployed.json`; `deploy/voice/install.sh --check` compares what is
    installed with this checkout and prints `same`, `differs` or `missing` per file, without
-   writing anything. Hermes plugins are only copied: enabling one is a manual step (see
+   writing anything. `--build-only` runs the pre-install checks and the one cargo build and stops:
+   nothing is installed, recorded or restarted, so a later `--dry-run` compares the new binaries
+   (`iris-autodeploy` builds first for that reason; it does not combine with `--restart`,
+   `--dry-run`, `--list` or `--check`). Hermes plugins are only copied: enabling one is a manual step (see
    [Matrix sends](matrix-sends.md#matrix-sends) and [Work room](work-room.md#work-room)).
 2. The speech models: `deploy/voice/fetch-models.sh` downloads them, checks each against
    its sha256 and installs it (`--list` shows what is there, `--dry-run` what a run would
@@ -99,4 +107,5 @@ On the box, from a checkout of this repo (needs a Rust toolchain on the box):
    `deploy/voice/smoke-test.sh <tts-bin> <kokoro-model-dir>` after every listener change.
    It covers the wiring in `main.rs` that the unit tests in `lib.rs` cannot reach.
    After every deploy, once the services are up, run `iris-deploy-check` (see
-   [Deploy check](deploy-check.md#deploy-check)).
+   [Deploy check](deploy-check.md#deploy-check)). To have a merge to `master` deployed by itself
+   once CI is green, set up [Auto-deploy](autodeploy.md).

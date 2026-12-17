@@ -765,10 +765,10 @@ def test_a_held_run_is_not_started_unless_every_condition_holds():
             b["session_id"] for _, b in H.posts if "-test-" not in b["session_id"]
         ]
         check(started == [] and r.held == [], f"{label}: {H.posts}")
-    # the flag, the warm session and the memory pre-fetch keep their own paths
+    # the flag and the memory pre-fetch keep their own paths (the warm desk session does
+    # not: a held run goes into it, see the warm session tests below)
     for name, value in (
         ("IRIS_PARALLEL_HERMES", "0"),
-        ("IRIS_WARM_SESSION", "1"),
         ("IRIS_MEMORY_URL", "http://memory.test"),
     ):
         old = os.environ[name]

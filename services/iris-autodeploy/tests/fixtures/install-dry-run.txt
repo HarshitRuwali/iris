@@ -1,0 +1,155 @@
++ cargo build --release -p iris-autodeploy -p iris-listen -p iris-google -p iris-matrix-send -p iris-relay -p iris-tts
+== autodeploy
++ install -m 0755 /srv/iris-deploy/target/release/iris-autodeploy /home/u/.local/bin/iris-autodeploy
++ install -m 0644 src/voice/iris-autodeploy.service /home/u/.config/systemd/user/iris-autodeploy.service
++ install -m 0644 src/voice/iris-autodeploy.timer /home/u/.config/systemd/user/iris-autodeploy.timer
+== corpus
++ install -m 0755 /srv/iris-deploy/target/release/iris-corpus /home/u/.local/bin/iris-corpus
+unchanged  /home/u/.config/systemd/user/iris-corpus.service
+unchanged  /home/u/.config/systemd/user/iris-voiceprint.service
+== dashboard
+unchanged  /home/u/.local/bin/iris-dashboard
+unchanged  /home/u/.local/bin/iris_dash_charts.py
+unchanged  /home/u/.local/bin/iris_dash_controls.py
+unchanged  /home/u/.local/bin/iris_dash_core.py
+unchanged  /home/u/.local/bin/iris_dash_logs.py
+unchanged  /home/u/.local/bin/iris_dash_page.py
+unchanged  /home/u/.local/bin/iris_dash_stats.py
+unchanged  /home/u/.local/bin/iris_dash_status.py
+unchanged  /home/u/.config/systemd/user/iris-dashboard.service
+== deploy-check
+unchanged  /home/u/.local/bin/iris-deploy-check
+== google
++ install -m 0755 /srv/iris-deploy/target/release/iris-google /home/u/.local/bin/iris-google
+== hermes-plugins
++ install -m 0755 /srv/iris-deploy/target/release/iris-matrix-send /home/u/.local/bin/iris-matrix-send
+unchanged  /home/u/.hermes/plugins/a2a-handoff/__init__.py
+unchanged  /home/u/.hermes/plugins/a2a-handoff/plugin.yaml
+unchanged  /home/u/.hermes/plugins/a2a-handoff/prop.py
+unchanged  /home/u/.hermes/plugins/alerts-log/__init__.py
+unchanged  /home/u/.hermes/plugins/alerts-log/plugin.yaml
+unchanged  /home/u/.hermes/plugins/matrix-outbox/__init__.py
+unchanged  /home/u/.hermes/plugins/matrix-outbox/plugin.yaml
+unchanged  /home/u/.hermes/plugins/matrix-outbox/prop.py
+unchanged  /home/u/.hermes/plugins/sudo-approval-gate/__init__.py
+unchanged  /home/u/.hermes/plugins/sudo-approval-gate/plugin.yaml
+unchanged  /home/u/.hermes/plugins/work-mark/__init__.py
+unchanged  /home/u/.hermes/plugins/work-mark/plugin.yaml
+unchanged  /home/u/.hermes/plugins/work-mark/prop.py
+== hermes-skills
+unchanged  /home/u/.hermes/skills/iris-background/NOTICE
+unchanged  /home/u/.hermes/skills/iris-background/SKILL.md
+unchanged  /home/u/.hermes/skills/iris-background/bg_task.py
+unchanged  /home/u/.hermes/skills/iris-background/prop.py
+unchanged  /home/u/.hermes/skills/iris-lamp/SKILL.md
+unchanged  /home/u/.hermes/skills/iris-presence/SKILL.md
+unchanged  /home/u/.hermes/skills/t3-code/SKILL.md
+unchanged  /home/u/.hermes/skills/t3-status/SKILL.md
+unchanged  /home/u/.hermes/skills/iris-background/iris_work.py
+== lamp
+unchanged  /home/u/.local/bin/iris-lamp
+unchanged  /home/u/.config/systemd/user/iris-lamp.service
+== learn
+unchanged  /home/u/.local/bin/iris-learn
+unchanged  /home/u/.config/systemd/user/iris-learn.service
+unchanged  /home/u/.config/systemd/user/iris-learn.timer
+== listen
++ install -m 0755 /srv/iris-deploy/target/release/iris-listen /home/u/.local/bin/iris-listen
+unchanged  /home/u/.local/share/iris/keywords-iris.txt
+unchanged  /home/u/.local/share/iris/hotwords-iris.txt
+unchanged  /home/u/.local/share/iris/parakeet-unified-en-0.6b.bpe.vocab
+unchanged  /home/u/.local/share/iris/parakeet-tdt-0.6b-v3.bpe.vocab
+unchanged  /home/u/.config/systemd/user/iris-listen.service
+== memory
+unchanged  /home/u/.local/bin/iris-memory
+unchanged  /home/u/.local/bin/iris_memory/__init__.py
+unchanged  /home/u/.local/bin/iris_memory/distill.py
+unchanged  /home/u/.local/bin/iris_memory/exporter.py
+unchanged  /home/u/.local/bin/iris_memory/guard.py
+unchanged  /home/u/.local/bin/iris_memory/http.py
+unchanged  /home/u/.local/bin/iris_memory/importer.py
+unchanged  /home/u/.local/bin/iris_memory/mcp.py
+unchanged  /home/u/.local/bin/iris_memory/memory.py
+unchanged  /home/u/.local/bin/iris_memory/models.py
+unchanged  /home/u/.local/bin/iris_memory/scope.py
+unchanged  /home/u/.local/bin/iris_memory/semantic.py
+unchanged  /home/u/.local/bin/iris_memory/store.py
+unchanged  /home/u/.local/bin/iris_memory/seed.json
+unchanged  /home/u/.config/systemd/user/iris-memory.service
+unchanged  /home/u/.config/systemd/user/iris-memory.timer
+unchanged  /home/u/.config/systemd/user/iris-memory-summarise.service
+unchanged  /home/u/.config/systemd/user/iris-memory-summarise.timer
+== notify
+unchanged  /home/u/.local/bin/iris-notify
+unchanged  /home/u/.local/bin/iris_morning.py
+unchanged  /home/u/.local/bin/iris_weather.py
+unchanged  /home/u/.local/bin/iris_work.py
+unchanged  /home/u/.local/bin/iris_latency.py
+unchanged  /home/u/.config/systemd/user/iris-notify.service
+unchanged  /home/u/.config/systemd/user/iris-notify.timer
+unchanged  /home/u/.local/bin/iris_notify_alerts.py
+unchanged  /home/u/.local/bin/iris_notify_config.py
+unchanged  /home/u/.local/bin/iris_notify_core.py
+unchanged  /home/u/.local/bin/iris_notify_deps.py
+unchanged  /home/u/.local/bin/iris_notify_journal.py
+unchanged  /home/u/.local/bin/iris_notify_meetings.py
+unchanged  /home/u/.local/bin/iris_notify_t3.py
+unchanged  /home/u/.local/bin/iris_notify_weekly.py
+unchanged  /home/u/.local/bin/iris_notify_wrap.py
+== presence
+unchanged  /home/u/.local/bin/iris-presence
+unchanged  /home/u/.local/bin/iris_morning.py
+unchanged  /home/u/.local/bin/iris_weather.py
+unchanged  /home/u/.config/systemd/user/iris-presence.service
+unchanged  /home/u/.config/systemd/user/iris-presence.timer
+== relay-shadow
++ install -m 0755 /srv/iris-deploy/target/release/iris-relay /home/u/.local/bin/iris-relay
+unchanged  /home/u/.config/systemd/user/iris-relay-shadow.service
+== relay
+unchanged  /home/u/.local/bin/iris-voice-relay
+unchanged  /home/u/.local/bin/iris_intents.py
+unchanged  /home/u/.local/bin/aliases.json
+unchanged  /home/u/.local/bin/iris_weather.py
+unchanged  /home/u/.local/bin/iris_work.py
+unchanged  /home/u/.local/bin/iris-morning
+unchanged  /home/u/.local/bin/iris-latency
+unchanged  /home/u/.local/bin/iris_spotify_search.py
+unchanged  /home/u/.local/bin/iris_phone.py
+unchanged  /home/u/.local/bin/iris-phone
+unchanged  /home/u/.config/systemd/user/iris-voice-relay.service
+unchanged  /home/u/.config/systemd/user/iris-morning.service
+unchanged  /home/u/.config/systemd/user/iris-morning.timer
+== runbook
+unchanged  /home/u/.hermes/docs/voice-loop.md
+== soloist
+unchanged  /home/u/.local/bin/soloist-set-key
+unchanged  /home/u/.local/bin/soloist-update
+unchanged  /home/u/.local/bin/soloist-watchdog
+unchanged  /home/u/.config/systemd/user/soloist.service
+unchanged  /home/u/.config/systemd/user/soloist-update.service
+unchanged  /home/u/.config/systemd/user/soloist-update.timer
+unchanged  /home/u/.config/systemd/user/soloist-watchdog.service
+unchanged  /home/u/.config/systemd/user/soloist-watchdog.timer
+== t3-digest
+unchanged  /home/u/.local/bin/t3-digest
+unchanged  /home/u/.local/share/iris/t3-digest/aliases.json
+unchanged  /home/u/.config/systemd/user/t3-digest.service
+unchanged  /home/u/.config/systemd/user/t3-digest.timer
+== t3
+unchanged  /home/u/.local/bin/t3-mcp-login
+unchanged  /home/u/.local/bin/t3-links-renew
+unchanged  /home/u/.config/systemd/user/t3-links-renew.service
+unchanged  /home/u/.config/systemd/user/t3-links-renew.timer
+== tts
++ install -m 0755 /srv/iris-deploy/target/release/iris-tts /home/u/.local/bin/iris-tts
+unchanged  /home/u/.config/systemd/user/iris-tts.service
+
++ sync
++ systemctl --user daemon-reload
++ systemctl --user restart iris-listen.service iris-tts.service
++ systemctl --user restart iris-corpus.service
++ systemctl --user restart iris-voiceprint.service
++ systemctl --user restart iris-relay-shadow.service
+Dry run: nothing was changed.
+
+Next steps:

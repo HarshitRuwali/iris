@@ -1,0 +1,52 @@
+{
+  "about": "With the warm desk session on, a held gateway run goes into the desk session (no conversation history, the notes in its input) and is adopted when the fast tier sends the request on.",
+  "env": {"IRIS_WARM_SESSION": "1"},
+  "gateway": {"runs": [{"events": [{"event": "message.delta", "delta": "First sentence of the answer. ", "delay_ms": 100}, {"event": "message.delta", "delta": "And a second.", "delay_ms": 150}, {"event": "run.completed", "delay_ms": 100}]}]},
+  "fast": {"replies": [{"deltas": ["=> hermes\n"]}]},
+  "steps": [
+    {"drop": {"session": {"text": "tell me about the weather today", "origin": "wake", "heard_ms": "auto"}}},
+    {"wait": {"lane": "audio", "contains": "And a second.", "timeout_s": 10}},
+    {"wait": {"lane": "matrix", "contains": "Iris: First sentence", "timeout_s": 10}},
+    {"wait": {"lane": "ctl:.follow", "contains": "touched", "timeout_s": 10}}
+  ],
+  "expect": {
+    "audio": [
+      {"say":"First sentence of the answer.","speaking":true},
+      {"say":"And a second.","speaking":true}
+    ],
+    "ctl:.follow": [
+      "touched"
+    ],
+    "fast": [
+      {"request":{"max_tokens":200,"messages":[{"prompt":"fnv:be1bae5afd","report":"No weather report is available: a weather question is => hermes.","role":"system"},{"content":"tell me about the weather today","role":"user"}],"model":"qwen3.8-27b","reasoning_effort":"none","stream":true}}
+    ],
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav"]}
+    ],
+    "gateway:run-1": [
+      {"POST":"/v1/runs","body":{"input":"[It is now <time>. Answer a question about the time, the date or the day from this, without a tool.]\n\ntell me about the weather today","instructions":{"base":"fnv:5413146019","tail":""},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-desk-<stamp>"}},
+      {"GET":"/v1/runs/run-1/events"},
+      {"GET":"/v1/runs/run-1"}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "session (31 chars)",
+      "fast: route hermes",
+      "held run run-1 started",
+      "run run-1 (1 in parallel) (adopted)",
+      "event run.completed",
+      "work terms file missing: only the site terms apply",
+      "latency: first_text=<s> first_audio=<s> synth=<s> run=<s> path=hermes listen=<s> fast=<s> spec=adopted"
+    ],
+    "matrix": [
+      {"flags":["-q","--text-only"],"text":"You: tell me about the weather today","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: First sentence of the answer. And a second.","to":"matrix:!notes:sandbox.test"}
+    ],
+    "tts": [
+      {"result":"ok","text":"First sentence of the answer.","via":"socket"},
+      {"result":"ok","text":"And a second.","via":"socket"}
+    ]
+  }
+}

@@ -64,8 +64,10 @@ category. They are deliberately broad: a false positive costs one line saying "a
 statement from X", a false negative leaks content. Utility bills and ordinary delivery mail
 stay readable.
 
-Model text is also cleaned in code: no links, bare domains, e-mail addresses, phone numbers
-or em dashes survive into a digest or a to-do, a "high" priority needs a due date within two
+Model text is also cleaned in code: no links, bare domains (any `label.label`, so some file
+names and `Node.js` go too), e-mail addresses, phone numbers (any run of 8 or more digits),
+`MEDIA:<path>` tags (the Matrix gateway would upload the named file) or em dashes survive into
+a digest or a to-do, a "high" priority needs a due date within two
 weeks (or overdue), and each to-do's notes start with the sender taken from the mail header,
 not from the model.
 
