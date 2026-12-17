@@ -62,6 +62,7 @@ line `TEXT <transcript>`. Other lines (a `READY` banner, logs) are skipped. Adap
 | `iris-listen --transcribe` (`--model`) | sherpa-onnx, as the listener runs it | Parakeet transducers; hotwords through `--env` |
 | `runners/transcribe_cpp_runner.py` | transcribe.cpp (handy-computer), GGUF | offline, `--stream L,C,R` buffered streaming or `--stream native`, `--language`, `--vocab` biasing, `--backend cpu` or `vulkan`; needs the release's Python wheel and `TRANSCRIBE_LIBRARY` |
 | `runners/whisper_runner.py` | faster-whisper | for silver labels; drops segments that look like silence hallucinations; run in the `runners/Containerfile` image on a compute host |
+| `tools/asr-decode/transcribe.py` | onnxruntime, own RNN-T search | Parakeet Unified encoder, decoder and joiner with multi-symbol search, context biasing, optional n-gram fusion; see its README |
 
 ## Metrics
 
