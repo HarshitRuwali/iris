@@ -15,7 +15,7 @@ decision; nothing here changes its visibility.
 | Files over 1 MB in the tree and in history | none | [Large files](#large-files) |
 | Licence | Apache-2.0: `LICENSE`, `license` in the workspace `Cargo.toml`, inherited by every crate | `cargo metadata --no-deps --format-version 1` |
 | Community files | `SECURITY.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, issue and pull request templates | `tests/docs-consistency-test.sh` |
-| CI workflows | GitHub-hosted runners, `permissions:` set per workflow (per job where a job needs more), no `pull_request_target`, every action pinned to a full commit SHA, no checkout credentials kept | [Workflows](#workflows) |
+| CI workflows | a self-hosted runner (fork pull requests skipped), `permissions:` set per workflow (per job where a job needs more), no `pull_request_target`, every action pinned to a full commit SHA and every image by digest, no checkout credentials kept | [Workflows](#workflows) |
 
 ## Credential scan
 
@@ -37,8 +37,9 @@ gitleaks counts only commits whose diff is not empty, so its "commits scanned" f
 lower than `git rev-list --all --count` (merge commits carry no diff of their own).
 Afterwards remove the clone, the bundle and the image (`docker rmi`).
 
-The `gitleaks` job in CI scans the history of every push and pull request, and the
-`gitleaks` pre-commit hook scans staged changes.
+The gitleaks step of the CI `repo checks` job scans the whole history of every push and
+pull request (the gitleaks image pinned by digest, run with Docker), and the `gitleaks`
+pre-commit hook scans staged changes.
 
 ## Real values
 
@@ -83,7 +84,8 @@ The pre-commit hook `check-added-large-files` keeps new files under 512 KB.
 - Pins: every `uses:` names a full commit SHA with the version in a trailing comment. To
   update one, look the tag up with `git ls-remote --tags https://github.com/<owner>/<action>`
   and replace both the SHA and the comment.
-- `tests/workflow-safety-test.sh` fails on an unpinned action, a missing `permissions:`, a
+- `tests/workflow-safety-test.sh` fails on an unpinned action, a container image not pinned by
+  digest, a missing `permissions:`, a
   `pull_request_target` trigger, a job whose `runs-on` is not exactly the runner labels above
   (a GitHub-hosted label included), a job without the fork guard or a checkout that keeps its
   credentials; CI runs it with the other shell tests.
