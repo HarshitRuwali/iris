@@ -56,15 +56,17 @@ runners.
   | Path | Holds |
   |---|---|
   | `cargo/<scope>` | `CARGO_HOME` (registry, git checkouts, `cargo` and `rustup`), with the toolchain in `cargo/<scope>/rustup` |
-  | `target/<scope>/rust` | `CARGO_TARGET_DIR` of the `rust` job (incremental builds) |
+  | `target/<scope>/<runner>/rust` | `CARGO_TARGET_DIR` of the `rust` job (incremental builds), one per runner |
   | `uv/<scope>/cache`, `uv/<scope>/python` | the `uv` cache and the Python builds `uv` installs |
   | `pre-commit/<scope>` | `PRE_COMMIT_HOME` (hook environments) |
   | `sherpa/<scope>/v<version>` | the prebuilt sherpa-onnx static library, once per version (`SHERPA_ONNX_LIB_DIR`) |
 
-  `<scope>` is `pr` or `main`. A target directory over 8 GB (`CI_TARGET_MAX_GB`) is cleared
-  before the build, so the disk cannot fill up.
+  `<scope>` is `pr` or `main`; `<runner>` is the runner's name. Runners on one VM share every
+  cache except the target directory: two jobs building different branches into one target
+  directory could swap a test binary between one job's build and its run. A target directory
+  over 6 GB (`CI_TARGET_MAX_GB`) is cleared before the build, so the disk cannot fill up.
 - **Clearing a cache:** on the VM, as the runner user, remove the directory, for example
-  `rm -rf /srv/ci-cache/target/pr/rust` for a pull request build that misbehaves, or
+  `rm -rf /srv/ci-cache/target/pr` for a pull request build that misbehaves, or
   `rm -rf /srv/ci-cache/*/pr` for all pull request caches. The next job recreates what it
   needs and runs cold. Nothing else keeps state between jobs.
 
