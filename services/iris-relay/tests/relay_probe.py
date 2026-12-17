@@ -48,6 +48,7 @@ CASE_ENV = (
     "IRIS_VOICEPRINT_HOLD_S",
     "IRIS_CALL_MAX_MIN",
     "IRIS_CONTEXT_S",
+    "IRIS_MUSIC_CONTEXT_S",
 )
 
 
@@ -125,11 +126,18 @@ def new_relay(seen):
         return found
 
     relay.voiceprint.reason = reason
+    genuine_no_wake = relay.voiceprint.rejects_no_wake
 
-    def ran(intent, logs=True):
+    def rejects_no_wake(req):
+        seen.gate.append(relay.voiceprint.NO_WAKE)
+        return genuine_no_wake(req)
+
+    relay.voiceprint.rejects_no_wake = rejects_no_wake
+
+    def ran(intent, origin, logs=True):
         """What a local handler does to the relay when it works (Local.run). A single command logs
         `local <name> (<ms> ms)`; the parts of a compound request log nothing each."""
-        relay.focus_after(intent)
+        relay.focus_after(intent, origin)
         if intent.name == "call_start":
             minutes = m.iris_intents.call_minutes(intent.args) or m.call_default_min()
             relay.call.start(minutes)
@@ -142,13 +150,13 @@ def new_relay(seen):
     def dispatch(intent, req, started):
         relay.follow_chain.local()
         seen.local.append(intent)
-        ran(intent)
+        ran(intent, req.origin)
 
     def dispatch_several(parts, req, started):
         relay.follow_chain.local()
         for _words, intent in parts:
             seen.several.append(intent)
-            ran(intent, logs=False)
+            ran(intent, req.origin, logs=False)
         m.log(f"local: {len(parts)} commands done (1 ms)")
 
     def spawn(work):

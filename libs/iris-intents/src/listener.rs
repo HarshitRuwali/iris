@@ -154,7 +154,7 @@ fn is_percent(n: &str) -> bool {
 pub fn missing_arg(name: &str, args: &[(&str, &str)]) -> &'static str {
     let get = |key: &str| args.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
     match name {
-        "play_named" | "play_artist" => {
+        "play_named" | "play_artist" | "play_playlist" => {
             let size = trim(get("q").unwrap_or("")).chars().count();
             unless((1..=Q_MAX).contains(&size), "bad q")
         }
@@ -213,11 +213,11 @@ fn checked(raw: &Value) -> Result<(&'static str, Given), &'static str> {
 
 /// Why a session of this `origin` may not run `intent` locally, or `""` when it may: the same
 /// rules `match` and `heard_command` apply.
-pub fn origin_refusal(intent: &Intent, origin: Origin) -> &'static str {
+pub fn origin_refusal(intent: &Intent, origin: Origin, in_context: bool) -> &'static str {
     let core = normalize(&intent.text);
     let wake_only = intent.name == "call_start"
         || (intent.name == "play_music" && WAKE_ONLY.contains(&core.as_str()));
-    if !allowed(intent, origin) {
+    if !allowed(intent, origin, in_context) {
         "origin"
     } else if matches!(origin, Origin::Heard | Origin::Armed) && !has_media_word(&core) {
         "no media word"
@@ -231,12 +231,17 @@ pub fn origin_refusal(intent: &Intent, origin: Origin) -> &'static str {
 /// The intent the listener sent with a session, or the reason it is refused: it is invalid
 /// ([`intent_problem`]) or the relay's own origin rules refuse it ([`origin_refusal`]). The
 /// intent's text is `text` normalised the way `match` does it, so a handler reads the same text
-/// either way.
-pub fn listener_intent(raw: &Value, text: &str, origin: Origin) -> Result<Intent, &'static str> {
+/// either way. `in_context` says whether music is going (see [`allowed`]).
+pub fn listener_intent(
+    raw: &Value,
+    text: &str,
+    origin: Origin,
+    in_context: bool,
+) -> Result<Intent, &'static str> {
     let (name, args) = checked(raw)?;
     let args: Args = args.into_iter().map(|(k, v)| (k, Some(v))).collect();
     let intent = Intent::new(name, args, &normalize(text));
-    match origin_refusal(&intent, origin) {
+    match origin_refusal(&intent, origin, in_context) {
         "" => Ok(intent),
         why => Err(why),
     }
@@ -346,29 +351,29 @@ mod tests {
     #[test]
     fn the_origin_rules_refuse_what_a_session_may_not_run() {
         let ok = json!({"name": "lamp_look", "args": {"look": "warm"}});
-        assert!(listener_intent(&ok, "lamp warm", Origin::Wake).is_ok());
+        assert!(listener_intent(&ok, "lamp warm", Origin::Wake, false).is_ok());
         assert_eq!(
-            listener_intent(&ok, "lamp warm", Origin::Heard).err(),
+            listener_intent(&ok, "lamp warm", Origin::Heard, false).err(),
             Some("origin")
         );
         let volume = json!({"name": "volume_up"});
         assert_eq!(
-            listener_intent(&volume, "louder", Origin::Armed).map(|i| i.name),
+            listener_intent(&volume, "louder", Origin::Armed, false).map(|i| i.name),
             Ok("volume_up")
         );
         assert_eq!(
-            listener_intent(&volume, "turn it up", Origin::Armed).err(),
+            listener_intent(&volume, "turn it up", Origin::Armed, false).err(),
             Some("no media word")
         );
         let play = json!({"name": "play_music"});
         assert_eq!(
-            listener_intent(&play, "play", Origin::Follow).err(),
+            listener_intent(&play, "play", Origin::Follow, false).err(),
             Some("origin")
         );
-        assert!(listener_intent(&play, "play some music", Origin::Follow).is_ok());
+        assert!(listener_intent(&play, "play some music", Origin::Follow, false).is_ok());
         let call = json!({"name": "call_start", "args": {}});
         assert_eq!(
-            listener_intent(&call, "on a call", Origin::Follow).err(),
+            listener_intent(&call, "on a call", Origin::Follow, false).err(),
             Some("origin")
         );
     }

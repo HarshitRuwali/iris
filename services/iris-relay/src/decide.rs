@@ -9,7 +9,7 @@
 //! | 1 | `take_job`: a file that does not parse | `unreadable:<why>` | |
 //! | 2 | `take_job`: `{"announce": ...}` | `announce` (or why it is dropped) | |
 //! | 3 | `handle_test` (`"test": true`), before everything below | `test:` before the route | |
-//! | 4 | `VoiceprintGate.reason` / `rejects`, only for `wake` and `follow` | `gate=<reason>`, never a score | the score, so whether the session is then dropped; a hold the gate sets for a dropped request; the `after-drop` state a drop leaves for the follow-ups after it |
+//! | 4 | `VoiceprintGate.reason` / `rejects` for `wake` and `follow`, and `rejects_no_wake` for a `heard` or `armed` session that would run a playlist request | `gate=<reason>`, never a score | the score, so whether the session is then dropped; a hold the gate sets for a dropped request; the `after-drop` state a drop leaves for the follow-ups after it |
 //! | 5 | `FollowChain.heard` | `chain=<n>` | when a reply to a follow session was spoken (`FollowChain.answered`, which is what counts); a wake or a local command starts it again here as there, so the value compared is what sessions alone leave of it |
 //! | 6 | `route_session`: call mode, only "call's over" passes | `dropped:call` | the `.call` file at that moment (its change time stands in) |
 //! | 7 | `new_input`: filler only | `skipped:filler` | |
@@ -32,7 +32,7 @@ use crate::settings::Settings;
 use iris_intents::matcher::FREE_TEXT;
 use iris_intents::{
     has_media_word, listener_intent, normalize, repeatable_subject, short_unmatched, subject_of,
-    Intent, Matcher, Origin, Subject,
+    Intent, Matcher, Origin, Subject, HEARD_IN_CONTEXT, MUSIC_CONTEXT_INTENTS,
 };
 use iris_spool::{Kept, NameAt, ParseError, Session};
 use serde_json::{Map, Value};
@@ -70,6 +70,9 @@ pub enum Gate {
     NameFirst,
     /// Her name stands last.
     NameLast,
+    /// No wake phrase, and the session would run a playlist request (`HEARD_IN_CONTEXT`): it
+    /// must be his voice (`VoiceprintGate.rejects_no_wake`).
+    NoWake,
 }
 
 impl Gate {
@@ -82,6 +85,7 @@ impl Gate {
             Gate::Weak => "weak",
             Gate::NameFirst => "name-first",
             Gate::NameLast => "name-last",
+            Gate::NoWake => "no-wake",
         }
     }
 }
@@ -190,6 +194,8 @@ struct Context {
     focus: Option<(String, f64)>,
     last_step: Option<String>,
     lamp_party: bool,
+    /// A wake or follow session ran a music command lately (`Focus.music_recent`).
+    music_recent: bool,
 }
 
 /// The decision engine: settings and the phrase matcher.
@@ -237,11 +243,12 @@ impl Engine {
 
     /// The relay's `matched_intent` and `slip_intent`: what its own matcher finds, and failing
     /// that the skip a recogniser bent while music plays.
-    fn matched(&self, text: &str, origin: Origin, playing: bool) -> Option<Intent> {
+    fn matched(&self, text: &str, origin: Origin, playing: bool, recent: bool) -> Option<Intent> {
         let found = if wake_origin(origin) {
             self.matcher.matches(text, origin, playing)
         } else {
-            self.matcher.heard_command(text, playing)
+            // the music context (`music_in_context`): a music command lately, or music playing
+            self.matcher.heard_command(text, playing, recent || playing)
         };
         found.or_else(|| self.slip(text, origin, playing))
     }
@@ -262,14 +269,20 @@ impl Engine {
 
     /// The relay's `compound_intents`: two or three commands said as one request, each a command
     /// on its own.
-    fn compound(&self, text: &str, origin: Origin, playing: bool) -> Option<Vec<Intent>> {
+    fn compound(
+        &self,
+        text: &str,
+        origin: Origin,
+        playing: bool,
+        recent: bool,
+    ) -> Option<Vec<Intent>> {
         if !wake_origin(origin) {
             return None;
         }
         let parts = split_compound(text);
         let found: Vec<Option<Intent>> = parts
             .iter()
-            .map(|part| self.matched(part, origin, playing))
+            .map(|part| self.matched(part, origin, playing, recent))
             .collect();
         if found.is_empty() || found.iter().any(Option::is_none) {
             return None;
@@ -290,7 +303,7 @@ impl Engine {
         let listened = session
             .intent
             .as_ref()
-            .map(|raw| listener_intent(raw, text, origin));
+            .map(|raw| listener_intent(raw, text, origin, ctx.music_recent || playing));
         if wake_origin(origin) {
             let subject = ctx
                 .focus
@@ -322,11 +335,11 @@ impl Engine {
         if let Some(intent) = valid {
             return (Some((Source::Listener, Local::One(intent))), listener);
         }
-        if let Some(parts) = self.compound(text, origin, playing) {
+        if let Some(parts) = self.compound(text, origin, playing, ctx.music_recent) {
             return (Some((Source::Compound, Local::Several(parts))), listener);
         }
         let found = self
-            .matched(text, origin, playing)
+            .matched(text, origin, playing, ctx.music_recent)
             .map(|intent| (Source::Matched, Local::One(intent)));
         (found, listener)
     }
@@ -341,7 +354,7 @@ impl Engine {
         let listened = session
             .intent
             .as_ref()
-            .and_then(|raw| listener_intent(raw, text, session.origin).ok());
+            .and_then(|raw| listener_intent(raw, text, session.origin, false).ok());
         let intent = listened.or_else(|| self.matcher.matches(text, session.origin, false));
         intent.is_some_and(|i| i.name == "call_end")
     }
@@ -351,13 +364,14 @@ impl Engine {
     fn listener_agrees(
         &self,
         session: &Session,
+        ctx: &Context,
         local: &Option<(Source, Local)>,
         playing: bool,
     ) -> Option<bool> {
         let Some((Source::Listener, Local::One(intent))) = local else {
             return None;
         };
-        let found = self.matched(&session.text, session.origin, playing);
+        let found = self.matched(&session.text, session.origin, playing, ctx.music_recent);
         Some(found.is_some_and(|f| f.name == intent.name))
     }
 
@@ -424,7 +438,7 @@ impl Engine {
         // the drift note is made after a local command was dispatched (`try_local`), so only a
         // session that ran the listener's intent has one
         let agree = self
-            .listener_agrees(session, &local, playing)
+            .listener_agrees(session, ctx, &local, playing)
             .filter(|_| route == Route::Local);
         Outcome {
             route,
@@ -446,7 +460,11 @@ impl Engine {
 
     /// The relay's `spoken_answer`: a yes or no in what was said, unless it is a media command.
     fn answer(&self, session: &Session) -> Option<Answer> {
-        if self.matcher.heard_command(&session.text, false).is_some() {
+        if self
+            .matcher
+            .heard_command(&session.text, false, false)
+            .is_some()
+        {
             return None;
         }
         classify_yes_no(&session.text)
@@ -482,7 +500,7 @@ impl Engine {
 
     /// The model after the session ran as `outcome` says (`Local.run`, `focus_after`, `CallMode`,
     /// `launch_run`).
-    fn advance(&self, model: &mut Model, outcome: &Outcome, t: f64) {
+    fn advance(&self, model: &mut Model, session: &Session, outcome: &Outcome, t: f64) {
         match outcome.route {
             Route::Local | Route::Compound => {
                 model.chain = 0;
@@ -490,6 +508,10 @@ impl Engine {
                     if let Some(subject) = subject_of(intent) {
                         let step = repeatable_subject(intent.name).map(|_| intent.name);
                         model.note_focus(subject.as_str(), step, t);
+                    }
+                    // a wake or follow session's music command opens the music context
+                    if wake_origin(session.origin) && MUSIC_CONTEXT_INTENTS.contains(&intent.name) {
+                        model.note_music(t);
                     }
                     match intent.name {
                         "call_start" => {
@@ -562,6 +584,7 @@ impl Engine {
             focus,
             last_step,
             lamp_party: world.lamp_party,
+            music_recent: model.music_recent(t, self.settings.music_context_s),
         }
     }
 
@@ -574,7 +597,16 @@ impl Engine {
         t: f64,
         call_on: bool,
         is_local: bool,
+        runs_playlist: bool,
     ) -> Gate {
+        if !session.test && !wake_origin(session.origin) && runs_playlist {
+            // `no_wake_needs_voice`: scored in any room, whatever the scorer says is not seen here
+            return if self.settings.voiceprint_off {
+                Gate::Off
+            } else {
+                Gate::NoWake
+            };
+        }
         let exempt =
             session.test || !wake_origin(session.origin) || (call_on && self.is_call_end(session));
         if exempt {
@@ -609,13 +641,19 @@ impl Engine {
         let ctx = self.context(model, world, t);
         let primary = self.outcome(session, &ctx, call_on, false);
         let playing = self.outcome(session, &ctx, call_on, true);
-        let gate = self.gate_of(model, session, t, call_on, primary.is_local);
+        // `no_wake_needs_voice`: what the text would be inside a music context, whether or not
+        // there is one, so the gate does not depend on whether music plays
+        let runs_playlist = !wake_origin(session.origin)
+            && self
+                .matched(&session.text, session.origin, false, true)
+                .is_some_and(|i| HEARD_IN_CONTEXT.contains(&i.name));
+        let gate = self.gate_of(model, session, t, call_on, primary.is_local, runs_playlist);
         if !session.test {
             if wake_origin(session.origin) {
                 let origin = session.origin;
                 model.heard(origin == Origin::Wake);
             }
-            self.advance(model, &primary, t);
+            self.advance(model, session, &primary, t);
         }
         let facts = Facts {
             ms: obs.ms,

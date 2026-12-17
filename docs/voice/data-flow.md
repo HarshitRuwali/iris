@@ -282,7 +282,7 @@ When a partial is a finished command and `EARLY_CONFIRM_S` of silence follows th
 speech, the capture closes at once. A finished command is an exact match of the relay's
 patterns with every slot filled, no trailing "and", "then", "also", "but", "or", "the",
 "a", "an", "my" or "some", and no free-text slot: `play <name>`, `play songs by <artist>`
-and the reminder of `remind me ... to <what>` take any words, so a pause inside them
+`play the playlist <name>` and the reminder of `remind me ... to <what>` take any words, so a pause inside them
 ("play Bohemian ... Rhapsody") cannot be told from their end and the normal end of the
 utterance handles them. Nor is a command closed on that one or two more words would turn into
 a different command: "play the song" begins "play the song <name>", "play music" begins "play
@@ -307,7 +307,7 @@ A session spooled the normal way carries `"intent"` too, without `"early"`, when
 relay's own matcher would run the text locally for the session's origin: the same intent
 and arguments, only an exact match (a command word one edit off is never written), a bare
 "play" only for `wake`, and for `armed` and `heard` only the music and volume commands that
-carry a media word (`HEARD_OK` and `MEDIA_WORDS` of `iris_intents.py`). The relay runs
+carry a media word (`HEARD_OK` and `MEDIA_WORDS` of `iris_intents.py`; `play_playlist` is never written for them, since the relay runs it only inside a music context). The relay runs
 that intent after its own checks instead of matching the text again, and logs a
 `listener intent differs` line when its own patterns would have chosen another (see
 [The local fast path](fast-path.md#the-local-fast-path)). With `EARLY=0` the json has neither `early`

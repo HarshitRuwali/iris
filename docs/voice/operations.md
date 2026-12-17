@@ -146,8 +146,8 @@ pause with the `EARLY_CONFIRM_S` silence), and the `SESSION` line splits it as
   produced, and add the spelling to `WAKE` in `services/iris-listen/src/wake.rs` (with a
   row in its transcript table). Unset it afterwards: it writes whatever the TV said into the journal.
 - A short music command with no wake word does nothing: the listener needs a media word
-  (song, songs, music, track, spotify, player, playback, volume, louder, quieter, softer),
-  at most `HEARD_MAX_WORDS` words and `HEARD_MAX_S` seconds, and no open wake window or
+  (song, songs, music, track, spotify, player, playback, volume, louder, quieter, softer,
+  playlist), at most `HEARD_MAX_WORDS` words (four more with "playlist") and `HEARD_MAX_S` seconds, and no open wake window or
   session (inside one it is an ordinary follow-up). The relay then needs a player or volume word and one of
   the music and volume intents; its journal says `heard session dropped (...)` when it
   throws one away.

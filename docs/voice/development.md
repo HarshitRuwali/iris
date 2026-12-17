@@ -56,7 +56,7 @@ property that covers it and whether the bug, put back, made it fail.
 | Test | Rule it checks |
 |---|---|
 | `test_prop_intents.py` | free text is never rewritten by an alias; a heard or armed session needs a media word in what was said; every bent pause and skip is repaired, and only while music plays |
-| `test_prop_gate.py` | the voiceprint gate against a model of its rules (weak wakes, the busy hold, the owner-only rule with generated mode and presence, no answer lets a session through); call's over is never judged in call mode |
+| `test_prop_gate.py` | the voiceprint gate against a model of its rules (weak wakes, the busy hold, the owner-only rule with generated mode and presence, no answer lets a session through; the playlist request without a wake phrase is in `test_intents.py`); call's over is never judged in call mode |
 | `test_prop_files.py` | the morning brief never replaces another writer's spool file; the call end time announced is the one stored |
 | `test_prop_work.py` | work content reaches the work room or nowhere, never the voice notes room; the rest notice; `speech_text` only strips markup |
 | `test_prop_relay.py` | a generated run of events: no I/O under the relay lock, no leaked slot, nobody stranded, a background note told once; approvals; failures said by their kind |
@@ -273,7 +273,7 @@ honours where it can set up a mount namespace; if it cannot, the unit fails at s
 `status=226/NAMESPACE` and the line can be reset with `systemctl --user edit iris-relay-shadow`.
 Settings are the relay's own variables (see [the relay's configuration](config/iris-voice-relay.md)):
 `IRIS_DATA_DIR`, `IRIS_VOICEPRINT_SOCKET`, `IRIS_VOICEPRINT_NAME`, `IRIS_VOICEPRINT_BUSY`,
-`IRIS_VOICEPRINT_HOLD_S`, `IRIS_CALL_MAX_MIN`, `IRIS_FOLLOW_CHAIN`, `IRIS_QUESTION_CHAIN`, `IRIS_CONTEXT_S`,
+`IRIS_VOICEPRINT_HOLD_S`, `IRIS_CALL_MAX_MIN`, `IRIS_FOLLOW_CHAIN`, `IRIS_QUESTION_CHAIN`, `IRIS_CONTEXT_S`, `IRIS_MUSIC_CONTEXT_S`,
 `IRIS_LAMP_STATE`, `IRIS_FAST` and `IRIS_FAST_URL`, plus `XDG_STATE_HOME`; the learned aliases are
 read from `aliases.learned.json` in the data directory. `--env-file <path>` fills in what the
 process environment lacks from a `KEY=value` file, and `--interval <seconds>` sets how often it
@@ -294,7 +294,7 @@ transcript text in it (lengths, command names and arguments with free text shown
 | `name_at` | where her name stood: `alone`, `first`, `last`, or `none` |
 | `busy` | the json's `busy` count |
 | `call` | call mode as the shadow models it at that moment: `on` or `off` |
-| `gate` | why the voiceprint gate would judge the session: `busy`, `weak`, `name-first`, `name-last`, `none` (not judged) or `off` (the gate is switched off); it never scores. The live relay has one more reason, `judged` (a session `iris-judge` passed on, judged by voice in any room, and the one reason that fails closed: no score drops it); the shadow does not model it yet |
+| `gate` | why the voiceprint gate would judge the session: `busy`, `weak`, `name-first`, `name-last`, `no-wake` (a `heard` or `armed` session that would run a playlist request), `none` (not judged) or `off` (the gate is switched off); it never scores. The live relay has one more reason, `judged` (a session `iris-judge` passed on, judged by voice in any room, and the one reason that fails closed: no score drops it); the shadow does not model it yet |
 | `chain` | follow-ups answered in a row, after this session: a wake or a local command starts it again, and the relay adds one when a spoken reply to a follow session ends, which the shadow does not see |
 | `route` | what the relay does with it, see below |
 | `intent` | the local command or commands (joined by `+`), `none` |

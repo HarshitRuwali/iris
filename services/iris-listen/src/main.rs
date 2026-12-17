@@ -72,7 +72,7 @@
 //! | `DISPATCH_S` | `1.0` | Seconds after the end of a session's last utterance at which it is written to the spool (an early close skips it, see `EARLY`), never while he is still talking. Until then, speech without a wake phrase joins a wake or follow session even after its window has ended (see `SESSION_MAX_S`). |
 //! | `FOLLOW_S` | `8.0` | Seconds after a wake phrase (bare or with a command), or after a reply the relay has finished speaking (its `.follow`), in which speech needs no wake word; speech in that window after a dispatch starts a new session. Only a wake phrase, `.follow` or `.arm` opens or extends the window; a follow-up does not, so background speech cannot keep it open. `.follow` never touches an open answer window. Nothing is a follow-up before the first wake, follow or arm. |
 //! | `SESSION_MAX_S` | `30.0` | Most seconds of audio a wake or follow session may hold and still take more speech without a wake phrase after its window has ended, so the end of a long request is not cut off while the session waits for `DISPATCH_S`. A session that holds this much stops joining (further speech is routed as if no session were open) and is written out as usual; a session opened only by the answer window never joins this way. `0` turns it off. |
-//! | `HEARD_MAX_WORDS` | `6` | Most words in a lone media command that needs no wake word (see `heard` below). |
+//! | `HEARD_MAX_WORDS` | `6` | Most words in a lone media command that needs no wake word, four more when it names a playlist (see `heard` below). |
 //! | `HEARD_MAX_S` | `4.0` | Longest audio in seconds of such a media command. |
 //! | `WAKE_BUSY_S` | `15.0` | The `"busy"` of a wake session counts the utterances without a wake phrase (ignored, lone media commands and empty transcripts; nothing routed as a follow-up counts, which covers speech in a follow or answer window and the next phrase of an open wake or follow session, and neither do captures the VAD heard no speech in) that ended within this many seconds before the start of the wake's capture. The listener also counts the non-empty ones: a weak wake with 2 or more of them keeps no missed captures and does not duck (see `MISS_DIR`, `DUCK`); `busy` in the json still counts the empty ones. A number above 0; anything else stops the listener at start. |
 //! | `VAD_MODEL` | unset | Path to `silero_vad.onnx`. When set, the Silero VAD decides whether he is still speaking; otherwise a dB threshold above the noise floor does. |
@@ -144,9 +144,11 @@
 //! A lone media command (`heard`): an utterance with no wake phrase, outside any wake or
 //! follow window and with no wake or follow session open (or inside only the relay's answer
 //! window), of at most `HEARD_MAX_WORDS` words and `HEARD_MAX_S` seconds that holds one of
-//! `song songs music track spotify player playback volume louder quieter softer`. Inside a
-//! wake or follow window, or while a wake or follow session is open, the same words are an
-//! ordinary follow-up.
+//! `song songs music track spotify player playback volume louder quieter softer playlist` ("play"
+//! "list" after the, my, a, from, this or that counts as `playlist`, which the speech model often
+//! writes as two words). An utterance with `playlist` may hold four more words than `HEARD_MAX_WORDS`: the
+//! playlist's name is free text. Inside a wake or follow window, or while a wake or follow
+//! session is open, the same words are an ordinary follow-up.
 //!
 //! Early close (`EARLY`): a small command in a wake or follow conversation ("what time is it",
 //! "pause the music", "set a timer for 5 minutes") does not wait for `END_SILENCE_S` and

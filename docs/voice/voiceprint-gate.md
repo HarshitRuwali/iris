@@ -12,10 +12,11 @@ is judged like any other session.
 
 ## When a session is judged
 
-Only a `wake` or `follow` session is judged; an `armed` or `heard` session has its own limits
-and is never scored, with one exception under the owner-only policy (see the `owner` rule
-below): an `armed` "yes" that would approve an open question of Iris's own. A session is judged for one of these reasons, and the log line names it
-(`reason=`). When more than one applies, the first in this list is the one logged.
+A `wake` or `follow` session is judged; an `armed` or `heard` session has its own limits and is
+never scored, with two exceptions: when it would run a playlist request (`no-wake`, below), and
+under the owner-only policy (see the `owner` rule below) an `armed` "yes" that would approve an
+open question of Iris's own. A session is judged for one of these reasons, and the log line
+names it (`reason=`). When more than one applies, the first in this list is the one logged.
 
 | `reason=` | A session is judged when | Dropping one |
 |---|---|---|
@@ -25,6 +26,7 @@ below): an `armed` "yes" that would approve an open question of Iris's own. A se
 | `weak` | the wake is a sound-alike of her name (`"wake": "weak"`), in any room | keeps the room busy |
 | `name-first` | the wake is by her name, which stands first (`"name_at": "first"`), in any room, unless the request is a local command | leaves the room as it is |
 | `name-last` | the wake is by her name, which stands last (`"name_at": "last"`), in any room, a local command included | leaves the room as it is |
+| `no-wake` | an `armed` or `heard` session (no wake phrase) says a playlist request, in any room | leaves the room as it is |
 | `owner` | the owner-only policy applies (`IRIS_OWNER_ONLY`, below) and no rule above judged the session, unless every command in it is one another voice may run | leaves the room as it is |
 
 - **Busy room.** The room turns busy with a wake session whose `busy` count (utterances
@@ -51,6 +53,17 @@ below): an `armed` "yes" that would approve an open question of Iris's own. A se
   still end with a handler that declines and hands the request to Hermes (a track that is not
   found, say); the gate does not look at that. `IRIS_VOICEPRINT_NAME=0` turns this rule off
   and leaves the others as they are.
+- **A playlist request without a wake phrase.** A playlist's name is free text, so a TV line
+  such as "from the playlist ..." could start music from his account while Soloist plays. A
+  `heard` or `armed` session whose text says `play_playlist` (the intents of
+  `HEARD_IN_CONTEXT`, as it would inside a music context, whether or not there is one) is
+  scored before anything runs and must be his voice, at the same `IRIS_VOICEPRINT_MIN` as a wake
+  or follow session. Unlike every other reason, **no answer from the scorer drops it** (it is
+  not running, too slow, the recording too short or outside the scorer's root, the gate is
+  switched off with `IRIS_VOICEPRINT_SOCKET=off`): the log says `voiceprint: heard no score
+  busy room: dropped, not his voice reason=no-wake`. Every other command of such a session
+  (transport, volume) is not scored. After the score the music-context rule of
+  [Music](music.md#playing-one-of-his-own-playlists) still applies. It never makes the room busy.
 - **A drop for the name does not make the room busy.** Another voice that says her name in a
   quiet room is no evidence of a TV, and a ten minute hold would put his own next wakes and
   follow-ups under the 0.12 mark, which a far-away "Good morning." misses (see the numbers
@@ -112,11 +125,12 @@ below): an `armed` "yes" that would approve an open question of Iris's own. A se
   voice reason=busy`; a request that passes logs `his voice` in the same place. The words
   `busy room:` stay in the line for every reason (a log reader may match them); `reason=`
   says which rule asked. Neither carries the words.
-- No answer from the scorer lets the request through, for every reason except `judged`: it
-  is not running, it took longer than 0.5 s, the recording is too short to embed, the
-  recording is outside the scorer's `VOICEPRINT_ROOT` (default `~/.local/share/iris`, where
-  `voice-notes/` is unless `IRIS_DATA_DIR` moves it), `IRIS_VOICEPRINT_SOCKET=off`, or there
-  is no recording. The log says `voiceprint: no answer (...)` or `no score (...)`.
+- No answer from the scorer lets the request through, for every reason except `judged` and
+  `no-wake` (above, where it drops it): it is not running, it took longer than 0.5 s, the
+  recording is too short to embed, the recording is outside the scorer's `VOICEPRINT_ROOT`
+  (default `~/.local/share/iris`, where `voice-notes/` is unless `IRIS_DATA_DIR` moves it),
+  `IRIS_VOICEPRINT_SOCKET=off`, or there is no recording. The log says `voiceprint: no
+  answer (...)` or `no score (...)`.
 - A `judged` session fails closed. `iris-judge` passed on an utterance nobody addressed to
   her, so only a score above `IRIS_VOICEPRINT_MIN` shows it was him: with no score the
   session is dropped like a low one (`voiceprint: wake no score: dropped (judged fails

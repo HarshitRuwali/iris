@@ -171,8 +171,15 @@ fn judge_intent(s: &ShadowLine, e: &Event, route: &str, intent: &str, found: &mu
     let names = e.names();
     match route.strip_prefix("test:").unwrap_or(route) {
         "local" if !names.is_empty() => {
-            found.agrees();
-            if !names.iter().any(|name| name == intent) {
+            if names.iter().any(|name| name == intent) {
+                found.agrees();
+            } else if matches!(s.origin.as_str(), "heard" | "armed") {
+                // a heard or armed session has no opening line: the `local` line is attributed
+                // to it by order, and a neighbour that borrowed one (`borrowed_local`) shifts it
+                // by one, so another name is no evidence of another command
+                found.blind("intent");
+            } else {
+                found.agrees();
                 found.differs("intent");
             }
         }

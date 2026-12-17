@@ -562,6 +562,8 @@ fn settings_env(p: &Paths, plan: &EnvPlan) -> Vec<(&'static str, String)> {
         ("IRIS_MEMORY_MIN_SCORE", "0.75".to_string()),
         ("IRIS_MEMORY_AGENTS", "hermes".to_string()),
         ("IRIS_CONTEXT_S", "120".to_string()),
+        ("IRIS_MUSIC_CONTEXT_S", "900".to_string()),
+        ("IRIS_PLAYLIST_CACHE_S", "600".to_string()),
         ("IRIS_BUSY_WAKE_MIN", "2".to_string()),
         ("IRIS_FOLLOW_CHAIN", "2".to_string()),
         ("IRIS_QUESTION_CHAIN", "4".to_string()),
