@@ -29,7 +29,7 @@ set -euo pipefail
 job=${1:-}
 root=${CI_CACHE_ROOT:-/srv/ci-cache}
 max_gb=${CI_TARGET_MAX_GB:-6}
-runner=$(printf '%s' "${RUNNER_NAME:-local}" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9-' '-')
+runner=$(printf '%s' "${RUNNER_NAME:-local}" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9-' '-')
 case "${GITHUB_EVENT_NAME:-}" in
   pull_request) scope="pr" ;;
   *) scope="main" ;;
