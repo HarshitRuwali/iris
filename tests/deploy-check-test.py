@@ -62,11 +62,30 @@ MATRIX_STUB = """#!/usr/bin/env bash
 [ "$#" -eq 0 ] || { echo "unexpected arguments: $*" >&2; exit 2; }
 cat >>"$STATE/matrix.log"
 echo >>"$STATE/matrix.log"
+[ -z "$MATRIX_QUEUED" ] || echo "queued: the homeserver is unreachable; the gateway will retry" >&2
 exit "${MATRIX_EXIT:-0}"
 """
 FFMPEG_STUB = """#!/usr/bin/env bash
 if [ -n "$FFMPEG_FAIL" ]; then exit 1; fi
 head -c 4000 /dev/zero
+"""
+WPCTL_STUB = """#!/usr/bin/env bash
+# the stub never changes anything: a `set-mute` is a test failure
+# the default source is node 51 (named in `status -n`); a listener on SRC records from node 77
+if [ "$1 $2" = "status -n" ]; then
+  echo " ├─ Sources:"
+  echo " │  *   51. alsa_input.default [vol: 0.40]"
+  echo " │      77. alsa_input.emeet [vol: 0.40]"
+  exit 0
+fi
+[ "$1" = get-volume ] || { echo "unexpected: $*" >&2; exit 2; }
+case "$2" in
+  @DEFAULT_AUDIO_SOURCE@) f=source-muted ;;
+  77) f=emeet-muted ;;
+  *) exit 2 ;;
+esac
+echo "$2" >>"$STATE/wpctl.asked"
+if [ -e "$STATE/$f" ]; then echo "Volume: 0.40 [MUTED]"; else echo "Volume: 0.40"; fi
 """
 DEFAULT_TEXTS = (
     "Iris, what time is it?|Set a timer for 10 minutes|Turn off the desk lamp."
@@ -156,12 +175,16 @@ class Fakes(unittest.TestCase):
             "READY threshold=0.25\nHOTWORDS on file=/h.txt vocab=/v\n"
         )
         (self.state / "relay.log").write_text("")
+        (self.data / "voice-spool" / ".mic-state").write_text(
+            '{"state": "ok", "since": 1700000000}\n'
+        )
         for name, body in (
             ("systemctl", SYSTEMCTL_STUB),
             ("journalctl", JOURNALCTL_STUB),
             ("iris-matrix-send", MATRIX_STUB),
             ("ffmpeg", FFMPEG_STUB),
             ("iris-listen", LISTEN_STUB),
+            ("wpctl", WPCTL_STUB),
         ):
             script(t / name, body)
         proc = t / "proc" / "123"
@@ -178,6 +201,7 @@ class Fakes(unittest.TestCase):
             "DEPLOY_CHECK_FFMPEG": str(t / "ffmpeg"),
             "DEPLOY_CHECK_LISTEN": str(t / "iris-listen"),
             "DEPLOY_CHECK_PROC": str(t / "proc"),
+            "DEPLOY_CHECK_WPCTL": str(t / "wpctl"),
             "IRIS_MATRIX_SEND": str(t / "iris-matrix-send"),
             "FAKE_TEXTS": DEFAULT_TEXTS,
             "MATRIX_EXIT": "0",
@@ -210,6 +234,14 @@ class Fakes(unittest.TestCase):
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = dc.main(list(args))
         return code, out.getvalue(), err.getvalue()
+
+    def spool_left(self):
+        """What the check left in the spool, apart from the listener's `.mic-state`."""
+        return [
+            p.name
+            for p in (self.data / "voice-spool").iterdir()
+            if p.name != ".mic-state"
+        ]
 
     def matrix(self):
         p = self.state / "matrix.log"
@@ -310,6 +342,14 @@ class Pure(unittest.TestCase):
             dc.summary_line([r("a", "fail"), r("b", "pass"), r("c", "fail")]),
             "deploy check: fail (3 checks) | fail: a, c",
         )
+        self.assertEqual(
+            dc.summary_line([r("a", "pass"), r("m", "warn"), r("s", "skip")]),
+            "deploy check: pass (2 checks, 1 warned, 1 skipped) | warn: m",
+        )
+        self.assertEqual(
+            dc.summary_line([r("a", "fail"), r("m", "warn")]),
+            "deploy check: fail (2 checks, 1 warned) | fail: a | warn: m",
+        )
 
     def test_units_option_adds_the_suffix(self):
         args = dc.parse_args(["--units", "iris-tts,iris-presence.timer"])
@@ -321,6 +361,65 @@ class Pure(unittest.TestCase):
         self.assertEqual(args.unit_list, list(dc.DEFAULT_UNITS))
         self.assertEqual(args.optional_units, dc.OPTIONAL_UNITS)
         self.assertEqual(set(dc.OPTIONAL_UNITS) & set(dc.REQUIRED_UNITS), set())
+
+
+class MicrophonePure(unittest.TestCase):
+    def test_state_file_judgement(self):
+        ok = '{"state": "ok", "since": 1700000000}'
+        silent = '{"state": "silent", "since": 1700000000, "unmute": "none"}'
+        self.assertEqual(dc.judge_mic_state(ok)[0], "pass")
+        status, detail = dc.judge_mic_state(silent)
+        self.assertEqual(status, "warn")
+        self.assertIn("microphone silent for ", detail)
+        self.assertIn("(since 20", detail)
+        self.assertIn("press the EMEET button", detail)
+        self.assertIn("wpctl set-mute @DEFAULT_AUDIO_SOURCE@ 0", detail)
+        self.assertIn("run: wpctl set-mute 77 0", dc.judge_mic_state(silent, "77")[1])
+        self.assertEqual(dc.judge_mic_state(None)[0], "skip")
+        for bad in (
+            "",
+            "{",
+            "[]",
+            "null",
+            '{"state": "ok"}',
+            '{"state": "x", "since": 1}',
+        ):
+            self.assertEqual(dc.judge_mic_state(bad)[0], "skip", bad)
+        self.assertEqual(
+            dc.judge_mic_state('{"state": "ok", "since": true}')[0], "skip"
+        )
+
+    def test_source_mute_judgement(self):
+        self.assertEqual(dc.judge_source_mute(0, "Volume: 0.40\n")[0], "pass")
+        self.assertEqual(dc.judge_source_mute(0, "Volume: 0.40 [MUTED]\n")[0], "warn")
+        self.assertEqual(dc.judge_source_mute(127, "FileNotFoundError")[0], "skip")
+        self.assertEqual(dc.judge_source_mute(1, "no pipewire")[0], "skip")
+
+    def test_time_silent(self):
+        utc = dc.datetime.timezone.utc
+        at = lambda secs: dc.datetime.datetime.fromtimestamp(secs, utc)
+        silent = '{"state": "silent", "since": 1000, "unmute": "none"}'
+        for secs, want in (
+            (1000 + 30, "0 min"),
+            (1000 + 7 * 60, "7 min"),
+            (1000 + 3 * 3600 + 120, "3 h 2 min"),
+            (1000 + 50 * 3600, "2 d 2 h"),
+        ):
+            detail = dc.judge_mic_state(silent, now=at(secs))[1]
+            self.assertIn(f"microphone silent for {want} (since ", detail)
+
+    def test_source_of_the_listener_and_its_wpctl_id(self):
+        rec = ["pw-record", "--target", "alsa_input.emeet", "--raw", "-"]
+        procs = [
+            (["pw-record", "--raw"], "0::/app.slice/iris-listen.service"),
+            (rec, "0::/app.slice/other.service"),
+        ]
+        self.assertIsNone(dc.listener_source(procs))
+        procs.append((rec, "0::/app.slice/iris-listen.service"))
+        self.assertEqual(dc.listener_source(procs), "alsa_input.emeet")
+        status = " │  *   51. alsa_input.default [vol: 1.00]\n │      77. alsa_input.emeet [vol: 1]"
+        self.assertEqual(dc.source_id(status, "alsa_input.emeet"), "77")
+        self.assertEqual(dc.source_id(status, "alsa_input.eme"), None)
 
 
 class Transcribing(Fakes):
@@ -361,13 +460,14 @@ class Whole(Fakes):
         self.assertEqual(code, 0, out)
         self.assertNotIn("FAIL", out)
         self.assertIn("SKIP relay model run", out)
-        # the units, the listener log and model dir, the hotwords, three phrases, two relay cases
-        checks = len(dc.DEFAULT_UNITS) + 8
+        # the units, the listener log and model dir, the hotwords, three phrases, the microphone,
+        # two relay cases
+        checks = len(dc.DEFAULT_UNITS) + 9
         self.assertEqual(
             self.matrix().strip(), f"deploy check: pass ({checks} checks, 1 skipped)"
         )
         # nothing is left behind in the spool or in voice-notes
-        self.assertEqual(list((self.data / "voice-spool").iterdir()), [])
+        self.assertEqual(self.spool_left(), [])
         self.assertEqual(list((self.data / "voice-notes").iterdir()), [])
 
     def test_with_model_runs_the_third_session(self):
@@ -375,6 +475,120 @@ class Whole(Fakes):
         code, out, _ = self.run_main("--with-model", "--quiet")
         self.assertEqual(code, 0, out)
         self.assertIn("PASS relay model run", out)
+
+    def mic_state(self, text):
+        path = self.data / "voice-spool" / ".mic-state"
+        if text is None:
+            path.unlink()
+        else:
+            path.write_text(text)
+
+    def test_silent_microphone_state_warns_and_does_not_fail_the_run(self):
+        self.start_relay()
+        self.mic_state('{"state": "silent", "since": 1700000000, "unmute": "none"}')
+        code, out, _ = self.run_main()
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("FAIL", out)
+        self.assertRegex(out, r"WARN microphone: microphone silent for \d+ d \d+ h")
+        self.assertIn("wpctl set-mute @DEFAULT_AUDIO_SOURCE@ 0", out)
+        checks = len(dc.DEFAULT_UNITS) + 9
+        self.assertEqual(
+            self.matrix().strip(),
+            f"deploy check: pass ({checks} checks, 1 warned, 1 skipped) | warn: microphone",
+        )
+        # reading only: the state file is left as the listener wrote it
+        self.assertIn("silent", (self.data / "voice-spool" / ".mic-state").read_text())
+
+    def test_a_warning_does_not_hide_a_failure(self):
+        self.start_relay()
+        self.mic_state('{"state": "silent", "since": 1700000000, "unmute": "none"}')
+        (self.state / "iris-tts.service.state").write_text("inactive")
+        code, out, _ = self.run_main("--quiet")
+        self.assertEqual(code, 1)
+        self.assertIn("WARN microphone", out)
+
+    def test_ok_microphone_state_passes(self):
+        self.start_relay()
+        code, out, _ = self.run_main("--quiet")
+        self.assertEqual(code, 0, out)
+        self.assertIn("PASS microphone:", out)
+
+    def test_absent_or_malformed_state_is_skipped_with_a_reason(self):
+        for text in (None, "{not json", '{"state": "weird", "since": 1}'):
+            with self.subTest(text=text):
+                self.mic_state(text)
+                # the fake wpctl says unmuted, which is a pass on its own
+                self.assertEqual(dc.check_microphone().status, "pass")
+                os.environ["DEPLOY_CHECK_WPCTL"] = str(self.t / "no-such-wpctl")
+                mic = dc.check_microphone()
+                self.assertEqual(mic.status, "skip")
+                want = "no .mic-state" if text is None else "not readable"
+                self.assertIn(want, mic.detail)
+                self.assertIn("wpctl is not available", mic.detail)
+                os.environ["DEPLOY_CHECK_WPCTL"] = str(self.t / "wpctl")
+
+    def test_muted_source_warns_even_when_the_listener_says_ok(self):
+        self.start_relay()
+        (self.state / "source-muted").write_text("")
+        code, out, _ = self.run_main("--quiet")
+        self.assertEqual(code, 0, out)
+        self.assertIn("WARN microphone: the audio source is muted", out)
+        self.assertIn("press the EMEET button", out)
+
+    def test_muted_source_warns_without_a_state_file(self):
+        self.mic_state(None)
+        (self.state / "source-muted").write_text("")
+        self.assertEqual(dc.check_microphone().status, "warn")
+
+    def listener_on_src(self):
+        """The listener's pw-record runs with `--target alsa_input.emeet` (SRC set)."""
+        proc = self.t / "proc" / "124"
+        proc.mkdir()
+        argv = ["pw-record", "--target", "alsa_input.emeet", "--raw", "-"]
+        (proc / "cmdline").write_bytes("\0".join(argv).encode() + b"\0")
+        (proc / "cgroup").write_text("0::/user.slice/app.slice/iris-listen.service\n")
+
+    def asked(self):
+        return (self.state / "wpctl.asked").read_text().split()
+
+    def test_the_listeners_own_source_is_checked_when_src_is_set(self):
+        self.listener_on_src()
+        # the default source is muted, the listener's is not: nothing to warn about
+        (self.state / "source-muted").write_text("")
+        mic = dc.check_microphone()
+        self.assertEqual(mic.status, "pass", mic.detail)
+        self.assertEqual(self.asked(), ["77"])
+        # the listener's is muted, the default one is not
+        (self.state / "source-muted").unlink()
+        (self.state / "emeet-muted").write_text("")
+        mic = dc.check_microphone()
+        self.assertEqual(mic.status, "warn")
+        self.assertIn("wpctl set-mute 77 0", mic.detail)
+
+    def test_a_source_wpctl_does_not_know_is_skipped_not_guessed(self):
+        self.listener_on_src()
+        (self.t / "proc" / "124" / "cmdline").write_bytes(
+            b"pw-record\0--target\0gone\0-\0"
+        )
+        self.mic_state(None)
+        mic = dc.check_microphone()
+        self.assertEqual(mic.status, "skip")
+        self.assertIn("gone is not in wpctl status", mic.detail)
+
+    def test_without_src_the_default_source_is_checked(self):
+        dc.check_microphone()
+        self.assertEqual(self.asked(), ["@DEFAULT_AUDIO_SOURCE@"])
+
+    def test_missing_wpctl_leaves_the_state_file_to_decide(self):
+        self.start_relay()
+        os.environ["DEPLOY_CHECK_WPCTL"] = str(self.t / "no-such-wpctl")
+        code, out, _ = self.run_main("--quiet")
+        self.assertEqual(code, 0, out)
+        self.assertIn("PASS microphone:", out)
+        self.mic_state('{"state": "silent", "since": 1700000000, "unmute": "none"}')
+        code, out, _ = self.run_main("--quiet")
+        self.assertEqual(code, 0, out)
+        self.assertIn("WARN microphone: microphone silent for", out)
 
     def test_inactive_unit_fails_and_is_named(self):
         self.start_relay()
@@ -384,7 +598,7 @@ class Whole(Fakes):
         self.assertIn("FAIL unit iris-lamp.service: inactive/running", out)
         self.assertEqual(
             self.matrix().strip(),
-            f"deploy check: fail ({len(dc.DEFAULT_UNITS) + 8} checks, 1 skipped)"
+            f"deploy check: fail ({len(dc.DEFAULT_UNITS) + 9} checks, 1 skipped)"
             " | fail: unit iris-lamp.service",
         )
 
@@ -404,7 +618,7 @@ class Whole(Fakes):
         self.assertNotIn("FAIL", out)
         for unit in dc.OPTIONAL_UNITS:
             self.assertIn(f"SKIP unit {unit}: not installed", out)
-        checks = len(dc.REQUIRED_UNITS) + 8
+        checks = len(dc.REQUIRED_UNITS) + 9
         self.assertEqual(
             self.matrix().strip(),
             f"deploy check: pass ({checks} checks, {len(dc.OPTIONAL_UNITS) + 1} skipped)",
@@ -490,7 +704,7 @@ class Whole(Fakes):
         )
         self.assertIn("FAIL relay heard session", out)
         # the unconsumed files are removed again
-        self.assertEqual(list((self.data / "voice-spool").iterdir()), [])
+        self.assertEqual(self.spool_left(), [])
 
     def test_relay_that_speaks_on_a_test_fails(self):
         self.start_relay("spoke")
@@ -509,12 +723,24 @@ class Whole(Fakes):
         self.assertEqual(code, 1)
         self.assertIn("matrix post failed: iris-matrix-send exited 3", err)
 
+    def test_a_post_the_gateway_queued_is_not_a_failure_and_is_not_called_posted(self):
+        self.start_relay()
+        os.environ["MATRIX_QUEUED"] = "1"
+        self.addCleanup(os.environ.pop, "MATRIX_QUEUED", None)
+        code, _out, err = self.run_main()
+        self.assertEqual(code, 0)
+        self.assertIn("matrix post queued: the gateway will send it", err)
+        self.assertNotIn("matrix post failed", err)
+        self.assertIn("deploy check: pass", self.matrix())
+
     def test_dry_run_changes_nothing(self):
         code, out, _ = self.run_main("--dry-run")
         self.assertEqual(code, 0)
         self.assertIn("would: post the summary line to Matrix", out)
+        self.assertIn("would: read the listener's .mic-state in the spool: warn", out)
+        self.assertIn("would: read `wpctl get-volume` of the listener's source", out)
         self.assertEqual(self.matrix(), "")
-        self.assertEqual(list((self.data / "voice-spool").iterdir()), [])
+        self.assertEqual(self.spool_left(), [])
         self.assertEqual(list((self.t / "rt").glob("*.wav")), [])
 
 

@@ -13,6 +13,7 @@ from unittest import mock
 
 from iris_mail import delivery
 from iris_mail.common import IrisMailError, Settings
+from iris_mail.glance import strip_media_tags
 
 from .prop import forall
 
@@ -79,12 +80,15 @@ def check_delivery(case):
         "mail text must not be able to attach files with a MEDIA: line"
     )
     sent = kwargs["input"]
+    clean = strip_media_tags(text)
     expected = (
-        text
-        if len(text) <= delivery.MAX_MESSAGE_CHARS
-        else text[: delivery.MAX_MESSAGE_CHARS].rstrip() + "\n\n[message truncated]"
+        clean
+        if len(clean) <= delivery.MAX_MESSAGE_CHARS
+        else clean[: delivery.MAX_MESSAGE_CHARS].rstrip() + "\n\n[message truncated]"
     )
-    assert sent == expected, "the message goes on stdin, whole or cut at the limit"
+    assert sent == expected, (
+        "the message, MEDIA tags removed, goes on stdin, whole or cut at the limit"
+    )
     assert not any(piece in argv for piece in (text, expected) if piece.strip()), (
         "message text in argv"
     )

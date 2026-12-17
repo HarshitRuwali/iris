@@ -100,6 +100,8 @@ pub enum Error {
     ScopeMissing {
         /// The tool.
         tool: String,
+        /// The kind of token that lacks it.
+        kind: TokenKind,
         /// Any one of these would do.
         needs: Vec<String>,
     },
@@ -322,7 +324,7 @@ impl Error {
             Error::Input(what) => f.write_str(what),
             Error::File { path, problem } => write!(f, "{}: {problem}", path.display()),
             Error::Scope(problem) => fmt_scope(f, problem),
-            Error::ScopeMissing { tool, needs } => write!(
+            Error::ScopeMissing { tool, needs, .. } => write!(
                 f,
                 "the token has no scope for {tool} (needs {}); sign in again and grant it",
                 names(needs)
@@ -401,6 +403,7 @@ mod tests {
             }),
             Error::ScopeMissing {
                 tool: text("t"),
+                kind: TokenKind::Read,
                 needs: Vec::new(),
             },
             Error::SignIn(SignInProblem::NoCode),

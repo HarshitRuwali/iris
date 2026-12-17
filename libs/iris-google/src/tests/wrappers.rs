@@ -28,7 +28,7 @@ fn tools_used(fake: &McpFake) -> Vec<String> {
     used
 }
 
-fn names(fake: &McpFake) -> Vec<String> {
+pub(super) fn names(fake: &McpFake) -> Vec<String> {
     fake.calls().into_iter().map(|(name, _)| name).collect()
 }
 

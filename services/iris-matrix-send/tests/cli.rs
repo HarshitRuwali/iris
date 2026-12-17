@@ -45,6 +45,29 @@ fn a_refusal_is_exit_1_with_the_reason_on_stderr() {
     assert_eq!(server.requests().len(), 1);
 }
 
+const QUEUED: &str =
+    r#"{"ok": true, "queued": true, "result": {"queued": true, "id": "1-1-x.json"}}"#;
+const QUEUED_STDERR: &str = "queued: the homeserver is unreachable; the gateway will retry\n";
+
+#[test]
+fn a_queued_post_is_exit_0_with_one_stderr_line_and_nothing_on_stdout() {
+    // not "sent": a caller that reads stdout for "sent" must not take it for a delivery
+    let (ran, server) = run_against(Answer::Line(QUEUED.to_owned()), &["-t", ROOM, "hi"]);
+    ran.expect(0, "", QUEUED_STDERR);
+    assert_eq!(server.requests(), [post(ROOM, "hi")]);
+    // quiet silences success, not the news that the post has not gone out yet
+    let (ran, _) = run_against(Answer::Line(QUEUED.to_owned()), &["-q", "hi"]);
+    ran.expect(0, "", QUEUED_STDERR);
+}
+
+#[test]
+fn a_queued_reply_does_not_change_a_ping_or_the_other_exit_codes() {
+    let (ran, _) = run_against(Answer::Line(QUEUED.to_owned()), &["--ping"]);
+    ran.expect(0, "ready\n", "");
+    let (ran, _) = run_against(Answer::refuse("boom"), &["hi"]);
+    ran.expect(1, "", "iris-matrix-send: boom\n");
+}
+
 #[test]
 fn a_request_that_is_not_valid_never_reaches_the_server() {
     let cases: [(&[&str], &[u8], &str); 6] = [

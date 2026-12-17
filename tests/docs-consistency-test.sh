@@ -139,12 +139,14 @@ done <<<"$installed"
 installed_rs_re="s|^\+ install -m 0755 [^ ]*/release/[a-z0-9-]+ $install_home/\.local/bin/([a-z0-9-]+)\$|\1|p"
 installed_rs="$(printf '%s\n' "$install_plan" | sed -nE "$installed_rs_re")"
 checked_rs=0
+# The Hermes skills and the setup skills show the same commands, so they are checked too.
+mapfile -t rs_doc_files < <(printf '%s\n' "${doc_files[@]}"; git ls-files -- 'hermes/skills/*/SKILL.md' 'skills/*/SKILL.md')
 while read -r name; do
   [ -f "services/$name/src/cli.rs" ] || continue
   checked_rs=$((checked_rs + 1))
   parser_flags="$(grep -oE '"--[a-z][a-z0-9-]*"' "services/$name/src/cli.rs" | tr -d '"' | sort -u)"
   [ -n "$parser_flags" ] || { echo "services/$name/src/cli.rs has no long options"; fail=1; continue; }
-  for f in "${doc_files[@]}"; do
+  for f in "${rs_doc_files[@]}"; do
     [ -f "$f" ] || continue
     grep -oE "(^|[^a-z_/-])$name( [^\`#|]*)?" "$f" | while read -r rest; do
       grep -oE '(^| )--[a-z][a-z0-9-]*' <<<"$rest" | while read -r flag; do
@@ -154,6 +156,14 @@ while read -r name; do
   done
 done <<<"$installed_rs"
 [ "$checked_rs" -gt 0 ] || { echo "found no installed Rust command with a cli.rs in the plan of deploy/voice/install.sh --dry-run all"; fail=1; }
+
+# The two mail and calendar skills state one rule about Gmail, word for word: Gmail reads stay on
+# iris-mail (its sensitive-mail guard is in code) until a guard runs over iris-google's output.
+# shellcheck disable=SC2016  # the backticks are literal text
+gmail_rule='Gmail reads stay on `iris-mail`, whose in-code sensitive-mail guard keeps codes, bank and medical mail from you; `iris-google` has no such guard yet, so its `gmail` commands are not used to answer mail questions until a guard runs over its output.'
+for f in hermes/skills/iris-google/SKILL.md hermes/skills/iris-mail/SKILL.md; do
+  tr '\n' ' ' <"$f" | tr -s ' ' | grep -qF -- "$gmail_rule" || { echo "$f does not state the Gmail rule: $gmail_rule"; fail=1; }
+done
 
 # The voice docs (docs/voice/) name every environment variable the listener and the relay
 # document in their own source, and the runbook path that deploy/voice/install.sh writes. The

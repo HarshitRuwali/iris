@@ -896,7 +896,7 @@ class PhoneBrain:
         m, fast = self.m, self.relay.fast
         with self.relay.lock:
             history = self.relay.recent_history()
-        body = fast.body(SimpleNamespace(text=text), history)
+        body = fast.body(SimpleNamespace(text=text), history, bridge=False)
         fast.last_request = time.time()
         with fast.post(m.fast_url(), body, m.FAST_FIRST_S) as resp:
             if resp.status != 200:

@@ -6,16 +6,19 @@ iris-listen writes each finished voice session to SPOOL as <ms>.wav plus <ms>.js
 taken as they arrive, and every request starts its own Hermes run at once (POST /v1/runs),
 in parallel with any runs still going (up to MAX_PARALLEL; more wait for a free slot,
 keeping their origin), so "pause the music" does not wait behind "check the Matrix rooms".
-Sessions. By default every request gets a Hermes session of its own ("iris-voice-<ms>") with
-the recent conversation as conversation_history. With IRIS_WARM_SESSION=1 new requests share
-one warm desk session "iris-voice-desk-<ms of its start>", in which Hermes keeps the
-conversation itself (the run sends no conversation_history, and its instructions are the same
-bytes every time, so Hermes's prompt cache holds them). A request that arrives while a run is
-in flight on the desk session, that runs on the lookup model, or that arrives while a question
-asked in the desk session is open gets a session of its own, as every request did before. The
+Sessions. By default new requests share one warm desk session "iris-voice-desk-<ms of its
+start>", in which Hermes keeps the conversation itself (the run sends no conversation_history,
+and its instructions are the same bytes every time, so Hermes's prompt cache holds them). With
+IRIS_WARM_SESSION=0 every request gets a Hermes session of its own ("iris-voice-<ms>") with
+the recent conversation as conversation_history. A request that arrives while a run is
+in flight on the desk session or while a held run (see Parallel Hermes) is going into it, that
+runs on the lookup model, or that arrives while a question asked in the desk session is open
+gets a session of its own, as every request did before. The
 desk session is rolled over after HISTORY_TTL_S idle, after IRIS_WARM_MAX_TURNS turns or
 IRIS_WARM_MAX_CHARS characters, after an announcement (the morning brief is one), after an
-[IGNORE]d run and when the relay restarts; the first run in a new desk session starts with the
+[IGNORE]d run, after a held run that was stopped before it was adopted (Hermes stores the turn
+the held run was given, so the next request would find a question nobody answered in it) and
+when the relay restarts; the first run in a new desk session starts with the
 recent conversation (and what she said in the announcement) as a bracketed note in its input,
 which Hermes stores, because it keeps a history sent with a body for that one turn only.
 What changes from request to request (the list of other requests in flight, the note on the
@@ -72,8 +75,8 @@ before his words, which Hermes may answer with [IGNORE].
 
 Parallel Hermes. The fast tier needs 1.4 s (median) to decide, and only then did a Hermes run
 start. With IRIS_PARALLEL_HERMES on (the default), a request the fast tier takes also starts
-a Hermes run at once, held (HeldRun): a Hermes session of its own and his raw transcript, the
-body a normal run for the request gets. While it is held its events are only buffered:
+a Hermes run at once, held (HeldRun): the session (the warm desk session when it is free, else
+one of its own) and his raw transcript, the body a normal run for the request gets. While it is held its events are only buffered:
 nothing is spoken, no clip played, nothing posted or remembered, no approval asked, no follow
 window opened. Then the fast tier decides. It answers (its reply is spoken), or the route is
 drop, or a repair is a local command that runs: the run is stopped (POST /v1/runs/<id>/stop,
@@ -90,7 +93,7 @@ spec=restarted when a held run existed (none when its start had failed; a local 
 that a handler declines is restarted). A held run whose start takes longer than
 HELD_START_S is given up (a normal run starts) and stops itself when its start lands. Only an
 explicit wake gets one (origin "wake"; not a follow-up, an answer, a test session or a weak
-wake in a busy room), not with IRIS_WARM_SESSION=1 or IRIS_MEMORY_URL set, and only when a
+wake in a busy room), not with IRIS_MEMORY_URL set, and only when a
 MAX_PARALLEL slot is free (a held run holds one). Known risk: a held run may start a tool
 (a command, a message) before it is stopped, which is why only explicit wakes get one.
 
@@ -171,6 +174,21 @@ only "Done." are posted, not spoken.
     trailing "Yes or no?", wait for the end of the run. At most MAX_SPOKEN_SENTENCES
     sentences are read out, then "The rest is in the voice notes room."; the room always gets
     the whole reply. Talking over her stops the rest of that reply.
+  - Bridge line. When the fast tier routes a wake request to Hermes, its header may end with
+    " || say: <line>" (parse_header_say): what she is doing in his terms, "Checking tomorrow's
+    calendar." It is one line about this request, not the filler clips below, and it is said
+    once: IRIS_BRIDGE_AFTER_S (1.0 s) after the request was handed to Hermes, when the run has
+    produced no reply text and no sentence of it is queued (RunWatcher.say_bridge). The relay
+    checks the line (bridge_line: two to eight words, one of the look-up verbs Checking,
+    Looking, Searching, Reading, Finding, Fetching or Pulling first, a word of his, no answer,
+    promise, number, first person, question or filler) and says nothing when it
+    fails, after an approval question was asked for the run, when the fast tier gave none (it never invents one), for a follow-up, a weak wake
+    in a busy room or a session a local model judged was meant for her, in call mode, while the speaker is muted, for a test session, for a held
+    run before it is adopted (it has no watcher yet), or with IRIS_BRIDGE_LINE=0. It is queued
+    under the run's own order number (never over an earlier reply), skipped at its turn when the
+    reply has begun (BridgeMark.cut), opens the follow window once spoken like any line, and
+    the reply then follows; a second request meanwhile is a run of its own. The journal says
+    "bridge line said", never the line.
   - Slow runs. Off by default (IRIS_WAIT_CLIPS): she says nothing until the reply. With
     IRIS_WAIT_CLIPS=1, the first tool a run starts that has a kind (web, mail, calendar, ... see
     PROGRESS_KINDS) plays that kind's clip ("Checking your mail."), once, while nothing has
@@ -248,7 +266,11 @@ Environment variables (all optional):
                    unset). One JSON line {"text", "out"} in, one {"ok", ...} line out; when
                    the socket is missing or fails, IRIS_TTS_BIN is spawned instead
   IRIS_TTS_MODEL   Kokoro model directory, default ~/.local/share/iris/models/kokoro-multi-lang-v1_0
-  IRIS_SINK        PipeWire sink replies are played on, default the default sink
+  IRIS_SINK        PipeWire sink replies are played on, default the default sink. While it is
+                   muted or below 5 % (`wpctl get-volume`, reused for 10 s, a failing check
+                   counts as audible), each spoken text is also posted to the voice notes
+                   room, once, with "(speaker muted) " in front; the journal says
+                   "speaker muted: reply posted to Matrix". Test sessions are never checked
   SOLOIST_BIN      the `soloist` binary, default ~/.local/bin/soloist
   IRIS_LAMP_BIN    the `iris-lamp` command the lamp voice commands run, default
                    ~/.local/bin/iris-lamp
@@ -265,9 +287,15 @@ Environment variables (all optional):
   IRIS_WAIT_CLIPS  "1" brings back the clips said while a run works (the "on it" clip after
                    WORKING_AFTER_S, the per-tool clips); default off: nothing until the reply
   IRIS_WARM_SESSION
-                   "1" turns the warm desk session on (default off: every request gets a
+                   "0" turns the warm desk session off (default on: every request gets a
                    Hermes session of its own, with the recent conversation as
                    conversation_history and the changing notes in the instructions)
+  IRIS_BRIDGE_LINE "0" turns the bridge line off (default on, see Bridge line above), and the
+                   fast tier's prompt then does not ask for it
+  IRIS_BRIDGE_AFTER_S
+                   seconds after the hand-off to Hermes with no reply text at which the
+                   bridge line is said, default 1.0 (a value that is no positive number
+                   gets the default)
   IRIS_WARM_MAX_TURNS
                    turns after which the desk session is rolled over, default 12
   IRIS_WARM_MAX_CHARS
@@ -546,6 +574,52 @@ def play_command(wav):
     return ["pw-play", *(["--target", SINK] if SINK else []), str(wav)]
 
 
+# A reply spoken to a muted or all but silent sink is posted to the room with this note. The
+# check is `wpctl get-volume` on the sink (cached, fails open), see speaker_silent.
+MUTED_NOTE = "(speaker muted) "
+SPEAKER_QUIET_BELOW = 0.05  # a volume under this counts as silent
+SPEAKER_CHECK_TIMEOUT_S = (
+    0.5  # wpctl answers within this, else the speaker counts as audible
+)
+SPEAKER_CHECK_TTL_S = 10  # how long a check is reused, so a streamed reply asks once
+SPEAKER_CHECK = {"at": None, "silent": False}  # the last check (time.monotonic())
+SPEAKER_LOCK = threading.Lock()  # nosafe: SAFE401
+
+
+def volume_is_silent(out):
+    """True when `wpctl get-volume` output ("Volume: 0.40 [MUTED]") says muted or under
+    SPEAKER_QUIET_BELOW. Output that cannot be read is not silent (fails open)."""
+    m = re.search(r"Volume:\s*([0-9]*\.?[0-9]+)", out)
+    if m is None:
+        return False
+    return "[MUTED]" in out or float(m.group(1)) < SPEAKER_QUIET_BELOW
+
+
+def speaker_silent():
+    """True when the sink replies play on is muted or nearly silent. One `wpctl get-volume`
+    call with a short timeout, reused for SPEAKER_CHECK_TTL_S. A failing, missing or slow
+    wpctl, or output that cannot be read, counts as audible: the check never blocks a reply
+    and never posts on a guess."""
+    with SPEAKER_LOCK:
+        now = time.monotonic()
+        at = SPEAKER_CHECK["at"]
+        if at is not None and now - at < SPEAKER_CHECK_TTL_S:
+            return SPEAKER_CHECK["silent"]
+        try:
+            r = subprocess.run(
+                ["wpctl", "get-volume", SINK or "@DEFAULT_AUDIO_SINK@"],
+                capture_output=True,
+                text=True,
+                timeout=SPEAKER_CHECK_TIMEOUT_S,
+                check=False,
+            )
+            silent = r.returncode == 0 and volume_is_silent(r.stdout)
+        except (OSError, subprocess.SubprocessError):
+            silent = False
+        SPEAKER_CHECK["at"], SPEAKER_CHECK["silent"] = now, silent
+        return silent
+
+
 DEVICE_NAME = "Iris"  # the Spotify Connect device name, used when its id is unknown
 DEVICE_ID_OK = re.compile(r"[A-Za-z0-9_.-]{1,128}")
 # The warm desk session, the voice reasoning effort and the memory pre-fetch (see Relay.pick_session,
@@ -653,6 +727,10 @@ FILLER = {
     "and",
     "right",
 }
+COVER_S = (
+    600  # how long a post stands for the spoken text it was made with (Voice.post)
+)
+COVER_MAX = 64  # and how many such posts are remembered
 HOLD_S = 20  # a later reply waits at most this long for an earlier request
 MAX_PARALLEL = 4  # runs at once, a held run (HeldRun) counts as one
 HELD_START_S = (
@@ -1722,6 +1800,7 @@ class Voice:
         self._cv = threading.Condition()
         self._q = []  # (seq, text, question, owner, clip) waiting; seq 0 = say now
         self._posts = queue.Queue()
+        self._covered = []  # (time, text) of posts that stand for spoken output, see post
         self._ahead = queue.Queue()  # items whose audio the synthesis thread makes
         self._pipelined = False  # True once start() runs the synthesis thread
         self._wav_ids = itertools.count(1)
@@ -1750,10 +1829,39 @@ class Voice:
         if clip is not None:
             self._ahead.put(item)
 
-    def post(self, text, media=None, room=NOTES_ROOM):
+    def post(self, text, media=None, room=NOTES_ROOM, spoken=None):
         """Queue a post for `room`: NOTES_ROOM (the voice notes room, the default) or
-        WORK_ROOM (the work room; nothing is posted when there is none)."""
-        self._posts.put((text, media, room))
+        WORK_ROOM (the work room; nothing is posted when there is none). `spoken` is the
+        text this post stands for when that text is also said aloud: with the speaker muted
+        the post gets MUTED_NOTE in front, and the speaker does not post the text again."""
+        if spoken:
+            with self._cv:
+                now = time.monotonic()
+                self._covered = [c for c in self._covered if now - c[0] < COVER_S]
+                self._covered.append((now, spoken))
+                del self._covered[:-COVER_MAX]
+        self._posts.put((text, media, room, bool(spoken)))
+
+    def _covered_by_post(self, text):
+        """True when a post already stands for `text` (said aloud); that entry is used up.
+        A "Also, " lead (a queued question announced later) is ignored."""
+        text = text.removeprefix("Also, ")
+        with self._cv:
+            now = time.monotonic()
+            for entry in self._covered:
+                if now - entry[0] < COVER_S and text in entry[1]:
+                    self._covered.remove(entry)
+                    return True
+        return False
+
+    def _note_unposted(self, text, owner):
+        """About to play `text` (the raw item text): when the speaker is silent and no post
+        stands for it, post it with MUTED_NOTE. A streamed reply is posted whole by its run,
+        which is where the note goes. The log line never holds the text."""
+        if isinstance(owner, (ReplyStream, BridgeMark)) or self._covered_by_post(text):
+            return  # a bridge line is never posted: it stands for nothing in the room
+        if speaker_silent():  # the poster adds the note and logs it
+            self._posts.put((f"Iris: {text}", None, NOTES_ROOM, True))
 
     def stop(self):
         """Cut off what is being said right now, the way a barge-in does."""
@@ -1891,6 +1999,7 @@ class Voice:
         """The text goes through speech_text (markup, the "Friday" guard), so each piece of
         a streamed reply gets it on its own. An item whose text is empty or that he cut
         still puts its question, so the mic is armed for the answer."""
+        raw = text
         text = "" if owner is not None and owner.cut else speech_text(text)
         if question is not None and question["closed"]:
             log("prompt skipped (its question is no longer open)")
@@ -1901,6 +2010,7 @@ class Voice:
             if question is not None:
                 question_asked(question)
             return
+        self._note_unposted(raw, owner)
         wav, synth_s = self._audio(text, clip)
         if wav is None:
             return
@@ -2011,7 +2121,7 @@ class Voice:
     def _post_next(self):
         """Send the next queued post (the text, then its recording). A failed message is
         logged and does not stop the rest."""
-        text, media, room = self._posts.get()
+        text, media, room, spoken = self._posts.get()
         try:
             target = work_room_id() if room == WORK_ROOM else room_id()
         except Exception as e:  # noqa: BLE001  # the poster thread must never die
@@ -2020,6 +2130,9 @@ class Voice:
         if target is None:  # a work post with no work room: never the voice notes room
             log("work post dropped: no work room")
             return
+        if spoken and speaker_silent():
+            log("speaker muted: reply posted to Matrix")
+            text = MUTED_NOTE + text
         for n, msg in enumerate(post_messages(text, media)):
             try:
                 self._send_to_room(msg, target, upload=n > 0)
@@ -2053,6 +2166,8 @@ class Voice:
             )
         if r.returncode:
             log(f"matrix post failed (exit {r.returncode})")
+        elif r.stderr.startswith("queued:"):
+            log("matrix post queued by the gateway for a retry")
 
 
 # ---- Hermes runs ---------------------------------------------------------------------------
@@ -2175,6 +2290,10 @@ class Utterance(NamedTuple):
     # "stopped" or "restarted" ("" when no held run existed).
     held: object = None
     spec: str = ""
+    # The Bridge the fast tier's header gave this request (None when it gave none, or the line
+    # was refused): the one line said while Hermes works, see RunWatcher.start_bridge. Shared by
+    # every copy, so it is said at most once whatever happens to the run.
+    bridge: object = None
     # This request's PendingToken, None for a test session or one that is no request; shared
     # by every copy, released once (see Relay.pending).
     pend: object = None
@@ -2764,6 +2883,11 @@ class RunWatcher:
         run = relay.runs.get(rid, {})
         tags = latency_tags(run["req"]) if run.get("req") else None
         req = run.get("req")
+        self.req = req
+        self.bridge_timer = None  # the timer of the bridge line, see start_bridge
+        self.bridge_said = False  # the bridge line was queued: no clip follows it
+        self.bridge_mark = None  # its BridgeMark, which knows whether it was played
+        self.approval_asked = False  # an approval question was queued: no bridge line
         self.stream = (
             None
             if test
@@ -2782,12 +2906,61 @@ class RunWatcher:
             threading.Thread(
                 target=read_events, args=(self.rid, self.events), daemon=True
             ).start()
+        self.start_bridge()
         reply = LOST_REPLY
         try:
             reply = self.wait_for_reply()
         except Exception as e:  # noqa: BLE001  # the run must still leave `runs` and free its slot
             log(f"run {self.rid} watcher error: {type(e).__name__}: {e}")
+        if self.bridge_timer is not None:
+            self.bridge_timer.cancel()
         self.finish(reply)
+
+    def start_bridge(self):
+        """Arm the bridge line: after bridge_after_s() with no reply text, say the one line
+        the fast tier gave this request (Utterance.bridge, checked by bridge_line). Only for
+        a request that came with her name (origin "wake", not a weak wake in a busy room: a
+        follow-up may be the TV, and Hermes then answers [IGNORE]), never for a test run, and
+        only when IRIS_BRIDGE_LINE is not 0. This runs once the run is the request's own, so
+        a held run that is stopped never speaks. A failure is logged by name only."""
+        req = self.req
+        if self.test or self.stream is None or not bridge_allowed(req):
+            return
+        try:
+            timer = threading.Timer(bridge_after_s(), self.say_bridge)
+            timer.daemon = True
+            self.bridge_timer = timer
+            timer.start()
+        except Exception as e:  # noqa: BLE001  # the run goes on without its bridge line
+            log(f"bridge line not armed: {type(e).__name__}")
+
+    def say_bridge(self):
+        """Timer body: say the bridge line unless the reply is on its way (any text came, a
+        sentence was handed to the speaker, the run was cut off, a clip played or an approval
+        question was asked), call mode
+        is on or the speaker is muted (nothing is said, nothing posted), or the line was
+        said already. It is queued under the run's own order number, so an earlier reply is
+        never talked over, and is skipped at its turn when the reply has begun (BridgeMark)."""
+        try:
+            stream, req = self.stream, self.req
+            if (
+                stream.handed
+                or stream.cut
+                or stream.timing.marks.get("first_text") is not None
+            ):
+                return
+            if self.approval_asked or self.said_working:
+                return  # the run waits for him: a line now would sit before the question
+            if self.relay.voice.call.active() or speaker_silent():
+                return
+            if not req.bridge.take():
+                return
+            log("bridge line said")
+            self.bridge_said = True
+            self.bridge_mark = BridgeMark(stream)
+            self.relay.voice.say(req.bridge.line, self.seq, None, self.bridge_mark)
+        except Exception as e:  # noqa: BLE001  # the run goes on without its bridge line
+            log(f"bridge line failed: {type(e).__name__}")
 
     def finish(self, reply):
         """The run is over with `reply`. One that failed on a lookup model is started again
@@ -2802,7 +2975,8 @@ class RunWatcher:
             self.test,
             self.seq,
             self.stream,
-            spoke=self.said_working,
+            spoke=self.said_working
+            or bool(self.bridge_mark and self.bridge_mark.played),
         )
 
     def wait_for_reply(self):
@@ -2830,6 +3004,7 @@ class RunWatcher:
         if (
             wait_clips()
             and not self.said_working
+            and not self.bridge_said
             and age > WORKING_AFTER_S
             and not self.stream.handed
         ):
@@ -2873,6 +3048,7 @@ class RunWatcher:
         if (
             not wait_clips()
             or self.said_working
+            or self.bridge_said
             or self.stream.handed
             or self.pending_clip
         ):
@@ -2898,7 +3074,7 @@ class RunWatcher:
         """The tool progress() saw start is still running: play its kind's clip, unless she
         has spoken for the run in the meantime."""
         self.pending_clip = None
-        if self.said_working or self.stream.handed:
+        if self.said_working or self.bridge_said or self.stream.handed:
             return
         self.said_working = True
         log(f"progress {kind}")
@@ -2908,23 +3084,25 @@ class RunWatcher:
         what = ev.get("description") or ev.get("command") or "a protected action"
         if self.test:
             return
+        # no bridge line from here on (say_bridge): the run waits for him
+        self.approval_asked = True
         self.said_slow = True  # the run waits for him, it is not slow
-        self.relay.ask(
-            new_question(
-                "approval",
-                self.rid,
-                self.session,
-                f"Hermes needs your approval to run: {what}. Yes or no? {APPROVE_HINT}",
-            ),
-            self.seq,
+        q = new_question(
+            "approval",
+            self.rid,
+            self.session,
+            f"Hermes needs your approval to run: {what}. Yes or no? {APPROVE_HINT}",
         )
         # an approval for work (a work tool ran, or the action names work) is posted like
-        # the reply would be: to the work room, never the voice notes room
+        # the reply would be: to the work room, never the voice notes room. The post is
+        # queued first: it stands for the spoken prompt (see Voice.post).
         work = self.stream is not None and self.stream.is_work(extra=what)
         self.relay.voice.post(
             f"Iris (approval needed): {what}. Yes or no?",
             room=WORK_ROOM if work else NOTES_ROOM,
+            spoken=q["prompt"],
         )
+        self.relay.ask(q, self.seq)
 
     def final_reply(self, name, ev):
         """The run's output, once its status has settled."""
@@ -2999,6 +3177,16 @@ class HeldRun:
         self.rid = None
         self.session = None
         self.started = time.time()
+        # The session id the body asks for (known before the POST: the warm desk session's id
+        # when the run goes into it, see Relay.hold_run), the characters of input it sent and
+        # the unseen exchanges its body carries (Relay.desk_started marks only those as seen).
+        self.sid = None
+        self.sent = 0
+        self.taken = []
+        # True only when the start failed before any POST was sent (the body could not be
+        # built): such a run never reached Hermes. A POST that was sent and then failed (a
+        # read timeout) may still have made a run, so it counts as reached.
+        self.unsent = False
 
     def launch(self, relay, body):
         """Thread body: POST the run and follow its events into the buffer. A start that
@@ -3599,7 +3787,7 @@ class Local:
         self.relay.record_local(req.text, reply or "(stopped talking)")
         req.post_you(self.relay.voice)
         if reply:
-            self.relay.voice.post(f"Iris: {reply}")
+            self.relay.voice.post(f"Iris: {reply}", spoken=reply if speak else None)
         if reply and speak:
             self.relay.voice.say(reply, 0, None, LocalMark(started, req))
         else:
@@ -3641,9 +3829,9 @@ class Local:
         if ran:
             said = " and ".join(w for w, _, _ in ran) if declined else req.text
             self.relay.record_local(said, " ".join(replies) or "(stopped talking)")
-        if replies:
-            self.relay.voice.post(f"Iris: {' '.join(replies)}")
         spoken = [reply for _, reply, quiet in ran if reply and not quiet]
+        if replies:
+            self.relay.voice.post(f"Iris: {' '.join(replies)}", spoken=" ".join(spoken))
         for i, reply in enumerate(spoken):
             holds = i == len(spoken) - 1 and not declined
             mark_req = req if holds else req._replace(pend=None)
@@ -4078,10 +4266,10 @@ class Timers:
                 f"Your {duration_words(item['seconds'], plural=False)} timer is done."
             )
         log("timer due")
+        self.voice.post(f"Iris: {text}", spoken=text)
         self.voice.say(
             text, owner=Mark()
         )  # said to the end: his answer needs no wake word
-        self.voice.post(f"Iris: {text}")
 
     def cancel_latest(self):
         """Cancel the one set last; returns it, or None when none is running."""
@@ -4230,6 +4418,18 @@ FAST_PROMPT = (
     "anything. A note in square brackets before the text comes from the relay, not from "
     "him: follow it."
 )
+# Added to the routed prompt (fast_prompt) unless IRIS_BRIDGE_LINE=0: the bridge line.
+BRIDGE_PROMPT = (
+    "On a => lookup or => hermes line for a request that only looks something up (his "
+    "calendar, mail, alerts, status, a search) you may add ' || say: <line>' after the "
+    "request: what you are doing, said aloud while the work runs. It is one phrase of at most "
+    "8 words that starts with exactly one of Checking, Looking, Searching, Reading, Finding, "
+    "Fetching or Pulling and names his subject in his own words, like: => hermes: what's on "
+    "my calendar tomorrow || say: Checking tomorrow's calendar. Never an answer, a result, a "
+    "number or a promise, never a first-person sentence, never a generic phrase like 'on "
+    "it'. For anything that changes something (play, send, delete, turn on or off, set, "
+    "book, restart) or when unsure, leave ' || say:' out."
+)
 # The reply is ESCALATE or an answer: what IRIS_ROUTE=0 switches back to.
 ESCALATE_PROMPT = (
     "You are Iris, the owner's voice assistant at his desk. Now: {now}. Your reply is read "
@@ -4313,7 +4513,7 @@ def fast_input(req):
     return f"[{WEAK_NOTE}]\n\n{req.text}" if weak_busy and weak_busy() else req.text
 
 
-def fast_prompt(weather):
+def fast_prompt(weather, bridge=True):
     """The system prompt: the template with the time now (the route header one, or with
     IRIS_ROUTE=0 the ESCALATE one), then the weather report or the line saying there is
     none."""
@@ -4323,6 +4523,8 @@ def fast_prompt(weather):
     place = os.environ.get("IRIS_PLACE", "his place")
     none = NO_WEATHER if routed else ESCALATE_NO_WEATHER
     report = f"Weather report for {place}: {weather}." if weather else none
+    if routed and bridge and bridge_enabled():
+        text += "\n" + BRIDGE_PROMPT
     return text + "\n" + report
 
 
@@ -4408,6 +4610,62 @@ STALL = re.compile(
 )
 FIRST_SENTENCE = re.compile(r"\s*(.+?[.!?\u2026])(?:\s+|$)", re.DOTALL)
 STALL_HOLD_CHARS = 60  # a first sentence still open after this much is no stall
+# The bridge line (Bridge): the fast tier may end a "=> hermes" or "=> lookup" header with
+# " || say: <line>", what she is doing for him, said while Hermes works when no reply text has
+# come BRIDGE_AFTER_DEFAULT_S after the hand-off. One line per request, never a stall.
+BRIDGE_AFTER_DEFAULT_S = 1.0
+BRIDGE_MAX_WORDS = 8
+BRIDGE_SAY = re.compile(r"\s*\|\|\s*say\s*:\s*(.*)$", re.IGNORECASE | re.DOTALL)
+# It starts with one of the verbs that only describe looking something up: "Checking
+# tomorrow's calendar." Any other verb, and any word that merely ends in -ing, is refused: an
+# action verb ("Deleting", "Sending", "Turning off") would claim a side effect that Hermes may
+# refuse or ask approval for, and a noun or adjective ("Raining", "Morning") is an answer.
+BRIDGE_VERBS = (
+    "Checking",
+    "Looking",
+    "Searching",
+    "Reading",
+    "Finding",
+    "Fetching",
+    "Pulling",
+)
+BRIDGE_LEAD = re.compile(r"(?:" + "|".join(BRIDGE_VERBS) + r")\b", re.IGNORECASE)
+# Words that make a line an answer, a promise, a reply to him or about herself (and so never a
+# line about the work), a state ("is", "have": a report); any digit counts too, since a number
+# is a result, and a comma, semicolon or colon, since a second clause is where an answer hides.
+BRIDGE_REFUSE = re.compile(
+    r"\b(?:i|we|will|won't|gonna|going|done|finished|found|result|results|answer|answers|"
+    r"here|there|yes|no|sure|okay|ok|sorry|please|soon|shortly|back|iris|friday|hermes|"
+    r"have|has|had|is|are|was|were|you'll|you've|it's|that's)\b|['\u2019]ll\b|['\u2019]m\b|"
+    r"[\d,;:]",
+    re.IGNORECASE,
+)
+# Words that name no subject: a line made of these and a verb is a filler ("Looking into it.").
+BRIDGE_GENERIC = frozenset(
+    [
+        "it",
+        "that",
+        "this",
+        "them",
+        "now",
+        "for",
+        "you",
+        "your",
+        "on",
+        "into",
+        "up",
+        "out",
+        "at",
+        "the",
+        "a",
+        "an",
+        "and",
+        "to",
+        "of",
+        "my",
+        "me",
+    ]
+)
 
 
 def after_stall(text, final):
@@ -4424,19 +4682,115 @@ def after_stall(text, final):
     return None if not (rest or final) else rest
 
 
-def parse_header(line):
-    """(route, request) for a route header line: the route in lower case (answer, lookup,
-    hermes or drop) and the text after its colon, "" when there is none. A header wrapped
-    in quotes or backticks counts: they go from both ends. A line that names no known
-    route is ("unknown", "")."""
+def parse_header_say(line):
+    """(route, request, say) for a route header line: the route in lower case (answer,
+    lookup, hermes or drop), the text after its colon, "" when there is none, and the text
+    after " || say:" (the bridge line the model offers, unchecked, see bridge_line), "" when
+    there is none. A header wrapped in quotes or backticks counts: they go from both ends. A
+    line that names no known route is ("unknown", "", "")."""
     line = line.strip()
     core = line.lstrip(HEADER_FRILLS)
     if core != line:  # wrapped: its closing quote goes too
         core = core.rstrip(HEADER_FRILLS)
+    say = BRIDGE_SAY.search(core)
+    if say is not None:
+        core, said = core[: say.start()], say.group(1).strip(HEADER_FRILLS + " ")
+    else:
+        said = ""
     found = ROUTE_HEADER.fullmatch(core)
     if found is None:
-        return "unknown", ""
-    return found.group(1).lower(), (found.group(2) or "").strip()
+        return "unknown", "", ""
+    return found.group(1).lower(), (found.group(2) or "").strip(), said
+
+
+def parse_header(line):
+    """(route, request) for a route header line: parse_header_say without the bridge line,
+    which never belongs to the request."""
+    route, request, _ = parse_header_say(line)
+    return route, request
+
+
+def bridge_line(raw, said="", request=""):
+    """The bridge line to say for the model's `raw` offer, or "" when it is refused. A line
+    says what she is doing, in his terms: two to BRIDGE_MAX_WORDS words that start with a
+    look-up verb (BRIDGE_VERBS), name something he said (`said` is his transcript, `request` the model's
+    repair of it: at least one word of the line, past the verb, shares its first five
+    letters with them), and are no filler (a verb with only "it", "that" and the like to
+    work on: "Looking into it."), no question, no answer or promise (BRIDGE_REFUSE: a
+    first-person word, a future, a state, a number, "done", "found", "here"). The line comes
+    back with its full stop. It starts with a look-up verb, so it never claims an action that
+    may be refused and is never a local command. Pure."""
+    line = squash(raw or "").strip(" \t\"'`*_").rstrip(".!\u2026 ")
+    words = line.split()
+    if not line or "?" in line or "=>" in line or "||" in line:
+        return ""
+    if not 2 <= len(words) <= BRIDGE_MAX_WORDS:
+        return ""
+    if not BRIDGE_LEAD.match(line) or BRIDGE_REFUSE.search(line):
+        return ""
+    subject = [w for w in plain_words(line)[1:] if w not in BRIDGE_GENERIC]
+    heard = {w[:5] for w in plain_words(f"{said} {request}")}
+    return line + "." if any(w[:5] in heard for w in subject) else ""
+
+
+def bridge_allowed(req):
+    """True when `req` may get its bridge line: it has one (Utterance.bridge), the switch is
+    on, and it came with her name (origin "wake"), is not a weak wake in a busy room and is not
+    a session a local model judged was meant for her (`judged`, set by the wake-free
+    listener): a follow-up or a judged one may be the TV, and Hermes then answers [IGNORE]
+    after a line has been spoken. `judged` is read with getattr, so a request without it (the
+    field is not in every build) counts as not judged."""
+    return (
+        req is not None
+        and req.bridge is not None
+        and bridge_enabled()
+        and req.origin == "wake"
+        and not req.weak_busy()
+        and not getattr(req, "judged", False)
+    )
+
+
+class Bridge:
+    """The one bridge line of a request (Utterance.bridge): shared by every copy of the
+    request, `take` is True once, so a run that is retried, queued or adopted after a held
+    start never says it twice."""
+
+    def __init__(self, line):
+        self.line = line
+        self.used = False
+        # Held for a flag, never across a call; owned by this object for its whole life.
+        self._lock = threading.Lock()  # nosafe: SAFE401
+
+    def take(self):
+        """True the first time only."""
+        with self._lock:
+            first, self.used = not self.used, True
+        return first
+
+
+class BridgeMark(Mark):
+    """The owner of a bridge line in the speaker's queue. It is spoken like any line (the
+    follow window opens after it) unless the run's own reply has begun by then
+    (`stream.handed`: its first sentence is queued, so the line would be stale) or has been
+    cut off, or is over, or too late to be spoken (a run that ends "Done." says nothing), and
+    he can talk over it like over any reply; the reply is a different owner and goes on.
+    `played` is True once its sound started, which is what makes a later [IGNORE] from Hermes
+    answerable with the not-caught line (she has spoken for the request)."""
+
+    def __init__(self, stream):
+        self.stream = stream
+        self.played = False
+
+    @property
+    def cut(self):
+        """True when the line must not be said: the reply has started, was cut off, is over
+        or is too late to be spoken."""
+        s = self.stream
+        return s.handed > 0 or s.cut or s.done or s.late()
+
+    def on_audio(self, synth_s):
+        """The line's sound has started."""
+        self.played = True
 
 
 def same_words(a, b):
@@ -4570,6 +4924,9 @@ class Answer:
         self.text = ""  # what is spoken: the reply, or what follows its header line
         self.route = None  # "lookup", "hermes" or "drop" once the reply sent it there
         self.ask = None  # what Hermes is asked, None for his words (repaired_text)
+        self.say = (
+            ""  # the checked bridge line of a hermes or lookup route, "" for none
+        )
         self.repair = (
             None  # the bare repaired request when there is one (for local_repair)
         )
@@ -4618,9 +4975,9 @@ class Answer:
         line, newline, rest = head.partition("\n")
         if not (newline or final):
             return TAKE_HOLD
-        route, request = parse_header(line)
+        route, request, say = parse_header_say(line)
         if route != "answer":
-            return self.decide(route, request)
+            return self.decide(route, request, say)
         body = f"{request}\n{rest}" if request else rest
         if not without_headers(body):
             return TAKE_HOLD
@@ -4643,11 +5000,12 @@ class Answer:
             log(note)
         return self.speak(body)
 
-    def decide(self, route, request):
+    def decide(self, route, request, say=""):
         """The reply sends the request elsewhere: record where (`route`) and what Hermes is
         asked (`ask`), log the decision without his words, and return TAKE_ROUTE. A drop
         the guards refuse (drop_refusal) and a header that names no route are Hermes's, with
-        his words."""
+        his words. For a hermes or lookup route the model's bridge line `say` is checked
+        (bridge_line) and kept in `self.say`; the log says only whether one was kept."""
         self.decided()
         refusal = drop_refusal(self.req) if route == "drop" else None
         if route == "drop" and refusal is None:
@@ -4658,6 +5016,7 @@ class Answer:
         if route in ("lookup", "hermes"):
             self.ask = repaired_text(self.req.text, request, self.req.origin)
             self.repair = squash(request) if self.ask else None
+            self.bridge(say, request)
         notes = {
             "drop": f"fast: drop refused ({refusal})",
             "unknown": "fast: route hermes (header not understood)",
@@ -4665,6 +5024,16 @@ class Answer:
         repaired = " (repaired)" if self.ask else ""
         log(notes.get(route, f"fast: route {route}{repaired}"))
         return TAKE_ROUTE
+
+    def bridge(self, say, request):
+        """Keep the bridge line `say` for a request routed to Hermes when bridge_enabled()
+        and bridge_line accepts it; log "fast: bridge line kept" or "fast: bridge line
+        refused" (never the line) when the model offered one."""
+        if not say or not bridge_enabled():
+            return
+        line = bridge_line(say, self.req.text, request)
+        self.say = line
+        log("fast: bridge line kept" if line else "fast: bridge line refused")
 
     def speak(self, body):
         """Start speaking `body`: give the request its run entry and a ReplyStream."""
@@ -4813,7 +5182,11 @@ class FastTier:
         if fast_s is None:
             fast_s = time.monotonic() - answer.started
         route = "lookup" if answer.route == "lookup" else "hermes"
-        req = req._replace(fast_s=fast_s, route=route)
+        req = req._replace(
+            fast_s=fast_s,
+            route=route,
+            bridge=Bridge(answer.say) if answer.say else None,
+        )
         ask = self.hermes_ask(req, answer)
         req, adopted = self.settle_held(req, answer)
         if not adopted:
@@ -4883,7 +5256,9 @@ class FastTier:
         self.trip(f"{type(exc).__name__}{detail}")
         return False
 
-    def body(self, req, history):
+    def body(self, req, history, bridge=True):
+        """The fast tier's request body. `bridge` False leaves the paragraph asking for a
+        bridge line out of the prompt (the phone endpoint speaks nothing at the desk)."""
         weather = self.weather() if WEATHER_WORDS.search(req.text) else ""
         return {
             "model": fast_model(),
@@ -4891,7 +5266,7 @@ class FastTier:
             "max_tokens": FAST_MAX_TOKENS,
             "reasoning_effort": "none",
             "messages": [
-                {"role": "system", "content": fast_prompt(weather)},
+                {"role": "system", "content": fast_prompt(weather, bridge)},
                 *history,
                 {"role": "user", "content": fast_input(req)},
             ],
@@ -5261,9 +5636,10 @@ def note_groups(running, ended, now):
 
 
 def warm_session():
-    """True when IRIS_WARM_SESSION=1 turns the warm desk session on; anything else (the
-    default) gives every request a Hermes session of its own. Read on each call."""
-    return os.environ.get("IRIS_WARM_SESSION") == "1"
+    """True unless IRIS_WARM_SESSION=0: requests share the warm desk session (see
+    Relay.pick_session); "0" gives every request a Hermes session of its own. Read on each
+    call."""
+    return os.environ.get("IRIS_WARM_SESSION") != "0"
 
 
 def wait_clips():
@@ -5277,6 +5653,19 @@ def parallel_hermes():
     """True unless IRIS_PARALLEL_HERMES=0: a wake request the fast tier takes also starts a
     held Hermes run at once (HeldRun). Read on each call."""
     return os.environ.get("IRIS_PARALLEL_HERMES", "1") != "0"
+
+
+def bridge_enabled():
+    """True unless IRIS_BRIDGE_LINE=0: the fast tier may give a request it routes to Hermes
+    one short line to say while the run works (see Bridge). Read on each call."""
+    return os.environ.get("IRIS_BRIDGE_LINE", "1") != "0"
+
+
+def bridge_after_s():
+    """Seconds after a request is handed to Hermes, with no reply text yet, at which its
+    bridge line is said: env IRIS_BRIDGE_AFTER_S, default BRIDGE_AFTER_DEFAULT_S. Read on
+    each call."""
+    return env_seconds("IRIS_BRIDGE_AFTER_S", BRIDGE_AFTER_DEFAULT_S)
 
 
 def env_int(name, default):
@@ -5923,8 +6312,8 @@ class Relay:
         return {path for held in tuple(self.held) for path, _ in held.ended}
 
     def pick_session(self, stamp, model):
-        """(session id, how) for a new request. By default (IRIS_WARM_SESSION unset) every
-        request gets a session of its own. Warm: requests share one desk session,
+        """(session id, how) for a new request. With IRIS_WARM_SESSION=0 every request gets a
+        session of its own. Otherwise (the default) requests share one desk session,
         "iris-voice-desk-<stamp of its start>", which Hermes keeps the history of, so a
         run in it sends none and its prompt stays in the cache. The desk session is rolled
         over (a new id; its first request starts with the recent conversation as a note, see
@@ -5936,7 +6325,8 @@ class Relay:
         while a run is in flight on the desk session (Hermes queues runs of one session first
         in, first out, so it would wait behind that one) and one that arrives while a
         question asked in the desk session is open (his yes or no must follow its question
-        directly). how: "" (not warm), "lookup", "busy", "asked", "new" or "reused"."""
+        directly). A held run that is going into the desk session counts as a run in flight.
+        how: "" (not warm), "lookup", "busy", "asked", "new" or "reused"."""
         own = f"{SESSION}-{stamp}"
         if not warm_session():
             return own, ""
@@ -5952,7 +6342,9 @@ class Relay:
                 "chars": 0,
             }
         desk = self.desk["id"]
-        if any(r["session"] == desk for r in self.runs.values()):
+        if any(r["session"] == desk for r in self.runs.values()) or any(
+            h.sid == desk for h in self.held
+        ):
             return own, "busy"
         if self.question_open_in(desk):
             return own, "asked"
@@ -5980,15 +6372,34 @@ class Relay:
             open_.append(self.pending_yes["q"])
         return any(q["kind"] == "confirm" and q["session"] == session for q in open_)
 
-    def desk_started(self, session_id, sent):
+    def desk_started(self, session_id, sent, taken=None):
         """A new request's run was posted in `session_id` with `sent` characters of input:
         when that is the desk session it is ready now (its next run starts with no note on
-        the past) and has been told of the exchanges that were handed to it."""
+        the past) and has been told of the exchanges that were handed to it: all of
+        `unseen`, or with `taken` (an adopted held run, whose body was drafted before the
+        fast tier decided) only those, so an exchange that came meanwhile is still told."""
         if self.desk and self.desk["id"] == session_id:
             self.desk.update(at=time.time(), ready=True)
             self.desk["turns"] += 1
             self.desk["chars"] += sent
-            self.unseen.clear()
+            if taken is None:
+                self.unseen.clear()
+            else:
+                self.unseen[:] = [
+                    e for e in self.unseen if not any(e is t for t in taken)
+                ]
+
+    def dirty_desk(self, held):
+        """A held run that went into the desk session is stopped (or given up) before it
+        was adopted (caller holds the lock). Hermes stores the turn it was given, finished
+        or cut off, and would show the next request in that session a question that was
+        never answered, so the desk session is rolled over: the next request starts a new
+        one with the recent conversation as a note. Only a held run whose start failed before
+        a POST was sent (`unsent`) leaves the session as it was: a POST that was sent and
+        then failed, on a read timeout say, may have made a run. The log phrase "desk session:
+        rolled over (held run stopped)" is fixed: count it per day against "(adopted)"."""
+        if self.desk and held.sid == self.desk["id"] and not held.unsent:
+            self.roll_desk("held run stopped")
 
     def roll_desk(self, why):
         """The next new request gets a new desk session (caller holds the lock)."""
@@ -6076,8 +6487,8 @@ class Relay:
         started): say so at once, like a due timer, and post it. Takes only the speaker's own
         lock, so it is safe under the relay's."""
         log("background job died")
+        self.voice.post(f"Iris: {sentence}", spoken=sentence)
         self.voice.say(sentence)
-        self.voice.post(f"Iris: {sentence}")
 
     def start_run(
         self, req, session=None, test=False, fast=True, text=None, model=None
@@ -6132,16 +6543,15 @@ class Relay:
         """True when a Hermes run is held for `req` beside the fast tier (caller holds
         the lock): IRIS_PARALLEL_HERMES is not 0; the request came from a wake phrase
         (origin "wake", never a follow-up, answer or background audio) and is not a weak
-        wake in a busy room, where the fast tier is likely to drop it; the warm desk
-        session and the memory pre-fetch are off (their paths stay as they are); and a
-        MAX_PARALLEL slot is free. A held run may start a tool before it is stopped,
-        which is why only an explicit wake gets one. (Test sessions never reach the fast
-        tier.)"""
+        wake in a busy room, where the fast tier is likely to drop it; the memory pre-fetch
+        is off (its path stays as it is); and a MAX_PARALLEL slot is free. With the warm
+        desk session on, the held run goes into it when it is free (see hold_run). A held
+        run may start a tool before it is stopped, which is why only an explicit wake gets
+        one. (Test sessions never reach the fast tier.)"""
         return (
             parallel_hermes()
             and req.origin == "wake"
             and not req.weak_busy()
-            and not warm_session()
             and not memory_url()
             and self.slots_used() < MAX_PARALLEL
         )
@@ -6155,6 +6565,9 @@ class Relay:
             return req
         held = HeldRun()
         draft = self.draft_body(req.text, None, False)
+        held.sid = draft.body["session_id"]
+        if self.desk and held.sid == self.desk["id"]:
+            held.taken = list(self.unseen)  # the exchanges its note tells Hermes of
         self.held.append(held)
         self.fast.spawn(lambda: self.start_held(held, draft))
         return req._replace(held=held)
@@ -6165,8 +6578,10 @@ class Relay:
         try:
             note, held.ended = self.background_text() if draft.fresh else ("", [])
             body = self.complete_body(draft, note)
+            held.sent = len(body["input"])
         except Exception as e:  # noqa: BLE001  # a held run must never cost the request
             log(f"held run not started: {type(e).__name__}")
+            held.unsent = True
             held.ready.set()
             return
         held.launch(self, body)
@@ -6193,6 +6608,7 @@ class Relay:
         with self.lock:
             if not self.claim_held(held, "stopped"):
                 return False
+            self.dirty_desk(held)
             self.drain_waiting()  # its slot is free again
         if held.failed():
             return False
@@ -6217,6 +6633,7 @@ class Relay:
                 self.resume_held(held, req)
                 adopted = True
             elif self.claim_held(held, "stopped"):  # it failed to start, or is too slow
+                self.dirty_desk(held)
                 self.drain_waiting()
                 self.fast.spawn(held.stop)  # a slow start stops itself when it lands
         if adopted:
@@ -6229,6 +6646,9 @@ class Relay:
         """Register the adopted run of `req` and start its watcher on the held buffer
         (caller holds the lock)."""
         seq = self.register_run(held.rid, held.session, req, True, None, req.text)
+        self.desk_started(
+            held.session, held.sent, held.taken
+        )  # the desk's first turn, if it is
         log(f"run {held.rid} ({len(self.runs)} in parallel) (adopted)")
         watcher = RunWatcher(self, held.rid, held.session, False, seq, held)
         threading.Thread(target=watcher.run, daemon=True).start()
@@ -6449,7 +6869,7 @@ class Relay:
         )  # work never goes to the voice notes room
         if req:
             req.post_you(self.voice, room)
-        self.voice.post(f"Iris: {shown}", room=room)
+        self.voice.post(f"Iris: {shown}", room=room, spoken=shown)
         # another question open: hers waits for its turn (announce_head), without its tail
         stream.finish(reply, question)
 
@@ -6506,8 +6926,11 @@ class Relay:
         why = "a bare wake" if req.bare else "a clip" if spoke else "an answer"
         room = WORK_ROOM if work else NOTES_ROOM
         req.post_you(self.voice, room)
-        self.voice.post(f"Iris: {NOT_CAUGHT}", room=room)
-        if stream.late():
+        late = stream.late()
+        self.voice.post(
+            f"Iris: {NOT_CAUGHT}", room=room, spoken=None if late else NOT_CAUGHT
+        )
+        if late:
             log(f"ignored after {why}: too late to say so")
             self.release_stream(stream)
             return
@@ -7259,8 +7682,8 @@ class Relay:
                 self.roll_desk("announcement")
                 self.unseen.append((time.time(), "", text))
                 del self.unseen[:-HISTORY_MAX]
+            self.voice.post(f"Iris: {text}", spoken=text)
             self.voice.say(text, owner=Mark())  # like a reply: opens the follow window
-            self.voice.post(f"Iris: {text}")
 
     def quarantine(self, j):
         """A spool file that failed before it was moved (malformed JSON, say) would be
