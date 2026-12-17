@@ -49,7 +49,9 @@ RELAY = HERE.parent
 REPO = HERE.parents[2]
 FIXTURE = REPO / "libs" / "iris-intents" / "tests" / "fixtures" / "cases.json"
 MIN_CASES = 50_000
-MAX_SECONDS = 60
+# The limit catches a slowdown by a large factor (a pattern that went exponential), not a
+# slower machine (the CI runner VM took 75 s for a run that passed).
+MAX_SECONDS = 150
 ORIGINS = ("wake", "follow", "armed", "heard")
 SUBJECTS = ("lamp", "music", "timer")
 STEPS = (
