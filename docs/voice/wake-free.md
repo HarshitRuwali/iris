@@ -19,8 +19,10 @@ utterance was meant for her, and on a yes hands it to the relay as a wake sessio
    never judged. Of the others, only an utterance with route `ignored` and a text is a
    candidate. Every utterance with a text, whatever its route, is kept as context: the last
    `IRIS_JUDGE_CONTEXT_N` of them inside `IRIS_JUDGE_CONTEXT_S` seconds.
-3. The mode (below) decides which candidates go to the model. The model gets the context lines
-   with their age and the last utterance, and answers `YES` or `NO`. Anything else counts as no.
+3. The mode (below) decides which candidates go to the model, except that a candidate said while he
+   is in a conversation with her always goes (see "A conversation with Iris" below), whatever the
+   mode, unless it is `off`. The model gets the context lines with their age and the last
+   utterance, and answers `YES` or `NO`. Anything else counts as no.
 4. On a yes that arrives within `IRIS_JUDGE_MAX_AGE_S` of the end of his speech, the judge copies
    the recording into the spool and writes a session json with `"origin": "wake"`,
    `"judged": true` and `"judge_mode"`. The relay treats it as a wake and, because it is
@@ -29,6 +31,8 @@ utterance was meant for her, and on a yes hands it to the relay as a wake sessio
    Before spooling, the judge looks at its history: when a newer utterance with route `wake`,
    `bare` or `follow` arrived after the candidate, within `IRIS_JUDGE_MAX_AGE_S`, the relay is
    already answering, so the yes is not spooled and the line is logged `superseded`.
+   A yes said in a conversation is spooled with `"judge_reason": "conversation"` beside
+   `"judged": true`.
 5. The relay attaches the room note (the lines before the request) to a judged session only when
    his words point back to earlier talk ("that", "it", "remind me", and the like); a request that
    stands alone does not carry it.
@@ -36,6 +40,33 @@ utterance was meant for her, and on a yes hands it to the relay as a wake sessio
 
 Candidates are judged one at a time in a worker thread, so the poller never waits for the model.
 When more than three candidates are waiting, the oldest is dropped (`shed`).
+
+### A conversation with Iris
+
+Whatever he said to her recently is the context for what he says next, on any topic: after she
+started music, "play from the playlist X" or "something slower"; after a weather answer, "and
+tomorrow?"; after a timer, "make it ten". Without her name such a line is "ignored" by the rule,
+and in `name` mode would never reach the model. So the judge tracks when he is in a conversation
+with her: an exchange the relay finished (a request and her reply, local commands
+included, read from `dialog.json`, see Files) ended at most `IRIS_JUDGE_CONVO_S` seconds before
+the candidate was heard, or a line of his with route `wake`, `bare` or `follow` was heard at most
+`IRIS_JUDGE_CONVO_ROOM_S` seconds before (the relay may not have finished that exchange yet; the
+window is shorter because nothing else confirms the exchange). Only exchanges inside the
+`IRIS_JUDGE_CONVO_S` window are shown to the model, never an older one and never one that ended
+after the candidate was heard (beyond a few seconds of slack). The relay exports only exchanges
+whose session began with a wake or follow phrase (voice-checked), and leaves out work
+exchanges, so a TV-triggered local command does not open a conversation. A missing, partial or
+invalid `dialog.json` counts as no conversation.
+
+A candidate in a conversation is sent in every mode but `off`. Its prompt then has a section "His
+conversation with Iris, oldest first" (his words and her reply, a few of the newest exchanges),
+the room lines said to her are marked `(to Iris)`, and the system prompt adds a rule: a request,
+correction, change or question that continues the conversation is for her even without her name,
+while lyrics, TV, talk to another person and talk about her are still not. Outside a
+conversation the prompt is the one it was without this feature. The log line and the journal
+line carry `convo`, and the report counts them. A conversation candidate has no rate-cap
+priority: only a name-like one may go up to twice the cap. The voiceprint rule does not change: the session is `judged`, so it
+is voice-checked and fails closed, and the relay's own history gives the run the conversation.
 
 ### Rate cap
 
@@ -48,10 +79,10 @@ holds fewer than twice the cap (the hard cap).
 
 | Mode | Candidates sent to the model |
 |---|---|
-| `name` | Only a text with her name or a sound-alike: a word one edit from "iris" (iris, eris, iri, irs, iras), "irish", "friday", or the phrase "it is" (a slow "Iris" is written as "it is"). |
+| `name` | Only a text with her name or a sound-alike: a word one edit from "iris" (iris, eris, iri, irs, iras), "irish", "friday", or the phrase "it is" (a slow "Iris" is written as "it is"), and any candidate said in a conversation with her. |
 | `all` | Every candidate. |
 | `alternate` | `all` on odd local days of the year, `name` on even days, so both get whole days and comparable traffic. This is the default. |
-| `off` | Nothing is judged. |
+| `off` | Nothing is judged, a conversation included. |
 
 The mode is read for every utterance, so a change needs no restart. Where it comes from, first
 match wins: the first word of the file `~/.config/iris/judge-mode`, then the environment variable
@@ -74,6 +105,9 @@ machine, so it is a [site setting](../site-settings.md).
 | `IRIS_JUDGE_CONTEXT_S` | `120` | Seconds back that an earlier utterance still counts as context. |
 | `IRIS_JUDGE_TIMEOUT_S` | `4.0` | Seconds the model gets to answer. |
 | `IRIS_JUDGE_MAX_AGE_S` | `6.0` | A yes that arrives later than this after the end of his speech is not spooled (`late`). It is also how far after a candidate a `wake`, `bare` or `follow` utterance still supersedes it. |
+| `IRIS_JUDGE_CONVO_S` | `180` | How many seconds after the newest exchange with her, or after a line of his to her, a candidate still counts as part of the conversation. |
+| `IRIS_JUDGE_CONVO_ROOM_S` | `45` | How many seconds after a line of his with route `wake`, `bare` or `follow` a candidate counts as part of the conversation when no exchange shows it yet. |
+| `IRIS_DIALOG_FILE` | `~/.local/share/iris/judge/dialog.json` (`IRIS_JUDGE_DIR`) | The conversation the relay writes and the judge reads. Set it the same for both. |
 | `IRIS_JUDGE_MAX_PER_MIN` | `20` | Candidates sent to the model per rolling minute; more are `shed` (name-like ones up to twice this). |
 | `IRIS_JUDGE_LOG_DAYS` | `30` | Days of `log.jsonl` and `outcomes.jsonl` that `iris-judge prune` keeps. |
 | `IRIS_ROOM_MAX_GB` | `60` | `prune` removes the oldest room days while the room log is larger than this. |
@@ -91,8 +125,9 @@ All under `~/.local/share/iris/judge/` (mode 0700).
 
 | File | Written by | Holds |
 |---|---|---|
-| `log.jsonl` | `iris-judge` | One line per candidate: `heard_ms`, `mode`, `sent`, `verdict` (`yes`, `no`, `late`, `error`, `unparsed`, `shed`, `superseded`, `skipped`), `latency_s`, `words`, `name_like`, `spooled`, and the `text` for a candidate that was sent to the model (not for `skipped` or rate-capped `shed` ones). The text stays on this machine only. Trimmed to `IRIS_JUDGE_LOG_DAYS` days. |
+| `log.jsonl` | `iris-judge` | One line per candidate: `heard_ms`, `mode`, `sent`, `verdict` (`yes`, `no`, `late`, `error`, `unparsed`, `shed`, `superseded`, `skipped`), `latency_s`, `words`, `name_like`, `spooled`, `convo` (true when he was in a conversation with her; absent otherwise), and the `text` for a candidate that was sent to the model (not for `skipped` or rate-capped `shed` ones). The text stays on this machine only. Trimmed to `IRIS_JUDGE_LOG_DAYS` days. |
 | `outcomes.jsonl` | the relay | `{"heard_ms", "mode", "outcome", "at"}` per judged session; `outcome` is `voiceprint-dropped`, `ignored` or `handled`. Trimmed like the log. |
+| `dialog.json` | the relay | `{"updated", "exchanges": [{"at", "said", "reply"}]}`: the relay's wake and follow exchanges (not work ones) of the last `HISTORY_TTL_S`, newest last, each text cut to 300 characters, rewritten after every such exchange by a thread after the relay lock is released (mode 0600, replaced atomically). It holds what he and she said, so it stays on this machine. |
 | `report.md` | `iris-judge-report.service` | The daily report, with no transcripts. |
 
 The journal line of `iris-judge.service` for each candidate that was sent has the mode, verdict,
@@ -124,14 +159,15 @@ iris-judge report --days 14 --out report.md
 
 `iris-judge-report.timer` runs it every day at 23:55 local time (after `iris-judge prune`, see
 Retention) and writes `~/.local/share/iris/judge/report.md`. Per local day and mode it counts
-candidates, sent, yes, spooled, late, errors, shed and superseded, gives the p50 and p95 model latency, and joins the spooled ones
+candidates, sent, yes, spooled, late, errors, shed, superseded and convo, gives the p50 and p95 model latency, and joins the spooled ones
 to the relay's outcomes on `heard_ms` (`no outcome yet` is a spooled session the relay has not
 reported on). A second table totals each mode. Without `--out` it prints to the terminal.
 
 ## Benchmark
 
 `services/iris-judge/judge-cases.jsonl` holds invented cases (`context`, `text`, `for_iris`,
-`note`); `install.sh judge` copies it to `~/.local/share/iris/judge-cases.jsonl`, which `bench`
+`note`, and an optional `dialog`, a list of `{"ago", "said", "reply"}` that makes the case one said
+in a conversation with her); `install.sh judge` copies it to `~/.local/share/iris/judge-cases.jsonl`, which `bench`
 uses unless `--cases` names another file. To score the prompt and the model, from any directory:
 
 ```
@@ -141,7 +177,8 @@ iris-judge bench --modes name,all --rule ~/.local/bin/iris-listen
 It applies each mode's filter, asks the model, and prints a markdown table: true positives, false
 positives, false negatives, precision, recall, p50 and p95 latency and the number of model calls.
 `--rule` adds a row for today's wake rule (`iris-listen --match`) as a baseline; `--repeat N`
-runs every case N times; `--show-errors` lists the cases that were wrong. Run it again after any
+runs every case N times; `--ignore-dialog` leaves the conversations out, which is the prompt and
+the filter as they were before the conversation feature; `--show-errors` lists the cases that were wrong. Run it again after any
 change to the prompt or the model.
 
 ## Limits
@@ -153,6 +190,7 @@ change to the prompt or the model.
 - A mention is not a request. The model is told that talk about her, TV, lyrics and talk to
   another person are not for her, and to answer no when unsure; it is not perfect, so every judged
   session is voiceprint-checked by the relay, and a voice that is not his is dropped.
-- The model sees text only, not who spoke.
+- The model sees text only, not who spoke. In a conversation it can take a line of someone else
+  for a continuation; the voiceprint check is what catches that.
 - Where the judge is installed: `deploy/voice/install.sh judge` (the units are installed, never
   enabled).

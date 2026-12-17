@@ -12,6 +12,10 @@ voice before anything runs.
   iris-judge report [--days N]        a markdown report of the judge's log and the relay's outcomes
   iris-judge prune                    free disk: oldest room days (only over the limits), trim the logs
 
+A line said while he is in a conversation with Iris (an exchange in IRIS_DIALOG_FILE within IRIS_JUDGE_CONVO_S, or
+a wake, bare or follow line of his, in the last IRIS_JUDGE_CONVO_ROOM_S seconds) goes to the model in
+every mode but `off`, with that conversation in the prompt.
+
 Standard library only. Settings and files: docs/voice/wake-free.md.
 """
 
@@ -41,6 +45,9 @@ IT_IS = re.compile(r"\bit is\b")  # a slow "Iris" decodes as "it is"
 ANSWERED_ROUTES = frozenset(
     {"wake", "bare", "follow"}
 )  # the relay answers these itself
+DIALOG_SHOWN = 4  # exchanges of the conversation shown to the model, the newest
+DIALOG_SLACK_MS = 5000  # an exchange may end this long after the candidate was heard
+DIALOG_REPLY_CHARS = 200  # characters of her reply shown
 QUEUE_MAX = 3  # candidates waiting for the model; the oldest is shed beyond this
 BACKOFF_S = 30.0  # quiet period after a connection error
 DEFAULT_URL = "http://127.0.0.1:8099/v1/chat/completions"
@@ -59,6 +66,16 @@ SYSTEM_PROMPT = (
     '"here it is" where a name would stand ("hey it is, play some music") is her name '
     'misheard: YES. "It is" inside an ordinary statement ("it is going to rain") is not.\n'
     "Answer with exactly one word: YES or NO."
+)
+
+# Added to SYSTEM_PROMPT, only for a line said while he has been talking with Iris.
+CONVO_RULE = (
+    "\nHe has been talking with Iris in the last few minutes (see his conversation with her). "
+    "While that is so, a request, correction, change or question that continues that conversation "
+    "is for her even without her name, and when it plausibly does, answer YES: after she started "
+    'music, "play from the playlist X" or "something slower"; after a weather answer, "and '
+    'tomorrow?"; after a timer, "make it ten". Song lyrics, TV dialogue, talk to another person, '
+    'and talk ABOUT Iris ("I asked Iris to play music earlier") are still NO.'
 )
 
 
@@ -133,6 +150,13 @@ def mode_file():
     """The file that sets the mode while the daemon runs."""
     return os.environ.get("IRIS_JUDGE_MODE_FILE") or home_path(
         ".config/iris/judge-mode"
+    )
+
+
+def dialog_path():
+    """The conversation the relay exports (IRIS_DIALOG_FILE)."""
+    return os.environ.get("IRIS_DIALOG_FILE") or os.path.join(
+        judge_dir(), "dialog.json"
     )
 
 
@@ -230,6 +254,36 @@ def load_mode(ts=None):
     return alternate_mode(ts)
 
 
+def load_dialog(path=None):
+    """The relay's recent exchanges, oldest first, as (at_ms, said, reply). A missing, partial or
+    invalid file, or an entry that is not `{"at": number, "said": text, "reply": text}`, counts as
+    no conversation (the entry is skipped)."""
+    try:
+        with open(path or dialog_path(), encoding="utf-8") as fh:
+            data = json.loads(fh.read())
+        raw = data["exchanges"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+    if not isinstance(raw, list):
+        return []
+    found = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        at, said, reply = item.get("at"), item.get("said"), item.get("reply", "")
+        if isinstance(at, bool) or not isinstance(at, (int, float)):
+            continue
+        if not math.isfinite(at) or not isinstance(said, str) or not said.strip():
+            continue
+        found.append((int(at * 1000), said, reply if isinstance(reply, str) else ""))
+    return sorted(found, key=lambda e: e[0])
+
+
+def squash(text, limit):
+    """`text` on one line, at most `limit` characters."""
+    return " ".join(str(text).split())[:limit]
+
+
 # ---------------------------------------------------------------- the model
 
 
@@ -242,10 +296,22 @@ class JudgeError(Exception):
         self.connection = connection
 
 
-def build_user_prompt(context, text):
+def build_user_prompt(context, text, dialog=None):
     """The user message: earlier lines with their age in seconds, oldest first, then the last
-    utterance. `context` is a list of (seconds_ago, text)."""
-    lines = ["Earlier in the room, oldest first:"]
+    utterance. `context` is a list of (seconds_ago, text). `dialog` is None outside a
+    conversation with Iris (the message is then the same as it always was) and a list of
+    (seconds_ago, said, reply) in one, which goes first as his conversation with her."""
+    lines = []
+    if dialog is not None:
+        lines.append("His conversation with Iris, oldest first:")
+        for age, said, reply in dialog:
+            lines.append(f"[{age:.0f} s ago] He: {squash(said, 300)}")
+            if reply.strip():
+                lines.append(f"Iris: {squash(reply, DIALOG_REPLY_CHARS)}")
+        if not dialog:
+            lines.append("(nothing yet)")
+        lines.append("")
+    lines.append("Earlier in the room, oldest first:")
     if context:
         lines.extend(f"[{age:.0f} s ago] {line}" for age, line in context)
     else:
@@ -262,14 +328,23 @@ def build_user_prompt(context, text):
     return "\n".join(lines)
 
 
-def ask_model(url, model, context, text, timeout):
-    """One chat completion; the model's reply text. Raises JudgeError."""
+def system_prompt(dialog=None):
+    """The system message: SYSTEM_PROMPT, plus CONVO_RULE in a conversation (`dialog` not None)."""
+    return SYSTEM_PROMPT if dialog is None else SYSTEM_PROMPT + CONVO_RULE
+
+
+def ask_model(url, model, context, text, timeout, dialog=None):
+    """One chat completion; the model's reply text. `dialog` is as for build_user_prompt.
+    Raises JudgeError."""
     body = json.dumps(
         {
             "model": model,
             "messages": [
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": build_user_prompt(context, text)},
+                {"role": "system", "content": system_prompt(dialog)},
+                {
+                    "role": "user",
+                    "content": build_user_prompt(context, text, dialog),
+                },
             ],
             "temperature": 0,
             "max_tokens": 8,
@@ -340,10 +415,11 @@ def _link_new(tmp, dest):
     return True
 
 
-def publish_session(spool, wav_src, text, heard_ms, mode, spooled_ms=None):
+def publish_session(spool, wav_src, text, heard_ms, mode, spooled_ms=None, reason=None):
     """Put one judged session into `spool`: `<ms>.wav`, then `<ms>.json`, each made under a temp
     name and linked to its final name, so a name that is taken moves the session to the next
-    millisecond and nothing is replaced. The json comes last. Returns the ms used."""
+    millisecond and nothing is replaced. The json comes last. `reason` (`conversation`) is added
+    as "judge_reason" when given. Returns the ms used."""
     os.makedirs(spool, exist_ok=True)
     with open(wav_src, "rb") as fh:
         wav = fh.read()
@@ -362,6 +438,7 @@ def publish_session(spool, wav_src, text, heard_ms, mode, spooled_ms=None):
                     "origin": "wake",
                     "judged": True,
                     "judge_mode": mode,
+                    **({"judge_reason": reason} if reason else {}),
                     "heard_ms": heard_ms,
                     "spooled_ms": spooled,
                 }
@@ -427,6 +504,8 @@ class Config:
         self.context_s = env_float("IRIS_JUDGE_CONTEXT_S", 120.0)
         self.timeout_s = env_float("IRIS_JUDGE_TIMEOUT_S", 4.0)
         self.max_age_s = env_float("IRIS_JUDGE_MAX_AGE_S", 6.0)
+        self.convo_s = env_float("IRIS_JUDGE_CONVO_S", 180.0)
+        self.convo_room_s = env_float("IRIS_JUDGE_CONVO_ROOM_S", 45.0)
         self.max_per_min = env_int("IRIS_JUDGE_MAX_PER_MIN", 20)
         self.log_days = env_int("IRIS_JUDGE_LOG_DAYS", 30)
 
@@ -434,10 +513,13 @@ class Config:
 class Job:
     """One candidate waiting for the model."""
 
-    def __init__(self, entry, mode, context):
+    def __init__(self, entry, mode, context, dialog=None):
         self.entry = entry
         self.mode = mode
         self.context = context  # [(seconds_ago, text)]
+        self.dialog = (
+            dialog  # [(seconds_ago, said, reply)] in a conversation, else None
+        )
 
 
 class Judge:
@@ -512,14 +594,39 @@ class Judge:
         data["_dir"] = folder
         return data
 
-    def context_for(self, heard_ms):
-        """The earlier utterances inside the window, oldest first, as (seconds ago, text)."""
+    def context_for(self, heard_ms, mark=False):
+        """The earlier utterances inside the window, oldest first, as (seconds ago, text). With
+        `mark` (a conversation) the ones said to her (route wake, bare or follow) start with
+        "(to Iris) "."""
         limit = self.config.context_s * 1000
         recent = [
-            (heard_ms - h, t) for h, t in self.history if 0 <= heard_ms - h <= limit
+            (heard_ms - h, f"(to Iris) {t}" if mark and h in self.answered else t)
+            for h, t in self.history
+            if 0 <= heard_ms - h <= limit
         ]
         recent = recent[-self.config.context_n :] if self.config.context_n else []
         return [(age / 1000.0, t) for age, t in recent]
+
+    def conversation(self, heard_ms):
+        """The conversation with Iris that an utterance heard at `heard_ms` is part of: None when
+        he has not been talking with her, else a list of (seconds ago, said, reply), the newest
+        DIALOG_SHOWN exchanges the relay exported, oldest first (empty when only a line of his
+        to her in the room log shows it, the relay not having finished that exchange). He has
+        when an exchange ended at most IRIS_JUDGE_CONVO_S seconds before (and at most
+        DIALOG_SLACK_MS after: older and newer ones are never shown), or a wake, bare or follow
+        line of his was heard at most IRIS_JUDGE_CONVO_ROOM_S seconds before."""
+        window = self.config.convo_s * 1000
+        room = self.config.convo_room_s * 1000
+        dialog = [
+            e for e in load_dialog() if -DIALOG_SLACK_MS <= heard_ms - e[0] <= window
+        ]
+        said_to_her = any(0 <= heard_ms - h <= room for h in tuple(self.answered))
+        if not dialog and not said_to_her:
+            return None
+        return [
+            (max(0, heard_ms - at) / 1000.0, said, reply)
+            for at, said, reply in dialog[-DIALOG_SHOWN:]
+        ]
 
     def consider(self, entry):
         """One utterance: queue it when it is a candidate, then remember it as context. Her own
@@ -537,27 +644,36 @@ class Judge:
             return
         if entry.get("route") in ANSWERED_ROUTES:
             self.answered.append(heard_ms)
-        context = self.context_for(heard_ms)
-        self.history.append((heard_ms, text))
-        while len(self.history) > 64:
-            self.history.popleft()
-        if entry.get("route") != "ignored":
-            return
+        try:
+            if entry.get("route") == "ignored":
+                self.judge_candidate(entry, text, heard_ms)
+        finally:
+            self.history.append((heard_ms, text))
+            while len(self.history) > 64:
+                self.history.popleft()
+
+    def judge_candidate(self, entry, text, heard_ms):
+        """Queue a candidate (a line the rule ignored) when the mode or a conversation with Iris
+        says it goes to the model; log the others. The history does not hold it yet."""
         mode = load_mode()
         if mode == "off":
             return
+        dialog = self.conversation(heard_ms)
+        convo = dialog is not None
+        context = self.context_for(heard_ms, mark=convo)
         like = name_like(text)
-        if not eligible(mode, text):
-            self.record(entry, mode, sent=False, verdict="skipped", like=like)
+        if not (convo or eligible(mode, text)):
+            self.record(entry, mode, sent=False, verdict="skipped")
             return
         if self.over_cap(like):
-            self.record(entry, mode, sent=False, verdict="shed", like=like)
+            self.record(entry, mode, sent=False, verdict="shed", convo=convo)
             return
-        self.enqueue(Job(entry, mode, context))
+        self.enqueue(Job(entry, mode, context, dialog))
 
     def over_cap(self, like):
         """Whether a candidate goes over the rate cap (IRIS_JUDGE_MAX_PER_MIN accepted in the last
-        minute; a name-like one may go on up to twice that). One that is let through is counted."""
+        minute; a name-like one may go on up to twice that, a conversation one has no priority). One
+        that is let through is counted."""
         now, cap = self.clock(), self.config.max_per_min
         while self.recent and now - self.recent[0] > 60.0:
             self.recent.popleft()
@@ -587,15 +703,19 @@ class Judge:
                 shed.mode,
                 sent=False,
                 verdict="shed",
-                like=name_like(shed.entry["text"]),
+                convo=shed.dialog is not None,
             )
 
     # -- worker side
 
-    def record(self, entry, mode, sent, verdict, like, latency=None, spooled=False):
+    def record(
+        self, entry, mode, sent, verdict, latency=None, spooled=False, convo=False
+    ):
         """One log line for a candidate, with its text only when it was sent to the model; a short
-        line without the text for the journal when it was sent."""
+        line without the text for the journal when it was sent. `convo` (he was in a conversation
+        with Iris) adds "convo": true to the line and `convo=1` to the journal's."""
         text = entry["text"]
+        like = name_like(text)
         words = len(text.split())
         append_jsonl(
             self.log_path,
@@ -608,13 +728,15 @@ class Judge:
                 "words": words,
                 "name_like": like,
                 "spooled": spooled,
+                **({"convo": True} if convo else {}),
                 **({"text": text} if sent else {}),
             },
         )
         if sent:
             lat = "-" if latency is None else f"{latency:.2f}s"
             print(
-                f"judge mode={mode} verdict={verdict} latency={lat} words={words} spooled={int(spooled)}",
+                f"judge mode={mode} verdict={verdict} latency={lat} words={words} "
+                f"spooled={int(spooled)}" + (" convo=1" if convo else ""),
                 flush=True,
             )
 
@@ -635,17 +757,18 @@ class Judge:
     def settle(self, job):
         """Ask the model about `job` and spool it on a timely yes."""
         entry, cfg = job.entry, self.config
-        like = name_like(entry["text"])
+        convo = job.dialog is not None
         if is_late(entry["heard_ms"], now_ms(), cfg.max_age_s):
-            self.record(entry, job.mode, sent=False, verdict="late", like=like)
+            self.record(entry, job.mode, sent=False, verdict="late", convo=convo)
             return
         if not cfg.url or time.monotonic() < self.backoff_until:
-            self.record(entry, job.mode, sent=False, verdict="error", like=like)
+            self.record(entry, job.mode, sent=False, verdict="error", convo=convo)
             return
         started = time.monotonic()
+        extra = {"dialog": job.dialog} if convo else {}
         try:
             reply = self.ask(
-                cfg.url, cfg.model, job.context, entry["text"], cfg.timeout_s
+                cfg.url, cfg.model, job.context, entry["text"], cfg.timeout_s, **extra
             )
         except JudgeError as exc:
             latency = time.monotonic() - started
@@ -653,7 +776,12 @@ class Judge:
                 self.backoff_until = time.monotonic() + BACKOFF_S
             warn(f"model error: {exc}")
             self.record(
-                entry, job.mode, sent=True, verdict="error", like=like, latency=latency
+                entry,
+                job.mode,
+                sent=True,
+                verdict="error",
+                latency=latency,
+                convo=convo,
             )
             return
         latency = time.monotonic() - started
@@ -664,25 +792,28 @@ class Judge:
             verdict = "superseded"
         spooled = False
         if verdict == "yes":
-            spooled = self.spool_yes(entry, job.mode)
+            spooled = self.spool_yes(entry, job.mode, "conversation" if convo else None)
         self.record(
             entry,
             job.mode,
             sent=True,
             verdict=verdict,
-            like=like,
             latency=latency,
             spooled=spooled,
+            convo=convo,
         )
 
-    def spool_yes(self, entry, mode):
-        """Spool a yes; False (and a line on stderr) when the recording or the spool is not usable."""
+    def spool_yes(self, entry, mode, reason=None):
+        """Spool a yes (`reason`: "conversation" for one said in a conversation with Iris); False
+        (and a line on stderr) when the recording or the spool is not usable."""
         wav = os.path.join(
             entry.get("_dir") or self.room,
             str(entry.get("wav") or f"{entry['_ms']}.wav"),
         )
         try:
-            publish_session(self.spool, wav, entry["text"], entry["heard_ms"], mode)
+            publish_session(
+                self.spool, wav, entry["text"], entry["heard_ms"], mode, reason=reason
+            )
         except OSError as exc:
             warn(f"cannot spool: {exc}")
             return False
@@ -730,6 +861,18 @@ def fmt_num(value, digits=2):
     return "-" if value is None else f"{value:.{digits}f}"
 
 
+def valid_dialog(dialog):
+    """Whether a case's "dialog" is a list of {"ago": seconds, "said": text, "reply": text}."""
+    return isinstance(dialog, list) and all(
+        isinstance(d, dict)
+        and isinstance(d.get("ago"), (int, float))
+        and not isinstance(d.get("ago"), bool)
+        and isinstance(d.get("said"), str)
+        and isinstance(d.get("reply", ""), str)
+        for d in dialog
+    )
+
+
 def load_cases(path):
     """The cases of a jsonl file."""
     cases = []
@@ -743,6 +886,10 @@ def load_cases(path):
             ):
                 raise TypeError(f"{path}:{number}: a case needs text and for_iris")
             case.setdefault("context", [])
+            if "dialog" in case and not valid_dialog(case["dialog"]):
+                raise TypeError(
+                    f"{path}:{number}: dialog is a list of {{ago, said, reply}}"
+                )
             cases.append(case)
     return cases
 
@@ -772,6 +919,15 @@ def bench_context(case):
     return [(6.0 * (len(lines) - i), t) for i, t in enumerate(lines)]
 
 
+def bench_dialog(case):
+    """A case's conversation with Iris as build_user_prompt takes it, oldest first (the case
+    lists "ago" seconds before the text); None for a case with none."""
+    if "dialog" not in case:
+        return None
+    ordered = sorted(case["dialog"], key=lambda d: -d["ago"])
+    return [(float(d["ago"]), d["said"], d.get("reply", "")) for d in ordered]
+
+
 def tally(pairs, calls, latencies, label, errors):
     """One table row from (predicted, expected) pairs."""
     tp = sum(1 for p, e in pairs if p and e)
@@ -794,13 +950,15 @@ def tally(pairs, calls, latencies, label, errors):
     return row, errors
 
 
-def bench_mode(mode, cases, cfg, repeat, ask):
-    """Run one mode over the cases: (row, wrong cases)."""
+def bench_mode(mode, cases, cfg, repeat, ask, use_dialog=True):
+    """Run one mode over the cases: (row, wrong cases). A case with a "dialog" is one said in a
+    conversation with Iris: it goes to the model in either mode, with that conversation."""
     pairs, wrong, latencies, calls = [], [], [], 0
     for _ in range(repeat):
         for case in cases:
             predicted = False
-            if eligible(mode, case["text"]):
+            dialog = bench_dialog(case) if use_dialog else None
+            if dialog is not None or eligible(mode, case["text"]):
                 calls += 1
                 started = time.monotonic()
                 try:
@@ -810,6 +968,7 @@ def bench_mode(mode, cases, cfg, repeat, ask):
                         bench_context(case),
                         case["text"],
                         cfg.timeout_s,
+                        **({"dialog": dialog} if dialog is not None else {}),
                     )
                 except JudgeError as exc:
                     print(f"bench: model error: {exc}", file=sys.stderr)
@@ -869,7 +1028,9 @@ def run_bench(args):
             tally(pairs * args.repeat, 0, [], "rule (iris-listen --match)", [])[0]
         )
     for mode in modes:
-        row, bad = bench_mode(mode, cases, cfg, args.repeat, ask_model)
+        row, bad = bench_mode(
+            mode, cases, cfg, args.repeat, ask_model, use_dialog=not args.ignore_dialog
+        )
         rows.append(row)
         wrong += bad
     positives = sum(1 for c in cases if c["for_iris"])
@@ -912,6 +1073,7 @@ def summarise(rows, outcomes):
         verdict = r.get("verdict")
         s[verdict] += 1
         s["spooled"] += bool(r.get("spooled"))
+        s["convo"] += r.get("convo") is True
         if isinstance(r.get("latency_s"), (int, float)) and r.get("sent"):
             s.setdefault("_lat", [])
             s["_lat"].append(r["latency_s"])
@@ -934,6 +1096,7 @@ REPORT_HEADER = [
     "errors",
     "shed",
     "superseded",
+    "convo",
     "p50 s",
     "p95 s",
     "voiceprint-dropped",
@@ -957,6 +1120,7 @@ def report_row(label_a, label_b, s):
         str(s["error"]),
         str(s["shed"]),
         str(s["superseded"]),
+        str(s["convo"]),
         fmt_num(percentile(lat, 50)),
         fmt_num(percentile(lat, 95)),
         str(s["out-voiceprint-dropped"]),
@@ -983,7 +1147,7 @@ def build_report(rows, outcomes, days=14, today=None):
                 total[name] += value
     out = [f"# iris-judge report, {oldest} to {today.isoformat()}", ""]
     out += [
-        "`candidates` are utterances the rule ignored; `sent` went to the model; `late` is a yes that came too late; `shed` was over the rate cap or the queue; `superseded` was a yes the relay no longer needed;"
+        "`candidates` are utterances the rule ignored; `sent` went to the model; `late` is a yes that came too late; `shed` was over the rate cap or the queue; `superseded` was a yes the relay no longer needed; `convo` counts the candidates said while he was talking with Iris (they are sent in every mode but `off`);"
     ]
     out += ["the outcomes are what the relay did with the spooled ones.", ""]
     out += ["## By day", ""]
@@ -1139,7 +1303,7 @@ def build_parser():
     bench.add_argument(
         "--cases",
         default=cases_path(),
-        help="jsonl of {context, text, for_iris, note} (default: the installed copy)",
+        help="jsonl of {context, text, for_iris, note, dialog?} (default: the installed copy)",
     )
     bench.add_argument("--modes", default="name,all", help="comma list of name, all")
     bench.add_argument(
@@ -1149,6 +1313,11 @@ def build_parser():
     )
     bench.add_argument(
         "--repeat", type=int, default=1, help="run every case this many times"
+    )
+    bench.add_argument(
+        "--ignore-dialog",
+        action="store_true",
+        help="leave the cases' conversations out: the prompt and the filter as before them",
     )
     bench.add_argument(
         "--show-errors", action="store_true", help="list the cases that were wrong"

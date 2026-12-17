@@ -62,3 +62,19 @@
 {"context": [], "text": "play it again Sam", "for_iris": false, "note": "film quote"}
 {"context": [], "text": "wait what was that noise", "for_iris": false, "note": "plain talk"}
 {"context": [], "text": "tell me about your day", "for_iris": false, "note": "to another person"}
+{"context": [], "dialog": [{"ago": 40, "said": "can you play some songs Iris", "reply": "Playing."}], "text": "leave from the play list a b c", "for_iris": true, "note": "conversation: misheard play from the playlist after music started"}
+{"context": [], "dialog": [{"ago": 40, "said": "can you play some songs Iris", "reply": "Playing."}], "text": "play from the playlist road trip", "for_iris": true, "note": "conversation: music follow-up"}
+{"context": [], "dialog": [{"ago": 40, "said": "can you play some songs Iris", "reply": "Playing."}], "text": "something slower", "for_iris": true, "note": "conversation: change to the music"}
+{"context": [], "dialog": [{"ago": 25, "said": "play the Beatles", "reply": "Playing the Beatles."}], "text": "no the other one", "for_iris": true, "note": "conversation: correction"}
+{"context": [], "dialog": [{"ago": 30, "said": "what's the weather Iris", "reply": "Sunny and 24 degrees today."}], "text": "and tomorrow", "for_iris": true, "note": "conversation: weather follow-up"}
+{"context": [], "dialog": [{"ago": 20, "said": "set a timer for five minutes", "reply": "Timer set for five minutes."}], "text": "make it ten minutes", "for_iris": true, "note": "conversation: change a timer"}
+{"context": ["this soup is hot"], "dialog": [{"ago": 50, "said": "Iris play some jazz", "reply": "Playing jazz."}], "text": "turn it down a bit", "for_iris": true, "note": "conversation: volume after music"}
+{"context": [], "dialog": [{"ago": 35, "said": "what's on my calendar Friday Iris", "reply": "You have a dentist visit at nine."}], "text": "what about on Saturday", "for_iris": true, "note": "conversation: calendar follow-up"}
+{"context": [], "dialog": [{"ago": 40, "said": "can you play some songs Iris", "reply": "Playing."}], "text": "I'll never let you go if you stay with me tonight", "for_iris": false, "note": "conversation: lyrics while music plays"}
+{"context": ["that is the new speaker"], "dialog": [{"ago": 40, "said": "can you play some songs Iris", "reply": "Playing."}], "text": "I asked Iris to play music and it worked", "for_iris": false, "note": "conversation: talk about her"}
+{"context": [], "dialog": [{"ago": 30, "said": "set a timer for ten minutes Iris", "reply": "Timer set."}], "text": "did you eat", "for_iris": false, "note": "conversation: talk to another person"}
+{"context": [], "dialog": [{"ago": 45, "said": "what's the weather Iris", "reply": "Cloudy."}], "text": "we'll be right back after the break", "for_iris": false, "note": "conversation: a TV line"}
+{"context": [], "dialog": [{"ago": 30, "said": "play some music Iris", "reply": "Playing."}], "text": "she said yes to the wedding", "for_iris": false, "note": "conversation: TV dialogue"}
+{"context": [], "dialog": [{"ago": 20, "said": "what's the weather Iris", "reply": "Rain this afternoon."}], "text": "tomorrow works for me honey", "for_iris": false, "note": "conversation: said to another person after the weather"}
+{"context": [], "dialog": [{"ago": 15, "said": "set a timer for twenty minutes Iris", "reply": "Timer set."}], "text": "dinner is at eight don't be late", "for_iris": false, "note": "conversation: talk to another person after a timer"}
+{"context": [], "dialog": [{"ago": 40, "said": "can you play some songs Iris", "reply": "Playing."}], "text": "Iris is really good at finding songs", "for_iris": false, "note": "conversation: talk about her"}
