@@ -3,6 +3,7 @@
 
   ft.py train  --model BASE.nemo --stage DIR --out change.pt [--dev-script read-t3] [--steps N]
                [--lr X] [--train-layers K] [--batch B] [--device cuda|cpu]
+  ft.py lora   --model BASE.nemo --stage DIR --out stem [--steps N] [--lr X] [--layers K] [--rank R] [--kd W]
   ft.py eval   --model BASE.nemo [--delta change.pt] --stage DIR --parts dev,bench --out r.json
                [--device cuda|cpu] [--limit N]
   ft.py export --model BASE.nemo --delta change.pt --export-script export_onnx.py --out-dir DIR
@@ -22,6 +23,7 @@ give it a tmpfs --out-dir and copy out only the int8 files and tokens.txt.
 import argparse
 import json
 import logging
+import math
 import pathlib
 import sys
 import tempfile
@@ -196,6 +198,113 @@ def cmd_train(a):
     save_delta(m, base, a.out)
 
 
+def encoder_loss_mask(lengths, frames):
+    """Boolean mask (batch, frames) of the valid encoder frames."""
+    import torch
+
+    return torch.arange(frames, device=lengths.device)[None, :] < lengths[:, None]
+
+
+def cmd_lora(a):
+    """Train low-rank adapters on the top encoder layers, held close to the base model.
+
+    The loss is the transducer loss on the staged labels plus `--kd` times the mean squared
+    difference between the encoder output of the adapted model and of the base model (adapters
+    switched off) on the same audio, relative to the base output's own energy. Checkpoints (the
+    weight change of every adapted projection, as for `train`) are written every --save-every
+    steps as <out stem>-s<step>.pt; pick one by scoring them, not by the loss."""
+    import lora
+    import torch
+
+    stage = pathlib.Path(a.stage)
+    rows = rows_of(stage, "train", "")
+    LOG.info(
+        "train: %d clips, %.1f min", len(rows), sum(r["duration"] for r in rows) / 60
+    )
+    dev = torch.device(a.device)
+    m = load(a.model, a.device)
+    from omegaconf import OmegaConf, open_dict
+
+    ds = {"manifest_filepath": write_tmp(rows), "sample_rate": 16000, "batch_size": a.batch, "shuffle": True,
+          "num_workers": 2, "pin_memory": True, "max_duration": 25.0, "min_duration": 0.3, "trim_silence": False}  # fmt: skip
+    with open_dict(m.cfg):
+        m.cfg.train_ds = ds
+    m.setup_training_data(OmegaConf.create(ds))
+    m.freeze()
+    names = lora.wrap(m.encoder, a.layers, a.rank, a.alpha, a.dropout)
+    params = []
+    for mod in m.encoder.modules():
+        if hasattr(mod, "A") and hasattr(mod, "base"):
+            mod.A.requires_grad = mod.B.requires_grad = True
+            params += [mod.A, mod.B]
+    LOG.info(
+        "adapters on %d projections, %.2f M trainable parameters",
+        len(names),
+        sum(p.numel() for p in params) / 1e6,
+    )
+    m.to(dev)
+    opt = torch.optim.AdamW(params, lr=a.lr, weight_decay=1e-2, betas=(0.9, 0.98))
+    warm = max(1, a.steps // 10)
+    sched = torch.optim.lr_scheduler.LambdaLR(
+        opt,
+        lambda s: (
+            min(1.0, (s + 1) / warm)
+            * max(0.1, 0.5 * (1 + math.cos(math.pi * s / a.steps)))
+        ),
+    )
+    stem = pathlib.Path(a.out)
+    step, loader = 0, iter(())
+    while step < a.steps:
+        try:
+            batch = next(loader)
+        except StopIteration:
+            loader = iter(m._train_dl)
+            continue
+        sig, sig_len, tr, tr_len = [b.to(dev) for b in batch]
+        with torch.autocast("cuda", dtype=torch.bfloat16, enabled=a.device == "cuda"):
+            m.train()
+            m.preprocessor.eval()
+            enc, enc_len = m.forward(input_signal=sig, input_signal_length=sig_len)
+            dec, tgt_len, _ = m.decoder(targets=tr, target_length=tr_len)
+            joint = m.joint(encoder_outputs=enc, decoder_outputs=dec)
+            nll = m.loss(
+                log_probs=joint,
+                targets=tr,
+                input_lengths=enc_len,
+                target_lengths=tgt_len,
+            )
+            kd = torch.zeros((), device=dev)
+            if a.kd > 0:
+                with torch.no_grad():
+                    m.eval()
+                    lora.enable(m.encoder, False)
+                    ref, _ = m.forward(input_signal=sig, input_signal_length=sig_len)
+                    lora.enable(m.encoder, True)
+                mask = encoder_loss_mask(enc_len, enc.shape[-1])[:, None, :]
+                diff = ((enc.float() - ref.float()) ** 2 * mask).sum()
+                kd = diff / ((ref.float() ** 2 * mask).sum() + 1e-6)
+            loss = nll + a.kd * kd
+        opt.zero_grad(set_to_none=True)
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(params, 1.0)
+        opt.step()
+        sched.step()
+        step += 1
+        if step % 10 == 0:
+            LOG.info(
+                "step %d nll %.3f kd %.4f lr %.2e",
+                step,
+                float(nll),
+                float(kd),
+                sched.get_last_lr()[0],
+            )
+        if step % a.save_every == 0 or step == a.steps:
+            path = f"{stem.with_suffix('')}-s{step}.pt"
+            d = lora.delta(lora.state(m.encoder), a.alpha)
+            torch.save({k: v.to(torch.bfloat16) for k, v in d.items()}, path)
+            LOG.info("saved %s (%d tensors)", path, len(d))
+
+
 def cmd_export(a):
     """sherpa-onnx's export_onnx.py run on the base model plus a delta, in --out-dir."""
     import importlib.util
@@ -243,6 +352,31 @@ def main():
     t.add_argument(
         "--device", default="cuda", help="cuda or cpu (cpu only for a smoke test)"
     )
+    lo = sub.add_parser(
+        "lora", help="low-rank adapters with an encoder-output tie to the base"
+    )
+    lo.add_argument("--model", required=True)
+    lo.add_argument("--stage", required=True)
+    lo.add_argument(
+        "--out", required=True, help="checkpoint name stem: <stem>-s<step>.pt"
+    )
+    lo.add_argument("--steps", type=int, default=600)
+    lo.add_argument("--save-every", type=int, default=100)
+    lo.add_argument("--lr", type=float, default=1e-4)
+    lo.add_argument(
+        "--layers", type=int, default=12, help="adapted layers, counted from the top"
+    )
+    lo.add_argument("--rank", type=int, default=8)
+    lo.add_argument("--alpha", type=float, default=16.0)
+    lo.add_argument("--dropout", type=float, default=0.05)
+    lo.add_argument(
+        "--kd",
+        type=float,
+        default=1.0,
+        help="weight of the encoder-output tie to the base",
+    )
+    lo.add_argument("--batch", type=int, default=8)
+    lo.add_argument("--device", default="cuda")
     x = sub.add_parser("export")
     x.add_argument("--model", required=True)
     x.add_argument("--delta", required=True)
@@ -254,7 +388,9 @@ def main():
     x.add_argument("--out-dir", required=True)
     a = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
-    {"eval": cmd_eval, "train": cmd_train, "export": cmd_export}[a.cmd](a)
+    {"eval": cmd_eval, "train": cmd_train, "lora": cmd_lora, "export": cmd_export}[
+        a.cmd
+    ](a)
 
 
 if __name__ == "__main__":
