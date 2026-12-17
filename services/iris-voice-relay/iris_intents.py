@@ -1600,6 +1600,33 @@ def reference_intent(text):
     return found if found is not None and found.name in reference_names() else None
 
 
+def rewrite_of(text, origin, intent):
+    """The words `intent` was matched on when they are not the words said: an alias ("lamb
+    off" read as "lamp off"), a repaired lamp look, a bent or learned command. None when the
+    intent stands on the words as said (a row of the table covers them whole) or when there
+    is no intent. Pure: a repair of the transcript that the relay's own matcher made, for the
+    repairs store."""
+    core = normalize(text)
+    if intent is None or not core:
+        return None
+    if any(first_match(core, patterns) for _, patterns, _ in INTENTS):
+        return None
+    return intent.text if intent.text and intent.text != core else None
+
+
+def transport_or_volume(name):
+    """The family of the music intent `name` for telling an undo from a new command: "volume"
+    for the volume intents, "transport" for the other music ones; the subject (lamp, timer)
+    for the rest, the name itself when it has none."""
+    subject = SUBJECTS.get(name)
+    if subject == MUSIC_SUBJECT:
+        return "volume" if name in VOLUME_INTENTS else "transport"
+    return subject or name
+
+
+VOLUME_INTENTS = frozenset({"volume_up", "volume_down", "set_volume", "mute", "unmute"})
+
+
 def sound_alikes(path=None):
     """The sound-alike line of the reference from the alias file `path` (default
     ALIASES_PATH): "lamb, lump = lamp", the misheard words of SOUND_ALIKE_TARGETS (single

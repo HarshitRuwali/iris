@@ -50,3 +50,19 @@
 {"text": "what song is this", "state": {"music": "playing", "conversation": []}, "want": "local:now_playing"}
 {"text": "yes the second one", "state": {"music": "none", "conversation": [{"you": "Turn a lamp on", "iris": "Which lamp do you mean, the desk lamp or the floor lamp?"}]}, "want": "hermes"}
 {"text": "make it warmer", "state": {"music": "none", "conversation": [{"you": "Turn the floor lamp on", "iris": "The floor lamp is on."}]}, "want": "hermes"}
+{"text": "how much tie is left on the timer", "state": {"music": "none", "conversation": [{"you": "set a timer for ten minutes", "iris": "Timer set for 10 minutes."}], "timers": "9 minutes left"}, "want": "do:left"}
+{"text": "and to mullah", "state": {"music": "none", "conversation": [{"you": "what is the weather today", "iris": "It is 24 degrees and clear."}]}, "want": "do:tomorrow"}
+{"text": "brighter the lump", "state": {"music": "none", "conversation": [], "lamp": "on, warm, brightness 60"}, "want": "do:brighter"}
+{"text": "next wan", "state": {"music": "playing", "conversation": [{"you": "play my focus playlist", "iris": "Playing your focus playlist."}]}, "want": "do:next"}
+{"text": "what about fry day", "state": {"music": "none", "conversation": [{"you": "what is on my calendar today", "iris": "You have a call at three."}]}, "want": "do:friday"}
+{"text": "make it more warm er", "state": {"music": "none", "conversation": [{"you": "turn the lamp on", "iris": "The lamp is on."}], "lamp": "on, white, brightness 80"}, "want": "do:warm"}
+{"text": "and then the weakened", "state": {"music": "none", "conversation": [{"you": "what is the weather tomorrow", "iris": "Sunny, 26 degrees."}], "origin": "follow"}, "want": "do:weekend"}
+{"text": "make it a little louder pliz", "state": {"music": "playing", "conversation": []}, "want": "do:volume"}
+{"text": "add some mow time", "state": {"music": "none", "conversation": [{"you": "set a timer for five minutes", "iris": "Timer set for 5 minutes."}], "timers": "4 minutes left"}, "want": "do:time"}
+{"text": "what is the capital of france", "state": {"music": "none", "conversation": [{"you": "set a timer for ten minutes", "iris": "Timer set for 10 minutes."}], "timers": "9 minutes left"}, "want": "hermes"}
+{"text": "and what about the weekend", "state": {"music": "none", "conversation": [{"you": "what is the weather tomorrow", "iris": "Sunny, 26 degrees."}]}, "want": "hermes"}
+{"text": "thanks that was all i needed", "state": {"music": "none", "conversation": [{"you": "what is the weather today", "iris": "It is 24 degrees and clear."}]}, "want": "hermes"}
+{"text": "that song was my favourite one", "state": {"music": "playing", "conversation": []}, "want": "hermes"}
+{"text": "lump awf", "state": {"music": "none", "conversation": [{"you": "what is the weather today", "iris": "It is 24 degrees and clear."}]}, "want": "ask:lamp"}
+{"text": "tie more", "state": {"music": "none", "conversation": [{"you": "what is the weather today", "iris": "It is 24 degrees and clear."}]}, "want": "ask:timer"}
+{"text": "the cat sat on the mat while we ate", "state": {"music": "none", "conversation": [{"you": "what is on my calendar today", "iris": "You have a call at three."}], "origin": "follow"}, "want": "drop"}

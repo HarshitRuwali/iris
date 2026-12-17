@@ -21,7 +21,7 @@ class CasesFile(unittest.TestCase):
     def test_enough_cases_of_every_kind(self):
         self.assertGreaterEqual(len(CASES), 40)
         kinds = {c["want"].split(":")[0] for c in CASES}
-        self.assertEqual(kinds, {"local", "ask", "hermes", "drop"})
+        self.assertEqual(kinds, {"local", "ask", "do", "hermes", "drop"})
         for want in ("ask:next", "ask:volume", "ask:lamp", "ask:timer", "ask:resume"):
             self.assertTrue(any(c["want"].startswith(want) for c in CASES), want)
 
@@ -31,9 +31,10 @@ class CasesFile(unittest.TestCase):
             self.assertIn(c["state"].get("music", "none"), g.MUSIC)
             self.assertNotIn(c["text"], texts, "duplicate case")
             texts.add(c["text"])
+            self.assertIn(c["state"].get("origin", "wake"), ("wake", "follow"))
             for turn in c["state"].get("conversation", []):
                 self.assertEqual(set(turn), {"you", "iris"})
-            self.assertRegex(c["want"], r"^(local:\w+|ask:.+|hermes|drop)$")
+            self.assertRegex(c["want"], r"^(local:\w+|ask:.+|do:.+|hermes|drop)$")
 
     def test_local_wants_are_what_the_matcher_takes(self):
         for c in CASES:
@@ -70,6 +71,18 @@ class Scoring(unittest.TestCase):
         self.assertEqual(j("local:pause", "ask:pause the music"), "correct")
         self.assertEqual(j("local:pause", "ask:next song"), "ask-on-clear")
         self.assertEqual(j("local:pause", "local:pause"), "correct")
+        self.assertEqual(j("do:tomorrow", "do:what is the weather tomorrow"), "correct")
+        self.assertEqual(j("do:tomorrow", "do:what is the time"), "bad-do")
+        self.assertEqual(
+            j("do:tomorrow", "ask:what is the weather tomorrow"), "ask-on-clear"
+        )
+        self.assertEqual(j("hermes", "do:what is the weather"), "bad-do")
+        self.assertEqual(j("ask:lamp", "do:turn the lamp off"), "bad-do")
+        self.assertEqual(j("drop", "do:next song"), "bad-do")
+        self.assertEqual(j("local:pause", "do:pause the music"), "correct")
+        playing = {"text": "x", "state": {"music": "playing"}, "want": "ask:next"}
+        self.assertEqual(g.judge(MOD, playing, "do:next song"), "correct")
+        self.assertEqual(g.judge(MOD, self.case("ask:next"), "do:next song"), "bad-do")
 
     def test_outcomes_of_replies(self):
         c = self.case("hermes")

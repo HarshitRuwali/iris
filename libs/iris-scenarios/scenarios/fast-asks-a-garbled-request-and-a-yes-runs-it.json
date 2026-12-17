@@ -28,7 +28,7 @@
       "touched"
     ],
     "fast": [
-      {"request":{"max_tokens":200,"messages":[{"prompt":"fnv:99e5127ceb","role":"system"},{"content":"[Now: <time>. No weather report is available: a weather question is => hermes.]\n\n[She was addressed by name, so => ask is allowed for garbled words.]\n\nmy pillow knit sing that mouse","role":"user"}],"model":"qwen3.8-27b","reasoning_effort":"none","stream":true}}
+      {"request":{"max_tokens":200,"messages":[{"prompt":"fnv:b1a3b1b732","role":"system"},{"content":"[Now: <time>. No weather report is available: a weather question is => hermes.]\n\n[She was addressed by name, so => ask and => do are allowed for garbled words.]\n\nmy pillow knit sing that mouse","role":"user"}],"model":"qwen3.8-27b","reasoning_effort":"none","stream":true}}
     ],
     "fs": [
       {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav","1700000002000.json","1700000002000.wav"]}

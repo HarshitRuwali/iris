@@ -92,9 +92,60 @@ repair as usual.
 
 ### A garbled request, and a question when unsure
 
-Offered only when the wake session said her name first, last or alone (`name_at` in the
-spool json); the request then carries a note in brackets, "She was addressed by name, so
-=> ask is allowed for garbled words." and nothing else gets one. The relay refuses an
+The fast tier sees more than the words for every request, all in the bracketed lines before
+them (never in the constant system prompt): the time, the weather report, the player's line
+("Music: playing ..." or "Music: paused."), the lamp's last commanded state ("Lamp: on, warm,
+brightness 60." from `IRIS_LAMP_STATE`, a small file read, no lamp command: it is the state the
+lamp daemon last commanded, not a reading of the lamp, so a change made at the lamp itself is
+not in it), the running
+timers ("Timers: 9 minutes left.") and, as messages, the recent conversation (local commands
+and the outcome of an ask or a do included, work exchanges left out). From that it may answer
+a garbled request in one of two ways.
+
+`=> do: <request>` means the words are garbled but everything it can see makes one reading
+clearly the meant one ("how much tie is left on the timer" after a ten minute timer, "and to mullah" while
+talking about the weather, "brighter the lump" with the lamp on, "next wan" after a playlist).
+It is offered to a wake session whose name stood first, last or alone and to a follow session
+(the conversation is the context); the request carries a note in brackets for either. The
+relay judges whose voice it is first (the voiceprint scorer, outside the relay lock), then:
+
+- In his voice and a usual local command (`iris_intents.reference_intent`'s commands, which
+  covers music, volume, lamp, timers, time and date, stop talking; not `unmute`), it runs at
+  once, replying as the plain command would (a quiet one is posted, not said). A level or a
+  count in it (a volume level, a timer's number and unit) must be one he said, else he is asked
+  "Did you mean ...?" instead. A play command (a new search) runs only when the conversation
+  or the player's line already names what it plays (whole words); otherwise it goes the way of
+  anything else that is not a usual command.
+- In his voice and anything else, it goes to Hermes as the interpreted request followed by
+  `(heard as: <his words>)`, but only when it is as close a repair of his words as a repair of
+  the fast tier must be (it leaves words out, changes at most three words or a third of them, or
+  is a local command built from his words); a longer rewrite is not sent, Hermes gets his words
+  as said (`do: not a close repair of his words`). It is an ordinary Hermes run: any approval it
+  needs is asked and answered as always, and a destructive or outward action still needs his
+  spoken yes. A `do` never confirms anything: while any question is open (an approval, a "Did
+  you mean ...?", a yes waiting out its veto window), or when the request itself reads as a yes
+  or a no, it does nothing of its own and his words go to Hermes as said.
+- Not in his voice (the scorer answered with a low score): a wake session gets the question
+  below when the request is a usual command (else Hermes gets his words as said); a follow
+  session is dropped (`do: follow not verified as his voice, dropped`). No answer from the
+  scorer is not a low score: his words go to Hermes as said, for a wake and a follow session
+  alike, adopting the run held beside the fast tier.
+- A stop, or a newer wake or follow session, that comes while the scorer is answering wins:
+  nothing is done.
+- The room gets `You: heard: <raw> -> did: <request>` with the recording, the history holds
+  his raw words and the reply followed by "(acted on a garbled request)", and the repairs
+  store gets a record ([the repairs store](corpus-and-eval.md#the-repairs-store)). A stop,
+  "no", "undo" or "don't" within `IRIS_UNDO_S` seconds, or a different command of the same
+  family, marks that record `corrected`; nothing is undone for him (pause and skip are undone
+  by his next command).
+- `=> do` is refused (`fast: do refused (<why>)`) for a heard or armed session, a wake with no
+  name in it and an empty request; the request then goes to Hermes with his words.
+
+`=> ask: <guess>` is for when the tier is genuinely unsure. Offered only when the wake
+session said her name first, last or alone (`name_at` in the spool json); the request then
+carries a note in brackets, "She was addressed by name, so => ask and => do are allowed for
+garbled words." and a follow session gets its own note for `=> do`; no other session gets
+one. The relay refuses an
 `=> ask` for any other session (a follow, a heard or armed one, or a wake with no name in
 it: a sound-alike, "Friday", an older listener; her name said with nothing else does
 count), for an empty guess and for a guess that is not one of the usual local commands
@@ -130,7 +181,15 @@ stands for `IRIS_ASK_TTL_S` seconds (default 12) from then.
   and her line; the history holds his raw words and "Did you mean <guess>?". The guess's
   own run is posted without a "You:" line, since the room already has it.
 
-The journal says `fast: route ask`, `ask: put a guess of <n> words`, `ask: yes, running the
+One case is acted on without asking: while music is playing (the player's line, not paused),
+a guess that is a transport or volume command (pause, resume, next, previous, volume up,
+volume down, set volume, mute, unmute, now playing; never a new search) for a wake by her name
+whose recording is his voice (the scorer answered and it scored as his) runs at once, as for a
+`do` (`ask: acted directly (music playing): <intent>`). Paused music, a lamp or timer guess,
+another voice and no answer from the scorer ask as above.
+
+The journal says `fast: route ask`, `fast: route do`, `do: acted (<intent>)`, `do: handed to
+Hermes`, `ask: put a guess of <n> words`, `ask: yes, running the
 guess`, `ask: no` or `ask: dropped (timed out | superseded | never spoken)`, never the words.
 
 The prompt keeps `=> drop` for text that is clearly not for her, and `=> ask` for what could

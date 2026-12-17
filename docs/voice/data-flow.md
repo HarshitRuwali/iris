@@ -90,7 +90,9 @@ EMEET mic -> pw-record -> iris-listen -> voice-spool/<ms>.wav + <ms>.json
    sends a question that needs the web to Hermes on the lookup model, drops a follow-up
    that was clearly not meant for her, asks "Did you mean ...?" when her name was said and
    the words are garbled but could be one of his usual commands (see [a garbled
-   request](fast-tier.md#a-garbled-request-and-a-question-when-unsure)), and hands the rest to Hermes. A Hermes run starts at once
+   request](fast-tier.md#a-garbled-request-and-a-question-when-unsure)), does what the
+   conversation and the state of the room make clear when the garbled words have one
+   clear reading, in his voice (`=> do`, same section), and hands the rest to Hermes. A Hermes run starts at once
    (`POST /v1/runs`, the warm desk session or, with `IRIS_WARM_SESSION=0`, its own session
    `iris-voice-<ms>`, see [The warm desk session](fast-tier.md#the-warm-desk-session)), in parallel with
    runs still going (up to 4; more wait for a slot, and a run holds its slot from the moment it

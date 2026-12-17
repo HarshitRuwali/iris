@@ -14,21 +14,28 @@ pass each, in order, no retries (the model server is shared with the voice loop)
 
 A case first goes through the relay's local matcher, as in production: when it is a local
 command the outcome is local:<intent> and the model is not asked (the same for both prompts).
-`want` is local:<intent>, ask:<substring of the guess>, hermes (an answer, a lookup or Hermes,
-anything but ask or drop) or drop. An ask whose guess the matcher maps to the wanted local
-intent also counts for a local want. Outcomes are scored:
+`want` is local:<intent>, ask:<substring of the guess>, do:<substring of the request>
+(`=> do`: acted on because the conversation and the state make one reading clear), hermes (an
+answer, a lookup or Hermes, anything but ask, do or drop) or drop. An ask whose guess the
+matcher maps to the wanted local intent also counts for a local want. A case's state may hold
+`music` (playing, paused, none), `lamp` and `timers` (the words of the bracketed lines, e.g.
+"on, warm, brightness 60" and "9 minutes left"), `origin` (wake, the default, or follow) and
+the `conversation` so far. Outcomes are scored:
 
   correct        the outcome is the wanted one
-  wrong          anything else that is not one of the two below
-  ask-on-clear   asked "Did you mean ...?" for a case that wanted local, hermes or drop (an ask
-                 with the wrong guess, for a case that wanted an ask, is wrong)
+  wrong          anything else that is not one of the three below
+  ask-on-clear   asked "Did you mean ...?" for a case that wanted local, hermes, drop or do (an
+                 ask with the wrong guess, for a case that wanted an ask, is wrong)
   drop-of-real   dropped a case that wanted anything but drop
+  bad-do         acted on a case that wanted anything but that do (a sensible request that was
+                 rewritten, or a case that was only guessable and should have been asked)
 
 Nothing is written, spoken or started. --dry-run builds every body and prints sizes, sending
 nothing."""
 
 import argparse
 import importlib.util
+import inspect
 import json
 import os
 import pathlib
@@ -105,12 +112,24 @@ def read_cases(path):
 
 
 def request_for(case):
+    origin = case["state"].get("origin", "wake")
     return types.SimpleNamespace(
         text=case["text"],
-        origin="wake",
-        name_at="first",
+        origin=origin,
+        name_at="first" if origin == "wake" else "",
         weak_busy=lambda: False,
     )
+
+
+def state_line(case):
+    """The lamp and timer lines of the case's state, as the relay words them."""
+    state = case["state"]
+    lines = []
+    if state.get("lamp"):
+        lines.append(f"Lamp: {state['lamp']}.")
+    if state.get("timers"):
+        lines.append(f"Timers: {state['timers']}.")
+    return " ".join(lines)
 
 
 def history_of(case):
@@ -126,6 +145,11 @@ def history_of(case):
 def body_for(mod, case):
     """The fast tier's request body for `case` under `mod`'s prompt."""
     music = MUSIC[case["state"].get("music", "none")]
+    extra = (
+        (state_line(case),)
+        if "state" in inspect.signature(mod.fast_input).parameters
+        else ()
+    )
     return {
         "model": mod.fast_model(),
         "stream": True,
@@ -134,7 +158,10 @@ def body_for(mod, case):
         "messages": [
             {"role": "system", "content": mod.fast_prompt()},
             *history_of(case),
-            {"role": "user", "content": mod.fast_input(request_for(case), "", music)},
+            {
+                "role": "user",
+                "content": mod.fast_input(request_for(case), "", music, *extra),
+            },
         ],
     }
 
@@ -170,6 +197,8 @@ def outcome_of(mod, reply, case):
     route, request = mod.parse_header(line)
     if route == "ask":
         return f"ask:{mod.guess_words(request)}"
+    if route == "do" and hasattr(mod, "do_words"):
+        return f"do:{mod.do_words(request)}"
     if route == "hermes" and request:
         found = mod.iris_intents.match(mod.squash(request), "wake")
         if found is not None and found.name in mod.REPAIR_LOCAL:
@@ -177,28 +206,36 @@ def outcome_of(mod, reply, case):
     return route if route in ("answer", "lookup", "hermes", "drop") else "hermes"
 
 
-def judge(mod, case, outcome):
-    """One of "correct", "wrong", "ask-on-clear", "drop-of-real" for `outcome`."""
+def wanted(mod, case, outcome):
+    """True when `outcome` is the one `case` wants."""
     want = case["want"]
-    asked = outcome.startswith("ask:")
+    asked, did = outcome.startswith("ask:"), outcome.startswith("do:")
+    if want.startswith("do:"):
+        return did and want[3:].lower() in outcome[3:].lower()
     if want.startswith("ask:"):
-        ok = asked and want[4:].lower() in outcome[4:].lower()
-    elif want.startswith("local:"):
-        guess = (
-            mod.iris_intents.match(outcome[4:], "wake", lambda: True) if asked else None
-        )
-        ok = outcome == want or (guess is not None and f"local:{guess.name}" == want)
-    elif want == "hermes":
-        ok = outcome in ("answer", "lookup", "hermes")
-    else:
-        ok = outcome == want
-    if ok:
+        # while music plays the relay acts on a transport or volume ask at once, so a do of
+        # the same reading is as good
+        playing = case["state"].get("music") == "playing"
+        said = outcome.partition(":")[2].lower()
+        return (asked or (did and playing)) and want[4:].lower() in said
+    if want.startswith("local:"):
+        said = outcome[4:] if asked else outcome[3:] if did else ""
+        guess = mod.iris_intents.match(said, "wake", lambda: True) if said else None
+        return outcome == want or (guess is not None and f"local:{guess.name}" == want)
+    if want == "hermes":
+        return outcome in ("answer", "lookup", "hermes")
+    return outcome == want
+
+
+def judge(mod, case, outcome):
+    """One of "correct", "wrong", "ask-on-clear", "drop-of-real", "bad-do" for `outcome`."""
+    if wanted(mod, case, outcome):
         return "correct"
-    if asked and not want.startswith("ask:"):
+    if outcome.startswith("do:"):
+        return "wrong" if case["want"].startswith("local:") else "bad-do"
+    if outcome.startswith("ask:") and not case["want"].startswith("ask:"):
         return "ask-on-clear"
-    if outcome == "drop":
-        return "drop-of-real"
-    return "wrong"
+    return "drop-of-real" if outcome == "drop" else "wrong"
 
 
 def run(mod, url, cases):
@@ -229,7 +266,7 @@ def dry_run(old_mod, new_mod, cases):
     return 0
 
 
-VERDICTS = ("correct", "wrong", "ask-on-clear", "drop-of-real")
+VERDICTS = ("correct", "wrong", "ask-on-clear", "drop-of-real", "bad-do")
 
 
 def table(old, new):
@@ -258,7 +295,11 @@ def differences(old, new):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--cases", default=str(DEFAULT_CASES))
-    ap.add_argument("--old-ref", default=DEFAULT_OLD, help="git ref of the old prompt")
+    ap.add_argument(
+        "--old-ref",
+        default=DEFAULT_OLD,
+        help="git ref of the old prompt (default: the one before the ask route)",
+    )
     ap.add_argument(
         "--dry-run", action="store_true", help="build the bodies, send nothing"
     )
