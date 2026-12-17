@@ -2,22 +2,27 @@
 # Runs on the GPU host as root (sudo systemd-run --unit iris-asr-ft-<run> bash run-gpu.sh): stops
 # llama-server to free the GPU, scores the base model, trains and scores each config, picks one,
 # scores it once on read-v1, exports it to sherpa-onnx int8, and always starts llama-server again.
-# Expects in $W: ft.py and textmetrics.py (tools/textmetrics.py: ft.py imports it from its own
+# Expects in $W: ft.py, choose.py and textmetrics.py (tools/textmetrics.py: ft.py imports it from its own
 # folder), export_onnx.py (sherpa-onnx, pinned), venv/ (uv), model/<base>.nemo and
-# data/stage-1 (prep.py). Results in $W/out/$RUN: base.json, <config>.pt/.json, choice.txt,
+# data/$STAGE_NAME (prep.py, plus room.py's room clips). Results in $W/out/$RUN: base.json, <config>.pt/.json, choice.txt,
 # read-v1-*.json, export-<config>/, log. W (default $HOME/build/iris-asr-ft; under sudo
-# $HOME may be root's, so pass W), RUN and CONFIGS can be set in the environment.
+# $HOME may be root's, so pass W), RUN, STAGE_NAME (default stage-1) and CONFIGS can be set in the
+# environment.
 set -uo pipefail
 W=${W:-$HOME/build/iris-asr-ft}
 RUN=${RUN:-run1}
 OUT=$W/out/$RUN
-STAGE=/w/data/stage-1
+STAGE_NAME=${STAGE_NAME:-stage-1}
+STAGE=/w/data/$STAGE_NAME
+# The held-out room clips are scored too when the stage has them (room.py stage).
+PARTS=dev,bench
+[ -f "$W/data/$STAGE_NAME/room-dev/manifest.jsonl" ] && PARTS=dev,bench,room-dev
 mkdir -p "$OUT"
 exec >>"$OUT/log" 2>&1
 log() { echo "$(date -u +%H:%M:%S) $*"; }
 
 # Before llama-server is stopped: a missing file would fail every job after the GPU is taken.
-for f in ft.py textmetrics.py; do
+for f in ft.py choose.py textmetrics.py; do
   [ -f "$W/$f" ] || { log "missing $W/$f (copy tools/asr-finetune/* and tools/textmetrics.py into $W)"; exit 1; }
 done
 
@@ -48,7 +53,7 @@ sleep 5
 nvidia-smi --query-gpu=memory.used --format=csv,noheader | sed 's/^/gpu /'
 
 BASE=/w/model/parakeet-unified-en-0.6b.nemo
-job base eval --model "$BASE" --stage "$STAGE" --parts dev,bench --out "/w/out/$RUN/base.json" || exit 1
+job base eval --model "$BASE" --stage "$STAGE" --parts "$PARTS" --out "/w/out/$RUN/base.json" || exit 1
 
 # name lr steps layers. Each config trains its weight change, then is scored in a new process.
 CONFIGS="${CONFIGS:-a 1e-5 150 8
@@ -57,24 +62,13 @@ c 1e-5 300 16}"
 while read -r name lr steps layers; do
   job "train-$name" train --model "$BASE" --stage "$STAGE" --out "/w/out/$RUN/$name.pt" \
     --lr "$lr" --steps "$steps" --train-layers "$layers" || continue
-  job "eval-$name" eval --model "$BASE" --delta "/w/out/$RUN/$name.pt" --stage "$STAGE" --parts dev,bench \
+  job "eval-$name" eval --model "$BASE" --delta "/w/out/$RUN/$name.pt" --stage "$STAGE" --parts "$PARTS" \
     --out "/w/out/$RUN/$name.json" || continue
 done <<<"$CONFIGS"
 log "training finished; choosing"
-# The choice: lowest dev WER, below base, among configs whose bench WER is at most 0.5 points above base.
-CHOICE=$(docker run --rm -v "$W:/w" python:3.11 python3 -I -c '
-import json, pathlib, sys
-o = pathlib.Path(sys.argv[1])
-base = json.loads((o / "base.json").read_text())
-best = None
-for p in sorted(o.glob("[a-z].json")):
-    r = json.loads(p.read_text())
-    if r["bench"]["wer"]["all"] > base["bench"]["wer"]["all"] + 0.5:
-        continue
-    if r["dev"]["wer"]["all"] < base["dev"]["wer"]["all"] and (best is None or r["dev"]["wer"]["all"] < best[1]):
-        best = (p.stem, r["dev"]["wer"]["all"])
-print(best[0] if best else "none")
-' "/w/out/$RUN")
+# The choice (choose.py): lowest dev WER below base, among configs that stay within the bench and
+# room limits against the base.
+CHOICE=$(docker run --rm -v "$W:/w" python:3.11 python3 -I /w/choose.py "/w/out/$RUN")
 log "choice: $CHOICE"
 echo "$CHOICE" >"$OUT/choice.txt"
 job read-v1-base eval --model "$BASE" --stage "$STAGE" --parts read-v1 --out "/w/out/$RUN/read-v1-base.json"

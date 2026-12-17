@@ -2277,6 +2277,8 @@ class Voice:
             )
         if r.returncode:
             log(f"matrix post failed (exit {r.returncode})")
+        elif r.stderr.startswith("queued:"):
+            log("matrix post queued by the gateway for a retry")
 
 
 # ---- Hermes runs ---------------------------------------------------------------------------
