@@ -61,7 +61,7 @@ runners.
   | `pre-commit/<scope>` | `PRE_COMMIT_HOME` (hook environments) |
   | `sherpa/<scope>/v<version>` | the prebuilt sherpa-onnx static library, once per version (`SHERPA_ONNX_LIB_DIR`) |
 
-  `<scope>` is `pr` or `main`. A target directory over 20 GB (`CI_TARGET_MAX_GB`) is cleared
+  `<scope>` is `pr` or `main`. A target directory over 8 GB (`CI_TARGET_MAX_GB`) is cleared
   before the build, so the disk cannot fill up.
 - **Clearing a cache:** on the VM, as the runner user, remove the directory, for example
   `rm -rf /srv/ci-cache/target/pr/rust` for a pull request build that misbehaves, or

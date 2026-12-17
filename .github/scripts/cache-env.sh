@@ -16,13 +16,13 @@
 #   ROOT/pre-commit/<scope>   PRE_COMMIT_HOME
 #   ROOT/sherpa/<scope>       CI_SHERPA_DIR (see fetch-sherpa.sh)
 #
-# A target directory larger than CI_TARGET_MAX_GB (default 20) is removed before the build, so
+# A target directory larger than CI_TARGET_MAX_GB (default 8) is removed before the build, so
 # the disk of a long-lived runner cannot fill up; the next build starts cold.
 set -euo pipefail
 
 job=${1:-}
 root=${CI_CACHE_ROOT:-/srv/ci-cache}
-max_gb=${CI_TARGET_MAX_GB:-20}
+max_gb=${CI_TARGET_MAX_GB:-8}
 case "${GITHUB_EVENT_NAME:-}" in
   pull_request) scope="pr" ;;
   *) scope="main" ;;
