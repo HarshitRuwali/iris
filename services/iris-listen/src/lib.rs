@@ -746,13 +746,29 @@ pub fn ends_sentence(text: &str) -> bool {
     t.ends_with(['.', '?', '!'])
 }
 
+/// True when every word of `text` is a plain yes or no ("Yes.", "No, no.", "Okay."). Such a
+/// reply answers a question the relay asked, and a correction may follow it ("Yes. ... but
+/// don't restart it"), so it never takes the shorter dispatch wait.
+pub fn is_bare_answer(text: &str) -> bool {
+    const ANSWERS: [&str; 10] = [
+        "yes", "yeah", "yep", "yup", "no", "nope", "nah", "ok", "okay", "sure",
+    ];
+    let mut words = text
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|w| !w.is_empty())
+        .peekable();
+    words.peek().is_some() && words.all(|w| ANSWERS.contains(&w.to_lowercase().as_str()))
+}
+
 /// How long after its last utterance the session with `text` is dispatched: `final_s`
 /// (`DISPATCH_FINAL_S`) when the text ends a sentence and that is shorter, else `dispatch_s`
 /// (`DISPATCH_S`). A sentence that is finished is unlikely to be continued, so it need not wait
-/// out the pause that protects a request still being said ("Yes. ... but don't restart it" is
-/// still joined when the pause is shorter than `final_s`).
-pub fn dispatch_wait(text: &str, dispatch_s: f64, final_s: f64) -> f64 {
-    if ends_sentence(text) {
+/// out the pause that protects a request still being said. Two cases keep the full
+/// `dispatch_s` whatever the text ends in, because the wait exists so a correction joins them:
+/// an `armed` session (an answer to an open question) and a bare yes or no ([`is_bare_answer`]),
+/// so "Yes." followed by "No wait, don't" within `dispatch_s` is still one session.
+pub fn dispatch_wait(text: &str, armed: bool, dispatch_s: f64, final_s: f64) -> f64 {
+    if !armed && ends_sentence(text) && !is_bare_answer(text) {
         dispatch_s.min(final_s.max(0.0))
     } else {
         dispatch_s
@@ -1880,18 +1896,58 @@ mod endpoint_tests {
     #[test]
     fn dispatch_wait_is_shorter_only_for_a_finished_sentence() {
         use super::dispatch_wait;
-        assert_eq!(dispatch_wait("Pause the music.", 0.6, 0.4), 0.4);
-        assert_eq!(dispatch_wait("Pause the music", 0.6, 0.4), 0.6);
+        assert_eq!(dispatch_wait("Pause the music.", false, 0.6, 0.4), 0.4);
+        assert_eq!(dispatch_wait("Pause the music", false, 0.6, 0.4), 0.6);
         // never longer than DISPATCH_S, and a negative setting cannot make it negative
-        assert_eq!(dispatch_wait("Pause the music.", 0.3, 0.4), 0.3);
-        assert_eq!(dispatch_wait("Pause the music.", 0.6, -1.0), 0.0);
+        assert_eq!(dispatch_wait("Pause the music.", false, 0.3, 0.4), 0.3);
+        assert_eq!(dispatch_wait("Pause the music.", false, 0.6, -1.0), 0.0);
+    }
+
+    #[test]
+    fn yes_no_and_armed_sessions_keep_the_full_wait() {
+        use super::{dispatch_wait, is_bare_answer};
+        for t in ["Yes.", "No.", "Yeah, okay.", "No, no!", "Sure."] {
+            assert!(is_bare_answer(t), "{t}");
+            assert_eq!(dispatch_wait(t, false, 0.6, 0.4), 0.6, "{t}");
+        }
+        for t in ["", "Yes, restart it.", "No wait.", "Yes. No wait, don't."] {
+            assert!(!is_bare_answer(t), "{t}");
+        }
+        // an armed (answer window) session waits in full, whatever it says
+        assert_eq!(dispatch_wait("Restart the server.", true, 0.6, 0.4), 0.6);
+        assert_eq!(dispatch_wait("Restart the server.", false, 0.6, 0.4), 0.4);
+    }
+
+    #[test]
+    fn a_correction_right_after_yes_joins_it() {
+        use super::dispatch_wait;
+        let due = |text: &str, now: f64| {
+            session_due(
+                true,
+                now,
+                10.0,
+                18.0,
+                dispatch_wait(text, false, 0.6, 0.4),
+                false,
+            )
+        };
+        // "Yes." is still open 0.5 s after it ended, so the correction can still join it
+        assert!(!due("Yes.", 10.5));
+        assert!(due("Yes.", 10.6));
     }
 
     #[test]
     fn finished_sentence_dispatches_sooner_through_session_due() {
         use super::dispatch_wait;
         let due = |text: &str, now: f64| {
-            session_due(true, now, 10.0, 18.0, dispatch_wait(text, 0.6, 0.4), false)
+            session_due(
+                true,
+                now,
+                10.0,
+                18.0,
+                dispatch_wait(text, false, 0.6, 0.4),
+                false,
+            )
         };
         assert!(due("Pause the music.", 10.4));
         assert!(!due("Pause the music", 10.4));
@@ -2414,6 +2470,29 @@ mod window_tests {
         let mut w = Window::closed();
         w.arm(now, 15.0);
         w
+    }
+
+    #[test]
+    fn a_correction_after_yes_joins_the_open_session_even_after_the_window() {
+        let w = follow_window(0.0);
+        assert!(!w.covers(9.0));
+        assert_eq!(
+            route_in("No wait, don't restart it.", 9.0, &w, wake_session(1.0)),
+            Route::FollowUp
+        );
+    }
+
+    #[test]
+    fn the_second_half_of_a_split_request_is_dropped_once_the_follow_window_ended() {
+        // "Pause the music." went out after DISPATCH_FINAL_S, so no session is open when the
+        // rest comes. Inside FOLLOW_S it is a follow-up; after it, the utterance is ignored.
+        let w = follow_window(0.0);
+        assert_eq!(
+            route_in("and also the lamp", 5.0, &w, None),
+            Route::FollowUp
+        );
+        assert!(!w.covers(9.0));
+        assert_eq!(route_in("and also the lamp", 9.0, &w, None), Route::Ignored);
     }
 
     #[test]

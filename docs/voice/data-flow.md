@@ -67,10 +67,14 @@ EMEET mic -> pw-record -> iris-listen -> voice-spool/<ms>.wav + <ms>.json
    without a voice does not hold it open. A pause longer than `END_SILENCE_S` therefore
    ends an utterance, but it does not send the session: while a capture that has heard
    speech is open the session waits, and the next utterance joins it. The session is
-   written to the spool `DISPATCH_S` after the end of the last utterance (`DISPATCH_FINAL_S` when its text ends a sentence and that is shorter), once he has
-   stopped talking (a long stretch of talking is cut at `MAX_UTTERANCE_S`). So "Yes. ...
+   written to the spool `DISPATCH_S` after the end of the last utterance, once he has
+   stopped talking (a long stretch of talking is cut at `MAX_UTTERANCE_S`). When the text
+   ends a sentence the shorter `DISPATCH_FINAL_S` applies instead, except for an `armed`
+   session and a bare yes or no, which always wait the full `DISPATCH_S`. So "Yes. ...
    but don't restart it" with a short pause in between goes out as one session, never as a
-   bare "Yes". With a VAD model, a capture in which the VAD never heard speech (music
+   bare "Yes". A pause longer than `DISPATCH_FINAL_S` after another finished sentence splits
+   a request: the first sentence goes out alone, and the rest is a follow-up only while the
+   `FOLLOW_S` window is open; after it, the rest is ignored. With a VAD model, a capture in which the VAD never heard speech (music
    without vocals) is dropped without running Parakeet (`ignored (no speech)`). For
    `FOLLOW_S` after a wake phrase, or after a reply of hers was spoken to the end (the
    relay's `.follow`, step 6), speech needs no wake word: it joins the session if that
