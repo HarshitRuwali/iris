@@ -34,9 +34,84 @@ reconnect): Hermes's `send_message` tool would fall back to a one-shot connect t
 a thread other than the gateway loop it cannot use the live adapter at all, so the plugin does
 not call it. `iris-matrix-send --ping` sends nothing: it asks the plugin whether it could send
 right now (the gateway runner is up, its loop is running, the Matrix adapter is connected) and
-prints the reason when it could not. Exit status: 0 sent (or ready), 1 refused, failed or not
-ready, 2 usage, 3 no socket (gateway down or plugin not loaded). The client never falls back
-to `hermes send`.
+prints the reason when it could not. Exit status: 0 sent (or ready), 0 also for a post the
+gateway queued for a retry (below), 1 refused, failed or not ready, 2 usage, 3 no socket
+(gateway down or plugin not loaded). The client never falls back to `hermes send`.
+
+Replies: `{"ok": true, "result": {...}}` is a post that went out; `{"ok": true, "queued":
+true, "result": {"queued": true, "id": "..."}}` is a post the gateway accepted and will send
+later; `{"ok": false, "error": "reason"}` is a refusal. A client that does not know `queued`
+reads the second as a success, which it is: the gateway owns the post from then on. The Rust
+client returns the typed result `Delivery::Sent` or `Delivery::Queued`; the command prints
+`sent` on stdout (unless `-q`) for the first and, for the second, nothing on stdout and one
+stderr line, `queued: the homeserver is unreachable; the gateway will retry`, with exit 0.
+A caller that reports "posted" reads stdout or that stderr line and says "queued" when it
+sees the latter. A queued post must not be sent again: the gateway sends it once.
+
+The retry queue: the homeserver is sometimes unreachable for minutes (its proxy answers HTTP
+530 or 502). A send that fails for a transient reason is not lost: the plugin writes it to a
+queue on disk and answers `queued`. Transient means what the adapter reports as
+`Matrix <method> failed: <detail>` with an HTTP status of 5xx, 408 or 429 (also
+`M_LIMIT_EXCEEDED`), a timeout (an empty detail, or a detail that is only "timeout"), a
+homeserver's own 5xx text that arrives without its status (`Internal server error`, `Server is
+starting up`, a bare `M_UNKNOWN`), a refused or reset connection or a DNS failure. The word
+"timeout" inside an otherwise permanent error does not make it transient. A send that is still
+running after 60 s is cancelled and kept as transient: it stays at the head of its room and is
+retried. Everything else is refused at once as before: any other 4xx (403, 404, a bad room), a
+media filter refusal, a missing media file and no home room. A request whose text already went
+out and whose media upload then failed is refused too, because a retry would post the text twice.
+A text over 15000 bytes is refused, not queued: the adapter sends a long text in chunks and a
+retry could repeat the chunks that already went out. A send that finds its room's turn or the
+adapter busy for 20 s is queued (refused only when there is no usable queue).
+A send while the adapter is not connected is also still refused (the `--ping` flow).
+
+- Location: `$HERMES_MATRIX_OUTBOX_QUEUE`, else `$XDG_STATE_HOME/iris/matrix-outbox-queue`,
+  else `~/.local/state/iris/matrix-outbox-queue`. State, not runtime, so it survives a
+  reboot. The directory is 0700. One file per request, `<ns since epoch>-<sequence>-<room
+  tag>.json`, written to a temporary name, synced and renamed (0600): a crash leaves a whole
+  file or none. Temporary files older than a minute are removed once, when the gateway starts. The file holds the target, the text and `text_only` as the client sent them,
+  so it holds message text: keep it out of backups and the vault. A file that cannot be read,
+  and any other `*.json` file in the directory, is renamed `*.bad` and kept for a look, never
+  retried.
+- Order: a thread in the gateway drains the queue, oldest first, one room at a time (a room
+  is the target without its thread; the home room counts as its own). While a room has queued
+  requests, every later send to it goes behind them without being tried, so order is kept: one
+  lock per room is held across the check, the attempt and the enqueue. Rooms wait independently.
+  On unload the thread stops after the item it is on.
+- Backoff: after a failed attempt a room waits 15 s, then 30, 60, 120, 240 and 300 s, each
+  with up to 20 % jitter added; it resets when a request goes out. A gateway whose adapter is
+  not connected counts as a failed attempt and keeps the queue. On a gateway start the thread
+  resumes what is on disk.
+- Max age: a request older than `$HERMES_MATRIX_OUTBOX_MAX_AGE` seconds (default 43200, 12 h)
+  is dropped with one log line that names the target and the age, never the text. A queued
+  request that the homeserver then refuses for a permanent reason is dropped the same way.
+- Delay note: a request that waited more than 2 minutes is sent with a paragraph appended,
+  `_(queued at 15:07)_` (italic Markdown; the date is added when it was another day). The text
+  is otherwise unchanged and nothing is prefixed. A message of only `MEDIA:` lines gets none.
+  Set `$HERMES_MATRIX_OUTBOX_DELAY_NOTE` to `0`, `off`, `false` or `no` to switch it off.
+- Limits: at most 1000 requests wait; a send over that is refused ("the retry queue is full").
+  Delivery is at least once: a crash between the send and the removal of its file can post it
+  twice, and so can a send that timed out (60 s) or answered 502 or 504 after the homeserver
+  had taken it. These settings are read from the gateway's environment (`~/.hermes/.env`).
+- Unreachable for longer than the max age: those requests are gone, and the log says so.
+
+Messages sent to Iris while the gateway restarts (the nightly update restarts it) are skipped
+at start: the log says `initial sync skipped N message(s) older than startup`. Hermes can replay
+them. In `~/.hermes/config.yaml` set:
+
+    platforms:
+      matrix:
+        extra:
+          catch_up_window_seconds: 900
+
+900 covers the nightly update restart. The default is 0 (off). The value is clamped to 0 to
+86400, and a bad value is read as 0 with a warning. With it on, Hermes saves a sync checkpoint
+(`sync_token.json` in the Matrix store) and, at start, replays the messages from others that
+arrived after the checkpoint and not longer ago than the window, at most the newest 20 per
+room and 100 in all. Not replayed: a room joined since the checkpoint, a room whose timeline
+the homeserver cut short ("limited"), and messages older than the window or the checkpoint,
+which the log counts as skipped. It does not touch outgoing posts. It takes effect on the next
+gateway restart; this repository does not change the setting.
 
 The client: `iris-matrix-send` is a Rust binary (`services/iris-matrix-send`, on the
 `libs/iris-matrix` client library and `libs/iris-core`). It replaced a Python script and behaves
@@ -65,7 +140,8 @@ does, so a reply in that thread sees what was posted.
 
 `hermes-autoupdate` sends its report with `iris-matrix-send --text-only` after
 `iris-matrix-send --ping` succeeds (retried for about 60 s, since the gateway restarts after an
-update). It never uses `hermes send`. When the ping never succeeds, the report goes to the
+update). It never uses `hermes send`. A report the gateway queues (the client exits 0 and says
+`queued:`) counts as sent: the journal says "queued" instead of "sent" and no unsent file is kept. When the ping never succeeds, the report goes to the
 journal and to `~/.local/state/hermes-autoupdate/unsent-report.txt`, the run exits 4 so the
 unit shows as failed, and the next run that can send says that an earlier report was not
 sent. A host whose gateway does not load the plugin therefore cannot report: install and

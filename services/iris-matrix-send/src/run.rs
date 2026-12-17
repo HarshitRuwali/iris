@@ -9,7 +9,7 @@ use crate::cli::{self, Options, Parsed};
 use crate::help;
 use iris_core::paths::Env;
 use iris_matrix::wire::MAX_REQUEST_BYTES;
-use iris_matrix::{socket_path, Client, Error, Target, Usage};
+use iris_matrix::{socket_path, Client, Delivery, Error, Target, Usage};
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::PathBuf;
@@ -39,6 +39,10 @@ impl From<Error> for Stop {
         }
     }
 }
+
+/// The one stderr line of a post the gateway queued for a retry. It has no `iris-matrix-send: `
+/// prefix: it is not an error, and a caller can match it with `startswith("queued:")`.
+pub const QUEUED_LINE: &str = "queued: the homeserver is unreachable; the gateway will retry";
 
 /// Print `text` and a newline. A closed pipe is the reader's business and does not change the
 /// outcome of a post that has already happened, so a failure to write is dropped on purpose.
@@ -91,11 +95,12 @@ fn client_for(options: &Options, env: &Env) -> Result<Client, Stop> {
     }
 }
 
-/// Post the message, or ping.
-fn deliver(options: &Options, env: &Env, stdin: &mut dyn Read) -> Result<(), Stop> {
+/// Post the message, or ping (a ready ping is [`Delivery::Sent`]).
+fn deliver(options: &Options, env: &Env, stdin: &mut dyn Read) -> Result<Delivery, Stop> {
     if options.ping {
         let client = client_for(options, env)?;
-        return Ok(client.ping(timeout_of(options.timeout)?)?);
+        client.ping(timeout_of(options.timeout)?)?;
+        return Ok(Delivery::Sent);
     }
     let message = read_message(options, stdin)?;
     if iris_matrix::wire::is_blank(&message) {
@@ -137,10 +142,16 @@ pub fn execute(
         }
     };
     match deliver(&options, env, stdin) {
-        Ok(()) => {
+        Ok(Delivery::Sent) => {
             if !options.quiet {
                 say(out, if options.ping { "ready" } else { "sent" });
             }
+            0
+        }
+        // exit 0 because the gateway took the post and will send it; nothing on stdout, so a
+        // caller that reads "sent" there never takes a queued post for a delivered one
+        Ok(Delivery::Queued) => {
+            say(err, QUEUED_LINE);
             0
         }
         Err(stop) => {

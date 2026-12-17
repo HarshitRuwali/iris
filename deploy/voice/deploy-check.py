@@ -824,11 +824,27 @@ def summary_line(results):
     return line
 
 
+QUEUED_NOTE = "matrix post queued: the gateway will send it when the homeserver is back"
+
+
 def post_matrix(line):
-    """None when posted, else why not."""
+    """None when posted, QUEUED_NOTE when the gateway queued it for a retry (the homeserver
+    is unreachable: accepted, not yet posted, not a failure), else why not."""
     send = tool("IRIS_MATRIX_SEND", str(home() / ".local/bin/iris-matrix-send"))
-    rc, _ = sh([send], timeout=60, stdin=line)
-    return None if rc == 0 else f"iris-matrix-send exited {rc}"
+    try:
+        p = subprocess.run(
+            [send],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+            input=line,
+        )
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return f"iris-matrix-send exited 127 ({type(e).__name__})"
+    if p.returncode != 0:
+        return f"iris-matrix-send exited {p.returncode}"
+    return QUEUED_NOTE if p.stderr.startswith("queued:") else None
 
 
 def plan(units, with_model, quiet, optional=()):
@@ -921,7 +937,9 @@ def main(argv=None):
     code = 1 if any(r.status == "fail" for r in results) else 0
     if not args.quiet:
         why = post_matrix(line)
-        if why:
+        if why == QUEUED_NOTE:
+            print(why, file=sys.stderr)
+        elif why:
             print(f"matrix post failed: {why}", file=sys.stderr)
             code = 1
     return code

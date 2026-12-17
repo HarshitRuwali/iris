@@ -216,7 +216,7 @@ The gateway is restarted once, in step 7, after every setting and both rooms are
 
    The terms that always mean work are a site file: `iris-setup-site` step 8 writes `~/.config/iris/work-terms`.
 
-7. **Restart the gateway once, then send a test line.** Every `.env` line and the plugin above load when the gateway starts. This is this skill's only restart:
+7. **Restart the gateway once, then send a test line.** Every `.env` line and the plugin above load when the gateway starts. This is this skill's only restart. Before it, recommend (do not force) one more setting, so a message sent to Iris while the gateway restarts, for example in the nightly update, is answered afterwards instead of skipped (the log line is `initial sync skipped N message(s) older than startup`). In `~/.hermes/config.yaml`, under `platforms.matrix.extra`, set `catch_up_window_seconds: 900`. It is off by default (0), is clamped to 0 to 86400, and replays at most the newest 20 messages per room and 100 in all from after Hermes's saved sync checkpoint (`docs/voice/matrix-sends.md` has the limits). Edit the YAML with the person's yes, keep the rest of the file as it is, and do it before the restart below so it loads with it.
 
    ```bash
    systemctl --user restart hermes-gateway
@@ -230,7 +230,7 @@ The gateway is restarted once, in step 7, after every setting and both rooms are
    echo "exit $?"
    ```
 
-   Good: `exit 0` and the line appears in the room in the person's client within seconds (ask them to look; it is encrypted, so only a client with the room's keys shows it). Exit `1` is a refusal or failure (the message is printed), `2` usage, `3` no socket.
+   Good: `exit 0` and the line appears in the room in the person's client within seconds (ask them to look; it is encrypted, so only a client with the room's keys shows it). Exit `1` is a refusal or failure (the message is printed), `2` usage, `3` no socket. Exit `0` with `queued: the homeserver is unreachable; the gateway will retry` on stderr and no `sent` is not a failure: the homeserver was unreachable, the gateway holds the post and sends it when it can (`docs/voice/matrix-sends.md`).
    Why not `hermes send`: the running gateway holds one encrypted device; a separate `hermes send` process builds its own adapter on the same keys, advances ratchets the gateway also holds, and the person's phone then shows "Waiting for this message". `matrix-outbox` sends from inside the gateway instead. Never use `hermes send -t matrix` for any test or script here.
    When the line arrived: `rm -f ~/.hermes/.env.before-iris`.
 

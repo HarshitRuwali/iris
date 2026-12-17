@@ -30,6 +30,8 @@ All under `services/iris-voice-relay/tests/`:
 | `test_latency.py` | the `iris-latency` report (made-up journal lines, no journalctl) |
 | `test_spotify_search.py` | how the track search picks a result (an exact title over Spotify's first hit, artists, errors; made-up results, no network) |
 | `test_parallel.py` | the held Hermes run (adopted, stopped or restarted by the fast tier's decision, with a fake Hermes) and the weak wake in a busy room |
+| `test_warm_held.py` | the warm desk session with the held run (adopted as the desk's turn, stopped so the desk is rolled over, a restart in a new desk session, a request that arrives while a held run holds the desk, exchanges that came while the fast tier decided, failed and slow starts) |
+| `test_bridge.py` | the bridge line (the header and its checks, which lines are refused, once after the delay, not when the reply came first or for a held run, a follow-up, call mode, a muted speaker or a refused line, the follow window after it, a second request while the first works) |
 | `test_duck_pending.py` | the `.duck` volume commands and the `.pending` claim |
 | `test_speaker_hw.py` | the hardware-speaker reader `iris_speaker.py` (a bogus-dB card with its PCM at 0 is silent, the same card with the soft-mixer rule and PCM 40 is audible, a switch that is off is silent, every way the card cannot be read is unknown, a hung mixer call is bounded, the verdict and its fix lines); `wpctl` and `libasound` are fakes |
 | `test_speaker_muted.py` | a spoken reply while the speaker is muted or turned down, or silent in the card's hardware (the `wpctl` check and the stubbed hardware reading: parsing, failing open, the 10 s cache) reaches the room once with the `(speaker muted) ` note (a local reply, a Hermes reply, an announcement, a timer, a line nothing posts, a streamed reply); nothing extra when audible or in a test session; `wpctl` and the poster are stubbed |
@@ -111,7 +113,9 @@ Every test file that loads the relay first calls `guard_speaker()` from
 sets `IRIS_DATA_DIR` to a fresh temporary directory, `HERMES_API` to `http://127.0.0.1:9/`
 (nothing listens there) and `HERMES_ENV_FILE` to a file that does not exist, all before the
 relay loads. It also pins `IRIS_PARALLEL_HERMES=0`, so a held Hermes run does not put a call
-in front of every test that counts them (`test_parallel.py` turns it on), and
+in front of every test that counts them (`test_parallel.py` turns it on), `IRIS_WARM_SESSION=0`
+and `IRIS_BRIDGE_LINE=0` (both on by default; `test_warm_held.py` and `test_bridge.py` turn them
+on), and
 `IRIS_VOICEPRINT_SOCKET=off`, so the voiceprint gate never asks the live scorer (the gate
 tests pass their own). A test that
 forgets a fake can therefore never play through the desk speaker, post to the room, call

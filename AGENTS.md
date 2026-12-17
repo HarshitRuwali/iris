@@ -14,7 +14,7 @@ without this file.
 
 ## Working on the code
 
-- `README.md` has the layout and the working rules; `tests/README.md` says how to run the
+- `README.md` has the layout and `docs/contributing.md` the working rules; `tests/README.md` says how to run the
   checks (`tests/run-tests.sh shell` and `python`, and the Rust checks).
 - No value of one person's machines, accounts, organisation or place goes into a tracked
   file: `docs/site-settings.md` says where each lives, and `tests/site-details-test.py`
