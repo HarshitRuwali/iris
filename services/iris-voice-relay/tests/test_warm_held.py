@@ -447,7 +447,15 @@ def test_a_held_start_that_failed_after_its_post_was_sent_rolls_the_desk():
 
 
 def test_a_held_start_that_failed_before_any_post_leaves_the_desk_alone():
-    r = new_relay(FakeStream(["=> answer\nIt is four."]))
+    # The fast tier answers only once the held start has failed: a stop that came before
+    # the start was tried could not know nothing would be sent, and rolls the desk to be safe.
+    class StartTried:
+        def wait(self, seconds):
+            wait_for(
+                lambda: r.held and all(h.ready.is_set() for h in r.held), "the start"
+            )
+
+    r = new_relay(GatedStream(["=> answer\nIt is four."], StartTried()))
     r.complete_body = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no body"))
     say_to(r, "what is two plus two")
     check(H.posts == [] and H.stops == [], f"{H.posts} {H.stops}")
