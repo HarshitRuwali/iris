@@ -161,9 +161,18 @@ with "Friday" as "On Friday" (`speech_text` in `iris_voice_relay.py`). The rule 
   contains the token anywhere that way, because a weaker model was seen putting a reason
   in front of it: nothing more is spoken, nothing is posted to the room, the exchange is
   not added to the history, and the recording is deleted (its json stays, see What is
-  kept). The exceptions are a request that came right after an acknowledged bare wake and
-  one a clip was already played for: she says "Sorry, I didn't catch that." and the room
-  gets his words and that line (Data flow, step 5).
+  kept). The exceptions are a request that came right after an acknowledged bare wake,
+  one a clip was already played for, and one that was plainly addressed to her (her name
+  first, last or alone, at least two words, and the recording scores as his voice): she
+  says "Sorry, I didn't catch that." and the room gets his words and that line (Data
+  flow, step 5). A request that only mentions her, or that is not in his voice, stays
+  silent.
+- **When she is unsure.** The recogniser garbles far-field speech, so she reads what she
+  hears by how it sounds, with the music state and the conversation, as a person would.
+  When her name was said and the words only might be one of his usual commands ("necks
+  song" while music plays), she asks "Did you mean next song?" instead of guessing or going
+  quiet. "Yes" runs it; "no", anything else or 12 s of silence (`IRIS_ASK_TTL_S`) drops it
+  without a word. See [the fast tier](fast-tier.md#a-garbled-request-and-a-question-when-unsure).
 - Calls: he mutes the EMEET with its button; the mic then hears silence.
 - Never restart the Hermes gateway from a voice run (it kills the run). Ask Argus over A2A.
 

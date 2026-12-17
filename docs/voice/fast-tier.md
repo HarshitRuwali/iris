@@ -37,6 +37,21 @@ line that routes the request:
   `[IGNORE]` reply: nothing is spoken, posted or remembered, the recording is deleted and
   the json kept. Only a session of the follow-up window can be dropped, see the guards
   below.
+- `=> ask: <guess>` and nothing else: the words are garbled, her name was said, and one
+  reading of them as one of his usual commands is plausible but not certain. She asks him, see [A garbled request, and a question when unsure](#a-garbled-request-and-a-question-when-unsure).
+
+The system prompt tells the model that the text is a noisy far-field transcript in which
+words are often replaced by sound-alikes, and to read it the way a person would: by how it
+sounds, using the bracketed state (the time, music playing or paused), the conversation so
+far and what he usually asks her. That last part is a short reference in the prompt, built
+when the relay starts and never typed by hand (`iris_intents.usual_commands`): one line
+per family of his usual commands (music, lamp, timers, time and date, stop talking) taken
+from the local command table, each phrase kept only while the matcher still maps a sample
+of it to its intent, then a line of sound-alikes taken from `aliases.json` (the lamp's
+misheard words, the words that the recogniser writes for the lost first sound of "pause").
+The reference is the same bytes on every request, so it stays in the model server's prompt
+cache. A test fails when an intent of the table is neither listed nor skipped on purpose
+(`REFERENCE_SKIPPED`).
 
 `<request>` is the model's repair of the transcript: a name the recogniser mangled (Irish
 for Iris, Frady for Friday, and Argus, Hermes, Ansible, Proxmox, Tailscale, Grafana,
@@ -75,6 +90,53 @@ about a second, logged as `fast: repair is a local command (play_artist)`. No ot
 command runs from a repair. If the local command declines (nothing found), Hermes gets the
 repair as usual.
 
+### A garbled request, and a question when unsure
+
+Offered only when the wake session said her name first, last or alone (`name_at` in the
+spool json); the request then carries a note in brackets, "She was addressed by name, so
+=> ask is allowed for garbled words." and nothing else gets one. The relay refuses an
+`=> ask` for any other session (a follow, a heard or armed one, or a wake with no name in
+it: a sound-alike, "Friday", an older listener; her name said with nothing else does
+count), for an empty guess and for a guess that is not one of the usual local commands
+(`iris_intents.reference_intent`: music, volume, lamp, timers, time and date, stop talking;
+never a call, a goodbye, a message or anything Hermes does): the request goes to Hermes with
+his words (`fast: ask refused (<why>)`). A heard or armed session never reaches the tier. A
+request is not asked about when a newer wake or follow session arrived while the tier
+thought (he repeated himself): nothing is asked or said. For a valid ask the held Hermes run is
+stopped and she says "Did you mean <guess>?", the guess cut to 8 words and cleaned like
+any spoken text. The mic is armed once it has been said (the answer window), and the guess
+stands for `IRIS_ASK_TTL_S` seconds (default 12) from then.
+
+- A "yes" (the same yes/no matcher as her other questions, at most 6 words, from a wake or
+  follow session, or an armed one in the answer window) in his voice runs the guess as a new
+  request with the original origin: the local matcher first, so "pause the music" runs
+  locally, and otherwise the fast tier and Hermes as usual. The recording of the yes is
+  judged by the voiceprint scorer in every room and for every origin; a yes in another voice
+  (a TV), or one the scorer gave no answer for, is dropped with the guess
+  (`ask: yes not verified as his voice, dropped`). The guess carries no name, so it can
+  never be asked about again, and if Hermes answers it with `[IGNORE]` she says "Sorry, I
+  didn't catch that." (his yes counts as addressing her).
+- A "no", anything else, or the time running out drops the guess; nothing more is said.
+  A new request supersedes it. A stop phrase ends the request the question belongs to: the
+  guess is dropped and the mic is not armed (a hold phrase works as always).
+- With another yes/no question open, the one asked most recently owns a short yes or no. A
+  guess whose prompt was not said yet cannot be answered, so a yes then is for the older
+  question and the guess is dropped; a question asked after the guess was said takes the
+  answer and the guess stays for its time.
+- A guess that timed out, was refused (a no, another voice, a new request) or was stopped
+  leaves its outcome in the history pair ("Did you mean X? (no answer)", "(answered no)",
+  "(not confirmed)", "(not answered)", "(cancelled)"), so a later turn does not act on it.
+- The voice notes room gets `You: heard: <raw> -> asked: <guess>` (with the recording)
+  and her line; the history holds his raw words and "Did you mean <guess>?". The guess's
+  own run is posted without a "You:" line, since the room already has it.
+
+The journal says `fast: route ask`, `ask: put a guess of <n> words`, `ask: yes, running the
+guess`, `ask: no` or `ask: dropped (timed out | superseded | never spoken)`, never the words.
+
+The prompt keeps `=> drop` for text that is clearly not for her, and `=> ask` for what could
+sound like a usual command. [`tools/voice-eval/garbled_eval.py`](../../tools/voice-eval/README.md#garbled-transcripts)
+measures how the model splits cases between them, old prompt against new.
+
 The relay holds these guards whatever the model says. The listener removes the wake
 phrase before it spools a session, so her name is almost never in the text of a `wake`
 session, and a drop could lose "we should book the flight" said to her. A drop is
@@ -95,7 +157,8 @@ decision and never his words: `fast: route answer`, `fast: route lookup` and
 `fast: route hermes` (each of the last two with `(repaired)` when the model changed his
 words), `fast: repair discarded`, `fast: dropped`, `fast: drop refused (wake session)`,
 `fast: drop refused (bare wake)`, `fast: drop refused (name heard)` or
-`fast: drop refused (short)`, `fast: route hermes (header not understood)`,
+`fast: drop refused (short)`, `fast: route ask`, `fast: ask refused (<why>)`,
+`fast: route hermes (header not understood)`,
 `fast: stall dropped`,
 `fast: escalated` (the word `ESCALATE`) and `fast: no answer`.
 
@@ -182,6 +245,7 @@ approval prompt or yes/no question and no follow window. Then:
 |---|---|---|
 | answers (its reply is spoken) | stopped | `stopped` |
 | routes to `=> drop` (a wake session's drop is refused, so this is a safeguard) | stopped | none (nothing is answered) |
+| routes to `=> ask` (she asks "Did you mean ...?") | stopped | none (nothing is answered yet) |
 | repairs the request into a local command that runs | stopped | `stopped` on the local line |
 | repairs the request into a local command that the handler declines | stopped, and a normal run starts with the repair | `restarted` |
 | routes to Hermes with no repair, a repair that only leaves words out, or to a lookup (the line says `path=hermes`) | adopted | `adopted` |

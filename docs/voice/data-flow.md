@@ -88,7 +88,9 @@ EMEET mic -> pw-record -> iris-listen -> voice-spool/<ms>.wav + <ms>.json
    [The local fast path](fast-path.md#the-local-fast-path)); anything else goes to a small local
    model that routes it (see [The fast tier](fast-tier.md#the-fast-tier)): it answers a plain question,
    sends a question that needs the web to Hermes on the lookup model, drops a follow-up
-   that was clearly not meant for her, and hands the rest to Hermes. A Hermes run starts at once
+   that was clearly not meant for her, asks "Did you mean ...?" when her name was said and
+   the words are garbled but could be one of his usual commands (see [a garbled
+   request](fast-tier.md#a-garbled-request-and-a-question-when-unsure)), and hands the rest to Hermes. A Hermes run starts at once
    (`POST /v1/runs`, the warm desk session or, with `IRIS_WARM_SESSION=0`, its own session
    `iris-voice-<ms>`, see [The warm desk session](fast-tier.md#the-warm-desk-session)), in parallel with
    runs still going (up to 4; more wait for a slot, and a run holds its slot from the moment it
@@ -127,7 +129,8 @@ EMEET mic -> pw-record -> iris-listen -> voice-spool/<ms>.wav + <ms>.json
    [The spool directory](#the-spool-directory)), or, with `IRIS_WAIT_CLIPS=1`, a clip was
    played while the run worked (the "on it" clip after `WORKING_AFTER_S`, or a tool-kind
    progress clip). She
-   had answered to her name or said she was on it, so she says "Sorry, I didn't catch
+   had answered to her name or said she was on it, or the request was plainly addressed to her (her name
+   first, last or alone, two words or more, his voice by the voiceprint), so she says "Sorry, I didn't catch
    that." instead, the room gets his words (with the recording) and that line, and
    nothing is remembered. It is the same when the fast tier sent the request to Hermes and
    Hermes then ignored it; an answer to her own question and a test run are never

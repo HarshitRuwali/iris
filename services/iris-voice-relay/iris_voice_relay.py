@@ -75,7 +75,20 @@ before his words, which Hermes may answer with [IGNORE].
 
 Fast tier prompt cache. The fast tier's system prompt (fast_prompt) is constant for a given
 configuration: the time now and the weather report come in the last user message (fast_input),
-so the model server reuses its cache of the prompt and the history after it.
+so the model server reuses its cache of the prompt and the history after it. The prompt also
+holds a short reference of his usual commands and sound-alikes, built at import from the
+intent table and aliases.json (iris_intents.usual_commands), so it never drifts from them.
+
+Garbled requests. The fast tier may answer "=> ask: <guess>" for a wake session whose name
+stood first, last or alone (ask_refusal; any other session gets his words to Hermes), and
+the guess must be one of the usual local commands (iris_intents.reference_intent; any other
+guess is Hermes's, with his words). She says "Did you mean <guess>?" (Relay.ask_guess), the
+mic is armed, and for IRIS_ASK_TTL_S (default 12) seconds from when it was said a short yes
+in his voice runs the guess as a new request (a yes in another voice, or with no answer
+from the voiceprint scorer, is dropped), while a no, any other request or the time running
+out drops it in silence.
+The room gets "You: heard: <raw> -> asked: <guess>"; the history, his raw words and her
+question.
 
 Parallel Hermes. The fast tier needs 1.4 s (median) to decide, and only then did a Hermes run
 start. With IRIS_PARALLEL_HERMES on (the default), a request the fast tier takes also starts
@@ -276,8 +289,10 @@ Hermes run finished with a reply; a run that replies "[IGNORE]" posts nothing an
 recording is deleted. Three exceptions, all because she has already spoken for it: a
 request that came right after an acknowledged bare wake phrase (the spool json's "bare":
 true, set by iris-listen), a request a clip was played for (the "on it" clip or a
-tool-kind progress clip) and a follow session taken as the answer to a question she had
-put (Expecting). When Hermes ignores one of those she says "Sorry, I didn't catch
+tool-kind progress clip), a follow session taken as the answer to a question she had
+put (Expecting) and a wake session plainly addressed to her (her name first, last or alone,
+two words or more, scored as his voice, see Relay.addressed_ignore). When Hermes ignores one
+of those she says "Sorry, I didn't catch
 that." (NOT_CAUGHT) and posts his words and that line; it is still not remembered.
 A Hermes reply that holds content from his work (see work_decision) is posted to the
 "Iris · Work" room in IRIS_DATA_DIR/work-room instead of the voice notes room; with no such
@@ -380,6 +395,8 @@ Environment variables (all optional):
   IRIS_BUSY_WAKE_MIN
                    ignored utterances before a weak wake that make the room busy, default 2
                    (a value that is no positive number gets the default)
+  IRIS_ASK_TTL_S   seconds from when "Did you mean ...?" was said that his yes still runs the
+                   guess, default 12 (a value that is no positive number gets the default)
   IRIS_YESNO_LAPSE_S
                    seconds an unanswered yes/no question stays open before it lapses as "no",
                    default 120 (a value that is no positive number gets the default; the
@@ -611,6 +628,10 @@ YES_GRACE_S = (
 )
 ANSWER_WINDOW_S = 20  # an "armed" session answers a question only this soon after it
 ANSWER_MAX_WORDS = 6  # ... and only when it is this short
+# A garbled request the fast tier answered "=> ask: <guess>" is put to him as "Did you mean
+# <guess>?" and his yes runs the guess; the question stands IRIS_ASK_TTL_S after it was spoken.
+ASK_TTL_DEFAULT_S = 12
+ASK_GUESS_WORDS = 8  # the guess is cut to this many words when it is spoken
 # where a session came from, set by iris-listen
 ORIGINS = ("wake", "follow", "armed", "heard")
 WAKE_ORIGINS = ("wake", "follow")  # origins that carry a wake phrase
@@ -1189,6 +1210,10 @@ def tts_socket_path():
 # five minutes of TV alone scored at most 0.10 in 2.5 s pieces, the TV sessions that woke her
 # at most 0.06, his own short commands 0.16 and up (his far-away "Good morning." -0.10, in a
 # quiet room, which the gate leaves alone).
+VERIFIED_KEEP = 20  # recordings the voiceprint gate remembers as his (his_voice)
+# An [IGNORE] to an addressed request (her name first, last or alone, his voice) is answered
+# with NOT_CAUGHT unless the text is shorter than this (Relay.addressed_ignore).
+NOT_CAUGHT_MIN_WORDS = 2
 VOICEPRINT_MIN_DEFAULT = (
     0.12  # IRIS_VOICEPRINT_MIN: below this the recording is not his
 )
@@ -1232,6 +1257,12 @@ def yesno_lapse_s():
     """Seconds an unanswered yes/no question stays open: env IRIS_YESNO_LAPSE_S, default
     YESNO_LAPSE_S. Read on each call."""
     return env_seconds("IRIS_YESNO_LAPSE_S", YESNO_LAPSE_S)
+
+
+def ask_ttl_s():
+    """Seconds a "Did you mean ...?" question waits for his answer: env IRIS_ASK_TTL_S,
+    default ASK_TTL_DEFAULT_S. Read on each call."""
+    return env_seconds("IRIS_ASK_TTL_S", ASK_TTL_DEFAULT_S)
 
 
 def late_speak_s():
@@ -1469,6 +1500,9 @@ class VoiceprintGate:
         self.busy_until = 0.0  # the room counts as busy until this clock time
         self.after_drop = False  # the last judged wake or follow session was dropped
         self.dropped_at = 0.0  # the clock time of that drop
+        self.verified = collections.deque(
+            maxlen=VERIFIED_KEEP
+        )  # his recordings, see his_voice
 
     def hold(self):
         """Keep the room busy for IRIS_VOICEPRINT_HOLD_S from now."""
@@ -1515,6 +1549,20 @@ class VoiceprintGate:
         age = self.clock() - self.dropped_at
         if self.after_drop and age > VOICEPRINT_AFTER_DROP_MAX_S:
             self.after_drop = False
+
+    def his_voice(self, req):
+        """True when the recording of `req` is known to be his voice: the gate scored it high
+        enough already (a session it judged), else the scorer is asked now. False when it is
+        not his or there is no answer (no scorer, gate off): she never claims to have
+        heard him on a guess."""
+        if req.wav is None:
+            return False
+        if str(req.wav) in self.verified:
+            return True
+        score = self.score(req.wav)
+        if score is None:
+            return False
+        return score >= env_float("IRIS_VOICEPRINT_MIN", VOICEPRINT_MIN_DEFAULT)
 
     def rejects(self, req, local=None, allowed=None):
         """True when `req` (a wake or follow session) should be dropped as not his voice.
@@ -1574,6 +1622,8 @@ class VoiceprintGate:
         ):  # the one place that lets any other session through unanswered
             return False
         low = score < self.mark()
+        if not low:
+            self.verified.append(str(req.wav))
         log(
             f"voiceprint: {req.origin} score {score:.2f} busy room: "
             + ("dropped, not his voice" if low else "his voice")
@@ -2376,7 +2426,10 @@ class Voice:
             self._play_interruptibly(wav, owner, synth_s)
         finally:
             pathlib.Path(wav).unlink(missing_ok=True)
+        token = owner_token(owner)
         if question is not None and not self._skip_spoken:
+            if token is not None and token.cancelled:
+                return  # stopped while it was said: nothing is waiting for an answer
             question_asked(question)
 
     def _play_interruptibly(self, wav, owner=None, synth_s=0.0):
@@ -2725,6 +2778,9 @@ class Utterance(NamedTuple):
     # (judge_outcome).
     judged: bool = False
     judge_mode: str = ""
+    # True for the request a confirmed "Did you mean ...?" guess runs as (Relay.guess_request):
+    # his yes counts as having addressed her, so an [IGNORE] to it is not silent.
+    confirmed: bool = False
 
     def weak_busy(self):
         """True for a weak wake heard in a busy room: a wake session whose wake was a
@@ -4967,11 +5023,13 @@ ESCALATE = "ESCALATE"
 # The route header: the model starts its reply with one line that says where the request
 # goes. "=> answer" is followed by the answer; "=> lookup: <request>" and
 # "=> hermes: <request>" go to Hermes, the first on the lookup model; "=> drop" means the
-# text was not meant for her. <request> is the model's repair of the transcript. The prompt
+# text was not meant for her; "=> ask: <guess>" means the words are garbled and the guess is
+# what he probably meant (she asks him, see Relay.ask_guess). <request> is the model's repair
+# of the transcript. The prompt
 # asks for it unless IRIS_ROUTE=0, but a header is read whatever the flag says: a reply with
 # none is read the old way (ESCALATE, else an answer).
 ROUTE_HEADER = re.compile(
-    r"=>\s*(answer|lookup|hermes|drop)\b\s*(?::\s*(.*))?", re.IGNORECASE
+    r"=>\s*(answer|lookup|hermes|drop|ask)\b\s*(?::\s*(.*))?", re.IGNORECASE
 )
 # The work header: Hermes starts a reply that holds content from his work (a T3 project on
 # a work environment, the work Google account) with the line "=> work". Like every
@@ -5027,6 +5085,33 @@ REPAIR_FREE_WORDS = 3
 # IRIS_LOOKUP_PROVIDER): a small, fast model, since a lookup is one search and a sentence.
 LOOKUP_MODEL_DEFAULT = "claude-haiku-5-5"
 LOOKUP_PROVIDER_DEFAULT = "anthropic"
+# The note before his words when a wake session said her name (ask_allowed): the only
+# sessions that may get "=> ask".
+ADDRESSED_NOTE = "She was addressed by name, so => ask is allowed for garbled words."
+
+
+def ask_refusal(req):
+    """Why a "=> ask" for `req` is not offered, or None when it may be. Only a wake session
+    in which her name stood first, last or alone (her name said with nothing else is
+    allowed): a follow, heard or armed session and a wake with no name in it (a sound-alike,
+    "Friday", an older listener) have no name to say she was addressed."""
+    origin = getattr(req, "origin", "")
+    if origin != "wake":
+        return f"{origin or 'unknown'} session"
+    if getattr(req, "name_at", "") not in NAME_POSITIONS:
+        return "name not said"
+    return None
+
+
+def guess_words(raw):
+    """The guess of a "=> ask" as it is spoken: markup, quotes and line breaks out
+    (speech_text), cut to ASK_GUESS_WORDS words, no final punctuation; "" when nothing
+    is left."""
+    text = speech_text(squash(without_headers(raw or "")))
+    text = text.replace('"', "").replace("=>", "").strip(" \t'`*_?!.,;:")
+    return " ".join(text.split()[:ASK_GUESS_WORDS]).strip(" ,;:.")
+
+
 FAST_PROMPT = (
     "You are Iris, the owner's voice assistant at his desk. The time now, and a weather "
     "report when there is one, come in square brackets before his words. The text is a "
@@ -5051,6 +5136,19 @@ FAST_PROMPT = (
     "=> drop   nothing else, only when you are sure the text is not addressed to Iris or "
     "Friday at all because it is clearly other people or the TV, and neither name occurs "
     "in it; when in doubt use => hermes.\n"
+    "=> ask: <guess>   nothing else: only when a note in square brackets says she was "
+    "addressed by name, the words are not sensible English as they stand, and one reading of "
+    "them as one of his usual commands below is plausible but not certain. <guess> is that "
+    "command in plain words. Never for words that already make sense: a question, a "
+    "statement about someone, a full request or an answer to her (use the route that fits); "
+    "never when no usual command sounds like them (use => hermes).\n"
+    "Examples: 'necks song' while music plays is => ask: next song; 'lamp of' is => ask: "
+    "turn the lamp off; 'the meeting went well yesterday' is => drop (a statement); "
+    "'remind me to call mom at six' is => hermes: remind me to call mom at six.\n"
+    "The text is a noisy far-field transcript: words are often replaced by sound-alikes. "
+    "Read it the way a person would, not literally: by how it SOUNDS, using the bracketed "
+    "state (time, music playing or paused), the conversation so far and what he usually "
+    "asks Iris:\n" + iris_intents.usual_commands() + "\n"
     "<request> is his request as he meant it: fix only a clear slip in one of the names "
     "above or an obvious mishearing, keep his words otherwise, never add, drop or reorder "
     "anything. While the bracketed line says music is playing, a short garbled request "
@@ -5180,6 +5278,8 @@ def fast_input(req, weather="", music=""):
     weak_busy = getattr(req, "weak_busy", None)
     if weak_busy and weak_busy():
         parts.append(f"[{WEAK_NOTE}]")
+    if ask_refusal(req) is None:
+        parts.append(f"[{ADDRESSED_NOTE}]")
     parts.append(req.text)
     return "\n\n".join(parts)
 
@@ -5761,8 +5861,11 @@ class Answer:
         self.req = req
         self.raw = ""  # the reply so far, kept while it could be a header or ESCALATE
         self.text = ""  # what is spoken: the reply, or what follows its header line
-        self.route = None  # "lookup", "hermes" or "drop" once the reply sent it there
+        self.route = (
+            None  # "lookup", "hermes", "drop" or "ask" once the reply sent it there
+        )
         self.ask = None  # what Hermes is asked, None for his words (repaired_text)
+        self.guess = ""  # the "=> ask" guess, spoken as "Did you mean <guess>?"
         self.say = (
             ""  # the checked bridge line of a hermes or lookup route, "" for none
         )
@@ -5851,6 +5954,21 @@ class Answer:
             self.route = "drop"
             log("fast: dropped")
             return TAKE_ROUTE
+        if route == "ask":
+            guess = guess_words(request)
+            refusal = (
+                ask_refusal(self.req)
+                or ("no guess" if not guess else None)
+                or (
+                    "not a usual command"
+                    if iris_intents.reference_intent(guess) is None
+                    else None
+                )
+            )
+            if refusal is None:
+                self.route, self.guess = "ask", guess
+                log("fast: route ask")
+                return TAKE_ROUTE
         self.route = "lookup" if route == "lookup" else "hermes"
         if route in ("lookup", "hermes"):
             self.ask = repaired_text(self.req.text, request, self.req.origin)
@@ -5858,6 +5976,7 @@ class Answer:
             self.bridge(say, request)
         notes = {
             "drop": f"fast: drop refused ({refusal})",
+            "ask": f"fast: ask refused ({refusal})",
             "unknown": "fast: route hermes (header not understood)",
         }
         repaired = " (repaired)" if self.ask else ""
@@ -6006,7 +6125,7 @@ class FastTier:
     def hand_over(self, req, answer):
         """The fast tier gave no answer: a drop (the text was not for her) says nothing and
         deletes the recording, as Relay.ignored does for background audio, and keeps the
-        json; anything else is Hermes's, with the model's repaired text when there is one,
+        json; an ask puts "Did you mean <guess>?" to him (Relay.ask_guess); anything else is Hermes's, with the model's repaired text when there is one,
         and a lookup on the lookup model (none when IRIS_LOOKUP_MODEL is empty). The held
         run (HeldRun) is stopped for a drop and for a repair that changes words (a normal
         run then starts with the repair), and adopted otherwise."""
@@ -6015,6 +6134,10 @@ class FastTier:
             self.relay.stop_held(req)
             req.discard(audio_only=True)
             req.release()
+            return
+        if answer.route == "ask":
+            self.relay.stop_held(req)
+            self.relay.ask_guess(req, answer.guess)
             return
         if answer.route == "hermes" and self.local_repair(req, answer):
             return
@@ -6976,6 +7099,15 @@ class Relay:
         self.dialog_idle = threading.Event()
         self.dialog_idle.set()
         self.questions = []  # open yes/no questions, oldest first, see new_question()
+        # The "Did you mean <guess>?" question put to him (ask_guess), None when there is none:
+        # {"q": its question dict, "guess": str, "req": the Utterance it came from, "run": the
+        # guess as an Utterance and "checked": the verdict on his yes (prepare_guess), "at": the
+        # time of the history pair it left (amend_guess), "token": the PendingToken of its
+        # request (a stop of that request drops the guess, cancel_locked)}.
+        self.guessing = None
+        # time.time() of the newest wake or follow session that reached on_session: a guess
+        # for an older one is not asked (ask_guess)
+        self.latest_session_at = 0.0
         self.pending_yes = (
             None  # a "yes" in its grace window: {"q": question, "due": time}
         )
@@ -7922,13 +8054,13 @@ class Relay:
         stream.barged()  # nothing more of it is said
         if req is not None:
             judge_outcome(req, "ignored")
-        if req is None or not (req.bare or spoke or req.answers):
+        why = self.not_caught_why(req, spoke)
+        if not why:
             log("ignored as background audio")
             if req:
                 req.discard(audio_only=True)
             self.release_stream(stream)
             return
-        why = "a bare wake" if req.bare else "a clip" if spoke else "an answer"
         room = WORK_ROOM if work else NOTES_ROOM
         req.post_you(self.voice, room)
         late = stream.late()
@@ -7943,6 +8075,34 @@ class Relay:
         mark = Mark()
         mark.pend = stream.pend  # released when the line has been spoken
         self.voice.say(NOT_CAUGHT, seq, None, mark)
+
+    def not_caught_why(self, req, spoke):
+        """Why an [IGNORE] to `req` is answered with NOT_CAUGHT, or "" when it stays silent:
+        she had already spoken for it (a bare wake, a clip, an answer to her question), or it
+        was plainly addressed to her (addressed_ignore). `req` is None for an answer to her
+        own question, which stays silent."""
+        if req is None:
+            return ""
+        if req.bare:
+            return "a bare wake"
+        if spoke:
+            return "a clip"
+        if req.answers:
+            return "an answer"
+        if req.confirmed:
+            return "a confirmed guess"
+        return "an addressed request" if self.addressed_ignore(req) else ""
+
+    def addressed_ignore(self, req):
+        """True when an [IGNORE] to `req` must not be silent: a wake session in which her
+        name stood first, last or alone (she was spoken to, not merely mentioned), of at
+        least NOT_CAUGHT_MIN_WORDS words, in his voice (VoiceprintGate.his_voice). Asked with
+        no lock held: the scorer is a socket call."""
+        if req.origin != "wake" or req.name_at not in NAME_POSITIONS:
+            return False
+        if len(req.text.split()) < NOT_CAUGHT_MIN_WORDS:
+            return False
+        return self.voiceprint.his_voice(req)
 
     @staticmethod
     def release_stream(stream):
@@ -8107,6 +8267,8 @@ class Relay:
         tokens = {f.token for f in flights}
         for token in tokens:
             token.cancelled = True  # first: every thread of these requests sees it
+        if self.guessing is not None and self.guessing["token"] in tokens:
+            self.drop_guess("stopped", "cancelled")  # its prompt must not arm the mic
         self.settling -= tokens
         parts = self.flight_parts(tokens)
         for q in parts.questions:
@@ -8460,6 +8622,201 @@ class Relay:
         req.release()
         return True
 
+    # ---- "Did you mean ...?": a garbled request the fast tier guessed at ----
+
+    def ask_guess(self, req, guess):
+        """The fast tier read `req` as garbled and guessed `guess` ("=> ask"): put it to him
+        as "Did you mean <guess>?" (called from the fast thread, no lock held). The mic is
+        armed once it is spoken, and the guess stands for IRIS_ASK_TTL_S after that (see
+        live_guess); a new request, or anything but a short yes or no, drops it. The room
+        gets "You: heard: <raw> -> asked: <guess>" and her line, and the history the
+        exchange (his raw words, her question; amend_guess says how it ended). A request he
+        stopped meanwhile asks nothing, nor does one he repeated (a newer wake or follow
+        session arrived while the fast tier thought)."""
+        if self.is_cancelled(req):
+            log("ask: the request was stopped")
+            req.release()
+            return
+        if self.latest_session_at > req.at:
+            log("ask: a newer session arrived, nothing asked")
+            req.release()
+            return
+        prompt = f"Did you mean {guess}?"
+        q = new_question("guess", "", "", prompt)
+        with self.lock:
+            self.add_exchange(req.text, prompt)
+            self.guessing = {
+                "q": q,
+                "guess": guess,
+                "req": req,
+                "at": self.history[-1][0],
+                "token": req.pend,
+            }
+        wav = req.wav
+        self.voice.post(
+            f"You: heard: {req.text} -> asked: {guess}",
+            media=str(wav) if wav and wav.is_file() else None,
+        )
+        self.voice.post(f"Iris: {prompt}", spoken=prompt)
+        self.voice.say(prompt, 0, q, LocalMark(time.monotonic(), req))
+        log(f"ask: put a guess of {len(guess.split())} words")
+
+    def amend_guess(self, g, outcome):
+        """The history pair of the guess `g` says how it ended ("Did you mean X? (no
+        answer)"), so a later turn does not act on a question he never confirmed (caller
+        holds the lock)."""
+        reply = f"{g['q']['prompt']} ({outcome})"
+        for pairs in (self.history, self.unseen):
+            for i, (at, said, _) in enumerate(pairs):
+                if at == g.get("at"):
+                    pairs[i] = (at, said, reply)
+
+    def drop_guess(self, why, outcome="no answer"):
+        """Forget the open guess (caller holds the lock): its prompt, if still unspoken, is
+        skipped, and its history pair says `outcome`."""
+        g, self.guessing = self.guessing, None
+        if g is not None:
+            g["q"]["closed"] = True
+            self.amend_guess(g, outcome)
+            log(f"ask: dropped ({why})")
+
+    def live_guess(self):
+        """The guess he may answer now (caller holds the lock), else None. It can be
+        answered once its prompt was spoken and for IRIS_ASK_TTL_S after that; a guess whose
+        time has run out is dropped in silence. A prompt still waiting for its turn is kept
+        (and is not answerable) for as long as a question's prompt waits (HOLD_S)."""
+        g = self.guessing
+        if g is None:
+            return None
+        q, now = g["q"], time.time()
+        if q["spoken_at"] is None:
+            if now - q["asked_at"] > ask_ttl_s() + HOLD_S:
+                self.drop_guess("never spoken")
+            return None
+        if now - q["spoken_at"] > ask_ttl_s():
+            self.drop_guess("timed out")
+            return None
+        return g
+
+    def other_question(self):
+        """The open question of another kind that a yes or no could answer now (a spoken one:
+        the one in its veto window, else the oldest), or None (caller holds the lock)."""
+        q = self.pending_yes["q"] if self.pending_yes else self.yesno
+        return q if q is not None and q["spoken_at"] is not None else None
+
+    def guess_answer(self, req):
+        """ "yes" or "no" when `req` answers the open guess: a short yes or no (at most
+        ANSWER_MAX_WORDS words), else None (caller holds the lock). With another question
+        open too, the one asked most recently owns a short yes or no. A guess asked after it
+        and spoken takes it. A guess still being said was not heard yet, so the yes is for
+        the older question and the guess is dropped. A question asked after the guess keeps
+        the answer and the guess stays for its time."""
+        if self.guessing is None or len(req.text.split()) > ANSWER_MAX_WORDS:
+            return None
+        ans = spoken_answer(req.text)
+        if ans is None:
+            return None
+        live, other = self.live_guess(), self.other_question()
+        if other is not None and (
+            live is None or other["asked_at"] > live["q"]["asked_at"]
+        ):
+            if live is None and self.guessing is not None:
+                self.drop_guess("answer to an older question", "not answered")
+            return None
+        return ans if live is not None else None
+
+    def guess_request(self, g):
+        """The guess as a request of its own: the original's origin, no recording, no name
+        (so the fast tier cannot ask again), his words not posted (the room has "heard ->
+        asked"), `confirmed` (his yes addressed her). It carries its own LocalPlan, so the
+        matcher runs for it once."""
+        orig = g["req"]
+        return Utterance(
+            g["guess"],
+            orig.origin,
+            None,
+            None,
+            time.time(),
+            posted=True,
+            plan=LocalPlan(g["guess"], orig.origin),
+            confirmed=True,
+        )
+
+    def prepare_guess(self, req):
+        """Before the lock, for every session: when it is a yes to the open guess, judge
+        whose voice it is (the voiceprint scorer is a socket call) and resolve what the guess
+        means as a local command (the matcher may ask Soloist), neither of which may happen
+        under the lock. The verdict waits in the guess ("checked", for this very session);
+        settle_guess runs the guess only for his voice. No answer from the scorer is not his
+        voice."""
+        if req.origin == "heard":
+            return
+        with self.lock:
+            g = self.guessing if self.guess_answer(req) == "yes" else None
+        if g is None:
+            return
+        his = self.voiceprint.his_voice(req)
+        run = None
+        if his:
+            run = self.guess_request(g)
+            self.local_plan(run)
+        g["checked"] = {"req": req, "his": his, "run": run}
+
+    def settle_guess(self, req, ans):
+        """`req` answered the open guess with `ans` (caller holds the lock): a yes in his
+        voice runs the guess as a new request, a no drops it; nothing more is said either
+        way. A yes that prepare_guess did not judge as his voice (another voice, no answer
+        from the scorer, a session it did not see) is dropped with the guess, never run.
+        His answer is posted with its recording, as any answer to a question is."""
+        g, self.guessing = self.guessing, None
+        g["q"]["closed"] = True
+        req.post_you(self.voice)
+        req.release()
+        if ans != "yes":
+            self.amend_guess(g, "answered no")
+            log("ask: no")
+            return
+        checked = g.get("checked")
+        if checked is None or checked["req"] is not req or not checked["his"]:
+            self.amend_guess(g, "not confirmed")
+            log("ask: yes not verified as his voice, dropped")
+            return
+        log("ask: yes, running the guess")
+        greq = checked["run"]._replace(pend=self.pending.claim())
+        self.requests.register(greq)
+        try:
+            self.new_input(greq)
+        except Exception:
+            greq.release()
+            raise
+
+    def answer_guess(self, req):
+        """A wake or follow session while a guess is open (caller holds the lock): True when
+        it was only his yes or no. Anything else supersedes the guess, and is handled as
+        usual."""
+        if self.live_guess() is None:
+            return False
+        ans = self.guess_answer(req)
+        if ans is None:
+            if self.guessing is not None and not self.guess_is_outranked(req):
+                self.drop_guess("superseded", "not answered")
+            return False
+        self.settle_guess(req, ans)
+        return True
+
+    def guess_is_outranked(self, req):
+        """True when `req` is a short yes or no that a question asked after the guess takes:
+        the guess stays open for its time (caller holds the lock)."""
+        g, other = self.guessing, self.other_question()
+        short = len(req.text.split()) <= ANSWER_MAX_WORDS
+        return bool(
+            g
+            and other is not None
+            and short
+            and spoken_answer(req.text) is not None
+            and other["asked_at"] > g["q"]["asked_at"]
+        )
+
     # ---- yes/no questions ----
 
     def add_question(self, q):
@@ -8566,6 +8923,7 @@ class Relay:
             self.in_call = False
             for q in self.questions:
                 q["since"] = now
+        self.live_guess()  # a guess that ran out of time is dropped
         for q in [q for q in self.questions if now > lapse_at(q)]:
             self.questions.remove(q)  # first: a failing deny must not repeat every pass
             q["closed"] = True
@@ -8922,6 +9280,8 @@ class Relay:
         hold or resume phrase acts on the requests in flight first (barge_session)."""
         if self.barge_session(req):
             return
+        if self.answer_guess(req):
+            return
         ans = spoken_answer(req.text)
         if self.pending_yes and self.settle_pending(ans):
             req.post_you(self.voice)
@@ -8961,6 +9321,10 @@ class Relay:
         lock): a short yes or no, at most ANSWER_WINDOW_S after the question was spoken.
         Only to a question of Iris's own ("confirm"). A Hermes approval needs a wake or
         follow session: an armed one might be the TV, and the approval lapses as a deny."""
+        ans = self.guess_answer(req)
+        if ans is not None:  # Iris's own "Did you mean ...?", answered inside its time
+            self.settle_guess(req, ans)  # a yes runs it only in his voice (his_voice)
+            return True
         ans = self.open_confirm_answer(req)
         if ans is None:
             return False
@@ -9034,6 +9398,8 @@ class Relay:
             judge_mode=keys.judge_mode,
         )
         self.requests.register(req)
+        if origin in WAKE_ORIGINS and not test:
+            self.latest_session_at = max(self.latest_session_at, req.at)
         if test:
             self.local_plan(
                 req
@@ -9046,6 +9412,9 @@ class Relay:
         if self.armed_yes_foreign(req):
             return  # an approval in another voice: unheard, the question stays open
         self.local_plan(req)  # before the lock, as above; try_local reads the answer
+        self.prepare_guess(
+            req
+        )  # his yes to "Did you mean ...?" resolves its guess here
         self.follow_chain.heard(origin)
         if origin == "wake":
             self.expecting.clear()  # her name: not an answer to what she asked

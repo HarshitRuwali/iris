@@ -108,6 +108,25 @@ JSONL, one line per script line:
 Lines are in the order they are read. `score.py` refuses a script with a missing key, an
 unknown kind, a duplicate `id`, or `no_wake` on an addressing line.
 
+## Garbled transcripts
+
+`garbled_eval.py` measures how the fast tier reads noisy far-field text, the prompt in this
+checkout against an older one (`--old-ref`, default `origin/perf/fast-prompt-cache`).
+`garbled-cases.jsonl` holds the invented cases (text, the state the model is told, and what
+is wanted: `local:<intent>`, `ask:<part of the guess>`, `hermes` or `drop`). A case the
+relay's matcher takes is a local command for both prompts and is not sent to the model. It
+posts one request per other case to `IRIS_FAST_URL` (the environment, else that one key of
+`~/.config/iris/env`), once for each prompt, and prints how many cases each prompt got
+correct, wrong, asked about when it should not have (ask-on-clear) and dropped when they
+were real (drop-of-real). The model server is shared with the voice loop: run it once, not in
+a loop. `--dry-run` builds every body and sends nothing. See
+[the fast tier](../../docs/voice/fast-tier.md#a-garbled-request-and-a-question-when-unsure).
+
+```
+python3 -I tools/voice-eval/garbled_eval.py [--cases FILE] [--old-ref REF] [--dry-run]
+python3 -I tools/voice-eval/test_garbled_cases.py
+```
+
 ## Privacy
 
 Recordings and transcripts are his voice and his room. Keep them, the scripts for them and
@@ -120,7 +139,8 @@ and counts, and never the environment. The tests use hand-written text fixtures 
 ```
 python3 -I tools/voice-eval/test_score.py
 python3 -I tools/voice-eval/test_replay_config.py
+python3 -I tools/voice-eval/test_garbled_cases.py
 ```
 
 The second one runs `replay.sh --print-config` against a fixture unit and the real unit, and
-one replay with a stand-in listener; it needs no models. CI runs both in the `python` job.
+one replay with a stand-in listener; it needs no models. The third checks the garbled cases against the relay's own matcher. CI runs all three in the `python` job.

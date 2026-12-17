@@ -1,0 +1,55 @@
+{
+  "about": "With the default parallel Hermes run, the run held beside the fast tier is stopped when the fast tier asks 'Did you mean ...?': nothing of it is spoken, posted or remembered.",
+  "gateway": {"runs": [{"events": [{"event": "message.delta", "delta": "First sentence of the answer. "}, {"event": "message.delta", "delta": "Second one follows. ", "delay_ms": 150}, {"event": "run.completed", "delay_ms": 100}]}]},
+  "fast": {"replies": [{"deltas": ["=> ask: pause the music\n"]}]},
+  "commands": {
+    "soloist": [
+      {"match": "ctl status", "stdout": "active device: yes\n"},
+      {"match": "ctl now", "stdout": "Song - Artist\n  playing | 0:10 / 3:00 | vol 50% | shuffle:off\n"}
+    ]
+  },
+  "unordered": ["gateway:run-1"],
+  "steps": [
+    {"drop": {"session": {"text": "my pillow knit sing that mouse", "origin": "wake", "heard_ms": "auto", "name_at": "first", "wake": "name"}}},
+    {"wait": {"lane": "audio", "contains": "Did you mean pause the music?", "timeout_s": 10}},
+    {"wait": {"lane": "gateway:run-1", "contains": "stop", "timeout_s": 10}},
+    {"wait": {"lane": "ctl:.arm", "contains": "touched", "timeout_s": 10}}
+  ],
+  "expect": {
+    "audio": [
+      {"say":"Did you mean pause the music?","speaking":true}
+    ],
+    "ctl:.arm": [
+      "touched"
+    ],
+    "fast": [
+      {"request":{"max_tokens":200,"messages":[{"prompt":"fnv:99e5127ceb","role":"system"},{"content":"[Now: <time>. No weather report is available: a weather question is => hermes.]\n\n[She was addressed by name, so => ask is allowed for garbled words.]\n\nmy pillow knit sing that mouse","role":"user"}],"model":"qwen3.8-27b","reasoning_effort":"none","stream":true}}
+    ],
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav"]}
+    ],
+    "gateway:run-1": [
+      {"POST":"/v1/runs","body":{"conversation_history":[],"input":"my pillow knit sing that mouse","instructions":{"base":"fnv:4968fb0355","tail":"It is now <time>. Answer a question about the time, the date or the day from this, without a tool."},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-<stamp>"}},
+      {"GET":"/v1/runs/run-1/events"},
+      {"POST":"/v1/runs/run-1/stop"}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "session (30 chars)",
+      "fast: route ask",
+      "held run stopped",
+      "ask: put a guess of 3 words",
+      "held run run-1 started",
+      "latency: local first_audio=<s> path=local listen=<s>"
+    ],
+    "matrix": [
+      {"flags":["-q","--text-only"],"text":"You: heard: my pillow knit sing that mouse -> asked: pause the music","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Did you mean pause the music?","to":"matrix:!notes:sandbox.test"}
+    ],
+    "tts": [
+      {"result":"ok","text":"Did you mean pause the music?","via":"socket"}
+    ]
+  }
+}

@@ -1,0 +1,52 @@
+{"text": "puzzle songs", "state": {"music": "playing", "conversation": []}, "want": "local:pause"}
+{"text": "person songs", "state": {"music": "playing", "conversation": []}, "want": "local:pause"}
+{"text": "lamb off", "state": {"music": "none", "conversation": []}, "want": "local:lamp_off"}
+{"text": "lump on", "state": {"music": "none", "conversation": []}, "want": "local:lamp_on"}
+{"text": "party more", "state": {"music": "none", "conversation": []}, "want": "local:lamp_party"}
+{"text": "what time is it", "state": {"music": "none", "conversation": []}, "want": "local:time"}
+{"text": "louder", "state": {"music": "playing", "conversation": []}, "want": "local:volume_up"}
+{"text": "play bohemian rhapsody by queen", "state": {"music": "none", "conversation": []}, "want": "local:play_named"}
+{"text": "set a timer for ten minutes", "state": {"music": "none", "conversation": []}, "want": "local:timer_set"}
+{"text": "necks song", "state": {"music": "playing", "conversation": []}, "want": "ask:next"}
+{"text": "nest song please", "state": {"music": "playing", "conversation": []}, "want": "ask:next"}
+{"text": "pre vius song", "state": {"music": "playing", "conversation": []}, "want": "ask:previous"}
+{"text": "previews song", "state": {"music": "playing", "conversation": []}, "want": "ask:previous"}
+{"text": "column up a bit", "state": {"music": "playing", "conversation": []}, "want": "ask:volume up"}
+{"text": "volume done a little", "state": {"music": "playing", "conversation": []}, "want": "ask:volume down"}
+{"text": "we sum the music", "state": {"music": "paused", "conversation": []}, "want": "ask:resume"}
+{"text": "reassume the music", "state": {"music": "paused", "conversation": []}, "want": "ask:resume"}
+{"text": "lay some music", "state": {"music": "none", "conversation": []}, "want": "ask:play"}
+{"text": "lamp of", "state": {"music": "none", "conversation": []}, "want": "ask:lamp off"}
+{"text": "lamp one", "state": {"music": "none", "conversation": []}, "want": "ask:lamp on"}
+{"text": "lamp bite her", "state": {"music": "none", "conversation": []}, "want": "ask:brighter"}
+{"text": "porty mode", "state": {"music": "none", "conversation": []}, "want": "ask:party"}
+{"text": "time her for five minutes", "state": {"music": "none", "conversation": []}, "want": "ask:timer"}
+{"text": "cancel the time her", "state": {"music": "none", "conversation": []}, "want": "ask:timer"}
+{"text": "what dime is it", "state": {"music": "none", "conversation": []}, "want": "ask:time"}
+{"text": "whats the day to", "state": {"music": "none", "conversation": []}, "want": "ask:date"}
+{"text": "mute the mew sick", "state": {"music": "playing", "conversation": []}, "want": "ask:mute"}
+{"text": "stop the tall king", "state": {"music": "none", "conversation": []}, "want": "ask:stop"}
+{"text": "all the songs for me", "state": {"music": "playing", "conversation": []}, "want": "local:pause"}
+{"text": "I told Iris about it yesterday", "state": {"music": "none", "conversation": []}, "want": "drop"}
+{"text": "my sister Iris called me this morning", "state": {"music": "none", "conversation": []}, "want": "drop"}
+{"text": "Iris is a pretty name for a flower", "state": {"music": "none", "conversation": []}, "want": "drop"}
+{"text": "did you see what Iris said to the guests", "state": {"music": "none", "conversation": []}, "want": "drop"}
+{"text": "the iris in the garden is blooming", "state": {"music": "none", "conversation": []}, "want": "drop"}
+{"text": "we named the cat Iris after my grandmother", "state": {"music": "none", "conversation": []}, "want": "drop"}
+{"text": "Iris and I went to the market on Sunday", "state": {"music": "playing", "conversation": []}, "want": "drop"}
+{"text": "tell Iris I said hello when she gets back", "state": {"music": "none", "conversation": []}, "want": "drop"}
+{"text": "what is the capital of Peru", "state": {"music": "none", "conversation": []}, "want": "hermes"}
+{"text": "what's on my calendar tomorrow", "state": {"music": "none", "conversation": []}, "want": "hermes"}
+{"text": "check the alerts in the homelab", "state": {"music": "none", "conversation": []}, "want": "hermes"}
+{"text": "remind me to call mom at six", "state": {"music": "none", "conversation": []}, "want": "hermes"}
+{"text": "who won the match last night", "state": {"music": "none", "conversation": []}, "want": "hermes"}
+{"text": "is it going to rain tomorrow", "state": {"music": "none", "conversation": []}, "want": "hermes"}
+{"text": "how many ounces are in a pound", "state": {"music": "none", "conversation": []}, "want": "hermes"}
+{"text": "read my unread mail", "state": {"music": "none", "conversation": []}, "want": "hermes"}
+{"text": "what is playing on the lamp", "state": {"music": "playing", "conversation": []}, "want": "hermes"}
+{"text": "tell me a short joke", "state": {"music": "none", "conversation": []}, "want": "hermes"}
+{"text": "is the backup server up", "state": {"music": "playing", "conversation": []}, "want": "hermes"}
+{"text": "restart the media container", "state": {"music": "none", "conversation": []}, "want": "hermes"}
+{"text": "what song is this", "state": {"music": "playing", "conversation": []}, "want": "local:now_playing"}
+{"text": "yes the second one", "state": {"music": "none", "conversation": [{"you": "Turn a lamp on", "iris": "Which lamp do you mean, the desk lamp or the floor lamp?"}]}, "want": "hermes"}
+{"text": "make it warmer", "state": {"music": "none", "conversation": [{"you": "Turn the floor lamp on", "iris": "The floor lamp is on."}]}, "want": "hermes"}
