@@ -67,7 +67,7 @@ EMEET mic -> pw-record -> iris-listen -> voice-spool/<ms>.wav + <ms>.json
    without a voice does not hold it open. A pause longer than `END_SILENCE_S` therefore
    ends an utterance, but it does not send the session: while a capture that has heard
    speech is open the session waits, and the next utterance joins it. The session is
-   written to the spool `DISPATCH_S` after the end of the last utterance, once he has
+   written to the spool `DISPATCH_S` after the end of the last utterance (`DISPATCH_FINAL_S` when its text ends a sentence and that is shorter), once he has
    stopped talking (a long stretch of talking is cut at `MAX_UTTERANCE_S`). So "Yes. ...
    but don't restart it" with a short pause in between goes out as one session, never as a
    bare "Yes". With a VAD model, a capture in which the VAD never heard speech (music

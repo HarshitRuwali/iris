@@ -733,6 +733,32 @@ pub fn session_due(
     }
 }
 
+/// True when `text` ends a sentence: its last character, past closing quotes and brackets, is
+/// `.`, `?` or `!`. Parakeet writes the punctuation, so a request that trails off or is still
+/// being built ("I'm not sure if I can do", "Wait, and") has none. An ellipsis (`...` or `\u{2026}`)
+/// is a trailing-off, not an end.
+pub fn ends_sentence(text: &str) -> bool {
+    let t =
+        text.trim_end_matches(|c: char| c.is_whitespace() || "\"')]}\u{201d}\u{2019}".contains(c));
+    if t.ends_with("..") || t.ends_with('\u{2026}') {
+        return false;
+    }
+    t.ends_with(['.', '?', '!'])
+}
+
+/// How long after its last utterance the session with `text` is dispatched: `final_s`
+/// (`DISPATCH_FINAL_S`) when the text ends a sentence and that is shorter, else `dispatch_s`
+/// (`DISPATCH_S`). A sentence that is finished is unlikely to be continued, so it need not wait
+/// out the pause that protects a request still being said ("Yes. ... but don't restart it" is
+/// still joined when the pause is shorter than `final_s`).
+pub fn dispatch_wait(text: &str, dispatch_s: f64, final_s: f64) -> f64 {
+    if ends_sentence(text) {
+        dispatch_s.min(final_s.max(0.0))
+    } else {
+        dispatch_s
+    }
+}
+
 /// Take the value out of `slot` when `due` says it is ready, and leave it where it is when it is
 /// not. The check comes first: taking the value to look at it and dropping it when it is not
 /// ready loses a session that has only not been due yet.
@@ -1824,6 +1850,52 @@ mod endpoint_tests {
         assert!(!e.spoke());
         e.push(true);
         assert!(e.spoke());
+    }
+
+    #[test]
+    fn sentence_end_is_told_by_the_last_punctuation() {
+        use super::ends_sentence;
+        for yes in [
+            "Turn on the lamp.",
+            "What time is it?",
+            "Stop!",
+            "He said \"go.\"",
+            "Okay.  ",
+        ] {
+            assert!(ends_sentence(yes), "{yes}");
+        }
+        for no in [
+            "",
+            "turn on the lamp",
+            "I'm not sure if I can do",
+            "Wait, and",
+            "and then...",
+            "Hmm\u{2026}",
+            "Yes,",
+        ] {
+            assert!(!ends_sentence(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn dispatch_wait_is_shorter_only_for_a_finished_sentence() {
+        use super::dispatch_wait;
+        assert_eq!(dispatch_wait("Pause the music.", 0.6, 0.4), 0.4);
+        assert_eq!(dispatch_wait("Pause the music", 0.6, 0.4), 0.6);
+        // never longer than DISPATCH_S, and a negative setting cannot make it negative
+        assert_eq!(dispatch_wait("Pause the music.", 0.3, 0.4), 0.3);
+        assert_eq!(dispatch_wait("Pause the music.", 0.6, -1.0), 0.0);
+    }
+
+    #[test]
+    fn finished_sentence_dispatches_sooner_through_session_due() {
+        use super::dispatch_wait;
+        let due = |text: &str, now: f64| {
+            session_due(true, now, 10.0, 18.0, dispatch_wait(text, 0.6, 0.4), false)
+        };
+        assert!(due("Pause the music.", 10.4));
+        assert!(!due("Pause the music", 10.4));
+        assert!(due("Pause the music", 10.6));
     }
 
     #[test]

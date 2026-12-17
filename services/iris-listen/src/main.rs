@@ -70,6 +70,7 @@
 //! | `ACK_TAIL_S` | `0.4` | Seconds after the acknowledgement clip ends in which sound still counts as overlapping it (the player's start-up, the room's echo). The mic is never deaf while the clip plays: speech he starts over the clip or just after it is the command, and the clip's own words at the start of such a capture's transcript ("Yeah?", "Sup?", ...) are cut off; a capture with nothing left is the clip itself and is dropped (`ignored (acknowledgement)`). Replaces `ACK_DEAF_S`, which made the mic ignore sound after the clip and so cut the start off a command said without waiting for it. |
 //! | `ARM_S` | `15.0` | Answer window in seconds after the relay touches `.arm`, in which speech needs no wake word. A short media command in it is still spooled alone as `heard`. If his own wake or follow window is already open, `.arm` only lengthens it (to this many seconds from the touch, if later) and it stays a follow window, so his follow-up keeps its `follow` origin. |
 //! | `DISPATCH_S` | `1.0` | Seconds after the end of a session's last utterance at which it is written to the spool (an early close skips it, see `EARLY`), never while he is still talking. Until then, speech without a wake phrase joins a wake or follow session even after its window has ended (see `SESSION_MAX_S`). |
+//! | `DISPATCH_FINAL_S` | `0.4` | Seconds after the end of a session's last utterance at which it is written to the spool when its text ends a sentence (the last character is `.`, `?` or `!`, not an ellipsis), instead of `DISPATCH_S`; the shorter of the two applies. Parakeet writes the punctuation, so a request still being built has none and keeps the longer wait. A pause between two sentences longer than this splits them into two sessions, the second starting as a follow-up. Set it to the `DISPATCH_S` value (or higher) to turn it off. |
 //! | `FOLLOW_S` | `8.0` | Seconds after a wake phrase (bare or with a command), or after a reply the relay has finished speaking (its `.follow`), in which speech needs no wake word; speech in that window after a dispatch starts a new session. Only a wake phrase, `.follow` or `.arm` opens or extends the window; a follow-up does not, so background speech cannot keep it open. `.follow` never touches an open answer window. Nothing is a follow-up before the first wake, follow or arm. |
 //! | `SESSION_MAX_S` | `30.0` | Most seconds of audio a wake or follow session may hold and still take more speech without a wake phrase after its window has ended, so the end of a long request is not cut off while the session waits for `DISPATCH_S`. A session that holds this much stops joining (further speech is routed as if no session were open) and is written out as usual; a session opened only by the answer window never joins this way. `0` turns it off. |
 //! | `HEARD_MAX_WORDS` | `6` | Most words in a lone media command that needs no wake word, four more when it names a playlist (see `heard` below). |
@@ -214,15 +215,16 @@ use iris_listen::roomlog::{self, RoomWriter};
 use iris_listen::spool::{self, SpoolError};
 use iris_listen::{
     bare_wake_counts, barge_action, barge_words, call_passes, checked_num, db, decode_retrying,
-    early_enabled, heard_at_ms, hotwords_score, is_call_start, match_line, name_at_field,
-    non_negative, now_ms, partial_barge, pick_ack, plan_bare_wake, plan_hotwords, positive,
-    quiet_chunks, relay_intent, route_utterance_kws, save_wav, serve_transcripts, session_due,
-    session_origin, silero_vad_config, skip_decode, spool_body, starts_another, stop_hold_enabled,
-    switch_enabled, take_if_due, wav_bytes, AckPlay, BargeAction, BargeCtx, BargeKind, CallChange,
-    CallState, Decision, EarlyAction, EarlyCfg, EarlyState, Endpoint, Hotwords, Intent, KwsGate,
-    KwsHits, KwsMode, MicStateTracker, MicStateWriter, NoiseFloor, OpenSession, Origin, Route,
-    RouteLimits, SilenceEvent, SilenceWatch, SpoolExtra, WakeInfo, WakeStrength, Window, CALL_FILE,
-    CALL_WAKE_FILE, CHUNK_S, HOTWORDS_PATHS, KWS_STEM, KWS_TAIL_S, SR,
+    dispatch_wait, early_enabled, heard_at_ms, hotwords_score, is_call_start, match_line,
+    name_at_field, non_negative, now_ms, partial_barge, pick_ack, plan_bare_wake, plan_hotwords,
+    positive, quiet_chunks, relay_intent, route_utterance_kws, save_wav, serve_transcripts,
+    session_due, session_origin, silero_vad_config, skip_decode, spool_body, starts_another,
+    stop_hold_enabled, switch_enabled, take_if_due, wav_bytes, AckPlay, BargeAction, BargeCtx,
+    BargeKind, CallChange, CallState, Decision, EarlyAction, EarlyCfg, EarlyState, Endpoint,
+    Hotwords, Intent, KwsGate, KwsHits, KwsMode, MicStateTracker, MicStateWriter, NoiseFloor,
+    OpenSession, Origin, Route, RouteLimits, SilenceEvent, SilenceWatch, SpoolExtra, WakeInfo,
+    WakeStrength, Window, CALL_FILE, CALL_WAKE_FILE, CHUNK_S, HOTWORDS_PATHS, KWS_STEM, KWS_TAIL_S,
+    SR,
 };
 use sherpa_onnx::{
     KeywordResult, KeywordSpotter, KeywordSpotterConfig, OfflineRecognizer,
@@ -284,6 +286,8 @@ struct Config {
     arm_s: f64,
     follow_s: f64,
     dispatch_s: f64,
+    /// `DISPATCH_FINAL_S`: the dispatch wait for a session whose text ends a sentence.
+    dispatch_final_s: f64,
     /// How speech without a wake phrase is routed: the `heard` limits and `SESSION_MAX_S`.
     limits: RouteLimits,
     vad_model: Option<String>,
@@ -585,6 +589,7 @@ fn load_config() -> Result<Config> {
         arm_s: env_num("ARM_S", 15.0),
         follow_s: env_num("FOLLOW_S", 8.0),
         dispatch_s: env_num("DISPATCH_S", 1.0),
+        dispatch_final_s: env_num("DISPATCH_FINAL_S", 0.4),
         limits: RouteLimits {
             heard_max_words: env_num("HEARD_MAX_WORDS", 6),
             heard_max_s: env_num("HEARD_MAX_S", 4.0),
@@ -2169,7 +2174,11 @@ impl Listener {
     fn close_idle_session(&mut self) {
         let now = self.now_s();
         let talking = self.capture.is_some() && self.end.heard();
-        let (window_end, dispatch_s) = (self.window.end(), self.cfg.dispatch_s);
+        let (window_end, dispatch_s, final_s) = (
+            self.window.end(),
+            self.cfg.dispatch_s,
+            self.cfg.dispatch_final_s,
+        );
         // take_if_due checks before taking: a session not yet due must stay in its slot
         let due = take_if_due(&mut self.session, |ss| {
             session_due(
@@ -2177,7 +2186,7 @@ impl Listener {
                 now,
                 ss.last_end,
                 window_end,
-                dispatch_s,
+                dispatch_wait(&ss.text(), dispatch_s, final_s),
                 talking,
             )
         });
