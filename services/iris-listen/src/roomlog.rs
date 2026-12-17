@@ -42,6 +42,7 @@ pub fn route_name(route: &Route) -> &'static str {
         Route::FollowUp => "follow",
         Route::Heard => "heard",
         Route::Ignored => "ignored",
+        Route::Barge(_) => "barge",
     }
 }
 
