@@ -398,7 +398,10 @@ non-quiet deploy check posted its line, and the person heard Iris answer.
   re-run step 2.
 - **No sound** (she answers in the journal but nothing is heard): the relay plays with
   `pw-play --target "$IRIS_SINK"`; check that `IRIS_SINK` in `~/.config/iris/env` names the
-  right sink (step 3) and that the sink is not muted (`wpctl get-volume <sink id>`). Also
+  right sink (step 3) and that the sink is not muted (`wpctl get-volume <sink id>`). An audible
+  sink with no sound is a speakerphone whose card reports a bogus dB range (the EMEET OfficeCore
+  M0 Plus): `iris-deploy-check` says `WARN speaker`, and the fix is `deploy/voice/install.sh
+  speaker` plus one `systemctl --user restart wireplumber` (see `docs/voice/operations.md`). Also
   check the speech server: without its socket the relay falls back to spawning `iris-tts`
   for every sentence (slower; `tts socket failed` lines), and
   `systemctl --user status iris-tts` says why. If only the clip after a bare "Iris" is

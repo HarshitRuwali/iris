@@ -107,6 +107,19 @@ pause with the `EARLY_CONFIRM_S` silence), and the `SESSION` line splits it as
   the relay falls back without a log line. Check `systemctl --user status iris-tts`: the
   server is not enabled by `install.sh`, and exits at start without its model.
 - Mic silent: `wpctl get-volume @DEFAULT_AUDIO_SOURCE@` and look for `[MUTED]`.
+- She answers in the journal, `wpctl get-volume` shows an audible sink, and nothing is heard (replies
+  arrive in Matrix with `(speaker muted) `, or `iris-notify` posted `Speaker silent`): the card's own
+  hardware level is at 0. The EMEET OfficeCore M0 Plus reports a bogus dB range (0 to 0.39 dB), so
+  PipeWire sets its hardware PCM to 0 for any sink volume under 100 %. `iris-deploy-check` says
+  `WARN speaker: ...` with the fix. The fix is the WirePlumber rule
+  `deploy/voice/wireplumber/51-emeet-soft-volume.conf` (`api.alsa.soft-mixer = true`, matched by
+  model), installed by `deploy/voice/install.sh speaker`: once it is in place run
+  `systemctl --user restart wireplumber` (the installer never does; the listener exits with
+  "no target node available" and systemd brings it back within about 30 s), then check the volume with
+  `wpctl get-volume <sink id>` (`wpctl` takes the numeric id from `wpctl status -n`, not the node name
+  that `IRIS_SINK` holds). Until the rule is active `wpctl set-volume <sink id> 1.0` brings the sound
+  back.
+  `wpctl inspect <device id>` showing `api.alsa.soft-mixer = "true"` confirms the rule is active.
 - The EMEET firmware hangs on rapid stream open/close. Press the power button on the
   device, or unplug it and plug it in again. Do not restart `iris-listen` in a loop (the
   unit uses `RestartSec=30` for this reason).
