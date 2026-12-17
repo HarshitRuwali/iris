@@ -37,7 +37,9 @@
       "event run.completed",
       "work terms file missing: only the site terms apply",
       "latency: first_text=<s> first_audio=<s> synth=<s> run=<s> path=hermes listen=<s>",
-      "barge-in: stopped speaking"
+      "barge-in: stopped speaking (the rest waits for a stop or hold)",
+      "barge-in: stopped speaking",
+      "hold: dropped (settled)"
     ],
     "matrix": [
       {"flags":["-q","--text-only"],"text":"You: tell me about the weather today","to":"matrix:!notes:sandbox.test"},

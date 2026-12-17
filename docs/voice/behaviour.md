@@ -144,12 +144,15 @@ with "Friday" as "On Friday" (`speech_text` in `iris_voice_relay.py`). The rule 
   ("Friday, stop") or saying a stop word
   (stop, wait, quiet, enough, cancel, pause) over a reply stops it (barge-in): while
   `.speaking` exists the listener transcribes the first seconds of speech (at 1.2 s and
-  again at 2.4 s) and writes `.barge` (kind `name`) when the partial transcript holds one
-  of those words. The relay then drops the rest of that reply, the sentences already queued
-  and those still streaming in. Other speech, such as a TV, does not interrupt her. The
-  utterance itself is then routed like any other, so it still needs a wake phrase or an
-  open window to become a request, except for the whole-utterance phrases of the
-  section below.
+  again at 2.4 s) and writes `.barge` when the partial transcript holds one of those
+  words (kind `name`, or `stop` or `hold` when the partial is already such a phrase). The
+  relay then drops the rest of that reply, the sentences already queued and those still
+  streaming in, after `IRIS_BARGE_SETTLE_S` (1.5 s) in which a `stop` or `hold` that the
+  listener decides on once the whole utterance is in can still reach the request. Other
+  speech, such as a TV, does not interrupt her. The utterance itself is then routed like any
+  other, so it still needs a wake phrase or an open window to become a request, except for
+  the whole-utterance phrases of the section below; what the relay then does is in
+  [Stop and hold](stop-hold.md).
 
 - The mic stays open, but only a wake phrase (or the window right after one, or right
   after a reply she spoke) lets speech reach Hermes; a `heard` or `armed` session never does. Background audio can still get

@@ -151,7 +151,9 @@ not, because it is an everyday word):
   and answers "Good morning, sir."
 - "thanks" and "goodbye" get a short spoken reply; "good night" also switches the lamp off
   (`iris-lamp off`; if the lamp does not answer, the reply says so), and "stop", "never mind", "cancel", "shut
-  up" and "be quiet" cut off what Iris is saying (the same flag as a barge-in) and say nothing.
+  up" and "be quiet" cut off what Iris is saying (the same flag as a barge-in) and say nothing. While a
+  request is being worked on, or she is saying its reply, these same words cancel it instead, see
+  [Stop and hold](stop-hold.md); this local intent is what runs when nothing of hers is in flight.
 - [call mode](call-mode.md): "I'm on a call" (`call_start`) and "call's over" (`call_end`).
 
 Matching is anchored and conservative: a request that names a playlist, album or artist, or
