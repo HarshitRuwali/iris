@@ -9,7 +9,7 @@
 //! | 1 | `take_job`: a file that does not parse | `unreadable:<why>` | |
 //! | 2 | `take_job`: `{"announce": ...}` | `announce` (or why it is dropped) | |
 //! | 3 | `handle_test` (`"test": true`), before everything below | `test:` before the route | |
-//! | 4 | `VoiceprintGate.reason` / `rejects`, only for `wake` and `follow` | `gate=<reason>`, never a score | the score, so whether the session is then dropped; a hold the gate sets for a dropped request |
+//! | 4 | `VoiceprintGate.reason` / `rejects`, only for `wake` and `follow` | `gate=<reason>`, never a score | the score, so whether the session is then dropped; a hold the gate sets for a dropped request; the `after-drop` state a drop leaves for the follow-ups after it |
 //! | 5 | `FollowChain.heard` | `chain=<n>` | when a reply to a follow session was spoken (`FollowChain.answered`, which is what counts); a wake or a local command starts it again here as there, so the value compared is what sessions alone leave of it |
 //! | 6 | `route_session`: call mode, only "call's over" passes | `dropped:call` | the `.call` file at that moment (its change time stands in) |
 //! | 7 | `new_input`: filler only | `skipped:filler` | |
