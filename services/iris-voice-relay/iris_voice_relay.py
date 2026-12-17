@@ -160,6 +160,13 @@ the run finishes (a local command's pair when it ran); "[IGNORE]" replies and te
 nothing, and pairs older than HISTORY_TTL_S are not sent to Hermes. The history only grows
 at its end (Hermes's prompt cache needs the same prefix on the next run): when it passes
 HISTORY_MAX messages it is cut back at once to the newest HISTORY_KEEP, pairs kept together.
+After each pair of a wake or follow session is added, the exchanges of that kind from the last
+HISTORY_TTL_S (the newest HISTORY_MAX / 2, work exchanges left out, each text cut to 300
+characters) are also written to IRIS_DIALOG_FILE for iris-judge, so it can tell that what he says
+next continues a conversation with her. A heard or armed session's pair is not written (it was
+never checked against his voice, so a TV could open a conversation), and the write is made by a
+thread after the relay lock is released (publish_dialog, export_dialog). Hermes and the fast tier
+get the whole history as before.
 
 Replies. Hermes replies are spoken one at a time, in request order; a later reply waits for
 an earlier request only while that request is younger than HOLD_S (20 s, counted from when
@@ -388,6 +395,11 @@ Environment variables (all optional):
   IRIS_JUDGE_DIR
                    where the outcome line of each judged session (iris-judge) is appended,
                    outcomes.jsonl, default ~/.local/share/iris/judge
+  IRIS_DIALOG_FILE
+                   where the recent conversation is exported for iris-judge after every
+                   finished wake or follow exchange that is not work (a JSON file, replaced
+                   atomically, mode 0600), default
+                   <IRIS_JUDGE_DIR>/dialog.json; a failure to write is logged once per kind
   IRIS_ROUTE       "0" picks the fast tier prompt that does not mention the route header:
                    the model answers or replies ESCALATE; a header it writes anyway is
                    still read; any other value or unset keeps the header prompt
@@ -420,6 +432,7 @@ printed. The Matrix room id is read from IRIS_DATA_DIR/voice-notes-room on first
 """
 
 import collections
+import contextlib
 import datetime
 import difflib
 import functools
@@ -1229,6 +1242,58 @@ def judge_outcome(req, outcome):
             out.write(json.dumps(line) + "\n")
     except OSError as e:
         log(f"judge outcome not written ({type(e).__name__})")
+
+
+DIALOG_TEXT_MAX = 300  # characters of one said or reply text in the dialog file
+_dialog_failed = set()  # the kinds of dialog-file failure already logged (once each)
+
+
+def _private_opener(path, flags):
+    """An `open` opener that creates the file with mode 0600."""
+    return os.open(path, flags, 0o600)  # nosafe: SAFE401
+
+
+def dialog_file():
+    """Where the relay exports the recent conversation for iris-judge: env IRIS_DIALOG_FILE,
+    default <judge_dir()>/dialog.json. Read on each call."""
+    given = os.environ.get("IRIS_DIALOG_FILE")
+    return pathlib.Path(given).expanduser() if given else judge_dir() / "dialog.json"
+
+
+def export_dialog(history, now=None):
+    """Write the exchanges of `history` ((time, his words, her reply), oldest first) that are at
+    most HISTORY_TTL_S old, the newest HISTORY_MAX // 2, to dialog_file() as {"updated" (epoch
+    s), "exchanges": [{"at", "said", "reply"}]}, each text cut to DIALOG_TEXT_MAX characters:
+    what iris-judge reads to know he is in a conversation with her. The file is made private
+    (0600, in a 0700 directory) and replaced atomically. A failure is logged once per kind
+    (the exception's type) and never raised: the relay does not stop for it."""
+    now = time.time() if now is None else now
+    recent = [e for e in history if e[0] >= now - HISTORY_TTL_S][-(HISTORY_MAX // 2) :]
+    body = {
+        "updated": int(now),
+        "exchanges": [
+            {
+                "at": round(at, 3),
+                "said": str(said)[:DIALOG_TEXT_MAX],
+                "reply": str(reply)[:DIALOG_TEXT_MAX],
+            }
+            for at, said, reply in recent
+        ],
+    }
+    path = dialog_file()
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with open(tmp, "w", encoding="utf-8", opener=_private_opener) as out:
+            json.dump(body, out, ensure_ascii=False)
+        os.replace(tmp, path)
+    except OSError as e:
+        kind = type(e).__name__
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        if kind not in _dialog_failed:
+            _dialog_failed.add(kind)
+            log(f"dialog file not written ({kind})")
 
 
 class VoiceprintGate:
@@ -3721,7 +3786,9 @@ class Local:
         still plays one item at a time, so it never overlaps another reply, only goes ahead
         of ones that are held back. `started` (time.monotonic() at the request) makes the
         "latency: local" line. `speak` False posts the reply without saying it."""
-        self.relay.record_local(req.text, reply or "(stopped talking)")
+        self.relay.record_local(
+            req.text, reply or "(stopped talking)", origin=req.origin
+        )
         req.post_you(self.relay.voice)
         if reply:
             self.relay.voice.post(f"Iris: {reply}", spoken=reply if speak else None)
@@ -3766,7 +3833,9 @@ class Local:
         replies = [reply for _, reply, _ in ran if reply]
         if ran:
             said = " and ".join(w for w, _, _ in ran) if declined else req.text
-            self.relay.record_local(said, " ".join(replies) or "(stopped talking)")
+            self.relay.record_local(
+                said, " ".join(replies) or "(stopped talking)", origin=req.origin
+            )
         spoken = [reply for _, reply, quiet in ran if reply and not quiet]
         if replies:
             self.relay.voice.post(f"Iris: {' '.join(replies)}", spoken=" ".join(spoken))
@@ -6179,6 +6248,15 @@ class Relay:
         self.skipped = set()  # spool files that could neither be handled nor moved
         self.history = []  # finished exchanges, oldest first: (time, his words, her reply)
         self.work_at = set()  # the times of the history's work exchanges (add_exchange)
+        # the times of the history's exchanges that began with a wake or follow session (the
+        # only ones exported to iris-judge, see add_exchange), and the newest snapshot waiting
+        # for the writer thread (publish_dialog)
+        self.dialog_at = set()
+        self.dialog_box = None
+        self.dialog_busy = False
+        self.dialog_mutex = threading.Lock()  # nosafe: SAFE401
+        self.dialog_idle = threading.Event()
+        self.dialog_idle.set()
         self.questions = []  # open yes/no questions, oldest first, see new_question()
         self.pending_yes = (
             None  # a "yes" in its grace window: {"q": question, "due": time}
@@ -6271,22 +6349,59 @@ class Relay:
                 messages.append({"role": "assistant", "content": reply})
         return messages[-HISTORY_MAX:]
 
-    def add_exchange(self, said, reply, seen=False, work=False):
+    def add_exchange(self, said, reply, seen=False, work=False, origin=None):
         """Remember one finished exchange (caller holds the lock); `seen` when the desk
         session took part in it, else its next turn is told of it (missed_note); `work`
         when its reply held work content (is_work_reply). The history only grows
         at its end, so the conversation Hermes gets is the same prefix run after run (its
         prompt cache matches it); past HISTORY_MAX messages it is cut back to the newest
-        HISTORY_KEEP in one go, pairs kept together."""
+        HISTORY_KEEP in one go, pairs kept together. iris-judge is shown the conversation
+        too (publish_dialog), but only exchanges that began with a wake or follow session
+        (`origin`): a heard or armed one was never checked against his voice, so a TV could
+        open a conversation. The work exchanges are left out of it, as of the fast tier's."""
         self.history.append((time.time(), said, reply))
         if 2 * len(self.history) > HISTORY_MAX:
             del self.history[: -(HISTORY_KEEP // 2)]
         if work:
             self.work_at.add(self.history[-1][0])
+        if origin in WAKE_ORIGINS:
+            self.dialog_at.add(self.history[-1][0])
         self.work_at.intersection_update(at for at, _, _ in self.history)
+        self.dialog_at.intersection_update(at for at, _, _ in self.history)
+        if origin in WAKE_ORIGINS:
+            self.publish_dialog(
+                [
+                    e
+                    for e in self.history
+                    if e[0] in self.dialog_at and e[0] not in self.work_at
+                ]
+            )
         if not seen:
             self.unseen.append(self.history[-1])
             del self.unseen[:-HISTORY_MAX]
+
+    def publish_dialog(self, exchanges):
+        """Hand the exchanges for iris-judge to a writer thread (caller holds the lock): the
+        file is written after the lock is released, never under it. Only the newest snapshot
+        is kept while the writer is busy."""
+        with self.dialog_mutex:
+            self.dialog_box = exchanges
+            if self.dialog_busy:
+                return
+            self.dialog_busy = True
+            self.dialog_idle.clear()
+        spawn_thread(self.write_dialog)
+
+    def write_dialog(self):
+        """The writer thread's loop: write the waiting snapshot until none is left."""
+        while True:
+            with self.dialog_mutex:
+                exchanges, self.dialog_box = self.dialog_box, None
+                if exchanges is None:
+                    self.dialog_busy = False
+                    self.dialog_idle.set()
+                    return
+            export_dialog(exchanges)
 
     def new_stamp(self):
         """The millisecond stamp for a new session id (caller holds the lock): the time now,
@@ -6916,6 +7031,7 @@ class Relay:
             "req": req,  # for the latency line, also when no "You:" is posted
             "model": model,
             "ask": ask,
+            "origin": req.origin,
         }
         return self.seq
 
@@ -7073,7 +7189,9 @@ class Relay:
         to it later (missed_note)."""
         desk = self.desk["id"] if self.desk else ""
         seen = bool(desk) and run.get("session") == desk
-        self.add_exchange(run["text"], reply, seen=seen, work=work)
+        self.add_exchange(
+            run["text"], reply, seen=seen, work=work, origin=run.get("origin")
+        )
         if seen:
             self.desk.update(at=time.time(), chars=self.desk["chars"] + len(reply))
 
@@ -7320,10 +7438,11 @@ class Relay:
 
     # ---- sessions from iris-listen ----
 
-    def record_local(self, text, reply):
-        """A request handled locally goes into the history later Hermes runs get."""
+    def record_local(self, text, reply, origin=None):
+        """A request handled locally goes into the history later Hermes runs get. `origin` is
+        its session's (add_exchange)."""
         with self.lock:
-            self.add_exchange(text, reply)
+            self.add_exchange(text, reply, origin=origin)
 
     def hand_to_hermes(self, req, text=None, model=None):
         """A local handler declined, or the fast tier could not answer (called from its
