@@ -1918,6 +1918,21 @@ def test_every_route_and_method_needs_a_token_before_anything_runs():
         )
 
 
+def test_the_phone_never_asks_the_fast_tier_for_a_bridge_line():
+    """The phone speaks nothing at the desk, so its fast tier prompt has no paragraph asking
+    for one, whatever IRIS_BRIDGE_LINE says."""
+    os.environ["IRIS_BRIDGE_LINE"] = "1"
+    try:
+        post = FakePost(FakeStream(["=> answer\n", "Canberra."]))
+        _, brain = sandbox(post)
+        brain.ask("pixel", "what is the capital of Australia")
+        prompt = post.calls[0][1]["messages"][0]["content"]
+        check(m.BRIDGE_PROMPT not in prompt, "the phone asked for a bridge line")
+        check(m.BRIDGE_PROMPT in m.fast_prompt(""), "control: the desk prompt asks")
+    finally:
+        os.environ["IRIS_BRIDGE_LINE"] = "0"
+
+
 def test_no_test_touched_the_real_token_file():
     after = REAL_TOKENS.stat().st_mtime_ns if REAL_TOKENS.exists() else None
     check(after == REAL_TOKENS_BEFORE, "the real token file was changed")
