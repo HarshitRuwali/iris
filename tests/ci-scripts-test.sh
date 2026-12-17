@@ -8,7 +8,7 @@ set -u
 # leak this test's scratch paths into the rest of the job: run them as outside a workflow.
 unset GITHUB_ENV GITHUB_OUTPUT GITHUB_PATH GITHUB_EVENT_NAME CI_CACHE_ROOT CI_CACHE_SCOPE \
   CARGO_HOME RUSTUP_HOME CARGO_TARGET_DIR UV_CACHE_DIR UV_PYTHON_INSTALL_DIR PRE_COMMIT_HOME \
-  CI_SHERPA_DIR SHERPA_ONNX_LIB_DIR CI_TARGET_MAX_GB
+  CI_SHERPA_DIR SHERPA_ONNX_LIB_DIR CI_TARGET_MAX_GB RUNNER_NAME
 cd "$(dirname "$0")/.." || exit 1
 repo=$PWD
 fail=0
@@ -61,13 +61,19 @@ for var in CARGO_HOME RUSTUP_HOME CARGO_TARGET_DIR UV_CACHE_DIR UV_PYTHON_INSTAL
   grep -q "^export $var=.*/main" <<<"$main" || bad "cache-env: $var is not under a main/ tree for a push"
   grep -q "^export $var=.*/main" <<<"$pr" && bad "cache-env: $var of a pull request names a main/ tree"
 done
-grep -q "^export CARGO_TARGET_DIR=$root/target/pr/rust\$" <<<"$pr" || bad "cache-env: the pr target is not $root/target/pr/rust"
-[[ -d $root/target/main/rust && -d $root/cargo/pr ]] || bad "cache-env: the cache directories were not created"
+grep -q "^export CARGO_TARGET_DIR=$root/target/pr/local/rust\$" <<<"$pr" || bad "cache-env: the pr target is not $root/target/pr/local/rust"
+[[ -d $root/target/main/local/rust && -d $root/cargo/pr ]] || bad "cache-env: the cache directories were not created"
+# each runner builds into a target directory of its own; every other cache is shared
+one=$(RUNNER_NAME=gh-runner env_of pull_request rust)
+two=$(RUNNER_NAME="GH Runner_2" env_of pull_request rust)
+grep -q "^export CARGO_TARGET_DIR=$root/target/pr/gh-runner/rust\$" <<<"$one" || bad "cache-env: runner one's target is not its own: $one"
+grep -q "^export CARGO_TARGET_DIR=$root/target/pr/gh-runner-2/rust\$" <<<"$two" || bad "cache-env: runner two's name is not made safe: $two"
+[[ $(grep -v CARGO_TARGET_DIR <<<"$one") == $(grep -v CARGO_TARGET_DIR <<<"$two") ]] || bad "cache-env: runners do not share the other caches"
 CI_CACHE_ROOT=$root "$repo/.github/scripts/cache-env.sh" 'bad job' >/dev/null 2>&1 && bad "cache-env: accepted a bad job name"
 # a target over the limit is cleared
-echo x >"$root/target/main/rust/file"
+echo x >"$root/target/main/local/rust/file"
 GITHUB_EVENT_NAME=push CI_CACHE_ROOT=$root CI_TARGET_MAX_GB=0 "$repo/.github/scripts/cache-env.sh" rust >/dev/null 2>&1
-[[ ! -e $root/target/main/rust/file ]] || bad "cache-env: an oversized target was not cleared"
+[[ ! -e $root/target/main/local/rust/file ]] || bad "cache-env: an oversized target was not cleared"
 
 # --- fetch-sherpa.sh against a local archive
 version=$(sed -nE 's/^sherpa-onnx = \{ version = "=([0-9.]+)".*/\1/p' services/iris-listen/Cargo.toml)
