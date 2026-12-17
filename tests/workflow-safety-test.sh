@@ -22,6 +22,14 @@ for f in "${files[@]}"; do
     case "$line" in ./*|docker://*) continue ;; esac
     grep -qE '@[0-9a-f]{40}( |$)' <<<"$line" || bad "$f: not pinned to a commit SHA: $line"
   done < <(grep -oE 'uses: *[^ #]+' "$f" | sed -E 's/^uses: *//')
+  # A container image the workflow runs (container:, image:, or a registry path in a step) is
+  # pinned by digest, like the actions are pinned by SHA.
+  while IFS= read -r ref; do
+    grep -qE '@sha256:[0-9a-f]{64}$' <<<"$ref" || bad "$f: image not pinned by digest: $ref"
+  done < <({
+    grep -oE '^ *(container|image): *[^ #]+' "$f" | sed -E 's/^ *(container|image): *//'
+    grep -oE '(ghcr\.io|docker\.io|quay\.io|registry\.[a-z0-9.-]+)/[^ "#]+' "$f"
+  } | sort -u)
   python3 -I - "$f" <<'PY' || fail=1
 import re
 import sys

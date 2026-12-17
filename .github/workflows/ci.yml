@@ -46,19 +46,22 @@ jobs:
     runs-on: [self-hosted, linux, x64, iris-ci]
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     timeout-minutes: 20
-    # The gitleaks action lists the commits of a pull request, which needs this read scope.
     permissions:
       contents: read
-      pull-requests: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           persist-credentials: false
           # gitleaks scans the history and tests/bug-properties-test.sh reads commits by hash.
           fetch-depth: 0
-      - uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7  # v2.3.9
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # gitleaks over the whole history, from its image pinned by digest (v8.30.0). The
+      # gitleaks action is not used: it assumes a fresh runner and fails on the persistent one
+      # (its /tmp download and cache files survive the previous run).
+      - name: gitleaks
+        run: >-
+          docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/repo:ro"
+          ghcr.io/gitleaks/gitleaks@sha256:691af3c7c5a48b16f187ce3446d5f194838f91238f27270ed36eef6359a574d9
+          git /repo --redact --no-banner --exit-code 1
       # Every tests/*-test.sh; a new one is picked up by its name (tests/README.md).
       - run: tests/run-tests.sh shell
         if: ${{ !cancelled() }}

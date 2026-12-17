@@ -111,7 +111,8 @@ file of placeholders passes, and an empty directory fails. Where a site value be
 
 Keeps the workflows safe for a public repository: every file under `.github/workflows/` sets
 top-level `permissions:`, is not triggered by `pull_request_target`, names every action by a
-full commit SHA, and every `actions/checkout` sets `persist-credentials: false`. Every job
+full commit SHA, pins every container image it runs by digest, and every `actions/checkout` sets
+`persist-credentials: false`. Every job
 runs on exactly the self-hosted runner labels (a GitHub-hosted label fails) and has a job-level
 `if:` that skips pull requests from forks. `WORKFLOW_DIR` points it at another folder, which is how it is
 tested against a mutated copy. See [docs/publishing.md](../docs/publishing.md).
