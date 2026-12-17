@@ -84,6 +84,10 @@ class Config:
         self.matrix_bin = env.get(
             "IRIS_MATRIX_SEND", str(home / ".local/bin/iris-matrix-send")
         )
+        # Where a notice for the owner goes: `push` (the Hermes app, which falls back to the
+        # Matrix home room by itself) unless IRIS_OWNER_TARGET says otherwise. `matrix` keeps
+        # the old route: the voice notes room, else the home room.
+        self.owner_target = (env.get("IRIS_OWNER_TARGET") or "").strip() or "push"
         self.journalctl = env.get("IRIS_NOTIFY_JOURNALCTL", "journalctl")
         self.latency_dir = env.get("IRIS_NOTIFY_LATENCY_DIR", "")
 

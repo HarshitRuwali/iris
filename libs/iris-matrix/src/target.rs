@@ -1,8 +1,9 @@
-//! Where a post goes: the home room, a room, or a thread in a room.
+//! Where a post goes: the app (push), the home room, a room, or a thread in a room.
 //!
-//! On the wire a target is one string: `matrix` (the gateway's home room), `matrix:<room>`, or
-//! `matrix:<room>:$<event>` (a thread). The client checks only that the string is `matrix` or
-//! starts with `matrix:`; the plugin in the gateway decides the rest. [`Target::parse`] applies
+//! On the wire a target is one string: `push` (a push notification to the Hermes Mobile app, with
+//! the gateway falling back to the Matrix home room), `matrix` (the gateway's home room),
+//! `matrix:<room>`, or `matrix:<room>:$<event>` (a thread). The client checks only that the
+//! string is `push`, `matrix` or starts with `matrix:`; the plugin in the gateway decides the rest. [`Target::parse`] applies
 //! exactly that check, so the command line accepts what the Python client accepts. The
 //! constructors [`Target::room`] and [`Target::thread`] are stricter: they build the string from
 //! parts and refuse a part that is not a Matrix id.
@@ -18,7 +19,7 @@ pub struct Target(String);
 /// Why a target could not be built.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TargetError {
-    /// The string is not `matrix` and does not start with `matrix:`.
+    /// The string is not `push` or `matrix` and does not start with `matrix:`.
     NotMatrix,
     /// The room id is empty, does not start with `!`, or has a space, a control character or
     /// `:$` (the plugin splits a thread off at the first `:$`).
@@ -30,7 +31,9 @@ pub enum TargetError {
 impl fmt::Display for TargetError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            TargetError::NotMatrix => "the target must be 'matrix' or 'matrix:<room>[:<thread>]'",
+            TargetError::NotMatrix => {
+                "the target must be 'push', 'matrix' or 'matrix:<room>[:<thread>]'"
+            }
             TargetError::BadRoom => {
                 "a Matrix room id starts with '!' and has no spaces, control characters or ':$'"
             }
@@ -51,6 +54,17 @@ fn is_id(id: &str, sigil: char) -> bool {
 }
 
 impl Target {
+    /// A push notification to the app (`push`): text only, and the gateway sends it to the
+    /// Matrix home room instead when the push adapter cannot.
+    pub fn push() -> Target {
+        Target("push".to_owned())
+    }
+
+    /// Whether this is [`Target::push`].
+    pub fn is_push(&self) -> bool {
+        self.0 == "push"
+    }
+
     /// The gateway's Matrix home room (`matrix`).
     pub fn home() -> Target {
         Target("matrix".to_owned())
@@ -73,10 +87,10 @@ impl Target {
         Ok(Target(format!("{}:{event}", room.0)))
     }
 
-    /// A target written as a string, with the check the client applies and no other: `matrix`
-    /// or anything that starts with `matrix:`.
+    /// A target written as a string, with the check the client applies and no other: `push`,
+    /// `matrix` or anything that starts with `matrix:`.
     pub fn parse(raw: &str) -> Result<Target, TargetError> {
-        if raw == "matrix" || raw.starts_with("matrix:") {
+        if raw == "push" || raw == "matrix" || raw.starts_with("matrix:") {
             Ok(Target(raw.to_owned()))
         } else {
             Err(TargetError::NotMatrix)
@@ -121,6 +135,7 @@ mod tests {
     #[test]
     fn the_client_check_is_matrix_or_matrix_colon_anything() {
         for good in [
+            "push",
             "matrix",
             "matrix:",
             "matrix:!r:example.org",
@@ -133,6 +148,10 @@ mod tests {
         for bad in [
             "",
             "matrixx",
+            "pushx",
+            "Push",
+            "push:",
+            "push ",
             "Matrix",
             "telegram:1",
             " matrix",
@@ -148,6 +167,8 @@ mod tests {
     #[test]
     fn the_home_room_a_room_and_a_thread_build_the_wire_strings() {
         assert_eq!(Target::home().as_str(), "matrix");
+        assert_eq!(Target::push().as_str(), "push");
+        assert!(Target::push().is_push() && !Target::home().is_push());
         assert_eq!(
             Target::room("!abc:example.org").unwrap().as_str(),
             "matrix:!abc:example.org"
@@ -221,7 +242,7 @@ mod tests {
     fn the_error_text_for_a_bad_string_is_the_python_clients() {
         assert_eq!(
             TargetError::NotMatrix.to_string(),
-            "the target must be 'matrix' or 'matrix:<room>[:<thread>]'"
+            "the target must be 'push', 'matrix' or 'matrix:<room>[:<thread>]'"
         );
     }
 }

@@ -14,8 +14,8 @@ none. The text is kept under the relay's announcement limit: the schedule goes f
 then the weather.
 
 While the owner is away (IRIS_DATA_DIR/presence.json, written by iris-presence, says
-"away" and was checked in the last 6 hours) the brief is posted to Matrix through
-iris-matrix-send and nothing is written to the spool, so nothing is spoken to an empty
+"away" and was checked in the last 6 hours) the brief is sent to the owner target
+(IRIS_OWNER_TARGET, default push: his phone) through iris-matrix-send and nothing is written to the spool, so nothing is spoken to an empty
 room. Home, unknown, no file or a stale file: unchanged.
 
 Usage: iris-morning [--dry-run] [--date YYYY-MM-DD]
@@ -85,17 +85,19 @@ def presence_state(now=None):
 
 
 def post_matrix(text, run=subprocess.run):
-    """Post `text` to the voice notes room (else the home room) through iris-matrix-send,
-    never `hermes send`. True when it was sent, or queued by the gateway for a retry (the
+    """Send `text` to the owner target (IRIS_OWNER_TARGET, default `push`: his phone; `matrix`
+    is the voice notes room, else the home room) through iris-matrix-send, never `hermes send`. True when it was sent, or queued by the gateway for a retry (the
     homeserver is unreachable: the client exits 0 and prints `queued:` on stderr)."""
     send = os.environ.get(
         "IRIS_MATRIX_SEND", str(pathlib.Path.home() / ".local/bin/iris-matrix-send")
     )
-    try:
-        room = (data_dir() / "voice-notes-room").read_text(encoding="utf-8").strip()
-    except OSError:
-        room = ""
-    target = f"matrix:{room}" if room else "matrix"
+    target = os.environ.get("IRIS_OWNER_TARGET", "").strip() or "push"
+    if target == "matrix":
+        try:
+            room = (data_dir() / "voice-notes-room").read_text(encoding="utf-8").strip()
+        except OSError:
+            room = ""
+        target = f"matrix:{room}" if room else "matrix"
     try:
         # The text goes on stdin, never in argv, so it cannot be read as an option, and it
         # is posted as it is: a MEDIA: tag inside it uploads nothing (--text-only).
@@ -197,13 +199,13 @@ def main(argv=None):
     if args.dry_run:
         print(text)
         if away:
-            log("away: this would be posted to Matrix and not spoken")
+            log("away: this would be sent to his phone and not spoken")
         return 0
     if away:
         if not post_matrix(text):
-            log("away: the Matrix post failed; nothing was spoken either")
+            log("away: the send failed; nothing was spoken either")
             return 1
-        log(f"away: morning brief posted to Matrix, not spoken ({len(text)} chars)")
+        log(f"away: morning brief sent to his phone, not spoken ({len(text)} chars)")
         return 0
     path = write_announce(spool_dir(), text)
     log(f"morning brief written: {path.name} ({len(text)} chars)")

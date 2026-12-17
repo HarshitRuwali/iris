@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Background helpers for Iris: long work runs detached and its result is posted to Matrix.
+"""Background helpers for Iris: long work runs detached and its result is sent to the owner.
 
     bg_task.py start --title "..." --goal -        # one Hermes run, about 10 min / 60 steps
     bg_task.py start ... --model M --provider P    # the same, on that model
+    bg_task.py start ... --deliver push            # send the result to the Hermes app
     bg_task.py start ... --deliver matrix:!room[:server][:$thread]
-                                                   # also send the result to that Matrix room
+                                                   # send the result to that Matrix room
     bg_task.py start ... --work                    # the job is about his work: the result goes
                                                    # to the work room, never the voice notes room
     bg_task.py deliver JOB_ID                      # send an ended job's delivery, once
@@ -25,20 +26,23 @@ got. A record carries `budget_s` (the helper's time budget), `model` and `provid
 `start` resolved; the worker uses these, not the environment it finds later) and, when
 the worker runs in a systemd scope, `unit` (the scope's name, for `systemctl --user stop`).
 
-When a job ends nothing is spoken. The worker posts the outcome to Matrix with
+When a job ends nothing is spoken. The worker sends the outcome with
 `iris-matrix-send -q -t TARGET --text-only -` with the text on stdin (the gateway's live
 Matrix session; never `hermes send`, which shares the gateway's encryption device; text
 only, so a MEDIA: line in the answer uploads nothing): first line the one-sentence outcome, led by
 "Done:", "Stopped:" or, for a worker that vanished, "Lost:", then the helper's fuller answer
-(capped). TARGET is the job's `--deliver` target (only `matrix:` targets: a room, or a room
-and a thread; kept in the record as `deliver`), else the voice notes room named in
-IRIS_DATA_DIR/voice-notes-room. If that file is missing the post is skipped, the reason goes
-to JOB_ID.stderr and the result stays in `show`. A failed send is written to JOB_ID.stderr.
+(capped). TARGET is the job's `--deliver` target (`push`, the Hermes app, or a `matrix:`
+target: a room, or a room and a thread; kept in the record as `deliver`), else the owner
+target: IRIS_OWNER_TARGET, `push` by default (the Hermes app, which falls back to the Matrix
+home room by itself). With IRIS_OWNER_TARGET=matrix the default is the voice notes room named
+in IRIS_DATA_DIR/voice-notes-room; if that file is missing the post is skipped, the reason
+goes to JOB_ID.stderr and the result stays in `show`. A failed send is written to JOB_ID.stderr.
 A work job (`start --work`, stored in the record as `work`) is posted to the "Iris · Work"
 room in IRIS_DATA_DIR/work-room instead, never to the voice notes room: with no work room
 file, an empty one or one that names the voice notes room, nothing is posted, the reason
 goes to JOB_ID.stderr and the result stays in `show`. A `--deliver` target that is the voice
-notes room is ignored for a work job. A job is also a work job without the flag when its
+notes room, `push` or the owner target is ignored for a work job: work content never goes to
+the app. A job is also a work job without the flag when its
 title, goal or answer holds the work mark of the voice relay (a header line whose first word
 after => is "work", or a term of IRIS_DATA_DIR/context/work-terms.json or of the owner's site
 file, $IRIS_SITE_WORK_TERMS (default ~/.config/iris/work-terms); the
@@ -74,6 +78,12 @@ defaults to ~/.hermes):
                          speak: announce it by voice as before
 and, from the process environment only:
     IRIS_DATA_DIR        the relay's data directory (default ~/.local/share/iris)
+    IRIS_OWNER_TARGET    where a result for the owner goes when `--deliver` is not given:
+                         push (default), or matrix for the voice notes room. Read from the
+                         process environment, else from the IRIS_OWNER_TARGET line of
+                         $IRIS_ENV_FILE (default ~/.config/iris/env), because the gateway that
+                         runs `start` does not load that file; `start` stores the result in
+                         the record (`owner_target`) and `deliver` uses the stored value
 
 Adapted from the background-task skill of jarvis-desk-bot (MIT, see NOTICE).
 """
@@ -132,6 +142,10 @@ LOST_ERRORS = ("worker exited unexpectedly", "worker died")
 # later have no :server part. Plain ASCII, no spaces or shell characters: the target goes
 # onto a command line and into a record.
 DELIVER_TARGET = re.compile(r"matrix:![\w.=+/-]+(:[\w.-]+(:\d+)?)?(:\$[\w.=+/-]+)?")
+PUSH_TARGET = (
+    "push"  # the Hermes app; the client falls back to the Matrix home room itself
+)
+OWNER_TARGET_ENV = "IRIS_OWNER_TARGET"
 ACTIVE = ("running",)
 RECENT_JOBS = 15  # how many jobs `list` prints
 NAME_TRIES = 1000  # how many spool names are tried before the last one is used
@@ -441,10 +455,10 @@ def _announce(text: str) -> None:
 
 
 def _deliver_target(value: str) -> str:
-    """argparse type of --deliver: a matrix: target, or an error that names the form."""
-    if not DELIVER_TARGET.fullmatch(value):
+    """argparse type of --deliver: `push` or a matrix: target, or an error that names the forms."""
+    if value != PUSH_TARGET and not DELIVER_TARGET.fullmatch(value):
         raise argparse.ArgumentTypeError(
-            f"{value!r} is not a matrix: target (matrix:!room[:server][:$thread])"
+            f"{value!r} is not push or a matrix: target (matrix:!room[:server][:$thread])"
         )
     return value
 
@@ -478,6 +492,61 @@ def _room_target(name: str = ROOM_FILE) -> str | None:
     return target if DELIVER_TARGET.fullmatch(target) else None
 
 
+def _env_file_value(key: str) -> str:
+    """The value of `key` in the iris env file ($IRIS_ENV_FILE, else ~/.config/iris/env), or
+    "". Simple KEY=VALUE lines; comments, blank lines and an `export ` prefix are ignored and
+    one pair of quotes is removed. Only this one key is read, and nothing enters os.environ."""
+    path = Path(os.environ.get("IRIS_ENV_FILE") or HOME / ".config/iris/env")
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, ValueError):
+        return ""
+    value = ""
+    for line in lines:
+        line = line.strip()
+        if line.startswith("export "):
+            line = line[7:].lstrip()
+        name, sep, rest = line.partition("=")
+        if not sep or name.strip() != key:
+            continue
+        rest = rest.strip()
+        if rest[:1] in ("'", '"') and rest.find(rest[0], 1) > 0:
+            rest = rest[1 : rest.find(rest[0], 1)]
+        else:
+            rest = rest.split(" #", 1)[0].strip()
+        value = rest  # the last assignment wins, as in a shell
+    return value
+
+
+def _owner_setting() -> str:
+    """IRIS_OWNER_TARGET as `start` resolves it: the process environment when set, else the
+    iris env file (the gateway that runs `start` never loads it, the relay that runs `deliver`
+    does), else `push`. A value that is not `push`, `matrix` or a matrix: target is `push`."""
+    value = os.environ.get(OWNER_TARGET_ENV, "").strip() or _env_file_value(
+        OWNER_TARGET_ENV
+    )
+    if value == "matrix" or value == PUSH_TARGET or DELIVER_TARGET.fullmatch(value):
+        return value
+    return PUSH_TARGET
+
+
+def _owner_target(job: dict | None = None) -> str | None:
+    """Where a result for the owner goes with no --deliver: the job's stored `owner_target`
+    (set once by `start`; an older record has none and gets today's lookup), else
+    IRIS_OWNER_TARGET (see _owner_setting), else `push`. `matrix` means the voice notes room
+    (None when it has none)."""
+    stored = (job or {}).get("owner_target")
+    valid = (
+        stored == "matrix"
+        or stored == PUSH_TARGET
+        or (isinstance(stored, str) and DELIVER_TARGET.fullmatch(stored))
+    )
+    value = stored if valid else _owner_setting()
+    if value == "matrix":
+        return _room_target()
+    return value
+
+
 def _work_target() -> str | None:
     """matrix:<room> for "Iris · Work", from IRIS_DATA_DIR/work-room; None when the file is
     missing, empty, not a room id, or names the voice notes room (work never lands there)."""
@@ -485,8 +554,11 @@ def _work_target() -> str | None:
     return None if target == _room_target() else target
 
 
-def _is_personal_room(target: str) -> bool:
-    """True when `target` (a room, or a room and a thread) is the voice notes room."""
+def _is_personal_room(target: str, job: dict | None = None) -> bool:
+    """True when `target` is the owner's own channel and so no place for work content: the
+    voice notes room (or a thread in it), `push`, or the owner target."""
+    if target in (PUSH_TARGET, _owner_target(job)):
+        return True
     personal = _room_target()
     return bool(personal) and (target == personal or target.startswith(personal + ":"))
 
@@ -535,16 +607,16 @@ def _work_fields(session_id: str | None) -> dict:
 
 
 def _destination(job: dict) -> str | None:
-    """Where a job's result is posted: its --deliver target; else, unless the job is spoken,
-    the voice notes room. A work job (see _is_work) never goes to the voice notes room: its
-    --deliver target counts only when it is not that room, else it goes to the work room
-    (None when there is none, or when the job is spoken)."""
+    """Where a job's result is sent: its --deliver target; else, unless the job is spoken,
+    the owner target (`push` by default). A work job (see _is_work) never goes to the owner's
+    own channels: its --deliver target counts only when it is not one of them, else it goes to
+    the work room (None when there is none, or when the job is spoken)."""
     deliver = job.get("deliver")
     if not _is_work(job):
         if deliver:
             return deliver
-        return _room_target() if _mode(job) == "matrix" else None
-    if deliver and not _is_personal_room(deliver):
+        return _owner_target(job) if _mode(job) == "matrix" else None
+    if deliver and not _is_personal_room(deliver, job):
         return deliver
     return _work_target() if _mode(job) == "matrix" else None
 
@@ -912,6 +984,9 @@ def _new_job(
     }
     if deliver:
         job["deliver"] = deliver
+    job["owner_target"] = (
+        _owner_setting()
+    )  # resolved once: `deliver` may run in another env
     if work:
         job["work"] = True
     _save(job)
@@ -1244,8 +1319,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--deliver",
         type=_deliver_target,
         metavar="TARGET",
-        help="post the result to this Matrix target instead of the voice notes room, "
-        "matrix:!room[:server][:$thread]",
+        help="send the result to this target instead of the owner target (IRIS_OWNER_TARGET, "
+        "push by default): push, the Hermes app, or matrix:!room[:server][:$thread]",
     )
     start.add_argument(
         "--work",
@@ -1262,7 +1337,7 @@ def build_parser() -> argparse.ArgumentParser:
     cancel = sub.add_parser("cancel", help="stop a job")
     cancel.add_argument("job_id")
     deliver = sub.add_parser(
-        "deliver", help="post an ended job's result to Matrix, once"
+        "deliver", help="send an ended job's result to its target, once"
     )
     deliver.add_argument("job_id")
     run = sub.add_parser("_run")  # internal: the detached worker

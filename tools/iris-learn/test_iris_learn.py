@@ -629,6 +629,7 @@ def test_weekly_post_calls_the_sender():
         twice_world(w)
         w.flush()
         env = {**os.environ, "IRIS_MATRIX_SEND": str(w.sender)}
+        env.pop("IRIS_OWNER_TARGET", None)
         argv = [sys.executable, "-I", str(HERE / "iris_learn.py")]
         argv += [
             a
@@ -641,8 +642,8 @@ def test_weekly_post_calls_the_sender():
         check(r.returncode == 0, f"weekly --post exit {r.returncode}: {r.stderr}")
         sent = w.sent.read_text().splitlines()
         check(
-            sent[:5] == ["-q", "--to", "matrix:!room:test", "--text-only", "-"],
-            f"sender argv: {sent[:5]}",
+            sent[:5] == ["-q", "--to", "push", "--text-only", "-"],
+            f"the default target is push: {sent[:5]}",
         )
         check(
             sent[5].startswith("Iris weekly learning report"),
@@ -654,6 +655,24 @@ def test_weekly_post_calls_the_sender():
         check(
             r.stdout.startswith("Iris weekly learning report"),
             "the report is also printed",
+        )
+        w.sent.unlink()
+        code, _, err = w.run("weekly", "--post", "--owner-target", "matrix")
+        sent = w.sent.read_text().splitlines()
+        check(
+            code == 0
+            and sent[:5] == ["-q", "--to", "matrix:!room:test", "--text-only", "-"],
+            f"--owner-target matrix is the voice notes room: {code} {sent[:5]} {err!r}",
+        )
+        env["IRIS_OWNER_TARGET"] = "matrix"
+        r2 = subprocess.run(
+            argv, env=env, capture_output=True, text=True, check=False, timeout=60
+        )
+        check(
+            r2.returncode == 0
+            and w.sent.read_text().splitlines()[:5]
+            == ["-q", "--to", "matrix:!room:test", "--text-only", "-"],
+            f"IRIS_OWNER_TARGET=matrix is read: {r2.returncode} {r2.stderr!r}",
         )
         w.sent.unlink()
         w.run("weekly")

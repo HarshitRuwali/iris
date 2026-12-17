@@ -182,7 +182,7 @@ os.execv(rest[0], rest)
 RECORD_SCHEMA = {
     "id", "kind", "title", "goal", "status", "started", "started_ts", "pid", "steps",
     "last_step", "last_step_ts", "answer", "spoken", "error", "seconds", "budget_s",
-    "model", "provider", "result",
+    "model", "provider", "result", "owner_target",
 }  # fmt: skip
 TITLE = "the TTS deployment"
 SPOKEN_OK = "The deployment is up."
@@ -296,7 +296,14 @@ def fresh(name, **env):
     os.environ["IRIS_DATA_DIR"] = str(base / "data")
     os.environ["FAKE_HERMES_LOG"] = str(base / "hermes.json")
     os.environ["IRIS_BG_RESULT"] = "speak"
+    # Most tests drive the voice notes room; the owner-target tests unset this (None) or set it.
+    os.environ["IRIS_OWNER_TARGET"] = "matrix"
+    os.environ["IRIS_ENV_FILE"] = str(
+        base / "iris-env"
+    )  # absent unless a test writes it
     os.environ.update({k: v for k, v in env.items() if v is not None})
+    if "IRIS_OWNER_TARGET" in env and env["IRIS_OWNER_TARGET"] is None:
+        del os.environ["IRIS_OWNER_TARGET"]
     if "IRIS_BG_RESULT" in env and env["IRIS_BG_RESULT"] is None:
         del os.environ["IRIS_BG_RESULT"]
     (HOME / ".hermes/logs/agent.log").write_text("")
@@ -2118,6 +2125,88 @@ def t_result_speak_restores_the_old_ending():
     check(bg._result_mode() == "matrix", "an unknown value is the default")
 
 
+def t_owner_target_default_is_push_and_matrix_switches_back():
+    name = "res-owner"
+    jobs, _spool = fresh(
+        name, IRIS_BG_RESULT=None, IRIS_OWNER_TARGET=None, FAKE_HERMES_MODE="ok"
+    )
+    room = write_room(name)
+    sends_after(name)
+    check(bg._owner_target() == "push", "the default owner target is push")
+    out, _, _ = capture(bg.cmd_start, start_args())
+    job_id = out.split(":")[0].split()[-1]
+    finished(jobs, job_id)
+    want = [["-q", "-t", "push", "--text-only", "-"]]
+    check(
+        wait_for(lambda: [c[:5] for c in send_calls()]) == want,
+        "no --deliver and no setting: the result goes to push",
+        send_calls(),
+    )
+    os.environ["IRIS_OWNER_TARGET"] = "matrix"
+    check(
+        bg._owner_target() == room, "IRIS_OWNER_TARGET=matrix is the voice notes room"
+    )
+    os.environ["IRIS_OWNER_TARGET"] = "bad target;id"
+    check(bg._owner_target() == "push", "an unusable value is push")
+    os.environ["IRIS_OWNER_TARGET"] = "matrix"
+    # --deliver push is accepted and stored; --deliver wins over the owner target
+    out, _, _ = capture(bg.cmd_start, start_args(deliver="push"))
+    job_id = out.split(":")[0].split()[-1]
+    check(read_record(jobs, job_id).get("deliver") == "push", "push is stored")
+    check(bg._destination(read_record(jobs, job_id)) == "push", "--deliver wins")
+    # work content never goes to the app, whatever the target
+    work = "matrix:!work:matrix.example.org"
+    (TMP / name / "data" / "work-room").write_text("!work:matrix.example.org\n")
+    job = make_job(
+        jobs, "20261217-100000-d001", result="matrix", deliver="push", work=True
+    )
+    check(
+        bg._destination(job) == work,
+        "a work job with --deliver push goes to the work room",
+    )
+
+
+def t_owner_target_from_the_env_file_and_stored_at_start():
+    name = "res-envfile"
+    jobs, _spool = fresh(
+        name, IRIS_BG_RESULT=None, IRIS_OWNER_TARGET=None, FAKE_HERMES_MODE="ok"
+    )
+    room = write_room(name)
+    sends_after(name)
+    env_file = TMP / name / "iris-env"
+    env_file.write_text(
+        "# comment\nSRC=other\nIRIS_OWNER_TARGET_X=nope\n"
+        "export IRIS_OWNER_TARGET='matrix'  \nIRIS_LAMP_MAC=aa:bb\n"
+    )
+    check(bg._owner_setting() == "matrix", "the env file line is read, quotes removed")
+    check(bg._owner_target() == room, "matrix from the file is the voice notes room")
+    check("SRC" not in os.environ and "IRIS_LAMP_MAC" not in os.environ, "no other key")
+    for line, want in (
+        ('IRIS_OWNER_TARGET="push"', "push"),
+        ("IRIS_OWNER_TARGET=bad;x", "push"),
+    ):
+        env_file.write_text(line + "\n")
+        check(bg._owner_setting() == want, f"{line} -> {want}")
+    env_file.write_text("IRIS_OWNER_TARGET=matrix\n")
+    os.environ["IRIS_OWNER_TARGET"] = "push"
+    check(bg._owner_setting() == "push", "the process environment wins over the file")
+    del os.environ["IRIS_OWNER_TARGET"]
+    # start stores the setting; deliver (another environment) uses the stored value
+    out, _, _ = capture(bg.cmd_start, start_args())
+    job_id = out.split(":")[0].split()[-1]
+    check(read_record(jobs, job_id).get("owner_target") == "matrix", "stored at start")
+    env_file.write_text("IRIS_OWNER_TARGET=push\n")  # the delivering process sees push
+    finished(jobs, job_id)
+    check(
+        wait_for(lambda: [c[:3] for c in send_calls()]) == [["-q", "-t", room]],
+        "deliver uses the stored matrix, not the file it sees now",
+        send_calls(),
+    )
+    # an older record without the field keeps today's lookup
+    old = make_job(jobs, "20261217-100000-e001", result="matrix", status="done")
+    check(bg._destination(old) == "push", "no stored value: the lookup")
+
+
 def t_result_deliver_target_wins_over_the_room():
     name = "res-target"
     jobs, spool = fresh(name, IRIS_BG_RESULT=None, FAKE_HERMES_MODE="ok")
@@ -2554,7 +2643,7 @@ def t_deliver_validation():
     for target in ("telegram:123", "matrix:!a:b;id"):
         done = cli("start", "--title", "t", "--goal", "x", "--deliver", target)
         check(
-            done.returncode == 2 and "not a matrix: target" in done.stderr,
+            done.returncode == 2 and "a matrix: target" in done.stderr,
             f"--deliver {target} is a usage error",
             done.stderr[-120:],
         )
@@ -3123,6 +3212,8 @@ TESTS = [
     t_work_flag_is_stored_and_posts_to_the_work_room,
     t_work_job_without_a_work_room_posts_nowhere,
     t_work_job_ignores_a_deliver_target_that_is_the_personal_room,
+    t_owner_target_default_is_push_and_matrix_switches_back,
+    t_owner_target_from_the_env_file_and_stored_at_start,
     t_unflagged_job_is_work_by_its_terms, t_unflagged_job_is_work_by_its_header,
     t_personal_job_still_goes_to_the_personal_room,
     t_work_job_speak_mode_is_unchanged, t_work_flag_and_help,

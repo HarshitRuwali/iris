@@ -13,7 +13,7 @@ for cron only).
 line and
 reads one::
 
-    -> {"target": "matrix" | "matrix:<room>[:<thread>]", "message": "text, may carry MEDIA:/abs/path lines"}
+    -> {"target": "push" | "matrix" | "matrix:<room>[:<thread>]", "message": "text, may carry MEDIA:/abs/path lines"}
     <- {"ok": true, "result": {"success": true, "message_id": "$event"}}
     <- {"ok": true, "queued": true, "result": {"queued": true, "id": "..."}}
     <- {"ok": false, "error": "short reason"}
@@ -24,7 +24,16 @@ request ``{"type": "ping"}`` sends nothing and answers ``{"ok": true}`` only whe
 could go out right now (gateway runner present, its loop running, a connected Matrix
 adapter), else ``{"ok": false, "error": "reason"}``. A request without ``type`` is a send.
 
-The target must be exactly ``matrix`` or start with ``matrix:``; an empty message, bad
+``push`` sends the text (always verbatim, never media) through the gateway's ``push`` platform
+adapter (the hermes-mobile-app-connector plugin) to the push home channel, within
+``$HERMES_MATRIX_OUTBOX_PUSH_TIMEOUT`` seconds (default 20). When that adapter is missing, not
+connected or fails, the text goes into the Matrix retry queue for the home room (a synchronous
+Matrix send when there is no usable queue) and the reply carries ``"fallback": "matrix",
+"reason": "..."`` in ``result``. A push still running at the budget is answered ok with
+``"uncertain": true`` and no fallback, so it cannot post twice. A push is never queued itself. ``{"type": "ping", "target": "push"}`` answers ``{"ok": true}`` when push could send,
+or ``{"ok": true, "fallback": "matrix", "reason": "..."}`` when only Matrix could.
+
+The target must be exactly ``push`` or ``matrix``, or start with ``matrix:``; an empty message, bad
 JSON and a request over 256 KiB are refused without sending. ``matrix`` is the gateway's
 Matrix home room; ``matrix:<room>:$<event>`` posts in that thread. ``MEDIA:<path>`` lines
 are taken out of the text and uploaded after it (audio as a voice message), with Hermes's
@@ -121,9 +130,12 @@ def is_gateway_run(argv: list[str]) -> bool:
     return "gateway" in argv and "run" in argv
 
 
+PUSH_TARGET = "push"
+
+
 def valid_target(target: Any) -> bool:
     return isinstance(target, str) and (
-        target == "matrix" or target.startswith("matrix:")
+        target == "matrix" or target.startswith("matrix:") or target == PUSH_TARGET
     )
 
 
@@ -451,6 +463,10 @@ class Outbox:
         note: bool = True,
     ):
         self.send = send
+        # push(message) -> {"success": True} or {"error": reason}; push_ping() -> "" or a reason
+        # (a test replaces both)
+        self.push: Callable[[str], Any] = gateway_push_send
+        self.push_ping: Callable[[], str] = gateway_push_reason
         self.live = live or _matrix_live
         if ping is not None:
             self.ping = ping
@@ -488,23 +504,89 @@ class Outbox:
             if not isinstance(req, dict):
                 return _fail("request must be a JSON object")
             if req.get("type") == "ping":
-                return self._ping()
+                return self._ping(req.get("target"))
             target, message = req.get("target"), req.get("message")
             if not valid_target(target):
-                return _fail("target must be 'matrix' or start with 'matrix:'")
+                return _fail("target must be 'push', 'matrix' or start with 'matrix:'")
             if not isinstance(message, str) or not message.strip():
                 return _fail("message is empty")
+            if target == PUSH_TARGET:
+                return self._send_push(message)
             return self._send(target, message, req.get("text_only") is True)
         except Exception as e:  # noqa: BLE001  # a request must never kill the server
             _log.warning("matrix-outbox: request failed: %s", e)
             return _fail(f"internal error: {type(e).__name__}")
 
-    def _ping(self) -> dict:
+    def _ping_matrix(self) -> dict:
         try:
             reason = self.ping()
         except Exception as e:  # noqa: BLE001
             reason = f"{type(e).__name__}: {e}"[:300]
         return {"ok": True} if not reason else _fail(reason)
+
+    def _ping(self, target: Any = None) -> dict:
+        if target == PUSH_TARGET:
+            try:
+                push_reason = self.push_ping()
+            except Exception as e:  # noqa: BLE001
+                push_reason = f"{type(e).__name__}: {e}"[:300]
+            if not push_reason:
+                return {"ok": True}
+            reply = self._ping_matrix()
+            if reply.get("ok"):
+                return {"ok": True, "fallback": "matrix", "reason": push_reason}
+            return reply
+        return self._ping_matrix()
+
+    def _send_push(self, message: str) -> dict:
+        """Text only, through the gateway's push adapter, within the push budget.
+        - sent: answered ok.
+        - still running at the budget (it may arrive): answered ok with `uncertain`, never
+          followed by a Matrix post, so the text cannot arrive twice.
+        - failed for certain: the text goes into the Matrix retry queue for the home room (the
+          caller is answered at once); with no usable queue it is sent to Matrix synchronously.
+        A push itself is never queued."""
+        try:
+            reason = self.push_ping()
+            if not reason:
+                out = self.push(message)
+                if isinstance(out, dict) and out.get("success"):
+                    _log.info("matrix-outbox: sent a push (%d chars)", len(message))
+                    return {"ok": True, "result": out}
+                if isinstance(out, dict) and out.get("timed_out"):
+                    why = " ".join(str(out.get("error") or "push timed out").split())[
+                        :200
+                    ]
+                    _log.warning(
+                        "matrix-outbox: push unconfirmed, not falling back: %s", why
+                    )
+                    result = {
+                        "success": True,
+                        "platform": PUSH_TARGET,
+                        "uncertain": True,
+                        "reason": why,
+                    }
+                    return {"ok": True, "result": result}
+                reason = (
+                    str(out.get("error") or "push send failed")
+                    if isinstance(out, dict)
+                    else "push send failed"
+                )
+        except Exception as e:  # noqa: BLE001
+            reason = f"{type(e).__name__}: {e}"
+        reason = " ".join(reason.split())[:200]
+        _log.warning("matrix-outbox: push not sent, falling back to Matrix: %s", reason)
+        reply = _fail("no usable queue")
+        if self.queue is not None:
+            reply = self._enqueue("matrix", message, True, f"push: {reason}")
+        if not reply.get("ok"):
+            reply = self._send("matrix", message, True)
+        if not reply.get("ok"):
+            return reply
+        result = reply.get("result")
+        result = dict(result) if isinstance(result, dict) else {"result": result}
+        result.update({"fallback": "matrix", "reason": reason})
+        return {**reply, "result": result}
 
     def _room_lock(self, tag: str) -> threading.Lock:
         with self.state_lock:
@@ -762,6 +844,9 @@ VIDEO_EXTS = {".mp4", ".mov", ".avi", ".mkv", ".webm", ".3gp"}
 SEND_TIMEOUT_S = (
     60.0  # with LOCK_WAIT_S, under the shortest caller timeout (iris-mail, 90 s)
 )
+# A push gets its own short budget so the caller always has an answer well inside its own
+# timeout (the adapter's relay request times out at 15 s). $HERMES_MATRIX_OUTBOX_PUSH_TIMEOUT.
+PUSH_SEND_TIMEOUT_S = 20.0
 LOCK_WAIT_S = 20.0  # a request queued behind a slow upload is refused rather than left to time out
 
 
@@ -812,6 +897,86 @@ def gateway_ping_reason() -> str:
         return ""
     except Exception as e:  # noqa: BLE001  # e.g. a Hermes update renamed a private name
         return f"cannot check the gateway: {type(e).__name__}: {e}"[:300]
+
+
+def _push_platform() -> Any:
+    from gateway.config import Platform
+
+    return Platform(PUSH_TARGET)
+
+
+def live_push(runner: Any) -> Any:
+    """The gateway's own push adapter (hermes-mobile-app-connector) when connected, else None."""
+    adapter = runner.adapters.get(_push_platform()) if runner is not None else None
+    return adapter if adapter is not None and adapter.is_connected else None
+
+
+def push_chat_id(runner: Any) -> str:
+    """The push home channel: the gateway's configured one, else
+    $HERMES_MOBILE_PUSH_HOME_CHANNEL, else "device"."""
+    try:
+        home = runner.config.get_home_channel(_push_platform())
+        if home and home.chat_id:
+            return str(home.chat_id)
+    except Exception as e:  # noqa: BLE001
+        _log.info("matrix-outbox: no configured push home channel: %s", e)
+    return os.environ.get("HERMES_MOBILE_PUSH_HOME_CHANNEL", "").strip() or "device"
+
+
+def gateway_push_reason() -> str:
+    """ "" when a push could go out now, else why not. Never raises."""
+    try:
+        runner = _runner()
+        if runner is None:
+            return "the gateway runner is not up yet"
+        loop = getattr(runner, "_gateway_loop", None)
+        if loop is None or not loop.is_running():
+            return "the gateway event loop is not running"
+        if live_push(runner) is None:
+            return "the gateway's push adapter is missing or not connected"
+        return ""
+    except Exception as e:  # noqa: BLE001
+        return f"cannot check the gateway: {type(e).__name__}: {e}"[:300]
+
+
+def push_timeout_s(env: dict[str, str] | None = None) -> float:
+    """``$HERMES_MATRIX_OUTBOX_PUSH_TIMEOUT`` seconds (above zero), else PUSH_SEND_TIMEOUT_S."""
+    env = os.environ if env is None else env
+    try:
+        value = float(env.get("HERMES_MATRIX_OUTBOX_PUSH_TIMEOUT", ""))
+    except ValueError:
+        return PUSH_SEND_TIMEOUT_S
+    return value if 0 < value < float("inf") else PUSH_SEND_TIMEOUT_S
+
+
+def gateway_push_send(message: str, timeout: float | None = None) -> dict:
+    """Send `message` (verbatim, no MEDIA: handling) through the push adapter on the gateway
+    loop. {"success": True}, {"error": reason}, or, when it is still running after `timeout`
+    (it may yet be delivered), {"error": reason, "timed_out": True}."""
+    import asyncio
+    import concurrent.futures
+
+    timeout = push_timeout_s() if timeout is None else timeout
+
+    runner = _runner()
+    loop = getattr(runner, "_gateway_loop", None)
+    adapter = live_push(runner)
+    if loop is None or not loop.is_running() or adapter is None:
+        return {"error": "the gateway's push adapter is missing or not connected"}
+    future = asyncio.run_coroutine_threadsafe(
+        adapter.send(push_chat_id(runner), message), loop
+    )
+    try:
+        result = future.result(timeout)
+    except concurrent.futures.TimeoutError:
+        future.cancel()  # the adapter's worker thread may still finish the POST
+        return {
+            "error": f"push send still running after {timeout:.0f}s",
+            "timed_out": True,
+        }
+    if getattr(result, "success", False):
+        return {"success": True, "platform": PUSH_TARGET}
+    return {"error": f"push failed: {getattr(result, 'error', None) or 'unknown'}"}
 
 
 def _matrix_live() -> bool:

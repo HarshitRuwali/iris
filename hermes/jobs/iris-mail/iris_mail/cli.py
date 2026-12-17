@@ -396,7 +396,13 @@ def _build_digest(sub: Any) -> None:
         action="store_true",
         help="every newsletter's bullets, not just the top five",
     )
-    news.add_argument("--deliver", choices=("matrix", "stdout"), default="stdout")
+    news.add_argument(
+        "--deliver",
+        choices=("push", "matrix", "stdout"),
+        default="stdout",
+        help="push: the owner target (the Hermes app, the Matrix home room as its fallback); "
+        "matrix: the Matrix home room; stdout: print",
+    )
     _add_llm_options(news)
     news.set_defaults(func=cmd_digest_newsletters)
 
@@ -414,7 +420,13 @@ def _build_todos(sub: Any) -> None:
         "--since-state", action="store_true", help="only mail newer than the last run"
     )
     gm.add_argument("--sink", choices=SINKS, default="queue")
-    gm.add_argument("--deliver", choices=("matrix", "stdout"), default="stdout")
+    gm.add_argument(
+        "--deliver",
+        choices=("push", "matrix", "stdout"),
+        default="stdout",
+        help="push: the owner target (the Hermes app, the Matrix home room as its fallback); "
+        "matrix: the Matrix home room; stdout: print",
+    )
     gm.add_argument(
         "--dry-run", action="store_true", help="extract and print; store nothing"
     )

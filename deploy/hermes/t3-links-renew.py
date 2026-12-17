@@ -10,8 +10,9 @@ has less than --days left (default 7), or that is missing:
 - Hermes's session (client "Hermes Agent" in `t3 auth session list`): run t3-mcp-login, then
   revoke the older Hermes sessions.
 
-A pairing code is never printed, logged or put on a command line. Any failure is posted to
-Matrix with iris-matrix-send and the exit status is 1. See docs/hermes-t3code.md.
+A pairing code is never printed, logged or put on a command line. Any failure is sent to the
+owner target (IRIS_OWNER_TARGET, `push` by default: the Hermes app, the Matrix home room as
+its fallback) with iris-matrix-send and the exit status is 1. See docs/hermes-t3code.md.
 
 usage: t3-links-renew [--days N] [--config PATH] [--dry-run]
 """
@@ -170,16 +171,21 @@ def renew_hermes(now, days, dry):
     return f"Hermes: signed in again ({why}), now expires {new[-1]['expiresAt']}"
 
 
+def owner_target():
+    """Where a notice for the owner goes: IRIS_OWNER_TARGET, else `push`."""
+    return os.environ.get("IRIS_OWNER_TARGET", "").strip() or "push"
+
+
 def notify(text):
     try:
         subprocess.run(
-            [MATRIX_SEND, "-q", "-t", "matrix", "--", text],
+            [MATRIX_SEND, "-q", "-t", owner_target(), "--text-only", "--", text],
             timeout=130,
             check=False,
             capture_output=True,
         )
     except (OSError, subprocess.TimeoutExpired):
-        print("notify: matrix send failed", file=sys.stderr)
+        print("notify: owner notice failed", file=sys.stderr)
 
 
 def main():

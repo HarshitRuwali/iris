@@ -3,7 +3,8 @@
 A weekly job that learns, from the week's voice sessions, which misheard whole utterances
 meant which local command ("Scoop the soul." for "skip the song"), applies the safe ones
 and posts a plain-text report. Standard library only. Nothing leaves the box except the
-report, which goes to Matrix through `iris-matrix-send`.
+report, which goes to the owner target (the Hermes app by default, with the Matrix home room
+as its fallback) through `iris-matrix-send`.
 
 Installed by `deploy/voice/install.sh learn` as `~/.local/bin/iris-learn`, run by
 `iris-learn.timer` (Fridays at 22:00 local time, not persistent). The learned entries live
@@ -45,7 +46,7 @@ iris-learn weekly --post
 ```
 
 `weekly` runs the whole chain in memory (no rows file is kept) and, with `--post`, sends the
-report with `IRIS_MATRIX_SEND` the way the relay does. `apply --dry-run` prints what it
+report to the owner target with `IRIS_MATRIX_SEND` the way the relay does. `apply --dry-run` prints what it
 would add. `forget` removes one entry and exits 1 when there is none.
 
 Paths and tools, each with a flag and an environment variable:
@@ -57,6 +58,7 @@ Paths and tools, each with a flag and an environment variable:
 | `--relay-dir` | `IRIS_RELAY_DIR` | `~/.local/bin` (`iris_intents.py`, and the old place of `aliases.learned.json`, read only) |
 | `--journalctl` | `IRIS_JOURNALCTL` | `journalctl` |
 | `--matrix-send` | `IRIS_MATRIX_SEND` | `~/.local/bin/iris-matrix-send` |
+| `--owner-target` | `IRIS_OWNER_TARGET` | `push`; `matrix` sends to the voice notes room instead (it must exist) |
 
 ## Report and privacy
 

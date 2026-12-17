@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """iris-learn: learn from the week's voice sessions which misheard whole utterances meant
-which local command. Stdlib only; nothing leaves the box except the report, posted to
-Matrix through the same client the relay uses.
+which local command. Stdlib only; nothing leaves the box except the report, sent to the owner
+target (IRIS_OWNER_TARGET, push by default) through the same client the relay uses.
 
 Subcommands (each takes the path flags below):
   mine      one row per spooled session in the window, with its outcome from the relay journal
@@ -14,7 +14,7 @@ Subcommands (each takes the path flags below):
 
 Paths: IRIS_DATA_DIR (default ~/.local/share/iris, where aliases.learned.json is written and
 read), HERMES_STATE (default ~/.hermes/state.db, opened read-only), the relay directory (default
-~/.local/bin, where iris_intents.py lives), the journalctl binary and IRIS_MATRIX_SEND. An
+~/.local/bin, where iris_intents.py lives), the journalctl binary, IRIS_MATRIX_SEND and IRIS_OWNER_TARGET. An
 aliases.learned.json that an earlier version left in the relay directory is read, never written,
 while the data directory has none: the first change carries its entries over to the data
 directory. Each path has a flag; see --help. A row, a pair and a proposal are one JSON object
@@ -107,6 +107,9 @@ class Config(NamedTuple):
     relay_dir: pathlib.Path
     journalctl: str
     matrix_send: str
+    # Where the report goes: push (the Hermes app, falling back to the Matrix home room by
+    # itself), or matrix (the voice notes room, which must exist).
+    owner_target: str = "push"
 
 
 class LearnError(Exception):
@@ -619,16 +622,19 @@ def report(cfg, rows, applied, days, today):
 
 
 def post(cfg, text):
-    """Send `text` to the voice notes room with the matrix client; a LearnError on failure."""
-    try:
-        room = (pathlib.Path(cfg.data_dir) / "voice-notes-room").read_text().strip()
-    except OSError as e:
-        raise LearnError(f"no voice notes room ({type(e).__name__})") from e
+    """Send `text` to the owner target with the matrix client; a LearnError on failure."""
+    target = cfg.owner_target or "push"
+    if target == "matrix":
+        try:
+            room = (pathlib.Path(cfg.data_dir) / "voice-notes-room").read_text().strip()
+        except OSError as e:
+            raise LearnError(f"no voice notes room ({type(e).__name__})") from e
+        target = f"matrix:{room}"
     try:
         # The report quotes what was heard, so it goes on stdin and is posted as it is: a
         # MEDIA: line in it uploads nothing, a leading dash is no option (--text-only -).
         r = subprocess.run(
-            [cfg.matrix_send, "-q", "--to", f"matrix:{room}", "--text-only", "-"],
+            [cfg.matrix_send, "-q", "--to", target, "--text-only", "-"],
             input=text,
             capture_output=True,
             text=True,
@@ -758,6 +764,12 @@ def path_flags():
         help="the Matrix client for --post (env IRIS_MATRIX_SEND)",
     )
     paths.add_argument(
+        "--owner-target",
+        default=os.environ.get("IRIS_OWNER_TARGET", "").strip() or "push",
+        help="where --post sends the report: push (the Hermes app, the Matrix home room "
+        "as its fallback) or matrix (the voice notes room) (env IRIS_OWNER_TARGET)",
+    )
+    paths.add_argument(
         "--now-ms", type=int, default=0, help="the clock in unix ms (tests)"
     )
     return paths
@@ -797,7 +809,7 @@ def build_parser():
     weekly_p.add_argument("--days", type=float, default=7)
     weekly_p.add_argument("--min-count", type=int, default=2)
     weekly_p.add_argument(
-        "--post", action="store_true", help="post the report to Matrix"
+        "--post", action="store_true", help="send the report to the owner target"
     )
     return parser
 
@@ -810,6 +822,7 @@ def main(argv=None):
         pathlib.Path(args.relay_dir),
         args.journalctl,
         args.matrix_send,
+        args.owner_target,
     )
     try:
         return dispatch(args, cfg)

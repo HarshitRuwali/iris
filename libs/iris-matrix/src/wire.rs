@@ -6,9 +6,13 @@
 //! ```text
 //! -> {"target": "matrix", "message": "text"}              a post
 //! -> {"target": "matrix", "message": "text", "text_only": true}
+//! -> {"target": "push", "message": "text"}                 a push notification (text only)
 //! -> {"type": "ping"}                                      a readiness check
+//! -> {"type": "ping", "target": "push"}                    a readiness check for push
 //! <- {"ok": true, ...}   or   {"ok": false, "error": "reason"}
 //! <- {"ok": true, "queued": true, ...}   the homeserver is unreachable; the gateway will retry
+//! <- {"ok": true, "result": {"fallback": "matrix", "reason": "..."}}   a push that went to Matrix
+//! <- {"ok": true, "result": {"uncertain": true, "reason": "..."}}      a push still running at its budget
 //! ```
 
 use crate::target::Target;
@@ -24,6 +28,9 @@ pub const MAX_REPLY_BYTES: usize = 1024 * 1024;
 
 /// The request that asks whether the gateway could send now.
 pub const PING_LINE: &str = "{\"type\": \"ping\"}\n";
+
+/// The request that asks whether a push could go out now (or would fall back to Matrix).
+pub const PUSH_PING_LINE: &str = "{\"type\": \"ping\", \"target\": \"push\"}\n";
 
 /// The bytes of a post that are not target or message, newline included.
 const FRAME_BYTES: usize = "{\"target\": \"\", \"message\": \"\"}\n".len();
@@ -110,13 +117,38 @@ fn is_ascii_space(b: u8) -> bool {
 }
 
 /// What became of a post the gateway accepted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Delivery {
     /// The gateway posted it (a ping that is ready also answers this).
     Sent,
     /// The homeserver could not be reached: the gateway wrote the post to its retry queue and
     /// will send it later, in order. Not a failure, and not yet delivered.
     Queued,
+    /// A `push` the gateway could not deliver to the app and sent to the Matrix home room
+    /// instead, for `reason`. With `queued` the Matrix post is in the gateway's retry queue
+    /// and not yet delivered. A ping that is ready only by Matrix answers this too.
+    Fallback { reason: String, queued: bool },
+    /// A `push` that was still running when the gateway's push budget ran out: it may or may not
+    /// have reached the app, and the gateway did not send it to Matrix. Counted as sent, and not
+    /// to be sent again.
+    Unconfirmed { reason: String },
+}
+
+/// The reason of a reply that says `"fallback": "matrix"`, at the top (a ping) or in `result` (a
+/// post); an empty string when it gives none.
+fn fallback_reason(map: &serde_json::Map<String, Value>) -> Option<String> {
+    let nested = map.get("result").and_then(Value::as_object);
+    [Some(map), nested].into_iter().flatten().find_map(|m| {
+        (m.get("fallback") == Some(&Value::String("matrix".to_owned())))
+            .then(|| m.get("reason").map(reason_text).unwrap_or_default())
+    })
+}
+
+/// Whether `result.uncertain` is exactly `true` (a push that timed out and may have arrived).
+fn is_uncertain(map: &serde_json::Map<String, Value>) -> bool {
+    map.get("result")
+        .and_then(|r| r.get("uncertain"))
+        .is_some_and(|u| u == &Value::Bool(true))
 }
 
 /// What a reply says: the [`Delivery`] when the gateway answered ok, else `Err` with its
@@ -136,10 +168,18 @@ pub fn interpret(reply: &[u8]) -> Result<Delivery, Option<String>> {
     match serde_json::from_slice::<Value>(first) {
         Err(_) => Err(Some("the gateway sent a reply that is not JSON".to_owned())),
         Ok(Value::Object(map)) if map.get("ok").is_some_and(truthy) => {
-            Ok(if map.get("queued") == Some(&Value::Bool(true)) {
-                Delivery::Queued
-            } else {
-                Delivery::Sent
+            let queued = map.get("queued") == Some(&Value::Bool(true));
+            Ok(match fallback_reason(&map) {
+                None if is_uncertain(&map) => Delivery::Unconfirmed {
+                    reason: map
+                        .get("result")
+                        .and_then(|r| r.get("reason"))
+                        .map(reason_text)
+                        .unwrap_or_default(),
+                },
+                Some(reason) => Delivery::Fallback { reason, queued },
+                None if queued => Delivery::Queued,
+                None => Delivery::Sent,
             })
         }
         Ok(Value::Object(map)) => Err(map.get("error").map(reason_text)),
@@ -337,5 +377,80 @@ mod tests {
         for other in [&b"[true]"[..], b"true", b"\"ok\"", b"7", b"null"] {
             assert_eq!(interpret(other), unexpected, "{other:?}");
         }
+    }
+
+    #[test]
+    fn a_reply_that_says_fallback_matrix_is_a_fallback_with_its_reason() {
+        let fell = |reason: &str, queued: bool| {
+            Ok(Delivery::Fallback {
+                reason: reason.to_owned(),
+                queued,
+            })
+        };
+        // a sent post, a queued post and a ping carry the keys in different places
+        assert_eq!(
+            interpret(
+                br#"{"ok": true, "result": {"success": true, "fallback": "matrix", "reason": "no push adapter"}}"#
+            ),
+            fell("no push adapter", false),
+        );
+        assert_eq!(
+            interpret(
+                br#"{"ok": true, "queued": true, "result": {"queued": true, "id": "1", "fallback": "matrix", "reason": "r"}}"#
+            ),
+            fell("r", true),
+        );
+        assert_eq!(
+            interpret(br#"{"ok": true, "fallback": "matrix", "reason": "adapter missing"}"#),
+            fell("adapter missing", false),
+        );
+        assert_eq!(
+            interpret(br#"{"ok": true, "result": {"fallback": "matrix"}}"#),
+            fell("", false),
+        );
+    }
+
+    #[test]
+    fn anything_else_in_the_fallback_field_is_not_a_fallback() {
+        for reply in [
+            &br#"{"ok": true, "result": {"fallback": "telegram", "reason": "r"}}"#[..],
+            br#"{"ok": true, "result": {"fallback": true}}"#,
+            br#"{"ok": true, "result": {"reason": "r"}}"#,
+            br#"{"ok": true, "result": "matrix"}"#,
+        ] {
+            assert_eq!(interpret(reply), Ok(Delivery::Sent), "{reply:?}");
+        }
+        // a refusal stays a refusal whatever else it says
+        assert_eq!(
+            interpret(br#"{"ok": false, "fallback": "matrix", "error": "no"}"#),
+            Err(Some("no".to_owned())),
+        );
+    }
+
+    #[test]
+    fn an_uncertain_push_is_unconfirmed_and_only_when_exactly_true() {
+        assert_eq!(
+            interpret(
+                br#"{"ok": true, "result": {"success": true, "platform": "push", "uncertain": true, "reason": "push send still running after 20s"}}"#
+            ),
+            Ok(Delivery::Unconfirmed {
+                reason: "push send still running after 20s".to_owned()
+            }),
+        );
+        for reply in [
+            &br#"{"ok": true, "result": {"uncertain": false}}"#[..],
+            br#"{"ok": true, "result": {"uncertain": "true"}}"#,
+            br#"{"ok": true, "uncertain": true}"#,
+        ] {
+            assert_eq!(interpret(reply), Ok(Delivery::Sent), "{reply:?}");
+        }
+    }
+
+    #[test]
+    fn the_push_ping_line_is_the_ping_with_the_push_target() {
+        assert_eq!(
+            super::PUSH_PING_LINE,
+            "{\"type\": \"ping\", \"target\": \"push\"}\n"
+        );
     }
 }

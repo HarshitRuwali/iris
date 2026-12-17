@@ -6,7 +6,7 @@ files=("0755 deploy/voice/deploy-check.py bin/iris-deploy-check")
 
 next_steps() {
   cat <<'NEXT'
-  Deploy check (once the services are up; plays nothing, posts the result to Matrix unless --quiet;
+  Deploy check (once the services are up; plays nothing, sends the result to the owner target unless --quiet;
   see docs/voice/deploy-check.md):
     iris-deploy-check --quiet
 NEXT

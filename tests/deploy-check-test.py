@@ -59,7 +59,7 @@ esac
 """
 MATRIX_STUB = """#!/usr/bin/env bash
 # the text comes on stdin, never as an argument
-[ "$#" -eq 0 ] || { echo "unexpected arguments: $*" >&2; exit 2; }
+[ "$*" = "-t ${EXPECT_TARGET:-push} --text-only -" ] || { echo "unexpected arguments: $*" >&2; exit 2; }
 cat >>"$STATE/matrix.log"
 echo >>"$STATE/matrix.log"
 [ -z "$MATRIX_QUEUED" ] || echo "queued: the homeserver is unreachable; the gateway will retry" >&2
@@ -723,6 +723,18 @@ class Whole(Fakes):
         self.assertEqual(code, 1)
         self.assertIn("matrix post failed: iris-matrix-send exited 3", err)
 
+    def test_the_summary_goes_to_push_by_default_and_matrix_when_asked(self):
+        self.start_relay()
+        self.assertEqual(self.run_main()[0], 0)
+        self.assertIn("deploy check: pass", self.matrix())
+        (self.state / "matrix.log").unlink()
+        os.environ["IRIS_OWNER_TARGET"] = "matrix"
+        os.environ["EXPECT_TARGET"] = "matrix"
+        self.addCleanup(os.environ.pop, "IRIS_OWNER_TARGET", None)
+        self.addCleanup(os.environ.pop, "EXPECT_TARGET", None)
+        self.assertEqual(self.run_main()[0], 0)
+        self.assertIn("deploy check: pass", self.matrix())
+
     def test_a_post_the_gateway_queued_is_not_a_failure_and_is_not_called_posted(self):
         self.start_relay()
         os.environ["MATRIX_QUEUED"] = "1"
@@ -736,7 +748,7 @@ class Whole(Fakes):
     def test_dry_run_changes_nothing(self):
         code, out, _ = self.run_main("--dry-run")
         self.assertEqual(code, 0)
-        self.assertIn("would: post the summary line to Matrix", out)
+        self.assertIn("would: post the summary line to the owner target", out)
         self.assertIn("would: read the listener's .mic-state in the spool: warn", out)
         self.assertIn("would: read `wpctl get-volume` of the listener's source", out)
         self.assertEqual(self.matrix(), "")

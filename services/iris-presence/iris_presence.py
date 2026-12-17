@@ -38,7 +38,7 @@ Rules (hysteresis, so a pocketed phone or a quiet evening never flips the state)
                  being read underneath it, so when it ends the state is the one they say.
 
 On a change (once, after the state file is written): going AWAY turns the lamp off and posts
-one Matrix line; coming HOME posts one line. No greeting is spoken on arrival unless
+one line to the owner target (IRIS_OWNER_TARGET); coming HOME posts one line. No greeting is spoken on arrival unless
 IRIS_PRESENCE_GREET=1.
 
 Evening lamp (every tick, not only on a change): while it is dark at IRIS_WEATHER_LATLON, the
@@ -67,7 +67,8 @@ IRIS_PRESENCE_LAMP, IRIS_PRESENCE_MATRIX, IRIS_PRESENCE_DUSK (all 1), IRIS_PRESE
 IRIS_PRESENCE_PAUSE_CORPUS (both 0), IRIS_WEATHER_LATLON (the place, for sunset; required for
 the evening lamp), IRIS_PRESENCE_TAILSCALE,
 IRIS_PRESENCE_LAMP_BIN, IRIS_PRESENCE_JOURNALCTL, IRIS_PRESENCE_IP, IRIS_PRESENCE_PING,
-IRIS_MATRIX_SEND (the commands),
+IRIS_MATRIX_SEND (the commands), IRIS_OWNER_TARGET (where the Matrix line goes: push, the
+Hermes app, by default; matrix is the voice notes room, else the home room),
 IRIS_PRESENCE_CORPUS_INDEX,
 CORPUS_PAUSE_FILE.
 """
@@ -183,6 +184,10 @@ class Config:
         self.lamp_bin = env.get(
             "IRIS_PRESENCE_LAMP_BIN", str(home / ".local/bin/iris-lamp")
         )
+        # Where the line for the owner goes: `push` (the Hermes app, which falls back to the
+        # Matrix home room by itself) unless IRIS_OWNER_TARGET says otherwise; `matrix` keeps
+        # the old route: the voice notes room, else the home room.
+        self.owner_target = (env.get("IRIS_OWNER_TARGET") or "").strip() or "push"
         self.matrix_bin = env.get(
             "IRIS_MATRIX_SEND", str(home / ".local/bin/iris-matrix-send")
         )
@@ -630,24 +635,26 @@ class System:
         return {"on,": True, "off,": False}.get(first[: first.find(",") + 1])
 
     def matrix(self, text):
-        room = self.cfg.data / "voice-notes-room"
-        try:
-            target = f"matrix:{room.read_text().strip()}"
-        except OSError:
-            target = "matrix"
+        target = self.cfg.owner_target
+        if target == "matrix":
+            room = self.cfg.data / "voice-notes-room"
+            try:
+                target = f"matrix:{room.read_text().strip()}"
+            except OSError:
+                target = "matrix"
         # The text goes on stdin, never in argv, so it cannot be read as an option, and it
         # is posted as it is: a MEDIA: tag inside it uploads nothing (--text-only).
         argv = [
             self.cfg.matrix_bin,
             "-q",
             "--timeout",
-            "30",
+            "60",
             "--to",
             target,
             "--text-only",
             "-",
         ]
-        code, out = self._run(argv, 45, stdin=text)
+        code, out = self._run(argv, 75, stdin=text)
         if code != 0:
             log(f"iris-matrix-send failed ({code}): {out.strip()[:120]}")
 

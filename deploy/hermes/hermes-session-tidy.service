@@ -1,0 +1,10 @@
+[Unit]
+Description=Hide Iris's machine Hermes sessions (voice turns, one-shots, push deliveries) from session lists
+
+[Service]
+Type=oneshot
+Nice=10
+# User units do not get ~/.local/bin on PATH; hermes lives there.
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.local/bin/hermes-session-tidy
+TimeoutStartSec=5min

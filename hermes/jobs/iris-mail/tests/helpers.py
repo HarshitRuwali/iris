@@ -44,7 +44,11 @@ class IsolatedCase(unittest.TestCase):
         self.config_dir = self.tmp / "config"
         self.config_dir.mkdir(mode=0o700)
         self.state_dir = self.tmp / "state"
-        clean = {k: v for k, v in os.environ.items() if not k.startswith("IRIS_MAIL_")}
+        clean = {
+            k: v
+            for k, v in os.environ.items()
+            if not k.startswith("IRIS_MAIL_") and k != "IRIS_OWNER_TARGET"
+        }
         clean["IRIS_MAIL_CONFIG_DIR"] = str(self.config_dir)
         clean["IRIS_MAIL_STATE_DIR"] = str(self.state_dir)
         patcher = mock.patch.dict(os.environ, clean, clear=True)

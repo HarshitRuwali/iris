@@ -1,10 +1,11 @@
 [Unit]
-Description=Iris mail: Gmail action items to the reminders queue
+Description=Iris mail: Gmail action items to the reminders queue and the owner target
 Documentation=https://github.com/HarshitRuwali/iris/tree/master/hermes/jobs/iris-mail
 
 [Service]
 Type=oneshot
+EnvironmentFile=-%h/.config/iris/env
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
-ExecStart=%h/.local/bin/iris-mail todos gmail --since-state --sink queue --deliver matrix
+ExecStart=%h/.local/bin/iris-mail todos gmail --since-state --sink queue --deliver push
 TimeoutStartSec=30min
 NoNewPrivileges=yes

@@ -93,7 +93,7 @@ nothing):
 | to `home` | none of its own: the evening lamp rule below lights it in the same tick when it applies | "Welcome back: spoken briefs are on again", with ", lamp on" when the evening lamp rule switched the lamp in that tick |
 
 Nothing is spoken on arrival; `IRIS_PRESENCE_GREET=1` makes the spool say "Welcome back."
-The line goes to the voice notes room (else the home room) through `iris-matrix-send` (the text on its stdin, never in an argument), never
+The line goes to the owner target (`IRIS_OWNER_TARGET`, `push` by default: the Hermes app, falling back to the Matrix home room by itself; with `matrix` it is the voice notes room, else the home room) through `iris-matrix-send` (the text on its stdin, never in an argument), never
 `hermes send`. A failed Matrix call, or a failed `iris-lamp off`, is logged and not retried.
 
 **Evening lamp.** The lamp comes on at sunset when he is home, and when he comes home after
@@ -137,7 +137,7 @@ set himself stays. The pause also stops the voice signal; the phone alone then b
 **Settings** are read from the environment, then from `~/.config/iris/env`
 (`deploy/voice/iris.env.example` lists them): `IRIS_PRESENCE_PHONE` (required, no default: the phone's tailnet name, for example `my-phone`),
 `IRIS_PRESENCE_LAN`, `IRIS_PRESENCE_LAMP`, `IRIS_PRESENCE_MATRIX`, `IRIS_PRESENCE_GREET`,
-`IRIS_PRESENCE_PAUSE_CORPUS`, `IRIS_PRESENCE_DUSK` (on: the evening lamp), `IRIS_WEATHER_LATLON`
+`IRIS_PRESENCE_PAUSE_CORPUS`, `IRIS_OWNER_TARGET` (where the line goes), `IRIS_PRESENCE_DUSK` (on: the evening lamp), `IRIS_WEATHER_LATLON`
 (the place, for the evening lamp and the weather). The commands can be pointed elsewhere
 with `IRIS_PRESENCE_TAILSCALE`, `IRIS_PRESENCE_LAMP_BIN`, `IRIS_PRESENCE_JOURNALCTL` and
 `IRIS_MATRIX_SEND`, the corpus index with `IRIS_PRESENCE_CORPUS_INDEX`, and the Wi-Fi address

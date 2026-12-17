@@ -1398,6 +1398,423 @@ def test_rooms_survive_concurrent_updates():
     check(not errors, "no error", errors)
 
 
+# --- the push target -----------------------------------------------------------------
+
+
+class FakePush:
+    """Stands in for `gateway_push_send`: a reply dict, or an exception to raise."""
+
+    def __init__(self, reply=None, exc=None):
+        self.calls, self.reply, self.exc = [], reply, exc
+
+    def __call__(self, message):
+        self.calls.append(message)
+        if self.exc:
+            raise self.exc
+        return self.reply if self.reply is not None else {"success": True}
+
+
+def push_box(send, push, reason="", live=LIVE, push_ping=None):
+    box = plugin.Outbox(send, live=live)
+    box.push, box.push_ping = push, push_ping or (lambda: reason)
+    return box
+
+
+def test_push_is_a_valid_target_and_pushx_is_not():
+    check(plugin.valid_target("push"), "push is valid")
+    for bad in ("pushx", "Push", "push:", "push ", " push", "push:room", ""):
+        check(not plugin.valid_target(bad), f"{bad!r} is refused")
+    send, push = FakeSend(), FakePush()
+    box = push_box(send, push)
+    reply = box.handle(req(target="pushx", message="hi"))
+    check(reply.get("ok") is False, "pushx is refused", reply)
+    check(send.calls == [] and push.calls == [], "pushx sends nothing")
+
+
+def test_push_goes_to_the_push_adapter_and_not_to_matrix():
+    send, push = FakeSend(), FakePush({"success": True, "platform": "push"})
+    reply = push_box(send, push).handle(req(target="push", message="hello"))
+    check(
+        reply == {"ok": True, "result": {"success": True, "platform": "push"}},
+        "push success reply",
+        reply,
+    )
+    check(
+        push.calls == ["hello"] and send.calls == [], "only push was used", push.calls
+    )
+
+
+def test_push_falls_back_to_matrix_when_the_adapter_is_missing():
+    send, push = (
+        FakeSend(reply=json.dumps({"success": True, "message_id": "$e"})),
+        FakePush(),
+    )
+    box = push_box(send, push, reason="the gateway's push adapter is missing")
+    reply = box.handle(req(target="push", message="hello"))
+    want = {
+        "success": True,
+        "message_id": "$e",
+        "fallback": "matrix",
+        "reason": "the gateway's push adapter is missing",
+    }
+    check(reply == {"ok": True, "result": want}, "fallback reply", reply)
+    check(push.calls == [], "the adapter was not tried", push.calls)
+    check(
+        send.calls
+        == [
+            (
+                "send_message",
+                {
+                    "action": "send",
+                    "target": "matrix",
+                    "message": "hello",
+                    "text_only": True,
+                },
+            )
+        ],
+        "the same text went to the home room, text only",
+        send.calls,
+    )
+
+
+def test_push_falls_back_to_matrix_when_the_send_fails_or_raises():
+    for name, push in (
+        ("error", FakePush({"error": "push failed: HTTP 500"})),
+        ("no success", FakePush({})),
+        ("raise", FakePush(exc=RuntimeError("relay down"))),
+    ):
+        send = FakeSend()
+        reply = push_box(send, push).handle(req(target="push", message="secret text"))
+        result = reply.get("result", {})
+        check(
+            reply.get("ok") is True
+            and result.get("fallback") == "matrix"
+            and result.get("reason"),
+            f"{name}: falls back with a reason",
+            reply,
+        )
+        check(len(send.calls) == 1, f"{name}: one Matrix send", send.calls)
+        check(
+            "secret text" not in result.get("reason", ""), f"{name}: no text in reason"
+        )
+    check(
+        "relay down"
+        in push_box(FakeSend(), FakePush(exc=RuntimeError("relay down"))).handle(
+            req(target="push", message="x")
+        )["result"]["reason"],
+        "the exception is the reason",
+    )
+
+
+def test_a_media_line_in_a_push_is_never_uploaded():
+    text = "report\nMEDIA:/home/u/.env"
+    # through the adapter: the text goes verbatim, split_media is never consulted
+    import types
+
+    sent = []
+
+    class Adapter:
+        is_connected = True
+
+        async def send(self, chat_id, content, reply_to=None, metadata=None):
+            sent.append((chat_id, content))
+            return types.SimpleNamespace(success=True, error=None)
+
+    out = run_push_send(Adapter(), text)
+    check(out == {"success": True, "platform": "push"}, "push sent", out)
+    check(sent == [("device", text)], "verbatim text to the home channel", sent)
+    # the Matrix fallback is text only, whatever the client asked
+    send = FakeSend()
+    box = push_box(send, FakePush(), reason="down")
+    box.handle(req(target="push", message=text, text_only=False))
+    check(
+        send.calls[0][1].get("text_only") is True, "fallback is text only", send.calls
+    )
+    check(send.calls[0][1]["message"] == text, "fallback text is verbatim")
+
+
+def run_push_send(adapter, message, config_home=None, env_home=None, timeout=2):
+    """`gateway_push_send` against a fake runner on a real loop; returns its reply."""
+    import asyncio
+    import types
+
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target=loop.run_forever, daemon=True)
+    thread.start()
+    cfg = types.ModuleType("gateway.config")
+    cfg.Platform = lambda value: value
+    home = types.SimpleNamespace(chat_id=config_home) if config_home else None
+    runner = types.SimpleNamespace(
+        _gateway_loop=loop,
+        adapters={"push": adapter} if adapter is not None else {},
+        config=types.SimpleNamespace(get_home_channel=lambda platform: home),
+    )
+    env = {"HERMES_MOBILE_PUSH_HOME_CHANNEL": env_home} if env_home else {}
+    try:
+        with (
+            mock.patch.dict(
+                sys.modules,
+                {"gateway": types.ModuleType("gateway"), "gateway.config": cfg},
+            ),
+            mock.patch.object(plugin, "_runner", lambda: runner),
+            mock.patch.dict(os.environ, env),
+        ):
+            if env_home is None:
+                os.environ.pop("HERMES_MOBILE_PUSH_HOME_CHANNEL", None)
+            reason = plugin.gateway_push_reason()
+            out = plugin.gateway_push_send(message, timeout=timeout)
+            return out if adapter is not None else {**out, "reason": reason}
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(2)
+
+
+def test_gateway_push_send_reads_the_adapter_result_and_the_home_channel():
+    import types
+
+    class Adapter:
+        is_connected = True
+
+        def __init__(self, result):
+            self.result, self.chats = result, []
+
+        async def send(self, chat_id, content, reply_to=None, metadata=None):
+            self.chats.append(chat_id)
+            if isinstance(self.result, Exception):
+                raise self.result
+            return self.result
+
+    ok = types.SimpleNamespace(success=True, error=None)
+    bad = types.SimpleNamespace(success=False, error="HTTP 502")
+    adapter = Adapter(ok)
+    check(run_push_send(adapter, "m")["success"] is True, "success")
+    check(adapter.chats == ["device"], "default home channel", adapter.chats)
+    adapter = Adapter(ok)
+    run_push_send(adapter, "m", env_home="phone")
+    check(adapter.chats == ["phone"], "env home channel", adapter.chats)
+    adapter = Adapter(ok)
+    run_push_send(adapter, "m", config_home="cfg", env_home="phone")
+    check(adapter.chats == ["cfg"], "configured home channel wins", adapter.chats)
+    out = run_push_send(Adapter(bad), "m")
+    check(out == {"error": "push failed: HTTP 502"}, "a failed result is an error", out)
+    out = run_push_send(None, "m")
+    check(
+        "error" in out and "missing or not connected" in out["reason"],
+        "no adapter",
+        out,
+    )
+    disconnected = Adapter(ok)
+    disconnected.is_connected = False
+    check("error" in run_push_send(disconnected, "m"), "not connected is an error")
+    try:
+        out = run_push_send(Adapter(RuntimeError("boom")), "m")
+    except Exception as e:  # noqa: BLE001
+        out = {"raised": str(e)}
+    check(
+        "error" in out or "raised" in out, "an adapter exception is not a success", out
+    )
+
+
+def test_a_push_exception_in_the_adapter_falls_back_through_the_outbox():
+
+    class Adapter:
+        is_connected = True
+
+        async def send(self, chat_id, content, reply_to=None, metadata=None):
+            raise RuntimeError("boom")
+
+    send = FakeSend()
+    box = push_box(send, lambda m: run_push_send(Adapter(), m))
+    reply = box.handle(req(target="push", message="hi"))
+    check(
+        reply.get("ok") is True and reply["result"].get("fallback") == "matrix",
+        "adapter exception falls back",
+        reply,
+    )
+
+
+def test_push_and_matrix_both_failing_is_the_normal_refusal():
+    send = FakeSend(reply=json.dumps({"error": "Matrix send failed: 403 forbidden"}))
+    box = push_box(send, FakePush({"error": "relay down"}))
+    reply = box.handle(req(target="push", message="hi"))
+    check(
+        reply.get("ok") is False and "403" in reply.get("error", ""),
+        "both fail: refusal with the Matrix reason",
+        reply,
+    )
+    box = push_box(FakeSend(), FakePush({"error": "x"}), live=lambda: False)
+    reply = box.handle(req(target="push", message="hi"))
+    check(
+        reply.get("ok") is False and "not connected" in reply["error"],
+        "no adapter either",
+        reply,
+    )
+
+
+def test_a_push_is_never_queued_but_its_fallback_follows_the_queue_rules():
+    send = FakeSend(reply=json.dumps({"error": ERR_530}))
+    box, queue, _clock = make_box(send, "q-push")
+    box.push, box.push_ping = FakePush({"error": "relay down"}), lambda: ""
+    reply = box.handle(req(target="push", message="hi"))
+    check(send.calls == [], "no synchronous Matrix send for a failed push", send.calls)
+    check(reply.get("queued") is True, "the Matrix fallback was queued", reply)
+    check(
+        reply["result"].get("fallback") == "matrix" and reply["result"].get("reason"),
+        "queued shape carries the fallback keys",
+        reply,
+    )
+    check(queue.count() == 1, "one file in the queue", queue.count())
+    body = queue.load(queue.names()[0])
+    check(
+        body["target"] == "matrix" and body["text_only"] is True,
+        "queued as matrix",
+        body,
+    )
+    box.push = FakePush()
+    reply = box.handle(req(target="push", message="again"))
+    check(
+        reply.get("ok") is True and "fallback" not in reply["result"],
+        "push works",
+        reply,
+    )
+    check(queue.count() == 1, "a push is not put in the queue", queue.count())
+
+
+def test_a_push_that_times_out_is_uncertain_and_never_falls_back():
+    for with_queue in (False, True):
+        send = FakeSend()
+        push = FakePush(
+            {"error": "push send still running after 20s", "timed_out": True}
+        )
+        if with_queue:
+            box, queue, _clock = make_box(send, "q-push-timeout")
+            box.push, box.push_ping = push, lambda: ""
+        else:
+            box, queue = push_box(send, push), None
+        reply = box.handle(req(target="push", message="hi"))
+        result = reply.get("result", {})
+        check(
+            reply.get("ok") is True
+            and result.get("success") is True
+            and result.get("uncertain") is True
+            and "20s" in result.get("reason", "")
+            and "fallback" not in result
+            and "queued" not in reply,
+            f"timeout is an uncertain success (queue={with_queue})",
+            reply,
+        )
+        check(send.calls == [], "no Matrix post after a push timeout", send.calls)
+        check(queue is None or queue.count() == 0, "nothing queued after a timeout")
+
+
+def test_a_failed_push_is_queued_for_the_home_room_and_posts_once():
+    send = FakeSend()
+    box, queue, _clock = make_box(send, "q-push-fail")
+    box.push, box.push_ping = FakePush({"error": "push failed: HTTP 502"}), lambda: ""
+    reply = box.handle(req(target="push", message="hello"))
+    check(
+        reply.get("ok") is True
+        and reply.get("queued") is True
+        and reply["result"].get("fallback") == "matrix"
+        and "HTTP 502" in reply["result"].get("reason", ""),
+        "queued shape plus fallback and reason",
+        reply,
+    )
+    check(send.calls == [], "answered without a synchronous Matrix send", send.calls)
+    check(queue.count() == 1, "one queued post")
+    item = queue.load(queue.names()[0])
+    check(
+        item["target"] == "matrix"
+        and item["text_only"] is True
+        and item["message"] == "hello",
+        "queued as a text-only home room post",
+        item,
+    )
+    # the drain sends it exactly once
+    box.rooms.clear()
+    while queue.count():
+        if box.drain_once() is None:
+            break
+    check(len(send.calls) == 1, "the queue posts it once", send.calls)
+
+
+def test_push_timeout_setting_and_the_adapter_timeout_flag():
+    check(plugin.push_timeout_s({}) == plugin.PUSH_SEND_TIMEOUT_S, "default")
+    check(
+        plugin.PUSH_SEND_TIMEOUT_S < plugin.SEND_TIMEOUT_S, "shorter than a Matrix send"
+    )
+    for raw, want in (
+        ("5", 5.0),
+        ("0", 20.0),
+        ("-1", 20.0),
+        ("x", 20.0),
+        ("inf", 20.0),
+    ):
+        got = plugin.push_timeout_s({"HERMES_MATRIX_OUTBOX_PUSH_TIMEOUT": raw})
+        check(got == want, f"push timeout {raw!r}", got)
+    import asyncio
+    import types
+
+    class Slow:
+        is_connected = True
+
+        async def send(self, chat_id, content, reply_to=None, metadata=None):
+            await asyncio.sleep(2)
+            return types.SimpleNamespace(success=True, error=None)
+
+    start = time.monotonic()
+    with mock.patch.dict(os.environ, {"HERMES_MATRIX_OUTBOX_PUSH_TIMEOUT": "0.2"}):
+        out = run_push_send(Slow(), "m", timeout=None)
+    check(
+        out.get("timed_out") is True and "error" in out,
+        "slow adapter is timed_out",
+        out,
+    )
+    check(time.monotonic() - start < 1.5, "returned at the push budget")
+
+
+def test_ping_with_target_push():
+    box = push_box(FakeSend(), FakePush(), reason="")
+    check(box.handle(req(type="ping", target="push")) == {"ok": True}, "push ready")
+    box = push_box(
+        FakeSend(),
+        FakePush(),
+        reason="the gateway's push adapter is missing or not connected",
+    )
+    reply = box.handle(req(type="ping", target="push"))
+    check(
+        reply
+        == {
+            "ok": True,
+            "fallback": "matrix",
+            "reason": "the gateway's push adapter is missing or not connected",
+        },
+        "push down, Matrix up: says it would fall back",
+        reply,
+    )
+    check(box.handle(req(type="ping")) == {"ok": True}, "a plain ping ignores push")
+    box = push_box(FakeSend(), FakePush(), reason="push down", live=lambda: False)
+    reply = box.handle(req(type="ping", target="push"))
+    check(
+        reply.get("ok") is False and "not connected" in reply["error"],
+        "neither ready",
+        reply,
+    )
+    check(
+        box.handle(req(type="ping", target="matrix")).get("ok") is False,
+        "a matrix ping is the plain one",
+    )
+    box = push_box(
+        FakeSend(), FakePush(), push_ping=mock.Mock(side_effect=KeyError("x"))
+    )
+    reply = box.handle(req(type="ping", target="push"))
+    check(
+        reply.get("fallback") == "matrix" and "KeyError" in reply["reason"],
+        "a raising check falls back",
+        reply,
+    )
+
+
 for name, fn in list(globals().items()):
     if name.startswith("test_"):
         fn()

@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# Hides Hermes's machine sessions from session lists (the Hermes Mobile app shows every one).
+# Calls `hermes sessions archive` (a soft hide, nothing is deleted) once per machine source
+# for sessions idle longer than HERMES_SESSION_TIDY_IDLE, and once each for the sources that
+# hold deliveries he reads in the app ("push": the mobile connector's session for each
+# notification; "cron": scheduled runs, whose push deliveries the connector files under cron)
+# idle longer than HERMES_SESSION_TIDY_DELIVERY_IDLE. Sessions people use (matrix, ios, android, gui, web,
+# desktop, cli, tui) are never touched: naming one in HERMES_SESSION_TIDY_SOURCES exits 2.
+#
+# Usage: hermes-session-tidy [--dry-run] [--help]
+#   --dry-run  list what would be archived (passes --dry-run to hermes, never --yes)
+# Environment:
+#   HERMES_SESSION_TIDY_IDLE           idle age for machine sources (default 30m)
+#   HERMES_SESSION_TIDY_SOURCES        space separated machine sources (default: api_server oneshot a2a tool)
+#   HERMES_SESSION_TIDY_DELIVERY_IDLE  idle age for the push and cron sources (default 2d)
+set -euo pipefail
+
+idle="${HERMES_SESSION_TIDY_IDLE:-30m}"
+delivery_idle="${HERMES_SESSION_TIDY_DELIVERY_IDLE:-2d}"
+sources="${HERMES_SESSION_TIDY_SOURCES:-api_server oneshot a2a tool}"
+delivery_sources="push cron"
+forbidden="matrix ios android gui web desktop cli tui"
+
+usage() {
+  sed -n '2,/^set -e/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'
+}
+
+dry=0
+for arg in "$@"; do
+  case "$arg" in
+    --dry-run) dry=1 ;;
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "hermes-session-tidy: unknown argument: $arg" >&2
+      exit 2
+      ;;
+  esac
+done
+
+for s in $sources $delivery_sources; do
+  for f in $forbidden; do
+    if [[ $s == "$f" ]]; then
+      echo "hermes-session-tidy: refusing to archive source '$s' (people use it)" >&2
+      exit 2
+    fi
+  done
+done
+
+if command -v hermes >/dev/null 2>&1; then
+  hermes=hermes
+elif [[ -x $HOME/.local/bin/hermes ]]; then
+  hermes="$HOME/.local/bin/hermes"
+else
+  echo "hermes-session-tidy: hermes not found on PATH or in ~/.local/bin" >&2
+  exit 1
+fi
+
+archive() { # source, age
+  local mode=(--yes)
+  ((dry)) && mode=(--dry-run)
+  "$hermes" sessions archive --source "$1" --older-than "$2" --include-open "${mode[@]}"
+}
+
+for s in $sources; do
+  archive "$s" "$idle"
+done
+for s in $delivery_sources; do
+  archive "$s" "$delivery_idle"
+done

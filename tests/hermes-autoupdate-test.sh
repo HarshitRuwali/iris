@@ -178,6 +178,11 @@ fi
 if [[ -f $S/send.queued ]]; then
   echo "queued: the homeserver is unreachable; the gateway will retry" >&2
 fi
+# send.rc.push / send.err.push: how an older client or plugin answers `-t push`
+if [[ " $* " == *" -t push "* && -f $S/send.rc.push ]]; then
+  [[ -f $S/send.err.push ]] && cat "$S/send.err.push" >&2
+  exit "$(cat "$S/send.rc.push")"
+fi
 exit "$(cat "$S/send.rc")"
 STUB
 printf '#!/usr/bin/env bash\nexit 0\n' >"$T/bin/sleep"
@@ -649,8 +654,45 @@ run worker
 assert_eq "ping ok: exit" "$RC" 0
 assert_eq "ping ok: pinged once" "$(ping_count)" 1
 assert_eq "ping ok: one report" "$(sent_count)" 1
-assert_has "ping ok: the client is called text-only, the text on stdin" "$STUB/sent.txt" "=== send -q -t matrix --text-only -"
+assert_has "ping ok: the client is called text-only, the text on stdin" "$STUB/sent.txt" "=== send -q -t push --text-only -"
 assert_nofile "ping ok: nothing kept as unsent" "$UNSENT"
+assert_has "ping ok: the ping asks about the owner target push" "$STUB/client.log" "iris-matrix-send --ping -t push"
+
+# An older client or plugin refuses `-t push` (exit 2, or exit 1 naming the target): one retry
+# with `-t matrix`, and the report still goes out.
+fresh old-client-exit2
+available
+echo 2 >"$STUB/send.rc.push"
+run worker
+assert_eq "old client, exit 2: the report is sent after a retry" "$RC" 0
+assert_eq "old client, exit 2: two send attempts" "$(sent_count)" 2
+assert_has "old client, exit 2: first push" "$STUB/sent.txt" "=== send -q -t push --text-only -"
+assert_has "old client, exit 2: then matrix" "$STUB/sent.txt" "=== send -q -t matrix --text-only -"
+assert_nofile "old client, exit 2: nothing kept as unsent" "$UNSENT"
+
+fresh old-plugin-exit1
+available
+echo 1 >"$STUB/send.rc.push"
+echo "iris-matrix-send: unknown target 'push'" >"$STUB/send.err.push"
+run worker
+assert_eq "old plugin, exit 1 naming the target: sent after a retry" "$RC" 0
+assert_eq "old plugin: two send attempts" "$(sent_count)" 2
+
+fresh send-fails-not-target
+available
+echo 1 >"$STUB/send.rc.push"
+echo "iris-matrix-send: the homeserver said no" >"$STUB/send.err.push"
+run worker
+assert_eq "exit 1 that does not name the target: no retry, unsent" "$RC" 4
+assert_eq "exit 1 without a target error: one send attempt" "$(sent_count)" 1
+
+# IRIS_OWNER_TARGET=matrix switches the ping and the report back to the Matrix home room.
+fresh owner-matrix
+available
+IRIS_OWNER_TARGET=matrix run worker
+assert_eq "owner target matrix: exit" "$RC" 0
+assert_has "owner target matrix: the report goes to matrix" "$STUB/sent.txt" "=== send -q -t matrix --text-only -"
+assert_has "owner target matrix: the ping asks about matrix" "$STUB/client.log" "iris-matrix-send --ping -t matrix"
 
 fresh ping-late
 available

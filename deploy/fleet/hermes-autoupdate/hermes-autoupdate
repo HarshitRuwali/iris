@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# hermes-autoupdate: nightly `hermes update` with post-update checks and a Matrix report.
+# hermes-autoupdate: nightly `hermes update` with post-update checks and a report to the owner target.
 #
 # One file for both fleet hosts; --role picks the host-specific checks. Run by
 # hermes-autoupdate@<role>.service from the matching timer. The canonical
@@ -17,13 +17,15 @@ Usage: hermes-autoupdate --role worker|box [--dry-run] [--notify none|matrix] [-
   --role worker|box     host-specific checks to run (required)
   --dry-run             run the update check, the preconditions and every post-check
                         against the current install: no update, nothing sent to
-                        Matrix, the report is printed instead
-  --notify none|matrix  where the report goes (default: matrix)
+                        the owner target, the report is printed instead
+  --notify none|matrix  where the report goes (default: matrix, meaning iris-matrix-send to the
+                        owner target: IRIS_OWNER_TARGET, default push, the Hermes app
+                        with the Matrix home room as its fallback)
   --send-test           send one test message through --notify and exit
   -h, --help            show this help
 
-The report is sent with iris-matrix-send, after `iris-matrix-send --ping` says the
-gateway can send. It is never sent with `hermes send`. A report that could not be sent
+The report is sent with iris-matrix-send to the owner target, after
+`iris-matrix-send --ping -t TARGET` says the gateway can send. It is never sent with `hermes send`. A report that could not be sent
 is printed to the journal and saved in ~/.local/state/hermes-autoupdate/unsent-report.txt.
 When the homeserver is unreachable the gateway queues the report and sends it later; the
 client exits 0 (`queued: ...`), so that counts as sent and the journal says "queued".
@@ -44,6 +46,10 @@ ROLE=""
 DRY_RUN=0
 NOTIFY=matrix
 SEND_TEST=0
+# Where a notice for the owner goes: IRIS_OWNER_TARGET, else push (the Hermes app, which falls
+# back to the Matrix home room by itself).
+OWNER_TARGET="${IRIS_OWNER_TARGET:-}"
+[[ -n $OWNER_TARGET ]] || OWNER_TARGET=push
 while (($# > 0)); do
   case "$1" in
     --role)
@@ -226,7 +232,7 @@ wait_for_outbox() {
     return 1
   fi
   for ((i = 1; i <= attempts; i++)); do
-    if out="$(timeout 30 "$MATRIX_CLIENT" --ping --timeout 20 2>&1 </dev/null)"; then
+    if out="$(timeout 30 "$MATRIX_CLIENT" --ping -t "$OWNER_TARGET" --timeout 20 2>&1 </dev/null)"; then
       PING_REASON=""
       return 0
     fi
@@ -262,19 +268,19 @@ save_unsent() {
 # later. That is accepted, not yet delivered.
 was_queued() { [[ $1 == queued:* ]]; }
 
-# After a send went through: one line to the room that an earlier report was lost, then the
+# After a send went through: one line to the owner target that an earlier report was lost, then the
 # file goes. Needs MATRIX_CLIENT from wait_for_outbox.
 flush_unsent_note() {
   local when out
   [[ -f $UNSENT_FILE ]] || return 0
   when="$(sed -n '1s/^hermes-autoupdate report not sent, //p' "$UNSENT_FILE")"
-  if out="$(printf '%s\n' "hermes-autoupdate on $HOST: an earlier report${when:+ ($when)} could not be sent; it is in the journal of hermes-autoupdate@$ROLE.service." | timeout 120 "$MATRIX_CLIENT" -q -t matrix --text-only - 2>&1)"; then
+  if out="$(printf '%s\n' "hermes-autoupdate on $HOST: an earlier report${when:+ ($when)} could not be sent; it is in the journal of hermes-autoupdate@$ROLE.service." | timeout 120 "$MATRIX_CLIENT" -q -t "$OWNER_TARGET" --text-only - 2>&1)"; then
     rm -f "$UNSENT_FILE"
     # a queued note is the gateway's to send now, so the file goes either way
     if was_queued "$out"; then
       log "the note about the earlier unsent report is queued by the gateway"
     else
-      log "told the room about the earlier unsent report"
+      log "told the owner about the earlier unsent report"
     fi
   else
     log "note about the earlier unsent report FAILED: $(printf '%s' "$out" | oneline 200)"
@@ -297,8 +303,18 @@ deliver() {
     save_unsent "$text" "the matrix outbox is not ready: $PING_REASON"
     return "$EXIT_UNSENT"
   fi
-  out="$(printf '%s\n' "$text" | timeout 120 "$MATRIX_CLIENT" -q -t matrix --text-only - 2>&1)"
+  out="$(printf '%s\n' "$text" | timeout 120 "$MATRIX_CLIENT" -q -t "$OWNER_TARGET" --text-only - 2>&1)"
   rc=$?
+  # An old iris-matrix-send rejects `-t push` (exit 2) and an old matrix-outbox plugin refuses
+  # it (exit 1, an error that names the target), though both answer the ping. Then the report
+  # goes to the Matrix home room once, and so does the rest of this run.
+  if ((rc != 0)) && [[ $OWNER_TARGET == push ]] &&
+    { ((rc == 2)) || { ((rc == 1)) && [[ ${out,,} == *target* ]]; }; }; then
+    log "matrix send refused target push (exit $rc: $(printf '%s' "$out" | oneline 200)); retrying with -t matrix"
+    OWNER_TARGET=matrix
+    out="$(printf '%s\n' "$text" | timeout 120 "$MATRIX_CLIENT" -q -t "$OWNER_TARGET" --text-only - 2>&1)"
+    rc=$?
+  fi
   if ((rc != 0)); then
     log "matrix send FAILED (exit $rc): $(printf '%s' "$out" | oneline 300)"
     save_unsent "$text" "iris-matrix-send exited $rc: $(printf '%s' "$out" | oneline 200)"

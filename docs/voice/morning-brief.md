@@ -25,9 +25,9 @@ iris-morning.timer` shows the next run. The weather code is shared with the fast
 (`services/iris-voice-relay/iris_weather.py`).
 
 While `iris-presence` says he is away (see [Presence](presence.md#presence)) the brief is not
-spoken: `iris-morning` posts the same text to the voice notes room through
-`iris-matrix-send` (the text on its stdin) and writes nothing to the spool; the spool file it writes
-when he is home is still published with a hard link, as before. A failed post is logged and the unit
+spoken: `iris-morning` sends the same text to the owner target (`IRIS_OWNER_TARGET`, default `push`: his phone) through
+`iris-matrix-send` (the text on its stdin; with `IRIS_OWNER_TARGET=matrix` it goes to the voice notes room, else the home room) and writes nothing to the spool; the spool file it writes
+when he is home is still published with a hard link, as before. A failed send is logged and the unit
 exits 1; nothing is spoken either way. With the state `home` or `unknown`, no
 `presence.json`, an unreadable one, or an `away` that was last checked more than 6 hours
 ago (the timer is dead), the brief is spoken as above.

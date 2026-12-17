@@ -63,8 +63,10 @@ the installer there, then remove the copy.
 5. Waits for the gateway to settle after its restart, then runs the checks
    below. Every check runs even when an earlier one failed, so one report
    names all of them.
-6. Reports to the home room (the host's own bot) with `iris-matrix-send -q -t matrix
-   --text-only -`, the report on stdin. First it runs `iris-matrix-send --ping`, which
+6. Reports to the owner target with `iris-matrix-send -q -t TARGET
+   --text-only -`, the report on stdin. TARGET is `IRIS_OWNER_TARGET`, `push` by default
+   (the Hermes app, which falls back to the Matrix home room by itself); `matrix` sends to
+   the home room (the host's own bot) only. First it runs `iris-matrix-send --ping -t TARGET`, which
    succeeds only when the gateway could send right now (the `matrix-outbox` plugin
    serving, the Matrix adapter connected). The gateway restarts after an update, so the
    ping is retried every 5 s for about 60 s. The report is **never** sent with
@@ -153,6 +155,7 @@ checks can be broken on purpose.
 | `HERMES_AUTOUPDATE_GATEWAY_WAIT` | `180` | seconds to wait for the gateway to come back after the update |
 | `HERMES_AUTOUPDATE_RETRY_SLEEP` | `20` | seconds between update-check attempts |
 | `HERMES_AUTOUPDATE_UPDATE_TIMEOUT` | `3600` | seconds before `hermes update` is stopped |
+| `IRIS_OWNER_TARGET` | `push` | the `-t` target of the ping, the report and the note about an earlier unsent report (the unit reads `~/.config/iris/env`). With `push`, a send that exits 2 or exits 1 with an error naming the target (an older client or plugin without `push`) is retried once with `-t matrix` before the report is saved as unsent |
 | `HERMES_AUTOUPDATE_PING_WAIT` | `60` | seconds to keep retrying `iris-matrix-send --ping` before the report is treated as unsent |
 | `HERMES_AUTOUPDATE_PING_INTERVAL` | `5` | seconds between pings (at least 1) |
 | `HERMES_AUTOUPDATE_STATE_DIR` | `~/.local/state/hermes-autoupdate` | where `unsent-report.txt` is kept |

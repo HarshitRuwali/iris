@@ -286,6 +286,15 @@ alert, that a due Hermes session is signed in again and the older one revoked wh
 clients are left alone, that a bad config line is reported, and that `--dry-run` changes
 nothing. Prints `FAIL <check>` per problem and `t3-links-renew ok` when there is none.
 
+## hermes-session-tidy-test.sh
+
+Runs `deploy/hermes/hermes-session-tidy` with a fake `hermes` on `PATH` that records its
+arguments. It checks the default calls (one archive per machine source with `--include-open
+--yes`, then push deliveries after `2d`), the environment overrides, that `--dry-run` passes
+`--dry-run` and never `--yes`, that a protected source (`matrix`, `ios`, ...) in the override
+exits 2 and calls nothing, and that an unknown argument exits 2. Prints `FAIL <check>` per
+problem and `hermes-session-tidy ok` when there is none.
+
 ## make-work-room-test.py
 
 Runs `deploy/hermes/make-work-room.py` against a fake homeserver in a temporary home. It

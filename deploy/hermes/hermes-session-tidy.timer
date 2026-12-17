@@ -1,0 +1,10 @@
+[Unit]
+Description=Every 15 minutes, hide idle machine Hermes sessions from session lists
+
+[Timer]
+OnCalendar=*:0/15
+# Not persistent: a missed run needs no catch-up, the next one covers it.
+Persistent=false
+
+[Install]
+WantedBy=timers.target

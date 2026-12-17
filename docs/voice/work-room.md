@@ -112,7 +112,7 @@ name (exactly one), checks that it is end-to-end encrypted and that nobody but @
 invited user has joined, and writes the id file. Without `--apply` it only says what it would
 write.
 
-**Background jobs.** A finished background job's result is posted to Matrix (see [Background
+**Background jobs.** A finished background job's result is sent to his phone (or, for a job about his work, posted to Matrix; see [Background
 jobs](background-jobs.md#background-jobs)), so a job about the owner's work goes to the work room, never to the voice notes
 room. Hermes passes `--work` to `bg_task.py start` for a job about work, and `start` keeps it in the
 record as `work`. A job is also work, flag or not, when its title, goal or answer carries the same

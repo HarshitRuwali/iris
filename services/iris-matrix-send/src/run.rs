@@ -44,6 +44,9 @@ impl From<Error> for Stop {
 /// prefix: it is not an error, and a caller can match it with `startswith("queued:")`.
 pub const QUEUED_LINE: &str = "queued: the homeserver is unreachable; the gateway will retry";
 
+/// The start of the one stderr line of a push that fell back to Matrix; the reason follows.
+pub const FALLBACK_PREFIX: &str = "fell back to Matrix: ";
+
 /// Print `text` and a newline. A closed pipe is the reader's business and does not change the
 /// outcome of a post that has already happened, so a failure to write is dropped on purpose.
 fn say(out: &mut dyn Write, text: &str) {
@@ -99,8 +102,15 @@ fn client_for(options: &Options, env: &Env) -> Result<Client, Stop> {
 fn deliver(options: &Options, env: &Env, stdin: &mut dyn Read) -> Result<Delivery, Stop> {
     if options.ping {
         let client = client_for(options, env)?;
-        client.ping(timeout_of(options.timeout)?)?;
-        return Ok(Delivery::Sent);
+        let timeout = timeout_of(options.timeout)?;
+        // only `-t push` changes what a ping asks; any other target is ignored, as it always was
+        return Ok(match Target::parse(&options.target) {
+            Ok(target) if target.is_push() => client.ping_target(&target, timeout)?,
+            _ => {
+                client.ping(timeout)?;
+                Delivery::Sent
+            }
+        });
     }
     let message = read_message(options, stdin)?;
     if iris_matrix::wire::is_blank(&message) {
@@ -142,21 +152,44 @@ pub fn execute(
         }
     };
     match deliver(&options, env, stdin) {
-        Ok(Delivery::Sent) => {
-            if !options.quiet {
-                say(out, if options.ping { "ready" } else { "sent" });
-            }
-            0
-        }
-        // exit 0 because the gateway took the post and will send it; nothing on stdout, so a
-        // caller that reads "sent" there never takes a queued post for a delivered one
-        Ok(Delivery::Queued) => {
-            say(err, QUEUED_LINE);
+        Ok(delivery) => {
+            report(&delivery, &options, out, err);
             0
         }
         Err(stop) => {
             say(err, &format!("iris-matrix-send: {}", stop.text));
             stop.code
+        }
+    }
+}
+
+/// What the command prints for a delivery (every one of them exits 0).
+fn report(delivery: &Delivery, options: &Options, out: &mut dyn Write, err: &mut dyn Write) {
+    let word = if options.ping { "ready" } else { "sent" };
+    match delivery {
+        Delivery::Sent => {
+            if !options.quiet {
+                say(out, word);
+            }
+        }
+        // exit 0 because the gateway took the post and will send it; nothing on stdout, so a
+        // caller that reads "sent" there never takes a queued post for a delivered one
+        Delivery::Queued => say(err, QUEUED_LINE),
+        // a push that was still running at the gateway's budget: counted as sent, never retried
+        Delivery::Unconfirmed { reason } => {
+            if !options.quiet {
+                say(out, word);
+            }
+            say(err, &format!("push unconfirmed: {reason}"));
+        }
+        // a push that went to the Matrix home room: still a success, with one line saying why
+        Delivery::Fallback { reason, queued } => {
+            if *queued {
+                say(err, QUEUED_LINE);
+            } else if !options.quiet {
+                say(out, word);
+            }
+            say(err, &format!("{FALLBACK_PREFIX}{reason}"));
         }
     }
 }
@@ -199,7 +232,7 @@ mod tests {
         assert_eq!(code, 2);
         assert!(
             err.ends_with(
-                "iris-matrix-send: the target must be 'matrix' or 'matrix:<room>[:<thread>]'\n"
+                "iris-matrix-send: the target must be 'push', 'matrix' or 'matrix:<room>[:<thread>]'\n"
             ),
             "{err}"
         );

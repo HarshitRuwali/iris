@@ -4,12 +4,17 @@ A client for the matrix-outbox socket, the way Iris programs post to Matrix. The
 `matrix-outbox` plugin serves a Unix socket and takes one JSON line per request; `Client` speaks
 that protocol and nothing else, and never falls back to `hermes send`.
 
-- `Target`: the home room, a room or a thread, built from parts (`Target::room`, `Target::thread`)
-  or from a string with the check the client applies (`Target::parse`: `matrix` or `matrix:...`).
+- `Target`: the app (`Target::push`), the home room, a room or a thread, built from parts
+  (`Target::room`, `Target::thread`) or from a string with the check the client applies
+  (`Target::parse`: `push`, `matrix` or `matrix:...`).
 - `Client::send(target, text, text_only, timeout)` and `Client::ping(timeout)`: the timeout covers
   the whole exchange, connect included, so nothing blocks for good. `send` returns a `Delivery`:
   `Sent`, or `Queued` when the homeserver was unreachable and the gateway will retry the post
-  (an `ok` reply with `"queued": true`). `Queued` is not an error and not yet delivered.
+  (an `ok` reply with `"queued": true`). `Queued` is not an error and not yet delivered. A `push`
+  the gateway could not deliver to the app comes back as `Fallback { reason, queued }`: it went
+  to the Matrix home room (or its retry queue, with `queued`); one still running at the gateway's
+  push budget is `Unconfirmed { reason }` (counted as sent, never sent to Matrix too). `Client::ping_target` is `ping`
+  for a target: for `push` it says whether push could send, or only Matrix could (`Fallback`).
 - `Error`: typed failures that map one to one onto the exit status of `iris-matrix-send`
   (1 refused or failed, 2 never sent, 3 nothing answers on the socket).
 - `work_target(data_dir)`: the room work content goes to (`<data dir>/work-room`), or `None` when

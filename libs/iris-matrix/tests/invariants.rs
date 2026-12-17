@@ -109,3 +109,34 @@ fn what_the_constructors_build_the_plugin_reads_back() {
         assert_eq!(*read, format!("{room}|{event}"), "{target:?}");
     }
 }
+
+/// The pieces of a target string that matter to the accept check: the three prefixes, a near miss
+/// of each, the separator and a letter.
+const TARGET_PIECES: &[&str] = &["push", "matrix", "matrix:", ":", "x", "Push", " "];
+
+/// The client accepts a target string exactly when the gateway plugin's own `valid_target` does
+/// (every string of up to four pieces of [`TARGET_PIECES`], bounded), so a target the client lets
+/// through is never refused by the plugin for its shape, and `push` is accepted by both.
+#[test]
+fn the_client_accepts_the_targets_the_plugin_accepts() {
+    let mut strings_to_check = strings(TARGET_PIECES, 4);
+    strings_to_check.extend(["push".to_owned(), "pushx".to_owned(), "".to_owned()]);
+    let Some(out) = python(
+        strings_to_check
+            .iter()
+            .map(|t| format!("v:{}", hex(t.as_bytes())))
+            .collect(),
+    ) else {
+        return;
+    };
+    for (target, plugin_says) in strings_to_check.iter().zip(&out) {
+        let ours = if Target::parse(target).is_ok() {
+            "1"
+        } else {
+            "0"
+        };
+        assert_eq!(ours, plugin_says, "{target:?}");
+    }
+    assert!(Target::parse("push").is_ok());
+    assert!(Target::parse("pushx").is_err());
+}

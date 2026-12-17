@@ -124,6 +124,12 @@ check "unreachable exits 1" [ "$rc" = 1 ]
 check "unreachable keeps the old link" grep -q "env-0" "$st/links.json"
 check "unreachable: no unlink" bash -c "! grep -q 'environment unlink' '$st/argv.log'"
 check "unreachable raises an alert" grep -q "could not renew" "$st/matrix.log"
+check "the alert goes to push, text only, by default" grep -q -- "^-q -t push --text-only -- " "$st/matrix.log"
+
+# 4b. IRIS_OWNER_TARGET=matrix sends the same alert to the Matrix home room.
+reset; set_links "$(iso '+2 days')"; set_sessions "$(iso '+20 days')"; touch "$st/ssh-down"
+IRIS_OWNER_TARGET=matrix run
+check "IRIS_OWNER_TARGET=matrix switches the alert back" grep -q -- "^-q -t matrix --text-only -- " "$st/matrix.log"
 
 # 5. --dry-run with everything due: nothing changes, no alert.
 reset; set_links "$(iso '+1 days')"; set_sessions "$(iso '+1 days')"

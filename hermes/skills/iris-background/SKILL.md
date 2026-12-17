@@ -1,6 +1,6 @@
 ---
 name: iris-background
-description: Use when the user asks for something to run in the background, to look into, investigate, check why or find a fix for something, or for any job that would take more than about a minute or several tool calls (installs, deployments, downloads, benchmarks, long research). A helper does the work in its own detached run, so the turn ends at once, and the result is posted to the voice notes room (or its deliver target) when the helper finishes; nothing is spoken when it ends, and he asks to hear it.
+description: Use when the user asks for something to run in the background, to look into, investigate, check why or find a fix for something, or for any job that would take more than about a minute or several tool calls (installs, deployments, downloads, benchmarks, long research). A helper does the work in its own detached run, so the turn ends at once, and the result is sent to the owner (the Hermes app by default, or its deliver target) when the helper finishes; nothing is spoken when it ends, and he asks to hear it.
 ---
 
 # Background helpers
@@ -38,13 +38,14 @@ python3 ~/.hermes/skills/iris-background/bg_task.py cancel JOB_ID
 5. Run `start` once, in the same turn; it returns at once with a job id. Never wait, poll,
    start it twice or ask first: pick the most likely meaning and have the helper say which.
 6. Reply with one plain sentence, with no "if", "but", "not sure" or question: "On it; the
-   result will be in the voice notes room." (in a Matrix thread, "... posted in this
-   thread."). Then end the turn.
-7. `--deliver matrix:!room[:server][:$thread]` posts the result there instead of the voice
-   notes room. The `a2a-handoff` plugin adds it in Matrix sessions; never add it by voice.
+   result will come to your phone." (in a Matrix thread, "... posted here."). End the turn.
+7. `--deliver TARGET`: from voice or the Hermes app use `--deliver push` (the app; the Matrix
+   home room is its fallback). `--deliver matrix:!room[:server][:$thread]` only when the
+   request came from that Matrix room or thread (`a2a-handoff` adds it); never by voice.
+   Without it the result goes to the owner target (`IRIS_OWNER_TARGET`, `push` by default).
 8. Add `--work` when the job is about his work (the content that earns the `=> work` line: a
    T3 environment flagged work in the T3 digest, work mail or calendar). Its result
-   is posted to the work room, never the voice notes room, and nowhere with no work room. A job
+   is posted to the work room, never the app or the voice notes room, and nowhere with no work room. A job
    whose title, goal or answer has a work term or a `=> work` line counts too; do not rely on it.
 9. A helper stops before a critical action (deleting or overwriting data, pushes, restarts,
    infrastructure or security changes, messages to people, spending) and ends with the exact
@@ -61,11 +62,10 @@ more, run `show JOB_ID` (model, recent steps and the result). Do not read the no
 unprompted: a result is posted, not spoken, when a job ends; say it when he asks.
 
 ## Ending and stopping
-
-- A **done** helper's result is posted once to the voice notes room (or its `--deliver`
-  target) as `Done: <sentence>`, then its fuller answer (capped); nothing is spoken, and
-  `show` has the answer too. With no room file the reason goes to the job's `.stderr`. A dead
-  worker's post is started by `bg_task.py deliver JOB_ID`, which the scripts run themselves.
+- A **done** helper's result is sent once to its `--deliver` target, else the owner target
+  (`push`, the app) as `Done: <sentence>`, then its fuller answer (capped); nothing is spoken,
+  and `show` has the answer too. A missing work room or voice notes room (`IRIS_OWNER_TARGET=matrix`) goes
+  to the job's `.stderr`. A dead worker's post is started by `bg_task.py deliver JOB_ID`.
 - A **stopped** helper ran out of steps or time: posted as `Stopped:` with the reason, its
   partial result in `show`. Offer to continue with a new helper whose goal says what is done.
 - A helper whose process disappeared is posted as `Lost:`, without a result.

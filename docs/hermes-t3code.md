@@ -136,7 +136,7 @@ gets a pairing code over SSH (`t3 pair`), its old link is removed and it is link
 with the code on stdin; then the Hermes session, if due, is signed in again with
 `t3-mcp-login` and the older Hermes sessions are revoked. The code is minted before the old
 link is removed, so an unreachable machine keeps its link until it expires. Any failure is
-posted to Matrix (`iris-matrix-send`) and the run exits 1. `t3-links-renew --dry-run` shows
+sent to the owner target with `iris-matrix-send` (`IRIS_OWNER_TARGET`, the Hermes app by default, the Matrix home room as its fallback) and the run exits 1. `t3-links-renew --dry-run` shows
 what is due and changes nothing; `tests/t3-links-renew-test.sh` checks it against stub
 commands. Enable it once: `systemctl --user enable --now t3-links-renew.timer`.
 

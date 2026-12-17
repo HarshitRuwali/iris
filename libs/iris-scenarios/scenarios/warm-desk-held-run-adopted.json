@@ -24,7 +24,7 @@
       {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav"]}
     ],
     "gateway:run-1": [
-      {"POST":"/v1/runs","body":{"input":"[It is now <time>. Answer a question about the time, the date or the day from this, without a tool.]\n\ntell me about the weather today","instructions":{"base":"fnv:5413146019","tail":""},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-desk-<stamp>"}},
+      {"POST":"/v1/runs","body":{"input":"[It is now <time>. Answer a question about the time, the date or the day from this, without a tool.]\n\ntell me about the weather today","instructions":{"base":"fnv:bd27114c28","tail":""},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-desk-<stamp>"}},
       {"GET":"/v1/runs/run-1/events"},
       {"GET":"/v1/runs/run-1"}
     ],

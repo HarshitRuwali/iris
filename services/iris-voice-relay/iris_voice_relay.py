@@ -231,7 +231,7 @@ went quiet, at most once per MIC_NOTICE_EVERY_S, and is deleted; it is posted, n
 (he mutes the EMEET during calls). A new request carries a short note on the
 background jobs in IRIS_BG_DIR (see background_report); a running job whose worker died is
 recorded as failed and, for a job whose ending is spoken, she says so once (a job whose result
-goes to Matrix is never spoken: its post is started instead).
+is sent to his phone is never spoken: its delivery is started instead).
 The "Iris voice notes" Matrix room only gets handled sessions: his words ("You:", with the
 recording) and Iris's reply together when a local command ran, a question was answered or a
 Hermes run finished with a reply; a run that replies "[IGNORE]" posts nothing and its
@@ -684,7 +684,7 @@ INSTRUCTIONS = (
     "start a helper only to wait for that thread. When the job is about his work (the same content that "
     "gets the => work line), add --work to that command, so its result goes to the work room "
     "and never to the voice notes room. Start it in this same turn, then reply with one "
-    "plain sentence, like: On it; the result will be in the voice notes room (a --work "
+    "plain sentence, like: On it; the result will come to your phone (a --work "
     "job: the work room). It holds no "
     '"if", "but" or "not sure" and '
     "asks no question. Never wait, poll or ask what he means first: pick the most likely "
@@ -692,7 +692,7 @@ INSTRUCTIONS = (
     "investigates and proposes; it never applies a critical change, it reports the exact "
     "action and you ask yes or no. Answer questions "
     "about running jobs from the background note when one is attached. A finished job is "
-    "never spoken unprompted: its result is posted to the voice notes room, and you say it "
+    "never spoken unprompted: its result is sent to his phone, and you say it "
     "aloud only when he asks. "
     "Music: use the Spotify tools on the Spotify Connect device {device} (the desk "
     "speaker) unless he names another or something is playing elsewhere. When a music or "
@@ -5264,13 +5264,14 @@ def job_title(job, path):
 
 def job_spoken(job):
     """The one-sentence outcome the skill wrote for a job, as note text; "" when none. Said
-    aloud for a job in speak mode, posted to Matrix instead for one in matrix mode (see
-    job_posted)."""
+    aloud for a job in speak mode, sent to his phone instead for one in matrix mode (the
+    record's name for it; see job_posted)."""
     return job_text(job.get("spoken"), ANNOUNCE_MAX_CHARS)
 
 
 def job_posted(job):
-    """True for a job whose ending is posted to Matrix and never spoken: the skill stored
+    """True for a job whose ending is sent to his phone (the owner target, IRIS_OWNER_TARGET) and
+    never spoken: the skill stored
     `result` "matrix" in its record. A record without it is a spoken job."""
     return job.get("result") == "matrix"
 
@@ -5358,7 +5359,7 @@ def reap_dead(jobs, now, died):
     """`jobs` ((path, record) pairs) with each running job whose worker died recorded as
     failed ("worker died", and the sentence that is said about it). `died(sentence)` is
     called once per such job whose ending is spoken, after its record was rewritten (a job
-    posted to Matrix is never spoken): a record that cannot be rewritten stays running and is
+    sent to his phone is never spoken): a record that cannot be rewritten stays running and is
     not reported."""
     return [(path, reap_one(path, job, now, died)) for path, job in jobs]
 
@@ -5386,7 +5387,7 @@ def reap_one(path, job, now, died):
 
 def start_delivery(job_id):
     """Start `bg_task.py deliver JOB_ID` detached and return at once: the dead worker never
-    posted the job's result to Matrix, and a Matrix send can take minutes, so the
+    sent the job's result to his phone, and a send can take minutes, so the
     request that found the worker dead must not wait for it. A failure to start is logged."""
     command = ["python3", str(pathlib.Path(BG_TASK).expanduser()), "deliver", job_id]
     try:
@@ -5420,13 +5421,13 @@ def background_report(directory, now, died=None, carried=()):
     Hermes instructions, "" when there is nothing to say, and the (path, record) pairs of
     the jobs it reports as ended. The note is framed as data and carries only
     title, id, status, minutes, steps and, for a job that ended, its outcome sentence (said
-    aloud, or posted to Matrix for a job that is not spoken): running jobs, then jobs that ended (done, failed, stopped) and were not mentioned
+    aloud, or sent to his phone for a job that is not spoken): running jobs, then jobs that ended (done, failed, stopped) and were not mentioned
     yet. Building the note marks nothing: a note whose run is stopped before it reaches
     Hermes (a held run) must not use up the jobs, so the caller passes `ended` to
     mark_mentioned once a run that carries the note has really reached Hermes, and each job
     is reported once. A running job whose worker died is first recorded as failed and, when
     its ending is spoken, `died(sentence)` is called (the relay says the sentence aloud); a
-    job posted to Matrix has its post started instead. Unreadable files are skipped. The
+    job sent to his phone has its delivery started instead. Unreadable files are skipped. The
     ended jobs whose path is in `carried` are left out: a held run that is still undecided
     names them already (Relay.carried_jobs)."""
     jobs = reap_dead(read_jobs(directory), now, died or (lambda sentence: None))
@@ -5457,7 +5458,7 @@ def mark_mentioned(ended):
 
 def note_groups(running, ended, now):
     """The sentences of a note: the running jobs, the ended jobs whose result was said aloud,
-    those posted to Matrix and not spoken (each described as what it is) and the other ended
+    those sent to his phone and not spoken (each described as what it is) and the other ended
     jobs."""
     posted = [(p, j) for p, j in ended if job_spoken(j) and job_posted(j)]
     said = [(p, j) for p, j in ended if job_spoken(j) and not job_posted(j)]
@@ -5466,7 +5467,7 @@ def note_groups(running, ended, now):
         ("Running", [running_line(j, p, now) for p, j in running]),
         ("Ended, result already announced aloud", [ended_line(j, p) for p, j in said]),
         (
-            "Ended, result posted to Matrix and not spoken (say it only if asked)",
+            "Ended, result sent to his phone and not spoken (say it only if asked)",
             [ended_line(j, p) for p, j in posted],
         ),
         ("Ended", [ended_line(j, p) for p, j in silent]),

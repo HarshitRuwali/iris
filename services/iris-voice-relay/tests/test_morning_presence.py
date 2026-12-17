@@ -89,9 +89,7 @@ def test_away_posts_to_matrix_and_speaks_nothing():
     sent = log.read_text().splitlines() if log.exists() else []
     check(rc == 0, f"rc {rc}")
     check(spooled(tmp) == [], f"spool must stay empty: {spooled(tmp)}")
-    check(
-        sent[:3] == ["-q", "--to", "matrix"], f"home room without a room file: {sent}"
-    )
+    check(sent[:3] == ["-q", "--to", "push"], f"owner target defaults to push: {sent}")
     check(sent[3:5] == ["--text-only", "-"], f"posted as plain text: {sent}")
     check(
         sent[-1].startswith("Good morning. It is Thursday, the 22nd"), f"text: {sent}"
@@ -99,9 +97,24 @@ def test_away_posts_to_matrix_and_speaks_nothing():
     (tmp / "voice-notes-room").write_text("!room:example.org\n")
     morning.main(["--date", "2026-10-22"])
     check(
-        log.read_text().splitlines()[2] == "matrix:!room:example.org",
-        "voice notes room",
+        log.read_text().splitlines()[2] == "push",
+        "push stays push even with a voice notes room",
     )
+    os.environ["IRIS_OWNER_TARGET"] = "matrix"
+    try:
+        morning.main(["--date", "2026-10-22"])
+        check(
+            log.read_text().splitlines()[2] == "matrix:!room:example.org",
+            "IRIS_OWNER_TARGET=matrix: the voice notes room",
+        )
+        (tmp / "voice-notes-room").unlink()
+        morning.main(["--date", "2026-10-22"])
+        check(
+            log.read_text().splitlines()[2] == "matrix",
+            "IRIS_OWNER_TARGET=matrix without a room file: the home room",
+        )
+    finally:
+        del os.environ["IRIS_OWNER_TARGET"]
 
 
 def test_away_with_a_failed_post_fails_and_still_speaks_nothing():

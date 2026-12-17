@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """End-to-end check of the live voice loop, for after any deploy. Safe to run at any time:
 it restarts nothing, plays nothing, never touches the lamp or the player and reads no
-secret. It reports each check as PASS, WARN, FAIL or SKIP and, unless --quiet, posts one line to
-Matrix with iris-matrix-send. Exit status 0 when nothing failed, 1 otherwise, 2 for a usage
+secret. It reports each check as PASS, WARN, FAIL or SKIP and, unless --quiet, sends one line to
+the owner target (IRIS_OWNER_TARGET, push by default) with iris-matrix-send. Exit status 0 when nothing failed, 1 otherwise, 2 for a usage
 error.
 
 Checks (see docs/voice/deploy-check.md):
@@ -25,7 +25,7 @@ Checks (see docs/voice/deploy-check.md):
    long the microphone has been silent and the one-line fix. Nothing ever unmutes it.
 5. matrix: one line, `deploy check: pass (N checks)` or
    `deploy check: fail (N checks) | fail: <names>`, with ` | warn: <names>` when a check
-   warned, through iris-matrix-send.
+   warned, sent to the owner target through iris-matrix-send.
 
 usage: iris-deploy-check [--quiet] [--dry-run] [--with-model] [--units a,b,c]
 Standard library only; ffmpeg turns the synthetic speech into 16 kHz PCM.
@@ -728,7 +728,7 @@ def check_relay(with_model):
 
 
 def summary_line(results):
-    """The one line posted to Matrix (and printed last)."""
+    """The one line sent to the owner target (and printed last)."""
     counted = [r for r in results if r.status != "skip"]
     failed = [r.name for r in counted if r.status == "fail"]
     warned = [r.name for r in counted if r.status == "warn"]
@@ -748,13 +748,19 @@ def summary_line(results):
 QUEUED_NOTE = "matrix post queued: the gateway will send it when the homeserver is back"
 
 
+def owner_target():
+    """Where a notice for the owner goes: IRIS_OWNER_TARGET, else `push` (the Hermes app, with
+    the Matrix home room as its fallback)."""
+    return os.environ.get("IRIS_OWNER_TARGET", "").strip() or "push"
+
+
 def post_matrix(line):
     """None when posted, QUEUED_NOTE when the gateway queued it for a retry (the homeserver
     is unreachable: accepted, not yet posted, not a failure), else why not."""
     send = tool("IRIS_MATRIX_SEND", str(home() / ".local/bin/iris-matrix-send"))
     try:
         p = subprocess.run(
-            [send],
+            [send, "-t", owner_target(), "--text-only", "-"],
             capture_output=True,
             text=True,
             timeout=60,
@@ -789,9 +795,9 @@ def plan(units, with_model, quiet, optional=()):
     else:
         steps.append("skip the test session that would cost a real Hermes call")
     if quiet:
-        steps.append("post nothing to Matrix (--quiet)")
+        steps.append("post nothing to the owner target (--quiet)")
     else:
-        steps.append("post the summary line to Matrix with iris-matrix-send")
+        steps.append("post the summary line to the owner target with iris-matrix-send")
     return steps
 
 
@@ -800,7 +806,9 @@ def parse_args(argv):
         prog="iris-deploy-check",
         description="End-to-end check of the live voice loop after a deploy.",
     )
-    p.add_argument("--quiet", action="store_true", help="do not post to Matrix")
+    p.add_argument(
+        "--quiet", action="store_true", help="do not send to the owner target"
+    )
     p.add_argument(
         "--dry-run", action="store_true", help="print the plan and do nothing"
     )

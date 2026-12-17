@@ -1404,7 +1404,7 @@ class RealSystem(unittest.TestCase):
         self.assertIsNone(status("echo nonsense\n"))
 
     def test_lamp_and_matrix_commands(self):
-        system = self.system()
+        system = self.system(IRIS_OWNER_TARGET="matrix")
         system.lamp("preset", "default")
         room = system.cfg.data / "voice-notes-room"
         room.parent.mkdir(parents=True, exist_ok=True)
@@ -1414,21 +1414,41 @@ class RealSystem(unittest.TestCase):
         lines = self.log.read_text().splitlines()
         self.assertEqual(lines[0], "preset default")
         self.assertEqual(
-            lines[1:3], ["-q --timeout 30 --to matrix --text-only -", "hello"]
+            lines[1:3], ["-q --timeout 60 --to matrix --text-only -", "hello"]
         )
         self.assertEqual(
             lines[3:5],
             [
-                "-q --timeout 30 --to matrix:!abc:example.org --text-only -",
+                "-q --timeout 60 --to matrix:!abc:example.org --text-only -",
                 "hello again",
             ],
+        )
+
+    def test_the_owner_line_goes_to_push_by_default_even_with_a_notes_room(self):
+        system = self.system()
+        self.assertEqual(system.cfg.owner_target, "push")
+        room = system.cfg.data / "voice-notes-room"
+        room.parent.mkdir(parents=True, exist_ok=True)
+        room.write_text("!abc:example.org\n")
+        system.matrix("hello")
+        self.assertEqual(
+            self.log.read_text().splitlines(),
+            ["-q --timeout 60 --to push --text-only -", "hello"],
+        )
+
+    def test_the_owner_target_comes_from_the_environment(self):
+        system = self.system(IRIS_OWNER_TARGET="matrix:!r:example.org")
+        system.matrix("hi")
+        self.assertEqual(
+            self.log.read_text().splitlines()[0],
+            "-q --timeout 60 --to matrix:!r:example.org --text-only -",
         )
 
     def test_matrix_text_goes_on_stdin_not_in_argv(self):
         system = self.system()
         system.matrix("--help me, I am a dash line")
         lines = self.log.read_text().splitlines()
-        self.assertEqual(lines[0], "-q --timeout 30 --to matrix --text-only -")
+        self.assertEqual(lines[0], "-q --timeout 60 --to push --text-only -")
         self.assertEqual(lines[1], "--help me, I am a dash line")
 
     def test_announce_goes_through_a_temporary_name(self):

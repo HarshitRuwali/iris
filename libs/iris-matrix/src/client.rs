@@ -168,6 +168,19 @@ impl Client {
             .map(|_| ())
     }
 
+    /// Like [`Client::ping`] for `target`: with [`Target::push`] it asks whether a push could go
+    /// out. `Ok(Delivery::Sent)` means it could, `Ok(Delivery::Fallback { .. })` that only the
+    /// Matrix home room could take it, and [`Error::Refused`] that neither could. Any other target
+    /// is the plain ping.
+    pub fn ping_target(&self, target: &Target, timeout: Duration) -> Result<Delivery, Error> {
+        let line = if target.is_push() {
+            wire::PUSH_PING_LINE
+        } else {
+            wire::PING_LINE
+        };
+        self.answer(line.as_bytes(), timeout, "not ready")
+    }
+
     /// Exchange one line and turn the reply into a result; `fallback` is the reason when the
     /// gateway says no without giving one.
     fn answer(&self, line: &[u8], timeout: Duration, fallback: &str) -> Result<Delivery, Error> {
@@ -457,5 +470,41 @@ mod tests {
                 .unwrap_err();
             assert_eq!(error, Error::Usage(Usage::Timeout), "{timeout:?}");
         }
+    }
+
+    #[test]
+    fn a_push_ping_names_the_target_and_a_fallback_is_a_typed_result() {
+        let (_dir, path, listener) = listening("client-push-ping");
+        let server = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for reply in [
+                "{\"ok\": true}\n",
+                "{\"ok\": true, \"fallback\": \"matrix\", \"reason\": \"r\"}\n",
+            ] {
+                let (mut conn, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(&conn).read_line(&mut line).unwrap();
+                conn.write_all(reply.as_bytes()).unwrap();
+                seen.push(line);
+            }
+            seen
+        });
+        let client = Client::new(&path);
+        let wait = Duration::from_secs(5);
+        assert_eq!(
+            client.ping_target(&Target::push(), wait).unwrap(),
+            Delivery::Sent
+        );
+        assert_eq!(
+            client.ping_target(&Target::push(), wait).unwrap(),
+            Delivery::Fallback {
+                reason: "r".to_owned(),
+                queued: false
+            }
+        );
+        assert_eq!(
+            server.join().unwrap(),
+            ["{\"type\": \"ping\", \"target\": \"push\"}\n"; 2]
+        );
     }
 }

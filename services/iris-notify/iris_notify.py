@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""iris-notify: proactive notices, spoken when the owner is home and posted to Matrix when
+"""iris-notify: proactive notices, spoken when the owner is home and sent to the owner target when
 he is away.
 
     iris-notify tick                  one pass over every source (the iris-notify.timer runs this)

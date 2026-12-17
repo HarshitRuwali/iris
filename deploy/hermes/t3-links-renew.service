@@ -5,6 +5,7 @@ After=t3code.service network-online.target
 [Service]
 Type=oneshot
 # User units do not get ~/.local/bin on PATH; t3, hermes, t3-mcp-login and iris-matrix-send live there.
+EnvironmentFile=-%h/.config/iris/env
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 ExecStart=%h/.local/bin/t3-links-renew
 TimeoutStartSec=10min

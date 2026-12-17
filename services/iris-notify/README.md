@@ -2,8 +2,10 @@
 
 Proactive notices for Iris: the heads-up before a meeting, a T3 thread that finished, a new
 infrastructure alert, the evening wrap and the weekly summary. A notice is spoken when the
-owner is home and posted to Matrix when he is away; results of long background work and the
-two summaries are Matrix only, and work content goes to the work room or nowhere.
+owner is home and sent to the owner target (`IRIS_OWNER_TARGET`, the Hermes app by default, with
+the Matrix home room as its fallback) when he is away; results of long background work and the
+two summaries are never spoken, and work content goes to the work room or nowhere.
+`IRIS_OWNER_TARGET=matrix` keeps the old route: the voice notes room, else the home room.
 
 Which T3 threads count as work is decided by the relay's rules (`iris_work.py`): the digest's
 work flag, the terms of `context/work-terms.json`, and the owner's own always-work terms, one

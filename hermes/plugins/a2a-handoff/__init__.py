@@ -27,7 +27,10 @@ helpers:
   --text-only`` (the matrix-outbox client, found on PATH, then ``~/.local/bin``), never
   through the ``send_message`` tool: from a thread that is not the gateway's loop that tool
   builds a second Matrix connection, which damages the gateway's end-to-end encryption
-  device. A failed post is logged and the hand-off goes on.
+  device. A failed post is logged and the hand-off goes on. A message for a conversation
+  that did not come from Matrix goes to the owner target (``IRIS_OWNER_TARGET``, ``push`` by
+  default) instead of a room; the ack itself is posted for Matrix sessions only, so a voice
+  or app conversation gets no extra notice.
 
 * **A helper reports where it was asked.** A background helper started from a Matrix
   session (``bg_task.py start`` run through the ``terminal`` tool) gets ``--deliver
@@ -278,6 +281,20 @@ def matrix_target(row: dict) -> str:
     return f"{target}:{row['thread_id']}" if row.get("thread_id") else target
 
 
+def owner_target() -> str:
+    """Where a message for the owner goes: IRIS_OWNER_TARGET, else `push` (the Hermes app,
+    with the Matrix home room as its fallback)."""
+    return os.environ.get("IRIS_OWNER_TARGET", "").strip() or "push"
+
+
+def post_target(row: dict) -> str:
+    """Where a hand-off message is posted: the room and thread of a conversation that came
+    from Matrix, else the owner target."""
+    if row.get("source") == "matrix" and row.get("chat_id"):
+        return matrix_target(row)
+    return owner_target()
+
+
 def should_ack(session_id: str, turn_id: str) -> bool:
     """True once per turn (per session when the turn id is unknown)."""
     key = f"{session_id}|{turn_id or 'no-turn'}"
@@ -323,7 +340,7 @@ class Handoff:
             and row.get("chat_id")
             and should_ack(session_id, turn_id)
         ):
-            self.post_ack(matrix_target(row), ack_text(peer))
+            self.post_ack(post_target(row), ack_text(peer))
         return {"action": "modify", "args": changes} if changes else None
 
     def deliver_directive(self, args: Any, session_id: str):

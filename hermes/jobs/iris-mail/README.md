@@ -3,7 +3,7 @@
 Read-only mail access for Iris (the desk assistant, a Hermes Agent on the box).
 
 - **Newsletters:** read the day's newsletters (from a Gmail label by default), keep what is
-  worth attention, drop the filler, post a glance to Matrix.
+  worth attention, drop the filler, send a glance to the owner target (the Hermes app by default).
 - **Gmail to-dos:** read new inbox mail, extract real action items (bills, deadlines,
   replies owed, appointments, deliveries) and queue them. An iPhone Shortcut pulls the
   queue into Apple Reminders.
@@ -342,7 +342,7 @@ A message is a newsletter when it has `List-Id` or `List-Unsubscribe`, or `Prece
 footers, and prints the glance (or the per-newsletter detail with `--detail`).
 `--source gmail` (default) reads the label or `--query`, `--source proton` needs a paid
 Proton plan (Bridge), and `--source eml --eml-dir DIR` reads `.eml` files from a directory,
-which is how it is tested offline. It posts nothing to Matrix when there are no newsletters.
+which is how it is tested offline. It sends nothing when there are no newsletters.
 
 `todos gmail` runs the default query
 `in:inbox newer_than:2d -category:promotions -category:social -category:forums`
@@ -355,7 +355,7 @@ successful run and skips message ids it has already processed. Sinks:
 | `remindctl-ssh` | Queue first, then for each entry run `ssh <host> remindctl add --title T --list Iris [--due YYYY-MM-DD]`. Failures stay queued and are retried on the next run or with `drain-queue`. Delivered entries move to the delivered file. |
 | `none` | Record items in state and report them, store nowhere. |
 
-`--dry-run` extracts and prints without touching state, queue or Matrix.
+`--dry-run` extracts and prints without touching state, queue or the owner target.
 
 Queue entries are JSON lines with `id`, `title`, `due`, `notes`, `source_id`, `priority`
 (`high`, `medium`, `low`), `created_at`, `attempts`, `last_error`. The pull endpoint exposes
@@ -374,7 +374,8 @@ Settings resolve in this order: flag, environment variable, `config.json`, defau
 | Request timeout (s) | | | `llm.timeout` | `600` |
 | Allow a non-local model endpoint | | `IRIS_MAIL_ALLOW_REMOTE_LLM` | `llm.allow_remote` | off |
 | Newsletter label | `--label` | `IRIS_MAIL_NEWSLETTER_LABEL` | `gmail.newsletter_label` | `Newsletters` |
-| Matrix target | | `IRIS_MAIL_MATRIX_TARGET` | `matrix.target` | `matrix` (home channel) |
+| Delivery target | | `IRIS_MAIL_MATRIX_TARGET` | `matrix.target` | unset: `--deliver push` uses `IRIS_OWNER_TARGET`, else `push`; `--deliver matrix` uses `matrix` (home channel). When set it wins over both |
+| Owner target | | `IRIS_OWNER_TARGET` | | `push` (the Hermes app; falls back to the Matrix home room by itself) |
 | `iris-matrix-send` command | | `IRIS_MAIL_MATRIX_SEND` | `matrix.send_bin` | `iris-matrix-send` |
 | Reminders ssh host | `--ssh-host` | `IRIS_MAIL_REMINDERS_HOST` | `reminders.ssh_host` | none |
 | Reminders list | `--reminders-list` | `IRIS_MAIL_REMINDERS_LIST` | `reminders.list` | `Iris` |
@@ -385,7 +386,7 @@ characters, calls are batched to about 20,000 characters of mail, replies are ca
 `max_tokens`, and thinking is off through `extra_body`. Other file locations can be moved
 with `IRIS_MAIL_CONFIG_DIR` and `IRIS_MAIL_STATE_DIR`.
 
-Delivery to Matrix is `iris-matrix-send -t matrix --text-only -q` with the message on stdin
+Delivery (`--deliver push`, the default of the units; `--deliver matrix` for the home room only) is `iris-matrix-send -t TARGET --text-only -q` with the message on stdin. TARGET is the job's own target when set (`IRIS_MAIL_MATRIX_TARGET`, `matrix.target`), else for `push` the owner target (`IRIS_OWNER_TARGET`, default `push`) and for `matrix` the home room. The units read `~/.config/iris/env`, where `IRIS_OWNER_TARGET` lives
 (`--text-only`: a `MEDIA:<path>` line in mail or model text is posted as text and uploads
 nothing). The message starts with the headline; nothing precedes it. The client hands the message to the running
 Hermes gateway (the `matrix-outbox` plugin), which posts it with its own encrypted session.
@@ -407,8 +408,8 @@ interpreter path.
 
 | Unit | Runs |
 | --- | --- |
-| `iris-mail-newsletters.timer` | 08:00 local time, the Gmail newsletter digest to Matrix |
-| `iris-mail-gmail-todos.timer` | 08:15 and 18:00 local time, Gmail action items to the queue and a Matrix summary |
+| `iris-mail-newsletters.timer` | 08:00 local time, the Gmail newsletter digest to the owner target |
+| `iris-mail-gmail-todos.timer` | 08:15 and 18:00 local time, Gmail action items to the queue and a summary to the owner target |
 | `iris-mail-queue.service` | the queue pull server on `127.0.0.1:8787`, enabled with `--enable-queue` as in the Shortcut section |
 
 Both timers are `Persistent=true`, so a missed run fires at the next boot. Logs:
@@ -436,7 +437,7 @@ a command, flag or setting that the code does not have.
   run on a real iPhone; action labels vary a little between iOS versions.
 - `remindctl-ssh` has not been run against a real Mac; it is tested against stubbed `ssh` and
   `remindctl`.
-- Proton Bridge, Gmail and the Matrix send were not exercised live; tests use fakes.
+- Proton Bridge, Gmail and the owner-target send were not exercised live; tests use fakes.
 - Dates in extracted to-dos must fall between 90 days ago and two years ahead, else the
   item is dropped as malformed. Items missing `priority` or with an unknown `source_id` are
   dropped too (the summary counts them).

@@ -131,20 +131,34 @@ class Delivery(unittest.TestCase):
         self.assertEqual(self.deps.spoken, ["Standup starts in 15 minutes."])
         self.assertEqual(self.deps.posts, [])
 
-    def test_away_meeting_is_posted_to_the_personal_room_and_not_spoken(self):
+    def test_away_meeting_goes_to_the_owner_target_push_by_default(self):
         self.deps.set_presence("away")
         self.flush(meeting())
         self.assertEqual(self.deps.spoken, [])
+        self.assertEqual(self.deps.posts, [("push", "Standup starts in 15 minutes.")])
+
+    def test_owner_target_matrix_posts_to_the_notes_room(self):
+        box = Sandbox({"IRIS_OWNER_TARGET": "matrix"})
+        self.addCleanup(box.cleanup)
+        self.deps.set_presence("away")
+        flush(box.state, [meeting()], box.cfg, self.deps)
         self.assertEqual(
             self.deps.posts,
             [(f"matrix:{fakes.NOTES_ROOM}", "Standup starts in 15 minutes.")],
         )
 
-    def test_no_notes_room_posts_to_the_home_room(self):
+    def test_owner_target_matrix_without_a_notes_room_posts_to_the_home_room(self):
+        box = Sandbox({"IRIS_OWNER_TARGET": "matrix"})
+        self.addCleanup(box.cleanup)
         self.deps.set_presence("away")
         self.deps.notes = None
-        self.flush(meeting())
+        flush(box.state, [meeting()], box.cfg, self.deps)
         self.assertEqual(self.deps.posts[0][0], "matrix")
+
+    def test_an_empty_owner_target_is_push(self):
+        box = Sandbox({"IRIS_OWNER_TARGET": " "})
+        self.addCleanup(box.cleanup)
+        self.assertEqual(box.cfg.owner_target, "push")
 
     def test_work_goes_to_the_work_room_only(self):
         self.flush(Notice("t3", "proj: thing finished", work=True))

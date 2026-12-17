@@ -74,7 +74,7 @@ fn a_request_that_is_not_valid_never_reaches_the_server() {
         (
             &["-t", "telegram:1", "hi"],
             b"",
-            "the target must be 'matrix' or 'matrix:<room>[:<thread>]'\n",
+            "the target must be 'push', 'matrix' or 'matrix:<room>[:<thread>]'\n",
         ),
         (&[], b"  ", "the message is empty\n"),
         (&[""], b"", "the message is empty\n"),
@@ -446,4 +446,70 @@ fn stdin_that_is_not_utf8_is_refused_without_a_send() {
     let ran = Cmd::new(&[]).stdin(b"a\xffb").against(&server);
     ran.expect(2, "", "iris-matrix-send: the message is not valid UTF-8\n");
     assert!(server.requests().is_empty());
+}
+
+const FELL_BACK: &str = r#"{"ok": true, "result": {"success": true, "fallback": "matrix", "reason": "the push adapter is not connected"}}"#;
+const FELL_BACK_QUEUED: &str = r#"{"ok": true, "queued": true, "result": {"queued": true, "id": "1-1-x.json", "fallback": "matrix", "reason": "the push adapter is not connected"}}"#;
+const FELL_BACK_STDERR: &str = "fell back to Matrix: the push adapter is not connected\n";
+
+#[test]
+fn a_push_is_a_post_to_the_push_target_and_prints_sent() {
+    let (ran, server) = run_against(Answer::ok(), &["-t", "push", "hi"]);
+    ran.expect(0, "sent\n", "");
+    assert_eq!(server.requests(), [post("push", "hi")]);
+}
+
+#[test]
+fn a_push_that_fell_back_is_exit_0_sent_and_one_stderr_line() {
+    let (ran, _) = run_against(Answer::Line(FELL_BACK.to_owned()), &["-t", "push", "hi"]);
+    ran.expect(0, "sent\n", FELL_BACK_STDERR);
+    // quiet silences the success, not the news that it went elsewhere
+    let (ran, _) = run_against(
+        Answer::Line(FELL_BACK.to_owned()),
+        &["-q", "-t", "push", "hi"],
+    );
+    ran.expect(0, "", FELL_BACK_STDERR);
+}
+
+#[test]
+fn a_push_that_fell_back_into_the_retry_queue_says_queued_not_sent() {
+    let (ran, _) = run_against(
+        Answer::Line(FELL_BACK_QUEUED.to_owned()),
+        &["-t", "push", "hi"],
+    );
+    ran.expect(0, "", &format!("{QUEUED_STDERR}{FELL_BACK_STDERR}"));
+}
+
+#[test]
+fn a_push_that_both_paths_refused_is_exit_1() {
+    let (ran, _) = run_against(Answer::refuse("both down"), &["-t", "push", "hi"]);
+    ran.expect(1, "", "iris-matrix-send: both down\n");
+}
+
+#[test]
+fn a_push_ping_names_the_target_and_reports_a_fallback() {
+    let server = FakeOutbox::start(Answer::Line(r#"{"ok": true}"#.to_owned()));
+    Cmd::new(&["--ping", "-t", "push"])
+        .against(&server)
+        .expect(0, "ready\n", "");
+    assert_eq!(
+        server.requests(),
+        ["{\"type\": \"ping\", \"target\": \"push\"}\n"]
+    );
+    let fell =
+        r#"{"ok": true, "fallback": "matrix", "reason": "the push adapter is not connected"}"#;
+    let (ran, _) = run_against(Answer::Line(fell.to_owned()), &["--ping", "-t", "push"]);
+    ran.expect(0, "ready\n", FELL_BACK_STDERR);
+    let (ran, _) = run_against(Answer::refuse("neither"), &["--ping", "-t", "push"]);
+    ran.expect(1, "", "iris-matrix-send: neither\n");
+}
+
+#[test]
+fn an_uncertain_push_is_exit_0_sent_with_one_stderr_line() {
+    let reply = r#"{"ok": true, "result": {"success": true, "platform": "push", "uncertain": true, "reason": "push send still running after 20s"}}"#;
+    let stderr = "push unconfirmed: push send still running after 20s\n";
+    let (ran, _) = run_against(Answer::Line(reply.to_owned()), &["-t", "push", "hi"]);
+    ran.expect(0, "sent\n", stderr);
+    let (ran, _) = run_against(Answer::Line(reply.to_owned()), &["-q", "-t", "push", "hi"]);
+    ran.expect(0, "", stderr);
 }

@@ -115,7 +115,18 @@ TARGETS = (
     "matrix:!room:example.org:$t1",
     "matrix:",
 )
-BAD_TARGETS = ("", "matrixx", "telegram:1", "Matrix", " matrix", 5, None, ["matrix"])
+BAD_TARGETS = (
+    "",
+    "matrixx",
+    "pushx",
+    "Push",
+    "telegram:1",
+    "Matrix",
+    " matrix",
+    5,
+    None,
+    ["matrix"],
+)
 MESSAGES = ("hi", "MEDIA:/tmp/a.png\nhello", "-dash", "x" * 50, "é中" * 20)
 BLANK = ("", " ", "\n\t ", 5, None, ["x"])
 SEND_REPLIES = (

@@ -21,6 +21,7 @@ DEFAULT_LLM_MODEL = "qwen3.8-27b"
 DEFAULT_LLM_EXTRA_BODY: dict[str, Any] = {"reasoning_effort": "none"}
 DEFAULT_LLM_TIMEOUT = 600
 DEFAULT_MATRIX_TARGET = "matrix"
+DEFAULT_OWNER_TARGET = "push"
 DEFAULT_REMINDERS_LIST = "Iris"
 DEFAULT_REMINDCTL = "remindctl"
 DEFAULT_NEWSLETTER_LABEL = "Newsletters"
@@ -114,7 +115,11 @@ class Settings:
         default_factory=lambda: dict(DEFAULT_LLM_EXTRA_BODY)
     )
     llm_timeout: int = DEFAULT_LLM_TIMEOUT
-    matrix_target: str = DEFAULT_MATRIX_TARGET
+    # This job's own target. Empty means unset: `--deliver push` then goes to `owner_target`
+    # and `--deliver matrix` to the Matrix home room (DEFAULT_MATRIX_TARGET).
+    matrix_target: str = ""
+    # IRIS_OWNER_TARGET: where a notice for the owner goes (the Hermes app by default).
+    owner_target: str = DEFAULT_OWNER_TARGET
     matrix_send_bin: str = "iris-matrix-send"
     reminders_host: str = ""
     reminders_list: str = DEFAULT_REMINDERS_LIST
@@ -128,6 +133,7 @@ _ENV_KEYS = {
     "llm_model": "IRIS_MAIL_LLM_MODEL",
     "llm_api_key": "IRIS_MAIL_LLM_API_KEY",
     "matrix_target": "IRIS_MAIL_MATRIX_TARGET",
+    "owner_target": "IRIS_OWNER_TARGET",
     "matrix_send_bin": "IRIS_MAIL_MATRIX_SEND",
     "reminders_host": "IRIS_MAIL_REMINDERS_HOST",
     "reminders_list": "IRIS_MAIL_REMINDERS_LIST",

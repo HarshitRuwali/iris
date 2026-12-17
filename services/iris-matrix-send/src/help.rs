@@ -16,7 +16,8 @@ positional arguments:
 options:
   -h, --help         show this help message and exit
   -q, --quiet        print nothing on success
-  -t, --to TARGET    matrix or matrix:<room>[:<thread>] (default matrix)
+  -t, --to TARGET    push, matrix or matrix:<room>[:<thread>] (default matrix)
+                     push is text only and falls back to matrix
   --socket SOCKET    outbox socket (default: $HERMES_MATRIX_OUTBOX, else
                      $XDG_RUNTIME_DIR/hermes-matrix-outbox.sock)
   --timeout TIMEOUT  seconds to wait for the send (default 120)

@@ -4,7 +4,7 @@
 //!
 //! | Code | Meaning | Variant |
 //! |---|---|---|
-//! | 0 | sent, or for a ping, ready; also a post the gateway queued for a retry (`Delivery::Queued`) | no error |
+//! | 0 | sent, or for a ping, ready; also a post the gateway queued for a retry (`Delivery::Queued`), or a push that fell back to Matrix (`Delivery::Fallback`) | no error |
 //! | 1 | the gateway refused or failed, the exchange failed, or a ping says not ready | [`Error::Refused`], [`Error::Io`] |
 //! | 2 | the request was never sent: empty message, bad target, too large | [`Error::Usage`] |
 //! | 3 | nothing answers on the socket: it is missing or refuses connections | [`Error::NoGateway`] |

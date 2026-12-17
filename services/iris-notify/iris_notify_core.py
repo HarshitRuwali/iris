@@ -14,7 +14,7 @@ Routing, in this order:
      UNKNOWN_VOICE_S, else Matrix.
 Spoken notices are at most one announcement per SPEAK_GAP_S: a burst is merged into one
 announcement of at most 300 characters, and what is left waits. A notice held longer than
-HOLD_S is posted to Matrix instead.
+HOLD_S is posted to the owner target instead.
 """
 
 import contextlib
@@ -221,14 +221,18 @@ def merge_spoken(texts, limit=ANNOUNCE_MAX_CHARS):
 
 
 def post(notice, target, cfg, deps):
-    """Post to Matrix (the personal room, or the work room for WORK). True when it was sent
-    or is deliberately sent nowhere (a work notice with no work room)."""
+    """Post a notice: to the work room for WORK (a Matrix room), else to the owner target
+    (IRIS_OWNER_TARGET, `push` by default; `matrix` is the voice notes room, else the home
+    room). True when it was sent or is deliberately sent nowhere (a work notice with no
+    work room)."""
     if target == WORK:
         room = deps.work_room()
         if not room:
             log(f"work notice ({notice.kind}) dropped: no work room")
             return True
         return deps.matrix(f"matrix:{room}", notice.text)
+    if cfg.owner_target != "matrix":
+        return deps.matrix(cfg.owner_target, notice.text)
     room = deps.notes_room()
     return deps.matrix(f"matrix:{room}" if room else "matrix", notice.text)
 
@@ -272,7 +276,7 @@ def deliver(notice, target, why, now, cfg, deps, out):
 
 
 def post_if_held(notice, now, cfg, deps, out):
-    """True when a notice that waited past HOLD_S was posted to Matrix instead; otherwise
+    """True when a notice that waited past HOLD_S was posted to the owner target instead; otherwise
     it keeps waiting for the gap to end."""
     held = now - notice.created > cfg.hold_s
     if held and deliver(notice, MATRIX, "held too long", now, cfg, deps, out):
@@ -284,7 +288,7 @@ def post_if_held(notice, now, cfg, deps, out):
 def speak_batch(spoken, state, now, cfg, deps, out):
     """Say the notices that are to be spoken, merged into one announcement, once the gap
     since the last one is over. Returns the ones that must wait. A notice held past HOLD_S
-    is posted to Matrix instead."""
+    is posted to the owner target instead."""
     if not spoken:
         return []
     last = state.data.get("last_spoken", 0)

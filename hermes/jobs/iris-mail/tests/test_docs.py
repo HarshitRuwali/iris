@@ -170,9 +170,9 @@ class UnitTests(unittest.TestCase):
         todos = self.unit("iris-mail-gmail-todos.service")
         queue = self.unit("iris-mail-queue.service")
         self.assertIn(
-            "digest newsletters --source gmail --since 1d --deliver matrix", news
+            "digest newsletters --source gmail --since 1d --deliver push", news
         )
-        self.assertIn("todos gmail --since-state --sink queue --deliver matrix", todos)
+        self.assertIn("todos gmail --since-state --sink queue --deliver push", todos)
         self.assertIn(f"serve-queue --port {common.DEFAULT_QUEUE_PORT}", queue)
         self.assertIn("Type=simple", queue)
         self.assertIn("Restart=on-failure", queue)

@@ -14,7 +14,7 @@ iris-deploy-check [--quiet] [--dry-run] [--with-model] [--units a,b,c]
 
 | Flag | Effect |
 |---|---|
-| `--quiet` | Print the result but post nothing to Matrix. |
+| `--quiet` | Print the result but send nothing to the owner target. |
 | `--dry-run` | Print what a real run would do (`would: ...`) and do nothing. |
 | `--with-model` | Also run the one test session that goes to Hermes. Off by default, see below. |
 | `--units` | Replace the list of units (a name without a dot gets `.service`). Every unit named here is required, installed or not. Without it the list is `REQUIRED_UNITS` in the script (listener, relay, speech server, lamp, Hermes gateway) plus `OPTIONAL_UNITS` (the presence timer and the dashboard), which are checked only when installed. A box that does not run one of the required ones passes the list it does run. |
@@ -73,7 +73,8 @@ What it checks, in order. Each line prints as `PASS`, `WARN`, `FAIL` or `SKIP` w
    without `SRC` it is `@DEFAULT_AUDIO_SOURCE@`, and a `SRC` that `wpctl` does not list skips that signal.
    Without `wpctl` that signal is skipped. The check never runs an unmute command: the line above is
    only the message.
-5. **Matrix.** Unless `--quiet`, one line is posted with `iris-matrix-send`, the text on its
+5. **Notice.** Unless `--quiet`, one line is sent to the owner target (`IRIS_OWNER_TARGET`, `push` by default:
+   the Hermes app, with the Matrix home room as its fallback) with `iris-matrix-send -t TARGET --text-only -`, the text on its
    standard input (see [Matrix sends](matrix-sends.md#matrix-sends)):
    `deploy check: pass (N checks)` or `deploy check: fail (N checks) | fail: <names>`, with
    `, W warned` and `, M skipped` inside the brackets when a check warned or was skipped (the

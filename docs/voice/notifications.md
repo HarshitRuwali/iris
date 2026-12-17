@@ -2,7 +2,7 @@
 
 `iris-notify` says things nobody asked for: the heads-up before a meeting, a thread that
 finished in T3 Code, a new infrastructure alert, the evening wrap and the weekly summary. A
-notice is **spoken** when he is home and **posted to Matrix** when he is away. It is one
+notice is **spoken** when he is home and **posted to the owner target** (`IRIS_OWNER_TARGET`, the Hermes app by default, the Matrix home room as its fallback) when he is away. It is one
 short pass a minute (`iris-notify.timer` starts `iris-notify.service`, `Type=oneshot`, at
 `Nice=15`, `CPUWeight=20`), stdlib Python only, in `services/iris-notify/`. `install.sh notify`
 installs the program, its modules and the two units and enables nothing (see
@@ -15,13 +15,13 @@ One function decides, `route` in `services/iris-notify/iris_notify_core.py`, in 
 | # | Condition | Goes to |
 |---|---|---|
 | 1 | The notice is work content (see below) | The work room, or nowhere. Never spoken, never the personal room. |
-| 2 | The kind is Matrix-only (`t3`, `wrap`, `weekly`) | The personal Matrix room |
-| 3 | `IRIS_NOTIFY_SPEAK=0` | The personal Matrix room |
-| 4 | Quiet hours (`IRIS_NOTIFY_QUIET_FROM` to `IRIS_NOTIFY_QUIET_TO`, 23:30 to 08:00) | The personal Matrix room |
+| 2 | The kind is Matrix-only (`t3`, `wrap`, `weekly`) | The owner target |
+| 3 | `IRIS_NOTIFY_SPEAK=0` | The owner target |
+| 4 | Quiet hours (`IRIS_NOTIFY_QUIET_FROM` to `IRIS_NOTIFY_QUIET_TO`, 23:30 to 08:00) | The owner target |
 | 5 | Presence `home` | Spoken |
-| 6 | Presence `away` | The personal Matrix room |
+| 6 | Presence `away` | The owner target |
 | 7 | Presence `unknown`, and his voice or a command was seen in the last `IRIS_NOTIFY_UNKNOWN_VOICE_S` (2 hours) | Spoken |
-| 8 | Presence `unknown` otherwise | The personal Matrix room |
+| 8 | Presence `unknown` otherwise | The owner target |
 
 Presence is `~/.local/share/iris/presence.json` (written by `iris-presence`): `state` and
 `checked` decide the state, `last_voice` is the time his voice or a command was last seen. A
@@ -38,13 +38,13 @@ and never replaces one another writer made) (see
 posts it as `Iris: <text>` to the voice notes room. At most one announcement per
 `IRIS_NOTIFY_SPEAK_GAP_S` (120 seconds). A burst is merged into one announcement of at most 300
 characters, the relay's limit; what does not fit waits for the next gap. A notice held for more
-than `IRIS_NOTIFY_HOLD_S` (10 minutes) is posted to Matrix instead. A notice is routed again on
+than `IRIS_NOTIFY_HOLD_S` (10 minutes) is posted to the owner target instead. A notice is routed again on
 every pass, so one held while he was home is posted if he has left by then.
 
 **Matrix posts** go through `iris-matrix-send` only (never `hermes send`, see
 [Matrix sends](matrix-sends.md#matrix-sends)), with the text on its standard input and never in an
-argument, to the room in `~/.local/share/iris/voice-notes-room` (the
-gateway's home room when the file is missing). A failed post stays in the outbox and is retried
+argument, to the owner target (`IRIS_OWNER_TARGET`, `push` by default; with `matrix`, to the room in
+`~/.local/share/iris/voice-notes-room`, else the gateway's home room). Work notices go to the work room. A failed post stays in the outbox and is retried
 on the next pass; one that keeps failing is given up after 6 hours.
 
 **Work content.** A T3 thread of a work environment (the digest's `work` flag, or a work term in the project or thread title) is a work notice. The

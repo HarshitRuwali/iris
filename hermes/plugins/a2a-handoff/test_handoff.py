@@ -193,6 +193,31 @@ def test_ack_goes_through_iris_matrix_send_text_only():
             check(logged(log) == [want], f"{where}: argv and stdin: {logged(log)}")
 
 
+def test_post_target_is_the_matrix_room_or_the_owner_target():
+    os.environ.pop("IRIS_OWNER_TARGET", None)
+    thread = {"source": "matrix", "chat_id": ROOM, "thread_id": THREAD}
+    dm = {"source": "matrix", "chat_id": ROOM, "thread_id": ""}
+    for owner in (
+        None,
+        "matrix",
+    ):  # a Matrix conversation never goes to the owner target
+        if owner:
+            os.environ["IRIS_OWNER_TARGET"] = owner
+        check(h.post_target(thread) == f"matrix:{ROOM}:{THREAD}", "thread target")
+        check(h.post_target(dm) == f"matrix:{ROOM}", "DM target")
+    os.environ.pop("IRIS_OWNER_TARGET", None)
+    for row in ({"source": "api_server", "chat_id": "x"}, {"source": "cli"}, {}):
+        check(h.post_target(row) == "push", f"the default owner target: {row}")
+    os.environ["IRIS_OWNER_TARGET"] = "matrix"
+    check(h.post_target({"source": "cli"}) == "matrix", "IRIS_OWNER_TARGET switches it")
+    os.environ.pop("IRIS_OWNER_TARGET")
+    # a Matrix session still acks into its own thread through the hooks
+    home()
+    hooks, sent = new()
+    call(hooks, "thread", "t-owner")
+    check(sent and sent[-1][0] == f"matrix:{ROOM}:{THREAD}", f"ack target: {sent}")
+
+
 def test_ack_failures_are_logged_and_the_handoff_goes_on():
     target = f"matrix:{ROOM}"
     with fake_matrix_send("path", rc=3):
@@ -655,6 +680,7 @@ def test_delivery_only_rewrites_a_command_that_is_a_start():
 
 test_first_handoff_carries_the_alert_and_acks_the_thread()
 test_ack_goes_through_iris_matrix_send_text_only()
+test_post_target_is_the_matrix_room_or_the_owner_target()
 test_ack_failures_are_logged_and_the_handoff_goes_on()
 test_register_never_uses_dispatch_tool()
 test_follow_up_continues_the_context_and_acks_once_per_turn()

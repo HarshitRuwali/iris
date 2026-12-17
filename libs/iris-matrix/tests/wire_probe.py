@@ -4,7 +4,8 @@
 request the Python client builds for a message holding every character once (ASCII, one
 line, without its newline). Any
 other line is a hex-encoded UTF-8 target, answered with `<room>|<thread>` as the gateway
-plugin's own `parse_target` reads it (`-` for none); the plugin's file is the first argument.
+plugin's own `parse_target` reads it (`-` for none); a line `v:<hex target>` is answered `1` or `0`
+as the plugin's own `valid_target` judges it; the plugin's file is the first argument.
 Standard library only; run with `python3 -I`.
 """
 
@@ -30,6 +31,10 @@ def every_char():
 def answer(line):
     if line == "all":
         return json.dumps({"target": "matrix", "message": every_char()})
+    if line.startswith("v:"):
+        return (
+            "1" if PLUGIN.valid_target(bytes.fromhex(line[2:]).decode("utf-8")) else "0"
+        )
     room, thread = PLUGIN.parse_target(bytes.fromhex(line).decode("utf-8"))
     return f"{room or '-'}|{thread or '-'}"
 

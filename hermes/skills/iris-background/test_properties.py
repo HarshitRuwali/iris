@@ -85,7 +85,8 @@ def world(env=None):
         data.mkdir()
         jobs.mkdir()
         settings = {"IRIS_DATA_DIR": str(data), "IRIS_BG_DIR": str(jobs), **(env or {})}
-        with mock.patch.dict(os.environ, settings):
+        with mock.patch.dict(os.environ, settings), mock.patch.dict(os.environ):
+            os.environ.pop("IRIS_OWNER_TARGET", None)
             yield data, jobs
 
 
@@ -119,6 +120,7 @@ ROOM_FILES = ("missing", "empty", "invalid", "same", "valid")
 DELIVERS = (
     None,
     None,
+    "push",
     f"matrix:{PERSONAL}",
     f"matrix:{PERSONAL}:$thread",
     f"matrix:{OTHER}",
@@ -168,8 +170,9 @@ def expected_target(case, is_work):
     matrix = case["result"] in ("matrix",)
     deliver = case["deliver"]
     if not is_work:
-        return deliver or (personal if matrix else None)
-    in_personal = bool(
+        # no --deliver and no IRIS_OWNER_TARGET: the owner target, push
+        return deliver or ("push" if matrix else None)
+    in_personal = deliver == "push" or bool(
         deliver
         and personal
         and (deliver == personal or deliver.startswith(personal + ":"))
@@ -236,8 +239,9 @@ def check_destination(case):
         ):  # with no room file there is nothing to compare
             personal = f"matrix:{PERSONAL}"
             assert not (
-                command[3] == personal or command[3].startswith(personal + ":")
-            ), "work in the personal room"
+                command[3] in (personal, "push")
+                or command[3].startswith(personal + ":")
+            ), "work in the personal room or the app"
             assert not any(oracle_header(line) for line in text.split("\n")), (
                 "work header posted"
             )
