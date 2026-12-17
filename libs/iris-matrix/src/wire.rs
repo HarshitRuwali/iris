@@ -8,6 +8,7 @@
 //! -> {"target": "matrix", "message": "text", "text_only": true}
 //! -> {"type": "ping"}                                      a readiness check
 //! <- {"ok": true, ...}   or   {"ok": false, "error": "reason"}
+//! <- {"ok": true, "queued": true, ...}   the homeserver is unreachable; the gateway will retry
 //! ```
 
 use crate::target::Target;
@@ -108,12 +109,24 @@ fn is_ascii_space(b: u8) -> bool {
     matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c)
 }
 
-/// What a reply says: `Ok(())` when the gateway answered ok, else `Err` with its reason, or
-/// `Err(None)` when it gave none (the caller names the failure then).
+/// What became of a post the gateway accepted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Delivery {
+    /// The gateway posted it (a ping that is ready also answers this).
+    Sent,
+    /// The homeserver could not be reached: the gateway wrote the post to its retry queue and
+    /// will send it later, in order. Not a failure, and not yet delivered.
+    Queued,
+}
+
+/// What a reply says: the [`Delivery`] when the gateway answered ok, else `Err` with its
+/// reason, or `Err(None)` when it gave none (the caller names the failure then).
 ///
 /// Only the first line counts. A reply that is empty, is not JSON or is not an object is a
-/// failure with a reason of its own.
-pub fn interpret(reply: &[u8]) -> Result<(), Option<String>> {
+/// failure with a reason of its own. An ok reply is [`Delivery::Queued`] only when its `queued`
+/// is exactly `true`; a gateway that never queues (an older plugin) never says so, so the
+/// reply is [`Delivery::Sent`] as before.
+pub fn interpret(reply: &[u8]) -> Result<Delivery, Option<String>> {
     if reply.iter().all(|b| is_ascii_space(*b)) {
         return Err(Some(
             "the gateway closed the connection without a reply".to_owned(),
@@ -122,7 +135,13 @@ pub fn interpret(reply: &[u8]) -> Result<(), Option<String>> {
     let first = reply.split(|b| *b == b'\n').next().unwrap_or_default();
     match serde_json::from_slice::<Value>(first) {
         Err(_) => Err(Some("the gateway sent a reply that is not JSON".to_owned())),
-        Ok(Value::Object(map)) if map.get("ok").is_some_and(truthy) => Ok(()),
+        Ok(Value::Object(map)) if map.get("ok").is_some_and(truthy) => {
+            Ok(if map.get("queued") == Some(&Value::Bool(true)) {
+                Delivery::Queued
+            } else {
+                Delivery::Sent
+            })
+        }
         Ok(Value::Object(map)) => Err(map.get("error").map(reason_text)),
         Ok(_) => Err(Some("unexpected reply".to_owned())),
     }
@@ -131,7 +150,8 @@ pub fn interpret(reply: &[u8]) -> Result<(), Option<String>> {
 #[cfg(test)]
 mod tests {
     use super::{
-        interpret, is_blank, push_escaped, request_line, request_size, MAX_REQUEST_BYTES, PING_LINE,
+        interpret, is_blank, push_escaped, request_line, request_size, Delivery, MAX_REQUEST_BYTES,
+        PING_LINE,
     };
     use crate::target::Target;
 
@@ -232,7 +252,7 @@ mod tests {
         for reply in ok {
             assert_eq!(
                 interpret(reply),
-                Ok(()),
+                Ok(Delivery::Sent),
                 "{}",
                 String::from_utf8_lossy(reply)
             );
@@ -259,6 +279,41 @@ mod tests {
                 String::from_utf8_lossy(reply)
             );
         }
+    }
+
+    #[test]
+    fn an_ok_reply_with_queued_true_is_queued_and_nothing_else_is() {
+        let queued = [
+            &br#"{"ok": true, "queued": true}"#[..],
+            br#"{"ok": true, "queued": true, "result": {"queued": true, "id": "1-2-3.json"}}"#,
+        ];
+        for reply in queued {
+            assert_eq!(
+                interpret(reply),
+                Ok(Delivery::Queued),
+                "{}",
+                String::from_utf8_lossy(reply)
+            );
+        }
+        // only a real `true`, and only on an ok reply
+        let not_queued = [
+            &br#"{"ok": true, "queued": false}"#[..],
+            br#"{"ok": true, "queued": 1}"#,
+            br#"{"ok": true, "queued": "true"}"#,
+            br#"{"ok": true, "result": {"queued": true}}"#,
+        ];
+        for reply in not_queued {
+            assert_eq!(
+                interpret(reply),
+                Ok(Delivery::Sent),
+                "{}",
+                String::from_utf8_lossy(reply)
+            );
+        }
+        assert_eq!(
+            interpret(br#"{"ok": false, "queued": true, "error": "no"}"#),
+            Err(Some("no".to_owned()))
+        );
     }
 
     #[test]

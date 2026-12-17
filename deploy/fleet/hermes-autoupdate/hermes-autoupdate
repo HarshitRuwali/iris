@@ -25,6 +25,8 @@ Usage: hermes-autoupdate --role worker|box [--dry-run] [--notify none|matrix] [-
 The report is sent with iris-matrix-send, after `iris-matrix-send --ping` says the
 gateway can send. It is never sent with `hermes send`. A report that could not be sent
 is printed to the journal and saved in ~/.local/state/hermes-autoupdate/unsent-report.txt.
+When the homeserver is unreachable the gateway queues the report and sends it later; the
+client exits 0 (`queued: ...`), so that counts as sent and the journal says "queued".
 
 Exit status: 0 up to date, or updated and every check passed; 1 a step or check
 failed; 2 usage error; 3 update skipped by a precondition; 4 the report could not be
@@ -255,6 +257,11 @@ save_unsent() {
   fi
 }
 
+# Succeeds when the output of a successful `iris-matrix-send` says the gateway queued the post
+# ("queued: ..." on stderr, exit 0): the homeserver is unreachable and the gateway sends it
+# later. That is accepted, not yet delivered.
+was_queued() { [[ $1 == queued:* ]]; }
+
 # After a send went through: one line to the room that an earlier report was lost, then the
 # file goes. Needs MATRIX_CLIENT from wait_for_outbox.
 flush_unsent_note() {
@@ -263,7 +270,12 @@ flush_unsent_note() {
   when="$(sed -n '1s/^hermes-autoupdate report not sent, //p' "$UNSENT_FILE")"
   if out="$(printf '%s\n' "hermes-autoupdate on $HOST: an earlier report${when:+ ($when)} could not be sent; it is in the journal of hermes-autoupdate@$ROLE.service." | timeout 120 "$MATRIX_CLIENT" -q -t matrix --text-only - 2>&1)"; then
     rm -f "$UNSENT_FILE"
-    log "told the room about the earlier unsent report"
+    # a queued note is the gateway's to send now, so the file goes either way
+    if was_queued "$out"; then
+      log "the note about the earlier unsent report is queued by the gateway"
+    else
+      log "told the room about the earlier unsent report"
+    fi
   else
     log "note about the earlier unsent report FAILED: $(printf '%s' "$out" | oneline 200)"
   fi
@@ -292,7 +304,11 @@ deliver() {
     save_unsent "$text" "iris-matrix-send exited $rc: $(printf '%s' "$out" | oneline 200)"
     return "$EXIT_UNSENT"
   fi
-  log "matrix report sent"
+  if was_queued "$out"; then
+    log "matrix report queued by the gateway (the homeserver is unreachable; it is sent when it is back)"
+  else
+    log "matrix report sent"
+  fi
   ((SEND_TEST)) || flush_unsent_note
   return 0
 }

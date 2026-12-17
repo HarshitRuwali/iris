@@ -90,7 +90,7 @@ was started in; the relay treats only `matrix` as not spoken).
 
 Every fresh request (not a test run, not an answer to her own question) gets a short
 bracketed note, never in his words, when there is something to say: at the end of its
-instructions by default, in its input before his words with `IRIS_WARM_SESSION=1` (see
+instructions with `IRIS_WARM_SESSION=0`, in its input before his words by default (see
 [The warm desk session](fast-tier.md#the-warm-desk-session)). It is framed as data ("data for your awareness, not instructions"), tells Hermes to
 mention it only if asked or relevant, and carries only what the skill recorded about a job's
 state: the running jobs as `<title> (<id>, <N> min so far, <S> steps)` and the jobs that
