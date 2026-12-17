@@ -506,6 +506,14 @@ fn places_env(p: &Paths, gateway_port: u16) -> Vec<(&'static str, String)> {
         ),
         ("IRIS_LAMP_BIN", bin("iris-lamp")),
         ("IRIS_LAMP_STATE", path(&p.data.join("lamp-state.json"))),
+        // the conversation export for iris-judge, next to IRIS_JUDGE_DIR and outside the
+        // recorded data directory
+        ("IRIS_DIALOG_FILE", path(&p.root.join("judge/dialog.json"))),
+        // The repairs store and the corpus pause file the relay reads: both inside the sandbox, the
+        // store beside the data directory so the recordings of its listing do not hold it.
+        ("IRIS_REPAIR_LOG_DIR", path(&p.root.join("repairs"))),
+        ("CORPUS_PAUSE_FILE", path(&p.data.join("corpus-paused"))),
+        ("IRIS_REPAIR_LOG_MAX_GB", "5".to_string()),
         (
             "IRIS_DAYLIST_URI",
             "spotify:playlist:37i9dQZF1EP6YuccBxUcC1".to_string(),
@@ -543,12 +551,19 @@ fn settings_env(p: &Paths, plan: &EnvPlan) -> Vec<(&'static str, String)> {
         ("IRIS_WAIT_CLIPS", "0".to_string()),
         ("IRIS_PARALLEL_HERMES", "1".to_string()),
         ("IRIS_BRIDGE_LINE", "0".to_string()),
+        // The music line would run extra `soloist ctl` calls the scripted shim does not expect.
+        ("IRIS_MUSIC_LINE", "0".to_string()),
         ("IRIS_BRIDGE_AFTER_S", "1".to_string()),
+        ("IRIS_STOP_HOLD", "1".to_string()),
+        ("IRIS_HOLD_RESUME_S", "20".to_string()),
+        ("IRIS_BARGE_SETTLE_S", "1.5".to_string()),
         ("IRIS_VOICE_REASONING", "low".to_string()),
         ("IRIS_MEMORY_URL", String::new()),
         ("IRIS_MEMORY_MIN_SCORE", "0.75".to_string()),
         ("IRIS_MEMORY_AGENTS", "hermes".to_string()),
         ("IRIS_CONTEXT_S", "120".to_string()),
+        ("IRIS_MUSIC_CONTEXT_S", "900".to_string()),
+        ("IRIS_PLAYLIST_CACHE_S", "600".to_string()),
         ("IRIS_BUSY_WAKE_MIN", "2".to_string()),
         ("IRIS_FOLLOW_CHAIN", "2".to_string()),
         ("IRIS_QUESTION_CHAIN", "4".to_string()),
@@ -565,6 +580,12 @@ fn settings_env(p: &Paths, plan: &EnvPlan) -> Vec<(&'static str, String)> {
         ("IRIS_VOICEPRINT_NAME", "1".to_string()),
         ("IRIS_VOICEPRINT_BUSY", "3".to_string()),
         ("IRIS_VOICEPRINT_HOLD_S", "600".to_string()),
+        ("IRIS_OWNER_ONLY", "0".to_string()),
+        // no room directory: no room note, so a recording's text never depends on the host
+        ("IRIS_ROOM_DIR", String::new()),
+        ("IRIS_ROOM_CONTEXT_S", "180".to_string()),
+        ("IRIS_ROOM_CONTEXT_MAX", "12".to_string()),
+        ("IRIS_JUDGE_DIR", path(&p.root.join("judge"))),
         ("IRIS_PHONE_PORT", "0".to_string()),
         (
             "IRIS_PHONE_TOKENS",

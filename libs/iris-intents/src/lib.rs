@@ -33,8 +33,8 @@ pub use aliases::{AliasError, Aliases};
 pub use context::{context_match, repeatable_subject, short_unmatched, subject_of, Subject};
 pub use grammar::{
     bare_opener, closable_prefix, intent_names, live_prefix, match_intent, relay_intent,
-    starts_another, Intent as EarlyIntent, HEARD_OK, LOOKS, NIGHT_LOOKS, NUMBER_WORDS, PARTY_MODES,
-    UNITS,
+    starts_another, Intent as EarlyIntent, HEARD_IN_CONTEXT, HEARD_OK, LOOKS,
+    MUSIC_CONTEXT_INTENTS, NIGHT_LOOKS, NUMBER_WORDS, PARTY_MODES, UNITS,
 };
 pub use learned::{LearnedAliases, LearnedEntry, LEARNED_NAME};
 pub use listener::{
@@ -48,7 +48,7 @@ pub use text::normalize;
 /// accept is never dropped before it gets there.
 pub const MEDIA_WORDS: &[&str] = &[
     "song", "songs", "music", "track", "spotify", "player", "playback", "volume", "louder",
-    "quieter", "softer",
+    "quieter", "softer", "playlist",
 ];
 
 /// How a spooled session came about. `Armed` and `Heard` sessions can be nothing but

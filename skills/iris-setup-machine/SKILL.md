@@ -264,7 +264,11 @@ now as well, so that its root commands can go into the one list and a missing `b
    - `IRIS_SINK`, the speaker's `node.name`: the relay plays every spoken reply on it, and
      the listener plays its acknowledgement clip after a bare "Iris" on it (`ACK_SINK`
      takes the value of `IRIS_SINK`); unset, replies play on the default sink and no
-     acknowledgement clip is played at all;
+     acknowledgement clip is played at all. A speakerphone whose mixer reports a bogus dB range
+     (the EMEET OfficeCore M0 Plus) is silent at any volume under 100 % until
+     `deploy/voice/install.sh speaker` has installed its WirePlumber rule and `systemctl --user
+     restart wireplumber` was run once (ask first: the listener drops and returns by itself within
+     about 30 s); `iris-deploy-check` warns when it is missing;
    - `iris-tts` plays nothing: it only writes WAV files.
 
    This step only decides the two node names. `iris-setup-site` writes them (step 3 of that

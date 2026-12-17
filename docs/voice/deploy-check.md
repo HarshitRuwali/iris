@@ -73,7 +73,36 @@ What it checks, in order. Each line prints as `PASS`, `WARN`, `FAIL` or `SKIP` w
    without `SRC` it is `@DEFAULT_AUDIO_SOURCE@`, and a `SRC` that `wpctl` does not list skips that signal.
    Without `wpctl` that signal is skipped. The check never runs an unmute command: the line above is
    only the message.
-5. **Matrix.** Unless `--quiet`, one line is posted with `iris-matrix-send`, the text on its
+5. **Speaker.** One check, `speaker`, read only (it never changes a volume and never plays a sound). It
+   asks the sink replies play on (`IRIS_SINK` from the environment, `~/.config/iris/env` or the relay
+   unit's `Environment=`, else `@DEFAULT_AUDIO_SINK@`) and the sink's ALSA card, through
+   `iris_speaker.py` (installed beside `iris-deploy-check`, the module the relay and `iris-notify`
+   use too; it opens the card's mixer with `libasound`, so `alsa-utils` is not needed). `wpctl`
+   takes a node id, never a node name, so a name in `IRIS_SINK` is looked up once in
+   `wpctl status -n` and the id is used for every call and in the fix text. It is a `WARN` (the run
+   still exits 0) in two cases, worded differently:
+   - **silent now** (`speaker silent: ...`): the sink is muted or under 5 %; or the card's playback
+     switch is off; or its playback volume is at a minimum that is silence whatever
+     `wpctl get-volume` says. A minimum counts as silence when the card's dB range is unknown, bogus
+     (a span under 1 dB, as the EMEET OfficeCore M0 Plus has) or starts at the mute value; a card
+     whose minimum is a real audible level is not silent there.
+   - **at risk** (`speaker at risk: ...`): the hardware is up now, but the card has a bogus dB range
+     and `wpctl inspect` of its device was read without `api.alsa.soft-mixer = "true"`, so any sink
+     volume under 100 % would silence it. The rule
+     `deploy/voice/wireplumber/51-emeet-soft-volume.conf` (installed by `deploy/voice/install.sh
+     speaker`) is the fix, and that property is the signal that it is active. A property that could
+     not be read warns of nothing.
+
+   The `WARN` line names what is wrong and the one-line fix, for example `run install.sh speaker,
+   then systemctl --user restart wireplumber once (the listener drops and returns by itself within
+   about 30 s)` (the command is `deploy/voice/install.sh speaker` from the repository; the printed
+   text omits the folder because the module is installed outside it). The `PASS` line says whether
+   the card's own volume was read. No `wpctl`, no ALSA card behind the sink (Bluetooth, HDMI without
+   a mixer), or no `libasound` is a `SKIP` when nothing at all could be read. The card's output is
+   its `PCM`, else `Master`, else its only playback volume; a card with several other ones (Speaker
+   and Headphone) is not guessed at. `iris-notify` runs the same reader every minute and posts a
+   change to Matrix ([Notifications](notifications.md#notifications)).
+6. **Matrix.** Unless `--quiet`, one line is posted with `iris-matrix-send`, the text on its
    standard input (see [Matrix sends](matrix-sends.md#matrix-sends)):
    `deploy check: pass (N checks)` or `deploy check: fail (N checks) | fail: <names>`, with
    `, W warned` and `, M skipped` inside the brackets when a check warned or was skipped (the

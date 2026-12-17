@@ -656,8 +656,11 @@ def test_the_fast_tier_answers_with_an_answer_header():
     url, body, timeout = post.calls[0]
     check(url == m.fast_url() and timeout == m.FAST_FIRST_S, f"{url} {timeout}")
     check(
-        body["messages"][-1]
-        == {"role": "user", "content": "what is the capital of Australia"},
+        body["messages"][-1]["role"] == "user"
+        and body["messages"][-1]["content"].startswith("[Now: ")
+        and body["messages"][-1]["content"].endswith(
+            "]\n\nwhat is the capital of Australia"
+        ),
         "last message",
     )
     check(
@@ -1928,7 +1931,7 @@ def test_the_phone_never_asks_the_fast_tier_for_a_bridge_line():
         brain.ask("pixel", "what is the capital of Australia")
         prompt = post.calls[0][1]["messages"][0]["content"]
         check(m.BRIDGE_PROMPT not in prompt, "the phone asked for a bridge line")
-        check(m.BRIDGE_PROMPT in m.fast_prompt(""), "control: the desk prompt asks")
+        check(m.BRIDGE_PROMPT in m.fast_prompt(), "control: the desk prompt asks")
     finally:
         os.environ["IRIS_BRIDGE_LINE"] = "0"
 

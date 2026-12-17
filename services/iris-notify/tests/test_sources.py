@@ -652,6 +652,115 @@ class Alerts(Base):
         self.assertEqual(box.state.section("alerts"), {})
 
 
+class Speaker(Base):
+    """The speaker source: one notice per change between silent and audible, never one per
+    tick, a risk worded as a risk, and nothing for an answer that could not be read."""
+
+    def set(self, verdict, text=""):
+        self.deps.speaker_answer = (verdict, text)
+
+    def test_a_speaker_that_is_fine_says_nothing_then_or_later(self):
+        for _ in range(3):
+            self.tick()
+        self.assertEqual((self.deps.spoken, self.deps.posts), ([], []))
+        self.assertIs(self.box.state.section("speaker")["silent"], False)
+
+    def test_silent_is_posted_once_with_the_fix_and_never_spoken(self):
+        self.set("silent", "the card's volume is at its minimum. Fix: do the thing")
+        for _ in range(4):
+            self.tick()
+        self.assertEqual(self.deps.spoken, [])
+        self.assertEqual(
+            self.deps.personal_posts(),
+            ["Speaker silent: the card's volume is at its minimum. Fix: do the thing"],
+        )
+
+    def test_audible_again_is_posted_once_and_the_cycle_repeats(self):
+        self.set("silent", "muted")
+        self.tick()
+        self.set("ok")
+        self.tick()
+        self.tick()
+        self.set("silent", "muted again")
+        self.tick()
+        self.assertEqual(
+            self.deps.personal_posts(),
+            [
+                "Speaker silent: muted",
+                "Speaker audible again.",
+                "Speaker silent: muted again",
+            ],
+        )
+
+    def test_a_card_at_risk_is_never_called_silent(self):
+        # a bogus dB range, no rule, the sink at 100 %: audible now
+        self.set("risk", "no soft-mixer rule. Fix: install it")
+        for _ in range(3):
+            self.tick()
+        posts = self.deps.personal_posts()
+        self.assertEqual(
+            posts,
+            ["Speaker at risk of going silent: no soft-mixer rule. Fix: install it"],
+        )
+        self.assertNotIn("Speaker silent", "".join(posts))
+        self.assertNotIn("audible again", "".join(posts))
+        # fixed: nothing more is said, and it was never silent so no "audible again"
+        self.set("ok")
+        self.tick()
+        self.assertEqual(len(self.deps.personal_posts()), 1)
+
+    def test_silent_after_a_risk_then_audible_again_is_said_correctly(self):
+        self.set("risk", "r")
+        self.tick()
+        self.set("silent", "s")
+        self.tick()
+        self.set("risk", "r")
+        self.tick()
+        self.assertEqual(
+            self.deps.personal_posts(),
+            [
+                "Speaker at risk of going silent: r",
+                "Speaker silent: s",
+                "Speaker audible again.",
+                "Speaker at risk of going silent: r",
+            ],
+        )
+
+    def test_an_unreadable_speaker_changes_nothing(self):
+        self.set("silent", "muted")
+        self.tick()
+        self.set("unknown")
+        self.tick()
+        self.set("silent", "muted")
+        self.tick()  # still silent: no second alert, and no "audible again" in between
+        self.set("something new")
+        self.tick()  # an answer this version does not know changes nothing either
+        self.assertEqual(self.deps.personal_posts(), ["Speaker silent: muted"])
+
+    def test_silent_at_the_first_look_is_reported(self):
+        self.set("silent", "muted")
+        self.assertEqual(len(self.tick()), 1)
+
+    def test_status_reads_a_state_it_does_not_know_as_unchecked(self):
+        self.assertEqual(notify.speaker_line(None, False), "not checked yet")
+        self.assertEqual(notify.speaker_line(["x"], False), "not checked yet")
+        self.assertEqual(notify.speaker_line(True, False), "silent now")
+        self.assertEqual(
+            notify.speaker_line(False, True), "audible, at risk of going silent"
+        )
+        self.box.state.section("speaker")["silent"] = "odd"
+        facts = notify.facts(self.box.cfg, self.deps, self.box.state)
+        self.assertEqual(notify.render_status(facts).count("speaker"), 1)
+
+    def test_the_source_can_be_switched_off(self):
+        box = Sandbox({"IRIS_NOTIFY_SPEAKER": "0"})
+        self.addCleanup(box.cleanup)
+        self.set("silent", "muted")
+        with contextlib.redirect_stderr(io.StringIO()):
+            notify.tick(box.cfg, self.deps, box.state)
+        self.assertEqual(self.deps.posts, [])
+
+
 class Isolation(Base):
     def test_a_broken_source_does_not_stop_the_others(self):
         self.deps.digest = lambda: (_ for _ in ()).throw(RuntimeError("boom"))

@@ -550,6 +550,16 @@ fn the_gate_judges_a_session_for_the_first_reason_that_applies() {
             "none",
         ),
         (r#""busy":9"#, "yes", "armed", "none"),
+        // except one that would run a playlist request: his voice decides, in any room
+        (
+            r#""busy":9"#,
+            "play from the playlist abc",
+            "heard",
+            "no-wake",
+        ),
+        ("", "play from the playlist abc", "armed", "no-wake"),
+        ("", "play from the playlist abc", "wake", "none"),
+        ("", "play from the playlist abc", "follow", "none"),
         // a missing key is a name wake with no position
         ("", "what is the weather", "wake", "none"),
     ] {
@@ -676,6 +686,53 @@ fn the_focus_window_is_a_setting_and_hermes_takes_it_over() {
     rig.say("what is the weather", "wake", "")
         .is(&[("route", "gateway")]);
     rig.say("warm", "follow", "").is(&[("route", "gateway")]);
+}
+
+#[test]
+fn a_playlist_without_the_wake_word_needs_a_music_context() {
+    let ask = "play from the playlist abc";
+    // no music command lately and nothing known to play: dropped, but it would run while music plays
+    let mut rig = Rig::new(&[("IRIS_MUSIC_CONTEXT_S", "100")]);
+    rig.say(ask, "heard", "").is(&[
+        ("route", "dropped:no-command"),
+        ("if_playing", "local:play_playlist"),
+    ]);
+    // a music command of a wake or follow session opens the context, for the setting's seconds
+    rig.say("play some music", "wake", "")
+        .is(&[("route", "local")]);
+    for origin in ["heard", "armed"] {
+        rig.after(40.0, &body(ask, origin, ""))
+            .is(&[("route", "local"), ("intent", "play_playlist")]);
+    }
+    rig.after(30.0, &body(ask, "heard", ""))
+        .is(&[("route", "dropped:no-command")]);
+    // a lamp command, or a command of a session with no wake phrase, does not open it
+    let mut rig = Rig::new(&[]);
+    rig.say("turn on the lamp", "wake", "");
+    rig.say("pause the music", "heard", "");
+    rig.say(ask, "heard", "")
+        .is(&[("route", "dropped:no-command")]);
+    // a wake session gets it with or without the context
+    rig.say("play from the playlist abc", "wake", "")
+        .is(&[("route", "local"), ("intent", "play_playlist")]);
+    // and the listener's intent obeys the same rule
+    let mut rig = Rig::new(&[]);
+    rig.say(
+        ask,
+        "heard",
+        r#""intent":{"name":"play_playlist","args":{"q":"abc"}}"#,
+    )
+    .is(&[
+        ("route", "dropped:no-command"),
+        ("listener", "ignored:origin"),
+    ]);
+    rig.say("play some music", "follow", "");
+    rig.say(
+        ask,
+        "heard",
+        r#""intent":{"name":"play_playlist","args":{"q":"abc"}}"#,
+    )
+    .is(&[("route", "local"), ("listener", "play_playlist")]);
 }
 
 #[test]

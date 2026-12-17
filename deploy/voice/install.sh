@@ -18,6 +18,7 @@ bin_dir="$HOME/.local/bin"
 data_dir="$HOME/.local/share/iris"
 unit_dir="$HOME/.config/systemd/user"
 hermes_dir="${HERMES_HOME:-$HOME/.hermes}"
+wireplumber_dir="$HOME/.config/wireplumber/wireplumber.conf.d"
 target_dir="${CARGO_TARGET_DIR:-$root/target}"
 deployed_file="$data_dir/deployed.json"
 
@@ -115,7 +116,7 @@ validate_component() {
       continue
     fi
     [[ $mode =~ ^[0-7]{4}$ ]] || complain "files entry '$e': MODE must be four octal digits, like 0644"
-    dest_path "$dest" >/dev/null || complain "files entry '$e': DEST must start with bin/, data/, units/ or hermes/"
+    dest_path "$dest" >/dev/null || complain "files entry '$e': DEST must start with bin/, data/, units/, hermes/ or wireplumber/"
     case "$src" in
       @target/*) ;;
       *) [ -f "$src" ] || complain "files entry '$e': source $src does not exist" ;;
@@ -128,7 +129,7 @@ validate_component() {
       continue
     fi
     [[ $mode =~ ^[0-7]{4}$ ]] || complain "dirs entry '$e': MODE must be four octal digits, like 0700"
-    dest_path "$dest" >/dev/null || complain "dirs entry '$e': DIR must start with bin, data, units or hermes"
+    dest_path "$dest" >/dev/null || complain "dirs entry '$e': DIR must start with bin, data, units, hermes or wireplumber"
   done
   for e in "${gen[@]}"; do
     read -r mode dest fn extra <<<"$e"
@@ -137,7 +138,7 @@ validate_component() {
       continue
     fi
     [[ $mode =~ ^[0-7]{4}$ ]] || complain "gen entry '$e': MODE must be four octal digits, like 0644"
-    dest_path "$dest" >/dev/null || complain "gen entry '$e': DEST must start with bin/, data/, units/ or hermes/"
+    dest_path "$dest" >/dev/null || complain "gen entry '$e': DEST must start with bin/, data/, units/, hermes/ or wireplumber/"
     declare -F "$fn" >/dev/null || complain "gen entry '$e': function $fn is not defined"
   done
   for u in "${restart[@]}" "${restart_if_active[@]}"; do
@@ -146,7 +147,7 @@ validate_component() {
   [ "$bad" -eq 0 ]
 }
 
-# dest_path <root-relative path>: the absolute path under bin, data, units or hermes.
+# dest_path <root-relative path>: the absolute path under bin, data, units, hermes or wireplumber.
 dest_path() {
   local rel=$1 top=${1%%/*} base sub=""
   case "$top" in
@@ -154,6 +155,7 @@ dest_path() {
     data) base=$data_dir ;;
     units) base=$unit_dir ;;
     hermes) base=$hermes_dir ;;
+    wireplumber) base=$wireplumber_dir ;;
     *) return 1 ;;
   esac
   [ "$rel" = "$top" ] || sub="/${rel#*/}"

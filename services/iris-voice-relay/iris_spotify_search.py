@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""One Spotify track or artist by name, through Hermes's own spotify plugin.
+"""One Spotify track or artist by name, or the user's playlists, through Hermes's own
+spotify plugin.
 
     iris_spotify_search.py <words of the name>
     iris_spotify_search.py --artist <words of the name>
+    iris_spotify_search.py --playlists
 
 Prints one JSON line, {"uri", "name", "artist"} for the best track match (with --artist:
 the best artist, its name in both "name" and "artist") or {} when Spotify found nothing,
-and exits 0. Any failure (no login, no network, the plugin
+and exits 0. With --playlists it prints one JSON line, [{"name", "uri"}, ...], every playlist
+of the current user (paged until the total), in Spotify's order. Any failure (no login, no network, the plugin
 changed) goes to stderr with exit 1. The relay's local fast path runs this for
 "play <name>" so a song starts without a Hermes run, then hands the URI to `soloist ctl
 play`; when this fails the request goes to Hermes, which has the same tools.
@@ -76,12 +79,59 @@ def best_artist(result):
     return {"uri": items[0]["uri"], "name": name, "artist": name}
 
 
+PLAYLIST_PAGE = 50  # playlists asked for per page (Spotify's largest)
+PLAYLIST_PAGES_MAX = 40  # a stop for a total that never ends
+
+
+def playlist_page(result):
+    """(entries, total) of one `spotify_playlists` list result (a JSON string or dict, the
+    payload possibly wrapped in "result"): (entries, total, size): entries are {"name", "uri"} of the non-empty
+    items with both. A tool error raises ValueError, a result of the wrong shape TypeError."""
+    data = json.loads(result) if isinstance(result, str) else result
+    if not isinstance(data, dict):
+        raise TypeError("unexpected playlists result")
+    if data.get("error"):
+        raise ValueError(str(data["error"]))
+    inner = data.get("result")
+    if isinstance(inner, str):
+        inner = json.loads(inner)
+    page = inner if isinstance(inner, dict) else data
+    items = page.get("items")
+    if not isinstance(items, list):
+        raise TypeError("unexpected playlists result")
+    found = [
+        {"name": str(i["name"]), "uri": i["uri"]}
+        for i in items
+        if isinstance(i, dict) and i.get("name") is not None and i.get("uri")
+    ]
+    total = page.get("total")
+    return found, total if isinstance(total, int) else None, len(items)
+
+
+def all_playlists(fetch):
+    """Every playlist: `fetch(offset)` returns one page's result, paged until the total (or
+    an empty page). Raises like playlist_page."""
+    out, offset = [], 0
+    for _ in range(PLAYLIST_PAGES_MAX):
+        found, total, size = playlist_page(fetch(offset))
+        out += found
+        offset += size
+        if size == 0 or (total is not None and offset >= total):
+            break
+    return out
+
+
 def main(argv):
     args = argv[1:]
+    if args == ["--playlists"]:
+        return playlists_main()
     artist = bool(args) and args[0] == "--artist"
     query = " ".join(args[1:] if artist else args).split()
     if not query:
-        sys.exit("usage: iris_spotify_search.py [--artist] <words of the name>")
+        sys.exit(
+            "usage: iris_spotify_search.py [--artist] <words of the name>"
+            " | iris_spotify_search.py --playlists"
+        )
     sys.path[:0] = [str(HERMES_HOME / "plugins"), str(HERMES_HOME / "hermes-agent")]
     try:
         from spotify import (
@@ -102,6 +152,23 @@ def main(argv):
         )
     except (ValueError, TypeError) as e:
         sys.exit(f"spotify search failed: {e}")
+
+
+def playlists_main():
+    sys.path[:0] = [str(HERMES_HOME / "plugins"), str(HERMES_HOME / "hermes-agent")]
+    try:
+        from spotify import spotify_tools
+    except ImportError as e:
+        sys.exit(f"Hermes spotify plugin not importable: {e}")
+    try:
+        found = all_playlists(
+            lambda offset: spotify_tools._handle_spotify_playlists(
+                {"action": "list", "limit": PLAYLIST_PAGE, "offset": offset}
+            )
+        )
+    except (ValueError, TypeError) as e:
+        sys.exit(f"spotify playlists failed: {e}")
+    print(json.dumps(found))
 
 
 if __name__ == "__main__":

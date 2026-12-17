@@ -8,6 +8,7 @@ Wants=hermes-gateway.service
 # Every setting and its default: docs/voice/config/iris-voice-relay.md (override with systemctl --user edit).
 # The place for the weather comes from ~/.config/iris/env (deploy/voice/iris.env.example), shared with iris-morning.service.
 EnvironmentFile=-%h/.config/iris/env
+Environment=IRIS_ROOM_DIR=%h/.local/share/iris/room
 ExecStart=/usr/bin/python3 -u %h/.local/bin/iris-voice-relay
 Restart=on-failure
 RestartSec=10

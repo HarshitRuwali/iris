@@ -12,7 +12,7 @@ fields before the hooks; every field is optional except `summary`.
 |---|---|
 | `summary` | One line, shown by `--list` and the usage text. |
 | `cargo=(pkg ...)` | Rust packages to build (`cargo build --release -p pkg`). One build covers all selected components. |
-| `files=("MODE SRC DEST" ...)` | Copy `SRC` (repo-relative, or `@target/release/<bin>` for a built binary) to `DEST`, installed only when the content or mode differs. `DEST` starts with `bin/` (`~/.local/bin`), `data/` (`~/.local/share/iris`), `units/` (`~/.config/systemd/user`) or `hermes/` (`$HERMES_HOME`, default `~/.hermes`). Parent directories are created as needed. |
+| `files=("MODE SRC DEST" ...)` | Copy `SRC` (repo-relative, or `@target/release/<bin>` for a built binary) to `DEST`, installed only when the content or mode differs. `DEST` starts with `bin/` (`~/.local/bin`), `data/` (`~/.local/share/iris`), `units/` (`~/.config/systemd/user`), `hermes/` (`$HERMES_HOME`, default `~/.hermes`) or `wireplumber/` (`~/.config/wireplumber/wireplumber.conf.d`). Parent directories are created as needed. |
 | `dirs=("MODE DIR" ...)` | A directory (root-relative, like `data/memory`) created with, or changed to, this mode. |
 | `gen=("MODE DEST FUNCTION" ...)` | A file whose text `FUNCTION` writes to stdout; installed through a temporary file only when it differs. |
 | `restart=(unit ...)` | Services restarted by `--restart` when one of the component's files changed in this run. |

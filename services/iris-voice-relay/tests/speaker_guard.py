@@ -17,6 +17,8 @@ forgets to fake runs a stub or fails at once instead of touching the real thing:
                                               clips and the room id are not the live ones)
   IRIS_BG_DIR                                  a directory inside it (the background-job
                                               records are not the live ones)
+  IRIS_DIALOG_FILE                             a file inside it (the conversation export
+                                              is not the live iris-judge's input)
   HERMES_API                                   http://127.0.0.1:9/ (nothing listens on port
                                               9, so a forgotten fake never reaches Hermes)
   HERMES_ENV_FILE                              a file that does not exist (the API key
@@ -24,6 +26,9 @@ forgets to fake runs a stub or fails at once instead of touching the real thing:
   IRIS_MEMORY_URL                              empty (no test reaches the memory service)
   IRIS_VOICEPRINT_SOCKET                       "off" (the voiceprint gate never asks the live
                                               scorer; the gate tests set their own scorer)
+  IRIS_REPAIR_LOG_DIR, CORPUS_PAUSE_FILE       a folder and a file inside the data directory
+                                              (the repairs store is not the live one, and
+                                              the live corpus pause file is not read)
   IRIS_WAIT_CLIPS                              "0": no clip while a run works, its default
                                               pinned; the clip tests turn it on
   IRIS_PARALLEL_HERMES                         "0": the fast tier starts no held Hermes run
@@ -39,6 +44,11 @@ forgets to fake runs a stub or fails at once instead of touching the real thing:
                                               by default, so this pin is what keeps those
                                               tests on the per-request sessions.
                                               test_warm_session.py turns them on
+  IRIS_MUSIC_LINE                              "0": no player command is run to word the
+                                              music line of a request (on by default, which
+                                              would run `soloist ctl` in front of every
+                                              test with a forbidden runner); the music-line
+                                              tests turn it on
   IRIS_BRIDGE_LINE                             "0": the fast tier's prompt has no bridge
                                               paragraph and no line is said while a run
                                               works (on by default); test_bridge.py turns
@@ -87,7 +97,10 @@ def guard_speaker():
     os.environ["IRIS_TTS_SOCKET"] = str(stubs / "no-such-tts.sock")
     os.environ["IRIS_DATA_DIR"] = str(data)
     os.environ["IRIS_BG_DIR"] = str(data / "background")
+    os.environ["IRIS_DIALOG_FILE"] = str(data / "dialog.json")  # not the judge's
     os.environ["IRIS_LAMP_STATE"] = str(data / "lamp-state.json")  # not the live lamp's
+    os.environ["IRIS_REPAIR_LOG_DIR"] = str(data / "repairs")
+    os.environ["CORPUS_PAUSE_FILE"] = str(data / "corpus-paused")
     os.environ["HERMES_API"] = DEAD_API
     os.environ["HERMES_ENV_FILE"] = str(stubs / "no-such.env")
     os.environ["IRIS_MEMORY_URL"] = ""
@@ -96,6 +109,7 @@ def guard_speaker():
     os.environ["IRIS_PARALLEL_HERMES"] = "0"
     os.environ["IRIS_WARM_SESSION"] = "0"
     os.environ["IRIS_BRIDGE_LINE"] = "0"
+    os.environ["IRIS_MUSIC_LINE"] = "0"
     os.environ["IRIS_VOICE_REASONING"] = ""
     atexit.register(shutil.rmtree, stubs, True)
     atexit.register(shutil.rmtree, data, True)

@@ -103,7 +103,8 @@ def fast_input_reads_any_request(case):
     text, kind, busy = case
     if kind == "text-only":  # the phone endpoint's shape: nothing but `text`
         got = m.fast_input(types.SimpleNamespace(text=text))
-        return got == text or f"{got!r} is not {text!r}"
+        ok = got.endswith(f"]\n\n{text}") and m.WEAK_NOTE not in got
+        return ok or f"{got!r} is not the line and {text!r}"
     req = m.Utterance(
         text,
         "wake",
@@ -112,7 +113,7 @@ def fast_input_reads_any_request(case):
     )
     got = m.fast_input(req)
     noted = req.weak_busy()
-    if noted != got.startswith(f"[{m.WEAK_NOTE}]\n\n"):
+    if noted != (f"\n\n[{m.WEAK_NOTE}]\n\n" in got):
         return f"weak_busy {noted} but the input is {got!r}"
     return got.endswith(text) or f"the words are lost: {got!r}"
 
@@ -386,6 +387,10 @@ class ClipVoice:
         self.said.append(text)  # the 40 s "Hermes is slow" notice: not a clip
 
     @staticmethod
+    def is_paused(owner):
+        return False  # nothing is held
+
+    @staticmethod
     def progress_clip(kind):
         return pathlib.Path(f"/nonexistent/{kind}.wav")
 
@@ -429,7 +434,10 @@ def waiting_plays_nothing_unless_asked(case):
     del Timer.made[:]
     try:
         relay = types.SimpleNamespace(
-            voice=ClipVoice(), runs={}, call=types.SimpleNamespace(active=lambda: False)
+            voice=ClipVoice(),
+            runs={},
+            requests=m.Requests(),
+            call=types.SimpleNamespace(active=lambda: False),
         )
         w = m.RunWatcher(relay, "r1", "s1", False, 1)
         w.stream = NoStream()
@@ -492,7 +500,10 @@ def a_tool_clip_waits_and_is_skipped_when_the_tool_ends_first(case):
     del Timer.made[:]
     try:
         relay = types.SimpleNamespace(
-            voice=ClipVoice(), runs={}, call=types.SimpleNamespace(active=lambda: False)
+            voice=ClipVoice(),
+            runs={},
+            requests=m.Requests(),
+            call=types.SimpleNamespace(active=lambda: False),
         )
         w = m.RunWatcher(relay, "r1", "s1", False, 1)
         w.stream = NoStream()

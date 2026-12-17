@@ -1,8 +1,8 @@
 //! What the room sounded like around a wake, for the relay and for the wake-word work:
 //! how many utterances without a wake phrase came just before it ([`Busy`], the `"busy"` key
 //! of a wake session), and the audio of the empty-transcript captures that came just before
-//! it ([`MissBuf`], kept as `MISS_DIR/<ms>-miss.wav` only when a wake follows, so room audio
-//! is never stored otherwise). Pure bookkeeping on audio times; the files are written by
+//! it ([`MissBuf`], kept as `MISS_DIR/<ms>-miss.wav` only when a wake follows; room audio is not stored
+//! otherwise unless `ROOM_DIR` is set, see `docs/voice/wake-free.md`). Pure bookkeeping on audio times; the files are written by
 //! [`write_misses`], on the thread of a [`MissWriter`] so the audio loop never waits on the disk.
 
 use std::collections::VecDeque;
@@ -81,6 +81,13 @@ impl Busy {
         self.in_window(wake_start, window_s)
             .filter(|&&(_, spoken)| spoken)
             .count() as u32
+    }
+
+    /// Whether the room is busy as the weak-wake rule means it: at least [`NOISY_WAKE_MIN`]
+    /// utterances with words in them, without a wake phrase, ended in the `window_s` seconds
+    /// before `start` (the audio time the capture being judged began).
+    pub fn is_busy(&self, start: f64, window_s: f64) -> bool {
+        self.count_spoken(start, window_s) >= NOISY_WAKE_MIN
     }
 
     /// The recorded utterances that ended from `wake_start - window_s` on.
@@ -217,12 +224,28 @@ mod tests {
     use std::sync::Mutex;
 
     #[test]
+    fn the_room_is_busy_at_the_weak_wake_threshold() {
+        let mut b = Busy::default();
+        b.record(95.0, true);
+        b.record(96.0, false); // an empty capture is not talk
+        assert!(!b.is_busy(100.0, 15.0));
+        b.record(97.0, true);
+        assert_eq!(NOISY_WAKE_MIN, 2);
+        assert!(b.is_busy(100.0, 15.0));
+        assert!(
+            !b.is_busy(100.0, 2.0),
+            "only what ended in the window counts"
+        );
+    }
+
+    #[test]
     fn only_dropped_speech_and_lone_media_commands_make_the_room_busy() {
         use crate::Route;
         assert!(counts_as_busy(&Route::Ignored));
         assert!(counts_as_busy(&Route::Heard));
         assert!(!counts_as_busy(&Route::FollowUp));
         assert!(!counts_as_busy(&Route::BareWake));
+        assert!(!counts_as_busy(&Route::Barge(crate::BargeKind::Stop)));
         assert!(!counts_as_busy(&Route::WakeCommand("play".into())));
     }
 

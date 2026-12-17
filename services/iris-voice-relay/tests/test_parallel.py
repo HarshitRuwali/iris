@@ -874,14 +874,17 @@ def test_the_fast_tier_gets_a_note_before_the_words_of_a_weak_wake_in_a_busy_roo
     r = new_relay(post)
     say_to(r, said, weak=True, busy=10)
     content = post.calls[0][1]["messages"][-1]["content"]
-    check(content == f"[{m.WEAK_NOTE}]\n\n{said}", f"{content!r}")
+    check(content.endswith(f"\n\n[{m.WEAK_NOTE}]\n\n{said}"), f"{content!r}")
     check("=> drop" in m.WEAK_NOTE and "clearly a request" in m.WEAK_NOTE, "wording")
     check("=> drop" in post.calls[0][1]["messages"][0]["content"], "the prompt")
     # a weak wake in a quiet room, and a name wake in a busy one: his words alone
     for weak, busy in ((True, 1), (False, 10)):
         say_to(r, said, weak=weak, busy=busy)
         content = post.calls[-1][1]["messages"][-1]["content"]
-        check(content == said, f"weak={weak} busy={busy}: {content!r}")
+        check(
+            content.endswith(f"]\n\n{said}") and m.WEAK_NOTE not in content,
+            f"weak={weak} busy={busy}: {content!r}",
+        )
     check(said not in " ".join(LOGS), "his words were logged")
 
 

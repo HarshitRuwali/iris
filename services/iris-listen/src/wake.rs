@@ -598,6 +598,264 @@ pub fn barge_words(partial: &str) -> bool {
     }) || friday_wake(partial).is_some()
 }
 
+/// What a barge-in asks the relay to do, written as the one line of `.barge`. The order is the
+/// strength: a later, weaker kind never replaces a stronger one that has not been read yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum BargeKind {
+    /// Stop speaking, nothing else (today's barge; also an empty or unknown `.barge`).
+    Name,
+    /// Pause: stop speaking and keep the rest of the reply for a resume phrase.
+    Hold,
+    /// Cancel every voice request in flight.
+    Stop,
+}
+
+impl BargeKind {
+    /// The word `.barge` and the log line carry.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BargeKind::Name => "name",
+            BargeKind::Hold => "hold",
+            BargeKind::Stop => "stop",
+        }
+    }
+
+    /// What the content of a `.barge` file says: `stop`, `hold`, anything else (empty included)
+    /// is [`BargeKind::Name`], so an old file keeps its old meaning.
+    pub fn parse(content: &str) -> BargeKind {
+        match content.trim() {
+            "stop" => BargeKind::Stop,
+            "hold" => BargeKind::Hold,
+            _ => BargeKind::Name,
+        }
+    }
+}
+
+/// Whole utterances that cancel: said alone (or twice), nothing else. Normalised text, see
+/// [`barge_core`]. The relay keeps the same list for its own fast path.
+pub const STOP_PHRASES: &[&str] = &[
+    "stop",
+    "stop it",
+    "stop that",
+    "stop talking",
+    "cancel",
+    "cancel it",
+    "cancel that",
+    "never mind",
+    "nevermind",
+    "forget it",
+    "forget that",
+    "enough",
+    "thats enough",
+    "shut up",
+    "be quiet",
+    "quiet",
+];
+
+/// Whole utterances that pause her reply, same rules as [`STOP_PHRASES`].
+pub const HOLD_PHRASES: &[&str] = &[
+    "wait",
+    "wait a sec",
+    "wait a second",
+    "wait a minute",
+    "hold on",
+    "hold up",
+    "one sec",
+    "one second",
+    "just a sec",
+    "just a second",
+    "hang on",
+    "pause",
+];
+
+/// Address words skipped in front of a barge phrase ("Okay, stop").
+const BARGE_LEAD: &[&str] = &["hey", "hi", "ok", "okay", "so", "um", "uh", "hmm"];
+
+/// The words of `text` without the address around a barge phrase: leading address words, her
+/// names and "Friday", trailing "please", her names and "Friday". Apostrophes are dropped before
+/// the words are cut (as the relay does), so "that's" is "thats" and "Iris's" is "iriss", which
+/// is not her name on either side. Returns the text with the apostrophes gone (so the word spans
+/// index it), the words that are left and whether her name or "Friday" was among the words
+/// skipped.
+fn barge_core(text: &str) -> (String, Vec<Word>, bool) {
+    let text = text.replace(['\'', '\u{2019}'], "");
+    let mut ws = words(&text);
+    let is_name = |w: &Word| NAMES.contains(&w.text.as_str()) || w.text == "friday";
+    let lead = |w: &Word| BARGE_LEAD.contains(&w.text.as_str()) || is_name(w);
+    let skip = ws.iter().take_while(|w| lead(w)).count();
+    let mut named = ws[..skip].iter().any(is_name);
+    ws.drain(..skip);
+    while let Some(w) = ws.last() {
+        if w.text != "please" && !is_name(w) {
+            break;
+        }
+        named |= is_name(w);
+        ws.pop();
+    }
+    (text, ws, named)
+}
+
+/// Whether `ws` is exactly one phrase of `list`, or that phrase twice in a row.
+fn is_phrase(ws: &[Word], list: &[&str]) -> bool {
+    let join = |part: &[Word]| {
+        part.iter()
+            .map(|w| w.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    if ws.is_empty() {
+        return false;
+    }
+    if list.contains(&join(ws).as_str()) {
+        return true;
+    }
+    let half = ws.len() / 2;
+    ws.len().is_multiple_of(2)
+        && join(&ws[..half]) == join(&ws[half..])
+        && list.contains(&join(&ws[..half]).as_str())
+}
+
+/// [`BargeKind::Stop`] or [`BargeKind::Hold`] when the whole utterance is a stop or a hold phrase
+/// (see [`STOP_PHRASES`], [`HOLD_PHRASES`]; said once or twice, with address words, her name and
+/// "please" around it ignored), else `None`: "Stop playing", "wait for me" and "pause the music"
+/// are not.
+pub fn whole_barge(text: &str) -> Option<BargeKind> {
+    let (_, ws, _) = barge_core(text);
+    if is_phrase(&ws, STOP_PHRASES) {
+        Some(BargeKind::Stop)
+    } else if is_phrase(&ws, HOLD_PHRASES) {
+        Some(BargeKind::Hold)
+    } else {
+        None
+    }
+}
+
+/// A stop or hold phrase that is a clause of its own at the start of a longer utterance, set
+/// off by punctuation ("Stop, play some jazz instead.", "Wait, make it Tuesday."): `Stop` for a
+/// stop phrase, `Name` for a hold phrase (it interrupts her speech, nothing more). "Stop playing
+/// the music" has no clause break and is neither.
+pub fn leading_barge(text: &str) -> Option<BargeKind> {
+    let (text, ws, _) = barge_core(text);
+    // a word of a longer phrase is part of it: try the longest phrases first
+    let mut found: Option<(usize, BargeKind)> = None;
+    for (list, kind) in [
+        (STOP_PHRASES, BargeKind::Stop),
+        (HOLD_PHRASES, BargeKind::Name),
+    ] {
+        for p in list {
+            let n = p.split(' ').count();
+            let same = ws.len() > n && ws[..n].iter().zip(p.split(' ')).all(|(w, s)| w.text == s);
+            let broken = same
+                && text[ws[n - 1].span.end..]
+                    .trim_start()
+                    .starts_with([',', '.', '!', '?', ';', ':', '\u{2026}']);
+            if broken && found.is_none_or(|(m, _)| n > m) {
+                found = Some((n, kind));
+            }
+        }
+    }
+    found.map(|(_, k)| k)
+}
+
+/// What a finished utterance does to `.barge` ([`barge_action`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BargeAction {
+    /// Nothing: outside every window, or no stop or hold phrase, or a phrase the room's other
+    /// voices could have said.
+    None,
+    /// The whole utterance is a stop or hold phrase: write this kind and consume it.
+    Consume(BargeKind),
+    /// The whole utterance is a stop phrase and the only thing open is the listener's own
+    /// unspooled session: consume it and drop the session, write nothing (nothing of hers is
+    /// in flight for the relay to cancel).
+    Drop,
+    /// A stop or hold phrase leads a longer utterance: write this kind, route the utterance as
+    /// before.
+    Lead(BargeKind),
+}
+
+/// Where a finished utterance was heard ([`barge_action`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BargeCtx {
+    /// She is speaking, or a barge-in was written for this capture.
+    pub talking: bool,
+    /// A request is in flight (`.pending`; she may be silent).
+    pub pending: bool,
+    /// The listener holds an open session with a command in it, not yet spooled.
+    pub session: bool,
+    /// Other talk is going on in the room: as many utterances with words in them without a wake
+    /// phrase just before this one as make a weak wake "over other talk" (`WAKE_BUSY_S`).
+    pub busy: bool,
+    /// The utterance was routed as `ignored` (it is no wake, follow-up or media command).
+    pub ignored: bool,
+}
+
+/// The rule for a finished utterance. Outside every window the answer is [`BargeAction::None`],
+/// so a bare "stop" keeps today's routing.
+///
+/// - While she talks, a whole phrase is consumed as it is (her own voice is taken out of the
+///   audio, and speed matters), a leading stop phrase writes `stop`, a leading hold phrase
+///   `name`.
+/// - While she is silent and a request is in flight, a whole phrase is consumed, but when the
+///   room is busy only if her name is in it ("Iris, stop"): a TV or the far end of a call says
+///   a bare "Stop." too. A leading stop phrase on an `ignored` utterance counts only when her
+///   name leads it; a hold phrase that leads does nothing (nothing is speaking to interrupt).
+/// - With only the listener's own session open (no request in flight, she is silent), a whole
+///   stop phrase, under the same busy rule, drops that session ([`BargeAction::Drop`]); a hold
+///   phrase or a leading phrase is left to the session as before.
+pub fn barge_action(text: &str, ctx: BargeCtx) -> BargeAction {
+    let BargeCtx {
+        talking,
+        pending,
+        session,
+        busy,
+        ignored,
+    } = ctx;
+    if !talking && !pending && !session {
+        return BargeAction::None;
+    }
+    let (_, _, named) = barge_core(text);
+    if let Some(k) = whole_barge(text) {
+        let silent_ok = !busy || named;
+        return whole_in_window(k, ctx, silent_ok);
+    }
+    match leading_barge(text) {
+        Some(k) if talking => BargeAction::Lead(k),
+        Some(BargeKind::Stop) if pending && (named || !ignored) => {
+            BargeAction::Lead(BargeKind::Stop)
+        }
+        _ => BargeAction::None,
+    }
+}
+
+/// [`barge_action`] for a whole phrase of kind `k`; `silent_ok`: the room is quiet or her name is
+/// in the phrase.
+fn whole_in_window(k: BargeKind, ctx: BargeCtx, silent_ok: bool) -> BargeAction {
+    if ctx.talking {
+        BargeAction::Consume(k)
+    } else if !silent_ok {
+        BargeAction::None
+    } else if ctx.pending {
+        BargeAction::Consume(k)
+    } else if k == BargeKind::Stop {
+        BargeAction::Drop
+    } else {
+        BargeAction::None
+    }
+}
+
+/// The kind a partial transcript, heard while she speaks, writes to `.barge`: `stop` when it is
+/// already a whole stop phrase or leads with one, `hold` when it is a whole hold phrase,
+/// `name` for her name or a stop word anywhere ([`barge_words`], today's rule), else `None`.
+pub fn partial_barge(partial: &str) -> Option<BargeKind> {
+    match (whole_barge(partial), leading_barge(partial)) {
+        (Some(k), _) => Some(k),
+        (None, Some(BargeKind::Stop)) => Some(BargeKind::Stop),
+        _ if barge_words(partial) => Some(BargeKind::Name),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod wake_tests {
     use super::{friday_wake, name_position, wake_command, NamePos};
@@ -2130,6 +2388,381 @@ mod property_tests {
             prop_assume!(!words.is_empty() && !words.iter().any(|w| is_wake_vocabulary(w)));
             let text = format!("{}{mark}", words.join(" "));
             prop_assert_eq!(match_wake(&text).is_some(), reference_loose_wake(&words), "{:?}", text);
+        }
+    }
+}
+
+#[cfg(test)]
+mod stop_hold_tests {
+    use super::{
+        barge_action, leading_barge, partial_barge, whole_barge, BargeAction, BargeCtx, BargeKind,
+    };
+    use super::{HOLD_PHRASES, STOP_PHRASES};
+    use BargeKind::{Hold, Name, Stop};
+
+    #[test]
+    fn whole_stop_phrases_as_parakeet_writes_them() {
+        for t in [
+            "Stop.",
+            "stop",
+            "Stop it.",
+            "Stop that!",
+            "Stop talking.",
+            "Never mind.",
+            "Nevermind.",
+            "Never mind!",
+            "Forget it.",
+            "Cancel.",
+            "Cancel that.",
+            "Enough.",
+            "That's enough.",
+            "That\u{2019}s enough.",
+            "Thats enough",
+            "Shut up.",
+            "Be quiet.",
+            "Quiet.",
+            "Iris, stop.",
+            "Stop, Iris.",
+            "Okay, stop it.",
+            "Hey Iris, never mind.",
+            "Stop, please.",
+            "Stop stop.",
+            "Stop, stop!",
+            "Friday, stop.",
+            "Um, cancel that.",
+            "  STOP  ",
+        ] {
+            assert_eq!(whole_barge(t), Some(Stop), "{t:?}");
+        }
+    }
+
+    #[test]
+    fn whole_hold_phrases_as_parakeet_writes_them() {
+        for t in [
+            "Wait.",
+            "Wait, wait.",
+            "Wait a sec.",
+            "Wait a second.",
+            "Wait a minute.",
+            "Hold on.",
+            "Hold on, hold on.",
+            "Hold up.",
+            "One sec.",
+            "One second.",
+            "Just a sec.",
+            "Just a second!",
+            "Hang on.",
+            "Pause.",
+            "Iris, hold on.",
+            "Okay, wait.",
+            "Hold on, Iris.",
+        ] {
+            assert_eq!(whole_barge(t), Some(Hold), "{t:?}");
+        }
+    }
+
+    #[test]
+    fn a_phrase_with_more_in_it_is_not_whole() {
+        for t in [
+            "Stop playing.",
+            "Stop playing the music.",
+            "Wait for me.",
+            "Pause the music.",
+            "Cancel the timer.",
+            "Stop the music.",
+            "Never mind the weather.",
+            "Hold on to that.",
+            "Hold on, let me think.",
+            "Stop, play some jazz instead.",
+            "Wait, make it Tuesday.",
+            "Enough with the news.",
+            "Quiet down.",
+            "Be quiet for an hour.",
+            "Stop stop stop.",
+            "Stop wait.",
+            "Don't stop.",
+            "Non-stop.",
+            "Iris.",
+            "Iris",
+            "Okay.",
+            "",
+            "   ",
+            "Please.",
+            "the stopwatch",
+        ] {
+            assert_eq!(whole_barge(t), None, "{t:?}");
+        }
+    }
+
+    #[test]
+    fn every_listed_phrase_is_whole_and_twice() {
+        for p in STOP_PHRASES {
+            assert_eq!(whole_barge(p), Some(Stop), "{p}");
+            assert_eq!(whole_barge(&format!("{p}, {p}.")), Some(Stop), "{p} twice");
+        }
+        for p in HOLD_PHRASES {
+            assert_eq!(whole_barge(p), Some(Hold), "{p}");
+            assert_eq!(whole_barge(&format!("{p}, {p}.")), Some(Hold), "{p} twice");
+        }
+    }
+
+    #[test]
+    fn a_stop_that_leads_is_stop_and_a_hold_that_leads_is_name() {
+        for t in [
+            "Stop, play some jazz instead.",
+            "Okay, stop. Play something else.",
+            "Never mind, I will do it myself.",
+            "Cancel that, set a timer for ten minutes.",
+            "Iris, stop. What time is it?",
+        ] {
+            assert_eq!(leading_barge(t), Some(Stop), "{t:?}");
+        }
+        for t in [
+            "Wait, make it Tuesday.",
+            "Hold on, what was that?",
+            "Hang on. Let me see.",
+        ] {
+            assert_eq!(leading_barge(t), Some(Name), "{t:?}");
+        }
+        for t in [
+            "Stop playing the music.",
+            "Wait for me.",
+            "Pause the music.",
+            "Stop it from happening again.",
+            "I said stop, loudly.",
+            "Stop.",
+            "",
+        ] {
+            assert_eq!(leading_barge(t), None, "{t:?}");
+        }
+    }
+
+    const NONE: BargeCtx = BargeCtx {
+        talking: false,
+        pending: false,
+        session: false,
+        busy: false,
+        ignored: false,
+    };
+
+    #[test]
+    fn nothing_changes_outside_the_windows() {
+        for t in [
+            "Stop.",
+            "Wait.",
+            "Never mind.",
+            "Stop, play jazz.",
+            "Iris, stop.",
+        ] {
+            assert_eq!(barge_action(t, NONE), BargeAction::None, "{t:?}");
+        }
+    }
+
+    #[test]
+    fn a_whole_phrase_is_consumed_while_she_talks_or_a_request_works() {
+        for ctx in [
+            BargeCtx {
+                talking: true,
+                ..NONE
+            },
+            BargeCtx {
+                pending: true,
+                ..NONE
+            },
+            BargeCtx {
+                talking: true,
+                pending: true,
+                ..NONE
+            },
+        ] {
+            assert_eq!(barge_action("Stop.", ctx), BargeAction::Consume(Stop));
+            assert_eq!(barge_action("Hold on.", ctx), BargeAction::Consume(Hold));
+        }
+    }
+
+    #[test]
+    fn a_leading_phrase_is_written_but_routed_and_a_hold_only_while_she_talks() {
+        let talking = BargeCtx {
+            talking: true,
+            ..NONE
+        };
+        let pending = BargeCtx {
+            pending: true,
+            ..NONE
+        };
+        assert_eq!(
+            barge_action("Stop, play jazz.", talking),
+            BargeAction::Lead(Stop)
+        );
+        assert_eq!(
+            barge_action("Wait, make it Tuesday.", talking),
+            BargeAction::Lead(Name)
+        );
+        assert_eq!(
+            barge_action("Wait, make it Tuesday.", pending),
+            BargeAction::None
+        );
+        assert_eq!(
+            barge_action(
+                "Stop playing.",
+                BargeCtx {
+                    talking: true,
+                    pending: true,
+                    ..NONE
+                }
+            ),
+            BargeAction::None
+        );
+        // not an ignored utterance: it is a follow-up or a wake, so the stop is his
+        assert_eq!(
+            barge_action("Stop, play jazz.", pending),
+            BargeAction::Lead(Stop)
+        );
+    }
+
+    #[test]
+    fn in_a_busy_room_a_silent_request_is_cancelled_only_by_a_phrase_with_her_name() {
+        let busy = BargeCtx {
+            pending: true,
+            busy: true,
+            ignored: true,
+            ..NONE
+        };
+        for t in ["Stop.", "Quiet.", "Wait.", "Okay, stop it.", "Never mind."] {
+            assert_eq!(barge_action(t, busy), BargeAction::None, "{t:?}");
+        }
+        assert_eq!(
+            barge_action("Iris, stop.", busy),
+            BargeAction::Consume(Stop)
+        );
+        assert_eq!(
+            barge_action("Stop, Iris.", busy),
+            BargeAction::Consume(Stop)
+        );
+        assert_eq!(
+            barge_action("Friday, hold on.", busy),
+            BargeAction::Consume(Hold)
+        );
+        // not busy: the bare phrase is fine
+        let quiet = BargeCtx {
+            busy: false,
+            ..busy
+        };
+        assert_eq!(barge_action("Stop.", quiet), BargeAction::Consume(Stop));
+        // while she talks the bare phrase stays, busy or not
+        let talking = BargeCtx {
+            talking: true,
+            busy: true,
+            ..NONE
+        };
+        assert_eq!(barge_action("Stop.", talking), BargeAction::Consume(Stop));
+    }
+
+    #[test]
+    fn a_leading_stop_on_an_ignored_utterance_in_silence_needs_her_name() {
+        let ig = BargeCtx {
+            pending: true,
+            ignored: true,
+            ..NONE
+        };
+        assert_eq!(barge_action("Stop, play some jazz.", ig), BargeAction::None);
+        assert_eq!(
+            barge_action("Quiet, the kids are asleep.", ig),
+            BargeAction::None
+        );
+        assert_eq!(
+            barge_action("Iris, stop, play some jazz.", ig),
+            BargeAction::Lead(Stop)
+        );
+        let talking = BargeCtx {
+            talking: true,
+            ignored: true,
+            ..NONE
+        };
+        assert_eq!(
+            barge_action("Stop, play some jazz.", talking),
+            BargeAction::Lead(Stop)
+        );
+    }
+
+    #[test]
+    fn a_stop_drops_the_open_session_and_a_hold_leaves_it() {
+        let open = BargeCtx {
+            session: true,
+            ..NONE
+        };
+        assert_eq!(barge_action("Never mind.", open), BargeAction::Drop);
+        assert_eq!(barge_action("Hold on.", open), BargeAction::None);
+        assert_eq!(barge_action("Stop, play jazz.", open), BargeAction::None);
+        let busy = BargeCtx { busy: true, ..open };
+        assert_eq!(barge_action("Never mind.", busy), BargeAction::None);
+        assert_eq!(barge_action("Iris, never mind.", busy), BargeAction::Drop);
+        // a request in flight as well: written to .barge, not just dropped
+        assert_eq!(
+            barge_action(
+                "Never mind.",
+                BargeCtx {
+                    pending: true,
+                    ..open
+                }
+            ),
+            BargeAction::Consume(Stop)
+        );
+    }
+
+    #[test]
+    fn a_partial_writes_stop_hold_or_name() {
+        for t in [
+            "Stop.",
+            "stop",
+            "Iris, stop.",
+            "okay, stop it.",
+            "never mind",
+            "stop, play some",
+        ] {
+            assert_eq!(partial_barge(t), Some(Stop), "{t:?}");
+        }
+        for t in ["Wait.", "hold on", "Hold on.", "Iris, wait.", "Wait, wait."] {
+            assert_eq!(partial_barge(t), Some(Hold), "{t:?}");
+        }
+        // today's rule: her name or a stop word anywhere is a name
+        for t in [
+            "Iris, what's",
+            "iris",
+            "Stop playing the",
+            "tell iris to",
+            "wait for me",
+            "pause the music",
+        ] {
+            assert_eq!(partial_barge(t), Some(Name), "{t:?}");
+        }
+        for t in ["and then she said", "", "see you friday", "hold on to that"] {
+            assert_eq!(partial_barge(t), None, "{t:?}");
+        }
+        // a wait inside a longer partial is a name, as before
+        assert_eq!(partial_barge("Wait, make it"), Some(Name));
+    }
+
+    #[test]
+    fn apostrophes_and_a_trailing_friday_are_handled_as_the_relay_does() {
+        assert_eq!(whole_barge("That's enough."), Some(Stop));
+        assert_eq!(whole_barge("That\u{2019}s enough"), Some(Stop));
+        assert_eq!(whole_barge("Stop, Friday."), Some(Stop));
+        assert_eq!(whole_barge("Hold on Friday"), Some(Hold));
+        // "Iris's" is "iriss" once the apostrophe goes: not her name on either side
+        assert_eq!(whole_barge("Stop Iris's"), None);
+        assert_eq!(whole_barge("Iris's stop"), None);
+    }
+
+    #[test]
+    fn the_kinds_order_by_strength_and_parse_leniently() {
+        assert!(Stop > Hold && Hold > Name);
+        assert_eq!(BargeKind::parse(""), Name);
+        assert_eq!(BargeKind::parse("stop\n"), Stop);
+        assert_eq!(BargeKind::parse("hold"), Hold);
+        assert_eq!(BargeKind::parse("garbage"), Name);
+        for k in [Name, Hold, Stop] {
+            assert_eq!(BargeKind::parse(k.as_str()), k);
         }
     }
 }

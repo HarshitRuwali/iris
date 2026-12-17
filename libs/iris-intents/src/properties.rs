@@ -36,6 +36,8 @@ fn slot_words(slot: Slot, pick: &mut Picker) -> String {
         Slot::What => "call mom".to_string(),
         Slot::Artist => "queen".to_string(),
         Slot::Name => "bohemian rhapsody".to_string(),
+        Slot::Playlist | Slot::PlaylistLead => "road trip".to_string(),
+        Slot::Verb => "leave".to_string(),
         Slot::Rest => "later".to_string(),
         Slot::Look | Slot::BareLook => LOOKS[pick.below(LOOKS.len())].to_string(),
         Slot::NightLook => NIGHT_LOOKS[pick.below(NIGHT_LOOKS.len())].to_string(),

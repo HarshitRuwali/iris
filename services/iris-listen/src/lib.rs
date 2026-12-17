@@ -7,6 +7,7 @@
 
 pub mod duck;
 pub mod room;
+pub mod roomlog;
 pub mod spool;
 pub mod wake;
 pub use iris_intents::{
@@ -14,9 +15,10 @@ pub use iris_intents::{
     EarlyIntent as Intent, Origin, MEDIA_WORDS,
 };
 pub use wake::{
-    barge_words, friday_wake, loose_bare_wake, match_wake, name_position, wake_command,
-    wake_strength, NamePos, WakeMatch, WakeRule, WakeStrength, FILLER, LEAD_WORDS, NAMES,
-    SLOW_WAKES, STOP_WORDS, WAKE,
+    barge_action, barge_words, friday_wake, leading_barge, loose_bare_wake, match_wake,
+    name_position, partial_barge, wake_command, wake_strength, whole_barge, BargeAction, BargeCtx,
+    BargeKind, NamePos, WakeMatch, WakeRule, WakeStrength, FILLER, HOLD_PHRASES, LEAD_WORDS, NAMES,
+    SLOW_WAKES, STOP_PHRASES, STOP_WORDS, WAKE,
 };
 
 /// Sample rate of the PCM stream and of every WAV written, in Hz.
@@ -80,7 +82,9 @@ pub fn call_passes(route: &Route, text: &str) -> bool {
         Route::WakeCommand(cmd) => is_call_end(cmd),
         Route::FollowUp => is_call_end(text),
         Route::BareWake | Route::Ignored => true,
-        Route::Heard => false,
+        // far-end speech must not cancel her: the whole-utterance stop and hold phrases are
+        // not acted on in call mode (the partial barge-in is unchanged)
+        Route::Heard | Route::Barge(_) => false,
     }
 }
 
@@ -311,16 +315,27 @@ pub fn lev(a: &str, b: &str) -> usize {
     prev[b.len()]
 }
 
+/// Words a lone utterance may hold beyond `max_words` when it names a playlist: the name is
+/// free text ("play from the playlist ABC").
+pub const PLAYLIST_EXTRA_WORDS: usize = 4;
+
 /// A lone utterance with no wake phrase that is nevertheless a media command: not empty, at
 /// most `max_words` words, at most `max_s` seconds of audio, and at least one of
-/// [`MEDIA_WORDS`] ("stop the song", "volume down"). Long sentences that merely mention music
-/// are TV or talk, not a command.
+/// [`MEDIA_WORDS`] ("stop the song", "volume down"). The speech model often writes "playlist"
+/// as two words, so "play" "list" after the, my, a, from, this or that (the relay's rule, see
+/// [`iris_intents::text::has_split_playlist`]) count as that media word; an utterance with one
+/// may hold [`PLAYLIST_EXTRA_WORDS`] more words than `max_words`. Long sentences that merely
+/// mention music are TV or talk, not a command.
 pub fn heard_command(text: &str, audio_s: f64, max_words: usize, max_s: f64) -> bool {
     let words = wake::words(text);
+    let said: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
+    let split_playlist = iris_intents::text::has_split_playlist(&said);
+    let playlist = split_playlist || said.contains(&"playlist");
+    let cap = max_words + if playlist { PLAYLIST_EXTRA_WORDS } else { 0 };
     !words.is_empty()
-        && words.len() <= max_words
+        && words.len() <= cap
         && audio_s <= max_s
-        && words.iter().any(|w| MEDIA_WORDS.contains(&w.text.as_str()))
+        && (split_playlist || said.iter().any(|w| MEDIA_WORDS.contains(w)))
 }
 
 /// Encode mono float samples (-1.0 to 1.0) as a 16-bit PCM WAV at [`SR`].
@@ -1052,6 +1067,9 @@ pub enum Route {
     Heard,
     /// Anything else without a wake phrase: dropped.
     Ignored,
+    /// A whole-utterance stop or hold phrase heard while she speaks or a request is working
+    /// ([`wake::whole_barge`]): written to `.barge`, never spooled, never a request.
+    Barge(BargeKind),
 }
 
 /// The open session, as far as routing is concerned (the session itself lives in `main.rs`).
@@ -1512,6 +1530,11 @@ pub fn non_negative(raw: Option<&str>, name: &str, default: f64) -> Result<f64, 
 /// The value of `EARLY` ([`switch_enabled`]).
 pub fn early_enabled(raw: Option<&str>) -> Result<bool, String> {
     switch_enabled("EARLY", raw)
+}
+
+/// The value of `STOP_HOLD` ([`switch_enabled`]).
+pub fn stop_hold_enabled(raw: Option<&str>) -> Result<bool, String> {
+    switch_enabled("STOP_HOLD", raw)
 }
 
 /// What to do with a capture after a partial decode (or a quiet chunk).
@@ -2198,7 +2221,47 @@ mod heard_tests {
         assert!(!heard("Turn off the lights", 1.5));
         // whole words only
         assert!(!heard("a musical about songbirds", 1.5));
-        assert!(!heard("a playful playlist or two", 1.5));
+        assert!(!heard("a playful playlists or two", 1.5));
+        assert!(!heard("a play of a list", 1.5));
+    }
+
+    #[test]
+    fn a_playlist_request_is_heard_with_room_for_the_name() {
+        // the three transcripts of one request, as the speech model wrote them
+        assert!(heard("Leave from the play list chr c.", 3.5));
+        assert!(heard("Please songs from the playlist richer si war", 3.3));
+        assert!(heard("They from the playlist Rachasi", 3.0));
+        assert!(heard("play from the playlist ABC", 2.5));
+        // the extra words are for a playlist only, and only so many
+        assert!(!heard(
+            "she said a lot about the song and the film again",
+            3.0
+        ));
+        // ten words (six and the four more) is the most
+        assert!(heard(
+            "play from the playlist one two three four five six",
+            3.0
+        ));
+        assert!(!heard(
+            "play from the playlist one two three four five six seven",
+            3.0
+        ));
+        assert!(!heard("Please songs from the playlist richer si war", 4.5));
+    }
+
+    #[test]
+    fn play_list_counts_as_a_media_word_after_the_words_the_relay_joins_it_after() {
+        // the relay joins "play list" into "playlist" after the, my, a, from, this and that
+        for before in ["the", "my", "a", "from", "this", "that"] {
+            let said = format!("{before} play list abc");
+            assert!(heard(&said, 2.0), "{said:?} should be heard");
+        }
+        assert!(heard("from play list abc", 2.0));
+        assert!(heard("Play from play list a b c d e f", 3.0));
+        // after any other word, or alone, it is two ordinary words
+        assert!(!heard("play list abc", 2.0));
+        assert!(!heard("of play list abc", 2.0));
+        assert!(!heard("they play list", 2.0));
     }
 
     #[test]
@@ -2236,7 +2299,7 @@ mod heard_tests {
             MEDIA_WORDS,
             [
                 "song", "songs", "music", "track", "spotify", "player", "playback", "volume",
-                "louder", "quieter", "softer"
+                "louder", "quieter", "softer", "playlist"
             ]
         );
     }
@@ -4134,6 +4197,7 @@ mod call_mode_tests {
         assert!(call_passes(&Route::BareWake, "iris"));
         assert!(call_passes(&Route::Ignored, "whatever"));
         assert!(!call_passes(&Route::Heard, "stop the music"));
+        assert!(!call_passes(&Route::Barge(crate::BargeKind::Stop), "stop"));
     }
 
     #[test]

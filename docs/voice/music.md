@@ -71,6 +71,17 @@ from it, without a tool): a sentence at the end of the instructions, or a bracke
 in the input while the warm session is on. Without it Hermes ran `date` in a terminal for
 "what's the time", which cost a tool round trip and the terminal progress clip.
 
+The player's state comes with each new request too: one line, `Music: playing "<title>" by
+<artist>.` or `Music: paused.`, and nothing when there is no player or it cannot be read
+(`Local.music_line`). A Hermes run gets it as a bracketed paragraph of its input in either
+mode (never in the instructions, so their prompt cache holds), and the fast tier gets it in
+its bracketed line. The title and artist have brackets and line breaks stripped and are cut
+short. The line is read through the same backend choice as a music command (Soloist when it
+is the active device, else `playerctl`) with a one-second limit per player command, and it is
+reused for a few seconds, so a burst of requests asks the player once. A failure gives no
+line and never holds up the request. With the line, "pause songs" heard as "puzzle songs"
+is read as a pause, not a search for a playlist of that name.
+
 The relay tells Hermes (`INSTRUCTIONS` in the relay) that a TV may be on, that "Friday" is
 another name for her (and that she never starts a reply with the word, so her own voice
 cannot wake her), and to play on the Spotify Connect device of the desk speaker unless
@@ -83,6 +94,66 @@ then one to `spotify_playback` with `action` `play`, the first track's URI and t
 `device_id`. Music therefore takes two model calls. With no id file the instructions tell
 it to look the id of the device named Iris up with `spotify_devices` first. It never just
 resumes.
+
+## Playing one of his own playlists
+
+"Play from the playlist ABC", "play my road trip playlist" and the other phrasings of
+[the local fast path](fast-path.md#the-local-fast-path) start one of his Spotify playlists
+without a Hermes run. The relay fetches the list of his playlists by running
+`iris_spotify_search.py --playlists` with Hermes's Python (one JSON line, `name` and `uri`
+of every playlist of the logged-in user, paged until the total) and keeps it in memory for
+`IRIS_PLAYLIST_CACHE_S` seconds. A name that matches nothing fetches the list again, once
+a minute at most, so a playlist made a moment ago is found. The match is by score, not by
+equality, because the speech model writes a short or odd name by its sound ("chr c" for an
+acronym):
+
+- both sides are compared in a plain form (lower case, accents, punctuation and emoji gone,
+  the number words zero to twenty as digits);
+- the digits of the two must be the same sequence, or the name scores 0: "daily mix three" is
+  not "Daily Mix 1", "chill 3" not "Chill 2", "top ten" not "Top 50" and "party 2019" not
+  "Party 2025"; a query with no digits does not match a name that has some, and the other way
+  round;
+- the best of two similarities counts: the spelling and a crude sound key (vowel runs as
+  one vowel, doubled letters as one, "ch", "ck" and "c" as "k", "z" as "s", no "w");
+- a name that looks like an acronym (two to five letters, all capitals or no vowel) is also
+  compared as its letters spoken ("aitch ar see") and spelled ("h r c");
+- the query equal to the name scores 1.0 and the query as whole words inside a longer name at
+  least 0.9;
+- the name said exactly (the plain forms are equal) wins outright, with no lead needed: "chill"
+  beside "Chill 2", "workout" beside "Workout Mix", "top five" beside "Top 5" and "Top 50". Two
+  playlists with that exact name are one name to the voice, and the first is taken;
+- otherwise the best name is taken when it scores at least 0.70 and leads the next one by at
+  least 0.05 (0.02 when both hold the query as whole words, so "orbit" is the short name and not
+  every longer name with it in);
+- a query of one character, and a name of one character ("I", "U"), match exactly only: "eye"
+  does not start a playlist called "I".
+
+The words of the request are not names: a misheard verb in front of "from the playlist" is one
+word that is not a transport word, a no or an action on a playlist (not stop, pause, skip, next,
+not, don't, no, add, remove ...), and "next", "previous", "last", "another" and "the next" name no
+playlist, so "switch to the next playlist" is the player's, never a playlist called "next". The
+speech model's "play list" is read as one word after the, my, a, from, this and that.
+
+No match, no list (no Hermes login, no network) or a Soloist that cannot start it declines
+the command: a wake or follow request then goes to Hermes, which has `spotify_playlists`.
+
+**Without the wake word.** A playlist request is a command that names free text, so a
+session without a wake phrase (origin `heard` or `armed`; maybe the TV) runs it only inside
+a music context: a wake or follow session ran a music command (play, play by name, artist or
+playlist, resume, next, previous) in the last `IRIS_MUSIC_CONTEXT_S` seconds, or Soloist is
+playing now. The listener lets such a request through as `heard` when it holds "playlist"
+(or "play" "list" after the, my, a, from, this or that, which the speech model writes) and is up to four words
+longer than `HEARD_MAX_WORDS`, because the name is free text. Outside the context the relay
+drops it, as it drops any other command that is not a music or volume one. Inside it, the
+request is first scored by [the voiceprint gate](voiceprint-gate.md#when-a-session-is-judged)
+(`reason=no-wake`) and must be his voice, at `IRIS_VOICEPRINT_MIN`; no answer from the scorer
+drops it, so a TV line cannot start one of his playlists.
+
+**A known limit.** The listener routes a session `heard` only when it holds a media word, and
+the wake-free judge (the relay's check of speech that holds her name anywhere, with no wake
+word) never sees that session. If the relay drops it (no
+music context, a voice that is not his, no match), nothing else picks it up: the request is
+lost, and only a wake word or a follow-up window reaches Hermes with it.
 
 ## Ducking the music
 
