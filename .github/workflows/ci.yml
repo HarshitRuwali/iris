@@ -1,3 +1,10 @@
+# Every job runs on the self-hosted runner (docs/contributing.md, "CI runner"), one job at a
+# time, so the jobs are ordered cheap first: changed paths, repo checks, pre-commit, python,
+# rust. Each later job waits for the earlier ones but runs whether they passed or not, so one
+# run still reports every failure.
+#
+# A pull request from a fork never reaches the runner: every job skips it. A maintainer pushes
+# the branch into this repository to get it checked.
 name: ci
 on:
   pull_request:
@@ -5,15 +12,41 @@ on:
     branches: [master]
 permissions:
   contents: read
-# A newer push to the same branch or pull request replaces the run in progress.
+# A newer push to a pull request replaces its run in progress. Every push to master has its
+# own group and is never cancelled: the deploy waits for the checks of that exact commit.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
-  secrets:
-    name: gitleaks
-    runs-on: ubuntu-latest
-    # The action lists the commits of a pull request, which needs this read scope.
+  changes:
+    name: changed paths
+    runs-on: [self-hosted, linux, x64, iris-ci]
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    timeout-minutes: 5
+    outputs:
+      rust: ${{ steps.paths.outputs.rust }}
+      python: ${{ steps.paths.outputs.python }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      # A push to master runs every job; a pull request skips the jobs its files cannot affect.
+      - id: paths
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: .github/scripts/changed-paths.sh "$GITHUB_EVENT_NAME" "$BASE_SHA" "$HEAD_SHA"
+  checks:
+    # The three quick checks in one job: on one runner each extra job costs a runner start and
+    # a checkout, and none of them needs the others' output. Each step runs even when an
+    # earlier one failed.
+    name: repo checks
+    needs: [changes]
+    runs-on: [self-hosted, linux, x64, iris-ci]
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    timeout-minutes: 20
+    # The gitleaks action lists the commits of a pull request, which needs this read scope.
     permissions:
       contents: read
       pull-requests: read
@@ -21,60 +54,93 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           persist-credentials: false
+          # gitleaks scans the history and tests/bug-properties-test.sh reads commits by hash.
           fetch-depth: 0
       - uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7  # v2.3.9
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-  pre-commit:
-    name: pre-commit hooks
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
-        with:
-          python-version: '3.12'
-      # The gitleaks hook only reads staged changes, so it can never fail here; the
-      # gitleaks job above scans the whole history.
-      - uses: pre-commit/action@2c7b3805fd2a0fd8c1884dcaebf91fc102a13ecd  # v3.0.1
-        env:
-          SKIP: gitleaks
-  repo-checks:
-    name: repo checks
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
-        with:
-          persist-credentials: false
-          # tests/bug-properties-test.sh reads commits by hash, so it needs the whole history.
-          fetch-depth: 0
       # Every tests/*-test.sh; a new one is picked up by its name (tests/README.md).
       - run: tests/run-tests.sh shell
-  rust:
-    name: rust
-    runs-on: ubuntu-latest
+        if: ${{ !cancelled() }}
+      # The duplicate-code check (jscpd): it runs itself in a node container when the runner has
+      # no npx, which needs only Docker.
+      - run: tests/duplicate-code-test.sh
+        if: ${{ !cancelled() }}
+  pre-commit:
+    name: pre-commit hooks
+    needs: [changes, checks]
+    runs-on: [self-hosted, linux, x64, iris-ci]
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1  # stable
+      - run: .github/scripts/cache-env.sh
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9  # v9.0.0
         with:
-          components: rustfmt, clippy
-      # sherpa-onnx-sys downloads a prebuilt static archive (about 157 MB) into
-      # target/sherpa-onnx-prebuilt and skips the download when that directory exists.
-      # The version is pinned in services/iris-listen/Cargo.toml and services/iris-tts/Cargo.toml,
-      # which key the cache.
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
+          version: '0.11.30'
+          enable-cache: false
+      # pre-commit/action keeps its own actions/cache copy of the hook environments; here they
+      # persist in PRE_COMMIT_HOME. pre-commit-uv makes pre-commit build them with uv.
+      # The gitleaks hook only reads staged changes, so it can never fail here; the gitleaks
+      # step of the repo checks job scans the whole history.
+      - env:
+          SKIP: gitleaks
+        run: >-
+          uvx --python 3.12 --from pre-commit==4.7.0 --with pre-commit-uv==4.4.7
+          pre-commit run --all-files --show-diff-on-failure
+  python:
+    name: python
+    needs: [changes, checks, pre-commit]
+    runs-on: [self-hosted, linux, x64, iris-ci]
+    if: ${{ !cancelled() && needs.changes.outputs.python != 'false' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
-          path: target/sherpa-onnx-prebuilt
-          key: sherpa-onnx-prebuilt-${{ hashFiles('services/iris-listen/Cargo.toml', 'services/iris-tts/Cargo.toml') }}
+          persist-credentials: false
+      - run: .github/scripts/cache-env.sh
+      # The version the box runs the services with, as the python3 on PATH (a venv from uv):
+      # tests/run-tests.sh starts every test with `python3 -I`.
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9  # v9.0.0
+        with:
+          version: '0.11.30'
+          enable-cache: false
+          python-version: '3.14'
+          activate-environment: true
+          venv-path: ${{ runner.temp }}/venv
+      # Every test_*.py and every package tests/ directory; a new one is picked up by
+      # its name (tests/README.md).
+      - run: tests/run-tests.sh python
+  rust:
+    name: rust
+    needs: [changes, checks, pre-commit, python]
+    runs-on: [self-hosted, linux, x64, iris-ci]
+    if: ${{ !cancelled() && needs.changes.outputs.rust != 'false' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+      # CARGO_HOME, RUSTUP_HOME and CARGO_TARGET_DIR point into the runner's persistent cache
+      # (pr/ or main/ by event), so builds are incremental from one run to the next.
+      - run: .github/scripts/cache-env.sh rust
+      - run: .github/scripts/setup-rust.sh
+      # sherpa-onnx-sys would download a prebuilt static archive (about 157 MB) into the target
+      # directory; the library is kept once per version instead and SHERPA_ONNX_LIB_DIR names it.
+      # The version is pinned in services/iris-listen/Cargo.toml and services/iris-tts/Cargo.toml.
+      - run: .github/scripts/fetch-sherpa.sh
       # Python 3.14, the version the box runs the services with, is set up before cargo test:
       # the relay scenarios (libs/iris-scenarios) run the Python relay as a process, and the
       # parity check below follows its argparse.
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9  # v9.0.0
         with:
+          version: '0.11.30'
+          enable-cache: false
           python-version: '3.14'
+          activate-environment: true
+          venv-path: ${{ runner.temp }}/venv
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
@@ -82,26 +148,3 @@ jobs:
       # answer every request the same way. The test runs the debug iris-intents-match that cargo
       # test just built (the Python job builds no Rust, so there it is skipped).
       - run: python3 -I services/iris-voice-relay/tests/test_intents_parity.py
-  python:
-    name: python
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
-        with:
-          persist-credentials: false
-      # The version the box runs the services with.
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
-        with:
-          python-version: '3.14'
-      # Every test_*.py and every package tests/ directory; a new one is picked up by
-      # its name (tests/README.md).
-      - run: tests/run-tests.sh python
-  duplicates:
-    name: duplicate code
-    runs-on: ubuntu-latest
-    container: node:lts-slim
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
-        with:
-          persist-credentials: false
-      - run: tests/duplicate-code-test.sh

@@ -21,7 +21,9 @@ The pages below own the steps; this file only points at them.
   tests: [docs/voice/development.md](docs/voice/development.md).
 - The test runner, its naming rules and the repo-level checks: [tests/README.md](tests/README.md).
   CI runs `tests/run-tests.sh shell` and `tests/run-tests.sh python`, plus `cargo fmt`,
-  `cargo clippy` and `cargo test --workspace` (see `.github/workflows/ci.yml`).
+  `cargo clippy` and `cargo test --workspace` (see `.github/workflows/ci.yml`), on a
+  self-hosted runner that skips pull requests from forks: a maintainer pushes the branch into
+  the repository to get it checked ([docs/contributing.md](docs/contributing.md), "CI runner").
 - Pre-commit hooks (formatting, `ruff`, `shellcheck`, `gitleaks` and others): the
   "Working rules" section of the README says how to run them without installing anything on
   your machine. `pre-commit` only checks files git tracks, so `git add` new files first.
