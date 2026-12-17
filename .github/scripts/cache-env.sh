@@ -10,19 +10,26 @@
 #
 #   ROOT/cargo/<scope>        CARGO_HOME (registry, git checkouts, cargo and rustup binaries)
 #   ROOT/cargo/<scope>/rustup RUSTUP_HOME (the toolchain)
-#   ROOT/target/<scope>/<job> CARGO_TARGET_DIR (incremental builds)
+#   ROOT/target/<scope>/<runner>/<job>
+#                             CARGO_TARGET_DIR (incremental builds), one per runner
 #   ROOT/uv/<scope>/cache     UV_CACHE_DIR
 #   ROOT/uv/<scope>/python    UV_PYTHON_INSTALL_DIR
 #   ROOT/pre-commit/<scope>   PRE_COMMIT_HOME
 #   ROOT/sherpa/<scope>       CI_SHERPA_DIR (see fetch-sherpa.sh)
 #
-# A target directory larger than CI_TARGET_MAX_GB (default 8) is removed before the build, so
+# Runners on the same machine share every cache except the target directory: cargo locks a
+# target directory only while it builds, so a second job building other sources into the same
+# one could replace a test binary between another job's build and its run. <runner> is
+# RUNNER_NAME, lower-cased, anything outside [a-z0-9-] replaced by '-' ("local" when unset).
+#
+# A target directory larger than CI_TARGET_MAX_GB (default 6) is removed before the build, so
 # the disk of a long-lived runner cannot fill up; the next build starts cold.
 set -euo pipefail
 
 job=${1:-}
 root=${CI_CACHE_ROOT:-/srv/ci-cache}
-max_gb=${CI_TARGET_MAX_GB:-8}
+max_gb=${CI_TARGET_MAX_GB:-6}
+runner=$(printf '%s' "${RUNNER_NAME:-local}" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9-' '-')
 case "${GITHUB_EVENT_NAME:-}" in
   pull_request) scope="pr" ;;
   *) scope="main" ;;
@@ -44,7 +51,7 @@ if [[ -n $job ]]; then
     echo "cache-env: bad job name '$job'" >&2
     exit 2
   }
-  target=$root/target/$scope/$job
+  target=$root/target/$scope/$runner/$job
   dirs+=("$target")
 fi
 mkdir -p "${dirs[@]}"
