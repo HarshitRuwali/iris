@@ -273,5 +273,173 @@ class StaleSocketTest(unittest.TestCase):
         )
 
 
+# --- the retry queue: order, loss and backoff --------------------------------------------
+
+ROOMS = ("matrix:!a:example.org", "matrix:!b:example.org", "matrix")
+
+
+def gen_outage_script(rng):
+    """Steps: ("send", room), ("toggle",) the homeserver up or down, ("drain", seconds)."""
+    steps = []
+    for _ in range(rng.randrange(1, 40)):
+        kind = rng.choice(("send", "send", "send", "toggle", "drain", "drain"))
+        if kind == "send":
+            steps.append(("send", rng.choice(ROOMS)))
+        elif kind == "drain":
+            steps.append(("drain", rng.choice((0, 5, 20, 100, 400))))
+        else:
+            steps.append(("toggle",))
+    return steps
+
+
+def check_outage(steps):
+    with tempfile.TemporaryDirectory(prefix="mo") as tmp:
+        now = [1_700_000_000.0]
+        clock = lambda: now[0]
+        up = [True]
+        delivered = []  # (room, sequence number) in the order the homeserver got them
+
+        def send(tool, args):
+            if not up[0]:
+                return json.dumps({"error": "Matrix send failed: 530: <html>"})
+            delivered.append((args["target"], int(args["message"].split()[0])))
+            return json.dumps({"success": True})
+
+        queue = plugin.Queue(tmp, clock=clock)
+        box = plugin.Outbox(
+            send,
+            live=lambda: True,
+            queue=queue,
+            clock=clock,
+            max_age=10**9,
+        )
+        box.rand = lambda: 0.0
+        accepted = []
+        with mock.patch.object(plugin, "_log"):
+            for number, step in enumerate(steps):
+                if step[0] == "send":
+                    raw = json.dumps(
+                        {"target": step[1], "message": f"{number} text"}
+                    ).encode()
+                    reply = box.handle(raw)
+                    assert reply["ok"] is True, (
+                        f"a transient failure was refused: {reply}"
+                    )
+                    accepted.append((step[1], number))
+                elif step[0] == "toggle":
+                    up[0] = not up[0]
+                else:
+                    now[0] += step[1]
+                    box.drain_once()
+            up[0] = True
+            for _ in range(50):  # long enough to pass every backoff
+                now[0] += 400
+                box.drain_once()
+                if not queue.names():
+                    break
+        assert queue.names() == [], "the queue never emptied"
+        assert sorted(delivered) == sorted(accepted), "lost or doubled"
+        for room in ROOMS:
+            got = [n for r, n in delivered if r == room]
+            assert got == sorted(got), f"{room} delivered out of order: {got}"
+
+
+class OutageTest(unittest.TestCase):
+    def test_every_accepted_request_is_delivered_once_and_in_order_per_room(self):
+        """For every mix of sends, outages and drain passes: nothing lost, doubled or reordered."""
+        forall(gen_outage_script, check_outage, cases=150)
+
+
+def gen_status_error(rng):
+    code = rng.choice(
+        [
+            rng.randrange(400, 600),
+            rng.choice((408, 429, 502, 530)),
+            rng.randrange(100, 400),
+        ]
+    )
+    method = rng.choice(("send", "send_voice", "send_image_file", "send_document"))
+    body = rng.choice(
+        ("", "Bad Gateway", "<html>x</html>", "M_FORBIDDEN: no", "timeout")
+    )
+    return code, f"Matrix {method} failed: {code}: {body}"
+
+
+def check_status_error(case):
+    code, error = case
+    want = code >= 500 or code in (408, 429)
+    assert plugin.is_transient(error) is want, (code, error)
+
+
+def gen_other_text(rng):
+    pieces = (
+        "no such room",
+        "nothing to send",
+        "media file not found: /x",
+        "send still running after 60s",
+        "the gateway's Matrix adapter is not connected",
+        "Matrix send failed",
+        "failed: 530: x",
+        "",
+    )
+    return rng.choice(pieces) + rng.choice(
+        ("", " 530", " timed out", " Connection refused")
+    )
+
+
+class ClassificationTest(unittest.TestCase):
+    def test_the_http_status_decides_5xx_408_and_429_are_transient(self):
+        """For every status and method: transient iff 5xx, 408 or 429, whatever the body says."""
+        forall(gen_status_error, check_status_error, cases=400)
+
+    def test_text_that_is_not_an_adapter_failure_is_never_transient(self):
+        """Policy, target and ambiguous-timeout texts are permanent even with network words."""
+        forall(
+            gen_other_text,
+            lambda t: self.assertFalse(plugin.is_transient(t)),
+            cases=200,
+        )
+
+
+class BackoffTest(unittest.TestCase):
+    def test_waits_never_shrink_stay_in_15_to_300_and_the_jitter_is_bounded(self):
+        def check(case):
+            failures, rand = case
+            base = plugin.backoff_base(failures)
+            assert 15.0 <= base <= 300.0, base
+            assert plugin.backoff_base(failures + 1) >= base
+            delay = plugin.backoff_delay(failures, lambda: rand)
+            assert base <= delay <= base * 1.2 + 1e-9, (base, delay)
+
+        forall(lambda rng: (rng.randrange(1, 40), rng.random()), check, cases=300)
+
+
+class DelayNoteTest(unittest.TestCase):
+    def test_a_note_only_ever_appends_and_only_after_two_minutes(self):
+        def check(case):
+            message, waited = case
+            out = plugin.with_delay_note(
+                message, 1_700_000_000.0, 1_700_000_000.0 + waited
+            )
+            if waited <= 120 or all(
+                ln.strip().startswith("MEDIA:") or not ln.strip()
+                for ln in message.splitlines()
+            ):
+                assert out == message, (message, waited, out)
+            else:
+                assert out.startswith(message.rstrip()), out
+                assert out[len(message.rstrip()) :].startswith("\n\n_(queued at "), out
+                assert out.endswith(")_"), out
+
+        def gen(rng):
+            lines = [
+                rng.choice(("hello", "MEDIA:/tmp/a.png", "", "é中", "report: ok"))
+                for _ in range(rng.randrange(1, 4))
+            ]
+            return "\n".join(lines) or "x", rng.choice((0, 60, 120, 121, 900, 90000))
+
+        forall(gen, check, cases=300)
+
+
 if __name__ == "__main__":
     unittest.main()
