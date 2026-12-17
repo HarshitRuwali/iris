@@ -21,6 +21,7 @@ below): an `armed` "yes" that would approve an open question of Iris's own. A se
 |---|---|---|
 | `busy` | the room is busy: any wake or follow-up while it is | keeps the room busy |
 | `after-drop` | a follow-up while the last judged wake or follow session was dropped, in any room | leaves the room as it is |
+| `judged` | the session was passed on by `iris-judge` (`"judged": true`) after the listener's rule ignored it, in any room, a local command included | leaves the room as it is; with no score it is dropped too (fails closed, see below) |
 | `weak` | the wake is a sound-alike of her name (`"wake": "weak"`), in any room | keeps the room busy |
 | `name-first` | the wake is by her name, which stands first (`"name_at": "first"`), in any room, unless the request is a local command | leaves the room as it is |
 | `name-last` | the wake is by her name, which stands last (`"name_at": "last"`), in any room, a local command included | leaves the room as it is |
@@ -111,12 +112,16 @@ below): an `armed` "yes" that would approve an open question of Iris's own. A se
   voice reason=busy`; a request that passes logs `his voice` in the same place. The words
   `busy room:` stay in the line for every reason (a log reader may match them); `reason=`
   says which rule asked. Neither carries the words.
-- No answer from the scorer lets the request through, for every reason: it is not running,
-  it took longer than 0.5 s, the recording is too short to embed, the recording is outside
-  the scorer's `VOICEPRINT_ROOT` (default `~/.local/share/iris`, where `voice-notes/` is
-  unless `IRIS_DATA_DIR` moves it), or there is no recording. The log says `voiceprint: no
-  answer (...)` or `no score (...)`. `VoiceprintGate.rejects` is the one place that decides
-  this.
+- No answer from the scorer lets the request through, for every reason except `judged`: it
+  is not running, it took longer than 0.5 s, the recording is too short to embed, the
+  recording is outside the scorer's `VOICEPRINT_ROOT` (default `~/.local/share/iris`, where
+  `voice-notes/` is unless `IRIS_DATA_DIR` moves it), `IRIS_VOICEPRINT_SOCKET=off`, or there
+  is no recording. The log says `voiceprint: no answer (...)` or `no score (...)`.
+- A `judged` session fails closed. `iris-judge` passed on an utterance nobody addressed to
+  her, so only a score above `IRIS_VOICEPRINT_MIN` shows it was him: with no score the
+  session is dropped like a low one (`voiceprint: wake no score: dropped (judged fails
+  closed) reason=judged`) and the benchmark's outcome line says `voiceprint-dropped`.
+  `VoiceprintGate.rejects` is the one place that decides both.
 - The phone endpoint has no wake and is never judged.
 
 ## The numbers

@@ -1,0 +1,21 @@
+[Unit]
+Description=Iris judge (decides with a local model whether talk the wake rule ignored was meant for her)
+After=iris-listen.service
+Wants=iris-listen.service
+
+[Service]
+# Installed by deploy/voice/install.sh from services/iris-judge; see docs/voice/wake-free.md.
+# IRIS_JUDGE_URL (the model server), IRIS_JUDGE_MODEL and the other IRIS_JUDGE_* settings come
+# from ~/.config/iris/env; every setting and its default is in docs/voice/wake-free.md.
+# ROOM_DIR and SPOOL_DIR match iris-listen.service. Nice: the judge never competes with the voice loop.
+Environment=ROOM_DIR=%h/.local/share/iris/room
+Environment=SPOOL_DIR=%h/.local/share/iris/voice-spool
+EnvironmentFile=-%h/.config/iris/env
+ExecStart=/usr/bin/python3 -u %h/.local/bin/iris-judge run
+Restart=always
+RestartSec=10
+Nice=10
+IOSchedulingClass=idle
+
+[Install]
+WantedBy=default.target

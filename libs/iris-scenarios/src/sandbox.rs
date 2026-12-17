@@ -566,6 +566,11 @@ fn settings_env(p: &Paths, plan: &EnvPlan) -> Vec<(&'static str, String)> {
         ("IRIS_VOICEPRINT_BUSY", "3".to_string()),
         ("IRIS_VOICEPRINT_HOLD_S", "600".to_string()),
         ("IRIS_OWNER_ONLY", "0".to_string()),
+        // no room directory: no room note, so a recording's text never depends on the host
+        ("IRIS_ROOM_DIR", String::new()),
+        ("IRIS_ROOM_CONTEXT_S", "180".to_string()),
+        ("IRIS_ROOM_CONTEXT_MAX", "12".to_string()),
+        ("IRIS_JUDGE_DIR", path(&p.root.join("judge"))),
         ("IRIS_PHONE_PORT", "0".to_string()),
         (
             "IRIS_PHONE_TOKENS",

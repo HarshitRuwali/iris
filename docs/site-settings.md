@@ -24,6 +24,7 @@ The units of the voice loop load this file (`EnvironmentFile=`). The template is
 | `IRIS_PRESENCE_PHONE` | The phone's tailnet name | Presence does nothing | [Presence](voice/presence.md) |
 | `IRIS_DEPLOY_CHECKOUT` | The deploy checkout `iris-autodeploy` installs from | `iris-autodeploy` stops with a message | [Auto-deploy](voice/autodeploy.md#setup) |
 | `IRIS_FAST_URL` | The fast tier's model server | A model server on the same machine is assumed | [Relay settings](voice/config/iris-voice-relay.md) |
+| `IRIS_JUDGE_URL` | The model server of the wake-free judge | A model server on the same machine is assumed | [Wake-free listening](voice/wake-free.md#settings) |
 | `IRIS_MEMORY_URL` | The memory service the relay searches | No search | [Relay settings](voice/config/iris-voice-relay.md) |
 | `IRIS_MEMORY_SEMANTIC_URL`, `IRIS_MEMORY_MODEL_URL` | The memory service and the model server of `iris-memory` | No semantic search; a model server on the same machine is assumed | [iris-memory](../services/iris-memory/README.md#configuration) |
 

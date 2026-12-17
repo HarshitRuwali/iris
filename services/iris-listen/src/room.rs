@@ -1,8 +1,8 @@
 //! What the room sounded like around a wake, for the relay and for the wake-word work:
 //! how many utterances without a wake phrase came just before it ([`Busy`], the `"busy"` key
 //! of a wake session), and the audio of the empty-transcript captures that came just before
-//! it ([`MissBuf`], kept as `MISS_DIR/<ms>-miss.wav` only when a wake follows, so room audio
-//! is never stored otherwise). Pure bookkeeping on audio times; the files are written by
+//! it ([`MissBuf`], kept as `MISS_DIR/<ms>-miss.wav` only when a wake follows; room audio is not stored
+//! otherwise unless `ROOM_DIR` is set, see `docs/voice/wake-free.md`). Pure bookkeeping on audio times; the files are written by
 //! [`write_misses`], on the thread of a [`MissWriter`] so the audio loop never waits on the disk.
 
 use std::collections::VecDeque;
