@@ -7,7 +7,9 @@ that protocol and nothing else, and never falls back to `hermes send`.
 - `Target`: the home room, a room or a thread, built from parts (`Target::room`, `Target::thread`)
   or from a string with the check the client applies (`Target::parse`: `matrix` or `matrix:...`).
 - `Client::send(target, text, text_only, timeout)` and `Client::ping(timeout)`: the timeout covers
-  the whole exchange, connect included, so nothing blocks for good.
+  the whole exchange, connect included, so nothing blocks for good. `send` returns a `Delivery`:
+  `Sent`, or `Queued` when the homeserver was unreachable and the gateway will retry the post
+  (an `ok` reply with `"queued": true`). `Queued` is not an error and not yet delivered.
 - `Error`: typed failures that map one to one onto the exit status of `iris-matrix-send`
   (1 refused or failed, 2 never sent, 3 nothing answers on the socket).
 - `work_target(data_dir)`: the room work content goes to (`<data dir>/work-room`), or `None` when
