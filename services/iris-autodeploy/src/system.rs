@@ -360,6 +360,7 @@ impl Host for System {
         let client = Client::from_env(&self.env).map_err(|e| e.to_string())?;
         client
             .send(&target, text, true, POST_TIMEOUT)
+            .map(|_delivery| ()) // sent, or queued by the gateway for a retry: both are accepted
             .map_err(|e| e.to_string())
     }
 }
