@@ -79,6 +79,7 @@
 //! | `END_SILENCE_S` | `0.6` with `VAD_MODEL`, else `0.8` | Seconds without speech that end an utterance. |
 //! | `MAX_UTTERANCE_S` | `20.0` | Longest single utterance in seconds. |
 //! | `EARLY` | `1` | Early close; needs `WAKE_TEXT`. `0`, `off`, `false` or `no` turn it off (nothing is decoded early, behaviour as without it), `1`, `on`, `true` or `yes` leave it on, any other value stops the listener at start. While a capture belongs to a wake or follow conversation (a wake or follow session is open or a follow window covers its start), or its partial carries a wake phrase, the capture so far is decoded every `EARLY_POLL_S` of audio, as long as the command text could still grow into one of the listener's small commands (time, date, music transport and volume, play by name or artist, timers, thanks, goodbye, stop talking) and the capture is under `EARLY_MAX_S`. A capture outside a conversation costs no decode of its own: one that carries a keyword-spotter hit is decoded once at 1.2 s for a wake phrase, and the barge-in partial serves too. When a partial is a finished command (exact, every slot filled, no trailing "and", "then", "also", "but", "or", "the", "a", "an", "my" or "some") and `EARLY_CONFIRM_S` of silence follows, the capture closes at once and the session is spooled at once, skipping `DISPATCH_S`, with `"early": true` and `"intent"` in the json. Never closed on early: a lone "play", "stop" or "cancel", a slipped match (a command word one edit off), and any command that fills a free-text slot (`play <name>`, `play songs by <artist>`, the reminder of "remind me ... to <what>"), which the normal end of the utterance handles; decoding stops once the text enters such a slot. |
+//! | `STOP_HOLD` | `1` | The kinds of `.barge` and the whole-utterance stop and hold phrases. `0`, `off`, `false` or `no` turn it off (`.barge` empty, logged `BARGE-IN`, no phrase consumed), `1`, `on`, `true` or `yes` leave it on, any other value stops the listener at start. Needs `SPOOL_DIR`. Keep it on or off together with the relay's `IRIS_STOP_HOLD`; the relay is deployed first. While `.speaking` exists (a partial transcript is classified too), or a barge-in was written for the utterance, or `.pending` exists, or an open session with a command is not spooled yet, a finished utterance that is a whole stop or hold phrase is written to `.barge` and not spooled, and a stop drops that session (`SESSION dropped (stop)`); in a busy room, while she is silent, the phrase needs her name. See `docs/voice/behaviour.md`. |
 //! | `EARLY_POLL_S` | `0.3` | Seconds of audio between two partial decodes of an open capture. The same decode serves barge-in, so a capture is never decoded twice in one chunk. |
 //! | `EARLY_CONFIRM_S` | `0.4` | Seconds without speech (the VAD or level, at least one 100 ms chunk) that confirm a complete command is finished. A pause inside a request shorter than this does not cut it ("set a timer for an hour ... and a half"); one longer than this does, when the words so far are a whole command. |
 //! | `EARLY_MAX_S` | `8.0` | A capture this long or longer is no longer decoded for the early close. |
@@ -121,7 +122,7 @@
 //! window, `ARMED (follow window kept ...)` when his own wake or follow window was open and
 //! only got longer), `FOLLOW` (the relay touched `.follow`: a reply was spoken, his follow
 //! window is open until the time given; `FOLLOW (answer window kept)` when an answer window
-//! was open and stays), `BARGE-IN`, `ignored` (no wake phrase, no window or session for it, and
+//! was open and stays), `BARGE name|hold|stop` (`BARGE-IN` with `STOP_HOLD` off), `SESSION dropped (stop)`, `ignored` (no wake phrase, no window or session for it, and
 //! not a media command, as `ignored (name mid-sentence)` when her name stood in the middle of
 //! the sentence; or with `VAD_MODEL` no speech in the capture, which is not even
 //! transcribed), `sound` (`LEVELS`), `dbg` (`LISTEN_DEBUG`), `VAD` (once at start when
@@ -185,9 +186,12 @@
 //! (this program only reads both, to keep the music down), keeps `.call` while call mode is on (written
 //! by the relay only; this program reads it and never deletes it), and this program creates
 //! `.call-wake` when it drops a firm wake in call mode (the relay deletes it) and
-//! `.barge` when her name (`iris` anywhere, or `friday` as a wake at the start of the utterance
-//! as in "Friday, stop") or a stop word (`stop wait quiet enough cancel pause`) is heard during
-//! that time so the relay stops talking. Other speech, including the looser wake sound-alikes
+//! `.barge` (one line, `name`, `hold` or `stop`, written through `.barge.tmp` and a rename and
+//! never weakened) when her name (`iris` anywhere, or `friday` as a wake at the start of the utterance
+//! as in "Friday, stop") or a stop word (`stop wait quiet enough cancel pause`) is heard in a
+//! partial transcript during that time (`name`), and when a finished utterance is a whole stop or
+//! hold phrase while she speaks or a request works (`.pending`), which is then not spooled
+//! (`STOP_HOLD`), so the relay stops talking. Other speech, including the looser wake sound-alikes
 //! and a TV ("see you Friday"), does not interrupt her. It also creates `.mic-silent` (one
 //! line, `unmuted` or `silent`) when the microphone has gone silent; the relay reads and
 //! deletes it. `.mic-state` (json: `{"state": "silent", "since": <unix s>, "unmute": "ran"|"failed"|"none"}` or
@@ -207,16 +211,16 @@ use iris_listen::room::{self, Busy, MissBuf, MissWriter};
 use iris_listen::roomlog::{self, RoomWriter};
 use iris_listen::spool::{self, SpoolError};
 use iris_listen::{
-    bare_wake_counts, barge_words, call_passes, checked_num, db, decode_retrying, early_enabled,
-    heard_at_ms, hotwords_score, is_call_start, match_line, name_at_field, non_negative, now_ms,
-    pick_ack, plan_bare_wake, plan_hotwords, positive, quiet_chunks, relay_intent,
-    route_utterance_kws, save_wav, serve_transcripts, session_due, session_origin,
-    silero_vad_config, skip_decode, spool_body, starts_another, switch_enabled, take_if_due,
-    wav_bytes, AckPlay, CallChange, CallState, Decision, EarlyAction, EarlyCfg, EarlyState,
-    Endpoint, Hotwords, Intent, KwsGate, KwsHits, KwsMode, MicStateTracker, MicStateWriter,
-    NoiseFloor, OpenSession, Origin, Route, RouteLimits, SilenceEvent, SilenceWatch, SpoolExtra,
-    WakeInfo, WakeStrength, Window, CALL_FILE, CALL_WAKE_FILE, CHUNK_S, HOTWORDS_PATHS, KWS_STEM,
-    KWS_TAIL_S, SR,
+    bare_wake_counts, barge_action, barge_words, call_passes, checked_num, db, decode_retrying,
+    early_enabled, heard_at_ms, hotwords_score, is_call_start, match_line, name_at_field,
+    non_negative, now_ms, partial_barge, pick_ack, plan_bare_wake, plan_hotwords, positive,
+    quiet_chunks, relay_intent, route_utterance_kws, save_wav, serve_transcripts, session_due,
+    session_origin, silero_vad_config, skip_decode, spool_body, starts_another, stop_hold_enabled,
+    switch_enabled, take_if_due, wav_bytes, AckPlay, BargeAction, BargeCtx, BargeKind, CallChange,
+    CallState, Decision, EarlyAction, EarlyCfg, EarlyState, Endpoint, Hotwords, Intent, KwsGate,
+    KwsHits, KwsMode, MicStateTracker, MicStateWriter, NoiseFloor, OpenSession, Origin, Route,
+    RouteLimits, SilenceEvent, SilenceWatch, SpoolExtra, WakeInfo, WakeStrength, Window, CALL_FILE,
+    CALL_WAKE_FILE, CHUNK_S, HOTWORDS_PATHS, KWS_STEM, KWS_TAIL_S, SR,
 };
 use sherpa_onnx::{
     KeywordResult, KeywordSpotter, KeywordSpotterConfig, OfflineRecognizer,
@@ -262,6 +266,8 @@ struct Config {
     follow_file: Option<String>,
     speaking_file: Option<String>,
     barge_file: Option<String>,
+    /// `STOP_HOLD`: the kinds of `.barge` and the whole-utterance stop and hold phrases.
+    stop_hold: bool,
     /// `.mic-silent` in the spool directory: the relay reads and deletes it.
     mic_silent_file: Option<String>,
     /// `.mic-state` in the spool directory: the durable state, written on each change.
@@ -593,6 +599,8 @@ fn load_config() -> Result<Config> {
             env_num("EARLY_CONFIRM_S", EarlyCfg::CONFIRM_S),
             env_num("EARLY_MAX_S", EarlyCfg::MAX_S),
         ),
+        stop_hold: stop_hold_enabled(std::env::var("STOP_HOLD").ok().as_deref())
+            .map_err(|e| anyhow!(e))?,
         save_dir,
         room_dir,
         spool_dir,
@@ -955,6 +963,12 @@ fn exit_reason(status: std::process::ExitStatus) -> String {
     }
 }
 
+/// A consumed stop drops the open session that is not spooled yet; a hold or a name leaves it.
+/// True when a session was dropped.
+fn drop_session_on_stop(session: &mut Option<Session>, kind: BargeKind) -> bool {
+    kind == BargeKind::Stop && session.take().is_some()
+}
+
 /// Write the control file `.mic-silent` (through a temp file and a rename, so the relay never
 /// reads half a line): one line, `unmuted` when the unmute command ran and succeeded, else
 /// `silent`. The relay reads and deletes it.
@@ -1117,6 +1131,9 @@ struct Listener {
     ducking: Option<Ducking>,
     /// Call mode, as read from the relay's `.call` (see [`Listener::call_on`]).
     call: CallState,
+    /// `capture_start` of the capture a barge-in was written for, and its kind, so its final transcript is
+    /// still taken for a stop or hold phrase after the relay cut her off and `.speaking` went.
+    barged_at: Option<(f64, BargeKind)>,
 }
 
 /// How a wake of `strength` whose capture began at audio time `start` was heard: the
@@ -1225,6 +1242,7 @@ impl Listener {
             room_writer,
             ducking,
             call: CallState::default(),
+            barged_at: None,
         }
     }
 
@@ -1439,16 +1457,104 @@ impl Listener {
     }
 
     /// Barge-in: once a partial transcript of the utterance holds her name (Iris), starts with a
-    /// "Friday" wake or holds a stop word, touch `.barge` so the relay stops talking. Other
-    /// speech (a TV) does not interrupt her.
+    /// "Friday" wake or holds a stop word, write `.barge` so the relay stops talking: kind `stop`
+    /// when the partial already is a whole stop phrase or leads with one, `hold` for a whole hold
+    /// phrase, else `name` (she stops talking, nothing is cancelled). The utterance is often
+    /// still open at the first checkpoint ("Stop." is shorter than the lead-in and the closing
+    /// silence), so the final transcript alone would come after the relay let the request go.
+    /// Other speech (a TV) does not
+    /// interrupt her. With `STOP_HOLD` off the kind is always `name`.
     fn try_barge_in(&mut self, partial: &str) {
-        let Some(bf) = &self.cfg.barge_file else {
+        if self.cfg.barge_file.is_none() {
+            return;
+        }
+        let kind = if self.cfg.stop_hold {
+            partial_barge(partial)
+        } else {
+            barge_words(partial).then_some(BargeKind::Name)
+        };
+        let Some(kind) = kind else {
             return;
         };
-        if barge_words(partial) {
-            self.barge_checks = 2;
+        // as today, one barge per utterance, then no more partial checks
+        self.barge_checks = 2;
+        self.barged_at = Some((self.capture_start, kind));
+        self.put_barge(kind);
+    }
+
+    /// Write `.barge` with `kind` (never weakening what is there) and log `BARGE <kind>`, the
+    /// kind the file holds afterwards; `None` when it could not be written (logged as
+    /// `BARGE failed (<error>)`). With `STOP_HOLD` off the file is empty and the line is
+    /// `BARGE-IN`, as before the kinds existed.
+    fn put_barge(&self, kind: BargeKind) -> Option<BargeKind> {
+        let bf = self.cfg.barge_file.as_ref()?;
+        let now = self.now_s();
+        if !self.cfg.stop_hold {
             let _ = std::fs::write(bf, b"");
-            log_event(&format!("t={:.1} BARGE-IN", self.now_s()));
+            log_event(&format!("t={now:.1} BARGE-IN"));
+            return Some(BargeKind::Name);
+        }
+        match spool::write_barge(Path::new(bf), kind) {
+            Ok(held) => {
+                log_event(&format!("t={now:.1} BARGE {}", held.as_str()));
+                Some(held)
+            }
+            Err(e) => {
+                log_event(&format!("t={now:.1} BARGE failed ({e})"));
+                None
+            }
+        }
+    }
+
+    /// The stop and hold phrases of a finished utterance ([`barge_action`] is the rule), heard
+    /// while she speaks (`.speaking`, or a barge-in written for this very capture), while a
+    /// request works in silence (`.pending`) or while the listener holds a session with a
+    /// command in it that is not spooled yet. A whole phrase is written to `.barge` and its route
+    /// becomes [`Route::Barge`], so it is never spooled and never a request; a leading stop
+    /// phrase writes `stop` and the utterance routes as before. `start` is the audio time the
+    /// capture began, for the busy count. Outside the windows, with `STOP_HOLD` off, in call mode
+    /// or when `.barge` cannot be written, the decision is returned as it came.
+    fn apply_barge(&mut self, mut d: Decision, text: &str, start: f64) -> Decision {
+        if !self.cfg.stop_hold || self.cfg.barge_file.is_none() || self.call_on() {
+            return d;
+        }
+        let exists = |name: &str| {
+            spool_file(&self.cfg.spool_dir, name).is_some_and(|f| Path::new(&f).exists())
+        };
+        let ctx = BargeCtx {
+            talking: exists(".speaking")
+                || self
+                    .barged_at
+                    .is_some_and(|(at, _)| at == self.capture_start),
+            pending: exists(".pending"),
+            session: self
+                .session
+                .as_ref()
+                .is_some_and(|s| !s.text().trim().is_empty()),
+            busy: self.busy.is_busy(start, self.cfg.busy_s),
+            ignored: d.route == Route::Ignored,
+        };
+        match barge_action(text, ctx) {
+            BargeAction::Consume(kind) => {
+                if self.put_barge(kind).is_some() {
+                    d.route = Route::Barge(kind);
+                }
+            }
+            BargeAction::Drop => d.route = Route::Barge(BargeKind::Stop),
+            BargeAction::Lead(kind) => {
+                self.put_barge(kind);
+            }
+            BargeAction::None => {}
+        }
+        d
+    }
+
+    /// A consumed stop phrase also drops the open session that is not spooled yet ("Iris, check
+    /// my mail" ... "never mind"): without a command nothing reaches the relay. Logged without
+    /// the text. A hold leaves the session alone.
+    fn on_barge(&mut self, kind: BargeKind, now: f64) {
+        if drop_session_on_stop(&mut self.session, kind) {
+            log_event(&format!("t={now:.1} SESSION dropped (stop)"));
         }
     }
 
@@ -1607,6 +1713,7 @@ impl Listener {
                 hit,
             },
         );
+        let decision = self.apply_barge(decision, &text, start);
         self.log_gate(&decision, hit, now);
         if self.call_on() && !call_passes(&decision.route, &text) {
             self.on_call_dropped(&decision.route, decision.strength, now);
@@ -1662,6 +1769,8 @@ impl Listener {
             Route::FollowUp => self.on_follow_up(text, c, now, dec),
             Route::Heard => self.on_heard(text, c, now),
             Route::Ignored => self.on_ignored(text, c, now, (dec, decision.name_mid)),
+            // already written to `.barge` and logged by `apply_barge`; a stop drops the open session
+            Route::Barge(kind) => self.on_barge(kind, now),
         }
     }
 
@@ -2526,6 +2635,20 @@ mod tests {
         }
         sess.timed(1000, 0.11);
         sess
+    }
+
+    #[test]
+    fn a_consumed_stop_drops_the_open_session_and_nothing_else_does() {
+        let mut open = Some(command_session(&["Check my mail"]));
+        assert!(!drop_session_on_stop(&mut open, BargeKind::Hold));
+        assert!(!drop_session_on_stop(&mut open, BargeKind::Name));
+        assert!(open.is_some(), "a hold leaves the session");
+        assert!(drop_session_on_stop(&mut open, BargeKind::Stop));
+        assert!(open.is_none(), "a stop drops it, so nothing is spooled");
+        assert!(
+            !drop_session_on_stop(&mut open, BargeKind::Stop),
+            "none open: nothing dropped"
+        );
     }
 
     #[test]

@@ -199,7 +199,9 @@ middle as no wake. A partial whose name stands `first` or `alone` stays so as wo
 (`alone` becomes `first`). A partial whose name is the last word so far is a wake until the
 next word arrives, when it becomes `mid`: the command taken from the words before the name is
 dropped and the capture is not closed early on it. Barge-in does not use the position: her
-name anywhere in the partial, or a stop word, still cuts her off while she speaks.
+name anywhere in the partial, or a stop word, still cuts her off while she speaks. A stop or
+hold phrase that is the whole finished utterance is a separate, stricter rule, see
+[Stop and hold](behaviour.md#stop-and-hold).
 
 `iris-listen --match` runs the matcher over transcripts without models or audio, which is how
 a change to this rule is measured; see [its usage](config/iris-listen.md#match-mode).

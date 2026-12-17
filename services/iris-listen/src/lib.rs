@@ -15,9 +15,10 @@ pub use iris_intents::{
     EarlyIntent as Intent, Origin, MEDIA_WORDS,
 };
 pub use wake::{
-    barge_words, friday_wake, loose_bare_wake, match_wake, name_position, wake_command,
-    wake_strength, NamePos, WakeMatch, WakeRule, WakeStrength, FILLER, LEAD_WORDS, NAMES,
-    SLOW_WAKES, STOP_WORDS, WAKE,
+    barge_action, barge_words, friday_wake, leading_barge, loose_bare_wake, match_wake,
+    name_position, partial_barge, wake_command, wake_strength, whole_barge, BargeAction, BargeCtx,
+    BargeKind, NamePos, WakeMatch, WakeRule, WakeStrength, FILLER, HOLD_PHRASES, LEAD_WORDS, NAMES,
+    SLOW_WAKES, STOP_PHRASES, STOP_WORDS, WAKE,
 };
 
 /// Sample rate of the PCM stream and of every WAV written, in Hz.
@@ -81,7 +82,9 @@ pub fn call_passes(route: &Route, text: &str) -> bool {
         Route::WakeCommand(cmd) => is_call_end(cmd),
         Route::FollowUp => is_call_end(text),
         Route::BareWake | Route::Ignored => true,
-        Route::Heard => false,
+        // far-end speech must not cancel her: the whole-utterance stop and hold phrases are
+        // not acted on in call mode (the partial barge-in is unchanged)
+        Route::Heard | Route::Barge(_) => false,
     }
 }
 
@@ -1053,6 +1056,9 @@ pub enum Route {
     Heard,
     /// Anything else without a wake phrase: dropped.
     Ignored,
+    /// A whole-utterance stop or hold phrase heard while she speaks or a request is working
+    /// ([`wake::whole_barge`]): written to `.barge`, never spooled, never a request.
+    Barge(BargeKind),
 }
 
 /// The open session, as far as routing is concerned (the session itself lives in `main.rs`).
@@ -1513,6 +1519,11 @@ pub fn non_negative(raw: Option<&str>, name: &str, default: f64) -> Result<f64, 
 /// The value of `EARLY` ([`switch_enabled`]).
 pub fn early_enabled(raw: Option<&str>) -> Result<bool, String> {
     switch_enabled("EARLY", raw)
+}
+
+/// The value of `STOP_HOLD` ([`switch_enabled`]).
+pub fn stop_hold_enabled(raw: Option<&str>) -> Result<bool, String> {
+    switch_enabled("STOP_HOLD", raw)
 }
 
 /// What to do with a capture after a partial decode (or a quiet chunk).
@@ -4135,6 +4146,7 @@ mod call_mode_tests {
         assert!(call_passes(&Route::BareWake, "iris"));
         assert!(call_passes(&Route::Ignored, "whatever"));
         assert!(!call_passes(&Route::Heard, "stop the music"));
+        assert!(!call_passes(&Route::Barge(crate::BargeKind::Stop), "stop"));
     }
 
     #[test]
