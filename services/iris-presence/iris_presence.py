@@ -22,10 +22,13 @@ Signals (read on every tick, the box is the only place that sees them):
          follow session it accepted (`local <intent> (`, `session (N chars)`): a short command
          said at home counts too. The listener's own "name heard" line does not count: the
          relay may drop that wake as not his voice (the voiceprint gate, a TV saying her name).
+         Only a speaker-verified voice brings an AWAY state back home: the collector's index,
+         or a relay `voiceprint: ... his voice` line (a request the gate scored as his). An
+         unscored command does not (a TV saying "Iris, pause" in a quiet room runs one).
 
 Rules (hysteresis, so a pocketed phone or a quiet evening never flips the state):
   HOME at once   the phone answered on the LAN (by ping or by its Wi-Fi address), or his voice
-                 was kept in the last 10 minutes.
+                 was kept in the last 10 minutes (from AWAY: his speaker-verified voice only).
   AWAY           the phone was off the LAN or unseen for 3 hours without a break AND no voice
                  for 3 hours. Until then the last state is kept.
   unknown        a signal that could not be read (tailscale down, the box offline, a gap of
@@ -64,7 +67,9 @@ Settings are environment variables, read from the environment and then from
 ~/.config/iris/env: IRIS_PRESENCE_PHONE (required, no default: the phone's tailnet name),
 IRIS_PRESENCE_LAN (192.168.0.0/24),
 IRIS_PRESENCE_LAMP, IRIS_PRESENCE_MATRIX, IRIS_PRESENCE_DUSK (all 1), IRIS_PRESENCE_GREET,
-IRIS_PRESENCE_PAUSE_CORPUS (both 0), IRIS_WEATHER_LATLON (the place, for sunset; required for
+IRIS_PRESENCE_PAUSE_CORPUS (both 0), IRIS_PRESENCE_VOICE_MIN (0.30: the lowest voiceprint
+score of a relay `voiceprint: ... his voice` line that counts as his speaker-verified voice; the
+relay's own mark, IRIS_VOICEPRINT_MIN, is lower), IRIS_WEATHER_LATLON (the place, for sunset; required for
 the evening lamp), IRIS_PRESENCE_TAILSCALE,
 IRIS_PRESENCE_LAMP_BIN, IRIS_PRESENCE_JOURNALCTL, IRIS_PRESENCE_IP, IRIS_PRESENCE_PING,
 IRIS_MATRIX_SEND (the commands),
@@ -175,6 +180,7 @@ class Config:
         self.use_dusk = flag(env, "IRIS_PRESENCE_DUSK", True)
         self.greet = flag(env, "IRIS_PRESENCE_GREET", False)
         self.pause_corpus = flag(env, "IRIS_PRESENCE_PAUSE_CORPUS", False)
+        self.voice_min = parse_float(env.get("IRIS_PRESENCE_VOICE_MIN"), VOICE_MIN)
         self.latlon = parse_latlon(env.get("IRIS_WEATHER_LATLON", ""))
         self.tailscale = env.get("IRIS_PRESENCE_TAILSCALE", "tailscale")
         self.journalctl = env.get("IRIS_PRESENCE_JOURNALCTL", "journalctl")
@@ -196,6 +202,15 @@ class Config:
     @property
     def state_file(self):
         return self.data / "presence.json"
+
+
+def parse_float(text, default):
+    """`text` as a number, or `default` when it is empty or no number."""
+    try:
+        value = float(text)
+    except (TypeError, ValueError):
+        return default
+    return value if math.isfinite(value) else default
 
 
 def parse_latlon(text):
@@ -318,9 +333,9 @@ def fmt_ts(epoch):
     return time.strftime("%Y-%m-%d %H:%M", time.localtime(epoch)) if epoch else "never"
 
 
-def observe(st, signal, voice_ts, now):
-    """Record this tick in a copy of the stored state: the tick time, the newest voice and
-    the last LAN sighting. A stretch nobody could see (an unreadable signal, or more than
+def observe(st, signal, voice_ts, now, verified_ts=None):
+    """Record this tick in a copy of the stored state: the tick time, the newest voice, the
+    newest speaker-verified voice and the last LAN sighting. A stretch nobody could see (an unreadable signal, or more than
     MAX_GAP_S since the last tick) is added to the away clock's start so it does not count."""
     st = dict(st)
     gap = now - st["last_tick"] if st.get("last_tick") else 0
@@ -329,20 +344,26 @@ def observe(st, signal, voice_ts, now):
         st["not_home_since"] = min(since + gap, now)
     st["last_tick"] = now
     st["last_voice"] = voice_ts or st.get("last_voice")
+    st["last_verified_voice"] = verified_ts or st.get("last_verified_voice")
     st["last_seen_lan"] = now if signal in LAN_SIGNALS else st.get("last_seen_lan")
     return st
 
 
 def home_evidence(st, signal, now):
     """Why he is home right now (the phone on the LAN, or a voice kept in the last
-    HOME_VOICE_S), or None."""
+    HOME_VOICE_S), or None. While the last automatic state is away, only his
+    speaker-verified voice counts: an unscored session or local command in a quiet room may
+    be a TV at an empty home."""
     if signal == "lan":
         return "phone answered on the home LAN"
     if signal == "neigh":
         return "phone's Wi-Fi address answered on the home LAN"
-    voice_age = now - st["last_voice"] if st.get("last_voice") else None
+    away = st.get("auto_state") == "away"
+    voice = st.get("last_verified_voice" if away else "last_voice")
+    voice_age = now - voice if voice else None
     if voice_age is not None and voice_age <= HOME_VOICE_S:
-        return f"his voice was kept {fmt_age(voice_age)} ago"
+        verified = " (speaker-verified)" if away else ""
+        return f"his voice was kept {fmt_age(voice_age)} ago{verified}"
     return None
 
 
@@ -361,12 +382,13 @@ def away_verdict(st, signal, now, away_s):
     return kept, f"phone {seen} for {fmt_age(quiet)}, away after {fmt_age(away_s)}"
 
 
-def step(st, signal, voice_ts, now, away_s=AWAY_AFTER_S):
+def step(st, signal, voice_ts, now, away_s=AWAY_AFTER_S, verified_ts=None):
     """One tick of the hysteresis. Returns (new bookkeeping, auto state, reason).
 
     `st` is the stored state; `signal` is lan, neigh, off, unseen or error; `voice_ts` is the
-    newest kept voice (epoch seconds) or None. Pure: nothing is read or written here."""
-    st = observe(st, signal, voice_ts, now)
+    newest kept voice (epoch seconds) or None; `verified_ts` the newest speaker-verified one
+    (the collector's index) or None. Pure: nothing is read or written here."""
+    st = observe(st, signal, voice_ts, now, verified_ts)
     why = home_evidence(st, signal, now)
     if why:
         st["not_home_since"] = None
@@ -456,6 +478,10 @@ def is_dark(when, latlon):
 # ---- reading and writing the world ---------------------------------------------------------
 
 
+VOICE_MIN = (
+    0.30  # a gate score below this is no proof it was him, see System.last_scored
+)
+VOICE_SCORE = re.compile(r" score (-?[0-9.]+) ")
 JOURNAL_STAMP = re.compile(r"^(\d+\.\d+) ", re.MULTILINE)  # `-o short-unix` line start
 
 
@@ -567,6 +593,23 @@ class System:
         times = [t for t in (self.last_corpus(), self.last_command()) if t is not None]
         return max(times) if times else None
 
+    def last_verified_voice(self):
+        """When his voice was last speaker-verified, as epoch seconds, or None: the newer of
+        the collector's index and the relay's `voiceprint: <origin> score ... his voice` line
+        (a request the voiceprint gate scored and let through, a short command included)."""
+        times = [t for t in (self.last_corpus(), self.last_scored()) if t is not None]
+        return max(times) if times else None
+
+    def last_scored(self):
+        """The newest relay line for a wake or follow session the voiceprint gate scored as
+        his voice, with a score of at least IRIS_PRESENCE_VOICE_MIN (the gate lets a score from
+        0.12 through, and one lucky TV score must not end away), in the last 12 hours, as
+        epoch seconds, or None."""
+        return self.relay_journal_last(
+            r"voiceprint: (wake|follow) score -?[0-9.]+ busy room: his voice",
+            self.cfg.voice_min,
+        )
+
     def last_command(self):
         """The newest relay `local <intent> (` or `session (N chars)` line in the last 12
         hours, as epoch seconds, or None. The relay writes `session (` only for a wake or
@@ -575,6 +618,12 @@ class System:
         is written for every name wake, also the ones the gate then drops as not his voice. A
         short command is too short for the collector's voice check, but it is said by someone
         in the room."""
+        return self.relay_journal_last(r"local [a-z_]+ \(|session \([0-9]+ chars\)")
+
+    def relay_journal_last(self, pattern, score_min=None):
+        """The time of the newest iris-voice-relay journal line in the last 12 hours that
+        matches `pattern` (PCRE), as epoch seconds, or None. With `score_min`, a line must
+        also carry ` score S ` with S at least that."""
         code, out = self._run(
             [
                 self.cfg.journalctl,
@@ -587,13 +636,22 @@ class System:
                 "short-unix",
                 "--no-pager",
                 "-g",
-                r"local [a-z_]+ \(|session \([0-9]+ chars\)",
+                pattern,
             ],
             20,
         )
         if code != 0:
             return None
-        stamps = [float(m.group(1)) for m in JOURNAL_STAMP.finditer(out)]
+        stamps = []
+        for line in out.splitlines():
+            stamp = JOURNAL_STAMP.match(line)
+            if not stamp:
+                continue
+            if score_min is not None:
+                score = VOICE_SCORE.search(line)
+                if not score or float(score.group(1)) < score_min:
+                    continue
+            stamps.append(float(stamp.group(1)))
         return max(stamps) if stamps else None
 
     def last_corpus(self):
@@ -841,7 +899,13 @@ def tick(cfg, system, force_home=False, dry_run=False):
         signal = None
     else:
         signal = phone_signal(system, st)
-        auto = step(st, signal, system.last_voice(), now)
+        auto = step(
+            st,
+            signal,
+            system.last_voice(),
+            now,
+            verified_ts=system.last_verified_voice(),
+        )
     st, auto_state, auto_reason = auto
     if returned(st, signal, auto_state):
         st["override"] = None

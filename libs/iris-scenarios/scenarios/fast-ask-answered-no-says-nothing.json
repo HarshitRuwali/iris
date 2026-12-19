@@ -1,0 +1,44 @@
+{
+  "about": "A 'Did you mean ...?' that he answers with no is dropped in silence: nothing is run, said or asked of Hermes.",
+  "env": {"IRIS_PARALLEL_HERMES": "0"},
+  "fast": {"replies": [{"deltas": ["=> ask: pause the music\n"]}]},
+  "steps": [
+    {"drop": {"session": {"text": "my pillow knit sing that mouse", "origin": "wake", "heard_ms": "auto", "name_at": "first", "wake": "name"}}},
+    {"wait": {"lane": "ctl:.arm", "contains": "touched", "timeout_s": 10}},
+    {"drop": {"session": {"text": "no", "origin": "wake", "heard_ms": "auto"}}},
+    {"wait": {"journal": "ask: no", "timeout_s": 10}}
+  ],
+  "expect": {
+    "audio": [
+      {"say":"Did you mean pause the music?","speaking":true}
+    ],
+    "ctl:.arm": [
+      "touched"
+    ],
+    "fast": [
+      {"request":{"max_tokens":200,"messages":[{"prompt":"fnv:b1a3b1b732","role":"system"},{"content":"[Now: <time>. No weather report is available: a weather question is => hermes.]\n\n[She was addressed by name, so => ask and => do are allowed for garbled words.]\n\nmy pillow knit sing that mouse","role":"user"}],"model":"qwen3.8-27b","reasoning_effort":"none","stream":true}}
+    ],
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav","1700000002000.json","1700000002000.wav"]}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "session (30 chars)",
+      "fast: route ask",
+      "ask: put a guess of 3 words",
+      "latency: local first_audio=<s> path=local listen=<s>",
+      "ask: no"
+    ],
+    "matrix": [
+      {"flags":["-q","--text-only"],"text":"You: heard: my pillow knit sing that mouse -> asked: pause the music","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Did you mean pause the music?","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You: no","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000002000.wav","to":"matrix:!notes:sandbox.test"}
+    ],
+    "tts": [
+      {"result":"ok","text":"Did you mean pause the music?","via":"socket"}
+    ]
+  }
+}

@@ -203,11 +203,11 @@ class RuleTests(unittest.TestCase):
 
     def test_codes_in_shipping_addresses_and_promos_are_not_otps(self) -> None:
         for body in (
-            "Deliver to Bengaluru, PIN Code: 560034",
+            "Deliver to Nagpur, PIN Code: 440001",
             "Address: Pune PIN 411001",
             "zip code 94107",
             "Use code FLASH60 at checkout",
-            "postal code 560034",
+            "postal code 440001",
         ):
             with self.subTest(body=body):
                 self.assertIsNone(classify_parts(parts(body=body)))
@@ -586,7 +586,7 @@ STILL_READABLE: dict[str, dict[str, object]] = {
         "subject": "Code review notes",
         "body": "Please review the code in PR 4821 by Friday.",
     },
-    "pin code in an address": {"body": "Ship to Bengaluru, PIN Code: 560034"},
+    "pin code in an address": {"body": "Ship to Nagpur, PIN Code: 440001"},
     "a year and a count": {"body": "In 2026 we shipped 1,150 releases"},
     "meeting": {"subject": "Meeting at 4:30", "body": "Standup moved to room 4021."},
     "a signed in newsletter headline": {

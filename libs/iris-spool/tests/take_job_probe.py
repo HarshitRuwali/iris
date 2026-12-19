@@ -78,6 +78,8 @@ def run_case(case_id, raw):
             "weak": listened.weak,
             "busy": listened.busy,
             "name_at": listened.name_at,
+            "judged": listened.judged,
+            "judge_mode": listened.judge_mode,
         }
 
     def take_announcement(j, data):

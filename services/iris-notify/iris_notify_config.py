@@ -9,7 +9,7 @@ every notice a Matrix post). The names and defaults are listed in docs/voice-loo
 import pathlib
 import re
 
-DEFAULT_SOURCES = ("meetings", "t3", "wrap", "weekly", "alerts")
+DEFAULT_SOURCES = ("meetings", "t3", "wrap", "weekly", "alerts", "speaker")
 WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
 
@@ -86,6 +86,9 @@ class Config:
         )
         self.journalctl = env.get("IRIS_NOTIFY_JOURNALCTL", "journalctl")
         self.latency_dir = env.get("IRIS_NOTIFY_LATENCY_DIR", "")
+        self.sink = env.get(
+            "IRIS_SINK", ""
+        )  # the relay's sink; empty is the default sink
 
     @property
     def spool(self):

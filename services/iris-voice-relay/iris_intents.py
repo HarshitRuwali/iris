@@ -35,9 +35,12 @@ after one) are conversation. The two origins without a wake phrase may be the TV
     question (the relay itself decides whether it answers that question).
 Both may run only the music and volume commands in HEARD_OK, and only when the words that
 were said hold a media word (MEDIA_WORDS), so a bare "pause" or "next" never runs; an alias
-that rewrites the words ("or all" to "pause the music") does not supply one. `allowed(intent,
-origin)` is that set check and `heard_command(text)` the whole rule. Nothing else from
-these origins is acted on.
+that rewrites the words ("or all" to "pause the music") does not supply one. One more intent
+may run from them: `play_playlist` (HEARD_IN_CONTEXT), only while the relay's `in_context` probe
+says music is going (a wake or follow session ran a music command lately, or the player is
+playing), because the playlist's name is free text. `allowed(intent, origin, in_context)` is that
+set check and `heard_command(text, playing, in_context)` the whole rule. Nothing else from these
+origins is acted on.
 
 The lamp commands (lamp_*: "lamp on", "turn off the lights", "make the lamp warm", "party mode")
 need the words "lamp", "light(s)" or a party name in the sentence and are not in HEARD_OK: a
@@ -61,10 +64,12 @@ method on `Local` in iris_voice_relay.py. Patterns run against the normalised te
 case, no punctuation or apostrophes, "what's" written "what is", "%" written " percent".
 """
 
+import difflib
 import json
 import os
 import re
 import sys
+import unicodedata
 from typing import NamedTuple
 
 # Stripped from the front / back of the utterance, repeatedly, longest first.
@@ -106,6 +111,26 @@ NOT_A_NAME = (
 )
 NOT_A_TRACK_REQUEST = (
     r"(?!.*\b(?:playlist|album|podcast|radio|station|episode|audiobook|liked|artist)\b)"
+)
+# A playlist name said before the word "playlist" ("play the chill playlist"): not a
+# determiner or "songs ..." (that is the request's own words), and no "from" in it ("play party
+# music from my playlist" names no playlist).
+# A place in the queue is no name: "switch to the next playlist" is the player's, not a list "next".
+PLAYLIST_REFERENCE = r"(?:the next|next|the previous|previous|the last|last|another)"
+LEAD_NAME = (
+    rf"(?!{PLAYLIST_REFERENCE} playlist(?: |$))"
+    r"(?P<q>(?!(?:the|my|some|songs|music|tracks|from) )(?!from )[^ ]+(?: (?!from )[^ ]+)*?)"
+)
+# The name after the word "playlist", unless that is all a place in the queue.
+PLAYLIST_NAME = rf"(?!{PLAYLIST_REFERENCE}$)(?P<q>.+?)"
+# What may follow a playlist's name, as for a track.
+PLAY_SUFFIX = (
+    r"(?: (?:on|from|in|with|using) (?:my )?spotify)?(?: on the(?: desk)? speaker)?"
+)
+# A verb that does something else to a playlist is not a misheard "play".
+NOT_A_PLAYLIST_VERB = (
+    r"(?!(?:add|remove|delete|clear|copy|move|save|share|merge|import|export|rename"
+    r"|show|find|open|list|create|make|stop|pause|skip|next|not|dont|no) )"
 )
 # Timers: a count (digits or the words below) and a unit, or "half an hour".
 NUMBER_WORDS = {
@@ -160,6 +185,22 @@ HEARD_OK = frozenset(
         "unmute",
     }
 )
+# Intents a session without a wake phrase may also run, but only inside a music context (the
+# relay's `in_context` probe: music was started by a wake or follow session lately, or the
+# player is playing now): the name of a playlist is free text, so there is no other check on it.
+HEARD_IN_CONTEXT = frozenset({"play_playlist"})
+# What counts as starting music for that context: a wake or follow session ran one of these.
+MUSIC_CONTEXT_INTENTS = frozenset(
+    {
+        "play_music",
+        "play_named",
+        "play_artist",
+        "play_playlist",
+        "resume",
+        "next",
+        "previous",
+    }
+)
 MEDIA_WORDS = frozenset(
     {
         "music",
@@ -173,6 +214,7 @@ MEDIA_WORDS = frozenset(
         "louder",
         "quieter",
         "softer",
+        "playlist",
     }
 )
 # The lamp's looks and party modes the voice commands name: the preset and mode names of
@@ -338,6 +380,30 @@ INTENTS = [
     ),
     ("mute", rows(r"mute(?: the)?(?: music| player| spotify)?"), "mute"),
     ("unmute", rows(r"unmute(?: the)?(?: music| player| spotify)?"), "unmute"),
+    (
+        # one of his own playlists, by name: before play_artist and play_named, which leave a
+        # playlist request alone. The misheard verb ("leave from the playlist X", "songs from
+        # the playlist X" once "please" is stripped) is one optional word of anything but a
+        # verb that changes a playlist.
+        "play_playlist",
+        rows(
+            rf"play(?: me)?(?: some| the)?(?: songs| music| tracks)? from(?: the| my)? playlist"
+            rf" {PLAYLIST_NAME}{PLAY_SUFFIX}",
+            rf"play(?: the| my)? playlist {PLAYLIST_NAME}{PLAY_SUFFIX}",
+            rf"play(?: me)?(?: some| the)?(?: songs| music| tracks)? from(?: the| my)?"
+            rf" {LEAD_NAME} playlist{PLAY_SUFFIX}",
+            rf"play(?: the| my)? {LEAD_NAME} playlist{PLAY_SUFFIX}",
+            rf"(?:switch|change)(?: it| the music| the playlist)? to(?: the| my)? playlist"
+            rf" {PLAYLIST_NAME}{PLAY_SUFFIX}",
+            rf"(?:switch|change)(?: it| the music| the playlist)? to(?: the| my)?"
+            rf" {LEAD_NAME} playlist{PLAY_SUFFIX}",
+            rf"put on(?: the| my)? playlist {PLAYLIST_NAME}{PLAY_SUFFIX}",
+            rf"put on(?: the| my)? {LEAD_NAME} playlist{PLAY_SUFFIX}",
+            rf"(?:{NOT_A_PLAYLIST_VERB}[a-z0-9]+ )?(?:songs |music )?from(?: the| my)? playlist"
+            rf" {PLAYLIST_NAME}{PLAY_SUFFIX}",
+        ),
+        "play_playlist",
+    ),
     (
         "play_artist",  # "play songs by X": after play_music, so "... from spotify" is not X
         rows(
@@ -567,12 +633,17 @@ def strip_edges(s):
     return s
 
 
+SPLIT_PLAYLIST = re.compile(r"\b(the|my|a|from|this|that) play list\b")
+
+
 def normalize(text):
     """Lower case, no punctuation, no wake/filler words at either end."""
     t = text.lower().replace("’", "'").replace("%", " percent ")
     t = re.sub(r"\bwhat(?:'s|s)\b", "what is", t)
     t = re.sub(r"[^a-z0-9 ]", " ", t.replace("'", ""))
-    return strip_edges(" ".join(t.split()))
+    # the recogniser splits "playlist" in two ("from the play list"): one word again
+    t = SPLIT_PLAYLIST.sub(r"\1 playlist", " ".join(t.split()))
+    return strip_edges(t)
 
 
 def first_match(core, patterns):
@@ -730,6 +801,7 @@ SUBJECTS = {
             "play_music",
             "play_named",
             "play_artist",
+            "play_playlist",
             "next",
             "previous",
             "now_playing",
@@ -1022,16 +1094,209 @@ REQUEST_WORDS = frozenset(
 )
 
 
-def allowed(intent, origin):
+def allowed(intent, origin, in_context=None):
     """Whether a session of this `origin` may run `intent` locally. A session without a
     wake phrase ("heard", "armed"; maybe the TV) runs only the music and volume intents in
-    HEARD_OK; the other origins run any intent."""
-    return origin not in NO_WAKE_ORIGINS or intent.name in HEARD_OK
+    HEARD_OK, and the ones in HEARD_IN_CONTEXT while `in_context` (a probe, called only for
+    such an intent) says music is going; the other origins run any intent."""
+    if origin not in NO_WAKE_ORIGINS or intent.name in HEARD_OK:
+        return True
+    return intent.name in HEARD_IN_CONTEXT and bool(in_context and in_context())
 
 
 def has_media_word(core):
     """True when the normalised text holds a player or volume word (MEDIA_WORDS)."""
     return any(w in MEDIA_WORDS for w in core.split())
+
+
+# ---- naming one of his playlists -------------------------------------------------------------
+# The recogniser writes a short or odd name by its sound ("chr c" for an acronym, "richer si
+# war"), so a playlist is found by a score and not by equality: see `match_playlist`.
+PLAYLIST_ACCEPT = 0.70  # the best score a name needs
+PLAYLIST_MARGIN = 0.05  # and the lead it needs over the next name
+PLAYLIST_TIGHT_MARGIN = 0.02  # the lead among names that hold the query as whole words
+PLAYLIST_SUBSTRING = 0.9  # a name holding the query as whole words scores at least this
+SMALL_NUMBERS = {
+    w: str(i)
+    for i, w in enumerate(
+        [
+            "zero",
+            "one",
+            "two",
+            "three",
+            "four",
+            "five",
+            "six",
+            "seven",
+            "eight",
+            "nine",
+            "ten",
+            "eleven",
+            "twelve",
+            "thirteen",
+            "fourteen",
+            "fifteen",
+            "sixteen",
+            "seventeen",
+            "eighteen",
+            "nineteen",
+            "twenty",
+        ]
+    )
+}
+# How the letters a to z are said, in order (an acronym is read out by them: "HRC").
+LETTER_NAMES = [
+    "ay",
+    "bee",
+    "see",
+    "dee",
+    "ee",
+    "ef",
+    "jee",
+    "aitch",
+    "eye",
+    "jay",
+    "kay",
+    "el",
+    "em",
+    "en",
+    "oh",
+    "pee",
+    "cue",
+    "ar",
+    "es",
+    "tee",
+    "you",
+    "vee",
+    "doubleyou",
+    "ex",
+    "why",
+    "zed",
+]
+# A query of these alone names nothing ("play a playlist").
+NOT_A_PLAYLIST_NAME = frozenset(
+    {"a", "an", "the", "my", "some", "any", "one", "it", "this", "that"}
+)
+
+
+def plain_name(text):
+    """`text` for comparing: NFKD, lower case, only a-z, 0-9 and single spaces (accents,
+    apostrophes, emoji and punctuation gone), and the number words zero to twenty written as digits."""
+    t = (
+        unicodedata.normalize("NFKD", text)
+        .lower()
+        .replace("'", "")
+        .replace("\u2019", "")
+    )
+    t = "".join(c for c in t if not unicodedata.combining(c))  # accents
+    words = re.sub(r"[^a-z0-9 ]", " ", t).split()
+    return " ".join(SMALL_NUMBERS.get(w, w) for w in words)
+
+
+def sound_key(text):
+    """A crude sound of `text`: letters only, vowel runs one "a", doubled letters one, "ph" as
+    f, "ch", "ck" and "c" as k, z as s, no w."""
+    t = re.sub(r"[^a-z]", "", text)
+    t = re.sub(r"ph", "f", t)
+    t = re.sub(r"[aeiouy]+", "a", t)
+    t = re.sub(r"(.)\1+", r"\1", t)
+    return (
+        t.replace("ch", "c")
+        .replace("ck", "k")
+        .replace("c", "k")
+        .replace("z", "s")
+        .replace("w", "")
+    )
+
+
+def name_forms(name):
+    """The strings a playlist `name` may be said as: its plain form, and for an acronym-like
+    name (two to five letters once only letters are kept, all capitals or no vowel) its
+    letters said ("HRC" as "aitch ar see") and spelled ("h r c")."""
+    forms = [plain_name(name)]
+    letters = re.sub(r"[^A-Za-z]", "", unicodedata.normalize("NFKD", name))
+    if 2 <= len(letters) <= 5 and (
+        letters.isupper() or not re.search("[aeiou]", letters.lower())
+    ):
+        forms.append(" ".join(LETTER_NAMES[ord(c) - ord("a")] for c in letters.lower()))
+        forms.append(" ".join(letters.lower()))
+    return [f for f in forms if f]
+
+
+def playlist_score(query, name):
+    """How well the normalised `query` says the playlist `name`, 0 to 1 (see match_playlist)."""
+    flat = query.replace(" ", "")
+    plain = plain_name(name)
+    if len(plain.replace(" ", "")) < 2:  # "I", "U": said as a name only exactly
+        return 1.0 if query == plain else 0.0
+    # numbers name the playlist: "daily mix three" is not "Daily Mix 1", "party 2019" not "Party 2025"
+    if re.findall(r"\d+", query) != re.findall(r"\d+", plain):
+        return 0.0
+    best = 0.0
+    for form in name_forms(name):
+        if query == form:
+            return 1.0
+        bare = form.replace(" ", "")
+        best = max(best, difflib.SequenceMatcher(None, flat, bare).ratio())
+        heard, said = sound_key(query), sound_key(form)
+        if heard and said:  # two empty sounds (digits only) are not alike
+            best = max(best, difflib.SequenceMatcher(None, heard, said).ratio())
+        if f" {query} " in f" {form} ":
+            best = max(
+                best,
+                PLAYLIST_SUBSTRING + (1 - PLAYLIST_SUBSTRING) * len(flat) / len(bare),
+            )
+    return best
+
+
+def match_playlist(query, playlists):
+    """The entry of `playlists` (dicts with a "name") that `query`, as heard, names, or None.
+    Every name is scored (playlist_score: the best of a spelling and a sound comparison over
+    the forms of the name; the query as whole words inside a name scores at least
+    PLAYLIST_SUBSTRING, tighter names higher). The best is taken when it scores at least
+    PLAYLIST_ACCEPT and leads the next name by PLAYLIST_MARGIN (PLAYLIST_TIGHT_MARGIN when
+    both hold the query as whole words: "taylor" is the short name, not every name with it in).
+    A query of one character, or of a determiner alone, takes an exact name only."""
+    q = plain_name(query)
+    if not q or q in NOT_A_PLAYLIST_NAME:
+        return None
+    scored = sorted(
+        (
+            (playlist_score(q, p["name"]), i)
+            for i, p in enumerate(playlists)
+            if p.get("name")
+        ),
+        key=lambda t: (-t[0], t[1]),
+    )
+    if not scored:
+        return None
+    best, first = scored[0]
+    if len(q.replace(" ", "")) < 2:
+        return playlists[first] if best >= 1.0 else None
+    exact = [p for p in playlists if p.get("name") and plain_name(p["name"]) == q]
+    # said exactly: no lead needed ("chill" beside "Chill 2"); the first of a name
+    if exact:
+        return exact[0]
+    if best < PLAYLIST_ACCEPT:
+        return None
+    return playlists[first] if leads_the_rest(scored, playlists) else None
+
+
+def leads_the_rest(scored, playlists):
+    """Whether the best of `scored` ((score, index), best first) leads the next name by the
+    margin. Two entries of one name are one playlist to the voice: the next name is another one."""
+    best, first = scored[0]
+    rest = [
+        t
+        for t in scored[1:]
+        if plain_name(playlists[t[1]]["name"]) != plain_name(playlists[first]["name"])
+    ]
+    if not rest:
+        return True
+    tight = (
+        best >= PLAYLIST_SUBSTRING and rest[0][0] >= PLAYLIST_SUBSTRING and best < 1.0
+    )
+    return best - rest[0][0] >= (PLAYLIST_TIGHT_MARGIN if tight else PLAYLIST_MARGIN)
 
 
 ALIASES_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "aliases.json")
@@ -1306,7 +1571,7 @@ Q_MAX = 200  # characters of a name to search for; longer is not a song or artis
 
 def missing_arg(name, args):
     """Why `args` lack what intent `name` needs, or "" when they have it."""
-    if name in ("play_named", "play_artist"):
+    if name in ("play_named", "play_artist", "play_playlist"):
         q = args.get("q", "").strip()
         return "" if 0 < len(q) <= Q_MAX else "bad q"
     if name in ("set_volume", "lamp_level"):
@@ -1370,11 +1635,11 @@ def intent_problem(raw):
     return bad_arg(ROWS[name][1], args) or missing_arg(name, args)
 
 
-def origin_refusal(intent, origin):
+def origin_refusal(intent, origin, in_context=None):
     """Why a session of this `origin` may not run `intent` locally, or "" when it may: the
-    same rules match() and heard_command() apply."""
+    same rules match() and heard_command() apply. `in_context` is as for `allowed`."""
     core = normalize(intent.text)
-    if not allowed(intent, origin):
+    if not allowed(intent, origin, in_context):
         return "origin"
     if origin in NO_WAKE_ORIGINS and not has_media_word(core):
         return "no media word"
@@ -1385,27 +1650,298 @@ def origin_refusal(intent, origin):
     return ""
 
 
-def listener_intent(raw, text, origin):
+def listener_intent(raw, text, origin, in_context=None):
     """(Intent, "") for the intent the listener sent with a session, or (None, reason)
     when it is invalid (intent_problem) or the relay's own origin rules refuse it
     (origin_refusal). The Intent's text is `text` normalised the way match() does it, so a
     handler reads the same text either way; the relay trusts the listener's name and
-    arguments only as far as these checks."""
+    arguments only as far as these checks. `in_context` is as for `allowed`."""
     why = intent_problem(raw)
     if why:
         return None, why
     name = raw["name"]
     intent = Intent(name, ROWS[name][0], dict(raw.get("args", {})), normalize(text))
-    why = origin_refusal(intent, origin)
+    why = origin_refusal(intent, origin, in_context)
     return (None, why) if why else (intent, "")
 
 
-def heard_command(text, playing=None):
+# ---- stop, hold and resume: whole-utterance phrases ----------------------------------------
+# The contract with iris-listen (docs/voice/behaviour.md "Stop and hold"): the listener
+# writes SPOOL/.barge as `stop`, `hold` or `name` from these same lists, and the relay reads
+# the same lists for a session that reaches it. A phrase counts only as the WHOLE utterance
+# (said twice is the same phrase: "stop stop"). Apostrophes are dropped before matching.
+BARGE_LEAD = frozenset(
+    {"hey", "hi", "ok", "okay", "so", "um", "uh", "hmm", "iris", "friday"}
+)
+BARGE_TRAIL = frozenset({"please", "iris", "friday"})
+STOP_PHRASES = frozenset(
+    {
+        "stop",
+        "stop it",
+        "stop that",
+        "stop talking",
+        "cancel",
+        "cancel it",
+        "cancel that",
+        "never mind",
+        "nevermind",
+        "forget it",
+        "forget that",
+        "enough",
+        "thats enough",
+        "shut up",
+        "be quiet",
+        "quiet",
+    }
+)
+HOLD_PHRASES = frozenset(
+    {
+        "wait",
+        "wait a sec",
+        "wait a second",
+        "wait a minute",
+        "hold on",
+        "hold up",
+        "one sec",
+        "one second",
+        "just a sec",
+        "just a second",
+        "hang on",
+        "pause",
+    }
+)
+RESUME_PHRASES = frozenset(
+    {
+        "go on",
+        "continue",
+        "carry on",
+        "go ahead",
+        "resume",
+        "keep going",
+        "ok go on",
+        "okay go on",
+        "yes go on",
+        "you can continue",
+        "please continue",
+    }
+)
+
+
+def barge_words(text):
+    """The words of `text` for stop, hold and resume matching: lower case, no punctuation or
+    apostrophes, leading address words (BARGE_LEAD) and a trailing "please" or her name
+    dropped, and a phrase said twice reduced to one."""
+    t = re.sub(r"[^a-z0-9 ]", " ", text.lower().replace("\u2019", "").replace("'", ""))
+    words = t.split()
+    while words and words[0] in BARGE_LEAD:
+        words.pop(0)
+    while words and words[-1] in BARGE_TRAIL:
+        words.pop()
+    half = len(words) // 2
+    if len(words) % 2 == 0 and half and words[:half] == words[half:]:
+        words = words[:half]
+    return " ".join(words)
+
+
+def barge_phrase(text):
+    """ "stop", "hold" or "resume" when the whole of `text` is one of those phrases (the
+    lists above), else None. Pure; the relay decides whether anything is in flight."""
+    core = barge_words(text)
+    if core in STOP_PHRASES:
+        return "stop"
+    if core in HOLD_PHRASES:
+        return "hold"
+    if core in RESUME_PHRASES:
+        return "resume"
+    return None
+
+
+def heard_command(text, playing=None, in_context=None):
     """The Intent a session without a wake phrase ("heard", "armed") may run, or None
-    (drop it): a HEARD_OK intent when the words that were said hold a media word. The test
+    (drop it): a HEARD_OK intent when the words that were said hold a media word, or a
+    HEARD_IN_CONTEXT one while `in_context` (as for `allowed`) says music is going. The test
     is on what was said, not on the Intent's text: an alias rewrites "or all" into "pause the
     music", and that "music" is not something he said. `playing` is as for `match`."""
     intent = match(text, "heard", playing)
-    if intent and allowed(intent, "heard") and has_media_word(normalize(text)):
+    if (
+        intent
+        and allowed(intent, "heard", in_context)
+        and has_media_word(normalize(text))
+    ):
         return intent
     return None
+
+
+# ---- the reference for the fast tier: what he usually asks ------------------------------
+#
+# The fast tier's constant system prompt carries a short list of his usual commands and a few
+# sound-alikes, so it can read a garbled far-field transcript by how it sounds. The list is
+# built at import from this table and from aliases.json, never typed into the prompt: a phrase
+# that the matcher no longer maps to its intent is left out, and `reference_gaps` (a test)
+# names the intents the table does not cover. Each entry is (intent name, the phrase shown,
+# a concrete utterance the matcher must map to that intent).
+REFERENCE = (
+    (
+        "Music commands",
+        (
+            ("pause", "pause", "pause the music"),
+            ("resume", "resume", "resume the music"),
+            ("next", "next", "next song"),
+            ("previous", "previous", "previous song"),
+            ("now_playing", "what's playing", "what is playing"),
+            ("volume_up", "volume up", "volume up"),
+            ("volume_down", "volume down", "volume down"),
+            ("set_volume", "volume 40", "set volume to 40"),
+            ("mute", "mute", "mute"),
+            ("play_music", "play music", "play some music"),
+            ("play_named", "play <song>", "play hotel california"),
+            ("play_artist", "play music by <artist>", "play music by metallica"),
+        ),
+    ),
+    (
+        "Lamp commands",
+        (
+            ("lamp_on", "on", "lamp on"),
+            ("lamp_off", "off", "lamp off"),
+            ("lamp_brighter", "brighter", "lamp brighter"),
+            ("lamp_dimmer", "dimmer", "lamp dimmer"),
+            ("lamp_look", "warm, red", "lamp warm"),
+            ("lamp_party", "party, disco, rainbow mode", "lamp party mode"),
+        ),
+    ),
+    (
+        "Timers",
+        (
+            ("timer_set", "timer for 5 minutes", "set a timer for 5 minutes"),
+            ("timer_cancel", "cancel the timer", "cancel the timer"),
+            ("timer_left", "time left", "how long is left on the timer"),
+        ),
+    ),
+    (
+        "Also",
+        (
+            ("time", "what time is it", "what time is it"),
+            ("date", "what's the date", "what is the date"),
+            ("stop_speech", "stop talking", "stop talking"),
+        ),
+    ),
+)
+# Intents that are no usual request to list (pleasantries, call mode, or one the entries above
+# already cover in other words, which keeps the reference short); every other INTENTS row must be in REFERENCE.
+REFERENCE_SKIPPED = frozenset(
+    {
+        "thanks",
+        "goodbye",
+        "good_morning",
+        "call_start",
+        "call_end",
+        "lamp_toggle",
+        "lamp_party_stop",
+        "unmute",  # said like "mute", which is listed
+        "lamp_level",  # "lamp ... percent", said like the other lamp commands
+        "lamp_music",
+        "play_playlist",  # a free-text name, said like "play <song>"; never a guess
+    }
+)
+# The "replace" targets whose misheard words are shown, and the "bent" words shown for the
+# lost first sound of "pause the music" (kept only while aliases.json still lists them).
+SOUND_ALIKE_TARGETS = ("lamp",)
+SOUND_ALIKE_BENT = ("person", "puzzle")
+SOUND_ALIKE_PER_TARGET = 2
+
+
+def reference_gaps():
+    """The INTENTS names that are neither in REFERENCE nor in REFERENCE_SKIPPED: a new
+    intent must be listed for the fast tier or skipped on purpose."""
+    shown = {name for _, entries in REFERENCE for name, _, _ in entries}
+    return sorted({r[0] for r in INTENTS} - shown - REFERENCE_SKIPPED)
+
+
+def reference_names():
+    """The intent names the reference lists: the usual local commands (music, volume, lamp,
+    timers, time and date, stop talking). Call start and end, goodbye and the rest of
+    REFERENCE_SKIPPED are not among them."""
+    return {name for _, entries in REFERENCE for name, _, _ in entries}
+
+
+def reference_intent(text):
+    """The Intent that `text` is when it is one of the usual commands the reference lists
+    (matched as a wake session would), else None: what a "Did you mean ...?" guess may be."""
+    found = match(text, "wake")
+    return found if found is not None and found.name in reference_names() else None
+
+
+def rewrite_of(text, origin, intent):
+    """The words `intent` was matched on when they are not the words said: an alias ("lamb
+    off" read as "lamp off"), a repaired lamp look, a bent or learned command. None when the
+    intent stands on the words as said (a row of the table covers them whole) or when there
+    is no intent. Pure: a repair of the transcript that the relay's own matcher made, for the
+    repairs store."""
+    core = normalize(text)
+    if intent is None or not core:
+        return None
+    if any(first_match(core, patterns) for _, patterns, _ in INTENTS):
+        return None
+    return intent.text if intent.text and intent.text != core else None
+
+
+def transport_or_volume(name):
+    """The family of the music intent `name` for telling an undo from a new command: "volume"
+    for the volume intents, "transport" for the other music ones; the subject (lamp, timer)
+    for the rest, the name itself when it has none."""
+    subject = SUBJECTS.get(name)
+    if subject == MUSIC_SUBJECT:
+        return "volume" if name in VOLUME_INTENTS else "transport"
+    return subject or name
+
+
+VOLUME_INTENTS = frozenset({"volume_up", "volume_down", "set_volume", "mute", "unmute"})
+
+
+def sound_alikes(path=None):
+    """The sound-alike line of the reference from the alias file `path` (default
+    ALIASES_PATH): "lamb, lump = lamp", the misheard words of SOUND_ALIKE_TARGETS (single
+    words, SOUND_ALIKE_PER_TARGET of each), then the bent words as "person songs, puzzle songs
+    = pause the music (while music plays)". "" when the file is absent or has none."""
+    try:
+        with open(path or ALIASES_PATH, encoding="utf-8") as f:
+            raw = json.load(f)
+    except (OSError, ValueError):
+        return ""
+    parts = []
+    table = {k.lower(): v.lower() for k, v in raw.get("replace", {}).items()}
+    for target in SOUND_ALIKE_TARGETS:
+        heard = [k for k, v in table.items() if v == target and " " not in k]
+        if heard:
+            parts.append(f"{', '.join(heard[:SOUND_ALIKE_PER_TARGET])} = {target}")
+    for entry in raw.get("bent", []):
+        words = [w for w in SOUND_ALIKE_BENT if w in entry.get("heard", [])]
+        objects = entry.get("objects", [])
+        if (
+            words
+            and "songs" in objects
+            and normalize(entry.get("to", "")) == "pause the music"
+        ):
+            shown = ", ".join(f"{w} songs" for w in words)
+            parts.append(f"{shown} = pause the music (while music plays)")
+    return "; ".join(parts)
+
+
+def usual_commands(path=None):
+    """The fast tier's reference of his usual commands: one line per family of REFERENCE
+    ("Music: pause, resume, ..."), only the phrases the matcher still maps to their intent,
+    then the sound-alikes. Pure, and the same bytes on every call (the prompt that holds it
+    must stay cacheable)."""
+    lines = []
+    for family, entries in REFERENCE:
+        shown = [
+            phrase
+            for name, phrase, sample in entries
+            if (found := match(sample, "wake")) is not None and found.name == name
+        ]
+        if shown:
+            lines.append(f"{family}: {', '.join(shown)}.")
+    alikes = sound_alikes(path)
+    if alikes:
+        lines.append(f"Sound-alikes: {alikes}.")
+    return "\n".join(lines)

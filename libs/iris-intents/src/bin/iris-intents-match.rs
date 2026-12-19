@@ -34,8 +34,8 @@ use std::path::PathBuf;
 
 use iris_intents::{
     call_minutes, duration_seconds, listener_intent, normalize, short_unmatched, Aliases, Intent,
-    LearnedAliases, Matcher, Origin, Subject, HEARD_OK, LOOKS, MEDIA_WORDS, NIGHT_LOOKS,
-    NUMBER_WORDS, PARTY_MODES, UNITS,
+    LearnedAliases, Matcher, Origin, Subject, HEARD_IN_CONTEXT, HEARD_OK, LOOKS, MEDIA_WORDS,
+    MUSIC_CONTEXT_INTENTS, NIGHT_LOOKS, NUMBER_WORDS, PARTY_MODES, UNITS,
 };
 use serde_json::{json, Map, Value};
 
@@ -95,10 +95,12 @@ fn args_of(req: &Value) -> Result<&Map<String, Value>, String> {
 fn listener(req: &Value, text: &str) -> Answer {
     let raw = req.get("raw").unwrap_or(&Value::Null);
     let origin = origin_of(req)?;
-    Ok(match listener_intent(raw, text, origin) {
-        Ok(intent) => json!({"intent": intent_json(Some(intent)), "why": ""}),
-        Err(why) => json!({"intent": null, "why": why}),
-    })
+    Ok(
+        match listener_intent(raw, text, origin, flag(req, "in_context")) {
+            Ok(intent) => json!({"intent": intent_json(Some(intent)), "why": ""}),
+            Err(why) => json!({"intent": null, "why": why}),
+        },
+    )
 }
 
 fn context(req: &Value, text: &str, matcher: &Matcher) -> Answer {
@@ -125,6 +127,8 @@ fn vocabulary() -> Value {
         "number_words": sorted(NUMBER_WORDS),
         "units": sorted(UNITS),
         "heard_ok": sorted(HEARD_OK),
+        "heard_in_context": sorted(HEARD_IN_CONTEXT),
+        "music_context_intents": sorted(MUSIC_CONTEXT_INTENTS),
         "media_words": sorted(MEDIA_WORDS),
     })
 }
@@ -134,7 +138,9 @@ fn about_text(op: &str, req: &Value, matcher: &Matcher) -> Answer {
     let text = text_of(req)?;
     Ok(match op {
         "match" => intent_json(matcher.matches(text, origin_of(req)?, flag(req, "playing"))),
-        "heard" => intent_json(matcher.heard_command(text, flag(req, "playing"))),
+        "heard" => {
+            intent_json(matcher.heard_command(text, flag(req, "playing"), flag(req, "in_context")))
+        }
         "alias" => json!(matcher.alias(&normalize(text))),
         _ => json!(normalize(text)),
     })

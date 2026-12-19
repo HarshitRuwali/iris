@@ -250,8 +250,7 @@ mod tests {
         assert_eq!(
             names,
             [
-                "duplicate code",
-                "gitleaks",
+                "changed paths",
                 "pre-commit hooks",
                 "python",
                 "repo checks",

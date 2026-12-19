@@ -75,6 +75,10 @@ class FakeDeps:
         self.terms_dir = pathlib.Path(tempfile.mkdtemp(prefix="iris-test-terms-"))
         self.journals = {}  # unit -> text, or None for "journalctl failed"
         self.journal_calls = []
+        self.speaker_answer = ("ok", "")  # what the speaker check says: (verdict, text)
+
+    def speaker(self):
+        return self.speaker_answer
 
     # presence ---------------------------------------------------------------------
     def set_presence(self, state, checked_ago=0, voice_ago=None):

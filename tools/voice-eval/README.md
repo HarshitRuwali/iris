@@ -108,6 +108,40 @@ JSONL, one line per script line:
 Lines are in the order they are read. `score.py` refuses a script with a missing key, an
 unknown kind, a duplicate `id`, or `no_wake` on an addressing line.
 
+## Garbled transcripts
+
+`garbled_eval.py` measures how the fast tier reads noisy far-field text, the prompt in this
+checkout against an older one (`--old-ref`, default `origin/perf/fast-prompt-cache`).
+`garbled-cases.jsonl` holds the invented cases (text, the state the model is told, and what
+is wanted: `local:<intent>`, `ask:<part of the guess>`, `do:<part of the request>`, `hermes` or
+`drop`; the state may hold the player, `lamp` and `timers` lines, the `origin` (wake or follow) and
+the conversation so far). A case the
+relay's matcher takes is a local command for both prompts and is not sent to the model. It
+posts one request per other case to `IRIS_FAST_URL` (the environment, else that one key of
+`~/.config/iris/env`), once for each prompt, and prints how many cases each prompt got
+correct, wrong, asked about when it should not have (ask-on-clear), dropped when they
+were real (drop-of-real) and acted on when they should not have been (bad-do). The model server is shared with the voice loop: run it once, not in
+a loop. `--dry-run` builds every body and sends nothing. See
+[the fast tier](../../docs/voice/fast-tier.md#a-garbled-request-and-a-question-when-unsure).
+
+```
+python3 -I tools/voice-eval/garbled_eval.py [--cases FILE] [--old-ref REF] [--dry-run]
+python3 -I tools/voice-eval/test_garbled_cases.py
+```
+
+## The repairs store
+
+`repairs_report.py` reads the relay's repairs store (every request whose words heard and words
+acted on differ, with the recording) and prints counts by how, outcome, intent and player state
+and the share that is a training label; `--export MANIFEST` writes the labelled pairs as a NeMo
+manifest. It uploads nothing and changes nothing in the store. Fields, location and the pause
+file are in [the repairs store](../../docs/voice/corpus-and-eval.md#the-repairs-store).
+
+```
+python3 -I tools/voice-eval/repairs_report.py [--dir DIR] [--export MANIFEST]
+python3 -I tools/voice-eval/test_repairs_report.py
+```
+
 ## Privacy
 
 Recordings and transcripts are his voice and his room. Keep them, the scripts for them and
@@ -120,7 +154,9 @@ and counts, and never the environment. The tests use hand-written text fixtures 
 ```
 python3 -I tools/voice-eval/test_score.py
 python3 -I tools/voice-eval/test_replay_config.py
+python3 -I tools/voice-eval/test_garbled_cases.py
+python3 -I tools/voice-eval/test_repairs_report.py
 ```
 
 The second one runs `replay.sh --print-config` against a fixture unit and the real unit, and
-one replay with a stand-in listener; it needs no models. CI runs both in the `python` job.
+one replay with a stand-in listener; it needs no models. The third checks the garbled cases against the relay's own matcher, the fourth the repairs report on a fixture store. CI runs all of them in the `python` job.

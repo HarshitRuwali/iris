@@ -86,7 +86,8 @@ def presence_state(now=None):
 
 def post_matrix(text, run=subprocess.run):
     """Post `text` to the voice notes room (else the home room) through iris-matrix-send,
-    never `hermes send`. True when it was sent."""
+    never `hermes send`. True when it was sent, or queued by the gateway for a retry (the
+    homeserver is unreachable: the client exits 0 and prints `queued:` on stderr)."""
     send = os.environ.get(
         "IRIS_MATRIX_SEND", str(pathlib.Path.home() / ".local/bin/iris-matrix-send")
     )

@@ -14,6 +14,9 @@ Under `~/.local/share/iris/`:
 | `wake-sessions/` | guided recording sessions from `record-wake-session.py`: `session.wav`, `clips/`, `labels.csv` | Wake-word training and a held-out test on his voice. Mode 0700; never copied into a repo or the vault. |
 | `eval/`, `train/` | reading scripts and their takes from `record-reading.py` (`eval/read-v1/` is the held-out test), with `clips/` and `manifest.jsonl` from `cut_lines.py` | Measuring and fine-tuning the speech model on his voice. Mode 0700; never copied into a repo or the vault. |
 | `corpus/` | `clips/<ms>.wav` and `index.jsonl` (`ms`, `s`, `score`, no text) from `iris-corpus`: only stretches that match his voiceprint ([Speech corpus](corpus-and-eval.md#speech-corpus)). Deleted after `CORPUS_KEEP_DAYS` (30). | Training the speech recogniser on his voice. Mode 0700, files 0600; never copied into a repo or the vault. |
+| `room/` | `YYYY-MM-DD/<ms>.wav` and `<ms>.json` (text, route, `speaking`) for every utterance the listener decodes, in any voice, including the TV and Iris's own replies heard back (`"speaking": true`). Local only; the day is the UTC date. Nothing is deleted by age: `iris-judge prune` (daily) removes the oldest whole days only while the folder is over `IRIS_ROOM_MAX_GB` or the disk is under `IRIS_ROOM_MIN_FREE_GB` free, never today's ([Wake-free listening](wake-free.md#retention)). | The owner keeps all room audio for training the speech recogniser, and the judge reads it ([Wake-free listening](wake-free.md)). |
+| `judge/` | `log.jsonl` (one line per judged candidate, with the transcript of those sent to the local model), `outcomes.jsonl` (what the relay did with each judged session) and `report.md` (counts, no transcripts). Mode 0700. | Review of the judge and its daily report. Trimmed to `IRIS_JUDGE_LOG_DAYS` (30) days. |
+| `room-labels/` | `labels.jsonl` (the two teacher transcripts and the live text per room clip), `runs.jsonl`, `skip.txt`. Mode 0700; no audio. | Training transcripts for the speech recogniser ([room-label](../../tools/room-label/README.md)). |
 | `voiceprint/` | `enroll-free/*.wav` (the voiceprint: stretches of his free take and of his talk over music and over the TV), `free/`, `music-talk/`, `tv-talk/` (those takes, with `*-seg/` cuts), `tv/` and `tv-seg/` (a take of the TV alone, the impostor check), `enroll/*.wav` (name clips, no longer used) and `cohort-mean.txt` | Read by `iris-corpus`; the TV take checks the threshold. Mode 0700. |
 | `voice-notes-room` | the room id | Read by the relay. |
 | `work-room` | the work room's id, mode 0600; absent until `make-work-room.py` writes it | Read by the relay on each work post, see [Work room](work-room.md#work-room). |
@@ -26,9 +29,14 @@ Under `~/.local/share/iris/`:
 | `aliases.learned.json` | the whole misheard utterances `iris-learn` found to mean a local command (`heard`, `to`, `while_playing`, `count`, `added`; no audio) | Read by `iris_intents.py`, which reloads it when it changes; written only by `iris-learn`, never by `install.sh`. See [Learned aliases](fast-path.md#learned-aliases). |
 | `lamp-state.json` | the lamp's last commanded power, look, mode and brightness (mode 0600) | The lamp cannot report its state, so `iris-lamp on` and `status` read it back. |
 
-Privacy: speech is transcribed on the box. On the box, audio is kept in seven places
+Privacy: speech is transcribed on the box. On the box, audio is kept in eight places
 only:
 
+- `room/`, for training: every utterance the listener decodes, in every voice (his, other
+  people's, the TV, and Iris's own replies heard back), as wav and json, until `iris-judge
+  prune` frees disk space (oldest whole days first, only over the size or free-space limits).
+  Each night `iris-room-label` copies the new clips to the private GPU host over SSH for
+  transcription and deletes them there when the job ends; nothing goes to a hosted service.
 - `voice-spool/`, briefly: a session waits there for the relay. A lone `heard` command and
   speech in the answer window (an `armed` session) are spooled too, before the relay
   decides what to do with them.
@@ -46,10 +54,12 @@ only:
   (never on disk) are written there only when a wake follows within `MISS_WINDOW_S`; at most
   `MISS_KEEP` files stay. The directory is `MISS_DIR`, off when it is unset.
 - `corpus/`, while `iris-corpus` runs: stretches of speech that match his voiceprint, for up
-  to `CORPUS_KEEP_DAYS`. Other voices are scored in memory and never written.
+  to `CORPUS_KEEP_DAYS`. `iris-corpus` itself writes only his voice; other voices reach the
+  disk only through `room/`, above.
 
 Everything else (speech without a wake phrase that is neither a follow-up nor a media
-command) is transcribed in memory and dropped, except for the `EMPTY_DIR` debug switch,
+command) is dropped by the wake path after transcription, apart from its copy in `room/`
+above, and except for the `EMPTY_DIR` debug switch,
 which stays unset, and for an empty capture just before a wake (`MISS_DIR`, above). Transcripts also reach the user journal: the listener's `SESSION` lines
 (and `HEARD` lines for a lone media command) carry the text, and `WAKE_DEBUG`, also unset,
 would add the text of everything dropped. The relay's own log carries lengths and
@@ -97,6 +107,19 @@ pause with the `EARLY_CONFIRM_S` silence), and the `SESSION` line splits it as
   the relay falls back without a log line. Check `systemctl --user status iris-tts`: the
   server is not enabled by `install.sh`, and exits at start without its model.
 - Mic silent: `wpctl get-volume @DEFAULT_AUDIO_SOURCE@` and look for `[MUTED]`.
+- She answers in the journal, `wpctl get-volume` shows an audible sink, and nothing is heard (replies
+  arrive in Matrix with `(speaker muted) `, or `iris-notify` posted `Speaker silent`): the card's own
+  hardware level is at 0. The EMEET OfficeCore M0 Plus reports a bogus dB range (0 to 0.39 dB), so
+  PipeWire sets its hardware PCM to 0 for any sink volume under 100 %. `iris-deploy-check` says
+  `WARN speaker: ...` with the fix. The fix is the WirePlumber rule
+  `deploy/voice/wireplumber/51-emeet-soft-volume.conf` (`api.alsa.soft-mixer = true`, matched by
+  model), installed by `deploy/voice/install.sh speaker`: once it is in place run
+  `systemctl --user restart wireplumber` (the installer never does; the listener exits with
+  "no target node available" and systemd brings it back within about 30 s), then check the volume with
+  `wpctl get-volume <sink id>` (`wpctl` takes the numeric id from `wpctl status -n`, not the node name
+  that `IRIS_SINK` holds). Until the rule is active `wpctl set-volume <sink id> 1.0` brings the sound
+  back.
+  `wpctl inspect <device id>` showing `api.alsa.soft-mixer = "true"` confirms the rule is active.
 - The EMEET firmware hangs on rapid stream open/close. Press the power button on the
   device, or unplug it and plug it in again. Do not restart `iris-listen` in a loop (the
   unit uses `RestartSec=30` for this reason).
@@ -123,8 +146,8 @@ pause with the `EARLY_CONFIRM_S` silence), and the `SESSION` line splits it as
   produced, and add the spelling to `WAKE` in `services/iris-listen/src/wake.rs` (with a
   row in its transcript table). Unset it afterwards: it writes whatever the TV said into the journal.
 - A short music command with no wake word does nothing: the listener needs a media word
-  (song, songs, music, track, spotify, player, playback, volume, louder, quieter, softer),
-  at most `HEARD_MAX_WORDS` words and `HEARD_MAX_S` seconds, and no open wake window or
+  (song, songs, music, track, spotify, player, playback, volume, louder, quieter, softer,
+  playlist), at most `HEARD_MAX_WORDS` words (four more with "playlist") and `HEARD_MAX_S` seconds, and no open wake window or
   session (inside one it is an ordinary follow-up). The relay then needs a player or volume word and one of
   the music and volume intents; its journal says `heard session dropped (...)` when it
   throws one away.

@@ -23,7 +23,9 @@ JOB_ID.progress and the latest one is kept in the job's record (JOB_ID.json). A 
 ends early (out of steps or time) is recorded as stopped, with the reason and how far it
 got. A record carries `budget_s` (the helper's time budget), `model` and `provider` (what
 `start` resolved; the worker uses these, not the environment it finds later) and, when
-the worker runs in a systemd scope, `unit` (the scope's name, for `systemctl --user stop`).
+the worker runs in a systemd scope, `unit` (the scope's name, for `systemctl --user stop`)
+and, when Hermes ran the `start`, `session` (its HERMES_SESSION_ID: the voice relay cancels the
+jobs a voice request started, found by this field and `started_ts`, when he says stop).
 
 When a job ends nothing is spoken. The worker posts the outcome to Matrix with
 `iris-matrix-send -q -t TARGET --text-only -` with the text on stdin (the gateway's live
@@ -593,6 +595,9 @@ def _deliver(job: dict) -> None:
         failure, failed = f"{type(exc).__name__}: {exc}", True
     if failed:
         _log_stderr(job["id"], f"deliver to {target} failed ({failure})")
+    elif done.stderr.startswith("queued:"):
+        # exit 0: the gateway took the post and retries it itself, so it is not repeated here
+        _log_stderr(job["id"], f"deliver to {target} queued by the gateway for a retry")
     _update(job["id"], delivered=True)  # the send was tried; it is never repeated
 
 
@@ -870,6 +875,18 @@ def _run_hermes(
 # --- launching ---------------------------------------------------------------------------
 
 
+SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+
+
+def _caller_session() -> str:
+    """The Hermes session that ran this `start`: Hermes puts it in HERMES_SESSION_ID for
+    every command its terminal tool runs. The voice relay reads it back from the record to
+    cancel the jobs a request started when he says stop. "" for a start from a shell (no
+    such variable) or a value that is not a plain session id."""
+    value = os.environ.get("HERMES_SESSION_ID", "").strip()
+    return value if SESSION_ID.fullmatch(value) else ""
+
+
 def _new_job(
     title: str,
     goal: str,
@@ -911,6 +928,9 @@ def _new_job(
         job["deliver"] = deliver
     if work:
         job["work"] = True
+    session = _caller_session()
+    if session:
+        job["session"] = session
     _save(job)
     return job
 

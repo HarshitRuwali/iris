@@ -49,7 +49,9 @@ RELAY = HERE.parent
 REPO = HERE.parents[2]
 FIXTURE = REPO / "libs" / "iris-intents" / "tests" / "fixtures" / "cases.json"
 MIN_CASES = 50_000
-MAX_SECONDS = 60
+# The limit catches a slowdown by a large factor (a pattern that went exponential), not a
+# slower machine (the CI runner VM took 75 s for a run that passed).
+MAX_SECONDS = 150
 ORIGINS = ("wake", "follow", "armed", "heard")
 SUBJECTS = ("lamp", "music", "timer")
 STEPS = (
@@ -341,7 +343,14 @@ def fixture_cases(corpus):
         corpus.add("fixture", op="alias", text=row["text"])
     for row in data["heard"]:
         for playing in (False, True):
-            corpus.add("fixture", op="heard", text=row["text"], playing=playing)
+            for in_context in (False, True):
+                corpus.add(
+                    "fixture",
+                    op="heard",
+                    text=row["text"],
+                    playing=playing,
+                    in_context=in_context,
+                )
     for row in data["context"]:
         corpus.add(
             "fixture",
@@ -488,8 +497,14 @@ def alias_cases(corpus, intents, base):
 
 def heard_cases(corpus, base):
     for text in rng.sample(base, min(len(base), 2500)):
-        corpus.add("heard", op="heard", text=text, playing=rng.random() < 0.5)
-        corpus.add("heard", op="heard", text=decorate(text), playing=rng.random() < 0.5)
+        for said in (text, decorate(text)):
+            corpus.add(
+                "heard",
+                op="heard",
+                text=said,
+                playing=rng.random() < 0.5,
+                in_context=rng.random() < 0.5,
+            )
 
 
 def bent_said(entry):
@@ -706,6 +721,7 @@ def listener_cases(corpus, intents, base):
             raw=raw,
             text=rng.choice(base + ["", "play", "louder", "turn it up", "on a call"]),
             origin=rng.choice(ORIGINS),
+            in_context=rng.random() < 0.5,
         )
     for text in (
         "a",
@@ -1033,6 +1049,8 @@ def python_vocabulary(intents):
         "number_words": sorted(intents.NUMBER_WORDS),
         "units": units,
         "heard_ok": sorted(intents.HEARD_OK),
+        "heard_in_context": sorted(intents.HEARD_IN_CONTEXT),
+        "music_context_intents": sorted(intents.MUSIC_CONTEXT_INTENTS),
         "media_words": sorted(intents.MEDIA_WORDS),
     }
 
@@ -1046,8 +1064,10 @@ def python_answer(intents, req):
     playing = (lambda: flag) if req.get("probe") or flag else None
     if op == "match":
         return comparable(intents.match(text, origin, playing))
+    # the relay passes a probe for "is music going"; a request that says nothing has none
+    context = (lambda: True) if req.get("in_context") else None
     if op == "heard":
-        return comparable(intents.heard_command(text, playing))
+        return comparable(intents.heard_command(text, playing, context))
     if op == "context":
         found = intents.context_match(
             text,
@@ -1060,7 +1080,7 @@ def python_answer(intents, req):
     if op == "short":
         return intents.short_unmatched(text, req["subject"])
     if op == "listener":
-        found, why = intents.listener_intent(req["raw"], text, origin)
+        found, why = intents.listener_intent(req["raw"], text, origin, context)
         return {"intent": comparable(found), "why": why}
     if op == "vocabulary":
         return python_vocabulary(intents)

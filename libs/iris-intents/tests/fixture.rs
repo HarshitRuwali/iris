@@ -157,7 +157,7 @@ fn the_heard_rows_of_the_fixture_run_or_are_dropped() {
     let m = matcher();
     for row in rows {
         let playing = row["playing"].as_bool().unwrap_or(false);
-        let got = m.heard_command(text(row), playing);
+        let got = m.heard_command(text(row), playing, false);
         assert_eq!(got.is_some(), row["runs"].as_bool().expect("runs"), "{row}");
         if let (Some(got), Some(name)) = (&got, row["name"].as_str()) {
             assert_eq!(got.name, name, "{row}");

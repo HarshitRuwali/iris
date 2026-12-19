@@ -66,6 +66,7 @@ class Fake:
         self.t = now
         self.signal = "lan"
         self.voice = None
+        self.verified = None  # the newest speaker-verified voice
         self.calls = []
         self.paused = False
         self.pong_ip = None  # the LAN address the ping answered from
@@ -84,6 +85,9 @@ class Fake:
 
     def last_voice(self):
         return self.voice
+
+    def last_verified_voice(self):
+        return self.verified
 
     def phone_lan_ip(self):
         return self.pong_ip
@@ -136,14 +140,19 @@ def make_cfg(**extra):
     return presence.Config(env, home=SCRATCH)
 
 
-def run(cfg, fake, signal, minutes, voice=None, every=2):
-    """Tick every `every` minutes for `minutes` minutes with a constant signal."""
+def run(cfg, fake, signal, minutes, voice=None, every=2, verified=None):
+    """Tick every `every` minutes for `minutes` minutes with a constant signal. `voice`
+    sets the newest voice of any kind; `verified` the newest speaker-verified voice (also
+    a voice of any kind)."""
     st = None
     for _ in range(max(1, minutes // every)):
         fake.t += every * 60
         fake.signal = signal
         if voice is not None:
             fake.voice = voice(fake.t) if callable(voice) else voice
+        if verified is not None:
+            fake.verified = verified(fake.t) if callable(verified) else verified
+            fake.voice = max(fake.voice or 0, fake.verified) or None
         st = presence.tick(cfg, fake)
     return st
 
@@ -328,9 +337,30 @@ class Override(unittest.TestCase):
         override holds until the phone is seen, or he says so."""
         self.set_override(None)
         run(self.cfg, self.fake, "off", 3 * 60 + 4)
-        st = run(self.cfg, self.fake, "off", 4, voice=lambda t: t - 60)
+        st = run(self.cfg, self.fake, "off", 4, verified=lambda t: t - 60)
         self.assertEqual((st["state"], st["auto_state"]), ("away", "home"))
         self.assertIsNotNone(st["override"])
+
+    def test_an_unverified_voice_does_not_bring_away_home(self):
+        """From away, an accepted session or a local command is no proof he is back: in a
+        quiet room it is never scored, and a TV at an empty home makes them. Only his
+        speaker-verified voice (or the phone) ends away."""
+        run(self.cfg, self.fake, "off", 3 * 60 + 4)
+        self.fake.calls.clear()
+        st = run(self.cfg, self.fake, "off", 10, voice=lambda t: t - 60)
+        self.assertEqual((st["state"], st["auto_state"]), ("away", "away"))
+        self.assertEqual(self.fake.acts("announce"), [])
+        st = run(self.cfg, self.fake, "off", 2, verified=lambda t: t - 60)
+        self.assertEqual(st["state"], "home")
+        self.assertIn("speaker-verified", st["reason"])
+
+    def test_an_unverified_voice_still_keeps_home(self):
+        """At home, a short command still counts: it is home evidence of its own, as
+        before, not only something that holds off away."""
+        run(self.cfg, self.fake, "lan", 4)
+        st = run(self.cfg, self.fake, "off", 3 * 60 + 20, voice=lambda t: t - 60)
+        self.assertEqual(st["state"], "home")
+        self.assertTrue(st["reason"].startswith("his voice was kept"), st["reason"])
 
     def test_a_short_absence_does_not_end_the_override(self):
         """The phone unseen for less than the away time is a sleeping phone, not a
@@ -656,7 +686,7 @@ class Dusk(unittest.TestCase):
         self.dark()
         run(self.cfg, self.fake, "off", 3 * 60 + 2)  # unknown, then away
         self.fake.calls.clear()
-        st = run(self.cfg, self.fake, "unseen", 4, voice=lambda t: t)
+        st = run(self.cfg, self.fake, "unseen", 4, verified=lambda t: t)
         self.assertEqual(st["state"], "home")
         self.assertEqual(self.fake.lamps(), [])
         self.assertTrue(self.fake.acts("matrix")[0][1].endswith("again."))
@@ -1350,6 +1380,50 @@ class RealSystem(unittest.TestCase):
         self.assertEqual(system.last_voice(), 1795799999.0)  # now the voice is newer
         broken = stub(self.dir, "journalctl2", "exit 1\n")
         self.assertIsNone(self.system(IRIS_PRESENCE_JOURNALCTL=broken).last_command())
+
+    def test_a_request_the_gate_scored_as_his_is_verified(self):
+        journal = (
+            "1795756085.773780 box python3[2]: 10:40:13 local pause (54 ms)\n"
+            "1795756090.100000 box python3[2]: voiceprint: wake score -0.04 busy room: "
+            "dropped, not his voice reason=busy\n"
+            "1795756095.200000 box python3[2]: voiceprint: follow score 0.31 busy room: "
+            "his voice reason=after-drop\n"
+            "1795756099.300000 box python3[2]: voiceprint: wake score -0.10 busy room: "
+            "dropped, not his voice reason=owner\n"
+        )
+        system = self.system(IRIS_PRESENCE_JOURNALCTL=journal_stub(self.dir, journal))
+        self.assertEqual(system.last_verified_voice(), 1795756095.2)
+        index = system.cfg.corpus_index
+        index.parent.mkdir(parents=True)
+        index.write_text('{"ms": 1795799999000}\n')
+        self.assertEqual(system.last_verified_voice(), 1795799999.0)
+
+    def test_a_gate_score_below_the_voice_mark_is_not_verified(self):
+        def line(score):
+            return (
+                f"1795756095.200000 box python3[2]: voiceprint: wake score {score} "
+                "busy room: his voice reason=owner\n"
+            )
+
+        for score, expected in (("0.29", None), ("0.30", 1795756095.2)):
+            system = self.system(
+                IRIS_PRESENCE_JOURNALCTL=journal_stub(self.dir, line(score))
+            )
+            self.assertEqual(system.last_verified_voice(), expected, score)
+        low = self.system(
+            IRIS_PRESENCE_JOURNALCTL=journal_stub(self.dir, line("0.20")),
+            IRIS_PRESENCE_VOICE_MIN="0.15",
+        )
+        self.assertEqual(low.last_verified_voice(), 1795756095.2)
+
+    def test_an_unscored_command_is_not_verified(self):
+        journal = (
+            "1795756085.773780 box python3[2]: 10:40:13 local pause (54 ms)\n"
+            "1795756088.500000 box python3[2]: 10:40:13 session (23 chars)\n"
+        )
+        system = self.system(IRIS_PRESENCE_JOURNALCTL=journal_stub(self.dir, journal))
+        self.assertIsNone(system.last_verified_voice())
+        self.assertEqual(system.last_voice(), 1795756088.5)
 
     def test_a_name_wake_the_relay_dropped_is_not_his_voice(self):
         journal = (

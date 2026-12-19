@@ -19,7 +19,7 @@
       "touched"
     ],
     "fast": [
-      {"request":{"max_tokens":200,"messages":[{"prompt":"fnv:be1bae5afd","report":"No weather report is available: a weather question is => hermes.","role":"system"},{"content":"tell me about the weather today","role":"user"}],"model":"qwen3.8-27b","reasoning_effort":"none","stream":true}}
+      {"request":{"max_tokens":200,"messages":[{"prompt":"fnv:b1a3b1b732","role":"system"},{"content":"[Now: <time>. No weather report is available: a weather question is => hermes.]\n\ntell me about the weather today","role":"user"}],"model":"qwen3.8-27b","reasoning_effort":"none","stream":true}}
     ],
     "fs": [
       {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav"]}

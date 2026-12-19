@@ -34,6 +34,9 @@ pub struct Focus {
 pub struct Model {
     /// The focus.
     pub focus: Focus,
+    /// When a wake or follow session last ran a music command (the relay's `Focus.music_at`);
+    /// `None` before any.
+    pub music_at: Option<f64>,
     /// When call mode ends, as the sessions seen so far set it; `None` when off.
     pub call_until: Option<f64>,
     /// When a "call's over" ran last, which makes an older `.call` file stale.
@@ -115,6 +118,16 @@ impl Model {
         };
     }
 
+    /// A wake or follow session ran a music command at `at` (`Focus.note_music`).
+    pub fn note_music(&mut self, at: f64) {
+        self.music_at = Some(at);
+    }
+
+    /// Whether a music command ran within `window` seconds before `t` (`Focus.music_recent`).
+    pub fn music_recent(&self, t: f64, window: u64) -> bool {
+        self.music_at.is_some_and(|at| t - at <= window as f64)
+    }
+
     /// A wake or follow session arrived (`FollowChain.heard`): a wake starts the chain again, a
     /// follow session is not counted until its reply has been spoken.
     pub fn heard(&mut self, wake: bool) {
@@ -131,6 +144,7 @@ impl Model {
                 "at": self.focus.at,
                 "step": self.focus.step,
             },
+            "music_at": self.music_at,
             "call_until": self.call_until,
             "call_ended_at": self.call_ended_at,
             "busy_until": self.busy_until,
@@ -149,6 +163,7 @@ impl Model {
                 at: number(&focus["at"]).unwrap_or(0.0),
                 step: focus["step"].as_str().map(str::to_string),
             },
+            music_at: number(&value["music_at"]),
             call_until: number(&value["call_until"]),
             call_ended_at: number(&value["call_ended_at"]),
             busy_until: number(&value["busy_until"]).unwrap_or(0.0),

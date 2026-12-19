@@ -23,10 +23,13 @@ started (the relay's source calls the same rules "basic mode"):
 - **Without a wake word, a short music command still works**: "stop the song", "next
   song", "volume down", "louder", "pause the music". It must be one utterance of at most
   `HEARD_MAX_WORDS` words and `HEARD_MAX_S` seconds, hold a media word (song, songs,
-  music, track, spotify, player, playback, volume, louder, quieter, softer) and be said
+  music, track, spotify, player, playback, volume, louder, quieter, softer, playlist) and be said
   outside a wake window, with no wake or follow session open. It is spooled on its own as
   origin `heard` and the relay runs only the music and volume intents for it, locally,
-  never through Hermes.
+  never through Hermes. A request to play a playlist ("play from the playlist ABC", with
+  "play list" written as two words too) may be four words longer, because the name is free
+  text, and the relay runs it only while music is on and only when it is his voice (see
+  [Music](music.md#playing-one-of-his-own-playlists)).
 - **Any other speech without a wake word is dropped.** The listener drops it before the
   spool, or the relay deletes the session without a word, a post or a history entry.
 - **The answer window.** When Iris puts a yes/no question to him (a reply of hers ending
@@ -144,11 +147,16 @@ with "Friday" as "On Friday" (`speech_text` in `iris_voice_relay.py`). The rule 
   ("Friday, stop") or saying a stop word
   (stop, wait, quiet, enough, cancel, pause) over a reply stops it (barge-in): while
   `.speaking` exists the listener transcribes the first seconds of speech (at 1.2 s and
-  again at 2.4 s) and touches `.barge` when the partial transcript holds one of those
-  words. The relay then drops the rest of that reply, the sentences already queued and
-  those still streaming in. Other speech, such as a TV, does not interrupt her. The
-  utterance itself is then routed like any other, so it still needs a wake phrase or an
-  open window to become a request.
+  again at 2.4 s) and writes `.barge` when the partial transcript holds one of those
+  words (kind `name`, or `stop` or `hold` when the partial is already such a phrase). The
+  relay then drops the rest of that reply, the sentences already queued and those still
+  streaming in, after `IRIS_BARGE_SETTLE_S` (1.5 s) in which a `stop` or `hold` that the
+  listener decides on once the whole utterance is in can still reach the request. Other
+  speech, such as a TV, does not interrupt her. The utterance itself is then routed like any
+  other, so it still needs a wake phrase or an open window to become a request, except for
+  the whole-utterance phrases of the section below; what the relay then does is in
+  [Stop and hold](stop-hold.md).
+
 - The mic stays open, but only a wake phrase (or the window right after one, or right
   after a reply she spoke) lets speech reach Hermes; a `heard` or `armed` session never does. Background audio can still get
   through right after a wake, so the Hermes instructions say that when the text is not a
@@ -156,8 +164,85 @@ with "Friday" as "On Friday" (`speech_text` in `iris_voice_relay.py`). The rule 
   contains the token anywhere that way, because a weaker model was seen putting a reason
   in front of it: nothing more is spoken, nothing is posted to the room, the exchange is
   not added to the history, and the recording is deleted (its json stays, see What is
-  kept). The exceptions are a request that came right after an acknowledged bare wake and
-  one a clip was already played for: she says "Sorry, I didn't catch that." and the room
-  gets his words and that line (Data flow, step 5).
+  kept). The exceptions are a request that came right after an acknowledged bare wake,
+  one a clip was already played for, and one that was plainly addressed to her (her name
+  first, last or alone, at least two words, and the recording scores as his voice): she
+  says "Sorry, I didn't catch that." and the room gets his words and that line (Data
+  flow, step 5). A request that only mentions her, or that is not in his voice, stays
+  silent.
+- **When she is unsure.** The recogniser garbles far-field speech, so she reads what she
+  hears by how it sounds, with the music state and the conversation, as a person would.
+  When her name was said and the words only might be one of his usual commands ("necks
+  song" while music plays), she asks "Did you mean next song?" instead of guessing or going
+  quiet. "Yes" runs it; "no", anything else or 12 s of silence (`IRIS_ASK_TTL_S`) drops it
+  without a word. See [the fast tier](fast-tier.md#a-garbled-request-and-a-question-when-unsure).
+- **When the context is clear.** She also reads the whole situation: the conversation so far,
+  what is playing, the lamp, the timers. When her name was said (or in a follow-up) and the
+  words are garbled but one reading is clearly the meant one, she does it instead of asking
+  ("how much tie is left on the timer" after a timer, "next wan" while a playlist plays), when it is his
+  voice: a local command runs, anything else goes to Hermes as the interpreted request, and
+  a destructive or outward action still waits for his spoken yes. While music plays, a
+  garbled pause, skip or volume request is acted on at once. The room gets `You: heard: <raw>
+  -> did: <request>`; saying stop, no, undo or don't within `IRIS_UNDO_S` seconds is noted as
+  a correction. Every such repair is kept as a labelled example, see
+  [the repairs store](corpus-and-eval.md#the-repairs-store).
 - Calls: he mutes the EMEET with its button; the mic then hears silence.
 - Never restart the Hermes gateway from a voice run (it kills the run). Ask Argus over A2A.
+
+### Stop and hold
+
+The listener reads a stop or hold phrase, without a wake word, in three situations: while
+`.speaking` exists (or a barge-in was written for that very utterance), while `.pending`
+exists and she is silent (a request is working), and while the listener holds an open session
+with a command in it that is not spooled yet ("Iris, check my mail ... never mind"). Anywhere
+else routing is exactly as before, so a bare "stop" with nothing of hers working still reaches
+the relay's music and lamp rules.
+
+While she speaks the listener checks the partial transcript at 1.2 s and 2.4 s as well as the
+final one, and a partial is classified with the same rules: a partial that already is a whole
+stop phrase, or leads with one, writes `stop`; a whole hold phrase writes `hold`; her name or a
+stop word anywhere else writes `name`, as before. This matters because "Stop." is shorter than
+the lead-in and the closing silence, so it is still open at the first checkpoint and the relay
+would otherwise act on a `name` and let the request go before the final transcript arrives.
+The final transcript is classified too, and a `stop` replaces the `name` written earlier.
+
+The text is normalised first: lower case, punctuation and apostrophes dropped ("that's" is
+"thats", and "Iris's" is "iriss", which is not her name here or in the relay), leading "hey",
+"hi", "ok", "okay", "so", "um", "uh", "hmm", her name and "Friday" skipped, a trailing "please",
+her name or "Friday" dropped. The lists are `STOP_PHRASES` and `HOLD_PHRASES` in
+`services/iris-listen/src/wake.rs`, kept equal to the relay's by
+`tests/phrase-lists-match-test.py`.
+
+| What he says (whole utterance, once or twice) | `.barge` | The utterance |
+|---|---|---|
+| stop, stop it, stop that, stop talking, cancel, cancel it, cancel that, never mind, nevermind, forget it, forget that, enough, that's enough, shut up, be quiet, quiet | `stop` | consumed |
+| wait, wait a sec, wait a second, wait a minute, hold on, hold up, one sec, one second, just a sec, just a second, hang on, pause | `hold` | consumed |
+| a stop phrase that starts a longer utterance after a punctuation break ("Stop, play some jazz instead.") | `stop` | routed as before |
+| a hold phrase that starts a longer utterance ("Wait, make it Tuesday.") while she speaks | `name` | routed as before |
+| "Stop playing", "wait for me", "pause the music", "stop the music", "cancel the timer" | none of these | routed as before |
+
+Other voices. While she speaks a bare phrase is taken (the device removes her own voice from
+the audio, and speed matters). While she is silent, a TV or the far end of a call could say a
+bare "Stop." too, so when the room is busy the phrase needs her name ("Iris, stop"): busy is
+the weak-wake rule's count, at least 2 utterances with words in them, without a wake phrase,
+in the `WAKE_BUSY_S` before the capture. In a quiet room the bare phrase is enough. In the
+silent window an `ignored` utterance that only starts with a stop phrase ("Stop, play some
+jazz.") does not cancel unless her name leads it ("Iris, stop, ..."), and a leading hold
+phrase does nothing there.
+
+A consumed utterance is not spooled, is not a wake or a follow-up and opens no window, and the
+room log, where one is kept, records it with `route` `barge`. Its log line is `BARGE stop` or
+`BARGE hold`, never the words. A consumed stop also drops the listener's own open session that
+is not spooled yet (`SESSION dropped (stop)`, no text); with only that session open and no
+request in flight nothing is written to `.barge`, as there is nothing for the relay to cancel,
+and a bare wake that has no command yet is left alone, so "Iris", then "stop" still reaches the
+relay's music rules. A hold leaves the session. `.barge` is written through a temp file and a
+rename and a weaker kind never replaces a stronger one, so a `stop` is not lost to a `name`
+written a moment earlier. In call mode these phrases are not acted on (the far end may say
+them). If `.barge` cannot be written the utterance is routed as before.
+
+The listener's `STOP_HOLD` and the relay's `IRIS_STOP_HOLD` must be on or off together: with
+only one off, `.barge` carries kinds the other side ignores or phrases it no longer consumes.
+Deploy the relay first: it reads an empty or unknown `.barge` as `name`, so the old listener
+keeps working against it, while a new listener writing `stop` or `hold` to an old relay would
+be read as a plain barge-in. The relay acts on the kind it reads from `.barge`.
