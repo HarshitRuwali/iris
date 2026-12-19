@@ -44,6 +44,8 @@ pub struct Fake {
     pub t: f64,
     pub signal: Signal,
     pub voice: Option<f64>,
+    /// The newest speaker-verified voice.
+    pub verified: Option<f64>,
     pub calls: Vec<Call>,
     pub logs: Vec<String>,
     pub paused: bool,
@@ -65,6 +67,7 @@ impl Fake {
             t: now,
             signal: Signal::Lan,
             voice: None,
+            verified: None,
             calls: Vec::new(),
             logs: Vec::new(),
             paused: false,
@@ -145,6 +148,9 @@ impl System for Fake {
     fn last_voice(&mut self) -> Option<f64> {
         self.voice
     }
+    fn last_verified_voice(&mut self) -> Option<f64> {
+        self.verified
+    }
     fn phone_lan_ip(&self) -> Option<String> {
         self.pong_ip.clone()
     }
@@ -189,6 +195,8 @@ pub enum Voice {
     At(f64),
     /// This many seconds before each tick.
     Ago(f64),
+    /// A speaker-verified voice this many seconds before each tick (also a voice of any kind).
+    VerifiedAgo(f64),
 }
 
 /// The settings, the fake and the data directory of one test.
@@ -257,6 +265,11 @@ impl Rig {
                 Voice::Keep => {}
                 Voice::At(t) => self.fake.voice = Some(t),
                 Voice::Ago(s) => self.fake.voice = Some(self.fake.t - s),
+                Voice::VerifiedAgo(s) => {
+                    let at = self.fake.t - s;
+                    self.fake.verified = Some(at);
+                    self.fake.voice = Some(self.fake.voice.map_or(at, |v| v.max(at)));
+                }
             }
             st = self.tick();
         }

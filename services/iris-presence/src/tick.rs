@@ -169,8 +169,8 @@ fn automatic(
         );
     }
     let signal = phone_signal(system, st);
-    let voice = system.last_voice();
-    (Some(signal), step(st, signal, voice, now, AWAY_AFTER_S))
+    let voices = (system.last_voice(), system.last_verified_voice());
+    (Some(signal), step(st, signal, voices, now, AWAY_AFTER_S))
 }
 
 /// Whether the evening lamp should be tried now, with its bookkeeping kept in `st`.

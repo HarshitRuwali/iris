@@ -30,6 +30,9 @@ pub trait System {
     fn phone(&mut self) -> Signal;
     /// When he was last heard, as epoch seconds.
     fn last_voice(&mut self) -> Option<f64>;
+    /// When his voice was last speaker-verified, as epoch seconds: a kept voice of any kind
+    /// that the speech collector or the voiceprint gate checked.
+    fn last_verified_voice(&mut self) -> Option<f64>;
     /// The LAN address the last `phone()` pong came from.
     fn phone_lan_ip(&self) -> Option<String>;
     /// The Wi-Fi address the neighbour table holds for `ip`, never the gateway's.
@@ -87,9 +90,22 @@ fn default_gateway(out: &str) -> Option<String> {
     (!token.is_empty()).then_some(token)
 }
 
-/// The stamps of `-o short-unix` lines: a line that starts with `<digits>.<digits> `.
-fn journal_stamps(out: &str) -> impl Iterator<Item = f64> + '_ {
-    out.split('\n').filter_map(|line| {
+/// The score of a line: the number between ` score ` and the space after it.
+fn line_score(line: &str) -> Option<f64> {
+    let (_, rest) = line.split_once(" score ")?;
+    let (number, _) = rest.split_once(' ')?;
+    let digits = number.strip_prefix('-').unwrap_or(number);
+    let shaped = !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit() || c == '.');
+    shaped.then(|| python_float(number)).flatten()
+}
+
+/// The stamps of `-o short-unix` lines: a line that starts with `<digits>.<digits> `. With
+/// `score_min`, only the lines whose score is at least that.
+fn journal_stamps(out: &str, score_min: Option<f64>) -> impl Iterator<Item = f64> + '_ {
+    out.split('\n').filter_map(move |line| {
+        if score_min.is_some_and(|min| line_score(line).is_none_or(|score| score < min)) {
+            return None;
+        }
         let (stamp, _) = line.split_once(' ')?;
         let (secs, frac) = stamp.split_once('.')?;
         let digits = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
@@ -179,7 +195,24 @@ impl RealSystem {
     /// wake, also the ones the gate then drops as not his voice. A short command is too short
     /// for the collector's voice check, but it is said by someone in the room.
     pub fn last_command(&self) -> Option<f64> {
-        let pattern = r"local [a-z_]+ \(|session \([0-9]+ chars\)";
+        self.relay_journal_last(r"local [a-z_]+ \(|session \([0-9]+ chars\)", None)
+    }
+
+    /// The newest relay `voiceprint: (wake|follow) score S busy room: his voice` line in the
+    /// last 12 hours with `S` at least `IRIS_PRESENCE_VOICE_MIN` (the gate lets a score from
+    /// 0.12 through, and one lucky TV score must not end away), as epoch seconds: a request the
+    /// voiceprint gate scored and let through, a short command included.
+    pub fn last_scored(&self) -> Option<f64> {
+        self.relay_journal_last(
+            r"voiceprint: (wake|follow) score -?[0-9.]+ busy room: his voice",
+            Some(self.cfg.voice_min),
+        )
+    }
+
+    /// The time of the newest iris-voice-relay journal line in the last 12 hours that matches
+    /// `pattern` (PCRE), as epoch seconds. With `score_min`, a line must also carry ` score S `
+    /// with `S` at least that.
+    fn relay_journal_last(&self, pattern: &str, score_min: Option<f64>) -> Option<f64> {
         let argv = [
             self.cfg.journalctl.as_str(),
             "--user",
@@ -197,7 +230,7 @@ impl RealSystem {
         if ran.code != Some(0) {
             return None;
         }
-        journal_stamps(&ran.out).max_by(f64::total_cmp)
+        journal_stamps(&ran.out, score_min).max_by(f64::total_cmp)
     }
 
     /// The newest `ms` in the speech collector's index, as epoch seconds.
@@ -308,6 +341,16 @@ impl System for RealSystem {
     fn last_voice(&mut self) -> Option<f64> {
         let corpus = self.last_corpus();
         [corpus, self.last_command()]
+            .into_iter()
+            .flatten()
+            .max_by(f64::total_cmp)
+    }
+
+    /// The newer of the speech collector's index and the last request the voiceprint gate
+    /// scored as his.
+    fn last_verified_voice(&mut self) -> Option<f64> {
+        let corpus = self.last_corpus();
+        [corpus, self.last_scored()]
             .into_iter()
             .flatten()
             .max_by(f64::total_cmp)

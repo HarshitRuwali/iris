@@ -21,6 +21,9 @@ pub struct Config {
     pub use_dusk: bool,
     pub greet: bool,
     pub pause_corpus: bool,
+    /// `IRIS_PRESENCE_VOICE_MIN`: the lowest voiceprint score of a relay `his voice` line that
+    /// counts as his speaker-verified voice (the relay's own mark is lower).
+    pub voice_min: f64,
     /// `IRIS_WEATHER_LATLON`: the place, for sunset.
     pub latlon: Option<(f64, f64)>,
     pub tailscale: String,
@@ -63,6 +66,16 @@ fn flag(env: &HashMap<String, String>, key: &str, default: bool) -> bool {
     ["1", "true", "yes", "on"].contains(&trim(value).to_lowercase().as_str())
 }
 
+/// The default of [`Config::voice_min`]: a gate score below this is no proof it was him.
+pub const VOICE_MIN: f64 = 0.30;
+
+/// `text` as a finite number, or `default` when it is missing, empty or no number.
+fn parse_float(text: Option<&String>, default: f64) -> f64 {
+    text.and_then(|t| python_float(t))
+        .filter(|v| v.is_finite())
+        .unwrap_or(default)
+}
+
 /// `(lat, lon)` from `lat,lon`; `None` for anything else.
 pub fn parse_latlon(text: &str) -> Option<(f64, f64)> {
     let (lat, lon) = text.split_once(',')?;
@@ -91,6 +104,7 @@ impl Config {
             use_dusk: flag(env, "IRIS_PRESENCE_DUSK", true),
             greet: flag(env, "IRIS_PRESENCE_GREET", false),
             pause_corpus: flag(env, "IRIS_PRESENCE_PAUSE_CORPUS", false),
+            voice_min: parse_float(env.get("IRIS_PRESENCE_VOICE_MIN"), VOICE_MIN),
             latlon: parse_latlon(&get("IRIS_WEATHER_LATLON", "")),
             tailscale: get("IRIS_PRESENCE_TAILSCALE", "tailscale"),
             journalctl: get("IRIS_PRESENCE_JOURNALCTL", "journalctl"),
@@ -132,6 +146,25 @@ mod tests {
         assert_eq!(parse_latlon(" 1.5 , -2 "), Some((1.5, -2.0)));
         for bad in ["", "x,y", "95,0", "1,2,3", "0,181", "nan,0", "1"] {
             assert_eq!(parse_latlon(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_voice_mark_is_a_finite_number_or_its_default() {
+        for (value, want) in [
+            (None, 0.30),
+            (Some("0.15"), 0.15),
+            (Some(""), 0.30),
+            (Some("loud"), 0.30),
+            (Some("nan"), 0.30),
+            (Some("inf"), 0.30),
+        ] {
+            let pairs: Vec<(&str, &str)> = value
+                .map(|v| ("IRIS_PRESENCE_VOICE_MIN", v))
+                .into_iter()
+                .collect();
+            let cfg = Config::from_env(&env(&pairs), Path::new("/h")).unwrap();
+            assert_eq!(cfg.voice_min, want, "{value:?}");
         }
     }
 

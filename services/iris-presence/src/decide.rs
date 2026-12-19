@@ -23,10 +23,17 @@ pub const DUSK_TRIES: i64 = 5;
 /// A decision: the new bookkeeping, the automatic state and why.
 pub type Decision = (State, String, String);
 
-/// Record this tick in a copy of the stored state: the tick time, the newest voice and the last
-/// LAN sighting. A stretch nobody could see (an unreadable signal, or more than [`MAX_GAP_S`]
-/// since the last tick) is added to the away clock's start so it does not count.
-pub fn observe(st: &State, signal: Signal, voice_ts: Option<f64>, now: f64) -> State {
+/// Record this tick in a copy of the stored state: the tick time, the newest voice, the newest
+/// speaker-verified voice and the last LAN sighting. A stretch nobody could see (an unreadable
+/// signal, or more than [`MAX_GAP_S`] since the last tick) is added to the away clock's start so
+/// it does not count.
+pub fn observe(
+    st: &State,
+    signal: Signal,
+    voice_ts: Option<f64>,
+    verified_ts: Option<f64>,
+    now: f64,
+) -> State {
     let mut st = st.clone();
     let gap = num_truthy(&st, "last_tick").map_or(0.0, |last| now - last);
     if let Some(since) = num(&st, "not_home_since") {
@@ -39,6 +46,10 @@ pub fn observe(st: &State, signal: Signal, voice_ts: Option<f64>, now: f64) -> S
         .filter(|v| *v != 0.0)
         .or_else(|| num_truthy(&st, "last_voice"));
     set_opt(&mut st, "last_voice", voice);
+    let verified = verified_ts
+        .filter(|v| *v != 0.0)
+        .or_else(|| num_truthy(&st, "last_verified_voice"));
+    set_opt(&mut st, "last_verified_voice", verified);
     let seen = if signal.is_lan() {
         Some(now)
     } else {
@@ -54,15 +65,26 @@ fn voice_age(st: &State, now: f64) -> Option<f64> {
 }
 
 /// Why he is home right now (the phone on the LAN, or a voice kept in the last
-/// [`HOME_VOICE_S`]), or `None`.
+/// [`HOME_VOICE_S`]), or `None`. While the last automatic state is away, only his
+/// speaker-verified voice counts: an unscored session or local command in a quiet room may be a
+/// TV at an empty home.
 pub fn home_evidence(st: &State, signal: Signal, now: f64) -> Option<String> {
     match signal {
-        Signal::Lan => Some("phone answered on the home LAN".to_owned()),
-        Signal::Neigh => Some("phone's Wi-Fi address answered on the home LAN".to_owned()),
-        _ => voice_age(st, now)
-            .filter(|age| *age <= HOME_VOICE_S)
-            .map(|age| format!("his voice was kept {} ago", fmt_age(age))),
+        Signal::Lan => return Some("phone answered on the home LAN".to_owned()),
+        Signal::Neigh => return Some("phone's Wi-Fi address answered on the home LAN".to_owned()),
+        _ => {}
     }
+    let away = text(st, "auto_state") == Some("away");
+    let key = if away {
+        "last_verified_voice"
+    } else {
+        "last_voice"
+    };
+    let age = num_truthy(st, key).map(|v| now - v)?;
+    (age <= HOME_VOICE_S).then(|| {
+        let verified = if away { " (speaker-verified)" } else { "" };
+        format!("his voice was kept {} ago{verified}", fmt_age(age))
+    })
 }
 
 /// The automatic state kept from the last tick.
@@ -104,9 +126,16 @@ fn away_verdict(st: &mut State, signal: Signal, now: f64, away_s: f64) -> (Strin
 }
 
 /// One tick of the hysteresis. `st` is the stored state, `signal` the phone signal and
-/// `voice_ts` the newest kept voice (epoch seconds). Nothing is read or written here.
-pub fn step(st: &State, signal: Signal, voice_ts: Option<f64>, now: f64, away_s: f64) -> Decision {
-    let mut st = observe(st, signal, voice_ts, now);
+/// `voice_ts` the newest kept voice (epoch seconds), `verified_ts` the newest speaker-verified
+/// one. Nothing is read or written here.
+pub fn step(
+    st: &State,
+    signal: Signal,
+    voices: (Option<f64>, Option<f64>),
+    now: f64,
+    away_s: f64,
+) -> Decision {
+    let mut st = observe(st, signal, voices.0, voices.1, now);
     if let Some(why) = home_evidence(&st, signal, now) {
         set_null(&mut st, "not_home_since");
         return (st, "home".to_owned(), why);
@@ -236,7 +265,7 @@ mod tests {
             let mut st = State::new();
             set_num(&mut st, "last_tick", 1000.0);
             set_num(&mut st, "not_home_since", 500.0);
-            let seen = observe(&st, Signal::Off, None, 1000.0 + gap);
+            let seen = observe(&st, Signal::Off, None, None, 1000.0 + gap);
             assert_eq!(
                 num(&seen, "not_home_since") == Some(500.0 + gap),
                 moved,
