@@ -2,8 +2,11 @@
 Run: python3 -I services/iris-voice-relay/tests/test_speaker_muted.py (from the repo root).
 
 The sink replies play on (IRIS_SINK, else the default sink) is asked with `wpctl get-volume`:
-"[MUTED]" or a volume under 0.05 counts as silent, anything else, a failing or missing or
-slow wpctl and unreadable output included, as audible. The answer is reused for 10 s. While
+"[MUTED]" or a volume under 0.05 counts as silent, and so does a card whose own playback
+switch is off or whose playback volume is at the minimum (iris_speaker, read through libasound;
+a speakerphone with a bogus dB range gets 0 at any sink volume under 100 %). Anything else, a
+failing or missing or slow wpctl, a card that cannot be read and unreadable output included,
+counts as audible. The answer is reused for 10 s. While
 the speaker is silent every spoken text reaches the room once, with "(speaker muted) " in
 front: a post the exchange makes anyway (local command, Hermes reply, announcement, timer)
 gets the note, and a text nothing posts is posted by the speaker. A test session ("test":
@@ -41,6 +44,7 @@ NOTES_ID = "!notes:example.org"
 SENT = []  # the message of every post iris-matrix-send was asked for
 WPCTL = []  # the argv of every wpctl call
 SINK_STATE = {"answer": "Volume: 0.95\n", "code": 0, "raise": None}
+HW = {"speaker": None, "asked": []}  # what the card's mixer says (None: cannot be read)
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="iris-speaker-muted-test-"))
 NOTE = "(speaker muted) "
 
@@ -50,8 +54,14 @@ def check(ok, what):
         raise SystemExit(f"FAIL {what}")
 
 
+SINK_NAME = "alsa_output.usb-Example_Speakerphone-00.analog-stereo"
+STATUS = f" ├─ Sinks:\n │  *   35. {SINK_NAME} [vol: 1.00]\n"
+
+
 def fake_run(cmd, **kwargs):
-    """wpctl answers SINK_STATE; iris-matrix-send records the message; nothing else runs."""
+    """wpctl behaves like WirePlumber 0.5: `get-volume` takes a node id or an @DEFAULT_...@
+    alias and refuses a node name, `status -n` lists the nodes. The answer comes from
+    SINK_STATE; iris-matrix-send records the message; nothing else runs."""
     if cmd[0] == "wpctl":
         WPCTL.append(cmd)
         check(
@@ -59,6 +69,11 @@ def fake_run(cmd, **kwargs):
         )
         if SINK_STATE["raise"] is not None:
             raise SINK_STATE["raise"]
+        if cmd[1] == "status":
+            return subprocess.CompletedProcess(cmd, 0, STATUS, "")
+        target = cmd[2]
+        if not (target.isdigit() or target.startswith("@")):
+            return subprocess.CompletedProcess(cmd, 1, "", "is not a valid number")
         return subprocess.CompletedProcess(
             cmd, SINK_STATE["code"], SINK_STATE["answer"], ""
         )
@@ -67,8 +82,32 @@ def fake_run(cmd, **kwargs):
     return subprocess.CompletedProcess(cmd, 0, "", "")
 
 
-def sink(answer="Volume: 0.95\n", code=0, error=None, fresh=True):
-    """Set what wpctl says; `fresh` forgets the cached check."""
+def fake_hw_read(sink="", timeout=None, **kwargs):
+    """iris_speaker.read: the card's mixer is never opened by a test."""
+    HW["asked"].append((sink, timeout))
+    return HW["speaker"]
+
+
+def card(**kw):
+    """A hardware reading: the EMEET with its soft-mixer rule and PCM 40 unless told."""
+    base = {
+        "card": 2,
+        "element": "PCM",
+        "value": 40,
+        "vmin": 0,
+        "vmax": 100,
+        "switch": True,
+        "db_min": 0,
+        "db_max": 39,
+        "soft_mixer": True,
+    }
+    base.update(kw)
+    return m.iris_speaker.Speaker(**base)
+
+
+def sink(answer="Volume: 0.95\n", code=0, error=None, fresh=True, hw=None):
+    """Set what wpctl says and what the card's mixer says; `fresh` forgets the cached check."""
+    HW["speaker"] = hw
     SINK_STATE.update(answer=answer, code=code)
     SINK_STATE["raise"] = error
     if fresh:
@@ -91,9 +130,11 @@ def new_relay():
     m.WORK_RUNS = TMP / "work-runs"
     m.WORK_RUNS.mkdir(exist_ok=True)
     m._terms.update(mtime=False, regex=None)
-    del SENT[:], WPCTL[:], LOGS[:]
+    del SENT[:], WPCTL[:], LOGS[:], HW["asked"][:]
+    m.iris_speaker.reset()
     sink()
     subprocess.run = fake_run
+    m.iris_speaker.read = fake_hw_read
     r = m.Relay()
     r.voice.synthesize = lambda text: (None, 0.0)
     return r
@@ -150,17 +191,83 @@ def test_the_check_asks_the_sink_and_fails_open():
     check(m.speaker_silent() is False, "a missing wpctl counts as audible")
     sink(error=subprocess.TimeoutExpired("wpctl", 0.5))
     check(m.speaker_silent() is False, "a slow wpctl counts as audible")
-    # a named sink is the one that is asked
+    # a named sink (IRIS_SINK is a node name) is asked by its id: wpctl refuses a name
     old = m.SINK
-    m.SINK = "alsa_output.desk"
+    m.SINK = SINK_NAME
     try:
-        sink("Volume: 0.60\n")
+        sink("Volume: 0.00 [MUTED]\n")
         del WPCTL[:]
-        m.speaker_silent()
-        check(WPCTL == [["wpctl", "get-volume", "alsa_output.desk"]], f"{WPCTL}")
+        check(m.speaker_silent() is True, "a muted named sink is silent")
+        asked = [c for c in WPCTL if c[1] == "get-volume"]
+        check(asked == [["wpctl", "get-volume", "35"]], f"{WPCTL}")
+        check(
+            not any(SINK_NAME in c[2:] for c in WPCTL), f"a name reached wpctl: {WPCTL}"
+        )
+        sink("Volume: 0.60\n")
+        check(m.speaker_silent() is False, "an audible named sink is not silent")
+        check(
+            len([c for c in WPCTL if c[1] == "status"]) == 1,
+            "the id is looked up once, not on every check",
+        )
+        # a name wpctl does not list counts as audible
+        m.SINK = "alsa_output.unlisted"
+        sink("Volume: 0.00 [MUTED]\n")
+        check(m.speaker_silent() is False, "an unlisted sink name fails open")
     finally:
         m.SINK = old
         done()
+
+
+def test_the_hardware_is_silent_whatever_pipewire_says():
+    # the measured failure: sink 0.95, not muted, and the card's PCM at 0
+    new_relay()
+    sink("Volume: 0.95\n", hw=card(value=0, soft_mixer=False))
+    check(m.speaker_silent() is True, "a hardware PCM at its minimum is silent")
+    check(HW["asked"] == [("", m.SPEAKER_HW_TIMEOUT_S)], f"asked {HW['asked']}")
+    sink("Volume: 0.95\n", hw=card(switch=False))
+    check(m.speaker_silent() is True, "a playback switch that is off is silent")
+    sink("Volume: 0.95\n", hw=card(value=40))
+    check(m.speaker_silent() is False, "PCM 40 with the soft mixer is audible")
+    sink("Volume: 0.95\n", hw=card(switch=None, value=100, soft_mixer=False))
+    check(
+        m.speaker_silent() is False,
+        "a card with no switch and its volume up is audible",
+    )
+    sink("Volume: 0.95\n", hw=None)
+    check(m.speaker_silent() is False, "a card that cannot be read counts as audible")
+    sink("Volume: 0.95\n", hw=card(value=0))
+    m.iris_speaker.read = lambda *a, **k: (_ for _ in ()).throw(OSError("mixer"))
+    try:
+        check(m.speaker_silent() is False, "a failing reader counts as audible")
+    except OSError:
+        check(False, "a failing hardware read reached the caller")
+    done()
+
+
+def test_the_hardware_is_not_asked_when_wpctl_already_says_silent_or_fails():
+    new_relay()
+    sink("Volume: 0.40 [MUTED]\n", hw=card(value=0))
+    check(
+        m.speaker_silent() is True and HW["asked"] == [],
+        "a muted sink needs no mixer read",
+    )
+    sink("Volume: 0.40\n", code=1, hw=card(value=0))
+    check(
+        m.speaker_silent() is False and HW["asked"] == [], "a failing wpctl fails open"
+    )
+    done()
+
+
+def test_a_hardware_silent_speaker_posts_the_reply_with_the_note():
+    r = new_relay()
+    sink("Volume: 0.95\n", hw=card(value=0, soft_mixer=False))
+    r.local.finish(m.Utterance("what time is it"), "It is noon.", None)
+    speak_all(r)
+    sent = drain(r)
+    noon = [x for x in sent if "It is noon." in x]
+    check(noon == [f"{NOTE}Iris: It is noon."], f"posted {sent}")
+    check(LOGS.count("speaker muted: reply posted to Matrix") == 1, f"log: {LOGS}")
+    done()
 
 
 def test_the_check_is_reused_for_ten_seconds():

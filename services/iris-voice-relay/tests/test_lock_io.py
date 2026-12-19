@@ -218,6 +218,17 @@ def recording_read_jobs(directory):
 
 m.read_jobs = recording_read_jobs
 
+REAL_EXPORT_DIALOG = m.export_dialog
+
+
+def recording_export_dialog(exchanges, now=None):
+    record("file", "dialog.json")  # the conversation file for iris-judge
+    return REAL_EXPORT_DIALOG(exchanges, now)
+
+
+m.export_dialog = recording_export_dialog
+os.environ["IRIS_DIALOG_FILE"] = str(TMP / "dialog.json")
+
 
 def new_relay():
     GW.reset()
@@ -640,6 +651,10 @@ def test_nothing_that_can_block_runs_under_the_relay_lock():
     check(
         any(rec[1] == "subprocess" and "Popen" in rec[2] for rec in RECORD),
         "the dead worker's delivery process was never started",
+    )
+    check(
+        any(rec[1] == "file" for rec in RECORD),
+        "the conversation file was never written, the lock check covers nothing",
     )
     held = [rec for rec in RECORD if rec[3]]
     check(not held, f"blocking calls made with the relay lock held: {held}")

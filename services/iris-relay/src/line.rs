@@ -21,7 +21,7 @@
 //! | `name_at` | where her name stood: `alone`, `first`, `last`, or `none` |
 //! | `busy` | the json's `busy` count |
 //! | `call` | call mode as the shadow models it at that moment: `on` or `off` |
-//! | `gate` | why the voiceprint gate would judge the session: `busy`, `weak`, `name-first`, `name-last`, `none` (not judged) or `off` (the gate is switched off); the shadow never scores |
+//! | `gate` | why the voiceprint gate would judge the session: `busy`, `weak`, `name-first`, `name-last`, `no-wake` (a `heard` or `armed` session that would run a playlist request), `none` (not judged) or `off` (the gate is switched off); the shadow never scores |
 //! | `chain` | follow-ups answered in a row, after this session: only a wake or a local command changes it here (it starts it again); the relay adds one when a spoken reply to a follow session ends, which the shadow does not see |
 //! | `route` | what the relay does with it, see below |
 //! | `intent` | the local command or commands (joined by `+`) the session means, `none` |

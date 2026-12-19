@@ -1,0 +1,11 @@
+[Unit]
+Description=Iris room-clip labelling every night at 04:00 local time
+
+[Timer]
+OnCalendar=*-*-* 04:00:00
+# A missed night must not run later in the day: the GPU model serves the live assistant then.
+Persistent=false
+RandomizedDelaySec=0
+
+[Install]
+WantedBy=timers.target

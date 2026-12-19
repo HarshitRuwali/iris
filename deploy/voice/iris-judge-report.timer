@@ -1,0 +1,9 @@
+[Unit]
+Description=Iris judge report every day at 23:55 local time
+
+[Timer]
+OnCalendar=*-*-* 23:55:00
+Persistent=false
+
+[Install]
+WantedBy=timers.target

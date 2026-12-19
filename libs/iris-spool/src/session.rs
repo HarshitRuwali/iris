@@ -15,7 +15,7 @@
 //! | `data.get("text", "").strip()` | `text`: absent is `""`, a non-string is [`ParseError::TextNotAString`], else stripped as Python's `str.strip()` |
 //! | `bool(data.get("test"))` and `bool(data.get("bare"))` | [`truthy`] |
 //! | `session_origin(data.get("origin"), test)` | `origin`: absent or null is `wake` for a test file and `heard` otherwise, an unknown value is `heard` |
-//! | `listened_keys(data)` | `heard_ms`, `intent`, `early`, `weak`, `busy`, `name_at` |
+//! | `listened_keys(data)` | `heard_ms`, `intent`, `early`, `weak`, `busy`, `name_at`, `judged`, `judge_mode` |
 //!
 //! `spooled_ms` is written by the listener and never read by the relay; it is kept here for
 //! completeness and takes no part in a decision.
@@ -96,6 +96,11 @@ pub struct Session {
     pub busy: u64,
     /// `"name_at"`, `None` when absent or not one of the three words.
     pub name_at: Option<NameAt>,
+    /// `"judged": true` (only a JSON true): `iris-judge` decided an utterance the listener's
+    /// rule ignored was meant for her. The origin stays `wake`.
+    pub judged: bool,
+    /// `"judge_mode"` as sent when it is a string (`"name"` or `"all"`), `""` otherwise.
+    pub judge_mode: String,
 }
 
 impl fmt::Debug for Session {
@@ -114,6 +119,8 @@ impl fmt::Debug for Session {
             .field("weak", &self.weak)
             .field("busy", &self.busy)
             .field("name_at", &self.name_at)
+            .field("judged", &self.judged)
+            .field("judge_mode", &self.judge_mode)
             .finish()
     }
 }
@@ -312,6 +319,12 @@ pub fn parse(bytes: &[u8]) -> Result<Kept, ParseError> {
             .get("name_at")
             .and_then(Value::as_str)
             .and_then(NameAt::parse),
+        judged: object.get("judged") == Some(&Value::Bool(true)),
+        judge_mode: object
+            .get("judge_mode")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
     }))
 }
 
@@ -351,6 +364,24 @@ mod tests {
         assert_eq!(s.origin, Origin::Heard);
         assert_eq!((s.heard_ms, s.spooled_ms, s.busy), (0, 0, 0));
         assert!(!s.bare && !s.early && !s.weak && s.name_at.is_none() && s.intent.is_none());
+        assert!(!s.judged && s.judge_mode.is_empty());
+    }
+
+    #[test]
+    fn the_judge_keys_are_a_json_true_and_a_string() {
+        let s = session(r#"{"judged":true,"judge_mode":"all"}"#);
+        assert!(s.judged);
+        assert_eq!(s.judge_mode, "all");
+        for value in ["1", r#""true""#, "null", "[true]", "false"] {
+            assert!(
+                !session(&format!(r#"{{"judged":{value}}}"#)).judged,
+                "{value}"
+            );
+        }
+        for value in ["3", "null", r#"["name"]"#, "true"] {
+            let s = session(&format!(r#"{{"judge_mode":{value}}}"#));
+            assert_eq!(s.judge_mode, "", "{value}");
+        }
     }
 
     #[test]

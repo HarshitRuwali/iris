@@ -10,7 +10,7 @@
 //! sherpa-onnx), centred on the cohort mean and compared with the owner's voiceprint. A stretch
 //! that scores above `CORPUS_THRESHOLD` is written to `CORPUS_DIR/clips/<unix ms>.wav` (mode
 //! 0600) with one line in `CORPUS_DIR/index.jsonl` (`ms`, `s`, `score`). Everything else is
-//! dropped in memory: other voices, the TV, music and Iris herself are never written to disk.
+//! dropped in memory: other voices, the TV, music and Iris herself are never written to disk by this tool (`ROOM_DIR` is a separate log).
 //! No transcript is made or logged.
 //!
 //! Settings (environment):

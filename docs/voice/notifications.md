@@ -58,7 +58,7 @@ calendar source reads the personal account only. Work threads are not counted in
 ## Sources
 
 Each source is a module of `services/iris-notify/` and has its own switch
-(`IRIS_NOTIFY_MEETINGS`, `_T3`, `_WRAP`, `_WEEKLY`, `_ALERTS`, each `1` by default).
+(`IRIS_NOTIFY_MEETINGS`, `_T3`, `_WRAP`, `_WEEKLY`, `_ALERTS`, `_SPEAKER`, each `1` by default).
 
 | Source | Module | When | Goes |
 |---|---|---|---|
@@ -67,6 +67,7 @@ Each source is a module of `services/iris-notify/` and has its own switch
 | End-of-day wrap | `iris_notify_wrap.py` | Once a day at `IRIS_NOTIFY_WRAP_AT` (21:30), up to 3 hours late | Matrix only |
 | Weekly summary | `iris_notify_weekly.py` | Once a week at `IRIS_NOTIFY_WEEKLY_AT` (`Sun 20:00`), up to 3 hours late | Matrix only |
 | Infra alerts | `iris_notify_alerts.py` | A new `firing` alert in `alerts.jsonl` | Spoken or Matrix |
+| Speaker silent | `iris_notify_speaker.py` | The desk speaker turns silent, and again when it is audible | Matrix only |
 
 **Meetings.** The pass runs `iris-mail calendar upcoming --hours 2 --json --account personal`
 (`IRIS_NOTIFY_CALENDAR_ACCOUNT`) at most every `IRIS_NOTIFY_CALENDAR_REFRESH_S` (300) seconds and
@@ -90,6 +91,19 @@ split, first-audio P50 and P95 per path, ASR retries and failed Hermes runs. The
 computed by `iris_latency.py` (the relay's `iris-latency`, installed beside the notifier as a
 module), so there is one implementation of them in this repo; without that module the latency line
 is left out. If a journal cannot be read the post says so instead of guessing.
+
+**Speaker.** Every pass, `iris_notify_speaker.py` asks the reader the relay and `iris-deploy-check`
+share (`iris_speaker.py`, installed beside the notifier): is the sink (`IRIS_SINK`, else the default
+sink; a node name is looked up as the id `wpctl` needs) muted or under 5 %, is the card's playback
+switch off, or is its volume at a minimum that is silence ([Operations](operations.md#troubleshooting)).
+One of those makes one notice, `Speaker silent: <what is wrong>. Fix: <the one-line fix>`, and the
+state `speaker.silent` in `notify-state.json` keeps the next pass from sending it again; when the
+speaker is audible again one notice, `Speaker audible again.`, follows. A card with a bogus dB range
+and no soft-mixer rule that is still audible (the sink at 100 %) is not silent: it makes one notice
+worded as a risk, `Speaker at risk of going silent: <why>. Fix: <fix>` (state `speaker.risk`), and
+never an "audible again". A pass that cannot tell (no
+`wpctl`, no ALSA card, no `libasound`) changes nothing. It goes to Matrix only, because a silent
+speaker cannot say it. It reads only: it never changes a volume or plays a sound.
 
 **Alerts.** `iris_notify_alerts.py` reads `~/.local/share/iris/alerts.jsonl`, one line per message
 of the "Homelab Alerts" room: `{"ts": ..., "room": "Homelab Alerts", "title": "...", "status":
@@ -116,7 +130,7 @@ whether the Matrix adapter admits the room (a room it drops before dispatch, bec
 
 ```
 iris-notify status [--json]    what is on, presence, where a speakable notice would go now, what waits
-iris-notify test KIND [--work] send one sample notice through the real routing (meeting, alert, t3, wrap, weekly)
+iris-notify test KIND [--work] send one sample notice through the real routing (meeting, alert, t3, wrap, weekly, speaker)
 iris-notify dry-run            a pass that writes nothing: what would be spoken or posted, plus the wrap
                                and the weekly summary as they read now
 iris-notify tick               one pass (the timer runs this)

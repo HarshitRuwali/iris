@@ -26,7 +26,8 @@
       "lead": ["yeah", "yes", "it", "is", "iris", "hey", "okay", "ok", "uh", "um", "so"],
       "heard": [
         "or", "all", "for", "are", "what are", "whyd", "paws", "pose", "pours", "position",
-        "positions", "was", "pass", "post", "posts", "pauses", "paused", "pulse", "polls"
+        "positions", "was", "pass", "post", "posts", "pauses", "paused", "pulse", "polls",
+        "person", "persons", "puzzle", "puzzles"
       ],
       "determiners": ["the", "this", "these", "that"],
       "objects": ["song", "songs", "music", "track"],

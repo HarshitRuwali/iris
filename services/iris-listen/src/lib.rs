@@ -7,6 +7,7 @@
 
 pub mod duck;
 pub mod room;
+pub mod roomlog;
 pub mod spool;
 pub mod wake;
 pub use iris_intents::{
@@ -14,9 +15,10 @@ pub use iris_intents::{
     EarlyIntent as Intent, Origin, MEDIA_WORDS,
 };
 pub use wake::{
-    barge_words, friday_wake, loose_bare_wake, match_wake, name_position, wake_command,
-    wake_strength, NamePos, WakeMatch, WakeRule, WakeStrength, FILLER, LEAD_WORDS, NAMES,
-    SLOW_WAKES, STOP_WORDS, WAKE,
+    barge_action, barge_words, friday_wake, leading_barge, loose_bare_wake, match_wake,
+    name_position, partial_barge, wake_command, wake_strength, whole_barge, BargeAction, BargeCtx,
+    BargeKind, NamePos, WakeMatch, WakeRule, WakeStrength, FILLER, HOLD_PHRASES, LEAD_WORDS, NAMES,
+    SLOW_WAKES, STOP_PHRASES, STOP_WORDS, WAKE,
 };
 
 /// Sample rate of the PCM stream and of every WAV written, in Hz.
@@ -80,7 +82,9 @@ pub fn call_passes(route: &Route, text: &str) -> bool {
         Route::WakeCommand(cmd) => is_call_end(cmd),
         Route::FollowUp => is_call_end(text),
         Route::BareWake | Route::Ignored => true,
-        Route::Heard => false,
+        // far-end speech must not cancel her: the whole-utterance stop and hold phrases are
+        // not acted on in call mode (the partial barge-in is unchanged)
+        Route::Heard | Route::Barge(_) => false,
     }
 }
 
@@ -311,16 +315,27 @@ pub fn lev(a: &str, b: &str) -> usize {
     prev[b.len()]
 }
 
+/// Words a lone utterance may hold beyond `max_words` when it names a playlist: the name is
+/// free text ("play from the playlist ABC").
+pub const PLAYLIST_EXTRA_WORDS: usize = 4;
+
 /// A lone utterance with no wake phrase that is nevertheless a media command: not empty, at
 /// most `max_words` words, at most `max_s` seconds of audio, and at least one of
-/// [`MEDIA_WORDS`] ("stop the song", "volume down"). Long sentences that merely mention music
-/// are TV or talk, not a command.
+/// [`MEDIA_WORDS`] ("stop the song", "volume down"). The speech model often writes "playlist"
+/// as two words, so "play" "list" after the, my, a, from, this or that (the relay's rule, see
+/// [`iris_intents::text::has_split_playlist`]) count as that media word; an utterance with one
+/// may hold [`PLAYLIST_EXTRA_WORDS`] more words than `max_words`. Long sentences that merely
+/// mention music are TV or talk, not a command.
 pub fn heard_command(text: &str, audio_s: f64, max_words: usize, max_s: f64) -> bool {
     let words = wake::words(text);
+    let said: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
+    let split_playlist = iris_intents::text::has_split_playlist(&said);
+    let playlist = split_playlist || said.contains(&"playlist");
+    let cap = max_words + if playlist { PLAYLIST_EXTRA_WORDS } else { 0 };
     !words.is_empty()
-        && words.len() <= max_words
+        && words.len() <= cap
         && audio_s <= max_s
-        && words.iter().any(|w| MEDIA_WORDS.contains(&w.text.as_str()))
+        && (split_playlist || said.iter().any(|w| MEDIA_WORDS.contains(w)))
 }
 
 /// Encode mono float samples (-1.0 to 1.0) as a 16-bit PCM WAV at [`SR`].
@@ -718,6 +733,48 @@ pub fn session_due(
     }
 }
 
+/// True when `text` ends a sentence: its last character, past closing quotes and brackets, is
+/// `.`, `?` or `!`. Parakeet writes the punctuation, so a request that trails off or is still
+/// being built ("I'm not sure if I can do", "Wait, and") has none. An ellipsis (`...` or `\u{2026}`)
+/// is a trailing-off, not an end.
+pub fn ends_sentence(text: &str) -> bool {
+    let t =
+        text.trim_end_matches(|c: char| c.is_whitespace() || "\"')]}\u{201d}\u{2019}".contains(c));
+    if t.ends_with("..") || t.ends_with('\u{2026}') {
+        return false;
+    }
+    t.ends_with(['.', '?', '!'])
+}
+
+/// True when every word of `text` is a plain yes or no ("Yes.", "No, no.", "Okay."). Such a
+/// reply answers a question the relay asked, and a correction may follow it ("Yes. ... but
+/// don't restart it"), so it never takes the shorter dispatch wait.
+pub fn is_bare_answer(text: &str) -> bool {
+    const ANSWERS: [&str; 10] = [
+        "yes", "yeah", "yep", "yup", "no", "nope", "nah", "ok", "okay", "sure",
+    ];
+    let mut words = text
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|w| !w.is_empty())
+        .peekable();
+    words.peek().is_some() && words.all(|w| ANSWERS.contains(&w.to_lowercase().as_str()))
+}
+
+/// How long after its last utterance the session with `text` is dispatched: `final_s`
+/// (`DISPATCH_FINAL_S`) when the text ends a sentence and that is shorter, else `dispatch_s`
+/// (`DISPATCH_S`). A sentence that is finished is unlikely to be continued, so it need not wait
+/// out the pause that protects a request still being said. Two cases keep the full
+/// `dispatch_s` whatever the text ends in, because the wait exists so a correction joins them:
+/// an `armed` session (an answer to an open question) and a bare yes or no ([`is_bare_answer`]),
+/// so "Yes." followed by "No wait, don't" within `dispatch_s` is still one session.
+pub fn dispatch_wait(text: &str, armed: bool, dispatch_s: f64, final_s: f64) -> f64 {
+    if !armed && ends_sentence(text) && !is_bare_answer(text) {
+        dispatch_s.min(final_s.max(0.0))
+    } else {
+        dispatch_s
+    }
+}
+
 /// Take the value out of `slot` when `due` says it is ready, and leave it where it is when it is
 /// not. The check comes first: taking the value to look at it and dropping it when it is not
 /// ready loses a session that has only not been due yet.
@@ -1052,6 +1109,9 @@ pub enum Route {
     Heard,
     /// Anything else without a wake phrase: dropped.
     Ignored,
+    /// A whole-utterance stop or hold phrase heard while she speaks or a request is working
+    /// ([`wake::whole_barge`]): written to `.barge`, never spooled, never a request.
+    Barge(BargeKind),
 }
 
 /// The open session, as far as routing is concerned (the session itself lives in `main.rs`).
@@ -1514,6 +1574,11 @@ pub fn early_enabled(raw: Option<&str>) -> Result<bool, String> {
     switch_enabled("EARLY", raw)
 }
 
+/// The value of `STOP_HOLD` ([`switch_enabled`]).
+pub fn stop_hold_enabled(raw: Option<&str>) -> Result<bool, String> {
+    switch_enabled("STOP_HOLD", raw)
+}
+
 /// What to do with a capture after a partial decode (or a quiet chunk).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EarlyAction {
@@ -1801,6 +1866,83 @@ mod endpoint_tests {
         assert!(!e.spoke());
         e.push(true);
         assert!(e.spoke());
+    }
+
+    #[test]
+    fn sentence_end_is_told_by_the_last_punctuation() {
+        use super::ends_sentence;
+        for yes in [
+            "Turn on the lamp.",
+            "What time is it?",
+            "Stop!",
+            "He said \"go.\"",
+            "Okay.  ",
+        ] {
+            assert!(ends_sentence(yes), "{yes}");
+        }
+        for no in [
+            "",
+            "turn on the lamp",
+            "I'm not sure if I can do",
+            "Wait, and",
+            "and then...",
+            "Hmm\u{2026}",
+            "Yes,",
+        ] {
+            assert!(!ends_sentence(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn dispatch_wait_is_shorter_only_for_a_finished_sentence() {
+        use super::dispatch_wait;
+        assert_eq!(dispatch_wait("Pause the music.", false, 0.6, 0.4), 0.4);
+        assert_eq!(dispatch_wait("Pause the music", false, 0.6, 0.4), 0.6);
+        // never longer than DISPATCH_S, and a negative setting cannot make it negative
+        assert_eq!(dispatch_wait("Pause the music.", false, 0.3, 0.4), 0.3);
+        assert_eq!(dispatch_wait("Pause the music.", false, 0.6, -1.0), 0.0);
+    }
+
+    #[test]
+    fn yes_no_and_armed_sessions_keep_the_full_wait() {
+        use super::{dispatch_wait, is_bare_answer};
+        for t in ["Yes.", "No.", "Yeah, okay.", "No, no!", "Sure."] {
+            assert!(is_bare_answer(t), "{t}");
+            assert_eq!(dispatch_wait(t, false, 0.6, 0.4), 0.6, "{t}");
+        }
+        for t in ["", "Yes, restart it.", "No wait.", "Yes. No wait, don't."] {
+            assert!(!is_bare_answer(t), "{t}");
+        }
+        // an armed (answer window) session waits in full, whatever it says
+        assert_eq!(dispatch_wait("Restart the server.", true, 0.6, 0.4), 0.6);
+        assert_eq!(dispatch_wait("Restart the server.", false, 0.6, 0.4), 0.4);
+    }
+
+    /// Whether an unarmed session whose speech ended at 10.0 s (follow window to 18.0 s) is due
+    /// at `now`, with DISPATCH_S 0.6 and DISPATCH_FINAL_S 0.4 applied to `text`.
+    fn due_after_speech_ended_at_10(text: &str, now: f64) -> bool {
+        session_due(
+            true,
+            now,
+            10.0,
+            18.0,
+            super::dispatch_wait(text, false, 0.6, 0.4),
+            false,
+        )
+    }
+
+    #[test]
+    fn a_correction_right_after_yes_joins_it() {
+        // "Yes." is still open 0.5 s after it ended, so the correction can still join it
+        assert!(!due_after_speech_ended_at_10("Yes.", 10.5));
+        assert!(due_after_speech_ended_at_10("Yes.", 10.6));
+    }
+
+    #[test]
+    fn finished_sentence_dispatches_sooner_through_session_due() {
+        assert!(due_after_speech_ended_at_10("Pause the music.", 10.4));
+        assert!(!due_after_speech_ended_at_10("Pause the music", 10.4));
+        assert!(due_after_speech_ended_at_10("Pause the music", 10.6));
     }
 
     #[test]
@@ -2198,7 +2340,47 @@ mod heard_tests {
         assert!(!heard("Turn off the lights", 1.5));
         // whole words only
         assert!(!heard("a musical about songbirds", 1.5));
-        assert!(!heard("a playful playlist or two", 1.5));
+        assert!(!heard("a playful playlists or two", 1.5));
+        assert!(!heard("a play of a list", 1.5));
+    }
+
+    #[test]
+    fn a_playlist_request_is_heard_with_room_for_the_name() {
+        // the three transcripts of one request, as the speech model wrote them
+        assert!(heard("Leave from the play list chr c.", 3.5));
+        assert!(heard("Please songs from the playlist richer si war", 3.3));
+        assert!(heard("They from the playlist Rachasi", 3.0));
+        assert!(heard("play from the playlist ABC", 2.5));
+        // the extra words are for a playlist only, and only so many
+        assert!(!heard(
+            "she said a lot about the song and the film again",
+            3.0
+        ));
+        // ten words (six and the four more) is the most
+        assert!(heard(
+            "play from the playlist one two three four five six",
+            3.0
+        ));
+        assert!(!heard(
+            "play from the playlist one two three four five six seven",
+            3.0
+        ));
+        assert!(!heard("Please songs from the playlist richer si war", 4.5));
+    }
+
+    #[test]
+    fn play_list_counts_as_a_media_word_after_the_words_the_relay_joins_it_after() {
+        // the relay joins "play list" into "playlist" after the, my, a, from, this and that
+        for before in ["the", "my", "a", "from", "this", "that"] {
+            let said = format!("{before} play list abc");
+            assert!(heard(&said, 2.0), "{said:?} should be heard");
+        }
+        assert!(heard("from play list abc", 2.0));
+        assert!(heard("Play from play list a b c d e f", 3.0));
+        // after any other word, or alone, it is two ordinary words
+        assert!(!heard("play list abc", 2.0));
+        assert!(!heard("of play list abc", 2.0));
+        assert!(!heard("they play list", 2.0));
     }
 
     #[test]
@@ -2236,7 +2418,7 @@ mod heard_tests {
             MEDIA_WORDS,
             [
                 "song", "songs", "music", "track", "spotify", "player", "playback", "volume",
-                "louder", "quieter", "softer"
+                "louder", "quieter", "softer", "playlist"
             ]
         );
     }
@@ -2279,6 +2461,29 @@ mod window_tests {
         let mut w = Window::closed();
         w.arm(now, 15.0);
         w
+    }
+
+    #[test]
+    fn a_correction_after_yes_joins_the_open_session_even_after_the_window() {
+        let w = follow_window(0.0);
+        assert!(!w.covers(9.0));
+        assert_eq!(
+            route_in("No wait, don't restart it.", 9.0, &w, wake_session(1.0)),
+            Route::FollowUp
+        );
+    }
+
+    #[test]
+    fn the_second_half_of_a_split_request_is_dropped_once_the_follow_window_ended() {
+        // "Pause the music." went out after DISPATCH_FINAL_S, so no session is open when the
+        // rest comes. Inside FOLLOW_S it is a follow-up; after it, the utterance is ignored.
+        let w = follow_window(0.0);
+        assert_eq!(
+            route_in("and also the lamp", 5.0, &w, None),
+            Route::FollowUp
+        );
+        assert!(!w.covers(9.0));
+        assert_eq!(route_in("and also the lamp", 9.0, &w, None), Route::Ignored);
     }
 
     #[test]
@@ -4134,6 +4339,7 @@ mod call_mode_tests {
         assert!(call_passes(&Route::BareWake, "iris"));
         assert!(call_passes(&Route::Ignored, "whatever"));
         assert!(!call_passes(&Route::Heard, "stop the music"));
+        assert!(!call_passes(&Route::Barge(crate::BargeKind::Stop), "stop"));
     }
 
     #[test]

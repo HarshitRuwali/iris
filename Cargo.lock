@@ -633,6 +633,7 @@ dependencies = [
  "iris-intents",
  "iris-spool",
  "proptest",
+ "serde_json",
  "sherpa-onnx",
 ]
 

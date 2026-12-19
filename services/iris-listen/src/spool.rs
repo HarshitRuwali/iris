@@ -13,6 +13,7 @@
 //! write and the hard link are `iris_core::atomic`'s, shared with every other Iris program.
 
 use crate::now_ms;
+use crate::wake::BargeKind;
 use iris_core::atomic::{link_new, publish_new_with, write_temp};
 pub use iris_core::atomic::{write_new, WriteFile};
 use std::io;
@@ -163,6 +164,28 @@ pub fn place_with(
 /// [`place_with`] writing the files for real.
 pub fn place(dir: &str, wav: &[u8], render: impl Fn(u64) -> String) -> Result<Placed, SpoolError> {
     place_with(dir, wav, render, write_new)
+}
+
+/// Write the control file `.barge` at `path` with one line, `kind`, never weakening it: when the
+/// file already holds a stronger kind (`stop` over `hold` over `name`, an empty or unknown file
+/// being `name`) it is left as it is. The file is written under a temp name next to it and
+/// renamed, so the relay never reads half a line. Returns the kind the file holds afterwards.
+pub fn write_barge(path: &Path, kind: BargeKind) -> io::Result<BargeKind> {
+    if let Ok(old) = std::fs::read_to_string(path) {
+        let old = BargeKind::parse(&old);
+        if old > kind {
+            return Ok(old);
+        }
+    }
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    std::fs::write(&tmp, format!("{}\n", kind.as_str()))?;
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(kind)
 }
 
 #[cfg(test)]
@@ -534,5 +557,36 @@ mod tests {
                 std::fs::remove_dir_all(&d).unwrap();
             }
         }
+    }
+
+    #[test]
+    fn a_barge_is_written_whole_and_never_downgraded() {
+        use super::write_barge;
+        use crate::wake::BargeKind::{Hold, Name, Stop};
+        let d = dir("barge");
+        let f = d.join(".barge");
+        assert_eq!(write_barge(&f, Name).unwrap(), Name);
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "name\n");
+        assert_eq!(write_barge(&f, Hold).unwrap(), Hold, "hold replaces name");
+        assert_eq!(write_barge(&f, Stop).unwrap(), Stop, "stop replaces hold");
+        assert_eq!(
+            write_barge(&f, Hold).unwrap(),
+            Stop,
+            "hold never replaces stop"
+        );
+        assert_eq!(
+            write_barge(&f, Name).unwrap(),
+            Stop,
+            "name never replaces stop"
+        );
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "stop\n");
+        assert_eq!(names(&d), vec![".barge"], "no temp file is left");
+        // an empty file (an old listener's) is a name: hold replaces it
+        std::fs::write(&f, "").unwrap();
+        assert_eq!(write_barge(&f, Hold).unwrap(), Hold);
+        // a file the relay deleted is written afresh
+        std::fs::remove_file(&f).unwrap();
+        assert_eq!(write_barge(&f, Name).unwrap(), Name);
+        std::fs::remove_dir_all(&d).ok();
     }
 }

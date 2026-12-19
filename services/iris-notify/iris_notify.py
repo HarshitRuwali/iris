@@ -5,14 +5,15 @@ he is away.
     iris-notify tick                  one pass over every source (the iris-notify.timer runs this)
     iris-notify status [--json]       what is on, where a notice would go now, what waits
     iris-notify test KIND [--work]    send one sample notice through the real routing
-                                      (KIND: meeting, alert, t3, wrap or weekly)
+                                      (KIND: meeting, alert, t3, wrap, weekly or speaker)
     iris-notify dry-run               a tick that writes nothing: prints what would be spoken
                                       or posted, and previews the wrap and the weekly summary
 
 Sources (each can be switched off with IRIS_NOTIFY_<NAME>=0): meetings (a heads-up before
 each calendar event), t3 (a T3 thread finished, failed or needs an answer), wrap (the
-end-of-day counts, Matrix only), weekly (Iris this week, Matrix only) and alerts (a new
-firing infrastructure alert, read from alerts.jsonl). Where a notice goes is decided in one
+end-of-day counts, Matrix only), weekly (Iris this week, Matrix only), alerts (a new
+firing infrastructure alert, read from alerts.jsonl) and speaker (the desk speaker went silent, is at risk
+of going silent, or is audible again, Matrix only). Where a notice goes is decided in one
 place, iris_notify_core.route: work content goes to the work room or nowhere, T3 results and
 the summaries are Matrix only, and the rest is spoken only while he is home (or his voice
 was heard in the last 2 hours with the presence unknown), outside quiet hours, at most one
@@ -32,18 +33,20 @@ import iris_notify_alerts as alerts
 import iris_notify_core as core
 import iris_notify_deps as deps_mod
 import iris_notify_meetings as meetings
+import iris_notify_speaker as speaker
 import iris_notify_t3 as t3
 import iris_notify_weekly as weekly
 import iris_notify_wrap as wrap
 from iris_notify_config import Config, load_env_file
 
-KINDS = ("meeting", "alert", "t3", "wrap", "weekly")
+KINDS = ("meeting", "alert", "t3", "wrap", "weekly", "speaker")
 COLLECTORS = {
     "meetings": meetings.collect,
     "t3": t3.collect,
     "wrap": wrap.collect,
     "weekly": weekly.collect,
     "alerts": alerts.collect,
+    "speaker": speaker.collect,
 }
 
 
@@ -78,6 +81,7 @@ def sample(kind, cfg, deps, state, work=False):
     texts = {
         "meeting": "Test: a meeting starts in 15 minutes.",
         "alert": "Test alert: nothing is wrong.",
+        "speaker": "Test: the speaker is silent.",
         "t3": "Test: a T3 thread finished.",
     }
     return core.Notice(kind, texts[kind], work=work)
@@ -125,7 +129,18 @@ def facts(cfg, deps, state):
         "weekly_last": state.section("weekly").get("last_week", "never"),
         "alerts_file": cfg.alerts_file.exists(),
         "alerts_open": len(at.get("open", [])),
+        "speaker_silent": state.section("speaker").get("silent"),
+        "speaker_risk": state.section("speaker").get("risk") is True,
     }
+
+
+def speaker_line(silent, risk):
+    """The speaker source's status text; a state this version does not know reads as unchecked."""
+    if silent is True:
+        return "silent now"
+    if silent is False:
+        return "audible, at risk of going silent" if risk else "audible"
+    return "not checked yet"
 
 
 def render_status(f):
@@ -145,6 +160,7 @@ def render_status(f):
             "t3": f"watching {f['t3_tracking']} running thread(s)",
             "wrap": f"next {f['wrap_next']}, last sent {f['wrap_last']}",
             "weekly": f"next {f['weekly_next']}, last sent {f['weekly_last']}",
+            "speaker": speaker_line(f["speaker_silent"], f["speaker_risk"]),
             "alerts": (
                 f"{f['alerts_open']} open"
                 if f["alerts_file"]

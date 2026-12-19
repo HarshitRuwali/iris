@@ -101,7 +101,12 @@ On the box, from a checkout of this repo (needs a Rust toolchain on the box):
    services (once). `install.sh tts` installs `iris-tts.service` but never enables it, so this
    is the step that does. To upgrade later, run `deploy/voice/install.sh --restart all`, which
    restarts the services whose files changed, once each. The Soloist units are enabled separately, see
-   [Music](music.md#music). Never restart `iris-listen` twice in a row: the EMEET firmware hangs on
+   [Music](music.md#music). A speakerphone whose mixer reports a bogus dB range (the EMEET
+   OfficeCore M0 Plus) goes silent at any volume under 100 % unless `deploy/voice/install.sh speaker`
+   has installed its WirePlumber rule and WirePlumber was restarted once
+   (`systemctl --user restart wireplumber`; the listener drops and returns by itself within about
+   30 s); `iris-deploy-check` warns when it is missing ([Deploy check](deploy-check.md#deploy-check)).
+   Never restart `iris-listen` twice in a row: the EMEET firmware hangs on
    rapid stream open/close.
 6. Check: `systemctl --user status iris-tts iris-listen iris-voice-relay`, and
    `deploy/voice/smoke-test.sh <tts-bin> <kokoro-model-dir>` after every listener change.

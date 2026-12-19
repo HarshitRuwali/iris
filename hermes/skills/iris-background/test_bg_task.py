@@ -72,6 +72,8 @@ if os.environ.get("FAKE_SEND_LOG"):
 time.sleep(float(os.environ.get("FAKE_SEND_SLEEP", "0")))
 if os.environ.get("FAKE_SEND_RC", "0") != "0":
     print("send refused: no such room", file=sys.stderr)
+elif os.environ.get("FAKE_SEND_QUEUED"):
+    print("queued: the homeserver is unreachable; the gateway will retry", file=sys.stderr)
 sys.exit(int(os.environ.get("FAKE_SEND_RC", "0")))
 """
 
@@ -1910,6 +1912,28 @@ def t_goal_refused_when_empty():
     )
 
 
+def t_record_names_the_hermes_session_that_started_it():
+    """The voice relay cancels the jobs a stopped request started by this field."""
+    fresh("session", IRIS_BG_MAX_RUNNING="50")
+    os.environ.pop("HERMES_SESSION_ID", None)
+    check(
+        "session" not in bg._new_job(TITLE, "g"), "a start from a shell has no session"
+    )
+    for bad in ("", "  ", "has space", "a/b", "x" * 200, "-lead", "semi;colon"):
+        os.environ["HERMES_SESSION_ID"] = bad
+        check("session" not in bg._new_job(TITLE, "g"), "not a plain session id", bad)
+    os.environ["HERMES_SESSION_ID"] = " iris-voice-desk-1797341479740 "
+    job = bg._new_job(TITLE, "g")
+    check(
+        job.get("session") == "iris-voice-desk-1797341479740",
+        "the session is recorded",
+        job,
+    )
+    saved = read_record(pathlib.Path(os.environ["IRIS_BG_DIR"]), job["id"])
+    check(saved.get("session") == "iris-voice-desk-1797341479740", "and saved", saved)
+    os.environ.pop("HERMES_SESSION_ID", None)
+
+
 def t_budget_recorded():
     fresh("budget", FAKE_HERMES_MODE="ok", IRIS_BG_BUDGET_S="900")
     job = bg._new_job(TITLE, "g")
@@ -2616,6 +2640,27 @@ def t_deliver_text_cap():
     )
 
 
+def t_deliver_queued_by_the_gateway_is_not_a_failure():
+    jobs, _spool = fresh("deliver-queued", FAKE_HERMES_MODE="ok", FAKE_SEND_QUEUED="1")
+    os.environ["FAKE_SEND_LOG"] = str(TMP / "deliver-queued" / "send.log")
+    out, _, _ = capture(bg.cmd_start, start_args(deliver=ROOM_TARGET))
+    job_id = out.split(":")[0].split()[-1]
+    finished(jobs, job_id)
+    wait_for(lambda: "deliver" in (jobs / f"{job_id}.stderr").read_text())
+    err = (jobs / f"{job_id}.stderr").read_text()
+    check(
+        "deliver to " + ROOM_TARGET + " queued by the gateway for a retry" in err
+        and "failed" not in err,
+        "a queued send is noted, not logged as a failure",
+        err[-200:],
+    )
+    check(
+        (bg._load(job_id) or {}).get("delivered") is True,
+        "a queued send counts as delivered and is never repeated",
+    )
+    del os.environ["FAKE_SEND_QUEUED"]
+
+
 def t_deliver_failure_isolated():
     jobs, spool = fresh("deliver-fail", FAKE_HERMES_MODE="ok", FAKE_SEND_RC="1")
     os.environ["FAKE_SEND_LOG"] = str(TMP / "deliver-fail" / "send.log")
@@ -3104,10 +3149,11 @@ TESTS = [
     t_personal_job_still_goes_to_the_personal_room,
     t_work_job_speak_mode_is_unchanged, t_work_flag_and_help,
     t_deliver_validation, t_deliver_sends_once, t_deliver_text_cap, t_deliver_failure_isolated,
+    t_deliver_queued_by_the_gateway_is_not_a_failure,
     t_deliver_slow_send_does_not_delay_the_announcement, t_deliver_absent, t_deliver_dead_worker,
     t_deliver_command_is_idempotent, t_helper_prompt_stops_before_critical_actions,
     t_goal_from_stdin, t_goal_trailing_newline, t_goal_refused_when_empty, t_budget_recorded,
-    t_cli_basics, t_cli_show_default_steps, t_helper_session_that_used_a_work_tool_is_work,
+    t_record_names_the_hermes_session_that_started_it, t_cli_basics, t_cli_show_default_steps, t_helper_session_that_used_a_work_tool_is_work,
     t_deliver_is_text_only_and_the_text_travels_on_stdin,
     t_update_is_serialised_by_the_record_lock,
     t_cancel_during_the_finish_stands_and_nothing_is_delivered,

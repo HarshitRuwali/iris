@@ -303,7 +303,8 @@ impl Normaliser {
         })
     }
 
-    /// The fast tier's chat completion body: the system prompt hashed, the rest as sent.
+    /// The fast tier's chat completion body: the system prompt hashed (it holds nothing that
+    /// changes from request to request), the rest as sent, the time in the last user message masked.
     pub fn fast_body(&self, body: &Value) -> Value {
         self.map_body(body, |key, value| match (key, value) {
             ("messages", Value::Array(items)) => Some(Value::Array(
@@ -342,9 +343,7 @@ impl Normaliser {
         let content = message.get("content").and_then(Value::as_str);
         match (role, content) {
             (Some("system"), Some(text)) => {
-                let (prompt, report) = text.rsplit_once('\n').unwrap_or((text, ""));
-                let prompt = mask_between(prompt, "Now: ", ". ", "<time>");
-                json!({"role": "system", "prompt": format!("fnv:{}", fnv_hex(&prompt)), "report": self.text(report)})
+                json!({"role": "system", "prompt": format!("fnv:{}", fnv_hex(text))})
             }
             _ => self.deep_text(message),
         }
@@ -540,20 +539,28 @@ mod tests {
     }
 
     #[test]
-    fn the_fast_prompt_is_hashed_without_its_time() {
+    fn the_fast_prompt_is_hashed_and_the_time_in_the_user_message_is_masked() {
         let n = norm();
         let a = json!({"messages": [
-            {"role": "system", "content": "You are Iris. Now: Wednesday 02 December 2026, 15:25 UTC. The text is.\nNo weather report."},
-            {"role": "user", "content": "hello"}
+            {"role": "system", "content": "You are Iris. The text is."},
+            {"role": "user", "content": "[Now: Wednesday 02 December 2026, 15:25 UTC. No weather report.]\n\nhello"}
         ]});
         let b = json!({"messages": [
-            {"role": "system", "content": "You are Iris. Now: Thursday 03 December 2026, 09:01 UTC. The text is.\nNo weather report."},
-            {"role": "user", "content": "hello"}
+            {"role": "system", "content": "You are Iris. The text is."},
+            {"role": "user", "content": "[Now: Thursday 03 December 2026, 09:01 UTC. No weather report.]\n\nhello"}
         ]});
         assert_eq!(n.fast_body(&a), n.fast_body(&b));
         assert_eq!(
-            n.fast_body(&a)["messages"][0]["report"],
-            "No weather report."
+            n.fast_body(&a)["messages"][1]["content"],
+            "[Now: <time>. No weather report.]\n\nhello"
+        );
+        let c = json!({"messages": [
+            {"role": "system", "content": "You are Iris. The text is not."},
+            {"role": "user", "content": "hello"}
+        ]});
+        assert_ne!(
+            n.fast_body(&a)["messages"][0],
+            n.fast_body(&c)["messages"][0]
         );
     }
 

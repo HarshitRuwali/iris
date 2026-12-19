@@ -1,0 +1,17 @@
+[Unit]
+Description=Iris judge daily housekeeping and report (disk safety for the room log, what was judged, what the relay did with it)
+After=iris-judge.service
+
+[Service]
+Type=oneshot
+Nice=10
+IOSchedulingClass=idle
+# ROOM_DIR matches iris-listen.service; IRIS_ROOM_MAX_GB, IRIS_ROOM_MIN_FREE_GB and
+# IRIS_JUDGE_LOG_DAYS come from ~/.config/iris/env (defaults in docs/voice/wake-free.md).
+Environment=ROOM_DIR=%h/.local/share/iris/room
+EnvironmentFile=-%h/.config/iris/env
+# Prune first (the leading "-" lets the report run even when it fails), then report. Prune
+# removes the oldest whole room days only over the size or free-space limits, and trims the logs.
+ExecStart=-%h/.local/bin/iris-judge prune
+# The report holds counts and timings, no transcripts. It is rewritten each run.
+ExecStart=%h/.local/bin/iris-judge report --out %h/.local/share/iris/judge/report.md

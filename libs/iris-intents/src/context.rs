@@ -60,6 +60,7 @@ const MUSIC_INTENTS: &[&str] = &[
     "play_music",
     "play_named",
     "play_artist",
+    "play_playlist",
     "next",
     "previous",
     "now_playing",

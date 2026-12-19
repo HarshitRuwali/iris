@@ -1,0 +1,54 @@
+{
+  "about": "The listener writes a plain barge-in from the first partial and stop when the utterance ends: the stop still reaches the run, and the room gets one stopped line, not an interruption.",
+  "gateway": {"runs": [{"events": [{"event": "message.delta", "delta": "First sentence is here. Second sentence is here. Third sentence is here. "}, {"event": "message.delta", "delta": "Fourth sentence is late.", "delay_ms": 4000}, {"event": "run.completed", "delay_ms": 100}]}]},
+  "commands": {"pw-play": [{"delay_ms": 3000}]},
+  "steps": [
+    {"drop": {"session": {"text": "tell me about the weather today", "origin": "wake", "heard_ms": "auto"}}},
+    {"wait": {"lane": "tts", "contains": "Third sentence", "timeout_s": 10}},
+    {"wait": {"file": ".speaking", "exists": true, "timeout_s": 10}},
+    {"write": {"file": ".barge", "content": ""}},
+    {"wait": {"journal": "the rest waits for a stop or hold", "timeout_s": 10}},
+    {"sleep_ms": 400},
+    {"write": {"file": ".barge", "content": "stop\n"}},
+    {"wait": {"lane": "gateway:run-1", "contains": "stop", "timeout_s": 10}},
+    {"wait": {"lane": "matrix", "contains": "Iris (stopped)", "timeout_s": 10}},
+    {"wait": {"file": ".pending", "exists": false, "timeout_s": 10}},
+    {"quiet": {"ms": 600, "timeout_s": 10}}
+  ],
+  "expect": {
+    "audio": [
+      {"say":"First sentence is here.","speaking":true},
+      {"cut":{"say":"First sentence is here."}}
+    ],
+    "ctl:.barge": [
+      "created",
+      "removed",
+      "created",
+      "removed"
+    ],
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav"]}
+    ],
+    "gateway:run-1": [
+      {"POST":"/v1/runs","body":{"conversation_history":[],"input":"tell me about the weather today","instructions":{"base":"fnv:4968fb0355","tail":"It is now <time>. Answer a question about the time, the date or the day from this, without a tool."},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-<stamp>"}},
+      {"GET":"/v1/runs/run-1/events"},
+      {"POST":"/v1/runs/run-1/stop"}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "session (31 chars)",
+      "run run-1 (1 in parallel)",
+      "barge-in: stopped speaking (the rest waits for a stop or hold)",
+      "stop: 1 request(s) cancelled, 1 run(s) stopped"
+    ],
+    "matrix": [
+      {"flags":["-q","--text-only"],"text":"Iris (stopped)","to":"matrix:!notes:sandbox.test"}
+    ],
+    "tts": [
+      {"result":"ok","text":"First sentence is here.","via":"socket"},
+      {"result":"ok","text":"Second sentence is here.","via":"socket"},
+      {"result":"ok","text":"Third sentence is here.","via":"socket"}
+    ]
+  }
+}

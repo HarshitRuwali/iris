@@ -30,14 +30,18 @@ All under `services/iris-voice-relay/tests/`:
 | `test_latency.py` | the `iris-latency` report (made-up journal lines, no journalctl) |
 | `test_spotify_search.py` | how the track search picks a result (an exact title over Spotify's first hit, artists, errors; made-up results, no network) |
 | `test_parallel.py` | the held Hermes run (adopted, stopped or restarted by the fast tier's decision, with a fake Hermes) and the weak wake in a busy room |
+| `test_warm_held.py` | the warm desk session with the held run (adopted as the desk's turn, stopped so the desk is rolled over, a restart in a new desk session, a request that arrives while a held run holds the desk, exchanges that came while the fast tier decided, failed and slow starts) |
+| `test_bridge.py` | the bridge line (the header and its checks, which lines are refused, once after the delay, not when the reply came first or for a held run, a follow-up, call mode, a muted speaker or a refused line, the follow window after it, a second request while the first works) |
+| `test_stop_hold.py` | stop and hold (`.barge` words, stop while silent, speaking, in an approval, with a held run, two requests, a bridge line and a background job; hold, resume, the timeout and a new request; the legacy barge and the focus rules; with a fake Hermes) |
 | `test_duck_pending.py` | the `.duck` volume commands and the `.pending` claim |
-| `test_speaker_muted.py` | a spoken reply while the speaker is muted or turned down (the `wpctl` check: parsing, failing open, the 10 s cache) reaches the room once with the `(speaker muted) ` note (a local reply, a Hermes reply, an announcement, a timer, a line nothing posts, a streamed reply); nothing extra when audible or in a test session; `wpctl` and the poster are stubbed |
+| `test_speaker_hw.py` | the hardware-speaker reader `iris_speaker.py` (a bogus-dB card with its PCM at 0 is silent, the same card with the soft-mixer rule and PCM 40 is audible, a switch that is off is silent, every way the card cannot be read is unknown, a hung mixer call is bounded, the verdict and its fix lines); `wpctl` and `libasound` are fakes |
+| `test_speaker_muted.py` | a spoken reply while the speaker is muted or turned down, or silent in the card's hardware (the `wpctl` check and the stubbed hardware reading: parsing, failing open, the 10 s cache) reaches the room once with the `(speaker muted) ` note (a local reply, a Hermes reply, an announcement, a timer, a line nothing posts, a streamed reply); nothing extra when audible or in a test session; `wpctl` and the poster are stubbed |
 | `test_announce.py` | what other programs hand the relay through the spool (announcements, the mic notice, the listener's `bare` and `heard_ms` keys) |
 | `test_background.py` | the background-job note (the data framing, workers that died, the long-work instruction) |
 | `test_work_room.py` | the work mark (the header and its near-misses, the work terms, the plugin's marker files) and its routing (the work room, no work room, a personal session, approvals, `[IGNORE]`, the "rest is in" notice, the fast tier's history; the real poster runs with a recording stand-in for `iris-matrix-send`) |
 | `test_compound.py` | commands said together in one request (his words posted once, the parts in order, a declined part alone to Hermes with a note of what ran) |
 | `test_failures.py` | failures said once and by their kind (a refused approval answer, the gateway line against the plain one, a hand-over that raises, a failed synthesis leaving no file, misplaced docstrings) |
-| `test_name_gate.py` | the voiceprint gate's name rule: a table over where her name stands, a local command, the room, the score and the scorer; the log reason, the busy hold, the switch, the matcher running once |
+| `test_name_gate.py` | the voiceprint gate's name rule: a table over where her name stands, a local command, the room, the score and the scorer; the log reason, the busy hold, the switch, the matcher running once; the owner-only rule: each mode against presence, the allowed commands, a drop that holds nothing, a TV follow-up while away |
 | `test_lock_io.py` | nothing that can block runs under the relay lock (see [The relay lock](#the-relay-lock)): a slow gateway, a stop in the gap, a failed POST, the parallel limit, an approval answered twice, and a record of every gateway call, process start and job-file read with whether the lock was held |
 
 ### Property tests
@@ -52,7 +56,7 @@ property that covers it and whether the bug, put back, made it fail.
 | Test | Rule it checks |
 |---|---|
 | `test_prop_intents.py` | free text is never rewritten by an alias; a heard or armed session needs a media word in what was said; every bent pause and skip is repaired, and only while music plays |
-| `test_prop_gate.py` | the voiceprint gate against a model of its rules (weak wakes, the busy hold, no answer lets a session through); call's over is never judged in call mode |
+| `test_prop_gate.py` | the voiceprint gate against a model of its rules (weak wakes, the busy hold, the owner-only rule with generated mode and presence, no answer lets a session through; the playlist request without a wake phrase is in `test_intents.py`); call's over is never judged in call mode |
 | `test_prop_files.py` | the morning brief never replaces another writer's spool file; the call end time announced is the one stored |
 | `test_prop_work.py` | work content reaches the work room or nowhere, never the voice notes room; the rest notice; `speech_text` only strips markup |
 | `test_prop_relay.py` | a generated run of events: no I/O under the relay lock, no leaked slot, nobody stranded, a background note told once; approvals; failures said by their kind |
@@ -110,7 +114,9 @@ Every test file that loads the relay first calls `guard_speaker()` from
 sets `IRIS_DATA_DIR` to a fresh temporary directory, `HERMES_API` to `http://127.0.0.1:9/`
 (nothing listens there) and `HERMES_ENV_FILE` to a file that does not exist, all before the
 relay loads. It also pins `IRIS_PARALLEL_HERMES=0`, so a held Hermes run does not put a call
-in front of every test that counts them (`test_parallel.py` turns it on), and
+in front of every test that counts them (`test_parallel.py` turns it on), `IRIS_WARM_SESSION=0`,
+`IRIS_BRIDGE_LINE=0` and `IRIS_MUSIC_LINE=0` (all on by default; `test_warm_held.py`,
+`test_bridge.py` and the music-line tests in `test_fast.py` turn them on), and
 `IRIS_VOICEPRINT_SOCKET=off`, so the voiceprint gate never asks the live scorer (the gate
 tests pass their own). A test that
 forgets a fake can therefore never play through the desk speaker, post to the room, call
@@ -177,6 +183,13 @@ diff (it is the behaviour change, written out), and `record` the scenarios that 
 for a behaviour none covers. Never `record` to make a red run green without reading what changed.
 `record` is for the reference relay: a transcript recorded from a new implementation proves
 nothing about it.
+
+The fast tier's system prompt is recorded as a hash (`fnv:...`), and it is built from the
+relay's code, from the command table (`iris_intents.REFERENCE`) and from `aliases.json` (the
+sound-alike line of the usual-commands reference). Editing any of them, `aliases.json`
+included, changes the hash in every scenario that has a fast tier request: re-record all of
+them (`iris-scenarios list`, then `record` each one that fails) and read that only the hash
+moved.
 
 To add a scenario, write `libs/iris-scenarios/scenarios/<name>.json` (name it for the behaviour;
 the format is described in `libs/iris-scenarios/src/scenario.rs`), run `iris-scenarios record <name>`,
@@ -260,7 +273,7 @@ honours where it can set up a mount namespace; if it cannot, the unit fails at s
 `status=226/NAMESPACE` and the line can be reset with `systemctl --user edit iris-relay-shadow`.
 Settings are the relay's own variables (see [the relay's configuration](config/iris-voice-relay.md)):
 `IRIS_DATA_DIR`, `IRIS_VOICEPRINT_SOCKET`, `IRIS_VOICEPRINT_NAME`, `IRIS_VOICEPRINT_BUSY`,
-`IRIS_VOICEPRINT_HOLD_S`, `IRIS_CALL_MAX_MIN`, `IRIS_FOLLOW_CHAIN`, `IRIS_QUESTION_CHAIN`, `IRIS_CONTEXT_S`,
+`IRIS_VOICEPRINT_HOLD_S`, `IRIS_CALL_MAX_MIN`, `IRIS_FOLLOW_CHAIN`, `IRIS_QUESTION_CHAIN`, `IRIS_CONTEXT_S`, `IRIS_MUSIC_CONTEXT_S`,
 `IRIS_LAMP_STATE`, `IRIS_FAST` and `IRIS_FAST_URL`, plus `XDG_STATE_HOME`; the learned aliases are
 read from `aliases.learned.json` in the data directory. `--env-file <path>` fills in what the
 process environment lacks from a `KEY=value` file, and `--interval <seconds>` sets how often it
@@ -281,7 +294,7 @@ transcript text in it (lengths, command names and arguments with free text shown
 | `name_at` | where her name stood: `alone`, `first`, `last`, or `none` |
 | `busy` | the json's `busy` count |
 | `call` | call mode as the shadow models it at that moment: `on` or `off` |
-| `gate` | why the voiceprint gate would judge the session: `busy`, `weak`, `name-first`, `name-last`, `none` (not judged) or `off` (the gate is switched off); it never scores |
+| `gate` | why the voiceprint gate would judge the session: `busy`, `weak`, `name-first`, `name-last`, `no-wake` (a `heard` or `armed` session that would run a playlist request), `none` (not judged) or `off` (the gate is switched off); it never scores. The live relay has one more reason, `judged` (a session `iris-judge` passed on, judged by voice in any room, and the one reason that fails closed: no score drops it); the shadow does not model it yet |
 | `chain` | follow-ups answered in a row, after this session: a wake or a local command starts it again, and the relay adds one when a spoken reply to a follow session ends, which the shadow does not see |
 | `route` | what the relay does with it, see below |
 | `intent` | the local command or commands (joined by `+`), `none` |
@@ -301,7 +314,9 @@ player whether music plays, so it gives both answers: `intent` and `route` are f
 `if_playing` is what changes with music. What it cannot know and so models from the sessions it has
 seen: the focus, call mode, the follow chain and the voiceprint gate's busy hold. What it cannot
 model, and so a source of a later `differ`: a command that failed, the voiceprint score (a request
-dropped for `busy` or `weak` holds the room busy longer), the fast tier's own decision and the
+dropped for `busy` or `weak` holds the room busy longer, and after any drop the follow-ups
+are judged for `after-drop` until a session gets through or 120 s pass), the owner-only rule (it depends on `presence.json` and
+on the score, and the `gate` field never says `owner`), the fast tier's own decision and the
 breaker that switches it off after a failure, and an open yes/no question.
 
 ### Comparing a day of journal

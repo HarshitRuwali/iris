@@ -238,6 +238,9 @@ def sandbox():
 def new_relay(fake):
     """A relay whose local handlers use `fake` and whose threads can be joined."""
     r = m.Relay()
+    r.voiceprint = m.VoiceprintGate(
+        lambda wav: 0.5
+    )  # his voice, whatever the recording
     r.local.runner = fake
     r.threads = []
     r.local.spawn = lambda fn: (
@@ -594,6 +597,505 @@ def test_play_artist_plays_the_artist_on_soloist():
         check(r.started == [("play songs by nobody at all", False)], f"{r.started}")
     finally:
         restore_env(saved)
+
+
+# Invented playlist names (one acronym): never a real list.
+PLAYLISTS = [
+    {"name": n, "uri": f"spotify:playlist:{i:02d}"}
+    for i, n in enumerate(
+        [
+            "Calm soothing",
+            "ABC",
+            "Chill Hindi",
+            "Hindi",
+            "Only for Deep Focus",
+            "Deep Focus  - music for studying, concentration & work",
+            "Just ORBIT",
+            "orbit songs to scream to",
+            "Gym Workout Devotional",
+            "Road Trip Anthems",
+            "Late Night Drive",
+            "Morning Run",
+            "Covers",
+            "Moody",
+            "4",
+            "3",
+            "Waay tooo backkk.....",
+        ]
+    )
+]
+
+
+def playlist_named(query):
+    found = intents.match_playlist(query, PLAYLISTS)
+    return found["name"] if found else None
+
+
+def test_match_playlist_on_a_fixture_list():
+    """The matcher on made-up names: a spelling or a sound close to the name (an acronym said
+    as letters, as the recogniser wrote it, or as a number), the query inside a longer name,
+    and no match when nothing is close or two names are as close."""
+    for query, want in (
+        ("abc", "ABC"),
+        ("a b c", "ABC"),
+        ("ay bee see", "ABC"),
+        ("abs", "ABC"),
+        ("chill hindi", "Chill Hindi"),
+        ("hindi", "Hindi"),
+        ("deep focus", "Only for Deep Focus"),
+        ("orbit", "Just ORBIT"),
+        ("orbit songs to scream to", "orbit songs to scream to"),
+        ("road trip anthems", "Road Trip Anthems"),
+        ("roadtrip anthems", "Road Trip Anthems"),
+        ("late night drive", "Late Night Drive"),
+        ("late night drives", "Late Night Drive"),
+        ("four", "4"),
+        ("3", "3"),
+        ("three", "3"),
+        ("WAY TOO BACK", "Waay tooo backkk....."),
+    ):
+        check(playlist_named(query) == want, f"{query!r}: {playlist_named(query)!r}")
+    for query in (
+        "party mix",  # nothing is near it
+        "workout morning",  # two names hold one of the words
+        "a",  # one character: only an exact name
+        "5",
+        "",
+        "the",
+    ):
+        check(playlist_named(query) is None, f"{query!r}: {playlist_named(query)!r}")
+    # the score and the margin are what the spec says: accepted at 0.70 and a lead of 0.05
+    check(intents.PLAYLIST_ACCEPT == 0.70 and intents.PLAYLIST_MARGIN == 0.05, "spec")
+    check(intents.playlist_score("abc", "ABC") == 1.0, "an exact name is 1.0")
+    check(
+        intents.playlist_score("deep focus", "Only for Deep Focus") >= 0.9,
+        "the query as whole words inside a name scores at least 0.9",
+    )
+    check(
+        intents.plain_name("Mo\u00f6d \U0001f600 Mix!") == "mood mix",
+        "emoji and accents",
+    )
+    check(intents.plain_name("Four to ten") == "4 to 10", "number words become digits")
+    # a name that sounds alike but is another name is not taken when two are as near
+    two = [{"name": "Chill Mix", "uri": "a"}, {"name": "Chill Mixes", "uri": "b"}]
+    check(intents.match_playlist("chill mixs", two) is None, "two names as close")
+    # the same name twice (two playlists of one name) is one choice
+    dup = [{"name": "ABC", "uri": "a"}, {"name": "abc", "uri": "b"}]
+    check(intents.match_playlist("abc", dup)["uri"] == "a", "the first of a name")
+
+
+def test_a_number_in_a_name_must_be_the_number_said():
+    """Digits are part of a name: "daily mix three" is not "Daily Mix 1", and a name with a
+    number is never taken for the same name without or with another one."""
+    lists = [
+        {"name": n, "uri": f"u{i}"}
+        for i, n in enumerate(
+            ["Daily Mix 1", "Daily Mix 2", "Chill", "Chill 2", "Top 50", "Party 2025"]
+        )
+    ]
+    for query, want in (
+        ("daily mix three", None),  # no such mix: not Daily Mix 1
+        ("daily mix two", "Daily Mix 2"),
+        ("daily mix 1", "Daily Mix 1"),
+        ("chill 3", None),
+        ("chill 2", "Chill 2"),
+        ("top ten", None),
+        (
+            "top fifty",
+            None,
+        ),  # only the words to twenty are numbers: "fifty" stays a word
+        ("top 50", "Top 50"),
+        ("party 2019", None),
+        ("party 2025", "Party 2025"),
+    ):
+        got = intents.match_playlist(query, lists)
+        check((got or {}).get("name") == want, f"{query!r}: {got}")
+    check(intents.playlist_score("chill 3", "Chill 2") == 0.0, "other digits score 0")
+    check(intents.playlist_score("chill", "Chill 2") == 0.0, "no digits against digits")
+    check(intents.playlist_score("chill 2", "Chill") == 0.0, "digits against none")
+    # an acronym name keeps its spoken forms when the digits agree
+    check(
+        intents.match_playlist("a b c 2", [{"name": "ABC 2", "uri": "x"}]) is not None,
+        "ABC 2 said as letters",
+    )
+
+
+def test_an_exact_name_wins_outright():
+    """A name said exactly is taken without a lead over the next name, unless two lists have
+    that exact name."""
+    for query, names, want in (
+        ("chill", ["Chill", "Chill 2"], "Chill"),
+        ("workout", ["Workout Mix", "Workout"], "Workout"),
+        ("top five", ["Top 5", "Top 50"], "Top 5"),
+        ("daily mix one", ["Daily Mix 1", "Daily Mix 2"], "Daily Mix 1"),
+        ("chill 2", ["Chill", "Chill 2"], "Chill 2"),
+    ):
+        lists = [{"name": n, "uri": f"u{i}"} for i, n in enumerate(names)]
+        got = intents.match_playlist(query, lists)
+        check((got or {}).get("name") == want, f"{query!r} in {names}: {got}")
+    # two lists of the exact name are the same name to the voice: the first, as before
+    two = [{"name": "Chill", "uri": "a"}, {"name": "chill", "uri": "b"}]
+    check(intents.match_playlist("chill", two)["uri"] == "a", "the first of two")
+    # and an exact name does not need to clear the margin that a near name does
+    close = [{"name": "Chill Mix", "uri": "a"}, {"name": "Chill Mixes", "uri": "b"}]
+    check(
+        intents.match_playlist("chill mixs", close) is None,
+        "near names still need a lead",
+    )
+
+
+def test_a_one_character_name_is_said_exactly():
+    """ "I" and "U" are playlists too, but "eye" and "you" are no way to ask for them."""
+    lists = [
+        {"name": "I", "uri": "a"},
+        {"name": "U", "uri": "b"},
+        {"name": "Rain", "uri": "c"},
+    ]
+    for query in ("eye", "you", "why", "ay"):
+        got = intents.match_playlist(query, lists)
+        check(got is None, f"{query!r}: {got}")
+    check(intents.match_playlist("i", lists)["uri"] == "a", "the exact name")
+    check(intents.match_playlist("u", lists)["uri"] == "b", "the exact name")
+    for query in ("eye", "you"):
+        for p in lists[:2]:
+            check(intents.playlist_score(query, p["name"]) == 0.0, f"{query} {p}")
+
+
+def test_a_place_in_the_queue_is_not_a_playlist_name():
+    """A misheard verb is one word that is not a transport word or a no, and "next", "last"
+    and the like name no playlist ("switch to the next playlist" is the player's)."""
+    for text in (
+        "stop from the playlist abc",
+        "pause from the playlist abc",
+        "skip from the playlist abc",
+        "next from the playlist abc",
+        "not from the playlist abc",
+        "don't from the playlist abc",
+        "no from the playlist abc",
+        "switch to the next playlist",
+        "switch to the previous playlist",
+        "play the next playlist",
+        "play the last playlist",
+        "play another playlist",
+        "put on the next playlist",
+        "play from the playlist next",
+        "play the playlist another",
+        "play the playlist the next",
+        "play from the playlist previous",
+    ):
+        got = intents.match(text, "wake")
+        check(got is None or got.name != "play_playlist", f"{text!r}: {got}")
+    for text, q in (
+        ("leave from the playlist abc", "abc"),
+        ("play the playlist next level", "next level"),
+        ("play my last night playlist", "last night"),
+    ):
+        got = intents.match(text, "wake")
+        check(got is not None and got.name == "play_playlist", f"{text!r}: {got}")
+        check(got.args["q"] == q, f"{text!r}: {got.args}")
+
+
+def test_play_list_is_one_word_after_the_same_words_everywhere():
+    """The relay joins "play list" into "playlist" after the, my, a, from, this and that, and
+    the heard rule uses exactly that: "from play list abc" is a playlist request in both."""
+    for before in ("the", "my", "a", "from", "this", "that"):
+        got = intents.normalize(f"{before} play list abc")
+        check(got == f"{before} playlist abc", f"{before}: {got!r}")
+    check(intents.normalize("of play list abc") == "of play list abc", "other words")
+    check(intents.normalize("play list abc") == "play list abc", "nothing before it")
+    got = intents.heard_command("from play list abc", None, lambda: True)
+    check(got is not None and got.name == "play_playlist", f"heard: {got}")
+    got = intents.match("Iris, play from play list abc", "wake")
+    check(got is not None and got.args["q"] == "abc", f"wake: {got}")
+    check(
+        intents.heard_command("of play list abc", None, lambda: True) is None,
+        "a play list after other words is no playlist request",
+    )
+
+
+class FakePlaylists:
+    """Wraps a player fake: the search helper's --playlists run answers `playlists` (a list,
+    or None for a failure) and is counted in `fetches`; other commands go on to `inner`."""
+
+    def __init__(self, inner, playlists=PLAYLISTS):
+        self.inner, self.playlists, self.fetches = inner, playlists, 0
+
+    def __call__(self, cmd, **kwargs):
+        if cmd[1:2] == ["-I"] and cmd[2].endswith("iris_spotify_search.py"):
+            check(cmd[3:] == ["--playlists"], f"{cmd}")
+            self.fetches += 1
+            if self.playlists is None:
+                return subprocess.CompletedProcess(cmd, 1, "", "no login")
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(self.playlists), "")
+        return self.inner(cmd, **kwargs)
+
+    @property
+    def cmds(self):
+        return self.inner.cmds
+
+
+def with_playlist_env(fn):
+    saved = {k: os.environ.get(k) for k in ("HERMES_PYTHON", "IRIS_PLAYLIST_CACHE_S")}
+    os.environ["HERMES_PYTHON"] = sys.executable
+    try:
+        fn()
+    finally:
+        restore_env(saved)
+
+
+def test_play_playlist_plays_one_of_his_playlists_on_soloist():
+    """ "Play the playlist X" resolves X against his list (fetched once and cached, refetched
+    for a miss at most once a minute), starts its URI on Soloist, and says nothing; no match,
+    no list or a Soloist that fails is Hermes's."""
+
+    def run():
+        fake = FakePlaylists(FakeSoloist(active="no"))
+        r = new_relay(fake)
+        say_to(r, "Iris, play from the play list a b c.")
+        check(r.started == [], f"went to Hermes: {r.started}")
+        want = [SOLOIST, "ctl", "play", "spotify:playlist:01"]
+        check(want in fake.cmds, f"playlist not played: {fake.cmds}")
+        check([SOLOIST, "ctl", "activate"] in fake.cmds, "Soloist did not take over")
+        check(r.history[-1][2] == "Playing ABC.", f"{r.history}")
+        check(queued(r) == [], f"a working play was spoken: {queued(r)}")
+        say_to(r, "play my chill hindi playlist")
+        check(fake.fetches == 1, f"the list was not cached: {fake.fetches}")
+        check(
+            [SOLOIST, "ctl", "play", "spotify:playlist:02"] in fake.cmds,
+            f"{fake.cmds}",
+        )
+        # a miss refetches, but not twice within a minute
+        say_to(r, "play the playlist zzzz qqqq")
+        check(fake.fetches == 2, f"a miss did not refetch: {fake.fetches}")
+        check(r.started == [("play the playlist zzzz qqqq", False)], f"{r.started}")
+        say_to(r, "play the playlist xxxx wwww")
+        check(fake.fetches == 2, f"refetched within a minute: {fake.fetches}")
+        # a list older than IRIS_PLAYLIST_CACHE_S is fetched again
+        os.environ["IRIS_PLAYLIST_CACHE_S"] = "5"
+        r.local.playlists_at -= 10
+        say_to(r, "play the playlist abc")
+        check(fake.fetches == 3, f"an old list was kept: {fake.fetches}")
+        # no list at all, a failing Soloist: Hermes's
+        broken = FakePlaylists(FakeSoloist(), None)
+        r = new_relay(broken)
+        say_to(r, "play the playlist abc")
+        check(r.started == [("play the playlist abc", False)], f"{r.started}")
+        check(broken.fetches == 1, "one try")
+        say_to(r, "play the playlist abc")
+        check(broken.fetches == 1, "a broken helper is not run for every command")
+        down = FakePlaylists(FakeSoloist(missing=True))
+        r = new_relay(down)
+        say_to(r, "play the playlist abc")
+        check(r.started == [("play the playlist abc", False)], f"{r.started}")
+
+    with_playlist_env(run)
+
+
+def test_a_heard_playlist_needs_a_music_context():
+    """Without a wake phrase a playlist request runs only inside a music context: a wake or
+    follow session ran a music command within IRIS_MUSIC_CONTEXT_S, or the player is playing
+    now. Outside it the session is dropped, as every other command that is not in HEARD_OK."""
+
+    def run():
+        idle = "Nothing - Nobody\n  paused | 0:00 / 3:00 | vol 50% | shuffle:on\n"
+        text = "play from the playlist abc"
+        # no context: a heard session is dropped
+        fake = FakePlaylists(FakeSoloist(now=idle))
+        r = new_relay(fake)
+        say_to(r, text, origin="heard")
+        check(r.started == [] and fake.fetches == 0, f"{r.started} {fake.fetches}")
+        check(
+            not fake.cmds
+            or all(c[2] in ("status", "now") for c in fake.cmds if c[0] == SOLOIST),
+            f"{fake.cmds}",
+        )
+        check(r.history == [], f"a dropped session was remembered: {r.history}")
+        # the player is playing: runs
+        fake = FakePlaylists(FakeSoloist())
+        r = new_relay(fake)
+        say_to(r, text, origin="heard")
+        want = [SOLOIST, "ctl", "play", "spotify:playlist:01"]
+        check(want in fake.cmds, f"playing now is a context: {fake.cmds}")
+        # a wake session ran a music command lately: runs even when paused
+        for origin in ("wake", "follow"):
+            fake = FakePlaylists(FakeSoloist(now=idle))
+            r = new_relay(fake)
+            say_to(r, "play some music", origin=origin)
+            check(r.focus.music_recent(), f"{origin}: the music context did not open")
+            say_to(r, text, origin="heard")
+            check(want in fake.cmds, f"{origin}: after music: {fake.cmds}")
+            # and lapses after IRIS_MUSIC_CONTEXT_S
+            r.focus.music_at -= m.MUSIC_CONTEXT_DEFAULT_S + 5
+            check(not r.focus.music_recent(), "the context did not lapse")
+            fake.cmds.clear()
+            say_to(r, text, origin="heard")
+            check(want not in fake.cmds, f"{origin}: after it lapsed: {fake.cmds}")
+        # a heard command that is not a music command does not open the context
+        fake = FakePlaylists(FakeSoloist(now=idle))
+        r = new_relay(fake)
+        say_to(r, "next song", origin="heard")
+        check(not r.focus.music_recent(), "a heard command opened the context")
+        # a wake session's lamp command does not either
+        say_to(r, "turn the lamp on", origin="wake")
+        check(not r.focus.music_recent(), "a lamp command opened the context")
+        # the other commands keep to HEARD_OK: no context lets a heard timer run
+        say_to(r, "set a timer for 5 minutes", origin="heard")
+        check(r.started == [], "dropped, not handed to Hermes")
+        fake = FakePlaylists(FakeSoloist())
+        r = new_relay(fake)
+        say_to(r, "play the playlist abc", origin="armed")
+        check(want in fake.cmds, f"armed sessions are the same: {fake.cmds}")
+        # the env value
+        os.environ["IRIS_MUSIC_CONTEXT_S"] = "30"
+        check(m.music_context_s() == 30, "IRIS_MUSIC_CONTEXT_S")
+        os.environ["IRIS_MUSIC_CONTEXT_S"] = "nope"
+        check(m.music_context_s() == m.MUSIC_CONTEXT_DEFAULT_S, "a bad value")
+
+    saved = os.environ.get("IRIS_MUSIC_CONTEXT_S")
+    try:
+        with_playlist_env(run)
+    finally:
+        restore_env({"IRIS_MUSIC_CONTEXT_S": saved})
+
+
+def test_a_heard_playlist_must_be_his_voice():
+    """A session without a wake phrase that would run a playlist request is scored first, with
+    the wake gate's threshold: his voice runs it, another voice or no answer drops it (fail
+    closed), and nothing else from a heard session, nor a wake session, is scored for it."""
+
+    def run():
+        text = "play from the playlist abc"
+        want = [SOLOIST, "ctl", "play", "spotify:playlist:01"]
+        logs = []
+        saved_log = m.log
+        m.log = logs.append
+        try:
+            for origin in ("heard", "armed"):
+                for score, runs in (
+                    (0.5, True),
+                    (0.12, True),
+                    (0.11, False),
+                    (-0.2, False),
+                    (None, False),
+                ):
+                    asked = []
+                    fake = FakePlaylists(FakeSoloist())
+                    r = new_relay(fake)
+                    r.voiceprint = m.VoiceprintGate(
+                        lambda wav, s=score, a=asked: a.append(wav) or s
+                    )
+                    logs.clear()
+                    say_to(r, text, origin=origin)
+                    got = want in fake.cmds
+                    check(
+                        got == runs, f"{origin} score {score}: played={got} {fake.cmds}"
+                    )
+                    check(
+                        len(asked) == 1, f"{origin} {score}: scored {len(asked)} times"
+                    )
+                    check(
+                        r.history == [] or runs,
+                        f"{origin} {score}: a drop was remembered",
+                    )
+                    check(
+                        any(
+                            "reason=no-wake" in l and l.startswith("voiceprint: ")
+                            for l in logs
+                        ),
+                        f"{origin} {score}: no voiceprint line: {logs}",
+                    )
+                    check(
+                        any("dropped, not his voice" in l for l in logs) == (not runs),
+                        f"{origin} {score}: {logs}",
+                    )
+                    check(
+                        fake.fetches == (1 if runs else 0),
+                        f"{origin} {score}: fetched {fake.fetches}",
+                    )
+        finally:
+            m.log = saved_log
+
+    with_playlist_env(run)
+    # the scorer being off is "no answer": the heard playlist never runs then
+    saved = os.environ.get("IRIS_VOICEPRINT_SOCKET")
+    os.environ["IRIS_VOICEPRINT_SOCKET"] = "off"
+    try:
+
+        def off():
+            fake = FakePlaylists(FakeSoloist())
+            r = new_relay(fake)
+            r.voiceprint = m.VoiceprintGate()  # the real scorer, switched off
+            say_to(r, "play from the playlist abc", origin="heard")
+            check(
+                [SOLOIST, "ctl", "play", "spotify:playlist:01"] not in fake.cmds,
+                f"played with the gate off: {fake.cmds}",
+            )
+
+        with_playlist_env(off)
+    finally:
+        restore_env({"IRIS_VOICEPRINT_SOCKET": saved})
+
+
+def test_only_a_heard_playlist_is_scored_without_a_wake_phrase():
+    """The other commands of a session without a wake phrase are not scored, nor is a wake or
+    follow playlist request for this reason."""
+
+    def run():
+        text = "play from the playlist abc"
+        want = [SOLOIST, "ctl", "play", "spotify:playlist:01"]
+        # the other commands of a session without a wake phrase are not scored
+        asked = []
+        fake = FakePlaylists(FakeSoloist())
+        r = new_relay(fake)
+        r.voiceprint = m.VoiceprintGate(lambda wav: asked.append(wav) or -1.0)
+        say_to(r, "next song", origin="heard")
+        check(asked == [], f"a transport command was scored: {asked}")
+        check(
+            any(c[:3] == [SOLOIST, "ctl", "next"] or "next" in c for c in fake.cmds),
+            f"{fake.cmds}",
+        )
+        # a session that is not music at all is dropped as before, unscored
+        say_to(r, "turn the lamp on", origin="heard")
+        check(asked == [], f"a dropped session was scored: {asked}")
+        # a wake or follow session is judged for the reasons it always was: not for this
+        for origin in ("wake", "follow"):
+            asked = []
+            fake = FakePlaylists(FakeSoloist())
+            r = new_relay(fake)
+            r.voiceprint = m.VoiceprintGate(lambda wav, a=asked: a.append(wav) or -1.0)
+            say_to(r, text, origin=origin)
+            check(want in fake.cmds and asked == [], f"{origin}: {asked} {fake.cmds}")
+
+    with_playlist_env(run)
+
+
+def test_the_heard_gate_is_allowed_with_a_context_probe():
+    """`allowed` asks the probe only for an intent that can use it, and only once."""
+    asked = []
+
+    def probe():
+        asked.append(1)
+        return True
+
+    playlist = intents.Intent("play_playlist", "play_playlist", {"q": "x"}, "x")
+    check(intents.allowed(playlist, "wake"), "wake runs any intent")
+    check(not intents.allowed(playlist, "heard"), "no probe: not allowed")
+    check(not intents.allowed(playlist, "heard", lambda: False), "no context")
+    check(intents.allowed(playlist, "heard", probe), "context")
+    check(asked == [1], f"the probe ran {asked}")
+    other = intents.Intent("timer_set", "timer_set", {}, "x")
+    check(
+        not intents.allowed(other, "heard", probe), "a timer needs no context to fail"
+    )
+    check(asked == [1], "the probe was asked for an intent that cannot use it")
+    text = "play from the playlist abc"
+    check(intents.heard_command(text) is None, "dropped without a probe")
+    check(intents.heard_command(text, None, lambda: False) is None, "no context")
+    got = intents.heard_command(text, None, lambda: True)
+    check(got is not None and got.name == "play_playlist", f"{got}")
+    # a playlist request still needs the media word of what was said: "playlist" is one
+    check("playlist" in intents.MEDIA_WORDS, "playlist is a media word")
+    check(intents.heard_command("play the abc", None, lambda: True) is None, "no media")
 
 
 def restore_env(saved):
@@ -1759,6 +2261,17 @@ test_soloist_volume_steps()
 test_soloist_play_declines_when_nothing_loaded()
 test_soloist_takes_over_when_another_device_is_active()
 test_play_artist_plays_the_artist_on_soloist()
+test_match_playlist_on_a_fixture_list()
+test_play_playlist_plays_one_of_his_playlists_on_soloist()
+test_a_heard_playlist_needs_a_music_context()
+test_a_heard_playlist_must_be_his_voice()
+test_only_a_heard_playlist_is_scored_without_a_wake_phrase()
+test_a_number_in_a_name_must_be_the_number_said()
+test_an_exact_name_wins_outright()
+test_a_one_character_name_is_said_exactly()
+test_a_place_in_the_queue_is_not_a_playlist_name()
+test_play_list_is_one_word_after_the_same_words_everywhere()
+test_the_heard_gate_is_allowed_with_a_context_probe()
 test_play_named_finds_the_track_and_plays_it_on_soloist()
 test_timers_and_reminders()
 test_hermes_python_from_facts()

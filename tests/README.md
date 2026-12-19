@@ -33,7 +33,7 @@ Each test runs from anywhere and can be run alone the same way, for example
 A test that cannot run in CI (it needs hardware, a model or a live host) is listed in
 `tests/not-in-ci.txt` with the reason. `tests/release-config-test.sh` fails when a file
 named like a test is neither found by the runner, run by its own workflow step, nor
-listed there. `duplicate-code-test.sh` has its own CI job because it needs Node.
+listed there. `duplicate-code-test.sh` has its own CI step because it needs Node.
 
 The sections below describe the repo-level checks. A component's own tests are
 described next to the component.
@@ -106,6 +106,23 @@ names. `SITE_DETAILS_ROOT=<dir>` reads every file under another directory instea
 how it was seen failing: one planted value of each shape and one listed name each fail, a
 file of placeholders passes, and an empty directory fails. Where a site value belongs is
 [docs/site-settings.md](../docs/site-settings.md).
+
+## workflow-safety-test.sh
+
+Keeps the workflows safe for a public repository: every file under `.github/workflows/` sets
+top-level `permissions:`, is not triggered by `pull_request_target`, names every action by a
+full commit SHA, pins every container image it runs by digest, and every `actions/checkout` sets
+`persist-credentials: false`. Every job
+runs on exactly the self-hosted runner labels (a GitHub-hosted label fails) and has a job-level
+`if:` that skips pull requests from forks. `WORKFLOW_DIR` points it at another folder, which is how it is
+tested against a mutated copy. See [docs/publishing.md](../docs/publishing.md).
+
+## ci-scripts-test.sh
+
+The helper scripts of the CI workflow (`.github/scripts/`), against a scratch git history and
+cache root: which jobs a change runs (`changed-paths.sh`), that pull request caches and
+`master` caches never share a path (`cache-env.sh`), and that the sherpa-onnx library is
+fetched once and reused (`fetch-sherpa.sh`, from a local archive).
 
 ## setup-skills-test.sh
 

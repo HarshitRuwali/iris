@@ -6,9 +6,9 @@
 # Config: release-please-config.json and .release-please-manifest.json.
 # The full flow is in docs/releasing.md.
 #
-# The action is pinned by commit SHA, not by tag like the rest of CI, because
-# this job holds write permissions. Bump the SHA by hand, with the version
-# in the trailing comment.
+# Every action in these workflows is pinned by commit SHA, with the version in the
+# trailing comment, and this job holds write permissions. Bump a SHA by hand, with
+# the version in the comment.
 #
 # One-time repo setting: Settings > Actions > General > "Allow GitHub Actions to
 # create and approve pull requests". Until it is on, the run fails with "GitHub
@@ -34,7 +34,9 @@ concurrency:
 jobs:
   release-please:
     name: release-please
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64, iris-ci]
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    timeout-minutes: 10
     steps:
       - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7  # v5.0.0
         with:

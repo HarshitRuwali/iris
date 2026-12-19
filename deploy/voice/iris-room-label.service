@@ -1,0 +1,14 @@
+[Unit]
+Description=Iris nightly teacher labelling of the room clips (canary + whisper on the GPU host)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Nice=15
+IOSchedulingClass=idle
+# ROOM_LABEL_GPU_HOST (and ROOM_LABEL_VIA when the GPU host is reached through a jump host) live here.
+EnvironmentFile=-%h/.config/iris/env
+ExecStart=/usr/bin/python3 -I %h/.local/share/iris/room-label/label.py
+# The GPU job can take up to the script's own limit (3 h wait) plus copying.
+TimeoutStartSec=4h

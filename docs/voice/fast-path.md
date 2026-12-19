@@ -55,7 +55,8 @@ missing copy means no aliases.
 - `bent`: a whole utterance that is one command with its first sound lost. The entry for "pause
   the music" lists up to three lead words ("yeah", "it", "is", ...), the sounds the recogniser
   wrote for "pause" ("or", "all", "for", "are", "what are", "whyd", "paws", "pose", "pours",
-  "position", "positions", "was", "pass", "post", "posts", "pauses", "paused", "pulse", "polls"),
+  "position", "positions", "was", "pass", "post", "posts", "pauses", "paused", "pulse", "polls",
+  "person", "persons", "puzzle", "puzzles"),
   then an optional "the", "this", "these" or "that" and "song", "songs", "music" or "track" with
   an optional "for me", "please" or "now", or "all", "all the song", "all the songs". It
   matches the whole utterance only, and only while Soloist plays: `match` calls its `playing`
@@ -116,13 +117,26 @@ not, because it is an everyday word):
   one, Soloist takes over first (`soloist ctl activate`, its own volume set back). The
   reply ("Playing Love Story by Taylor Swift.") is posted, not spoken. A name that begins
   with a player word or a choice ("play something", "play it again", "play my ...") or
-  that asks for a playlist, album, artist, podcast or radio goes to Hermes, and so does a
-  request when nothing matched, the search failed, Soloist is down or Hermes's Python
+  that asks for an album, artist, podcast or radio goes to Hermes (a playlist is the next
+  command), and so does a request when nothing matched, the search failed, Soloist is down or Hermes's Python
   cannot be found (`track search ...` in the journal, never with the name);
 - "play songs by <name>" ("play some music by Queen", "play something by Coldplay", "play
   songs from Portugal the Man on Spotify"): the same, with `iris_spotify_search.py
   --artist`, and Soloist plays the artist (Spotify picks the artist's songs). "My ..." and
   anything naming a playlist, album or radio stay Hermes's;
+- "play the playlist <name>" (`play_playlist`): one of his own Spotify playlists, by name, with or
+  without the word "playlist" in front ("play from the playlist ABC", "play my road trip
+  playlist", "switch to the playlist ABC", "put on the ABC playlist"), and the same with a
+  misheard verb ("leave from the playlist ABC": one word that is not stop, pause, skip, next,
+  not, don't, no or an action on a playlist); the speech model's "play list" is read as one word
+  after the, my, a, from, this and that. "next", "previous", "last" and "another" are no
+  playlist name ("switch to the next playlist" is not this intent). The name is matched against
+  his playlists, which the relay fetches with `iris_spotify_search.py --playlists`, and the playlist starts on Soloist as a context. The
+  matching, the cache and the rule for a request without the wake word are in
+  [Music](music.md#playing-one-of-his-own-playlists). The reply ("Playing ABC.") is posted, not
+  spoken. When no playlist matches confidently, the list cannot be fetched or Soloist cannot
+  start it, a wake or follow request goes to Hermes (its `spotify_playlists` tool) and a request
+  without the wake word is dropped;
 - timers and reminders: "set a timer for 10 minutes", "a 20 second timer", "timer for an
   hour", "remind me in 15 minutes to check the oven", "remind me to call mom in half an
   hour" (digits or number words up to sixty, then ninety; seconds, minutes or hours; at most
@@ -151,18 +165,20 @@ not, because it is an everyday word):
   and answers "Good morning, sir."
 - "thanks" and "goodbye" get a short spoken reply; "good night" also switches the lamp off
   (`iris-lamp off`; if the lamp does not answer, the reply says so), and "stop", "never mind", "cancel", "shut
-  up" and "be quiet" cut off what Iris is saying (the same flag as a barge-in) and say nothing.
+  up" and "be quiet" cut off what Iris is saying (the same flag as a barge-in) and say nothing. While a
+  request is being worked on, or she is saying its reply, these same words cancel it instead, see
+  [Stop and hold](stop-hold.md); this local intent is what runs when nothing of hers is in flight.
 - [call mode](call-mode.md): "I'm on a call" (`call_start`) and "call's over" (`call_end`).
 
-Matching is anchored and conservative: a request that names a playlist, album or artist, or
-that does anything extra ("pause the music and check the alerts", "why is the music so
+Matching is anchored and conservative: a request that names an album or an artist, or a
+playlist the list does not hold, or that does anything extra ("pause the music and check the alerts", "why is the music so
 loud") is left to Hermes. A local reply is posted to the room like a Hermes reply and
 added to the history later runs receive. Music and volume commands (the `QUIET` handlers in
 the relay: play, pause, resume, next, previous, volume, mute, unmute, and the lamp) are not spoken: the
 music changing says it worked, and only a failure is said aloud. Every other local reply is
 spoken at once (it does not wait behind a slow Hermes run, but never overlaps another
-reply). Hermes is told the same for music it handles itself (a playlist, or a named track the
-local path declined): when the action worked it replies exactly "Done.", which is posted
+reply). Hermes is told the same for music it handles itself (a playlist the local path declined,
+or a named track it declined): when the action worked it replies exactly "Done.", which is posted
 and never spoken. The journal
 shows `local <intent> (<ms> ms)`, and `latency: local first_audio=... path=local ...` once she starts
 speaking a spoken reply. "Stop", "pause" and "resume" accept a plural player word ("stop the
@@ -184,7 +200,7 @@ Two rules keep ordinary talk and background audio away from the player:
   may be a TV, so locally it runs only the music and volume intents (pause, resume, next,
   previous, what is playing, volume up and down, "volume 40", mute and unmute), and only
   when the text also holds a player or volume word (music, song, songs, track, spotify,
-  player, playback, volume, louder, quieter, softer). "Stop the song" and "volume down"
+  player, playback, volume, louder, quieter, softer, playlist). "Stop the song" and "volume down"
   run; a bare "pause", "next" or "mute", "what is playing", the time, the date, thanks and
   goodbye do not, and neither does a handler that declines (resume with nothing loaded).
   The lamp commands are not in `HEARD_OK` on purpose: a film or a TV host says "turn off the
