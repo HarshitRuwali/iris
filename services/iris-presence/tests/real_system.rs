@@ -357,6 +357,51 @@ fn the_corpus_index_is_read_from_its_newest_line_and_junk_is_skipped() {
 }
 
 #[test]
+fn a_request_the_gate_scored_as_his_is_verified() {
+    let rig = Rig::new();
+    let journal = "1795756085.773780 box python3[2]: 10:40:13 local pause (54 ms)\n\
+        1795756090.100000 box python3[2]: voiceprint: wake score -0.04 busy room: dropped, not his voice reason=busy\n\
+        1795756095.200000 box python3[2]: voiceprint: follow score 0.31 busy room: his voice reason=after-drop\n\
+        1795756099.300000 box python3[2]: voiceprint: wake score -0.10 busy room: dropped, not his voice reason=owner\n";
+    let jc = journal_stub(&rig, journal);
+    let mut system = rig.system(&[("IRIS_PRESENCE_JOURNALCTL", &jc)]);
+    assert_eq!(system.last_verified_voice(), Some(1_795_756_095.2));
+    let index = rig.dir.join("data/corpus/index.jsonl");
+    std::fs::create_dir_all(index.parent().unwrap()).unwrap();
+    std::fs::write(&index, "{\"ms\": 1795799999000}\n").unwrap();
+    assert_eq!(system.last_verified_voice(), Some(1_795_799_999.0));
+}
+
+#[test]
+fn a_gate_score_below_the_voice_mark_is_not_verified() {
+    let rig = Rig::new();
+    let line = |score: &str| {
+        format!("1795756095.200000 box python3[2]: voiceprint: wake score {score} busy room: his voice reason=owner\n")
+    };
+    for (score, expected) in [("0.29", None), ("0.30", Some(1_795_756_095.2))] {
+        let jc = journal_stub(&rig, &line(score));
+        let mut system = rig.system(&[("IRIS_PRESENCE_JOURNALCTL", &jc)]);
+        assert_eq!(system.last_verified_voice(), expected, "{score}");
+    }
+    let jc = journal_stub(&rig, &line("0.20"));
+    let mut low = rig.system(&[
+        ("IRIS_PRESENCE_JOURNALCTL", &jc),
+        ("IRIS_PRESENCE_VOICE_MIN", "0.15"),
+    ]);
+    assert_eq!(low.last_verified_voice(), Some(1_795_756_095.2));
+}
+
+#[test]
+fn an_unscored_command_is_not_verified() {
+    let rig = Rig::new();
+    let journal = "1795756085.773780 box python3[2]: 10:40:13 local pause (54 ms)\n1795756088.500000 box python3[2]: 10:40:13 session (23 chars)\n";
+    let jc = journal_stub(&rig, journal);
+    let mut system = rig.system(&[("IRIS_PRESENCE_JOURNALCTL", &jc)]);
+    assert_eq!(system.last_verified_voice(), None);
+    assert_eq!(system.last_voice(), Some(1_795_756_088.5));
+}
+
+#[test]
 fn a_name_wake_the_relay_dropped_is_not_his_voice_a_session_it_accepted_is() {
     let dropped = "1795756085.773780 box bash[1]: t=268.0 SHADOW name wake kws=yes\n\
                    1795756090.100000 box python3[2]: voiceprint: wake score -0.04 busy room: dropped, not his voice reason=busy\n";

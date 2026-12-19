@@ -219,7 +219,7 @@ fn a_voice_only_return_after_dark_sends_no_lamp_command() {
     let mut rig = dark();
     rig.run(Off, 3 * 60 + 2); // unknown, then away
     rig.forget();
-    let st = rig.run_with(Unseen, 4, Voice::Ago(0.0), 2);
+    let st = rig.run_with(Unseen, 4, Voice::VerifiedAgo(0.0), 2);
     assert_eq!(s(&st, "state"), "home");
     assert!(rig.fake.lamps().is_empty());
     assert!(rig.fake.matrix_lines()[0].ends_with("again."));

@@ -180,11 +180,45 @@ fn a_return_seen_only_by_the_wifi_address_ends_the_override() {
 }
 
 #[test]
+fn an_unverified_voice_does_not_bring_away_home() {
+    let mut rig = Rig::new(&[]);
+    rig.run(Off, 3 * 60 + 4);
+    rig.forget();
+    let st = rig.run_with(Off, 10, Voice::Ago(60.0), 2);
+    assert_eq!(states(&st), ("away", "away"));
+    assert!(rig.fake.announces().is_empty());
+    let st = rig.run_with(Off, 2, Voice::VerifiedAgo(60.0), 2);
+    assert_eq!(state_of(&st), "home");
+    assert!(s(&st, "reason").contains("speaker-verified"), "{st:?}");
+}
+
+#[test]
+fn the_newest_verified_voice_is_kept_after_the_signal_stops_reporting_it() {
+    let mut rig = Rig::new(&[]);
+    let st = rig.run_with(Lan, 2, Voice::VerifiedAgo(60.0), 2);
+    let seen = st["last_verified_voice"]
+        .as_f64()
+        .expect("a verified voice");
+    rig.fake.verified = None;
+    let st = rig.run(Lan, 2);
+    assert_eq!(st["last_verified_voice"].as_f64(), Some(seen));
+}
+
+#[test]
+fn an_unverified_voice_still_keeps_home() {
+    let mut rig = Rig::new(&[]);
+    rig.run(Lan, 4);
+    let st = rig.run_with(Off, 3 * 60 + 20, Voice::Ago(60.0), 2);
+    assert_eq!(state_of(&st), "home");
+    assert!(s(&st, "reason").starts_with("his voice was kept"), "{st:?}");
+}
+
+#[test]
 fn a_voice_or_a_short_absence_does_not_end_the_override() {
     let mut rig = Rig::new(&[]);
     rig.set_override(None);
     rig.run(Off, 3 * 60 + 4);
-    let st = rig.run_with(Off, 4, Voice::Ago(60.0), 2);
+    let st = rig.run_with(Off, 4, Voice::VerifiedAgo(60.0), 2);
     assert_eq!(states(&st), ("away", "home"));
     assert!(!st["override"].is_null());
     let mut short = Rig::new(&[]);
