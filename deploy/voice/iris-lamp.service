@@ -13,7 +13,7 @@ After=bluetooth.service
 # IRIS_LAMP_BLUETOOTHCTL. IRIS_LAMP_MAC (the lamp's Bluetooth address) has no default and is
 # required: set it in ~/.config/iris/env.
 EnvironmentFile=-%h/.config/iris/env
-ExecStart=/usr/bin/python3 -u %h/.local/bin/iris-lamp daemon
+ExecStart=%h/.local/bin/iris-lamp daemon
 Restart=on-failure
 RestartSec=10
 # The voice loop shares this CPU and comes first.

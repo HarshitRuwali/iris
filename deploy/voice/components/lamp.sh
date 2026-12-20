@@ -1,8 +1,9 @@
 # shellcheck shell=bash disable=SC2034,SC2154  # fields and variables are shared with install.sh, which sources this file
 # The desk lamp. Sourced by deploy/voice/install.sh; the format is in deploy/voice/components/README.md.
 summary="iris-lamp (the desk lamp's command and daemon) and iris-lamp.service (installed, never enabled)"
+cargo=(iris-lamp)
 files=(
-  "0755 services/iris-lamp/iris_lamp.py bin/iris-lamp"
+  "0755 @target/release/iris-lamp bin/iris-lamp"
   "0644 deploy/voice/iris-lamp.service units/iris-lamp.service"
 )
 # The daemon holds the Bluetooth link, and a restart makes the next command wait for a reconnect
