@@ -320,11 +320,21 @@ fn the_socket_speaks_one_json_line_each_way() {
     assert!(!sock.exists(), "the socket is removed on stop");
 }
 
+/// Leave a socket file at `path` that nobody listens on. A test on another thread that starts a
+/// program can hold a copy of the listening descriptor between its fork and exec, so the file is
+/// only stale once a connect is refused.
+fn stale_socket(path: &Path) {
+    drop(UnixListener::bind(path).unwrap());
+    wait_for("the dropped socket to refuse", || {
+        UnixStream::connect(path).is_err()
+    });
+}
+
 #[test]
 fn a_stale_socket_file_is_replaced() {
     let r = rig();
     let sock = r.dir.join("stale.sock");
-    drop(UnixListener::bind(&sock).unwrap());
+    stale_socket(&sock);
     assert!(sock.exists(), "a file nobody listens on");
     let (sock, thread) = r.serve("stale.sock");
     assert!(client_call(&argv("list"), &sock, Duration::from_secs(1)).is_some());
@@ -344,7 +354,7 @@ fn bind_case_on_disk(start: &str, fault: &str, name: &str) {
     std::fs::create_dir_all(&home).unwrap();
     let path = home.join(name);
     match start {
-        "stale" => drop(UnixListener::bind(&path).unwrap()),
+        "stale" => stale_socket(&path),
         "file" => std::fs::write(&path, "left behind").unwrap(),
         "dir" => std::fs::create_dir(&path).unwrap(),
         _ => {}
@@ -371,8 +381,8 @@ fn bind_case_on_disk(start: &str, fault: &str, name: &str) {
             );
             drop(listener);
         }
-        Err(_) => {
-            assert_ne!(fault, "ok", "{case}: no fault must not fail");
+        Err(e) => {
+            assert_ne!(fault, "ok", "{case}: no fault must not fail: {}", e.text);
             assert_eq!(names_in(&home), names, "{case}: a failed bind left files");
             assert_eq!(inode(&path), before, "{case}: the path changed");
         }
