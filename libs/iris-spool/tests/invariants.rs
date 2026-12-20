@@ -164,7 +164,8 @@ fn truth_differences() -> Option<(Vec<&'static str>, Vec<&'static str>)> {
 }
 
 /// The numbers just above half the smallest subnormal: Python rounds them up to `5e-324`
-/// (true), `serde_json` without its `float_roundtrip` feature rounds them down to `0.0` (false).
+/// (true), and so does `serde_json` with the `float_roundtrip` feature the workspace turns on
+/// (without it they read as `0.0`, false).
 const HALFWAY: &[&str] = &[
     "2.4703282292062328e-324",
     "2.4703282292062327208828439643411068618252990130716238221279284125033775364e-324",
@@ -172,11 +173,11 @@ const HALFWAY: &[&str] = &[
 ];
 
 /// `truthy` of what `serde_json` parsed is Python's `bool(json.loads(text))` for every number of
-/// [`NUMBERS`] (a hand-picked list: sampled, not proved) except the known differences, which are
+/// [`NUMBERS`] (a hand-picked list: sampled, not proved) except the known difference, which is
 /// pinned so a change in either is seen: `1e400`, which Python reads as infinity and
-/// `serde_json` refuses, and the [`HALFWAY`] numbers, which `serde_json` misrounds to zero.
+/// `serde_json` refuses.
 #[test]
-fn truthy_is_pythons_truth_for_the_hard_numbers_but_the_known_ones() {
+fn truthy_is_pythons_truth_for_the_hard_numbers_but_the_known_one() {
     let Some((refused, differ)) = truth_differences() else {
         return;
     };
@@ -185,18 +186,21 @@ fn truthy_is_pythons_truth_for_the_hard_numbers_but_the_known_ones() {
         ["1e400"],
         "numbers Python reads and serde_json refuses"
     );
-    assert_eq!(differ, HALFWAY, "numbers read with another truth value");
+    assert_eq!(
+        differ,
+        Vec::<&str>::new(),
+        "numbers read with another truth value"
+    );
 }
 
-/// The counterexample on its own: it fails until `serde_json` parses floats correctly rounded
-/// (its `float_roundtrip` feature), which is a change to the workspace's `Cargo.toml`.
+/// The numbers just above half the smallest subnormal agree: they fail if `serde_json` loses its
+/// `float_roundtrip` feature (the workspace's `Cargo.toml` turns it on).
 #[test]
-#[ignore = "counterexample: serde_json reads 2.4703282292062328e-324 as 0.0, Python as 5e-324"]
-fn truthy_agrees_with_python_on_every_number_python_reads() {
-    let Some((_, differ)) = truth_differences() else {
-        return;
-    };
-    assert_eq!(differ, Vec::<&str>::new());
+fn the_halfway_numbers_are_read_as_python_reads_them() {
+    for text in HALFWAY {
+        let value: serde_json::Value = serde_json::from_str(text).unwrap();
+        assert!(truthy(&value), "{text}");
+    }
 }
 
 /// Session names in arrival order: the relay takes `sorted(SPOOL.glob("*.json"))[0]`, the

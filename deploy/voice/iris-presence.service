@@ -4,7 +4,11 @@ Description=Iris presence (decides home, away or unknown from the phone and his 
 [Service]
 Type=oneshot
 EnvironmentFile=-%h/.config/iris/env
-ExecStart=/usr/bin/python3 -u %h/.local/bin/iris-presence tick
+ExecStart=%h/.local/bin/iris-presence tick
+# Every outside tool has its own time limit (the longest 45 s); a tick that ran all of them to
+# the limit would take about 440 s. A tick past this is stuck, so systemd stops it and the timer
+# starts the next one instead of waiting on it for ever.
+TimeoutStartSec=600
 # The voice loop shares this CPU and comes first.
 Nice=10
 CPUWeight=20

@@ -67,6 +67,7 @@ while [ $# -gt 0 ]; do
       iris-lamp) echo "lamp ${LAMP_ID:-1}" >"$rel/iris-lamp" ;;
       iris-matrix-send) echo "matrix-send ${MATRIX_SEND_ID:-1}" >"$rel/iris-matrix-send" ;;
       iris-google) echo "google ${GOOGLE_ID:-1}" >"$rel/iris-google" ;;
+      iris-presence) echo "presence ${PRESENCE_ID:-1}" >"$rel/iris-presence" ;;
       iris-autodeploy) echo "autodeploy ${AUTODEPLOY_ID:-1}" >"$rel/iris-autodeploy" ;;
       iris-relay) echo "relay ${RELAY_ID:-1}" >"$rel/iris-relay" ;;
     esac
@@ -155,6 +156,15 @@ lacks "$(cat "$CALLS/cargo")" "iris-listen" || fail "cargo does not build iris-l
 [ "$(json_field tts branch)" = master ] || fail "deployed.json records the branch"
 [ "$(json_field tts dirty)" = False ] || fail "deployed.json records a clean tree"
 case "$(json_field tts installed_at)" in 20??-??-??T??:??:??Z) ;; *) fail "deployed.json records an ISO time" ;; esac
+
+# 3b. presence is one Rust binary with its unit and timer, and none of the relay's Python modules.
+reset_state
+inst presence
+[ "$rc" -eq 0 ] || fail "install presence exits 0 (got $rc): $out"
+{ [ -x "$HOME/.local/bin/iris-presence" ] && [ -f "$HOME/.config/systemd/user/iris-presence.service" ] && [ -f "$HOME/.config/systemd/user/iris-presence.timer" ]; } || fail "presence installs its binary, unit and timer"
+{ [ ! -e "$HOME/.local/bin/iris_morning.py" ] && [ ! -e "$HOME/.local/bin/iris_weather.py" ]; } || fail "presence installs no Python module"
+[ "$(count_lines "$CALLS/cargo" 'build --release -p iris-presence$')" -eq 1 ] || fail "cargo builds only iris-presence"
+[ -z "$(restarts)" ] || fail "presence is never restarted by the installer"
 
 # 4. A component with no Rust package never runs cargo.
 reset_state
@@ -443,7 +453,7 @@ inst --dry-run --restart all
 [ -z "$(find "$HOME" -type f)" ] || fail "--dry-run wrote files"
 [ ! -e "$CALLS/cargo" ] || fail "--dry-run ran cargo"
 lacks "$(cat "$CALLS/systemctl" 2>/dev/null | grep -v is-active)" "--user" || fail "--dry-run ran systemctl"
-contains "$out" "+ cargo build --release -p iris-autodeploy -p iris-listen -p iris-google -p iris-matrix-send -p iris-lamp -p iris-relay -p iris-tts" || fail "--dry-run plans one build of every package"
+contains "$out" "+ cargo build --release -p iris-autodeploy -p iris-listen -p iris-google -p iris-matrix-send -p iris-lamp -p iris-presence -p iris-relay -p iris-tts" || fail "--dry-run plans one build of every package"
 contains "$out" "+ install -m 0755 $CARGO_TARGET_DIR/release/iris-matrix-send $HOME/.local/bin/iris-matrix-send" || fail "--dry-run plans the iris-matrix-send binary"
 contains "$out" "+ generate $HOME/.hermes/docs/voice-loop.md" || fail "--dry-run plans the runbook"
 inst --dry-run hermes-plugins

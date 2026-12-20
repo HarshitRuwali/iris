@@ -71,7 +71,7 @@ Good (already done): the three files exist, both settings are there (do not prin
    deploy/voice/install.sh presence
    ls ~/.hermes/skills/iris-presence/SKILL.md
    ```
-   Good: `installed` or `unchanged` for `~/.local/bin/iris-presence`, `~/.local/bin/iris_morning.py`, `~/.local/bin/iris_weather.py` (the modules it loads from beside itself to write its spool announcements), `~/.config/systemd/user/iris-presence.service` and `~/.config/systemd/user/iris-presence.timer`, then `systemctl --user daemon-reload` when a unit changed. Nothing is enabled or started. Component source: `deploy/voice/components/presence.sh`. The Hermes skill `iris-presence` ("I'm away until Tuesday") was installed by `iris-setup-hermes` (step 7, `hermes-skills`); if the `ls` finds nothing, run `deploy/voice/install.sh hermes-skills` (it only copies files; Hermes reads a skill on its next session).
+   Good: `installed` or `unchanged` for `~/.local/bin/iris-presence` (built from `services/iris-presence` with `cargo`, which the installer needs on `PATH`; see `iris-setup-machine`), `~/.config/systemd/user/iris-presence.service` and `~/.config/systemd/user/iris-presence.timer`, then `systemctl --user daemon-reload` when a unit changed. Nothing is enabled or started. Component source: `deploy/voice/components/presence.sh`. The Hermes skill `iris-presence` ("I'm away until Tuesday") was installed by `iris-setup-hermes` (step 7, `hermes-skills`); if the `ls` finds nothing, run `deploy/voice/install.sh hermes-skills` (it only copies files; Hermes reads a skill on its next session).
 
 2. **Store the settings.** Set one line per setting of `~/.config/iris/env` with the helper `iris_env_set` from `iris-setup-site` (section "The helper"; paste its definition into the same shell call). It uncomments the template's line, keeps a dated copy of the file and leaves it mode 0600:
    ```
@@ -96,7 +96,7 @@ Good (already done): the three files exist, both settings are there (do not prin
    ```
    sleep 30
    iris-presence status
-   journalctl --user -u iris-presence -n 10 --no-pager
+   journalctl --no-pager --user -u iris-presence -n 10
    ```
    Good: `status` prints a state (`home` when the phone is on the home network), `reason:`, `last seen on the LAN:`, a line about the phone's Wi-Fi address (`not learned yet` is normal until one ping has been answered on the LAN) and `checked 0m ago`. The journal has one line per change of state.
 
@@ -120,7 +120,7 @@ tailscale ping -c 3 --timeout 3s <the phone's name>
 ## When it goes wrong
 
 - **`IRIS_PRESENCE_PHONE is not set ...; doing nothing`.** The setting is missing. Without it `tick`, `home`, `away` and `auto` log that once, change nothing (no state file, no lamp, no Matrix line, no greeting) and exit 0; `status` still prints the saved state. Everything that reads the decision then sees "no decision": the morning brief is spoken and notices follow their "unknown" rule (spoken only if the owner's voice was seen in the last 2 hours). Set it (step 2).
-- **`docs/voice/presence.md` shows `my-phone` as the default of `IRIS_PRESENCE_PHONE`.** It is a placeholder only: the code has no default for it (`Config` in `services/iris-presence/iris_presence.py` uses an empty string). Always set it.
+- **`docs/voice/presence.md` shows `my-phone` as the default of `IRIS_PRESENCE_PHONE`.** It is a placeholder only: the code has no default for it (`Config` in `services/iris-presence/src/config.rs` uses an empty string). Always set it.
 - **The state stays `unknown`.** Every check was an error or inconclusive: `tailscale` missing, not running on the box, or the name wrong. Run `tailscale ping -c 3 --timeout 3s <name>` by hand and read it. The time covered by an error is not counted toward the 3 hours, and a gap of more than 10 minutes between checks (the box was off) is not counted either.
 - **The phone is at home but the state is not `home`.** The reply did not come over an address in `IRIS_PRESENCE_LAN` (wrong network in the setting, or the phone is on another VLAN or guest Wi-Fi), or the phone's Tailscale app is off. Compare the `via` address in the `tailscale ping` output with `IRIS_PRESENCE_LAN`.
 - **`status` ends with `(STALE: the timer is not running)`.** The timer is not enabled or died: `systemctl --user status iris-presence.timer`, enable it (step 4). Readers ignore an `away` older than 6 hours for the same reason.

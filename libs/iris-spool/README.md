@@ -7,8 +7,9 @@ finished session in the spool directory as `<ms>.json`; the relay takes the olde
 files exactly as the Python relay does, so every Rust program that touches the spool agrees on
 what a file means.
 
-Reading only: nothing here creates, renames or deletes a file. The listener's own publish step
-stays in `iris-core` (`atomic`), and claiming or deleting a session comes with the relay's port.
+Reading only: nothing here creates, renames or deletes a file (the relay shadow's safety test
+holds it to that; `iris-presence` writes its announce files itself). The listener's own publish step stays in `iris-core` (`atomic`), and claiming or
+deleting a session comes with the relay's port.
 
 - `parse(bytes)`: one session json, as `take_job` reads it. It gives a `Session` (`text`,
   `audio`, `test`, `origin`, `bare`, `heard_ms`, `spooled_ms`, `intent`, `early`, `weak`, `busy`,

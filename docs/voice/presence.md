@@ -3,8 +3,8 @@
 `iris-presence` decides by itself whether he is home, so that nothing greets an empty room
 for a week and nothing needs switching on his return. `iris-presence.timer` runs
 `iris-presence tick` 2 minutes after each run ends (Nice 10, CPU and IO weight 20, not
-persistent) and writes `~/.local/share/iris/presence.json` (mode 0600, through a temporary
-file and a rename): `state` (`home`, `away` or `unknown`), `since`, `reason`,
+persistent; the unit stops a tick still running after 10 minutes) and writes
+`~/.local/share/iris/presence.json` (mode 0600, through a temporary file and a rename): `state` (`home`, `away` or `unknown`), `since`, `reason`,
 `last_seen_lan`, `last_voice` (epoch seconds), `checked`, the phone's LAN address and Wi-Fi
 address (`phone_lan_ip`, `phone_lan_mac`, see Signals), the automatic decision
 (`auto_state`), the override and the counters the rules need. One log line per change goes
@@ -79,7 +79,9 @@ a reboot never turns into an absence.
 
 **Override.** `iris-presence away [--until DATE | --for N days]` wins over the signals until
 it expires: `--until` takes `YYYY-MM-DD` or `YYYY-MM-DD HH:MM` (a bare date is the start of
-that day), a weekday name (the next one) or `tomorrow`; `--for 7 days` counts from now; with
+that day; any other form Python's `datetime.fromisoformat` reads is read the same, a time
+without a zone as local time, and in the hour a clock change repeats the first showing), a
+weekday name (the next one) or `tomorrow`; `--for 7 days` counts from now; with
 neither it lasts until `iris-presence home` or `iris-presence auto`. The signals keep being
 read underneath, so when it expires the state is what they say. Coming home ends an
 override too, once there was an absence: after the signals have said `away` under it (the
@@ -156,10 +158,10 @@ with `IRIS_PRESENCE_TAILSCALE`, `IRIS_PRESENCE_LAMP_BIN`, `IRIS_PRESENCE_JOURNAL
 `IRIS_MATRIX_SEND`, the corpus index with `IRIS_PRESENCE_CORPUS_INDEX`, and the Wi-Fi address
 lookups with `IRIS_PRESENCE_IP` (`ip`) and `IRIS_PRESENCE_PING` (`ping`).
 
-**Install.** `deploy/voice/install.sh presence` installs `iris-presence`, the modules it loads
-from beside itself (`iris_morning.py`, `iris_weather.py`: it writes its spool announcements with
-the morning brief's writer), the unit and the timer, and `deploy/voice/install.sh hermes-skills`
-installs the skill; neither enables anything. Turn it on with
+**Install.** `deploy/voice/install.sh presence` builds `iris-presence` (one Rust binary,
+`services/iris-presence`; it writes its spool announcements itself, so it
+needs no other file) and installs it with the unit and the timer, and
+`deploy/voice/install.sh hermes-skills` installs the skill; neither enables anything. Turn it on with
 `systemctl --user enable --now iris-presence.timer`, then `iris-presence status`. The timer is
 new, so there is no catch-up to worry about.
 

@@ -3,14 +3,13 @@
 # never enabled). Its Hermes skill is installed by the hermes-skills component (a glob). Sourced by deploy/voice/install.sh; the
 # format is in deploy/voice/components/README.md.
 #
-# iris-presence writes its announce files with iris_morning.write_announce, which loads
-# iris_weather.py from beside itself, so both modules sit next to the command, as the relay
-# component also installs them (the same content, so whichever runs first installs them).
+# iris-presence is one Rust binary: it writes its announce files itself (src/announce.rs; the
+# iris-spool library only reads the spool), so nothing but the binary, the service and the timer
+# is installed.
 summary="iris-presence (home or away), its service and timer (installed, never enabled)"
+cargo=(iris-presence)
 files=(
-  "0755 services/iris-presence/iris_presence.py bin/iris-presence"
-  "0644 services/iris-voice-relay/iris_morning.py bin/iris_morning.py"
-  "0644 services/iris-voice-relay/iris_weather.py bin/iris_weather.py"
+  "0755 @target/release/iris-presence bin/iris-presence"
   "0644 deploy/voice/iris-presence.service units/iris-presence.service"
   "0644 deploy/voice/iris-presence.timer units/iris-presence.timer"
 )

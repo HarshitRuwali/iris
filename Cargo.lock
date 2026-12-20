@@ -665,6 +665,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "iris-presence"
+version = "0.1.0"
+dependencies = [
+ "iris-core",
+ "iris-pyjson",
+ "iris-spool",
+ "libc",
+ "serde_json",
+]
+
+[[package]]
 name = "iris-pyjson"
 version = "0.1.0"
 dependencies = [
