@@ -263,7 +263,7 @@ as well when `IRIS_LISTEN_BIN` names one. No recordings are used.
 ## lamp-vocab-test.sh
 
 The lamp's names must agree wherever they are written: the lamp's own tables
-(`services/iris-lamp/iris_lamp.py`), the relay's voice vocabulary (`iris_intents.py`), the
+(`services/iris-lamp/src/tables.rs`), the relay's voice vocabulary (`iris_intents.py`), the
 look and party tables in `docs/voice/lamp.md` (brightness,
 colour, firmware mode and speed) and the Hermes skill. It also checks that every
 `iris-lamp <command>` the docs and the skill show is a command the lamp has, and that the
@@ -309,7 +309,7 @@ holds nobody else, and that the token is never printed. Nothing real is contacte
 
 A property test states the rule a fixed bug broke and checks it over generated inputs, so the
 whole class of bug is covered and not only the reported example. They are ordinary tests
-for the runner: `test_properties.py` next to the code it covers (iris-memory, iris-lamp,
+for the runner: `test_properties.py` next to the code it covers (iris-memory,
 iris-dashboard, the Hermes plugins and jobs, the background skill,
 `tools/voice-eval/`, `deploy/voice/`), and `tests/<name>-prop-test.py` for the shell scripts
 under `deploy/` and for `tests/conventional-commits.sh`. They use the standard library only.

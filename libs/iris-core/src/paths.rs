@@ -118,7 +118,7 @@ pub fn home_dir(env: &Env) -> Result<PathBuf, PathError> {
 }
 
 /// `raw` with a leading `~` or `~/` replaced by the home directory.
-fn expand_home(raw: &OsStr, env: &Env) -> Result<PathBuf, PathError> {
+pub fn expand_home(raw: &OsStr, env: &Env) -> Result<PathBuf, PathError> {
     let bytes = raw.as_bytes();
     if bytes == b"~" {
         return home_dir(env);

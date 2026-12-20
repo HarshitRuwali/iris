@@ -10,6 +10,7 @@ members = [
     "libs/iris-spool",
     "services/iris-autodeploy",
     "services/iris-google",
+    "services/iris-lamp",
     "services/iris-listen",
     "services/iris-matrix-send",
     "services/iris-presence",
