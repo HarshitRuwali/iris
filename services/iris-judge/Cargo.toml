@@ -1,0 +1,21 @@
+[package]
+name = "iris-judge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "iris-judge"
+path = "src/main.rs"
+
+[dependencies]
+iris-core.workspace = true
+iris-intents.workspace = true
+iris-pyjson.workspace = true
+libc.workspace = true
+serde_json.workspace = true
+ureq.workspace = true
