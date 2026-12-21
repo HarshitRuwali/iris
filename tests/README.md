@@ -324,3 +324,11 @@ and `PROP_CASES=1000` replay or widen a run:
 
 The rows of `tests/bug-properties/other.tsv` name these tests (see
 [bug-properties/](#bug-properties-and-bug-properties-testsh) above).
+
+## tools/asr-decode/test_decoder.py
+
+The own decoding engine in `tools/asr-decode/` has model-free tests next to it (BPE segmentation,
+the context-bias tree, the n-gram, the feature extractor). They need numpy, so the plain `python`
+job skips them with a message; run them for real with:
+
+    uv run --with numpy python -I tools/asr-decode/test_decoder.py
