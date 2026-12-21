@@ -163,6 +163,18 @@ class Settings(unittest.TestCase):
         self.assertEqual((s.budget_s, s.local_s, s.break_s), (2.5, 1.0, 60.0))
         self.assertEqual(s.key_file, "/k")
 
+    def test_local_url_follows_the_fast_tier_unless_set(self):
+        fast = "http://fast.example:1/v1/chat/completions"
+        own = "http://brain.example:2/v1/chat/completions"
+        self.assertEqual(models.Settings({}).local_url, models.LOCAL_URL)
+        self.assertEqual(models.Settings({"IRIS_FAST_URL": fast}).local_url, fast)
+        self.assertEqual(
+            models.Settings(
+                {"IRIS_FAST_URL": fast, "IRIS_BRAIN_LOCAL_URL": own}
+            ).local_url,
+            own,
+        )
+
     def test_clients_follow_the_order_and_skip_anthropic_without_a_key(self):
         have = key_file()
         names = lambda env: [c.name for c in models.build_clients(models.Settings(env))]

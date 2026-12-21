@@ -135,7 +135,7 @@ class Settings:
     IRIS_BRAIN_ANTHROPIC_S the least an Anthropic call is given, even when the local model
                            used up the budget (default 0.8)
     IRIS_BRAIN_BREAK_S     seconds a failed model is skipped (default 60)
-    IRIS_BRAIN_LOCAL_URL / IRIS_BRAIN_LOCAL_MODEL
+    IRIS_BRAIN_LOCAL_URL (default IRIS_FAST_URL, the fast tier's server) / IRIS_BRAIN_LOCAL_MODEL
     IRIS_BRAIN_ANTHROPIC_MODEL, IRIS_BRAIN_KEY_FILE (default ~/.config/iris/anthropic.key)
     """
 
@@ -149,7 +149,9 @@ class Settings:
         self.local_s = number(env, "IRIS_BRAIN_LOCAL_S", 1.0)
         self.anthropic_s = number(env, "IRIS_BRAIN_ANTHROPIC_S", 0.8)
         self.break_s = number(env, "IRIS_BRAIN_BREAK_S", 60.0)
-        self.local_url = env.get("IRIS_BRAIN_LOCAL_URL") or LOCAL_URL
+        self.local_url = (
+            env.get("IRIS_BRAIN_LOCAL_URL") or env.get("IRIS_FAST_URL") or LOCAL_URL
+        )
         self.local_model = env.get("IRIS_BRAIN_LOCAL_MODEL") or LOCAL_MODEL
         self.anthropic_model = env.get("IRIS_BRAIN_ANTHROPIC_MODEL") or ANTHROPIC_MODEL
         home = env.get("HOME") or os.path.expanduser("~")
