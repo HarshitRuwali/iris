@@ -129,7 +129,7 @@ Install on the box: `deploy/voice/install.sh hermes-plugins` copies the plugin d
 `$HERMES_HOME/plugins/` (default `~/.hermes/plugins/`; it never enables a plugin) and builds and installs
 the `iris-matrix-send` command, so it needs a Rust toolchain on the box, then add
 `sudo-approval-gate` to `plugins.enabled`, paste the approvals block into
-`~/.hermes/config.yaml`, then `systemctl --user restart hermes-gateway`.
+`~/.hermes/config.yaml`, then `systemctl --user reload hermes-gateway`.
 
 Checks run on 2026-10-12 (results in the vault test note, A1-T11):
 `test_gate.py` (also in CI); the deny globs against Hermes's own matcher;

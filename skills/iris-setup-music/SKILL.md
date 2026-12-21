@@ -153,7 +153,7 @@ for f in reversed(files):
 
 12. **Restart the gateway once, then try by voice.** The `spotify` plugin and toolset load when the gateway starts. Restart it once, when no voice run is in progress (`journalctl --user -u iris-voice-relay -n 5 --no-pager` shows nothing from the last few seconds):
     ```
-    systemctl --user restart hermes-gateway
+    systemctl --user reload hermes-gateway
     ```
     Then by voice (needs the listener, speech server and relay running): "Iris, pause", "Iris, play Bohemian Rhapsody", and something only Hermes can do, "Iris, play my liked songs".
 

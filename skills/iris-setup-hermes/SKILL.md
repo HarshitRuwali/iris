@@ -160,7 +160,7 @@ What the answers mean:
 10. **Start or restart the gateway once, then check the relay's view.** Plugins and `.env` changes load when the gateway starts. This is this skill's only start or restart of the gateway; everything above is done first:
 
     ```bash
-    systemctl --user restart hermes-gateway
+    systemctl --user reload hermes-gateway
     ```
 
     `restart` also starts a stopped unit, so it covers a first start. Upstream says a running gateway needs a restart to pick up API server settings. If the relay already runs (a later re-run of this skill), it needs nothing: it reads the key on first use. Then wait a few seconds and run the Verify section. Matrix is not connected yet at this point (`iris-setup-matrix` comes next and restarts the gateway once more at its end); `matrix-outbox` loads now and serves its socket once Matrix is up.

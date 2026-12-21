@@ -219,7 +219,7 @@ The gateway is restarted once, in step 7, after every setting and both rooms are
 7. **Restart the gateway once, then send a test line.** Every `.env` line and the plugin above load when the gateway starts. This is this skill's only restart. Before it, recommend (do not force) one more setting, so a message sent to Iris while the gateway restarts, for example in the nightly update, is answered afterwards instead of skipped (the log line is `initial sync skipped N message(s) older than startup`). In `~/.hermes/config.yaml`, under `platforms.matrix.extra`, set `catch_up_window_seconds: 900`. It is off by default (0), is clamped to 0 to 86400, and replays at most the newest 20 messages per room and 100 in all from after Hermes's saved sync checkpoint (`docs/voice/matrix-sends.md` has the limits). Edit the YAML with the person's yes, keep the rest of the file as it is, and do it before the restart below so it loads with it.
 
    ```bash
-   systemctl --user restart hermes-gateway
+   systemctl --user reload hermes-gateway
    sleep 10; iris-matrix-send --ping; echo "exit $?"
    ```
 
