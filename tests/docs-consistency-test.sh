@@ -4,7 +4,8 @@
 #   exists
 # - every relative markdown link resolves, and its #fragment names a heading of the target
 # - every script under tests/ or deploy/ named in a doc exists and is executable
-# - every folder under services/ is deployed by a systemd unit or installed as a command
+# - every folder under services/ is deployed by a systemd unit or installed as a command (a library
+#   folder that another service loads is deployed by that service's unit: see hosted_by)
 # - every --flag shown with an installed command is one its parser defines (Python commands:
 #   add_argument calls; Rust commands: the option table in services/<name>/src/cli.rs)
 set -u
@@ -303,10 +304,21 @@ for pair in POLL_S:EARLY_POLL_S CONFIRM_S:EARLY_CONFIRM_S MAX_S:EARLY_MAX_S; do
 done
 
 # Every program under services/ is deployed: by a systemd unit, or, for a command with no unit,
-# as a command a drop-in of deploy/voice/components/ installs (a `bin/<name>` destination).
+# as a command a drop-in of deploy/voice/components/ installs (a `bin/<name>` destination). A
+# folder that is a library another service loads (not a program of its own) is named in
+# hosted_by with the service that loads it: that service's unit must exist and the install plan
+# must copy the folder.
+declare -A hosted_by=([iris-brain]=iris-voice-relay)
 for dir in services/*/; do
   [ -d "$dir" ] || continue
   c="$(basename "$dir")"
+  if [ -n "${hosted_by[$c]:-}" ]; then
+    compgen -G "deploy/*/${hosted_by[$c]}.service" >/dev/null \
+      || { echo "services/$c is loaded by ${hosted_by[$c]}, which has no unit deploy/*/${hosted_by[$c]}.service"; fail=1; }
+    printf '%s\n' "$install_plan" | grep -qF "services/$c/" \
+      || { echo "services/$c is loaded by ${hosted_by[$c]} but deploy/voice/install.sh does not install it"; fail=1; }
+    continue
+  fi
   compgen -G "deploy/*/$c.service" >/dev/null && continue
   grep -qE " bin/$c\"" deploy/voice/components/*.sh \
     || { echo "services/$c is not deployed: no unit deploy/*/$c.service and no drop-in installing bin/$c"; fail=1; }

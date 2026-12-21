@@ -95,7 +95,7 @@ BLOCKED = [
     ("iris-matrix-send -t matrix hello", "iris-matrix-send"),
     ("echo hi | iris-matrix-send", "iris-matrix-send"),
     ("hermes send -t matrix hi", "hermes"),
-    ("systemctl --user restart hermes-gateway", "systemctl"),
+    ("systemctl --user restart iris-listen", "systemctl"),
     ("systemctl stop iris-listen", "systemctl"),
     ("systemctl", "systemctl"),
     ("playerctl play-pause", "playerctl"),

@@ -28,6 +28,7 @@ the code here is its home in the repo.
 - [lamp.md](lamp.md): The desk lamp.
 - [voiceprint-gate.md](voiceprint-gate.md): The voiceprint gate: a request that is not his voice is dropped before anything runs, in a busy room, for a sound-alike wake, and for a name that stands first or last.
 - [call-mode.md](call-mode.md): Call mode: nothing is spoken and no wake is taken while he is on a phone call.
+- [brain.md](brain.md): iris-brain: native skills and a router that answer requests without an agent, off unless `IRIS_BRAIN=1`.
 - [phone.md](phone.md): The phone and watch endpoint: push-to-talk requests over the tailnet, device tokens and the HTTP API.
 - [dashboard.md](dashboard.md): The owner's web dashboard: status, stats, logs and a few controls over the tailnet.
 - [corpus-and-eval.md](corpus-and-eval.md): Evaluating a change by numbers, the speech corpus and reading takes.

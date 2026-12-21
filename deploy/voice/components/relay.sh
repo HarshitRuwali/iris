@@ -1,7 +1,7 @@
 # shellcheck shell=bash disable=SC2034,SC2154  # fields and variables are shared with install.sh, which sources this file
 # The voice relay and everything it loads from beside itself. Sourced by deploy/voice/install.sh;
 # the format is in deploy/voice/components/README.md.
-summary="iris-voice-relay and its Python modules, aliases, morning brief, latency report, Spotify search, phone endpoint, their units and timer"
+summary="iris-voice-relay and its Python modules, aliases, morning brief, latency report, Spotify search, phone endpoint, iris-brain (loaded only with IRIS_BRAIN=1), their units and timer"
 r=services/iris-voice-relay
 files=(
   "0755 $r/iris_voice_relay.py bin/iris-voice-relay"
@@ -26,6 +26,19 @@ files=(
 )
 unset r
 restart=(iris-voice-relay.service)
+
+# iris-brain: a package the relay loads by path only when IRIS_BRAIN=1 (off by default), so it
+# goes to its own folder (IRIS_BRAIN_DIR) and is not a plain `files` copy. The skills folder is
+# replaced, so a skill removed from the checkout is not left behind. Nothing is restarted for it:
+# the relay reads it at start.
+post() {
+  local brain_dir="${IRIS_BRAIN_DIR:-$HOME/.local/share/iris-brain}" f
+  run install -d "$brain_dir" "$brain_dir/skills"
+  run rm -f "$brain_dir"/skills/*.py
+  for f in services/iris-brain/*.py services/iris-brain/skills/*.py; do
+    run install -m 0644 "$f" "$brain_dir/${f#services/iris-brain/}"
+  done
+}
 
 next_steps() {
   cat <<NEXT
