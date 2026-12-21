@@ -90,6 +90,13 @@ fn refresh(cfg: &Config, deps: &dyn Deps, st: &mut Map<String, Value>, now: f64)
     }
 }
 
+/// The sentence for an event `away` seconds from now; minutes are rounded up.
+fn heads_up(title: &str, away: f64) -> String {
+    let minutes = (away / 60.0).ceil() as i64;
+    let unit = if minutes == 1 { "minute" } else { "minutes" };
+    format!("{title} starts in {minutes} {unit}.")
+}
+
 pub(super) fn collect(cfg: &Config, deps: &dyn Deps, state: &mut State) -> Vec<Notice> {
     let st = state.section("meetings");
     let now = deps.now();
@@ -115,14 +122,24 @@ pub(super) fn collect(cfg: &Config, deps: &dyn Deps, state: &mut State) -> Vec<N
             continue;
         }
         announced.insert(key.to_owned(), now.into());
-        let minutes = (away / 60.0).ceil() as i64;
-        let unit = if minutes == 1 { "minute" } else { "minutes" };
         let title = event
             .get("title")
             .and_then(Value::as_str)
             .unwrap_or("A meeting");
-        let said = format!("{title} starts in {minutes} {unit}.");
+        let said = heads_up(title, away);
         notices.push(Notice::keyed("meeting", said, key));
     }
     notices
+}
+
+#[cfg(test)]
+mod tests {
+    use super::heads_up;
+
+    #[test]
+    fn minutes_are_rounded_up() {
+        assert_eq!(heads_up("Sync", 1.0), "Sync starts in 1 minute.");
+        assert_eq!(heads_up("Sync", 60.0), "Sync starts in 1 minute.");
+        assert_eq!(heads_up("Sync", 541.0), "Sync starts in 10 minutes.");
+    }
 }

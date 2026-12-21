@@ -691,7 +691,6 @@ name = "iris-host"
 version = "0.2.0"
 dependencies = [
  "iris-core",
- "iris-pyjson",
  "libc",
  "serde_json",
 ]

@@ -7,6 +7,5 @@ publish.workspace = true
 
 [dependencies]
 iris-core.workspace = true
-iris-pyjson.workspace = true
 libc.workspace = true
 serde_json.workspace = true

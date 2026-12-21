@@ -384,3 +384,15 @@ pub fn run(args: &[OsString], env: &Env, out: &mut dyn Write) -> i32 {
         1
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::ago;
+
+    #[test]
+    fn ages_are_whole_minutes_and_then_whole_hours() {
+        assert_eq!(ago(100_000.0, Some(100_000.0 - 119.0)), "1 min ago");
+        assert_eq!(ago(100_000.0, Some(100_000.0 - 7_199.0)), "119 min ago");
+        assert_eq!(ago(100_000.0, Some(100_000.0 - 7_200.0)), "2 h ago");
+    }
+}

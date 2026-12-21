@@ -28,6 +28,8 @@ ZONE = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
 NOW = time.time()
 LOCAL = datetime.datetime.fromtimestamp(NOW, ZONE)
 FLOAT = re.compile(r"\b\d{10}(\.\d+)?\b")
+# An event start that `at` made: it differs by when each program ran.
+START = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+05:30")
 STAMP = re.compile(r"^\d\d:\d\d:\d\d ", re.MULTILINE)
 
 STUB = """#!{python}
@@ -47,7 +49,10 @@ sys.exit(code)
 
 
 def at(minutes=0, days=0):
-    return (LOCAL + datetime.timedelta(minutes=minutes, days=days)).isoformat(
+    # From the clock of this moment, not of the harness's start: each program must see the
+    # same "starts in N minutes", however long the one before it took.
+    now = datetime.datetime.now(ZONE)
+    return (now + datetime.timedelta(minutes=minutes, days=days)).isoformat(
         timespec="seconds"
     )
 
@@ -87,9 +92,10 @@ class Box:
         path.write_text(value if isinstance(value, str) else json.dumps(value))
 
     def presence(self, state, voice=None):
-        raw = {"state": state, "checked": NOW}
+        now = time.time()
+        raw = {"state": state, "checked": now}
         if voice is not None:
-            raw["last_voice"] = NOW - voice
+            raw["last_voice"] = now - voice
         self.write("presence.json", raw)
 
     def run(self, *args, **env):
@@ -119,7 +125,7 @@ class Box:
 
         text = text.replace(str(self.home), "~")
         text = re.sub(r"\b\d{13}\.json\b", "MS.json", text)
-        return FLOAT.sub(near, STAMP.sub("T ", text))
+        return FLOAT.sub(near, STAMP.sub("T ", START.sub("AT", text)))
 
     def state(self):
         out = {}
