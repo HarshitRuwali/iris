@@ -95,6 +95,19 @@ systemctl --user enable --now iris-corpus.service
 journalctl --user -u iris-corpus -f        # READY, LISTENING, then an HOUR line every hour
 ```
 
+## Voiceprint sets (off by default)
+
+`VOICEPRINT_SET=<folder>` on `iris-voiceprint.service` makes `--serve` (and `--score`) use a
+voiceprint set in place of the default voiceprint: another speaker model, one voiceprint per
+folder under `enroll/` (the score is the best of them), and `scale` and `offset` from `set.txt`
+that put the scores on the default scale. Unset, empty or `off` leaves the scorer as it is. A
+set that cannot be loaded is logged (`VOICEPRINT_SET unusable`) and the default voiceprint is
+used. The collector never reads it.
+
+[tools/voiceprint](../../tools/voiceprint/README.md) builds a set in a new folder and says how
+to switch it on and back. The relay's thresholds stay as they are, but what they accept is not
+identical: compare both scorers on your own recordings before switching.
+
 ## The repairs store
 
 Every time the words acted on differ from the words heard, the voice relay keeps the pair as a

@@ -38,6 +38,12 @@
 //! `VOICEPRINT_ROOT` (default `~/.local/share/iris`), and gets one line back: the score with
 //! three decimals, `none` when the audio is too short to embed, or `error <reason>`. The voice
 //! relay asks it whether a request was his voice (docs/voice-loop.md, "The voiceprint gate").
+//!
+//! `VOICEPRINT_SET` (unset or `off` by default) points `--serve` and `--score` at a voiceprint set
+//! built by `tools/voiceprint/build.py`: another speaker model, several voiceprints (the score is
+//! the best of them) and a linear map onto the default scale, so the thresholds that read the
+//! score keep their meaning. A set that cannot be loaded is reported and the default voiceprint
+//! is used. The collector never reads it.
 
 use anyhow::{anyhow, bail, Context, Result};
 use iris_listen::{now_ms, silero_vad_config, wav_bytes, SR};
@@ -183,7 +189,11 @@ fn env_path(name: &str) -> Result<PathBuf> {
 struct Speaker {
     ex: SpeakerEmbeddingExtractor,
     mu: Vec<f32>,
-    print: Vec<f32>,
+    /// One voiceprint by default; a set may hold one per recording condition.
+    prints: Vec<Vec<f32>>,
+    /// The linear map from the best cosine to the reported score (1 and 0 by default).
+    scale: f32,
+    offset: f32,
 }
 
 impl Speaker {
@@ -198,11 +208,52 @@ impl Speaker {
     }
 
     fn score(&self, audio: &[f32]) -> Option<f32> {
-        Some(dot(&centre(&self.embed(audio)?, &self.mu), &self.print))
+        let e = centre(&self.embed(audio)?, &self.mu);
+        Some(self.scale * best(&e, &self.prints) + self.offset)
+    }
+
+    /// The voiceprint of the WAV files in `dir`: their mean centred embedding, length 1.
+    fn voiceprint(&self, dir: &Path) -> Result<(Vec<f32>, usize)> {
+        let files = wav_files(dir)?;
+        if files.is_empty() {
+            bail!("{} has no .wav files", dir.display());
+        }
+        let mut sum = vec![0f32; self.mu.len()];
+        for f in &files {
+            let e = self
+                .embed(&read_wav(f)?)
+                .ok_or_else(|| anyhow!("no embedding for {}", f.display()))?;
+            centre(&e, &self.mu)
+                .iter()
+                .zip(sum.iter_mut())
+                .for_each(|(x, s)| *s += x);
+        }
+        l2(&mut sum);
+        Ok((sum, files.len()))
     }
 }
 
-fn load_speaker(model: &str, enroll: &Path, mean: &Path) -> Result<Speaker> {
+/// The highest cosine between `e` and one of the voiceprints.
+fn best(e: &[f32], prints: &[Vec<f32>]) -> f32 {
+    prints
+        .iter()
+        .map(|p| dot(e, p))
+        .fold(f32::NEG_INFINITY, f32::max)
+}
+
+/// The `.wav` files directly in `dir`, sorted.
+fn wav_files(dir: &Path) -> Result<Vec<PathBuf>> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .with_context(|| format!("cannot read {}", dir.display()))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "wav"))
+        .collect();
+    files.sort();
+    Ok(files)
+}
+
+/// The model with its cohort mean loaded, and no voiceprint yet.
+fn load_model(model: &str, mean: &Path) -> Result<Speaker> {
     let ex = SpeakerEmbeddingExtractor::create(&SpeakerEmbeddingExtractorConfig {
         model: Some(model.to_string()),
         num_threads: 1,
@@ -218,36 +269,125 @@ fn load_speaker(model: &str, enroll: &Path, mean: &Path) -> Result<Speaker> {
             ex.dim()
         );
     }
-    let mut sp = Speaker {
+    Ok(Speaker {
         ex,
         mu,
-        print: vec![],
-    };
-    let mut sum = vec![0f32; sp.mu.len()];
-    let mut n = 0;
-    let mut files: Vec<PathBuf> = std::fs::read_dir(enroll)
-        .with_context(|| format!("ENROLL_DIR {}", enroll.display()))?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|x| x == "wav"))
-        .collect();
-    files.sort();
-    for f in &files {
-        let e = sp
-            .embed(&read_wav(f)?)
-            .ok_or_else(|| anyhow!("no embedding for {}", f.display()))?;
-        centre(&e, &sp.mu)
-            .iter()
-            .zip(sum.iter_mut())
-            .for_each(|(x, s)| *s += x);
-        n += 1;
-    }
-    if n == 0 {
-        bail!("ENROLL_DIR {} has no .wav files", enroll.display());
-    }
-    l2(&mut sum);
-    sp.print = sum;
+        prints: vec![],
+        scale: 1.0,
+        offset: 0.0,
+    })
+}
+
+fn load_speaker(model: &str, enroll: &Path, mean: &Path) -> Result<Speaker> {
+    let mut sp = load_model(model, mean)?;
+    let (print, n) = sp
+        .voiceprint(enroll)
+        .with_context(|| format!("ENROLL_DIR {}", enroll.display()))?;
+    sp.prints = vec![print];
     println!("READY enroll_clips={n} dim={}", sp.mu.len());
     Ok(sp)
+}
+
+/// What `set.txt` of a voiceprint set says.
+#[derive(Debug, PartialEq)]
+struct SetConfig {
+    model: PathBuf,
+    scale: f32,
+    offset: f32,
+}
+
+/// `set.txt`: one `key value` per line, `#` starts a comment. `model` is required (a relative
+/// path is relative to the set), `scale` (more than 0) and `offset` default to 1 and 0. An
+/// unknown key is refused.
+fn parse_set(text: &str, dir: &Path) -> Result<SetConfig> {
+    let (mut model, mut scale, mut offset) = (None, 1.0f32, 0.0f32);
+    let number = |v: &str| {
+        v.parse::<f32>()
+            .ok()
+            .filter(|x| x.is_finite())
+            .ok_or_else(|| anyhow!("bad number {v:?}"))
+    };
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (key, value) = line.split_once(' ').unwrap_or((line, ""));
+        let value = value.trim();
+        match key {
+            "model" if !value.is_empty() => model = Some(dir.join(value)),
+            "scale" => scale = number(value)?,
+            "offset" => offset = number(value)?,
+            _ => bail!("set.txt: bad line {line:?}"),
+        }
+    }
+    if scale <= 0.0 {
+        bail!("set.txt: scale must be more than 0");
+    }
+    Ok(SetConfig {
+        model: model.ok_or_else(|| anyhow!("set.txt names no model"))?,
+        scale,
+        offset,
+    })
+}
+
+/// The voiceprints of a set: one per folder under `enroll/`, or one of the files directly in
+/// it when it has no folders.
+fn enroll_groups(dir: &Path) -> Result<Vec<PathBuf>> {
+    let mut groups: Vec<PathBuf> = std::fs::read_dir(dir)
+        .with_context(|| format!("cannot read {}", dir.display()))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.is_dir())
+        .collect();
+    groups.sort();
+    if groups.is_empty() {
+        groups.push(dir.to_path_buf());
+    }
+    Ok(groups)
+}
+
+/// Load a voiceprint set (`set.txt`, `cohort-mean.txt`, `enroll/`).
+fn load_set(dir: &Path) -> Result<Speaker> {
+    let set = parse_set(&std::fs::read_to_string(dir.join("set.txt"))?, dir)?;
+    // sherpa-onnx aborts the process on some unreadable models: look first
+    if !set.model.is_file() {
+        bail!("no model at {}", set.model.display());
+    }
+    let mut sp = load_model(&set.model.to_string_lossy(), &dir.join("cohort-mean.txt"))?;
+    let mut clips = 0;
+    for group in enroll_groups(&dir.join("enroll"))? {
+        let (print, n) = sp.voiceprint(&group)?;
+        sp.prints.push(print);
+        clips += n;
+    }
+    sp.scale = set.scale;
+    sp.offset = set.offset;
+    println!(
+        "READY set voiceprints={} enroll_clips={clips} dim={}",
+        sp.prints.len(),
+        sp.mu.len()
+    );
+    Ok(sp)
+}
+
+/// The set `VOICEPRINT_SET` names; unset, empty and `off` mean none.
+fn set_dir(value: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    value
+        .filter(|v| !v.is_empty() && v != "off")
+        .map(PathBuf::from)
+}
+
+/// The voiceprint `--serve` and `--score` use: the set of `VOICEPRINT_SET` when it loads, and
+/// otherwise `model` with `ENROLL_DIR` and `COHORT_MEAN`, so that a broken set never leaves
+/// the gate without a scorer.
+fn load_scorer(model: &str) -> Result<Speaker> {
+    if let Some(dir) = set_dir(std::env::var_os("VOICEPRINT_SET")) {
+        match load_set(&dir) {
+            Ok(sp) => return Ok(sp),
+            Err(e) => eprintln!("VOICEPRINT_SET unusable, using the default voiceprint: {e:#}"),
+        }
+    }
+    load_speaker(model, &env_path("ENROLL_DIR")?, &env_path("COHORT_MEAN")?)
 }
 
 fn build_vad(model: &str) -> Result<VoiceActivityDetector> {
@@ -382,7 +522,7 @@ fn open_store() -> Result<Store> {
 
 /// `--score`: print the score of each whole WAV file, keeping nothing.
 fn print_scores(model: &str, files: &[String]) -> Result<()> {
-    let speaker = load_speaker(model, &env_path("ENROLL_DIR")?, &env_path("COHORT_MEAN")?)?;
+    let speaker = load_scorer(model)?;
     for f in files {
         let score = speaker.score(&read_wav(Path::new(f))?);
         println!("{} {f}", score.map_or("none".into(), |s| format!("{s:.3}")));
@@ -527,7 +667,7 @@ fn serve_conn(mut conn: UnixStream, limit: Duration, answer: impl Fn(&str) -> St
 
 /// `--serve`: load the voiceprint once, then answer one path per connection on `socket`.
 fn serve(model: &str, socket: &str) -> Result<()> {
-    let speaker = load_speaker(model, &env_path("ENROLL_DIR")?, &env_path("COHORT_MEAN")?)?;
+    let speaker = load_scorer(model)?;
     let root = serve_root()?;
     let listener = bind_private(socket)?;
     println!("SERVING {socket}");
@@ -847,6 +987,68 @@ mod tests {
             decide(3.0, false, true, 1.5, 0.45, || panic!("scored while full")).0,
             Verdict::Full
         );
+    }
+
+    #[test]
+    fn a_set_is_off_unless_it_is_named() {
+        assert_eq!(set_dir(None), None);
+        assert_eq!(set_dir(Some("".into())), None);
+        assert_eq!(set_dir(Some("off".into())), None);
+        assert_eq!(set_dir(Some("/a/set".into())), Some("/a/set".into()));
+    }
+
+    #[test]
+    fn a_set_file_names_the_model_and_the_scale() {
+        let dir = Path::new("/s");
+        assert_eq!(
+            parse_set("# c\nmodel m.onnx\n\nscale 0.5\noffset -0.1\n", dir).unwrap(),
+            SetConfig {
+                model: "/s/m.onnx".into(),
+                scale: 0.5,
+                offset: -0.1
+            }
+        );
+        assert_eq!(
+            parse_set("model /models/m.onnx", dir).unwrap(),
+            SetConfig {
+                model: "/models/m.onnx".into(),
+                scale: 1.0,
+                offset: 0.0
+            }
+        );
+        for bad in [
+            "scale 1",
+            "model m\nscale 0",
+            "model m\nscale -1",
+            "model m\noffset nan",
+            "model m\nthreshold 0.1",
+            "model",
+        ] {
+            assert!(parse_set(bad, dir).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_best_voiceprint_gives_the_score() {
+        let prints = vec![vec![1.0, 0.0], vec![0.0, 1.0]];
+        assert_eq!(best(&[0.6, 0.8], &prints), 0.8);
+        assert_eq!(best(&[-0.6, -0.8], &prints), -0.6);
+    }
+
+    #[test]
+    fn each_folder_of_enroll_is_one_voiceprint() {
+        let dir = std::env::temp_dir().join(format!("iris-set-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(enroll_groups(&dir).unwrap(), vec![dir.clone()]);
+        std::fs::create_dir_all(dir.join("near")).unwrap();
+        std::fs::create_dir_all(dir.join("far")).unwrap();
+        std::fs::write(dir.join("loose.wav"), b"").unwrap();
+        assert_eq!(
+            enroll_groups(&dir).unwrap(),
+            vec![dir.join("far"), dir.join("near")]
+        );
+        assert_eq!(wav_files(&dir).unwrap(), vec![dir.join("loose.wav")]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
