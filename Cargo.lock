@@ -593,7 +593,7 @@ dependencies = [
 
 [[package]]
 name = "iris-autodeploy"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "iris-core",
  "iris-matrix",
@@ -603,11 +603,11 @@ dependencies = [
 
 [[package]]
 name = "iris-core"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "iris-google"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "iris-core",
  "iris-google-access",
@@ -616,7 +616,7 @@ dependencies = [
 
 [[package]]
 name = "iris-google-access"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "iris-core",
  "ring",
@@ -626,7 +626,7 @@ dependencies = [
 
 [[package]]
 name = "iris-intents"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "iris-core",
  "proptest",
@@ -635,7 +635,7 @@ dependencies = [
 
 [[package]]
 name = "iris-lamp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "iris-core",
  "iris-pyjson",
@@ -645,7 +645,7 @@ dependencies = [
 
 [[package]]
 name = "iris-listen"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "iris-core",
@@ -658,7 +658,7 @@ dependencies = [
 
 [[package]]
 name = "iris-matrix"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "iris-core",
  "iris-pyjson",
@@ -667,7 +667,7 @@ dependencies = [
 
 [[package]]
 name = "iris-matrix-send"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "iris-core",
  "iris-matrix",
@@ -675,7 +675,7 @@ dependencies = [
 
 [[package]]
 name = "iris-presence"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "iris-core",
  "iris-pyjson",
@@ -686,7 +686,7 @@ dependencies = [
 
 [[package]]
 name = "iris-probe"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "iris-core",
  "iris-matrix",
@@ -699,14 +699,14 @@ dependencies = [
 
 [[package]]
 name = "iris-pyjson"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "iris-relay"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "iris-core",
  "iris-intents",
@@ -716,7 +716,7 @@ dependencies = [
 
 [[package]]
 name = "iris-scenarios"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "iris-core",
  "serde_json",
@@ -724,7 +724,7 @@ dependencies = [
 
 [[package]]
 name = "iris-spool"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "iris-core",
  "iris-intents",
@@ -734,7 +734,7 @@ dependencies = [
 
 [[package]]
 name = "iris-tts"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "serde_json",
