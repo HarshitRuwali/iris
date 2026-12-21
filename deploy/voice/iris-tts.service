@@ -9,7 +9,11 @@ Before=iris-voice-relay.service
 # The socket (%t/iris-tts.sock, mode 0600) appears only once the model is loaded and warm,
 # about two seconds after the start; the relay falls back to one-shot synthesis until then.
 Environment=IRIS_TTS_MODEL=%h/.local/share/iris/models/kokoro-multi-lang-v1_0
-ExecStart=%h/.local/bin/iris-tts --serve %t/iris-tts.sock ${IRIS_TTS_MODEL} --speaker 21 --threads 6
+# What computes the speech: sherpa (ONNX Runtime) or native (libs/iris-kokoro, the same model on
+# hand-written AVX2 kernels). Switch with systemctl --user edit iris-tts, one line under
+# [Service]: Environment=IRIS_TTS_ENGINE=native, then restart the unit.
+Environment=IRIS_TTS_ENGINE=sherpa
+ExecStart=%h/.local/bin/iris-tts --serve %t/iris-tts.sock ${IRIS_TTS_MODEL} --speaker 21 --threads 6 --engine ${IRIS_TTS_ENGINE}
 Restart=on-failure
 RestartSec=10
 Nice=5

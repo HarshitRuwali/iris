@@ -11,5 +11,9 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = "1"
+iris-kokoro.workspace = true
 serde_json.workspace = true
 sherpa-onnx = { version = "=1.13.8", default-features = false, features = ["static"] }
+
+[dev-dependencies]
+iris-kernels.workspace = true

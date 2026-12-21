@@ -634,6 +634,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "iris-kernels"
+version = "0.2.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
+name = "iris-kokoro"
+version = "0.2.0"
+dependencies = [
+ "iris-kernels",
+]
+
+[[package]]
 name = "iris-lamp"
 version = "0.2.0"
 dependencies = [
@@ -737,6 +751,8 @@ name = "iris-tts"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "iris-kernels",
+ "iris-kokoro",
  "serde_json",
  "sherpa-onnx",
 ]

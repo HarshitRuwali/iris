@@ -2,8 +2,9 @@
 
 The program reads no environment variables. `iris-tts --help` prints both command lines:
 
-- **Serve:** `iris-tts --serve <socket-path> <model-dir> [--speaker N] [--threads N]`
-  (defaults: speaker 21, 2 threads; `--threads` is 1 to 64). It loads the Kokoro model
+- **Serve:** `iris-tts --serve <socket-path> <model-dir> [--speaker N] [--threads N]
+  [--engine sherpa|native]` (defaults: speaker 21, 2 threads, engine sherpa; `--threads` is
+  1 to 64). It loads the Kokoro model
   once, warms it up, then listens on a Unix socket created with mode 0600. The socket
   appears only when the model is loaded and warm, about two seconds after the start, so the
   relay uses its fallback until then. A socket file left by a dead server is replaced; a
@@ -16,6 +17,33 @@ The program reads no environment variables. `iris-tts --help` prints both comman
   the interface of the old `iris-spike-tts` spike, which generated twice to time a warm
   model; this one generates once. `make-clips.sh`, `smoke-test.sh` and the relay's fallback
   call it.
+
+## Engines
+
+`--engine` picks what computes the model in serve mode. The text front end, the voices, the
+shortening of pauses and the WAV format are the same for both.
+
+| Engine | What it is |
+|---|---|
+| `sherpa` (default) | sherpa-onnx with ONNX Runtime. Runs any Kokoro model it supports, `model.int8.onnx` first when it is there. |
+| `native` | `libs/iris-kokoro`: the same network and the same weights, read from `model.onnx`, on hand-written AVX2 kernels. Needs a CPU with AVX2, FMA and F16C and kokoro-multi-lang-v1_0. |
+
+When `native` cannot load (another CPU, another model), the server says so in its log
+(`engine=native failed, using sherpa: ...`) and goes on with `sherpa`. To switch the service:
+
+```bash
+systemctl --user edit iris-tts     # add: [Service] / Environment=IRIS_TTS_ENGINE=native
+systemctl --user restart iris-tts
+journalctl --user -u iris-tts -n 4 # "engine=native" in the model line
+```
+
+`systemctl --user revert iris-tts` and a restart go back. One-shot mode always uses `sherpa`.
+
+The two engines do not produce equal samples: the model adds random breath noise, so no two
+runs of either engine do. With that noise silenced they agree to about 65 dB. How they were
+compared, and the measured times, are in [libs/iris-kokoro](../../../libs/iris-kokoro/README.md).
+
+## Protocol
 
 The protocol is one connection, one JSON request line, one JSON reply line, then the
 connection closes. A request is at most 64 KiB, including the newline.

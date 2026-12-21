@@ -37,6 +37,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
+pub mod audio;
+
 /// Most characters of `text` one request may carry.
 pub const MAX_TEXT_CHARS: usize = 4000;
 /// Longest request line accepted, newline included. Escaped text of the longest allowed
@@ -72,6 +74,17 @@ pub struct Serve {
     pub model_dir: String,
     pub speaker: i32,
     pub threads: i32,
+    pub engine: EngineKind,
+}
+
+/// What computes the speech in serve mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EngineKind {
+    /// ONNX Runtime, through sherpa-onnx.
+    #[default]
+    Sherpa,
+    /// The same model on Iris's own kernels (`libs/iris-kokoro`).
+    Native,
 }
 
 /// What the command line asks for.
@@ -86,7 +99,7 @@ pub enum Command {
 pub fn usage(program: &str) -> String {
     format!(
         "usage: {program} <model-dir> <out.wav> <speaker-id> <threads> <text...>\n       \
-         {program} --serve <socket-path> <model-dir> [--speaker N] [--threads N]\n       \
+         {program} --serve <socket-path> <model-dir> [--speaker N] [--threads N] [--engine sherpa|native]\n       \
          {program} --help"
     )
 }
@@ -125,16 +138,19 @@ fn parse_one_shot(rest: &[String]) -> Result<OneShot, String> {
     })
 }
 
-/// `<socket-path> <model-dir> [--speaker N] [--threads N]`, the options in any position.
+/// `<socket-path> <model-dir> [--speaker N] [--threads N] [--engine sherpa|native]`, the
+/// options in any position.
 fn parse_serve(rest: &[String]) -> Result<Serve, String> {
     let mut positional = Vec::new();
     let mut speaker = DEFAULT_SPEAKER;
     let mut threads = DEFAULT_THREADS;
+    let mut engine = EngineKind::default();
     let mut args = rest.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--speaker" => speaker = flag_value(arg, args.next())?,
             "--threads" => threads = flag_value(arg, args.next())?,
+            "--engine" => engine = engine_value(args.next())?,
             flag if flag.starts_with("--") => return Err(format!("unknown option {flag}")),
             _ => positional.push(arg.clone()),
         }
@@ -148,7 +164,18 @@ fn parse_serve(rest: &[String]) -> Result<Serve, String> {
         model_dir,
         speaker,
         threads,
+        engine,
     })
+}
+
+/// The name after `--engine`.
+fn engine_value(value: Option<&String>) -> Result<EngineKind, String> {
+    match value.map(String::as_str) {
+        Some("sherpa") => Ok(EngineKind::Sherpa),
+        Some("native") => Ok(EngineKind::Native),
+        Some(other) => Err(format!("--engine is sherpa or native, not {other:?}")),
+        None => Err("--engine needs a value".to_string()),
+    }
 }
 
 /// The whole number after an option such as `--speaker`.
@@ -565,7 +592,7 @@ pub fn bind_private_socket(path: &Path) -> io::Result<UnixListener> {
 
 #[cfg(test)]
 mod args_tests {
-    use super::{parse_args, usage, Command, OneShot, Serve};
+    use super::{parse_args, usage, Command, EngineKind, OneShot, Serve};
 
     fn argv(parts: &[&str]) -> Vec<String> {
         std::iter::once("iris-tts")
@@ -620,6 +647,7 @@ mod args_tests {
                 model_dir: "/models/k".into(),
                 speaker: 21,
                 threads: 2,
+                engine: EngineKind::Sherpa,
             }))
         );
     }
@@ -634,6 +662,8 @@ mod args_tests {
             "/m",
             "--speaker",
             "5",
+            "--engine",
+            "native",
         ]));
         assert_eq!(
             got,
@@ -642,13 +672,14 @@ mod args_tests {
                 model_dir: "/m".into(),
                 speaker: 5,
                 threads: 3,
+                engine: EngineKind::Native,
             }))
         );
     }
 
     #[test]
     fn serve_rejects_bad_command_lines() {
-        let bad: [&[&str]; 10] = [
+        let bad: [&[&str]; 12] = [
             &["--serve"],
             &["--serve", "/s"],
             &["--serve", "/s", "/m", "/extra"],
@@ -658,6 +689,8 @@ mod args_tests {
             &["--serve", "/s", "/m", "--threads", "0"],
             &["--serve", "/s", "/m", "--threads", "65"],
             &["--serve", "/s", "/m", "--speed", "1"],
+            &["--serve", "/s", "/m", "--engine"],
+            &["--serve", "/s", "/m", "--engine", "fast"],
             &["--serve", "/s", "/m", "--threads", "2.5"],
         ];
         for parts in bad {

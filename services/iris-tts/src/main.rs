@@ -13,7 +13,11 @@
 //!
 //! Serve mode:
 //!
-//! `iris-tts --serve <socket-path> <model-dir> [--speaker N] [--threads N]`
+//! `iris-tts --serve <socket-path> <model-dir> [--speaker N] [--threads N] [--engine E]`
+//!
+//! `--engine sherpa` (the default) runs the model in ONNX Runtime; `--engine native` runs it on
+//! Iris's own kernels, with the same text front end, and falls back to sherpa when it cannot
+//! load.
 //!
 //! Loads the model once, warms it up, then listens on a Unix stream socket created with mode
 //! 0600 (a stale socket file is removed first) and serves one connection at a time. The
@@ -24,11 +28,15 @@
 //! `<model-dir>` holds a Kokoro model (`model.int8.onnx` when present, else `model.onnx`,
 //! plus `voices.bin`, `tokens.txt`, `espeak-ng-data`, `dict` and the lexicons).
 
+mod frontend;
+mod native;
+
 use anyhow::{anyhow, bail, Context, Result};
 use iris_tts::{
     bind_private_socket, clear_stale_socket, handle_connection, parse_args, usage, write_atomic,
-    Command, Engine, Job, OneShot, Serve, ServerSettings, Synthesized, DEFAULT_SPEED,
+    Command, Engine, EngineKind, Job, OneShot, Serve, ServerSettings, Synthesized, DEFAULT_SPEED,
 };
+use native::NativeEngine;
 use sherpa_onnx::{
     GeneratedAudio, GenerationConfig, OfflineTts, OfflineTtsConfig, OfflineTtsKokoroModelConfig,
     OfflineTtsModelConfig,
@@ -59,15 +67,23 @@ fn build_engine(dir: &str, threads: i32) -> Result<(OfflineTts, &'static str)> {
     } else {
         "model.onnx"
     };
+    let lexicon = format!("{dir}/lexicon-us-en.txt,{dir}/lexicon-zh.txt");
+    let tts = load_sherpa(dir, &format!("{dir}/{model}"), lexicon, threads)?;
+    Ok((tts, model))
+}
+
+/// sherpa-onnx with the model file `model`, the lexicon files `lexicon` and everything else
+/// from `dir`.
+fn load_sherpa(dir: &str, model: &str, lexicon: String, threads: i32) -> Result<OfflineTts> {
     let config = OfflineTtsConfig {
         model: OfflineTtsModelConfig {
             kokoro: OfflineTtsKokoroModelConfig {
-                model: Some(format!("{dir}/{model}")),
+                model: Some(model.to_string()),
                 voices: Some(format!("{dir}/voices.bin")),
                 tokens: Some(format!("{dir}/tokens.txt")),
                 data_dir: Some(format!("{dir}/espeak-ng-data")),
                 dict_dir: Some(format!("{dir}/dict")),
-                lexicon: Some(format!("{dir}/lexicon-us-en.txt,{dir}/lexicon-zh.txt")),
+                lexicon: Some(lexicon),
                 length_scale: 1.0,
                 ..Default::default()
             },
@@ -77,9 +93,8 @@ fn build_engine(dir: &str, threads: i32) -> Result<(OfflineTts, &'static str)> {
         },
         ..Default::default()
     };
-    let tts = OfflineTts::create(&config)
-        .ok_or_else(|| anyhow!("OfflineTts::create returned None (model directory {dir})"))?;
-    Ok((tts, model))
+    OfflineTts::create(&config)
+        .ok_or_else(|| anyhow!("OfflineTts::create returned None (model directory {dir})"))
 }
 
 /// Synthesise `text` with speaker `sid` at `speed`.
@@ -160,6 +175,10 @@ fn one_shot(args: &OneShot) -> Result<()> {
 fn warm_up(tts: &OfflineTts, speaker: i32) {
     let started = Instant::now();
     let ok = generate(tts, "Ready.", speaker, DEFAULT_SPEED).is_some();
+    log_warm_up(ok, started);
+}
+
+fn log_warm_up(ok: bool, started: Instant) {
     log(&format!(
         "warm_up ok={ok} warm_s={:.3}",
         started.elapsed().as_secs_f64()
@@ -167,7 +186,7 @@ fn warm_up(tts: &OfflineTts, speaker: i32) {
 }
 
 /// Serve one accepted connection and log the outcome.
-fn serve_stream(stream: UnixStream, engine: &KokoroEngine, settings: &ServerSettings) {
+fn serve_stream<E: Engine>(stream: UnixStream, engine: &E, settings: &ServerSettings) {
     let timeouts = stream
         .set_read_timeout(Some(IO_TIMEOUT))
         .and_then(|()| stream.set_write_timeout(Some(IO_TIMEOUT)));
@@ -182,7 +201,7 @@ fn serve_stream(stream: UnixStream, engine: &KokoroEngine, settings: &ServerSett
 }
 
 /// Accept connections for ever, one at a time.
-fn accept_loop(listener: &UnixListener, engine: &KokoroEngine, settings: &ServerSettings) {
+fn accept_loop<E: Engine>(listener: &UnixListener, engine: &E, settings: &ServerSettings) {
     for conn in listener.incoming() {
         match conn {
             Ok(stream) => serve_stream(stream, engine, settings),
@@ -196,18 +215,33 @@ fn accept_loop(listener: &UnixListener, engine: &KokoroEngine, settings: &Server
 
 /// Serve mode: load, warm up, then listen.
 fn serve(args: &Serve) -> Result<()> {
-    let socket = Path::new(&args.socket);
     // Fail before the model load when another server owns the socket.
-    clear_stale_socket(socket).with_context(|| format!("cannot use {}", args.socket))?;
+    clear_stale_socket(Path::new(&args.socket))
+        .with_context(|| format!("cannot use {}", args.socket))?;
+    if args.engine == EngineKind::Native {
+        let started = Instant::now();
+        match NativeEngine::load(&args.model_dir, args.threads) {
+            Ok(engine) => {
+                log(&format!(
+                    "model=model.onnx engine=native threads={} speakers={} load_s={:.3}",
+                    args.threads,
+                    engine.num_speakers(),
+                    started.elapsed().as_secs_f64()
+                ));
+                check_speaker(args.speaker, engine.num_speakers())?;
+                let started = Instant::now();
+                let ok = engine.warm_up(args.speaker);
+                log_warm_up(ok, started);
+                return listen(args, &engine, engine.num_speakers());
+            }
+            // Speech must not stop because of the faster engine.
+            Err(e) => log(&format!("engine=native failed, using sherpa: {e:#}")),
+        }
+    }
     let started = Instant::now();
     let (tts, model) = build_engine(&args.model_dir, args.threads)?;
     let speakers = tts.num_speakers();
-    if speakers > 0 && args.speaker >= speakers {
-        bail!(
-            "--speaker {} is out of range: the model has {speakers} speakers",
-            args.speaker
-        );
-    }
+    check_speaker(args.speaker, speakers)?;
     log(&format!(
         "model={model} provider=cpu threads={} sample_rate={} speakers={speakers} load_s={:.3}",
         args.threads,
@@ -215,8 +249,21 @@ fn serve(args: &Serve) -> Result<()> {
         started.elapsed().as_secs_f64()
     ));
     warm_up(&tts, args.speaker);
-    let listener =
-        bind_private_socket(socket).with_context(|| format!("cannot listen on {}", args.socket))?;
+    listen(args, &KokoroEngine { tts }, speakers)
+}
+
+/// The default speaker must be one the model has.
+fn check_speaker(speaker: i32, speakers: i32) -> Result<()> {
+    if speakers > 0 && speaker >= speakers {
+        bail!("--speaker {speaker} is out of range: the model has {speakers} speakers");
+    }
+    Ok(())
+}
+
+/// Open the socket and serve for ever.
+fn listen<E: Engine>(args: &Serve, engine: &E, num_speakers: i32) -> Result<()> {
+    let listener = bind_private_socket(Path::new(&args.socket))
+        .with_context(|| format!("cannot listen on {}", args.socket))?;
     log(&format!(
         "listening on {} speaker={}",
         args.socket, args.speaker
@@ -224,9 +271,9 @@ fn serve(args: &Serve) -> Result<()> {
     let settings = ServerSettings {
         speaker: args.speaker,
         speed: DEFAULT_SPEED,
-        num_speakers: speakers,
+        num_speakers,
     };
-    accept_loop(&listener, &KokoroEngine { tts }, &settings);
+    accept_loop(&listener, engine, &settings);
     Ok(())
 }
 

@@ -4,6 +4,8 @@ members = [
     "libs/iris-core",
     "libs/iris-google",
     "libs/iris-intents",
+    "libs/iris-kernels",
+    "libs/iris-kokoro",
     "libs/iris-matrix",
     "libs/iris-pyjson",
     "libs/iris-scenarios",
@@ -29,6 +31,8 @@ version = "0.2.0"
 iris-core = { path = "libs/iris-core" }
 iris-google-access = { path = "libs/iris-google" }
 iris-intents = { path = "libs/iris-intents" }
+iris-kernels = { path = "libs/iris-kernels" }
+iris-kokoro = { path = "libs/iris-kokoro" }
 iris-matrix = { path = "libs/iris-matrix" }
 iris-pyjson = { path = "libs/iris-pyjson" }
 iris-spool = { path = "libs/iris-spool" }

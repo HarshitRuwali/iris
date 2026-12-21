@@ -1,5 +1,5 @@
-//! End to end: the real `iris-tts` binary and a real Kokoro model, in serve mode and in the
-//! original one-shot mode.
+//! End to end: the real `iris-tts` binary and a real Kokoro model, in serve mode with both
+//! engines and in the original one-shot mode.
 //!
 //! Skipped (and says so) unless `IRIS_TTS_TEST_MODEL` names a Kokoro model directory, for
 //! example `IRIS_TTS_TEST_MODEL=~/.local/share/iris/models/kokoro-multi-lang-v1_0 cargo test -p iris-tts
@@ -35,15 +35,17 @@ impl Server {
         self.dir.join("tts.sock")
     }
 
-    fn start(model: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("iris-tts-e2e-{}", std::process::id()));
+    fn start(model: &str, engine: &str) -> Self {
+        let name = format!("iris-tts-e2e-{engine}-{}", std::process::id());
+        let dir = std::env::temp_dir().join(name);
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let child = Command::new(BIN)
             .args(["--serve"])
             .arg(dir.join("tts.sock"))
             .arg(model)
-            .args(["--speaker", "21", "--threads", "2"])
+            .args(["--speaker", "21", "--threads", "2", "--engine", engine])
+            .stdout(std::fs::File::create(dir.join("log")).unwrap())
             .stdin(Stdio::null())
             .spawn()
             .unwrap();
@@ -69,6 +71,10 @@ impl Server {
         let mut reply = String::new();
         BufReader::new(stream).read_line(&mut reply).unwrap();
         serde_json::from_str(&reply).unwrap_or_else(|e| panic!("reply {reply:?}: {e}"))
+    }
+
+    fn log(&self) -> String {
+        std::fs::read_to_string(self.dir.join("log")).unwrap()
     }
 
     fn out(&self, name: &str) -> String {
@@ -146,7 +152,52 @@ fn serve_mode_end_to_end() {
     let Some(model) = model_or_skip() else {
         return;
     };
-    let server = Server::start(&model);
+    let server = Server::start(&model, "sherpa");
+    assert!(server.log().contains("provider=cpu"), "{}", server.log());
+    exercise_protocol(&server);
+}
+
+#[test]
+fn the_native_engine_serves_the_same_protocol() {
+    let Some(model) = model_or_skip() else {
+        return;
+    };
+    let server = Server::start(&model, "native");
+    assert!(
+        server.log().contains("engine=native threads"),
+        "{}",
+        server.log()
+    );
+    exercise_protocol(&server);
+}
+
+#[test]
+fn a_model_the_native_engine_cannot_run_falls_back() {
+    let Some(model) = model_or_skip() else {
+        return;
+    };
+    // The same directory without `model.onnx`, which only the native engine insists on.
+    let dir = std::env::temp_dir().join(format!("iris-tts-other-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for entry in std::fs::read_dir(&model).unwrap() {
+        let name = entry.unwrap().file_name();
+        let to = if name == "model.onnx" {
+            "model.int8.onnx".into()
+        } else {
+            name.clone()
+        };
+        std::os::unix::fs::symlink(Path::new(&model).join(&name), dir.join(to)).unwrap();
+    }
+    let server = Server::start(dir.to_str().unwrap(), "native");
+    let log = server.log();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(log.contains("engine=native failed, using sherpa"), "{log}");
+    assert!(log.contains("model=model.int8.onnx provider=cpu"), "{log}");
+}
+
+/// Good and bad requests, whatever the engine.
+fn exercise_protocol(server: &Server) {
     let mode = std::fs::metadata(server.socket())
         .unwrap()
         .permissions()
@@ -170,7 +221,7 @@ fn serve_mode_end_to_end() {
     assert_wav(&server.dir.join("b.wav"));
 
     // Bad requests are refused, and none of them takes the server down.
-    for (request, why) in bad_requests(&server) {
+    for (request, why) in bad_requests(server) {
         assert_refused(&server.ask(&request), why);
     }
     assert!(!server.dir.join("c.wav").exists());
