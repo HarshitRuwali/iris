@@ -43,7 +43,8 @@ runners.
   guard or with another runner label.
 - **Job order:** one runner runs one job at a time, so the cheap jobs go first: `changed paths`
   (decides what to skip), `repo checks` (gitleaks, the shell tests and the duplicate-code check
-  as steps of one job), `pre-commit hooks`, `python`, then `rust`. Each job runs even when an
+  as steps of one job), `pre-commit hooks`, `python`, `iris-claude-runs tests` (the tests that need
+  PyYAML, from hash-pinned requirements), then `rust`. Each job runs even when an
   earlier one failed, so a run reports every failure. On a pull request the `rust` job is
   skipped when no Rust-relevant file changed and the `python` job when only `Cargo.lock`
   changed (`.github/scripts/changed-paths.sh` lists the paths); a push to `master` always runs

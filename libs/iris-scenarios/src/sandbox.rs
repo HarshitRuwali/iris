@@ -542,6 +542,9 @@ fn settings_env(p: &Paths, plan: &EnvPlan) -> Vec<(&'static str, String)> {
         ),
         ("IRIS_FAST_MODEL", "qwen3.8-27b".to_string()),
         ("IRIS_ROUTE", "1".to_string()),
+        // iris-brain stays off (the default), and where it would be loaded from is inside the sandbox
+        ("IRIS_BRAIN", "0".to_string()),
+        ("IRIS_BRAIN_DIR", path(&p.root.join("iris-brain"))),
         ("IRIS_REPAIR_CONTEXT", "1".to_string()),
         // Off: the vocabulary's player commands would be recorded as Soloist calls in every
         // fast-tier scenario, and the sandbox's player is a shim.
