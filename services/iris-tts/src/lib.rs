@@ -28,12 +28,15 @@
 //! `{"ok":false,"error":"..."}`. Error messages are fixed strings and never repeat the
 //! request, so they are safe to log.
 
+use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::fmt;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use serde_json::{Map, Value};
 
@@ -48,6 +51,12 @@ pub const DEFAULT_SPEAKER: i32 = 21;
 pub const DEFAULT_THREADS: i32 = 2;
 /// Most threads `--threads` accepts.
 pub const MAX_THREADS: i32 = 64;
+/// The environment variable that turns the reply cache on: the most replies it keeps.
+pub const CACHE_ENV: &str = "IRIS_TTS_CACHE";
+/// Most replies [`CACHE_ENV`] accepts.
+pub const MAX_CACHE_ENTRIES: usize = 256;
+/// A longer text is never cached: it is unlikely to be said again and its audio is large.
+pub const MAX_CACHED_CHARS: usize = 120;
 /// Speaking speed when a request gives none.
 pub const DEFAULT_SPEED: f32 = 1.0;
 /// Slowest speed a request may ask for.
@@ -411,6 +420,163 @@ pub trait Engine {
     /// Synthesise `job.text` and write the WAV to `job.out` (see [`write_atomic`]). The
     /// error text goes back to the client and into the log: it must not repeat the text.
     fn synthesize(&self, job: &Job) -> Result<Synthesized, String>;
+}
+
+/// The environment variable naming a file of replies to make ready after the start.
+pub const WARM_ENV: &str = "IRIS_TTS_WARM";
+
+/// The texts of a warm list: one per line, blank lines and `#` comments skipped, lines too
+/// long to be cached skipped, at most [`MAX_CACHE_ENTRIES`].
+pub fn warm_texts(list: &str) -> VecDeque<String> {
+    list.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .filter(|l| l.chars().count() <= MAX_CACHED_CHARS)
+        .take(MAX_CACHE_ENTRIES)
+        .map(String::from)
+        .collect()
+}
+
+/// The next connection on `listener`. While none is waiting, `idle` is called to do one
+/// piece of background work at a time, until it returns `false`; a client therefore waits
+/// for at most one piece.
+pub fn accept_or_idle(
+    listener: &UnixListener,
+    idle: &mut dyn FnMut() -> bool,
+) -> io::Result<UnixStream> {
+    listener.set_nonblocking(true)?;
+    let waiting = loop {
+        match listener.accept() {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                if !idle() {
+                    break None;
+                }
+            }
+            other => break Some(other),
+        }
+    };
+    listener.set_nonblocking(false)?;
+    let (stream, _) = match waiting {
+        Some(accepted) => accepted?,
+        None => listener.accept()?,
+    };
+    Ok(stream)
+}
+
+/// The value of [`CACHE_ENV`]: unset or empty is `0` (no cache), else a whole number from
+/// 0 to [`MAX_CACHE_ENTRIES`].
+pub fn parse_cache_entries(value: Option<&str>) -> Result<usize, String> {
+    match value.map(str::trim) {
+        None | Some("") => Ok(0),
+        Some(v) => v
+            .parse()
+            .ok()
+            .filter(|n| *n <= MAX_CACHE_ENTRIES)
+            .ok_or_else(|| {
+                format!("{CACHE_ENV} must be a whole number from 0 to {MAX_CACHE_ENTRIES}")
+            }),
+    }
+}
+
+/// One reply kept by [`Cached`]: what was asked and the WAV the engine wrote for it.
+struct Kept {
+    text: String,
+    speaker: i32,
+    speed: u32,
+    wav: Vec<u8>,
+    audio_s: f64,
+    /// From the warm list: never dropped and not counted against the room.
+    pinned: bool,
+}
+
+impl Kept {
+    fn answers(&self, job: &Job) -> bool {
+        self.text == job.text && self.speaker == job.speaker && self.speed == job.speed.to_bits()
+    }
+}
+
+/// An [`Engine`] that keeps the audio of the last few short texts, so that a sentence said
+/// again (the same text, speaker and speed) is written out without synthesising it. In
+/// memory only: nothing is stored on disk and a restart forgets everything. With room for
+/// `0` replies every request goes to the engine.
+pub struct Cached<E> {
+    engine: E,
+    room: usize,
+    /// Least recently used first.
+    kept: RefCell<VecDeque<Kept>>,
+}
+
+impl<E: Engine> Cached<E> {
+    pub fn new(engine: E, room: usize) -> Self {
+        Self {
+            engine,
+            room,
+            kept: RefCell::new(VecDeque::new()),
+        }
+    }
+
+    /// Write the kept audio for `job` to its `out`; `None` when there is none, or when it
+    /// could not be written (the engine then has its turn and reports why).
+    fn replay(&self, job: &Job) -> Option<Synthesized> {
+        let started = Instant::now();
+        let mut kept = self.kept.borrow_mut();
+        let at = kept.iter().position(|k| k.answers(job))?;
+        let hit = kept.remove(at)?;
+        let written = write_atomic(&job.out, |tmp| std::fs::write(tmp, &hit.wav).is_ok());
+        let audio_s = hit.audio_s;
+        kept.push_back(hit);
+        written.ok()?;
+        Some(Synthesized {
+            audio_s,
+            synth_s: started.elapsed().as_secs_f64(),
+        })
+    }
+
+    /// Make `job` ahead of time and keep it for good (the warm list). Its `out` is written
+    /// as by [`Engine::synthesize`]. Does nothing when there is no cache or it is kept.
+    pub fn pin(&self, job: &Job) -> Result<(), String> {
+        if self.room == 0 || self.kept.borrow().iter().any(|k| k.answers(job)) {
+            return Ok(());
+        }
+        let made = self.engine.synthesize(job)?;
+        self.keep(job, made.audio_s, true);
+        Ok(())
+    }
+
+    /// Keep the audio the engine has just written for `job`, dropping the oldest.
+    fn keep(&self, job: &Job, audio_s: f64, pinned: bool) {
+        let Ok(wav) = std::fs::read(&job.out) else {
+            return;
+        };
+        let mut kept = self.kept.borrow_mut();
+        if !pinned && kept.iter().filter(|k| !k.pinned).count() >= self.room {
+            if let Some(oldest) = kept.iter().position(|k| !k.pinned) {
+                kept.remove(oldest);
+            }
+        }
+        kept.push_back(Kept {
+            text: job.text.clone(),
+            speaker: job.speaker,
+            speed: job.speed.to_bits(),
+            wav,
+            audio_s,
+            pinned,
+        });
+    }
+}
+
+impl<E: Engine> Engine for Cached<E> {
+    fn synthesize(&self, job: &Job) -> Result<Synthesized, String> {
+        if self.room == 0 || job.text.chars().count() > MAX_CACHED_CHARS {
+            return self.engine.synthesize(job);
+        }
+        if let Some(hit) = self.replay(job) {
+            return Ok(hit);
+        }
+        let made = self.engine.synthesize(job)?;
+        self.keep(job, made.audio_s, false);
+        Ok(made)
+    }
 }
 
 /// A request that finished.
@@ -1241,5 +1407,200 @@ mod handler_tests {
         drop(client);
         let log = handle_connection(server, &engine, &SETTINGS);
         assert!(log.ends_with(" reply_unsent"), "{log}");
+    }
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::{
+        accept_or_idle, parse_cache_entries, warm_texts, write_atomic, Cached, Engine, Job,
+        Synthesized, MAX_CACHED_CHARS,
+    };
+    use std::cell::Cell;
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::path::PathBuf;
+
+    /// Writes "<call number>:<text>" as the audio, or fails when told to.
+    #[derive(Default)]
+    struct Counting {
+        calls: Cell<u32>,
+        fail: Cell<bool>,
+    }
+
+    impl Engine for &Counting {
+        fn synthesize(&self, job: &Job) -> Result<Synthesized, String> {
+            self.calls.set(self.calls.get() + 1);
+            if self.fail.get() {
+                return Err("synthesis failed".to_string());
+            }
+            let audio = format!("{}:{}", self.calls.get(), job.text);
+            write_atomic(&job.out, |tmp| std::fs::write(tmp, &audio).is_ok())
+                .map_err(|e| e.to_string())?;
+            Ok(Synthesized {
+                audio_s: f64::from(self.calls.get()),
+                synth_s: 9.0,
+            })
+        }
+    }
+
+    struct Dir(PathBuf);
+
+    impl Dir {
+        fn new(name: &str) -> Self {
+            let dir =
+                std::env::temp_dir().join(format!("iris-tts-cache-{name}-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn job(&self, text: &str, speaker: i32, speed: f32) -> Job {
+            Job {
+                text: text.to_string(),
+                out: self.0.join("out.wav"),
+                speaker,
+                speed,
+            }
+        }
+    }
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Ask for `text` and return the audio written for it, leaving no file behind.
+    fn say<E: Engine>(cache: &Cached<E>, job: &Job) -> (String, Synthesized) {
+        let made = cache.synthesize(job).unwrap();
+        let audio = std::fs::read_to_string(&job.out).unwrap();
+        std::fs::remove_file(&job.out).unwrap();
+        (audio, made)
+    }
+
+    #[test]
+    fn a_repeated_text_is_written_without_the_engine() {
+        let (dir, engine) = (Dir::new("repeat"), Counting::default());
+        let cache = Cached::new(&engine, 4);
+        let job = dir.job("Paused.", 21, 1.0);
+        assert_eq!(say(&cache, &job).0, "1:Paused.");
+        let (audio, made) = say(&cache, &job);
+        assert_eq!(audio, "1:Paused.");
+        assert_eq!(engine.calls.get(), 1);
+        assert_eq!(made.audio_s, 1.0);
+        assert!(made.synth_s < 9.0, "the hit reports its own time");
+    }
+
+    #[test]
+    fn text_speaker_and_speed_all_tell_replies_apart() {
+        let (dir, engine) = (Dir::new("key"), Counting::default());
+        let cache = Cached::new(&engine, 8);
+        say(&cache, &dir.job("Paused.", 21, 1.0));
+        say(&cache, &dir.job("Playing.", 21, 1.0));
+        say(&cache, &dir.job("Paused.", 4, 1.0));
+        say(&cache, &dir.job("Paused.", 21, 1.5));
+        assert_eq!(engine.calls.get(), 4);
+    }
+
+    #[test]
+    fn the_least_recently_used_reply_goes_first() {
+        let (dir, engine) = (Dir::new("lru"), Counting::default());
+        let cache = Cached::new(&engine, 2);
+        for text in ["a", "b", "a", "c"] {
+            say(&cache, &dir.job(text, 21, 1.0));
+        }
+        assert_eq!(say(&cache, &dir.job("a", 21, 1.0)).0, "1:a");
+        assert_eq!(say(&cache, &dir.job("b", 21, 1.0)).0, "4:b");
+    }
+
+    #[test]
+    fn off_and_long_texts_always_go_to_the_engine() {
+        let (dir, engine) = (Dir::new("off"), Counting::default());
+        let off = Cached::new(&engine, 0);
+        say(&off, &dir.job("Paused.", 21, 1.0));
+        say(&off, &dir.job("Paused.", 21, 1.0));
+        assert_eq!(engine.calls.get(), 2);
+        let on = Cached::new(&engine, 4);
+        let long = "x".repeat(MAX_CACHED_CHARS + 1);
+        say(&on, &dir.job(&long, 21, 1.0));
+        say(&on, &dir.job(&long, 21, 1.0));
+        assert_eq!(engine.calls.get(), 4);
+    }
+
+    #[test]
+    fn a_failure_is_not_kept() {
+        let (dir, engine) = (Dir::new("fail"), Counting::default());
+        let cache = Cached::new(&engine, 4);
+        let job = dir.job("Paused.", 21, 1.0);
+        engine.fail.set(true);
+        assert!(cache.synthesize(&job).is_err());
+        engine.fail.set(false);
+        assert_eq!(say(&cache, &job).0, "2:Paused.");
+    }
+
+    #[test]
+    fn the_switch_is_off_unless_set_to_a_number_in_range() {
+        assert_eq!(parse_cache_entries(None), Ok(0));
+        assert_eq!(parse_cache_entries(Some("")), Ok(0));
+        assert_eq!(parse_cache_entries(Some("64")), Ok(64));
+        assert_eq!(parse_cache_entries(Some("256")), Ok(256));
+        assert!(parse_cache_entries(Some("257")).is_err());
+        assert!(parse_cache_entries(Some("on")).is_err());
+    }
+
+    #[test]
+    fn a_warmed_reply_is_ready_and_outlives_the_others() {
+        let (dir, engine) = (Dir::new("warm"), Counting::default());
+        let cache = Cached::new(&engine, 1);
+        cache.pin(&dir.job("Paused.", 21, 1.0)).unwrap();
+        cache.pin(&dir.job("Paused.", 21, 1.0)).unwrap();
+        for text in ["a", "b"] {
+            say(&cache, &dir.job(text, 21, 1.0));
+        }
+        assert_eq!(say(&cache, &dir.job("Paused.", 21, 1.0)).0, "1:Paused.");
+        assert_eq!(say(&cache, &dir.job("b", 21, 1.0)).0, "3:b");
+        let off = Cached::new(&engine, 0);
+        off.pin(&dir.job("Muted.", 21, 1.0)).unwrap();
+        assert_eq!(engine.calls.get(), 3);
+    }
+
+    #[test]
+    fn warm_lists_skip_comments_blanks_and_long_lines() {
+        let long = "x".repeat(MAX_CACHED_CHARS + 1);
+        let list = format!("# fixed\n\n  Paused.  \n{long}\nMuted.\n");
+        assert_eq!(warm_texts(&list), ["Paused.", "Muted."]);
+    }
+
+    #[test]
+    fn a_waiting_client_is_served_before_more_background_work() {
+        let dir = Dir::new("idle");
+        let path = dir.0.join("s");
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).unwrap();
+        let mut done = 0;
+        let mut client = None;
+        accept_or_idle(&listener, &mut || {
+            done += 1;
+            if done == 2 {
+                client = Some(UnixStream::connect(&path).unwrap());
+            }
+            done < 100
+        })
+        .unwrap();
+        assert_eq!(done, 2);
+    }
+
+    #[test]
+    fn with_no_work_left_it_waits_for_a_client() {
+        let dir = Dir::new("block");
+        let path = dir.0.join("s");
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).unwrap();
+        let late = path.clone();
+        let client = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            UnixStream::connect(late).unwrap()
+        });
+        accept_or_idle(&listener, &mut || false).unwrap();
+        client.join().unwrap();
     }
 }

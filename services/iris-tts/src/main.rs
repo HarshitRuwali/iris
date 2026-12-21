@@ -21,18 +21,25 @@
 //! library (`src/lib.rs`): one JSON line in, one JSON line out. One line per request is
 //! logged to stdout with the length of the text and never the text.
 //!
+//! `IRIS_TTS_CACHE=N` (serve mode, default 0: off) keeps the audio of the last N short
+//! replies in memory and writes a repeated one without synthesising it. With the cache on,
+//! `IRIS_TTS_WARM=FILE` names replies (one per line) to synthesise after the start, one at a
+//! time while no client is waiting, and to keep for good.
+//!
 //! `<model-dir>` holds a Kokoro model (`model.int8.onnx` when present, else `model.onnx`,
 //! plus `voices.bin`, `tokens.txt`, `espeak-ng-data`, `dict` and the lexicons).
 
 use anyhow::{anyhow, bail, Context, Result};
 use iris_tts::{
-    bind_private_socket, clear_stale_socket, handle_connection, parse_args, usage, write_atomic,
-    Command, Engine, Job, OneShot, Serve, ServerSettings, Synthesized, DEFAULT_SPEED,
+    accept_or_idle, bind_private_socket, clear_stale_socket, handle_connection, parse_args,
+    parse_cache_entries, usage, warm_texts, write_atomic, Cached, Command, Engine, Job, OneShot,
+    Serve, ServerSettings, Synthesized, CACHE_ENV, DEFAULT_SPEED, WARM_ENV,
 };
 use sherpa_onnx::{
     GeneratedAudio, GenerationConfig, OfflineTts, OfflineTtsConfig, OfflineTtsKokoroModelConfig,
     OfflineTtsModelConfig,
 };
+use std::collections::VecDeque;
 use std::io::Write;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
@@ -167,7 +174,7 @@ fn warm_up(tts: &OfflineTts, speaker: i32) {
 }
 
 /// Serve one accepted connection and log the outcome.
-fn serve_stream(stream: UnixStream, engine: &KokoroEngine, settings: &ServerSettings) {
+fn serve_stream<E: Engine>(stream: UnixStream, engine: &E, settings: &ServerSettings) {
     let timeouts = stream
         .set_read_timeout(Some(IO_TIMEOUT))
         .and_then(|()| stream.set_write_timeout(Some(IO_TIMEOUT)));
@@ -181,10 +188,53 @@ fn serve_stream(stream: UnixStream, engine: &KokoroEngine, settings: &ServerSett
     ));
 }
 
-/// Accept connections for ever, one at a time.
-fn accept_loop(listener: &UnixListener, engine: &KokoroEngine, settings: &ServerSettings) {
-    for conn in listener.incoming() {
-        match conn {
+/// The warm list named by [`WARM_ENV`], empty when unset or unreadable (logged: a
+/// missing list must not stop the server).
+fn warm_list() -> VecDeque<String> {
+    let Ok(path) = std::env::var(WARM_ENV) else {
+        return VecDeque::new();
+    };
+    if path.is_empty() {
+        return VecDeque::new();
+    }
+    match std::fs::read_to_string(&path) {
+        Ok(list) => warm_texts(&list),
+        Err(e) => {
+            log(&format!("warm list not read: {e}"));
+            VecDeque::new()
+        }
+    }
+}
+
+/// Accept connections for ever, one at a time, making the warm list while none waits.
+fn accept_loop(
+    listener: &UnixListener,
+    engine: &Cached<KokoroEngine>,
+    settings: &ServerSettings,
+    mut warm: VecDeque<String>,
+    scratch: &Path,
+) {
+    let mut idle = || {
+        let Some(text) = warm.pop_front() else {
+            return false;
+        };
+        let job = Job {
+            text,
+            out: scratch.to_path_buf(),
+            speaker: settings.speaker,
+            speed: settings.speed,
+        };
+        if let Err(e) = engine.pin(&job) {
+            log(&format!("warm failed: {e}"));
+        }
+        let _ = std::fs::remove_file(scratch);
+        if warm.is_empty() {
+            log("warm done");
+        }
+        true
+    };
+    loop {
+        match accept_or_idle(listener, &mut idle) {
             Ok(stream) => serve_stream(stream, engine, settings),
             Err(e) => {
                 log(&format!("accept failed: {e}"));
@@ -197,6 +247,8 @@ fn accept_loop(listener: &UnixListener, engine: &KokoroEngine, settings: &Server
 /// Serve mode: load, warm up, then listen.
 fn serve(args: &Serve) -> Result<()> {
     let socket = Path::new(&args.socket);
+    let cache =
+        parse_cache_entries(std::env::var(CACHE_ENV).ok().as_deref()).map_err(|e| anyhow!(e))?;
     // Fail before the model load when another server owns the socket.
     clear_stale_socket(socket).with_context(|| format!("cannot use {}", args.socket))?;
     let started = Instant::now();
@@ -209,7 +261,7 @@ fn serve(args: &Serve) -> Result<()> {
         );
     }
     log(&format!(
-        "model={model} provider=cpu threads={} sample_rate={} speakers={speakers} load_s={:.3}",
+        "model={model} provider=cpu threads={} sample_rate={} speakers={speakers} cache={cache} load_s={:.3}",
         args.threads,
         tts.sample_rate(),
         started.elapsed().as_secs_f64()
@@ -226,7 +278,18 @@ fn serve(args: &Serve) -> Result<()> {
         speed: DEFAULT_SPEED,
         num_speakers: speakers,
     };
-    accept_loop(&listener, &KokoroEngine { tts }, &settings);
+    let warm = if cache > 0 {
+        warm_list()
+    } else {
+        VecDeque::new()
+    };
+    accept_loop(
+        &listener,
+        &Cached::new(KokoroEngine { tts }, cache),
+        &settings,
+        warm,
+        &socket.with_extension("warm.wav"),
+    );
     Ok(())
 }
 
