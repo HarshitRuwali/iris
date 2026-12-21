@@ -37,7 +37,9 @@ def check(label, python, rust):
 
 class FakeModel:
     """A chat completions endpoint on 127.0.0.1. `answer(user_prompt)` gives the reply text, or
-    a (status, body bytes, delay) triple; None closes the connection with no response."""
+    a (status, body, delay) triple; None closes the connection with no response. `delay` is
+    waited before the headers. A body given as a list of pieces instead has `delay` waited
+    before each piece, after the headers."""
 
     def __init__(self, answer):
         outer = self
@@ -66,12 +68,15 @@ class FakeModel:
                     body = {"choices": [{"message": {"content": got}}]}
                     got = (200, json.dumps(body).encode(), 0)
                 status, data, delay = got
-                time.sleep(delay)
+                pieces, gap = (data, delay) if isinstance(data, list) else ([data], 0)
+                time.sleep(delay - gap)
                 with contextlib.suppress(OSError):
                     self.send_response(status)
-                    self.send_header("Content-Length", str(len(data)))
+                    self.send_header("Content-Length", str(sum(map(len, pieces))))
                     self.end_headers()
-                    self.wfile.write(data)
+                    for piece in pieces:
+                        time.sleep(gap)
+                        self.wfile.write(piece)
 
             def log_message(self, *args):
                 pass
@@ -401,6 +406,19 @@ def scenarios(rust):
         lambda _p: (200, b"{}", 1.0),
         {"IRIS_JUDGE_TIMEOUT_S": "0.3"},
     )
+    apart = lines(("hello Iris", {}), ("hello Iris again", {}), pause=2.0)
+    reply = b'{"choices":[{"message":{"content":"YES"}}]}'
+    short = {"IRIS_JUDGE_TIMEOUT_S": "0.5"}
+    both(
+        "body stalls after the headers",
+        rust,
+        apart,
+        lambda _p: (200, [reply], 1.0),
+        short,
+    )
+    pieces = [reply[i : i + 1] for i in range(len(reply))]
+    got = both("body in pieces", rust, apart, lambda _p: (200, pieces, 0.03), short)
+    check("body in pieces: outlasts the timeout and is taken", 2, len(got["spool"]))
     both("refused", rust, two, yes, {"IRIS_JUDGE_URL": "http://127.0.0.1:1/v1"})
     both("no model", rust, two, yes, {"IRIS_JUDGE_URL": ""})
     both(

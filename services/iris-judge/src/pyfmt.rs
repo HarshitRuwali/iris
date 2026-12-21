@@ -1,7 +1,6 @@
 //! Text as the Python judge writes it: `json.dumps`, `OSError` messages, `%g`, and writing to
 //! the two output streams.
 
-use std::fmt::Write as _;
 use std::io::{self, Write};
 use std::path::Path;
 
@@ -16,21 +15,7 @@ pub fn ascii_string(text: &str) -> String {
 /// `text` as a quoted JSON string with `ensure_ascii=False`.
 pub fn utf8_string(text: &str) -> String {
     let mut out = String::from('"');
-    for c in text.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\u{8}' => out.push_str("\\b"),
-            '\u{c}' => out.push_str("\\f"),
-            c if c < ' ' => {
-                let _ = write!(out, "\\u{:04x}", u32::from(c));
-            }
-            c => out.push(c),
-        }
-    }
+    iris_core::text::push_json_escaped_utf8(&mut out, text);
     out.push('"');
     out
 }

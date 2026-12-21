@@ -17,6 +17,7 @@ pub mod prune;
 pub mod pyfmt;
 pub mod report;
 pub mod rules;
+mod socket;
 pub mod spool;
 pub mod time;
 pub mod watch;

@@ -277,3 +277,10 @@ pub fn run(args: &[String], env: &Env) -> u8 {
         }
     }
 }
+
+/// [`run`] on the arguments and environment of this process: the exit code.
+pub fn run_process() -> u8 {
+    let args = std::env::args_os().skip(1);
+    let args: Vec<String> = args.map(|a| a.to_string_lossy().into_owned()).collect();
+    run(&args, &Env::process())
+}

@@ -215,6 +215,14 @@ How it differs:
   `skipping <file>:` for a json that does not parse, is worded by the Rust libraries.
 - An `https` model URL is checked against the root certificates built into the program, not the
   system's.
+- A truncated answer, one that is not HTTP and an endless redirect count as a connection error:
+  one request, then the 30 s backoff. The Python judge asks again for the next candidate, and for
+  the first two writes no log row.
+- If inotify cannot be set up at all, it exits with `cannot watch the room` and systemd restarts
+  it.
+
+`IRIS_JUDGE_TIMEOUT_S` limits each send and each read in both, so an answer that keeps arriving
+is not cut off.
 
 `cargo test -p iris-judge` runs both judges against one fake model and compares what they send
 and write (`services/iris-judge/tests/parity_driver.py`; with `--measure` it times both).

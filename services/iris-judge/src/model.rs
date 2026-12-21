@@ -4,9 +4,12 @@ use std::io::{self, Read};
 use std::time::Duration;
 
 use serde_json::Value;
+use ureq::unversioned::resolver::DefaultResolver;
+use ureq::unversioned::transport::{Connector, DefaultConnector};
 
 use crate::pyfmt::{ascii_string, errno_text};
 use crate::rules::{system_prompt, user_prompt, Line, Turn};
+use crate::socket::PerOperation;
 
 /// The largest answer read: a chat completion of eight tokens is far smaller.
 const MAX_BODY: u64 = 1 << 20;
@@ -103,19 +106,16 @@ fn content(payload: &Value) -> Result<String, String> {
 }
 
 fn agent(timeout_s: f64) -> ureq::Agent {
-    // Python's timeout is per socket operation, so each phase gets it, not the whole call.
     let limit = Duration::try_from_secs_f64(timeout_s).ok();
-    ureq::Agent::config_builder()
+    let config = ureq::Agent::config_builder()
         .timeout_resolve(limit)
         .timeout_connect(limit)
-        .timeout_send_request(limit)
-        .timeout_send_body(limit)
-        .timeout_recv_response(limit)
-        .timeout_recv_body(limit)
         // a new connection each time: a pooled one the server dropped would be a false error
         .max_idle_connections(0)
-        .build()
-        .into()
+        .build();
+    // Python's timeout is per socket operation, not for the whole answer
+    let connector = DefaultConnector::new().chain(PerOperation(limit));
+    ureq::Agent::with_parts(config, connector, DefaultResolver::default())
 }
 
 /// The model's reply text.
@@ -131,7 +131,7 @@ pub fn ask(question: &Question) -> Result<String, ModelError> {
         .as_reader()
         .take(MAX_BODY)
         .read_to_end(&mut body)
-        .map_err(|e| io_failure(&e))?;
+        .map_err(|e| failure(e.into()))?;
     let payload: Value =
         serde_json::from_slice(&body).map_err(|e| odd(format!("bad answer: {e}")))?;
     content(&payload).map_err(|e| odd(format!("bad answer: {e}")))
