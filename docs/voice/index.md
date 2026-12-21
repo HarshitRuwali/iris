@@ -23,6 +23,7 @@ the code here is its home in the repo.
 - [work-room.md](work-room.md): The work room and the work mark.
 - [matrix-sends.md](matrix-sends.md): Everything that posts to Matrix and how it goes through the gateway.
 - [music.md](music.md): Music on the Spotify Connect speaker, and ducking it.
+- [echo-cancel.md](echo-cancel.md): Recording the speaker and the microphone together while music plays, and scoring an echo canceller offline.
 - [lamp.md](lamp.md): The desk lamp.
 - [voiceprint-gate.md](voiceprint-gate.md): The voiceprint gate: a request that is not his voice is dropped before anything runs, in a busy room, for a sound-alike wake, and for a name that stands first or last.
 - [call-mode.md](call-mode.md): Call mode: nothing is spoken and no wake is taken while he is on a phone call.

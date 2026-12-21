@@ -1,0 +1,28 @@
+[Unit]
+Description=Iris echo capture (microphone and speaker monitor together, only while music plays)
+After=pipewire.service wireplumber.service soloist.service
+Wants=pipewire.service wireplumber.service
+
+[Service]
+# Installed by deploy/voice/install.sh echo-capture; never enabled by the installer. See
+# docs/voice/echo-cancel.md. While Soloist plays it records the EMEET microphone (SRC) and the
+# monitor of the EMEET playback sink (IRIS_SINK) into one stereo file per segment under
+# ~/.local/share/iris/echo-capture (0700). Every sound in the room is recorded during that time,
+# so it is for building the echo-cancel test set, then it is disabled again.
+# Pause without stopping the unit: touch ~/.config/iris/corpus-paused (the speech corpus uses
+# the same file). Clips older than 7 days are deleted; the folder is capped at 2 GB.
+EnvironmentFile=-%h/.config/iris/env
+Environment=ECHO_CAPTURE_DIR=%h/.local/share/iris/echo-capture
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/python3 -I %h/.local/share/iris/echo-cancel/capture.py
+# slow restarts: the EMEET firmware hangs on rapid stream open/close
+Restart=on-failure
+RestartSec=30
+UMask=0077
+# below the voice loop: it must never slow iris-listen
+Nice=15
+CPUWeight=20
+IOWeight=20
+
+[Install]
+WantedBy=default.target
