@@ -12,6 +12,12 @@ line. The recordings, scripts and outputs stay in `~/.local/share/iris/eval/` (m
 never in the repository. Commands, script format and method are in
 [tools/voice-eval/README.md](../../tools/voice-eval/README.md).
 
+`repair_eval.py` judges the fast tier's repair of a transcript instead: it replays the requests
+in `~/.local/share/iris/voice-notes/` through the prompt as it was and the prompt with the
+[repair context](fast-tier.md#repair-with-context), against the local model at `IRIS_FAST_URL`
+only, and writes the per-request raw text, both repairs and whether the cap accepted each to
+`~/.local/share/iris/eval/repair-<time>/` (see [its section of the README](../../tools/voice-eval/README.md#repair-eval)).
+
 ## Speech corpus
 
 `iris-corpus` (a second binary of `services/iris-listen`, unit `iris-corpus.service`) keeps

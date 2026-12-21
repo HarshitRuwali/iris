@@ -540,6 +540,10 @@ fn settings_env(p: &Paths, plan: &EnvPlan) -> Vec<(&'static str, String)> {
         ),
         ("IRIS_FAST_MODEL", "qwen3.8-27b".to_string()),
         ("IRIS_ROUTE", "1".to_string()),
+        ("IRIS_REPAIR_CONTEXT", "1".to_string()),
+        // Off: the vocabulary's player commands would be recorded as Soloist calls in every
+        // fast-tier scenario, and the sandbox's player is a shim.
+        ("IRIS_REPAIR_MUSIC", "0".to_string()),
         ("IRIS_LOOKUP_MODEL", "claude-haiku-5-5".to_string()),
         ("IRIS_LOOKUP_PROVIDER", "anthropic".to_string()),
         ("FAST_KEEPALIVE_S", "0".to_string()),

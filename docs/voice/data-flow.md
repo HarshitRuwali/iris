@@ -146,7 +146,7 @@ EMEET mic -> pw-record -> iris-listen -> voice-spool/<ms>.wav + <ms>.json
    the speaker; after that it is spoken without waiting. A local reply (see below) is
    spoken right away, ahead of Hermes replies that are held back, and is not cut at three
    sentences. Every handled session is also posted to the room: his words ("You:", with the
-   recording) and Iris's reply. While the speaker is silent, each of those posts that is also spoken (a local reply,
+   recording; when the fast tier's repair was used and differs, `You: heard: <his words> → understood: <repair>`, see [The fast tier](fast-tier.md#repair-with-context)) and Iris's reply. While the speaker is silent, each of those posts that is also spoken (a local reply,
    a Hermes reply, an announcement, a timer, "didn't catch that", an approval) starts with
    `(speaker muted) `. Silent means muted or turned down below 5 % (`wpctl get-volume` of
    `IRIS_SINK`, else the default sink), or the card's own hardware level is silent: its playback

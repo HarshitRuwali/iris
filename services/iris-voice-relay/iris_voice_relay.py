@@ -286,7 +286,8 @@ background jobs in IRIS_BG_DIR (see background_report); a running job whose work
 recorded as failed and, for a job whose ending is spoken, she says so once (a job whose result
 goes to Matrix is never spoken: its post is started instead).
 The "Iris voice notes" Matrix room only gets handled sessions: his words ("You:", with the
-recording) and Iris's reply together when a local command ran, a question was answered or a
+recording; "You: heard: <his words> -> understood: <repair>" with an arrow when the fast tier's
+repair was used and says something else, see Utterance.you_line) and Iris's reply together when a local command ran, a question was answered or a
 Hermes run finished with a reply; a run that replies "[IGNORE]" posts nothing and its
 recording is deleted. Three exceptions, all because she has already spoken for it: a
 request that came right after an acknowledged bare wake phrase (the spool json's "bare":
@@ -396,6 +397,14 @@ Environment variables (all optional):
                    default http://127.0.0.1:8099/v1/chat/completions (a local
                    model server)
   IRIS_FAST_MODEL  the fast tier's model, default qwen3.8-27b
+  IRIS_REPAIR_MUSIC
+                   "0" keeps the title and artists Soloist holds out of that vocabulary
+                   (the relay then runs no `soloist ctl` command for it); any other value
+                   or unset: on
+  IRIS_REPAIR_CONTEXT
+                   "0" takes the owner's vocabulary and the last exchanges out of the fast
+                   tier's request and the vocabulary rule out of the repair cap (see
+                   iris_repair.py); any other value or unset: on
   IRIS_PARALLEL_HERMES
                    "0" turns off the Hermes run held beside the fast tier (see Parallel
                    Hermes above); any other value or unset: on
@@ -558,6 +567,9 @@ iris_speaker = load_sibling("iris_speaker.py")  # the hardware volume behind the
 iris_work = load_sibling(
     "iris_work.py"
 )  # the work mark's rules, shared with bg_task.py
+iris_repair = load_sibling(
+    "iris_repair.py"
+)  # the fast tier's repair context and the vocabulary rule
 HOME = pathlib.Path.home()
 DATA = pathlib.Path(os.environ.get("IRIS_DATA_DIR", HOME / ".local/share/iris"))
 SPOOL = DATA / "voice-spool"
@@ -3182,6 +3194,9 @@ class Utterance(NamedTuple):
     # decline, or Hermes answered; "no_answer": Hermes said [IGNORE]; "failed"), None when
     # nothing waits for it: the repairs store writes its record then (Relay.noted).
     on_done: object = None
+    # The fast tier's repair of the transcript when it was used and differs from `text` (the
+    # bare request, no "(heard as: ...)"): the room post then shows both, see post_you.
+    repair: str = ""
 
     def weak_busy(self):
         """True for a weak wake heard in a busy room: a wake session whose wake was a
@@ -3202,10 +3217,21 @@ class Utterance(NamedTuple):
             return
         wav = self.wav
         voice.post(
-            f"You: {self.text}" if self.text else "You: (no words)",
+            self.you_line(),
             media=str(wav) if wav and wav.is_file() else None,
             room=room,
         )
+
+    def you_line(self):
+        """The room post of his words: "You: <his words>", or when the fast tier's repair
+        was used and says something else (`repair`, compared without case, spacing and
+        trailing punctuation) "You: heard: <his words> -> understood: <repair>" with an
+        arrow, so the repair is visible beside what the recogniser wrote."""
+        if not self.text:
+            return "You: (no words)"
+        if self.repair and not same_words(self.repair, self.text):
+            return f"You: heard: {self.text} \u2192 understood: {self.repair}"
+        return f"You: {self.text}"
 
     def discard(self, audio_only=False):
         """Delete the recording from voice-notes, and the json too unless audio_only."""
@@ -5821,14 +5847,16 @@ def music_sentence(now):
     )
 
 
-def fast_input(req, weather="", music="", state=""):
+def fast_input(req, weather="", music="", state="", reference=""):
     """The user message for the fast tier. Everything that changes from request to request
     sits here, so the system prompt (fast_prompt) stays byte-identical and the model server
     keeps its cache of it: a bracketed line with the time now and the weather report (or the
     line saying there is none), a blank line, WEAK_NOTE in square brackets for a weak wake in
     a busy room, then his words. A caller with a request of its own shape (the phone
     endpoint passes only `text`) gets no note. `music` is the player's line (music_line);
-    `state` the rest of what is going on (lamp and timers, FastTier.state)."""
+    `state` the rest of what is going on (lamp and timers, FastTier.state); `reference` the
+    repair's reference block (iris_repair.Context.block, "" for none), a labelled data block
+    between the bracketed notes and his words."""
     parts = [f"[{fast_context(weather, music, state)}]"]
     weak_busy = getattr(req, "weak_busy", None)
     if weak_busy and weak_busy():
@@ -5837,6 +5865,8 @@ def fast_input(req, weather="", music="", state=""):
         parts.append(f"[{ADDRESSED_NOTE}]")
     elif getattr(req, "origin", "") == "follow":
         parts.append(f"[{FOLLOW_NOTE}]")
+    if reference:
+        parts.append(reference)
     parts.append(req.text)
     return "\n\n".join(parts)
 
@@ -6176,9 +6206,9 @@ def same_words(a, b):
     return plain(a) == plain(b)
 
 
-def plain_words(text):
-    """The lower-case words of `text`, punctuation removed."""
-    return re.sub(r"[^\w\s]", "", text.lower()).split()
+plain_words = (
+    iris_repair.plain_words
+)  # the lower-case words of a text, punctuation removed
 
 
 def repair_changes(said, request):
@@ -6237,13 +6267,25 @@ def grounded_repair(said, request, origin):
     return values_grounded(said, intent)
 
 
-def repaired_text(said, request, origin="wake"):
+def vocab_repair(said, request, context):
+    """True when every word `request` changes in `said` becomes a term of the owner's
+    vocabulary or of the recent exchanges in `context` (an iris_repair.Context, None for
+    none) that the words he said sound or read like (iris_repair.vocab_repair_ok); with
+    IRIS_REPAIR_CONTEXT=0 never."""
+    if not iris_repair.enabled():
+        return False
+    terms, texts = (context.terms, context.texts) if context else ((), ())
+    return iris_repair.vocab_repair_ok(said, request, terms, texts)
+
+
+def repaired_text(said, request, origin="wake", context=None):
     """What Hermes is asked when the model repaired the transcript: the repair, then his
     raw words ("<request> (heard as: <said>)"). None when the repair is empty, the same
     words as `said`, or too free (logged as "fast: repair discarded"): Hermes then gets his
     words unchanged. A repair stands when it only leaves words out (only_drops), when it
-    changes few words (repair_ok), or when it is a local command built from his own words
-    (grounded_repair)."""
+    changes few words (repair_ok), when it is a local command built from his own words
+    (grounded_repair), or when every word it changes becomes one of his own terms that the
+    transcript sounds like (vocab_repair, logged as "fast: repair widened by vocabulary")."""
     request = squash(request)
     if not request or same_words(request, said):
         return None
@@ -6252,8 +6294,10 @@ def repaired_text(said, request, origin="wake"):
         or repair_ok(said, request)
         or grounded_repair(said, request, origin)
     ):
-        log("fast: repair discarded")
-        return None
+        if not vocab_repair(said, request, context):
+            log("fast: repair discarded")
+            return None
+        log("fast: repair widened by vocabulary")
     return f"{request} (heard as: {said})"
 
 
@@ -6474,6 +6518,9 @@ class Answer:
         self.repair = (
             None  # the bare repaired request when there is one (for local_repair)
         )
+        self.context = (
+            None  # the iris_repair.Context the prompt carried (FastTier.body)
+        )
         self.stream = None
         self.rid = self.session = None
         self.seq = 0
@@ -6562,7 +6609,9 @@ class Answer:
                 return TAKE_ROUTE
         self.route = "lookup" if route == "lookup" else "hermes"
         if route in ("lookup", "hermes"):
-            self.ask = repaired_text(self.req.text, request, self.req.origin)
+            self.ask = repaired_text(
+                self.req.text, request, self.req.origin, self.context
+            )
             self.repair = squash(request) if self.ask else None
             self.bridge(say, request)
         notes = {
@@ -6668,6 +6717,8 @@ class FastTier:
         self.spawn = spawn_thread
         self.sleep = time.sleep
         self.off_until = 0.0
+        # The owner's vocabulary for the repair, rebuilt in a thread (iris_repair.VocabCache).
+        self.vocab = iris_repair.VocabCache(self.gather_vocab)
         # When the last request went to the model (a real one or a keepalive that worked);
         # 0 until the first, so the keepalive warms the model soon after the relay starts.
         self.last_request = 0.0
@@ -6771,6 +6822,7 @@ class FastTier:
             fast_s=fast_s,
             route=route,
             bridge=Bridge(answer.say) if answer.say else None,
+            repair=answer.repair or "",
         )
         ask = self.hermes_ask(req, answer)
         req, adopted = self.settle_held(req, answer)
@@ -6827,7 +6879,11 @@ class FastTier:
             intent.name,
             label_text_of(req.text, answer.repair),
         )
-        noted = self.relay.noted(req._replace(ask=answer.ask, spec=spec), repair, music)
+        noted = self.relay.noted(
+            req._replace(ask=answer.ask, spec=spec, repair=answer.repair or ""),
+            repair,
+            music,
+        )
         self.relay.local.dispatch(intent, noted, time.monotonic())
         return True
 
@@ -6847,10 +6903,49 @@ class FastTier:
         self.trip(f"{type(exc).__name__}{detail}")
         return False
 
-    def body(self, req, history, bridge=True):
+    def gather_vocab(self, full):
+        """The owner's terms now (iris_repair.gather): the t3-digest files, the lamp's looks
+        and party modes, the learned phrases, the place and, with `full`, the track and
+        artists Soloist holds. Runs in a thread (VocabCache), never under the relay's lock."""
+
+        def player(args):
+            r = subprocess.run(
+                [soloist_bin(), "ctl", *args],
+                capture_output=True,
+                text=True,
+                timeout=iris_repair.PLAYER_S,
+                check=True,
+            )
+            return r.stdout
+
+        learned = [e.to for e in iris_intents.LEARNED.current()]
+        return iris_repair.gather(
+            DATA / "context",
+            iris_intents.LOOKS,
+            iris_intents.PARTY_MODES,
+            player if full and iris_repair.music_enabled() else None,
+            learned,
+        )
+
+    def repair_context(self, history):
+        """The iris_repair.Context for one request: the cached vocabulary and the last
+        exchanges of `history`. Nothing when IRIS_REPAIR_CONTEXT=0 or IRIS_ROUTE=0 (the
+        ESCALATE prompt has no repair)."""
+        if not route_enabled() or not iris_repair.enabled():
+            return iris_repair.NO_CONTEXT
+        return iris_repair.context(self.vocab.terms(self.spawn), history)
+
+    def body(self, req, history, bridge=True, answer=None):
         """The fast tier's request body. `bridge` False leaves the paragraph asking for a
-        bridge line out of the prompt (the phone endpoint speaks nothing at the desk)."""
+        bridge line out of the prompt (the phone endpoint speaks nothing at the desk). With
+        `answer` the repair context (his vocabulary, see iris_repair.Context) goes into the
+        user message and is kept on `answer` for the cap rule (repaired_text); a caller with
+        no answer (the phone endpoint) uses no repair, so it carries no context. The system
+        prompt stays byte-identical: the context changes with every request."""
         weather = self.weather() if WEATHER_WORDS.search(req.text) else ""
+        ctx = iris_repair.NO_CONTEXT
+        if answer is not None:
+            ctx = answer.context = self.repair_context(history)
         return {
             "model": fast_model(),
             "stream": True,
@@ -6861,7 +6956,9 @@ class FastTier:
                 *history,
                 {
                     "role": "user",
-                    "content": fast_input(req, weather, self.music(), self.state()),
+                    "content": fast_input(
+                        req, weather, self.music(), self.state(), ctx.block
+                    ),
                 },
             ],
         }
@@ -6869,7 +6966,8 @@ class FastTier:
     def stream(self, req, history, answer):
         """Stream the model's reply into `answer`; True when it answered."""
         deadline = time.monotonic() + FAST_TOTAL_S
-        with self.post(fast_url(), self.body(req, history), FAST_FIRST_S) as resp:
+        body = self.body(req, history, answer=answer)
+        with self.post(fast_url(), body, FAST_FIRST_S) as resp:
             if resp.status != 200:
                 raise OSError(f"HTTP {resp.status}")
             return self.consume(resp, answer, deadline)
@@ -8572,6 +8670,7 @@ class Relay:
         self.runs[rid] = {
             "session": session,
             "text": req.text,
+            "repair": getattr(req, "repair", "") or "",  # the fast tier's repair of it
             "seq": self.seq,
             "started": time.time(),
             "t0": req.at
@@ -8587,7 +8686,8 @@ class Relay:
     def work_decision(self, rid, session, reply, text=None, extra="", consume=False):
         """True when the run `rid` (Hermes session `session`) holds work content, by any of
         three signs: the work header in `reply` (is_work_reply, the model's mark), a work
-        term in `text` (his words), `reply` or `extra` (work_words), or a marker the
+        term in `text` (his words), the fast tier's repair of them (a work name the repair
+        restored from a garbled one), `reply` or `extra` (work_words), or a marker the
         work-mark plugin wrote for the session (work_marker). The signs only add: nothing
         here unmarks a reply. With `consume` the run is over and its marker is deleted,
         unless another run of the same session is still in flight, which it also covers.
@@ -8599,7 +8699,10 @@ class Relay:
             )
             if not busy:
                 clear_marker(session)
-        return bool(is_work_reply(reply) or marked or work_words(text, reply, extra))
+        repair = self.runs.get(rid, {}).get("repair")
+        return bool(
+            is_work_reply(reply) or marked or work_words(text, repair, reply, extra)
+        )
 
     def ended_after_stop(self, rid, session, stream):
         """True when the run `rid` ended for a request he stopped (its run was cut short):
