@@ -3,8 +3,9 @@
 | Variable | Default | Meaning |
 |---|---|---|
 | `IRIS_DATA_DIR` | `~/.local/share/iris` | State directory: `voice-spool/`, `voice-notes/`, `ack/`, `working/`, `progress/`, `voice-notes-room`, `work-room`. Overriding it also means changing `SPOOL_DIR`, `SAVE_DIR`, `ACK_WAV`, `HOTWORDS_FILE`, `BPE_VOCAB` and the keywords path in `iris-listen.service` to match, or listener and relay no longer share a spool. |
-| `HERMES_API` | `http://127.0.0.1:8642` | Hermes API server base URL. |
-| `HERMES_ENV_FILE` | `~/.hermes/.env` | File holding `API_SERVER_KEY`. |
+| `IRIS_AGENT` | `hermes` | The agent behind the runs API: `hermes`, or `claude` for [iris-claude-runs](../../../services/iris-claude-runs/README.md) (`http://127.0.0.1:8644`, key in `~/.config/iris/claude-runs.env`). Anything else is `hermes`, and the relay logs that once at start. Setting it is the whole switch; see [The agent behind the relay](../install.md#the-agent-behind-the-relay). |
+| `HERMES_API` | `http://127.0.0.1:8642` | Runs API base URL of the agent (Hermes's own address unless `IRIS_AGENT` says otherwise). Overrides `IRIS_AGENT`. |
+| `HERMES_ENV_FILE` | `~/.hermes/.env` | File holding `API_SERVER_KEY` (the agent's own file unless `IRIS_AGENT` says otherwise). Overrides `IRIS_AGENT`. |
 | `IRIS_MATRIX_SEND` | `~/.local/bin/iris-matrix-send` | The client that posts to the room through the gateway's live session (see [Matrix sends](../matrix-sends.md#matrix-sends)). |
 | `IRIS_TTS_BIN` | `~/.local/bin/iris-tts` if it exists, else `~/Developer/feasibility/target/release/iris-spike-tts` (same command line) | Kokoro text-to-speech binary. The relay spawns it, once per piece of speech, only when the resident server on `IRIS_TTS_SOCKET` cannot be used. |
 | `IRIS_TTS_SOCKET` | `$XDG_RUNTIME_DIR/iris-tts.sock` (`/run/user/<uid>/iris-tts.sock` when that is unset) | Unix socket of the resident `iris-tts` server (see [iris-tts](iris-tts.md#iris-tts)). The relay asks it first for every piece of speech. If the socket file is missing, the server fails, refuses the request or does not answer in time, the relay spawns `IRIS_TTS_BIN` for that piece instead. |

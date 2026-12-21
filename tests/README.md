@@ -144,6 +144,15 @@ download that does not match its sha256 installs nothing and leaves no file behi
 error. Then the real table, `deploy/voice/models.tsv`: its checksums are the ones the installer
 prints, and it has a row for every model the units name.
 
+## claude-runs-relay-contract-test.py
+
+The contract between the voice relay and `services/iris-claude-runs`, driven by the relay's own
+client code against the real server with a fake SDK under it (no network, no model). It also
+checks that `IRIS_AGENT` is the whole switch between the two backends. Needs PyYAML, so the
+generic `python` job does not run it (it is in `tests/not-in-ci.txt`): the `claude-runs` job
+runs it, with the service's own tests, from hash-pinned requirements; see
+[the service's README](../services/iris-claude-runs/README.md#tests).
+
 ## install-test.sh
 
 Runs `deploy/voice/install.sh all` (and single components) against stub commands (a fake `systemctl` that records its calls and

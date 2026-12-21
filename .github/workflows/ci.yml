@@ -116,9 +116,38 @@ jobs:
       # Every test_*.py and every package tests/ directory; a new one is picked up by
       # its name (tests/README.md).
       - run: tests/run-tests.sh python
+  claude-runs:
+    name: iris-claude-runs tests
+    needs: [changes, checks, pre-commit, python]
+    runs-on: [self-hosted, linux, x64, iris-ci]
+    if: ${{ !cancelled() && needs.changes.outputs.python != 'false' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+      - run: .github/scripts/cache-env.sh
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9  # v9.0.0
+        with:
+          version: '0.11.30'
+          enable-cache: false
+          python-version: '3.14'
+          activate-environment: true
+          venv-path: ${{ runner.temp }}/venv
+      # These tests need PyYAML, which the python job does not install, so tests/not-in-ci.txt
+      # lists them and this job runs them from the hash-pinned requirements.
+      - name: Install the test requirements (hash-checked)
+        run: uv pip install --require-hashes -r services/iris-claude-runs/requirements-test.txt
+      - name: Unit and API tests against a fake SDK
+        run: |
+          for t in services/iris-claude-runs/tests/test_*.py; do
+            python3 -I "$t" || exit 1
+          done
+      - name: Relay contract test
+        run: python3 -I tests/claude-runs-relay-contract-test.py
   rust:
     name: rust
-    needs: [changes, checks, pre-commit, python]
+    needs: [changes, checks, pre-commit, python, claude-runs]
     runs-on: [self-hosted, linux, x64, iris-ci]
     if: ${{ !cancelled() && needs.changes.outputs.rust != 'false' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     timeout-minutes: 60

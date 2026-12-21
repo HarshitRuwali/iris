@@ -22,6 +22,7 @@ topic. The old section names map to the new pages as follows.
 - The spool directory: [voice/data-flow.md](voice/data-flow.md)
 - Configuration: [voice/config/index.md](voice/config/index.md)
 - The rules the owner set: [voice/behaviour.md](voice/behaviour.md) (the test list is in voice/development.md)
+- The agent behind the relay: [voice/install.md](voice/install.md#the-agent-behind-the-relay)
 - Hermes configuration: [voice/install.md](voice/install.md)
 - Install: [voice/install.md](voice/install.md)
 - Deploy check: [voice/deploy-check.md](voice/deploy-check.md)

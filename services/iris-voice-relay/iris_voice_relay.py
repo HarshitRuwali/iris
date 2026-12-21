@@ -310,8 +310,12 @@ Environment variables (all optional):
   IRIS_DATA_DIR    state directory, default ~/.local/share/iris. Changing it also needs
                    SPOOL_DIR, SAVE_DIR, ACK_WAV and the keywords path in iris-listen.service
                    changed to match, or listener and relay no longer share a spool
-  HERMES_API       Hermes API server base URL, default http://127.0.0.1:8642
-  HERMES_ENV_FILE  file holding API_SERVER_KEY, default ~/.hermes/.env
+  IRIS_AGENT       which agent backend serves the runs API: hermes (the default) or claude
+                   (iris-claude-runs: http://127.0.0.1:8644 and ~/.config/iris/claude-runs.env);
+                   HERMES_API and HERMES_ENV_FILE below still override either; any other
+                   value is logged once at start and means hermes
+  HERMES_API       runs API server base URL, default http://127.0.0.1:8642 (Hermes)
+  HERMES_ENV_FILE  file holding API_SERVER_KEY, default ~/.hermes/.env (Hermes)
   IRIS_MATRIX_SEND the client that posts to Matrix through the gateway's live session
                    (iris-matrix-send, never `hermes send`), default ~/.local/bin/iris-matrix-send
   IRIS_TTS_BIN     Kokoro text-to-speech binary, spawned per reply when the resident
@@ -638,11 +642,21 @@ WORK_TERMS_FILE = DATA / "context" / "work-terms.json"
 # writes them, see work_marker): the strongest sign that a reply holds work content.
 WORK_RUNS = DATA / "work-runs"
 WORK_MARKER_MAX_AGE_S = 3600  # a marker not touched for this long belongs to a dead run
-ENV_FILE = pathlib.Path(os.environ.get("HERMES_ENV_FILE", HOME / ".hermes/.env"))
+# The agent behind the runs API (IRIS_AGENT): its URL and the file holding its API_SERVER_KEY.
+# Both speak the same API, so switching is this one setting (see docs/voice-loop.md).
+AGENT_BACKENDS = {
+    "hermes": ("http://127.0.0.1:8642", HOME / ".hermes/.env"),
+    "claude": ("http://127.0.0.1:8644", HOME / ".config/iris/claude-runs.env"),
+}
+AGENT_NAME = os.environ.get("IRIS_AGENT", "hermes").strip().lower() or "hermes"
+# An unknown value falls back to Hermes (never to a half-chosen backend); main() says so once.
+AGENT_UNKNOWN = AGENT_NAME not in AGENT_BACKENDS
+AGENT_API, AGENT_ENV_FILE = AGENT_BACKENDS.get(AGENT_NAME, AGENT_BACKENDS["hermes"])
+ENV_FILE = pathlib.Path(os.environ.get("HERMES_ENV_FILE", AGENT_ENV_FILE))
 IRIS_MATRIX_SEND = os.environ.get(
     "IRIS_MATRIX_SEND", str(HOME / ".local/bin/iris-matrix-send")
 )
-API = os.environ.get("HERMES_API", "http://127.0.0.1:8642")
+API = os.environ.get("HERMES_API", AGENT_API)
 SESSION = "iris-voice"
 CALL_MAX_MIN_DEFAULT = 30  # minutes call mode lasts when no length was spoken
 CALL_MAX_MIN_CAP = 24 * 60  # IRIS_CALL_MAX_MIN above this is a typo
@@ -10734,6 +10748,16 @@ class Relay:
             self.serve_once()
 
 
+def agent_warning():
+    """What main() logs once at start when IRIS_AGENT names no backend; "" otherwise."""
+    if not AGENT_UNKNOWN:
+        return ""
+    return (
+        f"IRIS_AGENT={AGENT_NAME!r} is not a backend ({', '.join(AGENT_BACKENDS)}); "
+        "using hermes"
+    )
+
+
 def start_phone(relay):
     """Start the phone and watch endpoint (iris_phone.py). It must never keep the desk
     relay from running: any failure is logged and the relay goes on without it."""
@@ -10751,6 +10775,8 @@ def main():
     # left behind if the box lost power mid-reply (.pending: no request is in flight now)
     for stale in (SPEAKING, BARGE, PENDING):
         stale.unlink(missing_ok=True)
+    if agent_warning():
+        log(agent_warning())
     relay = Relay()
     relay.start()
     start_phone(relay)

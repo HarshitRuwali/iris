@@ -312,6 +312,33 @@ for dir in services/*/; do
     || { echo "services/$c is not deployed: no unit deploy/*/$c.service and no drop-in installing bin/$c"; fail=1; }
 done
 
+# iris-claude-runs: every environment variable its settings read is in its README table and
+# named in its unit; every flag its docs show with the command is one its parser defines; the
+# install plan copies the service, the launcher and the unit; and the relay names the switch.
+cr=services/iris-claude-runs
+cr_vars="$(grep -oE '(_path|_number|_choice|environ\.get)\("[A-Z][A-Z_0-9]+"' "$cr/iris_claude_runs/config.py" | grep -oE '[A-Z][A-Z_0-9]+' | sort -u)"
+[ -n "$cr_vars" ] || { echo "found no environment variables in $cr/iris_claude_runs/config.py"; fail=1; }
+for v in $cr_vars; do
+  grep -qF "\`$v\`" "$cr/README.md" || { echo "MISSING from $cr/README.md: $v"; fail=1; }
+  grep -qw -- "$v" deploy/claude-runs/iris-claude-runs.service || { echo "MISSING from deploy/claude-runs/iris-claude-runs.service: $v"; fail=1; }
+done
+cr_flags="$(grep -oE '"--[a-z][a-z-]*"' "$cr/iris_claude_runs/main.py" | tr -d '"' | sort -u)"
+for f in "$cr/README.md" "$cr/CONTRACT.md" docs/voice/*.md; do
+  grep -oE 'iris-claude-runs --[a-z][a-z-]*' "$f" | awk '{print $2}' | sort -u | while read -r flag; do
+    grep -qxF -- "$flag" <<<"$cr_flags" || { echo "UNKNOWN FLAG $flag for iris-claude-runs (named in $f)"; exit 1; }
+  done || fail=1
+done
+cr_home="$(mktemp -d)"
+cr_plan="$(HOME="$cr_home" bash deploy/claude-runs/install.sh --dry-run 2>&1)" || { echo "deploy/claude-runs/install.sh --dry-run failed"; fail=1; }
+for want in "install -m 0755 $PWD/deploy/claude-runs/iris-claude-runs $cr_home/.local/bin/iris-claude-runs" \
+  "install -m 0644 $PWD/deploy/claude-runs/iris-claude-runs.service $cr_home/.config/systemd/user/iris-claude-runs.service" \
+  "--require-hashes" "cp -r $PWD/$cr/iris_claude_runs"; do
+  grep -qF -- "$want" <<<"$cr_plan" || { echo "deploy/claude-runs/install.sh --dry-run does not plan: $want"; fail=1; }
+done
+rm -rf "$cr_home"
+grep -qF 'IRIS_AGENT' services/iris-voice-relay/iris_voice_relay.py || { echo "the relay does not name IRIS_AGENT"; fail=1; }
+grep -qF 'IRIS_AGENT=claude' "$cr/README.md" || { echo "MISSING from $cr/README.md: IRIS_AGENT=claude"; fail=1; }
+
 # hermes-autoupdate: the README, the units, the installer and the script agree.
 ha=deploy/fleet/hermes-autoupdate
 ha_script=$ha/hermes-autoupdate

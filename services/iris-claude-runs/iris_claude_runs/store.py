@@ -1,0 +1,164 @@
+"""Run records, their event logs and the session map.
+
+A `Run` is the state of one run: its pollable status document, its numbered event log (what
+GET /v1/runs/<id>/events replays and follows) and the approval it is waiting on. The HTTP
+threads and the engine's loop thread both touch it, so every change goes through the
+`Run.cond` condition.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import threading
+import time
+import uuid
+from typing import Any
+
+from . import wire
+
+
+class Run:
+    """One run. `events` holds (seq, event) pairs; the last pair of a finished run is
+    (seq, None), the end-of-stream marker."""
+
+    def __init__(self, session_id: str, model: str) -> None:
+        now = time.time()
+        self.run_id = f"run_{uuid.uuid4().hex}"
+        self.cond = threading.Condition()  # nosafe: SAFE401
+        self.events: list[tuple[int, dict[str, Any] | None]] = []
+        self.doc: dict[str, Any] = {
+            "run_id": self.run_id,
+            "status": "queued",
+            "created_at": now,
+            "updated_at": now,
+            "session_id": session_id,
+            "model": model,
+        }
+        self.pending: dict[str, Any] | None = None  # the approval being waited on
+        self.stop_requested = False
+        self.work_marked = False
+
+    @property
+    def status(self) -> str:
+        return self.doc["status"]
+
+    def set_status(self, status: str, **fields: Any) -> None:
+        """Update the status document (the approval field is dropped unless given)."""
+        with self.cond:
+            self.doc.update(status=status, updated_at=time.time(), **fields)
+            if status != "waiting_for_approval":
+                self.doc.pop("approval", None)
+
+    def emit(self, name: str, **fields: Any) -> dict[str, Any]:
+        """Append an event and wake the streams; returns it with its seq."""
+        with self.cond:
+            seq = len(self.events)
+            payload = wire.event(self.run_id, name, **fields)
+            self.doc["last_event"] = name
+            self.events.append((seq, payload))
+            self.cond.notify_all()
+            return {**payload, "seq": seq}
+
+    def close(self) -> None:
+        """End the stream: append the marker once."""
+        with self.cond:
+            if not self.events or self.events[-1][1] is not None:
+                self.events.append((len(self.events), None))
+            self.cond.notify_all()
+
+    def snapshot(self) -> dict[str, Any]:
+        with self.cond:
+            return dict(self.doc)
+
+    def wait_events(
+        self, after: int, timeout: float
+    ) -> list[tuple[int, dict[str, Any] | None]]:
+        """The events with seq > `after`; waits up to `timeout` seconds for one."""
+        with self.cond:
+            if len(self.events) <= after + 1:
+                self.cond.wait(timeout)
+            return list(self.events[after + 1 :])
+
+
+class RunStore:
+    """All runs by id, and the one-per-session guard."""
+
+    def __init__(self, ttl_s: int) -> None:
+        self.ttl_s = ttl_s
+        self.lock = threading.Lock()  # nosafe: SAFE401
+        self.runs: dict[str, Run] = {}
+
+    def add(self, run: Run) -> None:
+        with self.lock:
+            self.runs[run.run_id] = run
+
+    def get(self, run_id: str) -> Run | None:
+        with self.lock:
+            return self.runs.get(run_id)
+
+    def busy_count(self) -> int:
+        with self.lock:
+            return sum(1 for r in self.runs.values() if r.status in wire.BUSY)
+
+    def purge(self) -> int:
+        """Forget runs that ended more than the TTL ago; returns how many."""
+        cutoff = time.time() - self.ttl_s
+        with self.lock:
+            stale = [
+                rid
+                for rid, r in self.runs.items()
+                if r.status in wire.TERMINAL and r.doc["updated_at"] < cutoff
+            ]
+            for rid in stale:
+                del self.runs[rid]
+        return len(stale)
+
+
+class SessionMap:
+    """Relay session id -> Claude session id, kept in a small JSON file so a restart keeps
+    the conversations. Entries unused for `keep_s` are dropped."""
+
+    def __init__(self, path: pathlib.Path, keep_s: int = 7 * 86400) -> None:
+        self.path = path
+        self.keep_s = keep_s
+        self.lock = threading.Lock()  # nosafe: SAFE401
+        self.data: dict[str, dict[str, Any]] = self._load()
+
+    def _load(self) -> dict[str, dict[str, Any]]:
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def lookup(self, relay_session: str) -> str | None:
+        """The Claude session id of a relay session, or None for a new one."""
+        with self.lock:
+            entry = self.data.get(relay_session)
+        claude = entry.get("claude") if isinstance(entry, dict) else None
+        return claude if isinstance(claude, str) and claude else None
+
+    def remember(self, relay_session: str, claude_session: str) -> None:
+        """Record (or refresh) a mapping and write the file atomically (mode 0600)."""
+        now = time.time()
+        with self.lock:
+            self.data[relay_session] = {"claude": claude_session, "at": now}
+            for key in [
+                k
+                for k, v in self.data.items()
+                if not isinstance(v, dict) or v.get("at", 0) < now - self.keep_s
+            ]:
+                del self.data[key]
+            self._write(json.dumps(self.data))
+
+    def _write(self, payload: str) -> None:
+        """Replace the file with `payload` (the caller holds the lock)."""
+        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        tmp = self.path.with_name(self.path.name + ".tmp")
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+        fd = os.open(tmp, flags, 0o600)  # nosafe: SAFE401
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(payload)
+        tmp.replace(self.path)

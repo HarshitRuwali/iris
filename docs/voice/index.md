@@ -36,7 +36,7 @@ the code here is its home in the repo.
 - [config/iris-voice-relay.md](config/iris-voice-relay.md): Environment variables of iris-voice-relay.
 - [config/iris-tts.md](config/iris-tts.md): The iris-tts server and its socket protocol.
 - [config/iris-notify.md](config/iris-notify.md): Environment variables of iris-notify.
-- [install.md](install.md): Hermes configuration and the install steps.
+- [install.md](install.md): The agent behind the relay (Hermes or iris-claude-runs), Hermes configuration and the install steps.
 - [deploy-check.md](deploy-check.md): The deploy check: an end-to-end check of the running loop after a deploy.
 - [autodeploy.md](autodeploy.md): Auto-deploy: how a merge to master becomes a deploy, the gates, rollback and pause.
 - [probe.md](probe.md): The probe: questions asked of Iris as a person would, scored, with a nightly scorecard in Matrix.

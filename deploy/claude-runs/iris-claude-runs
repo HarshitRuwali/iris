@@ -1,0 +1,5 @@
+#!/bin/sh
+# Launcher installed as ~/.local/bin/iris-claude-runs by deploy/claude-runs/install.sh:
+# runs the service from its own virtual environment. All arguments go to the service.
+base="${IRIS_CLAUDE_RUNS_DIR:-$HOME/.local/share/iris/claude-runs}"
+PYTHONPATH="$base/lib" exec "$base/venv/bin/python" -m iris_claude_runs "$@"

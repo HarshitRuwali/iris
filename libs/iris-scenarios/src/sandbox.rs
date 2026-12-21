@@ -490,6 +490,8 @@ fn places_env(p: &Paths, gateway_port: u16) -> Vec<(&'static str, String)> {
         ("IRIS_DATA_DIR", path(&p.data)),
         ("IRIS_BG_DIR", path(&p.bg)),
         ("HERMES_HOME", path(&p.hermes)),
+        // the default backend; HERMES_API and HERMES_ENV_FILE below decide where it is reached
+        ("IRIS_AGENT", "hermes".to_string()),
         ("HERMES_ENV_FILE", path(&p.hermes.join(".env"))),
         ("HERMES_API", format!("http://127.0.0.1:{gateway_port}")),
         ("HERMES_PYTHON", path(&p.hermes.join("no-python"))),
