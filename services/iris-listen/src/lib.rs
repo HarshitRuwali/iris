@@ -412,6 +412,129 @@ pub fn quiet_chunks(secs: f64) -> usize {
     ((secs / CHUNK_S).round() as usize).max(1)
 }
 
+/// The quiet chunk at which the final decode is done ahead of the close (`PAUSE_DECODE_S`):
+/// `None` when unset, empty or 0 (off). It must be under the `end_quiet` chunks that close a
+/// capture, since at the close itself there is nothing left to get ahead of.
+pub fn pause_decode_chunks(raw: Option<&str>, end_quiet: usize) -> Result<Option<usize>, String> {
+    let secs = non_negative(raw.filter(|v| !v.trim().is_empty()), "PAUSE_DECODE_S", 0.0)?;
+    if secs == 0.0 {
+        return Ok(None);
+    }
+    let at = quiet_chunks(secs);
+    if at >= end_quiet {
+        return Err(format!(
+            "PAUSE_DECODE_S must be under END_SILENCE_S, got {secs}"
+        ));
+    }
+    Ok(Some(at))
+}
+
+/// The final decode of a capture done ahead of its close, during the closing silence. At the
+/// `at`-th quiet chunk the capture so far, with digital silence in place of the chunks still to
+/// come, is decoded; when the capture then closes by silence with nothing but quiet in between,
+/// that text is the final one and the close does not wait for the decoder. Speech in between
+/// makes it stale.
+///
+/// What it buys: the text is there sooner, so whatever acts on the transcript itself (the
+/// acknowledgement of a bare wake, stop and hold phrases, a lone media command) acts sooner. A
+/// session still waits `DISPATCH_S` or `DISPATCH_FINAL_S` of audio after the close, which the
+/// input keeps filling during a decode, so it reaches the spool sooner only by the part of the
+/// decode that is longer than that wait.
+#[derive(Debug)]
+pub struct PauseDecode {
+    at: usize,
+    end_quiet: usize,
+    held: Option<Ahead>,
+}
+
+/// A decode done ahead of the close.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ahead {
+    /// The capture length in samples at the decode.
+    len: usize,
+    /// Unix ms at which the decode started.
+    at_ms: u64,
+    pub text: String,
+    /// Seconds the decode took.
+    pub decode_s: f64,
+}
+
+impl PauseDecode {
+    /// Decode ahead at quiet chunk `at` of the `end_quiet` that close a capture.
+    pub fn new(at: usize, end_quiet: usize) -> Self {
+        PauseDecode {
+            at,
+            end_quiet,
+            held: None,
+        }
+    }
+
+    /// Decode the open capture now when its pause just reached `at` after speech and it is
+    /// `ours`: part of a wake or follow conversation, or carrying a keyword-spotter hit, so that
+    /// room talk costs no decode. The capture is padded with silence to the length it closes at.
+    /// `now_ms` is the unix time before the decode. Returns the seconds the decode took.
+    pub fn run(
+        &mut self,
+        capture: &[f32],
+        quiet: usize,
+        heard: bool,
+        ours: bool,
+        now_ms: u64,
+        decode: impl FnOnce(&[f32]) -> String,
+    ) -> Option<f64> {
+        if !(heard && ours && quiet == self.at) {
+            return None;
+        }
+        let mut audio = capture.to_vec();
+        audio.resize(capture.len() + self.tail(), 0.0);
+        let t = std::time::Instant::now();
+        let text = decode(&audio);
+        let decode_s = t.elapsed().as_secs_f64();
+        self.held = Some(Ahead {
+            len: capture.len(),
+            at_ms: now_ms,
+            text,
+            decode_s,
+        });
+        Some(decode_s)
+    }
+
+    /// The held decode, when it stands for the capture of `len` samples closing now after `quiet`
+    /// quiet chunks: a close by the full silence whose chunks since the decode were all quiet.
+    /// Either way nothing is held afterwards.
+    pub fn take(&mut self, len: usize, quiet: usize) -> Option<Ahead> {
+        let held = self.held.take()?;
+        (quiet == self.end_quiet && len == held.len + self.tail()).then_some(held)
+    }
+
+    /// Unix ms at which his speech ended, from a held decode: it started `at` quiet chunks after
+    /// that. The close itself is read late when the decode outlasts the quiet left, because the
+    /// audio loop stands still meanwhile.
+    pub fn heard_at_ms(&self, held: &Ahead) -> u64 {
+        heard_at_ms(held.at_ms, true, self.at as f64 * CHUNK_S)
+    }
+
+    /// Samples in the quiet chunks between the decode and the close.
+    fn tail(&self) -> usize {
+        (self.end_quiet - self.at) * (CHUNK_S * SR as f64).round() as usize
+    }
+}
+
+/// The final decode of `audio`: the text decoded ahead when `audio` is the capture it stands for
+/// (`capture_len` samples), else a decode now. The padded retry of an empty text is longer than
+/// the capture, so it is decoded as ever.
+pub fn held_or_decode(
+    held: Option<&Ahead>,
+    capture_len: usize,
+    audio: &[f32],
+    decode: impl FnOnce(&[f32]) -> String,
+) -> String {
+    match held {
+        Some(a) if audio.len() == capture_len => a.text.clone(),
+        _ => decode(audio),
+    }
+}
+
 /// Where the noise floor starts, in dBFS.
 pub const FLOOR_START_DB: f32 = -60.0;
 
@@ -5279,5 +5402,108 @@ mod window_property_tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod pause_decode_tests {
+    use super::*;
+
+    const CHUNK: usize = 1600;
+
+    #[test]
+    fn the_setting_is_off_unless_given_and_stays_under_the_closing_silence() {
+        for raw in [None, Some(""), Some("  "), Some("0"), Some("0.0")] {
+            assert_eq!(pause_decode_chunks(raw, 6), Ok(None), "{raw:?}");
+        }
+        assert_eq!(pause_decode_chunks(Some("0.2"), 6), Ok(Some(2)));
+        assert_eq!(pause_decode_chunks(Some("0.5"), 6), Ok(Some(5)));
+        for raw in ["0.6", "2", "-0.1", "on", "nan", "inf"] {
+            assert!(pause_decode_chunks(Some(raw), 6).is_err(), "{raw}");
+        }
+    }
+
+    /// Run at a capture of `chunks` chunks and give what the decoder was handed.
+    fn run(
+        p: &mut PauseDecode,
+        chunks: usize,
+        quiet: usize,
+        heard: bool,
+        ours: bool,
+    ) -> Option<Vec<f32>> {
+        let mut seen = None;
+        let took = p.run(
+            &vec![0.5; chunks * CHUNK],
+            quiet,
+            heard,
+            ours,
+            50_000,
+            |a| {
+                seen = Some(a.to_vec());
+                "pause".into()
+            },
+        );
+        assert_eq!(took.is_some(), seen.is_some());
+        seen
+    }
+
+    #[test]
+    fn it_decodes_at_the_one_chunk_after_speech_in_a_capture_of_ours() {
+        let mut p = PauseDecode::new(2, 6);
+        assert!(run(&mut p, 3, 2, false, true).is_none(), "no speech");
+        assert!(run(&mut p, 3, 2, true, false).is_none(), "room talk");
+        assert!(run(&mut p, 3, 1, true, true).is_none());
+        assert!(run(&mut p, 3, 3, true, true).is_none());
+        assert_eq!(p.take(7 * CHUNK, 6), None, "nothing was held");
+        assert!(run(&mut p, 3, 2, true, true).is_some());
+    }
+
+    #[test]
+    fn the_input_is_the_capture_padded_to_the_length_it_closes_at() {
+        let mut p = PauseDecode::new(2, 6);
+        let audio = run(&mut p, 3, 2, true, true).unwrap();
+        assert_eq!(audio.len(), 7 * CHUNK);
+        assert!(audio[..3 * CHUNK].iter().all(|&x| x == 0.5));
+        assert!(audio[3 * CHUNK..].iter().all(|&x| x == 0.0));
+    }
+
+    #[test]
+    fn the_text_stands_for_a_close_by_silence_with_only_quiet_since() {
+        let mut p = PauseDecode::new(2, 6);
+        run(&mut p, 10, 2, true, true);
+        let held = p.take(14 * CHUNK, 6).expect("held");
+        assert_eq!(held.text, "pause");
+        // the decode started 0.2 s after his speech ended, however late the close is read
+        assert_eq!(p.heard_at_ms(&held), 49_800);
+        assert_eq!(p.take(14 * CHUNK, 6), None, "used once");
+    }
+
+    #[test]
+    fn speech_after_the_decode_or_an_earlier_close_drops_the_text() {
+        let mut p = PauseDecode::new(2, 6);
+        // he spoke again: the next full silence comes later than the chunks it was padded for
+        run(&mut p, 10, 2, true, true);
+        assert_eq!(p.take(22 * CHUNK, 6), None);
+        // closed by the early close or the end-of-turn model: not the full silence
+        run(&mut p, 10, 2, true, true);
+        assert_eq!(p.take(11 * CHUNK, 3), None);
+        // closed by MAX_UTTERANCE_S while he was still talking
+        run(&mut p, 10, 2, true, true);
+        assert_eq!(p.take(14 * CHUNK, 0), None);
+        assert_eq!(p.take(14 * CHUNK, 6), None, "a failed take clears it too");
+    }
+
+    #[test]
+    fn the_held_text_is_the_final_one_and_the_padded_retry_is_decoded() {
+        let mut p = PauseDecode::new(2, 6);
+        run(&mut p, 10, 2, true, true);
+        let held = p.take(14 * CHUNK, 6).expect("held");
+        let decode = |_: &[f32]| "fresh".to_string();
+        let len = 14 * CHUNK;
+        let capture = vec![0.0; len];
+        assert_eq!(held_or_decode(Some(&held), len, &capture, decode), "pause");
+        let longer = vec![0.0; len + CHUNK];
+        assert_eq!(held_or_decode(Some(&held), len, &longer, decode), "fresh");
+        assert_eq!(held_or_decode(None, len, &capture, decode), "fresh");
     }
 }
