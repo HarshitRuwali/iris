@@ -22,7 +22,7 @@ details in it.
 
 - Code and scripts in this repository: the voice loop (`services/`, `libs/`), the Hermes
   plugins, skills and jobs (`hermes/`), the install and deploy files (`deploy/`) and the
-  setup skills (`skills/`).
+  agent skills (`skills/`).
 - A credential, token, key or personal value committed to the repository or its history.
 - A way for text or audio that should be ignored (a mail body, a web page, a voice that is
   not the owner's, a Matrix message from another account) to run a command, change a

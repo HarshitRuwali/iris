@@ -127,10 +127,12 @@ fetched once and reused (`fetch-sherpa.sh`, from a local archive).
 
 ## setup-skills-test.sh
 
-The setup skills under `skills/` stay whole and in step with the code: every folder has a
-`SKILL.md` whose front matter names the folder and has a description; every skill has the
-sections an agent relies on and points at the ground rules; every skill named exists and the
-entry skill names every part; every installer component a skill
+The skills under `skills/` stay whole and in step with the code: every folder has a
+`SKILL.md` whose front matter names the folder and has a description; every setup skill has the
+sections an agent relies on and points at the ground rules; every setup skill named exists and
+the entry skill names every part (the development skills, listed in `DEV_SKILLS` in the test,
+are exempt from these sections, the ground rules and the entry skill's list, and from nothing
+else); every installer component a skill
 names is one the installer has; every unit named is one this repo ships or a known unit of another program;
 every `IRIS_` setting named is one the code or the docs outside `skills/` know; every repo
 path in backticks exists; `.claude/skills` is a link to `skills/`. `SETUP_SKILLS_DIR=<dir>`
