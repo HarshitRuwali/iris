@@ -39,7 +39,9 @@ while [ $# -gt 0 ]; do
   shift
 done
 echo "$url" >>"$FAKE_LOG"
-cp "$FAKE_REMOTE/${url#http://fake/}" "$out"
+url=${url#http://fake/}
+url=${url#https://fake/}
+cp "$FAKE_REMOTE/$url" "$out"
 CURL
 chmod +x "$tmp/bin/curl"
 run() { # $1: table, then the script's arguments
@@ -84,6 +86,22 @@ run "$tmp/good.tsv" --dir "$tmp/m3" nosuch >/dev/null 2>&1
 # --list names every model and its state.
 out=$(run "$tmp/good.tsv" --list --dir "$tmp/m1")
 case "$out" in *"a "*installed*"speaker "*installed*) ;; *) bad "--list printed: $out" ;; esac
+
+# A row whose path is a full URL is fetched from that URL, not from the base.
+echo "hosted elsewhere" >"$tmp/remote/extra/elsewhere.onnx"
+printf 'elsewhere\textra\telsewhere.onnx\tfile\thttps://fake/extra/elsewhere.onnx\t%s\t1\tfull url\n' "$(sha "$tmp/remote/extra/elsewhere.onnx")" >"$tmp/url.tsv"
+before=$(downloads)
+IRIS_MODELS_URL=http://not-this-base run "$tmp/url.tsv" --dir "$tmp/m4" elsewhere >/dev/null 2>&1 || bad "a full URL row failed"
+[ "$(cat "$tmp/m4/elsewhere.onnx" 2>/dev/null)" = "hosted elsewhere" ] || bad "a full URL row was not installed"
+[ "$(tail -1 "$tmp/log")" = "https://fake/extra/elsewhere.onnx" ] || bad "a full URL row used a base: $(tail -1 "$tmp/log")"
+[ "$(downloads)" -eq $((before + 1)) ] || bad "a full URL row made the wrong number of downloads"
+
+# A full URL that is not https is refused before any download.
+sed 's|https://fake/|http://fake/|' "$tmp/url.tsv" >"$tmp/http.tsv"
+before=$(downloads)
+if out=$(run "$tmp/http.tsv" --dir "$tmp/m5" elsewhere 2>&1); then bad "an http full URL was accepted"; fi
+case "$out" in *"must be https"*) ;; *) bad "an http full URL was not named: $out" ;; esac
+[ "$(downloads)" -eq "$before" ] || bad "an http full URL still downloaded"
 
 # The real table: the checksums the installer prints, and every model the units name.
 real=deploy/voice/models.tsv

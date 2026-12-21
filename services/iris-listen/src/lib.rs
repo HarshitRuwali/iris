@@ -9,6 +9,7 @@ pub mod duck;
 pub mod room;
 pub mod roomlog;
 pub mod spool;
+pub mod turn;
 pub mod wake;
 pub use iris_intents::{
     bare_opener, closable_prefix, live_prefix, match_intent, relay_intent, starts_another,

@@ -3,10 +3,12 @@
 # need: voice (the listener or the speech server will not start without it) or extra.
 # marker: the path under the model directory that exists once the model is installed.
 # kind: tar (a .tar.bz2 unpacked into the model directory) or file (stored under the marker's name).
-# path: under https://github.com/k2-fsa/sherpa-onnx/releases/download/ (IRIS_MODELS_URL replaces that base).
-# sha256: the one GitHub lists for the release file.
+# path: under https://github.com/k2-fsa/sherpa-onnx/releases/download/ (IRIS_MODELS_URL replaces that base), or a full https:// URL
+# (then IRIS_MODELS_URL does not apply; http:// is refused).
+# sha256: of the downloaded file: the one GitHub lists for a release file, or the one computed from the pinned file for a full URL.
 parakeet	voice	sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming	tar	asr-models/sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming.tar.bz2	99f63605b3a85a54c250c0869670a687b7d6598a47bf2421515e1f839a76e150	502	the recogniser (Parakeet Unified)
 kws	voice	sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20	tar	kws-models/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20.tar.bz2	68447f4fbc67e70eee3a93961f36e81e98f47aef73ce7e7ca00885c6cd3616a6	33	the keyword spotter
 vad	voice	silero_vad.onnx	file	asr-models/silero_vad.onnx	9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6	1	voice activity detection (Silero)
 kokoro	voice	kokoro-multi-lang-v1_0	tar	tts-models/kokoro-multi-lang-v1_0.tar.bz2	60703707bc05ccd48d60e1eb723f38b07d6e474795a0b6a588d7220400e0f7a4	350	text to speech (Kokoro)
 speaker	extra	nemo_en_speakerverification_speakernet.onnx	file	speaker-recongition-models/nemo_en_speakerverification_speakernet.onnx	d204dc8aac0014b8543f05fc8e310510c7022bc65b6452c203ec205ef7a66b23	24	speaker embeddings, for the voiceprint gate and the speech collector
+smartturn	extra	smart-turn-v3.2-cpu.onnx	file	https://huggingface.co/pipecat-ai/smart-turn-v3/resolve/f766f81d3cfdf7737ac64aad813d91bbfd56bf93/smart-turn-v3.2-cpu.onnx	2bb026316b14a660486a75b1733cd3fbab8c2fd0314dc9af7be49f8cca967e4f	9	end-of-turn model (Smart Turn v3.2, BSD-2-Clause), for iris-turn and the listener's TURN check

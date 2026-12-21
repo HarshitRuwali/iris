@@ -49,7 +49,7 @@ On the box, from a checkout of this repo (needs a Rust toolchain on the box):
    `~/.hermes`), among them this document, joined with the pages it links, as
    `~/.hermes/docs/voice-loop.md` (Iris's runbook). It never enables a unit, and starts or restarts nothing unless you pass
    `--restart`, which restarts only the services of the chosen components whose files changed
-   in that run (`iris-lamp`, `iris-corpus` and `iris-voiceprint` only when they are already
+   in that run (`iris-lamp`, `iris-corpus`, `iris-voiceprint` and `iris-turn` only when they are already
    running). A real run stops unless the checkout is on `master` with a clean tree
    (`--force-branch` overrides that) and records the commit it installed, per component, in
    `~/.local/share/iris/deployed.json`; `deploy/voice/install.sh --check` compares what is
@@ -61,7 +61,8 @@ On the box, from a checkout of this repo (needs a Rust toolchain on the box):
    [Matrix sends](matrix-sends.md#matrix-sends) and [Work room](work-room.md#work-room)).
 2. The speech models: `deploy/voice/fetch-models.sh` downloads them, checks each against
    its sha256 and installs it (`--list` shows what is there, `--dry-run` what a run would
-   get; the table is `deploy/voice/models.tsv`). The rest of this step says what each one
+   get; the table is `deploy/voice/models.tsv`; `all` adds the extra models: the speaker
+   embeddings and the end-of-turn model of the optional [`TURN` check](turn.md)). The rest of this step says what each one
    is. `~/.local/share/iris/models` holds Parakeet Unified
    (`sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming`, a separate download with
    its sha256 under [Parakeet Unified](wake.md#parakeet-unified); `install.sh listen` warns when it is
