@@ -25,9 +25,9 @@ shape, by measurement.
 
 ```bash
 cargo test --release -p iris-kernels
-cargo run --release -p iris-kernels --example conv -- 128 11 1 11161 6 16 32
-cargo run --release -p iris-kernels --example gemm -- 24 256 23
+cargo run --release -p iris-kernels --example speed -- conv 128 11 1 11161 6 16 32
+cargo run --release -p iris-kernels --example speed -- gemm 24 256 23
 ```
 
-The tests compare every kernel with its definition in `f64`. The examples print the best and the
+The tests compare every kernel with its definition in `f64`. The example prints the best and the
 median of repeated runs; on a busy machine compare the best times.

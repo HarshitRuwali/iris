@@ -110,6 +110,31 @@ lines up with the `SHADOW` and `WAKE` lines:
 | `MISS` | `MISS kept=<n>`: a wake followed `n` empty captures and they were written to `MISS_DIR`. Only logged when `n` is above 0. |
 | `EOF` | stdin closed. |
 
+## The GPU engine
+
+`ASR_ENGINE=gpu` moves the recogniser's encoder to an integrated GPU. The model files, the
+features, the hotword settings and the retry of an empty decode stay the same, and so do the
+scores of `tools/asr-bench`; single transcripts can differ in a word, because the CPU engine
+rounds its activations to bytes and this one does not. What it needs and how it was measured is
+in [libs/iris-parakeet](../../../libs/iris-parakeet/README.md).
+
+Switch it on in `~/.config/iris/env`, which the unit loads:
+
+```bash
+echo 'ASR_ENGINE=gpu' >> ~/.config/iris/env
+systemctl --user restart iris-listen
+journalctl --user -u iris-listen -n 20 | grep 'ASR engine'
+```
+
+The weights then live in GPU memory, which a machine short of memory does not swap out like
+those of the CPU engine; the first decode after a long silence stays fast.
+
+The log then has `ASR engine=gpu device="..."`. When it has `ASR engine=gpu failed, using
+sherpa: ...` instead, the listener works as before and the line says why, for example that the
+service has no access to the GPU: `getfacl /dev/dri/renderD128` must list its user, which on a
+desktop is the case while that user is logged in at the screen. Remove the line and restart to
+go back.
+
 ## Match mode
 
 `iris-listen --match` reads transcripts from stdin, one per line, and prints one line per

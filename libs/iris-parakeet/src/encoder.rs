@@ -402,6 +402,17 @@ impl<'a> Builder<'a> {
         })
     }
 
+    /// One more dispatch, with these buffers.
+    fn add(&mut self, shader: Shader, kind: Kind, parts: &[(Buffer, usize)]) -> Result<(), String> {
+        let bindings = self.gpu.bind(parts)?;
+        self.steps.push(Step {
+            shader,
+            bindings,
+            kind,
+        });
+        Ok(())
+    }
+
     fn constants(&mut self, matrix: &Matrix) -> Result<(usize, usize), String> {
         let groups = matrix.parts.iter().flat_map(|part| {
             std::iter::repeat_n(
@@ -446,18 +457,12 @@ impl<'a> Builder<'a> {
             (table, bias),
             (out, 0),
         ];
-        let bindings = self.gpu.bind(&parts)?;
         let kind = Kind::Product {
             rows,
             inner: matrix.inner,
             columns: matrix.columns,
         };
-        self.steps.push(Step {
-            shader,
-            bindings,
-            kind,
-        });
-        Ok(())
+        self.add(shader, kind, &parts)
     }
 
     fn norm(&mut self, shader: Shader, node: &str, x: Buffer, out: Buffer) -> Result<(), String> {
@@ -465,15 +470,11 @@ impl<'a> Builder<'a> {
         let gain = self.table.floats(self.w.of(&node, 1)?.data)?;
         let shift = self.table.floats(self.w.of(&node, 2)?.data)?;
         let table = self.table.buffer;
-        let bindings = self
-            .gpu
-            .bind(&[(x, 0), (table, gain), (table, shift), (out, 0)])?;
-        self.steps.push(Step {
+        self.add(
             shader,
-            bindings,
-            kind: Kind::Norm,
-        });
-        Ok(())
+            Kind::Norm,
+            &[(x, 0), (table, gain), (table, shift), (out, 0)],
+        )
     }
 
     /// Nine taps and a bias for every channel of the depthwise convolution called `name`.
@@ -497,30 +498,23 @@ impl<'a> Builder<'a> {
         let second = self.taps(&conv(2))?;
         let table = self.table.buffer;
         let parts = [(at.input, 0), (table, first), (table, second), (alone, 0)];
-        let bindings = self.gpu.bind(&parts)?;
-        self.steps.push(Step {
-            shader: self.shaders.first,
-            bindings,
-            kind: Kind::First,
-        });
+        self.add(self.shaders.first, Kind::First, &parts)?;
         let relu = self.shaders.product_relu;
         let matrix = Matrix::load(self.w, &[pointwise(3)], 1.0)?;
         self.product_over(Rows::Bands32, relu, &matrix, alone, across)?;
         let taps = self.taps(&conv(5))?;
-        let bindings = self.gpu.bind(&[(across, 0), (table, taps), (alone, 0)])?;
-        self.steps.push(Step {
-            shader: self.shaders.halve,
-            bindings,
-            kind: Kind::Halve,
-        });
+        self.add(
+            self.shaders.halve,
+            Kind::Halve,
+            &[(across, 0), (table, taps), (alone, 0)],
+        )?;
         let matrix = Matrix::load(self.w, &[pointwise(6)], 1.0)?;
         self.product_over(Rows::Bands16, relu, &matrix, alone, across)?;
-        let bindings = self.gpu.bind(&[(across, 0), (at.wide, 0)])?;
-        self.steps.push(Step {
-            shader: self.shaders.flatten,
-            bindings,
-            kind: Kind::Flatten,
-        });
+        self.add(
+            self.shaders.flatten,
+            Kind::Flatten,
+            &[(across, 0), (at.wide, 0)],
+        )?;
         // The square root of the width scales the input of the first layer up.
         let entry = [linear("/pre_encode/out")];
         self.product(self.shaders.product_wide, &entry, 32.0, at.wide, at.sum)
@@ -543,76 +537,55 @@ impl<'a> Builder<'a> {
     fn feed_forward(&mut self, index: usize, part: usize, at: Places) -> Result<(), String> {
         let layer = format!("/layers.{index}");
         let part = format!("feed_forward{part}");
-        let Shaders {
-            norm,
-            product_swish,
-            product_add,
-            ..
-        } = self.shaders;
-        self.norm(norm, &format!("{layer}/norm_{part}"), at.sum, at.narrow)?;
+        let s = self.shaders;
+        self.norm(s.norm, &format!("{layer}/norm_{part}"), at.sum, at.narrow)?;
         let up = [linear(&format!("{layer}/{part}/linear1"))];
-        self.product(product_swish, &up, 1.0, at.narrow, at.wide)?;
+        self.product(s.product_swish, &up, 1.0, at.narrow, at.wide)?;
         let down = [linear(&format!("{layer}/{part}/linear2"))];
-        self.product(product_add, &down, 0.5, at.wide, at.sum)
+        self.product(s.product_add, &down, 0.5, at.wide, at.sum)
     }
 
     fn attention(&mut self, index: usize, at: Places) -> Result<(), String> {
         let layer = format!("/layers.{index}");
-        let Shaders {
-            norm,
-            product,
-            product_add,
-            attention,
-            ..
-        } = self.shaders;
-        self.norm(norm, &format!("{layer}/norm_self_att"), at.sum, at.narrow)?;
+        let s = self.shaders;
+        self.norm(s.norm, &format!("{layer}/norm_self_att"), at.sum, at.narrow)?;
         let qkv = ["q", "k", "v"].map(|p| linear(&format!("{layer}/self_attn/linear_{p}")));
-        self.product(product, &qkv, 1.0, at.narrow, at.wide)?;
+        self.product(s.product, &qkv, 1.0, at.narrow, at.wide)?;
         let lean = |part: &str| {
             let name = format!("layers.{index}.self_attn.pos_bias_{part}");
             self.w.named(&name)
         };
         let lean = [lean("u")?.data, lean("v")?.data].concat();
         let lean = self.table.floats(lean)?;
-        let bindings = self.gpu.bind(&[
-            (at.wide, 0),
-            (at.positions, index * POSITION_BYTES),
-            (self.table.buffer, lean),
-            (at.narrow, 0),
-        ])?;
-        self.steps.push(Step {
-            shader: attention,
-            bindings,
-            kind: Kind::Attention,
-        });
+        self.add(
+            s.attention,
+            Kind::Attention,
+            &[
+                (at.wide, 0),
+                (at.positions, index * POSITION_BYTES),
+                (self.table.buffer, lean),
+                (at.narrow, 0),
+            ],
+        )?;
         let join = [linear(&format!("{layer}/self_attn/linear_out"))];
-        self.product(product_add, &join, 1.0, at.narrow, at.sum)
+        self.product(s.product_add, &join, 1.0, at.narrow, at.sum)
     }
 
     fn convolution(&mut self, index: usize, at: Places) -> Result<(), String> {
         let layer = format!("/layers.{index}");
-        let Shaders {
-            norm,
-            product,
-            product_add,
-            conv,
-            ..
-        } = self.shaders;
-        self.norm(norm, &format!("{layer}/norm_conv"), at.sum, at.narrow)?;
+        let s = self.shaders;
+        self.norm(s.norm, &format!("{layer}/norm_conv"), at.sum, at.narrow)?;
         let up = [pointwise(&format!("{layer}/conv/pointwise_conv1"))];
-        self.product(product, &up, 1.0, at.narrow, at.wide)?;
+        self.product(s.product, &up, 1.0, at.narrow, at.wide)?;
         let taps = self.taps(&format!("{layer}/conv/depthwise_conv/Conv"))?;
         let table = self.table.buffer;
-        let bindings = self
-            .gpu
-            .bind(&[(at.wide, 0), (table, taps), (at.narrow, 0)])?;
-        self.steps.push(Step {
-            shader: conv,
-            bindings,
-            kind: Kind::Conv,
-        });
+        self.add(
+            s.conv,
+            Kind::Conv,
+            &[(at.wide, 0), (table, taps), (at.narrow, 0)],
+        )?;
         let down = [pointwise(&format!("{layer}/conv/pointwise_conv2"))];
-        self.product(product_add, &down, 1.0, at.narrow, at.sum)
+        self.product(s.product_add, &down, 1.0, at.narrow, at.sum)
     }
 
     /// Fill the table of projected positions of every layer: the same for every input.

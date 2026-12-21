@@ -39,6 +39,22 @@ journalctl --user -u iris-tts -n 4 # "engine=native" in the model line
 
 `systemctl --user revert iris-tts` and a restart go back. One-shot mode always uses `sherpa`.
 
+### Keep it in memory
+
+A server that waits for an hour between replies is the first thing a machine short of memory
+swaps out, and then the next reply waits for half a gigabyte to come back from the disk: seconds
+instead of a fraction of one, with either engine. `systemctl --user status iris-tts` shows it
+(`swap:` on the `Memory:` line). To rule it out, add a line to the same drop-in:
+
+```ini
+[Service]
+MemorySwapMax=0
+```
+
+It costs what the server occupies, about 550 MB that other programs can no longer push out.
+
+### How they compare
+
 The two engines do not produce equal samples: the model adds random breath noise, so no two
 runs of either engine do. With that noise silenced they agree to about 65 dB. How they were
 compared, and the measured times, are in [libs/iris-kokoro](../../../libs/iris-kokoro/README.md).
