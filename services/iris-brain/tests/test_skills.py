@@ -586,38 +586,38 @@ class Mail(unittest.TestCase):
 
 DIGEST = """# T3 projects digest
 generated 2026-11-26T21:30:00Z, last 14 days. Older than 15 minutes: read the live thread instead.
-environments: skullsaints ok; optimuslabs (WORK) ok
+environments: home-box ok; work-box (WORK) ok
 
-## iris @skullsaints
+## iris @home-box
 heard as: iris
 - running: "Iris" on feature/t3-orchestrator updated 2026-11-26 16:05Z. Latest: Going ahead.
 - last finished: "Voiceprint Speaker Match Math" on x updated y. Latest: done
 - open PRs: #38 (Iris), #37 (Iris)
 
-## skill-scanner @optimuslabs WORK
-heard as: skill scanner, skillspatrol
-- waiting: "SkillsPatrol Plugin Launch" on b updated y. Latest: needs you
+## report-scanner @work-box WORK
+heard as: report scanner, reporttool
+- waiting: "ReportTool Plugin Launch" on b updated y. Latest: needs you
 
-## ardia @skullsaints
+## ardia @home-box
 heard as: ardia
 """
 TABLE = {
     "aliases": {
-        "skillspatrol": [
-            {"env": "optimuslabs", "work": True, "project": "skill-scanner"}
+        "reporttool": [
+            {"env": "work-box", "work": True, "project": "report-scanner"}
         ],
-        "ardea": [{"env": "skullsaints", "work": False, "project": "ardia"}],
+        "ardea": [{"env": "home-box", "work": False, "project": "ardia"}],
     },
     "projects": [
-        {"env": "skullsaints", "work": False, "project": "iris", "names": ["iris"]},
+        {"env": "home-box", "work": False, "project": "iris", "names": ["iris"]},
         {
-            "env": "optimuslabs",
+            "env": "work-box",
             "work": True,
-            "project": "skill-scanner",
-            "names": ["skill scanner"],
+            "project": "report-scanner",
+            "names": ["report scanner"],
         },
         {
-            "env": "skullsaints",
+            "env": "home-box",
             "work": False,
             "project": "ardia",
             "names": ["ardia", "ardea"],
@@ -650,12 +650,12 @@ class Projects(unittest.TestCase):
         self.assertTrue(result.speak)
 
     def test_a_work_project_sets_the_work_flag(self):
-        for spoken in ("skills patrol", "skill scanner", "SkillsPatrol"):
+        for spoken in ("report tool", "report scanner", "ReportTool"):
             result = run("project_status", {"project": spoken}, digest_ctx())
             self.assertTrue(result.work, spoken)
             self.assertEqual(
                 result.text,
-                "skill-scanner: waiting on him: SkillsPatrol Plugin Launch.",
+                "report-scanner: waiting on him: ReportTool Plugin Launch.",
             )
 
     def test_a_misheard_name_and_a_quiet_project(self):
@@ -702,14 +702,14 @@ class Alerts(unittest.TestCase):
         result = self.alerts(
             {
                 "alerts": [
-                    {"state": "firing", "summary": "disk 91% on ubuntu-dev"},
+                    {"state": "firing", "summary": "disk 91% on build-host"},
                     {"state": "resolved", "summary": "old thing"},
                     {"summary": "pve temperature"},
                 ]
             }
         )
         self.assertEqual(
-            result.text, "2 open infra alerts: disk 91% on ubuntu-dev; pve temperature."
+            result.text, "2 open infra alerts: disk 91% on build-host; pve temperature."
         )
         self.assertFalse(result.work)
 

@@ -18,7 +18,7 @@ import pathlib
 import stat
 import urllib.request
 
-LOCAL_URL = "http://100.88.214.113:8099/v1/chat/completions"
+LOCAL_URL = "http://127.0.0.1:8099/v1/chat/completions"
 LOCAL_MODEL = "qwen3.8-27b"
 ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
 ANTHROPIC_MODEL = "claude-haiku-5-5"

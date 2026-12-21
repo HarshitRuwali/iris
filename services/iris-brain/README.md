@@ -147,7 +147,7 @@ Environment of the relay (read when the router is built; a change needs the rela
 | `IRIS_BRAIN_LOCAL_S` | `1.0` | the most the local model may take of the budget |
 | `IRIS_BRAIN_ANTHROPIC_S` | `0.8` | the least an Anthropic call is given, even when the local model used up the budget |
 | `IRIS_BRAIN_BREAK_S` | `60` | seconds a failed model is skipped |
-| `IRIS_BRAIN_LOCAL_URL` | `http://100.88.214.113:8099/v1/chat/completions` | the model-queue proxy (never LM Studio directly) |
+| `IRIS_BRAIN_LOCAL_URL` | `http://127.0.0.1:8099/v1/chat/completions` | the local model server, the same default as `IRIS_FAST_URL` |
 | `IRIS_BRAIN_LOCAL_MODEL` | `qwen3.8-27b` | the local model |
 | `IRIS_BRAIN_ANTHROPIC_MODEL` | `claude-haiku-5-5` | the Anthropic model |
 | `IRIS_BRAIN_KEY_FILE` | `~/.config/iris/anthropic.key` | the key file |
@@ -259,7 +259,7 @@ reads through a reader with `latest(limit)` (the default reads `alerts.json`):
 ```json
 {"generated_at": "2026-11-26T16:05:17Z",
  "alerts": [{"at": "2026-11-26T15:58:00Z", "state": "firing", "severity": "critical",
-             "summary": "disk 91% on ubuntu-dev"}]}
+             "summary": "disk 91% on build-host"}]}
 ```
 
 Until something writes that file the skill answers "Infra alerts are not wired in yet". To wire

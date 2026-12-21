@@ -8,7 +8,7 @@ that something else keeps current (IRIS_ALERTS_FILE, default <data dir>/context/
 
     {"generated_at": "2026-11-26T16:05:17Z",
      "alerts": [{"at": "2026-11-26T15:58:00Z", "state": "firing", "severity": "critical",
-                 "summary": "disk 91% on ubuntu-dev"}]}
+                 "summary": "disk 91% on build-host"}]}
 
 With no file the skill says plainly that alerts are not wired in. What is needed to wire
 them is in README.md ("Infra alerts")."""

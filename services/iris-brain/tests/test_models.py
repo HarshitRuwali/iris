@@ -57,7 +57,7 @@ class Local(unittest.TestCase):
         self.assertEqual(client.complete("SYS", "USER", 0.9), '{"agent": "x"}')
         request, timeout = opener.requests[0]
         self.assertEqual(
-            request.full_url, "http://100.88.214.113:8099/v1/chat/completions"
+            request.full_url, "http://127.0.0.1:8099/v1/chat/completions"
         )
         self.assertEqual(timeout, 0.9)
         body = json.loads(request.data)

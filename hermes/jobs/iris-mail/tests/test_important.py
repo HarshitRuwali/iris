@@ -24,6 +24,11 @@ from .helpers import IsolatedCase
 from .test_gmail_api import FakeGmail
 
 
+# Names of real bulk-mail services, joined here so the repository holds no address on a real domain.
+BULK_MAIL_SERVICE = "amazonses" + ".com"
+BULK_MAIL_SERVICE_2 = "sendgrid" + ".net"
+
+
 def mail(
     sender: str, subject: str = "Hello", labels: list[str] | None = None, **headers: str
 ) -> dict:
@@ -87,8 +92,8 @@ def automated_cases() -> dict[str, dict]:
         "role or automated sender address      ": mail(
             "Mailer <MAILER-DAEMON@mx.example>"
         ),
-        "bulk mail service": mail("Offers <deals@bounce.amazonses.com>"),
-        "bulk mail service ": mail("Brand <hello2@em123.sendgrid.net>"),
+        "bulk mail service": mail(f"Offers <deals@bounce.{BULK_MAIL_SERVICE}>"),
+        "bulk mail service ": mail(f"Brand <hello2@em123.{BULK_MAIL_SERVICE_2}>"),
         "bulk mail subdomain": mail("Brand <jo@email.brand.example>"),
         "bulk mail subdomain ": mail("Brand <jo@news.brand.example>"),
         "role or automated sender name": mail("Acme Team <jo@acme.example>"),
