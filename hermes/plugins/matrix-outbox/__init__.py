@@ -953,12 +953,25 @@ class OutboxServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     daemon_threads = True
 
     def __init__(self, path: str, outbox: Outbox):
+        """Bind and listen under a temporary name, set the mode, then rename into place, so
+        the socket at `path` accepts a connection from the moment it exists and is never
+        seen with another mode. A bound socket that does not listen yet refuses clients."""
         self.outbox = outbox
         clear_stale_socket(path)
-        super().__init__(path, _Handler)
-        os.chmod(
-            path, 0o600
-        )  # the runtime dir is 0700 already; no process-wide umask change
+        tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp)
+        super().__init__(tmp, _Handler)  # binds and listens
+        try:
+            # the runtime dir is 0700 already; no process-wide umask change
+            os.chmod(tmp, 0o600)
+            os.rename(tmp, path)
+        except BaseException:
+            self.server_close()
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(tmp)
+            raise
+        self.server_address = path
 
 
 def clear_stale_socket(path: str) -> None:
