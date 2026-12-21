@@ -101,6 +101,7 @@
 //! | `KWS_SCORE` | `1.0` (sherpa-onnx) | Keyword spotter boosting score for a keywords line without its own `:score`. |
 //! | `KWS_STEM` | `epoch-13-avg-2-chunk-8-left-64` | The spotter model files are `encoder-<stem>.onnx`, `decoder-<stem>.onnx` and `joiner-<stem>.onnx` in `<kws-dir>`. The old gigaspeech model is `epoch-12-avg-2-chunk-16-left-64`. |
 //! | `KWS_MODE` | `off` (the unit sets `shadow`) | What the spotter does with a weak wake: `off` nothing, `shadow` log `SHADOW <name\|weak> wake kws=yes\|no rule=<rule>` for every wake and change nothing, `enforce` a weak wake without a keyword hit is not a wake (the utterance is routed as if it had no wake phrase). A name wake is never affected. Any other value stops the listener at start. |
+//! | `ASR_ENGINE` | `sherpa` | What runs the recogniser: `sherpa` (sherpa-onnx on the CPU) or `gpu`, the same model files with the encoder on an integrated GPU through Vulkan (`libs/iris-parakeet`). When the GPU engine cannot start or fails later, the listener logs why and goes on with `sherpa`. |
 //! | `HOTWORDS_FILE` | unset | Hotwords file for Parakeet (one phrase per line, optional ` :score`; the shipped file holds `Iris`, casing matters, and the lamp's words at a lower boost). Needs `BPE_VOCAB` too. |
 //! | `BPE_VOCAB` | unset | `bpe.vocab` of the Parakeet model that is loaded (the unit sets the Unified one), for encoding the hotwords. With both files present the recognizer uses `modified_beam_search`, `max_active_paths` 1 and `HOTWORDS_SCORE`; if either is unset or missing it decodes greedy and logs one `HOTWORDS off` line. |
 //! | `HOTWORDS_SCORE` | `2.5` | Boost for the hotwords. Must be above 0 (the sherpa-onnx Rust default of 0 boosts nothing); 6 and above start turning other words into "Iris". |
@@ -217,7 +218,10 @@
 //! the volume), and this program deletes it once the duck is over (a restore that failed keeps it),
 //! and puts the volume back from a `.duck` a previous run left, at start, and at `EOF`.
 
+mod engine;
+
 use anyhow::{anyhow, bail, Result};
+use engine::{Engine, Wanted};
 use iris_listen::duck::{self, DuckCfg, Ducking};
 use iris_listen::room::{self, Busy, MissBuf, MissWriter};
 use iris_listen::roomlog::{self, RoomWriter};
@@ -236,6 +240,7 @@ use iris_listen::{
     WakeStrength, Window, CALL_FILE, CALL_WAKE_FILE, CHUNK_S, HOTWORDS_PATHS, KWS_STEM, KWS_TAIL_S,
     SR,
 };
+use iris_parakeet::{Boost, Recogniser};
 use sherpa_onnx::{
     KeywordResult, KeywordSpotter, KeywordSpotterConfig, OfflineRecognizer,
     OfflineRecognizerConfig, OfflineTransducerModelConfig, OnlineStream, VoiceActivityDetector,
@@ -747,10 +752,26 @@ fn hotwords_from_env() -> Result<Hotwords> {
     ))
 }
 
-/// Build the offline Parakeet recognizer from the int8 model files in `dir`.
-fn build_recognizer(dir: &str, hotwords: &Hotwords) -> Result<OfflineRecognizer> {
-    OfflineRecognizer::create(&recognizer_config(dir, hotwords))
-        .ok_or_else(|| anyhow!("OfflineRecognizer::create failed"))
+/// Build the offline Parakeet recognizer from the int8 model files in `dir`, on the engine
+/// `ASR_ENGINE` names.
+fn build_recognizer(dir: &str, hotwords: &Hotwords) -> Result<Engine> {
+    let wanted =
+        Wanted::from_env(std::env::var("ASR_ENGINE").ok().as_deref()).map_err(|e| anyhow!(e))?;
+    let config = recognizer_config(dir, hotwords);
+    let sherpa = move || {
+        OfflineRecognizer::create(&config)
+            .ok_or_else(|| anyhow!("OfflineRecognizer::create failed"))
+    };
+    let boost = match hotwords {
+        Hotwords::On { file, vocab, score } => Some(Boost {
+            phrases: Path::new(file),
+            vocabulary: Path::new(vocab),
+            score: *score,
+        }),
+        Hotwords::Off(_) => None,
+    };
+    let gpu = || Recogniser::load(Path::new(dir), boost);
+    Engine::start(wanted, gpu, Box::new(sherpa))
 }
 
 /// Build the Silero voice activity detector from `model`. It is only asked whether speech
@@ -762,11 +783,15 @@ fn build_vad(model: &str) -> Result<VoiceActivityDetector> {
 }
 
 /// Transcribe a complete utterance.
-fn transcribe(rec: &OfflineRecognizer, audio: &[f32]) -> String {
-    let st = rec.create_stream();
-    st.accept_waveform(SR, audio);
-    rec.decode(&st);
-    st.get_result().map(|r| r.text).unwrap_or_default()
+fn transcribe(rec: &Engine, audio: &[f32]) -> String {
+    let sherpa = |rec: &OfflineRecognizer| {
+        let st = rec.create_stream();
+        st.accept_waveform(SR, audio);
+        rec.decode(&st);
+        st.get_result().map(|r| r.text).unwrap_or_default()
+    };
+    rec.try_gpu(audio)
+        .unwrap_or_else(|| rec.with_sherpa(sherpa))
 }
 
 /// Convert s16le bytes to samples in -1.0 to 1.0.
@@ -1140,7 +1165,7 @@ fn spawn_player(sink: &str, wav: &str) -> bool {
 /// The listener: audio pipeline state plus the models.
 struct Listener {
     cfg: Config,
-    rec: OfflineRecognizer,
+    rec: Engine,
     kws: KeywordSpotter,
     vad: Option<VoiceActivityDetector>,
     stream: OnlineStream,
@@ -1241,7 +1266,7 @@ fn joined_after_early(ended: &Ended, before: u32, after: u32) -> bool {
 impl Listener {
     fn new(
         cfg: Config,
-        rec: OfflineRecognizer,
+        rec: Engine,
         kws: KeywordSpotter,
         vad: Option<VoiceActivityDetector>,
     ) -> Self {
@@ -1435,6 +1460,9 @@ impl Listener {
         let secs = c.len() as f32 / SR as f32;
         self.note_speaking();
         self.end.push(speech);
+        if !speech && self.end.heard() {
+            self.rec.wake(); // the closing silence: a decode is close
+        }
         let early = self.tick_partials(secs);
         let turn = if early.is_none() {
             self.turn_verdict()
@@ -3770,7 +3798,7 @@ mod tests {
             .collect()
     }
 
-    fn transcript(rec: &OfflineRecognizer, audio: &[f32]) -> String {
+    fn transcript(rec: &Engine, audio: &[f32]) -> String {
         transcribe(rec, audio).trim().to_lowercase()
     }
 

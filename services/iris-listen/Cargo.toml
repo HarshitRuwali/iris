@@ -17,6 +17,7 @@ path = "src/bin/iris-corpus.rs"
 anyhow = "1"
 iris-core.workspace = true
 iris-intents.workspace = true
+iris-parakeet.workspace = true
 iris-spool.workspace = true
 serde_json.workspace = true
 sherpa-onnx = { version = "=1.13.8", default-features = false, features = ["static"] }

@@ -63,6 +63,23 @@ impl Buf {
     }
 }
 
+/// Four floats as half-precision numbers, for data another processor reads.
+///
+/// # Safety
+/// Needs F16C, and `to` must be valid for eight bytes.
+#[inline]
+#[target_feature(enable = "f16c")]
+pub unsafe fn store_half4(from: &[f32; 4], to: *mut u8) {
+    use std::arch::x86_64::{
+        _mm_cvtps_ph, _mm_loadu_ps, _mm_storel_epi64, _MM_FROUND_TO_NEAREST_INT,
+    };
+    // SAFETY: reads the four floats and writes the eight bytes the caller vouches for.
+    unsafe {
+        let half = _mm_cvtps_ph::<_MM_FROUND_TO_NEAREST_INT>(_mm_loadu_ps(from.as_ptr()));
+        _mm_storel_epi64(to.cast(), half);
+    }
+}
+
 /// Return memory that was freed to the system. Loading a model reads and converts hundreds of
 /// megabytes in pieces, which the allocator would otherwise keep for later.
 pub fn release_free_memory() {

@@ -1,0 +1,15 @@
+[package]
+name = "iris-parakeet"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Vulkan, loaded at run time: a machine without it can still start the program.
+ash = { version = "0.38", default-features = false, features = ["loaded", "std"] }
+iris-kernels.workspace = true
+
+[build-dependencies]
+# Compiles the WGSL shaders to SPIR-V, so the build needs no shader toolchain on the host.
+naga = { version = "30", default-features = false, features = ["wgsl-in", "spv-out"] }

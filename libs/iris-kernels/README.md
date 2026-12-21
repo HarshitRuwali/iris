@@ -7,10 +7,11 @@ Rust, no dependency but `libc`. Needs a CPU with AVX2, FMA and F16C: check `supp
 |---|---|
 | `pool` | Fork-join thread pool. Workers spin for 0.3 ms between regions, then sleep. A region ends when its tasks are done, not when every worker has looked at it, so a thread the kernel has not scheduled does not hold up the others. |
 | `gemm` | `out = a * b` with `b` packed once, six rows by sixteen columns at a time, in single or half precision. Overlapping rows of `a` are allowed, which makes a convolution over time a plain product. |
+| `bytes` | `out += x * b` for one vector and a matrix of signed bytes. Inputs are rounded to 15 bits and pairs of products added with `vpmaddwd`, so nothing saturates. |
 | `spectral` | One-dimensional convolutions with small real FFTs (8, 16 or 32 points, overlap-save) and Gauss's three-multiplication complex product. Also returns the mean and variance over time of every output channel, which the next instance normalisation needs. |
 | `fft` | The FFTs, eight channels at once, no shuffles. |
 | `math` | `exp`, `sin`, `cos`, `tanh`, `sigmoid`, `atan2` and the snake activation on eight lanes. |
-| `onnx` | Maps an ONNX file and finds weights by name or by the node that uses them. |
+| `onnx` | Maps an ONNX file and finds weights by name or by the node that uses them, as floats or as the bytes in the file. |
 
 ## Why the frequency domain
 

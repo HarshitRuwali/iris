@@ -22,6 +22,8 @@ struct Entry {
     dims: Vec<usize>,
     kind: u64,
     raw: Range<usize>,
+    /// The bytes themselves, when the file holds them as a list of numbers.
+    own: Vec<u8>,
 }
 
 /// An open model file.
@@ -30,7 +32,7 @@ pub struct Weights {
     entries: HashMap<String, Entry>,
     /// Inputs of every named node.
     nodes: HashMap<String, Vec<String>>,
-    /// Outputs of `Identity` nodes: another name for the same tensor.
+    /// Outputs of `Identity` and `Reshape` nodes: another name for the same values.
     alias: HashMap<String, String>,
     /// The key and value pairs the exporter wrote beside the graph.
     metadata: Vec<(String, String)>,
@@ -86,8 +88,7 @@ impl Weights {
         &self.metadata
     }
 
-    /// The tensor called `name`.
-    pub fn named(&self, name: &str) -> Result<Tensor, String> {
+    fn entry(&self, name: &str) -> Result<(&Entry, &[u8]), String> {
         let mut name = name;
         while let Some(original) = self.alias.get(name) {
             name = original;
@@ -96,7 +97,15 @@ impl Weights {
             .entries
             .get(name)
             .ok_or_else(|| format!("no weight called {name}"))?;
-        let raw = &self.map.bytes()[entry.raw.clone()];
+        if !entry.own.is_empty() {
+            return Ok((entry, &entry.own));
+        }
+        Ok((entry, &self.map.bytes()[entry.raw.clone()]))
+    }
+
+    /// The tensor called `name`.
+    pub fn named(&self, name: &str) -> Result<Tensor, String> {
+        let (entry, raw) = self.entry(name)?;
         let data: Vec<f32> = match entry.kind {
             FLOAT => raw
                 .as_chunks::<4>()
@@ -123,16 +132,34 @@ impl Weights {
         })
     }
 
+    /// The dimensions and the bytes of the 8-bit tensor called `name`, as they are in the file.
+    pub fn bytes(&self, name: &str) -> Result<(&[usize], &[u8]), String> {
+        let (entry, raw) = self.entry(name)?;
+        let count: usize = entry.dims.iter().product();
+        if !matches!(entry.kind, UINT8 | INT8) || raw.len() != count {
+            return Err(format!("{name} does not hold bytes"));
+        }
+        Ok((&entry.dims, raw))
+    }
+
+    /// Whether the 8-bit tensor called `name` holds signed numbers.
+    pub fn is_signed(&self, name: &str) -> bool {
+        self.entry(name).is_ok_and(|(entry, _)| entry.kind == INT8)
+    }
+
     /// The tensor that is input `index` of the node called `node`.
     pub fn of(&self, node: &str, index: usize) -> Result<Tensor, String> {
+        self.named(self.input(node, index)?)
+    }
+
+    /// The name of input `index` of the node called `node`.
+    pub fn input(&self, node: &str, index: usize) -> Result<&str, String> {
         let inputs = self
             .nodes
             .get(node)
             .ok_or_else(|| format!("no node called {node}"))?;
-        let name = inputs
-            .get(index)
-            .ok_or_else(|| format!("{node} has no input {index}"))?;
-        self.named(name)
+        let name = inputs.get(index);
+        Ok(name.ok_or_else(|| format!("{node} has no input {index}"))?)
     }
 
     fn add_metadata(&mut self, span: Range<usize>) -> Result<(), String> {
@@ -151,7 +178,7 @@ impl Weights {
     fn add_node(&mut self, span: Range<usize>) -> Result<(), String> {
         let (mut inputs, mut output, mut name, mut op) = (vec![], None, String::new(), "");
         let mut constant = None;
-        let kinds = ["Constant", "Identity"];
+        let kinds = ["Constant", "Identity", "Reshape"];
         for field in self.fields(span)? {
             match field.number {
                 1 => inputs.push(self.text(field.span)),
@@ -166,7 +193,7 @@ impl Weights {
             }
         }
         match (op, output, constant) {
-            ("Identity", Some(output), _) if !inputs.is_empty() => {
+            ("Identity" | "Reshape", Some(output), _) if !inputs.is_empty() => {
                 self.alias.insert(output, inputs.swap_remove(0));
             }
             ("Constant", Some(output), Some(attribute)) => {
@@ -183,25 +210,40 @@ impl Weights {
     }
 
     fn add_tensor(&mut self, span: Range<usize>, name: Option<String>) -> Result<(), String> {
-        let (mut dims, mut kind, mut raw, mut own) = (vec![], 0, 0..0, String::new());
+        let (mut dims, mut kind, mut raw, mut own_name) = (vec![], 0, 0..0, String::new());
+        let mut own = Vec::new();
         for field in self.fields(span)? {
             match field.number {
-                1 if field.packed() => {
-                    let mut at = field.span.start;
-                    while at < field.span.end {
-                        dims.push(self.varint(&mut at)? as usize);
-                    }
-                }
-                1 => dims.push(field.value as usize),
+                1 => dims.extend(self.numbers(&field)?.iter().map(|n| *n as usize)),
                 2 => kind = field.value,
-                8 => own = self.text(field.span),
+                // Small 8-bit tensors come as a list of numbers, not as bytes.
+                5 => own.extend(self.numbers(&field)?.iter().map(|n| *n as u8)),
+                8 => own_name = self.text(field.span),
                 4 | 9 => raw = field.span,
                 _ => {}
             }
         }
-        self.entries
-            .insert(name.unwrap_or(own), Entry { dims, kind, raw });
+        let entry = Entry {
+            dims,
+            kind,
+            raw,
+            own,
+        };
+        self.entries.insert(name.unwrap_or(own_name), entry);
         Ok(())
+    }
+
+    /// The integers of a repeated field, whether they are packed or one by one.
+    fn numbers(&self, field: &Field) -> Result<Vec<u64>, String> {
+        if !field.packed() {
+            return Ok(vec![field.value]);
+        }
+        let mut at = field.span.start;
+        let mut numbers = Vec::new();
+        while at < field.span.end {
+            numbers.push(self.varint(&mut at)?);
+        }
+        Ok(numbers)
     }
 
     fn text(&self, span: Range<usize>) -> String {
@@ -395,6 +437,34 @@ mod tests {
         assert!(weights.of("/a/Conv", 0).unwrap_err().contains('x'));
         assert!(weights.of("/a/Conv", 9).is_err());
         assert!(weights.of("/b/Conv", 0).is_err());
+    }
+
+    #[test]
+    fn byte_tensors_come_as_bytes_or_as_a_list_of_numbers() {
+        let raw = [
+            vec![1 << 3, 3, 2 << 3, 2],
+            field(8, b"raw"),
+            field(9, &[7, 0, 255]),
+        ];
+        let list = [varint(200), varint((-3i64).cast_unsigned())].concat();
+        let list = [
+            vec![1 << 3, 2, 2 << 3, 3],
+            field(5, &list),
+            field(8, b"list"),
+        ];
+        let scalar = [vec![2 << 3, 2, 5 << 3], varint(130), field(8, b"scalar")];
+        let graph = [
+            field(5, &raw.concat()),
+            field(5, &list.concat()),
+            field(5, &scalar.concat()),
+        ];
+        let weights = open("bytes", &field(7, &graph.concat())).unwrap();
+        assert!(weights.is_signed("list") && !weights.is_signed("raw"));
+        assert_eq!(weights.bytes("raw").unwrap(), (&[3][..], &[7, 0, 255][..]));
+        assert_eq!(weights.named("raw").unwrap().data, [7.0, 0.0, 255.0]);
+        assert_eq!(weights.named("list").unwrap().data, [-56.0, -3.0]);
+        assert_eq!(weights.named("scalar").unwrap().data, [130.0]);
+        assert!(weights.bytes("none").is_err());
     }
 
     #[test]

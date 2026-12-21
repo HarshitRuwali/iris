@@ -1,11 +1,12 @@
 //! Hand-written AVX2 kernels for running small speech models on a CPU without a general
-//! runtime: a fork-join [`pool`], packed matrix products ([`gemm`]), convolutions in the
-//! frequency domain ([`spectral`]), vector maths ([`math`]) and a reader for the weights of an
+//! runtime: a fork-join [`pool`], packed matrix products ([`gemm`]), products with
+//! byte weights ([`bytes`]), convolutions in the frequency domain ([`spectral`]), vector maths ([`math`]) and a reader for the weights of an
 //! ONNX file ([`onnx`]).
 //!
 //! Everything here needs AVX2, FMA and F16C; call [`supported`] once before using any of it.
 
 pub mod buf;
+pub mod bytes;
 pub mod fft;
 pub mod gemm;
 pub mod math;
