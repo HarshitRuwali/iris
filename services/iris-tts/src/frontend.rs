@@ -123,7 +123,7 @@ fn value(field: u64, name: &str, kind: u64, dims: &[Option<u64>]) -> Vec<u8> {
     )
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_arch = "x86_64"))]
 mod tests {
     use super::write_echo_model;
     use iris_kernels::onnx::Weights;

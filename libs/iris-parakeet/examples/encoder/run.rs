@@ -1,5 +1,5 @@
-//! `encoder <encoder.int8.onnx> <features.f32> <reference dir>`: compare the features (made from
-//! `samples.f32` beside them) and the first two layers with reference dumps, then print times.
+//! See `main.rs`.
+
 use iris_kernels::onnx::Weights;
 use iris_parakeet::encoder::Encoder;
 use iris_parakeet::features::{Features, BANDS};
@@ -36,7 +36,7 @@ fn compare(name: &str, got: &[f32], want: &[f32]) {
     );
 }
 
-fn main() -> Result<(), String> {
+pub fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().collect();
     let [_, model, features, dir] = &args[..] else {
         return Err("usage: encoder <encoder.int8.onnx> <features.f32> <reference dir>".into());

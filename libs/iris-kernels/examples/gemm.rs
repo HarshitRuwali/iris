@@ -2,10 +2,14 @@
 //! their weights from the outer caches, as a spectral convolution does; one matrix shows what
 //! the micro-kernel can do.
 
-use iris_kernels::gemm::{multiply, Base, Packed, Rows};
-use std::time::Instant;
+#[cfg(not(target_arch = "x86_64"))]
+fn main() {}
 
+#[cfg(target_arch = "x86_64")]
 fn main() {
+    use iris_kernels::gemm::{multiply, Base, Packed, Rows};
+    use std::time::Instant;
+
     let arg: Vec<usize> = std::env::args()
         .skip(1)
         .filter_map(|a| a.parse().ok())

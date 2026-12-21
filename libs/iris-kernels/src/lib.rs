@@ -3,7 +3,9 @@
 //! byte weights ([`bytes`]), convolutions in the frequency domain ([`spectral`]), vector maths ([`math`]) and a reader for the weights of an
 //! ONNX file ([`onnx`]).
 //!
-//! Everything here needs AVX2, FMA and F16C; call [`supported`] once before using any of it.
+//! Everything here needs AVX2, FMA and F16C; call [`supported`] once before using any of it. On
+//! other processors than x86-64 the crate is empty.
+#![cfg(target_arch = "x86_64")]
 
 pub mod buf;
 pub mod bytes;

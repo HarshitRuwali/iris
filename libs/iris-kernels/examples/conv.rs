@@ -2,11 +2,15 @@
 //! <kernel> <dilation> <steps> <threads> [tile ...]`. Prints the best and the median time and
 //! the arithmetic the direct form would have needed per second.
 
-use iris_kernels::pool::Pool;
-use iris_kernels::spectral::{Conv, Moments, Scratch, Shape, Sink};
-use std::time::Instant;
+#[cfg(not(target_arch = "x86_64"))]
+fn main() {}
 
+#[cfg(target_arch = "x86_64")]
 fn main() {
+    use iris_kernels::pool::Pool;
+    use iris_kernels::spectral::{Conv, Moments, Scratch, Shape, Sink};
+    use std::time::Instant;
+
     let arg: Vec<usize> = std::env::args()
         .skip(1)
         .filter_map(|a| a.parse().ok())

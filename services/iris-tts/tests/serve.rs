@@ -157,6 +157,7 @@ fn serve_mode_end_to_end() {
     exercise_protocol(&server);
 }
 
+#[cfg(target_arch = "x86_64")]
 #[test]
 fn the_native_engine_serves_the_same_protocol() {
     let Some(model) = model_or_skip() else {
