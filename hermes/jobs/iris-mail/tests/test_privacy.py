@@ -258,7 +258,14 @@ class FetchPrivacyTests(PrivacyCase):
         for stub in stubs:
             self.assertEqual(
                 set(stub),
-                {"id", "from_name", "category", "sensitive", "internal_date_ms"},
+                {
+                    "id",
+                    "from_name",
+                    "category",
+                    "sensitive",
+                    "internal_date_ms",
+                    "account",
+                },
             )
         self.assertEqual(sum(1 for r in rows if not r.get("sensitive")), 3)
         self.assertIn("14 sensitive (", glance.stdout.splitlines()[-1])

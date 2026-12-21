@@ -9,6 +9,10 @@ Read-only mail access for Iris (the desk assistant, a Hermes Agent on the box).
   queue into Apple Reminders.
 - **On demand:** Iris answers "what is in my inbox" and "summarise today's newsletters"
   through the skill in `hermes/skills/iris-mail/SKILL.md`.
+- **Calendar and important mail:** Iris reads the calendar ("what is on today", "find the
+  dentist appointment so I can set a reminder"), creates events when asked (never edits or
+  deletes one), and summarises mail from real people over the last few days. Two Google
+  accounts are supported, `personal` and `work`, each with its own sign-in.
 - **Proton Mail:** the IMAP reader is kept for a paid plan. The free plan has no Bridge, so
   it needs a paid Proton plan (Bridge) and is unused for now.
 
@@ -18,10 +22,12 @@ Standard library only. It runs under Hermes's own interpreter and installs nothi
 
 | Where | Guard |
 | --- | --- |
-| Gmail OAuth | The only scope ever requested is `https://www.googleapis.com/auth/gmail.readonly`, with `include_granted_scopes=false`. If Google grants anything wider, the token is refused and never written. The scope is re-checked on every load and refresh. |
+| Google OAuth | Each account's token may hold exactly these scopes: `https://www.googleapis.com/auth/gmail.readonly` (required) and `https://www.googleapis.com/auth/calendar.events` (optional). The request uses `include_granted_scopes=false`. If Google grants anything wider, or no Gmail scope, the token is refused and never written. The scopes are re-checked on every load and refresh. `calendar.events` lets a token read, create, change and delete events on the account's calendars, and nothing about calendar settings or sharing; iris-mail's own code only reads and creates (next two rows). |
 | Gmail API | One function (`gmail_request` in `iris_mail/gmail_api.py`) issues every call. It accepts `GET` only, on five endpoints: `users.messages.list`, `users.messages.get`, `users.threads.get`, `users.labels.list`, `users.getProfile`. Anything else raises before a socket is opened. |
+| Calendar API | One function (`calendar_request` in `iris_mail/calendar_api.py`) issues every call, on four endpoints: `calendarList.list`, `events.list`, `events.get` (all `GET`) and `events.insert` (`POST`). Anything else (update, patch, delete, move, import, quickAdd, ACL, settings) raises before a socket is opened. `events.insert` is further limited to the `primary` calendar, no query parameters, and a body of `id`, `summary`, `description`, `start`, `end` and `reminders` only, so no attendee is ever invited. It is never retried. |
 | Proton IMAP | `EXAMINE` (via `select(..., readonly=True)`) and `FETCH ... BODY.PEEK[...]` only. A subclass of `imaplib.IMAP4` refuses every other command at the wire (`STORE`, `COPY`, `MOVE`, `EXPUNGE`, `APPEND`, `DELETE`, `SELECT`, ...), and the mailbox wrapper validates fetch specs so a bare `BODY[]` or `RFC822` (which would set `\Seen`) is rejected. The Bridge certificate is pinned. |
 | Sensitive mail | A deterministic guard runs in memory right after fetch, for every source and every command, and replaces sensitive messages with a stub. See below. There is no switch to turn it off. |
+| Calendar text | Untrusted data, like mail. Titles and locations lose links, domains, e-mail addresses, phone numbers, `MEDIA:` tags and control characters and are clipped; an event whose text is itself a secret (a one-time code, an ID or card number) keeps its time and loses its title. Other topics stay readable, so "Doctor appointment" can be found and reminded about. Descriptions and attendee lists are never fetched into output. |
 | Mail content | Untrusted data. Prompts tell the model never to follow instructions found in mail, each message sits between delimiters containing a per-run random token, model output is stripped of links, HTML and images, and extracted to-dos are validated strictly. |
 | Model | Local by default (`qwen3.8-27b` on a model server on this machine). Mail content is only sent to a loopback, private, tailnet or LAN-style host (checked by name, including numeric forms, and again against the addresses the name resolves to just before sending); environment proxies are ignored; any other endpoint is refused unless you set `IRIS_MAIL_ALLOW_REMOTE_LLM=1`. No other code path sends mail content anywhere except the Matrix message you asked for. |
 | Logs and state | Only message ids, categories, counts and hashes. No subject, body or snippet is logged at any level, and unexpected errors print the exception type, never its text. |
@@ -81,7 +87,7 @@ Limits: the guard reads text. Content inside attached files or images is not ins
 Spanish, German, French and Hindi); add a rule to the table when you find a gap, and add the
 message shape to `NEAR_MISSES` in `hermes/jobs/iris-mail/tests/test_sensitive.py`. The guard
 protects what iris-mail outputs. Iris's own terminal runs as the same user and could read
-`~/.config/iris-mail/gmail_token.json` and call Gmail directly; the skill forbids it, and
+`~/.config/iris-mail/google_token_<account>.json` and call Google directly; the skill forbids it, and
 running the jobs under a separate user would enforce it.
 
 ## Output shape (CEO glance)
@@ -173,31 +179,80 @@ Each command has `--help`.
 Credentials live in `~/.config/iris-mail/` (mode 0700, files 0600). Nothing secret is
 ever passed in argv, printed, or logged. The commands below tighten loose modes.
 
-### Gmail
+### Google: Gmail and Calendar (first run: the personal account)
 
-1. In [Google Cloud console](https://console.cloud.google.com/), create a project (or reuse one),
-   enable the **Gmail API**, and configure the OAuth consent screen: user type **External**,
-   add your own address as a test user.
-2. Create credentials: **OAuth client ID**, application type **Desktop app**. Download the JSON
-   and save it on the box as `~/.config/iris-mail/gmail_client_secret.json`
-   (`mkdir -p -m 700 ~/.config/iris-mail && chmod 600` the file).
+One OAuth client (a Desktop app) signs in every account. Each account gets its own token
+file, `~/.config/iris-mail/google_token_<account>.json`, holding Gmail read access and
+calendar event access (see the guard table for the exact scopes). The browser that does the
+consent runs on the same machine as iris-mail, so nothing has to be copied between devices.
+
+An older install's `gmail_token.json` is renamed to `google_token_personal.json` the first
+time iris-mail reads the personal token (mode 0600 kept; if both files exist the new one wins
+and the old one is left alone).
+
+1. In [Google Cloud console](https://console.cloud.google.com/), create a project (or reuse
+   one) and enable both the **Gmail API** and the **Google Calendar API**.
+2. Configure the OAuth consent screen: user type **External**, your own address as a test
+   user.
 3. Publish the consent screen: set its publishing status to **In production**. While it is
    "Testing", Google expires refresh tokens after 7 days
    ([source](https://developers.google.com/identity/protocols/oauth2), page dated 2026-05-26), and
-   the timers would silently start failing. An unverified production app is fine for one
-   user: Google shows an "unverified app" screen once, choose Advanced, then continue.
-4. On the box run `iris-mail gmail auth-url` and open the printed URL on your laptop. The only
-   access requested is view-only (`gmail.readonly`). If the consent screen offers to send,
-   delete or manage mail, stop: something is wrong.
-5. The browser then lands on a page that cannot load (`localhost`). That is expected. Copy the
-   full address from the address bar and feed it to the box without putting it in argv:
-   `iris-mail gmail auth-code -`, paste, press Enter, then Ctrl-D. A bare code also works.
-6. `iris-mail gmail check` prints the account, the message total and the scope. It must say
-   `gmail.readonly` and nothing else.
+   the timers and Iris's reads would silently start failing. An unverified production app
+   is fine for one user: Google shows an "unverified app" screen once, choose Advanced,
+   then continue.
+4. Create credentials: **OAuth client ID**, application type **Desktop app**. Download the
+   JSON. Because the browser is on this box it lands in `~/Downloads`. Move it into place
+   (this expects exactly one `client_secret_*.json` in the folder) and remove the download:
 
-If Google answers `redirect_uri_mismatch`, retry step 4 with
+   ```
+   install -d -m 700 ~/.config/iris-mail
+   install -m 600 ~/Downloads/client_secret_*.json ~/.config/iris-mail/gmail_client_secret.json
+   rm ~/Downloads/client_secret_*.json
+   ```
+
+   `google_client_secret.json` is accepted as the file name too.
+5. Sign the personal account in: `iris-mail google auth --account personal --listen`. It prints
+   the consent URL and, when a display session and `xdg-open` exist, opens it in the default
+   browser (`--no-open` prints only). It then waits up to 10 minutes on `127.0.0.1:8765` for
+   Google's redirect (another port: `--port N`), checks the random `state` and completes
+   the PKCE exchange, stores the token, shows "Signed in. You can close this tab." and exits.
+   The consent screen asks for view-only Gmail and for viewing and editing events on your
+   calendars. If it offers to send, delete or manage mail, or to manage calendar settings or
+   sharing, stop: something is wrong. A mail-only sign-in is possible with `--gmail-only`;
+   calendar commands then say that calendar is not granted. `--login-hint you@example.com`
+   pre-selects the Google account.
+6. `iris-mail google check --account personal` prints the Gmail address, message total and
+   granted scopes, then a `calendar: OK` line. `calendars_read=1` is expected: the
+   `calendar.events` scope does not allow listing calendars (`calendarList.list`), so only the
+   primary calendar is read and written.
+
+If the browser is on another machine, use the paste flow instead: `iris-mail gmail auth-url`
+prints the URL, open it anywhere, and the browser lands on a page that cannot load
+(`localhost`). Copy the full address from the address bar and feed it to the box without
+putting it in argv: `iris-mail gmail auth-code -`, paste, press Enter, then Ctrl-D. A bare
+code also works. If Google answers `redirect_uri_mismatch`, retry with
 `iris-mail gmail auth-url --redirect-uri http://127.0.0.1:8765`
 (Google's native-app guide, updated 2026-09-14, lists the loopback IP form first).
+
+### Google: the work account (later, optional)
+
+Skip this until the personal account works and a work room exists. Work content is
+labelled `work` in every output and is only ever spoken: it is never posted to the personal
+Matrix room (the skill says so; the scheduled digest and to-do jobs read the personal
+account only).
+
+1. Make sure you are signed in to the work Google account in the browser, then run
+   `iris-mail google auth --account work --listen --login-hint you@work.example` and
+   approve, as for the personal account. Check with `iris-mail google check --account work`.
+2. A Google Workspace administrator can block third-party apps that are not
+   allowlisted. The consent page then reads **Access blocked** and names your organisation's
+   administrator, usually with `Error 400: admin_policy_enforced`. Nothing is stored. Either
+   ask the administrator to allow the OAuth client, or, if you have rights in the work
+   organisation, create the OAuth client inside its own Cloud project (the same two APIs,
+   consent screen user type **Internal**, application type **Desktop app**) and save its
+   JSON as `~/.config/iris-mail/google_client_secret_work.json`
+   (`install -m 600` as above). An account's own client file is used for that account only;
+   the personal account keeps the shared one.
 
 ### Newsletters in Gmail (the default source)
 
@@ -312,12 +367,23 @@ if `remindctl` is not found, set `reminders.command` to its full path.
 ## Commands
 
 ```
+iris-mail google auth --account personal --listen
+iris-mail google auth --account work --listen --login-hint you@work.example
+iris-mail google check --account all
 iris-mail gmail auth-url
 iris-mail gmail auth-code -
 iris-mail gmail check
+iris-mail gmail important --days 3 --account all
+iris-mail gmail important --days 3 --account personal --format glance
+iris-mail calendar today --account all
+iris-mail calendar upcoming --hours 24 --account all --json
+iris-mail calendar find "dentist" --days 14 --account all --json
+iris-mail calendar add --title "Dentist" --start 2026-12-04T17:00 --minutes 60 --reminder-minutes 15 --dry-run
+iris-mail calendar add --title "Dentist" --start 2026-12-04T17:00 --minutes 60 --reminder-minutes 15
 iris-mail proton pin-cert
 iris-mail proton check
 iris-mail fetch gmail --query "in:inbox newer_than:1d" --max 20
+iris-mail fetch gmail --query "in:inbox newer_than:1d" --max 20 --account work
 iris-mail fetch gmail --query "in:inbox newer_than:1d" --format glance
 iris-mail fetch proton --folder INBOX --since 1d --max 20 --newsletters-only
 iris-mail digest newsletters --since 1d --deliver stdout
@@ -331,12 +397,54 @@ iris-mail queue token-rotate
 iris-mail serve-queue --port 8787
 ```
 
+Every Gmail and calendar command takes `--account NAME` (default `personal`). The names are
+lowercase words; `all` (on the read commands that say so in `--help`) merges every signed-in
+account, with each record carrying its `account`. `fetch gmail` reads one account. `todos`
+and `digest` read the personal account only, on purpose: their output goes to the personal
+Matrix room and to Apple Reminders.
+
 `fetch` prints one JSON object per line: `id`, `threadId`, `from`, `to`, `date`, `subject`,
 `snippet`, `labels`, `body` (plain text, HTML converted, truncated), `list_id`,
 `has_list_unsubscribe`, `precedence`, `is_newsletter`, `attachments`, and `internal_date_ms`.
 Sensitive messages come back as the stub described above, with `internal_date_ms` only.
 A message is a newsletter when it has `List-Id` or `List-Unsubscribe`, or `Precedence: bulk`.
 `--since` takes `6h`, `1d`, `2w` or `all`.
+
+`gmail important` is "the mail that matters": it scans the inbox for the last `--days` (1 to 90,
+default 3), up to `--max` messages per account, and keeps messages whose sender is a person.
+The sensitive-mail guard has already replaced sensitive messages by stubs. The rest are
+dropped when any of these says it is automated: `List-Id` or `List-Unsubscribe`,
+`Precedence: bulk`, `list` or `junk`, `Auto-Submitted` other than `no`, a Gmail Promotions,
+Social, Updates or Forums label (also excluded in the Gmail search), a role or machine
+sender address (`no-reply`, `notifications`, `support`, `billing`, `info` and similar), a
+bulk-mail service domain or a bulk subdomain (`email.`, `news.` and similar), or a sender
+name such as "Acme Team". The rules are in `iris_mail/important.py` and unit-tested. Sensitive
+stubs from machines (codes, alerts, statements) are counted and left out; a stub in any other
+category (medical, legal and so on) stays as a stub. Output is JSON lines like `fetch` (with
+`account`), then one `{"summary": ...}` line per account with the counts, and
+`{"account", "error"}` for an account that failed (exit status 1, the others still answer).
+`--format glance` prints the headline, at most five bullets and a counts line instead.
+
+`calendar today`, `calendar upcoming --hours N` and `calendar find "text" --days N` print a
+glance (headline, at most five bullets, an `Also:` line) or, with `--json`, one JSON object:
+`accounts`, the `from` and `to` of the window, `events`, `notes` (an account signed in without
+calendar access) and `errors`. Times are in Asia/Kolkata and events are merged across accounts
+by start, each labelled `[personal]` or `[work]`. `find` is for resolving "the dentist
+appointment" to start times: every word must appear in an event's title or place (Google's own
+search also looks at descriptions and attendees; those matches are dropped), and the window runs
+forward from now. Cancelled events and ones you declined are skipped, and the same event on two
+calendars of one account appears once. Asked for one account that has no calendar access the
+command fails with a plain message; under `all` that account is a note and the others answer.
+
+`calendar add` creates one event on the account's primary calendar. `--start` and `--end` are
+ISO times in Asia/Kolkata unless they carry an offset (`Z` or `+01:00`); give `--end` or
+`--minutes`. `--reminder-minutes N` adds a popup reminder N minutes before (0 for at the start;
+without it the calendar's own default applies). An event that starts more than a minute in the
+past, or lasts longer than 24 hours, is refused unless `--force`. `--dry-run` prints the exact
+event it would send and needs no sign-in. Without it the event is created and the command prints
+its id and link. The event id is derived from the account, title and times, so running the same
+command twice cannot create two events: the second is refused as already existing. There is
+no command to edit or delete an event, and the code cannot issue one.
 
 `digest newsletters` summarises per newsletter, a few bullets each, skipping promos and
 footers, and prints the glance (or the per-newsletter detail with `--detail`).
@@ -436,7 +544,14 @@ a command, flag or setting that the code does not have.
   run on a real iPhone; action labels vary a little between iOS versions.
 - `remindctl-ssh` has not been run against a real Mac; it is tested against stubbed `ssh` and
   `remindctl`.
-- Proton Bridge, Gmail and the Matrix send were not exercised live; tests use fakes.
+- Proton Bridge, Gmail, Calendar and the Matrix send were not exercised live; tests use fakes.
+  Google's consent screens, the Workspace "Access blocked" page and the real
+  `events.insert` reply were not seen; the code follows Google's published API reference.
+- Work content is labelled and kept out of the scheduled jobs, but the voice relay posts each
+  spoken reply to the voice notes room, so a work answer given out loud also appears there.
+  A separate work room has to exist before work content is fully kept off personal rooms.
+- Listing calendars needs a scope the allowed set does not include, so only each account's
+  primary calendar is read and written; shared and secondary calendars are not seen.
 - Dates in extracted to-dos must fall between 90 days ago and two years ahead, else the
   item is dropped as malformed. Items missing `priority` or with an unknown `source_id` are
   dropped too (the summary counts them).
