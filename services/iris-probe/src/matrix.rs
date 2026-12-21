@@ -20,6 +20,9 @@ const POLL_MS: u64 = 5000;
 const SETTLE_CAP: Duration = Duration::from_secs(300);
 /// The pause after a failed poll.
 const RETRY_PAUSE: Duration = Duration::from_secs(2);
+/// How far the homeserver's clock may run behind this machine's before an answer looks older
+/// than its question.
+const CLOCK_SLACK_MS: u64 = 5000;
 
 /// The credentials file.
 #[derive(Clone, Deserialize)]
@@ -250,8 +253,9 @@ pub struct Delta {
     pub encrypted: usize,
 }
 
-/// Read a `/sync` response. Nothing is filtered by time: the `since` token of the call
-/// already leaves out everything before the question.
+/// Read a `/sync` response. Nothing is filtered by time here: the `since` token should leave
+/// out everything before the question, and the collector drops what a stale token lets
+/// through (a homeserver can answer a repeated initial sync from a cache).
 pub fn parse_sync(reply: &Value, room: &str, iris: &str) -> Delta {
     let mut delta = Delta {
         next_batch: reply
@@ -338,6 +342,7 @@ pub struct Collector {
     encrypted: usize,
     last_activity: Option<f64>,
     seen_ids: std::collections::HashSet<String>,
+    asked_ms: u64,
 }
 
 impl Collector {
@@ -354,7 +359,16 @@ impl Collector {
             encrypted: 0,
             last_activity: None,
             seen_ids: std::collections::HashSet::new(),
+            asked_ms: 0,
         }
+    }
+
+    /// The question was sent at `ms` (milliseconds since the epoch, this machine's clock). A
+    /// message from more than `CLOCK_SLACK_MS` before that is an earlier case's answer, which a
+    /// stale sync token delivered again, and is not this case's.
+    pub fn asked_at(mut self, ms: u64) -> Collector {
+        self.asked_ms = ms;
+        self
     }
 
     /// Take a delta that was received `now` seconds after the question.
@@ -368,6 +382,9 @@ impl Collector {
             self.last_activity = Some(now);
         }
         for ev in &delta.events {
+            if ev.ts_ms.saturating_add(CLOCK_SLACK_MS) < self.asked_ms {
+                continue;
+            }
             if !self.seen_ids.insert(ev.event_id.clone()) {
                 continue;
             }
@@ -486,12 +503,13 @@ pub fn ask(server: &Homeserver, config: &Config, case: &Case) -> Result<Observat
         .ok_or_else(|| MatrixError("sync: no next_batch".to_owned()))?
         .to_owned();
     let started = Instant::now();
+    let asked_ms = now_ms();
     server.send_text(
         &config.room_id,
         &format!("iris-probe-{}", now_ms()),
         &case.text,
     )?;
-    let mut collector = Collector::new(case);
+    let mut collector = Collector::new(case).asked_at(asked_ms);
     let observed = loop {
         let now = started.elapsed().as_secs_f64();
         if collector.done(now) {
@@ -702,6 +720,30 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_older_than_the_question_is_not_this_cases() {
+        let c = case("");
+        let mut col = Collector::new(&c).asked_at(100_000);
+        let mut old = msg("$old", None, "It's 14:42");
+        old.ts_ms = 74_000;
+        let mut skewed = msg("$skew", None, "Paris");
+        skewed.ts_ms = 97_000;
+        col.add(&delta(vec![old]), 0.8);
+        assert!(
+            col.observation(1.0).messages.is_empty(),
+            "26 s before the question"
+        );
+        assert!(!col.done(30.0), "a replayed answer is no activity");
+        col.add(&delta(vec![skewed]), 5.0);
+        let o = col.observation(6.0);
+        assert_eq!(
+            o.messages.len(),
+            1,
+            "3 s of clock skew is still this case's"
+        );
+        assert_eq!(o.first_s, Some(5.0));
+    }
+
+    #[test]
     fn an_edit_of_an_older_message_is_not_this_cases() {
         let c = case("");
         let mut col = Collector::new(&c);
@@ -856,7 +898,7 @@ mod tests {
     fn a_failed_poll_at_the_deadline_returns_what_was_collected() {
         let steps: Vec<Step> = vec![
             (0, 200, json!({"next_batch": "s1"})),
-            answer("$a", 1),
+            answer("$a", now_ms()),
             (1300, 500, json!({"errcode": "M_UNKNOWN"})),
             (0, 200, response(vec![], &[])),
         ];
