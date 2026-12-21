@@ -33,10 +33,14 @@ shader tools.
   about 200 ms of work to speed up. `Recogniser::wake` gives it that notice; the listener calls
   it in the silence that ends an utterance.
 
+- **Jobs stay short.** The kernel resets a GPU queue whose job runs for longer than two
+  seconds. The work of a clip is cut into jobs of about 30 ms at full clock, so a long clip on a
+  slow clock stays far from that limit.
+
 ## Needs
 
 A Vulkan 1.2 GPU with half-precision arithmetic and 16-bit storage, and access to its render
-node; a CPU with AVX2, FMA and F16C. About 700 MB of GPU memory, which on an integrated GPU is
+node; a CPU with AVX2, FMA and F16C. About 750 MB of GPU memory, which on an integrated GPU is
 system memory. Clips up to one minute. On a desktop, access usually comes from the login on the
 seat (`getfacl /dev/dri/renderD128`): a user service that starts without one cannot open the GPU
 and the listener falls back to sherpa-onnx.
@@ -44,7 +48,7 @@ and the listener falls back to sherpa-onnx.
 ## Checking and timing
 
 ```bash
-cargo test --release -p iris-parakeet
+cargo test --release -p iris-parakeet   # every shader against its definition; needs the GPU
 cargo run --release -p iris-parakeet --example encoder -- <encoder.int8.onnx> <features.f32> <reference dir>
 tools/asr-bench/bench.py decode --out <dir> --name gpu -- target/release/examples/transcribe <model dir>
 ```

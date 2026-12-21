@@ -61,6 +61,14 @@ impl Buf {
             *self = Self::new(len + len / 8);
         }
     }
+
+    /// Free a buffer of more than `len` elements, so that one unusually large piece of work does
+    /// not hold its memory for good.
+    pub fn release_beyond(&mut self, len: usize) {
+        if self.len > len {
+            *self = Self::default();
+        }
+    }
 }
 
 /// Four floats as half-precision numbers, for data another processor reads.
@@ -176,5 +184,10 @@ mod tests {
         assert_eq!(&b[..], &[1.0, 2.0, 3.0]);
         b.grow(10);
         assert!(b.len() >= 10);
+        let len = b.len();
+        b.release_beyond(len);
+        assert_eq!(b.len(), len);
+        b.release_beyond(len - 1);
+        assert!(b.is_empty());
     }
 }

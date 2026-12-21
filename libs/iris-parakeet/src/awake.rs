@@ -62,7 +62,7 @@ fn spin(wish: &(Mutex<Wish>, Condvar), mut lane: Lane, work: Dispatch) {
     while !now.stop {
         if now.until.is_some_and(|until| until > Instant::now()) {
             drop(now);
-            if lane.run(&[work]).is_err() {
+            if lane.run(&[&[work]]).is_err() {
                 return; // the decode will meet the same error and report it
             }
             now = wish.lock().unwrap_or_else(PoisonError::into_inner);

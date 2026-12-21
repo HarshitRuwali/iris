@@ -26,7 +26,8 @@ fn failed(what: &str) -> impl Fn(vk::Result) -> String + '_ {
 pub struct Lane {
     device: ash::Device,
     queue: vk::Queue,
-    commands: vk::CommandBuffer,
+    /// One for every job of the longest submission so far.
+    commands: Vec<vk::CommandBuffer>,
     command_pool: vk::CommandPool,
     fence: vk::Fence,
     pipeline_layout: vk::PipelineLayout,
@@ -302,16 +303,17 @@ impl Gpu {
     }
 
     /// Run the dispatches one after the other, each seeing what the ones before it wrote, and
-    /// wait for the last.
-    pub fn run(&mut self, work: &[Dispatch]) -> Result<()> {
-        self.lane()?.run(work)
+    /// wait for the last. Every slice of `jobs` is a job of its own for the GPU: the kernel
+    /// resets a queue whose job runs for longer than it allows, two seconds by default.
+    pub fn run(&mut self, jobs: &[&[Dispatch]]) -> Result<()> {
+        self.lane()?.run(jobs)
     }
 
     fn lane(&mut self) -> Result<&mut Lane> {
         self.lane.as_mut().ok_or_else(|| "Vulkan: closed".into())
     }
 
-    /// [`Gpu::run`], returning the milliseconds the GPU spent on each dispatch.
+    /// [`Gpu::run`] of one job, returning the milliseconds the GPU spent on each dispatch.
     pub fn run_timed(&mut self, work: &[Dispatch]) -> Result<Vec<f64>> {
         let error = failed("cannot time a shader");
         let count = work.len() as u32 + 1;
@@ -321,7 +323,9 @@ impl Gpu {
         // SAFETY: the pool lives until its results are read, after the GPU has finished.
         unsafe {
             let pool = self.device.create_query_pool(&info, None).map_err(&error)?;
-            let done = self.lane().and_then(|lane| lane.submit(work, Some(pool)));
+            let done = self
+                .lane()
+                .and_then(|lane| lane.submit(&[work], Some(pool)));
             let mut ticks = vec![0u64; count as usize];
             let flags = vk::QueryResultFlags::TYPE_64;
             let read = self
@@ -352,12 +356,9 @@ impl Lane {
             let command_pool = device
                 .create_command_pool(&pool_info, None)
                 .map_err(&error)?;
-            let buffers = vk::CommandBufferAllocateInfo::default()
-                .command_pool(command_pool)
-                .command_buffer_count(1);
             Ok(Self {
                 queue: device.get_device_queue(family, index),
-                commands: device.allocate_command_buffers(&buffers).map_err(&error)?[0],
+                commands: Vec::new(),
                 command_pool,
                 fence: device
                     .create_fence(&vk::FenceCreateInfo::default(), None)
@@ -368,14 +369,67 @@ impl Lane {
         }
     }
 
-    /// Run the dispatches one after the other and wait for the last.
-    pub fn run(&mut self, work: &[Dispatch]) -> Result<()> {
-        self.submit(work, None)
+    /// See [`Gpu::run`].
+    pub fn run(&mut self, jobs: &[&[Dispatch]]) -> Result<()> {
+        self.submit(jobs, None)
     }
 
-    fn submit(&mut self, work: &[Dispatch], times: Option<vk::QueryPool>) -> Result<()> {
+    /// Have at least `count` command buffers.
+    fn grow(&mut self, count: usize) -> Result<()> {
+        let missing = count.saturating_sub(self.commands.len()) as u32;
+        if missing > 0 {
+            let info = vk::CommandBufferAllocateInfo::default()
+                .command_pool(self.command_pool)
+                .command_buffer_count(missing);
+            // SAFETY: the pool belongs to this lane and outlives its buffers.
+            let more = unsafe { self.device.allocate_command_buffers(&info) };
+            self.commands
+                .extend(more.map_err(failed("cannot make command buffers"))?);
+        }
+        Ok(())
+    }
+
+    fn submit(&mut self, jobs: &[&[Dispatch]], times: Option<vk::QueryPool>) -> Result<()> {
         let error = failed("cannot run a shader");
-        let (device, commands) = (&self.device, self.commands);
+        self.grow(jobs.len())?;
+        for (work, commands) in jobs.iter().zip(&self.commands) {
+            self.record(work, *commands, times).map_err(&error)?;
+        }
+        let last = jobs.len().saturating_sub(1);
+        // SAFETY: the command buffers were just recorded and are not in use, because every
+        // submission is waited for.
+        unsafe {
+            for (at, commands) in self.commands[..jobs.len()].iter().enumerate() {
+                let commands = [*commands];
+                let submit = [vk::SubmitInfo::default().command_buffers(&commands)];
+                let fence = if at == last {
+                    self.fence
+                } else {
+                    vk::Fence::null()
+                };
+                self.device
+                    .queue_submit(self.queue, &submit, fence)
+                    .map_err(&error)?;
+            }
+            if !jobs.is_empty() {
+                self.device
+                    .wait_for_fences(&[self.fence], true, TIMEOUT_NS)
+                    .map_err(failed("the GPU did not finish"))?;
+                self.device.reset_fences(&[self.fence]).map_err(&error)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Record one job. A barrier follows every dispatch, the last one too: the next job on this
+    /// queue sees everything as well.
+    fn record(
+        &self,
+        work: &[Dispatch],
+        commands: vk::CommandBuffer,
+        times: Option<vk::QueryPool>,
+    ) -> std::result::Result<(), vk::Result> {
+        let device = &self.device;
         let begin = vk::CommandBufferBeginInfo::default()
             .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
         let barrier = [vk::MemoryBarrier::default()
@@ -385,12 +439,11 @@ impl Lane {
             .src_access_mask(vk::AccessFlags::SHADER_WRITE)
             .dst_access_mask(vk::AccessFlags::HOST_READ)];
         let compute = vk::PipelineStageFlags::COMPUTE_SHADER;
-        // SAFETY: the command buffer is not in use, because every submission is waited for;
-        // pipelines and sets belong to this device.
+        let none = vk::DependencyFlags::empty();
+        // SAFETY: the command buffer is not in use (see `submit`); pipelines and sets belong to
+        // this device.
         unsafe {
-            device
-                .begin_command_buffer(commands, &begin)
-                .map_err(&error)?;
+            device.begin_command_buffer(commands, &begin)?;
             let mut bound = vk::Pipeline::null();
             if let Some(pool) = times {
                 device.cmd_reset_query_pool(commands, pool, 0, work.len() as u32 + 1);
@@ -419,25 +472,14 @@ impl Lane {
                 );
                 let [x, y, z] = one.groups;
                 device.cmd_dispatch(commands, x, y, z);
-                let none = vk::DependencyFlags::empty();
                 device.cmd_pipeline_barrier(commands, compute, compute, none, &barrier, &[], &[]);
                 if let Some(pool) = times {
                     device.cmd_write_timestamp(commands, compute, pool, at as u32 + 1);
                 }
             }
             let host = vk::PipelineStageFlags::HOST;
-            let none = vk::DependencyFlags::empty();
             device.cmd_pipeline_barrier(commands, compute, host, none, &to_host, &[], &[]);
-            device.end_command_buffer(commands).map_err(&error)?;
-            let submit = [commands];
-            let submit = [vk::SubmitInfo::default().command_buffers(&submit)];
-            device
-                .queue_submit(self.queue, &submit, self.fence)
-                .map_err(&error)?;
-            device
-                .wait_for_fences(&[self.fence], true, TIMEOUT_NS)
-                .map_err(failed("the GPU did not finish"))?;
-            device.reset_fences(&[self.fence]).map_err(&error)
+            device.end_command_buffer(commands)
         }
     }
 }
@@ -493,6 +535,7 @@ impl Buffer {
     }
 
     /// The contents as raw half-precision numbers.
+    #[cfg(test)]
     pub fn halves(&mut self) -> &mut [u16] {
         // SAFETY: as above.
         unsafe { std::slice::from_raw_parts_mut(self.ptr.cast(), self.len / 2) }

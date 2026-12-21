@@ -8,9 +8,11 @@
 mod awake;
 pub mod encoder;
 pub mod features;
-pub mod gpu;
+mod gpu;
 pub mod hotwords;
 pub mod search;
+#[cfg(test)]
+mod shader_tests;
 
 use encoder::{Encoder, MAX_STEPS};
 use features::Features;

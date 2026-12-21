@@ -23,6 +23,8 @@ const EPS: f32 = 1e-5;
 const DILATIONS: [usize; 3] = [1, 3, 5];
 /// Residual blocks per stage; their outputs are averaged.
 const BLOCKS: usize = 3;
+/// Working memory is kept for sentences up to this many values in the last stage: 12 seconds.
+const KEPT: usize = 12 * 4800 * 128;
 
 /// FFT length for a convolution of `channels` and `kernel`, by measurement: longer tiles need
 /// fewer products per step but more weights and larger spectra.
@@ -525,6 +527,14 @@ impl Vocoder {
             moments: &mut Moments::default(),
         };
         self.last.run(pool, &mut work.scratch, steps, load, sink);
+        for buf in [
+            &mut work.input,
+            &mut work.running,
+            &mut work.between,
+            &mut work.total,
+        ] {
+            buf.release_beyond(KEPT);
+        }
         self.synthesis.run(pool, &mut out)
     }
 }

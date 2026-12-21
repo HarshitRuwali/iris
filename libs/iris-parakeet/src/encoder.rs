@@ -11,6 +11,7 @@ use crate::features::BANDS;
 use crate::gpu::{Bindings, Buffer, Dispatch, Gpu, Shader};
 use iris_kernels::buf::store_half4;
 use iris_kernels::onnx::{Tensor, Weights};
+use std::ops::Range;
 use std::time::{Duration, Instant};
 
 /// Values of a step of the output.
@@ -28,6 +29,10 @@ const HEADS: usize = 8;
 const BLOCK: usize = 8;
 /// Columns one workgroup of the product makes.
 const GROUP: usize = 64;
+/// Work of one GPU job, in millions of multiply-adds: about 30 ms at full clock, and still far
+/// from the two seconds after which the kernel resets the queue when the clock is at its lowest
+/// and other programs draw.
+const JOB: usize = 30_000;
 /// Bytes between things in the table of constants: any device can bind there.
 const ALIGN: usize = 256;
 
@@ -125,6 +130,29 @@ struct Step {
 }
 
 impl Step {
+    /// Millions of multiply-adds, roughly; attention works in single precision and counts more.
+    fn work(&self, length: Length) -> usize {
+        let steps = length.steps;
+        let work = match self.kind {
+            Kind::Product {
+                rows,
+                inner,
+                columns,
+            } => {
+                let rows = match rows {
+                    Rows::Steps => steps,
+                    Rows::Bands32 => length.quarter * 32,
+                    Rows::Bands16 => steps * 16,
+                };
+                rows * inner * columns
+            }
+            Kind::Attention => steps * steps * CHANNELS * 16,
+            Kind::First => length.quarter * 32 * FRONT * 400,
+            Kind::Norm | Kind::Conv | Kind::Halve | Kind::Flatten => steps * CHANNELS * 100,
+        };
+        work / 1_000_000
+    }
+
     fn dispatch(&self, length: Length) -> Dispatch {
         let Length {
             frames,
@@ -625,7 +653,7 @@ impl<'a> Builder<'a> {
                 bindings,
                 kind,
             };
-            self.gpu.run(&[step.dispatch(Length::new(rows * 8))])?;
+            self.gpu.run(&[&[step.dispatch(Length::new(rows * 8))]])?;
         }
         Ok(())
     }
@@ -738,12 +766,12 @@ impl Encoder {
             return Err(format!("{steps} steps; the encoder takes 1 to {MAX_STEPS}"));
         }
         self.input.floats()[..features.len()].copy_from_slice(features);
-        let work: Vec<Dispatch> = self.steps[..count]
-            .iter()
-            .map(|step| step.dispatch(length))
-            .collect();
+        let steps = &self.steps[..count];
+        let work: Vec<Dispatch> = steps.iter().map(|step| step.dispatch(length)).collect();
+        let jobs = split(steps.iter().map(|step| step.work(length)), JOB);
+        let jobs: Vec<&[Dispatch]> = jobs.into_iter().map(|job| &work[job]).collect();
         self.awake.until(Instant::now());
-        self.gpu.run(&work)?;
+        self.gpu.run(&jobs)?;
         Ok(length)
     }
 
@@ -769,6 +797,24 @@ impl Encoder {
     }
 }
 
+/// Cut a list into runs of at most `most` in sum; an item that is larger gets a run of its own.
+fn split(sizes: impl Iterator<Item = usize>, most: usize) -> Vec<Range<usize>> {
+    let mut runs = Vec::new();
+    let (mut from, mut sum, mut count) = (0, 0, 0);
+    for (at, size) in sizes.enumerate() {
+        if at > from && sum + size > most {
+            runs.push(from..at);
+            (from, sum) = (at, 0);
+        }
+        sum += size;
+        count = at + 1;
+    }
+    if from < count {
+        runs.push(from..count);
+    }
+    runs
+}
+
 /// Rows of `width` floats out of blocks of eight steps.
 fn read_blocks(from: &mut Buffer, steps: usize, width: usize) -> Vec<f32> {
     let from = from.floats();
@@ -779,4 +825,20 @@ fn read_blocks(from: &mut Buffer, steps: usize, width: usize) -> Vec<f32> {
         out.copy_from_slice(&from[at * 4..][..4]);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split;
+
+    #[test]
+    fn jobs_are_as_large_as_allowed_and_cover_everything_once() {
+        let runs = |sizes: &[usize]| split(sizes.iter().copied(), 10);
+        assert_eq!(runs(&[4, 6, 1, 9, 1]), [0..2, 2..4, 4..5]);
+        assert_eq!(runs(&[3]).len(), 1);
+        assert!(runs(&[]).is_empty());
+        // Too large for the limit: alone.
+        assert_eq!(runs(&[1, 25, 1, 1]), [0..1, 1..2, 2..4]);
+        assert_eq!(runs(&[25, 25]), [0..1, 1..2]);
+    }
 }
