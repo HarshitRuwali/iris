@@ -35,7 +35,7 @@ settings and how to add a skill are in the
 ## Installing
 
 `deploy/voice/install.sh relay` copies the package to `IRIS_BRAIN_DIR` (default
-`~/.local/share/iris-brain`) and replaces its `skills/` folder. Installing it turns nothing on:
+`~/.local/share/iris-brain`) and removes a skill that is no longer in the checkout. Installing it turns nothing on:
 the relay loads it only when `IRIS_BRAIN=1` is in its environment, and a package that is not
 installed or does not load is logged once (`brain unavailable: <error>`) and the relay carries on
 without it. The relay reads the package at start, so a change to it takes effect when the relay next starts.

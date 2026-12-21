@@ -28,15 +28,19 @@ unset r
 restart=(iris-voice-relay.service)
 
 # iris-brain: a package the relay loads by path only when IRIS_BRAIN=1 (off by default), so it
-# goes to its own folder (IRIS_BRAIN_DIR) and is not a plain `files` copy. The skills folder is
-# replaced, so a skill removed from the checkout is not left behind. Nothing is restarted for it:
-# the relay reads it at start.
+# goes to its own folder (IRIS_BRAIN_DIR) and is not a plain `files` copy. A file is copied only
+# when it differs, and a skill removed from the checkout is removed from the folder, so a second
+# run plans nothing. Nothing is restarted for it: the relay reads it at start.
 post() {
-  local brain_dir="${IRIS_BRAIN_DIR:-$HOME/.local/share/iris-brain}" f
-  run install -d "$brain_dir" "$brain_dir/skills"
-  run rm -f "$brain_dir"/skills/*.py
+  local brain_dir="${IRIS_BRAIN_DIR:-$HOME/.local/share/iris-brain}" f old
+  [ -d "$brain_dir/skills" ] || run install -d "$brain_dir" "$brain_dir/skills"
   for f in services/iris-brain/*.py services/iris-brain/skills/*.py; do
-    run install -m 0644 "$f" "$brain_dir/${f#services/iris-brain/}"
+    cmp -s "$f" "$brain_dir/${f#services/iris-brain/}" \
+      || run install -m 0644 "$f" "$brain_dir/${f#services/iris-brain/}"
+  done
+  for old in "$brain_dir"/skills/*.py; do
+    [ -e "$old" ] || continue
+    [ -e "services/iris-brain/skills/$(basename "$old")" ] || run rm -f "$old"
   done
 }
 
