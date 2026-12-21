@@ -172,7 +172,8 @@ timeout of one hour for a tick that builds and waits for the gateway. Its `PATH`
 
 ## Why the deploy pulls
 
-The repository is private and the machine that runs Iris is not reachable from GitHub. A GitHub
+The repository is public, which does not make the machine that runs Iris reachable: it is not
+reachable from GitHub. A GitHub
 hosted job could not push a deploy in, and a self-hosted runner on the voice machine would let
 any workflow code run there with the owner's rights: the machine holds the microphone, the
 speaker, the Matrix session and the Hermes credentials. So the machine asks instead: a timer
