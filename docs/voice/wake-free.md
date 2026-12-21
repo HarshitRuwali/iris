@@ -181,6 +181,52 @@ runs every case N times; `--ignore-dialog` leaves the conversations out, which i
 the filter as they were before the conversation feature; `--show-errors` lists the cases that were wrong. Run it again after any
 change to the prompt or the model.
 
+## The Rust judge
+
+`services/iris-judge` also builds a Rust `iris-judge` with the same decisions, prompts, settings,
+files, log and journal lines, and command line. `deploy/voice/install.sh judge-rs` installs it as
+`~/.local/bin/iris-judge-rs`. The service keeps running the Python judge until a drop-in says
+otherwise.
+
+Switch it on, from the checkout:
+
+```
+install -D -m 0644 deploy/voice/iris-judge-rust.conf ~/.config/systemd/user/iris-judge.service.d/rust.conf
+systemctl --user daemon-reload
+systemctl --user restart iris-judge.service
+```
+
+Switch back:
+
+```
+rm ~/.config/systemd/user/iris-judge.service.d/rust.conf
+systemctl --user daemon-reload
+systemctl --user restart iris-judge.service
+```
+
+The daily report and `prune` keep running from the Python program.
+
+How it differs:
+
+- It learns of a new utterance from inotify instead of looking every 100 ms. It lists the two day
+  directories again every 30 s, and looks every 100 ms only while a json does not parse yet, the
+  room directory does not exist or a directory cannot be watched.
+- The text after `model error:` for a broken connection or an unreadable answer, and after
+  `skipping <file>:` for a json that does not parse, is worded by the Rust libraries.
+- An `https` model URL is checked against the root certificates built into the program, not the
+  system's.
+- A truncated answer, one that is not HTTP and an endless redirect count as a connection error:
+  one request, then the 30 s backoff. The Python judge asks again for the next candidate, and for
+  the first two writes no log row.
+- If inotify cannot be set up at all, it exits with `cannot watch the room` and systemd restarts
+  it.
+
+`IRIS_JUDGE_TIMEOUT_S` limits each send and each read in both, so an answer that keeps arriving
+is not cut off.
+
+`cargo test -p iris-judge` runs both judges against one fake model and compares what they send
+and write (`services/iris-judge/tests/parity_driver.py`; with `--measure` it times both).
+
 ## Limits
 
 - Every judged request waits for the model: about 0.6 s on an idle GPU, longer when the model

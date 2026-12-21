@@ -10,6 +10,7 @@
 //!   at `\n` and `\r\n` only.
 //! - [`push_json_escaped`] is the body of a string as `json.dumps` writes it with its defaults:
 //!   ASCII only, every other character as `\uXXXX` (a surrogate pair above the basic plane).
+//!   [`push_json_escaped_utf8`] is the same with `ensure_ascii=False`.
 //! - [`py_repr`] is Python's `repr()` of a string, with every character `str.isprintable` refuses
 //!   escaped as Python escapes it.
 
@@ -64,6 +65,16 @@ pub fn lines(text: &str) -> Vec<&str> {
 /// the quote, the backslash and the control characters with a short escape (`\n`, `\t` and so on)
 /// are escaped, every character outside the printable ASCII range as `\uXXXX`.
 pub fn push_json_escaped(out: &mut String, text: &str) {
+    escape(out, text, true);
+}
+
+/// As [`push_json_escaped`], for `ensure_ascii=False`: only the quote, the backslash and the
+/// characters below a space are escaped, everything else is appended as it is.
+pub fn push_json_escaped_utf8(out: &mut String, text: &str) {
+    escape(out, text, false);
+}
+
+fn escape(out: &mut String, text: &str, ascii: bool) {
     use std::fmt::Write;
     for c in text.chars() {
         match c {
@@ -75,6 +86,7 @@ pub fn push_json_escaped(out: &mut String, text: &str) {
             '\u{8}' => out.push_str("\\b"),
             '\u{c}' => out.push_str("\\f"),
             ' '..='~' => out.push(c),
+            c if !ascii && c > '~' => out.push(c),
             c => {
                 let mut units = [0u16; 2];
                 for unit in c.encode_utf16(&mut units) {
@@ -163,7 +175,14 @@ pub fn py_repr(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_space, lines, push_json_escaped, py_repr, trim};
+    use super::{is_space, lines, push_json_escaped, push_json_escaped_utf8, py_repr, trim};
+
+    #[test]
+    fn utf8_json_escapes_only_what_python_does() {
+        let mut out = String::new();
+        push_json_escaped_utf8(&mut out, "\"\\\n\u{1}\u{7f}é\u{2028}");
+        assert_eq!(out, "\\\"\\\\\\n\\u0001\u{7f}é\u{2028}");
+    }
 
     #[test]
     fn repr_is_pythons() {
