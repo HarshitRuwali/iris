@@ -868,14 +868,14 @@ def test_a_yes_or_no_question_is_answered_in_the_same_session():
     out = brain.ask("pixel", "restart the proxy")
     check(out["reply"].endswith("Yes or no?"), f"{out}")
     first = hermes_bodies()[0]["session_id"]
-    out = brain.ask("pixel", "yes")
+    out = brain.ask("pixel", "yes", press=True)
     check(out["path"] == "hermes" and out["reply"] == "Restarted.", f"{out}")
     second = hermes_bodies()[1]
     check(second["session_id"] == first and second["input"] == "yes", f"{second}")
     check("conversation_history" not in second, "the answer carried a history")
     check(brain.pending == {}, "the question stayed open")
     SCRIPT.append({"output": "Hello."})
-    brain.ask("pixel", "yes")
+    brain.ask("pixel", "yes", press=True)
     check(hermes_bodies()[2]["session_id"] != first, "a second yes reused the session")
 
 
@@ -886,14 +886,44 @@ def test_a_question_lapses_and_belongs_to_its_device():
     )
     brain.ask("pixel", "delete the logs")
     first = hermes_bodies()[0]["session_id"]
-    brain.ask("watch", "yes")
+    brain.ask("watch", "yes", press=True)
     check(
         hermes_bodies()[1]["session_id"] != first,
         "another device answered the question",
     )
     brain.pending["pixel"]["at"] -= m.YESNO_LAPSE_S + 5
-    brain.ask("pixel", "yes")
+    brain.ask("pixel", "yes", press=True)
     check(hermes_bodies()[2]["session_id"] != first, "a lapsed question was answered")
+
+
+def test_a_yes_or_no_needs_a_press_and_a_refused_one_clears_the_question():
+    _r, brain = sandbox()
+    SCRIPT.extend(
+        [
+            {"output": "I would restart the proxy. Yes or no?"},
+            {"output": "Hello."},
+            {"output": "Hello."},
+        ]
+    )
+    out = brain.ask("pixel", "restart the proxy", press=True)
+    check(out["asks_yes_no"] is True, f"the reply did not say it waits: {out}")
+    first = hermes_bodies()[0]["session_id"]
+    out = brain.ask("pixel", "yes")  # a recording the app started by itself
+    second = hermes_bodies()[1]
+    check(second["session_id"] != first, "an unmarked yes answered the question")
+    check(out["asks_yes_no"] is False, f"{out}")
+    check(brain.pending == {}, "the refused answer left the question open")
+    brain.ask("pixel", "yes", press=True)  # the question is gone: no answer either
+    check(
+        hermes_bodies()[2]["session_id"] != first, "the cleared question was answered"
+    )
+
+
+def test_a_reply_that_is_not_a_yes_or_no_question_does_not_wait():
+    _r, brain = sandbox()
+    SCRIPT.append({"output": "Which one do you mean?"})
+    out = brain.ask("pixel", "tell me about the moon")
+    check(out["asks_yes_no"] is False and brain.pending == {}, f"{out}")
 
 
 def test_nothing_heard_is_the_not_caught_line_and_nothing_is_kept():
@@ -1026,12 +1056,13 @@ def test_synthesize_uses_a_private_directory_and_removes_it():
 
 class FakeBrain:
     def __init__(self):
-        self.calls, self.fail = [], False
+        self.calls, self.presses, self.fail = [], [], False
         self.gate = None  # an Event: ask() waits for it when set
         self.entered = threading.Semaphore(0)  # nosafe: SAFE401
 
-    def ask(self, device, text):
+    def ask(self, device, text, press=False):
         self.calls.append((device, text))
+        self.presses.append(press)
         if self.gate is not None:
             self.entered.release()
             self.gate.wait(15)
@@ -1202,6 +1233,7 @@ def test_http_json_ask():
             {"text": 5},
             {"text": "x" * 2001},
             {"text": "x", "audio": "yes"},
+            {"text": "x", "press": "yes"},
             [1],
         ):
             status = h.ask_json(bad)[0]
@@ -1214,6 +1246,22 @@ def test_http_json_ask():
         )
         check(status == 400, "invalid JSON")
         check(h.ask_json({"text": "x" * 2000})[0] == 200, "2000 characters is allowed")
+
+
+def test_http_press_reaches_the_brain_only_when_the_client_says_so():
+    with http_server() as h:
+        h.ask_json({"text": "yes"})
+        h.ask_json({"text": "yes", "press": False})
+        h.ask_json({"text": "yes", "press": True})
+        wav = make_wav(frames=400)
+        h.ask_wav(wav)
+        h.ask_wav(wav, path="/v1/ask?press=1")
+        h.ask_wav(wav, path="/v1/ask?press=0")
+        h.ask_wav(wav, path="/v1/ask?press=true")
+        check(
+            h.brain.presses == [False, False, True, False, True, False, False],
+            f"{h.brain.presses}",
+        )
 
 
 def test_http_wav_ask():

@@ -98,7 +98,8 @@ is kept in the crate's `proptest-regressions/` folder. The Python ones are descr
 Fails when a tracked file names a particular owner's machines, accounts or organisation
 (found by the runner like any `tests/*-test.py`; standard library only). It reads every
 tracked text file for shapes (a tailnet address outside `100.64.0.0/24`, a tailnet name that
-is not a placeholder, a hardware address outside the placeholder ranges, a home directory of
+is not a placeholder, a hardware address outside the placeholder ranges, an Apple team id other than the
+placeholder, a bundle id outside `com.example` and Apple's own, a home directory of
 a real-looking account, a Matrix id or a mail address on a domain that is not reserved for
 examples) and for words: each word and hyphenated compound is hashed and compared with a
 list of hashes of names that were once written into the repo, so the check does not hold the

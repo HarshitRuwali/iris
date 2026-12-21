@@ -167,6 +167,7 @@ libs/        shared Rust crates, one folder per crate, each with a README.md
 hermes/      what runs inside Hermes or as its jobs on the box: plugins, config, jobs, skills
 deploy/      how the programs are installed and run (see deploy/README.md)
 tools/       command-line tools: offline developer tools, and iris-learn, the weekly learning job installed on the box
+apps/        the iPhone and Apple Watch apps (Swift), built on a Mac, one folder per app, each with a README.md
 tests/       checks over the repo (see tests/README.md)
 skills/      agent skills that set Iris up on a machine, one per part (see docs/setup.md);
              the skills Iris herself uses are under hermes/skills/

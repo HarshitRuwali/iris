@@ -10,7 +10,7 @@ Follow the ground rules in `skills/iris-setup/RULES.md`.
 
 In commands below, `<checkout>` is the directory of this repository's checkout (the one that holds `deploy/voice/install.sh`); `<name>`-style words in angle brackets are values to fill in.
 
-What this repo does not contain: the phone app. `docs/voice/phone.md` says the app that calls the endpoint "lives on another branch, not in this repository", and no setup for a phone-side client (a Shortcut, an app, a watch) is documented anywhere in this checkout. What the repo gives is the HTTP API (below) and the token. So the person's part on the phone is only to put the endpoint address and their token into whatever client they use; say so honestly and do not invent app steps.
+The phone app is in this repo, in `apps/iris-phone` (an iPhone and Apple Watch app, built with Xcode on a Mac; `apps/iris-phone/README.md` has the build steps and `Config/Local.xcconfig.example` the signing values). It cannot be built or installed from this machine, so the person's part on the phone is to build it on their Mac, or to put the endpoint address and their token into another client they use. Do not invent steps beyond that README. A client that records on its own (not started by a press) must not send `?press=1`: a yes or no is accepted as the answer to a "Yes or no?" question only from a press (`docs/voice/phone.md`, "Approvals and questions").
 
 ## Ask the person
 
@@ -131,7 +131,7 @@ Done means: endpoint listening on loopback, ping works with the token and fails 
 ## Tell the person
 
 - The endpoint address for the client: `https://<this machine's tailnet name>/iris` (the client calls `/v1/ping` and `/v1/ask` under it), the device name, and that the token is theirs alone, shown once; if lost, it is revoked (`iris-phone revoke <name>`, effective at once, no restart) and replaced.
-- That the app is not in this repository, so what they do on the phone is configure their client with the address and the token.
+- That the app is in `apps/iris-phone` and has to be built on a Mac with Xcode (its README has the steps); or, with another client, to configure it with the address and the token.
 - What the phone path does and does not do (from `docs/voice/phone.md`): the answer comes back as text and as her voice; the exchange is posted to the voice notes room (or the work room if it is work); a timer set from the phone rings at the desk; music, volume and lamp commands act on the desk; an approval request on a phone run is denied (a critical action has to be asked again at the desk); a reply ending "Yes or no?" can be answered by the next plain yes or no from the same device within two minutes; the voiceprint gate and call mode do not apply (the token is the proof of who asks); there is no push notification, a late answer goes to the room; at most three requests at once.
 - Privacy: recordings are held in memory and never written to disk; no transcript, reply, audio or token is logged.
 - How to turn it off: `IRIS_PHONE_PORT=0` in the settings file (set with the helper of `iris-setup-site`) plus one relay restart, and remove the path with the `tailscale serve` command used above with `off` appended (the form `docs/voice/dashboard.md` describes for the dashboard; not run here).

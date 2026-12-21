@@ -6,7 +6,8 @@ The folder list is in the [README](../README.md#layout). Dependencies run one wa
 crate goes in `libs/` and depends on nothing in the repo but other `libs/`; `services/` use
 `libs/` only, and a service never depends on another service. `deploy/` installs `services/`,
 and nothing reads `deploy/`. `tests/` and `.github/` may read anything, and nothing reads
-them. `hermes/` holds code that runs inside Hermes and reads nothing else in the repo. `docs/`
+them. `hermes/` holds code that runs inside Hermes and reads nothing else in the repo. `apps/` reach
+the relay over HTTP only and read nothing else in the repo. `docs/`
 and `policy/` are read, never depend on code. `tests/layout-test.sh` enforces the layout and
 checks that code under `services/` and `libs/` does not name `deploy/`, `.github/`, `tests/`
 or another service, and does not climb with a literal `../..` or `parents[N]` (N >= 2); a
