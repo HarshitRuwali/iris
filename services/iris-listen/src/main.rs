@@ -78,7 +78,7 @@
 //! | `WAKE_BUSY_S` | `15.0` | The `"busy"` of a wake session counts the utterances without a wake phrase (ignored, lone media commands and empty transcripts; nothing routed as a follow-up counts, which covers speech in a follow or answer window and the next phrase of an open wake or follow session, and neither do captures the VAD heard no speech in) that ended within this many seconds before the start of the wake's capture. The listener also counts the non-empty ones: a weak wake with 2 or more of them keeps no missed captures and does not duck (see `MISS_DIR`, `DUCK`); `busy` in the json still counts the empty ones. A number above 0; anything else stops the listener at start. |
 //! | `VAD_MODEL` | unset | Path to `silero_vad.onnx`. When set, the Silero VAD decides whether he is still speaking; otherwise a dB threshold above the noise floor does. |
 //! | `END_SILENCE_S` | `0.6` with `VAD_MODEL`, else `0.8` | Seconds without speech that end an utterance. |
-//! | `PAUSE_DECODE_S` | unset (off) | Decode ahead of the close: unset, empty or `0` is off. At this many seconds without speech (under `END_SILENCE_S`; `0.2` is the measured value) the capture so far, padded with silence to the length it will close at, is decoded; when the capture then closes by silence with no speech in between, that text is used, the close does not wait for the decoder and the utterance's log line carries ` ahead=1`. A pause he speaks on after costs one extra decode. The audio loop stands still for the decode, the input buffers meanwhile. The text can differ from a decode of the capture as closed, since the last chunks are silence instead of the room. |
+//! | `PAUSE_DECODE_S` | unset (off) | Decode ahead of the close: unset, empty or `0` is off. At this many seconds without speech (under `END_SILENCE_S`; `0.2` is the measured value), a capture of a wake or follow conversation, or one that carries a keyword-spotter hit, is decoded as far as it goes, padded with silence to the length it will close at; when it then closes by silence with no speech in between, that text is used, and the utterance's log line carries ` ahead_s=` (the seconds that decode took; `decode_s=` is then only what the close still waited). `heard_ms` is taken from the start of that decode. The text is there sooner, so what acts on the transcript (a bare wake's acknowledgement, stop and hold phrases, a lone media command) acts sooner; a session is still spooled `DISPATCH_S` or `DISPATCH_FINAL_S` of audio after the close, so it gains only the part of the decode longer than that wait. A pause he speaks on after, or an early close, costs one extra decode. The audio loop stands still for the decode, the input buffers meanwhile. The text can differ from a decode of the capture as closed, since the last chunks are silence instead of the room. |
 //! | `MAX_UTTERANCE_S` | `20.0` | Longest single utterance in seconds. |
 //! | `EARLY` | `1` | Early close; needs `WAKE_TEXT`. `0`, `off`, `false` or `no` turn it off (nothing is decoded early, behaviour as without it), `1`, `on`, `true` or `yes` leave it on, any other value stops the listener at start. While a capture belongs to a wake or follow conversation (a wake or follow session is open or a follow window covers its start), or its partial carries a wake phrase, the capture so far is decoded every `EARLY_POLL_S` of audio, as long as the command text could still grow into one of the listener's small commands (time, date, music transport and volume, play by name or artist, timers, thanks, goodbye, stop talking) and the capture is under `EARLY_MAX_S`. A capture outside a conversation costs no decode of its own: one that carries a keyword-spotter hit is decoded once at 1.2 s for a wake phrase, and the barge-in partial serves too. When a partial is a finished command (exact, every slot filled, no trailing "and", "then", "also", "but", "or", "the", "a", "an", "my" or "some") and `EARLY_CONFIRM_S` of silence follows, the capture closes at once and the session is spooled at once, skipping `DISPATCH_S`, with `"early": true` and `"intent"` in the json. Never closed on early: a lone "play", "stop" or "cancel", a slipped match (a command word one edit off), and any command that fills a free-text slot (`play <name>`, `play songs by <artist>`, the reminder of "remind me ... to <what>"), which the normal end of the utterance handles; decoding stops once the text enters such a slot. |
 //! | `STOP_HOLD` | `1` | The kinds of `.barge` and the whole-utterance stop and hold phrases. `0`, `off`, `false` or `no` turn it off (`.barge` empty, logged `BARGE-IN`, no phrase consumed), `1`, `on`, `true` or `yes` leave it on, any other value stops the listener at start. Needs `SPOOL_DIR`. Keep it on or off together with the relay's `IRIS_STOP_HOLD`; the relay is deployed first. While `.speaking` exists (a partial transcript is classified too), or a barge-in was written for the utterance, or `.pending` exists, or an open session with a command is not spooled yet, a finished utterance that is a whole stop or hold phrase is written to `.barge` and not spooled, and a stop drops that session (`SESSION dropped (stop)`); in a busy room, while she is silent, the phrase needs her name. See `docs/voice/behaviour.md`. |
@@ -226,8 +226,8 @@ use iris_listen::spool::{self, SpoolError};
 use iris_listen::turn::{self, FailLog, TurnCfg, TurnClient};
 use iris_listen::{
     bare_wake_counts, barge_action, barge_words, call_passes, checked_num, db, decode_retrying,
-    dispatch_wait, early_enabled, heard_at_ms, hotwords_score, is_call_start, match_line,
-    name_at_field, non_negative, now_ms, partial_barge, pause_decode_chunks, pick_ack,
+    dispatch_wait, early_enabled, heard_at_ms, held_or_decode, hotwords_score, is_call_start,
+    match_line, name_at_field, non_negative, now_ms, partial_barge, pause_decode_chunks, pick_ack,
     plan_bare_wake, plan_hotwords, positive, quiet_chunks, relay_intent, route_utterance_kws,
     save_wav, serve_transcripts, session_due, session_origin, silero_vad_config, skip_decode,
     spool_body, starts_another, stop_hold_enabled, switch_enabled, take_if_due, wav_bytes, AckPlay,
@@ -1463,14 +1463,26 @@ impl Listener {
     }
 
     /// `PAUSE_DECODE_S`: decode the open capture once its pause is long enough, ahead of the
-    /// close ([`PauseDecode`]).
+    /// close ([`PauseDecode`]). Only a capture of his conversation, or one the spotter hit.
     fn decode_ahead(&mut self) {
+        let (conversation, hit) = (
+            self.in_conversation(),
+            self.hits.any(self.capture_start, self.now_s()),
+        );
         let (Some(p), Some(c)) = (self.pause_decode.as_mut(), self.capture.as_ref()) else {
             return;
         };
-        if p.due(self.end.quiet(), self.end.heard()) {
-            let text = transcribe(&self.rec, &p.input(c));
-            p.put(c.len(), text);
+        let rec = &self.rec;
+        let took = p.run(
+            c,
+            self.end.quiet(),
+            self.end.heard(),
+            conversation || hit,
+            now_ms() as u64,
+            |a| transcribe(rec, a),
+        );
+        if let (Some(s), true) = (took, self.cfg.debug) {
+            log_event(&format!("dbg decoded_ahead decode_s={s:.2}"));
         }
     }
 
@@ -1827,13 +1839,16 @@ impl Listener {
             .pause_decode
             .as_mut()
             .and_then(|p| p.take(c.len(), quiet));
-        let ahead = if held.is_some() { " ahead=1" } else { "" };
+        // the seconds the early decode took: `decode_s` is then only what the close waited
+        let ahead = held
+            .as_ref()
+            .map_or(String::new(), |a| format!(" ahead_s={:.2}", a.decode_s));
+        let heard_ms = match (&self.pause_decode, &held) {
+            (Some(p), Some(a)) => p.heard_at_ms(a),
+            _ => heard_ms,
+        };
         let (text, retried) = decode_retrying(
-            |a| match &held {
-                // the padded retry of an empty text is longer, so it is decoded as ever
-                Some(text) if a.len() == c.len() => text.clone(),
-                _ => transcribe(&self.rec, a),
-            },
+            |a| held_or_decode(held.as_ref(), c.len(), a, |a| transcribe(&self.rec, a)),
             c,
             self.vad.is_some(),
         );
