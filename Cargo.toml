@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "libs/iris-core",
     "libs/iris-google",
+    "libs/iris-host",
     "libs/iris-intents",
     "libs/iris-matrix",
     "libs/iris-pyjson",
@@ -13,6 +14,8 @@ members = [
     "services/iris-lamp",
     "services/iris-listen",
     "services/iris-matrix-send",
+    "services/iris-memory",
+    "services/iris-notify",
     "services/iris-presence",
     "services/iris-probe",
     "services/iris-relay",
@@ -28,6 +31,7 @@ version = "0.2.0"
 [workspace.dependencies]
 iris-core = { path = "libs/iris-core" }
 iris-google-access = { path = "libs/iris-google" }
+iris-host = { path = "libs/iris-host" }
 iris-intents = { path = "libs/iris-intents" }
 iris-matrix = { path = "libs/iris-matrix" }
 iris-pyjson = { path = "libs/iris-pyjson" }

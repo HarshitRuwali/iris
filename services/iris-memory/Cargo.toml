@@ -1,0 +1,23 @@
+[package]
+name = "iris-memory"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "iris-memory"
+path = "src/main.rs"
+
+[dependencies]
+fancy-regex = "0.16"
+iris-core.workspace = true
+iris-host.workspace = true
+iris-pyjson = { workspace = true, features = ["py"] }
+regex.workspace = true
+# bundled: SQLite (with FTS5) is compiled in, so the box needs no development package.
+rusqlite = { version = "0.38", features = ["bundled"] }
+ureq.workspace = true

@@ -161,9 +161,48 @@ pub fn py_repr(text: &str) -> String {
     out
 }
 
+/// Lower case, hyphens and underscores as spaces, runs of white space as one.
+pub fn norm_words(text: &str) -> String {
+    text.to_lowercase()
+        .split(|c: char| is_space(c) || c == '-' || c == '_')
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Python's `int(text)` for a whole number: surrounding white space, a sign, digits with a
+/// single underscore allowed between two digits. `None` where Python raises.
+pub fn py_int(text: &str) -> Option<i64> {
+    let text = trim(text);
+    let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
+    let chars: Vec<char> = digits.chars().collect();
+    let between = |i: usize| {
+        i > 0 && chars[i - 1].is_ascii_digit() && chars.get(i + 1).is_some_and(char::is_ascii_digit)
+    };
+    let shaped = !chars.is_empty()
+        && chars
+            .iter()
+            .enumerate()
+            .all(|(i, c)| c.is_ascii_digit() || (*c == '_' && between(i)));
+    if !shaped {
+        return None;
+    }
+    let cleaned: String = text.chars().filter(|c| *c != '_').collect();
+    cleaned.parse().ok()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{is_space, lines, push_json_escaped, py_repr, trim};
+    use super::{is_space, lines, push_json_escaped, py_int, py_repr, trim};
+
+    #[test]
+    fn whole_numbers_are_read_as_python_reads_them() {
+        assert_eq!(py_int(" +1_000 "), Some(1000));
+        assert_eq!(py_int("-7"), Some(-7));
+        for bad in ["", "_1", "1_", "1__0", "1.5", "+ 1"] {
+            assert_eq!(py_int(bad), None, "{bad:?}");
+        }
+    }
 
     #[test]
     fn repr_is_pythons() {

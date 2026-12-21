@@ -144,6 +144,18 @@ impl EnvFile {
     }
 }
 
+/// The process environment as text (bytes that are not UTF-8 are replaced).
+pub fn process_env() -> std::collections::HashMap<String, String> {
+    std::env::vars_os()
+        .map(|(k, v)| {
+            (
+                k.to_string_lossy().into_owned(),
+                v.to_string_lossy().into_owned(),
+            )
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::EnvFile;

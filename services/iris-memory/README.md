@@ -316,6 +316,31 @@ variables below to change them. The tests exercise the protocol in process and t
 The relay's own `IRIS_MEMORY_URL`, `IRIS_MEMORY_MIN_SCORE` and `IRIS_MEMORY_AGENTS` belong to
 its Hermes memory pre-fetch and are unrelated.
 
+## Rust program
+
+The same store in Rust (`src/`, on `iris-core`, `iris-host` and `iris-pyjson`, SQLite compiled
+in). Command line, database, files, environment variables, output and MCP replies are the same,
+and both programs can use one database at once. The Python one stays the default: `install.sh
+memory-rust` only puts the binary at `~/.local/bin/iris-memory-rs`, and nothing runs it.
+
+Switch the two timers' jobs to it:
+
+```
+deploy/voice/install.sh memory-rust
+iris-memory-rs profile
+systemctl --user edit iris-memory             # ExecStart= then ExecStart=%h/.local/bin/iris-memory-rs distill
+systemctl --user edit iris-memory-summarise   # ExecStart= then ExecStart=%h/.local/bin/iris-memory-rs summarise
+```
+
+Each drop-in is `[Service]`, an empty `ExecStart=` and the new one. A Hermes `mcp_servers` entry
+switches by naming `iris-memory-rs` as its command. Go back with `systemctl --user revert` for
+each unit, and the old command in the entry.
+
+Differences: `seed` uses the seed list compiled into the binary; the guard's word boundaries
+follow Unicode as Rust reads it; a database error on the command line is one line
+(`iris-memory: ...`) where Python prints a traceback; the text of an unexpected I/O or network
+error can differ. A hosted model call is covered by a unit test against a local stub only.
+
 ## Tests
 
 ```
@@ -323,7 +348,9 @@ for t in services/iris-memory/tests/test_*.py; do python3 -I "$t" || break; done
 ```
 
 They use temporary directories and local stub servers; nothing touches the real store, the
-open-memory service or a model. CI runs the same loop in the `python` job.
+open-memory service or a model. CI runs the same loop in the `python` job. `cargo test -p
+iris-memory` runs the Rust unit tests and the parity harness (`parity.py`), which runs both programs on the
+same fixtures and compares output, database, files and the requests a stub server saw.
 
 ## Limits
 

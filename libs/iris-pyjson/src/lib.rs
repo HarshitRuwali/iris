@@ -5,6 +5,9 @@
 //! boolean; [`truthy`] is Python's, in one place, so the Matrix client and the spool reader do
 //! not each carry a copy.
 
+#[cfg(feature = "py")]
+pub mod py;
+
 use serde_json::Value;
 
 /// Python's truth value of a JSON value: `null`, `false`, zero (`0`, `0.0`, `-0.0`), the empty

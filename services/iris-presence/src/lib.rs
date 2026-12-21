@@ -12,14 +12,13 @@
 //! - [`system`]: the signals and actions as a trait, [`system::RealSystem`] runs the tools;
 //! - [`net`], [`state`], [`config`], [`clock`], [`run`], [`pytext`], [`help`]: the pieces.
 
-pub mod announce;
+pub use iris_host::{announce, clock, isodate};
+
 pub mod cli;
-pub mod clock;
 pub mod commands;
 pub mod config;
 pub mod decide;
 pub mod help;
-pub mod isodate;
 pub mod net;
 pub mod pytext;
 pub mod run;

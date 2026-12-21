@@ -6,7 +6,7 @@
 use crate::pytext::repr;
 use std::io::{Read, Write};
 use std::os::unix::process::ExitStatusExt;
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -79,15 +79,7 @@ fn spawn(command: &mut Command) -> std::io::Result<std::process::Child> {
 /// that runs out of time is killed.
 pub fn run(argv: &[&str], timeout_s: u64, stdin: Option<&str>) -> Ran {
     let mut command = Command::new(argv[0]);
-    command
-        .args(&argv[1..])
-        .stdin(if stdin.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    iris_host::command::piped(command.args(&argv[1..]), stdin.is_some());
     let mut child = match spawn(&mut command) {
         Ok(child) => child,
         Err(err) => return Ran::failed(launch_error(&err, argv[0])),

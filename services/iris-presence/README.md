@@ -20,7 +20,8 @@ runs its `away`, `home` and `auto` commands.
   override, the evening lamp's bookkeeping), `sun.rs`, `net.rs` (the ping, the address range
   and the neighbour table), `system.rs` and `run.rs` (the tools it runs: `tailscale`, `ip`,
   `ping`, `journalctl`, `iris-lamp`, `iris-matrix-send`), `state.rs` (`presence.json` and its
-  lock), `config.rs`. The announce file is written by `announce.rs` (`iris-spool` only reads).
+  lock), `config.rs`. The clock, the ISO date reading and the announce file come from
+  [`libs/iris-host`](../../libs/iris-host/README.md) (`iris-spool` only reads).
 - Tests: `cargo test -p iris-presence`. The decision tests drive `tick` with a fake system
   (a clock, the phone signal, the voice and every action are fields of the fake); the real
   system is run against stub executables in a temporary directory, and the binary against the

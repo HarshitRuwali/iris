@@ -3,7 +3,6 @@
 use iris_presence::commands::run_with;
 use iris_presence::config::{load_env_file, Config};
 use iris_presence::system::RealSystem;
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -22,14 +21,7 @@ fn main() -> ExitCode {
         .skip(1)
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
-    let mut env: HashMap<String, String> = std::env::vars_os()
-        .map(|(k, v)| {
-            (
-                k.to_string_lossy().into_owned(),
-                v.to_string_lossy().into_owned(),
-            )
-        })
-        .collect();
+    let mut env = iris_core::envfile::process_env();
     let home = home_dir();
     load_env_file(&home.join(".config/iris/env"), &mut env);
     let cfg = match Config::from_env(&env, &home) {
