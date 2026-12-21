@@ -1,0 +1,30 @@
+[Unit]
+Description=Iris end-of-turn scorer (Smart Turn v3 behind a unix socket, asked by the listener at a pause)
+# Without the model there is nothing to start (deploy/voice/fetch-models.sh smartturn).
+ConditionPathExists=%h/.local/share/iris/models/smart-turn-v3.2-cpu.onnx
+# A crash loop gives up after 5 starts in 5 minutes; the listener keeps its timers meanwhile.
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+# Installed by deploy/voice/install.sh from services/iris-turn; see docs/voice/turn.md.
+# Answers one request per connection on the socket below: the last 8 s of a request's audio in,
+# P(the turn is finished) out. The listener (TURN) asks at a pause of TURN_PAUSE_S inside a wake
+# or follow request and closes the capture at once when the answer reaches TURN_THRESHOLD; with
+# this service down or slow the listener keeps its fixed timers. Keeps and logs nothing but its
+# start. The model is a separate download: deploy/voice/fetch-models.sh smartturn. numpy and
+# onnxruntime come from uv at the pinned versions (cached after the first start; --offline so
+# a start never waits for the network, see docs/voice/turn.md for the one-time warm-up).
+Environment=M=%h/.local/share/iris/models
+Environment=IRIS_TURN_THREADS=2
+ExecStart=%h/.local/bin/uv run --offline --no-project --python 3.12 --with numpy==2.5.5 --with onnxruntime==1.32.0 python -I %h/.local/bin/iris-turn serve ${M}/smart-turn-v3.2-cpu.onnx %t/iris-turn.sock
+Restart=on-failure
+RestartSec=5
+UMask=0077
+Nice=5
+MemoryMax=256M
+CPUWeight=50
+IOWeight=50
+
+[Install]
+WantedBy=default.target

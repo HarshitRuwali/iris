@@ -490,6 +490,8 @@ fn places_env(p: &Paths, gateway_port: u16) -> Vec<(&'static str, String)> {
         ("IRIS_DATA_DIR", path(&p.data)),
         ("IRIS_BG_DIR", path(&p.bg)),
         ("HERMES_HOME", path(&p.hermes)),
+        // the default backend; HERMES_API and HERMES_ENV_FILE below decide where it is reached
+        ("IRIS_AGENT", "hermes".to_string()),
         ("HERMES_ENV_FILE", path(&p.hermes.join(".env"))),
         ("HERMES_API", format!("http://127.0.0.1:{gateway_port}")),
         ("HERMES_PYTHON", path(&p.hermes.join("no-python"))),
@@ -540,6 +542,13 @@ fn settings_env(p: &Paths, plan: &EnvPlan) -> Vec<(&'static str, String)> {
         ),
         ("IRIS_FAST_MODEL", "qwen3.8-27b".to_string()),
         ("IRIS_ROUTE", "1".to_string()),
+        // iris-brain stays off (the default), and where it would be loaded from is inside the sandbox
+        ("IRIS_BRAIN", "0".to_string()),
+        ("IRIS_BRAIN_DIR", path(&p.root.join("iris-brain"))),
+        ("IRIS_REPAIR_CONTEXT", "1".to_string()),
+        // Off: the vocabulary's player commands would be recorded as Soloist calls in every
+        // fast-tier scenario, and the sandbox's player is a shim.
+        ("IRIS_REPAIR_MUSIC", "0".to_string()),
         ("IRIS_LOOKUP_MODEL", "claude-haiku-5-5".to_string()),
         ("IRIS_LOOKUP_PROVIDER", "anthropic".to_string()),
         ("FAST_KEEPALIVE_S", "0".to_string()),

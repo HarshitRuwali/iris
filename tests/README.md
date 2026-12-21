@@ -98,7 +98,8 @@ is kept in the crate's `proptest-regressions/` folder. The Python ones are descr
 Fails when a tracked file names a particular owner's machines, accounts or organisation
 (found by the runner like any `tests/*-test.py`; standard library only). It reads every
 tracked text file for shapes (a tailnet address outside `100.64.0.0/24`, a tailnet name that
-is not a placeholder, a hardware address outside the placeholder ranges, a home directory of
+is not a placeholder, a hardware address outside the placeholder ranges, an Apple team id other than the
+placeholder, a bundle id outside `com.example` and Apple's own, a home directory of
 a real-looking account, a Matrix id or a mail address on a domain that is not reserved for
 examples) and for words: each word and hyphenated compound is hashed and compared with a
 list of hashes of names that were once written into the repo, so the check does not hold the
@@ -143,6 +144,15 @@ download that does not match its sha256 installs nothing and leaves no file behi
 `--dry-run` downloads nothing; `voice` leaves the extra models out; an unknown name is a usage
 error. Then the real table, `deploy/voice/models.tsv`: its checksums are the ones the installer
 prints, and it has a row for every model the units name.
+
+## claude-runs-relay-contract-test.py
+
+The contract between the voice relay and `services/iris-claude-runs`, driven by the relay's own
+client code against the real server with a fake SDK under it (no network, no model). It also
+checks that `IRIS_AGENT` is the whole switch between the two backends. Needs PyYAML, so the
+generic `python` job does not run it (it is in `tests/not-in-ci.txt`): the `claude-runs` job
+runs it, with the service's own tests, from hash-pinned requirements; see
+[the service's README](../services/iris-claude-runs/README.md#tests).
 
 ## install-test.sh
 
@@ -324,3 +334,11 @@ and `PROP_CASES=1000` replay or widen a run:
 
 The rows of `tests/bug-properties/other.tsv` name these tests (see
 [bug-properties/](#bug-properties-and-bug-properties-testsh) above).
+
+## tools/asr-decode/test_decoder.py
+
+The own decoding engine in `tools/asr-decode/` has model-free tests next to it (BPE segmentation,
+the context-bias tree, the n-gram, the feature extractor). They need numpy, so the plain `python`
+job skips them with a message; run them for real with:
+
+    uv run --with numpy python -I tools/asr-decode/test_decoder.py

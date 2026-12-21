@@ -3,8 +3,9 @@
 | Variable | Default | Meaning |
 |---|---|---|
 | `IRIS_DATA_DIR` | `~/.local/share/iris` | State directory: `voice-spool/`, `voice-notes/`, `ack/`, `working/`, `progress/`, `voice-notes-room`, `work-room`. Overriding it also means changing `SPOOL_DIR`, `SAVE_DIR`, `ACK_WAV`, `HOTWORDS_FILE`, `BPE_VOCAB` and the keywords path in `iris-listen.service` to match, or listener and relay no longer share a spool. |
-| `HERMES_API` | `http://127.0.0.1:8642` | Hermes API server base URL. |
-| `HERMES_ENV_FILE` | `~/.hermes/.env` | File holding `API_SERVER_KEY`. |
+| `IRIS_AGENT` | `hermes` | The agent behind the runs API: `hermes`, or `claude` for [iris-claude-runs](../../../services/iris-claude-runs/README.md) (`http://127.0.0.1:8644`, key in `~/.config/iris/claude-runs.env`). Anything else is `hermes`, and the relay logs that once at start. Setting it is the whole switch; see [The agent behind the relay](../install.md#the-agent-behind-the-relay). |
+| `HERMES_API` | `http://127.0.0.1:8642` | Runs API base URL of the agent (Hermes's own address unless `IRIS_AGENT` says otherwise). Overrides `IRIS_AGENT`. |
+| `HERMES_ENV_FILE` | `~/.hermes/.env` | File holding `API_SERVER_KEY` (the agent's own file unless `IRIS_AGENT` says otherwise). Overrides `IRIS_AGENT`. |
 | `IRIS_MATRIX_SEND` | `~/.local/bin/iris-matrix-send` | The client that posts to the room through the gateway's live session (see [Matrix sends](../matrix-sends.md#matrix-sends)). |
 | `IRIS_TTS_BIN` | `~/.local/bin/iris-tts` if it exists, else `~/Developer/feasibility/target/release/iris-spike-tts` (same command line) | Kokoro text-to-speech binary. The relay spawns it, once per piece of speech, only when the resident server on `IRIS_TTS_SOCKET` cannot be used. |
 | `IRIS_TTS_SOCKET` | `$XDG_RUNTIME_DIR/iris-tts.sock` (`/run/user/<uid>/iris-tts.sock` when that is unset) | Unix socket of the resident `iris-tts` server (see [iris-tts](iris-tts.md#iris-tts)). The relay asks it first for every piece of speech. If the socket file is missing, the server fails, refuses the request or does not answer in time, the relay spawns `IRIS_TTS_BIN` for that piece instead. |
@@ -32,7 +33,9 @@
 | `IRIS_STOP_HOLD` | unset (on) | `0` turns off [stop and hold](../stop-hold.md): every `.barge` is then a plain barge-in (the rest of the reply dropped, `Iris (interrupted)` posted) and a stop or hold phrase is handled as before. Read on every use. |
 | `IRIS_BARGE_SETTLE_S` | `1.5` | Seconds a plain barge-in (`.barge` with `name`) stays provisional: the audio stops and the rest of the reply waits for a `stop` or `hold`, and is dropped (posted as interrupted) after this time or when a new session arrives. A value that is no positive number gets the default. See [Stop and hold](../stop-hold.md). |
 | `IRIS_HOLD_RESUME_S` | `20` | Seconds a held reply ("wait", "hold on") is kept for a resume phrase ("go on") before it is dropped and posted to the voice notes room as `Iris (held): ...`. A value that is no positive number gets the default. |
-| `IRIS_PARALLEL_HERMES` | unset (on) | `0` turns off the Hermes run held beside the fast tier (see [Parallel Hermes](../fast-tier.md#parallel-hermes)): the run then starts only after the fast tier decides, as before. Any other value: on. Read on every request. |
+| `IRIS_PARALLEL_HERMES` | unset (on) | `0` turns off the Hermes run held beside the fast tier (see [Parallel Hermes](../fast-tier.md#parallel-hermes)) and beside iris-brain's decision: the run then starts only after that decision, as before. Any other value: on. Read on every request. |
+| `IRIS_BRAIN` | unset (off) | `1` offers every wake or follow request the local commands do not take to [iris-brain](../brain.md) first (native skills; the agent only for what they do not cover). Any other value: off. Read on every request. |
+| `IRIS_BRAIN_DIR` | `~/.local/share/iris-brain` | Where the relay loads iris-brain from (`deploy/voice/install.sh relay` installs it there). Not installed or not loadable: logged once, and the relay carries on without it. |
 | `IRIS_CONTEXT_S` | `120` | Seconds a follow-up ("chill", "louder", "add five minutes", "stop") still means the last lamp, music or timer action, see [Follow-ups and focus](../fast-path.md#follow-ups-and-focus). A value that is no positive number gets the default. |
 | `IRIS_LAMP_STATE` | `~/.local/share/iris/lamp-state.json` | The lamp daemon's state file; its mtime is when the lamp was last commanded. Must match the lamp's own setting. |
 | `IRIS_BUSY_WAKE_MIN` | `2` | Utterances without a wake phrase, ended in the 15 s before a weak wake, that make it [a weak wake in a busy room](../fast-tier.md#a-weak-wake-in-a-busy-room). A value that is no positive number gets the default. |
@@ -65,6 +68,8 @@
 | `IRIS_FAST` | unset | `0` turns [the fast tier](../fast-tier.md#the-fast-tier) off: every request the local commands do not take goes straight to Hermes. |
 | `IRIS_FAST_URL` | `http://127.0.0.1:8099/v1/chat/completions` | The fast tier's model endpoint (OpenAI chat completions, streamed): a model server on the machine or its network. |
 | `IRIS_FAST_MODEL` | `qwen3.8-27b` | The fast tier's model. |
+| `IRIS_REPAIR_CONTEXT` | unset (on) | `0` takes the vocabulary and the recent exchanges out of the fast tier's request and the vocabulary rule out of the repair cap ([Repair with context](../fast-tier.md#repair-with-context)); the repair then works as it did before. Any other value or unset: on. |
+| `IRIS_REPAIR_MUSIC` | unset (on) | `0` keeps the loaded track and the next ones out of that vocabulary: the relay then runs no `soloist ctl` command for it. |
 | `IRIS_ROUTE` | unset | `0` picks the earlier fast tier prompt, which does not mention the route header (see [The fast tier](../fast-tier.md#the-fast-tier)): the model answers or replies `ESCALATE`. A header it writes anyway is still read. Any other value keeps the header prompt. |
 | `IRIS_LOOKUP_MODEL` | `claude-haiku-5-5` | The Hermes model a `=> lookup` request runs on (sent as `model` in the `/v1/runs` body). Empty: lookups run on Hermes's default model. |
 | `IRIS_LOOKUP_PROVIDER` | `anthropic` | That model's provider (sent as `provider`). Empty: the model is sent with no provider. |

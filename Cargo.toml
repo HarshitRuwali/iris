@@ -14,6 +14,7 @@ members = [
     "services/iris-listen",
     "services/iris-matrix-send",
     "services/iris-presence",
+    "services/iris-probe",
     "services/iris-relay",
     "services/iris-tts",
 ]
@@ -33,10 +34,13 @@ iris-pyjson = { path = "libs/iris-pyjson" }
 iris-spool = { path = "libs/iris-spool" }
 libc = "0.2"
 proptest = "1.12"
+regex = { version = "1", default-features = false, features = ["std", "perf", "unicode"] }
 ring = "0.17"
+serde = { version = "1", features = ["derive"] }
 # float_roundtrip: read every float correctly rounded, as Python does. A timestamp Python wrote
 # with repr() must come back as the same float, or a rewrite of presence.json shifts it.
 serde_json = { version = "1", features = ["float_roundtrip"] }
+toml = { version = "0.8", default-features = false, features = ["parse"] }
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 
 [profile.release]

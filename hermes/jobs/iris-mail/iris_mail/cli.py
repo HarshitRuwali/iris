@@ -8,10 +8,23 @@ import logging
 import sys
 import traceback
 from collections.abc import Iterable
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 from . import __version__
+from .calendar_api import PRIMARY, CalendarClient, CalendarError
+from .calendar_events import (
+    CalendarResult,
+    NewEvent,
+    build_event,
+    collect_events,
+    display_tz,
+    forward_window,
+    parse_when,
+    render_events,
+    today_window,
+)
 from .common import (
     DEFAULT_GMAIL_TODO_QUERY,
     DEFAULT_QUEUE_PORT,
@@ -22,17 +35,29 @@ from .common import (
 )
 from .delivery import deliver
 from .gmail_api import GmailClient, gmail_records
-from .gmail_auth import (
+from .google_auth import (
+    ALL_ACCOUNTS,
+    DEFAULT_ACCOUNT,
     DEFAULT_REDIRECT_URI,
+    calendar_granted,
     finish_auth,
     load_client_secret,
+    require_calendar,
     require_setup,
+    resolve_accounts,
     start_auth,
     stored_scope_summary,
     valid_access_token,
+    validate_account,
 )
+from .important import important_query, render_important, split_important
 from .jobs import TodosOptions, build_query, inbox_glance, run_digest, run_todos
 from .mailparse import DEFAULT_BODY_CHARS
+from .oauth_listener import (
+    DEFAULT_LISTEN_PORT,
+    open_in_browser,
+    sign_in_listening,
+)
 from .proton import (
     DEFAULT_HOST,
     DEFAULT_PORT,
@@ -73,38 +98,310 @@ def settings_from(args: argparse.Namespace) -> Settings:
     )
 
 
-def gmail_client() -> GmailClient:
-    require_setup()
-    client = load_client_secret()
-    return GmailClient(lambda: valid_access_token(client))
+def gmail_client(account: str = DEFAULT_ACCOUNT) -> GmailClient:
+    require_setup(account)
+    client = load_client_secret(account=account)
+    return GmailClient(lambda: valid_access_token(client, account))
+
+
+def calendar_client(account: str = DEFAULT_ACCOUNT) -> CalendarClient:
+    require_calendar(account)
+    client = load_client_secret(account=account)
+    return CalendarClient(lambda: valid_access_token(client, account))
+
+
+def _now() -> datetime:
+    """The current moment (a seam for tests)."""
+    return datetime.now(timezone.utc)
 
 
 # ---- gmail ---------------------------------------------------------------------
 
 
-def cmd_gmail_auth_url(args: argparse.Namespace) -> int:
-    print(start_auth(load_client_secret(), args.redirect_uri))
+def _announce_paste(url: str, account: str, opened: bool) -> None:
+    print(url)
     print(
-        "Open the URL above on your laptop and approve read-only access. The browser will "
-        "then show a page that cannot load (localhost); copy that page's full address and "
-        "pass it to `gmail auth-code -` on stdin.",
+        (
+            "Opened the URL in the browser. "
+            if opened
+            else "Open the URL above in a browser. "
+        )
+        + "Approve the access it asks for. The browser then shows a page that cannot load "
+        "(localhost); copy that page's full address and pass it to "
+        f"`iris-mail gmail auth-code --account {account} -` on stdin.",
         file=sys.stderr,
     )
+
+
+def cmd_gmail_auth_url(args: argparse.Namespace) -> int:
+    url = start_auth(
+        load_client_secret(account=args.account),
+        args.account,
+        args.redirect_uri,
+        calendar=not args.gmail_only,
+        login_hint=args.login_hint,
+    )
+    _announce_paste(url, args.account, False)
     return 0
 
 
 def cmd_gmail_auth_code(args: argparse.Namespace) -> int:
     pasted = sys.stdin.read() if args.code == "-" else args.code
-    print(finish_auth(load_client_secret(), pasted))
+    print(finish_auth(load_client_secret(account=args.account), pasted, args.account))
     return 0
 
 
-def cmd_gmail_check(args: argparse.Namespace) -> int:
-    profile = gmail_client().profile()
-    print(
-        f"OK: {profile.get('emailAddress')} messages={profile.get('messagesTotal')} "
-        f"{stored_scope_summary()}"
+def cmd_google_auth(args: argparse.Namespace) -> int:
+    client = load_client_secret(account=args.account)
+    calendar = not args.gmail_only
+
+    def announce(url: str, redirect_uri: str) -> None:
+        print(url)
+        opened = not args.no_open and open_in_browser(url)
+        print(
+            f"{'Opened the URL in the browser' if opened else 'Open the URL above in the browser'}"
+            f" and approve the access it asks for. Waiting on {redirect_uri} for up to 10 "
+            "minutes.",
+            file=sys.stderr,
+        )
+
+    if args.listen:
+        print(
+            sign_in_listening(
+                client,
+                args.account,
+                port=args.port,
+                calendar=calendar,
+                login_hint=args.login_hint,
+                announce=announce,
+            )
+        )
+        return 0
+    url = start_auth(
+        client,
+        args.account,
+        args.redirect_uri,
+        calendar=calendar,
+        login_hint=args.login_hint,
     )
+    _announce_paste(url, args.account, not args.no_open and open_in_browser(url))
+    return 0
+
+
+def _run_check(check: Any, name: str, strict: bool) -> int:
+    """0 when `check(name)` passes, 1 when it fails and the failure is listed; strict raises."""
+    try:
+        check(name)
+    except IrisMailError as exc:
+        if strict:
+            raise
+        print(f"FAILED: [{name}] {exc}")
+        return 1
+    return 0
+
+
+def _for_each_account(args: argparse.Namespace, check: Any) -> int:
+    """Run `check(name)` for one account (errors raise) or every signed-in one (errors listed)."""
+    strict = args.account != ALL_ACCOUNTS
+    failed = sum(_run_check(check, n, strict) for n in resolve_accounts(args.account))
+    return 1 if failed else 0
+
+
+def cmd_gmail_check(args: argparse.Namespace) -> int:
+    def print_gmail_status(name: str) -> None:
+        profile = gmail_client(name).profile()
+        print(
+            f"OK: {profile.get('emailAddress')} messages={profile.get('messagesTotal')} "
+            f"{stored_scope_summary(name)} account={name}"
+        )
+
+    return _for_each_account(args, print_gmail_status)
+
+
+def cmd_google_check(args: argparse.Namespace) -> int:
+    def print_google_status(name: str) -> None:
+        cmd_gmail_check(argparse.Namespace(account=name))
+        if not calendar_granted(name):
+            print(f"calendar: not granted for {name} (signed in with Gmail only)")
+            return
+        count = len(calendar_client(name).calendars())
+        print(f"calendar: OK account={name} calendars_read={count}")
+
+    return _for_each_account(args, print_google_status)
+
+
+# ---- gmail important -------------------------------------------------------------
+
+
+def _important_for(
+    name: str,
+    query: str,
+    args: argparse.Namespace,
+    errors: list[dict[str, str]],
+) -> list[dict[str, Any]] | None:
+    """One account's candidate records, labelled; None (and an entry in `errors`) on failure."""
+    try:
+        return [
+            {**r, "account": name}
+            for r in gmail_records(gmail_client(name), query, args.max, args.body_chars)
+        ]
+    except IrisMailError as exc:
+        if args.account != ALL_ACCOUNTS:
+            raise
+        errors.append({"account": name, "error": str(exc)})
+        return None
+
+
+def cmd_gmail_important(args: argparse.Namespace) -> int:
+    query = important_query(args.days)
+    records: list[dict[str, Any]] = []
+    errors: list[dict[str, str]] = []
+    counts = {"examined": 0, "automated": 0, "sensitive_skipped": 0}
+    summaries = []
+    for name in resolve_accounts(args.account):
+        fetched = _important_for(name, query, args, errors)
+        if fetched is None:
+            continue
+        kept, part = split_important(fetched)
+        records += kept
+        summaries.append(
+            {"summary": {"account": name, "from_people": len(kept), **part}}
+        )
+        for key, value in part.items():
+            counts[key] += value
+    records.sort(key=lambda r: r.get("internal_date_ms", 0), reverse=True)
+    if args.format == "glance":
+        print(render_important(args.days, records, counts, errors))
+    else:
+        failures = ({"account": e["account"], "error": e["error"]} for e in errors)
+        emit_json_lines([*records, *summaries, *failures])
+    return 1 if errors else 0
+
+
+# ---- calendar --------------------------------------------------------------------
+
+
+def _calendar_output(
+    args: argparse.Namespace,
+    headline: str,
+    result: CalendarResult,
+    window: tuple[datetime, datetime],
+    *,
+    show_date: bool,
+) -> int:
+    if args.json:
+        payload = {
+            "accounts": result.accounts,
+            "from": window[0].isoformat(),
+            "to": window[1].isoformat(),
+            "events": result.events,
+            "notes": result.notes,
+            "errors": result.errors,
+        }
+        print(json.dumps(payload, ensure_ascii=False))
+    else:
+        print(render_events(headline, result, display_tz(), show_date=show_date))
+    return 1 if result.errors else 0
+
+
+def _collect(
+    args: argparse.Namespace,
+    window: tuple[datetime, datetime],
+    query: str | None = None,
+) -> CalendarResult:
+    return collect_events(
+        resolve_accounts(args.account),
+        calendar_client,
+        window,
+        display_tz(),
+        query=query,
+        limit=args.limit,
+        strict=args.account != ALL_ACCOUNTS,
+    )
+
+
+def cmd_calendar_today(args: argparse.Namespace) -> int:
+    window = today_window(_now(), display_tz())
+    result = _collect(args, window)
+    n = len(result.events)
+    headline = (
+        f"Calendar today: {n} event(s)" if n else "Calendar today: nothing scheduled"
+    )
+    return _calendar_output(args, headline, result, window, show_date=False)
+
+
+def cmd_calendar_upcoming(args: argparse.Namespace) -> int:
+    window = forward_window(_now(), timedelta(hours=args.hours), display_tz())
+    result = _collect(args, window)
+    n = len(result.events)
+    headline = f"Calendar, next {args.hours} hour(s): " + (
+        f"{n} event(s)" if n else "nothing scheduled"
+    )
+    return _calendar_output(args, headline, result, window, show_date=True)
+
+
+def cmd_calendar_find(args: argparse.Namespace) -> int:
+    window = forward_window(_now(), timedelta(days=args.days), display_tz())
+    result = _collect(args, window, args.text)
+    headline = f'Calendar matches for "{args.text}": {len(result.events)}'
+    return _calendar_output(args, headline, result, window, show_date=True)
+
+
+def cmd_calendar_add(args: argparse.Namespace) -> int:
+    tz = display_tz()
+    body = build_event(
+        args.account,
+        NewEvent(
+            title=args.title,
+            start=parse_when(args.start, tz, "--start"),
+            end=parse_when(args.end, tz, "--end") if args.end else None,
+            minutes=args.minutes,
+            description=args.description,
+            reminder_minutes=args.reminder_minutes,
+        ),
+        _now(),
+        args.force,
+    )
+    if args.dry_run:
+        if args.json:
+            print(
+                json.dumps(
+                    {"dry_run": True, "account": args.account, "event": body},
+                    ensure_ascii=False,
+                )
+            )
+        else:
+            print(
+                f"Dry run, nothing sent. Would create on the {args.account} account's {PRIMARY} calendar:"
+            )
+            print(json.dumps(body, indent=2, ensure_ascii=False))
+        return 0
+    try:
+        created = calendar_client(args.account).insert(body)
+    except CalendarError as exc:
+        if exc.status == 409:
+            raise IrisMailError(
+                "an event with this title and time already exists (or was deleted earlier); "
+                "nothing was created. Change the title or the time to add another."
+            ) from exc
+        raise
+    result = {
+        "account": args.account,
+        "id": created.get("id"),
+        "link": created.get("htmlLink"),
+        "title": body["summary"],
+        "start": body["start"]["dateTime"],
+        "end": body["end"]["dateTime"],
+    }
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False))
+    else:
+        print(
+            f"Created on {args.account}: {body['summary']}, {body['start']['dateTime']} to {body['end']['dateTime']}"
+        )
+        print(f"id: {result['id']}")
+        if result["link"]:
+            print(f"link: {result['link']}")
     return 0
 
 
@@ -142,7 +439,12 @@ def print_fetched(records: Iterable[dict[str, Any]], output: str) -> None:
 
 
 def cmd_fetch_gmail(args: argparse.Namespace) -> int:
-    records = gmail_records(gmail_client(), args.query, args.max, args.body_chars)
+    records = (
+        {**record, "account": args.account}
+        for record in gmail_records(
+            gmail_client(args.account), args.query, args.max, args.body_chars
+        )
+    )
     print_fetched(records, args.format)
     return 0
 
@@ -293,21 +595,188 @@ def _add_reminder_options(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _account_name(text: str) -> str:
+    try:
+        return validate_account(text)
+    except IrisMailError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
+
+
+def _account_or_all(text: str) -> str:
+    return text if text == ALL_ACCOUNTS else _account_name(text)
+
+
+def _add_account_option(
+    parser: argparse.ArgumentParser, what: str, *, allow_all: bool = False
+) -> None:
+    parser.add_argument(
+        "--account",
+        default=DEFAULT_ACCOUNT,
+        type=_account_or_all if allow_all else _account_name,
+        metavar="NAME|all" if allow_all else "NAME",
+        help=f"{what} (default: {DEFAULT_ACCOUNT}"
+        + ("; 'all' merges every signed-in account)" if allow_all else ")"),
+    )
+
+
+def _add_consent_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--gmail-only",
+        action="store_true",
+        help="ask for Gmail read access only, no calendar",
+    )
+    parser.add_argument(
+        "--login-hint", help="pre-select this Google account on the consent screen"
+    )
+
+
+def _positive_int(text: str) -> int:
+    if not text.isdigit() or int(text) < 1:
+        raise argparse.ArgumentTypeError("must be a positive whole number")
+    return int(text)
+
+
+def _bounded_int(low: int, high: int) -> Any:
+    def parse(text: str) -> int:
+        if not text.isdigit() or not low <= int(text) <= high:
+            raise argparse.ArgumentTypeError(
+                f"must be a whole number from {low} to {high}"
+            )
+        return int(text)
+
+    return parse
+
+
 def _build_gmail(sub: Any) -> None:
     gmail = sub.add_parser(
-        "gmail", help="Gmail OAuth (read-only scope)"
+        "gmail", help="Gmail sign-in, check and important mail (read-only)"
     ).add_subparsers(dest="action", required=True)
-    url = gmail.add_parser("auth-url", help="print the URL to approve read-only access")
+    url = gmail.add_parser(
+        "auth-url", help="print the URL to approve access (paste flow)"
+    )
     url.add_argument("--redirect-uri", default=DEFAULT_REDIRECT_URI)
+    _add_account_option(url, "account to sign in")
+    _add_consent_options(url)
     url.set_defaults(func=cmd_gmail_auth_url)
     code = gmail.add_parser(
-        "auth-code", help="exchange the pasted redirect URL or code"
+        "auth-code", help="exchange the pasted redirect URL or code (paste flow)"
     )
     code.add_argument("code", help="redirect URL or code; '-' reads it from stdin")
+    _add_account_option(code, "account being signed in")
     code.set_defaults(func=cmd_gmail_auth_code)
-    gmail.add_parser(
+    check = gmail.add_parser(
         "check", help="verify the stored token with users.getProfile"
-    ).set_defaults(func=cmd_gmail_check)
+    )
+    _add_account_option(check, "account to check", allow_all=True)
+    check.set_defaults(func=cmd_gmail_check)
+    important = gmail.add_parser(
+        "important",
+        help="recent mail from real people (no newsletters, notifications or bots)",
+    )
+    important.add_argument("--days", type=_bounded_int(1, 90), default=3)
+    important.add_argument(
+        "--max", type=_positive_int, default=60, help="messages scanned per account"
+    )
+    important.add_argument("--body-chars", type=int, default=1500)
+    _add_account_option(important, "account to read", allow_all=True)
+    _add_format_option(important)
+    important.set_defaults(func=cmd_gmail_important)
+
+
+def _build_google(sub: Any) -> None:
+    google = sub.add_parser(
+        "google", help="sign in a Google account (Gmail and Calendar) and check it"
+    ).add_subparsers(dest="action", required=True)
+    auth = google.add_parser(
+        "auth",
+        help="sign an account in: print the consent URL, with --listen catch the redirect",
+    )
+    _add_account_option(auth, "account to sign in")
+    _add_consent_options(auth)
+    auth.add_argument(
+        "--listen",
+        action="store_true",
+        help="wait on 127.0.0.1 for the redirect (10 minutes), then store the token",
+    )
+    auth.add_argument(
+        "--port",
+        type=port_number,
+        default=DEFAULT_LISTEN_PORT,
+        help=f"port for --listen (default {DEFAULT_LISTEN_PORT})",
+    )
+    auth.add_argument(
+        "--redirect-uri",
+        default=DEFAULT_REDIRECT_URI,
+        help="redirect URI for the paste flow (without --listen)",
+    )
+    auth.add_argument(
+        "--no-open",
+        action="store_true",
+        help="do not try to open the URL with xdg-open",
+    )
+    auth.set_defaults(func=cmd_google_auth)
+    check = google.add_parser("check", help="verify Gmail and Calendar for an account")
+    _add_account_option(check, "account to check", allow_all=True)
+    check.set_defaults(func=cmd_google_check)
+
+
+def _build_calendar(sub: Any) -> None:
+    cal = sub.add_parser(
+        "calendar", help="read the calendar, and create events (never edit or delete)"
+    ).add_subparsers(dest="action", required=True)
+
+    def read_options(parser: argparse.ArgumentParser) -> None:
+        _add_account_option(parser, "account to read", allow_all=True)
+        parser.add_argument(
+            "--json", action="store_true", help="one JSON object instead of the glance"
+        )
+        parser.add_argument(
+            "--limit", type=_positive_int, default=100, help="events read per calendar"
+        )
+
+    today = cal.add_parser("today", help="events today (Asia/Kolkata)")
+    read_options(today)
+    today.set_defaults(func=cmd_calendar_today)
+    upcoming = cal.add_parser("upcoming", help="events starting in the next N hours")
+    upcoming.add_argument("--hours", type=_bounded_int(1, 720), default=24)
+    read_options(upcoming)
+    upcoming.set_defaults(func=cmd_calendar_upcoming)
+    find = cal.add_parser(
+        "find", help="events whose title or place matches the text, with start times"
+    )
+    find.add_argument("text", help="words that must all appear in the title or place")
+    find.add_argument("--days", type=_bounded_int(1, 365), default=14)
+    read_options(find)
+    find.set_defaults(func=cmd_calendar_find)
+    add = cal.add_parser(
+        "add",
+        help="create one event on the account's primary calendar (--dry-run shows it first)",
+        description="Create one event. Times are Asia/Kolkata unless they carry an offset. "
+        "An event in the past or longer than 24 hours needs --force. Events cannot be "
+        "edited or deleted with iris-mail.",
+    )
+    _add_account_option(add, "account to add the event to")
+    add.add_argument("--title", required=True)
+    add.add_argument(
+        "--start", required=True, help="ISO date and time, e.g. 2026-12-04T17:00"
+    )
+    length = add.add_mutually_exclusive_group(required=True)
+    length.add_argument("--end", help="ISO date and time")
+    length.add_argument("--minutes", type=_positive_int, help="length in minutes")
+    add.add_argument("--description")
+    add.add_argument(
+        "--reminder-minutes",
+        type=_bounded_int(0, 40320),
+        help="popup reminder this many minutes before (default: the calendar's own)",
+    )
+    add.add_argument(
+        "--dry-run", action="store_true", help="print the event, create nothing"
+    )
+    add.add_argument(
+        "--force", action="store_true", help="allow a past or longer-than-24-hour event"
+    )
+    add.add_argument("--json", action="store_true")
+    add.set_defaults(func=cmd_calendar_add)
 
 
 def _build_proton(sub: Any) -> None:
@@ -352,6 +821,7 @@ def _build_fetch(sub: Any) -> None:
     )
     gm.add_argument("--max", type=int, default=20)
     gm.add_argument("--body-chars", type=int, default=DEFAULT_BODY_CHARS)
+    _add_account_option(gm, "Google account to read")
     _add_format_option(gm)
     gm.set_defaults(func=cmd_fetch_gmail)
     pr = fetch.add_parser(
@@ -445,7 +915,7 @@ def _build_todos(sub: Any) -> None:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="iris-mail",
-        description="Read-only mail access for Iris: Gmail and Proton Mail.",
+        description="Read-only mail access for Iris (Gmail, Proton Mail), calendar reading and event creation.",
     )
     parser.add_argument(
         "--version", action="version", version=f"iris-mail {__version__}"
@@ -455,6 +925,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
     _build_gmail(sub)
+    _build_google(sub)
+    _build_calendar(sub)
     _build_proton(sub)
     _build_fetch(sub)
     _build_digest(sub)

@@ -146,7 +146,7 @@ By hand: the Hermes session lasts 30 days. When it lapses, or after a revocation
 
 and parks the server: its tools disappear from runs until the tokens change. Run
 `deploy/hermes/t3-mcp-login.sh` again. If a run started afterwards still has no `t3_*`
-tools, restart the gateway (`systemctl --user restart hermes-gateway`), but only when no
+tools, restart the gateway (`systemctl --user reload hermes-gateway`), but only when no
 voice run is active: a restart kills the run, and a voice run must never do it itself
 (`docs/voice/behaviour.md`).
 

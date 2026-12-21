@@ -251,6 +251,7 @@ mod tests {
             names,
             [
                 "changed paths",
+                "iris-claude-runs tests",
                 "pre-commit hooks",
                 "python",
                 "repo checks",

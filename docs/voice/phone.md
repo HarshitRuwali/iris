@@ -5,7 +5,7 @@ over the tailnet and get her answer back as text and as her voice, instead of sp
 the desk microphone. The endpoint is a part of the relay: a small HTTP server that
 `iris_voice_relay.py` starts itself, from `services/iris-voice-relay/iris_phone.py`. There is
 no extra systemd unit. The same file is the `iris-phone` command that manages the devices
-allowed to use it. The app that calls it lives on another branch, not in this repository.
+allowed to use it. The app that calls it is in this repository, in [`apps/iris-phone`](../../apps/iris-phone/README.md).
 
 The endpoint listens on `127.0.0.1` and nowhere else, and it is never exposed publicly: it
 is published inside the tailnet only, behind `tailscale serve`, which is the proxy that
@@ -57,8 +57,19 @@ hold or drop the request, and the memory search and the warm desk session are no
 - When her reply ends "Yes or no?" (a critical action: deleting data, restarting a service,
   pushing code, sending messages, spending money), nothing has been done yet. The next
   request from the same device within two minutes, if it is a plain yes or no, goes back
-  into the same Hermes session as the answer. Any other request clears the question, and a
-  question belongs to the device that was asked.
+  into the same Hermes session as the answer, but only when the request is marked as a
+  press (below). Any other request clears the question, an unmarked yes or no included
+  (it is then an ordinary request, not an answer), and a question belongs to the device
+  that was asked.
+- A press is a person's own action: a recording they started and ended (a press, a tap, the
+  Action Button, a widget or the watch), or typed text. The client says so with `?press=1`
+  on a WAV request or `"press": true` in JSON; without it the request is never taken as
+  the answer to a question, so a TV or another person saying "yes" in a recording the app
+  started by itself cannot confirm an action. The app never starts listening on its own
+  after a reply that waits for a yes or no (the reply's `asks_yes_no` is true, or its text
+  ends "Yes or no?"): that answer needs a press. After other replies that end in a
+  question it may listen on its own, and what it records then is sent without the press
+  mark.
 - A Hermes run that lasts longer than the wait is answered with "Still working on it; the
   answer will go to the voice notes room.", and the answer is posted to its room when the
   run ends.
@@ -78,8 +89,10 @@ tried against `http://127.0.0.1:8651/v1/ping` on the box.
   second over is cut to its first 60 s; a longer one is refused. The body may be up to
   64 KiB more than 60 s of audio, which leaves room for the header an Apple recorder writes.
   `?audio=0` leaves the reply audio out.
-- JSON `{"text": "...", "audio": true}`, for tests with curl: `text` is 1 to 2000
-  characters, `audio` asks for the reply audio.
+  `?press=1` marks it as started by a person (see [Approvals and questions](#approvals-and-questions)).
+- JSON `{"text": "...", "audio": true, "press": false}`, for tests with curl: `text` is 1 to
+  2000 characters, `audio` asks for the reply audio (default true), `press` says a person
+  typed it (default false: a yes or no in it is not taken as an answer).
 
 The reply is JSON:
 
@@ -90,6 +103,7 @@ The reply is JSON:
 | `spoken` | The part read out: at most three sentences of `reply`. |
 | `path` | Who answered: `local`, `fast`, `hermes`, or `none` (nothing was heard). |
 | `audio` | `spoken` as a base64 WAV in her voice, or `null` (none was asked for, or it could not be made). |
+| `asks_yes_no` | `true` while a "Yes or no?" question of this device's waits for an answer; the app then does not listen on its own. |
 | `ms` | How long the request took, in milliseconds. |
 
 Errors, all `{"error": "<short reason>"}`; none carries a path, a stack trace or a
@@ -97,7 +111,7 @@ transcript:
 
 | Code | Meaning |
 |---|---|
-| 400 | A JSON body that is not valid: not JSON, not an object, `text` missing, empty or too long, or `audio` not true or false. |
+| 400 | A JSON body that is not valid: not JSON, not an object, `text` missing, empty or too long, `audio` or `press` not true or false. |
 | 401 | The token is missing, wrong or revoked. Every method and path answers this before it does anything else. |
 | 404 | Unknown path or method, with a valid token. |
 | 408 | The body did not arrive in full: the connection stalled for 30 s, or the upload took over 60 s. |

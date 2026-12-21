@@ -303,6 +303,14 @@ def test_a_test_session_only_logs_the_listeners_intent():
     spool(r, "check the alerts", test=True, intent={"name": "time"})
     check(r.dispatched == [] and r.started == [], "a test session ran something")
     check(any("test: local time would run do_time" in x for x in LOGS), f"{LOGS}")
+    # the line names the spool file it came from, last, so iris-probe can tell it apart
+    check(
+        any(
+            re.fullmatch(r"test: local time would run do_time, not run \[\d+\]", x)
+            for x in LOGS
+        ),
+        f"no session id on the test line: {LOGS}",
+    )
 
 
 def started_line(req):

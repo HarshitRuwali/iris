@@ -112,7 +112,7 @@ def print_follow_up(room):
         "Next: in ~/.hermes/.env add this id to MATRIX_ALLOWED_ROOMS and MATRIX_FREE_RESPONSE_ROOMS"
     )
     print(
-        "(comma separated), then restart the gateway: systemctl --user restart hermes-gateway"
+        "(comma separated), then restart the gateway: systemctl --user reload hermes-gateway"
     )
     print("Accept the invite from the invited user's Matrix client.")
 

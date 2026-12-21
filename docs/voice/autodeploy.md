@@ -32,7 +32,7 @@ message about what it did.
 CI is read with `gh api repos/<owner>/<repo>/commits/<sha>/check-runs`; owner and repository come
 from `git remote get-url origin`, and `gh` must be signed in on the machine. The required
 checks are the job names of `.github/workflows/ci.yml` as the commit has it (`changed paths`,
-`repo checks`, `pre-commit hooks`, `python`, `rust` today, so a job added to the
+`repo checks`, `pre-commit hooks`, `python`, `iris-claude-runs tests`, `rust` today, so a job added to the
 workflow is required without a change here), or the comma separated
 `IRIS_AUTODEPLOY_REQUIRED_CHECKS` when that is set. A required check that has no run yet or is
 not completed makes the commit pending: the tick stops and waits. That matters because another
@@ -172,7 +172,8 @@ timeout of one hour for a tick that builds and waits for the gateway. Its `PATH`
 
 ## Why the deploy pulls
 
-The repository is private and the machine that runs Iris is not reachable from GitHub. A GitHub
+The repository is public, which does not make the machine that runs Iris reachable: it is not
+reachable from GitHub. A GitHub
 hosted job could not push a deploy in, and a self-hosted runner on the voice machine would let
 any workflow code run there with the owner's rights: the machine holds the microphone, the
 speaker, the Matrix session and the Hermes credentials. So the machine asks instead: a timer

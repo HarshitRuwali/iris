@@ -4,8 +4,9 @@
 Two kinds of check over every tracked text file:
 
 - Shapes. A tailnet address outside 100.64.0.0/24, a tailnet name that is not a placeholder,
-  a hardware address outside the placeholder ranges, an audio device name that carries a
-  serial number, a home directory of a real-looking account, a Matrix id or a mail address on a domain that is not reserved for examples.
+  a hardware address outside the placeholder ranges, an Apple team id other than the
+  placeholder, a bundle id (com.<owner>.<app>) outside com.example and Apple's own, an audio
+  device name that carries a serial number, a home directory of a real-looking account, a Matrix id or a mail address on a domain that is not reserved for examples.
 - Words. Each word (and each hyphenated compound) of every file is hashed and compared with
   FORBIDDEN, the hashes of names that were once written into this repo. The names are kept
   as hashes so that this file does not hold them.
@@ -94,6 +95,16 @@ SHAPES = (
         "a home directory of a real-looking account",
         re.compile(r"/home/([a-z0-9._-]+)"),
         lambda m: m.group(1) in HOME_NAMES,
+    ),
+    (
+        "an Apple team id",
+        re.compile(r"development_team\s*=\s*\"?([a-z0-9]{10})\b"),
+        lambda m: m.group(1) == "abcde12345",
+    ),
+    (
+        "a bundle id outside com.example",
+        re.compile(r"(?<![a-z0-9.-])com\.([a-z0-9-]+)\.[a-z0-9.-]+"),
+        lambda m: m.group(1) in ("example", "apple"),
     ),
     (
         "a Matrix id on a domain that is not reserved for examples",

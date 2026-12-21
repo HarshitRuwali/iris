@@ -1,0 +1,4 @@
+# Direct dependencies of iris-claude-runs, pinned exactly. requirements.txt is generated from
+# this file with hashes (see README.md, "Updating the pins"); never edit it by hand.
+claude-agent-sdk==0.2.189
+PyYAML==6.0.3

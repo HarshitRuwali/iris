@@ -286,6 +286,15 @@ def test_lookup_test_and_answer_runs_keep_their_own_sessions():
         )
 
 
+def test_a_test_run_is_remembered_with_its_spool_files_id():
+    r = new_relay()
+    note = pathlib.Path("/voice-notes/1700000000123.json")
+    with r.lock:
+        r.start_run(m.Utterance("test words", "wake", note=note), test=True, fast=False)
+        r.start_run(m.Utterance("real words", "wake", note=note), fast=False)
+    check(sorted(r.test_ids.values()) == ["1700000000123"], f"{r.test_ids}")
+
+
 def test_what_the_desk_session_did_not_see_is_told_to_its_next_turn():
     with settings(**WARM):
         r = new_relay()
@@ -865,6 +874,7 @@ test_the_desk_session_is_reused_and_the_instructions_never_change()
 test_variable_notes_move_out_of_the_instructions()
 test_a_busy_desk_session_gets_a_fresh_one_beside_it()
 test_lookup_test_and_answer_runs_keep_their_own_sessions()
+test_a_test_run_is_remembered_with_its_spool_files_id()
 test_what_the_desk_session_did_not_see_is_told_to_its_next_turn()
 test_rollover_after_idle_an_announcement_and_a_failed_first_post()
 test_context_survives_the_rollover_on_the_second_and_third_desk_turn()

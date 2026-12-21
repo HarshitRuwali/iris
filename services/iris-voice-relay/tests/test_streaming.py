@@ -274,7 +274,15 @@ def tool(w):
 
 def done(r, w, reply):
     """The run ended with `reply`: what the watcher does after run.completed."""
-    r.finish_run(w.rid, w.session, reply, w.test, w.seq, w.stream, spoke=w.said_working)
+    r.finish_run(
+        w.rid,
+        w.session,
+        reply,
+        w.test,
+        w.seq,
+        w.stream,
+        spoke=w.said_working,
+    )
 
 
 def queued(r):
@@ -737,6 +745,21 @@ def test_test_runs_are_silent():
     check(queued(r) == [] and posts(r) == [], "a test run spoke or posted")
     w.idle()
     check(queued(r) == [], "a test run's timers spoke")
+
+
+def test_a_test_reply_is_logged_with_its_session_id():
+    r = new_relay()
+    w, _ = start(r, "rt", test=True)
+    r.test_ids[w.rid] = "1700000000123"
+    del LOGS[:]
+    done(r, w, "Nine o'clock.")
+    check(
+        "test reply: [1700000000123] Nine o'clock." in LOGS,
+        f"the test reply carries no session id: {LOGS}",
+    )
+    w, _ = start(r, "rt2", test=True)
+    done(r, w, "No id.")
+    check("test reply: No id." in LOGS, f"a test run with no id changed: {LOGS}")
 
 
 def test_the_deadline_notice_is_said_once_and_a_late_reply_is_posted():
@@ -2102,6 +2125,7 @@ test_yes_no_detection_still_works_on_streamed_replies()
 test_the_question_tail_is_held_for_the_end()
 test_a_second_question_waits_and_loses_its_tail()
 test_test_runs_are_silent()
+test_a_test_reply_is_logged_with_its_session_id()
 test_the_deadline_notice_is_said_once_and_a_late_reply_is_posted()
 test_by_default_she_says_nothing_while_a_run_works()
 test_the_working_clip_comes_at_three_and_a_half_seconds()

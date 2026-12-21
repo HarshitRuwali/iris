@@ -11,9 +11,14 @@ Two roles, one file:
   "Authorization: Bearer <device token>":
     GET  /v1/ping   {"ok": true, "device": "<name>"}
     POST /v1/ask    a 16 kHz mono s16 WAV (Content-Type audio/wav), or JSON {"text": ...,
-                    "audio": true}; the answer is JSON: transcript, reply, spoken, path
-                    (local, fast, hermes or none), audio (a base64 WAV of Iris's voice, or
+                    "audio": true, "press": false}; the answer is JSON: transcript, reply,
+                    spoken, path (local, fast, hermes or none), asks_yes_no (a "Yes or no?"
+                    question waits for an answer), audio (a base64 WAV of Iris's voice, or
                     null) and ms. "?audio=0" on a WAV request turns the audio off.
+                    "?press=1" on a WAV request (or "press": true in JSON) says a person
+                    started the recording or typed the text: only then is a yes or no taken
+                    as the answer to a "Yes or no?" question; without it the words are an
+                    ordinary request.
   The path is the relay's own brain, run synchronously for one request: local intents, the
   fast tier, then Hermes (PhoneBrain), reusing the relay's functions, the shared
   conversation history and the Matrix room posts, but returning the reply over HTTP
@@ -766,14 +771,18 @@ class PhoneBrain:
         self.poll_s = POLL_S
         self.run_s = PHONE_RUN_S
 
-    def ask(self, device, text):
-        """The answer to what `device` said: {"transcript", "reply", "spoken", "path"}."""
+    def ask(self, device, text, press=False):
+        """The answer to what `device` said: {"transcript", "reply", "spoken", "path",
+        "asks_yes_no"}. `press` is True when a person started the recording or typed the
+        text, and only then can it answer a "Yes or no?" question. `asks_yes_no` is True
+        while a question of this device's waits for that answer: the app never listens
+        on its own after such a reply."""
         started = time.monotonic()
         text = (text or "").strip()
         if self.nothing_heard(text):
             result = Reply(self.m.NOT_CAUGHT, "none")
         else:
-            result = self.with_room(self.route(device, text), text)
+            result = self.with_room(self.route(device, text, press), text)
             self.remember(device, text, result)
         spoken = self.spoken_part(result.text)
         self.m.log(
@@ -785,6 +794,7 @@ class PhoneBrain:
             "reply": result.text,
             "spoken": spoken,
             "path": result.path,
+            "asks_yes_no": device in self.pending,
         }
 
     def nothing_heard(self, text):
@@ -827,8 +837,8 @@ class PhoneBrain:
         self.relay.voice.post(f"You (phone, {device}): {text}", room=room)
         self.relay.voice.post(f"Iris: {result.text}", room=room)
 
-    def route(self, device, text):
-        found = self.yes_no(device, text) or self.local(text)
+    def route(self, device, text, press=False):
+        found = self.yes_no(device, text, press) or self.local(text)
         if (
             found is DECLINED
         ):  # as at the desk: a declined command goes to Hermes at once
@@ -845,12 +855,15 @@ class PhoneBrain:
 
     # ---- a yes or no to a question of Iris's ----
 
-    def yes_no(self, device, text):
+    def yes_no(self, device, text, press=False):
         """The previous Hermes reply on this device ended "Yes or no?": a yes or no said
-        soon enough goes into that same session. Any request clears the question."""
+        soon enough goes into that same session, but only from a press (a recording the
+        person started, or typed text). A recording the app started by itself, or a client
+        that does not say, is never an answer: a TV or another person saying "yes" must not
+        confirm an action. Any request clears the question, an answer that is refused too."""
         m = self.m
         pend = self.pending.pop(device, None)
-        if pend is None or m.spoken_answer(text) is None:
+        if pend is None or not press or m.spoken_answer(text) is None:
             return None
         if time.time() - pend["at"] > m.YESNO_LAPSE_S:
             return None
@@ -1124,12 +1137,12 @@ def synthesize(m, text):
 
 
 class BadAsk(ValueError):
-    """A JSON ask that is not {"text": str, "audio": bool}."""
+    """A JSON ask that is not {"text": str, "audio": bool, "press": bool}."""
 
 
 def json_ask(body):
-    """(text, want_audio) of a JSON ask {"text": str, "audio": bool}; ValueError if it is
-    not one."""
+    """(text, want_audio, press) of a JSON ask {"text": str, "audio": bool, "press": bool};
+    ValueError if it is not one. `press` defaults to false."""
     try:
         obj = json.loads(body)
     except ValueError as e:
@@ -1137,11 +1150,14 @@ def json_ask(body):
     if not isinstance(obj, dict):
         raise BadAsk("body is not an object")
     text, audio = obj.get("text"), obj.get("audio", True)
+    press = obj.get("press", False)
     if not isinstance(text, str) or not text.strip() or len(text) > TEXT_MAX:
         raise BadAsk(f"text is 1 to {TEXT_MAX} characters")
     if not isinstance(audio, bool):
         raise BadAsk("audio is true or false")
-    return text, audio
+    if not isinstance(press, bool):
+        raise BadAsk("press is true or false")
+    return text, audio, press
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -1318,15 +1334,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
         kind = self.headers.get_content_type()
         if kind == "application/json":
             parsed = self.parse_json(body)
+            press = parsed is not None and parsed[2]
         elif kind in WAV_TYPES:
             parsed = self.transcribe(body, query.get("audio") != ["0"])
+            press = query.get("press") == ["1"]
         else:
             self.send_json(415, {"error": "send audio/wav or application/json"})
             return
         if parsed is None:
             return
-        text, want_audio = parsed
-        result = self.phone.brain.ask(self.device, text)
+        text, want_audio = parsed[:2]
+        result = self.phone.brain.ask(self.device, text, press)
         result["audio"] = self.speech(result["spoken"]) if want_audio else None
         result["ms"] = round((time.monotonic() - started) * 1000)
         self.send_json(200, result)

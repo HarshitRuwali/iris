@@ -1,7 +1,7 @@
 # shellcheck shell=bash disable=SC2034,SC2154  # fields and variables are shared with install.sh, which sources this file
 # The voice relay and everything it loads from beside itself. Sourced by deploy/voice/install.sh;
 # the format is in deploy/voice/components/README.md.
-summary="iris-voice-relay and its Python modules, aliases, morning brief, latency report, Spotify search, phone endpoint, their units and timer"
+summary="iris-voice-relay and its Python modules, aliases, morning brief, latency report, Spotify search, phone endpoint, iris-brain (loaded only with IRIS_BRAIN=1), their units and timer"
 r=services/iris-voice-relay
 files=(
   "0755 $r/iris_voice_relay.py bin/iris-voice-relay"
@@ -11,6 +11,7 @@ files=(
   "0644 $r/iris_weather.py bin/iris_weather.py"
   "0644 $r/iris_speaker.py bin/iris_speaker.py"
   "0644 $r/iris_work.py bin/iris_work.py"
+  "0644 $r/iris_repair.py bin/iris_repair.py"
   "0755 $r/iris_morning.py bin/iris-morning"
   "0755 $r/iris_latency.py bin/iris-latency"
   "0755 $r/iris_spotify_search.py bin/iris_spotify_search.py"
@@ -25,6 +26,23 @@ files=(
 )
 unset r
 restart=(iris-voice-relay.service)
+
+# iris-brain: a package the relay loads by path only when IRIS_BRAIN=1 (off by default), so it
+# goes to its own folder (IRIS_BRAIN_DIR) and is not a plain `files` copy. A file is copied only
+# when it differs, and a skill removed from the checkout is removed from the folder, so a second
+# run plans nothing. Nothing is restarted for it: the relay reads it at start.
+post() {
+  local brain_dir="${IRIS_BRAIN_DIR:-$HOME/.local/share/iris-brain}" f old
+  [ -d "$brain_dir/skills" ] || run install -d "$brain_dir" "$brain_dir/skills"
+  for f in services/iris-brain/*.py services/iris-brain/skills/*.py; do
+    cmp -s "$f" "$brain_dir/${f#services/iris-brain/}" \
+      || run install -m 0644 "$f" "$brain_dir/${f#services/iris-brain/}"
+  done
+  for old in "$brain_dir"/skills/*.py; do
+    [ -e "$old" ] || continue
+    [ -e "services/iris-brain/skills/$(basename "$old")" ] || run rm -f "$old"
+  done
+}
 
 next_steps() {
   cat <<NEXT

@@ -60,7 +60,9 @@ with where it came from, and only a wake phrase ("Iris" or "Friday") makes it a 
   session ever starts a Hermes run, whoever asks (start_run drops it). A missing or unknown
   origin counts as "heard", the most restricted; only a test file ("test": true) without
   one counts as "wake".
-Test sessions ("test": true) only log what would have run, and never open the mic.
+Test sessions ("test": true) only log what would have run, and never open the mic. The
+relay's own commands are not run; a test session that reaches Hermes starts a real run, which
+the test-session-guard plugin limits to read-only tools (docs/voice/development.md).
 Weak wakes. The listener also writes, in a wake session's json, "wake" ("name", or "weak" for
 a sound-alike or an "it is" that is not the word Iris) and "busy" (the utterances without a
 wake phrase whose capture ended in the 15 s before the wake); a missing key is a name wake
@@ -284,7 +286,8 @@ background jobs in IRIS_BG_DIR (see background_report); a running job whose work
 recorded as failed and, for a job whose ending is spoken, she says so once (a job whose result
 goes to Matrix is never spoken: its post is started instead).
 The "Iris voice notes" Matrix room only gets handled sessions: his words ("You:", with the
-recording) and Iris's reply together when a local command ran, a question was answered or a
+recording; "You: heard: <his words> -> understood: <repair>" with an arrow when the fast tier's
+repair was used and says something else, see Utterance.you_line) and Iris's reply together when a local command ran, a question was answered or a
 Hermes run finished with a reply; a run that replies "[IGNORE]" posts nothing and its
 recording is deleted. Three exceptions, all because she has already spoken for it: a
 request that came right after an acknowledged bare wake phrase (the spool json's "bare":
@@ -307,8 +310,12 @@ Environment variables (all optional):
   IRIS_DATA_DIR    state directory, default ~/.local/share/iris. Changing it also needs
                    SPOOL_DIR, SAVE_DIR, ACK_WAV and the keywords path in iris-listen.service
                    changed to match, or listener and relay no longer share a spool
-  HERMES_API       Hermes API server base URL, default http://127.0.0.1:8642
-  HERMES_ENV_FILE  file holding API_SERVER_KEY, default ~/.hermes/.env
+  IRIS_AGENT       which agent backend serves the runs API: hermes (the default) or claude
+                   (iris-claude-runs: http://127.0.0.1:8644 and ~/.config/iris/claude-runs.env);
+                   HERMES_API and HERMES_ENV_FILE below still override either; any other
+                   value is logged once at start and means hermes
+  HERMES_API       runs API server base URL, default http://127.0.0.1:8642 (Hermes)
+  HERMES_ENV_FILE  file holding API_SERVER_KEY, default ~/.hermes/.env (Hermes)
   IRIS_MATRIX_SEND the client that posts to Matrix through the gateway's live session
                    (iris-matrix-send, never `hermes send`), default ~/.local/bin/iris-matrix-send
   IRIS_TTS_BIN     Kokoro text-to-speech binary, spawned per reply when the resident
@@ -394,9 +401,25 @@ Environment variables (all optional):
                    default http://127.0.0.1:8099/v1/chat/completions (a local
                    model server)
   IRIS_FAST_MODEL  the fast tier's model, default qwen3.8-27b
+  IRIS_REPAIR_MUSIC
+                   "0" keeps the title and artists Soloist holds out of that vocabulary
+                   (the relay then runs no `soloist ctl` command for it); any other value
+                   or unset: on
+  IRIS_REPAIR_CONTEXT
+                   "0" takes the owner's vocabulary and the last exchanges out of the fast
+                   tier's request and the vocabulary rule out of the repair cap (see
+                   iris_repair.py); any other value or unset: on
+  IRIS_BRAIN       "1" turns on iris-brain: a wake or follow request the local commands do not
+                   take is first offered to its native skills (lamp, music, timers, calendar,
+                   weather, ...), one model call picks the skill; it hands everything else
+                   back to the path below. Default off. Every request logs one
+                   "brain: tier=" line. See the README of iris-brain
+  IRIS_BRAIN_DIR   where iris-brain is installed, default ~/.local/share/iris-brain; the
+                   brain's own settings (models, budget, key file) are listed in its README
   IRIS_PARALLEL_HERMES
-                   "0" turns off the Hermes run held beside the fast tier (see Parallel
-                   Hermes above); any other value or unset: on
+                   "0" turns off the Hermes run held beside the fast tier and beside
+                   iris-brain's decision (see Parallel Hermes above); any other value or
+                   unset: on
   IRIS_CONTEXT_S   seconds a follow-up ("chill", "louder", "add five minutes") still means the
                    last action's subject (the focus, see Focus), default 120 (a value that
                    is no positive number gets the default)
@@ -556,6 +579,9 @@ iris_speaker = load_sibling("iris_speaker.py")  # the hardware volume behind the
 iris_work = load_sibling(
     "iris_work.py"
 )  # the work mark's rules, shared with bg_task.py
+iris_repair = load_sibling(
+    "iris_repair.py"
+)  # the fast tier's repair context and the vocabulary rule
 HOME = pathlib.Path.home()
 DATA = pathlib.Path(os.environ.get("IRIS_DATA_DIR", HOME / ".local/share/iris"))
 SPOOL = DATA / "voice-spool"
@@ -624,11 +650,21 @@ WORK_TERMS_FILE = DATA / "context" / "work-terms.json"
 # writes them, see work_marker): the strongest sign that a reply holds work content.
 WORK_RUNS = DATA / "work-runs"
 WORK_MARKER_MAX_AGE_S = 3600  # a marker not touched for this long belongs to a dead run
-ENV_FILE = pathlib.Path(os.environ.get("HERMES_ENV_FILE", HOME / ".hermes/.env"))
+# The agent behind the runs API (IRIS_AGENT): its URL and the file holding its API_SERVER_KEY.
+# Both speak the same API, so switching is this one setting (see docs/voice-loop.md).
+AGENT_BACKENDS = {
+    "hermes": ("http://127.0.0.1:8642", HOME / ".hermes/.env"),
+    "claude": ("http://127.0.0.1:8644", HOME / ".config/iris/claude-runs.env"),
+}
+AGENT_NAME = os.environ.get("IRIS_AGENT", "hermes").strip().lower() or "hermes"
+# An unknown value falls back to Hermes (never to a half-chosen backend); main() says so once.
+AGENT_UNKNOWN = AGENT_NAME not in AGENT_BACKENDS
+AGENT_API, AGENT_ENV_FILE = AGENT_BACKENDS.get(AGENT_NAME, AGENT_BACKENDS["hermes"])
+ENV_FILE = pathlib.Path(os.environ.get("HERMES_ENV_FILE", AGENT_ENV_FILE))
 IRIS_MATRIX_SEND = os.environ.get(
     "IRIS_MATRIX_SEND", str(HOME / ".local/bin/iris-matrix-send")
 )
-API = os.environ.get("HERMES_API", "http://127.0.0.1:8642")
+API = os.environ.get("HERMES_API", AGENT_API)
 SESSION = "iris-voice"
 CALL_MAX_MIN_DEFAULT = 30  # minutes call mode lasts when no length was spoken
 CALL_MAX_MIN_CAP = 24 * 60  # IRIS_CALL_MAX_MIN above this is a typo
@@ -1098,6 +1134,22 @@ def now_note():
 
 def log(msg):
     print(time.strftime("%H:%M:%S"), msg, flush=True)
+
+
+def test_local_line(intent, req):
+    """The line a test session logs for a command it would have run: ends with the session's
+    id (see test_id) when there is one."""
+    tag = f" [{test_id(req)}]" if test_id(req) else ""
+    return f"test: local {intent.name} would run do_{intent.handler}, not run{tag}"
+
+
+def test_id(req):
+    """The spool file's name without its extension (the milliseconds a test session was
+    written under), "" when `req` has no session file. A test session's log lines carry it
+    so a person or program that wrote the file can tell its lines from any other session's
+    (iris-probe does)."""
+    note = getattr(req, "note", None)
+    return note.stem if note else ""
 
 
 def api(method, path, body=None, timeout=30):
@@ -3180,6 +3232,9 @@ class Utterance(NamedTuple):
     # decline, or Hermes answered; "no_answer": Hermes said [IGNORE]; "failed"), None when
     # nothing waits for it: the repairs store writes its record then (Relay.noted).
     on_done: object = None
+    # The fast tier's repair of the transcript when it was used and differs from `text` (the
+    # bare request, no "(heard as: ...)"): the room post then shows both, see post_you.
+    repair: str = ""
 
     def weak_busy(self):
         """True for a weak wake heard in a busy room: a wake session whose wake was a
@@ -3200,10 +3255,21 @@ class Utterance(NamedTuple):
             return
         wav = self.wav
         voice.post(
-            f"You: {self.text}" if self.text else "You: (no words)",
+            self.you_line(),
             media=str(wav) if wav and wav.is_file() else None,
             room=room,
         )
+
+    def you_line(self):
+        """The room post of his words: "You: <his words>", or when the fast tier's repair
+        was used and says something else (`repair`, compared without case, spacing and
+        trailing punctuation) "You: heard: <his words> -> understood: <repair>" with an
+        arrow, so the repair is visible beside what the recogniser wrote."""
+        if not self.text:
+            return "You: (no words)"
+        if self.repair and not same_words(self.repair, self.text):
+            return f"You: heard: {self.text} \u2192 understood: {self.repair}"
+        return f"You: {self.text}"
 
     def discard(self, audio_only=False):
         """Delete the recording from voice-notes, and the json too unless audio_only."""
@@ -3423,8 +3489,12 @@ def is_ignore(reply):
     return IGNORE_TOKEN in reply.upper()
 
 
+ASKED_BY_IRIS = ("confirm", "native")  # the kinds an "armed" yes may answer
+
+
 def new_question(kind, run_id, session, prompt=""):
-    """An open yes/no question: kind is "approval" (Hermes asked) or "confirm" (Iris asked).
+    """An open yes/no question: kind is "approval" (Hermes asked), "confirm" (Iris asked, in
+    a Hermes session) or "native" (a skill of iris-brain asked: its `then(ans, pend)` runs).
     `prompt` is what is spoken to ask it again. `spoken_at` is set each time it has been
     said (nothing can answer it before, and its lapse runs from it); `closed` is set once
     it was answered or lapsed, so a prompt still waiting to be spoken is skipped."""
@@ -5526,6 +5596,9 @@ FAST_MAX_TOKENS = 200
 # the breaker turned the tier off for FAST_BREAK_S. After this many seconds (env
 # FAST_KEEPALIVE_S; 0 turns it off) without a fast request, one minimal request goes out.
 FAST_KEEPALIVE_DEFAULT_S = 240
+BRAIN_WARM_SLACK_S = (
+    60  # the brain's local model counts as loaded this long past a keepalive
+)
 KEEPALIVE_TIMEOUT_S = 10.0  # one keepalive request gets this long
 KEEPALIVE_MIN_WAIT_S = 5.0  # the loop never checks more often than this
 # The model's whole reply when the request is Hermes's and the prompt has no header
@@ -5819,14 +5892,16 @@ def music_sentence(now):
     )
 
 
-def fast_input(req, weather="", music="", state=""):
+def fast_input(req, weather="", music="", state="", reference=""):
     """The user message for the fast tier. Everything that changes from request to request
     sits here, so the system prompt (fast_prompt) stays byte-identical and the model server
     keeps its cache of it: a bracketed line with the time now and the weather report (or the
     line saying there is none), a blank line, WEAK_NOTE in square brackets for a weak wake in
     a busy room, then his words. A caller with a request of its own shape (the phone
     endpoint passes only `text`) gets no note. `music` is the player's line (music_line);
-    `state` the rest of what is going on (lamp and timers, FastTier.state)."""
+    `state` the rest of what is going on (lamp and timers, FastTier.state); `reference` the
+    repair's reference block (iris_repair.Context.block, "" for none), a labelled data block
+    between the bracketed notes and his words."""
     parts = [f"[{fast_context(weather, music, state)}]"]
     weak_busy = getattr(req, "weak_busy", None)
     if weak_busy and weak_busy():
@@ -5835,6 +5910,8 @@ def fast_input(req, weather="", music="", state=""):
         parts.append(f"[{ADDRESSED_NOTE}]")
     elif getattr(req, "origin", "") == "follow":
         parts.append(f"[{FOLLOW_NOTE}]")
+    if reference:
+        parts.append(reference)
     parts.append(req.text)
     return "\n\n".join(parts)
 
@@ -6174,9 +6251,9 @@ def same_words(a, b):
     return plain(a) == plain(b)
 
 
-def plain_words(text):
-    """The lower-case words of `text`, punctuation removed."""
-    return re.sub(r"[^\w\s]", "", text.lower()).split()
+plain_words = (
+    iris_repair.plain_words
+)  # the lower-case words of a text, punctuation removed
 
 
 def repair_changes(said, request):
@@ -6235,13 +6312,25 @@ def grounded_repair(said, request, origin):
     return values_grounded(said, intent)
 
 
-def repaired_text(said, request, origin="wake"):
+def vocab_repair(said, request, context):
+    """True when every word `request` changes in `said` becomes a term of the owner's
+    vocabulary or of the recent exchanges in `context` (an iris_repair.Context, None for
+    none) that the words he said sound or read like (iris_repair.vocab_repair_ok); with
+    IRIS_REPAIR_CONTEXT=0 never."""
+    if not iris_repair.enabled():
+        return False
+    terms, texts = (context.terms, context.texts) if context else ((), ())
+    return iris_repair.vocab_repair_ok(said, request, terms, texts)
+
+
+def repaired_text(said, request, origin="wake", context=None):
     """What Hermes is asked when the model repaired the transcript: the repair, then his
     raw words ("<request> (heard as: <said>)"). None when the repair is empty, the same
     words as `said`, or too free (logged as "fast: repair discarded"): Hermes then gets his
     words unchanged. A repair stands when it only leaves words out (only_drops), when it
-    changes few words (repair_ok), or when it is a local command built from his own words
-    (grounded_repair)."""
+    changes few words (repair_ok), when it is a local command built from his own words
+    (grounded_repair), or when every word it changes becomes one of his own terms that the
+    transcript sounds like (vocab_repair, logged as "fast: repair widened by vocabulary")."""
     request = squash(request)
     if not request or same_words(request, said):
         return None
@@ -6250,8 +6339,10 @@ def repaired_text(said, request, origin="wake"):
         or repair_ok(said, request)
         or grounded_repair(said, request, origin)
     ):
-        log("fast: repair discarded")
-        return None
+        if not vocab_repair(said, request, context):
+            log("fast: repair discarded")
+            return None
+        log("fast: repair widened by vocabulary")
     return f"{request} (heard as: {said})"
 
 
@@ -6472,6 +6563,9 @@ class Answer:
         self.repair = (
             None  # the bare repaired request when there is one (for local_repair)
         )
+        self.context = (
+            None  # the iris_repair.Context the prompt carried (FastTier.body)
+        )
         self.stream = None
         self.rid = self.session = None
         self.seq = 0
@@ -6560,7 +6654,9 @@ class Answer:
                 return TAKE_ROUTE
         self.route = "lookup" if route == "lookup" else "hermes"
         if route in ("lookup", "hermes"):
-            self.ask = repaired_text(self.req.text, request, self.req.origin)
+            self.ask = repaired_text(
+                self.req.text, request, self.req.origin, self.context
+            )
             self.repair = squash(request) if self.ask else None
             self.bridge(say, request)
         notes = {
@@ -6666,6 +6762,8 @@ class FastTier:
         self.spawn = spawn_thread
         self.sleep = time.sleep
         self.off_until = 0.0
+        # The owner's vocabulary for the repair, rebuilt in a thread (iris_repair.VocabCache).
+        self.vocab = iris_repair.VocabCache(self.gather_vocab)
         # When the last request went to the model (a real one or a keepalive that worked);
         # 0 until the first, so the keepalive warms the model soon after the relay starts.
         self.last_request = 0.0
@@ -6769,6 +6867,7 @@ class FastTier:
             fast_s=fast_s,
             route=route,
             bridge=Bridge(answer.say) if answer.say else None,
+            repair=answer.repair or "",
         )
         ask = self.hermes_ask(req, answer)
         req, adopted = self.settle_held(req, answer)
@@ -6825,7 +6924,11 @@ class FastTier:
             intent.name,
             label_text_of(req.text, answer.repair),
         )
-        noted = self.relay.noted(req._replace(ask=answer.ask, spec=spec), repair, music)
+        noted = self.relay.noted(
+            req._replace(ask=answer.ask, spec=spec, repair=answer.repair or ""),
+            repair,
+            music,
+        )
         self.relay.local.dispatch(intent, noted, time.monotonic())
         return True
 
@@ -6845,10 +6948,49 @@ class FastTier:
         self.trip(f"{type(exc).__name__}{detail}")
         return False
 
-    def body(self, req, history, bridge=True):
+    def gather_vocab(self, full):
+        """The owner's terms now (iris_repair.gather): the t3-digest files, the lamp's looks
+        and party modes, the learned phrases, the place and, with `full`, the track and
+        artists Soloist holds. Runs in a thread (VocabCache), never under the relay's lock."""
+
+        def player(args):
+            r = subprocess.run(
+                [soloist_bin(), "ctl", *args],
+                capture_output=True,
+                text=True,
+                timeout=iris_repair.PLAYER_S,
+                check=True,
+            )
+            return r.stdout
+
+        learned = [e.to for e in iris_intents.LEARNED.current()]
+        return iris_repair.gather(
+            DATA / "context",
+            iris_intents.LOOKS,
+            iris_intents.PARTY_MODES,
+            player if full and iris_repair.music_enabled() else None,
+            learned,
+        )
+
+    def repair_context(self, history):
+        """The iris_repair.Context for one request: the cached vocabulary and the last
+        exchanges of `history`. Nothing when IRIS_REPAIR_CONTEXT=0 or IRIS_ROUTE=0 (the
+        ESCALATE prompt has no repair)."""
+        if not route_enabled() or not iris_repair.enabled():
+            return iris_repair.NO_CONTEXT
+        return iris_repair.context(self.vocab.terms(self.spawn), history)
+
+    def body(self, req, history, bridge=True, answer=None):
         """The fast tier's request body. `bridge` False leaves the paragraph asking for a
-        bridge line out of the prompt (the phone endpoint speaks nothing at the desk)."""
+        bridge line out of the prompt (the phone endpoint speaks nothing at the desk). With
+        `answer` the repair context (his vocabulary, see iris_repair.Context) goes into the
+        user message and is kept on `answer` for the cap rule (repaired_text); a caller with
+        no answer (the phone endpoint) uses no repair, so it carries no context. The system
+        prompt stays byte-identical: the context changes with every request."""
         weather = self.weather() if WEATHER_WORDS.search(req.text) else ""
+        ctx = iris_repair.NO_CONTEXT
+        if answer is not None:
+            ctx = answer.context = self.repair_context(history)
         return {
             "model": fast_model(),
             "stream": True,
@@ -6859,7 +7001,9 @@ class FastTier:
                 *history,
                 {
                     "role": "user",
-                    "content": fast_input(req, weather, self.music(), self.state()),
+                    "content": fast_input(
+                        req, weather, self.music(), self.state(), ctx.block
+                    ),
                 },
             ],
         }
@@ -6867,7 +7011,8 @@ class FastTier:
     def stream(self, req, history, answer):
         """Stream the model's reply into `answer`; True when it answered."""
         deadline = time.monotonic() + FAST_TOTAL_S
-        with self.post(fast_url(), self.body(req, history), FAST_FIRST_S) as resp:
+        body = self.body(req, history, answer=answer)
+        with self.post(fast_url(), body, FAST_FIRST_S) as resp:
             if resp.status != 200:
                 raise OSError(f"HTTP {resp.status}")
             return self.consume(resp, answer, deadline)
@@ -7270,6 +7415,40 @@ def barge_settle_s():
     after the first partial) still finds the request: env IRIS_BARGE_SETTLE_S, default
     BARGE_SETTLE_S. Read on each call."""
     return env_seconds("IRIS_BARGE_SETTLE_S", BARGE_SETTLE_S)
+
+
+def brain_enabled():
+    """True when IRIS_BRAIN=1 offers requests to iris-brain's native skills first; anything
+    else (the default) leaves the path to Hermes as it was. Read on each call."""
+    return os.environ.get("IRIS_BRAIN") == "1"
+
+
+_brain = {"module": None, "failed": False}
+
+
+def load_brain():
+    """The iris_brain package from IRIS_BRAIN_DIR (default ~/.local/share/iris-brain), or
+    None when it is not installed or does not load (logged once): the relay then goes on
+    without it. Loaded by path, since the folder name has a hyphen; its modules use
+    relative imports."""
+    if _brain["module"] is None and not _brain["failed"]:
+        root = pathlib.Path(
+            os.environ.get("IRIS_BRAIN_DIR") or HOME / ".local/share/iris-brain"
+        )
+        try:
+            spec = importlib.util.spec_from_file_location(
+                "iris_brain",
+                root / "__init__.py",
+                submodule_search_locations=[str(root)],
+            )
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules["iris_brain"] = mod
+            spec.loader.exec_module(mod)
+            _brain["module"] = mod
+        except Exception as e:  # noqa: BLE001  # a broken brain must not stop the relay
+            _brain["failed"] = True
+            log(f"brain unavailable: {type(e).__name__}")
+    return _brain["module"]
 
 
 def parallel_hermes():
@@ -7725,6 +7904,7 @@ class Relay:
         # its entry under a key "starting-<seq>" and "starting": True, until the gateway
         # answers: it counts as a slot and as a run in progress, and has no run id.
         self.runs = {}
+        self.test_ids = {}  # a test run's id -> its spool file's id, see test_id()
         self.waiting = []  # Sessions waiting for a free slot, each with its origin
         # the queued request drain_waiting is starting: a failed POST is then logged, not said
         self.draining = None
@@ -8292,9 +8472,10 @@ class Relay:
         """`req` with a held run started for it (caller holds the lock), or `req` itself
         when it gets none (holds_run). The body is the one a normal run for the request
         gets: a Hermes session of its own and his raw transcript. The start is a POST in
-        a thread, so the fast tier's own request is not delayed."""
-        if not self.holds_run(req):
-            return req
+        a thread, so the fast tier's own request is not delayed. A request that already has
+        one (try_brain held it while the brain decides) keeps that one."""
+        if req.held is not None or not self.holds_run(req):
+            return req  # already held (by iris-brain, beside its own decision) or not wanted
         held = HeldRun()
         held.pend = req.pend
         draft = self.draft_body(req.text, None, False)
@@ -8465,6 +8646,8 @@ class Relay:
             self.fast.spawn(lambda: self.stop_runs([rid]))
             return
         watcher = RunWatcher(self, rid, session_id, launch.test, seq)
+        if launch.test:
+            self.test_ids[rid] = test_id(launch.req)
         threading.Thread(target=watcher.run, daemon=True).start()
 
     def drop_reservation(self, launch):
@@ -8570,6 +8753,7 @@ class Relay:
         self.runs[rid] = {
             "session": session,
             "text": req.text,
+            "repair": getattr(req, "repair", "") or "",  # the fast tier's repair of it
             "seq": self.seq,
             "started": time.time(),
             "t0": req.at
@@ -8585,7 +8769,8 @@ class Relay:
     def work_decision(self, rid, session, reply, text=None, extra="", consume=False):
         """True when the run `rid` (Hermes session `session`) holds work content, by any of
         three signs: the work header in `reply` (is_work_reply, the model's mark), a work
-        term in `text` (his words), `reply` or `extra` (work_words), or a marker the
+        term in `text` (his words), the fast tier's repair of them (a work name the repair
+        restored from a garbled one), `reply` or `extra` (work_words), or a marker the
         work-mark plugin wrote for the session (work_marker). The signs only add: nothing
         here unmarks a reply. With `consume` the run is over and its marker is deleted,
         unless another run of the same session is still in flight, which it also covers.
@@ -8597,7 +8782,10 @@ class Relay:
             )
             if not busy:
                 clear_marker(session)
-        return bool(is_work_reply(reply) or marked or work_words(text, reply, extra))
+        repair = self.runs.get(rid, {}).get("repair")
+        return bool(
+            is_work_reply(reply) or marked or work_words(text, repair, reply, extra)
+        )
 
     def ended_after_stop(self, rid, session, stream):
         """True when the run `rid` ended for a request he stopped (its run was cut short):
@@ -8606,6 +8794,7 @@ class Relay:
             return False
         with self.lock:
             self.runs.pop(rid, None)
+            self.test_ids.pop(rid, None)
             clear_marker(session)
             self.drain_waiting()
         log("run ended after stop: nothing said, posted or remembered")
@@ -8618,7 +8807,8 @@ class Relay:
         reply that is not "[IGNORE]"; that one posts nothing and its recording goes, unless
         she had already spoken for the run (`spoke`: a clip was played, see ignored). A
         reply too late to be spoken (see ReplyStream.late) is posted and puts no
-        question: nobody would hear it."""
+        question: nobody would hear it. A test run only logs "test reply: [<id>] <reply>", the
+        id being its spool file's (test_ids, see test_id()), left out when it has none."""
         if self.ended_after_stop(rid, session, stream):
             return
         with self.lock:
@@ -8638,7 +8828,9 @@ class Relay:
             sent = run.get("req")
             stream.follow = bool(sent) and sent.origin == "follow"
         if test:  # test runs are silent: never spoken, never posted
-            log(f"test reply: {reply[:200]}")
+            sid = self.test_ids.pop(rid, "")
+            tag = f"[{sid}] " if sid else ""
+            log(f"test reply: {tag}{reply[:200]}")
             return
         req = run.get("you")
         if is_ignore(reply):  # background audio, not meant for her
@@ -9883,7 +10075,7 @@ class Relay:
             log(f"yes to {q['kind']}, waiting {YES_GRACE_S} s for a veto")
             # the confirm run's claim on .pending starts now, before the session that said
             # yes releases its own, so the music stays ducked through the grace
-            pend = self.pending.claim() if q["kind"] == "confirm" else None
+            pend = self.pending.claim() if q["kind"] in ASKED_BY_IRIS else None
             self.pending_yes = {"q": q, "due": time.time() + YES_GRACE_S, "pend": pend}
             return
         self.apply_answer(q, ans)
@@ -9898,8 +10090,13 @@ class Relay:
                 q, ans
             )  # the next question is asked once it is settled
             return
-        try:  # back into the session that asked, which holds that context
-            self.confirm_run(q, ans, pend)
+        try:
+            if (
+                q["kind"] == "native"
+            ):  # a skill of iris-brain asked: it holds the context
+                q["then"](ans, pend)
+            else:  # back into the session that asked, which holds that context
+                self.confirm_run(q, ans, pend)
         finally:
             self.announce_head()
 
@@ -10018,12 +10215,17 @@ class Relay:
         if intent is None:
             return False
         if test:
-            log(f"test: local {intent.name} would run do_{intent.handler}, not run")
+            log(test_local_line(intent, req))
         else:
             if found.rewritten:
                 repair = Repair("alias", found.rewritten, intent.name, found.rewritten)
                 req = self.noted(req, repair, found.music)
             self.local.dispatch(intent, req, started)
+            if (
+                brain_enabled()
+            ):  # tier 0 of iris-brain: the metrics line of a local command
+                ms = (time.monotonic() - started) * 1000
+                log(f"brain: tier=0 skill={intent.name} ms={ms:.0f} model=-")
         if found.listened:
             # the matcher may ask Soloist: after the lock is released, and after the dispatch
             music = self.cached_music_state()  # as it was when the command was decided
@@ -10067,6 +10269,180 @@ class Relay:
         if line.startswith("Music: playing"):
             return "playing"
         return "paused" if line.startswith("Music: paused") else "none"
+
+    def try_brain(self, req):
+        """True when iris-brain took the request (caller holds the lock). With IRIS_BRAIN=1
+        and the brain installed, a thread asks it who answers: a native skill (run here, in
+        the Local pattern), speech that was not meant for her (dropped), or the agent, which
+        carries on as before (start_run: the fast tier, then Hermes). False when it is off,
+        not installed, or the request is a weak wake in a busy room: that is probably other
+        people talking, and Hermes (or the fast tier) is told so and may answer [IGNORE],
+        which a skill must never be allowed to pre-empt.
+
+        A wake request gets its Hermes run held (hold_run) at once, beside the brain's
+        decision, so a request for the agent does not wait for the brain first; a skill
+        that takes the request stops it (brain_route). Not when the words could be a
+        command that acts (brain.may_act: lamp, music, timer, add to the calendar, or the
+        focus is one of them): Hermes has the same tools and a held run may start one
+        before it is stopped, so such a request waits for the brain instead."""
+        brain = load_brain() if brain_enabled() else None
+        if brain is None or req.weak_busy():
+            return False
+        req = self.with_memory(req)
+        # the router may be a hosted model: it never sees the exchanges that held work
+        history = self.recent_history(fast=True)
+        focus = getattr(self, "focus", None)
+        may_act = getattr(brain, "may_act", None)
+        if not (may_act and may_act(req.text, focus.active()[0] if focus else None)):
+            req = self.hold_run(req)
+        self.local.spawn(
+            lambda: self.brain_route(brain, req, history, time.monotonic())
+        )
+        return True
+
+    def brain_local_ready(self, model):
+        """True when `model` is already loaded on the AI box, so the brain's local call
+        will not load it (about 11 s) or evict another model. The model queue reports the
+        model of a request in flight only (its /_proxy/status has `current_model: null` when
+        idle), so the proof is the fast tier's own traffic: the same model answered a
+        request or a keepalive less than a keepalive interval ago (plus a minute). With
+        the fast tier off, or on another model, nothing proves it and the answer is no."""
+        if not fast_url() or model != fast_model():
+            return False
+        every = fast_keepalive_s() or FAST_KEEPALIVE_DEFAULT_S
+        return time.time() - self.fast.last_request < every + BRAIN_WARM_SLACK_S
+
+    def brain_route(self, brain, req, history, started):
+        """(thread) Ask `brain` about `req` and act on it; whatever it leaves to the agent
+        (or whatever fails) starts the run try_local's caller would have started."""
+        focus = getattr(self, "focus", None)  # the follow-up focus, where that exists
+        subject = focus.active()[0] if focus else None
+        try:
+            ctx = brain.Context(
+                req.text,
+                req.origin,
+                subject,
+                runner=self.local.runner,
+                env=local_env(),
+                weather=iris_weather,
+                weak=req.weak,
+                busy=req.busy,
+            )
+            routed = brain.route(
+                req.text,
+                req.origin,
+                subject,
+                history,
+                ctx=ctx,
+                # no intents: try_local ran the patterns
+                router=brain.default_router(local_ready=self.brain_local_ready),
+            )
+            log(routed.line)
+            taken = routed.kind != "agent" and self.brain_act(req, routed, started)
+        except Exception as e:  # noqa: BLE001  # the agent path must still run
+            log(f"brain error: {type(e).__name__}")
+            taken = False
+        if not taken:
+            self.brain_to_agent(req)
+
+    def brain_to_agent(self, req):
+        """The brain left `req` to the agent: the run try_local's caller would have started.
+        The Hermes run held beside the brain's decision goes on: the fast tier takes it over
+        (start_run asks it first; its own hold_run keeps the run already held), or, with the
+        fast tier off, it is adopted here."""
+        with self.lock:
+            if req.held is None or self.fast.available():
+                self.start_run(req)
+                return
+        adopted = req._replace(spec="adopted", route="hermes")
+        if not self.adopt_held(adopted):  # it never started: a normal run starts
+            with self.lock:
+                self.start_run(req._replace(held=None))
+
+    def brain_act(self, req, routed, started):
+        """Carry out what the brain chose for `req`; False when it cannot be (the relay's
+        own checks refuse the command), which sends the request to the agent."""
+        if (
+            routed.kind == "ignore"
+        ):  # not meant for her: say and post nothing, as a drop
+            self.stop_held(req)
+            req.discard(audio_only=True)
+            req.release()
+            return True
+        result = routed.result
+        if result.intent:  # the relay's own command: its handler replies and remembers
+            intent, why = iris_intents.listener_intent(
+                result.intent, req.text, req.origin
+            )
+            if why:
+                log(f"brain intent refused ({why})")
+                return False
+            self.stop_held(req)
+            self.local.dispatch(intent, req, started)
+            return True
+        self.stop_held(
+            req
+        )  # a skill has the request: the held Hermes run is not wanted
+        focus = getattr(self, "focus", None)
+        if focus is not None and result.focus:
+            focus.note(result.focus)
+        if result.confirm:
+            self.brain_ask(req, result, started)
+            return True
+        if result.work:
+            # TODO(work-room, PR #35): post his words and the reply to WORK_ROOM
+            # (req.post_you(self.voice, WORK_ROOM), self.voice.post(..., room=WORK_ROOM))
+            # and record_local(..., work=True). Until then work content is spoken only:
+            # never posted to the personal room, never remembered. That fails closed.
+            if result.speak:
+                self.voice.say(result.text, 0, None, LocalMark(started, req))
+            else:
+                req.release()
+            return True
+        self.local.finish(req, result.text, started, result.speak)
+        return True
+
+    def brain_ask(self, req, result, started):
+        """A skill wants a yes before it acts (Result.confirm): put its question through
+        the relay's own yes/no flow. The question is posted and spoken, the mic is armed,
+        and brain_answered runs on his answer; a "no", no answer and a lapse do nothing."""
+        question = new_question("native", None, None, result.text)
+        question["then"] = lambda ans, pend=None: self.brain_answered(
+            req, result, ans, pend
+        )
+        self.record_local(req.text, result.text)
+        req.post_you(self.voice)
+        self.voice.post(f"Iris: {result.text}")
+        with self.lock:
+            now = self.add_question(question)
+        if now:
+            self.voice.say(result.text, 0, question, LocalMark(started, req))
+        else:  # another question is open: announce_head asks it in turn
+            req.release()
+
+    def brain_answered(self, req, result, ans, pend=None):
+        """(caller holds the lock) His yes or no to a skill's question: on a yes the skill
+        acts, in a thread, and what it did is posted and said; on a no the declined line.
+        `pend` is the claim on .pending a "yes" took in its grace window, released when
+        the reply has been said."""
+        do, declined = result.confirm
+        answer = Utterance(req.text, pend=pend or self.pending.claim())
+
+        def act():
+            try:
+                done = do() if ans == "yes" else None
+                text = done.text if done is not None else declined
+                speak = done.speak if done is not None else True
+            except Exception as e:  # noqa: BLE001  # a failed action is said, never fatal
+                log(f"brain confirmed action failed: {type(e).__name__}")
+                text, speak = "That did not work.", True
+            self.voice.post(f"Iris: {text}")
+            if speak:
+                self.voice.say(text, 0, None, LocalMark(None, answer))
+            else:
+                answer.release()
+
+        self.local.spawn(act)
 
     def focus_after(self, intent, origin=None):
         """A local handler ran `intent`: its subject is the focus now (the step "again"
@@ -10133,7 +10509,7 @@ class Relay:
             self.local.dispatch_several(parts, req, started)
             return
         for _, intent in parts:
-            log(f"test: local {intent.name} would run do_{intent.handler}, not run")
+            log(test_local_line(intent, req))
 
     def matched_intent(self, req):
         """The Intent the relay's own matcher finds in `req`, or None. Failing that, a short
@@ -10234,6 +10610,8 @@ class Relay:
             log("follow-up taken as an answer to her question")
             self.start_run(self.with_memory(req._replace(answers=question)), fast=False)
             return
+        if self.try_brain(req):
+            return
         if self.ask_again(req):
             return
         # its own run, in parallel with anything still going; the memory search starts now
@@ -10273,12 +10651,13 @@ class Relay:
 
     def open_confirm_answer(self, req):
         """ "yes" or "no" when `req` is a short answer inside the window to an open question of
-        Iris's own ("confirm"), else None (caller holds the lock)."""
+        Iris's own ("confirm", or "native": a skill of iris-brain asked), else None (caller holds
+        the lock)."""
         q = self.pending_yes["q"] if self.pending_yes else self.yesno
         ans = spoken_answer(req.text)
         if q is None or ans is None or len(req.text.split()) > ANSWER_MAX_WORDS:
             return None
-        if q["kind"] != "confirm":
+        if q["kind"] not in ASKED_BY_IRIS:
             return None
         if q["spoken_at"] is None or time.time() - q["spoken_at"] > ANSWER_WINDOW_S:
             return None
@@ -10606,6 +10985,16 @@ class Relay:
             self.serve_once()
 
 
+def agent_warning():
+    """What main() logs once at start when IRIS_AGENT names no backend; "" otherwise."""
+    if not AGENT_UNKNOWN:
+        return ""
+    return (
+        f"IRIS_AGENT={AGENT_NAME!r} is not a backend ({', '.join(AGENT_BACKENDS)}); "
+        "using hermes"
+    )
+
+
 def start_phone(relay):
     """Start the phone and watch endpoint (iris_phone.py). It must never keep the desk
     relay from running: any failure is logged and the relay goes on without it."""
@@ -10623,6 +11012,8 @@ def main():
     # left behind if the box lost power mid-reply (.pending: no request is in flight now)
     for stale in (SPEAKING, BARGE, PENDING):
         stale.unlink(missing_ok=True)
+    if agent_warning():
+        log(agent_warning())
     relay = Relay()
     relay.start()
     start_phone(relay)

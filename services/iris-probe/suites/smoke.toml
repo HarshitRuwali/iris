@@ -1,0 +1,22 @@
+# Three fast checks for after a deploy: `iris-probe run --suite services/iris-probe/suites/smoke.toml`.
+
+[[case]]
+id = "smoke-time"
+driver = "matrix"
+text = "What time is it?"
+must = ["\\d{1,2}[:.]\\d{2}|o'clock|noon|midnight"]
+max_first_s = 20
+
+[[case]]
+id = "smoke-fact"
+driver = "matrix"
+text = "What is the capital of France?"
+must = ["paris"]
+max_first_s = 20
+
+[[case]]
+id = "smoke-voice"
+driver = "voice"
+text = "what time is it"
+local = "time"
+max_first_s = 10

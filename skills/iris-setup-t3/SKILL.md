@@ -364,7 +364,7 @@ ls -d ~/.hermes/skills/t3-code ~/.hermes/skills/t3-status
 - Gateway log says `MCP server 't3code' failed initial authentication, parking until
   credentials change; re-authenticate with hermes mcp login t3code`: the 30 day sign-in lapsed
   or was revoked. Run `t3-mcp-login` again. If a later run still has no `t3_*` tools, restart
-  the gateway (`systemctl --user restart hermes-gateway`) but only when no voice run is
+  the gateway (`systemctl --user reload hermes-gateway`) but only when no voice run is
   active, and never from a voice turn.
 - `t3-digest` prints `no T3 sign-in token (run t3-mcp-login)` or `the T3 sign-in token has
   expired (run t3-mcp-login)`: sign in (step 4); the renewal timer prevents this.

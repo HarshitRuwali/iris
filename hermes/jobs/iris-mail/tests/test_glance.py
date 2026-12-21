@@ -5,8 +5,8 @@ from __future__ import annotations
 import itertools
 import unittest
 
-from iris_mail.digest import clean_text
 from iris_mail.glance import (
+    clean_text,
     one_line,
     render,
     strip_contact_details,

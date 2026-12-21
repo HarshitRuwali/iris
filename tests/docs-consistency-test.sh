@@ -4,7 +4,8 @@
 #   exists
 # - every relative markdown link resolves, and its #fragment names a heading of the target
 # - every script under tests/ or deploy/ named in a doc exists and is executable
-# - every folder under services/ is deployed by a systemd unit or installed as a command
+# - every folder under services/ is deployed by a systemd unit or installed as a command (a library
+#   folder that another service loads is deployed by that service's unit: see hosted_by)
 # - every --flag shown with an installed command is one its parser defines (Python commands:
 #   add_argument calls; Rust commands: the option table in services/<name>/src/cli.rs)
 set -u
@@ -303,14 +304,52 @@ for pair in POLL_S:EARLY_POLL_S CONFIRM_S:EARLY_CONFIRM_S MAX_S:EARLY_MAX_S; do
 done
 
 # Every program under services/ is deployed: by a systemd unit, or, for a command with no unit,
-# as a command a drop-in of deploy/voice/components/ installs (a `bin/<name>` destination).
+# as a command a drop-in of deploy/voice/components/ installs (a `bin/<name>` destination). A
+# folder that is a library another service loads (not a program of its own) is named in
+# hosted_by with the service that loads it: that service's unit must exist and the install plan
+# must copy the folder.
+declare -A hosted_by=([iris-brain]=iris-voice-relay)
 for dir in services/*/; do
   [ -d "$dir" ] || continue
   c="$(basename "$dir")"
+  if [ -n "${hosted_by[$c]:-}" ]; then
+    compgen -G "deploy/*/${hosted_by[$c]}.service" >/dev/null \
+      || { echo "services/$c is loaded by ${hosted_by[$c]}, which has no unit deploy/*/${hosted_by[$c]}.service"; fail=1; }
+    printf '%s\n' "$install_plan" | grep -qF "services/$c/" \
+      || { echo "services/$c is loaded by ${hosted_by[$c]} but deploy/voice/install.sh does not install it"; fail=1; }
+    continue
+  fi
   compgen -G "deploy/*/$c.service" >/dev/null && continue
   grep -qE " bin/$c\"" deploy/voice/components/*.sh \
     || { echo "services/$c is not deployed: no unit deploy/*/$c.service and no drop-in installing bin/$c"; fail=1; }
 done
+
+# iris-claude-runs: every environment variable its settings read is in its README table and
+# named in its unit; every flag its docs show with the command is one its parser defines; the
+# install plan copies the service, the launcher and the unit; and the relay names the switch.
+cr=services/iris-claude-runs
+cr_vars="$(grep -oE '(_path|_number|_choice|environ\.get)\("[A-Z][A-Z_0-9]+"' "$cr/iris_claude_runs/config.py" | grep -oE '[A-Z][A-Z_0-9]+' | sort -u)"
+[ -n "$cr_vars" ] || { echo "found no environment variables in $cr/iris_claude_runs/config.py"; fail=1; }
+for v in $cr_vars; do
+  grep -qF "\`$v\`" "$cr/README.md" || { echo "MISSING from $cr/README.md: $v"; fail=1; }
+  grep -qw -- "$v" deploy/claude-runs/iris-claude-runs.service || { echo "MISSING from deploy/claude-runs/iris-claude-runs.service: $v"; fail=1; }
+done
+cr_flags="$(grep -oE '"--[a-z][a-z-]*"' "$cr/iris_claude_runs/main.py" | tr -d '"' | sort -u)"
+for f in "$cr/README.md" "$cr/CONTRACT.md" docs/voice/*.md; do
+  grep -oE 'iris-claude-runs --[a-z][a-z-]*' "$f" | awk '{print $2}' | sort -u | while read -r flag; do
+    grep -qxF -- "$flag" <<<"$cr_flags" || { echo "UNKNOWN FLAG $flag for iris-claude-runs (named in $f)"; exit 1; }
+  done || fail=1
+done
+cr_home="$(mktemp -d)"
+cr_plan="$(HOME="$cr_home" bash deploy/claude-runs/install.sh --dry-run 2>&1)" || { echo "deploy/claude-runs/install.sh --dry-run failed"; fail=1; }
+for want in "install -m 0755 $PWD/deploy/claude-runs/iris-claude-runs $cr_home/.local/bin/iris-claude-runs" \
+  "install -m 0644 $PWD/deploy/claude-runs/iris-claude-runs.service $cr_home/.config/systemd/user/iris-claude-runs.service" \
+  "--require-hashes" "cp -r $PWD/$cr/iris_claude_runs"; do
+  grep -qF -- "$want" <<<"$cr_plan" || { echo "deploy/claude-runs/install.sh --dry-run does not plan: $want"; fail=1; }
+done
+rm -rf "$cr_home"
+grep -qF 'IRIS_AGENT' services/iris-voice-relay/iris_voice_relay.py || { echo "the relay does not name IRIS_AGENT"; fail=1; }
+grep -qF 'IRIS_AGENT=claude' "$cr/README.md" || { echo "MISSING from $cr/README.md: IRIS_AGENT=claude"; fail=1; }
 
 # hermes-autoupdate: the README, the units, the installer and the script agree.
 ha=deploy/fleet/hermes-autoupdate
@@ -428,5 +467,16 @@ stub_names="$(grep -oE 'deploy/voice/install\.sh( --dry-run)? [a-z0-9-]+' <<<"$s
 for c in $stub_names; do
   printf '%s\n' "${install_components[@]}" | grep -qxF -- "$c" || { echo "$stub names a component that does not exist: $c"; fail=1; }
 done
+
+# The Hermes gateway is restarted only gracefully: `systemctl --user reload hermes-gateway` (its
+# ExecReload lets running chat, cron and API turns finish). A plain restart cuts a running turn off,
+# so no doc, skill, hint or script may advise it for a running gateway. The rollback steps that stop
+# the gateway first and then start it again are the one exception (the line after a stop).
+while IFS=: read -r f n _; do
+  prev="$(sed -n "$((n - 5)),$((n - 1))p" "$f")"
+  grep -q 'systemctl --user stop hermes-gateway' <<<"$prev" && continue
+  echo "$f:$n advises 'systemctl --user restart hermes-gateway'; use 'systemctl --user reload hermes-gateway'"
+  fail=1
+done < <(git ls-files -z -- '*.md' '*.py' '*.sh' '*.rs' '*.service' | xargs -0 grep -n 'systemctl --user restart hermes-gateway' | grep -v '^CHANGELOG.md:')
 
 exit $fail

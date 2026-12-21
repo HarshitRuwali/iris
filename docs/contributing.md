@@ -6,7 +6,8 @@ The folder list is in the [README](../README.md#layout). Dependencies run one wa
 crate goes in `libs/` and depends on nothing in the repo but other `libs/`; `services/` use
 `libs/` only, and a service never depends on another service. `deploy/` installs `services/`,
 and nothing reads `deploy/`. `tests/` and `.github/` may read anything, and nothing reads
-them. `hermes/` holds code that runs inside Hermes and reads nothing else in the repo. `docs/`
+them. `hermes/` holds code that runs inside Hermes and reads nothing else in the repo. `apps/` reach
+the relay over HTTP only and read nothing else in the repo. `docs/`
 and `policy/` are read, never depend on code. `tests/layout-test.sh` enforces the layout and
 checks that code under `services/` and `libs/` does not name `deploy/`, `.github/`, `tests/`
 or another service, and does not climb with a literal `../..` or `parents[N]` (N >= 2); a
@@ -42,7 +43,8 @@ runners.
   guard or with another runner label.
 - **Job order:** one runner runs one job at a time, so the cheap jobs go first: `changed paths`
   (decides what to skip), `repo checks` (gitleaks, the shell tests and the duplicate-code check
-  as steps of one job), `pre-commit hooks`, `python`, then `rust`. Each job runs even when an
+  as steps of one job), `pre-commit hooks`, `python`, `iris-claude-runs tests` (the tests that need
+  PyYAML, from hash-pinned requirements), then `rust`. Each job runs even when an
   earlier one failed, so a run reports every failure. On a pull request the `rust` job is
   skipped when no Rust-relevant file changed and the `python` job when only `Cargo.lock`
   changed (`.github/scripts/changed-paths.sh` lists the paths); a push to `master` always runs
@@ -106,8 +108,8 @@ are in its [README](../hermes/jobs/t3-digest/README.md); the Hermes skill is
   `ruff-format`, `shellcheck`, `yamllint`. CI runs the same hooks. Rust
   `fmt`, `clippy` and `test` run in CI's `rust` job (see "CI runner" above) and, for development,
   through the `rust:1-slim` container, so nothing is installed on the host for them.
-  `deploy/voice/install.sh all` is the exception: its `listen`, `corpus`, `tts`, `google`, `autodeploy` and `hermes-plugins` components call `cargo build --release` themselves
-  (`hermes-plugins` for the `iris-matrix-send` command, `google` for `iris-google`), so
+  `deploy/voice/install.sh all` is the exception: its `listen`, `corpus`, `tts`, `google`, `probe`, `autodeploy` and `hermes-plugins` components call `cargo build --release` themselves
+  (`hermes-plugins` for the `iris-matrix-send` command, `google` for `iris-google`, `probe` for `iris-probe`), so
   installing the voice loop or the Hermes plugins on the box needs a Rust toolchain there. Run the
   hooks without installing anything:
   `docker run --rm -u "$(id -u):$(id -g)" -v "$PWD":/w -w /w -e HOME=/tmp -e PRE_COMMIT_HOME=/w/.pre-commit-cache python:3.12 bash -c 'pip install -q pre-commit && python -m pre_commit run --all-files'`

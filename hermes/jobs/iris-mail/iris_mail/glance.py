@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from typing import Any
 
 from .sensitive import noun
 
@@ -83,6 +84,11 @@ def one_line(text: str, limit: int = MAX_LINE) -> str:
     """Collapse to a single line and trim to `limit` characters."""
     flat = " ".join(strip_media_tags(_CONTROL.sub(" ", text)).split())
     return flat if len(flat) <= limit else flat[: limit - 3].rstrip() + "..."
+
+
+def clean_text(text: Any, limit: int = MAX_LINE) -> str:
+    """Untrusted text (event titles, subjects) for output: no links, addresses or control characters."""
+    return one_line(strip_contact_details(str(text or "")), limit)
 
 
 def sensitive_counts(categories: list[str]) -> str:

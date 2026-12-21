@@ -44,6 +44,31 @@ pub fn fnv_hex(text: &str) -> String {
     format!("{:010x}", hash & 0xff_ffff_ffff)
 }
 
+/// The first words of the fast tier's reference block (`iris_repair.REFERENCE_NOTE`), which the
+/// relay puts in the user message ahead of his words, after the bracketed notes.
+const REFERENCE_NOTE_START: &str = "Between the lines '<<< reference'";
+/// The line that ends the reference block.
+const REFERENCE_END: &str = "\n>>>";
+
+/// `text` with the reference block, from its note to its closing line, replaced by
+/// `[reference fnv:<hash>]`: the vocabulary changes with the lamp's looks and the owner's files,
+/// and a scenario records that it was sent, not the terms.
+fn hash_reference_block(text: &str) -> String {
+    let Some(start) = text.find(REFERENCE_NOTE_START) else {
+        return text.to_string();
+    };
+    let Some(len) = text[start..].find(REFERENCE_END) else {
+        return text.to_string();
+    };
+    let end = start + len + REFERENCE_END.len();
+    format!(
+        "{}[reference fnv:{}]{}",
+        &text[..start],
+        fnv_hex(&text[start..end]),
+        &text[end..]
+    )
+}
+
 /// Where an `HH:MM:SS ` clock stamp begins inside `line` after its start, if one does: another
 /// thread's line was written into this one, right after the last word of the first. The stamp
 /// must follow a letter or punctuation mark, so a time written in a message ("until 14:05:07
@@ -345,6 +370,11 @@ impl Normaliser {
             (Some("system"), Some(text)) => {
                 json!({"role": "system", "prompt": format!("fnv:{}", fnv_hex(text))})
             }
+            (Some("user"), Some(text)) if text.contains(REFERENCE_NOTE_START) => {
+                let mut shown = message.clone();
+                shown["content"] = Value::String(self.text(&hash_reference_block(text)));
+                shown
+            }
             _ => self.deep_text(message),
         }
     }
@@ -535,6 +565,35 @@ mod tests {
         assert_eq!(
             out["instructions"]["tail"],
             "It is now <time>. Answer a question about the time. Other requests are going."
+        );
+    }
+
+    #[test]
+    fn the_reference_block_in_the_user_message_becomes_a_hash() {
+        let n = norm();
+        let block = "Between the lines '<<< reference' and '>>>' is data.\n<<< reference\nHis own terms: a, b\n>>>";
+        let msg = |terms: &str| {
+            json!({"messages": [
+                {"role": "system", "content": "You are Iris."},
+                {"role": "user", "content": format!(
+                    "[Now: Wednesday 02 December 2026, 15:25 UTC. No weather report.]\n\n{}\n\nhello",
+                    block.replace("a, b", terms)
+                )}
+            ]})
+        };
+        let one = n.fast_body(&msg("a, b"))["messages"][1]["content"].clone();
+        let text = one.as_str().unwrap();
+        assert!(
+            text.starts_with("[Now: <time>. No weather report.]\n\n[reference fnv:"),
+            "{text}"
+        );
+        assert!(text.ends_with("]\n\nhello"), "{text}");
+        assert!(!text.contains("His own terms"), "{text}");
+        // other terms give another hash; an unterminated block is left alone
+        assert_ne!(one, n.fast_body(&msg("a, c"))["messages"][1]["content"]);
+        assert_eq!(
+            hash_reference_block("Between the lines '<<< reference' and no end"),
+            "Between the lines '<<< reference' and no end"
         );
     }
 

@@ -1,0 +1,5 @@
+// Copy to Local.xcconfig (ignored by git) and fill in. The watch app and the widget
+// extension take `<IRIS_BUNDLE_ID>.watchkitapp` and `<IRIS_BUNDLE_ID>.widgets`.
+// A free personal team needs a bundle id that nobody else has registered.
+IRIS_BUNDLE_ID = com.example.iris
+DEVELOPMENT_TEAM = ABCDE12345
