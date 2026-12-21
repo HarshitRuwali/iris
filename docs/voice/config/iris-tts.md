@@ -25,8 +25,10 @@ ones the program reads; both apply to serve mode.
 | `IRIS_TTS_CACHE` | `0` (off) | Keep the audio of the last `N` replies (0 to 256; anything else stops the server at start) of at most 120 characters in memory. A request with the same text, speaker and speed is written from that audio in milliseconds instead of being synthesised. |
 | `IRIS_TTS_WARM` | unset | With the cache on, a file of replies (one per line, `#` comments) to synthesise after the start and keep for good, outside the `N`. A file that cannot be read is logged and ignored. |
 
-Synthesis is most of the time to first sound of a local command such as "pause", and those
-replies are fixed sentences. Nothing is kept on disk, so a restart starts again. The socket
+Synthesis is most of the time to first sound of a local command, and some of those replies are
+fixed sentences. Only a sentence that was said before, or is on the warm list, gains. A kept
+reply is the same recording every time, while each new synthesis of a sentence sounds slightly
+different. Nothing is kept on disk, so a restart starts again. The socket
 opens as before; the warm list is made one reply at a time while no client is waiting, so a
 request that arrives meanwhile waits for at most the reply being made. Making the list uses
 the synthesis threads for that long after each start, and the journal says `warm done` at the

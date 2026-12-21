@@ -532,13 +532,18 @@ impl<E: Engine> Cached<E> {
         })
     }
 
-    /// Make `job` ahead of time and keep it for good (the warm list). Its `out` is written
-    /// as by [`Engine::synthesize`]. Does nothing when there is no cache or it is kept.
+    /// Keep the reply to `job` for good (the warm list). One already kept because a client
+    /// asked for it is pinned as it is; else it is made now, writing `out` as
+    /// [`Engine::synthesize`] does. Does nothing when there is no cache.
     pub fn pin(&self, job: &Job) -> Result<(), String> {
-        if self.room == 0 || self.kept.borrow().iter().any(|k| k.answers(job)) {
+        if self.room == 0 {
             return Ok(());
         }
-        let made = self.engine.synthesize(job)?;
+        if let Some(kept) = self.kept.borrow_mut().iter_mut().find(|k| k.answers(job)) {
+            kept.pinned = true;
+            return Ok(());
+        }
+        let made = guarded(&self.engine, job)?;
         self.keep(job, made.audio_s, true);
         Ok(())
     }
@@ -577,6 +582,13 @@ impl<E: Engine> Engine for Cached<E> {
         self.keep(job, made.audio_s, false);
         Ok(made)
     }
+}
+
+/// [`Engine::synthesize`] with a panic turned into an error, so that neither a request nor
+/// the warm list can end the server.
+fn guarded<E: Engine>(engine: &E, job: &Job) -> Result<Synthesized, String> {
+    catch_unwind(AssertUnwindSafe(|| engine.synthesize(job)))
+        .unwrap_or_else(|_| Err("internal error while synthesising".to_string()))
 }
 
 /// A request that finished.
@@ -619,9 +631,8 @@ fn process<R: Read, E: Engine>(
     let job = parse_request(&line, settings).map_err(Failure::early)?;
     let text_chars = job.text.chars().count();
     check_out_parent(&job.out).map_err(|e| Failure::after_parse(e.to_string(), text_chars))?;
-    let made = catch_unwind(AssertUnwindSafe(|| engine.synthesize(&job)))
-        .unwrap_or_else(|_| Err("internal error while synthesising".to_string()))
-        .map_err(|message| Failure::after_parse(message, text_chars))?;
+    let made =
+        guarded(engine, &job).map_err(|message| Failure::after_parse(message, text_chars))?;
     Ok(Done {
         text_chars,
         speaker: job.speaker,
@@ -1425,11 +1436,13 @@ mod cache_tests {
     struct Counting {
         calls: Cell<u32>,
         fail: Cell<bool>,
+        panics: Cell<bool>,
     }
 
     impl Engine for &Counting {
         fn synthesize(&self, job: &Job) -> Result<Synthesized, String> {
             self.calls.set(self.calls.get() + 1);
+            assert!(!self.panics.get(), "told to panic");
             if self.fail.get() {
                 return Err("synthesis failed".to_string());
             }
@@ -1547,20 +1560,46 @@ mod cache_tests {
         assert!(parse_cache_entries(Some("on")).is_err());
     }
 
+    /// Say two other sentences, then check that the first "Paused." is still the kept one.
+    fn assert_outlives_two_others(cache: &Cached<&Counting>, dir: &Dir) {
+        for text in ["a", "b"] {
+            say(cache, &dir.job(text, 21, 1.0));
+        }
+        assert_eq!(say(cache, &dir.job("Paused.", 21, 1.0)).0, "1:Paused.");
+    }
+
     #[test]
     fn a_warmed_reply_is_ready_and_outlives_the_others() {
         let (dir, engine) = (Dir::new("warm"), Counting::default());
         let cache = Cached::new(&engine, 1);
         cache.pin(&dir.job("Paused.", 21, 1.0)).unwrap();
         cache.pin(&dir.job("Paused.", 21, 1.0)).unwrap();
-        for text in ["a", "b"] {
-            say(&cache, &dir.job(text, 21, 1.0));
-        }
-        assert_eq!(say(&cache, &dir.job("Paused.", 21, 1.0)).0, "1:Paused.");
+        assert_outlives_two_others(&cache, &dir);
         assert_eq!(say(&cache, &dir.job("b", 21, 1.0)).0, "3:b");
         let off = Cached::new(&engine, 0);
         off.pin(&dir.job("Muted.", 21, 1.0)).unwrap();
         assert_eq!(engine.calls.get(), 3);
+    }
+
+    #[test]
+    fn a_reply_asked_for_before_its_warm_turn_is_still_pinned() {
+        let (dir, engine) = (Dir::new("asked"), Counting::default());
+        let cache = Cached::new(&engine, 1);
+        say(&cache, &dir.job("Paused.", 21, 1.0));
+        cache.pin(&dir.job("Paused.", 21, 1.0)).unwrap();
+        assert_outlives_two_others(&cache, &dir);
+        assert_eq!(engine.calls.get(), 3);
+    }
+
+    #[test]
+    fn a_panic_while_warming_is_an_error() {
+        let (dir, engine) = (Dir::new("panic"), Counting::default());
+        let cache = Cached::new(&engine, 1);
+        engine.panics.set(true);
+        assert!(cache.pin(&dir.job("Paused.", 21, 1.0)).is_err());
+        engine.panics.set(false);
+        cache.pin(&dir.job("Paused.", 21, 1.0)).unwrap();
+        assert_eq!(say(&cache, &dir.job("Paused.", 21, 1.0)).0, "2:Paused.");
     }
 
     #[test]
