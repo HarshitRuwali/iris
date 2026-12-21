@@ -219,7 +219,7 @@ class Heard(unittest.TestCase):
 class Work(unittest.TestCase):
     def test_the_work_flag_reaches_the_relay(self):
         got = go(
-            '{"skill": "project_status", "args": {"project": "skills patrol"}}',
+            '{"skill": "project_status", "args": {"project": "report tool"}}',
             digest_ctx(),
         )
         self.assertEqual((got.kind, got.skill), ("skill", "project_status"))
