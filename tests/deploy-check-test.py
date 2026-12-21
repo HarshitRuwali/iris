@@ -210,7 +210,12 @@ class Fakes(unittest.TestCase):
         argv = ["/b/iris-listen", "/kws", "/kw.txt", str(self.model)]
         (proc / "cmdline").write_bytes("\0".join(argv).encode() + b"\0")
         (proc / "cgroup").write_text("0::/user.slice/app.slice/iris-listen.service\n")
+        self.hermes = t / "hermes"
+        (self.hermes / "plugins/test-session-guard").mkdir(parents=True)
+        (self.hermes / "plugins/test-session-guard/plugin.yaml").write_text("name: x\n")
+        self.set_plugins("sudo-approval-gate", "test-session-guard")
         env = {
+            "HERMES_HOME": str(self.hermes),
             "STATE": str(self.state),
             "IRIS_DATA_DIR": str(self.data),
             "HOME": str(t / "home"),  # never the real ~/.config/iris/env
@@ -244,6 +249,16 @@ class Fakes(unittest.TestCase):
         self.addCleanup(self.tts.shutdown)
         self.relay = None
         dc.load_speaker_module().reset()  # no node id or card cached from another test
+
+    def set_plugins(self, *names, indent="    "):
+        """config.yaml with the given plugins enabled; ``indent=""`` writes the list level
+        with its key, the layout PyYAML emits by default."""
+        lines = "".join(f"{indent}- {n}\n" for n in names)
+        (self.hermes / "config.yaml").write_text(
+            f"model:\n  default: x\nplugins:\n  clone_timeout_seconds: 300\n  enabled:\n{lines}"
+            "  disabled:\n    - another\n"
+            "display:\n  enabled:\n    - not-a-plugin\n"
+        )
 
     def start_relay(self, mode="normal"):
         self.relay = FakeRelay(self.data, self.state / "relay.log", mode)
@@ -525,15 +540,95 @@ class Whole(Fakes):
         self.assertEqual(code, 0, out)
         self.assertNotIn("FAIL", out)
         self.assertIn("SKIP relay model run", out)
-        # the units, the listener log and model dir, the hotwords, three phrases, the microphone, the
-        # speaker, two relay cases
-        checks = len(dc.DEFAULT_UNITS) + 10
+        self.assertIn("PASS test-session-guard plugin", out)
+        # the units, the guard plugin, the listener log and model dir, the hotwords, three
+        # phrases, the microphone, the speaker, two relay cases
+        checks = len(dc.DEFAULT_UNITS) + 11
         self.assertEqual(
             self.matrix().strip(), f"deploy check: pass ({checks} checks, 1 skipped)"
         )
         # nothing is left behind in the spool or in voice-notes
         self.assertEqual(self.spool_left(), [])
         self.assertEqual(list((self.data / "voice-notes").iterdir()), [])
+
+    def test_guard_plugin_installed_but_not_enabled_warns_and_does_not_fail(self):
+        self.start_relay()
+        self.set_plugins("sudo-approval-gate")
+        code, out, _ = self.run_main()
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("FAIL", out)
+        self.assertIn("WARN test-session-guard plugin", out)
+        self.assertIn("hermes plugins enable test-session-guard", out)
+        self.assertIn("systemctl --user reload hermes-gateway", out)
+        self.assertNotIn("restart hermes-gateway", out)
+        checks = len(dc.DEFAULT_UNITS) + 11
+        self.assertEqual(
+            self.matrix().strip(),
+            f"deploy check: pass ({checks} checks, 1 warned, 1 skipped)"
+            " | warn: test-session-guard plugin",
+        )
+
+    def test_guard_plugin_enabled_in_the_unindented_list_layout_passes(self):
+        self.start_relay()
+        self.set_plugins("sudo-approval-gate", "test-session-guard", indent="  ")
+        code, out, _ = self.run_main("--quiet")
+        self.assertEqual(code, 0, out)
+        self.assertIn("PASS test-session-guard plugin", out)
+
+    def test_a_warning_does_not_hide_a_failure(self):
+        self.start_relay()
+        self.set_plugins("sudo-approval-gate")
+        (self.state / "iris-lamp.service.state").write_text("inactive")
+        code, out, _ = self.run_main("--quiet")
+        self.assertEqual(code, 1, out)
+        self.assertIn("WARN test-session-guard plugin", out)
+        self.assertIn("FAIL unit iris-lamp.service", out)
+
+    def test_guard_plugin_not_installed_is_skipped(self):
+        self.start_relay()
+        shutil.rmtree(self.hermes / "plugins")
+        code, out, _ = self.run_main("--quiet")
+        self.assertEqual(code, 0, out)
+        self.assertIn("SKIP test-session-guard plugin", out)
+
+    def test_guard_plugin_unreadable_config_fails(self):
+        self.start_relay()
+        (self.hermes / "config.yaml").unlink()
+        code, out, _ = self.run_main("--quiet")
+        self.assertEqual(code, 1, out)
+        self.assertIn("FAIL test-session-guard plugin: cannot read config.yaml", out)
+
+    def test_summary_line_names_warnings(self):
+        results = [
+            dc.Result("a", "pass"),
+            dc.Result("b", "warn", "w"),
+            dc.Result("c", "skip"),
+        ]
+        self.assertEqual(
+            dc.summary_line(results),
+            "deploy check: pass (2 checks, 1 warned, 1 skipped) | warn: b",
+        )
+        results.append(dc.Result("d", "fail"))
+        self.assertEqual(
+            dc.summary_line(results),
+            "deploy check: fail (3 checks, 1 warned, 1 skipped) | fail: d | warn: b",
+        )
+
+    def test_enabled_plugins_reads_block_and_inline_lists(self):
+        text = "plugins:\n  enabled:\n    - a  # note\n    - 'b'\n  other: 1\nx:\n  enabled:\n    - c\n"
+        self.assertEqual(dc.enabled_plugins(text), ["a", "b"])
+        self.assertEqual(
+            dc.enabled_plugins('plugins:\n  enabled: [a, "b"]\n'), ["a", "b"]
+        )
+        self.assertEqual(dc.enabled_plugins("plugins:\n  enabled:\n"), [])
+        unindented = (
+            "plugins:\n  enabled:\n  - a\n  - 'b'  # note\n  disabled:\n  - x\ny: 1\n"
+        )
+        self.assertEqual(dc.enabled_plugins(unindented), ["a", "b"])
+        self.assertEqual(
+            dc.enabled_plugins("plugins:\n  enabled:\n  - a\nother:\n- z\n"), ["a"]
+        )
+        self.assertEqual(dc.enabled_plugins("model: x\n"), [])
 
     def test_with_model_runs_the_third_session(self):
         self.start_relay()
@@ -556,7 +651,7 @@ class Whole(Fakes):
         self.assertNotIn("FAIL", out)
         self.assertRegex(out, r"WARN microphone: microphone silent for \d+ d \d+ h")
         self.assertIn("wpctl set-mute @DEFAULT_AUDIO_SOURCE@ 0", out)
-        checks = len(dc.DEFAULT_UNITS) + 10
+        checks = len(dc.DEFAULT_UNITS) + 11
         self.assertEqual(
             self.matrix().strip(),
             f"deploy check: pass ({checks} checks, 1 warned, 1 skipped) | warn: microphone",
@@ -694,7 +789,7 @@ class Whole(Fakes):
         self.assertIn("FAIL unit iris-lamp.service: inactive/running", out)
         self.assertEqual(
             self.matrix().strip(),
-            f"deploy check: fail ({len(dc.DEFAULT_UNITS) + 10} checks, 1 skipped)"
+            f"deploy check: fail ({len(dc.DEFAULT_UNITS) + 11} checks, 1 skipped)"
             " | fail: unit iris-lamp.service",
         )
 
@@ -714,7 +809,7 @@ class Whole(Fakes):
         self.assertNotIn("FAIL", out)
         for unit in dc.OPTIONAL_UNITS:
             self.assertIn(f"SKIP unit {unit}: not installed", out)
-        checks = len(dc.REQUIRED_UNITS) + 10
+        checks = len(dc.REQUIRED_UNITS) + 11
         self.assertEqual(
             self.matrix().strip(),
             f"deploy check: pass ({checks} checks, {len(dc.OPTIONAL_UNITS) + 1} skipped)",

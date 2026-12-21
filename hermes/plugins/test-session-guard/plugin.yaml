@@ -1,0 +1,5 @@
+name: test-session-guard
+version: 1.0.0
+description: "In a voice relay test session (iris-voice-test-<ms>) blocks every tool call that could change anything outside the run, and answers with a log line saying what would have run. Other sessions are untouched."
+author: iris
+kind: standalone

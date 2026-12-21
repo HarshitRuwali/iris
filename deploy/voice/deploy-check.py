@@ -10,7 +10,10 @@ Checks (see docs/voice/deploy-check.md):
 1. units: every unit in REQUIRED_UNITS is active, and so is each unit in OPTIONAL_UNITS that
    is installed (one that is not installed is reported as "not installed" and skipped, unless
    `--units` names it); the listener logged READY and `HOTWORDS on`
-   since its last start; the model directory in the running listener process exists.
+   since its last start; the model directory in the running listener process exists; the
+   test-session-guard Hermes plugin, when installed, is enabled in config.yaml (a test
+   session starts a real Hermes run, and the plugin is what stops that run from acting; an
+   installed plugin that is not enabled yet is a WARN, so a first deploy is not rolled back).
 2. listener: three phrases rendered by the running iris-tts (synthetic speech, never a
    recording of anyone) go through `iris-listen --transcribe <that model dir>` with the
    listener unit's hotword settings; each transcript must hold the expected words.
@@ -222,6 +225,66 @@ def read_procs():
     root = pathlib.Path(tool("DEPLOY_CHECK_PROC", "/proc"))
     found = (read_proc(e) for e in root.iterdir() if e.name.isdigit())
     return [p for p in found if p is not None]
+
+
+def hermes_home():
+    return pathlib.Path(os.environ.get("HERMES_HOME") or home() / ".hermes")
+
+
+def enabled_plugins(config_text):
+    """The names under `plugins:` / `enabled:` in a Hermes config.yaml, a block list in
+    either indent style (items under the key, or level with it, which is what PyYAML
+    writes) or an inline `[a, b]` list. The file is read as lines, since this script is
+    standard library only."""
+    names, in_plugins, key_width = [], False, None
+    for raw in config_text.splitlines():
+        line = raw.split("#", 1)[0].rstrip()
+        if not line.strip():
+            continue
+        width = len(line) - len(line.lstrip())
+        text = line.strip()
+        if width == 0:
+            in_plugins, key_width = text == "plugins:", None
+        elif not in_plugins:
+            continue
+        elif key_width is None:
+            if text.startswith("enabled:"):
+                inline = text[len("enabled:") :].strip()
+                if inline.startswith("["):
+                    names += [x.strip(" '\"") for x in inline.strip("[]").split(",")]
+                elif not inline:
+                    key_width = width
+        elif text.startswith("- ") and width >= key_width:
+            names.append(text[2:].strip(" '\""))
+        elif width <= key_width:  # a sibling key ends the list
+            key_width = None
+    return [n for n in names if n]
+
+
+def check_test_session_guard():
+    """The plugin that keeps a relay test session from changing anything is installed and
+    enabled. Not installed (a box without the Hermes plugins) is a skip. Installed but not
+    enabled is a warning, not a failure: the plugin is copied by install.sh and enabled by
+    hand afterwards, so the first deploy after it lands has to pass."""
+    name = "test-session-guard plugin"
+    plugin = "test-session-guard"
+    if not (hermes_home() / "plugins" / plugin / "plugin.yaml").is_file():
+        return Result(
+            name, "skip", "not installed (install.sh hermes-plugins copies it)"
+        )
+    try:
+        text = (hermes_home() / "config.yaml").read_text()
+    except OSError as e:
+        return Result(name, "fail", f"cannot read config.yaml: {type(e).__name__}")
+    if plugin not in enabled_plugins(text):
+        return Result(
+            name,
+            "warn",
+            f"installed but not enabled: hermes plugins enable {plugin}, "
+            "then systemctl --user reload hermes-gateway; a test session could act "
+            "until then",
+        )
+    return Result(name, "pass", "installed and enabled")
 
 
 def check_model_dir():
@@ -853,6 +916,10 @@ def plan(units, with_model, quiet, optional=()):
         f"check unit is active ({'if installed' if u in optional else 'required'}): {u}"
         for u in units
     ]
+    steps.append(
+        "read $HERMES_HOME/config.yaml: the test-session-guard plugin must be enabled "
+        "when installed"
+    )
     steps += [
         f"read the {LISTENER_UNIT} journal since its last start for READY and HOTWORDS on",
         "find the model dir in the running iris-listen process and check it exists",
@@ -911,6 +978,7 @@ def parse_args(argv):
 
 def run_checks(args):
     results = check_units(args.unit_list, args.optional_units)
+    results.append(check_test_session_guard())
     results.append(check_listener_log())
     model_result, model = check_model_dir()
     results.append(model_result)

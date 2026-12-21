@@ -60,7 +60,9 @@ with where it came from, and only a wake phrase ("Iris" or "Friday") makes it a 
   session ever starts a Hermes run, whoever asks (start_run drops it). A missing or unknown
   origin counts as "heard", the most restricted; only a test file ("test": true) without
   one counts as "wake".
-Test sessions ("test": true) only log what would have run, and never open the mic.
+Test sessions ("test": true) only log what would have run, and never open the mic. The
+relay's own commands are not run; a test session that reaches Hermes starts a real run, which
+the test-session-guard plugin limits to read-only tools (docs/voice/development.md).
 Weak wakes. The listener also writes, in a wake session's json, "wake" ("name", or "weak" for
 a sound-alike or an "it is" that is not the word Iris) and "busy" (the utterances without a
 wake phrase whose capture ended in the 15 s before the wake); a missing key is a name wake
