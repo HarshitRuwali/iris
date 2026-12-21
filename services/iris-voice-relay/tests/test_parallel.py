@@ -175,7 +175,9 @@ def sandbox():
     os.environ["IRIS_WARM_SESSION"] = "0"
     os.environ["IRIS_MEMORY_URL"] = ""
     os.environ["IRIS_PARALLEL_HERMES"] = "1"  # the guard pins 0; this file is about it
-    os.environ["IRIS_REPAIR_CONTEXT"] = "0"  # the vocabulary block would be in every request
+    os.environ["IRIS_REPAIR_CONTEXT"] = (
+        "0"  # the vocabulary block would be in every request
+    )
 
 
 def forbidden(*args, **kwargs):

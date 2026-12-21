@@ -1517,7 +1517,8 @@ def test_a_big_repair_into_his_own_terms_stands_and_the_room_shows_both():
         user = post.calls[0][1]["messages"][-1]["content"]
         check(system == m.fast_prompt(), "the system prompt is the constant one")
         check(
-            ("billing-api" in user) == stands, f"{stands}: vocabulary in the user message"
+            ("billing-api" in user) == stands,
+            f"{stands}: vocabulary in the user message",
         )
         check(user.endswith(said), "his words come last")
         widened = "fast: repair widened by vocabulary" in LOGS

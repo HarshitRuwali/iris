@@ -413,13 +413,16 @@ def test_the_reference_goes_in_the_user_message_and_the_system_prompt_stays_cons
         m.fast_input(req, "", "", "", "") == m.fast_input(req, "", "", ""),
         "an empty block adds nothing",
     )
-    check(R.REFERENCE_OPEN not in m.fast_prompt(), "the block is not in the system prompt")
+    check(
+        R.REFERENCE_OPEN not in m.fast_prompt(), "the block is not in the system prompt"
+    )
     os.environ["IRIS_ROUTE"] = "0"
     try:
         r = m.Relay()
         r.fast.spawn = lambda fn: fn()
         check(
-            r.fast.repair_context([]).block == "" and not r.fast.repair_context([]).terms,
+            r.fast.repair_context([]).block == ""
+            and not r.fast.repair_context([]).terms,
             "the ESCALATE prompt has no repair",
         )
     finally:
@@ -535,7 +538,9 @@ def test_the_fast_tier_prompt_carries_vocabulary_and_exchanges_apart_from_the_tr
             # the whole thing is off with IRIS_REPAIR_CONTEXT=0
             os.environ["IRIS_REPAIR_CONTEXT"] = "0"
             body = r.fast.body(req, history, answer=answer)
-            check(R.REFERENCE_OPEN not in body["messages"][-1]["content"], "switched off")
+            check(
+                R.REFERENCE_OPEN not in body["messages"][-1]["content"], "switched off"
+            )
             check(body["messages"][0]["content"] == m.fast_prompt(), "the old prompt")
         finally:
             os.environ.pop("IRIS_REPAIR_CONTEXT", None)

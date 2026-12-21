@@ -10091,7 +10091,9 @@ class Relay:
             )  # the next question is asked once it is settled
             return
         try:
-            if q["kind"] == "native":  # a skill of iris-brain asked: it holds the context
+            if (
+                q["kind"] == "native"
+            ):  # a skill of iris-brain asked: it holds the context
                 q["then"](ans, pend)
             else:  # back into the session that asked, which holds that context
                 self.confirm_run(q, ans, pend)

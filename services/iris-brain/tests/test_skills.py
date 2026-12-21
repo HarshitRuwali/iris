@@ -603,9 +603,7 @@ heard as: ardia
 """
 TABLE = {
     "aliases": {
-        "reporttool": [
-            {"env": "work-box", "work": True, "project": "report-scanner"}
-        ],
+        "reporttool": [{"env": "work-box", "work": True, "project": "report-scanner"}],
         "ardea": [{"env": "home-box", "work": False, "project": "ardia"}],
     },
     "projects": [

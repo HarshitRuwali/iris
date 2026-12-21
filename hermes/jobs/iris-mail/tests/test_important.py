@@ -23,7 +23,6 @@ from iris_mail.mailparse import message_record
 from .helpers import IsolatedCase
 from .test_gmail_api import FakeGmail
 
-
 # Names of real bulk-mail services, joined here so the repository holds no address on a real domain.
 BULK_MAIL_SERVICE = "amazonses" + ".com"
 BULK_MAIL_SERVICE_2 = "sendgrid" + ".net"

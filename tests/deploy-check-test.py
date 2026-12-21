@@ -580,7 +580,7 @@ class Whole(Fakes):
         self.assertEqual(code, 0, out)
         self.assertIn("PASS test-session-guard plugin", out)
 
-    def test_a_warning_does_not_hide_a_failure(self):
+    def test_a_guard_warning_does_not_hide_a_failure(self):
         self.start_relay()
         self.set_plugins("sudo-approval-gate")
         (self.state / "iris-lamp.service.state").write_text("inactive")
