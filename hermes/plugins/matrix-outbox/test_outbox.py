@@ -344,6 +344,47 @@ def test_register_only_in_the_gateway():
         plugin.threading.Thread, sys.argv = real_thread, real_argv
 
 
+def test_the_socket_path_appears_only_once_it_listens():
+    path = str(TMP / "listens.sock")
+    seen = {}
+    real = plugin.OutboxServer.server_activate
+
+    def activate(self):
+        seen["path at listen"] = os.path.exists(path)
+        real(self)
+
+    plugin.OutboxServer.server_activate = activate
+    try:
+        server = plugin.serve(path, FakeSend(), LIVE)
+    finally:
+        plugin.OutboxServer.server_activate = real
+    try:
+        check(
+            seen == {"path at listen": False},
+            "no socket at the path before listen",
+            seen,
+        )
+        check(
+            stat.S_IMODE(os.stat(path).st_mode) == 0o600,
+            "mode 0600",
+            oct(os.stat(path).st_mode),
+        )
+        check(
+            server.server_address == path,
+            "the server names its real path",
+            server.server_address,
+        )
+        left = [n for n in os.listdir(TMP) if n.startswith("listens.sock.")]
+        check(left == [], "no temporary name left behind", left)
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        check(request(path, "matrix", "hi", 5)["ok"] is True, "answers at the path")
+    finally:
+        server.shutdown()
+        server.server_close()
+        os.unlink(path)
+
+
 def test_waits_for_the_runner_then_serves():
     path = str(TMP / "wait.sock")
     state = {"n": 0}
