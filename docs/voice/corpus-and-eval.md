@@ -189,3 +189,19 @@ holds the model to the live recogniser's own output on room audio. `run-gpu.sh` 
 empty clip, on more held-out room clips than the untuned model does (a slack of 2). Before
 installing a tuned model, run it through `tools/asr-bench` too and compare the `false wk`
 column with the live model's: read-v1 alone cannot show a false-wake regression.
+
+### Adapter fine-tune on far-field copies of the owner's speech
+
+`tools/asr-finetune/ft.py lora` trains low-rank adapters (`lora.py`) on the top encoder layers
+instead of unfreezing them, with the transducer loss plus an encoder-output tie to the base
+model (`--kd`). Its training set comes from `farfield.py`: the `iris-corpus` clips the bench
+does not use are labelled by the recogniser's own decode of the clean clip, kept only where a
+second recogniser of another family agrees (`--check`, `--max-wer`), and rendered several times
+as far-field audio by `augment.py` (synthetic reverberation, a level drop, room noise cut from
+the room log by `noise_bank.py`). Room clips labelled by the live recogniser and a small,
+capped share of empty-label noise windows are added (`--room`, `--max-empty`).
+`run-lora.sh` is the GPU window (same rules as `run-gpu.sh`: GPU lock, `llama-server` stopped
+and always started again), `export-lora.sh` exports checkpoints to sherpa-onnx int8 on CPU, and
+`halves.py` splits a bench work directory by clip id so settings are chosen on one half and
+reported on the other. Judge a checkpoint by decoding the exported int8 model through
+`tools/asr-bench`, not by the NeMo scores the GPU window prints.
