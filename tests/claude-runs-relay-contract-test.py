@@ -62,10 +62,12 @@ def real_rig(**kw):
 
 
 class FakeRelay:
-    """What a RunWatcher in test mode asks of its relay: a runs table."""
+    """What a RunWatcher in test mode asks of its relay: a runs table and the registry of the
+    requests in flight (the relay's own Requests, which a run with no request leaves empty)."""
 
     def __init__(self):
         self.runs = {}
+        self.requests = relay.Requests()
 
 
 def follow(rid, session="iris-voice-1"):
