@@ -340,7 +340,7 @@ fn a_test_session_and_the_questions_and_failures_have_lines_of_their_own() {
     test.intent = "time".into();
     let journal = "\
 10:00:00 test session
-10:00:00 test: local time would run do_time, not run
+10:00:00 test: local time would run do_time, not run [1700000000123]
 10:00:03 answer yes to confirm
 10:00:06 error: ValueError: boom
 10:00:06 unreadable session moved to /x/1.json.bad

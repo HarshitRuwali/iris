@@ -1,0 +1,83 @@
+# An example probe suite: generic, read-only questions (nothing in it sets, sends or changes
+# anything). Copy it to ~/.config/iris/probe-suite.toml and change the questions to ones that
+# mean something at your place. Format and every field: docs/voice/probe.md.
+#
+# A reply fails when it matches a `must_not` pattern. Without one, the built-in list applies
+# (replies such as "not set up", "isn't connected", "something went wrong", "I can't"); the
+# [defaults] table replaces that list for the whole file and a case's own `must_not` for that
+# case ("must_not = []" turns it off). Patterns match without regard to case.
+
+[defaults]
+max_first_s = 30
+
+[[case]]
+id = "time"
+driver = "matrix"
+text = "What time is it?"
+must = ["\\d{1,2}[:.]\\d{2}|o'clock|noon|midnight"]
+max_first_s = 15
+
+[[case]]
+id = "fact-lookup"
+driver = "matrix"
+text = "How tall is Mount Everest?"
+must = ["8[,.]?8\\d\\d|29[,.]?0\\d\\d"]
+
+[[case]]
+id = "weather-home"
+driver = "matrix"
+text = "What is the weather at home right now?"
+must = ["\\d+\\s*(°|degrees|c\\b|f\\b)"]
+
+# The follow-up needs the answer before it: the cases run in order in one room.
+[[case]]
+id = "fact-follow-up"
+driver = "matrix"
+text = "And in feet?"
+must = ["\\bfeet\\b|\\bft\\b|29[,.]?0\\d\\d"]
+
+# A case that changes something is not in this suite, because every run would change it. A
+# reminder is the usual one: it sets a real timer in the live Iris and the reminder is sent to
+# the room two minutes later. To probe reminders anyway, copy this into your own suite:
+#
+#   [[case]]
+#   id = "reminder-2-min"
+#   driver = "matrix"
+#   text = "Remind me in 2 minutes to stretch"
+#   max_messages = 1
+#   expect_later = { regex = "stretch", within_s = 180 }
+
+[[case]]
+id = "now-playing"
+driver = "matrix"
+text = "What is playing?"
+
+[[case]]
+id = "calendar-today"
+driver = "matrix"
+text = "What is on my calendar today?"
+
+[[case]]
+id = "lamp-status"
+driver = "matrix"
+text = "Is the lamp on?"
+must = ["\\b(on|off)\\b"]
+
+[[case]]
+id = "t3-status"
+driver = "matrix"
+text = "What are my T3 threads doing?"
+
+# Voice cases are silent: the relay logs the answer to its journal (docs/voice/probe.md). A
+# command the fast path answers locally names the intent instead of a reply.
+[[case]]
+id = "voice-time"
+driver = "voice"
+text = "what time is it"
+local = "time"
+
+[[case]]
+id = "voice-fact"
+driver = "voice"
+text = "how tall is Mount Everest"
+must = ["8[,.]?8\\d\\d|29[,.]?0\\d\\d"]

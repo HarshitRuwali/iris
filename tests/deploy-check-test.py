@@ -153,11 +153,11 @@ class FakeRelay(threading.Thread):
         if data["origin"] == "heard":
             self.say("test: heard session would be dropped")
         elif data["text"] == "what time is it":
-            self.say("test: local time would run do_time, not run")
+            self.say(f"test: local time would run do_time, not run [{j.stem}]")
             if self.mode == "spoke":
                 self.say("local time (54 ms)")
         else:
-            self.say("run run_1 (1 in parallel)", "test reply: ok")
+            self.say("run run_1 (1 in parallel)", f"test reply: [{j.stem}] ok")
         j.rename(self.data / "voice-notes" / j.name)
 
 
@@ -339,7 +339,10 @@ class Pure(unittest.TestCase):
         self.assertNotEqual(env.get("SPOOL_DIR"), "/s")
 
     def test_local_judgement(self):
-        good = "15:00:00 test session\n15:00:00 test: local time would run do_time, not run\n"
+        good = (
+            "15:00:00 test session\n"
+            "15:00:00 test: local time would run do_time, not run [1700000000123]\n"
+        )
         self.assertTrue(dc.judge_local_test(good)[0])
         self.assertFalse(dc.judge_local_test("")[0])
         self.assertFalse(dc.judge_local_test("test session\n")[0])
@@ -359,7 +362,9 @@ class Pure(unittest.TestCase):
         self.assertFalse(
             dc.judge_heard_test(heard + "heard session dropped\nlocal x (1 ms)")[0]
         )
-        model = "test session\nrun run_1 (1 in parallel)\ntest reply: ok\n"
+        model = (
+            "test session\nrun run_1 (1 in parallel)\ntest reply: [1700000000123] ok\n"
+        )
         self.assertTrue(dc.judge_model_test(model)[0])
         self.assertFalse(dc.judge_model_test("test session\nrun run_1\n")[0])
         self.assertFalse(dc.judge_model_test(model + "latency: first_audio=2\n")[0])

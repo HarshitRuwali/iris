@@ -69,6 +69,7 @@ while [ $# -gt 0 ]; do
       iris-google) echo "google ${GOOGLE_ID:-1}" >"$rel/iris-google" ;;
       iris-presence) echo "presence ${PRESENCE_ID:-1}" >"$rel/iris-presence" ;;
       iris-autodeploy) echo "autodeploy ${AUTODEPLOY_ID:-1}" >"$rel/iris-autodeploy" ;;
+      iris-probe) echo "probe ${PROBE_ID:-1}" >"$rel/iris-probe" ;;
       iris-relay) echo "relay ${RELAY_ID:-1}" >"$rel/iris-relay" ;;
     esac
     shift
@@ -453,7 +454,7 @@ inst --dry-run --restart all
 [ -z "$(find "$HOME" -type f)" ] || fail "--dry-run wrote files"
 [ ! -e "$CALLS/cargo" ] || fail "--dry-run ran cargo"
 lacks "$(cat "$CALLS/systemctl" 2>/dev/null | grep -v is-active)" "--user" || fail "--dry-run ran systemctl"
-contains "$out" "+ cargo build --release -p iris-autodeploy -p iris-listen -p iris-google -p iris-matrix-send -p iris-lamp -p iris-presence -p iris-relay -p iris-tts" || fail "--dry-run plans one build of every package"
+contains "$out" "+ cargo build --release -p iris-autodeploy -p iris-listen -p iris-google -p iris-matrix-send -p iris-lamp -p iris-presence -p iris-probe -p iris-relay -p iris-tts" || fail "--dry-run plans one build of every package"
 contains "$out" "+ install -m 0755 $CARGO_TARGET_DIR/release/iris-matrix-send $HOME/.local/bin/iris-matrix-send" || fail "--dry-run plans the iris-matrix-send binary"
 contains "$out" "+ generate $HOME/.hermes/docs/voice-loop.md" || fail "--dry-run plans the runbook"
 inst --dry-run hermes-plugins
