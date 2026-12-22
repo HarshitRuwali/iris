@@ -152,6 +152,21 @@ fn read_head(mut stream: BufReader<TcpStream>) -> Outcome<Answer> {
     })
 }
 
+/// The size of the next chunk; 0 is the end of the answer.
+fn chunk_size(stream: &mut BufReader<TcpStream>) -> io::Result<u64> {
+    let mut line = Vec::new();
+    // the line end of the chunk before it, then the size
+    while line.iter().all(|b: &u8| b.is_ascii_whitespace()) {
+        line.clear();
+        if stream.take(LINE_MOST).read_until(b'\n', &mut line)? == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+    }
+    let text = String::from_utf8_lossy(&line);
+    let size = text.split(';').next().unwrap_or("").trim();
+    u64::from_str_radix(size, 16).map_err(|_| io::ErrorKind::UnexpectedEof.into())
+}
+
 impl Read for Answer {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
         if self.until.is_some_and(|end| Instant::now() >= end) {
@@ -162,21 +177,7 @@ impl Read for Answer {
             Body::Length(left) => *left,
             Body::Chunked { over: true, .. } => 0,
             Body::Chunked { left: 0, over } => {
-                let mut line = Vec::new();
-                // the line end of the chunk before it, then the size
-                while line.iter().all(|b: &u8| b.is_ascii_whitespace()) {
-                    line.clear();
-                    let got = (&mut self.stream)
-                        .take(LINE_MOST)
-                        .read_until(b'\n', &mut line)?;
-                    if got == 0 {
-                        return Err(io::ErrorKind::UnexpectedEof.into());
-                    }
-                }
-                let text = String::from_utf8_lossy(&line);
-                let size = text.split(';').next().unwrap_or("").trim();
-                let size = u64::from_str_radix(size, 16)
-                    .map_err(|_| io::Error::from(io::ErrorKind::UnexpectedEof))?;
+                let size = chunk_size(&mut self.stream)?;
                 *over = size == 0;
                 self.body = Body::Chunked {
                     left: size,

@@ -137,17 +137,29 @@ fn as_messages(chat: &Value) -> Value {
     })
 }
 
+type Headers<'a> = &'a [(&'a str, &'a str)];
+
+/// How long each step of an exchange may take, and when all of it ends.
+#[derive(Clone, Copy)]
+struct Limits {
+    wait: Duration,
+    end: Instant,
+}
+
 /// Ask the model; an answer that is no success is an error. Each step of the exchange gets
 /// `wait`, all of it [`TOTAL`].
 pub fn ask(fast: &Fast, body: &Value, wait: Duration) -> Outcome<Reply> {
-    let end = Instant::now() + TOTAL;
+    let limits = Limits {
+        wait,
+        end: Instant::now() + TOTAL,
+    };
     if !fast.claude {
         // the model queue takes any token
         let headers = [
             ("Authorization", "Bearer iris"),
             ("Accept", "text/event-stream"),
         ];
-        return post(&fast.url, &headers, body, wait, end);
+        return post(&fast.url, &headers, body, limits);
     }
     let key = read_key(&fast.key_file)?;
     let headers = [
@@ -155,24 +167,18 @@ pub fn ask(fast: &Fast, body: &Value, wait: Duration) -> Outcome<Reply> {
         ("anthropic-version", "2026-10-21"),
         ("Accept", "text/event-stream"),
     ];
-    post(&fast.url, &headers, &as_messages(body), wait, end)
+    post(&fast.url, &headers, &as_messages(body), limits)
 }
 
-fn post(
-    url: &str,
-    headers: &[(&str, &str)],
-    body: &Value,
-    wait: Duration,
-    end: Instant,
-) -> Outcome<Reply> {
+fn post(url: &str, headers: Headers<'_>, body: &Value, limits: Limits) -> Outcome<Reply> {
     if !is_plain(url) {
-        return post_tls(url, headers, body, wait, end);
+        return post_tls(url, headers, body, limits);
     }
-    let answer = request("POST", url, headers, Some(body), wait)?;
+    let answer = request("POST", url, headers, Some(body), limits.wait)?;
     refuse(answer.status)?;
     Ok(Reply {
-        lines: Source::Plain(answer.lines_until(end)),
-        end,
+        lines: Source::Plain(answer.lines_until(limits.end)),
+        end: limits.end,
     })
 }
 
@@ -194,13 +200,8 @@ fn tls_fault(e: &ureq::Error) -> Fault {
 
 /// The same over TLS. A thread reads the lines, so each can be awaited on its own; it ends with
 /// the answer, when the reply is dropped, or at [`TOTAL`].
-fn post_tls(
-    url: &str,
-    headers: &[(&str, &str)],
-    body: &Value,
-    wait: Duration,
-    end: Instant,
-) -> Outcome<Reply> {
+fn post_tls(url: &str, headers: Headers<'_>, body: &Value, limits: Limits) -> Outcome<Reply> {
+    let Limits { wait, end } = limits;
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
     let agent = AGENT.get_or_init(|| {
         let config = ureq::Agent::config_builder()
@@ -401,16 +402,19 @@ mod tests {
     #[test]
     fn the_tls_client_gives_the_same_text_and_the_same_patience() {
         let headers = [("x-api-key", "k")];
-        let end = || Instant::now() + TOTAL;
+        let limits = |wait| Limits {
+            wait,
+            end: Instant::now() + TOTAL,
+        };
         let (url, served) = serve(&[piece("One. "), piece("Two.")], 0);
-        let reply = post_tls(&url, &headers, &json!({"a": 1}), FIRST, end()).and_then(all);
+        let reply = post_tls(&url, &headers, &json!({"a": 1}), limits(FIRST)).and_then(all);
         assert_eq!(reply.as_deref(), Ok("One. Two."));
         assert!(served.join().expect("served").contains("x-api-key: k\r\n"));
         let (url, _served) = serve(&[piece("One. ")], 600);
         let short = Duration::from_millis(100);
-        let stalled = post_tls(&url, &headers, &json!({}), short, end()).and_then(all);
+        let stalled = post_tls(&url, &headers, &json!({}), limits(short)).and_then(all);
         assert!(stalled.is_err_and(|e| e.is_timeout()));
-        let gone = post_tls("http://127.0.0.1:9/", &headers, &json!({}), short, end());
+        let gone = post_tls("http://127.0.0.1:9/", &headers, &json!({}), limits(short));
         assert!(gone.is_err());
     }
 
@@ -430,7 +434,8 @@ mod tests {
             });
             let began = Instant::now();
             let end = began + Duration::from_millis(300);
-            let mut reply = post(&url, &[], &json!({}), FIRST, end).expect("reply");
+            let mut reply =
+                post(&url, &[], &json!({}), Limits { wait: FIRST, end }).expect("reply");
             assert_eq!(reply.next_text(), Ok(None), "{noise:?}");
             assert!(began.elapsed() < Duration::from_secs(2), "{noise:?}");
         }

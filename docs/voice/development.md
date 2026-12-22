@@ -234,7 +234,8 @@ What a run is made of ([the crate's README](../../libs/iris-scenarios/README.md)
   the journal (`latency:`, `fast:` and the rest) are kept apart from their numbers.
 - **Comparison by lane.** The order of events inside a lane is part of the contract; the order
   between lanes is not, because the relay's threads race (a post and a spoken reply have no
-  order), and the journal is compared as a set of lines for the same reason. A scenario that must
+  order), and the journal is compared as sorted lines for the same reason: a line that is
+  missing, or written once too often, is a difference. A scenario that must
   say more lists lanes under `ordered` or `unordered`.
 - **Time is real.** There is no fake clock: a scenario waits for effects ("until X or fail after
   N s", never a sleep longer than 500 ms) and ends when nothing has been recorded for its settle

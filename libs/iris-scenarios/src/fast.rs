@@ -10,6 +10,11 @@
 //! with a one-line JSON body and recorded the same way; a scenario turns it off with
 //! `FAST_KEEPALIVE_S=0`, which the sandbox sets by default.
 
+//!
+//! A request to [`MESSAGES_PATH`] is one for a Claude model: it needs the sandbox's key, is
+//! recorded as `messages`, and is answered with the events of the Messages API. `"error": true`
+//! in a reply ends its stream with an error event.
+
 use std::sync::{Arc, Mutex, PoisonError};
 
 use serde_json::{json, Value};
@@ -19,6 +24,11 @@ use crate::http::{Chunk, Reply, Request};
 use crate::jv::{arr, as_obj, opt_str, opt_u64, req_str, unknown_keys};
 use crate::normalise::Normaliser;
 use crate::recorder::Recorder;
+
+/// The path of the Messages API.
+pub const MESSAGES_PATH: &str = "/v1/messages";
+/// The key in the sandbox's key file.
+pub const CLAUDE_KEY: &str = "sandbox-claude-key";
 
 /// One streamed piece of a reply.
 #[derive(Clone, Debug)]
@@ -42,6 +52,8 @@ pub struct FastReply {
     pub deltas: Vec<Delta>,
     /// End the stream broken rather than clean.
     pub truncate: bool,
+    /// End a Claude model's stream with an error event.
+    pub error: bool,
 }
 
 impl FastReply {
@@ -50,7 +62,7 @@ impl FastReply {
         let o = as_obj(value, "fast reply")?;
         unknown_keys(
             o,
-            &["match", "status", "hang_ms", "deltas", "truncate"],
+            &["match", "status", "hang_ms", "deltas", "truncate", "error"],
             "fast reply",
         )?;
         let deltas = arr(o, "deltas")?
@@ -75,6 +87,7 @@ impl FastReply {
             hang_ms: opt_u64(o, "hang_ms")?.unwrap_or(0),
             deltas,
             truncate: crate::jv::opt_bool(o, "truncate")?.unwrap_or(false),
+            error: crate::jv::opt_bool(o, "error")?.unwrap_or(false),
         })
     }
 }
@@ -103,6 +116,16 @@ impl Fast {
     pub fn handle(&self, req: &Request) -> Reply {
         let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
         let shown = self.norm.fast_body(&body);
+        let claude = req.path == MESSAGES_PATH;
+        let kind = if claude { "messages" } else { "request" };
+        if claude && req.header("x-api-key") != Some(CLAUDE_KEY) {
+            self.recorder
+                .push("fast", json!({kind: shown, "refused": "no key"}));
+            return Reply::Json {
+                status: 401,
+                body: json!({"type": "error"}).to_string(),
+            };
+        }
         if body.get("stream") == Some(&Value::Bool(false)) {
             self.recorder.push("fast", json!({"keepalive": shown}));
             return Reply::Json {
@@ -120,19 +143,19 @@ impl Fast {
         };
         let Some(index) = claimed else {
             self.recorder
-                .push("fast", json!({"request": shown, "unscripted": true}));
+                .push("fast", json!({kind: shown, "unscripted": true}));
             return Reply::Json {
                 status: 503,
                 body: json!({"error": "no script for this request"}).to_string(),
             };
         };
-        self.recorder.push("fast", json!({"request": shown}));
-        self.answer(&self.replies[index])
+        self.recorder.push("fast", json!({kind: shown}));
+        self.answer(&self.replies[index], claude)
     }
 
-    fn answer(&self, reply: &FastReply) -> Reply {
+    fn answer(&self, reply: &FastReply, claude: bool) -> Reply {
         let answer = if reply.status == 200 {
-            stream_of(reply)
+            stream_of(reply, claude)
         } else {
             Reply::Json {
                 status: reply.status,
@@ -149,11 +172,18 @@ impl Fast {
     }
 }
 
-fn stream_of(reply: &FastReply) -> Reply {
+/// The events of a reply in the API's own shape.
+fn stream_of(reply: &FastReply, claude: bool) -> Reply {
+    let event = |event: Value| format!("event: x\ndata: {event}\n\n").into_bytes();
     let mut chunks: Vec<Chunk> = reply
         .deltas
         .iter()
         .map(|d| {
+            if claude {
+                let delta = json!({"type": "text_delta", "text": d.text});
+                let piece = json!({"type": "content_block_delta", "delta": delta});
+                return Chunk::new(d.delay_ms, event(piece));
+            }
             Chunk::new(
                 d.delay_ms,
                 format!(
@@ -164,7 +194,11 @@ fn stream_of(reply: &FastReply) -> Reply {
             )
         })
         .collect();
-    if !reply.truncate {
+    if claude {
+        chunks.insert(0, Chunk::new(0, event(json!({"type": "message_start"}))));
+        let last = if reply.error { "error" } else { "message_stop" };
+        chunks.push(Chunk::new(0, event(json!({"type": last}))));
+    } else if !reply.truncate {
         chunks.push(Chunk::new(0, b"data: [DONE]\n\n".to_vec()));
     }
     let total: usize = chunks.iter().map(|c| c.bytes.len()).sum();

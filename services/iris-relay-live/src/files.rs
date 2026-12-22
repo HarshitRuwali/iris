@@ -141,7 +141,12 @@ mod tests {
         assert!(first.is_some());
         assert!(SpoolLock::take(dir.path()).expect("lock").is_none());
         drop(first);
-        assert!(SpoolLock::take(dir.path()).expect("lock").is_some());
+        // a child that another test is just starting holds a copy of the lock until its exec
+        let again = (0..200).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            SpoolLock::take(dir.path()).expect("lock").is_some()
+        });
+        assert!(again);
     }
 
     #[test]

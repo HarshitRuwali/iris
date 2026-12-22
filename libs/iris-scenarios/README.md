@@ -25,7 +25,8 @@ not an implementation.
   named lanes (`matrix`, `audio`, `tts`, `cmd`, `gateway:<run>`, `fast`, `voiceprint`, `ctl:<file>`,
   `journal`, `fs`). The rules that make it repeatable are in one module, `normalise`. The expected
   transcript is compared lane by lane: the order within a lane counts, the order between lanes does
-  not (the relay's threads race), and the journal is compared as a set of lines.
+  not (the relay's threads race), and the journal is compared as sorted lines, each as often as it was
+  written.
 - **The scenarios** (`scenarios/<name>.json`, run by `runner`): setup, timed steps, and the
   expected transcript. The format is documented in `src/scenario.rs`.
 

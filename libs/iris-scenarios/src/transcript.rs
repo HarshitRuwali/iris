@@ -251,6 +251,20 @@ mod tests {
     }
 
     #[test]
+    fn a_line_written_twice_is_a_difference_in_an_unordered_lane_too() {
+        let once = Transcript::from_events(&[ev("l", json!("a")), ev("l", json!("b"))]);
+        let twice = Transcript::from_events(&[
+            ev("l", json!("a")),
+            ev("l", json!("b")),
+            ev("l", json!("a")),
+        ]);
+        let any = ["l".to_string()];
+        let diff = once.diff(&twice, &any).unwrap();
+        assert!(diff.contains("lane l: expected 2 event(s), got 3"));
+        assert!(twice.diff(&once, &any).is_some());
+    }
+
+    #[test]
     fn long_common_stretches_are_elided() {
         let many: Vec<Event> = (0..12).map(|i| ev("l", json!(i))).collect();
         let mut other = many.clone();

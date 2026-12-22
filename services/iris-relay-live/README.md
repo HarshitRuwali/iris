@@ -9,7 +9,8 @@ what that does; the behaviour is described in [docs/voice](../../docs/voice/inde
 iris-relay-live --serve
 ```
 
-Without `--serve` it prints its usage and starts nothing. It is installed off. How to switch the
+Without `--serve` it prints its usage and starts nothing. It is installed off, and when it is on and
+keeps failing the Python relay takes over by itself. How to switch the
 live relay over and back, and what this version does not have, is in
 [Switching to the Rust relay](../../docs/voice/relay-switch.md). The settings are the Python
 relay's ([its configuration](../../docs/voice/config/iris-voice-relay.md)), read once at start.
@@ -39,6 +40,7 @@ One lock guards the relay's state and nothing that waits runs under it: such wor
 
 - `services/iris-relay-live/tests/scenarios.rs`: every scenario of `libs/iris-scenarios`, recorded from the Python relay.
 - `services/iris-relay-live/tests/one_relay.rs`: two relays, in any combination, never act on the same spool file.
+- `services/iris-relay-live/tests/broken_spool.rs`: a session file that cannot be moved or read is tried once.
 - `services/iris-relay-live/tests/rules_parity.rs`: the text rules and the fixed prompts against the Python originals over
   generated texts (skipped, with a message, without `python3`).
 - the unit tests beside the code, over fake effects.

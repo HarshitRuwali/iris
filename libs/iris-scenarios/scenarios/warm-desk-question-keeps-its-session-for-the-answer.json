@@ -1,0 +1,189 @@
+{
+ "about": "While a question asked in the desk session is open, another request gets its own session, and the yes goes back into the desk session.",
+ "env": {
+  "IRIS_WARM_SESSION": "1"
+ },
+ "gateway": {
+  "runs": [
+   {
+    "events": [
+     {
+      "event": "message.delta",
+      "delta": "I would delete two backups. Yes or no?"
+     },
+     {
+      "event": "run.completed",
+      "delay_ms": 50
+     }
+    ],
+    "match": "old backups"
+   },
+   {
+    "events": [
+     {
+      "event": "message.delta",
+      "delta": "It is very old."
+     },
+     {
+      "event": "run.completed",
+      "delay_ms": 50
+     }
+    ],
+    "match": "old bridge"
+   },
+   {
+    "events": [
+     {
+      "event": "message.delta",
+      "delta": "They are gone."
+     },
+     {
+      "event": "run.completed",
+      "delay_ms": 50
+     }
+    ],
+    "match": "Yes."
+   }
+  ]
+ },
+ "steps": [
+  {
+   "drop": {
+    "session": {
+     "text": "delete the old backups please",
+     "origin": "wake",
+     "heard_ms": "auto"
+    }
+   }
+  },
+  {
+   "wait": {
+    "lane": "ctl:.arm",
+    "contains": "touched",
+    "timeout_s": 15
+   }
+  },
+  {
+   "drop": {
+    "session": {
+     "text": "tell me about the old bridge",
+     "origin": "wake",
+     "heard_ms": "auto"
+    }
+   }
+  },
+  {
+   "wait": {
+    "lane": "audio",
+    "contains": "It is very old.",
+    "timeout_s": 15
+   }
+  },
+  {
+   "wait": {
+    "lane": "audio",
+    "contains": "was that a yes or a no",
+    "timeout_s": 15
+   }
+  },
+  {
+   "drop": {
+    "session": {
+     "text": "yes",
+     "origin": "wake",
+     "heard_ms": "auto"
+    }
+   }
+  },
+  {
+   "wait": {
+    "journal": "answer yes to confirm",
+    "timeout_s": 15
+   }
+  },
+  {
+   "wait": {
+    "lane": "audio",
+    "contains": "They are gone.",
+    "timeout_s": 15
+   }
+  },
+  {
+   "quiet": {
+    "ms": 400,
+    "timeout_s": 10
+   }
+  }
+ ],
+  "expect": {
+    "audio": [
+      {"say":"I would delete two backups.","speaking":true},
+      {"say":"Yes or no?","speaking":true},
+      {"say":"Sorry, was that a yes or a no, for my question?","speaking":true},
+      {"say":"It is very old.","speaking":true},
+      {"say":"They are gone.","speaking":true}
+    ],
+    "ctl:.arm": [
+      "touched",
+      "touched"
+    ],
+    "ctl:.follow": [
+      "touched",
+      "touched"
+    ],
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav","1700000002000.json","1700000002000.wav","1700000003000.json","1700000003000.wav"]}
+    ],
+    "gateway:run-1": [
+      {"POST":"/v1/runs","body":{"input":"[It is now <time>. Answer a question about the time, the date or the day from this, without a tool.]\n\ndelete the old backups please","instructions":{"base":"fnv:5413146019","tail":""},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-desk-<stamp>"}},
+      {"GET":"/v1/runs/run-1/events"},
+      {"GET":"/v1/runs/run-1"}
+    ],
+    "gateway:run-2": [
+      {"POST":"/v1/runs","body":{"conversation_history":[{"content":"delete the old backups please","role":"user"},{"content":"I would delete two backups. Yes or no?","role":"assistant"}],"input":"[It is now <time>. Answer a question about the time, the date or the day from this, without a tool.]\n\ntell me about the old bridge","instructions":{"base":"fnv:5413146019","tail":""},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-<stamp>"}},
+      {"GET":"/v1/runs/run-2/events"},
+      {"GET":"/v1/runs/run-2"}
+    ],
+    "gateway:run-3": [
+      {"POST":"/v1/runs","body":{"input":"[It is now <time>. Answer a question about the time, the date or the day from this, without a tool.]\n\nYes.","instructions":{"base":"fnv:5413146019","tail":""},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-desk-<stamp>"}},
+      {"GET":"/v1/runs/run-3/events"},
+      {"GET":"/v1/runs/run-3"}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "session (29 chars)",
+      "run run-1 (1 in parallel) (session new)",
+      "event run.completed",
+      "work terms file missing: only the site terms apply",
+      "latency: first_text=<s> first_audio=<s> synth=<s> run=<s> path=hermes listen=<s>",
+      "session (28 chars)",
+      "run run-2 (1 in parallel) (session asked)",
+      "event run.completed",
+      "latency: first_text=<s> first_audio=<s> synth=<s> run=<s> path=hermes listen=<s>",
+      "yes to confirm, waiting 2.0 s for a veto",
+      "answer yes to confirm",
+      "run run-3 (1 in parallel)",
+      "event run.completed",
+      "latency: first_text=<s> first_audio=<s> synth=<s> run=<s> path=hermes"
+    ],
+    "matrix": [
+      {"flags":["-q","--text-only"],"text":"You: delete the old backups please","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: I would delete two backups. Yes or no?","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You: tell me about the old bridge","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000002000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: It is very old.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You: yes","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000003000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: They are gone.","to":"matrix:!notes:sandbox.test"}
+    ],
+    "tts": [
+      {"result":"ok","text":"I would delete two backups.","via":"socket"},
+      {"result":"ok","text":"Yes or no?","via":"socket"},
+      {"result":"ok","text":"Sorry, was that a yes or a no, for my question?","via":"socket"},
+      {"result":"ok","text":"It is very old.","via":"socket"},
+      {"result":"ok","text":"They are gone.","via":"socket"}
+    ]
+  }
+}

@@ -28,7 +28,8 @@
 //!   rest of a multi-line entry (a Python traceback) and is dropped; an `error: ...` line keeps
 //!   only the word `error:`; a Python exception class name (`OSError`, `HTTPError`) becomes
 //!   `<exception>`. These name the implementation, not the behaviour, and the Rust relay cannot
-//!   print them. The text after a class name is kept.
+//!   print them. The text after a class name is kept, but for the reason a key file cannot be read,
+//!   which each language words in its own way.
 
 use std::path::Path;
 
@@ -260,6 +261,15 @@ pub struct Normaliser {
     root: String,
 }
 
+/// A block of a system prompt with its text as a hash.
+fn prompt_block(block: &Value) -> Value {
+    let mut shown = block.clone();
+    if let Some(text) = block.get("text").and_then(Value::as_str) {
+        shown["text"] = json!(format!("fnv:{}", fnv_hex(text)));
+    }
+    shown
+}
+
 impl Normaliser {
     /// A normaliser for the sandbox at `root`.
     pub fn new(root: &Path) -> Normaliser {
@@ -300,7 +310,7 @@ impl Normaliser {
         if line.starts_with("error: ") {
             return Some("error: <exception>".to_string());
         }
-        let line = mask_exceptions(&line);
+        let line = mask_key_fault(&mask_exceptions(&line));
         let line = if line.starts_with("latency:") {
             mask_fields(
                 &line,
@@ -335,6 +345,10 @@ impl Normaliser {
             ("messages", Value::Array(items)) => Some(Value::Array(
                 items.iter().map(|m| self.fast_message(m)).collect(),
             )),
+            // a Messages API request holds its system prompt here, in blocks
+            ("system", Value::Array(blocks)) => {
+                Some(Value::Array(blocks.iter().map(prompt_block).collect()))
+            }
             _ => None,
         })
     }
@@ -423,6 +437,17 @@ pub fn mask_exceptions(s: &str) -> String {
         }
     }
     out
+}
+
+/// Why the Claude key could not be read is worded by the language: Python gives the system's text
+/// with the path, the Rust relay names no path.
+fn mask_key_fault(line: &str) -> String {
+    match line.split_once("<exception>: ") {
+        Some((head, tail)) if tail.starts_with("[Errno") || tail.contains("key file") => {
+            format!("{head}<exception>: <key file fault>")
+        }
+        _ => line.to_string(),
+    }
 }
 
 /// "until 14:05" (the call notice) becomes "until <HH:MM>".
@@ -641,6 +666,16 @@ mod tests {
                 .unwrap(),
             "lookup: start on m failed (<exception>), default model"
         );
+        for fault in [
+            "FileNotFoundError: [Errno 2] No such file or directory: '/k'",
+            "OSError: the Claude key file cannot be read",
+        ] {
+            assert_eq!(
+                n.journal(&format!("10:00:00 fast: off for 60 s: {fault}"))
+                    .unwrap(),
+                "fast: off for 60 s: <exception>: <key file fault>"
+            );
+        }
         assert_eq!(
             mask_exceptions("Terror and ErrorHandling"),
             "Terror and ErrorHandling"

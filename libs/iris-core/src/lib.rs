@@ -1,6 +1,7 @@
 //! What every Iris program needs, and nothing more: where its files are ([`paths`]), the
 //! `KEY=value` secrets file ([`envfile`]), whole-file writes that a reader never sees half
-//! done ([`atomic`]), the UTC date of a day count ([`date`]), the journal line ([`log`]), the Python-compatible text rules the
+//! done ([`atomic`]), the UTC date of a day count ([`date`]), the journal line ([`log`]), the output of a child
+//! process ([`pipe`]), the Python-compatible text rules the
 //! first two share with the Python side ([`text`]), a scratch directory for tests
 //! ([`scratch`]), the helpers of the parity tests that hold a Rust program to its Python
 //! original ([`probe`]), the exhaustive enumeration of the invariant checks ([`enumerate`]) and
@@ -16,6 +17,7 @@ pub mod enumerate;
 pub mod envfile;
 pub mod log;
 pub mod paths;
+pub mod pipe;
 pub mod probe;
 pub mod scratch;
 pub mod seqmatch;

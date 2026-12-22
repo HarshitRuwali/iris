@@ -1,0 +1,214 @@
+{
+ "about": "A lookup runs in a session of its own with the history; the desk session is told of it on its next turn.",
+ "env": {
+  "IRIS_WARM_SESSION": "1",
+  "IRIS_PARALLEL_HERMES": "0"
+ },
+ "fast": {
+  "replies": [
+   {
+    "match": "old bridge",
+    "deltas": [
+     "=> hermes\n"
+    ]
+   },
+   {
+    "match": "match",
+    "deltas": [
+     "=> lookup: who won the match last night\n"
+    ]
+   },
+   {
+    "match": "built",
+    "deltas": [
+     "=> hermes\n"
+    ]
+   }
+  ]
+ },
+ "gateway": {
+  "runs": [
+   {
+    "events": [
+     {
+      "event": "message.delta",
+      "delta": "It is very old."
+     },
+     {
+      "event": "run.completed",
+      "delay_ms": 50
+     }
+    ]
+   },
+   {
+    "events": [
+     {
+      "event": "message.delta",
+      "delta": "The home side won."
+     },
+     {
+      "event": "run.completed",
+      "delay_ms": 50
+     }
+    ]
+   },
+   {
+    "events": [
+     {
+      "event": "message.delta",
+      "delta": "Nobody knows."
+     },
+     {
+      "event": "run.completed",
+      "delay_ms": 50
+     }
+    ]
+   }
+  ]
+ },
+ "steps": [
+  {
+   "drop": {
+    "session": {
+     "text": "tell me about the old bridge",
+     "origin": "wake",
+     "heard_ms": "auto"
+    }
+   }
+  },
+  {
+   "wait": {
+    "lane": "audio",
+    "contains": "It is very old.",
+    "timeout_s": 15
+   }
+  },
+  {
+   "wait": {
+    "lane": "ctl:.follow",
+    "contains": "touched",
+    "timeout_s": 15,
+    "n": 1
+   }
+  },
+  {
+   "drop": {
+    "session": {
+     "text": "who won the match last night",
+     "origin": "wake",
+     "heard_ms": "auto"
+    }
+   }
+  },
+  {
+   "wait": {
+    "lane": "audio",
+    "contains": "The home side won.",
+    "timeout_s": 15
+   }
+  },
+  {
+   "wait": {
+    "lane": "ctl:.follow",
+    "contains": "touched",
+    "timeout_s": 15,
+    "n": 2
+   }
+  },
+  {
+   "drop": {
+    "session": {
+     "text": "and who built that old bridge",
+     "origin": "wake",
+     "heard_ms": "auto"
+    }
+   }
+  },
+  {
+   "wait": {
+    "lane": "audio",
+    "contains": "Nobody knows.",
+    "timeout_s": 15
+   }
+  },
+  {
+   "wait": {
+    "lane": "ctl:.follow",
+    "contains": "touched",
+    "timeout_s": 15,
+    "n": 3
+   }
+  }
+ ],
+  "expect": {
+    "audio": [
+      {"say":"It is very old.","speaking":true},
+      {"say":"The home side won.","speaking":true},
+      {"say":"Nobody knows.","speaking":true}
+    ],
+    "ctl:.follow": [
+      "touched",
+      "touched",
+      "touched"
+    ],
+    "fast": [
+      {"request":{"max_tokens":200,"messages":[{"prompt":"fnv:b1a3b1b732","role":"system"},{"content":"[Now: <time>. No weather report is available: a weather question is => hermes.]\n\n[reference fnv:a663f1b615]\n\ntell me about the old bridge","role":"user"}],"model":"qwen3.8-27b","reasoning_effort":"none","stream":true}},
+      {"request":{"max_tokens":200,"messages":[{"prompt":"fnv:b1a3b1b732","role":"system"},{"content":"tell me about the old bridge","role":"user"},{"content":"It is very old.","role":"assistant"},{"content":"[Now: <time>. No weather report is available: a weather question is => hermes.]\n\n[reference fnv:a663f1b615]\n\nwho won the match last night","role":"user"}],"model":"qwen3.8-27b","reasoning_effort":"none","stream":true}},
+      {"request":{"max_tokens":200,"messages":[{"prompt":"fnv:b1a3b1b732","role":"system"},{"content":"tell me about the old bridge","role":"user"},{"content":"It is very old.","role":"assistant"},{"content":"who won the match last night","role":"user"},{"content":"The home side won.","role":"assistant"},{"content":"[Now: <time>. No weather report is available: a weather question is => hermes.]\n\n[reference fnv:a663f1b615]\n\nand who built that old bridge","role":"user"}],"model":"qwen3.8-27b","reasoning_effort":"none","stream":true}}
+    ],
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav","1700000002000.json","1700000002000.wav","1700000003000.json","1700000003000.wav"]}
+    ],
+    "gateway:run-1": [
+      {"POST":"/v1/runs","body":{"input":"[It is now <time>. Answer a question about the time, the date or the day from this, without a tool.]\n\ntell me about the old bridge","instructions":{"base":"fnv:5413146019","tail":""},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-desk-<stamp>"}},
+      {"GET":"/v1/runs/run-1/events"},
+      {"GET":"/v1/runs/run-1"}
+    ],
+    "gateway:run-2": [
+      {"POST":"/v1/runs","body":{"conversation_history":[{"content":"tell me about the old bridge","role":"user"},{"content":"It is very old.","role":"assistant"}],"input":"[It is now <time>. Answer a question about the time, the date or the day from this, without a tool.]\n\nwho won the match last night","instructions":{"base":"fnv:5413146019","tail":""},"model":"claude-haiku-5-5","model_options":{"reasoning":{"effort":"low"}},"provider":"anthropic","session_id":"iris-voice-<stamp>"}},
+      {"GET":"/v1/runs/run-2/events"},
+      {"GET":"/v1/runs/run-2"}
+    ],
+    "gateway:run-3": [
+      {"POST":"/v1/runs","body":{"input":"[It is now <time>. Answer a question about the time, the date or the day from this, without a tool.]\n\n[Handled without you since your last turn here: he said \"who won the match last night\", Iris replied \"The home side won.\"]\n\nand who built that old bridge","instructions":{"base":"fnv:5413146019","tail":""},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-desk-<stamp>"}},
+      {"GET":"/v1/runs/run-3/events"},
+      {"GET":"/v1/runs/run-3"}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "session (28 chars)",
+      "fast: route hermes",
+      "run run-1 (1 in parallel) (session new)",
+      "event run.completed",
+      "work terms file missing: only the site terms apply",
+      "latency: first_text=<s> first_audio=<s> synth=<s> run=<s> path=hermes listen=<s> fast=<s>",
+      "session (28 chars)",
+      "fast: route lookup",
+      "run run-2 (1 in parallel) on claude-haiku-5-5 (session lookup)",
+      "event run.completed",
+      "latency: first_text=<s> first_audio=<s> synth=<s> run=<s> path=lookup listen=<s> fast=<s>",
+      "session (29 chars)",
+      "fast: route hermes",
+      "run run-3 (1 in parallel) (session reused)",
+      "event run.completed",
+      "latency: first_text=<s> first_audio=<s> synth=<s> run=<s> path=hermes listen=<s> fast=<s>"
+    ],
+    "matrix": [
+      {"flags":["-q","--text-only"],"text":"You: tell me about the old bridge","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: It is very old.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You: who won the match last night","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000002000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: The home side won.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You: and who built that old bridge","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000003000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Nobody knows.","to":"matrix:!notes:sandbox.test"}
+    ],
+    "tts": [
+      {"result":"ok","text":"It is very old.","via":"socket"},
+      {"result":"ok","text":"The home side won.","via":"socket"},
+      {"result":"ok","text":"Nobody knows.","via":"socket"}
+    ]
+  }
+}

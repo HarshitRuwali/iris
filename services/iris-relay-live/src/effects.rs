@@ -6,11 +6,13 @@ use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{channel, Receiver};
+use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
+
+use iris_core::pipe::drain;
 
 use crate::clock::{log, Alarms, Clock};
 use crate::config::{Config, Sound};
@@ -137,19 +139,6 @@ fn command(argv: &[&str]) -> Outcome<Command> {
     let mut command = Command::new(program);
     command.args(args).stdin(Stdio::null());
     Ok(command)
-}
-
-/// Read a pipe of a child to its end in a thread.
-fn drain(pipe: Option<impl Read + Send + 'static>) -> Receiver<Vec<u8>> {
-    let (tx, rx) = channel();
-    std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        if let Some(mut pipe) = pipe {
-            let _ = pipe.read_to_end(&mut bytes);
-        }
-        let _ = tx.send(bytes);
-    });
-    rx
 }
 
 /// Wait for `child` until `deadline`; `None` when it is still running then.

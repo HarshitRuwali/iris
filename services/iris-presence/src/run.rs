@@ -4,10 +4,10 @@
 //! past its limit reads as "timed out", which is "unseen".
 
 use crate::pytext::repr;
-use std::io::{Read, Write};
+use iris_core::pipe::drain;
+use std::io::Write;
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -32,19 +32,6 @@ impl Ran {
             out: reason,
         }
     }
-}
-
-/// Collect everything a pipe holds on a thread of its own, so a full pipe never blocks the child.
-fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> mpsc::Receiver<Vec<u8>> {
-    let (tx, rx) = mpsc::channel();
-    thread::spawn(move || {
-        let mut bytes = Vec::new();
-        if let Some(mut pipe) = pipe {
-            let _ = pipe.read_to_end(&mut bytes);
-        }
-        let _ = tx.send(bytes);
-    });
-    rx
 }
 
 /// Python's text for a failed launch: `[Errno 2] No such file or directory: 'name'`.

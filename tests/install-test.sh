@@ -382,7 +382,7 @@ reset_state
 switch=$HOME/.config/systemd/user/iris-voice-relay.service.d
 inst relay-live
 [ "$rc" -eq 0 ] || fail "relay-live exits 0 (got $rc): $out"
-{ [ -x "$HOME/.local/bin/iris-relay-live" ] && [ -f "$switch/rust.conf.off" ]; } || fail "relay-live installs its binary and the switch"
+{ [ -x "$HOME/.local/bin/iris-relay-live" ] && [ -x "$HOME/.local/bin/iris-relay-start" ] && [ -f "$switch/rust.conf.off" ]; } || fail "relay-live installs its binary, what starts it and the switch"
 [ -z "$(find "$HOME/.config/systemd/user" -name '*.conf' -o -name '*.service' | head -1)" ] || fail "relay-live leaves the switch off"
 lacks "$(cat "$CALLS/systemctl" 2>/dev/null | grep -v 'is-active\|daemon-reload')" "--user" || fail "relay-live starts, enables and restarts nothing"
 RELAY_LIVE_ID=2 ACTIVE_UNITS="iris-voice-relay.service" inst --restart relay-live

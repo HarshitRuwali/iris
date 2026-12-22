@@ -13,7 +13,8 @@ import os
 import pathlib
 import stat
 
-URL = "https://api.anthropic.com/v1/messages"
+# IRIS_FAST_CLAUDE_URL is for tests: a stand-in for the API.
+URL = os.environ.get("IRIS_FAST_CLAUDE_URL") or "https://api.anthropic.com/v1/messages"
 VERSION = "2026-10-21"
 MODEL_PREFIX = "claude-"
 

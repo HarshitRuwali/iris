@@ -431,7 +431,8 @@ fn voiceprint(r: &Reader<'_>) -> Result<Voiceprint, StartError> {
     })
 }
 
-/// Where a Claude model is asked, whatever `IRIS_FAST_URL` says.
+/// Where a Claude model is asked, whatever `IRIS_FAST_URL` says. `IRIS_FAST_CLAUDE_URL` names a
+/// stand-in for a test.
 const CLAUDE_URL: &str = "https://api.anthropic.com/v1/messages";
 
 fn fast(r: &Reader<'_>) -> Result<Fast, StartError> {
@@ -441,7 +442,10 @@ fn fast(r: &Reader<'_>) -> Result<Fast, StartError> {
     let claude = model.starts_with("claude-");
     let url = match (r.on("IRIS_FAST") && !url.is_empty(), claude) {
         (false, _) => String::new(),
-        (true, true) => CLAUDE_URL.to_string(),
+        (true, true) => match r.text("IRIS_FAST_CLAUDE_URL", "") {
+            url if url.is_empty() => CLAUDE_URL.to_string(),
+            url => url,
+        },
         (true, false) => url,
     };
     // there is nothing to keep loaded for a hosted model, and every request is paid for
