@@ -226,6 +226,28 @@ pub fn load(dir: &Path, names: &[String], skip_slow: bool) -> Result<Vec<Scenari
     Ok(scenarios)
 }
 
+/// Run every scenario of `scenarios` once, as a test does: `Err` holds the diff of each that does
+/// not match its recording.
+pub fn check_all(scenarios: &[Scenario], opts: &RunOptions) -> std::result::Result<(), String> {
+    if scenarios.is_empty() {
+        return Err("no scenario found".to_string());
+    }
+    let failures: Vec<String> = run_jobs(scenarios, opts, jobs_of(None), 1)
+        .iter()
+        .filter(|(_, outcome)| !outcome.passed())
+        .map(|(_, outcome)| format!("{}:\n{}", outcome.name, outcome.report(false)))
+        .collect();
+    if failures.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "{} of {} scenario(s) failed:\n\n{}",
+        failures.len(),
+        scenarios.len(),
+        failures.join("\n\n")
+    ))
+}
+
 /// Run every `(scenario, repetition)` on `jobs` threads, and one more while a slow scenario is
 /// among them (it waits for minutes of real time and uses no CPU, so it must not take a place
 /// from the others); results come back in scenario order.

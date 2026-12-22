@@ -1,0 +1,269 @@
+{
+ "about": "Four runs go in parallel; a fifth request waits until one ends, then runs.",
+ "gateway": {
+  "runs": [
+   {
+    "match": "please",
+    "events": [
+     {
+      "event": "message.delta",
+      "delta": "Number one is fine.",
+      "delay_ms": 2500
+     },
+     {
+      "event": "run.completed",
+      "delay_ms": 50
+     }
+    ]
+   },
+   {
+    "match": "please",
+    "events": [
+     {
+      "event": "message.delta",
+      "delta": "Number two is fine.",
+      "delay_ms": 3000
+     },
+     {
+      "event": "run.completed",
+      "delay_ms": 50
+     }
+    ]
+   },
+   {
+    "match": "please",
+    "events": [
+     {
+      "event": "message.delta",
+      "delta": "Number three is fine.",
+      "delay_ms": 3500
+     },
+     {
+      "event": "run.completed",
+      "delay_ms": 50
+     }
+    ]
+   },
+   {
+    "match": "please",
+    "events": [
+     {
+      "event": "message.delta",
+      "delta": "Number four is fine.",
+      "delay_ms": 4000
+     },
+     {
+      "event": "run.completed",
+      "delay_ms": 50
+     }
+    ]
+   },
+   {
+    "events": [
+     {
+      "event": "message.delta",
+      "delta": "Number five is fine."
+     },
+     {
+      "event": "run.completed",
+      "delay_ms": 50
+     }
+    ],
+    "match": "number five"
+   }
+  ]
+ },
+ "steps": [
+  {
+   "drop": {
+    "session": {
+     "text": "look into number one please",
+     "origin": "wake",
+     "heard_ms": "auto"
+    }
+   }
+  },
+  {
+   "wait": {
+    "journal": "run run-",
+    "timeout_s": 15
+   }
+  },
+  {
+   "drop": {
+    "session": {
+     "text": "look into number two please",
+     "origin": "wake",
+     "heard_ms": "auto"
+    }
+   }
+  },
+  {
+   "wait": {
+    "journal": "run run-",
+    "timeout_s": 15
+   }
+  },
+  {
+   "drop": {
+    "session": {
+     "text": "look into number three please",
+     "origin": "wake",
+     "heard_ms": "auto"
+    }
+   }
+  },
+  {
+   "wait": {
+    "journal": "run run-",
+    "timeout_s": 15
+   }
+  },
+  {
+   "drop": {
+    "session": {
+     "text": "look into number four please",
+     "origin": "wake",
+     "heard_ms": "auto"
+    }
+   }
+  },
+  {
+   "wait": {
+    "journal": "run run-",
+    "timeout_s": 15
+   }
+  },
+  {
+   "wait": {
+    "journal": "run run-",
+    "timeout_s": 15,
+    "n": 4
+   }
+  },
+  {
+   "drop": {
+    "session": {
+     "text": "look into number five please",
+     "origin": "wake",
+     "heard_ms": "auto"
+    }
+   }
+  },
+  {
+   "wait": {
+    "journal": "queued (4 runs busy, origin wake)",
+    "timeout_s": 15
+   }
+  },
+  {
+   "wait": {
+    "lane": "audio",
+    "contains": "Number five is fine.",
+    "timeout_s": 15
+   }
+  },
+  {
+   "wait": {
+    "lane": "ctl:.follow",
+    "contains": "touched",
+    "timeout_s": 25,
+    "n": 5
+   }
+  }
+ ],
+  "expect": {
+    "audio": [
+      {"say":"Number one is fine.","speaking":true},
+      {"say":"Number two is fine.","speaking":true},
+      {"say":"Number three is fine.","speaking":true},
+      {"say":"Number four is fine.","speaking":true},
+      {"say":"Number five is fine.","speaking":true}
+    ],
+    "ctl:.follow": [
+      "touched",
+      "touched",
+      "touched",
+      "touched",
+      "touched"
+    ],
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav","1700000002000.json","1700000002000.wav","1700000003000.json","1700000003000.wav","1700000004000.json","1700000004000.wav","1700000005000.json","1700000005000.wav"]}
+    ],
+    "gateway:run-1": [
+      {"POST":"/v1/runs","body":{"conversation_history":[],"input":"look into number one please","instructions":{"base":"fnv:4968fb0355","tail":"It is now <time>. Answer a question about the time, the date or the day from this, without a tool."},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-<stamp>"}},
+      {"GET":"/v1/runs/run-1/events"},
+      {"GET":"/v1/runs/run-1"}
+    ],
+    "gateway:run-2": [
+      {"POST":"/v1/runs","body":{"conversation_history":[],"input":"look into number two please","instructions":{"base":"fnv:4968fb0355","tail":"It is now <time>. Answer a question about the time, the date or the day from this, without a tool. Other requests from him are being handled in parallel right now, do not do them here: look into number one please"},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-<stamp>"}},
+      {"GET":"/v1/runs/run-2/events"},
+      {"GET":"/v1/runs/run-2"}
+    ],
+    "gateway:run-3": [
+      {"POST":"/v1/runs","body":{"conversation_history":[],"input":"look into number three please","instructions":{"base":"fnv:4968fb0355","tail":"It is now <time>. Answer a question about the time, the date or the day from this, without a tool. Other requests from him are being handled in parallel right now, do not do them here: look into number one please | look into number two please"},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-<stamp>"}},
+      {"GET":"/v1/runs/run-3/events"},
+      {"GET":"/v1/runs/run-3"}
+    ],
+    "gateway:run-4": [
+      {"POST":"/v1/runs","body":{"conversation_history":[],"input":"look into number four please","instructions":{"base":"fnv:4968fb0355","tail":"It is now <time>. Answer a question about the time, the date or the day from this, without a tool. Other requests from him are being handled in parallel right now, do not do them here: look into number one please | look into number two please | look into number three please"},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-<stamp>"}},
+      {"GET":"/v1/runs/run-4/events"},
+      {"GET":"/v1/runs/run-4"}
+    ],
+    "gateway:run-5": [
+      {"POST":"/v1/runs","body":{"conversation_history":[{"content":"look into number one please","role":"user"},{"content":"Number one is fine.","role":"assistant"}],"input":"look into number five please","instructions":{"base":"fnv:4968fb0355","tail":"It is now <time>. Answer a question about the time, the date or the day from this, without a tool. Other requests from him are being handled in parallel right now, do not do them here: look into number two please | look into number three please | look into number four please"},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-<stamp>"}},
+      {"GET":"/v1/runs/run-5/events"},
+      {"GET":"/v1/runs/run-5"}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "session (27 chars)",
+      "run run-1 (1 in parallel)",
+      "session (27 chars)",
+      "run run-2 (2 in parallel)",
+      "session (29 chars)",
+      "run run-3 (3 in parallel)",
+      "session (28 chars)",
+      "run run-4 (4 in parallel)",
+      "session (28 chars)",
+      "queued (4 runs busy, origin wake)",
+      "event run.completed",
+      "work terms file missing: only the site terms apply",
+      "run run-5 (4 in parallel)",
+      "latency: first_text=<s> first_audio=<s> synth=<s> run=<s> path=hermes listen=<s>",
+      "event run.completed",
+      "event run.completed",
+      "latency: first_text=<s> first_audio=<s> synth=<s> run=<s> path=hermes listen=<s>",
+      "event run.completed",
+      "latency: first_text=<s> first_audio=<s> synth=<s> run=<s> path=hermes listen=<s>",
+      "event run.completed",
+      "latency: first_text=<s> first_audio=<s> synth=<s> run=<s> path=hermes listen=<s>",
+      "latency: first_text=<s> first_audio=<s> synth=<s> run=<s> path=hermes listen=<s>"
+    ],
+    "matrix": [
+      {"flags":["-q","--text-only"],"text":"You: look into number one please","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Number one is fine.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You: look into number five please","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000005000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Number five is fine.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You: look into number two please","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000002000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Number two is fine.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You: look into number three please","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000003000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Number three is fine.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You: look into number four please","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000004000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Number four is fine.","to":"matrix:!notes:sandbox.test"}
+    ],
+    "tts": [
+      {"result":"ok","text":"Number one is fine.","via":"socket"},
+      {"result":"ok","text":"Number five is fine.","via":"socket"},
+      {"result":"ok","text":"Number two is fine.","via":"socket"},
+      {"result":"ok","text":"Number three is fine.","via":"socket"},
+      {"result":"ok","text":"Number four is fine.","via":"socket"}
+    ]
+  }
+}

@@ -1,0 +1,47 @@
+{
+ "about": "A session iris-judge passed on is dropped when no score says it was his voice.",
+ "voiceprint": {
+  "scores": [
+   "none"
+  ]
+ },
+ "steps": [
+  {
+   "drop": {
+    "session": {
+     "text": "could iris dim it a little",
+     "origin": "wake",
+     "heard_ms": "auto",
+     "judged": true,
+     "judge_mode": "name"
+    }
+   }
+  },
+  {
+   "wait": {
+    "journal": "judged fails closed",
+    "timeout_s": 15
+   }
+  },
+  {
+   "wait": {
+    "file": ".pending",
+    "exists": false
+   }
+  }
+ ],
+  "expect": {
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav"]}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "voiceprint: no score (empty)",
+      "voiceprint: wake no score: dropped (judged fails closed) reason=judged"
+    ],
+    "voiceprint": [
+      {"answer":"none","exists":true,"scored":"1700000001000.wav"}
+    ]
+  }
+}

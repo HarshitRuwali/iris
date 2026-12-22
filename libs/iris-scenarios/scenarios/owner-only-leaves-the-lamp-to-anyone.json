@@ -1,0 +1,67 @@
+{
+ "about": "While only the owner is answered another voice can still switch the lamp, and nothing else.",
+ "env": {
+  "IRIS_OWNER_ONLY": "1"
+ },
+ "voiceprint": {
+  "scores": [
+   0.05
+  ]
+ },
+ "steps": [
+  {
+   "drop": {
+    "session": {
+     "text": "lamp on",
+     "origin": "wake",
+     "heard_ms": "auto"
+    }
+   }
+  },
+  {
+   "wait": {
+    "lane": "matrix",
+    "contains": "Iris: Lamp on.",
+    "timeout_s": 15
+   }
+  },
+  {
+   "drop": {
+    "session": {
+     "text": "what is the weather like",
+     "origin": "wake",
+     "heard_ms": "auto"
+    }
+   }
+  },
+  {
+   "wait": {
+    "journal": "reason=owner",
+    "timeout_s": 15
+   }
+  }
+ ],
+  "expect": {
+    "cmd": [
+      {"argv":["on"],"cmd":"iris-lamp"}
+    ],
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav","1700000002000.json","1700000002000.wav"]}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "session (7 chars)",
+      "local lamp_on (<ms> ms)",
+      "voiceprint: wake score 0.05 busy room: dropped, not his voice reason=owner"
+    ],
+    "matrix": [
+      {"flags":["-q","--text-only"],"text":"You: lamp on","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Lamp on.","to":"matrix:!notes:sandbox.test"}
+    ],
+    "voiceprint": [
+      {"answer":"0.05","exists":true,"scored":"1700000002000.wav"}
+    ]
+  }
+}

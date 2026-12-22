@@ -539,6 +539,7 @@ import collections
 import contextlib
 import datetime
 import difflib
+import fcntl
 import functools
 import http.client
 import importlib.util
@@ -6061,7 +6062,7 @@ def fast_post(url, body, timeout):
         body=json.dumps(body).encode(),
         headers=headers,
     )
-    return FastResponse(conn, conn.getresponse())
+    return FastResponse(conn, iris_claude.response(conn, FAST_TOTAL_S))
 
 
 # Answer.take outcomes (SPEAKING is the control file, so these carry their own prefix)
@@ -11024,11 +11025,26 @@ def start_phone(relay):
         log(f"phone endpoint failed to start: {type(e).__name__}: {e}")
 
 
+def hold_spool():
+    """Lock the spool directory for the life of the process and return the open descriptor, or
+    exit: iris-relay-live (the Rust relay) takes the same lock, so two relays never act on one
+    session. A relay that is being stopped gets 5 s to let go."""
+    spool = os.open(SPOOL, os.O_RDONLY)  # nosafe: SAFE401
+    for _ in range(50):
+        try:
+            fcntl.flock(spool, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return spool
+        except BlockingIOError:
+            time.sleep(0.1)
+    raise SystemExit("another relay serves this spool: stop it first")
+
+
 def main():
     api_key()  # fail at start, not on the first session, when the key or the room is missing
     room_id()
     SPOOL.mkdir(parents=True, exist_ok=True)
     NOTES.mkdir(parents=True, exist_ok=True)
+    hold_spool()  # before anything in it is touched
     # left behind if the box lost power mid-reply (.pending: no request is in flight now)
     for stale in (SPEAKING, BARGE, PENDING):
         stale.unlink(missing_ok=True)

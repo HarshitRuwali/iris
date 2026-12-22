@@ -1,0 +1,88 @@
+{
+ "about": "A garbled request the context explains runs at once when the recording is his voice, and the room shows both.",
+ "env": {
+  "IRIS_PARALLEL_HERMES": "0"
+ },
+ "voiceprint": {
+  "scores": [
+   0.5
+  ]
+ },
+ "fast": {
+  "replies": [
+   {
+    "deltas": [
+     "=> do: next song\n"
+    ]
+   }
+  ]
+ },
+ "commands": {
+  "soloist": [
+   {
+    "match": "ctl status",
+    "stdout": "active device: yes\n"
+   },
+   {
+    "match": "ctl now",
+    "stdout": "Song - Artist\n  playing | 0:10 / 3:00 | vol 50% | shuffle:off\n"
+   }
+  ]
+ },
+ "steps": [
+  {
+   "drop": {
+    "session": {
+     "text": "necks song",
+     "origin": "wake",
+     "heard_ms": "auto",
+     "name_at": "first",
+     "wake": "name"
+    }
+   }
+  },
+  {
+   "wait": {
+    "lane": "matrix",
+    "contains": "-> did: next song",
+    "timeout_s": 15
+   }
+  },
+  {
+   "wait": {
+    "lane": "matrix",
+    "contains": "Iris: Skipped.",
+    "timeout_s": 15
+   }
+  }
+ ],
+  "expect": {
+    "cmd": [
+      {"argv":["ctl","status"],"cmd":"soloist"},
+      {"argv":["ctl","next"],"cmd":"soloist"}
+    ],
+    "fast": [
+      {"request":{"max_tokens":200,"messages":[{"prompt":"fnv:b1a3b1b732","role":"system"},{"content":"[Now: <time>. No weather report is available: a weather question is => hermes.]\n\n[She was addressed by name, so => ask and => do are allowed for garbled words.]\n\n[reference fnv:a663f1b615]\n\nnecks song","role":"user"}],"model":"qwen3.8-27b","reasoning_effort":"none","stream":true}}
+    ],
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav"]}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "voiceprint: wake score 0.50 busy room: his voice reason=name-first",
+      "session (10 chars)",
+      "fast: route do",
+      "do: acted (next)",
+      "local next (<ms> ms)"
+    ],
+    "matrix": [
+      {"flags":["-q","--text-only"],"text":"You: heard: necks song -> did: next song","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Skipped.","to":"matrix:!notes:sandbox.test"}
+    ],
+    "voiceprint": [
+      {"answer":"0.5","exists":true,"scored":"1700000001000.wav"}
+    ]
+  }
+}

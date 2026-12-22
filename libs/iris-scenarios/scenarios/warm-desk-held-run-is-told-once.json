@@ -1,0 +1,252 @@
+{
+ "about": "What a held run in the desk session was told is not told again on the turn after it.",
+ "env": {
+  "IRIS_WARM_SESSION": "1"
+ },
+ "fast": {
+  "replies": [
+   {
+    "match": "about the old",
+    "hang_ms": 200,
+    "deltas": [
+     "=> hermes\n"
+    ]
+   },
+   {
+    "match": "built",
+    "hang_ms": 200,
+    "deltas": [
+     "=> hermes\n"
+    ]
+   },
+   {
+    "match": "painted",
+    "hang_ms": 200,
+    "deltas": [
+     "=> hermes\n"
+    ]
+   }
+  ]
+ },
+ "gateway": {
+  "runs": [
+   {
+    "events": [
+     {
+      "event": "message.delta",
+      "delta": "It is very old."
+     },
+     {
+      "event": "run.completed",
+      "delay_ms": 50
+     }
+    ]
+   },
+   {
+    "events": [
+     {
+      "event": "message.delta",
+      "delta": "Nobody knows."
+     },
+     {
+      "event": "run.completed",
+      "delay_ms": 50
+     }
+    ]
+   },
+   {
+    "events": [
+     {
+      "event": "message.delta",
+      "delta": "The town did."
+     },
+     {
+      "event": "run.completed",
+      "delay_ms": 50
+     }
+    ]
+   }
+  ]
+ },
+ "steps": [
+  {
+   "drop": {
+    "session": {
+     "text": "tell me about the old bridge",
+     "origin": "wake",
+     "heard_ms": "auto"
+    }
+   }
+  },
+  {
+   "wait": {
+    "lane": "audio",
+    "contains": "It is very old.",
+    "timeout_s": 15
+   }
+  },
+  {
+   "wait": {
+    "lane": "ctl:.follow",
+    "contains": "touched",
+    "timeout_s": 15,
+    "n": 1
+   }
+  },
+  {
+   "drop": {
+    "session": {
+     "text": "what is the date",
+     "origin": "wake",
+     "heard_ms": "auto"
+    }
+   }
+  },
+  {
+   "wait": {
+    "lane": "audio",
+    "contains": "It's",
+    "timeout_s": 15
+   }
+  },
+  {
+   "wait": {
+    "lane": "ctl:.follow",
+    "contains": "touched",
+    "timeout_s": 15,
+    "n": 2
+   }
+  },
+  {
+   "drop": {
+    "session": {
+     "text": "and who built that old bridge",
+     "origin": "wake",
+     "heard_ms": "auto"
+    }
+   }
+  },
+  {
+   "wait": {
+    "lane": "audio",
+    "contains": "Nobody knows.",
+    "timeout_s": 15
+   }
+  },
+  {
+   "wait": {
+    "lane": "ctl:.follow",
+    "contains": "touched",
+    "timeout_s": 15,
+    "n": 3
+   }
+  },
+  {
+   "drop": {
+    "session": {
+     "text": "and who painted that old bridge",
+     "origin": "wake",
+     "heard_ms": "auto"
+    }
+   }
+  },
+  {
+   "wait": {
+    "lane": "audio",
+    "contains": "The town did.",
+    "timeout_s": 15
+   }
+  },
+  {
+   "wait": {
+    "lane": "ctl:.follow",
+    "contains": "touched",
+    "timeout_s": 15,
+    "n": 4
+   }
+  }
+ ],
+  "expect": {
+    "audio": [
+      {"say":"It is very old.","speaking":true},
+      {"say":"It's <date>.","speaking":true},
+      {"say":"Nobody knows.","speaking":true},
+      {"say":"The town did.","speaking":true}
+    ],
+    "ctl:.follow": [
+      "touched",
+      "touched",
+      "touched",
+      "touched"
+    ],
+    "fast": [
+      {"request":{"max_tokens":200,"messages":[{"prompt":"fnv:b1a3b1b732","role":"system"},{"content":"[Now: <time>. No weather report is available: a weather question is => hermes.]\n\n[reference fnv:a663f1b615]\n\ntell me about the old bridge","role":"user"}],"model":"qwen3.8-27b","reasoning_effort":"none","stream":true}},
+      {"request":{"max_tokens":200,"messages":[{"prompt":"fnv:b1a3b1b732","role":"system"},{"content":"tell me about the old bridge","role":"user"},{"content":"It is very old.","role":"assistant"},{"content":"what is the date","role":"user"},{"content":"It's <date>.","role":"assistant"},{"content":"[Now: <time>. No weather report is available: a weather question is => hermes.]\n\n[reference fnv:a663f1b615]\n\nand who built that old bridge","role":"user"}],"model":"qwen3.8-27b","reasoning_effort":"none","stream":true}},
+      {"request":{"max_tokens":200,"messages":[{"prompt":"fnv:b1a3b1b732","role":"system"},{"content":"tell me about the old bridge","role":"user"},{"content":"It is very old.","role":"assistant"},{"content":"what is the date","role":"user"},{"content":"It's <date>.","role":"assistant"},{"content":"and who built that old bridge","role":"user"},{"content":"Nobody knows.","role":"assistant"},{"content":"[Now: <time>. No weather report is available: a weather question is => hermes.]\n\n[reference fnv:a663f1b615]\n\nand who painted that old bridge","role":"user"}],"model":"qwen3.8-27b","reasoning_effort":"none","stream":true}}
+    ],
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav","1700000002000.json","1700000002000.wav","1700000003000.json","1700000003000.wav","1700000004000.json","1700000004000.wav"]}
+    ],
+    "gateway:run-1": [
+      {"POST":"/v1/runs","body":{"input":"[It is now <time>. Answer a question about the time, the date or the day from this, without a tool.]\n\ntell me about the old bridge","instructions":{"base":"fnv:5413146019","tail":""},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-desk-<stamp>"}},
+      {"GET":"/v1/runs/run-1/events"},
+      {"GET":"/v1/runs/run-1"}
+    ],
+    "gateway:run-2": [
+      {"POST":"/v1/runs","body":{"input":"[It is now <time>. Answer a question about the time, the date or the day from this, without a tool.]\n\n[Handled without you since your last turn here: he said \"what is the date\", Iris replied \"It's <date>.\"]\n\nand who built that old bridge","instructions":{"base":"fnv:5413146019","tail":""},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-desk-<stamp>"}},
+      {"GET":"/v1/runs/run-2/events"},
+      {"GET":"/v1/runs/run-2"}
+    ],
+    "gateway:run-3": [
+      {"POST":"/v1/runs","body":{"input":"[It is now <time>. Answer a question about the time, the date or the day from this, without a tool.]\n\nand who painted that old bridge","instructions":{"base":"fnv:5413146019","tail":""},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-desk-<stamp>"}},
+      {"GET":"/v1/runs/run-3/events"},
+      {"GET":"/v1/runs/run-3"}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "session (28 chars)",
+      "held run run-1 started",
+      "fast: route hermes",
+      "run run-1 (1 in parallel) (adopted)",
+      "event run.completed",
+      "work terms file missing: only the site terms apply",
+      "latency: first_text=<s> first_audio=<s> synth=<s> run=<s> path=hermes listen=<s> fast=<s> spec=adopted",
+      "session (16 chars)",
+      "local date (<ms> ms)",
+      "latency: local first_audio=<s> path=local listen=<s>",
+      "session (29 chars)",
+      "held run run-2 started",
+      "fast: route hermes",
+      "run run-2 (1 in parallel) (adopted)",
+      "event run.completed",
+      "latency: first_text=<s> first_audio=<s> synth=<s> run=<s> path=hermes listen=<s> fast=<s> spec=adopted",
+      "session (31 chars)",
+      "held run run-3 started",
+      "fast: route hermes",
+      "run run-3 (1 in parallel) (adopted)",
+      "event run.completed",
+      "latency: first_text=<s> first_audio=<s> synth=<s> run=<s> path=hermes listen=<s> fast=<s> spec=adopted"
+    ],
+    "matrix": [
+      {"flags":["-q","--text-only"],"text":"You: tell me about the old bridge","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: It is very old.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You: what is the date","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000002000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: It's <date>.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You: and who built that old bridge","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000003000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Nobody knows.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You: and who painted that old bridge","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000004000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: The town did.","to":"matrix:!notes:sandbox.test"}
+    ],
+    "tts": [
+      {"result":"ok","text":"It is very old.","via":"socket"},
+      {"result":"ok","text":"It's <date>.","via":"socket"},
+      {"result":"ok","text":"Nobody knows.","via":"socket"},
+      {"result":"ok","text":"The town did.","via":"socket"}
+    ]
+  }
+}

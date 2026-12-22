@@ -4,7 +4,8 @@
 
 use crate::error::{log, LampError};
 use crate::pyfmt::{os_error_name, secs, strerror};
-use std::io::{self, Read};
+use iris_core::pipe::drain;
+use std::io;
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Child as Process, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -64,19 +65,6 @@ fn code_of(status: std::process::ExitStatus) -> i32 {
         .unwrap_or_else(|| -status.signal().unwrap_or(1))
 }
 
-/// Read a pipe to its end on its own thread, so a program that fills it never blocks.
-fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> std::sync::mpsc::Receiver<String> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        if let Some(mut pipe) = pipe {
-            let _ = pipe.read_to_end(&mut bytes);
-        }
-        let _ = tx.send(String::from_utf8_lossy(&bytes).into_owned());
-    });
-    rx
-}
-
 /// Wait for `child` until `timeout`, polling; the exit code, or none when it still runs.
 fn wait_for(child: &mut Process, timeout: Duration) -> Option<i32> {
     let deadline = Instant::now() + timeout;
@@ -119,8 +107,9 @@ impl Tools for SystemTools {
         };
         // The pipes can outlive the program: a child it left behind keeps them open. The limit
         // covers them too, as `subprocess.run(timeout=...)` does.
-        let read = |rx: &std::sync::mpsc::Receiver<String>| {
+        let read = |rx: &std::sync::mpsc::Receiver<Vec<u8>>| {
             rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
                 .map_err(|_| too_slow())
         };
         Ok(Output {

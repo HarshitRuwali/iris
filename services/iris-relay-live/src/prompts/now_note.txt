@@ -1,0 +1,1 @@
+It is now {now}. Answer a question about the time, the date or the day from this, without a tool.

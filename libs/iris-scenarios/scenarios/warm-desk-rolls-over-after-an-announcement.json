@@ -1,0 +1,155 @@
+{
+ "about": "An announcement rolls the desk session over; the next run starts a new one with the conversation and the announcement as a note.",
+ "env": {
+  "IRIS_WARM_SESSION": "1"
+ },
+ "gateway": {
+  "runs": [
+   {
+    "events": [
+     {
+      "event": "message.delta",
+      "delta": "A Russian did."
+     },
+     {
+      "event": "run.completed",
+      "delay_ms": 50
+     }
+    ]
+   },
+   {
+    "events": [
+     {
+      "event": "message.delta",
+      "delta": "It is about a war."
+     },
+     {
+      "event": "run.completed",
+      "delay_ms": 50
+     }
+    ]
+   }
+  ]
+ },
+ "steps": [
+  {
+   "drop": {
+    "session": {
+     "text": "who wrote that long book",
+     "origin": "wake",
+     "heard_ms": "auto"
+    }
+   }
+  },
+  {
+   "wait": {
+    "lane": "audio",
+    "contains": "A Russian did.",
+    "timeout_s": 15
+   }
+  },
+  {
+   "wait": {
+    "lane": "ctl:.follow",
+    "contains": "touched",
+    "timeout_s": 15
+   }
+  },
+  {
+   "announce": "Dinner is at eight."
+  },
+  {
+   "wait": {
+    "lane": "audio",
+    "contains": "Dinner is at eight.",
+    "timeout_s": 15
+   }
+  },
+  {
+   "wait": {
+    "lane": "ctl:.follow",
+    "contains": "touched",
+    "timeout_s": 15,
+    "n": 2
+   }
+  },
+  {
+   "drop": {
+    "session": {
+     "text": "tell me more about the book please",
+     "origin": "wake",
+     "heard_ms": "auto"
+    }
+   }
+  },
+  {
+   "wait": {
+    "lane": "audio",
+    "contains": "It is about a war.",
+    "timeout_s": 15
+   }
+  },
+  {
+   "wait": {
+    "lane": "ctl:.follow",
+    "contains": "touched",
+    "timeout_s": 15,
+    "n": 3
+   }
+  }
+ ],
+  "expect": {
+    "audio": [
+      {"say":"A Russian did.","speaking":true},
+      {"say":"Dinner is at eight.","speaking":true},
+      {"say":"It is about a war.","speaking":true}
+    ],
+    "ctl:.follow": [
+      "touched",
+      "touched",
+      "touched"
+    ],
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav","1700000003000.json","1700000003000.wav"]}
+    ],
+    "gateway:run-1": [
+      {"POST":"/v1/runs","body":{"input":"[It is now <time>. Answer a question about the time, the date or the day from this, without a tool.]\n\nwho wrote that long book","instructions":{"base":"fnv:5413146019","tail":""},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-desk-<stamp>"}},
+      {"GET":"/v1/runs/run-1/events"},
+      {"GET":"/v1/runs/run-1"}
+    ],
+    "gateway:run-2": [
+      {"POST":"/v1/runs","body":{"input":"[It is now <time>. Answer a question about the time, the date or the day from this, without a tool.]\n\n[Recent conversation, oldest first: he said \"who wrote that long book\", Iris replied \"A Russian did.\" | Iris said aloud \"Dinner is at eight.\"]\n\ntell me more about the book please","instructions":{"base":"fnv:5413146019","tail":""},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-desk-<stamp>"}},
+      {"GET":"/v1/runs/run-2/events"},
+      {"GET":"/v1/runs/run-2"}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "session (24 chars)",
+      "run run-1 (1 in parallel) (session new)",
+      "event run.completed",
+      "work terms file missing: only the site terms apply",
+      "latency: first_text=<s> first_audio=<s> synth=<s> run=<s> path=hermes listen=<s>",
+      "announce (19 chars)",
+      "desk session: rolled over (announcement)",
+      "session (34 chars)",
+      "run run-2 (1 in parallel) (session new)",
+      "event run.completed",
+      "latency: first_text=<s> first_audio=<s> synth=<s> run=<s> path=hermes listen=<s>"
+    ],
+    "matrix": [
+      {"flags":["-q","--text-only"],"text":"You: who wrote that long book","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: A Russian did.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Dinner is at eight.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You: tell me more about the book please","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000003000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: It is about a war.","to":"matrix:!notes:sandbox.test"}
+    ],
+    "tts": [
+      {"result":"ok","text":"A Russian did.","via":"socket"},
+      {"result":"ok","text":"Dinner is at eight.","via":"socket"},
+      {"result":"ok","text":"It is about a war.","via":"socket"}
+    ]
+  }
+}

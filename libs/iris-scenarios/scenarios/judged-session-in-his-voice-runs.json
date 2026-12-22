@@ -1,0 +1,51 @@
+{
+ "about": "A judged session in his voice is a request like any other.",
+ "voiceprint": {
+  "scores": [
+   0.5
+  ]
+ },
+ "steps": [
+  {
+   "drop": {
+    "session": {
+     "text": "lamp off",
+     "origin": "wake",
+     "heard_ms": "auto",
+     "judged": true,
+     "judge_mode": "name"
+    }
+   }
+  },
+  {
+   "wait": {
+    "lane": "matrix",
+    "contains": "Iris: Lamp off.",
+    "timeout_s": 15
+   }
+  }
+ ],
+  "expect": {
+    "cmd": [
+      {"argv":["off"],"cmd":"iris-lamp"}
+    ],
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav"]}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "voiceprint: wake score 0.50 busy room: his voice reason=judged",
+      "session (8 chars)",
+      "local lamp_off (<ms> ms)"
+    ],
+    "matrix": [
+      {"flags":["-q","--text-only"],"text":"You: lamp off","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Lamp off.","to":"matrix:!notes:sandbox.test"}
+    ],
+    "voiceprint": [
+      {"answer":"0.5","exists":true,"scored":"1700000001000.wav"}
+    ]
+  }
+}

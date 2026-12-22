@@ -1,0 +1,74 @@
+{
+ "about": "A test session logs the command it would run, and runs a request silently under a session of its own.",
+ "gateway": {
+  "runs": [
+   {
+    "events": [
+     {
+      "event": "message.delta",
+      "delta": "It is dry."
+     },
+     {
+      "event": "run.completed",
+      "delay_ms": 50
+     }
+    ]
+   }
+  ]
+ },
+ "steps": [
+  {
+   "drop": {
+    "session": {
+     "text": "lamp on",
+     "origin": "wake",
+     "heard_ms": "auto",
+     "test": true
+    }
+   }
+  },
+  {
+   "wait": {
+    "journal": "test: local lamp_on would run do_lamp_on, not run",
+    "timeout_s": 15
+   }
+  },
+  {
+   "drop": {
+    "session": {
+     "text": "tell me about the weather today",
+     "origin": "wake",
+     "heard_ms": "auto",
+     "test": true
+    }
+   }
+  },
+  {
+   "wait": {
+    "journal": "test reply:",
+    "timeout_s": 15
+   }
+  }
+ ],
+  "expect": {
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav","1700000002000.json","1700000002000.wav"]}
+    ],
+    "gateway:run-1": [
+      {"POST":"/v1/runs","body":{"input":"tell me about the weather today","instructions":{"base":"fnv:4968fb0355","tail":"It is now <time>. Answer a question about the time, the date or the day from this, without a tool."},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-test-<stamp>"}},
+      {"GET":"/v1/runs/run-1/events"},
+      {"GET":"/v1/runs/run-1"}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "test session",
+      "test: local lamp_on would run do_lamp_on, not run [1700000001000]",
+      "test session",
+      "run run-1 (0 in parallel)",
+      "event run.completed",
+      "work terms file missing: only the site terms apply",
+      "test reply: [1700000002000] It is dry."
+    ]
+  }
+}

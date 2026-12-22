@@ -1,0 +1,84 @@
+{
+ "about": "A bare stop with nothing in flight and the music as the subject pauses the music.",
+ "commands": {
+  "soloist": [
+   {
+    "match": "ctl status",
+    "stdout": "active device: yes\n"
+   },
+   {
+    "match": "ctl now",
+    "stdout": "Song - Artist\n  playing | 0:10 / 3:00 | vol 50% | shuffle:off\n"
+   }
+  ]
+ },
+ "steps": [
+  {
+   "drop": {
+    "session": {
+     "text": "louder",
+     "origin": "wake",
+     "heard_ms": "auto"
+    }
+   }
+  },
+  {
+   "wait": {
+    "lane": "matrix",
+    "contains": "Iris: Volume set to 60.",
+    "timeout_s": 15
+   }
+  },
+  {
+   "wait": {
+    "file": ".pending",
+    "exists": false
+   }
+  },
+  {
+   "drop": {
+    "session": {
+     "text": "stop",
+     "origin": "follow",
+     "heard_ms": "auto"
+    }
+   }
+  },
+  {
+   "wait": {
+    "lane": "matrix",
+    "contains": "Iris: Paused.",
+    "timeout_s": 15
+   }
+  }
+ ],
+  "expect": {
+    "cmd": [
+      {"argv":["ctl","status"],"cmd":"soloist"},
+      {"argv":["ctl","now"],"cmd":"soloist"},
+      {"argv":["ctl","volume","60"],"cmd":"soloist"},
+      {"argv":["ctl","status"],"cmd":"soloist"},
+      {"argv":["ctl","pause"],"cmd":"soloist"}
+    ],
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav","1700000002000.json","1700000002000.wav"]}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "session (6 chars)",
+      "local volume_up (<ms> ms)",
+      "focus music: pause",
+      "session (4 chars)",
+      "local pause (<ms> ms)"
+    ],
+    "matrix": [
+      {"flags":["-q","--text-only"],"text":"You: louder","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Volume set to 60.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You: stop","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000002000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Paused.","to":"matrix:!notes:sandbox.test"}
+    ]
+  }
+}

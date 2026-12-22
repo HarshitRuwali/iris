@@ -1,0 +1,150 @@
+{
+ "about": "A yes followed by a don't within its grace is delivered as a no.",
+ "gateway": {
+  "runs": [
+   {
+    "events": [
+     {
+      "event": "message.delta",
+      "delta": "I would delete two backups. Yes or no?"
+     },
+     {
+      "event": "run.completed",
+      "delay_ms": 50
+     }
+    ],
+    "match": "old backups"
+   },
+   {
+    "events": [
+     {
+      "event": "message.delta",
+      "delta": "I left them."
+     },
+     {
+      "event": "run.completed",
+      "delay_ms": 50
+     }
+    ],
+    "match": "No."
+   }
+  ]
+ },
+ "steps": [
+  {
+   "drop": {
+    "session": {
+     "text": "delete the old backups please",
+     "origin": "wake",
+     "heard_ms": "auto"
+    }
+   }
+  },
+  {
+   "wait": {
+    "lane": "ctl:.arm",
+    "contains": "touched",
+    "timeout_s": 15
+   }
+  },
+  {
+   "drop": {
+    "session": {
+     "text": "yes",
+     "origin": "wake",
+     "heard_ms": "auto"
+    }
+   }
+  },
+  {
+   "wait": {
+    "journal": "waiting 2.0 s for a veto",
+    "timeout_s": 15
+   }
+  },
+  {
+   "drop": {
+    "session": {
+     "text": "no don't do that",
+     "origin": "wake",
+     "heard_ms": "auto"
+    }
+   }
+  },
+  {
+   "wait": {
+    "journal": "answer no to confirm",
+    "timeout_s": 15
+   }
+  },
+  {
+   "wait": {
+    "lane": "audio",
+    "contains": "I left them.",
+    "timeout_s": 15
+   }
+  },
+  {
+   "wait": {
+    "lane": "ctl:.follow",
+    "contains": "touched",
+    "timeout_s": 15
+   }
+  }
+ ],
+  "expect": {
+    "audio": [
+      {"say":"I would delete two backups.","speaking":true},
+      {"say":"Yes or no?","speaking":true},
+      {"say":"I left them.","speaking":true}
+    ],
+    "ctl:.arm": [
+      "touched"
+    ],
+    "ctl:.follow": [
+      "touched"
+    ],
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav","1700000002000.json","1700000002000.wav","1700000003000.json","1700000003000.wav"]}
+    ],
+    "gateway:run-1": [
+      {"POST":"/v1/runs","body":{"conversation_history":[],"input":"delete the old backups please","instructions":{"base":"fnv:4968fb0355","tail":"It is now <time>. Answer a question about the time, the date or the day from this, without a tool."},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-<stamp>"}},
+      {"GET":"/v1/runs/run-1/events"},
+      {"GET":"/v1/runs/run-1"}
+    ],
+    "gateway:run-2": [
+      {"POST":"/v1/runs","body":{"input":"No.","instructions":{"base":"fnv:4968fb0355","tail":"It is now <time>. Answer a question about the time, the date or the day from this, without a tool."},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-<stamp>"}},
+      {"GET":"/v1/runs/run-2/events"},
+      {"GET":"/v1/runs/run-2"}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "session (29 chars)",
+      "run run-1 (1 in parallel)",
+      "event run.completed",
+      "work terms file missing: only the site terms apply",
+      "latency: first_text=<s> first_audio=<s> synth=<s> run=<s> path=hermes listen=<s>",
+      "yes to confirm, waiting 2.0 s for a veto",
+      "answer no to confirm",
+      "run run-2 (1 in parallel)",
+      "event run.completed",
+      "latency: first_text=<s> first_audio=<s> synth=<s> run=<s> path=hermes"
+    ],
+    "matrix": [
+      {"flags":["-q","--text-only"],"text":"You: delete the old backups please","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: I would delete two backups. Yes or no?","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You: yes","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000002000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You: no don't do that","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000003000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: I left them.","to":"matrix:!notes:sandbox.test"}
+    ],
+    "tts": [
+      {"result":"ok","text":"I would delete two backups.","via":"socket"},
+      {"result":"ok","text":"Yes or no?","via":"socket"},
+      {"result":"ok","text":"I left them.","via":"socket"}
+    ]
+  }
+}

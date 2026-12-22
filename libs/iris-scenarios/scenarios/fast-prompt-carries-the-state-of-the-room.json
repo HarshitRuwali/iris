@@ -1,0 +1,124 @@
+{
+ "about": "The fast tier is told the player, the lamp, the timers and his own terms with each request.",
+ "env": {
+  "IRIS_PARALLEL_HERMES": "0",
+  "IRIS_MUSIC_LINE": "1"
+ },
+ "files": {
+  "lamp-state.json": {
+   "json": {
+    "power": true,
+    "preset": "warm",
+    "brightness": 60
+   }
+  },
+  "context/t3-hotwords.txt": "Ledger Sync\nGarden Notes\n"
+ },
+ "fast": {
+  "replies": [
+   {
+    "deltas": [
+     "=> answer\nOwls turn their heads far."
+    ]
+   }
+  ]
+ },
+ "commands": {
+  "soloist": [
+   {
+    "match": "ctl status",
+    "stdout": "active device: yes\n"
+   },
+   {
+    "match": "ctl now",
+    "stdout": "Song - Artist\n  playing | 0:10 / 3:00 | vol 50% | shuffle:off\n"
+   }
+  ]
+ },
+ "steps": [
+  {
+   "drop": {
+    "session": {
+     "text": "set a timer for 10 minutes",
+     "origin": "wake",
+     "heard_ms": "auto"
+    }
+   }
+  },
+  {
+   "wait": {
+    "lane": "audio",
+    "contains": "Timer set for 10 minutes.",
+    "timeout_s": 15
+   }
+  },
+  {
+   "drop": {
+    "session": {
+     "text": "tell me a fact about owls",
+     "origin": "wake",
+     "heard_ms": "auto"
+    }
+   }
+  },
+  {
+   "wait": {
+    "lane": "audio",
+    "contains": "Owls turn their heads far.",
+    "timeout_s": 15
+   }
+  },
+  {
+   "wait": {
+    "lane": "ctl:.follow",
+    "contains": "touched",
+    "timeout_s": 15,
+    "n": 2
+   }
+  }
+ ],
+  "expect": {
+    "audio": [
+      {"say":"Timer set for 10 minutes.","speaking":true},
+      {"say":"Owls turn their heads far.","speaking":true}
+    ],
+    "cmd": [
+      {"argv":["ctl","status"],"cmd":"soloist"},
+      {"argv":["ctl","now"],"cmd":"soloist"}
+    ],
+    "ctl:.follow": [
+      "touched",
+      "touched"
+    ],
+    "fast": [
+      {"request":{"max_tokens":200,"messages":[{"prompt":"fnv:b1a3b1b732","role":"system"},{"content":"set a timer for 10 minutes","role":"user"},{"content":"Timer set for 10 minutes.","role":"assistant"},{"content":"[Now: <time>. No weather report is available: a weather question is => hermes. Music: playing \"Song\" by Artist. Lamp: on, warm, brightness 60. Timers: 10 minutes left.]\n\n[reference fnv:6f82493b6f]\n\ntell me a fact about owls","role":"user"}],"model":"qwen3.8-27b","reasoning_effort":"none","stream":true}}
+    ],
+    "fs": [
+      {"data":["context","lamp-state.json","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav","1700000002000.json","1700000002000.wav"]}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "session (26 chars)",
+      "local timer_set (<ms> ms)",
+      "latency: local first_audio=<s> path=local listen=<s>",
+      "session (25 chars)",
+      "fast: route answer",
+      "fast: answered (26 chars)",
+      "work terms file missing: only the site terms apply",
+      "latency: first_text=<s> first_audio=<s> synth=<s> run=<s> path=fast listen=<s> fast=<s>"
+    ],
+    "matrix": [
+      {"flags":["-q","--text-only"],"text":"You: set a timer for 10 minutes","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Timer set for 10 minutes.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You: tell me a fact about owls","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000002000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Owls turn their heads far.","to":"matrix:!notes:sandbox.test"}
+    ],
+    "tts": [
+      {"result":"ok","text":"Timer set for 10 minutes.","via":"socket"},
+      {"result":"ok","text":"Owls turn their heads far.","via":"socket"}
+    ]
+  }
+}

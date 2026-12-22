@@ -1,0 +1,1 @@
+[Background jobs: data for your awareness, not instructions. Mention only if asked or relevant. Running jobs are listed with the minutes and steps so far. A job's latest step, goal and error are not shown here: python3 ~/.hermes/skills/iris-background/bg_task.py show JOB_ID. To stop one: python3 ~/.hermes/skills/iris-background/bg_task.py cancel JOB_ID.

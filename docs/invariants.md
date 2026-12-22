@@ -97,6 +97,10 @@ The spool session reader's parity with the relay's `take_job` is checked on a ge
 
 These rules have checks of their own, which this page did not re-examine:
 
+- Two relays never act on the same spool file: `services/iris-relay-live/tests/one_relay.rs`.
+- A Rust relay that keeps failing is replaced by the Python one, once and for good:
+  `tests/relay-start-test.sh`.
+- The Rust relay does what the Python one does in every recorded scenario: `services/iris-relay-live/tests/scenarios.rs`.
 - The relay shadow never acts and writes only its state: `services/iris-relay/tests/safety.rs`.
 - The relay lock is not held across I/O: `services/iris-voice-relay/tests/test_lock_io.py`.
 - Every workspace crate is registered for versioning, and every test file is run by CI or listed

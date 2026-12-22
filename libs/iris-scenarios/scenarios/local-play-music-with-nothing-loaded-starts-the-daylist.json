@@ -1,0 +1,61 @@
+{
+ "about": "Play music with nothing loaded anywhere starts the daylist on Soloist.",
+ "commands": {
+  "soloist": [
+   {
+    "match": "ctl status",
+    "stdout": "active device: yes\n"
+   },
+   {
+    "match": "ctl now",
+    "stdout": "Nothing loaded\n"
+   }
+  ],
+  "playerctl": [
+   {
+    "exit": 1
+   }
+  ]
+ },
+ "steps": [
+  {
+   "drop": {
+    "session": {
+     "text": "play some music",
+     "origin": "wake",
+     "heard_ms": "auto"
+    }
+   }
+  },
+  {
+   "wait": {
+    "lane": "matrix",
+    "contains": "Iris: Playing your daylist.",
+    "timeout_s": 15
+   }
+  }
+ ],
+  "expect": {
+    "cmd": [
+      {"argv":["ctl","status"],"cmd":"soloist"},
+      {"argv":["ctl","now"],"cmd":"soloist"},
+      {"argv":["ctl","now"],"cmd":"soloist"},
+      {"argv":["ctl","status"],"cmd":"soloist"},
+      {"argv":["ctl","play","spotify:playlist:37i9dQZF1EP6YuccBxUcC1"],"cmd":"soloist"}
+    ],
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav"]}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "session (15 chars)",
+      "local play_music (<ms> ms)"
+    ],
+    "matrix": [
+      {"flags":["-q","--text-only"],"text":"You: play some music","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Playing your daylist.","to":"matrix:!notes:sandbox.test"}
+    ]
+  }
+}

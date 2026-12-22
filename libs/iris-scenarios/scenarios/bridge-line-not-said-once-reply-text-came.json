@@ -1,0 +1,102 @@
+{
+ "about": "A bridge line whose request already has reply text is neither said nor logged, although the run goes on.",
+ "env": {
+  "IRIS_PARALLEL_HERMES": "0",
+  "IRIS_BRIDGE_LINE": "1"
+ },
+ "fast": {
+  "replies": [
+   {
+    "deltas": [
+     "=> hermes: check my mail inbox || say: Checking your mail\n"
+    ]
+   }
+  ]
+ },
+ "gateway": {
+  "runs": [
+   {
+    "events": [
+     {
+      "event": "message.delta",
+      "delta": "You have two new mails. "
+     },
+     {
+      "event": "message.delta",
+      "delta": "Both are bills.",
+      "delay_ms": 1800
+     },
+     {
+      "event": "run.completed",
+      "delay_ms": 50
+     }
+    ]
+   }
+  ]
+ },
+ "steps": [
+  {
+   "drop": {
+    "session": {
+     "text": "check my mail inbox",
+     "origin": "wake",
+     "heard_ms": "auto"
+    }
+   }
+  },
+  {
+   "wait": {
+    "lane": "audio",
+    "contains": "Both are bills.",
+    "timeout_s": 15
+   }
+  },
+  {
+   "wait": {
+    "lane": "ctl:.follow",
+    "contains": "touched",
+    "timeout_s": 10
+   }
+  }
+ ],
+  "expect": {
+    "audio": [
+      {"say":"You have two new mails.","speaking":true},
+      {"say":"Both are bills.","speaking":true}
+    ],
+    "ctl:.follow": [
+      "touched"
+    ],
+    "fast": [
+      {"request":{"max_tokens":200,"messages":[{"prompt":"fnv:15d2806407","role":"system"},{"content":"[Now: <time>. No weather report is available: a weather question is => hermes.]\n\n[reference fnv:a663f1b615]\n\ncheck my mail inbox","role":"user"}],"model":"qwen3.8-27b","reasoning_effort":"none","stream":true}}
+    ],
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav"]}
+    ],
+    "gateway:run-1": [
+      {"POST":"/v1/runs","body":{"conversation_history":[],"input":"check my mail inbox","instructions":{"base":"fnv:4968fb0355","tail":"It is now <time>. Answer a question about the time, the date or the day from this, without a tool."},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-<stamp>"}},
+      {"GET":"/v1/runs/run-1/events"},
+      {"GET":"/v1/runs/run-1"}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "session (19 chars)",
+      "fast: bridge line kept",
+      "fast: route hermes",
+      "run run-1 (1 in parallel)",
+      "event run.completed",
+      "work terms file missing: only the site terms apply",
+      "latency: first_text=<s> first_audio=<s> synth=<s> run=<s> path=hermes listen=<s> fast=<s>"
+    ],
+    "matrix": [
+      {"flags":["-q","--text-only"],"text":"You: check my mail inbox","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: You have two new mails. Both are bills.","to":"matrix:!notes:sandbox.test"}
+    ],
+    "tts": [
+      {"result":"ok","text":"You have two new mails.","via":"socket"},
+      {"result":"ok","text":"Both are bills.","via":"socket"}
+    ]
+  }
+}

@@ -69,6 +69,7 @@
 | `IRIS_FAST_URL` | `http://127.0.0.1:8099/v1/chat/completions` | The fast tier's model endpoint (OpenAI chat completions, streamed): a model server on the machine or its network. |
 | `IRIS_FAST_MODEL` | `qwen3.8-27b` | The fast tier's model. A name that starts with `claude-` is asked at Anthropic's Messages API instead of `IRIS_FAST_URL`, billed to the key below ([On a Claude model](../fast-tier.md#on-a-claude-model)). |
 | `IRIS_FAST_KEY_FILE` | `~/.config/iris/anthropic.key` | The file with the API key for a Claude model, readable by its owner only. Not read for any other model. |
+| `IRIS_FAST_CLAUDE_URL` | `https://api.anthropic.com/v1/messages` | Where a Claude model is asked. For tests, which point it at a stand-in; the key is sent there. |
 | `IRIS_REPAIR_CONTEXT` | unset (on) | `0` takes the vocabulary and the recent exchanges out of the fast tier's request and the vocabulary rule out of the repair cap ([Repair with context](../fast-tier.md#repair-with-context)); the repair then works as it did before. Any other value or unset: on. |
 | `IRIS_REPAIR_MUSIC` | unset (on) | `0` keeps the loaded track and the next ones out of that vocabulary: the relay then runs no `soloist ctl` command for it. |
 | `IRIS_ROUTE` | unset | `0` picks the earlier fast tier prompt, which does not mention the route header (see [The fast tier](../fast-tier.md#the-fast-tier)): the model answers or replies `ESCALATE`. A header it writes anyway is still read. Any other value keeps the header prompt. |

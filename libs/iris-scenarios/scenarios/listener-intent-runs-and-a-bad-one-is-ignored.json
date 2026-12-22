@@ -1,0 +1,78 @@
+{
+ "about": "The listener's own intent runs after the relay's checks; one that is no command is ignored and the words decide.",
+ "steps": [
+  {
+   "drop": {
+    "session": {
+     "text": "lamp on",
+     "origin": "wake",
+     "heard_ms": "auto",
+     "intent": {
+      "name": "lamp_on",
+      "args": {}
+     },
+     "early": true
+    }
+   }
+  },
+  {
+   "wait": {
+    "lane": "matrix",
+    "contains": "Iris: Lamp on.",
+    "timeout_s": 15
+   }
+  },
+  {
+   "drop": {
+    "session": {
+     "text": "lamp off",
+     "origin": "wake",
+     "heard_ms": "auto",
+     "intent": {
+      "name": "explode",
+      "args": {}
+     }
+    }
+   }
+  },
+  {
+   "wait": {
+    "lane": "matrix",
+    "contains": "Iris: Lamp off.",
+    "timeout_s": 15
+   }
+  },
+  {
+   "wait": {
+    "journal": "listener intent ignored",
+    "timeout_s": 15
+   }
+  }
+ ],
+  "expect": {
+    "cmd": [
+      {"argv":["on"],"cmd":"iris-lamp"},
+      {"argv":["off"],"cmd":"iris-lamp"}
+    ],
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav","1700000002000.json","1700000002000.wav"]}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "session (7 chars)",
+      "local lamp_on (<ms> ms)",
+      "listener intent ignored (unknown name)",
+      "session (8 chars)",
+      "local lamp_off (<ms> ms)"
+    ],
+    "matrix": [
+      {"flags":["-q","--text-only"],"text":"You: lamp on","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Lamp on.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You: lamp off","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000002000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Lamp off.","to":"matrix:!notes:sandbox.test"}
+    ]
+  }
+}

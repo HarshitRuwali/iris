@@ -1,6 +1,6 @@
 # iris-relay
 
-The voice relay's port to Rust, as far as it has got. Today it only **watches**: in shadow mode it
+The voice relay's watcher. It only **watches**: in shadow mode it
 reads the sessions the live Python relay (`services/iris-voice-relay`) has handled, decides what a
 Rust relay would have done with each, and prints one line per session, so the decisions can be
 compared with what the Python relay really did. It never acts.
@@ -34,22 +34,13 @@ compare a day of journal, stop and remove) is in
   the rest; `phrases_parity` does the same for the text rules; `safety` proves that nothing is
   written, spawned or connected to.
 
-## What does not exist
+## What it does not do
 
 No speech, player, Matrix post, gateway call, fast tier, timers, history or phone endpoint. No
 network code and no process is started; there is no mode that acts, so there is nothing to start by
-accident. A session the relay drops (it deletes the files) or an announcement (it deletes the file)
-is not kept, so the shadow cannot see it; `compare` lists those journal lines as journal-only.
-
-## The staged plan
-
-1. **Shadow** (this crate): watch, decide, log, compare.
-2. **Local commands**: run the plain commands (time, music, lamp, timers, call mode) in Rust behind
-   a switch, leaving everything else to Python.
-3. **Speech and the room**: the speaker queue, the `iris-tts` socket and the Matrix posts through
-   `libs/iris-matrix`.
-4. **The model path**: the fast tier, Hermes runs, history, questions and the follow window.
-5. **Cut over**: Rust claims the spool, the Python relay is retired and leaves a tombstone.
+accident. The Rust relay that acts is a program of its own, `services/iris-relay-live`. A session the
+relay drops (it deletes the files) or an announcement (it deletes the file) is not kept, so the
+shadow cannot see it; `compare` lists those journal lines as journal-only.
 
 It uses `libs/iris-spool` (the spool contract), `libs/iris-intents` (the phrase matcher) and
 `libs/iris-core` (paths, the env file, the journal line).

@@ -1,0 +1,1 @@
+You just asked him: "{question}" This was heard right after, without her name, so it is most likely his answer. The recogniser garbles words: take the closest sensible reading of it as his answer to that question and carry on. Reply with exactly [IGNORE] only when it is plainly not an answer and not said to you.

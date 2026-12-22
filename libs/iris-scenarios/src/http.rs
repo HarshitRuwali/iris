@@ -145,6 +145,11 @@ pub enum Reply {
         /// A promised body length that the pieces do not reach, or `None` for a clean end.
         declared_length: Option<usize>,
     },
+    /// A good status line and then header lines, a few a second, that never end for `ms`.
+    SlowHead {
+        /// Milliseconds until the head ends, with an empty body.
+        ms: u64,
+    },
     /// Wait `ms`, then close without answering.
     HangThenClose {
         /// Milliseconds to wait.
@@ -338,11 +343,25 @@ fn write_reply(out: &mut TcpStream, reply: Reply, stop: &AtomicBool) {
             linger_ms,
             declared_length,
         } => write_stream(out, status, &chunks, linger_ms, declared_length, stop),
+        Reply::SlowHead { ms } => write_slow_head(out, ms, stop),
         Reply::HangThenClose { ms } => {
             pause(ms, stop);
         }
         Reply::Delayed { .. } => {}
     }
+}
+
+fn write_slow_head(out: &mut TcpStream, ms: u64, stop: &AtomicBool) {
+    const EVERY_MS: u64 = 250;
+    let mut line = "HTTP/1.1 200 OK\r\n";
+    for _ in 0..ms / EVERY_MS {
+        let sent = out.write_all(line.as_bytes()).and_then(|()| out.flush());
+        if sent.is_err() || !pause(EVERY_MS, stop) {
+            return;
+        }
+        line = "X-Wait: 1\r\n";
+    }
+    let _ = out.write_all(b"\r\n");
 }
 
 fn write_stream(

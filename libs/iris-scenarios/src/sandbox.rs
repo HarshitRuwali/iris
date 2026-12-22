@@ -27,7 +27,7 @@ use iris_core::scratch::Scratch;
 use serde_json::Value;
 
 use crate::error::{with_context, Error, Result};
-use crate::fast::{Fast, FastReply};
+use crate::fast::{Fast, FastReply, CLAUDE_KEY, MESSAGES_PATH};
 use crate::gateway::{Gateway, RunScript, API_KEY};
 use crate::http::Server;
 use crate::inputs::Inputs;
@@ -309,6 +309,11 @@ impl Sandbox {
                 format!("writing {}", path.display()),
             )?;
         }
+        let key = p.root.join("anthropic.key");
+        with_context(
+            iris_core::atomic::write_private(&key, CLAUDE_KEY.as_bytes()),
+            "writing the sandbox's Claude key",
+        )?;
         for file in &setup.files {
             let path = match file.path.strip_prefix("bg/") {
                 Some(job) => p.bg.join(job),
@@ -542,7 +547,12 @@ fn settings_env(p: &Paths, plan: &EnvPlan) -> Vec<(&'static str, String)> {
         ),
         ("IRIS_FAST_MODEL", "qwen3.8-27b".to_string()),
         // Only read for a Claude model; inside the sandbox and absent, so no run can use a real key.
-        ("IRIS_FAST_KEY_FILE", path(&p.root.join("no-anthropic.key"))),
+        ("IRIS_FAST_KEY_FILE", path(&p.root.join("anthropic.key"))),
+        // a Claude model is asked at the same fake, in the shape of its own API
+        (
+            "IRIS_FAST_CLAUDE_URL",
+            format!("http://127.0.0.1:{fast_port}{MESSAGES_PATH}"),
+        ),
         ("IRIS_ROUTE", "1".to_string()),
         // iris-brain stays off (the default), and where it would be loaded from is inside the sandbox
         ("IRIS_BRAIN", "0".to_string()),
