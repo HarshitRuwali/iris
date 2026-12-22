@@ -50,6 +50,7 @@ DIALOG_SLACK_MS = 5000  # an exchange may end this long after the candidate was 
 DIALOG_REPLY_CHARS = 200  # characters of her reply shown
 QUEUE_MAX = 3  # candidates waiting for the model; the oldest is shed beyond this
 BACKOFF_S = 30.0  # quiet period after a connection error
+DIR_SETTLE_NS = 100_000_000  # a day directory changed this recently is listed again
 DEFAULT_URL = "http://127.0.0.1:8099/v1/chat/completions"
 DEFAULT_MODEL = "qwen3.8-27b"
 
@@ -545,17 +546,30 @@ class Judge:
         self.cond = threading.Condition()
         self.backoff_until = 0.0
         self.first_failure = {}
+        self.listed = {}  # day directory -> its mtime when it was last listed
 
     # -- poller side
 
     def poll_once(self):
         """Read the room files newer than the last one handled, oldest first, from today's and
         yesterday's day directories (UTC) only. A json that does not parse yet is retried for
-        2 s (it may be mid-write), then skipped."""
+        2 s (it may be mid-write), then skipped. A directory is listed only when its mtime says a
+        name may have been added: a busy day holds thousands of files."""
         now = now_ms()
-        stamped = []
+        stamped, listed = [], {}
         for day in (utc_day(now - DAY_MS), utc_day(now)):
             folder = os.path.join(self.room, day)
+            try:
+                mtime = os.stat(folder).st_mtime_ns
+            except OSError:
+                mtime = None
+            if mtime is not None:
+                if mtime == self.listed.get(folder):
+                    continue
+                # Timestamps are coarse: a name added in the same tick as the last one would
+                # not move the mtime, so only a directory that has been still is remembered.
+                if time.time_ns() - mtime > DIR_SETTLE_NS:
+                    listed[folder] = mtime
             for n in list_dir(folder):
                 if n.endswith(".json") and not n.startswith(".") and is_ms_stem(n[:-5]):
                     ms = int(n[:-5])
@@ -566,11 +580,13 @@ class Judge:
         for ms, folder, name in stamped:
             entry = self.read_entry(folder, name, ms)
             if entry is False:
+                listed = {}  # look again: the file may be finished without a new name
                 break  # not readable yet: keep the order, try again next poll
             self.last_ms = ms
             handled += 1
             if entry:
                 self.consider(entry)
+        self.listed.update(listed)
         return handled
 
     def read_entry(self, folder, name, ms):
