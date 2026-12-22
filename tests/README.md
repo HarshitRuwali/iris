@@ -114,15 +114,13 @@ Keeps the workflows safe for a public repository: every file under `.github/work
 top-level `permissions:`, is not triggered by `pull_request_target`, names every action by a
 full commit SHA, pins every container image it runs by digest, and every `actions/checkout` sets
 `persist-credentials: false`. Every job
-runs on exactly the self-hosted runner labels (a GitHub-hosted label fails) and has a job-level
-`if:` that skips pull requests from forks. `WORKFLOW_DIR` points it at another folder, which is how it is
+runs on exactly the GitHub-hosted label `ubuntu-24.04` (a self-hosted label fails). `WORKFLOW_DIR` points it at another folder, which is how it is
 tested against a mutated copy. See [docs/publishing.md](../docs/publishing.md).
 
 ## ci-scripts-test.sh
 
 The helper scripts of the CI workflow (`.github/scripts/`), against a scratch git history and
-cache root: which jobs a change runs (`changed-paths.sh`), that pull request caches and
-`master` caches never share a path (`cache-env.sh`), and that the sherpa-onnx library is
+cache folder: which jobs a change runs (`changed-paths.sh`), and that the sherpa-onnx library is
 fetched once and reused (`fetch-sherpa.sh`, from a local archive).
 
 ## setup-skills-test.sh

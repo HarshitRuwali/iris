@@ -15,7 +15,7 @@ decision; nothing here changes its visibility.
 | Files over 1 MB in the tree and in history | none | [Large files](#large-files) |
 | Licence | Apache-2.0: `LICENSE`, `license` in the workspace `Cargo.toml`, inherited by every crate | `cargo metadata --no-deps --format-version 1` |
 | Community files | `SECURITY.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, issue and pull request templates | `tests/docs-consistency-test.sh` |
-| CI workflows | a self-hosted runner (fork pull requests skipped), `permissions:` set per workflow (per job where a job needs more), no `pull_request_target`, every action pinned to a full commit SHA and every image by digest, no checkout credentials kept | [Workflows](#workflows) |
+| CI workflows | GitHub-hosted runners only, `permissions:` set per workflow (per job where a job needs more), no `pull_request_target`, every action pinned to a full commit SHA and every image by digest, no checkout credentials kept | [Workflows](#workflows) |
 
 ## Credential scan
 
@@ -73,10 +73,8 @@ The pre-commit hook `check-added-large-files` keeps new files under 512 KB.
 
 ## Workflows
 
-- Runners: every job runs on one self-hosted runner (labels `self-hosted`, `linux`, `x64`,
-  `iris-ci`; see [Contributing](contributing.md), "CI runner"). A job-level `if:` skips every job
-  of a pull request from a fork, so fork code never reaches the runner; a maintainer pushes
-  the branch into this repository to get it checked. There is no `pull_request_target`.
+- Runners: every job runs on a GitHub-hosted runner (`ubuntu-24.04`; see
+  [Contributing](contributing.md), "CI"), so code from a fork never reaches a machine of ours.
 - Triggers: `pull_request`, `push` to `master` and `workflow_dispatch`. There is no
   `pull_request_target`, so pull request code never runs with the repository's secrets.
 - Token scope: `contents: read` for the whole workflow; the one job that needs more says so.
@@ -86,9 +84,8 @@ The pre-commit hook `check-added-large-files` keeps new files under 512 KB.
   and replace both the SHA and the comment.
 - `tests/workflow-safety-test.sh` fails on an unpinned action, a container image not pinned by
   digest, a missing `permissions:`, a
-  `pull_request_target` trigger, a job whose `runs-on` is not exactly the runner labels above
-  (a GitHub-hosted label included), a job without the fork guard or a checkout that keeps its
-  credentials; CI runs it with the other shell tests.
+  `pull_request_target` trigger, a job whose `runs-on` is not exactly the label above
+  (a self-hosted label included) or a checkout that keeps its credentials; CI runs it with the other shell tests.
 - Secrets: the only secret used is the automatic `GITHUB_TOKEN`; no step prints it.
 
 ## What is left

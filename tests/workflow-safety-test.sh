@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
 # The workflows are safe to run in a public repository (docs/publishing.md, "Workflows"):
 # every workflow sets `permissions:`, none is triggered by `pull_request_target`, every
-# `uses:` names a full commit SHA, every checkout drops its credentials, every job runs on the
-# self-hosted runner labels and none on a GitHub-hosted label, and every job skips a pull
-# request from a fork (the job-level `if:` names the head repository), because a self-hosted
-# runner must never run code from a fork. WORKFLOW_DIR points the check at another directory
-# (how it is tested).
+# `uses:` names a full commit SHA, every checkout drops its credentials, and every job runs on
+# the GitHub-hosted runner label and none on a self-hosted one, because a machine of our own
+# must never run code from a fork. WORKFLOW_DIR points the check at another directory (how it
+# is tested).
 set -u
 cd "$(dirname "$0")/.." || exit 1
 dir=${WORKFLOW_DIR:-.github/workflows}
@@ -54,8 +53,7 @@ PY
 import re
 import sys
 
-RUNNER = "[self-hosted, linux, x64, iris-ci]"
-GUARD = "github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository"
+RUNNER = "ubuntu-24.04"
 path = sys.argv[1]
 lines = open(path, encoding="utf-8").read().splitlines()
 jobs = {}
@@ -80,10 +78,6 @@ for job, body in jobs.items():
     runs_on = [m.group(1).strip() for m in map(re.compile(r"^    runs-on:\s*(.*?)\s*(#.*)?$").match, body) if m]
     if runs_on != [RUNNER]:
         print(f"FAIL: {path}: job {job}: runs-on must be exactly {RUNNER}, found {runs_on}")
-        bad = 1
-    guards = [b for b in body if re.match(r"^    if:", b) and GUARD in b]
-    if not guards:
-        print(f"FAIL: {path}: job {job}: no job-level `if:` that skips pull requests from forks")
         bad = 1
 sys.exit(bad)
 PY
