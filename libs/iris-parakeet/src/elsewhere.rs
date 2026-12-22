@@ -8,6 +8,8 @@ use std::time::Duration;
 pub struct Recogniser(Infallible);
 
 impl Recogniser {
+    pub const MAX_SAMPLES: usize = 0;
+
     pub fn load(_dir: &Path, _boost: Option<Boost>) -> Result<Self, String> {
         Err("this CPU is not x86-64".into())
     }

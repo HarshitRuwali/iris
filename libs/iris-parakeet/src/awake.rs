@@ -82,3 +82,29 @@ impl Drop for Awake {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Awake;
+    use crate::gpu::Gpu;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn the_thread_ends_at_once_even_while_it_should_keep_the_gpu_awake() {
+        let mut gpu = match Gpu::open() {
+            Ok(gpu) => gpu,
+            Err(e) => {
+                eprintln!("skipped: {e}");
+                return;
+            }
+        };
+        let awake = Awake::new(&mut gpu).unwrap();
+        // Letting go and waking again both work, in any order.
+        awake.until(Instant::now());
+        awake.until(Instant::now() + Duration::from_secs(60));
+        std::thread::sleep(Duration::from_millis(30));
+        let from = Instant::now();
+        drop(awake);
+        assert!(from.elapsed() < Duration::from_secs(5));
+    }
+}

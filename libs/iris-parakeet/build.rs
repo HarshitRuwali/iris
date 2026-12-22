@@ -78,11 +78,43 @@ fn compile(source: &str) -> Result<Vec<u32>, String> {
         zero_initialize_workgroup_memory: spv::ZeroInitializeWorkgroupMemoryMode::None,
         force_loop_bounding: false,
         emit_int_div_checks: false,
+        // No shader has half-precision inputs or outputs, so the device need not offer them.
+        use_storage_input_output_16: false,
         ..Default::default()
     };
     let entry = spv::PipelineOptions {
         shader_stage: naga::ShaderStage::Compute,
         entry_point: "main".into(),
     };
-    spv::write_vec(&module, &info, &options, Some(&entry)).map_err(|e| e.to_string())
+    let code = spv::write_vec(&module, &info, &options, Some(&entry)).map_err(|e| e.to_string())?;
+    Ok(without_workgroup_layout(&code))
+}
+
+/// Drop the stride decoration of array types that live in workgroup memory. Vulkan forbids an
+/// explicit layout there, but naga writes one for every array.
+fn without_workgroup_layout(code: &[u32]) -> Vec<u32> {
+    const HEADER: usize = 5;
+    const POINTER: u32 = 32;
+    const DECORATE: u32 = 71;
+    const WORKGROUP: u32 = 4;
+    const ARRAY_STRIDE: u32 = 6;
+    let mut instructions: Vec<&[u32]> = Vec::new();
+    let mut rest = &code[HEADER..];
+    while let Some(first) = rest.first() {
+        let (one, after) = rest.split_at((first >> 16).max(1) as usize);
+        instructions.push(one);
+        rest = after;
+    }
+    // OpTypePointer: result, storage class, type.
+    let pointers = instructions.iter().copied();
+    let pointers = pointers.filter(|i| i[0] & 0xffff == POINTER);
+    let (workgroup, other): (Vec<&[u32]>, Vec<&[u32]>) = pointers.partition(|i| i[2] == WORKGROUP);
+    let only_workgroup =
+        |id: u32| workgroup.iter().any(|i| i[3] == id) && other.iter().all(|i| i[3] != id);
+    // OpDecorate: target, decoration, operands.
+    let drop =
+        |i: &[u32]| i[0] & 0xffff == DECORATE && i[2] == ARRAY_STRIDE && only_workgroup(i[1]);
+    let kept = instructions.iter().filter(|i| !drop(i));
+    let kept = kept.flat_map(|i| i.iter().copied());
+    code[..HEADER].iter().copied().chain(kept).collect()
 }

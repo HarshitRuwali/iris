@@ -80,9 +80,13 @@ impl Engine {
             .ok_or_else(|| anyhow::anyhow!("no recogniser"))
     }
 
-    /// The words of a complete utterance, by the GPU engine if there is one. When it fails it is
-    /// given up for good and `None` tells the caller to use [`Engine::with_sherpa`].
+    /// The words of a complete utterance, by the GPU engine if there is one and the utterance is
+    /// not too long for it; `None` tells the caller to use [`Engine::with_sherpa`]. An engine
+    /// that fails is given up for good.
     pub fn try_gpu(&self, audio: &[f32]) -> Option<String> {
+        if audio.len() > Recogniser::MAX_SAMPLES {
+            return None;
+        }
         let mut gpu = self.gpu.borrow_mut();
         match gpu.as_mut()?.transcribe(audio) {
             Ok(text) => Some(text),

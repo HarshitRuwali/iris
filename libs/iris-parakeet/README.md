@@ -39,7 +39,7 @@ shader tools.
 
 ## Needs
 
-A Vulkan 1.2 GPU with half-precision arithmetic and 16-bit storage, and access to its render
+A Vulkan 1.2 GPU with half-precision and 8-bit arithmetic and 16-bit storage, and access to its render
 node; a CPU with AVX2, FMA and F16C. About 750 MB of GPU memory, which on an integrated GPU is
 system memory. Clips up to one minute. On a desktop, access usually comes from the login on the
 seat (`getfacl /dev/dri/renderD128`): a user service that starts without one cannot open the GPU
@@ -52,6 +52,9 @@ cargo test --release -p iris-parakeet   # every shader against its definition; n
 cargo run --release -p iris-parakeet --example encoder -- <encoder.int8.onnx> <features.f32> <reference dir>
 tools/asr-bench/bench.py decode --out <dir> --name gpu -- target/release/examples/transcribe <model dir>
 ```
+
+The shader tests also run on Mesa's software Vulkan (`VK_DRIVER_FILES=.../lvp_icd.json`), which is
+an independent implementation to check them against.
 
 `encoder` compares each part of the first two layers with reference dumps and prints the time the
 GPU spends per kind of work. `transcribe` speaks the protocol of `iris-listen --transcribe`.

@@ -35,6 +35,11 @@ fn place(step: usize, c: usize, width: usize) -> usize {
     step / 8 * width * 8 + c / 4 * 32 + step % 8 * 4 + c % 4
 }
 
+/// Where the weight of input `row` for output `column` lies.
+fn weight_place(row: usize, column: usize, rows: usize) -> usize {
+    column / 64 * rows * 64 + row / 4 * 256 + column % 64 * 4 + row % 4
+}
+
 fn floats(gpu: &mut Gpu, values: &[f32]) -> Buffer {
     let mut buffer = gpu.buffer(values.len() * 4, true).unwrap();
     buffer.floats().copy_from_slice(values);
@@ -125,8 +130,7 @@ fn products_match_their_definition() {
     let mut weights = gpu.buffer(inner * columns, true).unwrap();
     for (at, byte) in bytes.iter().enumerate() {
         let (row, column) = (at / columns, at % columns);
-        weights.bytes()[column / 64 * inner * 64 + row / 4 * 256 + column % 64 * 4 + row % 4] =
-            *byte;
+        weights.bytes()[weight_place(row, column, inner)] = *byte;
     }
     let sum = |step: usize, c: usize| {
         let (s, z) = tables[c / 64];
@@ -388,4 +392,99 @@ fn the_front_matches_its_definition() {
     check(&mut rows, 4096, eighth, 0.02, |step, value| {
         want(step * 16 + value % 16, value / 16)
     });
+}
+
+#[test]
+fn dispatches_see_what_those_before_them_wrote_within_and_across_jobs() {
+    let Some(mut gpu) = gpu() else { return };
+    let (steps, width, turns) = (16, 128, 9);
+    let x = noise(steps * width, 16);
+    // Every product moves the values one column to the left.
+    let mut weights = gpu.buffer(width * width, true).unwrap();
+    for at in 0..width * width {
+        let (row, column) = (at / width, at % width);
+        let one = row == (column + 1) % width;
+        weights.bytes()[weight_place(row, column, width)] = 128 + u8::from(one);
+    }
+    let scale = floats(&mut gpu, &[128.0, 1.0, 128.0, 1.0]);
+    let bias = floats(&mut gpu, &[0.0; 128]);
+    let there = halves(&mut gpu, &x, width);
+    let mut back = gpu.buffer(steps * width * 2, true).unwrap();
+    let shader = gpu.shader(spirv!("product")).unwrap();
+    let ways = [[there, back], [back, there]].map(|[from, to]| {
+        let parts = [from, weights, scale, bias, to].map(|b| (b, 0));
+        gpu.bind(&parts).unwrap()
+    });
+    let work: Vec<Dispatch> = (0..turns)
+        .map(|turn| Dispatch {
+            shader,
+            bindings: ways[turn % 2],
+            immediate: [width as u32 / 4, width as u32, 0, 0],
+            groups: [steps as u32 / 8, width as u32 / 64, 1],
+        })
+        .collect();
+    gpu.run(&[&work[..2], &work[2..3], &work[3..]]).unwrap();
+    check(&mut back, width, steps, 1e-3, |t, c| {
+        f64::from(x[t * width + (c + turns) % width])
+    });
+}
+
+/// The instructions of a SPIR-V module, each with its operation code first.
+fn instructions(code: &[u8]) -> Vec<Vec<u32>> {
+    let words = code.as_chunks::<4>().0.iter();
+    let words: Vec<u32> = words.map(|w| u32::from_le_bytes(*w)).collect();
+    let mut rest = &words[5..];
+    let mut all = Vec::new();
+    while let Some(first) = rest.first() {
+        let (one, after) = rest.split_at((first >> 16) as usize);
+        let mut one = one.to_vec();
+        one[0] &= 0xffff;
+        all.push(one);
+        rest = after;
+    }
+    all
+}
+
+/// What the validation layer would complain about, checked without a GPU: a capability the
+/// device is not opened with, and a layout on arrays in workgroup memory.
+#[test]
+fn shaders_ask_for_nothing_the_device_was_not_opened_with() {
+    let shaders = [
+        spirv!("product").as_slice(),
+        spirv!("product_swish"),
+        spirv!("product_wide"),
+        spirv!("product_add"),
+        spirv!("product_relu"),
+        spirv!("norm"),
+        spirv!("norm_wide"),
+        spirv!("attention"),
+        spirv!("conv"),
+        spirv!("first"),
+        spirv!("halve"),
+        spirv!("flatten"),
+        spirv!("spin"),
+    ];
+    // Shader, Float16, Int8, StorageBuffer16BitAccess, UniformAndStorageBuffer16BitAccess
+    let enabled = [1, 9, 39, 4433, 4434];
+    let mut workgroup_arrays = 0;
+    for shader in shaders {
+        let all = instructions(shader);
+        let of = |code: u32| all.iter().filter(move |i| i[0] == code);
+        for capability in of(17) {
+            assert!(
+                enabled.contains(&capability[1]),
+                "capability {}",
+                capability[1]
+            );
+        }
+        for pointer in of(32).filter(|p| p[2] == 4) {
+            workgroup_arrays += of(28).filter(|array| array[1] == pointer[3]).count();
+            let stride = of(71).any(|d| d[1] == pointer[3] && d[2] == 6);
+            assert!(!stride, "a workgroup array has a stride");
+        }
+    }
+    assert!(
+        workgroup_arrays >= 4,
+        "norm and attention use workgroup arrays"
+    );
 }

@@ -48,6 +48,8 @@ pub struct Gpu {
     memory: vk::PhysicalDeviceMemoryProperties,
     /// Length of a tick of the GPU's clock.
     tick_ns: f64,
+    /// Most bytes one binding can cover.
+    most: u64,
     name: String,
     /// Buffers and pipelines, destroyed with the device.
     buffers: Vec<(vk::Buffer, vk::DeviceMemory)>,
@@ -126,6 +128,7 @@ impl Gpu {
             .pool_sizes(&sizes);
         // SAFETY: plain object creation on a device that was just opened, with valid infos.
         unsafe {
+            let limits = instance.get_physical_device_properties(physical).limits;
             let error = failed("cannot set up the device");
             let set_layout = device
                 .create_descriptor_set_layout(&set_info, None)
@@ -147,12 +150,8 @@ impl Gpu {
                     .create_descriptor_pool(&sets_info, None)
                     .map_err(&error)?,
                 memory: instance.get_physical_device_memory_properties(physical),
-                tick_ns: f64::from(
-                    instance
-                        .get_physical_device_properties(physical)
-                        .limits
-                        .timestamp_period,
-                ),
+                tick_ns: f64::from(limits.timestamp_period),
+                most: u64::from(limits.max_storage_buffer_range),
                 name,
                 buffers: Vec::new(),
                 pipelines: Vec::new(),
@@ -263,7 +262,8 @@ impl Gpu {
         }
     }
 
-    /// Bind parts of buffers, each given with its first byte, to the slots 0, 1, 2 and so on.
+    /// Bind parts of buffers, each given with its first byte, to the slots 0, 1, 2 and so on. A
+    /// part reaches to the end of its buffer, or as far as the device lets a binding reach.
     pub fn bind(&mut self, parts: &[(Buffer, usize)]) -> Result<Bindings> {
         assert!(parts.len() <= BINDINGS as usize);
         let layouts = [self.set_layout];
@@ -283,7 +283,7 @@ impl Gpu {
                     [vk::DescriptorBufferInfo::default()
                         .buffer(buffer.raw)
                         .offset(*from as u64)
-                        .range(vk::WHOLE_SIZE)]
+                        .range(((buffer.len - from) as u64).min(self.most))]
                 })
                 .collect();
             let writes: Vec<_> = ranges
@@ -552,7 +552,8 @@ struct Found {
     name: String,
 }
 
-/// Open the first real GPU with half-precision arithmetic and storage.
+/// Open the first real GPU with half-precision arithmetic and storage, and with bytes, which the
+/// weights are unpacked through.
 fn open_device(instance: &ash::Instance) -> Result<Found> {
     // SAFETY: queries and device creation on a live instance with valid infos.
     unsafe {
@@ -565,8 +566,15 @@ fn open_device(instance: &ash::Instance) -> Result<Found> {
                 .push_next(&mut one)
                 .push_next(&mut two);
             instance.get_physical_device_features2(physical, &mut has);
-            let able = two.shader_float16 != 0 && one.storage_buffer16_bit_access != 0;
-            if about.device_type == vk::PhysicalDeviceType::CPU || !able {
+            // The shaders only keep half precision in storage buffers, but the compiler declares
+            // the uniform kind as well.
+            let able = two.shader_float16 != 0
+                && two.shader_int8 != 0
+                && one.storage_buffer16_bit_access != 0
+                && one.uniform_and_storage_buffer16_bit_access != 0;
+            // Vulkan in software is far slower than the CPU engine, but good for the tests.
+            let software = about.device_type == vk::PhysicalDeviceType::CPU;
+            if !able || (software && !cfg!(test)) {
                 continue;
             }
             let families = instance.get_physical_device_queue_family_properties(physical);
@@ -587,9 +595,12 @@ fn open_device(instance: &ash::Instance) -> Result<Found> {
             let queue = [vk::DeviceQueueCreateInfo::default()
                 .queue_family_index(family)
                 .queue_priorities(&[1.0, 0.0][..queues as usize])];
-            let mut two = vk::PhysicalDeviceVulkan12Features::default().shader_float16(true);
-            let mut one =
-                vk::PhysicalDeviceVulkan11Features::default().storage_buffer16_bit_access(true);
+            let mut two = vk::PhysicalDeviceVulkan12Features::default()
+                .shader_float16(true)
+                .shader_int8(true);
+            let mut one = vk::PhysicalDeviceVulkan11Features::default()
+                .storage_buffer16_bit_access(true)
+                .uniform_and_storage_buffer16_bit_access(true);
             let info = vk::DeviceCreateInfo::default()
                 .queue_create_infos(&queue)
                 .push_next(&mut one)
