@@ -212,6 +212,9 @@ another implementation. The scenarios in `libs/iris-scenarios` can. A scenario r
 records everything it does and compares that with a transcript recorded from the Python relay.
 The Rust relay (`services/iris-relay-live`) passes the same scenarios without a change to them.
 
+A scenario with a `phone` key has the phone endpoint on, with a scripted recogniser, and its `phone`
+steps send real HTTP requests; the answers are a lane of the transcript.
+
 What a run is made of ([the crate's README](../../libs/iris-scenarios/README.md) has the map):
 
 - **A sandbox per run.** A temporary home holds the data, spool, background-job, runtime and

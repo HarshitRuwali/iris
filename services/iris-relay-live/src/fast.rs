@@ -292,7 +292,7 @@ impl Relay {
         }
     }
 
-    fn fast_available(&self) -> bool {
+    pub fn fast_available(&self) -> bool {
         !self.shared.config.fast.url.is_empty() && self.shared.now() >= lock(&self.fast.times).0
     }
 
@@ -358,9 +358,14 @@ impl Relay {
             log("fast: timed out behind the held run, not tripped");
             return false;
         }
+        self.trip_fast(e);
+        false
+    }
+
+    /// Switch the tier off for a while.
+    pub fn trip_fast(&self, e: &Fault) {
         log(&format!("fast: off for {BREAK_S:.0} s: {e}"));
         lock(&self.fast.times).0 = self.shared.now() + BREAK_S;
-        false
     }
 
     // ---- the request ----
@@ -370,15 +375,6 @@ impl Relay {
     fn fast_body(&self, answer: &mut Answer<'_>, recent: &[Exchange]) -> Value {
         let config = &self.shared.config;
         let fast = &config.fast;
-        let weather = rx!(concat!(
-            r"(?i)\b(?:weather|rain\w*|temperature|forecast|umbrella|sunny|cloud\w*|wind\w*",
-            r"|humid\w*|snow\w*|hot|cold|warm|degrees)\b"
-        ));
-        let weather = if has(weather, &answer.req.text) {
-            crate::weather::at(fast.latlon)
-        } else {
-            String::new()
-        };
         if fast.routed && fast.repair_context {
             let turns: Vec<(String, String)> = recent
                 .iter()
@@ -386,8 +382,31 @@ impl Relay {
                 .collect();
             answer.context = Context::new(self.vocabulary(), &turns);
         }
-        let words = self.fast_input(answer.req, &weather, &answer.context.block());
-        let system = prompt::fast(fast.routed, config.talk.bridge);
+        let mut notes = self.fast_notes(answer.req);
+        notes.push(answer.context.block());
+        self.fast_model_body(&answer.req.text, recent, notes, config.talk.bridge)
+    }
+
+    /// The body for a request that has only its words, as one from the phone: no notes on the
+    /// session, no reference block, and no bridge line, since nothing is spoken here.
+    pub fn plain_fast_body(&self, text: &str, recent: &[Exchange]) -> Value {
+        lock(&self.fast.times).1 = self.shared.now();
+        self.fast_model_body(text, recent, Vec::new(), false)
+    }
+
+    fn fast_model_body(
+        &self,
+        text: &str,
+        recent: &[Exchange],
+        notes: Vec<String>,
+        bridge: bool,
+    ) -> Value {
+        let fast = &self.shared.config.fast;
+        let mut parts = vec![format!("[{}]", self.fast_state(text))];
+        parts.extend(notes.into_iter().filter(|n| !n.is_empty()));
+        parts.push(text.to_string());
+        let words = parts.join("\n\n");
+        let system = prompt::fast(fast.routed, bridge);
         let mut turns = vec![json!({"role": "system", "content": system})];
         if let Value::Array(past) = messages(recent) {
             turns.extend(past);
@@ -402,11 +421,19 @@ impl Relay {
         })
     }
 
-    /// The last message: the time and the state of things in brackets, the notes on the session,
-    /// the reference block, his words.
-    fn fast_input(&self, req: &Req, weather: &str, reference: &str) -> String {
+    /// The time and the state of things, the first line of the last message.
+    fn fast_state(&self, text: &str) -> String {
         let fast = &self.shared.config.fast;
-        let weather = match (weather, fast.routed) {
+        let weather = rx!(concat!(
+            r"(?i)\b(?:weather|rain\w*|temperature|forecast|umbrella|sunny|cloud\w*|wind\w*",
+            r"|humid\w*|snow\w*|hot|cold|warm|degrees)\b"
+        ));
+        let weather = if has(weather, text) {
+            crate::weather::at(fast.latlon)
+        } else {
+            String::new()
+        };
+        let weather = match (weather.as_str(), fast.routed) {
             ("", true) => {
                 "No weather report is available: a weather question is => hermes.".to_string()
             }
@@ -427,7 +454,12 @@ impl Relay {
             self.timers.sentence(),
         ];
         let state: Vec<String> = state.into_iter().filter(|s| !s.is_empty()).collect();
-        let mut parts = vec![format!("[{}]", state.join(" "))];
+        state.join(" ")
+    }
+
+    /// The notes on the session `req` came from.
+    fn fast_notes(&self, req: &Req) -> Vec<String> {
+        let mut parts = Vec::new();
         let heard = self.heard(req);
         if heard.weak_busy {
             parts.push(format!("[{}]", prompt::weak_note()));
@@ -437,11 +469,7 @@ impl Relay {
         } else if req.origin == Origin::Follow {
             parts.push(format!("[{}]", prompt::follow_note()));
         }
-        if !reference.is_empty() {
-            parts.push(reference.to_string());
-        }
-        parts.push(req.text.clone());
-        parts.join("\n\n")
+        parts
     }
 
     /// His own terms as cached; a stale cache is rebuilt aside.

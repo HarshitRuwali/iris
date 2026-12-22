@@ -91,12 +91,8 @@ fn serve() -> Result<(), String> {
             Voice::clock_time(until)
         ));
     }
+    iris_relay_live::phone::start(&relay);
     let config = &relay.shared.config;
-    if config.phone_port == "0" {
-        log("phone endpoint off");
-    } else {
-        log("phone endpoint not served: only the Python relay has it");
-    }
     let found = if relay.device_id().is_some() {
         "found"
     } else {

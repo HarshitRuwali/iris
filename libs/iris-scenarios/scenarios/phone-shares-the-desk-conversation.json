@@ -1,0 +1,150 @@
+{
+ "about": "A desk request after one from the phone has it in its conversation, and the other way round.",
+ "gateway": {
+  "runs": [
+   {
+    "events": [
+     {
+      "event": "message.delta",
+      "delta": "Owls turn their heads."
+     },
+     {
+      "event": "run.completed",
+      "delay_ms": 20
+     }
+    ]
+   },
+   {
+    "events": [
+     {
+      "event": "message.delta",
+      "delta": "They hunt."
+     },
+     {
+      "event": "run.completed",
+      "delay_ms": 20
+     }
+    ]
+   },
+   {
+    "events": [
+     {
+      "event": "message.delta",
+      "delta": "Mice."
+     },
+     {
+      "event": "run.completed",
+      "delay_ms": 20
+     }
+    ]
+   }
+  ]
+ },
+ "phone": {},
+ "steps": [
+  {
+   "phone": {
+    "json": {
+     "text": "tell me a fact about owls",
+     "audio": false
+    }
+   }
+  },
+  {
+   "drop": {
+    "session": {
+     "text": "tell me more about them",
+     "origin": "wake",
+     "heard_ms": "auto"
+    }
+   }
+  },
+  {
+   "wait": {
+    "lane": "audio",
+    "contains": "They hunt.",
+    "timeout_s": 15
+   }
+  },
+  {
+   "wait": {
+    "lane": "ctl:.follow",
+    "contains": "touched",
+    "timeout_s": 15
+   }
+  },
+  {
+   "phone": {
+    "json": {
+     "text": "and what do they eat",
+     "audio": false
+    }
+   }
+  },
+  {
+   "wait": {
+    "lane": "matrix",
+    "contains": "Mice",
+    "timeout_s": 15,
+    "n": 1
+   }
+  }
+ ],
+  "expect": {
+    "audio": [
+      {"say":"They hunt.","speaking":true}
+    ],
+    "ctl:.follow": [
+      "touched"
+    ],
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav"]}
+    ],
+    "gateway:run-1": [
+      {"POST":"/v1/runs","body":{"conversation_history":[],"input":"tell me a fact about owls","instructions":{"base":"fnv:0c762d07d2","tail":"It is now <time>. Answer a question about the time, the date or the day from this, without a tool."},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-phone-<stamp>"}},
+      {"GET":"/v1/runs/run-1/events"},
+      {"GET":"/v1/runs/run-1"}
+    ],
+    "gateway:run-2": [
+      {"POST":"/v1/runs","body":{"conversation_history":[{"content":"tell me a fact about owls","role":"user"},{"content":"Owls turn their heads.","role":"assistant"}],"input":"tell me more about them","instructions":{"base":"fnv:4968fb0355","tail":"It is now <time>. Answer a question about the time, the date or the day from this, without a tool."},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-<stamp>"}},
+      {"GET":"/v1/runs/run-2/events"},
+      {"GET":"/v1/runs/run-2"}
+    ],
+    "gateway:run-3": [
+      {"POST":"/v1/runs","body":{"conversation_history":[{"content":"tell me a fact about owls","role":"user"},{"content":"Owls turn their heads.","role":"assistant"},{"content":"tell me more about them","role":"user"},{"content":"They hunt.","role":"assistant"}],"input":"and what do they eat","instructions":{"base":"fnv:0c762d07d2","tail":"It is now <time>. Answer a question about the time, the date or the day from this, without a tool."},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-phone-<stamp>"}},
+      {"GET":"/v1/runs/run-3/events"},
+      {"GET":"/v1/runs/run-3"}
+    ],
+    "journal": [
+      "phone: no recogniser settings, speech to text is off (text requests work)",
+      "phone endpoint on 127.0.0.1:<port>",
+      "phone: transcriber did not start, retrying on the first request: no recogniser configured",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "work terms file missing: only the site terms apply",
+      "phone: phone hermes in 25 chars, out 22 chars, <ms>",
+      "phone: http POST /v1/ask 200 device phone",
+      "session (23 chars)",
+      "run run-2 (1 in parallel)",
+      "event run.completed",
+      "latency: first_text=<s> first_audio=<s> synth=<s> run=<s> path=hermes listen=<s>",
+      "phone: phone hermes in 20 chars, out 5 chars, <ms>",
+      "phone: http POST /v1/ask 200 device phone"
+    ],
+    "matrix": [
+      {"flags":["-q","--text-only"],"text":"You (phone, phone): tell me a fact about owls","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Owls turn their heads.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You: tell me more about them","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: They hunt.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You (phone, phone): and what do they eat","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Mice.","to":"matrix:!notes:sandbox.test"}
+    ],
+    "phone": [
+      {"body":{"asks_yes_no":false,"audio":null,"ms":"<ms>","path":"hermes","reply":"Owls turn their heads.","spoken":"Owls turn their heads.","transcript":"tell me a fact about owls"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 200 OK"},
+      {"body":{"asks_yes_no":false,"audio":null,"ms":"<ms>","path":"hermes","reply":"Mice.","spoken":"Mice.","transcript":"and what do they eat"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 200 OK"}
+    ],
+    "tts": [
+      {"result":"ok","text":"They hunt.","via":"socket"}
+    ]
+  }
+}

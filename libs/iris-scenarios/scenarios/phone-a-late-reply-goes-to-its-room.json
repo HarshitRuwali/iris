@@ -1,0 +1,70 @@
+{
+ "about": "A run that outlives the wait is answered with the still-working line, and its reply, a work one here, goes to its room when it ends.",
+ "env": {
+  "IRIS_PHONE_RUN_S": "1"
+ },
+ "phone": {},
+ "files": {
+  "work-room": "!work:sandbox.test\n"
+ },
+ "gateway": {
+  "runs": [
+   {
+    "events": [
+     {
+      "event": "message.delta",
+      "delta": "=> work\nThe build is red."
+     },
+     {
+      "event": "run.completed",
+      "delay_ms": 1800
+     }
+    ]
+   }
+  ]
+ },
+ "steps": [
+  {
+   "phone": {
+    "json": {
+     "text": "what is new at the office",
+     "audio": false
+    }
+   }
+  },
+  {
+   "wait": {
+    "lane": "matrix",
+    "contains": "build is red",
+    "timeout_s": 15
+   }
+  }
+ ],
+  "expect": {
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool","work-room"],"spool":[],"voice-notes":[]}
+    ],
+    "gateway:run-1": [
+      {"POST":"/v1/runs","body":{"conversation_history":[],"input":"what is new at the office","instructions":{"base":"fnv:0c762d07d2","tail":"It is now <time>. Answer a question about the time, the date or the day from this, without a tool."},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-phone-<stamp>"}},
+      {"GET":"/v1/runs/run-1/events"},
+      {"GET":"/v1/runs/run-1"}
+    ],
+    "journal": [
+      "phone: no recogniser settings, speech to text is off (text requests work)",
+      "phone endpoint on 127.0.0.1:<port>",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "phone: transcriber did not start, retrying on the first request: no recogniser configured",
+      "work terms file missing: only the site terms apply",
+      "phone: phone hermes in 25 chars, out 64 chars, <ms>",
+      "phone: http POST /v1/ask 200 device phone"
+    ],
+    "matrix": [
+      {"flags":["-q","--text-only"],"text":"You (phone, phone): what is new at the office","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Still working on it; the answer will go to the voice notes room.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: The build is red.","to":"matrix:!work:sandbox.test"}
+    ],
+    "phone": [
+      {"body":{"asks_yes_no":false,"audio":null,"ms":"<ms>","path":"hermes","reply":"Still working on it; the answer will go to the voice notes room.","spoken":"Still working on it; the answer will go to the voice notes room.","transcript":"what is new at the office"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 200 OK"}
+    ]
+  }
+}

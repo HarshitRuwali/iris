@@ -98,6 +98,10 @@ The spool session reader's parity with the relay's `take_job` is checked on a ge
 These rules have checks of their own, which this page did not re-examine:
 
 - Two relays never act on the same spool file: `services/iris-relay-live/tests/one_relay.rs`.
+- The phone endpoint of either relay checks the token first, listens on the loopback address only and
+  logs no transcript or reply: the `phone-*` scenarios of `libs/iris-scenarios/scenarios`, and
+  `libs/iris-scenarios/tests/phone_privacy.rs`,
+  `services/iris-relay-live/tests/phone_address.rs`.
 - A Rust relay that keeps failing is replaced by the Python one, once and for good:
   `tests/relay-start-test.sh`.
 - The Rust relay does what the Python one does in every recorded scenario: `services/iris-relay-live/tests/scenarios.rs`.

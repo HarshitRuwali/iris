@@ -725,6 +725,7 @@ dependencies = [
  "iris-spool",
  "libc",
  "regex",
+ "ring",
  "serde_json",
  "unicode-normalization",
  "ureq 3.4.2",

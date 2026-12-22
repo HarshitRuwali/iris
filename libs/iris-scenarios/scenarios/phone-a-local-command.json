@@ -1,0 +1,125 @@
+{
+ "about": "A typed command runs with the desk's own handlers and is answered with her voice; audio can be left out.",
+ "files": {
+  "iris-listen.service": "[Service]\nEnvironment=M=/opt/iris/models\nEnvironment=HOTWORDS_FILE=/opt/iris/hot.txt\nEnvironment=HOTWORDS_SCORE=4.0\nEnvironment=BPE_VOCAB=/opt/iris/v.bpe\nExecStart=/bin/sh -c 'exec /opt/iris/bin/iris-listen \"$M/kws\" /opt/iris/k.txt \"$M/parakeet\"'\n"
+ },
+ "commands": {
+  "soloist": [
+   {
+    "exit": 1
+   }
+  ],
+  "playerctl": [
+   {
+    "match": "-l",
+    "stdout": "spotify\n"
+   }
+  ]
+ },
+ "phone": {},
+ "steps": [
+  {
+   "wait": {
+    "journal": "transcriber ready",
+    "timeout_s": 15
+   }
+  },
+  {
+   "phone": {
+    "json": {
+     "text": "what day is it"
+    }
+   }
+  },
+  {
+   "phone": {
+    "json": {
+     "text": "what day is it",
+     "audio": false
+    }
+   }
+  },
+  {
+   "phone": {
+    "json": {
+     "text": "set a timer for ten minutes",
+     "audio": false
+    },
+    "as": "watch"
+   }
+  },
+  {
+   "phone": {
+    "json": {
+     "text": "turn the lamp on",
+     "audio": false
+    }
+   }
+  },
+  {
+   "phone": {
+    "json": {
+     "text": "pause",
+     "audio": false
+    }
+   }
+  },
+  {
+   "wait": {
+    "lane": "matrix",
+    "contains": "Iris: ",
+    "timeout_s": 15,
+    "n": 5
+   }
+  }
+ ],
+  "expect": {
+    "cmd": [
+      {"argv":["--transcribe","/opt/iris/models/parakeet","score=4.0","hotwords=/opt/iris/hot.txt","bpe=/opt/iris/v.bpe"],"cmd":"iris-listen"},
+      {"argv":["on"],"cmd":"iris-lamp"},
+      {"argv":["ctl","status"],"cmd":"soloist"},
+      {"argv":["-l"],"cmd":"playerctl"},
+      {"argv":["-p","spotify","pause"],"cmd":"playerctl"}
+    ],
+    "fs": [
+      {"data":["context","iris-listen.service","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":[]}
+    ],
+    "journal": [
+      "phone endpoint on 127.0.0.1:<port>",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "phone: transcriber ready",
+      "phone: phone local in 14 chars, out 26 chars, <ms>",
+      "phone: http POST /v1/ask 200 device phone",
+      "phone: phone local in 14 chars, out 26 chars, <ms>",
+      "phone: http POST /v1/ask 200 device phone",
+      "phone: watch local in 27 chars, out 25 chars, <ms>",
+      "phone: http POST /v1/ask 200 device watch",
+      "phone: phone local in 16 chars, out 8 chars, <ms>",
+      "phone: http POST /v1/ask 200 device phone",
+      "phone: phone local in 5 chars, out 7 chars, <ms>",
+      "phone: http POST /v1/ask 200 device phone"
+    ],
+    "matrix": [
+      {"flags":["-q","--text-only"],"text":"You (phone, phone): what day is it","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: It's <date>.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You (phone, phone): what day is it","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: It's <date>.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You (phone, watch): set a timer for ten minutes","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Timer set for 10 minutes.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You (phone, phone): turn the lamp on","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Lamp on.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You (phone, phone): pause","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Paused.","to":"matrix:!notes:sandbox.test"}
+    ],
+    "phone": [
+      {"body":{"asks_yes_no":false,"audio":"<wav>","ms":"<ms>","path":"local","reply":"It's <date>.","spoken":"It's <date>.","transcript":"what day is it"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 200 OK"},
+      {"body":{"asks_yes_no":false,"audio":null,"ms":"<ms>","path":"local","reply":"It's <date>.","spoken":"It's <date>.","transcript":"what day is it"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 200 OK"},
+      {"body":{"asks_yes_no":false,"audio":null,"ms":"<ms>","path":"local","reply":"Timer set for 10 minutes.","spoken":"Timer set for 10 minutes.","transcript":"set a timer for ten minutes"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 200 OK"},
+      {"body":{"asks_yes_no":false,"audio":null,"ms":"<ms>","path":"local","reply":"Lamp on.","spoken":"Lamp on.","transcript":"turn the lamp on"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 200 OK"},
+      {"body":{"asks_yes_no":false,"audio":null,"ms":"<ms>","path":"local","reply":"Paused.","spoken":"Paused.","transcript":"pause"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 200 OK"}
+    ],
+    "tts": [
+      {"result":"ok","text":"It's <date>.","via":"socket"}
+    ]
+  }
+}

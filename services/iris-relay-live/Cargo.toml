@@ -16,6 +16,7 @@ iris-pyjson.workspace = true
 iris-spool.workspace = true
 libc.workspace = true
 regex.workspace = true
+ring.workspace = true
 serde_json.workspace = true
 unicode-normalization = { version = "0.1", default-features = false }
 ureq.workspace = true

@@ -14,15 +14,12 @@ the same with either relay, and systemd can never run both.
 
 Look at this list first. With the switch on, these do not exist:
 
-- **The phone and watch endpoint** ([phone.md](phone.md)). The Python relay serves it and starts
-  its recogniser; the Rust relay only logs `phone endpoint not served: only the Python relay has
-  it` (`phone endpoint off` with `IRIS_PHONE_PORT=0`). The phone app cannot reach Iris while the
-  switch is on.
 - **iris-brain** ([brain.md](brain.md)). With `IRIS_BRAIN=1` the Rust relay does not start and says
   so.
 - **`https` for the agent gateway and the memory service.** `HERMES_API` and `IRIS_MEMORY_URL` must
   be plain `http` addresses, or the relay does not start. The fast tier takes both.
-- **Settings are read once, at start.** The Python relay reads some of them on every use. After an
+- **Settings are read once, at start**, all but the phone's recogniser
+  ([phone.md](phone.md#recogniser)). The Python relay reads some of them on every use. After an
   edit of `~/.config/iris/env` either relay needs a restart, since the unit reads that file only
   then.
 
@@ -61,7 +58,10 @@ Then check, in this order:
    process. (`ExecStart` names `iris-relay-start`, whichever relay it became.)
 2. `journalctl --user -u iris-voice-relay -n 20 -o cat` ends with `relay up, spool ...`.
 3. `iris-deploy-check` has no new `FAIL`.
-4. Ask for the time, switch the lamp, ask a question only Hermes can answer, and say "stop" while
+4. `journalctl --user -u iris-voice-relay -n 40 -o cat` holds `phone endpoint on 127.0.0.1:8651` and
+   `phone: transcriber ready`, and the phone app answers. The tokens and the `iris-phone` command
+   stay as they are.
+5. Ask for the time, switch the lamp, ask a question only Hermes can answer, and say "stop" while
    she speaks. `iris-latency --since today` then shows rows for `local` and `hermes`.
 
 ## Switch back

@@ -44,7 +44,7 @@ const MISSED_MOST: usize = 6;
 const MEMORY_BACKOFF_S: f64 = 300.0;
 
 /// Said when a request she has spoken for gets an `[IGNORE]`.
-const NOT_CAUGHT: &str = "Sorry, I didn't catch that.";
+pub const NOT_CAUGHT: &str = "Sorry, I didn't catch that.";
 
 /// Work to do once the lock is free.
 pub type Later = Box<dyn FnOnce(&Relay) -> Outcome<()> + Send>;
@@ -714,6 +714,16 @@ impl Relay {
         st.stamp
     }
 
+    /// [`Relay::stamp`] for a caller without the lock.
+    pub fn next_stamp(&self) -> u64 {
+        self.stamp(&mut lock(&self.state))
+    }
+
+    /// The conversation of the last minutes, for the fast tier without what was work.
+    pub fn recent(&self, fast: bool) -> Vec<Exchange> {
+        lock(&self.state).recent(self.shared.now(), fast)
+    }
+
     /// The part of a run's body that needs the state.
     fn draft(&self, st: &mut State, text: &str, lane: &Lane, memory: String) -> Draft {
         let agent = &self.shared.config.agent;
@@ -784,7 +794,11 @@ impl Relay {
     /// appear after the start. It is never logged.
     fn instructions(&self) -> String {
         let agent = &self.shared.config.agent;
-        let notes = agent.warm || !agent.memory_url.is_empty();
+        self.instructions_with(agent.warm || !agent.memory_url.is_empty())
+    }
+
+    /// The same, with or without what is said of the notes in brackets.
+    pub fn instructions_with(&self, notes: bool) -> String {
         match self.device_id() {
             Some(id) => prompt::instructions(&format!("with id {id}"), &id, notes),
             None => prompt::instructions(
@@ -846,7 +860,7 @@ impl Relay {
 
     /// The background jobs' note and the ended ones it names. Reads files and may start a
     /// process: never under the lock.
-    fn background(&self) -> (String, Vec<Job>) {
+    pub fn background(&self) -> (String, Vec<Job>) {
         let carried: HashSet<PathBuf> = {
             let state = lock(&self.state);
             let named = state.held.iter().flat_map(|h| h.ended());

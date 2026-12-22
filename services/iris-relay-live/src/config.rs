@@ -174,6 +174,37 @@ pub struct Stores {
     pub site_work_terms: PathBuf,
 }
 
+/// Where the phone endpoint listens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PhonePort {
+    Off,
+    At(u16),
+    /// The setting is no port number.
+    Bad,
+}
+
+/// The settings of the phone endpoint.
+#[derive(Clone, Debug)]
+pub struct Phone {
+    pub port: PhonePort,
+    pub tokens: PathBuf,
+    /// How long a request waits for Hermes.
+    pub run_wait: std::time::Duration,
+    pub listen_bin: String,
+    /// The recogniser's model directory, `""` for the one the desk listener runs.
+    pub model: String,
+    /// The listener's unit files, the first that can be read counts.
+    pub units: Vec<PathBuf>,
+    /// The recogniser's settings the relay's own environment gives, which win over the unit's.
+    pub given: Vec<&'static str>,
+    pub home: PathBuf,
+    /// Where her voice is synthesised.
+    pub runtime: PathBuf,
+}
+
+/// The settings the recogniser shares with the desk listener.
+pub const LISTEN_KEYS: [&str; 3] = ["HOTWORDS_FILE", "BPE_VOCAB", "HOTWORDS_SCORE"];
+
 /// The relay's settings.
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -184,8 +215,7 @@ pub struct Config {
     pub agent: Agent,
     pub talk: Talk,
     pub stores: Stores,
-    /// The phone endpoint's port as set, for the line that says it is not served here.
-    pub phone_port: String,
+    pub phone: Phone,
     /// `IRIS_AGENT` names no backend.
     pub unknown_agent: Option<String>,
 }
@@ -333,7 +363,7 @@ impl Config {
             agent,
             talk: talk(&r),
             stores: stores(&r)?,
-            phone_port: r.text("IRIS_PHONE_PORT", "8651"),
+            phone: phone(&r)?,
             unknown_agent,
             files,
         })
@@ -378,6 +408,35 @@ fn api_key(file: &Path) -> Result<Secret, StartError> {
     let read = EnvFile::read(file).map_err(|e| StartError::Missing(e.to_string()))?;
     read.get("API_SERVER_KEY").cloned().ok_or_else(|| {
         StartError::Missing(format!("API_SERVER_KEY missing from {}", file.display()))
+    })
+}
+
+fn phone(r: &Reader<'_>) -> Result<Phone, StartError> {
+    let home = paths::home_dir(r.0)?;
+    let port = r.text("IRIS_PHONE_PORT", "8651");
+    let port = match trim(&port) {
+        "" | "0" => PhonePort::Off,
+        port => python_int(port)
+            .and_then(|n| u16::try_from(n).ok())
+            .filter(|n| *n > 0)
+            .map_or(PhonePort::Bad, PhonePort::At),
+    };
+    let installed = home.join(".config/systemd/user/iris-listen.service");
+    let named = r.given("IRIS_LISTEN_UNIT")?;
+    let given = |name: &&str| r.0.get_raw(name).is_some();
+    Ok(Phone {
+        port,
+        tokens: r.path("IRIS_PHONE_TOKENS", ".config/iris/phone-tokens")?,
+        run_wait: crate::clock::span(r.seconds("IRIS_PHONE_RUN_S", 120.0)),
+        listen_bin: r.command("IRIS_LISTEN_BIN", ".local/bin/iris-listen")?,
+        model: r.text("IRIS_PHONE_PARAKEET", ""),
+        units: named.into_iter().chain([installed]).collect(),
+        given: LISTEN_KEYS.into_iter().filter(given).collect(),
+        runtime: r
+            .given("XDG_RUNTIME_DIR")?
+            .filter(|d| d.is_dir())
+            .unwrap_or_else(std::env::temp_dir),
+        home,
     })
 }
 

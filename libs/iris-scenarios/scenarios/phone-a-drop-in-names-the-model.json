@@ -1,0 +1,51 @@
+{
+ "about": "The listener's drop-ins count: the model folder and the hotword score are the overriding ones.",
+ "files": {
+  "iris-listen.service": "[Service]\nEnvironment=M=/opt/iris/models\nEnvironment=HOTWORDS_FILE=/opt/iris/hot.txt\nEnvironment=HOTWORDS_SCORE=4.0\nEnvironment=BPE_VOCAB=/opt/iris/v.bpe\nExecStart=/bin/sh -c 'exec /opt/iris/bin/iris-listen \"$M/kws\" /opt/iris/k.txt \"$M/parakeet\"'\n",
+  "iris-listen.service.d/b.conf": "[Service]\nEnvironment=M=/opt/iris/better\nEnvironment=HOTWORDS_SCORE=1\n",
+  "iris-listen.service.d/a.conf": "[Service]\nEnvironment=HOTWORDS_SCORE=9\n",
+  "iris-listen.service.d/c.conf.off": "[Service]\nEnvironment=HOTWORDS_SCORE=7\n"
+ },
+ "phone": {
+  "hears": [
+   "TEXT what day is it"
+  ]
+ },
+ "steps": [
+  {
+   "wait": {
+    "journal": "transcriber ready",
+    "timeout_s": 15
+   }
+  },
+  {
+   "phone": {
+    "wav": {},
+    "path": "/v1/ask?audio=0"
+   }
+  }
+ ],
+  "expect": {
+    "cmd": [
+      {"argv":["--transcribe","/opt/iris/better/parakeet","score=1","hotwords=/opt/iris/hot.txt","bpe=/opt/iris/v.bpe"],"cmd":"iris-listen"},
+      {"argv":["heard","32000","/opt/iris/better/parakeet"],"cmd":"iris-listen"}
+    ],
+    "fs": [
+      {"data":["context","iris-listen.service","iris-listen.service.d","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":[]}
+    ],
+    "journal": [
+      "phone endpoint on 127.0.0.1:<port>",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "phone: transcriber ready",
+      "phone: phone local in 14 chars, out 26 chars, <ms>",
+      "phone: http POST /v1/ask 200 device phone"
+    ],
+    "matrix": [
+      {"flags":["-q","--text-only"],"text":"You (phone, phone): what day is it","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: It's <date>.","to":"matrix:!notes:sandbox.test"}
+    ],
+    "phone": [
+      {"body":{"asks_yes_no":false,"audio":null,"ms":"<ms>","path":"local","reply":"It's <date>.","spoken":"It's <date>.","transcript":"what day is it"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 200 OK"}
+    ]
+  }
+}

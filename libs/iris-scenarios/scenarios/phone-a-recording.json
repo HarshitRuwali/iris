@@ -1,0 +1,91 @@
+{
+ "about": "A recording goes through one warm recogniser with the listener's settings; what it hears is the request.",
+ "files": {
+  "iris-listen.service": "[Service]\nEnvironment=M=/opt/iris/models\nEnvironment=HOTWORDS_FILE=/opt/iris/hot.txt\nEnvironment=HOTWORDS_SCORE=4.0\nEnvironment=BPE_VOCAB=/opt/iris/v.bpe\nExecStart=/bin/sh -c 'exec /opt/iris/bin/iris-listen \"$M/kws\" /opt/iris/k.txt \"$M/parakeet\"'\n"
+ },
+ "phone": {
+  "hears": [
+   "TEXT what day is it",
+   "TEXT what day is it",
+   "TEXT"
+  ]
+ },
+ "steps": [
+  {
+   "wait": {
+    "journal": "transcriber ready",
+    "timeout_s": 15
+   }
+  },
+  {
+   "phone": {
+    "wav": {
+     "ms": 1500
+    }
+   }
+  },
+  {
+   "phone": {
+    "wav": {
+     "ms": 60500
+    },
+    "path": "/v1/ask?audio=0"
+   }
+  },
+  {
+   "phone": {
+    "wav": {
+     "ms": 500
+    },
+    "headers": {
+     "Content-Type": "Application/Octet-Stream; x=y"
+    }
+   }
+  },
+  {
+   "wait": {
+    "lane": "matrix",
+    "contains": "Iris: ",
+    "timeout_s": 15,
+    "n": 2
+   }
+  }
+ ],
+  "expect": {
+    "cmd": [
+      {"argv":["--transcribe","/opt/iris/models/parakeet","score=4.0","hotwords=/opt/iris/hot.txt","bpe=/opt/iris/v.bpe"],"cmd":"iris-listen"},
+      {"argv":["heard","48000","/opt/iris/models/parakeet"],"cmd":"iris-listen"},
+      {"argv":["heard","1920000","/opt/iris/models/parakeet"],"cmd":"iris-listen"},
+      {"argv":["heard","16000","/opt/iris/models/parakeet"],"cmd":"iris-listen"}
+    ],
+    "fs": [
+      {"data":["context","iris-listen.service","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":[]}
+    ],
+    "journal": [
+      "phone endpoint on 127.0.0.1:<port>",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "phone: transcriber ready",
+      "phone: phone local in 14 chars, out 26 chars, <ms>",
+      "phone: http POST /v1/ask 200 device phone",
+      "phone: phone local in 14 chars, out 26 chars, <ms>",
+      "phone: http POST /v1/ask 200 device phone",
+      "phone: phone none in 0 chars, out 27 chars, <ms>",
+      "phone: http POST /v1/ask 200 device phone"
+    ],
+    "matrix": [
+      {"flags":["-q","--text-only"],"text":"You (phone, phone): what day is it","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: It's <date>.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You (phone, phone): what day is it","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: It's <date>.","to":"matrix:!notes:sandbox.test"}
+    ],
+    "phone": [
+      {"body":{"asks_yes_no":false,"audio":"<wav>","ms":"<ms>","path":"local","reply":"It's <date>.","spoken":"It's <date>.","transcript":"what day is it"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 200 OK"},
+      {"body":{"asks_yes_no":false,"audio":null,"ms":"<ms>","path":"local","reply":"It's <date>.","spoken":"It's <date>.","transcript":"what day is it"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 200 OK"},
+      {"body":{"asks_yes_no":false,"audio":"<wav>","ms":"<ms>","path":"none","reply":"Sorry, I didn't catch that.","spoken":"Sorry, I didn't catch that.","transcript":""},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 200 OK"}
+    ],
+    "tts": [
+      {"result":"ok","text":"It's <date>.","via":"socket"},
+      {"result":"ok","text":"Sorry, I didn't catch that.","via":"socket"}
+    ]
+  }
+}
