@@ -9,7 +9,7 @@
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -31,6 +31,8 @@ enum Body {
 /// An answer: its status and a body to read line by line or whole.
 pub struct Answer {
     pub status: u16,
+    /// The body is read until then at most.
+    until: Option<Instant>,
     stream: BufReader<TcpStream>,
     body: Body,
 }
@@ -144,6 +146,7 @@ fn read_head(mut stream: BufReader<TcpStream>) -> Outcome<Answer> {
     }
     Ok(Answer {
         status,
+        until: None,
         stream,
         body,
     })
@@ -151,6 +154,9 @@ fn read_head(mut stream: BufReader<TcpStream>) -> Outcome<Answer> {
 
 impl Read for Answer {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if self.until.is_some_and(|end| Instant::now() >= end) {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
         let most = match &mut self.body {
             Body::UntilClosed => return self.stream.read(out),
             Body::Length(left) => *left,
@@ -221,6 +227,13 @@ impl Answer {
         Lines {
             body: BufReader::new(self),
         }
+    }
+
+    /// The lines that come before `end`; reading past it is a timeout, however busy the server
+    /// is.
+    pub fn lines_until(mut self, end: Instant) -> Lines {
+        self.until = Some(end);
+        self.lines()
     }
 
     /// The whole answer as JSON; a status that is no success is a [`Fault::http`].

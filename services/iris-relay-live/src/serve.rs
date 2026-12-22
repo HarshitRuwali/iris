@@ -1,7 +1,8 @@
 //! The serve loop: take the oldest session from the spool, then the things that are due. It wakes
 //! when a file appears in the spool, and a few times a second for what depends on the time.
 
-use std::ffi::CString;
+use std::collections::HashSet;
+use std::ffi::{CString, OsString};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -98,21 +99,25 @@ fn is_ready(mut events: &[u8]) -> bool {
     false
 }
 
-/// What the loop remembers of its notices (unix seconds).
+/// What the loop remembers: when it last gave a notice (unix seconds), and the files it could
+/// neither handle nor move.
 #[derive(Default)]
 pub struct Notices {
+    skipped: HashSet<OsString>,
     mic_at: f64,
     mic_retry_at: f64,
     call_at: f64,
 }
 
-/// The oldest file waiting in `spool`: any `<name>.json` that is no hidden one, by name.
-fn oldest(spool: &Path) -> Option<PathBuf> {
+/// The oldest file waiting in `spool`: any `<name>.json` that is no hidden one, by name, without
+/// those `skipped`.
+fn oldest(spool: &Path, skipped: &HashSet<OsString>) -> Option<PathBuf> {
     let files = std::fs::read_dir(spool).into_iter().flatten().flatten();
     let waiting = files.map(|f| f.file_name()).filter(|name| {
         let name = name.as_bytes();
         name.ends_with(b".json") && !name.starts_with(b".")
     });
+    let waiting = waiting.filter(|name| !skipped.contains(name));
     waiting.min().map(|name| spool.join(name))
 }
 
@@ -138,7 +143,7 @@ impl Relay {
     /// One pass; true when a session was taken, so the next may be waiting.
     pub fn pass(&self, notices: &mut Notices) -> bool {
         self.check_barge(); // first: a stop is not for a later request
-        let took = self.take_next();
+        let took = self.take_next(notices);
         self.step(|relay, st| relay.deliver_due_yes(st));
         self.step(|relay, st| relay.expire_questions(st));
         self.step(|relay, st| relay.expire_hold(st));
@@ -156,55 +161,72 @@ impl Relay {
         }
     }
 
-    fn take_next(&self) -> bool {
-        let Some(file) = oldest(&self.shared.config.files.spool) else {
+    fn take_next(&self, notices: &mut Notices) -> bool {
+        let Some(file) = oldest(&self.shared.config.files.spool, &notices.skipped) else {
             return false;
         };
         match self.take(&file) {
             Ok(taken) => taken,
             Err(e) => {
                 self.say_failure(&e);
-                true
+                if let Some(name) = self.set_aside(&file) {
+                    notices.skipped.insert(name);
+                }
+                false
             }
         }
     }
 
-    /// Claim one spool file and act on it. False when somebody else had it.
+    /// A file that failed is kept as `<name>.bad`, so it is reported once. The name of one that
+    /// cannot even be moved, which is not tried again.
+    fn set_aside(&self, file: &Path) -> Option<OsString> {
+        let notes = &self.shared.config.files.notes;
+        let name = file.file_name()?;
+        if !file.exists() {
+            return None;
+        }
+        let bad = notes.join(format!("{}.bad", name.to_string_lossy()));
+        if let Err(e) = std::fs::rename(file, &bad) {
+            let shown = name.to_string_lossy();
+            log(&format!("cannot move {shown}, skipping it: {e}"));
+            return Some(name.to_os_string());
+        }
+        let wav = file.with_extension("wav");
+        let _ = std::fs::rename(&wav, notes.join(wav.file_name()?));
+        log(&format!("unreadable session moved to {}", bad.display()));
+        None
+    }
+
+    /// Take one spool file and act on it. False when somebody else had it.
     fn take(&self, file: &Path) -> Outcome<bool> {
         let files = &self.shared.config.files;
-        let name = file.file_name().unwrap_or_default();
-        let shown = name.to_string_lossy().into_owned();
         if read_unfinished(file, self.shared.now()) {
             return Ok(false);
         }
-        let Some(mine) = files::claim(file)? else {
+        let Some(note) = files::claim(file, &files.notes)? else {
             return Ok(false);
         };
-        let note = files.notes.join(name);
-        let content = std::fs::read(&mine)?;
+        let content = std::fs::read(&note)?;
         let session = match parse(&content) {
             Ok(Content::Announce(announce)) => {
-                files::remove(&mine)?;
+                files::remove(&note)?;
                 self.announce(&announce);
                 return Ok(true);
             }
             Ok(Content::Session(session)) => session,
             Err(why) => {
-                // kept beside the sessions, so it is reported once
-                let bad = files.notes.join(format!("{shown}.bad"));
-                let to = if why.stays_as_json() { &note } else { &bad };
-                std::fs::rename(&mine, to)?;
-                let wav = file.with_extension("wav");
-                let kept = files.notes.join(wav.file_name().unwrap_or_default());
-                let _ = std::fs::rename(&wav, kept);
                 self.say_failure(&Fault::new("ValueError", why.reason()));
-                if !why.stays_as_json() {
-                    log(&format!("unreadable session moved to {}", bad.display()));
+                if why.stays_as_json() {
+                    return Ok(true);
                 }
+                let bad = note.with_extension("json.bad"); // reported once, and not a session
+                std::fs::rename(&note, &bad)?;
+                let wav = file.with_extension("wav");
+                let _ = std::fs::rename(&wav, note.with_extension("wav"));
+                log(&format!("unreadable session moved to {}", bad.display()));
                 return Ok(true);
             }
         };
-        std::fs::rename(&mine, &note)?;
         // the name inside the spool, whatever path the json holds
         let audio = Path::new(&session.audio).file_name().unwrap_or_default();
         let wav = files.notes.join(audio);
@@ -302,7 +324,6 @@ impl Relay {
         for stale in [&files.speaking, &files.barge, &files.pending] {
             files::clear(stale);
         }
-        files::recover(&files.spool, &files.notes);
         match std::fs::read_to_string(&files.notes_room) {
             Ok(_) => Ok(()),
             Err(e) => Err(format!(
@@ -333,7 +354,7 @@ mod tests {
         std::fs::write(&file, "{\"text\": \"lamp on\"}").expect("write");
         let at = files::changed_at(&file).expect("time");
         assert!(!read_unfinished(&file, at + 0.2));
-        assert_eq!(oldest(dir.path()), Some(file));
+        assert_eq!(oldest(dir.path(), &HashSet::new()), Some(file));
     }
 
     #[test]

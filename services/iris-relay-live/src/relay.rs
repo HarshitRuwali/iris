@@ -1441,35 +1441,38 @@ impl Relay {
         if stream.handed() > 0 {
             return false;
         }
-        let mut again = false;
+        let mut failed = None;
         let started = self.locked(|st| {
             let fits = |r: &Run| r.id == id && r.model.is_some() && r.you;
             let Some(at) = st.runs.iter().position(fits) else {
                 return;
             };
             let run = st.runs.remove(at);
-            again = true;
-            let model = run.model.unwrap_or_default();
+            let model = run.model.as_deref().unwrap_or_default();
             log(&format!("lookup: run on {model} failed, default model"));
             let lane = Lane {
                 decided: true,
                 // without the note it carried: that is added again
-                text: run.ask,
+                text: run.ask.clone(),
                 ..Lane::default()
             };
-            self.start_run(st, run.req, lane);
+            self.start_run(st, run.req.clone(), lane);
+            failed = Some(run);
         });
+        let Some(run) = failed else {
+            return false;
+        };
         if let Err(e) = started {
             log(&format!(
                 "lookup: default model run not started: {}",
                 e.kind
             ));
-            self.say_failure(&e);
+            // the failed run is the request's again, and is reported like any other
+            self.under_lock(|st| st.runs.push(run));
+            return false;
         }
-        if again {
-            stream.barged();
-        }
-        again
+        stream.barged();
+        true
     }
 
     // ---- small things of the serve loop ----
@@ -1484,7 +1487,7 @@ impl Relay {
     /// says it was Hermes.
     pub fn say_failure(&self, e: &Fault) {
         log(&format!("error: {e}"));
-        self.voice.tell(if e.is_gateway() {
+        self.voice.apologise(if e.is_gateway() {
             "Sorry, something went wrong reaching Hermes."
         } else {
             "Sorry, something went wrong."

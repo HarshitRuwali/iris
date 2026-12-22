@@ -6,6 +6,7 @@ use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -139,14 +140,16 @@ fn command(argv: &[&str]) -> Outcome<Command> {
 }
 
 /// Read a pipe of a child to its end in a thread.
-fn drain(pipe: Option<impl Read + Send + 'static>) -> std::thread::JoinHandle<Vec<u8>> {
+fn drain(pipe: Option<impl Read + Send + 'static>) -> Receiver<Vec<u8>> {
+    let (tx, rx) = channel();
     std::thread::spawn(move || {
         let mut bytes = Vec::new();
         if let Some(mut pipe) = pipe {
             let _ = pipe.read_to_end(&mut bytes);
         }
-        bytes
-    })
+        let _ = tx.send(bytes);
+    });
+    rx
 }
 
 /// Wait for `child` until `deadline`; `None` when it is still running then.
@@ -167,7 +170,8 @@ fn wait_until(child: &mut Child, deadline: Instant) -> Outcome<Option<i32>> {
     }
 }
 
-/// Run `command` to its end with `input` on its standard input.
+/// Run `command` to its end with `input` on its standard input. `timeout` covers all of it: the
+/// input it may not read, and a child of its own that keeps its output open.
 fn finish(mut command: Command, input: Option<&str>, timeout: f64) -> Outcome<Ran> {
     if input.is_some() {
         command.stdin(Stdio::piped());
@@ -176,25 +180,32 @@ fn finish(mut command: Command, input: Option<&str>, timeout: f64) -> Outcome<Ra
     let mut child = command.spawn()?;
     let deadline = Instant::now() + crate::clock::span(timeout);
     let (out, err) = (drain(child.stdout.take()), drain(child.stderr.take()));
-    if let (Some(text), Some(mut pipe)) = (input, child.stdin.take()) {
+    if let (Some(text), Some(mut pipe)) = (input.map(str::to_string), child.stdin.take()) {
         // a command that does not read its input still says how it ended
-        let _ = pipe.write_all(text.as_bytes());
+        std::thread::spawn(move || pipe.write_all(text.as_bytes()));
     }
-    let Some(code) = wait_until(&mut child, deadline)? else {
+    let code = wait_until(&mut child, deadline)?;
+    if code.is_none() {
         let _ = child.kill();
         let _ = child.wait();
-        return Err(Fault::new(
+    }
+    let text = |pipe: Receiver<Vec<u8>>| {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let bytes = pipe.recv_timeout(left).ok()?;
+        Some(String::from_utf8_lossy(&bytes).into_owned())
+    };
+    let ran = code.and_then(|code| {
+        Some(Ran {
+            code,
+            stdout: text(out)?,
+            stderr: text(err)?,
+        })
+    });
+    ran.ok_or_else(|| {
+        Fault::new(
             "TimeoutExpired",
             format!("timed out after {timeout} seconds"),
-        ));
-    };
-    let text = |t: std::thread::JoinHandle<Vec<u8>>| {
-        String::from_utf8_lossy(&t.join().unwrap_or_default()).into_owned()
-    };
-    Ok(Ran {
-        code,
-        stdout: text(out),
-        stderr: text(err),
+        )
     })
 }
 
@@ -427,6 +438,8 @@ pub mod fake {
         pub score: Mutex<Option<f64>>,
         pub silent: AtomicBool,
         pub mute_speech: AtomicBool,
+        /// A player started now never exits by itself.
+        pub stuck: AtomicBool,
     }
 
     impl World {
@@ -464,6 +477,16 @@ pub mod fake {
         fn stop(&mut self) {}
     }
 
+    struct Stuck(Arc<World>);
+    impl Playing for Stuck {
+        fn ended(&mut self) -> bool {
+            false
+        }
+        fn stop(&mut self) {
+            self.0.note("stopped".to_string());
+        }
+    }
+
     impl Commands for Hands {
         fn run(&self, argv: &[&str], _timeout: f64) -> Outcome<Ran> {
             let line = argv.join(" ");
@@ -490,6 +513,9 @@ pub mod fake {
         fn play(&self, file: &Path) -> Outcome<Box<dyn Playing>> {
             let name = file.file_name().unwrap_or_default().to_string_lossy();
             self.0.note(format!("play {name}"));
+            if self.0.stuck.load(Ordering::SeqCst) {
+                return Ok(Box::new(Stuck(Arc::clone(&self.0))));
+            }
             Ok(Box::new(Over))
         }
     }
@@ -569,6 +595,20 @@ mod tests {
         assert_eq!(gone.map_err(|f| f.kind), Err("FileNotFoundError"));
         let fed = finish(command(&["/bin/cat"]).unwrap(), Some("-x\nMEDIA:/y"), 5.0);
         assert_eq!(fed.map(|r| r.stdout), Ok("-x\nMEDIA:/y".to_string()));
+    }
+
+    #[test]
+    fn a_child_that_keeps_the_output_open_is_covered_by_the_limit() {
+        let began = Instant::now();
+        let held = Shell.run(&["/bin/sh", "-c", "/bin/sleep 6 & echo done"], 0.3);
+        assert_eq!(held.map_err(|f| f.kind), Err("TimeoutExpired"));
+        let deaf = finish(
+            command(&["/bin/sleep", "6"]).unwrap(),
+            Some(&"x".repeat(1 << 20)),
+            0.3,
+        );
+        assert_eq!(deaf.map_err(|f| f.kind), Err("TimeoutExpired"));
+        assert!(began.elapsed() < Duration::from_secs(3));
     }
 
     #[test]

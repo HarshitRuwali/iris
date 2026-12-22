@@ -8,7 +8,7 @@ use std::io::BufRead;
 use std::path::Path;
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError};
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use iris_core::envfile::Secret;
 use iris_core::text::trim;
@@ -25,7 +25,13 @@ pub const FIRST: Duration = Duration::from_secs(3);
 pub const TOTAL: Duration = Duration::from_secs(15);
 
 /// A streamed reply.
-pub enum Reply {
+pub struct Reply {
+    lines: Source,
+    /// Nothing is read after that: the reply ends there.
+    end: Instant,
+}
+
+enum Source {
     Plain(Lines),
     /// Lines read by a thread of the TLS client, each awaited at most so long.
     Aside(Receiver<Outcome<String>>, Duration),
@@ -33,9 +39,10 @@ pub enum Reply {
 
 impl Reply {
     fn next_line(&mut self) -> Outcome<Option<String>> {
-        match self {
-            Reply::Plain(lines) => lines.next_line(),
-            Reply::Aside(lines, wait) => match lines.recv_timeout(*wait) {
+        let left = self.end.saturating_duration_since(Instant::now());
+        match &mut self.lines {
+            Source::Plain(lines) => lines.next_line(),
+            Source::Aside(lines, wait) => match lines.recv_timeout(left.min(*wait)) {
                 Ok(line) => line.map(Some),
                 Err(RecvTimeoutError::Disconnected) => Ok(None),
                 Err(RecvTimeoutError::Timeout) => Err(Fault::new("TimeoutError", "timed out")),
@@ -44,9 +51,16 @@ impl Reply {
     }
 
     /// The next piece of the model's text, `None` at the end. Everything else in the stream is
-    /// stepped over.
+    /// stepped over, and none of it makes the reply last longer than [`TOTAL`].
     pub fn next_text(&mut self) -> Outcome<Option<String>> {
-        while let Some(line) = self.next_line()? {
+        while Instant::now() < self.end {
+            let line = match self.next_line() {
+                Err(e) if e.is_timeout() && Instant::now() >= self.end => return Ok(None),
+                line => line?,
+            };
+            let Some(line) = line else {
+                return Ok(None);
+            };
             let text = text_of(&line)?;
             if !text.is_empty() {
                 return Ok(Some(text));
@@ -123,15 +137,17 @@ fn as_messages(chat: &Value) -> Value {
     })
 }
 
-/// Ask the model; an answer that is no success is an error.
+/// Ask the model; an answer that is no success is an error. Each step of the exchange gets
+/// `wait`, all of it [`TOTAL`].
 pub fn ask(fast: &Fast, body: &Value, wait: Duration) -> Outcome<Reply> {
+    let end = Instant::now() + TOTAL;
     if !fast.claude {
         // the model queue takes any token
         let headers = [
             ("Authorization", "Bearer iris"),
             ("Accept", "text/event-stream"),
         ];
-        return post(&fast.url, &headers, body, wait);
+        return post(&fast.url, &headers, body, wait, end);
     }
     let key = read_key(&fast.key_file)?;
     let headers = [
@@ -139,16 +155,25 @@ pub fn ask(fast: &Fast, body: &Value, wait: Duration) -> Outcome<Reply> {
         ("anthropic-version", "2026-10-21"),
         ("Accept", "text/event-stream"),
     ];
-    post(&fast.url, &headers, &as_messages(body), wait)
+    post(&fast.url, &headers, &as_messages(body), wait, end)
 }
 
-fn post(url: &str, headers: &[(&str, &str)], body: &Value, wait: Duration) -> Outcome<Reply> {
+fn post(
+    url: &str,
+    headers: &[(&str, &str)],
+    body: &Value,
+    wait: Duration,
+    end: Instant,
+) -> Outcome<Reply> {
     if !is_plain(url) {
-        return post_tls(url, headers, body, wait);
+        return post_tls(url, headers, body, wait, end);
     }
     let answer = request("POST", url, headers, Some(body), wait)?;
     refuse(answer.status)?;
-    Ok(Reply::Plain(answer.lines()))
+    Ok(Reply {
+        lines: Source::Plain(answer.lines_until(end)),
+        end,
+    })
 }
 
 fn refuse(status: u16) -> Outcome<()> {
@@ -169,7 +194,13 @@ fn tls_fault(e: &ureq::Error) -> Fault {
 
 /// The same over TLS. A thread reads the lines, so each can be awaited on its own; it ends with
 /// the answer, when the reply is dropped, or at [`TOTAL`].
-fn post_tls(url: &str, headers: &[(&str, &str)], body: &Value, wait: Duration) -> Outcome<Reply> {
+fn post_tls(
+    url: &str,
+    headers: &[(&str, &str)],
+    body: &Value,
+    wait: Duration,
+    end: Instant,
+) -> Outcome<Reply> {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
     let agent = AGENT.get_or_init(|| {
         let config = ureq::Agent::config_builder()
@@ -201,7 +232,10 @@ fn post_tls(url: &str, headers: &[(&str, &str)], body: &Value, wait: Duration) -
             }
         }
     });
-    Ok(Reply::Aside(rx, wait))
+    Ok(Reply {
+        lines: Source::Aside(rx, wait),
+        end,
+    })
 }
 
 #[cfg(test)]
@@ -367,16 +401,39 @@ mod tests {
     #[test]
     fn the_tls_client_gives_the_same_text_and_the_same_patience() {
         let headers = [("x-api-key", "k")];
+        let end = || Instant::now() + TOTAL;
         let (url, served) = serve(&[piece("One. "), piece("Two.")], 0);
-        let reply = post_tls(&url, &headers, &json!({"a": 1}), FIRST).and_then(all);
+        let reply = post_tls(&url, &headers, &json!({"a": 1}), FIRST, end()).and_then(all);
         assert_eq!(reply.as_deref(), Ok("One. Two."));
         assert!(served.join().expect("served").contains("x-api-key: k\r\n"));
         let (url, _served) = serve(&[piece("One. ")], 600);
         let short = Duration::from_millis(100);
-        let stalled = post_tls(&url, &headers, &json!({}), short).and_then(all);
+        let stalled = post_tls(&url, &headers, &json!({}), short, end()).and_then(all);
         assert!(stalled.is_err_and(|e| e.is_timeout()));
-        let gone = post_tls("http://127.0.0.1:9/", &headers, &json!({}), short);
+        let gone = post_tls("http://127.0.0.1:9/", &headers, &json!({}), short, end());
         assert!(gone.is_err());
+    }
+
+    #[test]
+    fn a_server_that_sends_everything_but_text_does_not_hold_the_reply_open() {
+        // comments, empty lines, and a line that never ends
+        for noise in [": queued\n\n", "\n", "x"] {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+            let url = format!("http://{}/", listener.local_addr().expect("addr"));
+            std::thread::spawn(move || {
+                let (mut conn, _) = listener.accept().expect("accept");
+                let _ = conn.read(&mut [0; 4096]);
+                let _ = conn.write_all(b"HTTP/1.1 200 OK\r\n\r\n");
+                while conn.write_all(noise.as_bytes()).is_ok() {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            });
+            let began = Instant::now();
+            let end = began + Duration::from_millis(300);
+            let mut reply = post(&url, &[], &json!({}), FIRST, end).expect("reply");
+            assert_eq!(reply.next_text(), Ok(None), "{noise:?}");
+            assert!(began.elapsed() < Duration::from_secs(2), "{noise:?}");
+        }
     }
 
     #[test]

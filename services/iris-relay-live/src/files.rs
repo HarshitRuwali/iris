@@ -93,34 +93,15 @@ impl SpoolLock {
     }
 }
 
-/// Take the spool file `path` for this relay: a rename to a private name, which only one process
-/// can win. `None` when somebody else had it first.
-pub fn claim(path: &Path) -> io::Result<Option<PathBuf>> {
-    let private = path.with_file_name(format!(".{}{TAKEN}", name(path)));
-    match fs::rename(path, &private) {
-        Ok(()) => Ok(Some(private)),
+/// Take the spool file `path` for this relay by moving it to `notes`, which only one process can
+/// do; its place there. `None` when somebody else had it first. Nothing is left in the spool, so
+/// a relay that is killed while it handles a session leaves it kept and not run.
+pub fn claim(path: &Path, notes: &Path) -> io::Result<Option<PathBuf>> {
+    let kept = notes.join(path.file_name().unwrap_or_default());
+    match fs::rename(path, &kept) {
+        Ok(()) => Ok(Some(kept)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
-    }
-}
-
-/// The end of a claimed file's name.
-const TAKEN: &str = ".taken";
-
-/// Files a relay claimed and never finished (it was killed in between): kept in `notes`, never
-/// acted on, since nobody can say how much of it was done.
-pub fn recover(spool: &Path, notes: &Path) {
-    let names = fs::read_dir(spool).into_iter().flatten().flatten();
-    for entry in names {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let Some(session) = name.strip_prefix('.').and_then(|n| n.strip_suffix(TAKEN)) else {
-            continue;
-        };
-        if fs::rename(entry.path(), notes.join(session)).is_ok() {
-            log(&format!(
-                "session {session} was cut off by a restart: kept, not run"
-            ));
-        }
     }
 }
 
@@ -134,6 +115,8 @@ mod tests {
     #[test]
     fn a_spool_file_is_claimed_once_however_many_try() {
         let dir = Scratch::new("claim").expect("scratch");
+        let notes = dir.join("notes");
+        fs::create_dir(&notes).expect("mkdir");
         let won = AtomicUsize::new(0);
         for n in 0..50 {
             let file = dir.join(format!("{n}.json"));
@@ -141,7 +124,7 @@ mod tests {
             std::thread::scope(|s| {
                 for _ in 0..4 {
                     s.spawn(|| {
-                        if claim(&file).expect("claim").is_some() {
+                        if claim(&file, &notes).expect("claim").is_some() {
                             won.fetch_add(1, SeqCst);
                         }
                     });
@@ -159,18 +142,6 @@ mod tests {
         assert!(SpoolLock::take(dir.path()).expect("lock").is_none());
         drop(first);
         assert!(SpoolLock::take(dir.path()).expect("lock").is_some());
-    }
-
-    #[test]
-    fn a_claimed_file_left_behind_is_kept_and_not_run() {
-        let dir = Scratch::new("recover").expect("scratch");
-        let notes = dir.join("notes");
-        fs::create_dir(&notes).expect("mkdir");
-        fs::write(dir.join("7.json"), "{}").expect("write");
-        claim(&dir.join("7.json")).expect("claim").expect("mine");
-        recover(dir.path(), &notes);
-        assert!(notes.join("7.json").exists());
-        assert_eq!(iris_spool::list(dir.path()).expect("list").len(), 0);
     }
 
     #[test]

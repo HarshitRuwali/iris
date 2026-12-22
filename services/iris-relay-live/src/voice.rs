@@ -167,6 +167,8 @@ const CALL_HOLD_MAX: usize = 10;
 const MUTED_NOTE: &str = "(speaker muted) ";
 /// How long a post stands for the text it was made with.
 const COVER_S: f64 = 600.0;
+/// The longest a clip may play.
+const CLIP_S: f64 = 300.0;
 /// How often playback looks for a `.barge`.
 const PLAY_POLL: Duration = Duration::from_millis(25);
 /// How often a held-back reply looks whether its turn has come.
@@ -237,6 +239,20 @@ impl Voice {
     /// Say `text` now, belonging to no request.
     pub fn tell(&self, text: &str) {
         self.say(Item::new(text, 0, None, None));
+    }
+
+    /// Say that something failed, unless that is what she is saying or is about to say last.
+    pub fn apologise(&self, text: &str) {
+        let same = |i: Option<&Item>| i.is_some_and(|i| i.text == text);
+        let waits = {
+            let held = lock(&self.call);
+            let line = lock(&self.line);
+            let next = line.queue.last().or(line.playing.as_ref());
+            same(held.last()) || same(next)
+        };
+        if !waits {
+            self.tell(text);
+        }
     }
 
     fn push(&self, mut item: Item) {
@@ -723,9 +739,12 @@ impl Voice {
         };
         match self.shared.fx.clips.play(&wav) {
             Ok(mut player) => {
-                while !player.ended() {
+                // stopped as `player` goes, so a player that hangs does not silence her for good
+                let end = self.shared.mono() + CLIP_S;
+                while !player.ended() && self.shared.mono() < end {
                     std::thread::sleep(PLAY_POLL);
                 }
+                player.stop();
             }
             Err(e) => log(&format!("clip not played: {}", e.kind)),
         }
@@ -982,6 +1001,41 @@ mod tests {
         std::thread::sleep(Duration::from_millis(50));
         assert_eq!(*lock(&r.desk.0), [Barge::Stop]);
         assert_eq!(r.fakes.world.seen("play").len(), 0);
+    }
+
+    #[test]
+    fn the_same_apology_is_not_queued_twice_in_a_row() {
+        let r = room();
+        r.voice.start_call(30).expect("call"); // nothing leaves the queue
+        for _ in 0..50 {
+            r.voice.apologise("Sorry.");
+        }
+        r.voice.tell("Between.");
+        r.voice.apologise("Sorry.");
+        assert_eq!(lock(&r.voice.call).len(), 3);
+        r.voice.end_call();
+        assert_eq!(r.until("say", 4).len(), 4);
+        r.voice.apologise("Sorry.");
+        assert_eq!(r.until("say", 5).len(), 5, "a later failure is said again");
+    }
+
+    #[test]
+    fn a_clip_player_that_never_exits_is_stopped_and_she_speaks_again() {
+        let r = room();
+        let working = r.voice.shared.config.files.data.join("working");
+        std::fs::create_dir_all(&working).expect("mkdir");
+        std::fs::write(working.join("a.wav"), "RIFF").expect("clip");
+        r.fakes.world.stuck.store(true, Ordering::SeqCst);
+        let voice = Arc::clone(&r.voice);
+        std::thread::spawn(move || voice.play_working());
+        assert_eq!(r.until("play", 1), ["a.wav"]);
+        r.fakes.world.stuck.store(false, Ordering::SeqCst);
+        r.voice.tell("Still here.");
+        std::thread::sleep(Duration::from_millis(60));
+        assert_eq!(r.fakes.world.seen("play").len(), 1, "one sound at a time");
+        r.fakes.clock.forward(301.0);
+        assert_eq!(r.until("play", 2).len(), 2);
+        assert_eq!(r.fakes.world.seen("stopped").len(), 1);
     }
 
     #[test]

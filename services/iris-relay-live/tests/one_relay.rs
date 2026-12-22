@@ -154,9 +154,11 @@ fn a_relay_that_takes_no_lock_still_shares_no_session() {
         let file = dir.join(format!("{n}.json"));
         std::fs::write(&file, "{}").expect("write");
         let moved = dir.join(format!("{n}.kept"));
+        let notes = dir.join("notes");
+        std::fs::create_dir_all(&notes).expect("mkdir");
         std::thread::scope(|s| {
             let old = s.spawn(|| std::fs::rename(&file, &moved).is_ok());
-            let new = iris_relay_live::files::claim(&file)
+            let new = iris_relay_live::files::claim(&file, &notes)
                 .expect("claim")
                 .is_some();
             acted += usize::from(old.join().expect("old")) + usize::from(new);

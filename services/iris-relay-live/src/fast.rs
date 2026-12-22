@@ -9,7 +9,7 @@ use std::time::Instant;
 use iris_intents::Origin;
 use serde_json::{json, Value};
 
-use crate::chat::{self, FIRST, TOTAL};
+use crate::chat::{self, FIRST};
 use crate::clock::{lock, log, span, spawn, strftime};
 use crate::fault::{Fault, Outcome};
 use crate::header::{
@@ -331,12 +331,8 @@ impl Relay {
 
     fn fast_stream(&self, answer: &mut Answer<'_>, recent: &[Exchange]) -> Outcome<bool> {
         let body = self.fast_body(answer, recent);
-        let deadline = Instant::now() + TOTAL;
         let mut reply = chat::ask(&self.shared.config.fast, &body, FIRST)?;
-        while Instant::now() < deadline {
-            let Some(delta) = reply.next_text()? else {
-                break;
-            };
+        while let Some(delta) = reply.next_text()? {
             if answer.req.cancelled() {
                 log("fast: request cancelled");
                 self.forget_runs(answer.req);
