@@ -113,10 +113,10 @@ lines up with the `SHADOW` and `WAKE` lines:
 ## The GPU engine
 
 `ASR_ENGINE=gpu` moves the recogniser's encoder to an integrated GPU. The model files, the
-features, the hotword settings and the retry of an empty decode stay the same, and so do the
-scores of `tools/asr-bench`; single transcripts can differ in a word, because the CPU engine
-rounds its activations to bytes and this one does not. What it needs and how it was measured is
-in [libs/iris-parakeet](../../../libs/iris-parakeet/README.md).
+features, the hotword settings and the retry of an empty decode stay the same. The scores of
+`tools/asr-bench` are equal within their noise, but on unclear speech the two engines often
+choose different words. What it needs, how it was measured and how close the two are is in
+[libs/iris-parakeet](../../../libs/iris-parakeet/README.md).
 
 Switch it on in `~/.config/iris/env`, which the unit loads:
 

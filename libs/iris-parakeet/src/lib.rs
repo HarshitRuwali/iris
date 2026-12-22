@@ -1,8 +1,8 @@
 //! The Parakeet Unified recogniser (0.6B, int8) with its encoder on an integrated GPU.
 //!
-//! It reads the files sherpa-onnx uses and gives the text sherpa-onnx gives, up to the
-//! rounding noise of the quantised graph: the same features, the same byte weights, the same
-//! search with boosted hotwords. The encoder, nine tenths of the work, runs in Vulkan compute
+//! It reads the files sherpa-onnx uses and does what sherpa-onnx does with them: the same
+//! features, the same byte weights, the same search with boosted hotwords. Only the rounding of
+//! the activations differs (see the README, "How close it is to sherpa-onnx"). The encoder, nine tenths of the work, runs in Vulkan compute
 //! shaders; the CPU only prepares its input and searches its output.
 
 #[cfg(target_arch = "x86_64")]

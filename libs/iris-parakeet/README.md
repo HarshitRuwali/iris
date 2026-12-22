@@ -58,6 +58,11 @@ an independent implementation to check them against.
 `encoder` compares each part of the first two layers with reference dumps and prints the time the
 GPU spends per kind of work. `transcribe` speaks the protocol of `iris-listen --transcribe`.
 
-The quantised graph itself is not a precise reference: a change of one part in a million in its
-input moves its output by a sixteenth, and flips words in one transcript in twenty. Compare
-scores over many clips, not transcripts one by one.
+## How close it is to sherpa-onnx
+
+On clear speech both give the same text. On unclear speech from across a room they often choose
+different words, and over many clips neither is right more often. sherpa-onnx does that with
+itself: noise of one bit in the audio, which nobody can hear, already changes its words in every
+third or fourth such clip, because the quantised graph rounds every activation to eight bits.
+So compare scores over many clips, not transcripts one by one, and expect the scores themselves
+to move a little between two runs with such noise.
