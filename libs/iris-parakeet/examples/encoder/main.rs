@@ -1,5 +1,6 @@
 //! `encoder <encoder.int8.onnx> <features.f32> <reference dir>`: compare the features (made from
-//! `samples.f32` beside them) and the first two layers with reference dumps, then print times.
+//! `samples.f32` beside them), the first two layers and the whole encoder with the reference dumps
+//! that are there, then print times.
 #[cfg(target_arch = "x86_64")]
 mod run;
 

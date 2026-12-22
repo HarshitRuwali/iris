@@ -55,8 +55,9 @@ tools/asr-bench/bench.py decode --out <dir> --name gpu -- target/release/example
 The shader tests also run on Mesa's software Vulkan (`VK_DRIVER_FILES=.../lvp_icd.json`), which is
 an independent implementation to check them against.
 
-`encoder` compares each part of the first two layers with reference dumps and prints the time the
-GPU spends per kind of work. `transcribe` speaks the protocol of `iris-listen --transcribe`.
+`encoder` compares the parts of the first two layers and the whole encoder with reference dumps,
+and prints the time the GPU spends per kind of work. `transcribe` speaks the protocol of
+`iris-listen --transcribe`.
 
 ## Measured
 
@@ -89,8 +90,11 @@ one bit was added to the audio, which nobody can hear.
   often choose different words, and neither is right more often. sherpa-onnx does that with
   itself: the bit of noise changes its words in every third or fourth clip of that bench. So
   compare scores over many clips, not transcripts one by one.
-- **Text without speech.** The GPU engine writes something down more readily. The shipped graph
-  rounds every activation to eight bits, and this engine does not. The same graph without that
-  rounding, run by ONNX Runtime, finds text in the same clips as this engine (91 of the 92). With
-  the original model and a hotword score of 4 the lean shows on both sides: text in 55 clips
-  without speech instead of 50, and 15 utterances lost instead of 22.
+- **Text without speech.** The GPU engine writes something down more readily, because it leaves
+  out a rounding: the shipped graph rounds every activation to eight bits. The same graph without
+  that, run by ONNX Runtime, finds text in the same clips as this engine (91 of the 92, before an
+  empty result is tried once more). With the original model and a hotword score of 4 the lean
+  shows on both sides: text in 55 clips without speech instead of 50, and 15 utterances lost
+  instead of 22.
+- **Numbers.** Against the graph without that rounding, what leaves the GPU agrees to 60 dB. The
+  shipped graph is 21 dB away from it.

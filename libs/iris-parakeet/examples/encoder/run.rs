@@ -72,7 +72,8 @@ pub fn run() -> Result<(), String> {
     Ok(())
 }
 
-/// The running sum after the dispatches up to each point the reference has.
+/// Compare with the dumps that are in `dir`: the running sum after each part of the first layer and
+/// after the second, and what leaves the GPU after all 24 and the joiner's projection.
 fn compare_parts(encoder: &mut Encoder, x: &[f32], dir: &Path) -> Result<(), String> {
     let points = [
         ("pos_in", 6),
@@ -83,8 +84,14 @@ fn compare_parts(encoder: &mut Encoder, x: &[f32], dir: &Path) -> Result<(), Str
         ("last", 36),
     ];
     for (name, count) in points {
-        let got = encoder.run_part(x, count)?;
-        compare(name, &got, &floats(&dir.join(format!("{name}.f32"))));
+        let dump = dir.join(format!("{name}.f32"));
+        if dump.exists() {
+            compare(name, &encoder.run_part(x, count)?, &floats(&dump));
+        }
+    }
+    let dump = dir.join("exit.f32");
+    if dump.exists() {
+        compare("exit", &encoder.run(x)?, &floats(&dump));
     }
     Ok(())
 }
