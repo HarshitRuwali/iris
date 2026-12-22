@@ -732,6 +732,10 @@ mod tests {
         }
         assert_eq!(s.handed(), 0);
         let s = d.stream(1000.0);
+        s.feed("[IGN");
+        s.boundary(); // a tool starts in the middle of it
+        assert_eq!(s.handed(), 0);
+        let s = d.stream(1000.0);
         s.feed("I would delete the branch. Yes or no? ");
         assert_eq!(s.handed(), 1);
         let q = Question::new(crate::request::Asker::Confirm, "r", "s", "?".into(), 1000.0);
