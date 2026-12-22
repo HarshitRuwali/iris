@@ -1,6 +1,6 @@
 # iris-tts
 
-The program reads no environment variables. `iris-tts --help` prints both command lines:
+`iris-tts --help` prints both command lines:
 
 - **Serve:** `iris-tts --serve <socket-path> <model-dir> [--speaker N] [--threads N]`
   (defaults: speaker 21, 2 threads; `--threads` is 1 to 64). It loads the Kokoro model
@@ -16,6 +16,35 @@ The program reads no environment variables. `iris-tts --help` prints both comman
   the interface of the old `iris-spike-tts` spike, which generated twice to time a warm
   model; this one generates once. `make-clips.sh`, `smoke-test.sh` and the relay's fallback
   call it.
+
+**Reply cache and warm list (off by default).** These two environment variables are the only
+ones the program reads; both apply to serve mode.
+
+| Variable | Default | Effect |
+|---|---|---|
+| `IRIS_TTS_CACHE` | `0` (off) | Keep the audio of the last `N` replies (0 to 256; anything else stops the server at start) of at most 120 characters in memory. A request with the same text, speaker and speed is written from that audio in milliseconds instead of being synthesised. |
+| `IRIS_TTS_WARM` | unset | With the cache on, a file of replies (one per line, `#` comments) to synthesise after the start and keep for good, outside the `N`. A file that cannot be read is logged and ignored. |
+
+Synthesis is most of the time to first sound of a local command, and some of those replies are
+fixed sentences. Only a sentence that was said before, or is on the warm list, gains. A kept
+reply is the same recording every time, while each new synthesis of a sentence sounds slightly
+different. Nothing is kept on disk, so a restart starts again. The socket
+opens as before; the warm list is made one reply at a time while no client is waiting, so a
+request that arrives meanwhile waits for at most the reply being made. Making the list uses
+the synthesis threads for that long after each start, and the journal says `warm done` at the
+end. The startup line carries `cache=N` and a reply from the cache logs `synth_s=0.00`.
+
+`install.sh tts` puts the shipped list (`services/iris-tts/warm.txt`, fixed replies of the
+voice relay) at `~/.local/share/iris/tts-warm.txt`. Turn both on with
+`systemctl --user edit iris-tts`:
+
+```ini
+[Service]
+Environment=IRIS_TTS_CACHE=64
+Environment=IRIS_TTS_WARM=%h/.local/share/iris/tts-warm.txt
+```
+
+They take effect at the next start of `iris-tts.service`; remove the lines to turn them off.
 
 The protocol is one connection, one JSON request line, one JSON reply line, then the
 connection closes. A request is at most 64 KiB, including the newline.

@@ -5,6 +5,8 @@ cargo=(iris-tts)
 files=(
   "0755 @target/release/iris-tts bin/iris-tts"
   "0644 deploy/voice/iris-tts.service units/iris-tts.service"
+  # Read only when IRIS_TTS_WARM names it (off by default).
+  "0644 services/iris-tts/warm.txt data/tts-warm.txt"
 )
 restart=(iris-tts.service)
 

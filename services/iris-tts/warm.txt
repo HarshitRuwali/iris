@@ -1,0 +1,28 @@
+# Replies iris-tts makes ready after a start when IRIS_TTS_CACHE and IRIS_TTS_WARM are set:
+# fixed sentences the voice relay says word for word. One per line.
+Paused.
+Playing.
+Skipped.
+Going back.
+Muted.
+Unmuted.
+Nothing is playing.
+No timer is running.
+No music player is running.
+The player didn't answer.
+Spotify isn't responding.
+Sorry, that didn't work.
+Playing your daylist.
+Music: paused.
+Music: playing.
+Lamp on.
+Lamp off.
+Lamp switched.
+Lamp brighter.
+Lamp dimmer.
+Lamp in music mode.
+Lamp party mode off.
+Good morning, sir.
+Sleep well.
+Talk soon.
+Call mode off.
