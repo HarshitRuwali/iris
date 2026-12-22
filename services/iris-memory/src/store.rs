@@ -167,7 +167,8 @@ pub fn clean_fact_fields(
     Ok((name, description, body))
 }
 
-/// The words of `text` of two or more letters or digits (Python's `[^\W_]{2,}`).
+/// The words of `text` of two or more letters or digits. Unlike Python's `[^\W_]{2,}`, a vowel
+/// sign does not end a word: that would cut Hindi into fragments (see the README).
 pub fn words(text: &str) -> impl Iterator<Item = &str> {
     text.split(|c: char| !(c.is_alphabetic() || c.is_numeric()))
         .filter(|w| chars(w) >= 2)

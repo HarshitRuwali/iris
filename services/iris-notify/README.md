@@ -55,8 +55,10 @@ The next pass (within a minute) uses it; nothing is restarted. Go back with
 `systemctl --user revert iris-notify`.
 
 Differences: the latency percentiles are compiled in (`IRIS_NOTIFY_LATENCY_DIR` is not read);
-a broken source cannot raise, so there is no `source <name> failed:` line; the text of an
-unexpected I/O error is the operating system's.
+a broken source cannot raise, so there is no `source <name> failed:` line, and a damaged event in
+the state file is passed over in silence; a settings file that is not UTF-8 stops both programs
+with exit 1, here with one line where Python prints a traceback; the text of an unexpected I/O
+error is the operating system's.
 
 ## Tests
 

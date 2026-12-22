@@ -49,14 +49,20 @@ const COMMANDS: [Parser; 4] = [
     },
 ];
 
-/// The settings from the environment and then ~/.config/iris/env.
-pub fn load_config() -> Config {
+/// The settings from the environment and then ~/.config/iris/env. A file that cannot be read is
+/// passed over, but one that is not UTF-8 is an error: it may hold the switch that says to do
+/// nothing.
+pub fn load_config() -> Result<Config, &'static str> {
     let mut env = iris_core::envfile::process_env();
     let home = env.get("HOME").map(PathBuf::from).unwrap_or_default();
-    if let Ok(text) = std::fs::read_to_string(home.join(".config/iris/env")) {
-        add_env_file(&text, &mut env);
+    match std::fs::read_to_string(home.join(".config/iris/env")) {
+        Ok(text) => add_env_file(&text, &mut env),
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+            return Err("~/.config/iris/env is not valid UTF-8: nothing done");
+        }
+        Err(_) => {}
     }
-    Config::new(&env, &home)
+    Ok(Config::new(&env, &home))
 }
 
 /// One pass: collect from every enabled source, then deliver.
@@ -352,7 +358,13 @@ pub fn run(args: &[OsString], env: &Env, out: &mut dyn Write) -> i32 {
         Ok(found) => found,
         Err(code) => return code,
     };
-    let cfg = load_config();
+    let cfg = match load_config() {
+        Ok(cfg) => cfg,
+        Err(why) => {
+            log(why);
+            return 1;
+        }
+    };
     let deps = Real { cfg: &cfg, env };
     let done = match found.command {
         "tick" => run_tick(&cfg, &deps),

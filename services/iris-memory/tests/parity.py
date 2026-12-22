@@ -228,9 +228,24 @@ def guard_fuzz(box, stub):
         " ", "\n", "  ", "otp", "code", "zip ", "pin ", "one-time ", "is your ", "4111",
         "1111", "1234", "5678", "9", "0", "666", "000", "123-45-6789", "2345 6789 0123",
         "GB82", "WEST", "ABCDE1234F", "é", "प", ".", ",", "_", "x" * 41, "=> work",
+        # Vowel signs, joiners, other numbers and digits of other scripts.
+        "\u0940", "\u093f", "\u200d", "\u200c", "\u0301", "\u203f", "\u00b2", "\u0130", "\u0131",
+        "\u096a", "\u0967\u0967\u0967", "\u096e\u0968",
     ]  # fmt: skip
     rng = random.Random(7)
-    texts = ["".join(rng.choices(pieces, k=rng.randint(1, 9))) for _ in range(250)]
+    texts = [
+        "कीtoken is abcd1234",
+        "मेरीpassword: hunter22",
+        "code: 4821ी",
+        "ABCDE1234Fी",
+        "a\u200dtoken is abcd1234",
+        "४१११ ११११ ११११ ११११",
+        "GB८२ WEST 1234 5698 7654 32",
+        "=> workी",
+        "one-t\u0131me code 4821",
+        "ONE-T\u0130ME PIN 4821",
+    ]
+    texts += ["".join(rng.choices(pieces, k=rng.randint(1, 9))) for _ in range(490)]
     # Every string of an action is checked on its own, so one run checks twenty-five.
     for at in range(0, len(texts), 25):
         box.run("log", "--origin", "v", "--said=" + texts[at],
@@ -464,6 +479,41 @@ SCENARIOS = [
 ]  # fmt: skip
 
 
+# Recall of Hindi differs, and the difference is pinned here (see the README): Python's words
+# end at every vowel sign, the Rust program's keep them.
+HINDI_FACTS = [
+    ("tea", "चाय की पसंद", "चाय में अदरक"),
+    ("fan", "पंखा", "रात को पंखा धीमा"),
+    ("lamp", "लाइट का रंग", "लैंप का रंग गर्म"),
+]
+# query: what Python finds, what the Rust program finds
+HINDI = {
+    "चाय": ([], ["tea"]),
+    "पंखा": ([], ["fan"]),
+    "रंग": ([], ["lamp"]),
+    "पसंद": (["tea"], ["tea"]),
+}
+
+
+def hindi_recall(rust):
+    """The scenario line of the known difference, and the problem if it changed."""
+    problem = ""
+    for side, program in enumerate((PYTHON, [rust])):
+        stub = Stub()
+        box = Box(program, stub)
+        for name, description, body in HINDI_FACTS:
+            remember(box, "user", name, description, body)
+        for query, wanted in HINDI.items():
+            out = box.run("recall", query).stdout
+            found = re.findall(r"\(user\) (\w+):", out)
+            if found != wanted[side] and not problem:
+                who = ("python", "rust")[side]
+                problem = f"  {who} recall {query!r}: {found}, not {wanted[side]}"
+        stub.shutdown()
+        shutil.rmtree(box.home)
+    return len(HINDI_FACTS) + len(HINDI), problem
+
+
 def window(left, right):
     """Both texts from just before their first difference."""
     left, right = repr(left), repr(right)
@@ -519,6 +569,11 @@ def main():
         )
         if problem:
             print(problem)
+    steps, problem = hindi_recall(rust)
+    failed += bool(problem)
+    print(f"{'FAIL' if problem else 'ok'} hindi_recall: {steps} runs")
+    if problem:
+        print(problem)
     return 1 if failed else 0
 
 

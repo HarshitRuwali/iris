@@ -42,6 +42,10 @@ with open(box / "calls", "a") as calls:
     calls.write(json.dumps([name, args, data]) + "\\n")
 spec = box / "stubs" / (name + (("." + args[2]) if name == "journalctl" else "") + ".json")
 code, out, err = json.loads(spec.read_text()) if spec.exists() else (0, "", "")
+if (box / "stubs" / (name + ".held")).exists():
+    # A child left behind that keeps the output open.
+    import subprocess
+    subprocess.Popen(["/bin/sleep", "12"])
 sys.stdout.write(out)
 sys.stderr.write(err)
 sys.exit(code)
@@ -346,6 +350,25 @@ def speaker(box):
     box.run("tick", IRIS_SINK="alsa_output.none")
 
 
+def held_output(box):
+    """A program that exits and leaves its output held open counts as out of time."""
+    box.stub("wpctl", 0, "Volume: 0.02 [MUTED]\n")
+    (box.home / "stubs/wpctl.held").touch()
+    box.run("tick")
+    box.run("status", "--json")
+
+
+def bad_env_file(box):
+    """A settings file that is not UTF-8 stops the program: it may hold an off switch."""
+    box.presence("home")
+    add_alerts(box, alert("x"))
+    (box.home / ".config/iris/env").write_bytes(b"# caf\xe9\nIRIS_NOTIFY_SPEAK=0\n")
+    for args in (["test", "alert"], ["tick"], ["status"], ["dry-run"]):
+        box.run(*args)
+        # Python says it with a traceback: only the status and the output are compared.
+        box.log[-1] = box.log[-1][:3]
+
+
 def switches(box):
     box.presence("home")
     for kind in ("meeting", "alert", "t3", "speaker"):
@@ -366,7 +389,10 @@ def switches(box):
         box.run("test", "alert")
 
 
-SCENARIOS = [command_line, status, meetings, alerts, t3, summaries, speaker, switches]
+SCENARIOS = [
+    command_line, status, meetings, alerts, t3, summaries, speaker, held_output,
+    bad_env_file, switches,
+]  # fmt: skip
 
 
 def window(left, right):

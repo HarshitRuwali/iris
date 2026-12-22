@@ -3,6 +3,7 @@
 use crate::{Error, Result};
 use fancy_regex::Regex;
 use iris_core::text::is_space;
+use std::borrow::Cow;
 use std::sync::LazyLock;
 
 const PRIVATE_ORIGINS: [&str; 3] = ["mail", "gmail", "calendar"];
@@ -46,6 +47,69 @@ static SSN: LazyLock<Regex> = LazyLock::new(|| {
     compile(r"(?<![\d-])(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4}(?![\d-])")
 });
 
+static LETTER_OR_DIGIT: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"[\p{L}\p{Nd}]").expect("a constant pattern"));
+static NUMBER: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"\p{N}").expect("a constant pattern"));
+static DECIMAL: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"\d").expect("a constant pattern"));
+
+fn is(class: &regex::Regex, c: char) -> bool {
+    class.is_match(c.encode_utf8(&mut [0; 4]))
+}
+
+/// Python's `[^\W_]`: a letter or a number. A vowel sign or a joiner is not one.
+pub(crate) fn py_alnum(c: char) -> bool {
+    if c.is_ascii() {
+        c.is_ascii_alphanumeric()
+    } else {
+        is(&LETTER_OR_DIGIT, c) || is(&NUMBER, c)
+    }
+}
+
+/// The text with every character outside ASCII put in the class Python's `re` has it in. This
+/// engine counts combining marks and joiners as part of a word, so `\b` would miss a keyword
+/// or a secret that one touches. The patterns name ASCII characters only.
+fn as_python_reads(text: &str) -> Cow<'_, str> {
+    if text.is_ascii() {
+        return Cow::Borrowed(text);
+    }
+    Cow::Owned(
+        text.chars()
+            .map(|c| match c {
+                c if c.is_ascii() => c,
+                c if is(&LETTER_OR_DIGIT, c) => c,
+                // A number that is no digit, such as a superscript: part of a word.
+                c if is(&NUMBER, c) => 'é',
+                _ => '\u{fffd}',
+            })
+            .collect(),
+    )
+}
+
+/// Python's IGNORECASE also reads the dotted and the dotless I of Turkish as `i`; the rules
+/// that ignore case are given the text with them replaced.
+fn fold(text: &str) -> Cow<'_, str> {
+    if text.contains(['\u{130}', '\u{131}']) {
+        Cow::Owned(text.replace(['\u{130}', '\u{131}'], "i"))
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
+/// The value of a letter or digit in base 36, a digit of any script included, as `int(c, 36)`.
+fn value(c: char) -> Option<u32> {
+    c.to_digit(36).or_else(|| {
+        // The digits of a script are ten in a row from its zero.
+        is(&DECIMAL, c).then(|| {
+            let before = (0..c as u32)
+                .rev()
+                .take_while(|p| char::from_u32(*p).is_some_and(|p| is(&DECIMAL, p)));
+            before.count() as u32 % 10
+        })
+    })
+}
+
 /// A search that gives up (the backtracking limit) is an error, never a clean text.
 fn found(pattern: &Regex, text: &str) -> std::result::Result<bool, ()> {
     pattern.is_match(text).map_err(drop)
@@ -75,9 +139,7 @@ fn luhn(digits: &[u32]) -> bool {
 
 fn card(text: &str) -> std::result::Result<bool, ()> {
     Ok(matches(&CARD, text)?.iter().any(|m| {
-        // A digit of another script counts in Python's `\d` but not here: such a run is
-        // left to the other rules.
-        let digits: Vec<u32> = m.chars().filter_map(|c| c.to_digit(10)).collect();
+        let digits: Vec<u32> = m.chars().filter_map(value).collect();
         (13..=19).contains(&digits.len()) && luhn(&digits)
     }))
 }
@@ -92,7 +154,7 @@ fn iban(text: &str) -> std::result::Result<bool, ()> {
         let rest = raw[4..]
             .iter()
             .chain(&raw[..4])
-            .filter_map(|c| c.to_digit(36))
+            .filter_map(|&c| value(c))
             .fold(0u32, |r, v| (r * if v > 9 { 100 } else { 10 } + v) % 97);
         rest == 1
     }))
@@ -110,9 +172,10 @@ type Rule = fn(&str) -> std::result::Result<bool, ()>;
 /// The rules in the order they are tried.
 const RULES: [(&str, Rule); 5] = [
     ("secret", |t| {
-        Ok(found(&TOKENS, t)? || found(&ASSIGNED, t)? || opaque(t)?)
+        let folded = fold(t);
+        Ok(found(&TOKENS, &folded)? || found(&ASSIGNED, &folded)? || opaque(t)?)
     }),
-    ("otp", |t| found(&OTP, t)),
+    ("otp", |t| found(&OTP, &fold(t))),
     ("card", card),
     ("bank", iban),
     ("government_id", |t| {
@@ -135,7 +198,7 @@ pub fn check(text: &str) -> Option<&'static str> {
         return Some("unscannable");
     }
     let flat: Vec<&str> = text.split(is_space).filter(|w| !w.is_empty()).collect();
-    category(&flat.join(" ")).unwrap_or(Some("unscannable"))
+    category(&as_python_reads(&flat.join(" "))).unwrap_or(Some("unscannable"))
 }
 
 pub fn assert_clean(texts: &[&str]) -> Result<()> {
@@ -185,6 +248,20 @@ mod tests {
             (&"x ".repeat(100_001), Some("unscannable")),
         ] {
             assert_eq!(check(text), want, "{text:.60}");
+        }
+        // Vowel signs and joiners end a word, and digits of any script are digits.
+        for (text, want) in [
+            ("कीtoken is abcd1234", "secret"),
+            ("मेरीpassword: hunter22", "secret"),
+            ("a\u{200d}token is abcd1234", "secret"),
+            ("one-t\u{131}me code 4821", "otp"),
+            ("T\u{130}ME ONE-T\u{130}ME PIN 4821", "otp"),
+            ("code: 4821ी", "otp"),
+            ("ABCDE1234Fी", "government_id"),
+            ("४१११ ११११ ११११ ११११", "card"),
+            ("GB८२ WEST 1234 5698 7654 32", "bank"),
+        ] {
+            assert_eq!(check(text), Some(want), "{text}");
         }
         assert_eq!(redact("otp 1234"), "[withheld: otp]");
         assert!(private_origin(&["skill:Gmail".into()]));

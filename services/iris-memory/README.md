@@ -336,10 +336,17 @@ Each drop-in is `[Service]`, an empty `ExecStart=` and the new one. A Hermes `mc
 switches by naming `iris-memory-rs` as its command. Go back with `systemctl --user revert` for
 each unit, and the old command in the entry.
 
-Differences: `seed` uses the seed list compiled into the binary; the guard's word boundaries
-follow Unicode as Rust reads it; a database error on the command line is one line
-(`iris-memory: ...`) where Python prints a traceback; the text of an unexpected I/O or network
-error can differ. A hosted model call is covered by a unit test against a local stub only.
+Differences:
+
+- Words with vowel signs (Hindi and other Indic scripts) stay whole in keyword search and in the
+  writer's check for duplicates. Python cuts them at every vowel sign, so it misses facts by
+  words the Rust program finds, and matches others by a fragment.
+- `seed` uses the seed list compiled into the binary.
+- A database error on the command line is one line (`iris-memory: ...`) where Python prints a
+  traceback, and a number too large for the program is a usage error (exit 2).
+- The text of an unexpected I/O or network error can differ.
+
+A hosted model call is covered by a unit test against a local stub only.
 
 ## Tests
 

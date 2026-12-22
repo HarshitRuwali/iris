@@ -1,5 +1,6 @@
 //! What may be spoken or posted to the personal room, and what may not (`scope.py`).
 
+use crate::guard::py_alnum;
 use crate::{warn, Error, Result};
 use iris_core::paths::{self, Env};
 use iris_core::text::{lines, trim};
@@ -30,7 +31,7 @@ pub fn header_is_work(text: &str) -> bool {
                 let word: String = rest
                     .trim_start_matches(HEADER_FRILLS)
                     .chars()
-                    .take_while(|c| c.is_alphabetic() || c.is_numeric())
+                    .take_while(|&c| py_alnum(c))
                     .collect();
                 word.to_lowercase() == WORK
             })
@@ -134,6 +135,7 @@ mod tests {
     #[test]
     fn a_work_header_in_any_quoting_and_only_the_word_work() {
         assert!(header_is_work("hi\n `=> Work.` done"));
+        assert!(header_is_work("=> workी"));
         assert!(!header_is_work("=> worker"));
         assert!(!header_is_work("work"));
     }
