@@ -10,6 +10,10 @@ Before=iris-voice-relay.service
 # about two seconds after the start; the relay falls back to one-shot synthesis until then.
 Environment=IRIS_TTS_MODEL=%h/.local/share/iris/models/kokoro-multi-lang-v1_0
 ExecStart=%h/.local/bin/iris-tts --serve %t/iris-tts.sock ${IRIS_TTS_MODEL} --speaker 21 --threads 6
+# Between replies the server waits, often for hours, and a machine short of memory swaps it out
+# first. The next reply then waited for half a gigabyte from the disk: 5.2 s for a sentence of
+# 1.7 s, against 0.65 s when it stays in memory. This keeps its roughly 600 MB there.
+MemorySwapMax=0
 Restart=on-failure
 RestartSec=10
 Nice=5
