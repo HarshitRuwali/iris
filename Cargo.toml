@@ -16,6 +16,7 @@ members = [
     "services/iris-presence",
     "services/iris-probe",
     "services/iris-relay",
+    "services/iris-relay-live",
     "services/iris-tts",
 ]
 
