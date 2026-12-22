@@ -1,0 +1,41 @@
+{
+ "about": "A request with only filler gets the not-caught line and is neither posted nor remembered.",
+ "phone": {},
+ "steps": [
+  {
+   "phone": {
+    "json": {
+     "text": "uh okay",
+     "audio": false
+    }
+   }
+  },
+  {
+   "phone": {
+    "json": {
+     "text": "...",
+     "audio": false
+    }
+   }
+  }
+ ],
+  "expect": {
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":[]}
+    ],
+    "journal": [
+      "phone: no recogniser settings, speech to text is off (text requests work)",
+      "phone endpoint on 127.0.0.1:<port>",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "phone: transcriber did not start, retrying on the first request: no recogniser configured",
+      "phone: phone none in 7 chars, out 27 chars, <ms>",
+      "phone: http POST /v1/ask 200 device phone",
+      "phone: phone none in 3 chars, out 27 chars, <ms>",
+      "phone: http POST /v1/ask 200 device phone"
+    ],
+    "phone": [
+      {"body":{"asks_yes_no":false,"audio":null,"ms":"<ms>","path":"none","reply":"Sorry, I didn't catch that.","spoken":"Sorry, I didn't catch that.","transcript":"uh okay"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 200 OK"},
+      {"body":{"asks_yes_no":false,"audio":null,"ms":"<ms>","path":"none","reply":"Sorry, I didn't catch that.","spoken":"Sorry, I didn't catch that.","transcript":"..."},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 200 OK"}
+    ]
+  }
+}

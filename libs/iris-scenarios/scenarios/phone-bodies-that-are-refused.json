@@ -1,0 +1,256 @@
+{
+ "about": "The length, the type, the JSON and the audio are checked before anything runs.",
+ "files": {
+  "iris-listen.service": "[Service]\nEnvironment=M=/opt/iris/models\nEnvironment=HOTWORDS_FILE=/opt/iris/hot.txt\nEnvironment=HOTWORDS_SCORE=4.0\nEnvironment=BPE_VOCAB=/opt/iris/v.bpe\nExecStart=/bin/sh -c 'exec /opt/iris/bin/iris-listen \"$M/kws\" /opt/iris/k.txt \"$M/parakeet\"'\n"
+ },
+ "phone": {},
+ "steps": [
+  {
+   "phone": {
+    "json": {
+     "text": "x"
+    },
+    "headers": {
+     "Content-Length": null
+    }
+   }
+  },
+  {
+   "phone": {
+    "json": {
+     "text": "x"
+    },
+    "headers": {
+     "Content-Length": "12a"
+    }
+   }
+  },
+  {
+   "phone": {
+    "json": {
+     "text": "x"
+    },
+    "headers": {
+     "Content-Length": "-1"
+    }
+   }
+  },
+  {
+   "phone": {
+    "json": {
+     "text": "x"
+    },
+    "headers": {
+     "Content-Length": "1985537"
+    }
+   }
+  },
+  {
+   "phone": {
+    "json": {
+     "text": "x"
+    },
+    "headers": {
+     "Content-Length": "500"
+    }
+   }
+  },
+  {
+   "phone": {
+    "text": "x"
+   }
+  },
+  {
+   "phone": {
+    "text": "{}",
+    "headers": {
+     "Content-Type": null
+    }
+   }
+  },
+  {
+   "phone": {
+    "text": "",
+    "headers": {
+     "Content-Type": "application/json"
+    }
+   }
+  },
+  {
+   "phone": {
+    "text": "{",
+    "headers": {
+     "Content-Type": "application/json"
+    }
+   }
+  },
+  {
+   "phone": {
+    "text": "[1]",
+    "headers": {
+     "Content-Type": "application/json"
+    }
+   }
+  },
+  {
+   "phone": {
+    "text": "\"x\"",
+    "headers": {
+     "Content-Type": "application/json"
+    }
+   }
+  },
+  {
+   "phone": {
+    "text": "{}",
+    "headers": {
+     "Content-Type": "application/json"
+    }
+   }
+  },
+  {
+   "phone": {
+    "text": "{\"text\": 5}",
+    "headers": {
+     "Content-Type": "application/json"
+    }
+   }
+  },
+  {
+   "phone": {
+    "text": "{\"text\": \"  \"}",
+    "headers": {
+     "Content-Type": "application/json"
+    }
+   }
+  },
+  {
+   "phone": {
+    "text": "{\"text\": \"a\", \"audio\": 1}",
+    "headers": {
+     "Content-Type": "application/json"
+    }
+   }
+  },
+  {
+   "phone": {
+    "text": "{\"text\": \"a\", \"press\": \"yes\"}",
+    "headers": {
+     "Content-Type": "application/json"
+    }
+   }
+  },
+  {
+   "phone": {
+    "text": "{\"text\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}",
+    "headers": {
+     "Content-Type": "application/json"
+    }
+   }
+  },
+  {
+   "phone": {
+    "wav": {
+     "rate": 44100
+    }
+   }
+  },
+  {
+   "phone": {
+    "wav": {
+     "channels": 2
+    }
+   }
+  },
+  {
+   "phone": {
+    "wav": {
+     "bits": 8
+    }
+   }
+  },
+  {
+   "phone": {
+    "wav": {
+     "ms": 0
+    }
+   }
+  },
+  {
+   "phone": {
+    "wav": {
+     "ms": 61500
+    }
+   }
+  },
+  {
+   "phone": {
+    "text": "RIFFnope",
+    "headers": {
+     "Content-Type": "audio/wav"
+    }
+   }
+  }
+ ],
+  "expect": {
+    "cmd": [
+      {"argv":["--transcribe","/opt/iris/models/parakeet","score=4.0","hotwords=/opt/iris/hot.txt","bpe=/opt/iris/v.bpe"],"cmd":"iris-listen"}
+    ],
+    "fs": [
+      {"data":["context","iris-listen.service","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":[]}
+    ],
+    "journal": [
+      "phone endpoint on 127.0.0.1:<port>",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "phone: http POST /v1/ask 411 device phone",
+      "phone: http POST /v1/ask 411 device phone",
+      "phone: http POST /v1/ask 411 device phone",
+      "phone: http POST /v1/ask 413 device phone",
+      "phone: http POST /v1/ask 408 device phone",
+      "phone: http POST /v1/ask 415 device phone",
+      "phone: http POST /v1/ask 415 device phone",
+      "phone: http POST /v1/ask 400 device phone",
+      "phone: http POST /v1/ask 400 device phone",
+      "phone: http POST /v1/ask 400 device phone",
+      "phone: http POST /v1/ask 400 device phone",
+      "phone: http POST /v1/ask 400 device phone",
+      "phone: http POST /v1/ask 400 device phone",
+      "phone: http POST /v1/ask 400 device phone",
+      "phone: http POST /v1/ask 400 device phone",
+      "phone: http POST /v1/ask 400 device phone",
+      "phone: http POST /v1/ask 400 device phone",
+      "phone: http POST /v1/ask 415 device phone",
+      "phone: http POST /v1/ask 415 device phone",
+      "phone: http POST /v1/ask 415 device phone",
+      "phone: http POST /v1/ask 415 device phone",
+      "phone: http POST /v1/ask 415 device phone",
+      "phone: http POST /v1/ask 415 device phone",
+      "phone: transcriber ready"
+    ],
+    "phone": [
+      {"body":{"error":"Content-Length required"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 411 Length Required"},
+      {"body":{"error":"Content-Length required"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 411 Length Required"},
+      {"body":{"error":"Content-Length required"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 411 Length Required"},
+      {"body":{"error":"too large"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 413 Content Too Large"},
+      {"body":{"error":"request body incomplete"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 408 Request Timeout"},
+      {"body":{"error":"send audio/wav or application/json"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 415 Unsupported Media Type"},
+      {"body":{"error":"send audio/wav or application/json"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 415 Unsupported Media Type"},
+      {"body":{"error":"body is not JSON"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 400 Bad Request"},
+      {"body":{"error":"body is not JSON"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 400 Bad Request"},
+      {"body":{"error":"body is not an object"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 400 Bad Request"},
+      {"body":{"error":"body is not an object"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 400 Bad Request"},
+      {"body":{"error":"text is 1 to 2000 characters"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 400 Bad Request"},
+      {"body":{"error":"text is 1 to 2000 characters"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 400 Bad Request"},
+      {"body":{"error":"text is 1 to 2000 characters"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 400 Bad Request"},
+      {"body":{"error":"audio is true or false"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 400 Bad Request"},
+      {"body":{"error":"press is true or false"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 400 Bad Request"},
+      {"body":{"error":"text is 1 to 2000 characters"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 400 Bad Request"},
+      {"body":{"error":"need 16 kHz mono 16-bit, got 44100 Hz, 1 channel(s), 16-bit"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 415 Unsupported Media Type"},
+      {"body":{"error":"need 16 kHz mono 16-bit, got 16000 Hz, 2 channel(s), 16-bit"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 415 Unsupported Media Type"},
+      {"body":{"error":"need 16 kHz mono 16-bit, got 16000 Hz, 1 channel(s), 8-bit"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 415 Unsupported Media Type"},
+      {"body":{"error":"no audio"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 415 Unsupported Media Type"},
+      {"body":{"error":"audio is longer than 60 seconds"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 415 Unsupported Media Type"},
+      {"body":{"error":"not a PCM WAV file"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 415 Unsupported Media Type"}
+    ]
+  }
+}

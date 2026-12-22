@@ -25,6 +25,7 @@ pub mod hermes;
 pub mod http;
 pub mod local;
 pub mod memory;
+pub mod phone;
 pub mod players;
 pub mod playlist;
 pub mod prompt;

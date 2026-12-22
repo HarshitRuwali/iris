@@ -23,7 +23,7 @@ use crate::text::{has, is_ignore};
 use crate::voice::{Item, Room};
 
 /// Said when a run's end was never seen.
-const LOST_REPLY: &str = "I lost track of that run. Check the voice notes room.";
+pub const LOST_REPLY: &str = "I lost track of that run. Check the voice notes room.";
 const SLOW_NOTICE: &str = "Hermes is slow right now; I'll post the answer when it comes.";
 /// Ends a spoken approval prompt. Never her name followed by yes: her own voice could be heard.
 pub const APPROVE_HINT: &str = "To approve, say my name, then yes.";
@@ -80,7 +80,7 @@ impl Gateway {
             .map(drop)
     }
 
-    fn status(&self, run: &str) -> Outcome<Value> {
+    pub fn status(&self, run: &str) -> Outcome<Value> {
         self.send("GET", &format!("/v1/runs/{run}"), None, 30)?
             .json()
     }
@@ -125,8 +125,12 @@ impl Events {
 
     /// The next event, or `None` after a second without one.
     fn next(&self) -> Option<Value> {
+        self.next_within(Duration::from_secs(1))
+    }
+
+    /// The next event, or `None` when there is none within `wait`.
+    pub fn next_within(&self, wait: Duration) -> Option<Value> {
         let state = lock(&self.state);
-        let wait = Duration::from_secs(1);
         let empty = |b: &mut Buffer| b.events.is_empty();
         let waited = self.more.wait_timeout_while(state, wait, empty);
         let mut state = waited.unwrap_or_else(PoisonError::into_inner).0;
@@ -141,8 +145,26 @@ impl Events {
     }
 }
 
-fn name_of(event: &Value) -> &str {
+pub fn name_of(event: &Value) -> &str {
     event.get("event").and_then(Value::as_str).unwrap_or("")
+}
+
+/// Whether nothing more comes after an event of this name.
+pub fn ends_run(name: &str) -> bool {
+    [
+        "run.completed",
+        "run.failed",
+        "run.cancelled",
+        "run.interrupted",
+        "relay.stream_closed",
+        "relay.stream_error",
+    ]
+    .contains(&name)
+}
+
+/// Whether a run in this state still has something to say: the stream can close a moment before.
+pub fn is_unsettled(status: &str) -> bool {
+    ["running", "queued", "stopping", "waiting_for_approval"].contains(&status)
 }
 
 /// The event in one line of the stream.
@@ -171,7 +193,7 @@ fn read_events(relay: &Relay, run: &str, events: &Events) {
 }
 
 /// Read a run's events in a thread.
-fn follow_events(relay: &Relay, run: &str, events: &Arc<Events>) {
+pub fn follow_events(relay: &Relay, run: &str, events: &Arc<Events>) {
     let (relay, run, events) = (relay.arc(), run.to_string(), Arc::clone(events));
     spawn("events", move || read_events(&relay, &run, &events));
 }
@@ -604,15 +626,7 @@ impl Watcher {
         if !quiet.contains(&name) {
             log(&format!("event {name}"));
         }
-        let ends = [
-            "run.completed",
-            "run.failed",
-            "run.cancelled",
-            "run.interrupted",
-            "relay.stream_closed",
-            "relay.stream_error",
-        ];
-        if ends.contains(&name) {
+        if ends_run(name) {
             return true;
         }
         let Some(stream) = self.stream.as_ref().filter(|_| !self.is_cancelled()) else {
@@ -729,7 +743,7 @@ impl Watcher {
                 .get("status")
                 .and_then(Value::as_str)
                 .unwrap_or("None");
-            if !["running", "queued", "stopping", "waiting_for_approval"].contains(&status) {
+            if !is_unsettled(status) {
                 let output = state.get("output").and_then(Value::as_str).unwrap_or("");
                 let reply = match trim(output) {
                     "" => format!("The run ended as {status}."),

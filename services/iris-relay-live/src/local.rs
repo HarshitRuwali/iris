@@ -69,7 +69,7 @@ fn quiet(text: impl Into<String>) -> Outcome<Reply> {
 }
 
 /// What is said when a handler failed.
-fn failure_reply(e: &Fault) -> &'static str {
+pub fn failure_reply(e: &Fault) -> &'static str {
     match e.kind {
         "LampError" => LAMP_FAILED,
         "FileNotFoundError" => "playerctl isn't installed.",
@@ -750,7 +750,7 @@ impl Relay {
     }
 
     /// Run the handler of `intent`.
-    fn handle(&self, intent: &Intent) -> Outcome<Reply> {
+    pub fn handle(&self, intent: &Intent) -> Outcome<Reply> {
         let name = intent.name;
         if name.starts_with("lamp_") {
             return self.lamp(intent);

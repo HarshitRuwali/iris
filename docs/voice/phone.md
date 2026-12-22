@@ -2,10 +2,11 @@
 
 A push-to-talk client (an iPhone, and an Apple Watch through it) can send Iris one request
 over the tailnet and get her answer back as text and as her voice, instead of speaking to
-the desk microphone. The endpoint is a part of the relay: a small HTTP server that
-`iris_voice_relay.py` starts itself, from `services/iris-voice-relay/iris_phone.py`. There is
-no extra systemd unit. The same file is the `iris-phone` command that manages the devices
-allowed to use it. The app that calls it is in this repository, in [`apps/iris-phone`](../../apps/iris-phone/README.md).
+the desk microphone. The endpoint is a part of the relay: a small HTTP server that the relay
+starts itself. The Python relay has it in `services/iris-voice-relay/iris_phone.py`, the
+[Rust relay](relay-switch.md) in `services/iris-relay-live/src/phone`; the two behave the same and
+read the same token file. There is no extra systemd unit. The Python file is also the `iris-phone`
+command that manages the devices allowed to use either. The app that calls it is in this repository, in [`apps/iris-phone`](../../apps/iris-phone/README.md).
 
 The endpoint listens on `127.0.0.1` and nowhere else, and it is never exposed publicly: it
 is published inside the tailnet only, behind `tailscale serve`, which is the proxy that
@@ -17,7 +18,7 @@ terminates TLS. No setting widens the address.
    `https://<the box's tailnet name>/iris/v1/ask`. `tailscale serve` passes it to
    `127.0.0.1:8651`.
 2. The token is checked before anything else, for every path and for GET, POST, PUT, PATCH,
-   DELETE, HEAD and OPTIONS (any other method gets the standard library's 501 and nothing runs).
+   DELETE, HEAD and OPTIONS (any other method gets a 501 and nothing runs).
 3. A recording is transcribed by one warm `iris-listen --transcribe <dir>` child the relay
    keeps (see [iris-listen](config/iris-listen.md#iris-listen): no microphone, no wake
    detection). It is started when the relay starts if at least one device token exists, and
@@ -176,7 +177,7 @@ endpoint (a busy port, a broken module) is logged and the desk relay runs on wit
 
 The endpoint hears what the desk hears: the model directory, hotwords file, BPE vocabulary
 and hotword score are the ones the desk listener runs with, read from its unit, not copied
-into the endpoint. At start the relay reads `~/.config/systemd/user/iris-listen.service`
+into the endpoint. Before each recording the relay reads `~/.config/systemd/user/iris-listen.service`
 (with its `iris-listen.service.d/*.conf` drop-ins, so a `systemctl --user edit` override
 counts); `IRIS_LISTEN_UNIT` names another unit file to read first, which is how to run the
 relay from a checkout against `deploy/voice/iris-listen.service`. The
@@ -188,6 +189,12 @@ the unit: `IRIS_PHONE_PARAKEET` for the directory, and a `HOTWORDS_FILE`, `BPE_V
 `IRIS_PHONE_PARAKEET` names a directory, speech to text is off (a recording gets a 503, a
 text request still works) and the journal says so once at start.
 
+A setting that changed since the last recording, by a new drop-in for example, is taken up at the
+next one: the journal says `phone: the listener's recogniser settings changed`, the old recogniser
+ends and a new one loads, which that recording waits for. The desk listener itself takes a changed
+unit up only when it is restarted. Two things are not read: the unit's `EnvironmentFile`, and
+drop-ins outside `~/.config/systemd/user`.
+
 The recogniser is a second copy of the model, so it costs memory next to the desk
 listener's, and it runs at `nice 10`, below `iris-listen` and `iris-tts` (`Nice=5`), so the
 desk loop gets the CPU first.
@@ -198,7 +205,7 @@ desk loop gets the CPU first.
 - A body is limited by its declared `Content-Length` before any of it is read; the audio is
   limited to 60 s before it reaches the recogniser; a text to 2000 characters.
 - A body has to arrive within 60 s, and a connection that stalls for 30 s ends.
-- A Hermes run is waited for 120 s, then followed for up to 30 minutes for its late reply.
+- A Hermes run is waited for 120 s (`IRIS_PHONE_RUN_S`), then followed for up to 30 minutes for its late reply.
 - A critical action cannot be done from the phone: its approval request is denied.
 - A timer set from the phone rings at the desk, not on the phone.
 - No push notification: a late answer arrives in its room, not on the phone.

@@ -1,0 +1,286 @@
+//! The phone endpoint of the relay under test: its settings, a stand-in for the recogniser, and
+//! the client.
+//!
+//! A scenario with a `phone` key runs with the endpoint on a free port and two devices in the
+//! token file, `phone` and `watch`. `{"hears": [...]}` scripts the recogniser: one line for each
+//! recording, `TEXT <words>` or anything else, which is printed as it is; `EXIT` ends the process, `LAST <line>`
+//! after that line.
+//! With no line left it answers `TEXT`. The listener's unit is the data file [`UNIT`], so a
+//! scenario writes it, and its drop-ins, under `files`.
+//!
+//! The step `phone` sends one request and records the answer on the lane `phone`:
+//!
+//! | key | is |
+//! |---|---|
+//! | `path` | the path, `/v1/ask` when not given |
+//! | `method` | `POST` with a body, else `GET` |
+//! | `as` | the device whose token it carries, `phone` when not given, `stranger` for a wrong one, `""` for none |
+//! | `json`, `text`, `wav` | the body: a JSON value, a text, or a recording (`{"ms", "rate", "channels", "bits"}`) |
+//! | `headers` | more headers; one of the client's own is replaced, or left out with `null` |
+//! | `raw` | the whole request as a text instead |
+//! | `aside` | do not wait for the answer |
+
+use std::io::{Read, Write};
+use std::net::{Shutdown, TcpListener, TcpStream};
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::{json, Map, Value};
+
+use crate::error::{with_context, Error, Result};
+use crate::jv::{as_obj, opt_bool, opt_str, opt_u64, str_list, unknown_keys, Obj};
+use crate::normalise::Normaliser;
+use crate::recorder::Recorder;
+
+/// The listener's unit in the data directory.
+pub const UNIT: &str = "iris-listen.service";
+/// The devices: name, token, and the hash the token file holds.
+const DEVICES: [(&str, &str, &str); 2] = [
+    (
+        "phone",
+        "sandbox-phone-token",
+        "55382ced69d1cfa551cc17e209c2064c70c680fceb87e83eddf43a28de56cfe9",
+    ),
+    (
+        "watch",
+        "sandbox-watch-token",
+        "1b14862d3934710c573881b53e359fb138aa0f3154bf3848a1c0e88f07909212",
+    ),
+];
+/// How long the client waits for an answer.
+const PATIENCE: Duration = Duration::from_secs(40);
+
+/// The endpoint a scenario asks for.
+#[derive(Clone, Debug)]
+pub struct Endpoint {
+    /// What the recogniser answers, one line for each recording.
+    pub hears: Vec<String>,
+    /// Leave the token file out.
+    pub no_devices: bool,
+}
+
+impl Endpoint {
+    /// Read the `phone` key.
+    pub fn parse(value: &Value) -> Result<Endpoint> {
+        let o = as_obj(value, "phone")?;
+        unknown_keys(o, &["hears", "no_devices"], "phone")?;
+        Ok(Endpoint {
+            hears: str_list(o, "hears")?,
+            no_devices: opt_bool(o, "no_devices")?.unwrap_or(false),
+        })
+    }
+
+    /// Write the token file, and make `iris-listen` in `bin` the scripted recogniser. Each start
+    /// and each recording is a call of the shim beside it, so both are recorded.
+    pub fn install(&self, tokens: &Path, bin: &Path, root: &Path) -> Result<()> {
+        if !self.no_devices {
+            let lines = DEVICES.map(|(name, _, hash)| format!("{hash} {name}\n"));
+            with_context(
+                iris_core::atomic::write_private(tokens, lines.concat().as_bytes()),
+                "writing the phone tokens",
+            )?;
+        }
+        let (shim, script) = (bin.join("iris-listen"), root.join("hears"));
+        let real = bin.join("iris-listen-call");
+        let hears = self.hears.join("\n") + "\n";
+        // the count of the recordings outlives the process, which a scenario may end
+        let text = format!(
+            "#!/bin/sh\n\
+             '{call}' \"$@\" \"score=$HOTWORDS_SCORE\" \"hotwords=$HOTWORDS_FILE\" \"bpe=$BPE_VOCAB\" 2>/dev/null\n\
+             echo READY\n\
+             while read -r n; do\n\
+             /usr/bin/head -c \"$n\" >/dev/null\n\
+             '{call}' heard \"$n\" 2>/dev/null\n\
+             echo x >>'{script}.n'\n\
+             line=$(/usr/bin/sed -n \"$(/usr/bin/wc -l <'{script}.n')p\" '{script}')\n\
+             [ \"$line\" = EXIT ] && exit 1\n\
+             case \"$line\" in LAST*) echo \"${{line#LAST }}\"; exit 0;; esac\n\
+             echo \"${{line:-TEXT}}\"\n\
+             done\n",
+            call = real.display(),
+            script = script.display()
+        );
+        let steps = [
+            std::fs::write(&script, hears),
+            std::fs::rename(&shim, &real),
+            iris_core::atomic::write_mode(&shim, text.as_bytes(), 0o755),
+        ];
+        for step in steps {
+            with_context(step, "installing the scripted recogniser")?;
+        }
+        let nice = bin.join("nice");
+        with_context(
+            std::os::unix::fs::symlink("/usr/bin/nice", nice),
+            "linking nice",
+        )
+    }
+}
+
+/// A port nobody listens on now.
+pub fn free_port() -> Result<u16> {
+    let probe = TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr());
+    Ok(with_context(probe, "finding a free port")?.port())
+}
+
+/// One request.
+#[derive(Clone, Debug)]
+pub struct Call {
+    bytes: Vec<u8>,
+    /// Do not wait for the answer.
+    pub aside: bool,
+}
+
+/// A WAV of silence, `ms` long.
+fn recording(spec: &Value) -> Result<Vec<u8>> {
+    let o = as_obj(spec, "wav")?;
+    unknown_keys(o, &["ms", "rate", "channels", "bits"], "wav")?;
+    let of = |key: &str, default: u64| opt_u64(o, key).map(|v| v.unwrap_or(default));
+    let (rate, channels, bits) = (of("rate", 16_000)?, of("channels", 1)?, of("bits", 16)?);
+    let frame = channels * bits / 8;
+    let size = of("ms", 1000)? * rate / 1000 * frame;
+    let mut wav = Vec::new();
+    wav.extend(b"RIFF");
+    wav.extend((size as u32 + 36).to_le_bytes());
+    wav.extend(b"WAVEfmt \x10\0\0\0\x01\0");
+    wav.extend((channels as u16).to_le_bytes());
+    wav.extend((rate as u32).to_le_bytes());
+    wav.extend(((rate * frame) as u32).to_le_bytes());
+    wav.extend((frame as u16).to_le_bytes());
+    wav.extend((bits as u16).to_le_bytes());
+    wav.extend(b"data");
+    wav.extend((size as u32).to_le_bytes());
+    wav.resize(wav.len() + size as usize, 0);
+    Ok(wav)
+}
+
+/// The body of a request and its content type, `""` for none.
+fn body_of(o: &Obj) -> Result<(&'static str, Vec<u8>)> {
+    if let Some(json) = o.get("json") {
+        return Ok(("application/json", json.to_string().into_bytes()));
+    }
+    if let Some(wav) = o.get("wav") {
+        return Ok(("audio/wav", recording(wav)?));
+    }
+    let text = opt_str(o, "text")?;
+    Ok(text.map_or(("", Vec::new()), |t| ("text/plain", t.into_bytes())))
+}
+
+/// The client's own headers, and those of the step over them.
+fn headers_of(o: &Obj, kind: &str, length: usize) -> Result<Obj> {
+    let mut headers = Map::new();
+    headers.insert("Host".into(), json!("sandbox"));
+    if !kind.is_empty() {
+        headers.insert("Content-Type".into(), json!(kind));
+        headers.insert("Content-Length".into(), json!(length.to_string()));
+    }
+    let device = opt_str(o, "as")?.unwrap_or_else(|| "phone".to_string());
+    if !device.is_empty() {
+        let known = DEVICES.iter().find(|d| d.0 == device);
+        let token = known.map_or("no-such-token", |d| d.1);
+        headers.insert("Authorization".into(), json!(format!("Bearer {token}")));
+    }
+    if let Some(more) = o.get("headers") {
+        headers.extend(as_obj(more, "headers")?.clone());
+    }
+    Ok(headers)
+}
+
+impl Call {
+    /// Read a `phone` step.
+    pub fn parse(value: &Value) -> Result<Call> {
+        let o = as_obj(value, "phone")?;
+        let known = [
+            "path", "method", "as", "json", "text", "wav", "headers", "raw", "aside",
+        ];
+        unknown_keys(o, &known, "phone")?;
+        let aside = opt_bool(o, "aside")?.unwrap_or(false);
+        if let Some(raw) = opt_str(o, "raw")? {
+            return Ok(Call {
+                bytes: raw.into_bytes(),
+                aside,
+            });
+        }
+        let (kind, body) = body_of(o)?;
+        let headers = headers_of(o, kind, body.len())?;
+        let post = if kind.is_empty() { "GET" } else { "POST" };
+        let method = opt_str(o, "method")?.unwrap_or_else(|| post.to_string());
+        let path = opt_str(o, "path")?.unwrap_or_else(|| "/v1/ask".to_string());
+        let mut head = format!("{method} {path} HTTP/1.1\r\n");
+        for (name, value) in &headers {
+            if let Some(value) = value.as_str() {
+                head.push_str(&format!("{name}: {value}\r\n"));
+            }
+        }
+        let mut bytes = (head + "\r\n").into_bytes();
+        bytes.extend(body);
+        Ok(Call { bytes, aside })
+    }
+
+    /// Send it to `port` and record the answer.
+    pub fn send(&self, port: u16, recorder: &Arc<Recorder>, norm: &Normaliser) -> Result<()> {
+        let (bytes, recorder, norm) = (self.bytes.clone(), Arc::clone(recorder), norm.clone());
+        let ask = move || {
+            let event = match exchange(port, &bytes) {
+                Ok(answer) => shown(&answer, &norm),
+                Err(e) => json!({"failed": e.kind().to_string()}),
+            };
+            recorder.push("phone", event);
+        };
+        if self.aside {
+            std::thread::spawn(ask);
+            return Ok(());
+        }
+        std::thread::spawn(ask)
+            .join()
+            .map_err(|_| Error::new("the phone client panicked"))
+    }
+}
+
+/// The whole answer to `bytes`. An endpoint that answers early is still read.
+fn exchange(port: u16, bytes: &[u8]) -> std::io::Result<Vec<u8>> {
+    let mut stream = TcpStream::connect(("127.0.0.1", port))?;
+    stream.set_read_timeout(Some(PATIENCE))?;
+    stream.set_write_timeout(Some(PATIENCE))?;
+    let sent = stream.write_all(bytes);
+    if sent.is_ok() {
+        stream.shutdown(Shutdown::Write)?;
+    }
+    let mut answer = Vec::new();
+    stream.read_to_end(&mut answer)?;
+    Ok(answer)
+}
+
+/// The status, the headers that are the same each time, and the body.
+fn shown(answer: &[u8], norm: &Normaliser) -> Value {
+    let text = String::from_utf8_lossy(answer);
+    let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+    let mut lines = head.split("\r\n");
+    let status = lines.next().unwrap_or("").to_string();
+    let mut headers = Map::new();
+    for (name, value) in lines.filter_map(|l| l.split_once(':')) {
+        let name = name.to_ascii_lowercase();
+        if !["date", "content-length"].contains(&name.as_str()) {
+            headers.insert(name, json!(value.trim()));
+        }
+    }
+    let mut event = json!({"status": status, "headers": headers});
+    match serde_json::from_str::<Value>(body) {
+        Ok(mut body) => {
+            if body["ms"].is_u64() {
+                body["ms"] = json!("<ms>");
+            }
+            if body["audio"]
+                .as_str()
+                .is_some_and(|a| a.starts_with("UklGR"))
+            {
+                body["audio"] = json!("<wav>");
+            }
+            event["body"] = norm.deep_text(&body);
+        }
+        // an error page of the HTTP server itself
+        Err(_) if !body.is_empty() => event["body"] = json!("<page>"),
+        Err(_) => {}
+    }
+    event
+}

@@ -52,6 +52,18 @@ pub fn span(seconds: f64) -> Duration {
 
 /// The local time `at` (unix seconds) in a `strftime` format, as Python's `time.strftime`.
 pub fn strftime(format: &str, at: f64) -> String {
+    formatted(format, at, libc::localtime_r)
+}
+
+/// The time now as an HTTP `Date` header has it.
+pub fn http_date() -> String {
+    let now = SystemClock::default().now();
+    formatted("%a, %d %b %Y %H:%M:%S GMT", now, libc::gmtime_r)
+}
+
+type Split = unsafe extern "C" fn(*const libc::time_t, *mut libc::tm) -> *mut libc::tm;
+
+fn formatted(format: &str, at: f64, split: Split) -> String {
     let Ok(format) = CString::new(format) else {
         return String::new();
     };
@@ -61,7 +73,7 @@ pub fn strftime(format: &str, at: f64) -> String {
     // `strftime` writes at most the length it is given.
     let written = unsafe {
         let mut tm: libc::tm = std::mem::zeroed();
-        libc::localtime_r(&secs, &mut tm);
+        split(&secs, &mut tm);
         libc::strftime(out.as_mut_ptr().cast(), out.len(), format.as_ptr(), &tm)
     };
     String::from_utf8_lossy(&out[..written]).into_owned()

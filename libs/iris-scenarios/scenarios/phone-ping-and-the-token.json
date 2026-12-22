@@ -1,0 +1,101 @@
+{
+ "about": "Every path and method asks for a device token first; ping answers with the device's name, with or without the /iris prefix.",
+ "phone": {},
+ "steps": [
+  {
+   "phone": {
+    "path": "/v1/ping"
+   }
+  },
+  {
+   "phone": {
+    "path": "/iris/v1/ping",
+    "as": "watch"
+   }
+  },
+  {
+   "phone": {
+    "path": "/v1/ping",
+    "as": ""
+   }
+  },
+  {
+   "phone": {
+    "path": "/v1/ping",
+    "as": "stranger"
+   }
+  },
+  {
+   "phone": {
+    "path": "/v1/nope",
+    "as": "stranger"
+   }
+  },
+  {
+   "phone": {
+    "path": "/v1/ping",
+    "method": "DELETE",
+    "as": ""
+   }
+  },
+  {
+   "phone": {
+    "path": "/v1/ping",
+    "headers": {
+     "Authorization": "Basic x"
+    }
+   }
+  },
+  {
+   "phone": {
+    "path": "/v1/ping",
+    "headers": {
+     "Authorization": "bearer  sandbox-phone-token "
+    }
+   }
+  },
+  {
+   "phone": {
+    "path": "//v1/ping"
+   }
+  },
+  {
+   "phone": {
+    "path": "http://elsewhere/v1/ping?x=1#y"
+   }
+  }
+ ],
+  "expect": {
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":[]}
+    ],
+    "journal": [
+      "phone: no recogniser settings, speech to text is off (text requests work)",
+      "phone endpoint on 127.0.0.1:<port>",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "phone: transcriber did not start, retrying on the first request: no recogniser configured",
+      "phone: http GET /v1/ping 200 device phone",
+      "phone: http GET /v1/ping 200 device watch",
+      "phone: http GET /v1/ping 401 device -",
+      "phone: http GET /v1/ping 401 device -",
+      "phone: http GET /v1/nope 401 device -",
+      "phone: http DELETE /v1/ping 401 device -",
+      "phone: http GET /v1/ping 401 device -",
+      "phone: http GET /v1/ping 200 device phone",
+      "phone: http GET /v1/ping 200 device phone",
+      "phone: http GET /v1/ping 200 device phone"
+    ],
+    "phone": [
+      {"body":{"device":"phone","ok":true},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 200 OK"},
+      {"body":{"device":"watch","ok":true},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 200 OK"},
+      {"body":{"error":"unauthorized"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris","www-authenticate":"Bearer"},"status":"HTTP/1.0 401 Unauthorized"},
+      {"body":{"error":"unauthorized"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris","www-authenticate":"Bearer"},"status":"HTTP/1.0 401 Unauthorized"},
+      {"body":{"error":"unauthorized"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris","www-authenticate":"Bearer"},"status":"HTTP/1.0 401 Unauthorized"},
+      {"body":{"error":"unauthorized"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris","www-authenticate":"Bearer"},"status":"HTTP/1.0 401 Unauthorized"},
+      {"body":{"error":"unauthorized"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris","www-authenticate":"Bearer"},"status":"HTTP/1.0 401 Unauthorized"},
+      {"body":{"device":"phone","ok":true},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 200 OK"},
+      {"body":{"device":"phone","ok":true},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 200 OK"},
+      {"body":{"device":"phone","ok":true},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 200 OK"}
+    ]
+  }
+}

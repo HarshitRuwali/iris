@@ -34,6 +34,7 @@ Two roles, one file:
 Settings (environment, read when the relay starts):
   IRIS_PHONE_PORT      default 8651; 0 or empty turns the endpoint off
   IRIS_PHONE_TOKENS    default ~/.config/iris/phone-tokens
+  IRIS_PHONE_RUN_S     seconds a request waits for Hermes, default 120
   IRIS_LISTEN_BIN      default ~/.local/bin/iris-listen
   IRIS_PHONE_PARAKEET  the Parakeet directory; default: the one the desk listener runs
   HOTWORDS_FILE, BPE_VOCAB, HOTWORDS_SCORE  the transcriber's; default: the listener's
@@ -122,6 +123,16 @@ def port_setting():
     if not 0 < port < 65536:
         raise ValueError(f"{raw} is not a port")
     return port
+
+
+def run_setting():
+    """The seconds a request waits for Hermes: env IRIS_PHONE_RUN_S, default PHONE_RUN_S, also
+    when it is no number above zero."""
+    try:
+        seconds = float(os.environ.get("IRIS_PHONE_RUN_S", ""))
+    except ValueError:
+        return PHONE_RUN_S
+    return seconds if 0 < seconds < float("inf") else PHONE_RUN_S
 
 
 def tokens_setting():
@@ -483,8 +494,10 @@ class Transcriber:
     "READY <hotwords>" once loaded; then per request a line with the byte count and exactly
     that many PCM bytes go in, and one line "TEXT <words>" comes out. Requests run one at a
     time. A child that dies, hangs or breaks the protocol is killed and the request fails
-    with TranscribeError; the next request starts a new child. Its stderr is ours, so its
-    messages land in the relay's journal. `popen` can be replaced in tests."""
+    with TranscribeError; the next request starts a new child. `settings`, when set, returns
+    the (command, environment) wanted now: it is asked before every request, and a child that
+    was started with others is replaced. Its stderr is ours, so its messages land in the
+    relay's journal. `popen` can be replaced in tests."""
 
     def __init__(
         self,
@@ -496,6 +509,7 @@ class Transcriber:
         log=default_log,
         write_s=30,
     ):
+        self.settings = None
         self.cmd, self.env, self.popen = cmd, env, popen
         self.ready_s, self.reply_s, self.log = ready_s, reply_s, log
         self.write_s = (
@@ -562,7 +576,21 @@ class Transcriber:
         if failure:
             raise TranscribeError(type(failure[0]).__name__) from failure[0]
 
+    def refresh(self):
+        """Take up the settings wanted now. A changed one ends the child, so the next line of
+        ensure() starts it with them; no command at all (a unit that is just being replaced)
+        leaves it as it is."""
+        cmd, env = self.settings()
+        if not cmd or (cmd, env) == (self.cmd, self.env):
+            return
+        if self.child is not None:
+            self.log("phone: the listener's recogniser settings changed")
+            self.kill()
+        self.cmd, self.env = cmd, env
+
     def ensure(self):
+        if self.settings is not None:
+            self.refresh()
         if self.child is not None and self.child.poll() is None:
             return
         if not self.cmd:
@@ -769,7 +797,7 @@ class PhoneBrain:
         self.relay, self.m, self.transcriber, self.sleep = relay, m, transcriber, sleep
         self.pending = {}  # device -> {"session", "at"}: a "Yes or no?" waits for an answer
         self.poll_s = POLL_S
-        self.run_s = PHONE_RUN_S
+        self.run_s = run_setting()
 
     def ask(self, device, text, press=False):
         """The answer to what `device` said: {"transcript", "reply", "spoken", "path",
@@ -908,7 +936,7 @@ class PhoneBrain:
         """The model's whole reply to `text`, collected from its stream."""
         m, fast = self.m, self.relay.fast
         with self.relay.lock:
-            history = self.relay.recent_history()
+            history = self.relay.recent_history(fast=True)
         body = fast.body(SimpleNamespace(text=text), history, bridge=False)
         fast.last_request = time.time()
         with fast.post(m.fast_url(), body, m.FAST_FIRST_S) as resp:
@@ -1417,15 +1445,24 @@ def warm(transcriber, log):
 
 
 def make_transcriber(m):
-    """The Transcriber for the listener's recogniser settings. Without a model directory
+    """The Transcriber for the listener's recogniser settings, which it reads again before each
+    request: a drop-in that names another model counts without a restart of the relay. Without a
+    model directory
     (no listener unit found and IRIS_PHONE_PARAKEET unset) it is a transcriber that always
     fails, so WAV requests get 503 and text requests still work."""
-    model_dir, settings = recogniser_settings()
-    if not model_dir:
+
+    def wanted():
+        model_dir, settings = recogniser_settings()
+        return transcriber_cmd(model_dir), transcriber_env(settings)
+
+    cmd, env = wanted()
+    if not cmd:
         m.log(
             "phone: no recogniser settings, speech to text is off (text requests work)"
         )
-    return Transcriber(transcriber_cmd(model_dir), transcriber_env(settings), log=m.log)
+    transcriber = Transcriber(cmd, env, log=m.log)
+    transcriber.settings = wanted
+    return transcriber
 
 
 def start(relay, m):

@@ -224,7 +224,7 @@ pub struct ReplyStream {
 /// Text is held until this much is in.
 const MIN_CHARS: usize = 12;
 /// Sentences of a reply that are read out.
-const MAX_SENTENCES: usize = 3;
+pub const MAX_SENTENCES: usize = 3;
 
 impl ReplyStream {
     pub fn new(

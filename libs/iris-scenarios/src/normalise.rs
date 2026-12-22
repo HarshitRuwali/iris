@@ -285,7 +285,12 @@ impl Normaliser {
         } else {
             s.replace(&self.root, "$SANDBOX")
         };
-        for marker in ["iris-voice-test-", "iris-voice-desk-", "iris-voice-"] {
+        for marker in [
+            "iris-voice-test-",
+            "iris-voice-desk-",
+            "iris-voice-phone-",
+            "iris-voice-",
+        ] {
             out = mask_digits_after(&out, marker, 8, "<stamp>");
         }
         out = mask_digits_after(&out, "fast-", 10, "<ms>");
@@ -327,7 +332,11 @@ impl Normaliser {
         } else {
             line
         };
-        Some(mask_fields(&mask_ms_parens(&line), &["after_s"], "<s>"))
+        Some(mask_fields(
+            &mask_ms_parens(&mask_phone_ms(&line)),
+            &["after_s"],
+            "<s>",
+        ))
     }
 
     /// The gateway's `/v1/runs` body: session stamps masked, the fixed instructions hashed.
@@ -446,6 +455,15 @@ fn mask_key_fault(line: &str) -> String {
         Some((head, tail)) if tail.starts_with("[Errno") || tail.contains("key file") => {
             format!("{head}<exception>: <key file fault>")
         }
+        _ => line.to_string(),
+    }
+}
+
+/// The time a phone request took, the last thing in its line.
+fn mask_phone_ms(line: &str) -> String {
+    let took = line.strip_prefix("phone: ").and(line.rsplit_once(", "));
+    match took {
+        Some((head, tail)) if tail.ends_with(" ms") => format!("{head}, <ms>"),
         _ => line.to_string(),
     }
 }

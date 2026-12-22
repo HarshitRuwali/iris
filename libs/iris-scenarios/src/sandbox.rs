@@ -75,6 +75,8 @@ pub struct Setup {
     pub commands: Scripts,
     /// Extra control files to observe.
     pub watch: Vec<String>,
+    /// The phone endpoint; `None` turns it off.
+    pub phone: Option<crate::phone::Endpoint>,
     /// Refuse every command (the self-test).
     pub tripwire: bool,
 }
@@ -88,6 +90,7 @@ const SETUP_KEYS: &[&str] = &[
     "voiceprint",
     "commands",
     "watch",
+    "phone",
 ];
 
 impl Setup {
@@ -105,6 +108,10 @@ impl Setup {
                 setup.env.push((k.clone(), text.to_string()));
             }
         }
+        setup.phone = o
+            .get("phone")
+            .map(crate::phone::Endpoint::parse)
+            .transpose()?;
         setup.watch = crate::jv::str_list(o, "watch")?;
         Ok(setup)
     }
@@ -255,6 +262,8 @@ pub struct Sandbox {
     pub recorder: Arc<Recorder>,
     /// The normaliser for this sandbox.
     pub norm: Normaliser,
+    /// The phone endpoint's port, 0 when it is off.
+    pub phone_port: u16,
     env: Vec<(String, String)>,
     watcher: Option<Watcher>,
     unix: Vec<UnixServer>,
@@ -277,6 +286,7 @@ impl Sandbox {
         let recorder = Recorder::new();
         let norm = Normaliser::new(&paths.root);
         let mut sandbox = Sandbox {
+            phone_port: 0,
             env: Vec::new(),
             watcher: None,
             unix: Vec::new(),
@@ -374,7 +384,13 @@ impl Sandbox {
         });
         self.unix.push(shims.listen(&shim_socket)?);
         write_wrappers(&self.paths.bin, exe, &shim_socket)?;
+        if let Some(phone) = &setup.phone {
+            let tokens = self.paths.home.join(".config/iris/phone-tokens");
+            phone.install(&tokens, &self.paths.bin, &self.paths.root)?;
+            self.phone_port = crate::phone::free_port()?;
+        }
         let plan = EnvPlan {
+            phone_port: self.phone_port,
             gateway_port: gateway.port(),
             fast_port: fast.port(),
             fast_on: setup.fast.is_some(),
@@ -443,6 +459,7 @@ impl Drop for Sandbox {
 
 /// Which of the sandbox's fakes the relay is pointed at.
 struct EnvPlan {
+    phone_port: u16,
     gateway_port: u16,
     fast_port: u16,
     fast_on: bool,
@@ -607,17 +624,15 @@ fn settings_env(p: &Paths, plan: &EnvPlan) -> Vec<(&'static str, String)> {
         ("IRIS_ROOM_CONTEXT_S", "180".to_string()),
         ("IRIS_ROOM_CONTEXT_MAX", "12".to_string()),
         ("IRIS_JUDGE_DIR", path(&p.root.join("judge"))),
-        ("IRIS_PHONE_PORT", "0".to_string()),
+        ("IRIS_PHONE_PORT", plan.phone_port.to_string()),
         (
             "IRIS_PHONE_TOKENS",
             path(&p.home.join(".config/iris/phone-tokens")),
         ),
+        ("IRIS_PHONE_RUN_S", "120".to_string()),
         ("IRIS_LISTEN_BIN", bin("iris-listen")),
         ("IRIS_PHONE_PARAKEET", String::new()),
-        (
-            "IRIS_LISTEN_UNIT",
-            path(&p.root.join("no-listener.service")),
-        ),
+        ("IRIS_LISTEN_UNIT", path(&p.data.join(crate::phone::UNIT))),
     ]
 }
 

@@ -26,6 +26,7 @@ pub mod http;
 pub mod inputs;
 pub mod jv;
 pub mod normalise;
+pub mod phone;
 pub mod recorder;
 pub mod relay;
 pub mod runner;

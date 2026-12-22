@@ -1,0 +1,144 @@
+{
+ "about": "An unknown path or method is a 404 with a token; a method nobody knows is refused by the HTTP server.",
+ "phone": {},
+ "steps": [
+  {
+   "phone": {
+    "path": "/"
+   }
+  },
+  {
+   "phone": {
+    "path": "/iris"
+   }
+  },
+  {
+   "phone": {
+    "path": "/irisx/v1/ping"
+   }
+  },
+  {
+   "phone": {
+    "path": "/v1/ping",
+    "method": "POST",
+    "text": "x"
+   }
+  },
+  {
+   "phone": {
+    "path": "/v1/ask",
+    "method": "GET"
+   }
+  },
+  {
+   "phone": {
+    "path": "/v1/ask",
+    "method": "PUT"
+   }
+  },
+  {
+   "phone": {
+    "path": "/v1/ask",
+    "method": "DELETE"
+   }
+  },
+  {
+   "phone": {
+    "path": "/v1/ask",
+    "method": "PATCH"
+   }
+  },
+  {
+   "phone": {
+    "path": "/v1/ask",
+    "method": "OPTIONS"
+   }
+  },
+  {
+   "phone": {
+    "path": "/v1/ask",
+    "method": "HEAD"
+   }
+  },
+  {
+   "phone": {
+    "path": "/v1/ask",
+    "method": "BREW"
+   }
+  },
+  {
+   "phone": {
+    "raw": "nonsense\r\n\r\n"
+   }
+  },
+  {
+   "phone": {
+    "raw": "GET /v1/ping HTTP/9.9\r\n\r\n"
+   }
+  },
+  {
+   "phone": {
+    "raw": "GET /v1/ping HTP/1.1\r\n\r\n"
+   }
+  },
+  {
+   "phone": {
+    "raw": "GET /v1/ping\u00e9\u001b[31m HTTP/1.1\r\n\r\n"
+   }
+  },
+  {
+   "phone": {
+    "raw": "GET /aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa HTTP/1.1\r\n\r\n"
+   }
+  }
+ ],
+  "expect": {
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":[]}
+    ],
+    "journal": [
+      "phone: no recogniser settings, speech to text is off (text requests work)",
+      "phone endpoint on 127.0.0.1:<port>",
+      "phone: transcriber did not start, retrying on the first request: no recogniser configured",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "phone: http GET / 404 device phone",
+      "phone: http GET / 404 device phone",
+      "phone: http GET /irisx/v1/ping 404 device phone",
+      "phone: http POST /v1/ping 404 device phone",
+      "phone: http GET /v1/ask 404 device phone",
+      "phone: http PUT /v1/ask 404 device phone",
+      "phone: http DELETE /v1/ask 404 device phone",
+      "phone: http PATCH /v1/ask 404 device phone",
+      "phone: http OPTIONS /v1/ask 404 device phone",
+      "phone: http HEAD /v1/ask 404 device phone",
+      "phone: http code 501, message Unsupported method ('BREW')",
+      "phone: http BREW - 501 device -",
+      "phone: http code 400, message Bad request syntax ('nonsense')",
+      "phone: http - - 400 device -",
+      "phone: http code 505, message Invalid HTTP version (9.9)",
+      "phone: http - - 505 device -",
+      "phone: http code 400, message Bad request version ('HTP/1.1')",
+      "phone: http - - 400 device -",
+      "phone: http GET /v1/ping???[31m 401 device -",
+      "phone: http GET /aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    ],
+    "phone": [
+      {"body":{"error":"not found"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 404 Not Found"},
+      {"body":{"error":"not found"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 404 Not Found"},
+      {"body":{"error":"not found"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 404 Not Found"},
+      {"body":{"error":"not found"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 404 Not Found"},
+      {"body":{"error":"not found"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 404 Not Found"},
+      {"body":{"error":"not found"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 404 Not Found"},
+      {"body":{"error":"not found"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 404 Not Found"},
+      {"body":{"error":"not found"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 404 Not Found"},
+      {"body":{"error":"not found"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 404 Not Found"},
+      {"body":{"error":"not found"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 404 Not Found"},
+      {"body":"<page>","headers":{"connection":"close","content-type":"text/html;charset=utf-8","server":"iris"},"status":"HTTP/1.0 501 Unsupported method ('BREW')"},
+      {"body":"<page>","headers":{"connection":"close","content-type":"text/html;charset=utf-8","server":"iris"},"status":"HTTP/1.0 400 Bad request syntax ('nonsense')"},
+      {"body":"<page>","headers":{"connection":"close","content-type":"text/html;charset=utf-8","server":"iris"},"status":"HTTP/1.0 505 Invalid HTTP version (9.9)"},
+      {"body":"<page>","headers":{"connection":"close","content-type":"text/html;charset=utf-8","server":"iris"},"status":"HTTP/1.0 400 Bad request version ('HTP/1.1')"},
+      {"body":{"error":"unauthorized"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris","www-authenticate":"Bearer"},"status":"HTTP/1.0 401 Unauthorized"},
+      {"body":{"error":"unauthorized"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris","www-authenticate":"Bearer"},"status":"HTTP/1.0 401 Unauthorized"}
+    ]
+  }
+}

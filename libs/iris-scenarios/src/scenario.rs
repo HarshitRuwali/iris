@@ -16,8 +16,8 @@
 //! }
 //! ```
 //!
-//! The setup keys (`env`, `files`, `gateway`, `fast`, `tts`, `voiceprint`, `commands`, `watch`)
-//! are read by [`Setup`]. A step has exactly one verb:
+//! The setup keys (`env`, `files`, `gateway`, `fast`, `tts`, `voiceprint`, `commands`, `watch`,
+//! `phone`) are read by [`Setup`]. A step has exactly one verb:
 //!
 //! | verb | does |
 //! |---|---|
@@ -28,6 +28,7 @@
 //! | `remove` | remove a control file (`"file"`, or `{"file": ..., "in": ...}`) |
 //! | `wait` | wait until an event or a file shows up, or fail (see [`Wait`]) |
 //! | `quiet` | wait until nothing is recorded for `ms` (default 300), or fail after `timeout_s` |
+//! | `phone` | send a request to the phone endpoint (see [`crate::phone`]) |
 //! | `sleep_ms` | a pause of at most [`MAX_SLEEP_MS`], the documented settle time |
 //!
 //! `unordered` lists lanes compared as multisets (the `journal` always is, see
@@ -44,6 +45,7 @@ use serde_json::Value;
 
 use crate::error::{with_context, Error, Result};
 use crate::jv::{as_obj, opt_bool, opt_str, opt_u64, str_list, unknown_keys, Obj};
+use crate::phone::Call;
 use crate::sandbox::Setup;
 use crate::transcript::Transcript;
 
@@ -152,6 +154,8 @@ pub enum Step {
         /// How long to wait for that.
         timeout: Duration,
     },
+    /// Send a request to the phone endpoint.
+    Phone(Call),
     /// A short pause.
     Sleep {
         /// Milliseconds, at most [`MAX_SLEEP_MS`].
@@ -169,6 +173,7 @@ impl Step {
             Step::Remove { .. } => "remove",
             Step::Wait(_) => "wait",
             Step::Quiet { .. } => "quiet",
+            Step::Phone(_) => "phone",
             Step::Sleep { .. } => "sleep_ms",
         }
     }
@@ -277,7 +282,7 @@ pub fn list(dir: &Path) -> Result<Vec<String>> {
 fn parse_step(value: &Value) -> Result<Step> {
     let o = as_obj(value, "step")?;
     let verbs = [
-        "drop", "announce", "drop_raw", "write", "remove", "wait", "quiet", "sleep_ms",
+        "drop", "announce", "drop_raw", "write", "remove", "wait", "quiet", "phone", "sleep_ms",
     ];
     let mut found = o.keys().filter(|k| verbs.contains(&k.as_str()));
     let (Some(verb), None) = (found.next(), found.next()) else {
@@ -302,9 +307,17 @@ fn parse_step(value: &Value) -> Result<Step> {
         "write" => parse_write(body),
         "remove" => parse_remove(body),
         "wait" => parse_wait(body).map(Step::Wait),
-        "quiet" => parse_quiet(body),
-        _ => parse_sleep(body),
+        "phone" => Call::parse(body).map(Step::Phone),
+        _ => parse_pause(verb, body),
     }
+}
+
+/// A step that only waits: `quiet` or `sleep_ms`.
+fn parse_pause(verb: &str, body: &Value) -> Result<Step> {
+    if verb == "quiet" {
+        return parse_quiet(body);
+    }
+    parse_sleep(body)
 }
 
 fn parse_drop(body: &Value) -> Result<Step> {
