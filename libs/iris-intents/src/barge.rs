@@ -1,7 +1,7 @@
 //! The stop, hold and resume phrases a session can be (`barge_phrase` in `iris_intents.py`): a
 //! phrase counts only as the whole utterance, said once or twice. The listener decides the same
-//! for the audio it hears (`wake.rs` of `iris-listen`); `tests/phrase-lists-match-test.py` holds
-//! that list to the Python one, and the parity test of this crate this one.
+//! for the audio it hears (`wake.rs` of `iris-listen`). The repository's phrase list check holds
+//! that list to the Python one, and the parity run of this crate holds this one.
 
 /// What a stop, hold or resume phrase asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

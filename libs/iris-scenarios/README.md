@@ -4,7 +4,8 @@ Black-box scenarios for the voice relay. The relay's own tests load its Python m
 its insides, so they cannot drive another implementation. This crate runs a relay as a process in
 a sandbox, feeds it what the listener, the agent gateway and the fast tier would, records
 everything it does, and compares that with a transcript recorded from the Python relay. The same
-scenarios will run against the Rust relay: a scenario states behaviour, not an implementation.
+scenarios run against the Rust relay (`cargo test -p iris-relay-live`): a scenario states behaviour,
+not an implementation.
 
 - **The sandbox** (`sandbox`): a temporary home with the data, spool, background-job, runtime and
   command directories. The relay gets an environment built from nothing, with every variable it

@@ -1,0 +1,133 @@
+{
+ "about": "A request that comes while the desk session works gets a session of its own, the history and a note on the other one.",
+ "env": {
+  "IRIS_WARM_SESSION": "1"
+ },
+ "gateway": {
+  "runs": [
+   {
+    "match": "first thing",
+    "events": [
+     {
+      "event": "message.delta",
+      "delta": "The first is done.",
+      "delay_ms": 1500
+     },
+     {
+      "event": "run.completed",
+      "delay_ms": 50
+     }
+    ]
+   },
+   {
+    "events": [
+     {
+      "event": "message.delta",
+      "delta": "Once there was one."
+     },
+     {
+      "event": "run.completed",
+      "delay_ms": 50
+     }
+    ],
+    "match": "short story"
+   }
+  ]
+ },
+ "steps": [
+  {
+   "drop": {
+    "session": {
+     "text": "look into the first thing please",
+     "origin": "wake",
+     "heard_ms": "auto"
+    }
+   }
+  },
+  {
+   "wait": {
+    "journal": "run run-1",
+    "timeout_s": 15
+   }
+  },
+  {
+   "drop": {
+    "session": {
+     "text": "tell me a very short story",
+     "origin": "wake",
+     "heard_ms": "auto"
+    }
+   }
+  },
+  {
+   "wait": {
+    "lane": "audio",
+    "contains": "The first is done.",
+    "timeout_s": 15
+   }
+  },
+  {
+   "wait": {
+    "lane": "audio",
+    "contains": "Once there was one.",
+    "timeout_s": 15
+   }
+  },
+  {
+   "wait": {
+    "lane": "ctl:.follow",
+    "contains": "touched",
+    "timeout_s": 15,
+    "n": 2
+   }
+  }
+ ],
+  "expect": {
+    "audio": [
+      {"say":"The first is done.","speaking":true},
+      {"say":"Once there was one.","speaking":true}
+    ],
+    "ctl:.follow": [
+      "touched",
+      "touched"
+    ],
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav","1700000002000.json","1700000002000.wav"]}
+    ],
+    "gateway:run-1": [
+      {"POST":"/v1/runs","body":{"input":"[It is now <time>. Answer a question about the time, the date or the day from this, without a tool.]\n\nlook into the first thing please","instructions":{"base":"fnv:5413146019","tail":""},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-desk-<stamp>"}},
+      {"GET":"/v1/runs/run-1/events"},
+      {"GET":"/v1/runs/run-1"}
+    ],
+    "gateway:run-2": [
+      {"POST":"/v1/runs","body":{"conversation_history":[],"input":"[It is now <time>. Answer a question about the time, the date or the day from this, without a tool.]\n\n[Other requests from him are being handled in parallel right now, do not do them here: look into the first thing please]\n\ntell me a very short story","instructions":{"base":"fnv:5413146019","tail":""},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-<stamp>"}},
+      {"GET":"/v1/runs/run-2/events"},
+      {"GET":"/v1/runs/run-2"}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "session (32 chars)",
+      "run run-1 (1 in parallel) (session new)",
+      "session (26 chars)",
+      "run run-2 (2 in parallel) (session busy)",
+      "event run.completed",
+      "work terms file missing: only the site terms apply",
+      "event run.completed",
+      "latency: first_text=<s> first_audio=<s> synth=<s> run=<s> path=hermes listen=<s>",
+      "latency: first_text=<s> first_audio=<s> synth=<s> run=<s> path=hermes listen=<s>"
+    ],
+    "matrix": [
+      {"flags":["-q","--text-only"],"text":"You: tell me a very short story","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000002000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Once there was one.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You: look into the first thing please","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: The first is done.","to":"matrix:!notes:sandbox.test"}
+    ],
+    "tts": [
+      {"result":"ok","text":"Once there was one.","via":"socket"},
+      {"result":"ok","text":"The first is done.","via":"socket"}
+    ]
+  }
+}

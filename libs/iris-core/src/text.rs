@@ -161,6 +161,38 @@ pub fn py_repr(text: &str) -> String {
     out
 }
 
+/// Python's `int(text)` for an environment value, or `None` when Python would raise: white space
+/// is stripped, one sign is allowed, and an underscore between two digits is ignored. A number
+/// too large for 64 bits is the largest one.
+pub fn python_int(text: &str) -> Option<i64> {
+    let text = trim(text);
+    let (negative, digits) = match (text.strip_prefix('-'), text.strip_prefix('+')) {
+        (Some(rest), _) => (true, rest),
+        (None, Some(rest)) => (false, rest),
+        (None, None) => (false, text),
+    };
+    let bytes = digits.as_bytes();
+    let (Some(first), Some(last)) = (bytes.first(), bytes.last()) else {
+        return None;
+    };
+    if !first.is_ascii_digit() || !last.is_ascii_digit() {
+        return None;
+    }
+    let mut value: i64 = 0;
+    let mut previous_underscore = false;
+    for &b in bytes {
+        match b {
+            b'0'..=b'9' => {
+                previous_underscore = false;
+                value = value.saturating_mul(10).saturating_add(i64::from(b - b'0'));
+            }
+            b'_' if !previous_underscore => previous_underscore = true,
+            _ => return None,
+        }
+    }
+    Some(if negative { -value } else { value })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{is_space, lines, push_json_escaped, py_repr, trim};

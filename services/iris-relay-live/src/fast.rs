@@ -504,15 +504,26 @@ impl Relay {
         match answer.route {
             Some(Route::Do) => return self.act_on_do(req, &answer.guess),
             Some(Route::Ask) => {
+                // her question's latency line carries no fast tier time
+                let asked = Req {
+                    fast_s: None,
+                    ..req.clone()
+                };
                 req.spec = self.stop_held(&req).then_some(Spec::Stopped);
                 if !self.act_directly(&req, &answer.guess) {
-                    self.ask_guess(&req, &answer.guess);
+                    self.ask_guess(&asked, &answer.guess);
                 }
                 return;
             }
             Some(Route::Hermes) if self.run_repair(&req, answer) => return,
             _ => {}
         }
+        self.send_on(req, answer);
+    }
+
+    /// The request is Hermes's: with the repair when there is one, on the lookup model for a
+    /// lookup, in the held run when that has the same words.
+    fn send_on(&self, mut req: Req, answer: &Answer<'_>) {
         let lookup = answer.route == Some(Route::Lookup);
         req.route = if lookup { "lookup" } else { "hermes" };
         if !answer.say.is_empty() {
@@ -527,20 +538,19 @@ impl Relay {
                 None => format!("[{}]\n\n{words}", prompt::weak_hermes_note()),
             });
         }
-        if req.held.is_some() {
-            if answer.ask.is_some() && !only_drops(&req.text, &answer.repair) {
-                // the held run had the words as heard
-                req.spec = self.stop_held(&req).then_some(Spec::Restarted);
-            } else {
-                // it runs on the default model, a lookup too
-                let adopted = Req {
-                    spec: Some(Spec::Adopted),
-                    route: "hermes",
-                    ..req.clone()
-                };
-                if self.adopt_held(&adopted) {
-                    return;
-                }
+        let reworded = answer.ask.is_some() && !only_drops(&req.text, &answer.repair);
+        if req.held.is_some() && reworded {
+            // the held run had the words as heard
+            req.spec = self.stop_held(&req).then_some(Spec::Restarted);
+        } else if req.held.is_some() {
+            // it runs on the default model, a lookup too
+            let adopted = Req {
+                spec: Some(Spec::Adopted),
+                route: "hermes",
+                ..req.clone()
+            };
+            if self.adopt_held(&adopted) {
+                return;
             }
         }
         let model = &self.shared.config.fast.lookup_model;
@@ -575,6 +585,7 @@ impl Relay {
             ask: answer.ask.clone(),
             repair: answer.repair.clone(),
             spec: self.stop_held(req).then_some(Spec::Stopped),
+            fast_s: None, // a local command's latency line has no fast tier time
             ..req.clone()
         };
         req.on_done = Some(self.on_done(&req, repair, music));

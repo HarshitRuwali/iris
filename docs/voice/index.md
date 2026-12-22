@@ -15,6 +15,7 @@ the code here is its home in the repo.
 - [fast-tier.md](fast-tier.md): The fast tier, the held Hermes run, a weak wake in a busy room and the warm desk session.
 - [pieces.md](pieces.md): The programs and files that make up the loop.
 - [data-flow.md](data-flow.md): Data flow from speech to reply, early close and the spool directory.
+- [relay-switch.md](relay-switch.md): Switching the relay to its Rust version and back: what that version lacks, the steps, and why two relays can never share a spool.
 - [turn.md](turn.md): Semantic end of turn: a small model that says when a request is finished, so the listener need not wait out its fixed timers; off by default, and why.
 - [memory.md](memory.md): Memory: what the relay asks Iris's memory and when.
 - [morning-brief.md](morning-brief.md): The weekday morning brief.

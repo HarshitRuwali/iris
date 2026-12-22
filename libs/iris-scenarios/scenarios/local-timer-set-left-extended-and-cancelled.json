@@ -1,0 +1,131 @@
+{
+ "about": "A timer is set, asked about, made longer by a follow-up and cancelled.",
+ "steps": [
+  {
+   "drop": {
+    "session": {
+     "text": "set a timer for 10 minutes",
+     "origin": "wake",
+     "heard_ms": "auto"
+    }
+   }
+  },
+  {
+   "wait": {
+    "lane": "audio",
+    "contains": "Timer set for 10 minutes.",
+    "timeout_s": 15
+   }
+  },
+  {
+   "drop": {
+    "session": {
+     "text": "add five minutes",
+     "origin": "follow",
+     "heard_ms": "auto"
+    }
+   }
+  },
+  {
+   "wait": {
+    "lane": "audio",
+    "contains": "Timer extended",
+    "timeout_s": 15
+   }
+  },
+  {
+   "drop": {
+    "session": {
+     "text": "cancel the timer",
+     "origin": "follow",
+     "heard_ms": "auto"
+    }
+   }
+  },
+  {
+   "wait": {
+    "lane": "audio",
+    "contains": "Timer cancelled.",
+    "timeout_s": 15
+   }
+  },
+  {
+   "drop": {
+    "session": {
+     "text": "how long is left on the timer",
+     "origin": "wake",
+     "heard_ms": "auto"
+    }
+   }
+  },
+  {
+   "wait": {
+    "lane": "audio",
+    "contains": "No timer is running.",
+    "timeout_s": 15
+   }
+  },
+  {
+   "wait": {
+    "lane": "ctl:.follow",
+    "contains": "touched",
+    "timeout_s": 15,
+    "n": 4
+   }
+  }
+ ],
+  "expect": {
+    "audio": [
+      {"say":"Timer set for 10 minutes.","speaking":true},
+      {"say":"Timer extended: 15 minutes left.","speaking":true},
+      {"say":"Timer cancelled.","speaking":true},
+      {"say":"No timer is running.","speaking":true}
+    ],
+    "ctl:.follow": [
+      "touched",
+      "touched",
+      "touched",
+      "touched"
+    ],
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav","1700000002000.json","1700000002000.wav","1700000003000.json","1700000003000.wav","1700000004000.json","1700000004000.wav"]}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "session (26 chars)",
+      "local timer_set (<ms> ms)",
+      "latency: local first_audio=<s> path=local listen=<s>",
+      "focus timer: timer_add",
+      "session (16 chars)",
+      "local timer_add (<ms> ms)",
+      "latency: local first_audio=<s> path=local listen=<s>",
+      "session (16 chars)",
+      "local timer_cancel (<ms> ms)",
+      "latency: local first_audio=<s> path=local listen=<s>",
+      "session (29 chars)",
+      "local timer_left (<ms> ms)",
+      "latency: local first_audio=<s> path=local listen=<s>"
+    ],
+    "matrix": [
+      {"flags":["-q","--text-only"],"text":"You: set a timer for 10 minutes","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Timer set for 10 minutes.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You: add five minutes","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000002000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Timer extended: 15 minutes left.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You: cancel the timer","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000003000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Timer cancelled.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You: how long is left on the timer","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000004000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: No timer is running.","to":"matrix:!notes:sandbox.test"}
+    ],
+    "tts": [
+      {"result":"ok","text":"Timer set for 10 minutes.","via":"socket"},
+      {"result":"ok","text":"Timer extended: 15 minutes left.","via":"socket"},
+      {"result":"ok","text":"Timer cancelled.","via":"socket"},
+      {"result":"ok","text":"No timer is running.","via":"socket"}
+    ]
+  }
+}

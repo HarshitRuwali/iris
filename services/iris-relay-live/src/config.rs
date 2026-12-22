@@ -8,8 +8,7 @@ use std::path::{Path, PathBuf};
 
 use iris_core::envfile::{EnvFile, Secret};
 use iris_core::paths::{self, Env, PathError};
-use iris_core::text::trim;
-use iris_relay::settings::python_int;
+use iris_core::text::{python_int, trim};
 
 /// The files under the data directory.
 #[derive(Clone, Debug)]
@@ -268,6 +267,12 @@ impl Reader<'_> {
         }
     }
 
+    /// The path a variable names, `None` when it is unset or empty.
+    fn given(&self, name: &str) -> Result<Option<PathBuf>, PathError> {
+        let raw = self.0.get(name);
+        raw.map(|raw| paths::expand_home(raw, self.0)).transpose()
+    }
+
     /// [`Reader::path`] as text, for a command.
     fn command(&self, name: &str, default: &str) -> Result<String, PathError> {
         Ok(self.path(name, default)?.to_string_lossy().into_owned())
@@ -487,32 +492,25 @@ fn talk(r: &Reader<'_>) -> Talk {
 
 fn stores(r: &Reader<'_>) -> Result<Stores, StartError> {
     let judge_dir = r.path("IRIS_JUDGE_DIR", ".local/share/iris/judge")?;
-    let dialog_file = match r.0.get("IRIS_DIALOG_FILE") {
-        Some(raw) => paths::expand_home(raw, r.0)?,
-        None => judge_dir.join("dialog.json"),
-    };
-    let room_dir = match r.0.get("IRIS_ROOM_DIR") {
-        Some(raw) => Some(paths::expand_home(raw, r.0)?),
-        None => None,
-    };
-    let site = match r.0.get("IRIS_SITE_WORK_TERMS") {
-        Some(raw) => paths::expand_home(raw, r.0)?,
+    let dialog_file = r.given("IRIS_DIALOG_FILE")?;
+    let site_work_terms = match r.given("IRIS_SITE_WORK_TERMS")? {
+        Some(file) => file,
         None => r
             .path("XDG_CONFIG_HOME", ".config")?
             .join("iris/work-terms"),
     };
     Ok(Stores {
-        room_dir,
+        room_dir: r.given("IRIS_ROOM_DIR")?,
         room_context_s: r.seconds("IRIS_ROOM_CONTEXT_S", 180.0),
         room_context_max: usize::try_from(r.count("IRIS_ROOM_CONTEXT_MAX", 12)).unwrap_or(12),
+        dialog_file: dialog_file.unwrap_or_else(|| judge_dir.join("dialog.json")),
         judge_dir,
-        dialog_file,
         repairs: r.path("IRIS_REPAIR_LOG_DIR", ".local/share/iris/corpus/repairs")?,
         repairs_max_bytes: (r.seconds("IRIS_REPAIR_LOG_MAX_GB", 5.0) * 1e9) as u64,
         corpus_pause: r.path("CORPUS_PAUSE_FILE", ".config/iris/corpus-paused")?,
         background: r.path("IRIS_BG_DIR", ".hermes/background")?,
         bg_task: paths::home_dir(r.0)?.join(".hermes/skills/iris-background/bg_task.py"),
-        site_work_terms: site,
+        site_work_terms,
     })
 }
 

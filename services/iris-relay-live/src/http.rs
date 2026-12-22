@@ -205,8 +205,11 @@ impl Lines {
     /// The next line without its end, `None` at the end of the answer.
     pub fn next_line(&mut self) -> Outcome<Option<String>> {
         let mut line = Vec::new();
-        if self.body.read_until(b'\n', &mut line)? == 0 {
-            return Ok(None);
+        match self.body.read_until(b'\n', &mut line) {
+            // a stream that is cut off ends here, as it does for the Python relay
+            Err(e) if e.kind() != io::ErrorKind::UnexpectedEof => return Err(e.into()),
+            _ if line.is_empty() => return Ok(None),
+            _ => {}
         }
         let text = String::from_utf8_lossy(&line);
         Ok(Some(text.trim_end_matches(['\n', '\r']).to_string()))
@@ -276,6 +279,17 @@ mod tests {
         );
         assert!(sent.ends_with("\r\n\r\n{\"a\":1}"), "{sent}");
         assert!(!sent.to_lowercase().contains("connection:"), "{sent}");
+    }
+
+    #[test]
+    fn a_stream_that_is_cut_off_just_ends() {
+        let head = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n8\r\ndata: a\n\r\n";
+        let (url, _served) = answers(vec![head]);
+        let mut lines = request("GET", &url, &[], None, SHORT)
+            .expect("answer")
+            .lines();
+        assert_eq!(lines.next_line(), Ok(Some("data: a".to_string())));
+        assert_eq!(lines.next_line(), Ok(None));
     }
 
     #[test]

@@ -1,0 +1,89 @@
+{
+ "about": "A guess at a transport command while music plays runs at once in his voice instead of asking.",
+ "env": {
+  "IRIS_PARALLEL_HERMES": "0",
+  "IRIS_MUSIC_LINE": "1"
+ },
+ "voiceprint": {
+  "scores": [
+   0.5
+  ]
+ },
+ "fast": {
+  "replies": [
+   {
+    "deltas": [
+     "=> ask: pause the music\n"
+    ]
+   }
+  ]
+ },
+ "commands": {
+  "soloist": [
+   {
+    "match": "ctl status",
+    "stdout": "active device: yes\n"
+   },
+   {
+    "match": "ctl now",
+    "stdout": "Song - Artist\n  playing | 0:10 / 3:00 | vol 50% | shuffle:off\n"
+   }
+  ]
+ },
+ "steps": [
+  {
+   "drop": {
+    "session": {
+     "text": "my pillow knit sing that mouse",
+     "origin": "wake",
+     "heard_ms": "auto",
+     "name_at": "alone",
+     "wake": "name"
+    }
+   }
+  },
+  {
+   "wait": {
+    "journal": "ask: acted directly (music playing): pause",
+    "timeout_s": 15
+   }
+  },
+  {
+   "wait": {
+    "lane": "matrix",
+    "contains": "Iris: Paused.",
+    "timeout_s": 15
+   }
+  }
+ ],
+  "expect": {
+    "cmd": [
+      {"argv":["ctl","status"],"cmd":"soloist"},
+      {"argv":["ctl","now"],"cmd":"soloist"},
+      {"argv":["ctl","status"],"cmd":"soloist"},
+      {"argv":["ctl","pause"],"cmd":"soloist"}
+    ],
+    "fast": [
+      {"request":{"max_tokens":200,"messages":[{"prompt":"fnv:b1a3b1b732","role":"system"},{"content":"[Now: <time>. No weather report is available: a weather question is => hermes. Music: playing \"Song\" by Artist.]\n\n[She was addressed by name, so => ask and => do are allowed for garbled words.]\n\n[reference fnv:a663f1b615]\n\nmy pillow knit sing that mouse","role":"user"}],"model":"qwen3.8-27b","reasoning_effort":"none","stream":true}}
+    ],
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav"]}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "session (30 chars)",
+      "fast: route ask",
+      "ask: acted directly (music playing): pause",
+      "local pause (<ms> ms)"
+    ],
+    "matrix": [
+      {"flags":["-q","--text-only"],"text":"You: heard: my pillow knit sing that mouse -> did: pause the music","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Paused.","to":"matrix:!notes:sandbox.test"}
+    ],
+    "voiceprint": [
+      {"answer":"0.5","exists":true,"scored":"1700000001000.wav"}
+    ]
+  }
+}

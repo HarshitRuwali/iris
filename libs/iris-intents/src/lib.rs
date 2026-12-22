@@ -26,6 +26,7 @@ mod lamp;
 pub mod learned;
 pub mod listener;
 pub mod matcher;
+pub mod phrases;
 #[cfg(test)]
 mod properties;
 mod reference;

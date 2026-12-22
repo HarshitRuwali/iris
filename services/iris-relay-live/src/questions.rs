@@ -4,8 +4,8 @@
 
 use std::sync::Arc;
 
+use iris_intents::phrases::{classify_yes_no, Answer};
 use iris_intents::{Intent, Origin};
-use iris_relay::phrases::{classify_yes_no, Answer};
 
 use crate::clock::log;
 use crate::hermes::APPROVE_HINT;
@@ -102,9 +102,10 @@ impl Relay {
         head.filter(|q| q.spoken_at().is_some()).cloned()
     }
 
-    /// Remind him, once, of the question he did not answer.
-    pub fn remind(&self, st: &State) {
-        let Some(question) = self.asked(st).filter(|q| q.remind()) else {
+    /// Remind him, once, of the question he did not answer, when `may` allows it.
+    pub fn remind(&self, st: &State, may: impl FnOnce() -> bool) {
+        let open = self.asked(st).filter(|q| !q.reminded());
+        let Some(question) = open.filter(|_| may()).filter(|q| q.remind()) else {
             return;
         };
         let text = if question.asker == Asker::Approval {

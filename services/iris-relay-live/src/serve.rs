@@ -5,7 +5,7 @@ use std::ffi::CString;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use iris_spool::{parse, Announce, Kept as Content, MicSilent};
 
@@ -54,19 +54,48 @@ impl SpoolWatch {
         let Some(fd) = &self.0 else {
             return std::thread::sleep(POLL);
         };
-        let mut ready = libc::pollfd {
-            fd: fd.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        let mut seen = [0u8; 4096];
-        // SAFETY: one valid pollfd, and a buffer of the length given.
-        unsafe {
-            if libc::poll(&mut ready, 1, TICK.as_millis() as libc::c_int) > 0 {
-                libc::read(ready.fd, seen.as_mut_ptr().cast(), seen.len());
+        let deadline = Instant::now() + TICK;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let mut ready = libc::pollfd {
+                fd: fd.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let mut seen = [0u8; 4096];
+            // SAFETY: one valid pollfd, and a buffer of the length given.
+            let got = unsafe {
+                if libc::poll(&mut ready, 1, left.as_millis() as libc::c_int) <= 0 {
+                    return;
+                }
+                libc::read(ready.fd, seen.as_mut_ptr().cast(), seen.len())
+            };
+            if is_ready(&seen[..usize::try_from(got).unwrap_or(0)]) {
+                return;
             }
         }
     }
+}
+
+/// Whether one of the inotify `events` says a file is whole: moved in, closed after writing, or a
+/// session, which its writer gives its name with a link. A control file that was only just made
+/// may still be empty.
+fn is_ready(mut events: &[u8]) -> bool {
+    const HEAD: usize = 16; // wd, mask, cookie and length of the name, four bytes each
+    let number = |at: usize, from: &[u8]| {
+        let bytes = from.get(at..at + 4).and_then(|b| b.try_into().ok());
+        bytes.map_or(0, u32::from_ne_bytes)
+    };
+    while events.len() >= HEAD {
+        let (mask, length) = (number(4, events), number(12, events) as usize);
+        let name = events.get(HEAD..HEAD + length).unwrap_or_default();
+        let name = name.split(|b| *b == 0).next().unwrap_or_default();
+        if mask & (libc::IN_MOVED_TO | libc::IN_CLOSE_WRITE) != 0 || name.ends_with(b".json") {
+            return true;
+        }
+        events = events.get(HEAD + length..).unwrap_or_default();
+    }
+    false
 }
 
 /// What the loop remembers of its notices (unix seconds).
@@ -85,6 +114,12 @@ fn oldest(spool: &Path) -> Option<PathBuf> {
         name.ends_with(b".json") && !name.starts_with(b".")
     });
     waiting.min().map(|name| spool.join(name))
+}
+
+/// Read whether `file` is no session yet and was changed just now: somebody may be writing it in place.
+fn read_unfinished(file: &Path, now: f64) -> bool {
+    let young = files::changed_at(file).is_some_and(|at| (0.0..1.0).contains(&(now - at)));
+    young && !std::fs::read(file).is_ok_and(|content| parse(&content).is_ok())
 }
 
 impl Relay {
@@ -139,6 +174,9 @@ impl Relay {
         let files = &self.shared.config.files;
         let name = file.file_name().unwrap_or_default();
         let shown = name.to_string_lossy().into_owned();
+        if read_unfinished(file, self.shared.now()) {
+            return Ok(false);
+        }
         let Some(mine) = files::claim(file)? else {
             return Ok(false);
         };
@@ -273,5 +311,47 @@ impl Relay {
                 io_kind(&e)
             )),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iris_core::scratch::Scratch;
+
+    #[test]
+    fn a_file_is_taken_once_it_is_whole() {
+        let dir = Scratch::new("whole").expect("scratch");
+        let file = dir.join("5.json");
+        std::fs::write(&file, "{\"text\": \"la").expect("write");
+        let at = files::changed_at(&file).expect("time");
+        assert!(read_unfinished(&file, at + 0.2));
+        assert!(
+            !read_unfinished(&file, at + 1.5),
+            "malformed, not unfinished"
+        );
+        std::fs::write(&file, "{\"text\": \"lamp on\"}").expect("write");
+        let at = files::changed_at(&file).expect("time");
+        assert!(!read_unfinished(&file, at + 0.2));
+        assert_eq!(oldest(dir.path()), Some(file));
+    }
+
+    #[test]
+    fn a_control_file_that_was_only_made_does_not_wake_the_loop() {
+        let event = |mask: u32, name: &[u8]| {
+            let mut out = Vec::new();
+            for n in [1, mask, 0, 16] {
+                out.extend_from_slice(&u32::to_ne_bytes(n));
+            }
+            out.extend_from_slice(name);
+            out.resize(32, 0);
+            out
+        };
+        let made = event(libc::IN_CREATE, b".mic-silent");
+        assert!(!is_ready(&made) && !is_ready(&[]));
+        assert!(is_ready(&event(libc::IN_CLOSE_WRITE, b".mic-silent")));
+        assert!(is_ready(
+            &[made, event(libc::IN_CREATE, b"17.json")].concat()
+        ));
     }
 }

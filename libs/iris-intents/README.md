@@ -22,6 +22,10 @@ part today; the relay will use the rest when it moves to Rust.
   "add five minutes", "again").
 - `Aliases` (`aliases.json`, embedded; `data/aliases.json` is the one file the relay's Python
   reads too) and `LearnedAliases` (`aliases.learned.json`, reloaded when it changes).
+- `barge_phrase`: whether a whole utterance is a stop, hold or resume phrase; `usual_commands` and
+  `Matcher::reference_intent`: the reference of the usual commands the fast tier's prompt holds and
+  the guesses it allows; `rewrite_of` and `transport_or_volume`: whether a command was read through an
+  alias, and its family; `phrases`: compound requests, bent skips, yes and no, filler.
 - `normalize`: the text every matcher reads. `LOOKS`, `PARTY_MODES`, `HEARD_OK`, `MEDIA_WORDS`
   and the other closed lists the slots take.
 - `match_intent`, `relay_intent`, `live_prefix`, `closable_prefix` and `bare_opener` (the

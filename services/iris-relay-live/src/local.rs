@@ -38,6 +38,7 @@ const LAMP_S: f64 = 45.0;
 /// What the player's line is reused for, and how long one command for it may take.
 const MUSIC_FRESH_S: f64 = 3.0;
 const MUSIC_LINE_S: f64 = 1.0;
+const NO_TIMER: &str = "No timer is running.";
 const LAMP_FAILED: &str = "The lamp didn't answer.";
 /// Remembered with a reply to a garbled request that was acted on.
 const ACTED_NOTE: &str = "acted on a garbled request";
@@ -585,36 +586,46 @@ impl Relay {
 
     // ---- timers, calls, the lamp, small talk ----
 
+    fn set_timer(&self, seconds: u64, what: &str) -> Outcome<Reply> {
+        if seconds == 0 || seconds > TIMER_MAX_S {
+            return Ok(Reply::Decline);
+        }
+        self.timers.add(seconds, what);
+        let length = duration_words(seconds, true);
+        if what.is_empty() {
+            return say(format!("Timer set for {length}."));
+        }
+        say(format!("Reminder in {length}: {what}."))
+    }
+
+    fn extend_timer(&self, seconds: u64) -> Outcome<Reply> {
+        if seconds == 0 {
+            return Ok(Reply::Decline);
+        }
+        match self.timers.extend_latest(seconds) {
+            Extended::Left(left) => say(format!(
+                "Timer extended: {} left.",
+                duration_words(left, true)
+            )),
+            Extended::TooLong => Ok(Reply::Decline),
+            Extended::NoneRunning => say(NO_TIMER),
+        }
+    }
+
     fn timer(&self, intent: &Intent) -> Outcome<Reply> {
         let seconds = intent.duration_seconds().unwrap_or(0);
-        let left = |s: u64| duration_words(s, true);
         match intent.name {
-            "timer_set" => {
-                if seconds == 0 || seconds > TIMER_MAX_S {
-                    return Ok(Reply::Decline);
-                }
-                let what = intent.arg("what").unwrap_or("").trim();
-                self.timers.add(seconds, what);
-                if what.is_empty() {
-                    return say(format!("Timer set for {}.", left(seconds)));
-                }
-                say(format!("Reminder in {}: {what}.", left(seconds)))
-            }
-            "timer_add" if seconds == 0 => Ok(Reply::Decline),
-            "timer_add" => match self.timers.extend_latest(seconds) {
-                Extended::Left(s) => say(format!("Timer extended: {} left.", left(s))),
-                Extended::TooLong => Ok(Reply::Decline),
-                Extended::NoneRunning => say("No timer is running."),
-            },
+            "timer_set" => self.set_timer(seconds, intent.arg("what").unwrap_or("").trim()),
+            "timer_add" => self.extend_timer(seconds),
             "timer_cancel" => say(match self.timers.cancel_latest() {
-                None => "No timer is running.",
+                None => NO_TIMER,
                 Some(true) => "Reminder cancelled.",
                 Some(false) => "Timer cancelled.",
             }),
-            _ => match self.timers.left().first() {
-                None => say("No timer is running."),
-                Some(s) => say(format!("{} left on the timer.", left(*s))),
-            },
+            _ => say(match self.timers.left().first() {
+                None => NO_TIMER.to_string(),
+                Some(left) => format!("{} left on the timer.", duration_words(*left, true)),
+            }),
         }
     }
 
@@ -721,41 +732,70 @@ impl Relay {
         }
     }
 
-    fn handle(&self, intent: &Intent) -> Outcome<Reply> {
-        let query = || intent.arg("q").unwrap_or("");
+    fn tell_time(&self) -> Outcome<Reply> {
         let now = self.shared.now();
+        let (hour, minute) = (strftime("%I", now), strftime("%M", now));
+        let hour = hour.trim_start_matches('0');
+        if minute == "00" {
+            return say(format!("It's {hour} o'clock."));
+        }
+        say(format!("It's {hour}:{minute}."))
+    }
+
+    fn tell_date(&self) -> Outcome<Reply> {
+        let now = self.shared.now();
+        let day = strftime("%d", now);
+        let day = day.trim_start_matches('0');
+        say(format!("It's {} {day}.", strftime("%A, %B", now)))
+    }
+
+    /// Run the handler of `intent`.
+    fn handle(&self, intent: &Intent) -> Outcome<Reply> {
+        let name = intent.name;
+        if name.starts_with("lamp_") {
+            return self.lamp(intent);
+        }
+        if name.starts_with("timer_") {
+            return self.timer(intent);
+        }
+        if iris_intents::subject_of(intent).is_some() {
+            return self.music(intent);
+        }
+        self.small_talk(intent)
+    }
+
+    fn music(&self, intent: &Intent) -> Outcome<Reply> {
+        let query = intent.arg("q").unwrap_or("");
+        let press = |button, done: &str| self.player().press(button).and_then(|()| quiet(done));
         match intent.name {
-            "time" => {
-                let (hour, minute) = (strftime("%I", now), strftime("%M", now));
-                let hour = hour.trim_start_matches('0');
-                if minute == "00" {
-                    return say(format!("It's {hour} o'clock."));
-                }
-                say(format!("It's {hour}:{minute}."))
-            }
-            "date" => {
-                let day = strftime("%d", now);
-                let day = day.trim_start_matches('0');
-                say(format!("It's {} {day}.", strftime("%A, %B", now)))
-            }
-            "timer_set" | "timer_add" | "timer_cancel" | "timer_left" => self.timer(intent),
-            "pause" => self.player().press("pause").and_then(|()| quiet("Paused.")),
-            "next" => self.player().press("next").and_then(|()| quiet("Skipped.")),
-            "previous" => {
-                let pressed = self.player().press("previous");
-                pressed.and_then(|()| quiet("Going back."))
-            }
-            "play_music" => self.play(),
-            "play_named" => self.play_found(query(), false),
-            "play_artist" => self.play_found(query(), true),
-            "play_playlist" => self.play_playlist(query()),
+            "pause" => press("pause", "Paused."),
+            "next" => press("next", "Skipped."),
+            "previous" => press("previous", "Going back."),
             "resume" => self.resume(),
+            "play_music" => self.play(),
+            "play_named" => self.play_found(query, false),
+            "play_artist" => self.play_found(query, true),
+            "play_playlist" => self.play_playlist(query),
             "now_playing" => self.now_playing(),
+            _ => self.volume(intent),
+        }
+    }
+
+    fn volume(&self, intent: &Intent) -> Outcome<Reply> {
+        match intent.name {
             "volume_up" => self.step_volume(Step::Up),
             "volume_down" => self.step_volume(Step::Down),
-            "set_volume" => self.set_volume(number(intent.arg("n").unwrap_or(""))?),
             "mute" => self.mute(),
             "unmute" => self.unmute(),
+            _ => self.set_volume(number(intent.arg("n").unwrap_or(""))?),
+        }
+    }
+
+    fn small_talk(&self, intent: &Intent) -> Outcome<Reply> {
+        let night = intent.text.to_lowercase().contains("night");
+        match intent.name {
+            "time" => self.tell_time(),
+            "date" => self.tell_date(),
             "call_start" => self.call_start(intent),
             "call_end" => {
                 self.voice.end_call();
@@ -763,22 +803,22 @@ impl Relay {
             }
             "thanks" => {
                 let all = ["Anytime.", "You're welcome.", "Happy to help."];
-                say(all[(now * 1000.0) as usize % all.len()])
+                say(all[(self.shared.now() * 1000.0) as usize % all.len()])
             }
-            "good_morning" => self.greet(
-                "Good morning, sir.",
-                &["preset", "default"],
-                "good morning: lamp on",
-            ),
-            "goodbye" if intent.text.to_lowercase().contains("night") => {
-                self.greet("Sleep well.", &["off"], "good night: lamp off")
+            "good_morning" => {
+                let lamp = ["preset", "default"];
+                self.greet("Good morning, sir.", &lamp, "good morning: lamp on")
             }
+            "goodbye" if night => self.greet("Sleep well.", &["off"], "good night: lamp off"),
             "goodbye" => say("Talk soon."),
             "stop_speech" => {
                 self.voice.stop();
                 Ok(Reply::Silent)
             }
-            _ => self.lamp(intent),
+            other => Err(Fault::new(
+                "AttributeError",
+                format!("no handler for {other}"),
+            )),
         }
     }
 }

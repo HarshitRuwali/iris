@@ -1,0 +1,134 @@
+{
+ "about": "With Soloist not the active device the music commands go to a Spotify MPRIS player.",
+ "commands": {
+  "soloist": [
+   {
+    "match": "ctl status",
+    "stdout": "active device: no\n"
+   }
+  ],
+  "playerctl": [
+   {
+    "match": "-l",
+    "stdout": "firefox\nspotifyd\n"
+   },
+   {
+    "match": "metadata",
+    "stdout": "Playing\tTune\tBand\n"
+   },
+   {
+    "match": "volume 0.1-",
+    "stdout": ""
+   },
+   {
+    "match": "volume",
+    "stdout": "0.45\n"
+   }
+  ]
+ },
+ "steps": [
+  {
+   "drop": {
+    "session": {
+     "text": "quieter",
+     "origin": "wake",
+     "heard_ms": "auto"
+    }
+   }
+  },
+  {
+   "wait": {
+    "lane": "matrix",
+    "contains": "Iris: Volume set to 35.",
+    "timeout_s": 15
+   }
+  },
+  {
+   "drop": {
+    "session": {
+     "text": "next song",
+     "origin": "wake",
+     "heard_ms": "auto"
+    }
+   }
+  },
+  {
+   "wait": {
+    "lane": "matrix",
+    "contains": "Iris: Skipped.",
+    "timeout_s": 15
+   }
+  },
+  {
+   "drop": {
+    "session": {
+     "text": "what is playing",
+     "origin": "wake",
+     "heard_ms": "auto"
+    }
+   }
+  },
+  {
+   "wait": {
+    "lane": "matrix",
+    "contains": "Iris: Playing Tune by Band.",
+    "timeout_s": 15
+   }
+  },
+  {
+   "wait": {
+    "lane": "ctl:.follow",
+    "contains": "touched",
+    "timeout_s": 15
+   }
+  }
+ ],
+  "expect": {
+    "audio": [
+      {"say":"Playing Tune by Band.","speaking":true}
+    ],
+    "cmd": [
+      {"argv":["ctl","status"],"cmd":"soloist"},
+      {"argv":["-l"],"cmd":"playerctl"},
+      {"argv":["-p","spotifyd","volume"],"cmd":"playerctl"},
+      {"argv":["-p","spotifyd","volume","0.1-"],"cmd":"playerctl"},
+      {"argv":["ctl","status"],"cmd":"soloist"},
+      {"argv":["-l"],"cmd":"playerctl"},
+      {"argv":["-p","spotifyd","next"],"cmd":"playerctl"},
+      {"argv":["ctl","status"],"cmd":"soloist"},
+      {"argv":["-l"],"cmd":"playerctl"},
+      {"argv":["-p","spotifyd","metadata","--format","{{status}}\t{{title}}\t{{artist}}"],"cmd":"playerctl"}
+    ],
+    "ctl:.follow": [
+      "touched"
+    ],
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav","1700000002000.json","1700000002000.wav","1700000003000.json","1700000003000.wav"]}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "session (7 chars)",
+      "local volume_down (<ms> ms)",
+      "session (9 chars)",
+      "local next (<ms> ms)",
+      "session (15 chars)",
+      "local now_playing (<ms> ms)",
+      "latency: local first_audio=<s> path=local listen=<s>"
+    ],
+    "matrix": [
+      {"flags":["-q","--text-only"],"text":"You: quieter","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Volume set to 35.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You: next song","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000002000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Skipped.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You: what is playing","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000003000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Playing Tune by Band.","to":"matrix:!notes:sandbox.test"}
+    ],
+    "tts": [
+      {"result":"ok","text":"Playing Tune by Band.","via":"socket"}
+    ]
+  }
+}

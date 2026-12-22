@@ -281,14 +281,15 @@ impl Gate {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::effects::fake::{fakes, Fakes};
     use iris_core::scratch::Scratch;
 
+    use super::*;
+    use crate::effects::fake::{fakes, Fakes};
+
     struct Setup {
-        dir: Scratch,
-        fakes: Fakes,
         gate: Gate,
+        fakes: Fakes,
+        dir: Scratch,
     }
 
     fn setup(pairs: &[(&str, &str)]) -> Setup {

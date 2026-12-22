@@ -1,6 +1,6 @@
-//! iris-relay: the voice relay's port to Rust, as far as it has got.
+//! iris-relay: watches the voice relay (the Rust relay that acts is `iris-relay-live`).
 //!
-//! So far it only watches. [`shadow`] reads the sessions the Python relay keeps in
+//! [`shadow`] reads the sessions the Python relay keeps in
 //! `voice-notes/`, decides what the relay would do with each ([`decide`]) and prints one
 //! [`line`] per session; [`compare`] pairs those lines with the Python relay's journal.
 //!
@@ -14,7 +14,8 @@ pub mod decide;
 pub mod line;
 pub mod model;
 pub mod observe;
-pub mod phrases;
 pub mod settings;
 pub mod shadow;
 pub mod state;
+
+pub use iris_intents::phrases;

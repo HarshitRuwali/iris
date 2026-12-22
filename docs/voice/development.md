@@ -210,7 +210,7 @@ The tests above load the relay's Python module and patch its internals, so none 
 another implementation. The scenarios in `libs/iris-scenarios` can. A scenario runs a relay
 **process** in a sandbox, feeds it what the listener, the agent gateway and the fast tier would,
 records everything it does and compares that with a transcript recorded from the Python relay.
-The Rust relay that replaces the Python one must pass the same scenarios without a change to them.
+The Rust relay (`services/iris-relay-live`) passes the same scenarios without a change to them.
 
 What a run is made of ([the crate's README](../../libs/iris-scenarios/README.md) has the map):
 
@@ -248,6 +248,7 @@ What a run is made of ([the crate's README](../../libs/iris-scenarios/README.md)
 Running them:
 
     cargo test -p iris-scenarios                       # all of them, against the Python relay
+    cargo test -p iris-relay-live                      # all of them, against the Rust relay
     cargo build -p iris-scenarios
     target/debug/iris-scenarios run [name...]          # with a diff on a mismatch
     target/debug/iris-scenarios run --repeat 20        # each scenario 20 times: proof it is repeatable
@@ -262,7 +263,8 @@ up Python 3.14 before `cargo test`, so the scenarios run on the version the box 
 behaviour is anything a scenario records: what is spoken, posted, run or asked of the gateway and
 the fast tier, the control files, the journal lines. Change the relay, run the scenarios, read each
 diff (it is the behaviour change, written out), and `record` the scenarios that moved; add a scenario
-for a behaviour none covers. Never `record` to make a red run green without reading what changed.
+for a behaviour none covers. The Rust relay is held to the same transcripts, so the change is made
+in both relays or its scenario fails. Never `record` to make a red run green without reading what changed.
 `record` is for the reference relay: a transcript recorded from a new implementation proves
 nothing about it.
 
@@ -288,8 +290,8 @@ sandbox (a new variable in the relay fails that test until the sandbox sets it).
 
 ## Watching the relay with iris-relay
 
-`iris-relay` (`services/iris-relay`) is the Rust relay as far as it has got, and so far it only
-watches. In shadow mode it reads the sessions the live Python relay handled, decides what a Rust
+`iris-relay` (`services/iris-relay`) watches; the Rust relay that acts is another program
+([Switching to the Rust relay](relay-switch.md)). In shadow mode it reads the sessions the live Python relay handled, decides what a Rust
 relay would do with each, and prints one line per session, so the decisions can be compared with
 what the Python relay really did. It speaks, plays, posts and calls nothing, links no network code
 and starts no process; the only file it writes is its own state, outside the data directory. Run

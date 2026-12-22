@@ -1265,6 +1265,7 @@ impl Relay {
     /// A test run ended: only logged.
     pub fn finish_test_run(&self, id: &str, session: &str, test: &str, reply: &str) {
         self.shared.markers.clear(session);
+        self.shared.terms.found(&[reply]); // a terms file that is unusable shows here too
         self.under_lock(|st| self.free(st, Some(id)));
         let tag = if test.is_empty() {
             String::new()
@@ -1418,19 +1419,21 @@ impl Relay {
                 && req.words() >= 2
                 && self.shared.gate.his_voice(req)
         };
-        if req.bare {
-            "a bare wake"
-        } else if spoke {
-            "a clip"
-        } else if !req.answers.is_empty() {
-            "an answer"
-        } else if req.confirmed {
-            "a confirmed guess"
-        } else if addressed() {
-            "an addressed request"
-        } else {
-            ""
-        }
+        let told = [
+            (req.bare, "a bare wake"),
+            (spoke, "a clip"),
+            (!req.answers.is_empty(), "an answer"),
+            (req.confirmed, "a confirmed guess"),
+        ];
+        let known = told.iter().find(|(is, _)| *is).map(|(_, why)| *why);
+        // the scorer is asked last
+        known.unwrap_or_else(|| {
+            if addressed() {
+                "an addressed request"
+            } else {
+                ""
+            }
+        })
     }
 
     /// A run on the lookup model failed before it said anything: start the request once more on

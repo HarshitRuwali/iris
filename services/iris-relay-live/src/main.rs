@@ -25,16 +25,14 @@ does not start while another one holds it.
 ";
 
 /// How long a relay that is being stopped may still hold the spool.
-const HANDOVER: Duration = Duration::from_secs(10);
+const HANDOVER: Duration = Duration::from_secs(5);
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args_os()
-        .skip(1)
-        .map(|a| a.to_string_lossy().into_owned())
-        .collect();
-    match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-        ["--serve"] => {}
-        ["-h" | "--help"] => {
+    let mut args = std::env::args_os().skip(1);
+    let (first, more) = (args.next().unwrap_or_default(), args.next().is_some());
+    match first.to_str().filter(|_| !more) {
+        Some("--serve") => {}
+        Some("-h" | "--help") => {
             print!("{USAGE}");
             return ExitCode::SUCCESS;
         }

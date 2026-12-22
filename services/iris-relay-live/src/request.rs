@@ -483,6 +483,10 @@ impl Question {
         lock(&self.state).announced = true;
     }
 
+    pub fn reminded(&self) -> bool {
+        lock(&self.state).reminded
+    }
+
     /// True the first time: he is reminded of a question once.
     pub fn remind(&self) -> bool {
         !std::mem::replace(&mut lock(&self.state).reminded, true)

@@ -306,7 +306,9 @@ fn the_rules_answer_what_the_python_relay_answers() {
     pairs(&mut rng, &mut asked);
     repairs(&mut rng, &mut asked);
     let root = repo_root(env!("CARGO_MANIFEST_DIR"));
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/rules_probe.py");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("rules_probe.py");
     let lines = asked.iter().map(|(q, _)| q.to_string()).collect();
     let python = run_against_relay(
         &script,

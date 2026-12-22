@@ -6,6 +6,9 @@
 //! watching half (`iris-relay --shadow`) is a crate of its own that links none of this. The map
 //! of the modules is in the README.
 
+// A request's token is a key by its id alone, which never changes.
+#![allow(clippy::mutable_key_type)]
+
 pub mod background;
 pub mod chat;
 pub mod clock;

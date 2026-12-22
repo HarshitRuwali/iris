@@ -4,6 +4,7 @@
 use std::sync::OnceLock;
 
 use iris_core::text::is_space;
+pub use iris_intents::phrases::plain_words;
 use regex::Regex;
 
 /// A long run-on piece is cut at a comma or semicolon past this length.
@@ -55,19 +56,6 @@ pub fn clip(text: &str, limit: usize) -> &str {
 /// `text` squashed to one line and cut at `limit` characters.
 pub fn cut(text: &str, limit: usize) -> String {
     clip(&squash(text), limit).to_string()
-}
-
-/// The lower-case words of `text`, punctuation removed (letters, digits, `_` and marks stay).
-pub fn plain_words(text: &str) -> Vec<String> {
-    let kept: String = text
-        .to_lowercase()
-        .chars()
-        .filter(|c| iris_intents::unicode::is_word_char(*c) || is_space(*c))
-        .collect();
-    kept.split(is_space)
-        .filter(|w| !w.is_empty())
-        .map(str::to_string)
-        .collect()
 }
 
 /// Whether the two texts are the same words: case, spacing and closing punctuation aside.

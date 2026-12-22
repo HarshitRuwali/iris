@@ -127,8 +127,9 @@ pub fn recover(spool: &Path, notes: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
     use iris_core::scratch::Scratch;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
     fn a_spool_file_is_claimed_once_however_many_try() {
@@ -141,13 +142,13 @@ mod tests {
                 for _ in 0..4 {
                     s.spawn(|| {
                         if claim(&file).expect("claim").is_some() {
-                            won.fetch_add(1, Ordering::SeqCst);
+                            won.fetch_add(1, SeqCst);
                         }
                     });
                 }
             });
         }
-        assert_eq!(won.load(Ordering::SeqCst), 50);
+        assert_eq!(won.load(SeqCst), 50);
     }
 
     #[test]

@@ -3,10 +3,10 @@
 
 use std::sync::{Arc, OnceLock};
 
-use iris_intents::{barge_phrase, rewrite_of, Intent, Origin, HEARD_IN_CONTEXT};
-use iris_relay::phrases::{
+use iris_intents::phrases::{
     filler_words, has_compound_word, is_filler_only, skip_slip, split_compound,
 };
+use iris_intents::{barge_phrase, rewrite_of, Intent, Origin, HEARD_IN_CONTEXT};
 use iris_spool::Session;
 
 use crate::clock::log;
@@ -213,9 +213,7 @@ impl Relay {
         if !self.voice.paused().is_empty() {
             self.drop_held(st, "a new request", None);
         }
-        if self.call_command(&req).is_none() {
-            self.remind(st);
-        }
+        self.remind(st, || self.call_command(&req).is_none());
         log(&format!("session ({} chars)", req.text.chars().count()));
         let question = if req.origin == Origin::Follow {
             self.shared.expecting.fresh()

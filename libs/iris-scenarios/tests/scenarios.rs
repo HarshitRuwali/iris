@@ -8,7 +8,7 @@
 
 use std::path::PathBuf;
 
-use iris_scenarios::cli::{default_relay_cmd, jobs_of, load, relay_dir, run_jobs};
+use iris_scenarios::cli::{check_all, default_relay_cmd, load, relay_dir};
 use iris_scenarios::relay::{resolve, RelayCmd};
 use iris_scenarios::runner::RunOptions;
 
@@ -30,24 +30,13 @@ fn every_scenario_matches_its_recording_on_the_python_relay() {
     }
     let skip_slow = std::env::var("IRIS_SCENARIOS_SKIP_SLOW").is_ok_and(|v| v == "1");
     let scenarios = load(&scenario_dir(), &[], skip_slow).expect("the scenarios load");
-    assert!(!scenarios.is_empty(), "no scenario found");
     let opts = RunOptions {
         relay: RelayCmd::parse(&default_relay_cmd()).expect("the relay command parses"),
         exe: PathBuf::from(env!("CARGO_BIN_EXE_iris-scenarios")),
     };
-    let done = run_jobs(&scenarios, &opts, jobs_of(None), 1);
-    let failures: Vec<String> = done
-        .iter()
-        .filter(|(_, outcome)| !outcome.passed())
-        .map(|(_, outcome)| format!("{}:\n{}", outcome.name, outcome.report(false)))
-        .collect();
-    assert!(
-        failures.is_empty(),
-        "{} of {} scenario(s) failed:\n\n{}",
-        failures.len(),
-        scenarios.len(),
-        failures.join("\n\n")
-    );
+    if let Err(failed) = check_all(&scenarios, &opts) {
+        panic!("{failed}");
+    }
 }
 
 #[test]

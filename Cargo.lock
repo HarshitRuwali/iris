@@ -721,7 +721,7 @@ dependencies = [
  "iris-core",
  "iris-intents",
  "iris-pyjson",
- "iris-relay",
+ "iris-scenarios",
  "iris-spool",
  "libc",
  "regex",

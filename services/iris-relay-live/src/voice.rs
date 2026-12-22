@@ -222,7 +222,7 @@ impl Voice {
                 let over = held.len().saturating_sub(CALL_HOLD_MAX);
                 dropped.extend(held.drain(..over));
             } else {
-                self.flush(&mut held, None);
+                self.say_held(&mut held, None);
                 self.push(item);
             }
         }
@@ -402,20 +402,20 @@ impl Voice {
     pub fn end_call(&self) {
         let mut held = lock(&self.call);
         files::clear(&self.shared.config.files.call);
-        self.flush(&mut held, Some("Okay."));
+        self.say_held(&mut held, Some("Okay."));
     }
 
     /// Say what was held once the call's time is up. For every pass of the serve loop.
     pub fn check_call(&self) {
         let mut held = lock(&self.call);
         if !held.is_empty() && self.call_until().is_none() {
-            self.flush(&mut held, None);
+            self.say_held(&mut held, None);
         } else if held.is_empty() {
             self.call_until(); // a stale file goes
         }
     }
 
-    fn flush(&self, held: &mut Vec<Item>, done: Option<&str>) {
+    fn say_held(&self, held: &mut Vec<Item>, done: Option<&str>) {
         let queue = |item: Item| {
             if !self.diverted(&item, false) {
                 self.push(item);

@@ -285,10 +285,10 @@ fn field(value: &Value, key: &str) -> Option<String> {
 
 /// The entries of the JSON list under `key`.
 fn list<'a>(value: &'a Value, key: &str) -> &'a [Value] {
-    value
-        .get(key)
-        .and_then(Value::as_array)
-        .map_or(&[], Vec::as_slice)
+    match value.get(key) {
+        Some(Value::Array(entries)) => entries,
+        _ => &[],
+    }
 }
 
 /// His T3 project and thread names from the digest in `context_dir`; nothing of a work
@@ -453,34 +453,17 @@ impl Context {
 
     /// The letter strings that count as one of his terms.
     fn keys(&self) -> BTreeSet<String> {
-        let mut keys = BTreeSet::new();
         let fixed = FIXED_NAMES.iter().map(|n| n.to_string());
-        for text in self
-            .terms
-            .iter()
-            .cloned()
+        let texts = self.terms.iter().chain(&self.texts).cloned();
+        texts
             .chain(fixed)
-            .chain(self.texts.iter().cloned())
-        {
-            let words = plain_words(&text.replace(['-', '_', '.', '/'], " "));
-            for i in 0..words.len() {
-                for j in i + 1..=words.len().min(i + MAX_RUN) {
-                    let run = &words[i..j];
-                    let whole = run.len() == words.len();
-                    let command = run.iter().any(|w| listed(COMMON, w));
-                    if run.iter().all(|w| listed(STOP, w))
-                        || (command && (run.len() == 1 || !whole))
-                    {
-                        continue;
-                    }
-                    let key = run.concat();
-                    if key.chars().count() >= if whole { 3 } else { MIN_KEY_CHARS } {
-                        keys.insert(key);
-                    }
-                }
-            }
-        }
-        keys
+            .flat_map(|text| {
+                let words = plain_words(&text.replace(['-', '_', '.', '/'], " "));
+                runs(words.len())
+                    .filter_map(|(i, j)| key_of(&words, i, j))
+                    .collect::<Vec<_>>()
+            })
+            .collect()
     }
 
     /// Whether every word `request` changes in `said` becomes one of his terms that the words he
@@ -502,6 +485,26 @@ impl Context {
                     || split_explained(&a[op.i1..op.i2], &b[op.j1..op.j2], &keys)
             })
     }
+}
+
+/// Every run of up to [`MAX_RUN`] of `count` words: its first word and the one after its last.
+fn runs(count: usize) -> impl Iterator<Item = (usize, usize)> {
+    let ends = move |i: usize| i + 1..=count.min(i + MAX_RUN);
+    (0..count).flat_map(move |i| ends(i).map(move |j| (i, j)))
+}
+
+/// The key of the run `words[i..j]`, `None` when it proves nothing: filler, a command word, or
+/// too short.
+fn key_of(words: &[String], i: usize, j: usize) -> Option<String> {
+    let run = &words[i..j];
+    let whole = run.len() == words.len();
+    let command = run.iter().any(|w| listed(COMMON, w));
+    if run.iter().all(|w| listed(STOP, w)) || (command && (run.len() == 1 || !whole)) {
+        return None;
+    }
+    let key = run.concat();
+    let least = if whole { 3 } else { MIN_KEY_CHARS };
+    (key.chars().count() >= least).then_some(key)
 }
 
 /// A rough sound of `text`: vowels and h, w, y dropped, similar consonants one class.
@@ -559,30 +562,26 @@ fn span_explained(a: &[String], b: &[String], op: &Op, keys: &BTreeSet<String>) 
 
 /// Whether `old` splits into runs that each stay the same or turn into a term, making up `new`.
 fn split_explained(old: &[String], new: &[String], keys: &BTreeSet<String>) -> bool {
-    let mut reach = HashSet::from([(0, 0)]);
-    for x in 0..=old.len() {
-        for y in 0..=new.len() {
-            if !reach.contains(&(x, y)) {
-                continue;
-            }
-            if x < old.len() && y < new.len() && old[x] == new[y] {
-                reach.insert((x + 1, y + 1));
-            }
-            for dx in 1..=MAX_RUN.min(old.len() - x) {
-                for dy in 1..=MAX_RUN.min(new.len() - y) {
-                    let (from, to) = (&old[x..x + dx], &new[y..y + dy]);
-                    let term = to.concat();
-                    if keys.contains(&term)
-                        && plausible(from, to)
-                        && close_enough(&from.concat(), &term)
-                    {
-                        reach.insert((x + dx, y + dy));
-                    }
-                }
+    let is_term = |from: &[String], to: &[String]| {
+        let term = to.concat();
+        keys.contains(&term) && plausible(from, to) && close_enough(&from.concat(), &term)
+    };
+    // the word pairs consumed so far; every step goes on in both, so each is looked at once
+    let mut seen = HashSet::from([(0, 0)]);
+    let mut todo = vec![(0, 0)];
+    while let Some((x, y)) = todo.pop() {
+        let (from, to) = (&old[x..], &new[y..]);
+        let same = !from.is_empty() && !to.is_empty() && from[0] == to[0];
+        let steps = (1..=MAX_RUN.min(from.len()))
+            .flat_map(|dx| (1..=MAX_RUN.min(to.len())).map(move |dy| (dx, dy)))
+            .filter(|(dx, dy)| (same && (*dx, *dy) == (1, 1)) || is_term(&from[..*dx], &to[..*dy]));
+        for (dx, dy) in steps {
+            if seen.insert((x + dx, y + dy)) {
+                todo.push((x + dx, y + dy));
             }
         }
     }
-    reach.contains(&(old.len(), new.len()))
+    seen.contains(&(old.len(), new.len()))
 }
 
 #[cfg(test)]

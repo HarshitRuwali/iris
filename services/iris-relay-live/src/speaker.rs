@@ -235,7 +235,7 @@ mod mixer {
     fn load(lib: &Library, mixer: Handle, card: c_int) -> Option<Level> {
         let attach = function!(lib, "attach", Attach);
         let register = function!(lib, "selem_register", Register);
-        let load = function!(lib, "load", Close);
+        let load_elems = function!(lib, "load", Close);
         let first = function!(lib, "first_elem", Next);
         let next = function!(lib, "elem_next", Next);
         let has_volume = function!(lib, "selem_has_playback_volume", Has);
@@ -247,7 +247,7 @@ mod mixer {
         unsafe {
             if attach(mixer, device.as_ptr()) < 0
                 || register(mixer, null, null) < 0
-                || load(mixer) < 0
+                || load_elems(mixer) < 0
             {
                 return None;
             }

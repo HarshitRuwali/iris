@@ -1,7 +1,7 @@
 //! The players: Spotify Soloist through its own command, anything else through `playerctl`.
 //! Soloist is used when it is the active Spotify Connect device.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use iris_core::text::{lines, trim};
 
@@ -148,6 +148,8 @@ impl Soloist {
 pub struct Playerctl {
     commands: Arc<dyn Commands>,
     timeout: f64,
+    /// The player to control, listed once for one command of his.
+    target: OnceLock<Option<String>>,
 }
 
 impl Playerctl {
@@ -178,11 +180,15 @@ impl Playerctl {
 
     /// Run `args` on the player to control; an error when there is none.
     fn on_target(&self, args: &[&str]) -> Outcome<String> {
-        let (any, chosen) = self.players()?;
-        if !any {
-            return Err(Fault::new("PlayerError", "no players"));
+        if self.target.get().is_none() {
+            let (any, chosen) = self.players()?;
+            if !any {
+                return Err(Fault::new("PlayerError", "no players"));
+            }
+            let _ = self.target.set(chosen);
         }
-        self.ctl(chosen.as_deref(), args)
+        let target = self.target.get().and_then(Option::as_deref);
+        self.ctl(target, args)
     }
 
     /// Play what `player` has loaded; false when nothing is or it refused.
@@ -222,6 +228,7 @@ impl Player {
         Player::Other(Playerctl {
             commands: Arc::clone(&soloist.commands),
             timeout: soloist.timeout,
+            target: OnceLock::new(),
         })
     }
 
@@ -394,6 +401,7 @@ mod tests {
         assert!(!player.is_soloist());
         assert_eq!(player.step(Step::Down, None), Ok(Some(35)));
         world.answer("playerctl -l", 1, "");
+        let player = Player::pick(soloist(&world));
         assert_eq!(
             player.press("pause").map_err(|e| e.kind),
             Err("PlayerError")

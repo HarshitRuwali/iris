@@ -1,4 +1,4 @@
-//! The small text rules of the Python relay that `iris-intents` does not hold: how a request said
+//! The relay's small text rules beside the grammar: how a request said
 //! as several commands is cut, which sentences are a bent "skip", whether a text is a yes or a
 //! no, and whether it is only filler.
 //!

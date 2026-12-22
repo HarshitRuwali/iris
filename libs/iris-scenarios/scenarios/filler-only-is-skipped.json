@@ -1,0 +1,36 @@
+{
+ "about": "A session of filler words alone does nothing and releases its claim.",
+ "steps": [
+  {
+   "drop": {
+    "session": {
+     "text": "uh, okay",
+     "origin": "wake",
+     "heard_ms": "auto"
+    }
+   }
+  },
+  {
+   "wait": {
+    "journal": "session skipped (filler only, 2 words)",
+    "timeout_s": 15
+   }
+  },
+  {
+   "wait": {
+    "file": ".pending",
+    "exists": false
+   }
+  }
+ ],
+  "expect": {
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav"]}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "session skipped (filler only, 2 words)"
+    ]
+  }
+}
