@@ -41,9 +41,9 @@
 //!
 //! `VOICEPRINT_SET` (unset or `off` by default) points `--serve` and `--score` at a voiceprint set
 //! built by `tools/voiceprint/build.py`: another speaker model, several voiceprints (the score is
-//! the best of them) and a linear map onto the default scale, so the thresholds that read the
-//! score keep their meaning. A set that cannot be loaded is reported and the default voiceprint
-//! is used. The collector never reads it.
+//! the best of them) and a linear map that puts the scores near the default scale. What a
+//! threshold accepts still differs. A set that cannot be loaded, its model included, is reported
+//! and the default voiceprint is used. The collector never reads it.
 
 use anyhow::{anyhow, bail, Context, Result};
 use iris_listen::{now_ms, silero_vad_config, wav_bytes, SR};
@@ -252,15 +252,20 @@ fn wav_files(dir: &Path) -> Result<Vec<PathBuf>> {
     Ok(files)
 }
 
-/// The model with its cohort mean loaded, and no voiceprint yet.
-fn load_model(model: &str, mean: &Path) -> Result<Speaker> {
-    let ex = SpeakerEmbeddingExtractor::create(&SpeakerEmbeddingExtractorConfig {
+/// The speaker model alone.
+fn extractor(model: &str) -> Result<SpeakerEmbeddingExtractor> {
+    SpeakerEmbeddingExtractor::create(&SpeakerEmbeddingExtractorConfig {
         model: Some(model.to_string()),
         num_threads: 1,
         debug: false,
         provider: Some("cpu".into()),
     })
-    .ok_or_else(|| anyhow!("SpeakerEmbeddingExtractor::create failed for {model}"))?;
+    .ok_or_else(|| anyhow!("SpeakerEmbeddingExtractor::create failed for {model}"))
+}
+
+/// The model with its cohort mean loaded, and no voiceprint yet.
+fn load_model(model: &str, mean: &Path) -> Result<Speaker> {
+    let ex = extractor(model)?;
     let mu = parse_mean(&std::fs::read_to_string(mean)?)?;
     if mu.len() as i32 != ex.dim() {
         bail!(
@@ -346,13 +351,34 @@ fn enroll_groups(dir: &Path) -> Result<Vec<PathBuf>> {
     Ok(groups)
 }
 
+/// `iris-corpus --check-model <model>`: load the model and exit. For `load_set` only.
+const CHECK_MODEL: &str = "--check-model";
+
+/// Run `check` in a process of its own: sherpa-onnx kills the process on a model it cannot read
+/// (a cut-off download, a model of another kind), and that must not take the scorer with it.
+fn survives(check: &mut std::process::Command) -> Result<()> {
+    let status = check
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .status()?;
+    if !status.success() {
+        bail!("the model check ended with {status}");
+    }
+    Ok(())
+}
+
 /// Load a voiceprint set (`set.txt`, `cohort-mean.txt`, `enroll/`).
 fn load_set(dir: &Path) -> Result<Speaker> {
     let set = parse_set(&std::fs::read_to_string(dir.join("set.txt"))?, dir)?;
-    // sherpa-onnx aborts the process on some unreadable models: look first
     if !set.model.is_file() {
         bail!("no model at {}", set.model.display());
     }
+    survives(
+        std::process::Command::new(std::env::current_exe()?)
+            .arg(CHECK_MODEL)
+            .arg(&set.model),
+    )
+    .with_context(|| format!("cannot load {}", set.model.display()))?;
     let mut sp = load_model(&set.model.to_string_lossy(), &dir.join("cohort-mean.txt"))?;
     let mut clips = 0;
     for group in enroll_groups(&dir.join("enroll"))? {
@@ -785,6 +811,9 @@ fn main() -> Result<()> {
     if args.len() >= 3 && args[1] == "--score" {
         return print_scores(&args[2], &args[3..]);
     }
+    if args.len() == 3 && args[1] == CHECK_MODEL {
+        return extractor(&args[2]).map(drop);
+    }
     if args.len() == 4 && args[1] == "--serve" {
         return serve(&args[2], &args[3]);
     }
@@ -1026,6 +1055,18 @@ mod tests {
         ] {
             assert!(parse_set(bad, dir).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_model_check_that_dies_is_an_error() {
+        let sh = |script: &str| {
+            let mut command = std::process::Command::new("sh");
+            command.args(["-c", script]);
+            command
+        };
+        assert!(survives(&mut sh("exit 0")).is_ok());
+        assert!(survives(&mut sh("exit 1")).is_err());
+        assert!(survives(&mut sh("kill -ABRT $$")).is_err());
     }
 
     #[test]

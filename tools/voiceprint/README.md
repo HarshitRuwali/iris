@@ -33,12 +33,19 @@ uv run tools/voiceprint/build.py \
   --out $V/set-campp
 ```
 
-Then score the same files with and without it, and compare:
+Then score the same files with and without it, and compare. Use audio that `build.py` did not
+get, from several days, and count each kind apart: his takes, the TV alone, the room without him.
 
 ```
 ENROLL_DIR=$V/enroll-free COHORT_MEAN=$V/cohort-mean.txt VOICEPRINT_SET=$V/set-campp \
   iris-corpus --score $M/nemo_en_speakerverification_speakernet.onnx <file.wav>...
 ```
+
+Do not switch a set on while it lets more of the TV or of the room through at 0.12 or at 0.30
+than the default voiceprint does. `--margin 0.1` builds a set whose every score is 0.1 lower,
+which makes all the [thresholds that read it](../../docs/voice/corpus-and-eval.md#voiceprint-sets-off-by-default)
+stricter together, with no change to the relay or to presence; lowering `offset` in `set.txt`
+does the same to a set already built. Count his missed takes again after it.
 
 ## Switch on, and back
 
@@ -50,8 +57,9 @@ systemctl --user restart iris-voiceprint.service
 journalctl --user -u iris-voiceprint.service -n 3   # must say "READY set"
 ```
 
-While it loads (every take is embedded at start) the scorer gives no answer, and the gate
-treats that as it always does. To go back, `systemctl --user revert iris-voiceprint.service`
+While it loads (every take is embedded at start, which takes several times as long as the default
+voiceprint) the scorer gives no answer, and the gate lets most requests through. That is so at
+every restart, a deploy included. To go back, `systemctl --user revert iris-voiceprint.service`
 and restart it.
 
 ## Tests

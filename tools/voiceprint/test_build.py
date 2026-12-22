@@ -41,6 +41,16 @@ class BuildTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             build.calibration((neg, neg), (np.array([0.9]), np.array([0.1])), 0.12)
 
+    def test_a_margin_lowers_every_score(self):
+        self.assertEqual(
+            build.set_text(0.5, 0.1, 0.25),
+            "model model.onnx\nscale 0.500000\noffset -0.150000\n",
+        )
+        self.assertEqual(build.margin("0.2"), 0.2)
+        for bad in ("-0.1", "nan", "2"):
+            with self.assertRaises(build.argparse.ArgumentTypeError):
+                build.margin(bad)
+
     def test_a_far_copy_keeps_the_length_and_is_quieter(self):
         rng = np.random.default_rng(0)
         audio = rng.standard_normal(build.SR).astype("float32") * 0.1

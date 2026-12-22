@@ -6,7 +6,7 @@
 """Builds a voiceprint set for `iris-corpus --serve` (env `VOICEPRINT_SET`) in a new folder.
 
     uv run tools/voiceprint/build.py --model M.onnx --enroll DIR --cohort DIR [DIR ...]
-        --calibrate-pos DIR [DIR ...] --like MODEL ENROLL MEAN --out SET
+        --calibrate-pos DIR [DIR ...] --like MODEL ENROLL MEAN [--margin N] --out SET
 
 It reads the owner's takes and writes only under `--out`, which must not exist yet: the live
 voiceprint, its cohort mean and the settings are never touched. The set holds
@@ -18,11 +18,14 @@ voiceprint, its cohort mean and the settings are never touched. The set holds
 - `cohort-mean.txt`: the mean embedding of the `--cohort` audio (the room without the owner:
   TV, other voices),
 - `set.txt`: the model and the linear map (`scale`, `offset`) that puts its scores on the scale
-  of the voiceprint in `--like`, so the thresholds that read the score keep their meaning.
+  of the voiceprint in `--like`.
 
 The map keeps two things as they are under `--like`: the share of the cohort that scores at or
 above `--mark` (the gate's `IRIS_VOICEPRINT_MIN`), and the median score of the owner's
 `--calibrate-pos` takes. Give takes that are not in `--enroll`, or the median flatters the set.
+It holds for the cohort it was fitted on, not for every room or day: compare both scorers on other
+audio. `--margin` lowers every score of the set by that much, which makes every threshold that
+reads the score (the gate's, the stricter one while away, presence's) stricter by the same amount.
 """
 
 from __future__ import annotations
@@ -106,6 +109,19 @@ def far(
 
 def unit(v: np.ndarray) -> np.ndarray:
     return v / np.maximum(np.linalg.norm(v, axis=-1, keepdims=True), 1e-9)
+
+
+def set_text(scale: float, offset: float, margin: float) -> str:
+    """What `set.txt` says; `margin` lowers every score."""
+    return f"model model.onnx\nscale {scale:.6f}\noffset {offset - margin:.6f}\n"
+
+
+def margin(text: str) -> float:
+    """The `--margin` argument: a number from 0 to 1."""
+    value = float(text)
+    if not 0 <= value <= 1:
+        raise argparse.ArgumentTypeError("must be from 0 to 1")
+    return value
 
 
 def calibration(neg: tuple, pos: tuple, mark: float) -> tuple[float, float]:
@@ -207,13 +223,11 @@ def write_set_and_print(args: argparse.Namespace) -> None:
     neg = tuple(scores(*b, for_cal) for b in both)
     own = tuple(scores(*b, pos) for b in both)
     scale, offset = calibration(neg, own, args.mark)
-    (out / "set.txt").write_text(
-        f"model model.onnx\nscale {scale:.6f}\noffset {offset:.6f}\n"
-    )
+    (out / "set.txt").write_text(set_text(scale, offset, args.margin))
     print(
         f"{out}: {len(takes)} takes, {len(for_mean)} cohort clips in the mean, "
         f"{len(for_cal)} to calibrate on, {len(pos)} positive takes, "
-        f"scale {scale:.3f} offset {offset:.3f}"
+        f"scale {scale:.3f} offset {offset:.3f} margin {args.margin:.3f}"
     )
 
 
@@ -246,6 +260,9 @@ def main(argv: list[str] | None = None) -> None:
     )
     p.add_argument(
         "--mark", type=float, default=0.12, help="the score the gate drops below"
+    )
+    p.add_argument(
+        "--margin", type=margin, default=0.0, help="lower every score by this much"
     )
     p.add_argument("--out", type=Path, required=True, help="new folder for the set")
     p.add_argument(

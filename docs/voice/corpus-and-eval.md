@@ -100,13 +100,23 @@ journalctl --user -u iris-corpus -f        # READY, LISTENING, then an HOUR line
 `VOICEPRINT_SET=<folder>` on `iris-voiceprint.service` makes `--serve` (and `--score`) use a
 voiceprint set in place of the default voiceprint: another speaker model, one voiceprint per
 folder under `enroll/` (the score is the best of them), and `scale` and `offset` from `set.txt`
-that put the scores on the default scale. Unset, empty or `off` leaves the scorer as it is. A
-set that cannot be loaded is logged (`VOICEPRINT_SET unusable`) and the default voiceprint is
-used. The collector never reads it.
+that put the scores near the default scale. Unset, empty or `off` leaves the scorer as it is. A
+set that cannot be loaded (its model is first loaded in a process of its own, because an
+unreadable one kills the process) is logged (`VOICEPRINT_SET unusable`) and the default
+voiceprint is used. The collector never reads it.
 
 [tools/voiceprint](../../tools/voiceprint/README.md) builds a set in a new folder and says how
-to switch it on and back. The relay's thresholds stay as they are, but what they accept is not
-identical: compare both scorers on your own recordings before switching.
+to switch it on and back. A set does not accept the same recordings as the default voiceprint at
+the same threshold, and more of the TV may get through. These read the score:
+
+| Reader | Threshold |
+|---|---|
+| the gate, and everything in the relay that asks whether it was his voice | `IRIS_VOICEPRINT_MIN` (0.12) |
+| the same while `presence.json` says `away` | 0.30, fixed (`VOICEPRINT_AWAY_MIN`) |
+| [presence](presence.md), from the relay's log lines | `IRIS_PRESENCE_VOICE_MIN` (0.30) |
+| the repairs store's `voice_score`, and `tools/wake-model/dataset.py vp` | none: they keep the number, so scores from before and after a switch must not be mixed |
+
+The collector's `CORPUS_THRESHOLD` always reads the default voiceprint's score.
 
 ## The repairs store
 
