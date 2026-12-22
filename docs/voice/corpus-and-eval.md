@@ -251,5 +251,15 @@ few hundred steps), halved the lost speech and kept the rest. A higher rate or m
 nothing. Sweep `HOTWORDS_SCORE` again for every tuned model: the score that suits the untuned one
 writes the name where nobody said it.
 
+To run a tuned model on the box without changing the unit, which every deploy installs again, make a
+folder under `~/.local/share/iris/models/` with two symlinks named like the directories the unit
+loads: the keyword spotter's to the original, the recogniser's to the tuned model. A drop-in,
+`~/.config/systemd/user/iris-listen.service.d/asr-tuned.conf`, then sets two lines under `[Service]`:
+`Environment=M=<that folder>` and `Environment=HOTWORDS_SCORE=<score>`. The installer leaves drop-ins
+alone, and `ExecStart` stays the unit's own, so later changes to it still arrive. Run
+`systemctl --user daemon-reload` and restart `iris-listen` once; the phone endpoint reads the same
+settings when the relay starts. To go back, delete the drop-in and do the same two steps. Decode the
+bench on the box itself before switching: int8 results differ between processors by a clip or two.
+
 `python3 -I tools/asr-finetune/test_ft5.py` tests the vote, the risk and the BatchNorm pin (the
 last needs torch and is skipped without it).
