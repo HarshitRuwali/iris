@@ -43,7 +43,8 @@
   },
   {
    "wait": {
-    "journal": "run run-1",
+    "lane": "gateway:run-1",
+    "contains": "events",
     "timeout_s": 15
    }
   },
