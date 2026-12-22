@@ -24,6 +24,11 @@
 //! | `alias` | `text` | the normalised text with the aliases applied |
 //! | `duration` | `args` | the seconds a timer's arguments ask for, or `null` |
 //! | `call_minutes` | `args` | the minutes a call's arguments ask for, or `null` |
+//! | `barge` | `text` | `stop`, `hold`, `resume` or `null` |
+//! | `reference` | `text` | the intent when it is one of the usual commands, or `null` |
+//! | `rewrite` | `text`, `origin`, `playing` | the words the match was made on when they are not the words said, or `null` |
+//! | `family` | `text` (an intent's name) | the family that tells an undo from a new command |
+//! | `usual_commands` | none | the reference of the usual commands, as the fast tier's prompt holds it |
 //! | `vocabulary` | none | the grammar's word lists: `looks`, `party_modes`, `night_looks`, `number_words`, `units`, `heard_ok`, `media_words` |
 //!
 //! An intent is `{"args": {...}, "name": ..., "text": ...}`; an argument that took no part in the
@@ -33,9 +38,10 @@ use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 
 use iris_intents::{
-    call_minutes, duration_seconds, listener_intent, normalize, short_unmatched, Aliases, Intent,
-    LearnedAliases, Matcher, Origin, Subject, HEARD_IN_CONTEXT, HEARD_OK, LOOKS, MEDIA_WORDS,
-    MUSIC_CONTEXT_INTENTS, NIGHT_LOOKS, NUMBER_WORDS, PARTY_MODES, UNITS,
+    barge_phrase, call_minutes, duration_seconds, listener_intent, normalize, rewrite_of,
+    short_unmatched, transport_or_volume, usual_commands, Aliases, Intent, LearnedAliases, Matcher,
+    Origin, Subject, HEARD_IN_CONTEXT, HEARD_OK, LOOKS, MEDIA_WORDS, MUSIC_CONTEXT_INTENTS,
+    NIGHT_LOOKS, NUMBER_WORDS, PARTY_MODES, UNITS,
 };
 use serde_json::{json, Map, Value};
 
@@ -146,6 +152,20 @@ fn about_text(op: &str, req: &Value, matcher: &Matcher) -> Answer {
     })
 }
 
+/// The requests about what the relay makes of a text beside the match itself.
+fn about_relay(op: &str, req: &Value, matcher: &Matcher) -> Answer {
+    let text = text_of(req)?;
+    Ok(match op {
+        "barge" => json!(barge_phrase(text).map(|b| b.as_str())),
+        "reference" => intent_json(matcher.reference_intent(text)),
+        "family" => json!(transport_or_volume(text)),
+        _ => {
+            let found = matcher.matches(text, origin_of(req)?, flag(req, "playing"));
+            json!(rewrite_of(text, found.as_ref()))
+        }
+    })
+}
+
 /// The requests that need the focus or the listener's intent.
 fn about_focus(op: &str, req: &Value, matcher: &Matcher) -> Answer {
     let text = text_of(req)?;
@@ -179,6 +199,8 @@ fn answer(req: &Value, matcher: &Matcher) -> Answer {
     match op {
         "match" | "heard" | "alias" | "normalize" => about_text(op, req, matcher),
         "context" | "short" | "listener" => about_focus(op, req, matcher),
+        "barge" | "reference" | "rewrite" | "family" => about_relay(op, req, matcher),
+        "usual_commands" => Ok(json!(usual_commands())),
         "vocabulary" | "duration" | "call_minutes" => about_lists(op, req),
         other => Err(format!("unknown op {other:?}")),
     }
@@ -207,8 +229,8 @@ const USAGE: &str = "usage: iris-intents-match [--aliases FILE] [--learned FILE]
 
 Reads one JSON request per line on standard input and prints one JSON answer per line.
 A request is {\"text\": ..., \"origin\": \"wake\", \"playing\": false}, or has an \"op\":
-match (the default), heard, context, short, listener, normalize, alias, duration,
-call_minutes or vocabulary. The answer to a match is the intent, {\"args\": {...},
+match (the default), heard, context, short, listener, normalize, alias, barge, reference,
+rewrite, family, usual_commands, duration, call_minutes or vocabulary. The answer to a match is the intent, {\"args\": {...},
 \"name\": ..., \"text\": ...}, or null.
 
   --aliases FILE   an alias table of your own instead of the one built in

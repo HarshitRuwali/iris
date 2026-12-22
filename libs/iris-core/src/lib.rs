@@ -3,7 +3,8 @@
 //! done ([`atomic`]), the UTC date of a day count ([`date`]), the journal line ([`log`]), the Python-compatible text rules the
 //! first two share with the Python side ([`text`]), a scratch directory for tests
 //! ([`scratch`]), the helpers of the parity tests that hold a Rust program to its Python
-//! original ([`probe`]) and the exhaustive enumeration of the invariant checks ([`enumerate`]).
+//! original ([`probe`]), the exhaustive enumeration of the invariant checks ([`enumerate`]) and
+//! Python's `difflib` comparison ([`seqmatch`]).
 //!
 //! Standard library only, no configuration framework, no logging framework, no features.
 //! Anything that reads the environment takes it as a parameter ([`paths::Env`]), so a test
@@ -17,4 +18,5 @@ pub mod log;
 pub mod paths;
 pub mod probe;
 pub mod scratch;
+pub mod seqmatch;
 pub mod text;

@@ -19,6 +19,7 @@
 //! process.
 
 pub mod aliases;
+mod barge;
 pub mod context;
 pub mod grammar;
 mod lamp;
@@ -27,9 +28,11 @@ pub mod listener;
 pub mod matcher;
 #[cfg(test)]
 mod properties;
+mod reference;
 pub mod text;
 pub mod unicode;
 pub use aliases::{AliasError, Aliases};
+pub use barge::{barge_phrase, BargePhrase};
 pub use context::{context_match, repeatable_subject, short_unmatched, subject_of, Subject};
 pub use grammar::{
     bare_opener, closable_prefix, intent_names, live_prefix, match_intent, relay_intent,
@@ -41,6 +44,7 @@ pub use listener::{
     call_minutes, duration_seconds, intent_problem, listener_intent, missing_arg, origin_refusal,
 };
 pub use matcher::{allowed, has_media_word, Intent, Matcher};
+pub use reference::{is_reference, rewrite_of, transport_or_volume, usual_commands};
 pub use text::normalize;
 
 /// Words that make a lone utterance with no wake phrase a media command worth acting on. The
