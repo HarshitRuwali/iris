@@ -100,9 +100,14 @@ reboot, and not when a new version is installed. To try again:
 systemctl --user restart iris-voice-relay
 ```
 
+When the count of failures cannot be kept, because the disk is full or the state folder cannot be
+written, a crash loop could not be told from a first crash. The Python relay is started then, with a
+line in the journal (`... cannot be written, so failures cannot be counted: the Python relay runs`)
+and no notice. That lasts until a start at which the count can be kept again.
+
 It does not notice a relay that hangs, or one that runs and answers wrongly: switch back by hand
 then. The record of a return is `iris/relay-start-returned` in `$XDG_STATE_HOME`
-(`~/.local/state`). The test is `tests/relay-start-test.sh`.
+(`~/.local/state`), the count `iris/relay-start-failures` beside it. The test is `tests/relay-start-test.sh`.
 
 ## Two relays on one spool
 

@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 use crate::clock::spawn;
 use crate::config::Fast;
 use crate::fault::{io_kind, Fault, Outcome};
-use crate::http::{is_plain, request, Lines};
+use crate::http::{is_plain, request_until, Lines};
 
 /// No first token, or no next one, by then: the request goes on without the tier.
 pub const FIRST: Duration = Duration::from_secs(3);
@@ -174,10 +174,11 @@ fn post(url: &str, headers: Headers<'_>, body: &Value, limits: Limits) -> Outcom
     if !is_plain(url) {
         return post_tls(url, headers, body, limits);
     }
-    let answer = request("POST", url, headers, Some(body), limits.wait)?;
+    let times = (limits.wait, Some(limits.end));
+    let answer = request_until("POST", url, headers, Some(body), times)?;
     refuse(answer.status)?;
     Ok(Reply {
-        lines: Source::Plain(answer.lines_until(limits.end)),
+        lines: Source::Plain(answer.lines()),
         end: limits.end,
     })
 }

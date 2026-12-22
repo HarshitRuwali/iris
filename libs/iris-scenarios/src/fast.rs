@@ -50,6 +50,8 @@ pub struct FastReply {
     pub hang_ms: u64,
     /// The pieces.
     pub deltas: Vec<Delta>,
+    /// Send header lines for so long instead of an answer.
+    pub slow_head_ms: Option<u64>,
     /// End the stream broken rather than clean.
     pub truncate: bool,
     /// End a Claude model's stream with an error event.
@@ -62,7 +64,15 @@ impl FastReply {
         let o = as_obj(value, "fast reply")?;
         unknown_keys(
             o,
-            &["match", "status", "hang_ms", "deltas", "truncate", "error"],
+            &[
+                "match",
+                "status",
+                "hang_ms",
+                "slow_head_ms",
+                "deltas",
+                "truncate",
+                "error",
+            ],
             "fast reply",
         )?;
         let deltas = arr(o, "deltas")?
@@ -85,6 +95,7 @@ impl FastReply {
             matching: opt_str(o, "match")?,
             status: opt_u64(o, "status")?.map_or(200, |n| n as u16),
             hang_ms: opt_u64(o, "hang_ms")?.unwrap_or(0),
+            slow_head_ms: opt_u64(o, "slow_head_ms")?,
             deltas,
             truncate: crate::jv::opt_bool(o, "truncate")?.unwrap_or(false),
             error: crate::jv::opt_bool(o, "error")?.unwrap_or(false),
@@ -154,6 +165,9 @@ impl Fast {
     }
 
     fn answer(&self, reply: &FastReply, claude: bool) -> Reply {
+        if let Some(ms) = reply.slow_head_ms {
+            return Reply::SlowHead { ms };
+        }
         let answer = if reply.status == 200 {
             stream_of(reply, claude)
         } else {

@@ -71,7 +71,7 @@ posted() {
 fresh
 for _ in 1 2 3 4 5; do unit 1; done
 is "a stop by hand is no failure" "rust --serve rust --serve rust --serve rust --serve rust --serve " "$(ran)"
-[ ! -e "$state" ] || fail "nothing is kept for a relay that works"
+is "nothing is counted for a relay that works" "# when the Rust relay failed" "$(cat "$state"/*)"
 
 # 2. A crash loop ends at the Python relay, which stays.
 fresh
@@ -119,7 +119,31 @@ SEND_EXIT=1 RUST_EXIT=1 unit 5
 is "a relay with no gateway" "rust --serve rust --serve rust --serve python " "$(ran)"
 is "a notice is tried five times" 5 "$(posted)"
 
-# 8. The commands are the units' own, and the switch counts the ends.
+# 8. A count that cannot be kept must not mean a Rust relay that crashes for ever: the Python one runs.
+fresh
+: >"$XDG_STATE_HOME" # no folder can be made there, whoever runs this test
+RUST_EXIT=1 unit 5
+is "a state folder that cannot be made" "python " "$(ran)"
+is "one line says why" 1 "$(grep -c 'failures cannot be counted' "$journal")"
+fresh
+RUST_EXIT=1 unit 2
+ln -s /dev/full "$state/relay-start-failures.new"
+RUST_EXIT=1 unit 5
+is "a disk that fills up after two failures" "rust --serve rust --serve python " "$(ran)"
+fresh
+RUST_EXIT=1 unit 4
+rm -rf "$state"
+: >"$XDG_STATE_HOME/iris"
+: >"$runs"
+unit 2
+is "a return whose record cannot be read" "python " "$(ran)"
+fresh
+mkdir -p "$state"
+mkdir "$state/relay-start-failures" # a count that cannot be read
+RUST_EXIT=1 unit 9
+is "a count that cannot be read" "python" "$(ran | tail -c 7 | tr -d ' ')"
+
+# 9. The commands are the units' own, and the switch counts the ends.
 script=deploy/voice/iris-relay-start.sh
 # shellcheck disable=SC2016  # the script's own text
 want=$(sed -n 's|^ExecStart=\(.*\)%h/.local/bin/\(.*\)$|exec \1"$bin/\2"|p' deploy/voice/iris-voice-relay.service)
@@ -127,7 +151,7 @@ want=$(sed -n 's|^ExecStart=\(.*\)%h/.local/bin/\(.*\)$|exec \1"$bin/\2"|p' depl
 grep -qx 'ExecStart=%h/.local/bin/iris-relay-start' deploy/voice/iris-voice-relay-rust.conf || fail "the switch runs iris-relay-start"
 grep -qx 'ExecStopPost=%h/.local/bin/iris-relay-start --ended' deploy/voice/iris-voice-relay-rust.conf || fail "the switch counts the ends"
 
-# 9. Usage.
+# 10. Usage.
 grep -q -- '--reset' <<<"$("$bin/iris-relay-start" --help)" || fail "--help names --reset"
 rc=0
 "$bin/iris-relay-start" --nope 2>/dev/null || rc=$?

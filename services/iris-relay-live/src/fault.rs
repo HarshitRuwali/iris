@@ -91,7 +91,12 @@ pub fn io_kind(e: &io::Error) -> &'static str {
 
 impl From<io::Error> for Fault {
     fn from(e: io::Error) -> Fault {
-        Fault::new(io_kind(&e), e.to_string())
+        let fault = Fault::new(io_kind(&e), e.to_string());
+        if fault.is_timeout() {
+            // the system's own text is "Resource temporarily unavailable"
+            return Fault::new(fault.kind, "timed out");
+        }
+        fault
     }
 }
 
@@ -110,6 +115,8 @@ mod tests {
         assert!(Fault::http(500).is_gateway());
         assert!(Fault::from(io::Error::from(io::ErrorKind::ConnectionRefused)).is_gateway());
         assert!(Fault::from(io::Error::from(io::ErrorKind::WouldBlock)).is_timeout());
+        let silence = Fault::from(io::Error::from_raw_os_error(libc::EAGAIN));
+        assert_eq!(silence.to_string(), "TimeoutError: timed out");
         assert!(!Fault::from(io::Error::from(io::ErrorKind::NotFound)).is_gateway());
         let bad = serde_json::from_str::<serde_json::Value>("{").unwrap_err();
         assert!(!Fault::from(bad).is_gateway());

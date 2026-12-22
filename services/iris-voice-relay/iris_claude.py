@@ -7,11 +7,16 @@ changes. IRIS_FAST_URL stays as it is: taking the model setting away goes back t
 
 The key is read from a file on each request (IRIS_FAST_KEY_FILE, default
 ~/.config/iris/anthropic.key), which only its owner may read. It is never logged, and an
-error never holds it."""
+error never holds it.
 
+response() reads the head of an answer of either kind of server."""
+
+import http.client
 import os
 import pathlib
+import socket
 import stat
+import threading
 
 # IRIS_FAST_CLAUDE_URL is for tests: a stand-in for the API.
 URL = os.environ.get("IRIS_FAST_CLAUDE_URL") or "https://api.anthropic.com/v1/messages"
@@ -37,6 +42,35 @@ def read_key():
     if not key:
         raise OSError("the Claude key file is empty")
     return key
+
+
+def response(conn, seconds):
+    """conn.getresponse(), given up with a TimeoutError after `seconds` in all. The timeout of
+    a connection bounds each read only, so a server that keeps sending header lines would hold
+    the request for as long as it likes."""
+    sock, late = conn.sock, threading.Event()
+
+    def give_up():
+        late.set()
+        try:
+            sock.shutdown(socket.SHUT_RDWR)  # ends the read that waits
+        except OSError:
+            pass  # it has just ended by itself
+
+    timer = threading.Timer(seconds, give_up)
+    timer.daemon = True
+    timer.start()
+    try:
+        found = conn.getresponse()
+    except (OSError, http.client.HTTPException):
+        if not late.is_set():
+            raise
+    finally:
+        timer.cancel()
+    if late.is_set():
+        conn.close()
+        raise TimeoutError("timed out")
+    return found
 
 
 def headers():

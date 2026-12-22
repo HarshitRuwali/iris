@@ -6062,7 +6062,7 @@ def fast_post(url, body, timeout):
         body=json.dumps(body).encode(),
         headers=headers,
     )
-    return FastResponse(conn, conn.getresponse())
+    return FastResponse(conn, iris_claude.response(conn, FAST_TOTAL_S))
 
 
 # Answer.take outcomes (SPEAKING is the control file, so these carry their own prefix)

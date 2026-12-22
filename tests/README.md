@@ -230,7 +230,8 @@ Runs `deploy/voice/iris-relay-start.sh` with fake relays and a fake `iris-matrix
 temporary home, inside a loop that does what systemd does with the unit. It checks that a crash loop
 of the Rust relay ends at the Python relay with one journal line and one notice, that it never goes
 back by itself, even when the Python relay fails too, that a stop by hand and failures far apart do
-not count, that `--reset` tries again, and that the script starts the Python relay with the command
+not count, that `--reset` tries again, that the Python relay runs when the count of
+failures cannot be kept or read (no state folder, a full disk), and that the script starts the Python relay with the command
 of its own unit. Prints `FAIL <check>` per problem and `relay-start-test: ok` when there is none.
 
 ## soloist-unit-test.sh

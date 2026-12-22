@@ -28,12 +28,31 @@ enum Body {
     UntilClosed,
 }
 
+/// A connection. Each read waits so long at most and, when there is an end, none goes past it: a
+/// server that always has one byte more does not hold its reader for ever.
+struct Timed {
+    stream: TcpStream,
+    wait: Duration,
+    end: Option<Instant>,
+}
+
+impl Read for Timed {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if let Some(end) = self.end {
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            self.stream.set_read_timeout(Some(left.min(self.wait)))?;
+        }
+        self.stream.read(out)
+    }
+}
+
 /// An answer: its status and a body to read line by line or whole.
 pub struct Answer {
     pub status: u16,
-    /// The body is read until then at most.
-    until: Option<Instant>,
-    stream: BufReader<TcpStream>,
+    stream: BufReader<Timed>,
     body: Body,
 }
 
@@ -73,7 +92,7 @@ fn connect(host: &str, timeout: Duration) -> Outcome<TcpStream> {
     Err(last)
 }
 
-fn read_line(stream: &mut BufReader<TcpStream>) -> Outcome<Vec<u8>> {
+fn read_line(stream: &mut BufReader<Timed>) -> Outcome<Vec<u8>> {
     let mut line = Vec::new();
     stream.take(LINE_MOST).read_until(b'\n', &mut line)?;
     while line.last().is_some_and(|b| *b == b'\n' || *b == b'\r') {
@@ -91,8 +110,20 @@ pub fn request(
     body: Option<&Value>,
     timeout: Duration,
 ) -> Outcome<Answer> {
+    request_until(method, url, headers, body, (timeout, None))
+}
+
+/// [`request`] whose answer, head and body, is read until `end` at most: reading past it is a
+/// timeout, however busy the server is.
+pub fn request_until(
+    method: &str,
+    url: &str,
+    headers: &[(&str, &str)],
+    body: Option<&Value>,
+    (timeout, end): (Duration, Option<Instant>),
+) -> Outcome<Answer> {
     let to = target(url).ok_or_else(|| Fault::new("URLError", "not a plain http address"))?;
-    let stream = connect(to.host, timeout)?;
+    let mut stream = connect(to.host, timeout)?;
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout))?;
     stream.set_nodelay(true)?;
@@ -110,12 +141,15 @@ pub fn request(
     }
     head.push_str("\r\n");
     head.push_str(&payload);
-    let mut stream = BufReader::new(stream);
-    stream.get_mut().write_all(head.as_bytes())?;
-    read_head(stream)
+    stream.write_all(head.as_bytes())?;
+    read_head(BufReader::new(Timed {
+        stream,
+        wait: timeout,
+        end,
+    }))
 }
 
-fn read_head(mut stream: BufReader<TcpStream>) -> Outcome<Answer> {
+fn read_head(mut stream: BufReader<Timed>) -> Outcome<Answer> {
     let first = String::from_utf8_lossy(&read_line(&mut stream)?).into_owned();
     if first.is_empty() {
         return Err(Fault::new(
@@ -146,14 +180,13 @@ fn read_head(mut stream: BufReader<TcpStream>) -> Outcome<Answer> {
     }
     Ok(Answer {
         status,
-        until: None,
         stream,
         body,
     })
 }
 
 /// The size of the next chunk; 0 is the end of the answer.
-fn chunk_size(stream: &mut BufReader<TcpStream>) -> io::Result<u64> {
+fn chunk_size(stream: &mut BufReader<Timed>) -> io::Result<u64> {
     let mut line = Vec::new();
     // the line end of the chunk before it, then the size
     while line.iter().all(|b: &u8| b.is_ascii_whitespace()) {
@@ -169,9 +202,6 @@ fn chunk_size(stream: &mut BufReader<TcpStream>) -> io::Result<u64> {
 
 impl Read for Answer {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-        if self.until.is_some_and(|end| Instant::now() >= end) {
-            return Err(io::ErrorKind::TimedOut.into());
-        }
         let most = match &mut self.body {
             Body::UntilClosed => return self.stream.read(out),
             Body::Length(left) => *left,
@@ -228,13 +258,6 @@ impl Answer {
         Lines {
             body: BufReader::new(self),
         }
-    }
-
-    /// The lines that come before `end`; reading past it is a timeout, however busy the server
-    /// is.
-    pub fn lines_until(mut self, end: Instant) -> Lines {
-        self.until = Some(end);
-        self.lines()
     }
 
     /// The whole answer as JSON; a status that is no success is a [`Fault::http`].
@@ -304,6 +327,22 @@ mod tests {
             .lines();
         assert_eq!(lines.next_line(), Ok(Some("data: a".to_string())));
         assert_eq!(lines.next_line(), Ok(None));
+    }
+
+    #[test]
+    fn the_end_covers_the_head_a_line_of_it_and_the_body() {
+        let slow = ["X: 1\r\n"; 40].to_vec();
+        let head = "HTTP/1.1 200 OK\r\n";
+        let endless_line = [vec![head, "X: "], ["y"; 40].to_vec()].concat();
+        let body = [vec![head, "\r\n"], slow.clone()].concat();
+        for parts in [[vec![head], slow].concat(), endless_line, body] {
+            let (url, _served) = answers(parts);
+            let began = Instant::now();
+            let limits = (SHORT, Some(began + Duration::from_millis(60)));
+            let got = request_until("GET", &url, &[], None, limits).and_then(Answer::json);
+            assert!(got.is_err_and(|f| f.is_timeout()));
+            assert!(began.elapsed() < Duration::from_millis(150));
+        }
     }
 
     #[test]
