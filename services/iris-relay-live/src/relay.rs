@@ -62,8 +62,8 @@ pub struct Run {
     /// Its "You:" is still to be posted.
     you: bool,
     model: Option<String>,
-    /// What Hermes was asked, for a second try.
-    ask: String,
+    /// The repair Hermes was asked instead of his words, for a second try.
+    ask: Option<String>,
     pub starting: bool,
 }
 
@@ -665,7 +665,7 @@ impl Relay {
             run.id = format!("starting-{}", run.seq);
             run.starting = true;
             run.model.clone_from(&lane.model);
-            run.ask = ask;
+            run.ask.clone_from(&lane.text);
             key = Some(run.id.clone());
         }
         let launch = Launch {
@@ -701,7 +701,7 @@ impl Relay {
             req,
             you,
             model: None,
-            ask: String::new(),
+            ask: None,
             starting: false,
         });
         let last = st.runs.len() - 1;
@@ -1199,7 +1199,6 @@ impl Relay {
         self.under_lock(|st| match &running {
             Some((id, session, sent)) if self.settle_held(st, held, Fate::Adopted) => {
                 let run = self.register(st, id.clone(), session.clone(), req.clone(), true);
-                run.ask.clone_from(&req.text);
                 let seq = run.seq;
                 let now = self.shared.now();
                 st.desk_started(session, *sent, Some(&held.taken), now);
@@ -1454,8 +1453,8 @@ impl Relay {
             log(&format!("lookup: run on {model} failed, default model"));
             let lane = Lane {
                 decided: true,
-                // the note it carried already is added again from the request
-                text: run.req.ask.clone(),
+                // without the note it carried: that is added again
+                text: run.ask,
                 ..Lane::default()
             };
             self.start_run(st, run.req, lane);

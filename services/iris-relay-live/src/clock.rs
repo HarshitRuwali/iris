@@ -182,24 +182,16 @@ impl Alarms for AlarmClock {
 }
 
 /// Run `body` in a thread. A panic in it is a bug: it ends that thread only and is logged. When
-/// no thread can be made the work is done here, so nothing is lost.
+/// no thread can be made the process ends and is started again: doing the work here could wait
+/// for a lock this thread holds, and leaving it out would lose a request in silence.
 pub fn spawn(name: &'static str, body: impl FnOnce() + Send + 'static) {
-    let body = Arc::new(Mutex::new(Some(body)));
-    let mine = Arc::clone(&body);
-    let run = move || {
-        let work = lock(&mine).take();
-        guarded(name, || work.map(|w| w()));
-    };
     let made = std::thread::Builder::new()
         .name(name.to_string())
         .stack_size(1024 * 1024)
-        .spawn(run);
+        .spawn(move || guarded(name, body));
     if let Err(e) = made {
-        log(&format!("thread {name} not started: {}", e.kind()));
-        let left = lock(&body).take();
-        if let Some(work) = left {
-            work();
-        }
+        log(&format!("thread {name} not started ({}): ending", e.kind()));
+        std::process::exit(1);
     }
 }
 

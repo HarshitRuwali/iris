@@ -869,3 +869,133 @@ fn take_where(list: &mut Vec<Item>, wanted: impl Fn(&Item) -> bool) -> Vec<Item>
     *list = kept;
     taken
 }
+
+#[cfg(test)]
+mod tests {
+    use iris_core::scratch::Scratch;
+    use iris_intents::LearnedAliases;
+
+    use super::*;
+    use crate::effects::fake::{fakes, Fakes};
+
+    struct Asked(Mutex<Vec<Barge>>);
+
+    impl Desk for Asked {
+        fn active(&self) -> Vec<(u64, f64)> {
+            Vec::new()
+        }
+        fn on_barge(&self, kind: Barge, _: Option<&Item>) -> bool {
+            lock(&self.0).push(kind);
+            true
+        }
+    }
+
+    struct Desktop {
+        _dir: Scratch,
+        fakes: Fakes,
+        voice: Arc<Voice>,
+        desk: Arc<Asked>,
+    }
+
+    fn room() -> Desktop {
+        let dir = Scratch::new("voice").expect("scratch");
+        let config = crate::config::tests::config(&dir, &[]);
+        std::fs::create_dir_all(&config.files.spool).expect("spool");
+        std::fs::write(&config.files.notes_room, "!n\n").expect("room");
+        let fakes = fakes();
+        let shared = Shared::new(config, fakes.effects.clone(), LearnedAliases::none());
+        let voice = Voice::new(shared);
+        let desk = Arc::new(Asked(Mutex::default()));
+        let weak: Weak<Asked> = Arc::downgrade(&desk);
+        voice.start(weak);
+        Desktop {
+            _dir: dir,
+            fakes,
+            voice,
+            desk,
+        }
+    }
+
+    impl Desktop {
+        fn until(&self, kind: &str, count: usize) -> Vec<String> {
+            for _ in 0..500 {
+                if self.fakes.world.seen(kind).len() >= count {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            std::thread::sleep(Duration::from_millis(30));
+            self.fakes.world.seen(kind)
+        }
+    }
+
+    #[test]
+    fn a_muted_speaker_puts_each_line_in_the_room_once() {
+        let r = room();
+        r.fakes.world.silent.store(true, Ordering::SeqCst);
+        r.voice
+            .post_spoken("Iris: It is noon.", "It is noon.", Room::Notes);
+        r.voice.tell("It is noon.");
+        r.voice.tell("Nobody posts this.");
+        assert_eq!(r.until("play", 2).len(), 2, "it is still played");
+        assert_eq!(
+            r.until("post !n", 2),
+            [
+                "(speaker muted) Iris: It is noon.",
+                "(speaker muted) Iris: Nobody posts this."
+            ]
+        );
+        r.fakes.world.silent.store(false, Ordering::SeqCst);
+        r.voice.tell("Heard.");
+        assert_eq!(r.until("play", 3).len(), 3);
+        assert_eq!(r.fakes.world.seen("post").len(), 2);
+    }
+
+    #[test]
+    fn a_call_holds_the_newest_ten_and_says_them_after_the_lead() {
+        let r = room();
+        r.voice.start_call(30).expect("call");
+        for n in 0..12 {
+            r.voice.tell(&format!("Line {n}."));
+        }
+        assert_eq!(r.fakes.world.seen("say").len(), 0);
+        r.fakes.clock.forward(31.0 * 60.0);
+        r.voice.check_call();
+        let said = r.until("say", 11);
+        assert_eq!(said.len(), 11);
+        assert_eq!((said[0].as_str(), said[1].as_str()), (CALL_LEAD, "Line 2."));
+        assert_eq!(said[10], "Line 11.");
+    }
+
+    #[test]
+    fn a_stop_in_the_gap_before_an_item_is_acted_on_and_the_item_not_played() {
+        let r = room();
+        let barge = r.voice.shared.config.files.barge.clone();
+        std::fs::write(&barge, "stop\n").expect("barge");
+        r.voice.tell("Never heard.");
+        for _ in 0..200 {
+            if !barge.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(*lock(&r.desk.0), [Barge::Stop]);
+        assert_eq!(r.fakes.world.seen("play").len(), 0);
+    }
+
+    #[test]
+    fn a_failed_synthesis_leaves_no_file_and_the_next_line_is_said() {
+        let r = room();
+        r.fakes.world.mute_speech.store(true, Ordering::SeqCst);
+        r.voice.tell("One.");
+        assert_eq!(r.until("say", 1), ["One."]);
+        r.fakes.world.mute_speech.store(false, Ordering::SeqCst);
+        r.voice.tell("Two.");
+        assert_eq!(r.until("play", 1).len(), 1);
+        let left = format!("iris-say-{}-", std::process::id());
+        let files = std::fs::read_dir("/dev/shm").expect("shm").flatten();
+        let left = files.filter(|f| f.file_name().to_string_lossy().starts_with(&left));
+        assert_eq!(left.count(), 0);
+    }
+}

@@ -11025,27 +11025,18 @@ def start_phone(relay):
         log(f"phone endpoint failed to start: {type(e).__name__}: {e}")
 
 
-SPOOL_HANDOVER_S = 5  # how long a relay that is being stopped may still hold the spool
-
-
 def hold_spool():
-    """Take the spool for this process alone: an exclusive lock on the spool directory, which
-    iris-relay-live (the Rust relay) takes too, so two relays can never act on one session. The
-    kernel drops it when the process ends, however it ends. Returns the open descriptor, which
-    must stay open; exits when another relay still holds the spool after SPOOL_HANDOVER_S."""
-    # held for the life of the process
-    spool = os.open(SPOOL, os.O_RDONLY | os.O_DIRECTORY)  # nosafe: SAFE401
-    deadline = time.monotonic() + SPOOL_HANDOVER_S
-    while True:
+    """Lock the spool directory for the life of the process and return the open descriptor, or
+    exit: iris-relay-live (the Rust relay) takes the same lock, so two relays never act on one
+    session. A relay that is being stopped gets 5 s to let go."""
+    spool = os.open(SPOOL, os.O_RDONLY)  # nosafe: SAFE401
+    for _ in range(50):
         try:
             fcntl.flock(spool, fcntl.LOCK_EX | fcntl.LOCK_NB)
             return spool
         except BlockingIOError:
-            if time.monotonic() >= deadline:
-                raise SystemExit(
-                    "another relay serves this spool: stop it first"
-                ) from None
-        time.sleep(0.1)
+            time.sleep(0.1)
+    raise SystemExit("another relay serves this spool: stop it first")
 
 
 def main():

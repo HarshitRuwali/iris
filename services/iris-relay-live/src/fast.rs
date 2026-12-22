@@ -306,7 +306,13 @@ impl Relay {
         lock(&self.fast.times).1 = now;
         let recent = st.recent(now, true);
         let req = self.hold_run(st, req.clone());
-        self.aside("fast", move |relay| relay.fast_answer(&req, &recent));
+        self.aside("fast", move |relay| {
+            let answered = crate::clock::guarded("fast tier", || relay.fast_answer(&req, &recent));
+            if answered.is_none() {
+                relay.stop_held(&req);
+                relay.hand_to_hermes(req, None, None); // a bug here must not cost the request
+            }
+        });
         true
     }
 
