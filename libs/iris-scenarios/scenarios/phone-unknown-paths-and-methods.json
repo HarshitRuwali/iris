@@ -99,8 +99,8 @@
     "journal": [
       "phone: no recogniser settings, speech to text is off (text requests work)",
       "phone endpoint on 127.0.0.1:<port>",
-      "phone: transcriber did not start, retrying on the first request: no recogniser configured",
       "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "phone: transcriber did not start, retrying on the first request: no recogniser configured",
       "phone: http GET / 404 device phone",
       "phone: http GET / 404 device phone",
       "phone: http GET /irisx/v1/ping 404 device phone",
@@ -133,10 +133,10 @@
       {"body":{"error":"not found"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 404 Not Found"},
       {"body":{"error":"not found"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 404 Not Found"},
       {"body":{"error":"not found"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 404 Not Found"},
-      {"body":"<page>","headers":{"connection":"close","content-type":"text/html;charset=utf-8","server":"iris"},"status":"HTTP/1.0 501 Unsupported method ('BREW')"},
-      {"body":"<page>","headers":{"connection":"close","content-type":"text/html;charset=utf-8","server":"iris"},"status":"HTTP/1.0 400 Bad request syntax ('nonsense')"},
-      {"body":"<page>","headers":{"connection":"close","content-type":"text/html;charset=utf-8","server":"iris"},"status":"HTTP/1.0 505 Invalid HTTP version (9.9)"},
-      {"body":"<page>","headers":{"connection":"close","content-type":"text/html;charset=utf-8","server":"iris"},"status":"HTTP/1.0 400 Bad request version ('HTP/1.1')"},
+      {"page":501},
+      {"page":400},
+      {"page":505},
+      {"page":400},
       {"body":{"error":"unauthorized"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris","www-authenticate":"Bearer"},"status":"HTTP/1.0 401 Unauthorized"},
       {"body":{"error":"unauthorized"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris","www-authenticate":"Bearer"},"status":"HTTP/1.0 401 Unauthorized"}
     ]

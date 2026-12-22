@@ -251,9 +251,22 @@ fn exchange(port: u16, bytes: &[u8]) -> std::io::Result<Vec<u8>> {
     Ok(answer)
 }
 
+/// The error code of a page the HTTP server itself answers a request with that it cannot read, `None`
+/// for any other answer. Python's patch versions frame such a page differently, some without a
+/// status line and headers, so only the code is recorded.
+fn page_code(answer: &str) -> Option<u64> {
+    let page = answer.starts_with("<!DOCTYPE") || answer.contains("Content-Type: text/html");
+    let (_, code) = answer.split_once("Error code: ").filter(|_| page)?;
+    let digits = code.bytes().take_while(u8::is_ascii_digit).count();
+    code[..digits].parse().ok()
+}
+
 /// The status, the headers that are the same each time, and the body.
 fn shown(answer: &[u8], norm: &Normaliser) -> Value {
     let text = String::from_utf8_lossy(answer);
+    if let Some(code) = page_code(&text) {
+        return json!({ "page": code });
+    }
     let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
     let mut lines = head.split("\r\n");
     let status = lines.next().unwrap_or("").to_string();
@@ -265,22 +278,37 @@ fn shown(answer: &[u8], norm: &Normaliser) -> Value {
         }
     }
     let mut event = json!({"status": status, "headers": headers});
-    match serde_json::from_str::<Value>(body) {
-        Ok(mut body) => {
-            if body["ms"].is_u64() {
-                body["ms"] = json!("<ms>");
-            }
-            if body["audio"]
-                .as_str()
-                .is_some_and(|a| a.starts_with("UklGR"))
-            {
-                body["audio"] = json!("<wav>");
-            }
-            event["body"] = norm.deep_text(&body);
+    if let Ok(mut body) = serde_json::from_str::<Value>(body) {
+        if body["ms"].is_u64() {
+            body["ms"] = json!("<ms>");
         }
-        // an error page of the HTTP server itself
-        Err(_) if !body.is_empty() => event["body"] = json!("<page>"),
-        Err(_) => {}
+        let voice = body["audio"].as_str();
+        if voice.is_some_and(|a| a.starts_with("UklGR")) {
+            body["audio"] = json!("<wav>");
+        }
+        event["body"] = norm.deep_text(&body);
+    } else if !body.is_empty() {
+        event["body"] = json!("<not JSON>");
     }
     event
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_servers_own_page_is_its_code_however_it_is_framed() {
+        let page = "<!DOCTYPE HTML>\n<html><p>Error code: 505</p><p>Message: no.</p></html>\n";
+        let framed =
+            format!("HTTP/1.0 505 no\r\nContent-Type: text/html;charset=utf-8\r\n\r\n{page}");
+        let norm = Normaliser::new(Path::new("/sandbox"));
+        for answer in [page, &framed] {
+            assert_eq!(shown(answer.as_bytes(), &norm), json!({"page": 505}));
+        }
+        let ours = "HTTP/1.0 400 Bad Request\r\nContent-Type: application/json\r\n\r\n{\"error\": \"Error code: 7\"}";
+        let shown = shown(ours.as_bytes(), &norm);
+        assert_eq!(shown["status"], "HTTP/1.0 400 Bad Request");
+        assert_eq!(shown["body"]["error"], "Error code: 7");
+    }
 }

@@ -310,7 +310,7 @@ impl<'a> Request<'a> {
         self.note_status(status);
         // the text may hold what the client sent: one line of printable ASCII
         let why: String = why.chars().filter(|c| (' '..='~').contains(c)).collect();
-        let page = format!("Error response: {status}\n");
+        let page = format!("Error code: {status}\n");
         self.send(
             &format!("{status} {why}"),
             "Content-Type: text/html;charset=utf-8\r\n",
