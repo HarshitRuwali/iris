@@ -1,0 +1,118 @@
+{
+ "about": "An ignored run leaves its words in the desk session, so the next request starts a new one.",
+ "env": {
+  "IRIS_WARM_SESSION": "1"
+ },
+ "gateway": {
+  "runs": [
+   {
+    "events": [
+     {
+      "event": "message.delta",
+      "delta": "[IGNORE]"
+     },
+     {
+      "event": "run.completed",
+      "delay_ms": 50
+     }
+    ]
+   },
+   {
+    "events": [
+     {
+      "event": "message.delta",
+      "delta": "It is very old."
+     },
+     {
+      "event": "run.completed",
+      "delay_ms": 50
+     }
+    ]
+   }
+  ]
+ },
+ "steps": [
+  {
+   "drop": {
+    "session": {
+     "text": "they said it would rain all week",
+     "origin": "wake",
+     "heard_ms": "auto"
+    }
+   }
+  },
+  {
+   "wait": {
+    "journal": "ignored as background audio",
+    "timeout_s": 15
+   }
+  },
+  {
+   "drop": {
+    "session": {
+     "text": "tell me about the old bridge",
+     "origin": "wake",
+     "heard_ms": "auto"
+    }
+   }
+  },
+  {
+   "wait": {
+    "lane": "audio",
+    "contains": "It is very old.",
+    "timeout_s": 15
+   }
+  },
+  {
+   "wait": {
+    "lane": "ctl:.follow",
+    "contains": "touched",
+    "timeout_s": 15,
+    "n": 1
+   }
+  }
+ ],
+  "expect": {
+    "audio": [
+      {"say":"It is very old.","speaking":true}
+    ],
+    "ctl:.follow": [
+      "touched"
+    ],
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000002000.json","1700000002000.wav"]}
+    ],
+    "gateway:run-1": [
+      {"POST":"/v1/runs","body":{"input":"[It is now <time>. Answer a question about the time, the date or the day from this, without a tool.]\n\nthey said it would rain all week","instructions":{"base":"fnv:5413146019","tail":""},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-desk-<stamp>"}},
+      {"GET":"/v1/runs/run-1/events"},
+      {"GET":"/v1/runs/run-1"}
+    ],
+    "gateway:run-2": [
+      {"POST":"/v1/runs","body":{"input":"[It is now <time>. Answer a question about the time, the date or the day from this, without a tool.]\n\ntell me about the old bridge","instructions":{"base":"fnv:5413146019","tail":""},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-desk-<stamp>"}},
+      {"GET":"/v1/runs/run-2/events"},
+      {"GET":"/v1/runs/run-2"}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "session (32 chars)",
+      "run run-1 (1 in parallel) (session new)",
+      "event run.completed",
+      "work terms file missing: only the site terms apply",
+      "desk session: rolled over (ignored)",
+      "ignored as background audio",
+      "session (28 chars)",
+      "run run-2 (1 in parallel) (session new)",
+      "event run.completed",
+      "latency: first_text=<s> first_audio=<s> synth=<s> run=<s> path=hermes listen=<s>"
+    ],
+    "matrix": [
+      {"flags":["-q","--text-only"],"text":"You: tell me about the old bridge","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000002000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: It is very old.","to":"matrix:!notes:sandbox.test"}
+    ],
+    "tts": [
+      {"result":"ok","text":"It is very old.","via":"socket"}
+    ]
+  }
+}

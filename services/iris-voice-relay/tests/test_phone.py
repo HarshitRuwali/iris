@@ -896,27 +896,31 @@ def test_a_question_lapses_and_belongs_to_its_device():
     check(hermes_bodies()[2]["session_id"] != first, "a lapsed question was answered")
 
 
-def test_a_yes_or_no_needs_a_press_and_a_refused_one_clears_the_question():
+def test_a_yes_without_a_press_starts_nothing_and_a_press_still_answers():
     _r, brain = sandbox()
     SCRIPT.extend(
-        [
-            {"output": "I would restart the proxy. Yes or no?"},
-            {"output": "Hello."},
-            {"output": "Hello."},
-        ]
+        [{"output": "I would restart the proxy. Yes or no?"}, {"output": "Restarted."}]
     )
     out = brain.ask("pixel", "restart the proxy", press=True)
     check(out["asks_yes_no"] is True, f"the reply did not say it waits: {out}")
     first = hermes_bodies()[0]["session_id"]
-    out = brain.ask("pixel", "yes")  # a recording the app started by itself
-    second = hermes_bodies()[1]
-    check(second["session_id"] != first, "an unmarked yes answered the question")
-    check(out["asks_yes_no"] is False, f"{out}")
-    check(brain.pending == {}, "the refused answer left the question open")
-    brain.ask("pixel", "yes", press=True)  # the question is gone: no answer either
-    check(
-        hermes_bodies()[2]["session_id"] != first, "the cleared question was answered"
-    )
+    for words in ("yes", "do it", "okay sounds good", "you may"):
+        out = brain.ask("pixel", words)  # a recording the app started by itself
+        check(out["reply"] == p.NEEDS_PRESS and out["path"] == "local", f"{out}")
+        check(out["asks_yes_no"] is True, f"{words}: the question was cleared")
+    check(len(hermes_bodies()) == 1, "a yes without a press started a run")
+    brain.ask("pixel", "yes", press=True)
+    check(hermes_bodies()[1]["session_id"] == first, "the press did not answer")
+
+
+def test_a_no_without_a_press_cancels_and_starts_nothing():
+    for words in ("no", "yes, but don't touch the proxy", "wait"):
+        _r, brain = sandbox()
+        SCRIPT.append({"output": "I would restart the proxy. Yes or no?"})
+        brain.ask("pixel", "restart the proxy", press=True)
+        out = brain.ask("pixel", words)
+        check(out["reply"] == p.NOT_DONE and out["asks_yes_no"] is False, f"{out}")
+        check(len(hermes_bodies()) == 1 and brain.pending == {}, f"{words}: a run")
 
 
 def test_a_reply_that_is_not_a_yes_or_no_question_does_not_wait():

@@ -161,6 +161,21 @@ pub fn py_repr(text: &str) -> String {
     out
 }
 
+/// `text` with every run of white space as one space.
+pub fn squash(text: &str) -> String {
+    text.split(is_space)
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The first `limit` characters of `text`.
+pub fn clip(text: &str, limit: usize) -> &str {
+    text.char_indices()
+        .nth(limit)
+        .map_or(text, |(at, _)| &text[..at])
+}
+
 /// Lower case, hyphens and underscores as spaces, runs of white space as one.
 pub fn norm_words(text: &str) -> String {
     text.to_lowercase()
@@ -170,37 +185,57 @@ pub fn norm_words(text: &str) -> String {
         .join(" ")
 }
 
-/// Python's `int(text)` for a whole number: surrounding white space, a sign, digits with a
-/// single underscore allowed between two digits. `None` where Python raises.
-pub fn py_int(text: &str) -> Option<i64> {
+/// Python's `int(text)` for an environment value, or `None` when Python would raise: white space
+/// is stripped, one sign is allowed, and an underscore between two digits is ignored. A number
+/// too large for 64 bits is the largest one.
+pub fn python_int(text: &str) -> Option<i64> {
     let text = trim(text);
-    let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
-    let chars: Vec<char> = digits.chars().collect();
-    let between = |i: usize| {
-        i > 0 && chars[i - 1].is_ascii_digit() && chars.get(i + 1).is_some_and(char::is_ascii_digit)
+    let (negative, digits) = match (text.strip_prefix('-'), text.strip_prefix('+')) {
+        (Some(rest), _) => (true, rest),
+        (None, Some(rest)) => (false, rest),
+        (None, None) => (false, text),
     };
-    let shaped = !chars.is_empty()
-        && chars
-            .iter()
-            .enumerate()
-            .all(|(i, c)| c.is_ascii_digit() || (*c == '_' && between(i)));
-    if !shaped {
+    let bytes = digits.as_bytes();
+    let (Some(first), Some(last)) = (bytes.first(), bytes.last()) else {
+        return None;
+    };
+    if !first.is_ascii_digit() || !last.is_ascii_digit() {
         return None;
     }
-    let cleaned: String = text.chars().filter(|c| *c != '_').collect();
-    cleaned.parse().ok()
+    let mut value: i64 = 0;
+    let mut previous_underscore = false;
+    for &b in bytes {
+        match b {
+            b'0'..=b'9' => {
+                previous_underscore = false;
+                value = value.saturating_mul(10).saturating_add(i64::from(b - b'0'));
+            }
+            b'_' if !previous_underscore => previous_underscore = true,
+            _ => return None,
+        }
+    }
+    Some(if negative { -value } else { value })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{is_space, lines, push_json_escaped, py_int, py_repr, trim};
+    use super::{clip, is_space, lines, push_json_escaped, py_repr, python_int, squash, trim};
+
+    #[test]
+    fn one_line_and_a_limit_count_characters() {
+        assert_eq!(squash(" a\n b\t\tc "), "a b c");
+        assert_eq!(clip("h\u{e9}llo", 2), "h\u{e9}");
+        assert_eq!(clip("hi", 5), "hi");
+        assert_eq!(clip("hi", 0), "");
+    }
 
     #[test]
     fn whole_numbers_are_read_as_python_reads_them() {
-        assert_eq!(py_int(" +1_000 "), Some(1000));
-        assert_eq!(py_int("-7"), Some(-7));
+        assert_eq!(python_int(" +1_000 "), Some(1000));
+        assert_eq!(python_int("-7"), Some(-7));
+        assert_eq!(python_int("99999999999999999999"), Some(i64::MAX));
         for bad in ["", "_1", "1_", "1__0", "1.5", "+ 1"] {
-            assert_eq!(py_int(bad), None, "{bad:?}");
+            assert_eq!(python_int(bad), None, "{bad:?}");
         }
     }
 

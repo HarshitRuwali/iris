@@ -394,6 +394,8 @@ null) `origin` and an unknown value both count as `heard`; the one exception is 
 `"test": true`, where a missing `origin` counts as `wake` so that hand-written test files
 keep working.
 
+One relay serves the spool: it holds an exclusive lock on the directory for as long as it runs, and
+a second one exits ([Two relays on one spool](relay-switch.md#two-relays-on-one-spool)).
 The relay moves each session (`.wav` and `.json`) to `voice-notes/` as it takes it, and
 deletes both again for a session it drops (see [What is kept, and where](operations.md#what-is-kept-and-where)).
 It clears stale `.speaking`, `.barge` and `.pending` files at start (a power cut can leave them).

@@ -12,6 +12,7 @@ files=(
   "0644 $r/iris_speaker.py bin/iris_speaker.py"
   "0644 $r/iris_work.py bin/iris_work.py"
   "0644 $r/iris_repair.py bin/iris_repair.py"
+  "0644 $r/iris_claude.py bin/iris_claude.py"
   "0755 $r/iris_morning.py bin/iris-morning"
   "0755 $r/iris_latency.py bin/iris-latency"
   "0755 $r/iris_spotify_search.py bin/iris_spotify_search.py"

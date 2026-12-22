@@ -5,7 +5,7 @@ use crate::scope::{PERSONAL, SCOPES, WORK};
 use crate::store::Fact;
 use crate::store::NewFact;
 use crate::Error;
-use iris_core::text::{py_int, py_repr, trim};
+use iris_core::text::{py_repr, python_int, trim};
 use iris_pyjson::py::{dict, loads, Py};
 use rusqlite::types::Value as Sql;
 use std::io::{BufRead, Write};
@@ -68,7 +68,7 @@ fn int_arg(args: &Py, key: &str, default: i64) -> Result<i64, Failed> {
         Some(Py::Int(n)) => Ok(i64::try_from(*n).unwrap_or(i64::MAX)),
         Some(Py::Float(f)) => Ok(*f as i64),
         Some(Py::Bool(b)) => Ok(i64::from(*b)),
-        Some(Py::Str(s)) => py_int(s).map_or_else(
+        Some(Py::Str(s)) => python_int(s).map_or_else(
             || {
                 fail(format!(
                     "invalid literal for int() with base 10: {}",

@@ -1,0 +1,104 @@
+{
+ "about": "An announcement during a call is posted at once and said when the call is over, after the lead.",
+ "steps": [
+  {
+   "drop": {
+    "session": {
+     "text": "I'm on a call",
+     "origin": "wake",
+     "heard_ms": "auto"
+    }
+   }
+  },
+  {
+   "wait": {
+    "lane": "matrix",
+    "contains": "Iris: Call mode on",
+    "timeout_s": 15
+   }
+  },
+  {
+   "announce": "Your build finished."
+  },
+  {
+   "wait": {
+    "lane": "matrix",
+    "contains": "Iris: Your build finished.",
+    "timeout_s": 15
+   }
+  },
+  {
+   "drop": {
+    "session": {
+     "text": "call's over",
+     "origin": "wake",
+     "heard_ms": "auto"
+    }
+   }
+  },
+  {
+   "wait": {
+    "lane": "audio",
+    "contains": "While you were on the call:",
+    "timeout_s": 15
+   }
+  },
+  {
+   "wait": {
+    "lane": "audio",
+    "contains": "Your build finished.",
+    "timeout_s": 15
+   }
+  },
+  {
+   "wait": {
+    "lane": "ctl:.follow",
+    "contains": "touched",
+    "timeout_s": 15
+   }
+  }
+ ],
+  "expect": {
+    "audio": [
+      {"say":"While you were on the call:","speaking":true},
+      {"say":"Your build finished.","speaking":true}
+    ],
+    "cmd": [
+      {"argv":["ctl","now"],"cmd":"soloist"}
+    ],
+    "ctl:.call": [
+      {"created":"<unix-time>"},
+      "removed"
+    ],
+    "ctl:.follow": [
+      "touched"
+    ],
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav","1700000003000.json","1700000003000.wav"]}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "session (13 chars)",
+      "call mode on for 30 min",
+      "local call_start (<ms> ms)",
+      "announce (20 chars)",
+      "session (11 chars)",
+      "call mode off (1 held)",
+      "local call_end (<ms> ms)"
+    ],
+    "matrix": [
+      {"flags":["-q","--text-only"],"text":"You: I'm on a call","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Call mode on until <HH:MM>.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Your build finished.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You: call's over","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000003000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Call mode off.","to":"matrix:!notes:sandbox.test"}
+    ],
+    "tts": [
+      {"result":"ok","text":"While you were on the call:","via":"socket"},
+      {"result":"ok","text":"Your build finished.","via":"socket"}
+    ]
+  }
+}

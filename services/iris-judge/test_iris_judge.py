@@ -385,6 +385,60 @@ class DaemonStep(Helpers):
         self.assertEqual([age for age, _t in got], [20.0, 10.0])
 
 
+class Listing(Helpers):
+    def count_listings(self):
+        calls, real = [], ij.list_dir
+        self.addCleanup(setattr, ij, "list_dir", real)
+        ij.list_dir = lambda path: calls.append(path) or real(path)
+        return calls
+
+    def settle_dir(self, folder):
+        """Date `folder` back, as one that has not changed for a while."""
+        then = time.time() - 60
+        os.utime(folder, (then, then))
+
+    def test_a_still_day_is_listed_once_and_a_new_file_is_seen(self):
+        judge, room, _spool, _jdir = self.make()
+        now = ij.now_ms()
+        folder = os.path.join(room, ij.utc_day(now))
+        room_files(room, now, "first line", route="wake")
+        self.settle_dir(folder)
+        calls = self.count_listings()
+        self.assertEqual(judge.poll_once(), 1)
+        for _ in range(20):
+            self.assertEqual(judge.poll_once(), 0)
+        self.assertEqual(calls.count(folder), 1)
+        room_files(room, now + 1, "second line", route="wake", heard_ms=now)
+        self.assertEqual(judge.poll_once(), 1)
+
+    def test_a_just_changed_day_is_listed_again(self):
+        judge, room, _spool, _jdir = self.make()
+        now = ij.now_ms()
+        folder = os.path.join(room, ij.utc_day(now))
+        room_files(room, now, "first line", route="wake")
+        # a time ahead of the clock stands for "changed this very tick"
+        os.utime(folder, (time.time() + 60, time.time() + 60))
+        calls = self.count_listings()
+        judge.poll_once()
+        judge.poll_once()
+        self.assertEqual(calls.count(folder), 2)
+
+    def test_a_partial_json_is_retried_in_a_still_day(self):
+        judge, room, _spool, _jdir = self.make()
+        now = ij.now_ms()
+        folder = os.path.join(room, ij.utc_day(now))
+        os.makedirs(folder)
+        path = os.path.join(folder, f"{now}.json")
+        with open(path, "w") as fh:
+            fh.write('{"text": "half')
+        self.settle_dir(folder)
+        self.assertEqual(judge.poll_once(), 0)
+        # finished in place: the directory's mtime does not move
+        with open(path, "w") as fh:
+            fh.write(json.dumps({"text": "whole", "route": "wake", "heard_ms": now}))
+        self.assertEqual(judge.poll_once(), 1)
+
+
 class Spool(Base):
     def wav(self):
         path = os.path.join(self.home, "src.wav")

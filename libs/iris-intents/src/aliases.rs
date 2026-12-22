@@ -24,7 +24,7 @@ use crate::text::normalize;
 
 /// The table the crate embeds: the one file `aliases.json` of this crate, which the relay's
 /// Python module reads through a link beside it.
-const BUILTIN: &str = include_str!("../data/aliases.json");
+pub(crate) const BUILTIN: &str = include_str!("../data/aliases.json");
 
 /// How many times [`Aliases::apply`] applies the table to a text (the relay's `ALIAS_PASSES`):
 /// a replacement may itself hold an aliased phrase, and a third pass is never made.

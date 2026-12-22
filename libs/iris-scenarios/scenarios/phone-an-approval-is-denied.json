@@ -1,0 +1,69 @@
+{
+ "about": "A tool that needs an approval is refused from the phone, and the desk is not asked.",
+ "gateway": {
+  "runs": [
+   {
+    "events": [
+     {
+      "event": "approval.request",
+      "description": "remove files"
+     },
+     {
+      "event": "message.delta",
+      "delta": "I could not."
+     },
+     {
+      "event": "run.completed",
+      "delay_ms": 30
+     }
+    ]
+   }
+  ]
+ },
+ "phone": {},
+ "steps": [
+  {
+   "phone": {
+    "json": {
+     "text": "clean the disk",
+     "audio": false
+    }
+   }
+  },
+  {
+   "wait": {
+    "lane": "matrix",
+    "contains": "Iris: ",
+    "timeout_s": 15,
+    "n": 1
+   }
+  }
+ ],
+  "expect": {
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":[]}
+    ],
+    "gateway:run-1": [
+      {"POST":"/v1/runs","body":{"conversation_history":[],"input":"clean the disk","instructions":{"base":"fnv:0c762d07d2","tail":"It is now <time>. Answer a question about the time, the date or the day from this, without a tool."},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-phone-<stamp>"}},
+      {"GET":"/v1/runs/run-1/events"},
+      {"POST":"/v1/runs/run-1/approval","body":{"choice":"deny"}},
+      {"GET":"/v1/runs/run-1"}
+    ],
+    "journal": [
+      "phone: no recogniser settings, speech to text is off (text requests work)",
+      "phone endpoint on 127.0.0.1:<port>",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "phone: transcriber did not start, retrying on the first request: no recogniser configured",
+      "work terms file missing: only the site terms apply",
+      "phone: phone hermes in 14 chars, out 72 chars, <ms>",
+      "phone: http POST /v1/ask 200 device phone"
+    ],
+    "matrix": [
+      {"flags":["-q","--text-only"],"text":"You (phone, phone): clean the disk","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: That was refused from the phone, so ask again at the desk: remove files.","to":"matrix:!notes:sandbox.test"}
+    ],
+    "phone": [
+      {"body":{"asks_yes_no":false,"audio":null,"ms":"<ms>","path":"hermes","reply":"That was refused from the phone, so ask again at the desk: remove files.","spoken":"That was refused from the phone, so ask again at the desk: remove files.","transcript":"clean the disk"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 200 OK"}
+    ]
+  }
+}

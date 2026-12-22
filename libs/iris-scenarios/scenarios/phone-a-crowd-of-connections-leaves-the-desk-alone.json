@@ -1,0 +1,99 @@
+{
+ "about": "At most 32 connections are open at once, further ones are closed; the desk goes on, and so does the phone once they left.",
+ "phone": {},
+ "steps": [
+  {
+   "phone": {
+    "crowd": 40
+   }
+  },
+  {
+   "drop": {
+    "session": {
+     "text": "lamp on",
+     "origin": "wake",
+     "heard_ms": "auto"
+    }
+   }
+  },
+  {
+   "wait": {
+    "lane": "cmd",
+    "contains": "iris-lamp",
+    "timeout_s": 15
+   }
+  },
+  {
+   "wait": {
+    "lane": "phone",
+    "contains": "left",
+    "timeout_s": 15
+   }
+  },
+  {
+   "phone": {
+    "path": "/v1/ping"
+   }
+  }
+ ],
+  "expect": {
+    "cmd": [
+      {"argv":["on"],"cmd":"iris-lamp"}
+    ],
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav"]}
+    ],
+    "journal": [
+      "phone: no recogniser settings, speech to text is off (text requests work)",
+      "phone endpoint on 127.0.0.1:<port>",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "phone: transcriber did not start, retrying on the first request: no recogniser configured",
+      "phone: 32 connections are open, more are refused",
+      "session (7 chars)",
+      "local lamp_on (<ms> ms)",
+      "phone: http - - 400 device -",
+      "phone: http - - 400 device -",
+      "phone: http - - 400 device -",
+      "phone: http - - 400 device -",
+      "phone: http - - 400 device -",
+      "phone: http - - 400 device -",
+      "phone: http - - 400 device -",
+      "phone: http - - 400 device -",
+      "phone: http - - 400 device -",
+      "phone: http - - 400 device -",
+      "phone: http - - 400 device -",
+      "phone: http - - 400 device -",
+      "phone: http - - 400 device -",
+      "phone: http - - 400 device -",
+      "phone: http - - 400 device -",
+      "phone: http - - 400 device -",
+      "phone: http - - 400 device -",
+      "phone: http - - 400 device -",
+      "phone: http - - 400 device -",
+      "phone: http - - 400 device -",
+      "phone: http - - 400 device -",
+      "phone: http - - 400 device -",
+      "phone: http - - 400 device -",
+      "phone: http - - 400 device -",
+      "phone: http - - 400 device -",
+      "phone: http - - 400 device -",
+      "phone: http - - 400 device -",
+      "phone: http - - 400 device -",
+      "phone: http - - 400 device -",
+      "phone: http - - 400 device -",
+      "phone: http - - 400 device -",
+      "phone: http - - 400 device -",
+      "phone: http GET /v1/ping 200 device phone"
+    ],
+    "matrix": [
+      {"flags":["-q","--text-only"],"text":"You: lamp on","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Lamp on.","to":"matrix:!notes:sandbox.test"}
+    ],
+    "phone": [
+      {"closed":8,"crowd":40},
+      {"crowd":"left"},
+      {"body":{"device":"phone","ok":true},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 200 OK"}
+    ]
+  }
+}

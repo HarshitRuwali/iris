@@ -1,7 +1,7 @@
 //! Python's text conventions for the places the output shows them: `repr` of a string in an
 //! error message, and `int()` of a command-line word.
 
-pub use iris_core::text::{py_int as int, py_repr as repr};
+pub use iris_core::text::{py_repr as repr, python_int as int};
 
 #[cfg(test)]
 mod tests {

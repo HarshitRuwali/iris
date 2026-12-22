@@ -1,0 +1,128 @@
+{
+ "about": "Each kind of lamp command runs the lamp with its own arguments and is posted, not said.",
+ "steps": [
+  {
+   "drop": {
+    "session": {
+     "text": "lamp red",
+     "origin": "wake",
+     "heard_ms": "auto"
+    }
+   }
+  },
+  {
+   "wait": {
+    "lane": "matrix",
+    "contains": "Iris: Lamp set to red.",
+    "timeout_s": 15
+   }
+  },
+  {
+   "drop": {
+    "session": {
+     "text": "set the lamp to 40 percent",
+     "origin": "wake",
+     "heard_ms": "auto"
+    }
+   }
+  },
+  {
+   "wait": {
+    "lane": "matrix",
+    "contains": "Iris: Lamp at 40 percent.",
+    "timeout_s": 15
+   }
+  },
+  {
+   "drop": {
+    "session": {
+     "text": "lamp brighter",
+     "origin": "wake",
+     "heard_ms": "auto"
+    }
+   }
+  },
+  {
+   "wait": {
+    "lane": "matrix",
+    "contains": "Iris: Lamp brighter.",
+    "timeout_s": 15
+   }
+  },
+  {
+   "drop": {
+    "session": {
+     "text": "lamp disco mode",
+     "origin": "wake",
+     "heard_ms": "auto"
+    }
+   }
+  },
+  {
+   "wait": {
+    "lane": "matrix",
+    "contains": "Iris: Lamp in disco mode.",
+    "timeout_s": 15
+   }
+  },
+  {
+   "drop": {
+    "session": {
+     "text": "lamp off",
+     "origin": "wake",
+     "heard_ms": "auto"
+    }
+   }
+  },
+  {
+   "wait": {
+    "lane": "matrix",
+    "contains": "Iris: Lamp off.",
+    "timeout_s": 15
+   }
+  }
+ ],
+  "expect": {
+    "cmd": [
+      {"argv":["preset","red"],"cmd":"iris-lamp"},
+      {"argv":["brightness","40"],"cmd":"iris-lamp"},
+      {"argv":["brightness","up"],"cmd":"iris-lamp"},
+      {"argv":["party","disco"],"cmd":"iris-lamp"},
+      {"argv":["off"],"cmd":"iris-lamp"}
+    ],
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav","1700000002000.json","1700000002000.wav","1700000003000.json","1700000003000.wav","1700000004000.json","1700000004000.wav","1700000005000.json","1700000005000.wav"]}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "session (8 chars)",
+      "local lamp_look (<ms> ms)",
+      "session (26 chars)",
+      "local lamp_level (<ms> ms)",
+      "session (13 chars)",
+      "local lamp_brighter (<ms> ms)",
+      "session (15 chars)",
+      "local lamp_party (<ms> ms)",
+      "session (8 chars)",
+      "local lamp_off (<ms> ms)"
+    ],
+    "matrix": [
+      {"flags":["-q","--text-only"],"text":"You: lamp red","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Lamp set to red.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You: set the lamp to 40 percent","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000002000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Lamp at 40 percent.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You: lamp brighter","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000003000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Lamp brighter.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You: lamp disco mode","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000004000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Lamp in disco mode.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You: lamp off","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000005000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Lamp off.","to":"matrix:!notes:sandbox.test"}
+    ]
+  }
+}

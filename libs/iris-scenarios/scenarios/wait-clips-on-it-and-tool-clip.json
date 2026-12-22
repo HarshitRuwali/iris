@@ -1,0 +1,109 @@
+{
+ "about": "With the wait clips on, a tool that runs a while gets its kind's clip, once, before the reply.",
+ "env": {
+  "IRIS_WAIT_CLIPS": "1"
+ },
+ "files": {
+  "progress/mail.wav": {
+   "wav": true
+  },
+  "working/a.wav": {
+   "wav": true
+  }
+ },
+ "gateway": {
+  "runs": [
+   {
+    "events": [
+     {
+      "event": "tool.started",
+      "tool": "gmail_search",
+      "preview": "x"
+     },
+     {
+      "event": "tool.completed",
+      "tool": "gmail_search",
+      "delay_ms": 1500
+     },
+     {
+      "event": "message.delta",
+      "delta": "Two new mails."
+     },
+     {
+      "event": "run.completed",
+      "delay_ms": 50
+     }
+    ]
+   }
+  ]
+ },
+ "steps": [
+  {
+   "drop": {
+    "session": {
+     "text": "check my mail please",
+     "origin": "wake",
+     "heard_ms": "auto"
+    }
+   }
+  },
+  {
+   "wait": {
+    "lane": "audio",
+    "contains": "progress/mail.wav",
+    "timeout_s": 15
+   }
+  },
+  {
+   "wait": {
+    "lane": "audio",
+    "contains": "Two new mails.",
+    "timeout_s": 15
+   }
+  },
+  {
+   "wait": {
+    "lane": "ctl:.follow",
+    "contains": "touched",
+    "timeout_s": 15
+   }
+  }
+ ],
+  "expect": {
+    "audio": [
+      {"clip":"$SANDBOX/data/progress/mail.wav","speaking":false},
+      {"say":"Two new mails.","speaking":true}
+    ],
+    "ctl:.follow": [
+      "touched"
+    ],
+    "fs": [
+      {"data":["context","progress","voice-notes","voice-notes-room","voice-spool","working"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav"]}
+    ],
+    "gateway:run-1": [
+      {"POST":"/v1/runs","body":{"conversation_history":[],"input":"check my mail please","instructions":{"base":"fnv:4968fb0355","tail":"It is now <time>. Answer a question about the time, the date or the day from this, without a tool."},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-<stamp>"}},
+      {"GET":"/v1/runs/run-1/events"},
+      {"GET":"/v1/runs/run-1"}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "session (20 chars)",
+      "run run-1 (1 in parallel)",
+      "event tool.started",
+      "progress mail",
+      "event tool.completed",
+      "event run.completed",
+      "work terms file missing: only the site terms apply",
+      "latency: first_text=<s> first_audio=<s> synth=<s> run=<s> path=hermes listen=<s>"
+    ],
+    "matrix": [
+      {"flags":["-q","--text-only"],"text":"You: check my mail please","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Two new mails.","to":"matrix:!notes:sandbox.test"}
+    ],
+    "tts": [
+      {"result":"ok","text":"Two new mails.","via":"socket"}
+    ]
+  }
+}

@@ -73,6 +73,7 @@ while [ $# -gt 0 ]; do
       iris-autodeploy) echo "autodeploy ${AUTODEPLOY_ID:-1}" >"$rel/iris-autodeploy" ;;
       iris-probe) echo "probe ${PROBE_ID:-1}" >"$rel/iris-probe" ;;
       iris-relay) echo "relay ${RELAY_ID:-1}" >"$rel/iris-relay" ;;
+      iris-relay-live) echo "relay-live ${RELAY_LIVE_ID:-1}" >"$rel/iris-relay-live" ;;
     esac
     shift
   fi
@@ -389,6 +390,22 @@ RELAY_ID=2 ACTIVE_UNITS="iris-voice-relay.service" inst --restart relay-shadow
 inst --dry-run relay-shadow
 { [ "$rc" -eq 0 ] && contains "$out" "+ cargo build --release -p iris-relay" && contains "$out" "$HOME/.local/bin/iris-relay"; } || fail "--dry-run relay-shadow plans the build and the binary"
 
+# 13c. The Rust relay installs its binary and its switch, off: systemd reads no part of it, and the
+# voice relay is restarted for a new binary only when the switch was turned on.
+reset_state
+switch=$HOME/.config/systemd/user/iris-voice-relay.service.d
+inst relay-live
+[ "$rc" -eq 0 ] || fail "relay-live exits 0 (got $rc): $out"
+{ [ -x "$HOME/.local/bin/iris-relay-live" ] && [ -x "$HOME/.local/bin/iris-relay-start" ] && [ -f "$switch/rust.conf.off" ]; } || fail "relay-live installs its binary, what starts it and the switch"
+[ -z "$(find "$HOME/.config/systemd/user" -name '*.conf' -o -name '*.service' | head -1)" ] || fail "relay-live leaves the switch off"
+lacks "$(cat "$CALLS/systemctl" 2>/dev/null | grep -v 'is-active\|daemon-reload')" "--user" || fail "relay-live starts, enables and restarts nothing"
+RELAY_LIVE_ID=2 ACTIVE_UNITS="iris-voice-relay.service" inst --restart relay-live
+[ -z "$(restarts)" ] || fail "with the switch off the voice relay is never restarted ($(restarts))"
+cp "$switch/rust.conf.off" "$switch/rust.conf"
+RELAY_LIVE_ID=3 ACTIVE_UNITS="iris-voice-relay.service" inst --restart relay-live
+[ "$(restarts)" = "--user restart iris-voice-relay.service" ] || fail "with the switch on a new binary restarts the relay ($(restarts))"
+[ -f "$switch/rust.conf" ] || fail "an install leaves the switch as it is"
+
 # 14. A pre-install check can stop a run: a unit naming a vocabulary that is not committed.
 reset_state
 sed -i 's|^Environment=BPE_VOCAB=.*|Environment=BPE_VOCAB=%h/.local/share/iris/missing.bpe.vocab|' "$repo/deploy/voice/iris-listen.service"
@@ -468,7 +485,7 @@ inst --dry-run --restart all
 [ -z "$(find "$HOME" -type f)" ] || fail "--dry-run wrote files"
 [ ! -e "$CALLS/cargo" ] || fail "--dry-run ran cargo"
 lacks "$(cat "$CALLS/systemctl" 2>/dev/null | grep -v is-active)" "--user" || fail "--dry-run ran systemctl"
-contains "$out" "+ cargo build --release -p iris-autodeploy -p iris-listen -p iris-google -p iris-matrix-send -p iris-lamp -p iris-memory -p iris-notify -p iris-presence -p iris-probe -p iris-relay -p iris-tts" || fail "--dry-run plans one build of every package"
+contains "$out" "+ cargo build --release -p iris-autodeploy -p iris-listen -p iris-google -p iris-matrix-send -p iris-lamp -p iris-memory -p iris-notify -p iris-presence -p iris-probe -p iris-relay-live -p iris-relay -p iris-tts" || fail "--dry-run plans one build of every package"
 contains "$out" "+ install -m 0755 $CARGO_TARGET_DIR/release/iris-matrix-send $HOME/.local/bin/iris-matrix-send" || fail "--dry-run plans the iris-matrix-send binary"
 contains "$out" "+ generate $HOME/.hermes/docs/voice-loop.md" || fail "--dry-run plans the runbook"
 inst --dry-run hermes-plugins

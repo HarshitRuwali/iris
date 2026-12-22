@@ -804,6 +804,35 @@ def code_point_sweep(corpus):
         corpus.add("code-points", op="normalize", text=f"{ch}whats{ch}")
 
 
+def relay_cases(corpus, intents, base):
+    """What the relay reads beside the match: stop, hold and resume phrases with address words
+    and doubled, a guess at a usual command, the words a match was made on, the family of an
+    intent and the reference of the usual commands."""
+    phrases = sorted(
+        intents.STOP_PHRASES | intents.HOLD_PHRASES | intents.RESUME_PHRASES
+    )
+    lead, trail = sorted(intents.BARGE_LEAD), sorted(intents.BARGE_TRAIL)
+    for text in phrases:
+        for said in (
+            text,
+            f"{text}, {text}",
+            f"{rng.choice(lead)}, {rng.choice(lead)} {text}",
+            f"{text} {rng.choice(trail)}",
+            f"{text} {rng.choice(lead + ['now', 'the music'])}",
+            f"{text} {rng.choice(phrases)}",
+            decorate(text),
+        ):
+            corpus.add("barge", op="barge", text=said)
+    for text in rng.sample(base, min(len(base), 3000)):
+        corpus.add("barge", op="barge", text=text)
+        corpus.add("reference", op="reference", text=text)
+        origin, playing = rng.choice(ORIGINS), rng.random() < 0.5
+        corpus.add("rewrite", op="rewrite", text=text, origin=origin, playing=playing)
+    for name in (*(row[0] for row in intents.INTENTS), "timer_add", "no_such"):
+        corpus.add("family", op="family", text=name)
+    corpus.add("usual commands", op="usual_commands")
+
+
 def default_corpus(intents):
     corpus = Corpus("aliases.json, no learned aliases")
     fixture_texts = fixture_cases(corpus)
@@ -821,6 +850,7 @@ def default_corpus(intents):
     context_cases(corpus, texts)
     listener_cases(corpus, intents, base)
     vocabulary_cases(corpus, intents)
+    relay_cases(corpus, intents, base)
     code_point_sweep(corpus)
     return corpus, base, texts
 
@@ -1055,6 +1085,18 @@ def python_vocabulary(intents):
     }
 
 
+# What the relay reads beside the match, by op: (the module, text, origin, playing) -> answer.
+RELAY_OPS = {
+    "barge": lambda m, text, *_: m.barge_phrase(text),
+    "reference": lambda m, text, *_: comparable(m.reference_intent(text)),
+    "rewrite": lambda m, text, origin, playing: m.rewrite_of(
+        text, origin, m.match(text, origin, playing)
+    ),
+    "family": lambda m, text, *_: m.transport_or_volume(text),
+    "usual_commands": lambda m, *_: m.usual_commands(),
+}
+
+
 def python_answer(intents, req):
     """What the Python module answers to `req`, as the Rust command prints it."""
     op = req.get("op", "match")
@@ -1082,6 +1124,8 @@ def python_answer(intents, req):
     if op == "listener":
         found, why = intents.listener_intent(req["raw"], text, origin, context)
         return {"intent": comparable(found), "why": why}
+    if op in RELAY_OPS:
+        return RELAY_OPS[op](intents, text, origin, playing)
     if op == "vocabulary":
         return python_vocabulary(intents)
     if op == "normalize":

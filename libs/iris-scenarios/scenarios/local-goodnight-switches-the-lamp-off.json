@@ -1,0 +1,96 @@
+{
+ "about": "Good night switches the lamp off, and says so after the goodnight when it does not answer.",
+ "commands": {
+  "iris-lamp": [
+   {
+    "times": 1
+   },
+   {
+    "exit": 1,
+    "stderr": "no lamp\n"
+   }
+  ]
+ },
+ "steps": [
+  {
+   "drop": {
+    "session": {
+     "text": "good night",
+     "origin": "wake",
+     "heard_ms": "auto"
+    }
+   }
+  },
+  {
+   "wait": {
+    "lane": "audio",
+    "contains": "Sleep well.",
+    "timeout_s": 15
+   }
+  },
+  {
+   "drop": {
+    "session": {
+     "text": "good night",
+     "origin": "wake",
+     "heard_ms": "auto"
+    }
+   }
+  },
+  {
+   "wait": {
+    "lane": "audio",
+    "contains": "The lamp didn't answer.",
+    "timeout_s": 15
+   }
+  },
+  {
+   "wait": {
+    "lane": "ctl:.follow",
+    "contains": "touched",
+    "timeout_s": 15,
+    "n": 2
+   }
+  }
+ ],
+  "expect": {
+    "audio": [
+      {"say":"Sleep well.","speaking":true},
+      {"say":"Sleep well. The lamp didn't answer.","speaking":true}
+    ],
+    "cmd": [
+      {"argv":["off"],"cmd":"iris-lamp"},
+      {"argv":["off"],"cmd":"iris-lamp"}
+    ],
+    "ctl:.follow": [
+      "touched",
+      "touched"
+    ],
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav","1700000002000.json","1700000002000.wav"]}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "session (10 chars)",
+      "local goodbye (<ms> ms)",
+      "latency: local first_audio=<s> path=local listen=<s>",
+      "session (10 chars)",
+      "good night: lamp off failed: no lamp",
+      "local goodbye (<ms> ms)",
+      "latency: local first_audio=<s> path=local listen=<s>"
+    ],
+    "matrix": [
+      {"flags":["-q","--text-only"],"text":"You: good night","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Sleep well.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You: good night","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000002000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Sleep well. The lamp didn't answer.","to":"matrix:!notes:sandbox.test"}
+    ],
+    "tts": [
+      {"result":"ok","text":"Sleep well.","via":"socket"},
+      {"result":"ok","text":"Sleep well. The lamp didn't answer.","via":"socket"}
+    ]
+  }
+}

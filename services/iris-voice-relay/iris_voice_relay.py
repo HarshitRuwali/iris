@@ -400,7 +400,12 @@ Environment variables (all optional):
   IRIS_FAST_URL    the OpenAI-style chat completions endpoint of the fast tier's model,
                    default http://127.0.0.1:8099/v1/chat/completions (a local
                    model server)
-  IRIS_FAST_MODEL  the fast tier's model, default qwen3.8-27b
+  IRIS_FAST_MODEL  the fast tier's model, default qwen3.8-27b; a Claude model
+                   ("claude-haiku-5-5") is asked at the Messages API instead of
+                   IRIS_FAST_URL, and is billed (see iris_claude.py)
+  IRIS_FAST_KEY_FILE
+                   the file with the API key for a Claude model, readable by its owner only,
+                   default ~/.config/iris/anthropic.key
   IRIS_REPAIR_MUSIC
                    "0" keeps the title and artists Soloist holds out of that vocabulary
                    (the relay then runs no `soloist ctl` command for it); any other value
@@ -534,6 +539,7 @@ import collections
 import contextlib
 import datetime
 import difflib
+import fcntl
 import functools
 import http.client
 import importlib.util
@@ -582,6 +588,7 @@ iris_work = load_sibling(
 iris_repair = load_sibling(
     "iris_repair.py"
 )  # the fast tier's repair context and the vocabulary rule
+iris_claude = load_sibling("iris_claude.py")  # the fast tier on a Claude model
 HOME = pathlib.Path.home()
 DATA = pathlib.Path(os.environ.get("IRIS_DATA_DIR", HOME / ".local/share/iris"))
 SPOOL = DATA / "voice-spool"
@@ -5821,10 +5828,12 @@ WEATHER_S = (
 
 
 def fast_url():
-    """The fast tier's endpoint, "" when IRIS_FAST=0 turns it off. Read on each call."""
+    """The fast tier's endpoint, "" when IRIS_FAST=0 turns it off: the Messages API for a
+    Claude model (iris_claude), else IRIS_FAST_URL. Read on each call."""
     if os.environ.get("IRIS_FAST") == "0":
         return ""
-    return os.environ.get("IRIS_FAST_URL", "http://127.0.0.1:8099/v1/chat/completions")
+    url = os.environ.get("IRIS_FAST_URL", "http://127.0.0.1:8099/v1/chat/completions")
+    return iris_claude.URL if url and iris_claude.is_claude(fast_model()) else url
 
 
 def fast_model():
@@ -5852,7 +5861,10 @@ def lookup_provider():
 def fast_keepalive_s():
     """Seconds of quiet after which the keepalive sends a request: env FAST_KEEPALIVE_S,
     default FAST_KEEPALIVE_DEFAULT_S. 0 (or a negative number) turns it off; a value that
-    is no number gets the default. Read on each call."""
+    is no number gets the default. Always 0 for a Claude model: there is nothing to keep
+    loaded. Read on each call."""
+    if iris_claude.is_claude(fast_model()):
+        return 0.0
     try:
         return max(
             0.0,
@@ -5977,8 +5989,9 @@ def fast_prompt(bridge=True):
 
 
 def sse_delta(line):
-    """The text of one OpenAI-style event stream line ("data: {...}"), "" for the rest
-    (blank lines, comments, [DONE], a chunk without text)."""
+    """The text of one event stream line ("data: {...}"), OpenAI style or the Messages API's
+    (iris_claude.event_text), "" for the rest (blank lines, comments, [DONE], a chunk without
+    text)."""
     text = line.decode(errors="replace") if isinstance(line, bytes) else line
     text = text.strip()
     if not text.startswith("data:") or text[5:].strip() == "[DONE]":
@@ -5987,7 +6000,11 @@ def sse_delta(line):
         event = json.loads(text[5:])
     except ValueError:
         return ""
-    choices = event.get("choices") if isinstance(event, dict) else None
+    if not isinstance(event, dict):
+        return ""
+    if "type" in event:
+        return iris_claude.event_text(event)
+    choices = event.get("choices")
     if not choices:
         return ""
     return str((choices[0].get("delta") or {}).get("content") or "")
@@ -6026,7 +6043,15 @@ class FastResponse:
 def fast_post(url, body, timeout):
     """POST `body` (a dict) to `url`; returns the FastResponse. http.client with its own
     headers: urllib adds "Connection: close", which the model queue forwards and LM Studio
-    then refuses every second request (measured 2026-10-17)."""
+    then refuses every second request (measured 2026-10-17). A request to the Messages API
+    is put into its shape here, with its key."""
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": "Bearer iris",  # the queue takes any token
+        "Accept": "text/event-stream",
+    }
+    if url == iris_claude.URL:
+        body, headers = iris_claude.body(body), iris_claude.headers()
     u = urllib.parse.urlsplit(url)
     secure = u.scheme == "https"
     make = http.client.HTTPSConnection if secure else http.client.HTTPConnection
@@ -6035,13 +6060,9 @@ def fast_post(url, body, timeout):
         "POST",
         u.path or "/",
         body=json.dumps(body).encode(),
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": "Bearer iris",  # the queue takes any token
-            "Accept": "text/event-stream",
-        },
+        headers=headers,
     )
-    return FastResponse(conn, conn.getresponse())
+    return FastResponse(conn, iris_claude.response(conn, FAST_TOTAL_S))
 
 
 # Answer.take outcomes (SPEAKING is the control file, so these carry their own prefix)
@@ -11004,11 +11025,26 @@ def start_phone(relay):
         log(f"phone endpoint failed to start: {type(e).__name__}: {e}")
 
 
+def hold_spool():
+    """Lock the spool directory for the life of the process and return the open descriptor, or
+    exit: iris-relay-live (the Rust relay) takes the same lock, so two relays never act on one
+    session. A relay that is being stopped gets 5 s to let go."""
+    spool = os.open(SPOOL, os.O_RDONLY)  # nosafe: SAFE401
+    for _ in range(50):
+        try:
+            fcntl.flock(spool, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return spool
+        except BlockingIOError:
+            time.sleep(0.1)
+    raise SystemExit("another relay serves this spool: stop it first")
+
+
 def main():
     api_key()  # fail at start, not on the first session, when the key or the room is missing
     room_id()
     SPOOL.mkdir(parents=True, exist_ok=True)
     NOTES.mkdir(parents=True, exist_ok=True)
+    hold_spool()  # before anything in it is touched
     # left behind if the box lost power mid-reply (.pending: no request is in flight now)
     for stale in (SPEAKING, BARGE, PENDING):
         stale.unlink(missing_ok=True)

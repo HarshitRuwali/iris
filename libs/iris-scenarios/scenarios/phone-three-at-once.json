@@ -1,0 +1,186 @@
+{
+ "about": "A fourth request at the same time is refused as busy, and one gets through once a slot is free.",
+ "gateway": {
+  "runs": [
+   {
+    "events": [
+     {
+      "event": "message.delta",
+      "delta": "Slow reply."
+     },
+     {
+      "event": "run.completed",
+      "delay_ms": 1500
+     }
+    ]
+   },
+   {
+    "events": [
+     {
+      "event": "message.delta",
+      "delta": "Slow reply."
+     },
+     {
+      "event": "run.completed",
+      "delay_ms": 1500
+     }
+    ]
+   },
+   {
+    "events": [
+     {
+      "event": "message.delta",
+      "delta": "Slow reply."
+     },
+     {
+      "event": "run.completed",
+      "delay_ms": 1500
+     }
+    ]
+   }
+  ]
+ },
+ "unordered": [
+  "phone",
+  "matrix"
+ ],
+ "phone": {},
+ "steps": [
+  {
+   "phone": {
+    "json": {
+     "text": "tell me fact number one",
+     "audio": false
+    },
+    "aside": true
+   }
+  },
+  {
+   "wait": {
+    "lane": "gateway:run-1",
+    "contains": "events",
+    "timeout_s": 15,
+    "n": 1
+   }
+  },
+  {
+   "phone": {
+    "json": {
+     "text": "tell me fact number two",
+     "audio": false
+    },
+    "aside": true
+   }
+  },
+  {
+   "wait": {
+    "lane": "gateway:run-2",
+    "contains": "events",
+    "timeout_s": 15,
+    "n": 1
+   }
+  },
+  {
+   "phone": {
+    "json": {
+     "text": "tell me fact number three",
+     "audio": false
+    },
+    "aside": true
+   }
+  },
+  {
+   "wait": {
+    "lane": "gateway:run-3",
+    "contains": "events",
+    "timeout_s": 15,
+    "n": 1
+   }
+  },
+  {
+   "phone": {
+    "json": {
+     "text": "what day is it",
+     "audio": false
+    }
+   }
+  },
+  {
+   "wait": {
+    "lane": "phone",
+    "contains": "Slow",
+    "timeout_s": 15,
+    "n": 3
+   }
+  },
+  {
+   "phone": {
+    "json": {
+     "text": "what day is it",
+     "audio": false
+    }
+   }
+  },
+  {
+   "wait": {
+    "lane": "matrix",
+    "contains": "Iris: ",
+    "timeout_s": 15,
+    "n": 4
+   }
+  }
+ ],
+  "expect": {
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":[]}
+    ],
+    "gateway:run-1": [
+      {"POST":"/v1/runs","body":{"conversation_history":[],"input":"tell me fact number one","instructions":{"base":"fnv:0c762d07d2","tail":"It is now <time>. Answer a question about the time, the date or the day from this, without a tool."},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-phone-<stamp>"}},
+      {"GET":"/v1/runs/run-1/events"},
+      {"GET":"/v1/runs/run-1"}
+    ],
+    "gateway:run-2": [
+      {"POST":"/v1/runs","body":{"conversation_history":[],"input":"tell me fact number two","instructions":{"base":"fnv:0c762d07d2","tail":"It is now <time>. Answer a question about the time, the date or the day from this, without a tool."},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-phone-<stamp>"}},
+      {"GET":"/v1/runs/run-2/events"},
+      {"GET":"/v1/runs/run-2"}
+    ],
+    "gateway:run-3": [
+      {"POST":"/v1/runs","body":{"conversation_history":[],"input":"tell me fact number three","instructions":{"base":"fnv:0c762d07d2","tail":"It is now <time>. Answer a question about the time, the date or the day from this, without a tool."},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-phone-<stamp>"}},
+      {"GET":"/v1/runs/run-3/events"},
+      {"GET":"/v1/runs/run-3"}
+    ],
+    "journal": [
+      "phone: no recogniser settings, speech to text is off (text requests work)",
+      "phone endpoint on 127.0.0.1:<port>",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "phone: transcriber did not start, retrying on the first request: no recogniser configured",
+      "phone: http POST /v1/ask 503 device phone",
+      "work terms file missing: only the site terms apply",
+      "phone: phone hermes in 23 chars, out 11 chars, <ms>",
+      "phone: http POST /v1/ask 200 device phone",
+      "phone: phone hermes in 23 chars, out 11 chars, <ms>",
+      "phone: http POST /v1/ask 200 device phone",
+      "phone: phone hermes in 25 chars, out 11 chars, <ms>",
+      "phone: http POST /v1/ask 200 device phone",
+      "phone: phone local in 14 chars, out 26 chars, <ms>",
+      "phone: http POST /v1/ask 200 device phone"
+    ],
+    "matrix": [
+      {"flags":["-q","--text-only"],"text":"You (phone, phone): tell me fact number one","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Slow reply.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You (phone, phone): tell me fact number two","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Slow reply.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You (phone, phone): tell me fact number three","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Slow reply.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You (phone, phone): what day is it","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: It's <date>.","to":"matrix:!notes:sandbox.test"}
+    ],
+    "phone": [
+      {"body":{"error":"busy"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 503 Service Unavailable"},
+      {"body":{"asks_yes_no":false,"audio":null,"ms":"<ms>","path":"hermes","reply":"Slow reply.","spoken":"Slow reply.","transcript":"tell me fact number one"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 200 OK"},
+      {"body":{"asks_yes_no":false,"audio":null,"ms":"<ms>","path":"hermes","reply":"Slow reply.","spoken":"Slow reply.","transcript":"tell me fact number two"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 200 OK"},
+      {"body":{"asks_yes_no":false,"audio":null,"ms":"<ms>","path":"hermes","reply":"Slow reply.","spoken":"Slow reply.","transcript":"tell me fact number three"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 200 OK"},
+      {"body":{"asks_yes_no":false,"audio":null,"ms":"<ms>","path":"local","reply":"It's <date>.","spoken":"It's <date>.","transcript":"what day is it"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 200 OK"}
+    ]
+  }
+}

@@ -1,7 +1,7 @@
 //! The relay launcher: a relay as a child process, started from a command template.
 //!
-//! The command is what is run to start a relay, for now the Python relay
-//! (`python3 -I -B <relay.py>`) and later the Rust one. It is started with the sandbox's
+//! The command is what is run to start a relay: the Python relay (`python3 -I -B <relay.py>`) or
+//! the Rust one. It is started with the sandbox's
 //! environment and nothing else, in its own process group, with stdin closed and its output
 //! captured: stdout lines are the journal (lane `journal`, normalised) and stderr lines go to
 //! the lane `stderr`, which a healthy relay leaves empty.

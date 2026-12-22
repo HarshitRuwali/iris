@@ -1,8 +1,9 @@
 //! Run a program with a deadline, as `subprocess.run(..., capture_output=True, timeout=)`.
 
-use std::io::{self, Read, Write};
+use iris_core::pipe::drain;
+use std::io::{self, Write};
 use std::process::{Command, Stdio};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::Receiver;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -33,19 +34,6 @@ impl Failed {
             },
         }
     }
-}
-
-fn drain<R: Read + Send + 'static>(from: Option<R>) -> Receiver<String> {
-    let (send, receive) = mpsc::channel();
-    thread::spawn(move || {
-        let mut bytes = Vec::new();
-        if let Some(mut from) = from {
-            // A read error leaves what was read; the exit status still says how it went.
-            let _ = from.read_to_end(&mut bytes);
-        }
-        let _ = send.send(String::from_utf8_lossy(&bytes).into_owned());
-    });
-    receive
 }
 
 /// Pipe the child's output, and its input when there is some to give it.
@@ -94,8 +82,9 @@ pub fn run(argv: &[&str], input: Option<&str>, timeout: Duration) -> Result<Done
     use std::os::unix::process::ExitStatusExt;
     // A child the program left behind keeps the pipes open. The limit covers them too, as
     // `subprocess.run(timeout=...)` does; the reader threads are then left to end on their own.
-    let read = |pipe: Receiver<String>| {
+    let read = |pipe: Receiver<Vec<u8>>| {
         pipe.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
             .map_err(|_| Failed::Timeout)
     };
     Ok(Done {

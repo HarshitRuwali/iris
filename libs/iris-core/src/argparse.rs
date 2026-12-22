@@ -3,7 +3,7 @@
 //! `--opt=value`, `-k5`, the same error sentences and exit codes. The help and usage texts are
 //! given by the caller, as the original printed them.
 
-use crate::text::{py_int, py_repr};
+use crate::text::{py_repr, python_int};
 use std::collections::BTreeMap;
 
 /// One option or positional argument.
@@ -105,7 +105,7 @@ impl Matches {
     }
 
     pub fn int(&self, name: &str) -> Option<i64> {
-        self.get(name).and_then(py_int)
+        self.get(name).and_then(python_int)
     }
 }
 
@@ -222,7 +222,7 @@ fn store(
     value: String,
     found: &mut Matches,
 ) -> Result<(), Exit> {
-    if arg.int && py_int(&value).is_none() {
+    if arg.int && python_int(&value).is_none() {
         let message = format!(
             "argument {}: invalid int value: {}",
             arg.shown(),

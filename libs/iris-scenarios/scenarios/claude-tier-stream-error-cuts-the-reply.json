@@ -1,0 +1,83 @@
+{
+ "about": "An error event in the middle of a spoken answer ends the reply with what came.",
+ "env": {
+  "IRIS_FAST_MODEL": "claude-haiku-5-5",
+  "IRIS_PARALLEL_HERMES": "0"
+ },
+ "fast": {
+  "replies": [
+   {
+    "error": true,
+    "deltas": [
+     "=> answer\nOwls turn their heads far. They"
+    ]
+   }
+  ]
+ },
+ "steps": [
+  {
+   "drop": {
+    "session": {
+     "text": "tell me a fact about owls",
+     "origin": "wake",
+     "heard_ms": "auto"
+    }
+   }
+  },
+  {
+   "wait": {
+    "journal": "fast: stream broke, reply cut",
+    "timeout_s": 15
+   }
+  },
+  {
+   "wait": {
+    "lane": "audio",
+    "contains": "Owls turn their heads far.",
+    "timeout_s": 15
+   }
+  },
+  {
+   "wait": {
+    "lane": "ctl:.follow",
+    "contains": "touched",
+    "timeout_s": 15,
+    "n": 1
+   }
+  }
+ ],
+  "expect": {
+    "audio": [
+      {"say":"Owls turn their heads far.","speaking":true},
+      {"say":"They","speaking":true}
+    ],
+    "ctl:.follow": [
+      "touched"
+    ],
+    "fast": [
+      {"messages":{"max_tokens":200,"messages":[{"content":"[Now: <time>. No weather report is available: a weather question is => hermes.]\n\n[reference fnv:a663f1b615]\n\ntell me a fact about owls","role":"user"}],"model":"claude-haiku-5-5","output_config":{"effort":"low"},"stream":true,"system":[{"cache_control":{"type":"ephemeral"},"text":"fnv:b1a3b1b732","type":"text"}],"thinking":{"type":"disabled"}}}
+    ],
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav"]}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "session (25 chars)",
+      "fast: route answer",
+      "fast: stream broke, reply cut: <exception>",
+      "fast: answered (31 chars)",
+      "work terms file missing: only the site terms apply",
+      "latency: first_text=<s> first_audio=<s> synth=<s> run=<s> path=fast listen=<s> fast=<s>"
+    ],
+    "matrix": [
+      {"flags":["-q","--text-only"],"text":"You: tell me a fact about owls","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Owls turn their heads far. They","to":"matrix:!notes:sandbox.test"}
+    ],
+    "tts": [
+      {"result":"ok","text":"Owls turn their heads far.","via":"socket"},
+      {"result":"ok","text":"They","via":"socket"}
+    ]
+  }
+}

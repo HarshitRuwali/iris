@@ -1,0 +1,97 @@
+{
+ "about": "A Hermes run has a session of its own, the conversation and the phone's instructions, and the reply comes back whole.",
+ "gateway": {
+  "runs": [
+   {
+    "events": [
+     {
+      "event": "message.delta",
+      "delta": "Owls turn their heads. "
+     },
+     {
+      "event": "run.completed",
+      "delay_ms": 20
+     }
+    ]
+   },
+   {
+    "events": [
+     {
+      "event": "message.delta",
+      "delta": "[IGNORE]"
+     },
+     {
+      "event": "run.completed",
+      "delay_ms": 20
+     }
+    ]
+   }
+  ]
+ },
+ "phone": {},
+ "steps": [
+  {
+   "phone": {
+    "json": {
+     "text": "tell me a fact about owls"
+    }
+   }
+  },
+  {
+   "phone": {
+    "json": {
+     "text": "and about bats",
+     "audio": false
+    },
+    "as": "watch"
+   }
+  },
+  {
+   "wait": {
+    "lane": "matrix",
+    "contains": "Iris: ",
+    "timeout_s": 15,
+    "n": 2
+   }
+  }
+ ],
+  "expect": {
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":[]}
+    ],
+    "gateway:run-1": [
+      {"POST":"/v1/runs","body":{"conversation_history":[],"input":"tell me a fact about owls","instructions":{"base":"fnv:0c762d07d2","tail":"It is now <time>. Answer a question about the time, the date or the day from this, without a tool."},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-phone-<stamp>"}},
+      {"GET":"/v1/runs/run-1/events"},
+      {"GET":"/v1/runs/run-1"}
+    ],
+    "gateway:run-2": [
+      {"POST":"/v1/runs","body":{"conversation_history":[{"content":"tell me a fact about owls","role":"user"},{"content":"Owls turn their heads.","role":"assistant"}],"input":"and about bats","instructions":{"base":"fnv:0c762d07d2","tail":"It is now <time>. Answer a question about the time, the date or the day from this, without a tool."},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-phone-<stamp>"}},
+      {"GET":"/v1/runs/run-2/events"},
+      {"GET":"/v1/runs/run-2"}
+    ],
+    "journal": [
+      "phone: no recogniser settings, speech to text is off (text requests work)",
+      "phone endpoint on 127.0.0.1:<port>",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "phone: transcriber did not start, retrying on the first request: no recogniser configured",
+      "work terms file missing: only the site terms apply",
+      "phone: phone hermes in 25 chars, out 22 chars, <ms>",
+      "phone: http POST /v1/ask 200 device phone",
+      "phone: watch hermes in 14 chars, out 27 chars, <ms>",
+      "phone: http POST /v1/ask 200 device watch"
+    ],
+    "matrix": [
+      {"flags":["-q","--text-only"],"text":"You (phone, phone): tell me a fact about owls","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Owls turn their heads.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You (phone, watch): and about bats","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Sorry, I didn't catch that.","to":"matrix:!notes:sandbox.test"}
+    ],
+    "phone": [
+      {"body":{"asks_yes_no":false,"audio":"<wav>","ms":"<ms>","path":"hermes","reply":"Owls turn their heads.","spoken":"Owls turn their heads.","transcript":"tell me a fact about owls"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 200 OK"},
+      {"body":{"asks_yes_no":false,"audio":null,"ms":"<ms>","path":"hermes","reply":"Sorry, I didn't catch that.","spoken":"Sorry, I didn't catch that.","transcript":"and about bats"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 200 OK"}
+    ],
+    "tts": [
+      {"result":"ok","text":"Owls turn their heads.","via":"socket"}
+    ]
+  }
+}

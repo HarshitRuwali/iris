@@ -1,6 +1,6 @@
 //! The settings (`iris_notify_config.py`): environment variables, then ~/.config/iris/env.
 
-use iris_core::text::{lines, py_int, trim};
+use iris_core::text::{lines, python_int, trim};
 use regex::Regex;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -78,7 +78,7 @@ impl Config {
         };
         let number = |key: &str, default: i64, low: i64| {
             get(key)
-                .and_then(py_int)
+                .and_then(python_int)
                 .filter(|v| *v >= low)
                 .unwrap_or(default)
         };

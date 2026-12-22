@@ -1,0 +1,394 @@
+{
+ "about": "A Claude model gets the conversation as turns that start with his words, and routes to Hermes like a local one.",
+ "env": {
+  "IRIS_FAST_MODEL": "claude-haiku-5-5"
+ },
+ "fast": {
+  "replies": [
+   {
+    "match": "owls",
+    "deltas": [
+     "=> answer\nOwls turn their heads far."
+    ],
+    "hang_ms": 300
+   },
+   {
+    "match": "calender",
+    "deltas": [
+     "=> hermes\n"
+    ]
+   }
+  ]
+ },
+ "gateway": {
+  "runs": [
+   {
+    "match": "owls",
+    "events": [
+     {
+      "event": "message.delta",
+      "delta": "Unheard.",
+      "delay_ms": 3000
+     },
+     {
+      "event": "run.completed"
+     }
+    ]
+   },
+   {
+    "events": [
+     {
+      "event": "message.delta",
+      "delta": "Nothing tomorrow."
+     },
+     {
+      "event": "run.completed",
+      "delay_ms": 50
+     }
+    ],
+    "match": "calender"
+   }
+  ]
+ },
+ "steps": [
+  {
+   "drop": {
+    "session": {
+     "text": "tell me a fact about owls",
+     "origin": "wake",
+     "heard_ms": "auto"
+    }
+   }
+  },
+  {
+   "wait": {
+    "lane": "audio",
+    "contains": "Owls turn their heads far.",
+    "timeout_s": 15
+   }
+  },
+  {
+   "wait": {
+    "lane": "ctl:.follow",
+    "contains": "touched",
+    "timeout_s": 15,
+    "n": 1
+   }
+  },
+  {
+   "drop": {
+    "session": {
+     "text": "what is on my calender tomorow",
+     "origin": "wake",
+     "heard_ms": "auto"
+    }
+   }
+  },
+  {
+   "wait": {
+    "lane": "audio",
+    "contains": "Nothing tomorrow.",
+    "timeout_s": 15
+   }
+  },
+  {
+   "wait": {
+    "lane": "ctl:.follow",
+    "contains": "touched",
+    "timeout_s": 15,
+    "n": 2
+   }
+  }
+ ],
+ "expect": {
+  "audio": [
+   {
+    "say": "Owls turn their heads far.",
+    "speaking": true
+   },
+   {
+    "say": "Nothing tomorrow.",
+    "speaking": true
+   }
+  ],
+  "ctl:.follow": [
+   "touched",
+   "touched"
+  ],
+  "fast": [
+   {
+    "messages": {
+     "max_tokens": 200,
+     "messages": [
+      {
+       "content": "[Now: <time>. No weather report is available: a weather question is => hermes.]\n\n[reference fnv:a663f1b615]\n\ntell me a fact about owls",
+       "role": "user"
+      }
+     ],
+     "model": "claude-haiku-5-5",
+     "output_config": {
+      "effort": "low"
+     },
+     "stream": true,
+     "system": [
+      {
+       "cache_control": {
+        "type": "ephemeral"
+       },
+       "text": "fnv:b1a3b1b732",
+       "type": "text"
+      }
+     ],
+     "thinking": {
+      "type": "disabled"
+     }
+    }
+   },
+   {
+    "messages": {
+     "max_tokens": 200,
+     "messages": [
+      {
+       "content": "tell me a fact about owls",
+       "role": "user"
+      },
+      {
+       "content": "Owls turn their heads far.",
+       "role": "assistant"
+      },
+      {
+       "content": "[Now: <time>. No weather report is available: a weather question is => hermes.]\n\n[reference fnv:a663f1b615]\n\nwhat is on my calender tomorow",
+       "role": "user"
+      }
+     ],
+     "model": "claude-haiku-5-5",
+     "output_config": {
+      "effort": "low"
+     },
+     "stream": true,
+     "system": [
+      {
+       "cache_control": {
+        "type": "ephemeral"
+       },
+       "text": "fnv:b1a3b1b732",
+       "type": "text"
+      }
+     ],
+     "thinking": {
+      "type": "disabled"
+     }
+    }
+   }
+  ],
+  "fs": [
+   {
+    "data": [
+     "context",
+     "voice-notes",
+     "voice-notes-room",
+     "voice-spool"
+    ],
+    "spool": [],
+    "voice-notes": [
+     "1700000001000.json",
+     "1700000001000.wav",
+     "1700000002000.json",
+     "1700000002000.wav"
+    ]
+   }
+  ],
+  "gateway:run-1": [
+   {
+    "POST": "/v1/runs",
+    "body": {
+     "conversation_history": [],
+     "input": "tell me a fact about owls",
+     "instructions": {
+      "base": "fnv:4968fb0355",
+      "tail": "It is now <time>. Answer a question about the time, the date or the day from this, without a tool."
+     },
+     "model_options": {
+      "reasoning": {
+       "effort": "low"
+      }
+     },
+     "session_id": "iris-voice-<stamp>"
+    }
+   },
+   {
+    "POST": "/v1/runs/run-1/stop"
+   },
+   {
+    "GET": "/v1/runs/run-1/events"
+   }
+  ],
+  "gateway:run-2": [
+   {
+    "POST": "/v1/runs",
+    "body": {
+     "conversation_history": [
+      {
+       "content": "tell me a fact about owls",
+       "role": "user"
+      },
+      {
+       "content": "Owls turn their heads far.",
+       "role": "assistant"
+      }
+     ],
+     "input": "what is on my calender tomorow",
+     "instructions": {
+      "base": "fnv:4968fb0355",
+      "tail": "It is now <time>. Answer a question about the time, the date or the day from this, without a tool."
+     },
+     "model_options": {
+      "reasoning": {
+       "effort": "low"
+      }
+     },
+     "session_id": "iris-voice-<stamp>"
+    }
+   },
+   {
+    "GET": "/v1/runs/run-2/events"
+   },
+   {
+    "GET": "/v1/runs/run-2"
+   }
+  ],
+  "journal": [
+   "phone endpoint off",
+   "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+   "session (25 chars)",
+   "fast: route answer",
+   "held run stopped",
+   "fast: answered (26 chars)",
+   "work terms file missing: only the site terms apply",
+   "latency: first_text=<s> first_audio=<s> synth=<s> run=<s> path=fast listen=<s> fast=<s> spec=stopped",
+   "held run run-1 started",
+   "session (30 chars)",
+   "fast: route hermes",
+   "held run run-2 started",
+   "run run-2 (1 in parallel) (adopted)",
+   "event run.completed",
+   "latency: first_text=<s> first_audio=<s> synth=<s> run=<s> path=hermes listen=<s> fast=<s> spec=adopted"
+  ],
+  "matrix": [
+   {
+    "flags": [
+     "-q",
+     "--text-only"
+    ],
+    "text": "You: tell me a fact about owls",
+    "to": "matrix:!notes:sandbox.test"
+   },
+   {
+    "flags": [
+     "-q"
+    ],
+    "text": "MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav",
+    "to": "matrix:!notes:sandbox.test"
+   },
+   {
+    "flags": [
+     "-q",
+     "--text-only"
+    ],
+    "text": "Iris: Owls turn their heads far.",
+    "to": "matrix:!notes:sandbox.test"
+   },
+   {
+    "flags": [
+     "-q",
+     "--text-only"
+    ],
+    "text": "You: what is on my calender tomorow",
+    "to": "matrix:!notes:sandbox.test"
+   },
+   {
+    "flags": [
+     "-q"
+    ],
+    "text": "MEDIA:$SANDBOX/data/voice-notes/1700000002000.wav",
+    "to": "matrix:!notes:sandbox.test"
+   },
+   {
+    "flags": [
+     "-q",
+     "--text-only"
+    ],
+    "text": "Iris: Nothing tomorrow.",
+    "to": "matrix:!notes:sandbox.test"
+   }
+  ],
+  "tts": [
+   {
+    "result": "ok",
+    "text": "Owls turn their heads far.",
+    "via": "socket"
+   },
+   {
+    "result": "ok",
+    "text": "Nothing tomorrow.",
+    "via": "socket"
+   }
+  ]
+ },
+  "expect": {
+    "audio": [
+      {"say":"Owls turn their heads far.","speaking":true},
+      {"say":"Nothing tomorrow.","speaking":true}
+    ],
+    "ctl:.follow": [
+      "touched",
+      "touched"
+    ],
+    "fast": [
+      {"messages":{"max_tokens":200,"messages":[{"content":"[Now: <time>. No weather report is available: a weather question is => hermes.]\n\n[reference fnv:a663f1b615]\n\ntell me a fact about owls","role":"user"}],"model":"claude-haiku-5-5","output_config":{"effort":"low"},"stream":true,"system":[{"cache_control":{"type":"ephemeral"},"text":"fnv:b1a3b1b732","type":"text"}],"thinking":{"type":"disabled"}}},
+      {"messages":{"max_tokens":200,"messages":[{"content":"tell me a fact about owls","role":"user"},{"content":"Owls turn their heads far.","role":"assistant"},{"content":"[Now: <time>. No weather report is available: a weather question is => hermes.]\n\n[reference fnv:a663f1b615]\n\nwhat is on my calender tomorow","role":"user"}],"model":"claude-haiku-5-5","output_config":{"effort":"low"},"stream":true,"system":[{"cache_control":{"type":"ephemeral"},"text":"fnv:b1a3b1b732","type":"text"}],"thinking":{"type":"disabled"}}}
+    ],
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav","1700000002000.json","1700000002000.wav"]}
+    ],
+    "gateway:run-1": [
+      {"POST":"/v1/runs","body":{"conversation_history":[],"input":"tell me a fact about owls","instructions":{"base":"fnv:4968fb0355","tail":"It is now <time>. Answer a question about the time, the date or the day from this, without a tool."},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-<stamp>"}},
+      {"GET":"/v1/runs/run-1/events"},
+      {"POST":"/v1/runs/run-1/stop"}
+    ],
+    "gateway:run-2": [
+      {"POST":"/v1/runs","body":{"conversation_history":[{"content":"tell me a fact about owls","role":"user"},{"content":"Owls turn their heads far.","role":"assistant"}],"input":"what is on my calender tomorow","instructions":{"base":"fnv:4968fb0355","tail":"It is now <time>. Answer a question about the time, the date or the day from this, without a tool."},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-<stamp>"}},
+      {"GET":"/v1/runs/run-2/events"},
+      {"GET":"/v1/runs/run-2"}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "session (25 chars)",
+      "held run run-1 started",
+      "fast: route answer",
+      "held run stopped",
+      "fast: answered (26 chars)",
+      "work terms file missing: only the site terms apply",
+      "latency: first_text=<s> first_audio=<s> synth=<s> run=<s> path=fast listen=<s> fast=<s> spec=stopped",
+      "session (30 chars)",
+      "held run run-2 started",
+      "fast: route hermes",
+      "run run-2 (1 in parallel) (adopted)",
+      "event run.completed",
+      "latency: first_text=<s> first_audio=<s> synth=<s> run=<s> path=hermes listen=<s> fast=<s> spec=adopted"
+    ],
+    "matrix": [
+      {"flags":["-q","--text-only"],"text":"You: tell me a fact about owls","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Owls turn their heads far.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You: what is on my calender tomorow","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000002000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Nothing tomorrow.","to":"matrix:!notes:sandbox.test"}
+    ],
+    "tts": [
+      {"result":"ok","text":"Owls turn their heads far.","via":"socket"},
+      {"result":"ok","text":"Nothing tomorrow.","via":"socket"}
+    ]
+  }
+}

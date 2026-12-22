@@ -1,0 +1,67 @@
+{
+ "about": "A reminder is confirmed with its text and says it when it is due.",
+ "steps": [
+  {
+   "drop": {
+    "session": {
+     "text": "remind me in 1 second to call mom",
+     "origin": "wake",
+     "heard_ms": "auto"
+    }
+   }
+  },
+  {
+   "wait": {
+    "lane": "audio",
+    "contains": "Reminder in 1 second: call mom.",
+    "timeout_s": 15
+   }
+  },
+  {
+   "wait": {
+    "lane": "audio",
+    "contains": "Reminder: call mom.",
+    "timeout_s": 15
+   }
+  },
+  {
+   "wait": {
+    "lane": "ctl:.follow",
+    "contains": "touched",
+    "timeout_s": 15,
+    "n": 2
+   }
+  }
+ ],
+  "expect": {
+    "audio": [
+      {"say":"Reminder in 1 second: call mom.","speaking":true},
+      {"say":"Reminder: call mom.","speaking":true}
+    ],
+    "ctl:.follow": [
+      "touched",
+      "touched"
+    ],
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav"]}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "session (33 chars)",
+      "local timer_set (<ms> ms)",
+      "latency: local first_audio=<s> path=local listen=<s>",
+      "timer due"
+    ],
+    "matrix": [
+      {"flags":["-q","--text-only"],"text":"You: remind me in 1 second to call mom","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Reminder in 1 second: call mom.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Reminder: call mom.","to":"matrix:!notes:sandbox.test"}
+    ],
+    "tts": [
+      {"result":"ok","text":"Reminder in 1 second: call mom.","via":"socket"},
+      {"result":"ok","text":"Reminder: call mom.","via":"socket"}
+    ]
+  }
+}

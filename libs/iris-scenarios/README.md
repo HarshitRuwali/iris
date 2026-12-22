@@ -4,7 +4,8 @@ Black-box scenarios for the voice relay. The relay's own tests load its Python m
 its insides, so they cannot drive another implementation. This crate runs a relay as a process in
 a sandbox, feeds it what the listener, the agent gateway and the fast tier would, records
 everything it does, and compares that with a transcript recorded from the Python relay. The same
-scenarios will run against the Rust relay: a scenario states behaviour, not an implementation.
+scenarios run against the Rust relay (`cargo test -p iris-relay-live`): a scenario states behaviour,
+not an implementation.
 
 - **The sandbox** (`sandbox`): a temporary home with the data, spool, background-job, runtime and
   command directories. The relay gets an environment built from nothing, with every variable it
@@ -24,7 +25,8 @@ scenarios will run against the Rust relay: a scenario states behaviour, not an i
   named lanes (`matrix`, `audio`, `tts`, `cmd`, `gateway:<run>`, `fast`, `voiceprint`, `ctl:<file>`,
   `journal`, `fs`). The rules that make it repeatable are in one module, `normalise`. The expected
   transcript is compared lane by lane: the order within a lane counts, the order between lanes does
-  not (the relay's threads race), and the journal is compared as a set of lines.
+  not (the relay's threads race), and the journal is compared as sorted lines, each as often as it was
+  written.
 - **The scenarios** (`scenarios/<name>.json`, run by `runner`): setup, timed steps, and the
   expected transcript. The format is documented in `src/scenario.rs`.
 

@@ -173,6 +173,7 @@ fn execute(step: &Step, sandbox: &Sandbox, inputs: &Inputs) -> Result<()> {
                 )))
             }
         }
+        Step::Phone(call) => call.send(sandbox.phone_port, &sandbox.recorder, &sandbox.norm),
         Step::Sleep { ms } => {
             std::thread::sleep(Duration::from_millis(*ms));
             Ok(())

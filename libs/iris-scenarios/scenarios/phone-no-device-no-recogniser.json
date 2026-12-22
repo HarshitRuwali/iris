@@ -1,0 +1,34 @@
+{
+ "about": "With no device in the token file the recogniser is not started.",
+ "files": {
+  "iris-listen.service": "[Service]\nEnvironment=M=/opt/iris/models\nEnvironment=HOTWORDS_FILE=/opt/iris/hot.txt\nEnvironment=HOTWORDS_SCORE=4.0\nEnvironment=BPE_VOCAB=/opt/iris/v.bpe\nExecStart=/bin/sh -c 'exec /opt/iris/bin/iris-listen \"$M/kws\" /opt/iris/k.txt \"$M/parakeet\"'\n"
+ },
+ "phone": {
+  "no_devices": true
+ },
+ "steps": [
+  {
+   "phone": {
+    "path": "/v1/ping"
+   }
+  },
+  {
+   "quiet": {
+    "ms": 400
+   }
+  }
+ ],
+  "expect": {
+    "fs": [
+      {"data":["context","iris-listen.service","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":[]}
+    ],
+    "journal": [
+      "phone endpoint on 127.0.0.1:<port>",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "phone: http GET /v1/ping 401 device -"
+    ],
+    "phone": [
+      {"body":{"error":"unauthorized"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris","www-authenticate":"Bearer"},"status":"HTTP/1.0 401 Unauthorized"}
+    ]
+  }
+}

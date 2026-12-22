@@ -1,0 +1,55 @@
+{
+ "about": "When no speech can be made the reply comes without audio.",
+ "tts": {
+  "absent": true
+ },
+ "commands": {
+  "iris-tts": [
+   {
+    "exit": 1
+   }
+  ]
+ },
+ "phone": {},
+ "steps": [
+  {
+   "phone": {
+    "json": {
+     "text": "what day is it"
+    }
+   }
+  },
+  {
+   "wait": {
+    "lane": "matrix",
+    "contains": "Iris: ",
+    "timeout_s": 15,
+    "n": 1
+   }
+  }
+ ],
+  "expect": {
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":[]}
+    ],
+    "journal": [
+      "phone: no recogniser settings, speech to text is off (text requests work)",
+      "phone endpoint on 127.0.0.1:<port>",
+      "phone: transcriber did not start, retrying on the first request: no recogniser configured",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "phone: phone local in 14 chars, out 26 chars, <ms>",
+      "tts exited with 1",
+      "phone: http POST /v1/ask 200 device phone"
+    ],
+    "matrix": [
+      {"flags":["-q","--text-only"],"text":"You (phone, phone): what day is it","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: It's <date>.","to":"matrix:!notes:sandbox.test"}
+    ],
+    "phone": [
+      {"body":{"asks_yes_no":false,"audio":null,"ms":"<ms>","path":"local","reply":"It's <date>.","spoken":"It's <date>.","transcript":"what day is it"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 200 OK"}
+    ],
+    "tts": [
+      {"result":"ok","text":"It's <date>.","via":"spawn"}
+    ]
+  }
+}

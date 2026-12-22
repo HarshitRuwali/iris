@@ -4,6 +4,7 @@
 use crate::scope;
 use crate::{os_error, Error, Result};
 use iris_core::text::is_space;
+pub use iris_core::text::{clip as head, squash as one_line};
 use iris_pyjson::py::{loads, Py};
 use rusqlite::types::Value as Sql;
 use rusqlite::{params_from_iter, Connection, ErrorCode, Row};
@@ -112,22 +113,8 @@ pub fn slug(name: &str) -> Result<String> {
         .to_owned())
 }
 
-pub fn one_line(text: &str) -> String {
-    text.split(is_space)
-        .filter(|w| !w.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
 pub fn chars(text: &str) -> usize {
     text.chars().count()
-}
-
-/// The first `n` characters of `text`.
-pub fn head(text: &str, n: usize) -> &str {
-    text.char_indices()
-        .nth(n)
-        .map_or(text, |(at, _)| &text[..at])
 }
 
 pub fn check_type(kind: &str) -> Result<()> {

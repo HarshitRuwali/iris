@@ -1,0 +1,78 @@
+{
+ "about": "A music command with no player running is answered with one sentence, spoken.",
+ "commands": {
+  "soloist": [
+   {
+    "exit": 1
+   }
+  ],
+  "playerctl": [
+   {
+    "exit": 1
+   }
+  ]
+ },
+ "steps": [
+  {
+   "drop": {
+    "session": {
+     "text": "pause the music",
+     "origin": "wake",
+     "heard_ms": "auto"
+    }
+   }
+  },
+  {
+   "wait": {
+    "lane": "audio",
+    "contains": "No music player is running.",
+    "timeout_s": 15
+   }
+  },
+  {
+   "wait": {
+    "lane": "matrix",
+    "contains": "Iris: No music player is running.",
+    "timeout_s": 15
+   }
+  },
+  {
+   "wait": {
+    "lane": "ctl:.follow",
+    "contains": "touched",
+    "timeout_s": 15
+   }
+  }
+ ],
+  "expect": {
+    "audio": [
+      {"say":"No music player is running.","speaking":true}
+    ],
+    "cmd": [
+      {"argv":["ctl","status"],"cmd":"soloist"},
+      {"argv":["-l"],"cmd":"playerctl"}
+    ],
+    "ctl:.follow": [
+      "touched"
+    ],
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":["1700000001000.json","1700000001000.wav"]}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "session (15 chars)",
+      "local pause failed: <exception>: no players",
+      "local pause (<ms> ms)",
+      "latency: local first_audio=<s> path=local listen=<s>"
+    ],
+    "matrix": [
+      {"flags":["-q","--text-only"],"text":"You: pause the music","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q"],"text":"MEDIA:$SANDBOX/data/voice-notes/1700000001000.wav","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: No music player is running.","to":"matrix:!notes:sandbox.test"}
+    ],
+    "tts": [
+      {"result":"ok","text":"No music player is running.","via":"socket"}
+    ]
+  }
+}

@@ -1,0 +1,146 @@
+{
+ "about": "A lookup whose model cannot start, or fails, runs again on the default model.",
+ "fast": {
+  "replies": [
+   {
+    "match": "won",
+    "deltas": [
+     "=> lookup\n"
+    ]
+   },
+   {
+    "match": "lost",
+    "deltas": [
+     "=> lookup\n"
+    ]
+   }
+  ]
+ },
+ "gateway": {
+  "runs": [
+   {
+    "start": {
+     "status": 500
+    },
+    "events": []
+   },
+   {
+    "events": [
+     {
+      "event": "message.delta",
+      "delta": "The home side."
+     },
+     {
+      "event": "run.completed",
+      "delay_ms": 20
+     }
+    ]
+   },
+   {
+    "events": [
+     {
+      "event": "run.failed",
+      "delay_ms": 20
+     }
+    ],
+    "status": [
+     {
+      "status": "failed",
+      "output": ""
+     }
+    ]
+   },
+   {
+    "events": [
+     {
+      "event": "message.delta",
+      "delta": "The guests."
+     },
+     {
+      "event": "run.completed",
+      "delay_ms": 20
+     }
+    ]
+   }
+  ]
+ },
+ "phone": {},
+ "steps": [
+  {
+   "phone": {
+    "json": {
+     "text": "who won the match last night",
+     "audio": false
+    }
+   }
+  },
+  {
+   "phone": {
+    "json": {
+     "text": "who lost the match last night",
+     "audio": false
+    }
+   }
+  },
+  {
+   "wait": {
+    "lane": "matrix",
+    "contains": "Iris: ",
+    "timeout_s": 15,
+    "n": 2
+   }
+  }
+ ],
+  "expect": {
+    "fast": [
+      {"request":{"max_tokens":200,"messages":[{"prompt":"fnv:b1a3b1b732","role":"system"},{"content":"[Now: <time>. No weather report is available: a weather question is => hermes.]\n\nwho won the match last night","role":"user"}],"model":"qwen3.8-27b","reasoning_effort":"none","stream":true}},
+      {"request":{"max_tokens":200,"messages":[{"prompt":"fnv:b1a3b1b732","role":"system"},{"content":"who won the match last night","role":"user"},{"content":"The home side.","role":"assistant"},{"content":"[Now: <time>. No weather report is available: a weather question is => hermes.]\n\nwho lost the match last night","role":"user"}],"model":"qwen3.8-27b","reasoning_effort":"none","stream":true}}
+    ],
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":[]}
+    ],
+    "gateway:run-1": [
+      {"POST":"/v1/runs","body":{"conversation_history":[],"input":"who won the match last night","instructions":{"base":"fnv:0c762d07d2","tail":"It is now <time>. Answer a question about the time, the date or the day from this, without a tool."},"model":"claude-haiku-5-5","model_options":{"reasoning":{"effort":"low"}},"provider":"anthropic","session_id":"iris-voice-phone-<stamp>"}}
+    ],
+    "gateway:run-2": [
+      {"POST":"/v1/runs","body":{"conversation_history":[],"input":"who won the match last night","instructions":{"base":"fnv:0c762d07d2","tail":"It is now <time>. Answer a question about the time, the date or the day from this, without a tool."},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-phone-<stamp>"}},
+      {"GET":"/v1/runs/run-2/events"},
+      {"GET":"/v1/runs/run-2"}
+    ],
+    "gateway:run-3": [
+      {"POST":"/v1/runs","body":{"conversation_history":[{"content":"who won the match last night","role":"user"},{"content":"The home side.","role":"assistant"}],"input":"who lost the match last night","instructions":{"base":"fnv:0c762d07d2","tail":"It is now <time>. Answer a question about the time, the date or the day from this, without a tool."},"model":"claude-haiku-5-5","model_options":{"reasoning":{"effort":"low"}},"provider":"anthropic","session_id":"iris-voice-phone-<stamp>"}},
+      {"GET":"/v1/runs/run-3/events"},
+      {"GET":"/v1/runs/run-3"}
+    ],
+    "gateway:run-4": [
+      {"POST":"/v1/runs","body":{"conversation_history":[{"content":"who won the match last night","role":"user"},{"content":"The home side.","role":"assistant"}],"input":"who lost the match last night","instructions":{"base":"fnv:0c762d07d2","tail":"It is now <time>. Answer a question about the time, the date or the day from this, without a tool."},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-phone-<stamp>"}},
+      {"GET":"/v1/runs/run-4/events"},
+      {"GET":"/v1/runs/run-4"}
+    ],
+    "journal": [
+      "phone: no recogniser settings, speech to text is off (text requests work)",
+      "phone endpoint on 127.0.0.1:<port>",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "phone: transcriber did not start, retrying on the first request: no recogniser configured",
+      "phone: fast route lookup",
+      "phone: lookup start on claude-haiku-5-5 failed (<exception>), default model",
+      "work terms file missing: only the site terms apply",
+      "phone: phone hermes in 28 chars, out 14 chars, <ms>",
+      "phone: http POST /v1/ask 200 device phone",
+      "phone: fast route lookup",
+      "phone: lookup run on claude-haiku-5-5 failed, default model",
+      "phone: phone hermes in 29 chars, out 11 chars, <ms>",
+      "phone: http POST /v1/ask 200 device phone"
+    ],
+    "matrix": [
+      {"flags":["-q","--text-only"],"text":"You (phone, phone): who won the match last night","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: The home side.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You (phone, phone): who lost the match last night","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: The guests.","to":"matrix:!notes:sandbox.test"}
+    ],
+    "phone": [
+      {"body":{"asks_yes_no":false,"audio":null,"ms":"<ms>","path":"hermes","reply":"The home side.","spoken":"The home side.","transcript":"who won the match last night"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 200 OK"},
+      {"body":{"asks_yes_no":false,"audio":null,"ms":"<ms>","path":"hermes","reply":"The guests.","spoken":"The guests.","transcript":"who lost the match last night"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 200 OK"}
+    ]
+  }
+}

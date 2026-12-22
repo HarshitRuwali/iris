@@ -1,0 +1,26 @@
+{
+ "about": "A port of 0 turns the endpoint off; no recogniser is started.",
+ "env": {
+  "IRIS_PHONE_PORT": " 0 "
+ },
+ "files": {
+  "iris-listen.service": "[Service]\nEnvironment=M=/opt/iris/models\nEnvironment=HOTWORDS_FILE=/opt/iris/hot.txt\nEnvironment=HOTWORDS_SCORE=4.0\nEnvironment=BPE_VOCAB=/opt/iris/v.bpe\nExecStart=/bin/sh -c 'exec /opt/iris/bin/iris-listen \"$M/kws\" /opt/iris/k.txt \"$M/parakeet\"'\n"
+ },
+ "phone": {},
+ "steps": [
+  {
+   "quiet": {
+    "ms": 300
+   }
+  }
+ ],
+  "expect": {
+    "fs": [
+      {"data":["context","iris-listen.service","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":[]}
+    ],
+    "journal": [
+      "phone endpoint off",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris"
+    ]
+  }
+}

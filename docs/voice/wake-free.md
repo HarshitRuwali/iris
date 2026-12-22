@@ -13,8 +13,9 @@ utterance was meant for her, and on a yes hands it to the relay as a wake sessio
    `ROOM_DIR/YYYY-MM-DD/<ms>.wav`, then `<ms>.json` with the text, the rule's `route` and
    `"speaking"` (true when Iris herself was speaking during the capture). The day is the UTC
    date of `heard_ms`.
-2. `iris-judge run` polls today's and yesterday's day directories (UTC) every 100 ms, so the poll
-   stays cheap as the archive grows. An entry with `"speaking": true` is skipped entirely: it is
+2. `iris-judge run` polls today's and yesterday's day directories (UTC) every 100 ms. A directory
+   is listed only when its mtime shows that it changed, so a poll with nothing new costs two
+   `stat` calls however many files a day holds. An entry with `"speaking": true` is skipped entirely: it is
    neither a candidate nor context, so her own replies leaking back through the microphone are
    never judged. Of the others, only an utterance with route `ignored` and a text is a
    candidate. Every utterance with a text, whatever its route, is kept as context: the last

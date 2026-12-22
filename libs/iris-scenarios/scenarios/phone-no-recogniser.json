@@ -1,0 +1,42 @@
+{
+ "about": "With no listener unit a recording gets a 503 and a typed request still works.",
+ "phone": {},
+ "steps": [
+  {
+   "phone": {
+    "wav": {}
+   }
+  },
+  {
+   "phone": {
+    "json": {
+     "text": "what day is it",
+     "audio": false
+    }
+   }
+  }
+ ],
+  "expect": {
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":[]}
+    ],
+    "journal": [
+      "phone: no recogniser settings, speech to text is off (text requests work)",
+      "phone endpoint on 127.0.0.1:<port>",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "phone: transcriber did not start, retrying on the first request: no recogniser configured",
+      "phone: transcriber failed: no recogniser configured",
+      "phone: http POST /v1/ask 503 device phone",
+      "phone: phone local in 14 chars, out 26 chars, <ms>",
+      "phone: http POST /v1/ask 200 device phone"
+    ],
+    "matrix": [
+      {"flags":["-q","--text-only"],"text":"You (phone, phone): what day is it","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: It's <date>.","to":"matrix:!notes:sandbox.test"}
+    ],
+    "phone": [
+      {"body":{"error":"speech to text unavailable"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 503 Service Unavailable"},
+      {"body":{"asks_yes_no":false,"audio":null,"ms":"<ms>","path":"local","reply":"It's <date>.","spoken":"It's <date>.","transcript":"what day is it"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 200 OK"}
+    ]
+  }
+}

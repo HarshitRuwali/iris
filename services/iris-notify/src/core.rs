@@ -4,7 +4,7 @@
 use crate::config::Config;
 use crate::deps::Deps;
 use iris_core::atomic::{lock_file, private_dir};
-use iris_core::text::{is_space, py_int};
+use iris_core::text::{is_space, python_int};
 use iris_pyjson::py::Py;
 use iris_pyjson::truthy;
 use serde_json::{Map, Value};
@@ -165,7 +165,7 @@ fn float(value: &Value) -> Option<f64> {
         Value::String(s) => iris_core::text::trim(s)
             .parse()
             .ok()
-            .or_else(|| py_int(s).map(|n| n as f64)),
+            .or_else(|| python_int(s).map(|n| n as f64)),
         _ => None,
     }
 }
