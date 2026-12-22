@@ -40,9 +40,9 @@ shader tools.
 
 A Vulkan 1.2 GPU with half-precision and 8-bit arithmetic and 16-bit storage, and access to its
 render node; a CPU with AVX2, FMA and F16C. About 750 MB of GPU memory, which on an integrated
-GPU is system memory. Clips up to one minute; longer ones go to sherpa-onnx. On a desktop, access usually comes from the login on the
-seat (`getfacl /dev/dri/renderD128`): a user service that starts without one cannot open the GPU
-and the listener falls back to sherpa-onnx.
+GPU is system memory. Clips up to one minute; longer ones go to sherpa-onnx. On a desktop, access
+usually comes from the login on the seat (`getfacl /dev/dri/renderD128`): a user service that
+starts without one cannot open the GPU and the listener falls back to sherpa-onnx.
 
 ## Checking and timing
 
@@ -58,11 +58,39 @@ an independent implementation to check them against.
 `encoder` compares each part of the first two layers with reference dumps and prints the time the
 GPU spends per kind of work. `transcribe` speaks the protocol of `iris-listen --transcribe`.
 
+## Measured
+
+On 2026-12-22, on an 8-core Zen 3 laptop CPU with a Vega 8 integrated GPU that was busy with
+other work: room clips of 3.9 seconds on average, announced 0.4 s ahead as the listener does,
+both engines in turn for each clip, 176 rounds.
+
+| Rest of the machine | sherpa-onnx, p50 / p95 | GPU, p50 / p95 | CPU time per clip |
+|---|---|---|---|
+| under 2 busy cores | 232 / 755 ms | 58 / 201 ms | 1.19 s and 0.008 s |
+| 2 to 4 busy cores | 279 / 690 ms | 73 / 169 ms | 1.43 s and 0.009 s |
+| 4 to 8 busy cores | 260 / 631 ms | 70 / 128 ms | 1.28 s and 0.010 s |
+
+Without the announcement a decode takes about twice as long. The process occupies about 80 MB
+and 742 MB of GPU memory, instead of 1.2 GB.
+
 ## How close it is to sherpa-onnx
 
-On clear speech both give the same text. On unclear speech from across a room they often choose
-different words, and over many clips neither is right more often. sherpa-onnx does that with
-itself: noise of one bit in the audio, which nobody can hear, already changes its words in every
-third or fourth such clip, because the quantised graph rounds every activation to eight bits.
-So compare scores over many clips, not transcripts one by one, and expect the scores themselves
-to move a little between two runs with such noise.
+`tools/asr-bench` on 396 room clips, 92 of them without speech, with a fine-tuned copy of the
+model and a hotword score of 1. The last row is a control: sherpa-onnx once more, after noise of
+one bit was added to the audio, which nobody can hear.
+
+| Engine | WER | Lost speech | Text without speech | False wakes | Wakes heard | Names heard |
+|---|---|---|---|---|---|---|
+| sherpa-onnx | 0.260 | 9 | 49 | 14 | 0.944 | 0.963 |
+| GPU | 0.263 | 9 | 57 | 15 | 0.972 | 1.000 |
+| sherpa-onnx, one bit of noise | 0.262 | 12 | 50 | 14 | 0.972 | 1.000 |
+
+- **Words.** On clear speech both give the same text. On unclear speech from across a room they
+  often choose different words, and neither is right more often. sherpa-onnx does that with
+  itself: the bit of noise changes its words in every third or fourth clip of that bench. So
+  compare scores over many clips, not transcripts one by one.
+- **Text without speech.** The GPU engine writes something down more readily. The shipped graph
+  rounds every activation to eight bits, and this engine does not. The same graph without that
+  rounding, run by ONNX Runtime, finds text in the same clips as this engine (91 of the 92). With
+  the original model and a hotword score of 4 the lean shows on both sides: text in 55 clips
+  without speech instead of 50, and 15 utterances lost instead of 22.
