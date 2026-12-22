@@ -161,6 +161,30 @@ pub fn py_repr(text: &str) -> String {
     out
 }
 
+/// `text` with every run of white space as one space.
+pub fn squash(text: &str) -> String {
+    text.split(is_space)
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The first `limit` characters of `text`.
+pub fn clip(text: &str, limit: usize) -> &str {
+    text.char_indices()
+        .nth(limit)
+        .map_or(text, |(at, _)| &text[..at])
+}
+
+/// Lower case, hyphens and underscores as spaces, runs of white space as one.
+pub fn norm_words(text: &str) -> String {
+    text.to_lowercase()
+        .split(|c: char| is_space(c) || c == '-' || c == '_')
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Python's `int(text)` for an environment value, or `None` when Python would raise: white space
 /// is stripped, one sign is allowed, and an underscore between two digits is ignored. A number
 /// too large for 64 bits is the largest one.
@@ -195,7 +219,25 @@ pub fn python_int(text: &str) -> Option<i64> {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_space, lines, push_json_escaped, py_repr, trim};
+    use super::{clip, is_space, lines, push_json_escaped, py_repr, python_int, squash, trim};
+
+    #[test]
+    fn one_line_and_a_limit_count_characters() {
+        assert_eq!(squash(" a\n b\t\tc "), "a b c");
+        assert_eq!(clip("h\u{e9}llo", 2), "h\u{e9}");
+        assert_eq!(clip("hi", 5), "hi");
+        assert_eq!(clip("hi", 0), "");
+    }
+
+    #[test]
+    fn whole_numbers_are_read_as_python_reads_them() {
+        assert_eq!(python_int(" +1_000 "), Some(1000));
+        assert_eq!(python_int("-7"), Some(-7));
+        assert_eq!(python_int("99999999999999999999"), Some(i64::MAX));
+        for bad in ["", "_1", "1_", "1__0", "1.5", "+ 1"] {
+            assert_eq!(python_int(bad), None, "{bad:?}");
+        }
+    }
 
     #[test]
     fn repr_is_pythons() {

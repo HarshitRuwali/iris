@@ -4,6 +4,7 @@
 use std::sync::OnceLock;
 
 use iris_core::text::is_space;
+pub use iris_core::text::{clip, squash};
 pub use iris_intents::phrases::plain_words;
 use regex::Regex;
 
@@ -36,21 +37,6 @@ pub fn has(pattern: Option<&Regex>, text: &str) -> bool {
 pub fn covers(pattern: Option<&Regex>, text: &str) -> bool {
     let found = pattern.and_then(|p| p.find(text));
     found.is_some_and(|m| m.start() == 0 && m.end() == text.len())
-}
-
-/// `text` with every run of white space as one space.
-pub fn squash(text: &str) -> String {
-    text.split(is_space)
-        .filter(|w| !w.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-/// The first `limit` characters of `text`.
-pub fn clip(text: &str, limit: usize) -> &str {
-    text.char_indices()
-        .nth(limit)
-        .map_or(text, |(at, _)| &text[..at])
 }
 
 /// `text` squashed to one line and cut at `limit` characters.

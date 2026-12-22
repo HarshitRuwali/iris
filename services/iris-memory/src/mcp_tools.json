@@ -1,0 +1,123 @@
+[
+  {
+    "name": "memory_profile",
+    "description": "The always-loaded memory profile: one line per standing fact and preference.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "scope": {
+          "type": "string",
+          "enum": [
+            "personal",
+            "work"
+          ],
+          "default": "personal",
+          "description": "personal (default) or work; work content is never mixed into personal"
+        }
+      }
+    }
+  },
+  {
+    "name": "memory_recall",
+    "description": "Find remembered facts relevant to a query (keyword and semantic).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string"
+        },
+        "k": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "personal",
+            "work"
+          ],
+          "default": "personal",
+          "description": "personal (default) or work; work content is never mixed into personal"
+        }
+      },
+      "required": [
+        "query"
+      ]
+    }
+  },
+  {
+    "name": "memory_remember",
+    "description": "Save a durable fact the owner stated or that surprised you. Never save anything transient, derivable or secret. A fact with an existing name replaces it.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "user",
+            "preference",
+            "project",
+            "device",
+            "reference"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string",
+          "description": "one line, used to decide relevance"
+        },
+        "body": {
+          "type": "string"
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "personal",
+            "work"
+          ],
+          "default": "personal",
+          "description": "personal (default) or work; work content is never mixed into personal"
+        }
+      },
+      "required": [
+        "type",
+        "name",
+        "description",
+        "body"
+      ]
+    }
+  },
+  {
+    "name": "memory_episodes",
+    "description": "Recent exchanges, or a search over all of them.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "n": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50
+        },
+        "query": {
+          "type": "string"
+        },
+        "since": {
+          "type": "string",
+          "description": "ISO time, with query only"
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "personal",
+            "work"
+          ],
+          "default": "personal",
+          "description": "personal (default) or work; work content is never mixed into personal"
+        }
+      }
+    }
+  }
+]

@@ -8,6 +8,9 @@ short pass a minute (`iris-notify.timer` starts `iris-notify.service`, `Type=one
 installs the program, its modules and the two units and enables nothing (see
 [Turning it on](#turning-it-on)).
 
+A Rust build of the same program can be installed beside it and is off until the unit is
+pointed at it: [Rust program](../../services/iris-notify/README.md#rust-program).
+
 ## Where a notice goes
 
 One function decides, `route` in `services/iris-notify/iris_notify_core.py`, in this order:

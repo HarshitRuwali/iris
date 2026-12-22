@@ -27,6 +27,7 @@ use std::path::PathBuf;
 ///
 /// `Debug` prints the names of the variables and never a value, because an environment holds
 /// secrets.
+#[derive(Clone)]
 pub struct Env {
     vars: HashMap<OsString, OsString>,
     uid: Option<u32>,

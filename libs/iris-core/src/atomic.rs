@@ -17,9 +17,9 @@
 //! - [`write_new`], [`temp_path`] and [`write_temp`] are the pieces of that second scheme.
 
 use std::ffi::OsStr;
-use std::fs::{File, OpenOptions, Permissions};
+use std::fs::{DirBuilder, File, OpenOptions, Permissions};
 use std::io::{self, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -190,6 +190,40 @@ pub fn write_mode(dest: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
 /// Replace the file `dest` with `bytes`, readable and writable by its owner only (0600).
 pub fn write_private(dest: &Path, bytes: &[u8]) -> io::Result<()> {
     write_mode(dest, bytes, 0o600)
+}
+
+/// Make `dir` when it is missing: 0700 for the directory itself, its parents with the default
+/// mode. One that is already there is left as it is.
+pub fn private_dir(dir: &Path) -> io::Result<()> {
+    if dir.is_dir() {
+        return Ok(());
+    }
+    if let Some(parent) = dir.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)?;
+    }
+    match DirBuilder::new().mode(0o700).create(dir) {
+        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// The exclusive `flock` on `path`, held while the file is open. With `wait` off, `Ok(None)`
+/// when someone else holds it.
+pub fn lock_file(path: &Path, wait: bool) -> io::Result<Option<File>> {
+    let file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(path)?;
+    if wait {
+        file.lock()?;
+        return Ok(Some(file));
+    }
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(e)) => Err(e),
+    }
 }
 
 #[cfg(test)]

@@ -3,12 +3,10 @@
 //! timer tick and a command from interleaving.
 
 use crate::config::Config;
-use iris_core::atomic::write_private;
+use iris_core::atomic::{lock_file, private_dir, write_private};
 use serde_json::{Map, Value};
-use std::fs::{DirBuilder, File, OpenOptions};
+use std::fs::File;
 use std::io;
-use std::os::unix::fs::DirBuilderExt;
-use std::path::Path;
 
 /// The stored state.
 pub type State = Map<String, Value>;
@@ -76,24 +74,9 @@ pub fn render(st: &State) -> String {
     text
 }
 
-/// Create the data directory when it is missing: private (0700) for the directory itself, the
-/// parents with the default mode.
-pub fn make_data_dir(dir: &Path) -> io::Result<()> {
-    if dir.is_dir() {
-        return Ok(());
-    }
-    if let Some(parent) = dir.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent)?;
-    }
-    match DirBuilder::new().mode(0o700).create(dir) {
-        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => Err(e),
-        _ => Ok(()),
-    }
-}
-
 /// Write the state atomically: a 0600 temporary file, fsync, rename.
 pub fn write(cfg: &Config, st: &State) -> io::Result<()> {
-    make_data_dir(&cfg.data)?;
+    private_dir(&cfg.data)?;
     write_private(&cfg.state_file(), render(st).as_bytes())
 }
 
@@ -104,21 +87,9 @@ pub struct Lock {
 
 /// Take the lock. With `wait` off, `Ok(None)` when someone else holds it.
 pub fn lock(cfg: &Config, wait: bool) -> io::Result<Option<Lock>> {
-    make_data_dir(&cfg.data)?;
-    let file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(cfg.data.join("presence.lock"))?;
-    if wait {
-        file.lock()?;
-        return Ok(Some(Lock { _file: file }));
-    }
-    match file.try_lock() {
-        Ok(()) => Ok(Some(Lock { _file: file })),
-        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
-        Err(std::fs::TryLockError::Error(e)) => Err(e),
-    }
+    private_dir(&cfg.data)?;
+    let held = lock_file(&cfg.data.join("presence.lock"), wait)?;
+    Ok(held.map(|file| Lock { _file: file }))
 }
 
 #[cfg(test)]

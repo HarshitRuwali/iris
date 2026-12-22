@@ -60,3 +60,6 @@ what runs on the box.
   when `IRIS_MEMORY_REMOTE_MODEL=1` is set and `~/.config/iris/anthropic.key` exists with mode
   0600: a key file alone never sends an exchange to a hosted model. A proxy that is down fails the unit
   with one clear line in the journal; the next run tries again from where the last one stopped.
+- **Rust build.** `install.sh memory-rust` puts the same command in Rust at
+  `~/.local/bin/iris-memory-rs`; nothing runs it until a unit is pointed at it
+  ([Rust program](../../services/iris-memory/README.md#rust-program)).

@@ -30,6 +30,36 @@ The routing rules, the sources, every setting and how to turn it on are in
 | `iris_notify_meetings.py`, `iris_notify_t3.py`, `iris_notify_wrap.py`, `iris_notify_weekly.py`, `iris_notify_alerts.py` | One source each. |
 | `iris_notify_journal.py` | Counts from the listener's and the relay's journals, for the wrap and the weekly summary. |
 
+## Rust program
+
+The same notifier in Rust (`src/`, on `iris-core`, `iris-host` and `iris-pyjson`). It takes the
+same command line, settings, state file, lock and announce files and writes the same journal
+lines, so either program can run any pass. The Python one stays the default: `install.sh
+notify-rust` only puts the binary at `~/.local/bin/iris-notify-rs`, and no unit uses it.
+
+Switch the timer's pass to it:
+
+```
+deploy/voice/install.sh notify-rust
+iris-notify-rs dry-run
+systemctl --user edit iris-notify      # add the three lines below
+```
+
+```ini
+[Service]
+ExecStart=
+ExecStart=%h/.local/bin/iris-notify-rs tick
+```
+
+The next pass (within a minute) uses it; nothing is restarted. Go back with
+`systemctl --user revert iris-notify`.
+
+Differences: the latency percentiles are compiled in (`IRIS_NOTIFY_LATENCY_DIR` is not read);
+a broken source cannot raise, so there is no `source <name> failed:` line, and a damaged event in
+the state file is passed over in silence; a settings file that is not UTF-8 stops both programs
+with exit 1, here with one line where Python prints a traceback; the text of an unexpected I/O
+error is the operating system's.
+
 ## Tests
 
 Standard library only; every program the notifier talks to is a fake (the `fakes.py` beside the tests),
@@ -44,3 +74,7 @@ python3 -I hermes/plugins/alerts-log/test_alerts_log.py
 ```
 
 They are found by name, so `tests/run-tests.sh python` (and CI) runs them.
+
+`cargo test -p iris-notify` runs the Rust unit tests and the parity harness (`parity.py`), which runs both
+programs on the same fixtures with stub `iris-mail`, `iris-matrix-send`, `journalctl` and `wpctl`
+and compares output, state and announce files and the stubs' calls.

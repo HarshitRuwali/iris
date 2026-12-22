@@ -64,6 +64,8 @@ while [ $# -gt 0 ]; do
         echo "corpus ${CORPUS_ID:-1}" >"$rel/iris-corpus"
         ;;
       iris-tts) echo "tts ${TTS_ID:-1}" >"$rel/iris-tts" ;;
+      iris-memory) echo "memory 1" >"$rel/iris-memory" ;;
+      iris-notify) echo "notify 1" >"$rel/iris-notify" ;;
       iris-lamp) echo "lamp ${LAMP_ID:-1}" >"$rel/iris-lamp" ;;
       iris-matrix-send) echo "matrix-send ${MATRIX_SEND_ID:-1}" >"$rel/iris-matrix-send" ;;
       iris-google) echo "google ${GOOGLE_ID:-1}" >"$rel/iris-google" ;;
@@ -167,6 +169,18 @@ inst presence
 { [ ! -e "$HOME/.local/bin/iris_morning.py" ] && [ ! -e "$HOME/.local/bin/iris_weather.py" ]; } || fail "presence installs no Python module"
 [ "$(count_lines "$CALLS/cargo" 'build --release -p iris-presence$')" -eq 1 ] || fail "cargo builds only iris-presence"
 [ -z "$(restarts)" ] || fail "presence is never restarted by the installer"
+
+# 3c. The Rust notifier and memory are installed beside the Python ones, under their own
+# names, and change no unit: the Python program stays the one that runs.
+reset_state
+inst notify memory notify-rust memory-rust
+[ "$rc" -eq 0 ] || fail "install notify-rust memory-rust exits 0 (got $rc): $out"
+for n in notify memory; do
+  grep -q "^$n 1$" "$HOME/.local/bin/iris-$n-rs" 2>/dev/null || fail "$n-rust installs the built binary as iris-$n-rs"
+  head -n1 "$HOME/.local/bin/iris-$n" | grep -q python3 || fail "iris-$n stays the Python program"
+  grep -q "^ExecStart=/usr/bin/python3 -u %h/.local/bin/iris-$n " "$HOME/.config/systemd/user/iris-$n.service" || fail "the iris-$n unit still runs Python"
+done
+[ -z "$(restarts)" ] || fail "the Rust programs restart nothing"
 
 # 4. A component with no Rust package never runs cargo.
 reset_state
@@ -471,7 +485,7 @@ inst --dry-run --restart all
 [ -z "$(find "$HOME" -type f)" ] || fail "--dry-run wrote files"
 [ ! -e "$CALLS/cargo" ] || fail "--dry-run ran cargo"
 lacks "$(cat "$CALLS/systemctl" 2>/dev/null | grep -v is-active)" "--user" || fail "--dry-run ran systemctl"
-contains "$out" "+ cargo build --release -p iris-autodeploy -p iris-listen -p iris-google -p iris-matrix-send -p iris-lamp -p iris-presence -p iris-probe -p iris-relay-live -p iris-relay -p iris-tts" || fail "--dry-run plans one build of every package"
+contains "$out" "+ cargo build --release -p iris-autodeploy -p iris-listen -p iris-google -p iris-matrix-send -p iris-lamp -p iris-memory -p iris-notify -p iris-presence -p iris-probe -p iris-relay-live -p iris-relay -p iris-tts" || fail "--dry-run plans one build of every package"
 contains "$out" "+ install -m 0755 $CARGO_TARGET_DIR/release/iris-matrix-send $HOME/.local/bin/iris-matrix-send" || fail "--dry-run plans the iris-matrix-send binary"
 contains "$out" "+ generate $HOME/.hermes/docs/voice-loop.md" || fail "--dry-run plans the runbook"
 inst --dry-run hermes-plugins
