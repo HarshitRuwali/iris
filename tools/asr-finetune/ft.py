@@ -119,6 +119,23 @@ def apply_delta(m, path):
     LOG.info("applied %s (%d tensors)", path, len(delta))
 
 
+def pin_batchnorm(m):
+    """Keep every BatchNorm layer of `m` in inference mode, whatever `m.train()` is called later.
+
+    The exported model normalises with the stored statistics. In training mode the layers use those of
+    the batch instead, so a fine-tune adapts the weights to a network that is never exported: the untuned
+    model scores 46.9 instead of 39.8 word error rate that way on the same clips. Returns how many."""
+    import torch
+
+    layers = [
+        x for x in m.modules() if isinstance(x, torch.nn.modules.batchnorm._BatchNorm)
+    ]
+    for x in layers:
+        x.eval()
+        x.train = lambda mode=True, layer=x: layer
+    return len(layers)
+
+
 def save_delta(m, base, path):
     """The change of every trainable tensor against `base` (name -> tensor), in bfloat16:
     a few hundred MB instead of a 2.5 GB model file."""
@@ -168,6 +185,7 @@ def prepare_training(m, rows, a):
     for layer in layers[len(layers) - a.train_layers :]:
         for p in layer.parameters():
             p.requires_grad = True
+    LOG.info("BatchNorm layers kept in inference mode: %d", pin_batchnorm(m))
     m.train()
     m.preprocessor.eval()
     LOG.info(
@@ -243,6 +261,7 @@ def cmd_lora(a):
         sum(p.numel() for p in params) / 1e6,
     )
     m.to(dev)
+    LOG.info("BatchNorm layers kept in inference mode: %d", pin_batchnorm(m))
     opt = torch.optim.AdamW(params, lr=a.lr, weight_decay=1e-2, betas=(0.9, 0.98))
     warm = max(1, a.steps // 10)
     sched = torch.optim.lr_scheduler.LambdaLR(

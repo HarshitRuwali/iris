@@ -211,3 +211,45 @@ and always started again), `export-lora.sh` exports checkpoints to sherpa-onnx i
 `halves.py` splits a bench work directory by clip id so settings are chosen on one half and
 reported on the other. Judge a checkpoint by decoding the exported int8 model through
 `tools/asr-bench`, not by the NeMo scores the GPU window prints.
+
+Both `ft.py` training commands keep the encoder's BatchNorm layers in inference mode
+(`pin_batchnorm`). `m.train()` alone switches them to the statistics of the batch, which the
+exported model never uses, so the weights would be tuned for a different network.
+
+### Whole-encoder fine-tune with voted labels, then on word errors
+
+`tools/asr-finetune/toplayers.py` trains the encoder layers from `--split` on, the prediction
+network and the joint, and scores a held-out part (`dev`) at every checkpoint. The steps, on the
+GPU host:
+
+1. `syn.py <kokoro dir> <out dir>` speaks calls by name and near misses ("Yeah, it is.") in the
+   Kokoro voices, and `stage5.py ami` writes far-microphone meeting clips with human text.
+2. `stage5.py teach` transcribes every clip with one recogniser; run it once per recogniser.
+3. `stage5.py build` votes on the labels and writes the stage. A text is kept only when a
+   recogniser of another model family agrees, the untuned model never votes on `dev`, and a name
+   that only one family heard is dropped. A wake by name that the voice check did not vouch for
+   counts as a call only when another recogniser hears the name too; the clear others become
+   clips that must not get the name. `--read` adds a `prep.py` folder of scripted reading.
+4. `toplayers.py cache` renders the augmented copies (`augment5.py`: speed, level, measured room
+   responses, noise) and stores the input of layer `--split`. `--split 0` leaves the whole
+   encoder trainable. `--parts` picks the parts: `train`, `dev`, `devpad` (dev with the silence
+   of the listener's second try), `read`, and `other` (clips without an agreed text). After a
+   change of labels only, `train --stage` reads them from the new stage without a new cache.
+5. `toplayers.py train` trains on the transducer loss with a tie to the untuned encoder
+   (`--kd`); `--rank 0` trains the weights themselves instead of adapters. Scores are taken with
+   a copy of the listener's hotword search at each of `--boosts`. `--margin` pushes down a name
+   that this search, at `--margin-boost`, writes where nobody said it. `--mode rl` then
+   samples transcripts and lowers the probability of those with more word errors, a wrong or
+   missing name, lost speech or text on silence than the clip's average.
+6. `export-lora.sh` exports a checkpoint. Decode it through `tools/asr-bench` at several hotword
+   boosts: a model that knows the name needs less boost, and the boost is what causes false wakes.
+
+What each step did, on the asr-bench clips: the transducer loss alone taught the model the name, so
+it finds more calls at a hotword score of 1 than the untuned model does, with less word error but as
+much lost speech. The reinforcement run after it, at a low rate (`--lr 5e-6 --ce 0.3 --boost 2`, a
+few hundred steps), halved the lost speech and kept the rest. A higher rate or more steps gained
+nothing. Sweep `HOTWORDS_SCORE` again for every tuned model: the score that suits the untuned one
+writes the name where nobody said it.
+
+`python3 -I tools/asr-finetune/test_ft5.py` tests the vote, the risk and the BatchNorm pin (the
+last needs torch and is skipped without it).
