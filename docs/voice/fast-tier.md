@@ -83,6 +83,22 @@ least one of his words longer than two letters that is not a filler such as "the
 now" to "pause the music" keeps none). A discarded repair is logged as `fast: repair discarded` and Hermes gets
 his words unchanged.
 
+### On a Claude model
+
+`IRIS_FAST_MODEL=claude-haiku-5-5` (any name that starts with `claude-`) sends the tier's requests
+to Anthropic's Messages API instead of `IRIS_FAST_URL` (`iris_claude.py`), for a machine without a
+model server or while the server is down. The prompt, the header line and everything after it are the
+same. Taking the line away and restarting the relay goes back to the model server.
+
+- The key is read on each request from `~/.config/iris/anthropic.key` (`IRIS_FAST_KEY_FILE`). The
+  file must be readable by its owner only; a missing or shared one counts as the tier failing, so
+  the request goes to Hermes and the journal names the error, never the key.
+- Every request is billed to that key. There is no keepalive, since nothing has to stay loaded.
+- His words, the recent exchanges, the bracketed state and the [repair context](#repair-with-context)
+  (project names, thread titles, what is playing) then leave the machine. `IRIS_REPAIR_CONTEXT=0`
+  leaves the repair context out. The judge, the memory writer and `iris-brain` keep their own
+  settings and do not change.
+
 ### Repair with context
 
 The model repairs better when it knows what he is likely to say. Each call carries a
