@@ -192,6 +192,11 @@ impl Matcher {
         context_with(&self.aliases, text, origin, subject, lamp_party, last_step)
     }
 
+    /// The learned aliases this matcher reads.
+    pub fn learned(&self) -> &LearnedAliases {
+        &self.learned
+    }
+
     /// The text of the alias table as it applies to a normalised utterance (the relay's `alias`).
     pub fn alias(&self, core: &str) -> String {
         self.aliases.apply(core)

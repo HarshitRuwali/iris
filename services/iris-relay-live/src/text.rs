@@ -121,9 +121,10 @@ pub fn split_sentences(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// Whether the text up to a full stop ends in an abbreviation ("Dr.", "e.g.").
+/// Whether the text up to a full stop ends in an abbreviation ("Dr.", "e.g."), or in one and the
+/// line break after it.
 fn abbreviated(head: &str) -> bool {
-    has(rx!(r"(?i)\b(?:mr|mrs|ms|dr|st|vs|e\.g|i\.e)\.$"), head)
+    has(rx!(r"(?i)\b(?:mr|mrs|ms|dr|st|vs|e\.g|i\.e)\.\n?$"), head)
 }
 
 /// The byte index just past the first whole sentence of `text`: past its `.`, `!` or `?` and

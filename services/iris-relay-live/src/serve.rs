@@ -1,0 +1,277 @@
+//! The serve loop: take the oldest session from the spool, then the things that are due. It wakes
+//! when a file appears in the spool, and a few times a second for what depends on the time.
+
+use std::ffi::CString;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use iris_spool::{parse, Announce, Kept as Content, MicSilent};
+
+use crate::clock::log;
+use crate::fault::{io_kind, Fault, Outcome};
+use crate::files;
+use crate::relay::Relay;
+use crate::sessions::Kept;
+use crate::stream::Owner;
+use crate::voice::{Item, Room, Voice};
+
+/// How often what depends on the time is looked at.
+const TICK: Duration = Duration::from_millis(250);
+/// The same when the spool cannot be watched.
+const POLL: Duration = Duration::from_millis(100);
+/// One microphone notice, and one call mode notice, in this time.
+const MIC_EVERY_S: f64 = 60.0;
+const CALL_EVERY_S: f64 = 120.0;
+
+/// Wakes the loop when something appears in the spool.
+struct SpoolWatch(Option<OwnedFd>);
+
+impl SpoolWatch {
+    fn new(spool: &Path) -> SpoolWatch {
+        let watch = || {
+            let dir = CString::new(spool.as_os_str().as_bytes()).ok()?;
+            // SAFETY: plain calls; the descriptor is owned at once, so it is closed on failure.
+            unsafe {
+                let fd = libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK);
+                if fd < 0 {
+                    return None;
+                }
+                let fd = OwnedFd::from_raw_fd(fd);
+                let wanted = libc::IN_CREATE | libc::IN_MOVED_TO | libc::IN_CLOSE_WRITE;
+                (libc::inotify_add_watch(fd.as_raw_fd(), dir.as_ptr(), wanted) >= 0).then_some(fd)
+            }
+        };
+        let fd = watch();
+        if fd.is_none() {
+            log("the spool cannot be watched: polling it");
+        }
+        SpoolWatch(fd)
+    }
+
+    fn wait(&self) {
+        let Some(fd) = &self.0 else {
+            return std::thread::sleep(POLL);
+        };
+        let mut ready = libc::pollfd {
+            fd: fd.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let mut seen = [0u8; 4096];
+        // SAFETY: one valid pollfd, and a buffer of the length given.
+        unsafe {
+            if libc::poll(&mut ready, 1, TICK.as_millis() as libc::c_int) > 0 {
+                libc::read(ready.fd, seen.as_mut_ptr().cast(), seen.len());
+            }
+        }
+    }
+}
+
+/// What the loop remembers of its notices (unix seconds).
+#[derive(Default)]
+pub struct Notices {
+    mic_at: f64,
+    mic_retry_at: f64,
+    call_at: f64,
+}
+
+/// The oldest file waiting in `spool`: any `<name>.json` that is no hidden one, by name.
+fn oldest(spool: &Path) -> Option<PathBuf> {
+    let files = std::fs::read_dir(spool).into_iter().flatten().flatten();
+    let waiting = files.map(|f| f.file_name()).filter(|name| {
+        let name = name.as_bytes();
+        name.ends_with(b".json") && !name.starts_with(b".")
+    });
+    waiting.min().map(|name| spool.join(name))
+}
+
+impl Relay {
+    /// Serve the spool until the process ends.
+    pub fn serve(&self) {
+        let watch = SpoolWatch::new(&self.shared.config.files.spool);
+        let mut notices = Notices::default();
+        loop {
+            let busy = crate::clock::guarded("serve", || self.pass(&mut notices));
+            if busy != Some(true) {
+                watch.wait();
+            }
+        }
+    }
+
+    /// One pass; true when a session was taken, so the next may be waiting.
+    pub fn pass(&self, notices: &mut Notices) -> bool {
+        self.check_barge(); // first: a stop is not for a later request
+        let took = self.take_next();
+        self.step(|relay, st| relay.deliver_due_yes(st));
+        self.step(|relay, st| relay.expire_questions(st));
+        self.step(|relay, st| relay.expire_hold(st));
+        self.check_mic(notices);
+        self.voice.check_call();
+        self.check_call_notice(notices);
+        self.sweep();
+        took
+    }
+
+    /// One step of the loop under the lock; a failure of what it queued is said.
+    fn step(&self, work: impl FnOnce(&Relay, &mut crate::relay::State)) {
+        if let Err(e) = self.locked(|st| work(self, st)) {
+            self.say_failure(&e);
+        }
+    }
+
+    fn take_next(&self) -> bool {
+        let Some(file) = oldest(&self.shared.config.files.spool) else {
+            return false;
+        };
+        match self.take(&file) {
+            Ok(taken) => taken,
+            Err(e) => {
+                self.say_failure(&e);
+                true
+            }
+        }
+    }
+
+    /// Claim one spool file and act on it. False when somebody else had it.
+    fn take(&self, file: &Path) -> Outcome<bool> {
+        let files = &self.shared.config.files;
+        let name = file.file_name().unwrap_or_default();
+        let shown = name.to_string_lossy().into_owned();
+        let Some(mine) = files::claim(file)? else {
+            return Ok(false);
+        };
+        let note = files.notes.join(name);
+        let content = std::fs::read(&mine)?;
+        let session = match parse(&content) {
+            Ok(Content::Announce(announce)) => {
+                files::remove(&mine)?;
+                self.announce(&announce);
+                return Ok(true);
+            }
+            Ok(Content::Session(session)) => session,
+            Err(why) => {
+                // kept beside the sessions, so it is reported once
+                let bad = files.notes.join(format!("{shown}.bad"));
+                let to = if why.stays_as_json() { &note } else { &bad };
+                std::fs::rename(&mine, to)?;
+                let wav = file.with_extension("wav");
+                let kept = files.notes.join(wav.file_name().unwrap_or_default());
+                let _ = std::fs::rename(&wav, kept);
+                self.say_failure(&Fault::new("ValueError", why.reason()));
+                if !why.stays_as_json() {
+                    log(&format!("unreadable session moved to {}", bad.display()));
+                }
+                return Ok(true);
+            }
+        };
+        std::fs::rename(&mine, &note)?;
+        // the name inside the spool, whatever path the json holds
+        let audio = Path::new(&session.audio).file_name().unwrap_or_default();
+        let wav = files.notes.join(audio);
+        if !audio.is_empty() {
+            let _ = std::fs::rename(files.spool.join(audio), &wav);
+        }
+        self.on_session(session, Kept { wav, note })?;
+        Ok(true)
+    }
+
+    /// Another program's text: said at once like a due timer, and posted. Not a session.
+    fn announce(&self, announce: &Announce) {
+        if let Some(why) = announce.problem() {
+            return log(&format!("announce dropped ({})", why.reason()));
+        }
+        if announce.test {
+            return log("test: announce");
+        }
+        let text = announce.text.clone().unwrap_or_default();
+        log(&format!("announce ({} chars)", announce.chars()));
+        let now = self.shared.now();
+        self.under_lock(|st| {
+            st.roll_desk("announcement"); // he heard something it did not say
+            st.announced(&text, now);
+        });
+        self.voice
+            .post_spoken(&format!("Iris: {text}"), &text, Room::Notes);
+        let owner = Owner::plain(&self.shared, None);
+        self.voice.say(Item::new(text, 0, None, Some(owner)));
+    }
+
+    /// The listener says its microphone went quiet: the room is told, never the speaker, since he
+    /// may be on a call.
+    fn check_mic(&self, notices: &mut Notices) {
+        let file = &self.shared.config.files.mic_silent;
+        let now = self.shared.now();
+        if now < notices.mic_retry_at {
+            return;
+        }
+        let (word, text) = match iris_spool::read_mic_silent(file) {
+            MicSilent::Absent => return,
+            MicSilent::Unmuted => (
+                "unmuted",
+                "my microphone went quiet and the listener unmuted it",
+            ),
+            MicSilent::Silent => (
+                "silent",
+                "my microphone is giving me silence (muted, or the speakerphone is off)",
+            ),
+            _ => ("", ""),
+        };
+        if !files::clear(file) {
+            notices.mic_retry_at = now + MIC_EVERY_S;
+        }
+        if word.is_empty() {
+            log("mic notice ignored (unknown word)");
+        } else if now - notices.mic_at < MIC_EVERY_S {
+            log(&format!(
+                "mic notice held back ({word}): one was posted a moment ago"
+            ));
+        } else {
+            notices.mic_at = now;
+            log(&format!("mic notice: {word}"));
+            self.voice.post(&format!("Iris (mic): {text}"), Room::Notes);
+        }
+    }
+
+    /// The listener dropped a wake that said her name during call mode: the room is told how to
+    /// end it.
+    fn check_call_notice(&self, notices: &mut Notices) {
+        let file = &self.shared.config.files.call_wake;
+        if !file.exists() {
+            return;
+        }
+        files::clear(file);
+        let now = self.shared.now();
+        let Some(until) = self.voice.call_until() else {
+            return;
+        };
+        if now - notices.call_at < CALL_EVERY_S {
+            return;
+        }
+        notices.call_at = now;
+        let clock = Voice::clock_time(until);
+        self.voice.post(
+            &format!("Iris: Still in call mode until {clock}. Say: Iris, call's over."),
+            Room::Notes,
+        );
+    }
+
+    /// Make the spool ready for this relay, which holds its lock: the directories exist and
+    /// nothing is left of a relay that was killed.
+    pub fn prepare(&self) -> Result<(), String> {
+        let files = &self.shared.config.files;
+        for stale in [&files.speaking, &files.barge, &files.pending] {
+            files::clear(stale);
+        }
+        files::recover(&files.spool, &files.notes);
+        match std::fs::read_to_string(&files.notes_room) {
+            Ok(_) => Ok(()),
+            Err(e) => Err(format!(
+                "cannot read {}: {}",
+                files.notes_room.display(),
+                io_kind(&e)
+            )),
+        }
+    }
+}

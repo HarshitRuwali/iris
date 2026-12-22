@@ -10,7 +10,6 @@ use std::time::{Duration, Instant};
 
 use crate::clock::lock;
 use crate::effects::{Commands, Shell, Sink};
-use crate::text::has;
 
 /// A volume below this is as good as mute.
 const QUIET_BELOW: f64 = 0.05;
@@ -341,6 +340,5 @@ mod tests {
         assert_eq!(node_id(status, "gone"), None);
         assert_eq!(card_of("  * alsa.card = \"2\"\n"), Some(2));
         assert_eq!(card_of("    api.alsa.pcm.card = \"x\"\n"), None);
-        assert!(!has(None, "x"));
     }
 }

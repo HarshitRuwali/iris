@@ -6,11 +6,38 @@
 //! watching half (`iris-relay --shadow`) is a crate of its own that links none of this. The map
 //! of the modules is in the README.
 
+pub mod background;
+pub mod chat;
 pub mod clock;
 pub mod config;
 pub mod effects;
+pub mod fast;
 pub mod fault;
+pub mod files;
+pub mod flights;
+pub mod focus;
+pub mod gate;
+pub mod header;
+pub mod hermes;
 pub mod http;
+pub mod local;
+pub mod memory;
+pub mod players;
+pub mod playlist;
+pub mod prompt;
+pub mod questions;
+pub mod records;
+pub mod relay;
+pub mod repair;
+pub mod request;
+pub mod room;
+pub mod serve;
+pub mod sessions;
+pub mod shared;
 pub mod speaker;
+pub mod stream;
 pub mod text;
+pub mod timers;
+pub mod voice;
+pub mod weather;
 pub mod work;

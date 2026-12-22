@@ -84,6 +84,9 @@ pub struct Fast {
     /// The endpoint, `""` when the tier is off.
     pub url: String,
     pub model: String,
+    /// The model is a Claude model, asked at the Messages API with the key in `key_file`.
+    pub claude: bool,
+    pub key_file: PathBuf,
     /// The prompt asks for the route header.
     pub routed: bool,
     pub keepalive_s: f64,
@@ -311,10 +314,17 @@ impl Config {
         }
         let files = Files::under(paths::data_dir(env)?);
         let (agent, unknown_agent) = agent(&r)?;
+        for url in [&agent.api, &agent.memory_url] {
+            if !url.is_empty() && !crate::http::is_plain(url) {
+                return Err(StartError::NotPorted(
+                    "a gateway or memory service at anything but a plain http address",
+                ));
+            }
+        }
         Ok(Config {
             sound: sound(&r)?,
             voiceprint: voiceprint(&r)?,
-            fast: fast(&r),
+            fast: fast(&r)?,
             agent,
             talk: talk(&r),
             stores: stores(&r)?,
@@ -416,25 +426,39 @@ fn voiceprint(r: &Reader<'_>) -> Result<Voiceprint, StartError> {
     })
 }
 
-fn fast(r: &Reader<'_>) -> Fast {
+/// Where a Claude model is asked, whatever `IRIS_FAST_URL` says.
+const CLAUDE_URL: &str = "https://api.anthropic.com/v1/messages";
+
+fn fast(r: &Reader<'_>) -> Result<Fast, StartError> {
     let url = r.text("IRIS_FAST_URL", "http://127.0.0.1:8099/v1/chat/completions");
     let place = r.0.get_raw("IRIS_PLACE");
-    Fast {
-        url: if r.on("IRIS_FAST") {
-            url
-        } else {
-            String::new()
-        },
-        model: r.text("IRIS_FAST_MODEL", "qwen3.8-27b"),
+    let model = r.text("IRIS_FAST_MODEL", "qwen3.8-27b");
+    let claude = model.starts_with("claude-");
+    let url = match (r.on("IRIS_FAST") && !url.is_empty(), claude) {
+        (false, _) => String::new(),
+        (true, true) => CLAUDE_URL.to_string(),
+        (true, false) => url,
+    };
+    // there is nothing to keep loaded for a hosted model, and every request is paid for
+    let keepalive_s = if claude {
+        0.0
+    } else {
+        r.number("FAST_KEEPALIVE_S", 240.0).max(0.0)
+    };
+    Ok(Fast {
+        url,
+        model,
+        claude,
+        key_file: r.path("IRIS_FAST_KEY_FILE", ".config/iris/anthropic.key")?,
         routed: r.on("IRIS_ROUTE"),
-        keepalive_s: r.number("FAST_KEEPALIVE_S", 240.0).max(0.0),
+        keepalive_s,
         lookup_model: trim(&r.text("IRIS_LOOKUP_MODEL", "claude-haiku-5-5")).to_string(),
         lookup_provider: trim(&r.text("IRIS_LOOKUP_PROVIDER", "anthropic")).to_string(),
         repair_context: r.on("IRIS_REPAIR_CONTEXT"),
         repair_music: r.on("IRIS_REPAIR_MUSIC"),
         latlon: latlon(&r.text("IRIS_WEATHER_LATLON", "")),
         place: place.map(|p| p.to_string_lossy().into_owned()),
-    }
+    })
 }
 
 fn talk(r: &Reader<'_>) -> Talk {
@@ -551,6 +575,11 @@ pub mod tests {
         assert_eq!((c.talk.call_min, c.talk.call_min_ignored), (45, false));
         assert_eq!(c.talk.follow_chain, 2);
         assert_eq!(c.fast.latlon, Some((1.5, -2.0)));
+        let claude = ("IRIS_FAST_MODEL", "claude-haiku-5-5");
+        let c = config(&dir, &[claude, ("IRIS_FAST_URL", "http://x/")]);
+        assert_eq!((c.fast.url.as_str(), c.fast.keepalive_s), (CLAUDE_URL, 0.0));
+        assert_eq!(config(&dir, &[claude, ("IRIS_FAST", "0")]).fast.url, "");
+        assert_eq!(config(&dir, &[claude, ("IRIS_FAST_URL", "")]).fast.url, "");
         let c = config(&dir, &[("IRIS_CALL_MAX_MIN", "2000")]);
         assert_eq!((c.talk.call_min, c.talk.call_min_ignored), (30, true));
     }
@@ -565,5 +594,6 @@ pub mod tests {
         );
         let gone = dir.join("none").to_string_lossy().into_owned();
         assert!(try_config(&dir, &[("HERMES_ENV_FILE", &gone)]).is_err());
+        assert!(try_config(&dir, &[("HERMES_API", "https://x")]).is_err());
     }
 }
