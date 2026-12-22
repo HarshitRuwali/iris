@@ -1,6 +1,7 @@
 //! The recogniser settings the desk listener runs with, read from its systemd unit and the
 //! drop-ins beside it, so the phone hears what the desk hears. They are read again before every
-//! recording: a drop-in that names another model counts without a restart of the relay.
+//! recording: a drop-in that names another model counts without a restart of the relay (`ear` loads
+//! it beside the one that works).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

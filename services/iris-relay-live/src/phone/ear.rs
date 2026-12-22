@@ -6,13 +6,13 @@
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
-use std::sync::Mutex;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use iris_core::text::trim;
 
 use super::unit::{wanted, Setup};
-use crate::clock::{lock, log};
+use crate::clock::{lock, log, spawn};
 use crate::config::Phone;
 use crate::fault::io_kind;
 
@@ -20,6 +20,8 @@ use crate::fault::io_kind;
 const READY: Duration = Duration::from_secs(120);
 const TAKE: Duration = Duration::from_secs(30);
 const REPLY: Duration = Duration::from_secs(60);
+/// Settings that did not load are tried again after so long.
+const RETRY: Duration = Duration::from_secs(60);
 
 /// A child that runs.
 struct Running {
@@ -27,12 +29,11 @@ struct Running {
     /// Away while a recording is written.
     stdin: Option<ChildStdin>,
     lines: Receiver<String>,
-    setup: Setup,
 }
 
 impl Running {
     /// Start a child with `setup` and wait until it is ready.
-    fn start(bin: &str, setup: Setup) -> Result<Running, &'static str> {
+    fn start(bin: &str, setup: &Setup) -> Result<Running, &'static str> {
         // below the desk listener and the synthesiser, so the desk gets the CPU first
         let mut child = Command::new("nice")
             .args(["-n", "10", bin, "--transcribe", &setup.model])
@@ -60,7 +61,6 @@ impl Running {
             child,
             stdin,
             lines,
-            setup,
         };
         if !running.line(READY)?.starts_with("READY") {
             return Err("no READY line"); // dropping it ends the child
@@ -112,18 +112,30 @@ impl Drop for Running {
     }
 }
 
+/// The recogniser that hears, and what is known of others.
+#[derive(Default)]
+struct Hearing {
+    running: Option<Running>,
+    /// The settings `running` has or had, once a child was ready with them.
+    proven: Option<Setup>,
+    /// A child with other settings is loading.
+    loading: bool,
+    /// The last settings that did not load, and when they were tried.
+    failed: Option<(Setup, Instant)>,
+}
+
 /// The recogniser.
 pub struct Ear {
     phone: Phone,
-    running: Mutex<Option<Running>>,
+    hearing: Mutex<Hearing>,
 }
 
 impl Ear {
-    pub fn new(phone: Phone) -> Ear {
-        Ear {
+    pub fn new(phone: Phone) -> Arc<Ear> {
+        Arc::new(Ear {
             phone,
-            running: Mutex::new(None),
-        }
+            hearing: Mutex::default(),
+        })
     }
 
     /// Whether a model is known, so that recordings can be heard.
@@ -132,34 +144,71 @@ impl Ear {
     }
 
     /// Load the model now, so that the first recording does not wait for it.
-    pub fn warm(&self) -> Result<(), &'static str> {
+    pub fn warm(self: &Arc<Self>) -> Result<(), &'static str> {
         self.with_child(|_| Ok(()))
     }
 
     /// The words in `pcm`, `""` for none, or what went wrong with the child.
-    pub fn hear(&self, pcm: &[u8]) -> Result<String, &'static str> {
+    pub fn hear(self: &Arc<Self>, pcm: &[u8]) -> Result<String, &'static str> {
         self.with_child(|child| child.hear(pcm))
     }
 
-    /// Use the child, started first when there is none, when it died, or when the listener's
-    /// settings are others now. A child that fails is ended.
+    /// Use the child, started first when there is none or it died. A child that fails is ended.
     fn with_child<R>(
-        &self,
+        self: &Arc<Self>,
         ask: impl FnOnce(&mut Running) -> Result<R, &'static str>,
     ) -> Result<R, &'static str> {
-        let mut slot = lock(&self.running);
-        // a unit that is being replaced right now says nothing: go on with what runs
-        let setup = wanted(&self.phone).or_else(|| slot.as_ref().map(|c| c.setup.clone()));
-        let setup = setup.ok_or("no recogniser configured")?;
-        if slot.take_if(|c| c.setup != setup).is_some() {
-            log("phone: the listener's recogniser settings changed");
-        }
-        let mut child = match slot.take_if(|c| c.is_running()) {
+        let mut hearing = lock(&self.hearing);
+        let setup = self.setup(&mut hearing).ok_or("no recogniser configured")?;
+        let mut child = match hearing.running.take_if(|c| c.is_running()) {
             Some(child) => child,
-            None => Running::start(&self.phone.listen_bin, setup)?,
+            None => Running::start(&self.phone.listen_bin, &setup)?,
         };
+        hearing.proven = Some(setup);
         let answer = ask(&mut child)?;
-        *slot = Some(child);
+        hearing.running = Some(child);
         Ok(answer)
+    }
+
+    /// The settings to hear with now: those that worked, once any did. When the listener's are
+    /// others, a child with them is loaded aside, so that no recording waits for it and settings
+    /// that do not work cost nothing. A unit that is being replaced right now says nothing.
+    fn setup(self: &Arc<Self>, hearing: &mut Hearing) -> Option<Setup> {
+        let wanted = wanted(&self.phone);
+        let Some(proven) = hearing.proven.clone() else {
+            return wanted;
+        };
+        if let Some(other) = wanted.filter(|w| *w != proven) {
+            let failed = hearing.failed.as_ref();
+            let tried = failed.is_some_and(|(s, at)| *s == other && at.elapsed() < RETRY);
+            if !hearing.loading && !tried {
+                log("phone: the listener's recogniser settings changed");
+                hearing.loading = true;
+                let ear = Arc::clone(self);
+                spawn("phone ear", move || ear.replace(other));
+            }
+        }
+        Some(proven)
+    }
+
+    /// Load a child with `setup` and let it take the place of the one that hears once it is
+    /// ready. One that does not get there changes nothing.
+    fn replace(&self, setup: Setup) {
+        let loaded = Running::start(&self.phone.listen_bin, &setup);
+        let mut hearing = lock(&self.hearing);
+        hearing.loading = false;
+        match loaded {
+            Ok(child) => {
+                hearing.running = Some(child); // the old one ends here
+                hearing.proven = Some(setup);
+            }
+            Err(why) => {
+                hearing.failed = Some((setup, Instant::now()));
+                drop(hearing);
+                log(&format!(
+                    "phone: the changed recogniser did not start, the old one stays: {why}"
+                ));
+            }
+        }
     }
 }

@@ -14,7 +14,9 @@ use super::brain::Brain;
 use super::ear::Ear;
 use super::tokens::Tokens;
 use super::wav;
-use crate::clock::{guarded, http_date, lock, log, spawn};
+use crate::clock::{guarded, http_date, lock, log};
+use crate::fault::io_kind;
+use crate::http::Timed;
 use crate::relay::Relay;
 use crate::rx;
 
@@ -24,6 +26,10 @@ const BODY_MOST: usize = wav::PCM_MOST + 65_536;
 const AT_ONCE: usize = 3;
 /// A read or write that stalls this long ends the request, and all of a body has this long.
 const STALL: Duration = Duration::from_secs(30);
+/// The request line and the headers have this long in all.
+const HEAD_WAIT: Duration = Duration::from_secs(10);
+/// Connections open at once; a further one is closed.
+const CONNECTIONS_MOST: usize = 32;
 const BODY_WAIT: Duration = Duration::from_secs(60);
 /// After an early answer this much of the rest of the body is read, for this long, so that the
 /// client can read the answer instead of meeting a reset.
@@ -44,10 +50,10 @@ const METHODS: [&str; 7] = ["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS", 
 
 /// The endpoint: what its requests share.
 pub struct Phone {
-    pub ear: Ear,
+    pub ear: Arc<Ear>,
     pub tokens: Tokens,
     brain: Brain,
-    asks: Mutex<usize>,
+    asks: Arc<Places>,
 }
 
 impl Phone {
@@ -57,43 +63,66 @@ impl Phone {
             tokens: Tokens::new(config.tokens.clone()),
             ear: Ear::new(config),
             brain: Brain::new(relay),
-            asks: Mutex::new(0),
+            asks: Places::new(AT_ONCE),
         }
     }
 }
 
-/// One of the [`AT_ONCE`] places, given back when it is dropped.
-struct Place<'a>(&'a Mutex<usize>);
+/// How many places are free of a number of them.
+struct Places(Mutex<usize>);
 
-impl Place<'_> {
-    fn take(asks: &Mutex<usize>) -> Option<Place<'_>> {
-        let mut now = lock(asks);
-        if *now >= AT_ONCE {
-            return None;
-        }
-        *now += 1;
-        Some(Place(asks))
+/// One place, given back when it is dropped.
+struct Place(Arc<Places>);
+
+impl Places {
+    fn new(count: usize) -> Arc<Places> {
+        Arc::new(Places(Mutex::new(count)))
+    }
+
+    fn take(self: &Arc<Self>) -> Option<Place> {
+        let mut free = lock(&self.0);
+        *free = free.checked_sub(1)?;
+        Some(Place(Arc::clone(self)))
     }
 }
 
-impl Drop for Place<'_> {
+impl Drop for Place {
     fn drop(&mut self) {
-        *lock(self.0) -= 1;
+        *lock(&self.0 .0) += 1;
     }
 }
 
-/// Answer every connection of `listener`.
+/// Answer every connection of `listener`, [`CONNECTIONS_MOST`] at a time: the relay's own files and
+/// sockets come out of the same limit as these connections, so without a cap a client that only
+/// opens them would silence the desk.
 pub fn serve(listener: &TcpListener, phone: &Arc<Phone>) {
+    let places = Places::new(CONNECTIONS_MOST);
+    let mut told: Option<Instant> = None;
     for stream in listener.incoming() {
         let Ok(stream) = stream else {
             // out of descriptors, most likely: let a request end first
             std::thread::sleep(Duration::from_millis(100));
             continue;
         };
+        let Some(place) = places.take() else {
+            if told.is_none_or(|at| at.elapsed() > Duration::from_secs(60)) {
+                told = Some(Instant::now());
+                log(&format!(
+                    "phone: {CONNECTIONS_MOST} connections are open, more are refused"
+                ));
+            }
+            continue; // which closes it
+        };
         let phone = Arc::clone(phone);
-        spawn("phone request", move || {
-            // a client that goes away in the middle is nobody's failure
-            let _ = Request::answer(&phone, stream);
+        // a thread that cannot start costs this connection and not, as elsewhere, the relay
+        let _ = std::thread::Builder::new().spawn(move || {
+            let _place = place;
+            guarded("phone connection", || {
+                match Request::answer(&phone, stream) {
+                    Err(e) if io_kind(&e) == "TimeoutError" => note("request timed out"),
+                    _ => {} // a client that goes away in the middle is nobody's failure
+                }
+            });
         });
     }
 }
@@ -127,12 +156,21 @@ fn error(why: &str) -> Value {
     json!({ "error": why })
 }
 
+/// The name, in lower case, and the value of a header line, `None` when it is none.
+fn header(line: &str) -> Option<(String, String)> {
+    let (name, value) = line.split_once(':')?;
+    let value = value.trim_matches([' ', '\t']).to_string();
+    let plain = name.bytes().all(|b| b.is_ascii_graphic());
+    plain.then(|| (name.to_ascii_lowercase(), value))
+}
+
 /// The path and the query of a request target: an origin with it, a fragment and the slashes
-/// before the path go.
-fn target(raw: &str) -> (String, String) {
+/// before the path go. `None` for an origin in brackets, which no client of this endpoint sends.
+fn target(raw: &str) -> Option<(String, String)> {
     let raw = raw.split('#').next().unwrap_or("");
     let (path, query) = raw.split_once('?').unwrap_or((raw, ""));
     let path = match rx!(r"^[A-Za-z][A-Za-z0-9+.-]*://[^/]*").and_then(|p| p.find(path)) {
+        Some(origin) if origin.as_str().contains(['[', ']']) => return None,
         Some(origin) => &path[origin.end()..],
         None => path,
     };
@@ -140,7 +178,7 @@ fn target(raw: &str) -> (String, String) {
         Some(rest) => format!("/{}", rest.trim_start_matches('/')),
         None => path.to_string(),
     };
-    (path, query.to_string())
+    Some((path, query.to_string()))
 }
 
 /// `path` without the mount point the proxy may leave on it.
@@ -199,7 +237,7 @@ fn json_ask(body: &[u8]) -> Result<Ask, String> {
 /// A request that is answered.
 struct Request<'a> {
     phone: &'a Phone,
-    stream: BufReader<TcpStream>,
+    stream: BufReader<Timed>,
     method: String,
     path: String,
     query: String,
@@ -214,18 +252,19 @@ type Broken = (u16, String);
 impl<'a> Request<'a> {
     /// Read the request on `stream` and answer it.
     fn answer(phone: &'a Phone, stream: TcpStream) -> io::Result<()> {
-        stream.set_read_timeout(Some(STALL))?;
-        stream.set_write_timeout(Some(STALL))?;
+        let end = Instant::now() + HEAD_WAIT;
         let mut request = Request {
             phone,
-            stream: BufReader::new(stream),
+            stream: BufReader::new(Timed::new(stream, STALL, Some(end))?),
             method: "-".to_string(),
             path: "-".to_string(),
             query: String::new(),
             headers: Vec::new(),
             device: "-".to_string(),
         };
-        match request.read_head()? {
+        let head = request.read_head()?;
+        request.stream.get_mut().endless(STALL)?;
+        match head {
             None => Ok(()), // the client said nothing
             Some(Ok(())) => request.dispatch(),
             Some(Err((status, why))) => request.send_page(status, &why),
@@ -259,27 +298,33 @@ impl<'a> Request<'a> {
             Ok(parts) => parts,
             Err(broken) => return Ok(Some(Err(broken))),
         };
-        loop {
+        // the journal names only a method it knows: anything else may be a token
+        let known = METHODS.contains(&method.as_str());
+        if known {
+            self.method.clone_from(&method);
+        }
+        let mut over = false;
+        for count in 1.. {
             let Some(line) = self.line()? else {
                 return Ok(Some(Err((431, "Line too long".to_string()))));
             };
             if line.is_empty() {
                 break;
             }
-            if self.headers.len() >= HEADERS_MOST {
+            if count >= HEADERS_MOST {
                 return Ok(Some(Err((431, "Too many headers".to_string()))));
             }
-            if let Some((name, value)) = line.split_once(':') {
-                let value = value.trim_matches([' ', '\t']).to_string();
-                self.headers.push((name.to_ascii_lowercase(), value));
-            }
+            // a line that is no header ends them, as if a blank line had come before it
+            over |= !line.starts_with([' ', '\t']) && header(&line).is_none();
+            self.headers.extend(header(&line).filter(|_| !over));
         }
-        self.method = method;
-        if !METHODS.contains(&self.method.as_str()) {
-            let why = format!("Unsupported method ({})", py_repr(&self.method));
+        if !known {
+            let why = format!("Unsupported method ({})", py_repr(&method));
             return Ok(Some(Err((501, why))));
         }
-        let (path, query) = target(&raw);
+        let Some((path, query)) = target(&raw) else {
+            return Ok(Some(Err((400, "Bad request target".to_string()))));
+        };
         self.path = unmounted(&path).to_string();
         self.query = query;
         Ok(Some(Ok(())))
@@ -298,7 +343,7 @@ impl<'a> Request<'a> {
             http_date(),
             body.len()
         );
-        let out = self.stream.get_mut();
+        let out = self.stream.get_mut().stream();
         out.write_all(head.as_bytes())?;
         out.write_all(body.as_bytes())?;
         out.flush()
@@ -306,9 +351,8 @@ impl<'a> Request<'a> {
 
     /// The answer to a request that is no HTTP the server takes.
     fn send_page(&mut self, status: u16, why: &str) -> io::Result<()> {
-        note(&format!("code {status}, message {why}"));
-        self.note_status(status);
-        // the text may hold what the client sent: one line of printable ASCII
+        self.note_status(status); // and no more: what cannot be read may hold a token
+                                  // the text may hold what the client sent: one line of printable ASCII
         let why: String = why.chars().filter(|c| (' '..='~').contains(c)).collect();
         let page = format!("Error code: {status}\n");
         self.send(
@@ -338,10 +382,9 @@ impl<'a> Request<'a> {
     /// Answer before the body was read, and drop what still comes of it.
     fn refuse(&mut self, status: u16, why: &str) -> io::Result<()> {
         self.send_json(status, &error(why))?;
-        self.stream.get_mut().shutdown(Shutdown::Write)?;
-        self.stream
-            .get_mut()
-            .set_read_timeout(Some(Duration::from_secs(1)))?;
+        let connection = self.stream.get_mut();
+        connection.stream().shutdown(Shutdown::Write)?;
+        connection.endless(Duration::from_secs(1))?;
         let declared = self.header("content-length").and_then(length);
         let mut left = declared.unwrap_or(0).min(LINGER_MOST);
         let end = Instant::now() + LINGER;
@@ -369,8 +412,7 @@ impl<'a> Request<'a> {
                 self.send_json(200, &pong)
             }
             ("POST", "/v1/ask") => {
-                let phone = self.phone;
-                let Some(_place) = Place::take(&phone.asks) else {
+                let Some(_place) = self.phone.asks.take() else {
                     return self.refuse(503, "busy");
                 };
                 self.ask()
@@ -495,8 +537,10 @@ mod tests {
             ("http://host:1/iris/v1/ping?a", "/iris/v1/ping", "a"),
             ("*", "*", ""),
         ] {
-            assert_eq!(target(raw), (path.to_string(), query.to_string()));
+            let want = (path.to_string(), query.to_string());
+            assert_eq!(target(raw), Some(want));
         }
+        assert_eq!(target("http://[::1/v1/ping"), None);
         for (path, want) in [("/iris", "/"), ("/iris/v1", "/v1"), ("/irisx", "/irisx")] {
             assert_eq!(unmounted(path), want);
         }

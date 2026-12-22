@@ -1,5 +1,5 @@
 {
- "about": "Settings that change while the relay runs are taken up with the next recording, without a restart.",
+ "about": "Settings that change while the relay runs are loaded beside the recogniser that works, which hears until the new one is ready; no restart is needed.",
  "files": {
   "iris-listen.service": "[Service]\nEnvironment=M=/opt/iris/models\nEnvironment=HOTWORDS_FILE=/opt/iris/hot.txt\nEnvironment=HOTWORDS_SCORE=4.0\nEnvironment=BPE_VOCAB=/opt/iris/v.bpe\nExecStart=/bin/sh -c 'exec /opt/iris/bin/iris-listen \"$M/kws\" /opt/iris/k.txt \"$M/parakeet\"'\n",
   "iris-listen.service.d/a.conf": "[Service]\n"
@@ -10,6 +10,9 @@
    "TEXT what day is it"
   ]
  },
+ "unordered": [
+  "cmd"
+ ],
  "steps": [
   {
    "wait": {
@@ -31,18 +34,33 @@
    }
   },
   {
+   "wait": {
+    "journal": "transcriber ready",
+    "timeout_s": 15,
+    "n": 2
+   }
+  },
+  {
    "phone": {
     "wav": {},
     "path": "/v1/ask?audio=0"
+   }
+  },
+  {
+   "wait": {
+    "lane": "matrix",
+    "contains": "Iris: ",
+    "timeout_s": 15,
+    "n": 2
    }
   }
  ],
   "expect": {
     "cmd": [
       {"argv":["--transcribe","/opt/iris/models/parakeet","score=4.0","hotwords=/opt/iris/hot.txt","bpe=/opt/iris/v.bpe"],"cmd":"iris-listen"},
+      {"argv":["heard","32000","/opt/iris/models/parakeet"],"cmd":"iris-listen"},
       {"argv":["--transcribe","/opt/iris/better/parakeet","score=4.0","hotwords=/opt/iris/hot.txt","bpe=/opt/iris/v.bpe"],"cmd":"iris-listen"},
-      {"argv":["heard","32000"],"cmd":"iris-listen"},
-      {"argv":["heard","32000"],"cmd":"iris-listen"}
+      {"argv":["heard","32000","/opt/iris/better/parakeet"],"cmd":"iris-listen"}
     ],
     "fs": [
       {"data":["context","iris-listen.service","iris-listen.service.d","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":[]}

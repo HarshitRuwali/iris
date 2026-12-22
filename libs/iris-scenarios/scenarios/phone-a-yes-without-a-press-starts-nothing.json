@@ -1,0 +1,169 @@
+{
+ "about": "While a question of hers is open, a yes in any wording without a press is answered here, starts no run and leaves the question open for a press.",
+ "gateway": {
+  "runs": [
+   {
+    "events": [
+     {
+      "event": "message.delta",
+      "delta": "I would delete two backups. Yes or no?"
+     },
+     {
+      "event": "run.completed",
+      "delay_ms": 20
+     }
+    ]
+   },
+   {
+    "events": [
+     {
+      "event": "message.delta",
+      "delta": "They are gone."
+     },
+     {
+      "event": "run.completed",
+      "delay_ms": 20
+     }
+    ]
+   }
+  ]
+ },
+ "fast": {
+  "replies": [
+   {
+    "match": "delete the old backups",
+    "deltas": [
+     "=> hermes\n"
+    ]
+   },
+   {
+    "deltas": [
+     "=> hermes: yes, delete the two old backups\n"
+    ]
+   }
+  ]
+ },
+ "phone": {},
+ "steps": [
+  {
+   "phone": {
+    "json": {
+     "text": "delete the old backups",
+     "audio": false
+    }
+   }
+  },
+  {
+   "phone": {
+    "json": {
+     "text": "yes",
+     "audio": false
+    }
+   }
+  },
+  {
+   "phone": {
+    "json": {
+     "text": "do it",
+     "audio": false
+    }
+   }
+  },
+  {
+   "phone": {
+    "json": {
+     "text": "um sounds good",
+     "audio": false,
+     "press": false
+    }
+   }
+  },
+  {
+   "phone": {
+    "json": {
+     "text": "go ahead and delete them"
+    }
+   }
+  },
+  {
+   "phone": {
+    "json": {
+     "text": "yes please",
+     "audio": false,
+     "press": true
+    }
+   }
+  },
+  {
+   "wait": {
+    "lane": "matrix",
+    "contains": "Iris: ",
+    "timeout_s": 15,
+    "n": 6
+   }
+  }
+ ],
+  "expect": {
+    "fast": [
+      {"request":{"max_tokens":200,"messages":[{"prompt":"fnv:b1a3b1b732","role":"system"},{"content":"[Now: <time>. No weather report is available: a weather question is => hermes.]\n\ndelete the old backups","role":"user"}],"model":"qwen3.8-27b","reasoning_effort":"none","stream":true}}
+    ],
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":[]}
+    ],
+    "gateway:run-1": [
+      {"POST":"/v1/runs","body":{"conversation_history":[],"input":"delete the old backups","instructions":{"base":"fnv:0c762d07d2","tail":"It is now <time>. Answer a question about the time, the date or the day from this, without a tool."},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-phone-<stamp>"}},
+      {"GET":"/v1/runs/run-1/events"},
+      {"GET":"/v1/runs/run-1"}
+    ],
+    "gateway:run-2": [
+      {"POST":"/v1/runs","body":{"input":"yes please","instructions":{"base":"fnv:0c762d07d2","tail":"It is now <time>. Answer a question about the time, the date or the day from this, without a tool."},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-phone-<stamp>"}},
+      {"GET":"/v1/runs/run-2/events"},
+      {"GET":"/v1/runs/run-2"}
+    ],
+    "journal": [
+      "phone: no recogniser settings, speech to text is off (text requests work)",
+      "phone endpoint on 127.0.0.1:<port>",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "phone: transcriber did not start, retrying on the first request: no recogniser configured",
+      "phone: fast route hermes",
+      "work terms file missing: only the site terms apply",
+      "phone: phone hermes in 22 chars, out 38 chars, <ms>",
+      "phone: http POST /v1/ask 200 device phone",
+      "phone: phone local in 3 chars, out 54 chars, <ms>",
+      "phone: http POST /v1/ask 200 device phone",
+      "phone: phone local in 5 chars, out 54 chars, <ms>",
+      "phone: http POST /v1/ask 200 device phone",
+      "phone: phone local in 14 chars, out 54 chars, <ms>",
+      "phone: http POST /v1/ask 200 device phone",
+      "phone: phone local in 24 chars, out 54 chars, <ms>",
+      "phone: http POST /v1/ask 200 device phone",
+      "phone: phone hermes in 10 chars, out 14 chars, <ms>",
+      "phone: http POST /v1/ask 200 device phone"
+    ],
+    "matrix": [
+      {"flags":["-q","--text-only"],"text":"You (phone, phone): delete the old backups","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: I would delete two backups. Yes or no?","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You (phone, phone): yes","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: A yes needs a press: press to talk, then say it again.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You (phone, phone): do it","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: A yes needs a press: press to talk, then say it again.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You (phone, phone): um sounds good","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: A yes needs a press: press to talk, then say it again.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You (phone, phone): go ahead and delete them","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: A yes needs a press: press to talk, then say it again.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You (phone, phone): yes please","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: They are gone.","to":"matrix:!notes:sandbox.test"}
+    ],
+    "phone": [
+      {"body":{"asks_yes_no":true,"audio":null,"ms":"<ms>","path":"hermes","reply":"I would delete two backups. Yes or no?","spoken":"I would delete two backups. Yes or no?","transcript":"delete the old backups"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 200 OK"},
+      {"body":{"asks_yes_no":true,"audio":null,"ms":"<ms>","path":"local","reply":"A yes needs a press: press to talk, then say it again.","spoken":"A yes needs a press: press to talk, then say it again.","transcript":"yes"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 200 OK"},
+      {"body":{"asks_yes_no":true,"audio":null,"ms":"<ms>","path":"local","reply":"A yes needs a press: press to talk, then say it again.","spoken":"A yes needs a press: press to talk, then say it again.","transcript":"do it"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 200 OK"},
+      {"body":{"asks_yes_no":true,"audio":null,"ms":"<ms>","path":"local","reply":"A yes needs a press: press to talk, then say it again.","spoken":"A yes needs a press: press to talk, then say it again.","transcript":"um sounds good"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 200 OK"},
+      {"body":{"asks_yes_no":true,"audio":"<wav>","ms":"<ms>","path":"local","reply":"A yes needs a press: press to talk, then say it again.","spoken":"A yes needs a press: press to talk, then say it again.","transcript":"go ahead and delete them"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 200 OK"},
+      {"body":{"asks_yes_no":false,"audio":null,"ms":"<ms>","path":"hermes","reply":"They are gone.","spoken":"They are gone.","transcript":"yes please"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 200 OK"}
+    ],
+    "tts": [
+      {"result":"ok","text":"A yes needs a press: press to talk, then say it again.","via":"socket"}
+    ]
+  }
+}

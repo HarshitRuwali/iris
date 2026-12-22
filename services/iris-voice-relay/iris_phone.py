@@ -17,8 +17,8 @@ Two roles, one file:
                     null) and ms. "?audio=0" on a WAV request turns the audio off.
                     "?press=1" on a WAV request (or "press": true in JSON) says a person
                     started the recording or typed the text: only then is a yes or no taken
-                    as the answer to a "Yes or no?" question; without it the words are an
-                    ordinary request.
+                    as the answer to a "Yes or no?" question; without it a yes is told that
+                    it needs a press, and starts nothing.
   The path is the relay's own brain, run synchronously for one request: local intents, the
   fast tier, then Hermes (PhoneBrain), reusing the relay's functions, the shared
   conversation history and the Matrix room posts, but returning the reply over HTTP
@@ -84,6 +84,10 @@ TRIM_MAX = 16000 * 2  # a WAV up to this much (a second) over PCM_MAX is cut to 
 BODY_MAX = PCM_MAX + 65536
 PHONE_MAX_INFLIGHT = 3  # /v1/ask requests handled at once; the next gets 503 "busy"
 BODY_READ_S = 60  # the whole upload of one request must arrive in this long
+HEAD_READ_S = 10  # ... and its request line and headers in this long
+CONNECTIONS_MAX = (
+    32  # open at once; a further one is closed, so the desk keeps its files
+)
 LINGER_MAX = 4 * 1024 * 1024  # an early answer reads at most this much of the body left
 LINGER_S = 5  # ... and for at most this long, so the client can read the answer
 TEXT_MAX = 2000  # characters of a JSON ask
@@ -93,6 +97,10 @@ POLLS = 60  # status polls after a run's event stream ended: a minute, as the de
 POLL_S = 1.0
 STILL_WORKING = "Still working on it; the answer will go to the voice notes room."
 HERMES_DOWN = "Sorry, something went wrong reaching Hermes."
+# The answers to a yes and a no that came without a press while a question waits (yes_no).
+NEEDS_PRESS = "A yes needs a press: press to talk, then say it again."
+NOT_DONE = "Okay, I won't do it."
+RETRY_S = 60  # recogniser settings that did not load are tried again after this long
 # What a Hermes API call can raise: a refused or timed-out connection, an unreadable body,
 # a broken HTTP exchange (RemoteDisconnected, IncompleteRead, BadStatusLine ...).
 API_ERRORS = (OSError, ValueError, http.client.HTTPException)
@@ -495,8 +503,9 @@ class Transcriber:
     that many PCM bytes go in, and one line "TEXT <words>" comes out. Requests run one at a
     time. A child that dies, hangs or breaks the protocol is killed and the request fails
     with TranscribeError; the next request starts a new child. `settings`, when set, returns
-    the (command, environment) wanted now: it is asked before every request, and a child that
-    was started with others is replaced. Its stderr is ours, so its messages land in the
+    the (command, environment) wanted now: it is asked before every request, and when they are
+    others than those of a child that works, a second child is loaded beside it and takes its
+    place once it is ready (replace). Its stderr is ours, so its messages land in the
     relay's journal. `popen` can be replaced in tests."""
 
     def __init__(
@@ -510,6 +519,9 @@ class Transcriber:
         write_s=30,
     ):
         self.settings = None
+        self.proven = False  # a child with `cmd` and `env` has been ready
+        self.loading = False  # replace() runs
+        self.failed = (None, 0.0)  # the last settings it could not start, and when
         self.cmd, self.env, self.popen = cmd, env, popen
         self.ready_s, self.reply_s, self.log = ready_s, reply_s, log
         self.write_s = (
@@ -577,16 +589,44 @@ class Transcriber:
             raise TranscribeError(type(failure[0]).__name__) from failure[0]
 
     def refresh(self):
-        """Take up the settings wanted now. A changed one ends the child, so the next line of
-        ensure() starts it with them; no command at all (a unit that is just being replaced)
-        leaves it as it is."""
-        cmd, env = self.settings()
-        if not cmd or (cmd, env) == (self.cmd, self.env):
+        """Take up the settings wanted now (caller holds the lock): at once while no child
+        was ready yet, else in a thread, so that no request waits for them and settings that
+        do not work cost nothing. No command at all (a unit that is just being replaced)
+        changes nothing."""
+        wanted = self.settings()
+        if not wanted[0] or wanted == (self.cmd, self.env):
             return
-        if self.child is not None:
-            self.log("phone: the listener's recogniser settings changed")
-            self.kill()
-        self.cmd, self.env = cmd, env
+        if not self.proven:
+            self.cmd, self.env = wanted
+            return
+        failed, at = self.failed
+        if self.loading or (wanted == failed and time.monotonic() - at < RETRY_S):
+            return
+        self.log("phone: the listener's recogniser settings changed")
+        self.loading = True
+        threading.Thread(target=self.replace, args=(wanted,), daemon=True).start()
+
+    def replace(self, wanted):
+        """Thread body: load a child with the settings `wanted` and let it take the place of
+        the one that works once it is ready. One that does not get there changes nothing."""
+        other = Transcriber(*wanted, self.popen, self.ready_s, log=self.log)
+        why = None
+        try:
+            other.start()
+        except TranscribeError as e:
+            why = e
+        with self.lock:
+            self.loading = False
+            if why is None:
+                self.kill()
+                self.cmd, self.env = wanted
+                self.child, self.lines = other.child, other.lines
+            else:
+                self.failed = (wanted, time.monotonic())
+        if why is not None:
+            self.log(
+                f"phone: the changed recogniser did not start, the old one stays: {why}"
+            )
 
     def ensure(self):
         if self.settings is not None:
@@ -608,6 +648,7 @@ class Transcriber:
         ).start()
         if not self.read_line(self.ready_s).startswith("READY"):
             raise TranscribeError("no READY line")
+        self.proven = True
         self.log("phone: transcriber ready")
 
     @staticmethod
@@ -704,6 +745,15 @@ class Handoff(NamedTuple):
 
     ask: str
     model: object
+
+
+def without_questions(m, history):
+    """The conversation `history` (a user and an assistant message per exchange) without the
+    exchanges that ended in a "Yes or no?" question: what a request gets that may not answer
+    one, so no model can take its words as the consent."""
+    pairs = zip(history[::2], history[1::2], strict=True)
+    kept = [p for p in pairs if not m.QUESTION_TAIL.search(p[1]["content"])]
+    return [message for pair in kept for message in pair]
 
 
 class PhoneRun:
@@ -867,19 +917,22 @@ class PhoneBrain:
 
     def route(self, device, text, press=False):
         found = self.yes_no(device, text, press) or self.local(text)
+        # A yes or no that is no answer here (too late, or another device's question), and any
+        # words without a press, are not shown the questions she asked.
+        asked = press and self.m.spoken_answer(text) is None
         if (
             found is DECLINED
         ):  # as at the desk: a declined command goes to Hermes at once
-            return self.hermes(device, text, None)
+            return self.hermes(device, text, None, asked=asked)
         if found:
             return found
         handoff = Handoff(text, None)
         if self.relay.fast.available():
-            outcome = self.fast(text)
+            outcome = self.fast(text, asked)
             if isinstance(outcome, Reply):
                 return outcome
             handoff = outcome or handoff
-        return self.hermes(device, handoff.ask, handoff.model)
+        return self.hermes(device, handoff.ask, handoff.model, asked=asked)
 
     # ---- a yes or no to a question of Iris's ----
 
@@ -887,15 +940,24 @@ class PhoneBrain:
         """The previous Hermes reply on this device ended "Yes or no?": a yes or no said
         soon enough goes into that same session, but only from a press (a recording the
         person started, or typed text). A recording the app started by itself, or a client
-        that does not say, is never an answer: a TV or another person saying "yes" must not
-        confirm an action. Any request clears the question, an answer that is refused too."""
+        that does not say, is never consent: a TV or another person saying "yes" must not
+        confirm an action. It is answered here and starts no run: a yes is told that it needs
+        a press, and the question stays open for one; a no cancels it. A plain command that
+        reads like an answer ("cancel the timer") is one. Any other request clears the
+        question."""
         m = self.m
         pend = self.pending.pop(device, None)
-        if pend is None or not press or m.spoken_answer(text) is None:
+        answer = m.spoken_answer(text) if pend else None
+        if answer is None or time.time() - pend["at"] > m.yesno_lapse_s():
             return None
-        if time.time() - pend["at"] > m.YESNO_LAPSE_S:
+        if press:
+            return self.hermes(device, text, None, pend["session"])
+        if m.iris_intents.match(text, "wake") is not None:
             return None
-        return self.hermes(device, text, None, pend["session"])
+        if answer == "no":
+            return Reply(NOT_DONE, "local")
+        self.pending[device] = pend
+        return Reply(NEEDS_PRESS, "local")
 
     # ---- local intents ----
 
@@ -921,28 +983,31 @@ class PhoneBrain:
 
     # ---- the fast tier ----
 
-    def fast(self, text):
+    def fast(self, text, asked=False):
         """The fast tier's verdict on `text`: a Reply, a Handoff to Hermes (with the
         model's repair of the transcript), or None (Hermes with his words). A failure
-        trips the tier's breaker, as it does at the desk."""
+        trips the tier's breaker, as it does at the desk. `asked`: see hermes()."""
         try:
-            raw = self.fast_text(text)
+            raw = self.fast_text(text, asked)
         except (OSError, ValueError, http.client.HTTPException) as e:
             self.relay.fast.trip(f"{type(e).__name__}: {e}")
             return None
         return self.decide(text, raw)
 
-    def fast_text(self, text):
+    def fast_text(self, text, asked=False):
         """The model's whole reply to `text`, collected from its stream."""
         m, fast = self.m, self.relay.fast
+        deadline = time.monotonic() + m.FAST_TOTAL_S
         with self.relay.lock:
             history = self.relay.recent_history(fast=True)
+        if not asked:
+            history = without_questions(m, history)
         body = fast.body(SimpleNamespace(text=text), history, bridge=False)
         fast.last_request = time.time()
         with fast.post(m.fast_url(), body, m.FAST_FIRST_S) as resp:
             if resp.status != 200:
                 raise OSError(f"HTTP {resp.status}")
-            return "".join(m.deltas(resp, time.monotonic() + m.FAST_TOTAL_S))
+            return "".join(m.deltas(resp, deadline))
 
     def decide(self, text, raw):
         """Read the model's reply as Answer does, once and whole: a route header line
@@ -1000,7 +1065,7 @@ class PhoneBrain:
 
     # ---- Hermes ----
 
-    def built_run(self, ask, model, session):
+    def built_run(self, ask, model, session, asked=False):
         """The /v1/runs body. A new request has a session of its own and the recent
         conversation; an answer to a question (`session`) goes back into the session that
         asked, which has that context already. A lookup names the lookup model and
@@ -1022,7 +1087,9 @@ class PhoneBrain:
             body["session_id"] = session
         else:
             body["session_id"] = f"{m.SESSION}-phone-{stamp}"
-            body["conversation_history"] = history
+            body["conversation_history"] = (
+                history if asked else without_questions(m, history)
+            )
         if model:
             body["model"] = model
             if m.lookup_provider():
@@ -1031,12 +1098,13 @@ class PhoneBrain:
             body["model_options"] = {"reasoning": {"effort": m.voice_reasoning()}}
         return body, ended
 
-    def hermes(self, device, ask, model, session=None):
+    def hermes(self, device, ask, model, session=None, asked=False):
         """Run the request on Hermes and wait for its reply (at most run_s). A run still
-        going then gets the "still working" line, and its reply goes to the room later."""
+        going then gets the "still working" line, and its reply goes to the room later. With
+        `asked` the conversation it gets holds her "Yes or no?" questions (route)."""
         deadline = time.monotonic() + self.run_s
         try:
-            built, ended = self.built_run(ask, model, session)
+            built, ended = self.built_run(ask, model, session, asked)
             rid, body = self.post_run(built)
         except API_START_ERRORS as e:
             self.m.log(f"phone: Hermes run not started: {type(e).__name__}")
@@ -1188,6 +1256,27 @@ def json_ask(body):
     return text, audio, press
 
 
+class HeadReader(io.RawIOBase):
+    """The bytes a client sends. The timeout of a socket bounds each read only, so until the
+    head of the request is read (`end` is then taken away) none of them goes past `end`: a
+    client that sends a byte now and then would keep its connection for good."""
+
+    def __init__(self, sock, end):
+        super().__init__()
+        self.sock, self.end = sock, end
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        if self.end is not None:
+            left = self.end - time.monotonic()
+            if left <= 0:
+                raise TimeoutError("timed out")
+            self.sock.settimeout(min(left, Handler.timeout))
+        return self.sock.recv_into(buffer)
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     """One request. Paths are accepted with or without a leading /iris (tailscale serve may
     or may not strip its mount point). Everything needs a device token."""
@@ -1204,10 +1293,24 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def phone(self):
         return self.server.phone
 
+    def setup(self):
+        super().setup()
+        self.rfile.close()
+        self.head = HeadReader(self.connection, time.monotonic() + HEAD_READ_S)
+        self.rfile = io.BufferedReader(self.head)
+
+    def log_error(self, format, *args):
+        """What the HTTP server says of a request it cannot read quotes the request line, which
+        may be a token sent in the wrong place: log_request's line with the status is enough.
+        The other thing it says is that a client was too slow."""
+        if not format.startswith("code"):
+            self.log_message("request timed out")
+
     def log_request(self, code="-", size="-"):
+        known = self.command and hasattr(self, "do_" + self.command)
         self.log_message(
             "%s %s %s device %s",
-            self.command or "-",
+            self.command if known else "-",
             self.clean_path,
             code,
             self.device,
@@ -1280,6 +1383,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.dispatch("HEAD")
 
     def dispatch(self, method):
+        self.head.end = None  # the head is read: what comes now has limits of its own
+        self.connection.settimeout(self.timeout)
         parts = urllib.parse.urlsplit(self.path)
         path = parts.path
         if path == "/iris" or path.startswith("/iris/"):
@@ -1404,6 +1509,50 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return base64.b64encode(wav).decode() if wav else None
 
 
+class Server(http.server.ThreadingHTTPServer):
+    """One thread for each connection, CONNECTIONS_MAX at most: a further one is closed at
+    once. The relay's own files and sockets come out of the same limit as these connections,
+    so without a cap a client that only opens them would silence the desk."""
+
+    daemon_threads = True
+
+    def __init__(self, address, handler, log):
+        self.log, self.told = log, None
+        self.places = threading.BoundedSemaphore(CONNECTIONS_MAX)
+        super().__init__(address, handler)
+
+    def process_request(self, request, client_address):
+        if not self.places.acquire(blocking=False):
+            self.tell()
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:  # the thread was not started, so it gives nothing back
+            self.places.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.places.release()
+
+    def handle_error(self, request, client_address):
+        """A client that went away is nobody's failure; anything else is one line, not the
+        standard library's traceback, of which a client could fill the journal."""
+        kind = sys.exc_info()[0]
+        if kind is not None and not issubclass(kind, OSError):
+            self.log(f"phone: connection failed: {kind.__name__}")
+
+    def tell(self):
+        """Say so, once a minute at most."""
+        now = time.monotonic()
+        if self.told is None or now - self.told > 60:
+            self.told = now
+            self.log(f"phone: {CONNECTIONS_MAX} connections are open, more are refused")
+
+
 class PhoneServer:
     """The HTTP server: a ThreadingHTTPServer with daemon threads on (BIND, port), loopback
     only. `brain` answers text, `transcriber` hears WAV, `synthesize(text)` returns WAV bytes or None,
@@ -1412,8 +1561,7 @@ class PhoneServer:
     def __init__(self, port, tokens, brain, transcriber, synthesize, log):
         self.tokens, self.brain, self.transcriber = tokens, brain, transcriber
         self.synthesize, self.log = synthesize, log
-        self.httpd = http.server.ThreadingHTTPServer((BIND, port), Handler)
-        self.httpd.daemon_threads = True
+        self.httpd = Server((BIND, port), Handler, log)
         self.httpd.phone = self
         self.inflight = threading.BoundedSemaphore(
             PHONE_MAX_INFLIGHT

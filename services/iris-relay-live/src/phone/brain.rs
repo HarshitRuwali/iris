@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use iris_core::text::trim;
-use iris_intents::phrases::{filler_words, is_filler_only};
+use iris_intents::phrases::{filler_words, is_filler_only, Answer};
 use iris_intents::Origin;
 use serde_json::{json, Map, Value};
 
@@ -21,6 +21,7 @@ use crate::hermes::{ends_run, follow_events, is_unsettled, name_of, Events, LOST
 use crate::local::{failure_reply, Reply};
 use crate::prompt;
 use crate::questions::spoken_answer;
+use crate::records::Exchange;
 use crate::relay::{messages, Relay, NOT_CAUGHT};
 use crate::repair::{is_repair_local, repaired_text};
 use crate::rx;
@@ -35,6 +36,9 @@ const LATE: Duration = Duration::from_secs(1800);
 const LOOKS: u32 = 60;
 const STILL_WORKING: &str = "Still working on it; the answer will go to the voice notes room.";
 const HERMES_DOWN: &str = "Sorry, something went wrong reaching Hermes.";
+/// The answers to a yes and a no that came without a press while a question waits.
+const NEEDS_PRESS: &str = "A yes needs a press: press to talk, then say it again.";
+const NOT_DONE: &str = "Okay, I won't do it.";
 
 /// An answer and who gave it.
 struct Said {
@@ -64,6 +68,16 @@ struct Handoff {
     model: Option<String>,
     /// The session whose question it answers.
     session: Option<String>,
+    /// The conversation it gets holds her "Yes or no?" questions.
+    asked: bool,
+}
+
+/// What becomes of a yes or no while a question waits.
+enum Consent {
+    /// It answers the question of this session.
+    Given(String),
+    /// It is answered here and starts nothing.
+    Refused(Said),
 }
 
 /// What a tier made of a request.
@@ -206,13 +220,22 @@ impl Brain {
     }
 
     fn route(&self, device: &str, text: &str, press: bool) -> Said {
+        // A yes or no that is no answer here (too late, or another device's question), and any
+        // words without a press, are not shown the questions she asked: no model can take them
+        // for the consent then.
+        let asked = press && spoken_answer(&self.relay, text).is_none();
         let handoff = |ask: &str, session| Handoff {
             ask: ask.to_string(),
             model: None,
             session,
+            asked,
         };
-        if let Some(session) = self.answers(device, text, press) {
-            return self.hermes(device, handoff(text, Some(session)));
+        match self.consent(device, text, press) {
+            Some(Consent::Given(session)) => {
+                return self.hermes(device, handoff(text, Some(session)));
+            }
+            Some(Consent::Refused(said)) => return said,
+            None => {}
         }
         let matcher = &self.relay.shared.matcher;
         if let Some(intent) = matcher.matches(text, Origin::Wake, false) {
@@ -220,7 +243,7 @@ impl Brain {
             let said = self.command(&intent);
             return said.unwrap_or_else(|| self.hermes(device, handoff(text, None)));
         }
-        let verdict = self.relay.fast_available().then(|| self.fast(text));
+        let verdict = self.relay.fast_available().then(|| self.fast(text, asked));
         match verdict.flatten() {
             Some(Verdict::Said(said)) => said,
             Some(Verdict::Hermes(sent)) => self.hermes(device, sent),
@@ -228,14 +251,37 @@ impl Brain {
         }
     }
 
-    /// The session that asked, when `text` is a yes or no to its question. Any request clears the
-    /// question, a refused answer too.
-    fn answers(&self, device: &str, text: &str, press: bool) -> Option<String> {
+    /// What becomes of `text` when it is a yes or no to the question `device` was asked: only a
+    /// press answers it. Without one it starts nothing: a yes is told so, and the question stays
+    /// open for a press; a no cancels it. A plain command that reads like an answer ("cancel the
+    /// timer") is one. Any other request clears the question.
+    fn consent(&self, device: &str, text: &str, press: bool) -> Option<Consent> {
         let (session, at) = lock(&self.asked).remove(device)?;
-        let answer = spoken_answer(&self.relay, text);
+        let answer = spoken_answer(&self.relay, text)?;
         let shared = &self.relay.shared;
-        let fresh = shared.now() - at <= shared.config.talk.yesno_lapse_s;
-        (press && answer.is_some() && fresh).then_some(session)
+        if shared.now() - at > shared.config.talk.yesno_lapse_s {
+            return None;
+        }
+        if press {
+            return Some(Consent::Given(session));
+        }
+        if shared.matcher.matches(text, Origin::Wake, false).is_some() {
+            return None;
+        }
+        let refused = |text: &str| Some(Consent::Refused(Said::new(text, "local")));
+        if answer == Answer::No {
+            return refused(NOT_DONE);
+        }
+        lock(&self.asked).insert(device.to_string(), (session, at));
+        refused(NEEDS_PRESS)
+    }
+
+    /// The conversation of the last minutes for a model, `fast` without what was work; without
+    /// the exchanges that ended in a "Yes or no?" unless the request was `asked`.
+    fn recent(&self, fast: bool, asked: bool) -> Vec<Exchange> {
+        let mut recent = self.relay.recent(fast);
+        recent.retain(|e| asked || !without_question_tail(&e.reply).1);
+        recent
     }
 
     /// The answer of a plain command, `None` when its handler declined.
@@ -256,9 +302,9 @@ impl Brain {
 
     /// What the fast tier makes of `text`, `None` for Hermes with his words. A failure switches
     /// the tier off for a while, as at the desk.
-    fn fast(&self, text: &str) -> Option<Verdict> {
-        match self.fast_text(text) {
-            Ok(raw) => self.decide(text, &raw),
+    fn fast(&self, text: &str, asked: bool) -> Option<Verdict> {
+        match self.fast_text(text, asked) {
+            Ok(raw) => self.decide(text, &raw, asked),
             Err(e) => {
                 self.relay.trip_fast(&e);
                 None
@@ -267,9 +313,9 @@ impl Brain {
     }
 
     /// The model's whole reply.
-    fn fast_text(&self, text: &str) -> Outcome<String> {
+    fn fast_text(&self, text: &str, asked: bool) -> Outcome<String> {
         let relay = &self.relay;
-        let recent = relay.recent(true);
+        let recent = self.recent(true, asked);
         let body = relay.plain_fast_body(text, &recent);
         let mut reply = chat::ask(&relay.shared.config.fast, &body, chat::FIRST)?;
         let mut whole = String::new();
@@ -279,7 +325,7 @@ impl Brain {
         Ok(whole)
     }
 
-    fn decide(&self, text: &str, raw: &str) -> Option<Verdict> {
+    fn decide(&self, text: &str, raw: &str, asked: bool) -> Option<Verdict> {
         let head = raw.trim_start();
         let marked = head.trim_start_matches(|c| HEADER_FRILLS.contains(c));
         if !marked.starts_with("=>") {
@@ -294,7 +340,8 @@ impl Brain {
             (Route::Answer, first) => self.answer(&format!("{first}\n{rest}")),
             // held to talk is always meant for her: a drop is not honoured
             (Route::Lookup | Route::Hermes, request) => {
-                Some(self.send_on(text, header.route == Route::Lookup, request))
+                let lookup = header.route == Route::Lookup;
+                Some(self.send_on(text, lookup, request, asked))
             }
             _ => None,
         }
@@ -311,7 +358,7 @@ impl Brain {
         (!text.is_empty()).then(|| Verdict::Said(Said::new(text, "fast")))
     }
 
-    fn send_on(&self, text: &str, lookup: bool, request: &str) -> Verdict {
+    fn send_on(&self, text: &str, lookup: bool, request: &str, asked: bool) -> Verdict {
         let shared = &self.relay.shared;
         let ask = repaired_text(&shared.matcher, text, request, Origin::Wake, None);
         if ask.is_some() && !lookup {
@@ -324,6 +371,7 @@ impl Brain {
             ask: ask.unwrap_or_else(|| text.to_string()),
             model: (lookup && !model.is_empty()).then(|| model.clone()),
             session: None,
+            asked,
         })
     }
 
@@ -363,7 +411,7 @@ impl Brain {
             body.insert("session_id".into(), json!(session)); // it has the conversation
         } else {
             body.insert("session_id".into(), json!(self.new_session()));
-            let recent = messages(&relay.recent(false));
+            let recent = messages(&self.recent(false, sent.asked));
             body.insert("conversation_history".into(), recent);
         }
         if let Some(model) = sent.model {

@@ -28,7 +28,7 @@
   "expect": {
     "cmd": [
       {"argv":["--transcribe","/opt/iris/better/parakeet","score=1","hotwords=/opt/iris/hot.txt","bpe=/opt/iris/v.bpe"],"cmd":"iris-listen"},
-      {"argv":["heard","32000"],"cmd":"iris-listen"}
+      {"argv":["heard","32000","/opt/iris/better/parakeet"],"cmd":"iris-listen"}
     ],
     "fs": [
       {"data":["context","iris-listen.service","iris-listen.service.d","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":[]}

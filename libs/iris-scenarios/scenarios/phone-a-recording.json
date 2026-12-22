@@ -54,9 +54,9 @@
   "expect": {
     "cmd": [
       {"argv":["--transcribe","/opt/iris/models/parakeet","score=4.0","hotwords=/opt/iris/hot.txt","bpe=/opt/iris/v.bpe"],"cmd":"iris-listen"},
-      {"argv":["heard","48000"],"cmd":"iris-listen"},
-      {"argv":["heard","1920000"],"cmd":"iris-listen"},
-      {"argv":["heard","16000"],"cmd":"iris-listen"}
+      {"argv":["heard","48000","/opt/iris/models/parakeet"],"cmd":"iris-listen"},
+      {"argv":["heard","1920000","/opt/iris/models/parakeet"],"cmd":"iris-listen"},
+      {"argv":["heard","16000","/opt/iris/models/parakeet"],"cmd":"iris-listen"}
     ],
     "fs": [
       {"data":["context","iris-listen.service","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":[]}

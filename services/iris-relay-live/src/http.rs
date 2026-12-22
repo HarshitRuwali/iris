@@ -30,10 +30,30 @@ enum Body {
 
 /// A connection. Each read waits so long at most and, when there is an end, none goes past it: a
 /// server that always has one byte more does not hold its reader for ever.
-struct Timed {
+pub struct Timed {
     stream: TcpStream,
     wait: Duration,
     end: Option<Instant>,
+}
+
+impl Timed {
+    /// `stream` whose reads and writes wait `wait` at most, and whose reads stop at `end`.
+    pub fn new(stream: TcpStream, wait: Duration, end: Option<Instant>) -> io::Result<Timed> {
+        stream.set_read_timeout(Some(wait))?;
+        stream.set_write_timeout(Some(wait))?;
+        Ok(Timed { stream, wait, end })
+    }
+
+    /// From now on only each single read has a limit, `wait`.
+    pub fn endless(&mut self, wait: Duration) -> io::Result<()> {
+        (self.wait, self.end) = (wait, None);
+        self.stream.set_read_timeout(Some(wait))
+    }
+
+    /// The connection itself, to write to.
+    pub fn stream(&mut self) -> &mut TcpStream {
+        &mut self.stream
+    }
 }
 
 impl Read for Timed {
@@ -123,10 +143,9 @@ pub fn request_until(
     (timeout, end): (Duration, Option<Instant>),
 ) -> Outcome<Answer> {
     let to = target(url).ok_or_else(|| Fault::new("URLError", "not a plain http address"))?;
-    let mut stream = connect(to.host, timeout)?;
-    stream.set_read_timeout(Some(timeout))?;
-    stream.set_write_timeout(Some(timeout))?;
+    let stream = connect(to.host, timeout)?;
     stream.set_nodelay(true)?;
+    let mut stream = Timed::new(stream, timeout, end)?;
     let path = if to.path.is_empty() { "/" } else { to.path };
     let mut head = format!("{method} {path} HTTP/1.1\r\nHost: {}\r\n", to.host);
     for (name, value) in headers {
@@ -141,12 +160,8 @@ pub fn request_until(
     }
     head.push_str("\r\n");
     head.push_str(&payload);
-    stream.write_all(head.as_bytes())?;
-    read_head(BufReader::new(Timed {
-        stream,
-        wait: timeout,
-        end,
-    }))
+    stream.stream().write_all(head.as_bytes())?;
+    read_head(BufReader::new(stream))
 }
 
 fn read_head(mut stream: BufReader<Timed>) -> Outcome<Answer> {

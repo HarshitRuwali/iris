@@ -4,7 +4,7 @@
 //! A scenario with a `phone` key runs with the endpoint on a free port and two devices in the
 //! token file, `phone` and `watch`. `{"hears": [...]}` scripts the recogniser: one line for each
 //! recording, `TEXT <words>` or anything else, which is printed as it is; `EXIT` ends the process, `LAST <line>`
-//! after that line.
+//! after that line. A model directory with `missing` in its name does not load.
 //! With no line left it answers `TEXT`. The listener's unit is the data file [`UNIT`], so a
 //! scenario writes it, and its drop-ins, under `files`.
 //!
@@ -19,10 +19,15 @@
 //! | `headers` | more headers; one of the client's own is replaced, or left out with `null` |
 //! | `raw` | the whole request as a text instead |
 //! | `aside` | do not wait for the answer |
+//!
+//! or is a client that means no request: `{"drip": "GET / HTTP/1.1\r\nX: "}` sends that and then a
+//! byte now and then until it is cut off, and `{"crowd": 40}` opens so many connections, records how
+//! many of them are closed at once, and leaves two seconds later.
 
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -88,10 +93,11 @@ impl Endpoint {
         let text = format!(
             "#!/bin/sh\n\
              '{call}' \"$@\" \"score=$HOTWORDS_SCORE\" \"hotwords=$HOTWORDS_FILE\" \"bpe=$BPE_VOCAB\" 2>/dev/null\n\
+             case \"$2\" in *missing*) exit 1;; esac\n\
              echo READY\n\
              while read -r n; do\n\
              /usr/bin/head -c \"$n\" >/dev/null\n\
-             '{call}' heard \"$n\" 2>/dev/null\n\
+             '{call}' heard \"$n\" \"$2\" 2>/dev/null\n\
              echo x >>'{script}.n'\n\
              line=$(/usr/bin/sed -n \"$(/usr/bin/wc -l <'{script}.n')p\" '{script}')\n\
              [ \"$line\" = EXIT ] && exit 1\n\
@@ -117,18 +123,41 @@ impl Endpoint {
     }
 }
 
-/// A port nobody listens on now.
+/// A port nobody listens on now. It lies below the ports the system gives to outgoing connections:
+/// one of those would be taken by another sandbox's client before the relay listens on it.
 pub fn free_port() -> Result<u16> {
-    let probe = TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr());
-    Ok(with_context(probe, "finding a free port")?.port())
+    const FIRST: u32 = 20_000;
+    const COUNT: u32 = 12_000;
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    for _ in 0..COUNT {
+        // the test programs that run at the same time start at places of their own
+        let at = std::process::id().wrapping_mul(97);
+        let at = at.wrapping_add(NEXT.fetch_add(1, Ordering::SeqCst));
+        let port = (FIRST + at % COUNT) as u16;
+        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return Ok(port);
+        }
+    }
+    Err(Error::new("no free port for the phone endpoint"))
 }
 
-/// One request.
+/// What a step sends.
+#[derive(Clone, Debug)]
+enum Client {
+    /// One request.
+    Request(Vec<u8>),
+    /// The start of a request and then a byte now and then.
+    Drip(Vec<u8>),
+    /// So many connections that ask nothing.
+    Crowd(usize),
+}
+
+/// One step of the client.
 #[derive(Clone, Debug)]
 pub struct Call {
-    bytes: Vec<u8>,
+    client: Client,
     /// Do not wait for the answer.
-    pub aside: bool,
+    aside: bool,
 }
 
 /// A WAV of silence, `ms` long.
@@ -191,15 +220,26 @@ impl Call {
     pub fn parse(value: &Value) -> Result<Call> {
         let o = as_obj(value, "phone")?;
         let known = [
-            "path", "method", "as", "json", "text", "wav", "headers", "raw", "aside",
+            "path", "method", "as", "json", "text", "wav", "headers", "raw", "aside", "drip",
+            "crowd",
         ];
         unknown_keys(o, &known, "phone")?;
         let aside = opt_bool(o, "aside")?.unwrap_or(false);
+        Ok(Call {
+            client: Self::client(o)?,
+            aside,
+        })
+    }
+
+    fn client(o: &Obj) -> Result<Client> {
         if let Some(raw) = opt_str(o, "raw")? {
-            return Ok(Call {
-                bytes: raw.into_bytes(),
-                aside,
-            });
+            return Ok(Client::Request(raw.into_bytes()));
+        }
+        if let Some(start) = opt_str(o, "drip")? {
+            return Ok(Client::Drip(start.into_bytes()));
+        }
+        if let Some(count) = opt_u64(o, "crowd")? {
+            return Ok(Client::Crowd(count as usize));
         }
         let (kind, body) = body_of(o)?;
         let headers = headers_of(o, kind, body.len())?;
@@ -214,17 +254,19 @@ impl Call {
         }
         let mut bytes = (head + "\r\n").into_bytes();
         bytes.extend(body);
-        Ok(Call { bytes, aside })
+        Ok(Client::Request(bytes))
     }
 
     /// Send it to `port` and record the answer.
     pub fn send(&self, port: u16, recorder: &Arc<Recorder>, norm: &Normaliser) -> Result<()> {
-        let (bytes, recorder, norm) = (self.bytes.clone(), Arc::clone(recorder), norm.clone());
+        let (client, recorder, norm) = (self.client.clone(), Arc::clone(recorder), norm.clone());
         let ask = move || {
-            let event = match exchange(port, &bytes) {
-                Ok(answer) => shown(&answer, &norm),
-                Err(e) => json!({"failed": e.kind().to_string()}),
+            let event = match client {
+                Client::Request(bytes) => exchange(port, &bytes).map(|a| shown(&a, &norm)),
+                Client::Drip(start) => drip(port, &start),
+                Client::Crowd(count) => crowd(port, count, &recorder),
             };
+            let event = event.unwrap_or_else(|e| json!({"failed": e.kind().to_string()}));
             recorder.push("phone", event);
         };
         if self.aside {
@@ -249,6 +291,50 @@ fn exchange(port: u16, bytes: &[u8]) -> std::io::Result<Vec<u8>> {
     let mut answer = Vec::new();
     stream.read_to_end(&mut answer)?;
     Ok(answer)
+}
+
+/// Send `start` and then a byte five times a second, until the endpoint hangs up.
+fn drip(port: u16, start: &[u8]) -> std::io::Result<Value> {
+    let mut stream = TcpStream::connect(("127.0.0.1", port))?;
+    stream.set_read_timeout(Some(Duration::from_millis(200)))?;
+    stream.write_all(start)?;
+    for _ in 0..100 {
+        match stream.read(&mut [0; 64]) {
+            Ok(0) => return Ok(json!({"drip": "cut off"})),
+            Err(e) if e.kind() == ErrorKind::ConnectionReset => {
+                return Ok(json!({"drip": "cut off"}));
+            }
+            _ => {}
+        }
+        let _ = stream.write_all(b"a"); // the next read tells whether it is over
+    }
+    Ok(json!({"drip": "still open after 20 s"}))
+}
+
+/// Open `count` connections and record how many are closed at once; they are left two seconds
+/// later, which is recorded too.
+fn crowd(port: u16, count: usize, recorder: &Arc<Recorder>) -> std::io::Result<Value> {
+    let mut open = Vec::new();
+    for _ in 0..count {
+        let mut stream = TcpStream::connect(("127.0.0.1", port))?;
+        stream.set_read_timeout(Some(Duration::from_millis(5)))?;
+        let _ = stream.write_all(b"G");
+        open.push(stream);
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    let is_closed = |stream: &mut TcpStream| match stream.read(&mut [0; 8]) {
+        Ok(n) => n == 0,
+        Err(e) => e.kind() == ErrorKind::ConnectionReset,
+    };
+    let closed = open.iter_mut().map(is_closed).filter(|c| *c).count();
+    let recorder = Arc::clone(recorder);
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(2));
+        drop(open);
+        std::thread::sleep(Duration::from_millis(200));
+        recorder.push("phone", json!({"crowd": "left"}));
+    });
+    Ok(json!({"crowd": count, "closed": closed}))
 }
 
 /// The error code of a page the HTTP server itself answers a request with that it cannot read, `None`

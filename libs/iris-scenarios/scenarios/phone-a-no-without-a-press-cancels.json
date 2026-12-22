@@ -1,0 +1,225 @@
+{
+ "about": "A no without a press cancels the question and starts no run; a yes after it, even a pressed one, does not bring it back.",
+ "gateway": {
+  "runs": [
+   {
+    "events": [
+     {
+      "event": "message.delta",
+      "delta": "I would delete two backups. Yes or no?"
+     },
+     {
+      "event": "run.completed",
+      "delay_ms": 20
+     }
+    ]
+   },
+   {
+    "events": [
+     {
+      "event": "message.delta",
+      "delta": "Yes to what?"
+     },
+     {
+      "event": "run.completed",
+      "delay_ms": 20
+     }
+    ]
+   },
+   {
+    "events": [
+     {
+      "event": "message.delta",
+      "delta": "I would delete two backups. Yes or no?"
+     },
+     {
+      "event": "run.completed",
+      "delay_ms": 20
+     }
+    ]
+   },
+   {
+    "events": [
+     {
+      "event": "message.delta",
+      "delta": "I would delete two backups. Yes or no?"
+     },
+     {
+      "event": "run.completed",
+      "delay_ms": 20
+     }
+    ]
+   },
+   {
+    "events": [
+     {
+      "event": "message.delta",
+      "delta": "Yes to what?"
+     },
+     {
+      "event": "run.completed",
+      "delay_ms": 20
+     }
+    ]
+   }
+  ]
+ },
+ "phone": {},
+ "steps": [
+  {
+   "phone": {
+    "json": {
+     "text": "delete the old backups",
+     "audio": false
+    }
+   }
+  },
+  {
+   "phone": {
+    "json": {
+     "text": "no don't",
+     "audio": false
+    }
+   }
+  },
+  {
+   "phone": {
+    "json": {
+     "text": "yes",
+     "audio": false,
+     "press": true
+    }
+   }
+  },
+  {
+   "phone": {
+    "json": {
+     "text": "delete the old backups",
+     "audio": false
+    }
+   }
+  },
+  {
+   "phone": {
+    "json": {
+     "text": "yes but don't touch the new one",
+     "audio": false
+    }
+   }
+  },
+  {
+   "phone": {
+    "json": {
+     "text": "delete the old backups",
+     "audio": false
+    }
+   }
+  },
+  {
+   "phone": {
+    "json": {
+     "text": "cancel the timer",
+     "audio": false
+    }
+   }
+  },
+  {
+   "phone": {
+    "json": {
+     "text": "yes",
+     "audio": false,
+     "press": true
+    }
+   }
+  },
+  {
+   "wait": {
+    "lane": "matrix",
+    "contains": "Iris: ",
+    "timeout_s": 15,
+    "n": 8
+   }
+  }
+ ],
+  "expect": {
+    "fs": [
+      {"data":["context","voice-notes","voice-notes-room","voice-spool"],"spool":[],"voice-notes":[]}
+    ],
+    "gateway:run-1": [
+      {"POST":"/v1/runs","body":{"conversation_history":[],"input":"delete the old backups","instructions":{"base":"fnv:0c762d07d2","tail":"It is now <time>. Answer a question about the time, the date or the day from this, without a tool."},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-phone-<stamp>"}},
+      {"GET":"/v1/runs/run-1/events"},
+      {"GET":"/v1/runs/run-1"}
+    ],
+    "gateway:run-2": [
+      {"POST":"/v1/runs","body":{"conversation_history":[{"content":"no don't","role":"user"},{"content":"Okay, I won't do it.","role":"assistant"}],"input":"yes","instructions":{"base":"fnv:0c762d07d2","tail":"It is now <time>. Answer a question about the time, the date or the day from this, without a tool."},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-phone-<stamp>"}},
+      {"GET":"/v1/runs/run-2/events"},
+      {"GET":"/v1/runs/run-2"}
+    ],
+    "gateway:run-3": [
+      {"POST":"/v1/runs","body":{"conversation_history":[{"content":"no don't","role":"user"},{"content":"Okay, I won't do it.","role":"assistant"},{"content":"yes","role":"user"},{"content":"Yes to what?","role":"assistant"}],"input":"delete the old backups","instructions":{"base":"fnv:0c762d07d2","tail":"It is now <time>. Answer a question about the time, the date or the day from this, without a tool."},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-phone-<stamp>"}},
+      {"GET":"/v1/runs/run-3/events"},
+      {"GET":"/v1/runs/run-3"}
+    ],
+    "gateway:run-4": [
+      {"POST":"/v1/runs","body":{"conversation_history":[{"content":"no don't","role":"user"},{"content":"Okay, I won't do it.","role":"assistant"},{"content":"yes","role":"user"},{"content":"Yes to what?","role":"assistant"},{"content":"yes but don't touch the new one","role":"user"},{"content":"Okay, I won't do it.","role":"assistant"}],"input":"delete the old backups","instructions":{"base":"fnv:0c762d07d2","tail":"It is now <time>. Answer a question about the time, the date or the day from this, without a tool."},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-phone-<stamp>"}},
+      {"GET":"/v1/runs/run-4/events"},
+      {"GET":"/v1/runs/run-4"}
+    ],
+    "gateway:run-5": [
+      {"POST":"/v1/runs","body":{"conversation_history":[{"content":"no don't","role":"user"},{"content":"Okay, I won't do it.","role":"assistant"},{"content":"yes","role":"user"},{"content":"Yes to what?","role":"assistant"},{"content":"yes but don't touch the new one","role":"user"},{"content":"Okay, I won't do it.","role":"assistant"},{"content":"cancel the timer","role":"user"},{"content":"No timer is running.","role":"assistant"}],"input":"yes","instructions":{"base":"fnv:0c762d07d2","tail":"It is now <time>. Answer a question about the time, the date or the day from this, without a tool."},"model_options":{"reasoning":{"effort":"low"}},"session_id":"iris-voice-phone-<stamp>"}},
+      {"GET":"/v1/runs/run-5/events"},
+      {"GET":"/v1/runs/run-5"}
+    ],
+    "journal": [
+      "phone: no recogniser settings, speech to text is off (text requests work)",
+      "phone endpoint on 127.0.0.1:<port>",
+      "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
+      "phone: transcriber did not start, retrying on the first request: no recogniser configured",
+      "work terms file missing: only the site terms apply",
+      "phone: phone hermes in 22 chars, out 38 chars, <ms>",
+      "phone: http POST /v1/ask 200 device phone",
+      "phone: phone local in 8 chars, out 20 chars, <ms>",
+      "phone: http POST /v1/ask 200 device phone",
+      "phone: phone hermes in 3 chars, out 12 chars, <ms>",
+      "phone: http POST /v1/ask 200 device phone",
+      "phone: phone hermes in 22 chars, out 38 chars, <ms>",
+      "phone: http POST /v1/ask 200 device phone",
+      "phone: phone local in 31 chars, out 20 chars, <ms>",
+      "phone: http POST /v1/ask 200 device phone",
+      "phone: phone hermes in 22 chars, out 38 chars, <ms>",
+      "phone: http POST /v1/ask 200 device phone",
+      "phone: phone local in 16 chars, out 20 chars, <ms>",
+      "phone: http POST /v1/ask 200 device phone",
+      "phone: phone hermes in 3 chars, out 12 chars, <ms>",
+      "phone: http POST /v1/ask 200 device phone"
+    ],
+    "matrix": [
+      {"flags":["-q","--text-only"],"text":"You (phone, phone): delete the old backups","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: I would delete two backups. Yes or no?","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You (phone, phone): no don't","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Okay, I won't do it.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You (phone, phone): yes","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Yes to what?","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You (phone, phone): delete the old backups","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: I would delete two backups. Yes or no?","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You (phone, phone): yes but don't touch the new one","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Okay, I won't do it.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You (phone, phone): delete the old backups","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: I would delete two backups. Yes or no?","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You (phone, phone): cancel the timer","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: No timer is running.","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"You (phone, phone): yes","to":"matrix:!notes:sandbox.test"},
+      {"flags":["-q","--text-only"],"text":"Iris: Yes to what?","to":"matrix:!notes:sandbox.test"}
+    ],
+    "phone": [
+      {"body":{"asks_yes_no":true,"audio":null,"ms":"<ms>","path":"hermes","reply":"I would delete two backups. Yes or no?","spoken":"I would delete two backups. Yes or no?","transcript":"delete the old backups"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 200 OK"},
+      {"body":{"asks_yes_no":false,"audio":null,"ms":"<ms>","path":"local","reply":"Okay, I won't do it.","spoken":"Okay, I won't do it.","transcript":"no don't"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 200 OK"},
+      {"body":{"asks_yes_no":false,"audio":null,"ms":"<ms>","path":"hermes","reply":"Yes to what?","spoken":"Yes to what?","transcript":"yes"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 200 OK"},
+      {"body":{"asks_yes_no":true,"audio":null,"ms":"<ms>","path":"hermes","reply":"I would delete two backups. Yes or no?","spoken":"I would delete two backups. Yes or no?","transcript":"delete the old backups"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 200 OK"},
+      {"body":{"asks_yes_no":false,"audio":null,"ms":"<ms>","path":"local","reply":"Okay, I won't do it.","spoken":"Okay, I won't do it.","transcript":"yes but don't touch the new one"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 200 OK"},
+      {"body":{"asks_yes_no":true,"audio":null,"ms":"<ms>","path":"hermes","reply":"I would delete two backups. Yes or no?","spoken":"I would delete two backups. Yes or no?","transcript":"delete the old backups"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 200 OK"},
+      {"body":{"asks_yes_no":false,"audio":null,"ms":"<ms>","path":"local","reply":"No timer is running.","spoken":"No timer is running.","transcript":"cancel the timer"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 200 OK"},
+      {"body":{"asks_yes_no":false,"audio":null,"ms":"<ms>","path":"hermes","reply":"Yes to what?","spoken":"Yes to what?","transcript":"yes"},"headers":{"cache-control":"no-store","connection":"close","content-type":"application/json","server":"iris"},"status":"HTTP/1.0 200 OK"}
+    ]
+  }
+}
