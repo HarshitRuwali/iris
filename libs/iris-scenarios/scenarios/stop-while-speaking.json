@@ -6,6 +6,7 @@
     {"drop": {"session": {"text": "tell me about the weather today", "origin": "wake", "heard_ms": "auto"}}},
     {"wait": {"lane": "tts", "contains": "Third sentence", "timeout_s": 10}},
     {"wait": {"file": ".speaking", "exists": true, "timeout_s": 10}},
+    {"wait": {"lane": "audio", "contains": "First sentence", "timeout_s": 10}},
     {"write": {"file": ".barge", "content": "stop\n"}},
     {"wait": {"lane": "gateway:run-1", "contains": "stop", "timeout_s": 10}},
     {"wait": {"lane": "matrix", "contains": "Iris (stopped)", "timeout_s": 10}},

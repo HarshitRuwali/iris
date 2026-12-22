@@ -7,6 +7,7 @@
     {"wait": {"lane": "tts", "contains": "Third sentence", "timeout_s": 10}},
     {"wait": {"lane": "matrix", "contains": "Iris: First sentence", "timeout_s": 10}},
     {"wait": {"file": ".speaking", "exists": true, "timeout_s": 10}},
+    {"wait": {"lane": "audio", "contains": "First sentence", "timeout_s": 10}},
     {"write": {"file": ".barge", "content": "hold\n"}},
     {"wait": {"journal": "hold: 1 request(s) paused", "timeout_s": 10}},
     {"wait": {"lane": "ctl:.follow", "contains": "touched", "timeout_s": 10}},
