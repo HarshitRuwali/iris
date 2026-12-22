@@ -32,16 +32,15 @@ shader tools.
 - **The GPU is woken in time.** An idle integrated GPU runs at a tenth of its clock and needs
   about 200 ms of work to speed up. `Recogniser::wake` gives it that notice; the listener calls
   it in the silence that ends an utterance.
-
 - **Jobs stay short.** The kernel resets a GPU queue whose job runs for longer than two
   seconds. The work of a clip is cut into jobs of about 30 ms at full clock, so a long clip on a
   slow clock stays far from that limit.
 
 ## Needs
 
-A Vulkan 1.2 GPU with half-precision and 8-bit arithmetic and 16-bit storage, and access to its render
-node; a CPU with AVX2, FMA and F16C. About 750 MB of GPU memory, which on an integrated GPU is
-system memory. Clips up to one minute. On a desktop, access usually comes from the login on the
+A Vulkan 1.2 GPU with half-precision and 8-bit arithmetic and 16-bit storage, and access to its
+render node; a CPU with AVX2, FMA and F16C. About 750 MB of GPU memory, which on an integrated
+GPU is system memory. Clips up to one minute; longer ones go to sherpa-onnx. On a desktop, access usually comes from the login on the
 seat (`getfacl /dev/dri/renderD128`): a user service that starts without one cannot open the GPU
 and the listener falls back to sherpa-onnx.
 
