@@ -541,6 +541,8 @@ fn settings_env(p: &Paths, plan: &EnvPlan) -> Vec<(&'static str, String)> {
             format!("http://127.0.0.1:{fast_port}/v1/chat/completions"),
         ),
         ("IRIS_FAST_MODEL", "qwen3.8-27b".to_string()),
+        // Only read for a Claude model; inside the sandbox and absent, so no run can use a real key.
+        ("IRIS_FAST_KEY_FILE", path(&p.root.join("no-anthropic.key"))),
         ("IRIS_ROUTE", "1".to_string()),
         // iris-brain stays off (the default), and where it would be loaded from is inside the sandbox
         ("IRIS_BRAIN", "0".to_string()),
