@@ -17,9 +17,7 @@ concurrency:
 jobs:
   title:
     name: conventional title
-    runs-on: [self-hosted, linux, x64, iris-ci]
-    # A pull request from a fork never runs on the self-hosted runner.
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0

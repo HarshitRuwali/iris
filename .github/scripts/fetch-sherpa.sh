@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # Puts the prebuilt sherpa-onnx static library where the build finds it, and exports
 # SHERPA_ONNX_LIB_DIR for the later steps. The library is downloaded once per version into
-# $CI_SHERPA_DIR/v<version> (cache-env.sh sets CI_SHERPA_DIR); later jobs reuse it. Without
-# SHERPA_ONNX_LIB_DIR the sherpa-onnx-sys build script downloads the same archive (about
-# 157 MB) into its target directory.
+# $CI_SHERPA_DIR/v<version> (default ~/.cache/sherpa-onnx, which the workflow caches); later
+# jobs reuse it. Without SHERPA_ONNX_LIB_DIR the sherpa-onnx-sys build script downloads the
+# same archive (about 157 MB) into its target directory.
 #
 # The version is the one pinned in services/iris-listen/Cargo.toml and
 # services/iris-tts/Cargo.toml (both must agree). SHERPA_ARCHIVE_URL overrides the download
 # location (how this script is tested).
 set -euo pipefail
-: "${CI_SHERPA_DIR:?run cache-env.sh first}"
+CI_SHERPA_DIR=${CI_SHERPA_DIR:-$HOME/.cache/sherpa-onnx}
 cd "$(dirname "$0")/../.."
 
 versions=$(sed -nE 's/^sherpa-onnx = \{ version = "=([0-9.]+)".*/\1/p' \

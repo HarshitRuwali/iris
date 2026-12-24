@@ -1,10 +1,6 @@
-# Every job runs on the self-hosted runner (docs/contributing.md, "CI runner"), one job at a
-# time, so the jobs are ordered cheap first: changed paths, repo checks, pre-commit, python,
-# rust. Each later job waits for the earlier ones but runs whether they passed or not, so one
-# run still reports every failure.
-#
-# A pull request from a fork never reaches the runner: every job skips it. A maintainer pushes
-# the branch into this repository to get it checked.
+# Every job runs on a GitHub-hosted runner (docs/contributing.md, "CI"): a fresh machine per
+# job, so the jobs run side by side and nothing carries over but the caches below. A pull
+# request from a fork is checked like any other, with a read-only token and no secrets.
 name: ci
 on:
   pull_request:
@@ -20,8 +16,7 @@ concurrency:
 jobs:
   changes:
     name: changed paths
-    runs-on: [self-hosted, linux, x64, iris-ci]
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       rust: ${{ steps.paths.outputs.rust }}
@@ -38,25 +33,17 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: .github/scripts/changed-paths.sh "$GITHUB_EVENT_NAME" "$BASE_SHA" "$HEAD_SHA"
   checks:
-    # The three quick checks in one job: on one runner each extra job costs a runner start and
-    # a checkout, and none of them needs the others' output. Each step runs even when an
-    # earlier one failed.
+    # Three quick checks in one job. Each step runs even when an earlier one failed.
     name: repo checks
-    needs: [changes]
-    runs-on: [self-hosted, linux, x64, iris-ci]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
-    permissions:
-      contents: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           persist-credentials: false
           # gitleaks scans the history and tests/bug-properties-test.sh reads commits by hash.
           fetch-depth: 0
-      # gitleaks over the whole history, from its image pinned by digest (v8.30.0). The
-      # gitleaks action is not used: it assumes a fresh runner and fails on the persistent one
-      # (its /tmp download and cache files survive the previous run).
+      # gitleaks over the whole history, from its image pinned by digest (v8.30.0).
       - name: gitleaks
         run: >-
           docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/repo:ro"
@@ -65,27 +52,27 @@ jobs:
       # Every tests/*-test.sh; a new one is picked up by its name (tests/README.md).
       - run: tests/run-tests.sh shell
         if: ${{ !cancelled() }}
-      # The duplicate-code check (jscpd): it runs itself in a node container when the runner has
-      # no npx, which needs only Docker.
+      # The duplicate-code check (jscpd), through the runner's npx.
       - run: tests/duplicate-code-test.sh
         if: ${{ !cancelled() }}
   pre-commit:
     name: pre-commit hooks
-    needs: [changes, checks]
-    runs-on: [self-hosted, linux, x64, iris-ci]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           persist-credentials: false
-      - run: .github/scripts/cache-env.sh
       - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9  # v9.0.0
         with:
           version: '0.11.30'
           enable-cache: false
-      # pre-commit/action keeps its own actions/cache copy of the hook environments; here they
-      # persist in PRE_COMMIT_HOME. pre-commit-uv makes pre-commit build them with uv.
+      # The hook environments, built again when the hook list changes.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ~/.cache/pre-commit
+          key: pre-commit-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.pre-commit-config.yaml') }}
+      # pre-commit-uv makes pre-commit build the hook environments with uv.
       # The gitleaks hook only reads staged changes, so it can never fail here; the gitleaks
       # step of the repo checks job scans the whole history.
       - env:
@@ -95,15 +82,14 @@ jobs:
           pre-commit run --all-files --show-diff-on-failure
   python:
     name: python
-    needs: [changes, checks, pre-commit]
-    runs-on: [self-hosted, linux, x64, iris-ci]
-    if: ${{ !cancelled() && needs.changes.outputs.python != 'false' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    needs: [changes]
+    runs-on: ubuntu-24.04
+    if: ${{ !cancelled() && needs.changes.outputs.python != 'false' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           persist-credentials: false
-      - run: .github/scripts/cache-env.sh
       # The version the box runs the services with, as the python3 on PATH (a venv from uv):
       # tests/run-tests.sh starts every test with `python3 -I`.
       - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9  # v9.0.0
@@ -118,15 +104,14 @@ jobs:
       - run: tests/run-tests.sh python
   claude-runs:
     name: iris-claude-runs tests
-    needs: [changes, checks, pre-commit, python]
-    runs-on: [self-hosted, linux, x64, iris-ci]
-    if: ${{ !cancelled() && needs.changes.outputs.python != 'false' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    needs: [changes]
+    runs-on: ubuntu-24.04
+    if: ${{ !cancelled() && needs.changes.outputs.python != 'false' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           persist-credentials: false
-      - run: .github/scripts/cache-env.sh
       - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9  # v9.0.0
         with:
           version: '0.11.30'
@@ -147,21 +132,29 @@ jobs:
         run: python3 -I tests/claude-runs-relay-contract-test.py
   rust:
     name: rust
-    needs: [changes, checks, pre-commit, python, claude-runs]
-    runs-on: [self-hosted, linux, x64, iris-ci]
-    if: ${{ !cancelled() && needs.changes.outputs.rust != 'false' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    needs: [changes]
+    runs-on: ubuntu-24.04
+    if: ${{ !cancelled() && needs.changes.outputs.rust != 'false' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           persist-credentials: false
-      # CARGO_HOME, RUSTUP_HOME and CARGO_TARGET_DIR point into the runner's persistent cache
-      # (pr/ or main/ by event), so builds are incremental from one run to the next.
-      - run: .github/scripts/cache-env.sh rust
-      - run: .github/scripts/setup-rust.sh
+      # No argument: install what rust-toolchain.toml names (channel and components).
+      - run: rustup toolchain install --profile minimal --no-self-update
+      # The registry and the built dependencies. GitHub keeps the caches of pull requests apart
+      # from master's; only master saves, so pull requests cannot push its cache out.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       # sherpa-onnx-sys would download a prebuilt static archive (about 157 MB) into the target
-      # directory; the library is kept once per version instead and SHERPA_ONNX_LIB_DIR names it.
-      # The version is pinned in services/iris-listen/Cargo.toml and services/iris-tts/Cargo.toml.
+      # directory; the library is cached once per version instead and SHERPA_ONNX_LIB_DIR names
+      # it. The version is pinned in services/iris-listen/Cargo.toml and
+      # services/iris-tts/Cargo.toml.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ~/.cache/sherpa-onnx
+          key: sherpa-onnx-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('services/iris-listen/Cargo.toml', 'services/iris-tts/Cargo.toml') }}
       - run: .github/scripts/fetch-sherpa.sh
       # Python 3.14, the version the box runs the services with, is set up before cargo test:
       # the relay scenarios (libs/iris-scenarios) run the Python relay as a process, and the

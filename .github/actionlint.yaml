@@ -1,4 +1,0 @@
-# The label the self-hosted runner carries besides the built-in self-hosted, linux and x64.
-self-hosted-runner:
-  labels:
-    - iris-ci

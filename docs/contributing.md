@@ -24,53 +24,33 @@ The rules the code relies on without a type or a test saying so, how strongly ea
 (enumerated, argued, bounded or refuted) and the checks that hold them are catalogued in
 [invariants.md](invariants.md).
 
-## CI runner
+## CI
 
-Every workflow job (`.github/workflows/`) runs on a self-hosted runner VM, not on GitHub-hosted
-runners.
+Every workflow job (`.github/workflows/`) runs on a GitHub-hosted runner, a fresh machine for
+each job.
 
-- **Labels:** `runs-on: [self-hosted, linux, x64, iris-ci]` on every job. The VM is
-  long-lived (not ephemeral), runs one job at a time and needs Docker (the duplicate-code check
-  runs in a `node:lts-slim` container), `curl` and a C/C++ toolchain. The runner user is in the
-  `docker` group.
-- **Fork pull requests:** every job has the job-level condition
-  `github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository`,
-  so a pull request from a fork starts no job on the runner (the checks stay absent). A
-  maintainer reviews the change and pushes the branch into this repository; the pull request
-  from that branch is then checked. The workflows never use `pull_request_target`. Before the
-  repository goes public, also set "Require approval for all external contributors"
-  ([Publishing](publishing.md)). `tests/workflow-safety-test.sh` fails on a job without the
-  guard or with another runner label.
-- **Job order:** one runner runs one job at a time, so the cheap jobs go first: `changed paths`
-  (decides what to skip), `repo checks` (gitleaks, the shell tests and the duplicate-code check
-  as steps of one job), `pre-commit hooks`, `python`, `iris-claude-runs tests` (the tests that need
-  PyYAML, from hash-pinned requirements), then `rust`. Each job runs even when an
-  earlier one failed, so a run reports every failure. On a pull request the `rust` job is
-  skipped when no Rust-relevant file changed and the `python` job when only `Cargo.lock`
-  changed (`.github/scripts/changed-paths.sh` lists the paths); a push to `master` always runs
-  everything. A new push to a pull request cancels its run in progress; a push to `master` is
-  never cancelled.
-- **Caches** live under `/srv/ci-cache` on the VM, owned by the runner user, and survive between
-  jobs. A pull request and a push to `master` never share a tree: `.github/scripts/cache-env.sh`
-  puts a `pull_request` run under `pr/` and everything else under `main/`, and a `main/` job
-  never reads `pr/`.
+- **Label:** `runs-on: ubuntu-24.04` on every job. Never add a self-hosted label: the repository
+  is public, so anyone can open a pull request, and a machine of our own must not run its code.
+  `tests/workflow-safety-test.sh` fails on any other label.
+- **Fork pull requests** are checked like any other, with a read-only token and no secrets. GitHub
+  holds the first run of a new contributor until a maintainer approves it. The workflows never
+  use `pull_request_target`.
+- **Jobs** run side by side: `changed paths` (decides what to skip), `repo checks` (gitleaks, the
+  shell tests and the duplicate-code check as steps of one job), `pre-commit hooks`, `python`,
+  `iris-claude-runs tests` (the tests that need PyYAML, from hash-pinned requirements) and `rust`.
+  On a pull request the `rust` job is skipped when no Rust-relevant file changed and the
+  Python jobs when only `Cargo.lock` changed (`.github/scripts/changed-paths.sh` lists the paths);
+  a push to `master` always runs everything. A new push to a pull request cancels its run in
+  progress; a push to `master` is never cancelled.
+- **Caches** are GitHub's own. One made by a pull request is never read by a `master` build.
 
-  | Path | Holds |
+  | Cache | Renewed when |
   |---|---|
-  | `cargo/<scope>` | `CARGO_HOME` (registry, git checkouts, `cargo` and `rustup`), with the toolchain in `cargo/<scope>/rustup` |
-  | `target/<scope>/<runner>/rust` | `CARGO_TARGET_DIR` of the `rust` job (incremental builds), one per runner |
-  | `uv/<scope>/cache`, `uv/<scope>/python` | the `uv` cache and the Python builds `uv` installs |
-  | `pre-commit/<scope>` | `PRE_COMMIT_HOME` (hook environments) |
-  | `sherpa/<scope>/v<version>` | the prebuilt sherpa-onnx static library, once per version (`SHERPA_ONNX_LIB_DIR`) |
+  | the cargo registry and built dependencies (written by `master` only) | `Cargo.lock`, a manifest or the toolchain changes |
+  | the prebuilt sherpa-onnx static library (`.github/scripts/fetch-sherpa.sh`) | the manifest of `iris-listen` or `iris-tts` changes |
+  | the pre-commit hook environments | `.pre-commit-config.yaml` changes |
 
-  `<scope>` is `pr` or `main`; `<runner>` is the runner's name. Runners on one VM share every
-  cache except the target directory: two jobs building different branches into one target
-  directory could swap a test binary between one job's build and its run. A target directory
-  over 6 GB (`CI_TARGET_MAX_GB`) is cleared before the build, so the disk cannot fill up.
-- **Clearing a cache:** on the VM, as the runner user, remove the directory, for example
-  `rm -rf /srv/ci-cache/target/pr` for a pull request build that misbehaves, or
-  `rm -rf /srv/ci-cache/*/pr` for all pull request caches. The next job recreates what it
-  needs and runs cold. Nothing else keeps state between jobs.
+  To start cold, delete a cache under Actions, Caches, or with `gh cache delete <key>`.
 
 ## Where the extras live
 
@@ -106,7 +86,7 @@ are in its [README](../hermes/jobs/t3-digest/README.md); the Hermes skill is
 - Pre-commit hooks (`.pre-commit-config.yaml`): whitespace and YAML checks,
   `gitleaks`, `safelint` (Python and Rust safety rules), `ruff` and
   `ruff-format`, `shellcheck`, `yamllint`. CI runs the same hooks. Rust
-  `fmt`, `clippy` and `test` run in CI's `rust` job (see "CI runner" above) and, for development,
+  `fmt`, `clippy` and `test` run in CI's `rust` job (see "CI" above) and, for development,
   through the `rust:1-slim` container, so nothing is installed on the host for them.
   `deploy/voice/install.sh all` is the exception: its `listen`, `corpus`, `tts`, `google`, `probe`, `autodeploy` and `hermes-plugins` components call `cargo build --release` themselves
   (`hermes-plugins` for the `iris-matrix-send` command, `google` for `iris-google`, `probe` for `iris-probe`), so
