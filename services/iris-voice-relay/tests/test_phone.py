@@ -413,13 +413,13 @@ while True:
 """
 
 
-def fake_transcriber(mode="ok", **kw):
+def fake_transcriber(mode="ok", idle_s=0, **kw):
     d = pathlib.Path(tempfile.mkdtemp(dir=TMP))
     script, counter = d / "child.py", d / "count"
     script.write_text(FAKE_CHILD)
     cmd = [sys.executable, "-I", str(script), mode, str(counter)]
     t = p.Transcriber(cmd, dict(os.environ), log=LOGS.append, **kw)
-    t.counter = counter
+    t.counter, t.idle_s = counter, idle_s
     return t
 
 
@@ -474,6 +474,87 @@ def test_a_bad_reply_a_silent_child_and_a_missing_ready_fail_the_request():
         raised(p.TranscribeError, t.transcribe, b"\x00" * 4),
         "a missing binary did not raise TranscribeError",
     )
+
+
+def wait_for(condition, what, seconds=10):
+    end = time.monotonic() + seconds
+    while not condition():
+        check(time.monotonic() < end, what)
+        time.sleep(0.01)
+
+
+def test_an_idle_transcriber_is_unloaded_and_the_next_request_loads_it_again():
+    t = fake_transcriber(idle_s=0.3)
+    try:
+        check(not t.loaded(), "loaded before anything was asked")
+        check(t.transcribe(b"\x00" * 4) == "got 4 run 1", "first request")
+        child = t.child
+        check(t.loaded(), "not loaded after a request")
+        wait_for(lambda: not t.loaded(), "an idle child was kept")
+        wait_for(lambda: t.child is None, "the ended child was kept")
+        check(child.poll() is not None, "the child still runs")
+        check(launches(t) == 1, "it was started again with nothing to do")
+        check(t.transcribe(b"\x00" * 6) == "got 6 run 2", "the request after it")
+    finally:
+        t.close()
+
+
+def test_a_transcriber_in_use_is_not_unloaded():
+    t = fake_transcriber(idle_s=0.5)
+    try:
+        end = time.monotonic() + 1.5
+        while time.monotonic() < end:  # three times the idle time, never idle for it
+            check(
+                t.transcribe(b"\x00" * 4) == "got 4 run 1", "unloaded between requests"
+            )
+            time.sleep(0.05)
+    finally:
+        t.close()
+
+
+def test_an_idle_time_of_zero_keeps_the_transcriber():
+    t = fake_transcriber()
+    before = threading.active_count()
+    try:
+        t.start()
+        time.sleep(0.2)
+        check(t.loaded(), "unloaded with no idle time set")
+        check(threading.active_count() <= before + 1, "a thread waits for nothing")
+    finally:
+        t.close()
+
+
+def test_a_child_that_took_the_place_of_another_is_unloaded_when_idle():
+    t = fake_transcriber(idle_s=0.4)
+    try:
+        t.start()
+        other = fake_transcriber()
+        t.replace((other.cmd, other.env))
+        check(launches(other) == 1 and t.loaded(), "the other child did not take over")
+        wait_for(lambda: t.child is None, "the child that took over was kept")
+        check(t.transcribe(b"\x00" * 4) == "got 4 run 2", "the settings it came with")
+        check(launches(t) == 1, "the old settings were loaded again")
+    finally:
+        t.close()
+
+
+def test_the_idle_setting():
+    with saved_env():
+        for raw, want in (
+            (None, 600),
+            ("", 600),
+            ("90", 90),
+            ("0", 0),
+            ("-5", 600),
+            ("nan", 600),
+            ("inf", 600),
+            ("soon", 600),
+        ):
+            os.environ.pop("IRIS_PHONE_IDLE_S", None)
+            if raw is not None:
+                os.environ["IRIS_PHONE_IDLE_S"] = raw
+            check(p.idle_setting() == want, f"{raw!r}: {p.idle_setting()}")
+            check(p.make_transcriber(m).idle_s == want, f"{raw!r} is not used")
 
 
 def test_audio_the_protocol_refuses_is_refused_before_anything_starts():
@@ -1083,6 +1164,13 @@ class FakeBrain:
 class FakeTranscriber:
     def __init__(self):
         self.pcm, self.fail = [], False
+        self.is_loaded, self.starts = True, []
+
+    def loaded(self):
+        return self.is_loaded
+
+    def start(self):
+        self.starts.append(len(self.pcm))
 
     def transcribe(self, pcm):
         self.pcm.append(pcm)
@@ -1329,6 +1417,29 @@ def raw_request(h, lines):
     with socket.create_connection(("127.0.0.1", h.server.port), timeout=10) as s:
         s.sendall(("\r\n".join(lines) + "\r\n\r\n").encode())
         return s.recv(4096).split(b"\r\n")[0].decode()
+
+
+def test_a_recording_that_comes_in_loads_an_unloaded_transcriber_meanwhile():
+    with http_server() as h:
+        wav = make_wav(frames=400)
+        check(h.ask_wav(wav)[0] == 200, "with a loaded transcriber")
+        check(h.transcriber.starts == [], "a loaded transcriber was started again")
+        h.transcriber.is_loaded = False
+        check(h.ask_json({"text": "hi"})[0] == 200, "a text request")
+        check(h.transcriber.starts == [], "a text request loaded the transcriber")
+        head = (
+            f"POST /v1/ask HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {h.token}\r\n"
+            f"Content-Type: audio/wav\r\nContent-Length: {len(wav)}\r\n\r\n"
+        )
+        with socket.create_connection(("127.0.0.1", h.server.port), timeout=10) as s:
+            s.sendall(head.encode() + wav[:10])
+            wait_for(lambda: h.transcriber.starts, "nothing loads during the upload")
+            check(h.transcriber.starts == [1], "it was heard before it was all there")
+            s.sendall(wav[10:])
+            check(b" 200 " in s.recv(4096).split(b"\r\n")[0], "the answer")
+        check(len(h.transcriber.pcm) == 2, "the recording was not heard once")
+        raw_request(h, ["POST /v1/ask HTTP/1.1", "Host: x", "Content-Type: audio/wav"])
+        check(len(h.transcriber.starts) == 1, "a request without a token loaded it")
 
 
 def test_http_length_rules():

@@ -19,10 +19,12 @@ terminates TLS. No setting widens the address.
    `127.0.0.1:8651`.
 2. The token is checked before anything else, for every path and for GET, POST, PUT, PATCH,
    DELETE, HEAD and OPTIONS (any other method gets a 501 and nothing runs).
-3. A recording is transcribed by one warm `iris-listen --transcribe <dir>` child the relay
-   keeps (see [iris-listen](config/iris-listen.md#iris-listen): no microphone, no wake
+3. A recording is transcribed by one `iris-listen --transcribe <dir>` child of the relay
+   (see [iris-listen](config/iris-listen.md#iris-listen): no microphone, no wake
    detection). It is started when the relay starts if at least one device token exists, and
-   otherwise on the first recording. The model directory, hotwords file, vocabulary and
+   otherwise on the first recording. After ten minutes without a recording it is unloaded
+   (`IRIS_PHONE_IDLE_S`), and the next recording loads it again
+   ([Recogniser](#recogniser)). The model directory, hotwords file, vocabulary and
    score come from the desk listener's own unit (see [Recogniser](#recogniser)). A text
    request skips this step.
 4. The request goes through the relay's own order, once and synchronously, in the request's
@@ -205,8 +207,16 @@ again after a minute or when they change. For the time of a load both models are
 listener itself takes a changed unit up only when it is restarted. Two things are not read: the
 unit's `EnvironmentFile`, and drop-ins outside `~/.config/systemd/user`.
 
-The recogniser is a second copy of the model, so it costs memory next to the desk
-listener's, and it runs at `nice 10`, below `iris-listen` and `iris-tts` (`Nice=5`), so the
+The recogniser is a second copy of the model, about 1 GB next to the desk listener's, so it is
+in memory only while the phone is used. When no recording came for `IRIS_PHONE_IDLE_S` seconds
+(default 600) the child is ended and the journal says `phone: transcriber unloaded, no recording
+for a while`. The next recording starts it again as soon as its headers have arrived and the token
+is checked, so the model loads while the recording uploads; that request takes longer by what is
+left of the load (about 3 seconds on a 16-thread desktop CPU, more on a slower one). The ones
+after it find it loaded. `IRIS_PHONE_IDLE_S=0` keeps it loaded for good, for a machine with memory
+to spare. A text request never loads it.
+
+It runs at `nice 10`, below `iris-listen` and `iris-tts` (`Nice=5`), so the
 desk loop gets the CPU first.
 
 ## Limits and bounds

@@ -183,6 +183,9 @@ pub enum PhonePort {
     Bad,
 }
 
+/// The default of `IRIS_PHONE_IDLE_S`.
+const PHONE_IDLE_S: f64 = 600.0;
+
 /// The settings of the phone endpoint.
 #[derive(Clone, Debug)]
 pub struct Phone {
@@ -190,6 +193,8 @@ pub struct Phone {
     pub tokens: PathBuf,
     /// How long a request waits for Hermes.
     pub run_wait: std::time::Duration,
+    /// The recogniser is unloaded after so long without a recording, `None` for never.
+    pub idle: Option<std::time::Duration>,
     pub listen_bin: String,
     /// The recogniser's model directory, `""` for the one the desk listener runs.
     pub model: String,
@@ -411,6 +416,17 @@ fn api_key(file: &Path) -> Result<Secret, StartError> {
     })
 }
 
+/// `IRIS_PHONE_IDLE_S`: 0 keeps the recogniser loaded; no number from zero up is the default.
+fn phone_idle(r: &Reader<'_>) -> Option<std::time::Duration> {
+    let seconds = r.number("IRIS_PHONE_IDLE_S", PHONE_IDLE_S);
+    let seconds = if (0.0..f64::INFINITY).contains(&seconds) {
+        seconds
+    } else {
+        PHONE_IDLE_S
+    };
+    (seconds > 0.0).then(|| crate::clock::span(seconds))
+}
+
 fn phone(r: &Reader<'_>) -> Result<Phone, StartError> {
     let home = paths::home_dir(r.0)?;
     let port = r.text("IRIS_PHONE_PORT", "8651");
@@ -428,6 +444,7 @@ fn phone(r: &Reader<'_>) -> Result<Phone, StartError> {
         port,
         tokens: r.path("IRIS_PHONE_TOKENS", ".config/iris/phone-tokens")?,
         run_wait: crate::clock::span(r.seconds("IRIS_PHONE_RUN_S", 120.0)),
+        idle: phone_idle(r),
         listen_bin: r.command("IRIS_LISTEN_BIN", ".local/bin/iris-listen")?,
         model: r.text("IRIS_PHONE_PARAKEET", ""),
         units: named.into_iter().chain([installed]).collect(),
@@ -636,6 +653,20 @@ pub mod tests {
         assert_eq!((c.talk.call_min, c.talk.call_min_ignored), (45, false));
         assert_eq!(c.talk.follow_chain, 2);
         assert_eq!(c.fast.latlon, Some((1.5, -2.0)));
+        for (raw, want) in [
+            ("", Some(600)),
+            ("90", Some(90)),
+            ("0", None),
+            ("-5", Some(600)),
+            ("nan", Some(600)),
+            ("inf", Some(600)),
+            ("soon", Some(600)),
+        ] {
+            let c = config(&dir, &[("IRIS_PHONE_IDLE_S", raw)]);
+            let want = want.map(std::time::Duration::from_secs);
+            assert_eq!(c.phone.idle, want, "{raw:?}");
+        }
+        assert!(config(&dir, &[]).phone.idle.is_some());
         let claude = ("IRIS_FAST_MODEL", "claude-haiku-5-5");
         let c = config(&dir, &[claude, ("IRIS_FAST_URL", "http://x/")]);
         assert_eq!((c.fast.url.as_str(), c.fast.keepalive_s), (CLAUDE_URL, 0.0));

@@ -1,7 +1,8 @@
-//! Speech to text for the phone: one warm `iris-listen --transcribe <model>` child. It prints
+//! Speech to text for the phone: one `iris-listen --transcribe <model>` child. It prints
 //! `READY ...` once loaded; then a line with the byte count and that many bytes of samples go in,
 //! and one line `TEXT <words>` comes out. One recording at a time. A child that dies, hangs or
-//! answers anything else is killed and costs its request; the next one starts a new child.
+//! answers anything else is killed and costs its request; the next one starts a new child. The
+//! child holds a whole speech model, so it is ended once no recording came for `Phone::idle`.
 
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -116,6 +117,8 @@ impl Drop for Running {
 #[derive(Default)]
 struct Hearing {
     running: Option<Running>,
+    /// When `running` was last ready or answered.
+    used: Option<Instant>,
     /// The settings `running` has or had, once a child was ready with them.
     proven: Option<Setup>,
     /// A child with other settings is loading.
@@ -148,6 +151,50 @@ impl Ear {
         self.with_child(|_| Ok(()))
     }
 
+    /// A recording is about to come in: load the model while it does, unless it is loaded or a
+    /// request uses or loads it now. The request itself reports a model that does not load.
+    pub fn load_ahead(self: &Arc<Self>) {
+        let unloaded = match self.hearing.try_lock() {
+            Ok(mut hearing) => !hearing.running.as_mut().is_some_and(Running::is_running),
+            Err(_) => false,
+        };
+        if unloaded {
+            let ear = Arc::clone(self);
+            spawn("phone ear", move || {
+                let _ = ear.warm();
+            });
+        }
+    }
+
+    /// End `hearing`'s child, which has just become ready, once it was idle for long enough.
+    fn watch(self: &Arc<Self>, hearing: &mut Hearing) {
+        hearing.used = Some(Instant::now());
+        let child = hearing.running.as_ref().map(|r| r.child.id());
+        if let (Some(id), Some(idle)) = (child, self.phone.idle) {
+            let ear = Arc::clone(self);
+            spawn("phone ear idle", move || ear.unload_idle(id, idle));
+        }
+    }
+
+    /// Wait until the child `id` had nothing to do for `idle` and end it. Another child in its
+    /// place has a thread of its own.
+    fn unload_idle(&self, id: u32, idle: Duration) {
+        let mut left = idle;
+        loop {
+            std::thread::sleep(left);
+            let mut hearing = lock(&self.hearing);
+            if hearing.running.as_ref().is_none_or(|r| r.child.id() != id) {
+                return;
+            }
+            left = idle.saturating_sub(hearing.used.map_or(idle, |at| at.elapsed()));
+            if left.is_zero() {
+                hearing.running = None;
+                drop(hearing);
+                return log("phone: transcriber unloaded, no recording for a while");
+            }
+        }
+    }
+
     /// The words in `pcm`, `""` for none, or what went wrong with the child.
     pub fn hear(self: &Arc<Self>, pcm: &[u8]) -> Result<String, &'static str> {
         self.with_child(|child| child.hear(pcm))
@@ -160,13 +207,19 @@ impl Ear {
     ) -> Result<R, &'static str> {
         let mut hearing = lock(&self.hearing);
         let setup = self.setup(&mut hearing).ok_or("no recogniser configured")?;
-        let mut child = match hearing.running.take_if(|c| c.is_running()) {
+        let kept = hearing.running.take_if(|c| c.is_running());
+        let is_new = kept.is_none();
+        let mut child = match kept {
             Some(child) => child,
             None => Running::start(&self.phone.listen_bin, &setup)?,
         };
         hearing.proven = Some(setup);
         let answer = ask(&mut child)?;
         hearing.running = Some(child);
+        hearing.used = Some(Instant::now());
+        if is_new {
+            self.watch(&mut hearing);
+        }
         Ok(answer)
     }
 
@@ -193,7 +246,7 @@ impl Ear {
 
     /// Load a child with `setup` and let it take the place of the one that hears once it is
     /// ready. One that does not get there changes nothing.
-    fn replace(&self, setup: Setup) {
+    fn replace(self: &Arc<Self>, setup: Setup) {
         let loaded = Running::start(&self.phone.listen_bin, &setup);
         let mut hearing = lock(&self.hearing);
         hearing.loading = false;
@@ -201,6 +254,7 @@ impl Ear {
             Ok(child) => {
                 hearing.running = Some(child); // the old one ends here
                 hearing.proven = Some(setup);
+                self.watch(&mut hearing);
             }
             Err(why) => {
                 hearing.failed = Some((setup, Instant::now()));
@@ -210,5 +264,109 @@ impl Ear {
                 ));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::PhonePort;
+    use iris_core::scratch::Scratch;
+    use std::path::Path;
+
+    /// Stands in for `iris-listen`: `READY`, then the size of each recording. Every start adds a
+    /// line to `starts` beside it.
+    const CHILD: &str = r#"#!/bin/sh
+echo x >> "$(dirname "$0")/starts"
+echo READY
+while read -r n; do head -c "$n" > /dev/null; echo "TEXT got $n"; done
+"#;
+
+    fn ear(dir: &Path, idle: Option<Duration>) -> Arc<Ear> {
+        let bin = dir.join("listen");
+        iris_core::atomic::write_mode(&bin, CHILD.as_bytes(), 0o755).expect("the child");
+        Ear::new(Phone {
+            port: PhonePort::Off,
+            tokens: dir.join("tokens"),
+            run_wait: Duration::from_secs(1),
+            idle,
+            listen_bin: bin.to_string_lossy().into_owned(),
+            model: "model".to_string(),
+            units: Vec::new(),
+            given: Vec::new(),
+            home: dir.to_path_buf(),
+            runtime: dir.to_path_buf(),
+        })
+    }
+
+    fn starts(dir: &Path) -> usize {
+        std::fs::read_to_string(dir.join("starts")).map_or(0, |s| s.lines().count())
+    }
+
+    fn is_loaded(ear: &Ear) -> bool {
+        lock(&ear.hearing).running.is_some()
+    }
+
+    fn wait_for(what: &str, mut met: impl FnMut() -> bool) {
+        let end = Instant::now() + Duration::from_secs(10);
+        while !met() {
+            assert!(Instant::now() < end, "{what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn an_idle_child_is_ended_and_the_next_recording_starts_another() {
+        let dir = Scratch::new("ear-idle").expect("scratch");
+        let ear = ear(dir.path(), Some(Duration::from_millis(300)));
+        assert_eq!(ear.hear(&[0; 4]).as_deref(), Ok("got 4"));
+        assert!(is_loaded(&ear));
+        wait_for("an idle child was kept", || !is_loaded(&ear));
+        assert_eq!(starts(dir.path()), 1);
+        assert_eq!(ear.hear(&[0; 6]).as_deref(), Ok("got 6"));
+        assert_eq!(starts(dir.path()), 2);
+        wait_for("the second child was kept", || !is_loaded(&ear));
+    }
+
+    #[test]
+    fn a_child_in_use_is_kept_and_without_an_idle_time_any_is() {
+        let dir = Scratch::new("ear-busy").expect("scratch");
+        let busy = ear(dir.path(), Some(Duration::from_millis(500)));
+        let end = Instant::now() + Duration::from_millis(1500);
+        while Instant::now() < end {
+            assert_eq!(busy.hear(&[0; 2]).as_deref(), Ok("got 2"));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(starts(dir.path()), 1);
+        let dir = Scratch::new("ear-kept").expect("scratch");
+        let kept = ear(dir.path(), None);
+        kept.warm().expect("a child");
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(is_loaded(&kept));
+    }
+
+    #[test]
+    fn a_child_that_took_the_place_of_another_is_ended_when_idle() {
+        let dir = Scratch::new("ear-other").expect("scratch");
+        let ear = ear(dir.path(), Some(Duration::from_millis(400)));
+        ear.warm().expect("a child");
+        ear.replace(Setup {
+            model: "other".to_string(),
+            env: Default::default(),
+        });
+        assert_eq!(starts(dir.path()), 2);
+        assert!(is_loaded(&ear));
+        wait_for("the child that took over was kept", || !is_loaded(&ear));
+    }
+
+    #[test]
+    fn a_recording_on_its_way_loads_an_unloaded_child_once() {
+        let dir = Scratch::new("ear-ahead").expect("scratch");
+        let ear = ear(dir.path(), None);
+        ear.load_ahead();
+        wait_for("nothing was loaded", || is_loaded(&ear));
+        ear.load_ahead();
+        assert_eq!(ear.hear(&[0; 8]).as_deref(), Ok("got 8"));
+        assert_eq!(starts(dir.path()), 1);
     }
 }
