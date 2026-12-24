@@ -173,11 +173,7 @@ jobs:
       - uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f  # v2.90.18
         with:
           tool: cargo-nextest@0.9.152
-      # A scenario mostly waits (for the relay to start, for quiet), so twice as many run at once
-      # as the runner has cores.
       - run: cargo nextest run --workspace --locked --no-fail-fast
-        env:
-          IRIS_SCENARIOS_JOBS: 8
       # nextest does not run doctests.
       - run: cargo test --workspace --locked --doc
       # The Python relay's matcher (iris_intents.py) and the Rust grammar of libs/iris-intents must
