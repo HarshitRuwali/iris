@@ -27,7 +27,7 @@
       "phone: transcriber did not start, retrying on the first request: no recogniser configured",
       "phone: transcriber failed: no recogniser configured",
       "phone: http POST /v1/ask 503 device phone",
-      "phone: phone local in 14 chars, out 26 chars, <ms>",
+      "phone: phone local in 14 chars, out <n> chars, <ms>",
       "phone: http POST /v1/ask 200 device phone"
     ],
     "matrix": [

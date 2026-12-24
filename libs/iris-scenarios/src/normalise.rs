@@ -15,7 +15,9 @@
 //!   programs parse those lines;
 //! - **the time of day** in replies (`It's 3:25.`, the date, `until 14:05`) and in the
 //!   instructions and the fast tier's prompt (`It is now ...`, `Now: ...`) becomes `<time>`,
-//!   `<date>` and `<HH:MM>`;
+//!   `<date>` and `<HH:MM>`. A phone request answered on the spot has its reply's length as `<n>` in
+//!   the journal, since a reply with the weekday in it is longer on some days than on others (the
+//!   reply itself is compared as text);
 //! - **the long fixed prompts** (the gateway's `instructions` and the fast tier's system
 //!   prompt) are replaced by a hash of their fixed part, with the changing notes after them
 //!   kept as text: a change to the prompt shows up as a changed hash, which is a behaviour
@@ -459,12 +461,25 @@ fn mask_key_fault(line: &str) -> String {
     }
 }
 
-/// The time a phone request took, the last thing in its line.
+/// The time a phone request took, the last thing in its line, and the length of a local reply,
+/// which may name the day.
 fn mask_phone_ms(line: &str) -> String {
     let took = line.strip_prefix("phone: ").and(line.rsplit_once(", "));
     match took {
-        Some((head, tail)) if tail.ends_with(" ms") => format!("{head}, <ms>"),
+        Some((head, tail)) if tail.ends_with(" ms") => {
+            format!("{}, <ms>", mask_local_length(head))
+        }
         _ => line.to_string(),
+    }
+}
+
+/// `phone: <device> local in 14 chars, out 26 chars` with the second number as `<n>`.
+fn mask_local_length(head: &str) -> String {
+    match head.rsplit_once(", out ") {
+        Some((asked, out)) if asked.contains(" local in ") && out.ends_with(" chars") => {
+            format!("{asked}, out <n> chars")
+        }
+        _ => head.to_string(),
     }
 }
 
@@ -575,6 +590,28 @@ mod tests {
         assert_eq!(
             n.journal("15:00:00 run run-1 (2 in parallel)").unwrap(),
             "run run-1 (2 in parallel)"
+        );
+    }
+
+    #[test]
+    fn a_local_phone_reply_reads_the_same_on_every_weekday() {
+        let line = |by: &str, out: usize| {
+            mask_phone_ms(&format!(
+                "phone: phone {by} in 14 chars, out {out} chars, 31 ms"
+            ))
+        };
+        assert_eq!(
+            line("local", 26),
+            "phone: phone local in 14 chars, out <n> chars, <ms>"
+        );
+        assert_eq!(
+            line("local", 26),
+            line("local", 28),
+            "Tuesday and Wednesday"
+        );
+        assert_eq!(
+            line("hermes", 26),
+            "phone: phone hermes in 14 chars, out 26 chars, <ms>"
         );
     }
 

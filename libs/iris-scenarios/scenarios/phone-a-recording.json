@@ -65,9 +65,9 @@
       "phone endpoint on 127.0.0.1:<port>",
       "relay up, spool $SANDBOX/data/voice-spool, speaker device id missing, playing on the device named Iris",
       "phone: transcriber ready",
-      "phone: phone local in 14 chars, out 26 chars, <ms>",
+      "phone: phone local in 14 chars, out <n> chars, <ms>",
       "phone: http POST /v1/ask 200 device phone",
-      "phone: phone local in 14 chars, out 26 chars, <ms>",
+      "phone: phone local in 14 chars, out <n> chars, <ms>",
       "phone: http POST /v1/ask 200 device phone",
       "phone: phone none in 0 chars, out 27 chars, <ms>",
       "phone: http POST /v1/ask 200 device phone"

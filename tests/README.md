@@ -204,6 +204,12 @@ Fails when an uncommented line of an `iris-listen` unit under `deploy/` names
 sets it never unmutes a microphone muted on purpose (see `docs/invariants.md`). Prints the
 offending line and `FAIL`, or `ok`.
 
+## mic-units-test.py
+
+Every unit under `deploy/` that pipes `pw-record` into a program must fail when that program
+dies: `IgnoreSIGPIPE=no`, `set -o pipefail` and a `Restart=` setting. Without the first,
+`pw-record` outlives its reader and the unit stays "active" while nothing listens.
+
 ## soloist-update-test.sh
 
 Runs `deploy/voice/soloist/soloist-update.sh` against stub commands (a fake CDN

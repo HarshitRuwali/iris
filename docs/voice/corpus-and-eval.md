@@ -39,6 +39,10 @@ reads the same microphone as `iris-listen`, next to it, and touches nothing in t
 - Clips older than `CORPUS_KEEP_DAYS` (30) are deleted at start and hourly; above
   `CORPUS_MAX_GB` (5) nothing new is kept. While `CORPUS_PAUSE_FILE`
   (`~/.config/iris/corpus-paused`) exists nothing is kept either.
+- The VAD is reset once an hour at a quiet moment, and after twelve hours even during speech:
+  sherpa-onnx 1.13.8 counts samples in 32 bits and would crash after 37 hours without a reset.
+- If the collector dies, `pw-record` gets SIGPIPE (`IgnoreSIGPIPE=no` in the unit) and ends too,
+  so the unit fails and restarts after 30 s.
 - `iris-corpus --score <model.onnx> <file.wav>...` prints the score of whole files with the
   same voiceprint (needs `ENROLL_DIR` and `COHORT_MEAN`), for tuning.
 - `iris-corpus --serve <model.onnx> <socket>` loads the voiceprint once and answers on a Unix

@@ -42,7 +42,7 @@
       "phone: transcriber did not start, retrying on the first request: no recogniser configured",
       "phone: fast route hermes",
       "phone: repair is a local command (timer_set)",
-      "phone: phone local in 26 chars, out 25 chars, <ms>",
+      "phone: phone local in 26 chars, out <n> chars, <ms>",
       "phone: http POST /v1/ask 200 device phone"
     ],
     "matrix": [
