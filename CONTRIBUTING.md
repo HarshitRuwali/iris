@@ -21,7 +21,8 @@ The pages below own the steps; this file only points at them.
   tests: [docs/voice/development.md](docs/voice/development.md).
 - The test runner, its naming rules and the repo-level checks: [tests/README.md](tests/README.md).
   CI runs `tests/run-tests.sh shell` and `tests/run-tests.sh python`, plus `cargo fmt`,
-  `cargo clippy` and `cargo test --workspace` (see `.github/workflows/ci.yml`), on
+  `cargo clippy` and the Rust tests (`cargo nextest run --workspace`, which runs the test
+  binaries side by side, and `cargo test --workspace --doc`; see `.github/workflows/ci.yml`), on
   GitHub-hosted runners, for pull requests from forks too
   ([docs/contributing.md](docs/contributing.md), "CI").
 - Pre-commit hooks (formatting, `ruff`, `shellcheck`, `gitleaks` and others): the
