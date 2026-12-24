@@ -86,7 +86,9 @@ EMEET mic -> pw-record -> iris-listen -> voice-spool/<ms>.wav + <ms>.json
    follow session whenever it arrives, until the session holds `SESSION_MAX_S` seconds of
    audio. After that the session is written out as usual and further speech is routed as
    if none were open, so background speech with short gaps cannot hold a session open for
-   ever. A session opened only by the answer window (`armed`) never takes speech this way.
+   ever. Nor does such a session wait for the utterance that is being said, unless that one
+   began inside the window: it could not join any more. A session opened only by the answer
+   window (`armed`) never takes speech this way.
 4. The relay takes the session and looks at its `origin`. A `wake` or `follow` session is
    a request: a plain command is answered locally (see
    [The local fast path](fast-path.md#the-local-fast-path)); anything else goes to a small local

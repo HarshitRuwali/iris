@@ -710,12 +710,12 @@ impl MicStateWriter {
     }
 }
 
-/// Whether the open session is ready to leave the listener. While a capture that has heard
-/// speech is open (`capturing_speech`) nothing leaves, so a short pause inside one request
-/// ("Yes. ... but don't restart it") never splits it; that wait is bounded by the longest
-/// utterance. Otherwise a session with a command is dispatched `dispatch_s` after its last
-/// utterance ended, and one without (a bare wake or an opened answer window) is dropped once
-/// the window that waits for the command has passed.
+/// Whether the open session is ready to leave the listener. While a capture that has heard speech
+/// and may still join the session is open (`capturing_speech`, see [`can_join_session`]) nothing
+/// leaves, so a short pause inside one request ("Yes. ... but don't restart it") never splits it;
+/// that wait is bounded by the longest utterance. Otherwise a session with a command is dispatched
+/// `dispatch_s` after its last utterance ended, and one without (a bare wake or an opened answer
+/// window) is dropped once the window that waits for the command has passed.
 pub fn session_due(
     has_text: bool,
     now: f64,
@@ -1156,6 +1156,20 @@ pub struct RouteLimits {
 /// speech with short gaps cannot hold a session open forever: it is then dispatched as usual.
 pub fn joins_open_session(open: Option<OpenSession>, session_max_s: f64) -> bool {
     open.is_some_and(|s| s.is_conversation() && s.audio_s < session_max_s)
+}
+
+/// Whether an utterance with no wake phrase that began at `started_at` can still become part of
+/// the session that is `open`: it began inside the window, or it joins whenever it comes
+/// ([`joins_open_session`]). A capture that cannot has nothing to add to a session that is ready,
+/// so the session does not wait for it (`false`: [`session_due`] need not hold it back). A wake
+/// phrase in such a capture opens a session of its own.
+pub fn can_join_session(
+    started_at: f64,
+    window: &Window,
+    open: Option<OpenSession>,
+    session_max_s: f64,
+) -> bool {
+    window.covers(started_at) || joins_open_session(open, session_max_s)
 }
 
 /// Decide what a transcribed utterance is. A wake phrase wins. Without one, speech inside a
@@ -2427,6 +2441,59 @@ mod heard_tests {
 
 #[cfg(test)]
 mod window_tests {
+    /// The session waits for exactly the captures that can still join it: whatever the window,
+    /// the open session and the words are, speech without a wake phrase that is routed into the
+    /// session is speech [`super::can_join_session`] allows, and it says no only when none is.
+    #[test]
+    fn can_join_session_agrees_with_the_router() {
+        use super::{can_join_session, route_utterance, OpenSession, Route, RouteLimits, Window};
+        let limits = RouteLimits {
+            heard_max_words: 6,
+            heard_max_s: 4.0,
+            session_max_s: 30.0,
+        };
+        let (mut follow, mut armed) = (Window::closed(), Window::closed());
+        follow.wake(10.0, 8.0);
+        armed.arm(10.0, 8.0);
+        let open = |woke, opened_in_follow, audio_s| {
+            Some(OpenSession {
+                woke,
+                opened_in_follow,
+                audio_s,
+            })
+        };
+        let sessions = [
+            None,
+            open(true, false, 5.0),
+            open(true, false, 30.0),
+            open(false, true, 29.9),
+            open(false, true, 41.0),
+            open(false, false, 5.0),
+        ];
+        let (mut joined, mut refused) = (0, 0);
+        for window in [Window::closed(), follow, armed] {
+            for session in sessions {
+                for began in [9.0, 18.0, 18.1, 60.0] {
+                    let can = can_join_session(began, &window, session, limits.session_max_s);
+                    let text = "and the ones in the kitchen as well please";
+                    let route = route_utterance(text, 3.0, began, &window, session, &limits);
+                    assert_eq!(
+                        route == Route::FollowUp,
+                        can,
+                        "{began} {window:?} {session:?}"
+                    );
+                    for text in ["", "pause the music"] {
+                        let route = route_utterance(text, 3.0, began, &window, session, &limits);
+                        assert!(can || route != Route::FollowUp, "{text:?} {session:?}");
+                    }
+                    joined += usize::from(can);
+                    refused += usize::from(!can);
+                }
+            }
+        }
+        assert!(joined > 10 && refused > 10, "{joined} {refused}");
+    }
+
     use super::{joins_open_session, route_utterance, OpenSession, Route, RouteLimits, Window};
 
     const LIMITS: RouteLimits = RouteLimits {
