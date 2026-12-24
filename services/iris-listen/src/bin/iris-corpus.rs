@@ -54,6 +54,13 @@ use std::time::{Duration, Instant};
 const HOUR_MS: u128 = 3_600_000;
 const DAY_MS: u128 = 24 * HOUR_MS;
 
+/// Samples after which the VAD is reset at the next quiet moment (one hour), and after which it
+/// is reset even in the middle of speech (twelve hours). sherpa-onnx 1.13.8 counts the samples a
+/// VAD has heard since its last reset in an `i32`: past `i32::MAX` (37.3 hours at 16 kHz) it
+/// writes outside its buffer and the process dies.
+const VAD_RESET_QUIET: u64 = 3600 * SR as u64;
+const VAD_RESET_ALWAYS: u64 = 12 * VAD_RESET_QUIET;
+
 /// What happens to one stretch of speech.
 #[derive(Debug, PartialEq)]
 enum Verdict {
@@ -62,6 +69,11 @@ enum Verdict {
     Short,
     Paused,
     Full,
+}
+
+/// Whether a VAD that has heard `samples` since its last reset is due for another one.
+fn vad_reset_due(samples: u64, speaking: bool) -> bool {
+    samples >= VAD_RESET_ALWAYS || (samples >= VAD_RESET_QUIET && !speaking)
 }
 
 /// Decide for a stretch of `secs` seconds. `score` is computed only when it is needed, so a
@@ -541,6 +553,8 @@ fn serve(model: &str, socket: &str) -> Result<()> {
 struct Collector {
     speaker: Speaker,
     vad: VoiceActivityDetector,
+    /// Samples given to `vad` since its last reset.
+    vad_heard: u64,
     store: Store,
     pause: PathBuf,
     min_s: f32,
@@ -555,6 +569,7 @@ impl Collector {
         let c = Collector {
             speaker,
             vad: build_vad(vad_model)?,
+            vad_heard: 0,
             store: open_store()?,
             pause: pause_file(),
             min_s: env_f32("CORPUS_MIN_S", 1.5)?,
@@ -577,6 +592,20 @@ impl Collector {
             let audio = seg.samples().to_vec();
             self.vad.pop();
             self.judge(&audio);
+        }
+    }
+
+    /// Give the VAD the next samples, judge what it finished, and reset it when that is due
+    /// ([`vad_reset_due`]). Speech still open at a reset is judged first, so none is lost.
+    fn hear(&mut self, audio: &[f32]) {
+        self.vad.accept_waveform(audio);
+        self.vad_heard += audio.len() as u64;
+        self.take();
+        if vad_reset_due(self.vad_heard, self.vad.detected()) {
+            self.vad.flush();
+            self.take();
+            self.vad.reset();
+            self.vad_heard = 0;
         }
     }
 
@@ -630,8 +659,7 @@ impl Collector {
         let mut stdin = std::io::stdin().lock();
         let mut buf = vec![0u8; 3200]; // 100 ms
         while stdin.read_exact(&mut buf).is_ok() {
-            self.vad.accept_waveform(&pcm_to_f32(&buf));
-            self.take();
+            self.hear(&pcm_to_f32(&buf));
             self.tick();
         }
         self.vad.flush();
@@ -809,6 +837,20 @@ mod tests {
             .unwrap()
             .contains("no such"));
         std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn the_vad_is_reset_when_quiet_after_an_hour_and_always_before_its_counter_overflows() {
+        let hour = 3600 * SR as u64;
+        assert!(!vad_reset_due(hour - 1, false));
+        assert!(vad_reset_due(hour, false));
+        assert!(!vad_reset_due(hour, true), "speech is not cut for it");
+        // speech without a pause (a TV left on) must not carry it to the overflow
+        let first = (0..100 * 36_000)
+            .map(|i| i * SR as u64 / 10)
+            .find(|&n| vad_reset_due(n, true))
+            .expect("a reset comes even while somebody speaks");
+        assert!(first < i32::MAX as u64 / 2, "{first}");
     }
 
     #[test]

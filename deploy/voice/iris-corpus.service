@@ -19,6 +19,10 @@ Environment=CORPUS_DIR=%h/.local/share/iris/corpus
 Environment=ENROLL_DIR=%h/.local/share/iris/voiceprint/enroll-free
 Environment=COHORT_MEAN=%h/.local/share/iris/voiceprint/cohort-mean.txt
 ExecStart=/bin/bash -c 'set -o pipefail; pw-record $${SRC:+--target "$$SRC"} --raw --rate 16000 --channels 1 --format s16 - | exec %h/.local/bin/iris-corpus "$M/nemo_en_speakerverification_speakernet.onnx" "$M/silero_vad.onnx"'
+# systemd ignores SIGPIPE by default and pw-record inherits that: it then runs on after iris-corpus
+# has died, and the unit stays "active" while nothing listens. With SIGPIPE it ends too, so the
+# unit fails and Restart= applies.
+IgnoreSIGPIPE=no
 # slow restarts: the EMEET firmware hangs on rapid stream open/close
 Restart=on-failure
 RestartSec=30
