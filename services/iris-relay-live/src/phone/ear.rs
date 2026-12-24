@@ -2,7 +2,7 @@
 //! `READY ...` once loaded; then a line with the byte count and that many bytes of samples go in,
 //! and one line `TEXT <words>` comes out. One recording at a time. A child that dies, hangs or
 //! answers anything else is killed and costs its request; the next one starts a new child. The
-//! child holds a whole speech model, so it is ended once no recording came for `Phone::idle`.
+//! child holds a whole speech model, so it can be ended while no recording comes (`Phone::idle`).
 
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -151,9 +151,13 @@ impl Ear {
         self.with_child(|_| Ok(()))
     }
 
-    /// A recording is about to come in: load the model while it does, unless it is loaded or a
-    /// request uses or loads it now. The request itself reports a model that does not load.
+    /// A recording is about to come in: load the model while it does, when it was unloaded
+    /// (`Phone::idle`) and no request loads it now. The request itself reports a model that does
+    /// not load.
     pub fn load_ahead(self: &Arc<Self>) {
+        if self.phone.idle.is_none() {
+            return;
+        }
         let unloaded = match self.hearing.try_lock() {
             Ok(mut hearing) => !hearing.running.as_mut().is_some_and(Running::is_running),
             Err(_) => false,
@@ -362,7 +366,11 @@ while read -r n; do head -c "$n" > /dev/null; echo "TEXT got $n"; done
     #[test]
     fn a_recording_on_its_way_loads_an_unloaded_child_once() {
         let dir = Scratch::new("ear-ahead").expect("scratch");
-        let ear = ear(dir.path(), None);
+        let kept = ear(dir.path(), None);
+        kept.load_ahead();
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(starts(dir.path()), 0, "loaded ahead with the setting off");
+        let ear = ear(dir.path(), Some(Duration::from_secs(600)));
         ear.load_ahead();
         wait_for("nothing was loaded", || is_loaded(&ear));
         ear.load_ahead();

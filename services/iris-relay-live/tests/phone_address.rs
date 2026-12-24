@@ -1,6 +1,6 @@
 //! The phone endpoint listens on the loopback address and nowhere else, and a port that is taken
-//! does not keep the desk relay from running. A recording that arrives while the recogniser is
-//! unloaded loads it during the upload.
+//! does not keep the desk relay from running. With `IRIS_PHONE_IDLE_S`, a recording that arrives
+//! while the recogniser is unloaded loads it during the upload.
 
 mod common;
 
@@ -21,6 +21,7 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 
 fn sandbox(endpoint: &serde_json::Value) -> Sandbox {
     let setup = Setup {
+        env: vec![("IRIS_PHONE_IDLE_S".to_string(), "600".to_string())],
         phone: Some(Endpoint::parse(endpoint).expect("a phone")),
         ..Setup::default()
     };

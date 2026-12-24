@@ -61,8 +61,8 @@ tailscale serve status
    | `IRIS_PHONE_TOKENS` | `~/.config/iris/phone-tokens` | The file of device token hashes, mode 0600, one `<sha256> <name>` per line. |
    | `IRIS_PHONE_PARAKEET` | the Parakeet directory the desk listener runs | The model directory the endpoint's recogniser loads. Normally not set: it is read from the installed `iris-listen.service`, together with `HOTWORDS_FILE`, `BPE_VOCAB` and `HOTWORDS_SCORE`. |
    | `IRIS_LISTEN_BIN` | `~/.local/bin/iris-listen` | The listener binary used for `--transcribe`. |
-   | `IRIS_PHONE_IDLE_S` | `600` | Seconds without a recording after which the recogniser is unloaded; `0` keeps it loaded. |
-   The recogniser is a second copy of the speech model next to the desk listener's: it costs about 1 GB while it is loaded and runs at `nice 10`. The first recording after a pause waits for it to load, a few seconds. On a small machine, tell the person.
+   | `IRIS_PHONE_IDLE_S` | unset | Seconds without a recording after which the recogniser is unloaded (`600` is a good value); unset or `0` keeps it loaded. |
+   The recogniser is a second copy of the speech model next to the desk listener's: it costs about 1 GB while it is loaded and runs at `nice 10`. On a small machine, tell the person, and offer `IRIS_PHONE_IDLE_S`: the first recording after a pause then waits a few seconds for it to load.
 
 3. Make a token for each device, without ever showing it in the conversation. `iris-phone add <name>` prints the token once on standard output (and a reminder on standard error); only its SHA-256 is stored. Capture it in a private file in the runtime directory (a per-user tmpfs, mode 0700), not on a command line:
    ```bash

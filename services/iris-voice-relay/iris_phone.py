@@ -23,7 +23,8 @@ Two roles, one file:
   fast tier, then Hermes (PhoneBrain), reusing the relay's functions, the shared
   conversation history and the Matrix room posts, but returning the reply over HTTP
   instead of playing it on the desk speaker. Speech to text is Parakeet in one
-  `iris-listen --transcribe` child (Transcriber), which is unloaded while no recording comes.
+  `iris-listen --transcribe` child (Transcriber), which can be unloaded while no recording
+  comes (IRIS_PHONE_IDLE_S).
   Recordings are never written to disk, and neither the transcript nor the reply is ever
   logged.
 
@@ -36,8 +37,8 @@ Settings (environment, read when the relay starts):
   IRIS_PHONE_PORT      default 8651; 0 or empty turns the endpoint off
   IRIS_PHONE_TOKENS    default ~/.config/iris/phone-tokens
   IRIS_PHONE_RUN_S     seconds a request waits for Hermes, default 120
-  IRIS_PHONE_IDLE_S    seconds without a recording after which the transcriber is unloaded,
-                       default 600; 0 keeps it loaded
+  IRIS_PHONE_IDLE_S    seconds without a recording after which the transcriber is unloaded;
+                       unset or 0 (the default) keeps it loaded
   IRIS_LISTEN_BIN      default ~/.local/bin/iris-listen
   IRIS_PHONE_PARAKEET  the Parakeet directory; default: the one the desk listener runs
   HOTWORDS_FILE, BPE_VOCAB, HOTWORDS_SCORE  the transcriber's; default: the listener's
@@ -96,7 +97,6 @@ LINGER_MAX = 4 * 1024 * 1024  # an early answer reads at most this much of the b
 LINGER_S = 5  # ... and for at most this long, so the client can read the answer
 TEXT_MAX = 2000  # characters of a JSON ask
 PHONE_RUN_S = 120  # the phone waits this long for Hermes, then says it is still working
-PHONE_IDLE_S = 600  # the transcriber is unloaded after this long without a recording
 LATE_WAIT_S = 1800  # a run that outlived PHONE_RUN_S is followed this long for the room
 POLLS = 60  # status polls after a run's event stream ended: a minute, as the desk waits
 POLL_S = 1.0
@@ -150,13 +150,12 @@ def run_setting():
 
 def idle_setting():
     """The seconds without a recording after which the transcriber is unloaded: env
-    IRIS_PHONE_IDLE_S, default PHONE_IDLE_S, also when it is no number from zero up. 0 keeps
-    it loaded."""
+    IRIS_PHONE_IDLE_S. 0, which keeps it loaded, when that is unset or no number above zero."""
     try:
         seconds = float(os.environ.get("IRIS_PHONE_IDLE_S", ""))
     except ValueError:
-        return PHONE_IDLE_S
-    return seconds if 0 <= seconds < float("inf") else PHONE_IDLE_S
+        return 0
+    return seconds if 0 < seconds < float("inf") else 0
 
 
 def tokens_setting():
@@ -1629,14 +1628,15 @@ class PhoneServer:
         self.thread.start()
 
     def load_ahead(self):
-        """A recording is about to come in: load the transcriber while it does, unless it is
-        loaded. The request itself waits for it, tries again and reports when it fails."""
+        """A recording is about to come in: load the transcriber while it does, when it was
+        unloaded (IRIS_PHONE_IDLE_S). The request itself waits for it, tries again and
+        reports when it fails."""
 
         def load():
             with contextlib.suppress(TranscribeError):
                 self.transcriber.start()
 
-        if not self.transcriber.loaded():
+        if self.transcriber.idle_s and not self.transcriber.loaded():
             threading.Thread(target=load, daemon=True).start()
 
     def close(self):

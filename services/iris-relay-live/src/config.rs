@@ -183,9 +183,6 @@ pub enum PhonePort {
     Bad,
 }
 
-/// The default of `IRIS_PHONE_IDLE_S`.
-const PHONE_IDLE_S: f64 = 600.0;
-
 /// The settings of the phone endpoint.
 #[derive(Clone, Debug)]
 pub struct Phone {
@@ -416,15 +413,10 @@ fn api_key(file: &Path) -> Result<Secret, StartError> {
     })
 }
 
-/// `IRIS_PHONE_IDLE_S`: 0 keeps the recogniser loaded; no number from zero up is the default.
+/// `IRIS_PHONE_IDLE_S`: unset, or no number above zero, keeps the recogniser loaded.
 fn phone_idle(r: &Reader<'_>) -> Option<std::time::Duration> {
-    let seconds = r.number("IRIS_PHONE_IDLE_S", PHONE_IDLE_S);
-    let seconds = if (0.0..f64::INFINITY).contains(&seconds) {
-        seconds
-    } else {
-        PHONE_IDLE_S
-    };
-    (seconds > 0.0).then(|| crate::clock::span(seconds))
+    let seconds = r.number("IRIS_PHONE_IDLE_S", 0.0);
+    (seconds > 0.0 && seconds.is_finite()).then(|| crate::clock::span(seconds))
 }
 
 fn phone(r: &Reader<'_>) -> Result<Phone, StartError> {
@@ -654,19 +646,19 @@ pub mod tests {
         assert_eq!(c.talk.follow_chain, 2);
         assert_eq!(c.fast.latlon, Some((1.5, -2.0)));
         for (raw, want) in [
-            ("", Some(600)),
+            ("", None),
             ("90", Some(90)),
             ("0", None),
-            ("-5", Some(600)),
-            ("nan", Some(600)),
-            ("inf", Some(600)),
-            ("soon", Some(600)),
+            ("-5", None),
+            ("nan", None),
+            ("inf", None),
+            ("soon", None),
         ] {
             let c = config(&dir, &[("IRIS_PHONE_IDLE_S", raw)]);
             let want = want.map(std::time::Duration::from_secs);
             assert_eq!(c.phone.idle, want, "{raw:?}");
         }
-        assert!(config(&dir, &[]).phone.idle.is_some());
+        assert_eq!(config(&dir, &[]).phone.idle, None); // off unless it is asked for
         let claude = ("IRIS_FAST_MODEL", "claude-haiku-5-5");
         let c = config(&dir, &[claude, ("IRIS_FAST_URL", "http://x/")]);
         assert_eq!((c.fast.url.as_str(), c.fast.keepalive_s), (CLAUDE_URL, 0.0));

@@ -490,9 +490,8 @@ def test_an_idle_transcriber_is_unloaded_and_the_next_request_loads_it_again():
         check(t.transcribe(b"\x00" * 4) == "got 4 run 1", "first request")
         child = t.child
         check(t.loaded(), "not loaded after a request")
-        wait_for(lambda: not t.loaded(), "an idle child was kept")
-        wait_for(lambda: t.child is None, "the ended child was kept")
-        check(child.poll() is not None, "the child still runs")
+        wait_for(lambda: t.child is None, "an idle child was kept")
+        wait_for(lambda: child.poll() is not None, "the child still runs")
         check(launches(t) == 1, "it was started again with nothing to do")
         check(t.transcribe(b"\x00" * 6) == "got 6 run 2", "the request after it")
     finally:
@@ -541,14 +540,14 @@ def test_a_child_that_took_the_place_of_another_is_unloaded_when_idle():
 def test_the_idle_setting():
     with saved_env():
         for raw, want in (
-            (None, 600),
-            ("", 600),
+            (None, 0),  # off unless it is asked for
+            ("", 0),
             ("90", 90),
             ("0", 0),
-            ("-5", 600),
-            ("nan", 600),
-            ("inf", 600),
-            ("soon", 600),
+            ("-5", 0),
+            ("nan", 0),
+            ("inf", 0),
+            ("soon", 0),
         ):
             os.environ.pop("IRIS_PHONE_IDLE_S", None)
             if raw is not None:
@@ -1164,7 +1163,7 @@ class FakeBrain:
 class FakeTranscriber:
     def __init__(self):
         self.pcm, self.fail = [], False
-        self.is_loaded, self.starts = True, []
+        self.is_loaded, self.starts, self.idle_s = True, [], 600
 
     def loaded(self):
         return self.is_loaded
@@ -1440,6 +1439,9 @@ def test_a_recording_that_comes_in_loads_an_unloaded_transcriber_meanwhile():
         check(len(h.transcriber.pcm) == 2, "the recording was not heard once")
         raw_request(h, ["POST /v1/ask HTTP/1.1", "Host: x", "Content-Type: audio/wav"])
         check(len(h.transcriber.starts) == 1, "a request without a token loaded it")
+        h.transcriber.idle_s = 0  # the setting is off
+        check(h.ask_wav(wav)[0] == 200, "with the setting off")
+        check(len(h.transcriber.starts) == 1, "loaded ahead with the setting off")
 
 
 def test_http_length_rules():
