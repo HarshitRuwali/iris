@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# The setup skills under skills/ stay whole and in step with the code:
+# The skills under skills/ (the setup skills and the listed development skills) stay whole and in
+# step with the code:
 #   a. every folder under skills/ has a SKILL.md whose front matter names the folder and
 #      has a description
 #   b. every skill has the sections an agent relies on and points at the ground rules
@@ -10,6 +11,9 @@
 #   f. every IRIS_ setting a skill names is one the code or the docs outside skills/ know
 #   g. .claude/skills is a link to skills/, so agents that look there find them
 #   h. every repo path a skill or AGENTS.md names in backticks exists
+# The development skills (DEV_SKILLS) work on the code instead of setting a machine up, so b and
+# the entry skill's list in c do not apply to them (the em dash check does). Every other check
+# applies to every skill, and each listed development skill must exist.
 # SETUP_SKILLS_DIR points the test at another copy of the skills (used to see it fail).
 set -u
 cd "$(dirname "$0")/.." || exit 1
@@ -38,6 +42,7 @@ SECTIONS = (
     "## When it goes wrong",
 )
 ENTRY = "iris-setup"
+DEV_SKILLS = {"iris-dev", "iris-voice-debug"}
 RULES = "skills/iris-setup/RULES.md"
 # Units of other programs that a skill may name.
 OTHER_UNITS = {
@@ -86,11 +91,12 @@ for folder in dirs:
         fail("a", f"{skill}: name is not the folder name {folder.name}")
     if not description or not 40 <= len(description.group(1).strip()) <= 1024:
         fail("a", f"{skill}: the description is missing, under 40 or over 1024 characters")
-    for section in SECTIONS:
-        if not re.search(rf"^{re.escape(section)}\s*$", text, re.M):
-            fail("b", f"{skill} has no section '{section}'")
-    if RULES not in text:
-        fail("b", f"{skill} does not point at {RULES}")
+    if folder.name not in DEV_SKILLS:
+        for section in SECTIONS:
+            if not re.search(rf"^{re.escape(section)}\s*$", text, re.M):
+                fail("b", f"{skill} has no section '{section}'")
+        if RULES not in text:
+            fail("b", f"{skill} does not point at {RULES}")
     if chr(0x2014) in text:
         fail("b", f"{skill} holds an em dash")
 
@@ -108,7 +114,9 @@ for where, text in mentions.items():
         if named not in names:
             fail("c", f"{where} names the skill {named}, which does not exist")
 entry = texts.get(ENTRY, "")
-for name in sorted(names - {ENTRY}):
+for name in sorted(DEV_SKILLS - names):
+    fail("a", f"the development skill {name} is listed in DEV_SKILLS and is not under {root}")
+for name in sorted(names - {ENTRY} - DEV_SKILLS):
     if f"`{name}`" not in entry:
         fail("c", f"the entry skill does not name `{name}`")
 

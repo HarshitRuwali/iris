@@ -169,8 +169,8 @@ deploy/      how the programs are installed and run (see deploy/README.md)
 tools/       command-line tools: offline developer tools, and iris-learn, the weekly learning job installed on the box
 apps/        the iPhone and Apple Watch apps (Swift), built on a Mac, one folder per app, each with a README.md
 tests/       checks over the repo (see tests/README.md)
-skills/      agent skills that set Iris up on a machine, one per part (see docs/setup.md);
-             the skills Iris herself uses are under hermes/skills/
+skills/      agent skills that set Iris up on a machine, one per part (see docs/setup.md), and
+             two for working on the code (see AGENTS.md); Iris's own skills are in hermes/skills/
 ```
 
 The dependency rules between these folders are in [docs/contributing.md](docs/contributing.md#layout-and-dependencies).
