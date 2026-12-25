@@ -309,7 +309,7 @@ def serve(
         settings.agent_name,
         settings.agent_description,
         settings.a2a_wait_s,
-        settings.data_dir / "a2a-seen",
+        settings.data_dir / "a2a-tasks.db",
     )
     agents = None
     if settings.a2a_host:

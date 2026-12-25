@@ -48,6 +48,7 @@ ENV_KEPT = (
     "HERMES_HOME",
 )
 PLAN_TOOL = "ProposePlan"
+MARK = "IRIS_CALL"  # in the environment of every process of a call
 FETCHES = asyncio.Semaphore(8)  # nosafe: SAFE401
 
 Result = tuple[str, bool]  # the text the model gets, and whether the call failed
@@ -185,25 +186,46 @@ def sandbox(
     return (*words, "--bind", inside, inside, "--chdir", inside)
 
 
+async def _start(
+    command: str, where: Where, mark: str
+) -> tuple[asyncio.subprocess.Process, asyncio.StreamReader, asyncio.ReadTransport]:
+    """Start a command; it, its output, and what to close when no more output is wanted.
+    The pipe is made here, so the end of the command is seen as soon as it ends, whoever else
+    still holds the pipe."""
+    reading, writing = os.pipe()
+    out = asyncio.StreamReader()
+    pipe = os.fdopen(reading, "rb", buffering=0)  # nosafe: SAFE401
+    transport, _ = await asyncio.get_running_loop().connect_read_pipe(
+        lambda: asyncio.StreamReaderProtocol(out), pipe
+    )
+    try:
+        process = await asyncio.create_subprocess_exec(
+            *where.wrap,
+            "bash",
+            "-c",
+            command,
+            cwd=where.cwd,
+            env={**shell_env(), MARK: mark},
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=writing,
+            stderr=writing,
+            start_new_session=True,
+        )
+    except BaseException:
+        transport.close()
+        raise
+    finally:
+        os.close(writing)
+    return process, out, transport
+
+
 async def shell(given: dict[str, Any], where: Where) -> Result:
     """Run a command with bash; its output and, when not 0, its exit status."""
     limit = min(int(given.get("timeout") or SHELL_TIMEOUT_S), SHELL_TIMEOUT_MAX_S)
-    mark = f"IRIS_CALL={uuid.uuid4().hex}"
-    process = await asyncio.create_subprocess_exec(
-        *where.wrap,
-        "bash",
-        "-c",
-        given["command"],
-        cwd=where.cwd,
-        env={**shell_env(), "IRIS_CALL": mark.partition("=")[2]},
-        stdin=asyncio.subprocess.DEVNULL,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT,
-        start_new_session=True,
-    )
-    assert process.stdout is not None
+    mark = uuid.uuid4().hex
+    process, out, transport = await _start(given["command"], where, mark)
     kept = bytearray()
-    reader = asyncio.create_task(_drain(process.stdout, kept))
+    reader = asyncio.create_task(_drain(out, kept))
     late = False
     try:
         # The command's end, not its output's: something it left running holds the pipe open.
@@ -213,11 +235,11 @@ async def shell(given: dict[str, Any], where: Where) -> Result:
         late = True
     finally:
         if process.returncode is None:
-            _kill(process, mark)
+            _kill(process, f"{MARK}={mark}")
             await process.wait()
         if not reader.done():
             reader.cancel()
-        process._transport.close()  # type: ignore[attr-defined]  # what is left running has no pipe
+        transport.close()  # what is left running has nobody to talk to
     dropped = reader.result() if reader.done() and not reader.cancelled() else 0
     text = clip(kept.decode("utf-8", "replace").rstrip())
     if dropped:

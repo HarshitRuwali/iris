@@ -14,6 +14,7 @@ import pathlib
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from typing import Any
 
 from . import wire
@@ -38,6 +39,7 @@ class Run:
         }
         self.pending: dict[str, Any] | None = None  # the approval being waited on
         self.stop_requested = False
+        self.at_end: list[Callable[[], None]] = []
         self.work_marked = False
 
     @property
@@ -69,6 +71,18 @@ class Run:
             if not self.events or self.events[-1][1] is not None:
                 self.events.append((len(self.events), None))
             self.cond.notify_all()
+            waiting, self.at_end = self.at_end, []
+        for call in waiting:
+            call()
+
+    def when_ended(self, call: Callable[[], None]) -> None:
+        """Call `call` once the run has ended (now, if it has)."""
+        with self.cond:
+            ended = bool(self.events) and self.events[-1][1] is None
+            if not ended:
+                self.at_end.append(call)
+        if ended:
+            call()
 
     def snapshot(self) -> dict[str, Any]:
         with self.cond:

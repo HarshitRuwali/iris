@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import asyncio
 import errno
-import hashlib
 import hmac
 import http.client
 import json
@@ -26,6 +25,7 @@ import logging
 import pathlib
 import re
 import socket
+import sqlite3
 import threading
 import time
 import urllib.error
@@ -69,7 +69,11 @@ MAX_PER_MINUTE = 60
 MAX_OPEN = (
     4  # tasks one agent may have open; the owner's runs are not counted with them
 )
-SEEN_KEEP_S = 86400
+LEDGER_KEEP_S = 86400
+RESTARTED = (
+    "The agent was restarted while this job ran, so it may be half done. Check the state of "
+    "things before you send it again."
+)
 NOT_SENT = frozenset({errno.EHOSTUNREACH, errno.ENETUNREACH, errno.EADDRNOTAVAIL})
 POLL_S = (1.0, 2.0, 4.0, 8.0, 15.0)
 CONTEXT_KEEP_S = 6 * 3600
@@ -423,43 +427,68 @@ class Task:
     started: float = field(default_factory=time.time)
 
 
+class Known(Exception):
+    """A resend of a message whose job is only in the ledger any more."""
+
+    def __init__(self, task: dict[str, Any]) -> None:
+        super().__init__("known")
+        self.task = task
+
+
 class Rejected(Exception):
     """A message that is refused before any work starts."""
 
 
-class Seen:
-    """The ids of the messages accepted in the last day, kept in a file so a resend after a
-    restart is recognised."""
+class Ledger:
+    """The jobs accepted in the last day and how they ended, in a small database, so a
+    restart loses neither a result nor the knowledge that a job was cut off."""
 
     def __init__(self, path: pathlib.Path | None) -> None:
-        self.path = path
-        self.ids: dict[str, float] = {}
-        old = time.time() - SEEN_KEEP_S
-        lines = path.read_text("utf-8").splitlines() if path and path.exists() else []
-        for line in lines:
-            stamp, _, key = line.partition(" ")
-            if key and stamp.replace(".", "", 1).isdigit() and float(stamp) > old:
-                self.ids[key] = float(stamp)
+        self.lock = threading.Lock()  # nosafe: SAFE401
+        if path is not None:
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            path.touch(mode=0o600)
+        name = str(path) if path is not None else ":memory:"
+        self.db = sqlite3.connect(name, check_same_thread=False)  # nosafe: SAFE401
+        self._run(
+            "CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, peer TEXT, message TEXT, "
+            "context TEXT, at REAL, state TEXT, text TEXT, UNIQUE (peer, message))"
+        )
+        self._run(
+            "UPDATE tasks SET state = ?, text = ? WHERE state = ?",
+            (FAILED, RESTARTED, WORKING),
+        )
 
-    @staticmethod
-    def _key(peer: str, message_id: str) -> str:
-        return f"{peer}:{hashlib.sha256(message_id.encode()).hexdigest()[:32]}"
+    def _run(self, sql: str, values: tuple[Any, ...] = ()) -> list[tuple[Any, ...]]:
+        with self.lock, self.db:
+            return self.db.execute(sql, values).fetchall()
 
-    def known(self, peer: str, message_id: str) -> bool:
-        """Whether the message was accepted before."""
-        return self._key(peer, message_id) in self.ids
+    def add(self, task: Task, message_id: str) -> None:
+        """A job that was accepted."""
+        self._run(
+            "INSERT OR REPLACE INTO tasks VALUES (?, ?, ?, ?, ?, ?, '')",
+            (task.task_id, task.peer, message_id, task.context, task.started, WORKING),
+        )
 
-    def add(self, peer: str, message_id: str) -> None:
-        """Remember a message (written before its work starts to matter)."""
-        now, key = time.time(), self._key(peer, message_id)
-        self.ids = {k: t for k, t in self.ids.items() if t > now - SEEN_KEEP_S}
-        self.ids[key] = now
-        if self.path is None:
-            return
-        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text("".join(f"{t:.0f} {k}\n" for k, t in self.ids.items()), "utf-8")
-        tmp.replace(self.path)
+    def end(self, task_id: str, state: str, text: str) -> None:
+        """How a job ended."""
+        self._run(
+            "UPDATE tasks SET state = ?, text = ? WHERE id = ?", (state, text, task_id)
+        )
+
+    def find(self, peer: str, column: str, value: str) -> dict[str, Any] | None:
+        """The peer's own job with this "id" or "message", as a Task object."""
+        if column not in ("id", "message"):
+            raise ValueError(column)
+        rows = self._run(
+            f"SELECT id, context, state, text FROM tasks WHERE peer = ? AND {column} = ?",
+            (peer, value),
+        )
+        return task_doc(*rows[0]) if rows else None
+
+    def purge(self) -> None:
+        """Forget jobs older than a day."""
+        self._run("DELETE FROM tasks WHERE at < ?", (time.time() - LEDGER_KEEP_S,))
 
 
 class Desk:
@@ -472,10 +501,10 @@ class Desk:
         name: str,
         description: str,
         wait_s: float,
-        seen_file: pathlib.Path | None = None,
+        ledger: pathlib.Path | None = None,
     ) -> None:
         self.api = api
-        self.seen = Seen(seen_file)
+        self.ledger = Ledger(ledger)
         self.peers = peers
         self.name = name
         self.description = description
@@ -552,11 +581,8 @@ class Desk:
             again = self.tasks.get(self.sent.get((peer.name, message_id), ""))
             if again is not None:
                 return again
-            if self.seen.known(peer.name, message_id):
-                raise Rejected(
-                    "This message was accepted before a restart, and its result was lost. "
-                    "Check what was done, then send a new message."
-                )
+            if kept := self.ledger.find(peer.name, "message", message_id):
+                raise Known(kept)
             mine = [t for t in self.tasks.values() if t.peer == peer.name]
             if sum(t.run.status in wire.BUSY for t in mine) >= MAX_OPEN:
                 raise Rejected(
@@ -581,8 +607,18 @@ class Desk:
             task = Task(f"task-{uuid.uuid4().hex[:16]}", context, peer.name, run)
             self.tasks[task.task_id] = task
             self.sent[(peer.name, message_id)] = task.task_id
-            self.seen.add(peer.name, message_id)
-            return task
+            self.ledger.add(task, message_id)
+        run.when_ended(lambda: self._ended(task))
+        return task
+
+    def _ended(self, task: Task) -> None:
+        """Keep how a job ended. One cut off by this service stopping is not "canceled":
+        nobody asked for that, and the caller must know it may be half done."""
+        doc = self.state(task)
+        state, text = doc["status"]["state"], task_text(doc)
+        if state == CANCELED and not task.run.stop_requested:
+            state, text = FAILED, RESTARTED
+        self.ledger.end(task.task_id, state, text)
 
     def ahead(self, task: Task) -> Task:
         """The task to report on: an earlier one of the same conversation that is still
@@ -629,6 +665,11 @@ class Desk:
             task = self.tasks.get(str(params.get("id") or params.get("taskId") or ""))
         return task if task is not None and task.peer == peer.name else None
 
+    def kept(self, peer: Peer, params: dict[str, Any]) -> dict[str, Any] | None:
+        """A job that ended and is only in the ledger any more."""
+        task_id = str(params.get("id") or params.get("taskId") or "")
+        return self.ledger.find(peer.name, "id", task_id)
+
     def send(self, peer: Peer, params: dict[str, Any]) -> dict[str, Any]:
         """SendMessage: the finished task, or how it stands after the wait."""
         options = params.get("configuration") or {}
@@ -637,6 +678,8 @@ class Desk:
         )
         try:
             task = self.accept(peer, params)
+        except Known as known:
+            return known.task
         except Rejected as exc:
             context = str((params.get("message") or {}).get("contextId") or "")
             return task_doc(
@@ -663,7 +706,9 @@ class Desk:
         }
 
     def purge(self) -> None:
-        """Forget tasks whose run is forgotten, and idle conversations' counts."""
+        """Forget tasks whose run is forgotten (the ledger keeps how they ended), and idle
+        conversations' counts."""
+        self.ledger.purge()
         old = time.time() - TURN_WINDOW_S
         with self.lock:
             gone = [i for i, t in self.tasks.items() if not self._kept(t)]
@@ -754,31 +799,43 @@ class Handler(server.Handler):
             self.failure(200, None, ERR_PARAMS, "not a JSON-RPC request")
             return
         req_id, method, params = call.get("id"), str(call.get("method")), params or {}
-        result: dict[str, Any]
         if method in ("SendMessage", "message/send"):
-            if not isinstance(params.get("message"), dict):
-                self.failure(200, req_id, ERR_PARAMS, "params.message is missing")
-                return
-            task = self.desk.send(peer, params)
-            result = {"task": task} if method == "SendMessage" else task
+            self._send(peer, req_id, method, params)
         elif method in ("ListTasks", "tasks/list"):
-            result = self.desk.list(peer, params)
-        elif method in ("GetTask", "tasks/get", "CancelTask", "tasks/cancel"):
+            self._result(req_id, self.desk.list(peer, params))
+        elif method in ("GetTask", "tasks/get"):
             found = self.desk.find(peer, params)
-            if found is None:
+            doc = self.desk.state(found) if found else self.desk.kept(peer, params)
+            if doc is None:
                 self.failure(200, req_id, ERR_NO_TASK, "task not found")
-                return
-            if method in ("CancelTask", "tasks/cancel"):
-                if found.run.status in wire.TERMINAL:
-                    self.failure(200, req_id, ERR_NOT_CANCELABLE, "it already ended")
-                    return
-                self.desk.api.stop(found.run.run_id)
-                self.desk.settle(found, engine.STOP_GRACE_S + 2)
-            result = self.desk.state(found)
+            else:
+                self._result(req_id, doc)
+        elif method in ("CancelTask", "tasks/cancel"):
+            self._cancel(peer, req_id, params)
         else:
             self.failure(200, req_id, ERR_METHOD, f"method not found: {method}")
-            return
+
+    def _result(self, req_id: Any, result: dict[str, Any]) -> None:
         self.reply(200, {"jsonrpc": "2.0", "id": req_id, "result": result})
+
+    def _send(
+        self, peer: Peer, req_id: Any, method: str, params: dict[str, Any]
+    ) -> None:
+        if not isinstance(params.get("message"), dict):
+            self.failure(200, req_id, ERR_PARAMS, "params.message is missing")
+            return
+        task = self.desk.send(peer, params)
+        self._result(req_id, {"task": task} if method == "SendMessage" else task)
+
+    def _cancel(self, peer: Peer, req_id: Any, params: dict[str, Any]) -> None:
+        found = self.desk.find(peer, params)
+        if found is None:
+            self.failure(200, req_id, ERR_NO_TASK, "task not found")
+        elif found.run.status in wire.TERMINAL:
+            self.failure(200, req_id, ERR_NOT_CANCELABLE, "it already ended")
+        else:
+            self.desk.api.stop(found.run.run_id)
+            self._result(req_id, self.desk.settle(found, engine.STOP_GRACE_S + 2))
 
 
 def serve(desk: Desk, host: str, port: int) -> ThreadingHTTPServer:

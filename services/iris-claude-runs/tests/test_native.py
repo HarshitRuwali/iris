@@ -434,6 +434,11 @@ def test_shell_limits_and_environment():
         sh("sleep 20 & echo back")[0] == "back" and time.monotonic() - began < 4,
         "something left in the background does not hold the call",
     )
+    before = len(list(pathlib.Path("/proc/self/fd").iterdir()))
+    for _ in range(5):
+        sh("sleep 5 & echo x")
+    after = len(list(pathlib.Path("/proc/self/fd").iterdir()))
+    check(after <= before, "and leaves no pipe open here")
     text = sh("head -c 5000000 /dev/zero | tr '\\0' x; echo END")[0]
     check(
         len(text) < 31_000 and text.rstrip().split("\n")[-2].endswith("END"),
@@ -1408,13 +1413,6 @@ def test_a2a_limits_and_resends():
     params = {"message": {"role": "ROLE_USER", "parts": [{"text": "x"}]}}
     state = rig.rpc("SendMessage", params)[1]["result"]["task"]["status"]["state"]
     check(state == a2a.REJECTED, "a message without an id is refused")
-    seen = rig.tmp / "seen"
-    a2a.Seen(seen).add("argus", "m1")
-    after = a2a.Seen(seen)
-    check(
-        after.known("argus", "m1") and not after.known("other", "m1"),
-        "accepted ids outlive a restart",
-    )
     rig.close()
 
 
@@ -1498,6 +1496,41 @@ def test_mcp_recovers():
 
     asyncio.run(go())
     httpd.shutdown()
+
+
+def test_jobs_outlive_a_restart():
+    rig = NativeRig(lambda b: "x", wait_s=5)
+    book = rig.tmp / "tasks.db"
+    rig.desk.ledger = a2a.Ledger(book)
+    params = {"message": a2a.message("ROLE_USER", "quick", "c1")}
+    done = rig.rpc("SendMessage", params)[1]["result"]["task"]
+    slow = [("Bash", {"command": "sleep 30"})]
+    rig.fake.script = lambda b: slow
+    cut = rig.tell("slow", "c2", returnImmediately=True)
+    crash = a2a.Ledger(book)  # as after a kill: nothing had the chance to say goodbye
+    check(
+        crash.find("argus", "id", cut["id"])["status"]["state"] == a2a.FAILED,
+        "a job a crash cut off is a clear failure",
+    )
+    rig.close()
+    check(book.stat().st_mode & 0o777 == 0o600, "the ledger is private")
+    after = NativeRig(lambda b: "ran again")
+    after.desk.ledger = a2a.Ledger(book)
+    task = after.rpc("GetTask", {"id": done["id"]})[1]["result"]
+    check(a2a.task_text(task) == "x", "a result is there after a restart")
+    task = after.rpc("GetTask", {"id": cut["id"]})[1]["result"]
+    check(
+        task["status"]["state"] == a2a.FAILED and "half done" in a2a.task_text(task),
+        "a job the restart cut off says so",
+    )
+    again = after.rpc("SendMessage", params)[1]["result"]["task"]
+    check(
+        again["id"] == done["id"] and not after.fake.requests,
+        "a resend after a restart gets the old result and runs nothing",
+    )
+    other = after.rpc("GetTask", {"id": done["id"]}, IN_B)[1]
+    check("error" in other, "another agent does not see it")
+    after.close()
 
 
 TESTS = [v for k, v in sorted(globals().items()) if k.startswith("test_")]

@@ -62,7 +62,8 @@ file (`IRIS_A2A_PEERS_FILE`, mode 0600) names every agent and holds a token per 
   and they never take the owner's place. A resend of one message does not run it twice, also
   after a restart, a task is not handed back to its sender, and a conversation is closed after
   30 messages in an hour.
-- Tasks are held in memory: a restart loses the ones in flight. Streaming and push
+- How a job ended is kept for a day (`a2a-tasks.db`), across restarts. A job that was running
+  when the service stopped comes back as failed, saying it may be half done. Streaming and push
   notifications are not offered.
 
 The model calls agents with `a2a_call`, `a2a_status` and `a2a_ask_all`; a follow-up to the same

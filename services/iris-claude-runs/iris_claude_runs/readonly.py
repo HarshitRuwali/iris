@@ -225,6 +225,7 @@ SUBCOMMANDS = {
     "pvesh": "get ls usage help",
     "pvesm": "status list path help",
     "pvecm": "status nodes",
+    "pve-firewall": "status localnet compile",
     "pveum": "user list|group list|role list|acl list|realm list|user permissions",
     "ha-manager": "status config",
     "pvesr": "status list",
