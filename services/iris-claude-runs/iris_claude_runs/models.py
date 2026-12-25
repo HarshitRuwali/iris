@@ -17,6 +17,7 @@ from __future__ import annotations
 import http.client
 import json
 import logging
+import re
 import socket
 import threading
 import urllib.parse
@@ -40,6 +41,9 @@ CHARS_PER_TOKEN = 3.5
 REMOVED = "[older output left out to fit the model's window; run it again if needed]"
 
 
+TOO_LONG = re.compile(r"too long|too large|context|maximum.{0,20}tokens", re.IGNORECASE)
+
+
 class ModelError(Exception):
     """A model call failed. The text names the kind of failure, never a key or a prompt."""
 
@@ -50,6 +54,7 @@ class ModelError(Exception):
         self.retry = retry
         self.wait_s = wait_s
         self.status = status
+        self.too_long = status in (400, 413) and bool(TOO_LONG.search(message))
 
 
 class Stopped(Exception):
@@ -114,6 +119,8 @@ def _http_error(reply: http.client.HTTPResponse) -> ModelError:
         doc = json.loads(reply.read(4096) or b"{}")
         error = doc.get("error") if isinstance(doc, dict) else None
         kind = str(error.get("type") or "") if isinstance(error, dict) else ""
+        if isinstance(error, str):
+            kind = error[:200]
         detail = (
             str(error.get("message") or "")[:200] if isinstance(error, dict) else ""
         )
@@ -437,6 +444,8 @@ class Models:
                 except ModelError as exc:
                     failure = exc
                     _log.warning("%s: %s", model, exc)
+                if failure.too_long:  # another model does not make it shorter
+                    raise failure
                 if said:
                     raise failure
                 if wait is None or not failure.retry:

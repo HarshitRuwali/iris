@@ -7,6 +7,7 @@ cannot be reached is left out and tried again later, so it never holds up a requ
 from __future__ import annotations
 
 import asyncio
+import http.client
 import json
 import logging
 import time
@@ -114,9 +115,13 @@ class Stdio:
             self.waiting.pop(message.get("id", -1), None)
 
     async def close(self) -> None:
-        if self.alive and self.process is not None:
-            self.process.terminate()
-            await self.process.wait()
+        if self.process is None or self.process.returncode is not None:
+            return
+        self.process.terminate()
+        try:
+            await asyncio.wait_for(self.process.wait(), 5)
+        except asyncio.TimeoutError:
+            self.process.kill()
 
 
 class Http:
@@ -163,7 +168,7 @@ class Http:
                 self.alive = False
                 raise Forgotten("the server forgot the session") from None
             raise McpError(f"HTTP {exc.code}") from None
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, http.client.HTTPException) as exc:
             raise McpError(type(exc).__name__) from None
 
 
@@ -173,6 +178,8 @@ def _event_reply(stream: Any, wanted: int) -> Any:
         line = raw.decode("utf-8", "replace").strip()
         if line.startswith("data:"):
             message = json.loads(line[5:])
+            if not isinstance(message, dict):
+                continue
             if message.get("id") == wanted and "method" not in message:
                 return message
     raise McpError("the stream ended without a reply")
@@ -211,7 +218,8 @@ class Server:
             error = reply.get("error") if isinstance(reply, dict) else None
             detail = error.get("message") if isinstance(error, dict) else ""
             raise McpError(str(detail or "refused")[:300])
-        return reply.get("result") or {}
+        result = reply.get("result")
+        return result if isinstance(result, dict) else {}
 
     async def ready(self) -> Stdio | Http | None:
         """The open connection, made now if there is none; None while it cannot be."""
@@ -223,11 +231,13 @@ class Server:
             link = Http(self.spec) if "url" in self.spec else Stdio(self.spec)
             try:
                 await self._start(link)
-            except (McpError, OSError) as exc:
+            except Exception as exc:  # noqa: BLE001  # one bad server must not stop the rest
                 _log.warning("MCP server %s not available: %s", self.name, exc)
                 self.retry_at = time.monotonic() + RETRY_S
                 await link.close()
                 return None
+            if self.link is not None:
+                await self.link.close()
             self.link = link
             return link
 
@@ -256,6 +266,7 @@ class Server:
                 t.get("inputSchema") or {"type": "object", "properties": {}},
             )
             for t in found
+            if isinstance(t, dict) and isinstance(t.get("name"), str)
         ]
 
 

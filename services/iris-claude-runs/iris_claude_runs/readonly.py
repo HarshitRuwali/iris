@@ -72,7 +72,6 @@ ANY = frozenset(
     [
         "[",
         "[[",
-        "apt-cache",
         "arch",
         "base64",
         "basename",
@@ -181,6 +180,9 @@ ANY = frozenset(
         "who",
         "whoami",
         "zcat",
+        "xzcat",
+        "bzcat",
+        "zstdcat",
         "zgrep",
         "pvs",
         "vgs",
@@ -203,8 +205,8 @@ KEYWORDS = frozenset(
 # command -> the subcommands that only look ("a b" is `a` followed by `b`).
 SUBCOMMANDS = {
     "git": """status log diff show rev-parse describe blame ls-files ls-remote ls-tree cat-file
-        shortlog reflog rev-list merge-base name-rev for-each-ref fetch grep count-objects|stash list|
-        worktree list|config --get|config --list|config -l|remote -v|remote show|remote get-url""",
+        shortlog rev-list merge-base name-rev for-each-ref fetch grep count-objects|stash list|
+        reflog show|worktree list|config --get|config --list|config -l|remote -v|remote show|remote get-url""",
     "systemctl": """status show cat list-units list-unit-files list-timers list-sockets list-jobs
         list-dependencies list-machines is-active is-enabled is-failed is-system-running get-default
         --failed help""",
@@ -234,8 +236,13 @@ SUBCOMMANDS = {
     "tailscale": "status ip ping netcheck version whois|serve status|funnel status|dns status",
     "ufw": "status version",
     "nft": "list",
-    "terraform": "plan show output validate version providers graph|state list|state show",
+    "terraform": "plan show output validate version graph|state list|state show",
     "apt": "list show search policy",
+    "apt-cache": "policy show search madison depends rdepends pkgnames stats showpkg",
+    "virsh": "list dominfo domstate domblklist domiflist nodeinfo net-list pool-list vol-list version",
+    "nvme": "list list-subsys smart-log error-log id-ctrl id-ns",
+    "systemd-analyze": "blame critical-chain time security",
+    "chronyc": "tracking sources sourcestats activity",
     "snap": "list info find version",
     "pip": "list show freeze check",
     "npm": "ls list view outdated",
@@ -252,29 +259,47 @@ SUBCOMMANDS = {
     "ansible-galaxy": "list|collection list|role list",
     "restic": "snapshots stats ls find diff check version",
     "rclone": "ls lsl lsd lsf size about version check listremotes",
-    "proxmox-backup-client": "list snapshots status version",
+    "proxmox-backup-client": "list snapshots status version|snapshot list",
 }
 SUBCOMMANDS["podman"] = SUBCOMMANDS["docker"]
 SUBCOMMANDS["docker-compose"] = "ps logs config images ls top version"
 SUBCOMMANDS["tofu"] = SUBCOMMANDS["terraform"]
 SUBCOMMANDS["pip3"] = SUBCOMMANDS["pip"]
 BARE = frozenset(
-    {"systemctl", "timedatectl", "hostnamectl", "resolvectl", "networkctl", "loginctl"}
+    {
+        "systemctl",
+        "timedatectl",
+        "hostnamectl",
+        "resolvectl",
+        "networkctl",
+        "loginctl",
+        "systemd-analyze",
+    }
 )
 # Options before the subcommand that take a value.
 VALUED = {
     "git": {"-C", "--git-dir", "--work-tree"},
     "docker": {
         "--context",
+        "-c",
         "-H",
         "--host",
+        "--env-file",
         "-f",
         "--file",
         "-p",
         "--project-name",
         "--profile",
     },
-    "docker-compose": {"-f", "--file", "-p", "--project-name", "--profile"},
+    "docker-compose": {
+        "-f",
+        "--file",
+        "-p",
+        "--project-name",
+        "--profile",
+        "--env-file",
+    },
+    "virsh": {"-c", "--connect"},
     "kubectl": {"-n", "--namespace", "--context", "--kubeconfig"},
     "helm": {"-n", "--namespace", "--kube-context"},
     "systemctl": {
@@ -298,16 +323,36 @@ NEVER = {
     "git": re.compile(
         r"-c$|--(?:config-e|exec|o(?!neline|nly|rder)|ext|upl|text|open)|-O"
     ),
-    "terraform": re.compile(r"-out"),
-    "tofu": re.compile(r"-out"),
+    "terraform": re.compile(r"--?out|--?generate"),
+    "tofu": re.compile(r"--?out|--?generate"),
     "ansible-inventory": re.compile(r"--output|-i.*,$|--playbook-dir"),
-    "restic": re.compile(r"--password-command"),
+    "restic": re.compile(r"--password-command|-o|--opt"),
     "helm": re.compile(r"--post-renderer|--output-dir"),
     "kubectl": re.compile(r"--output-directory"),
     "file": re.compile(r"-C$|--compile"),
     "date": re.compile(r"-[a-zA-Z]*s|--s|\d{6}"),
     "lsof": re.compile(r"-[a-zA-Z]*D"),
-    "rclone": re.compile(r"--(?:log-file|rc|dump|password-command|\w+-command)"),
+    "rclone": re.compile(
+        r"--(?:log-file|rc|dump|config|\w[\w-]*-(?:command|ssh))|:|.*,\s*\w+="
+    ),
+    "docker": re.compile(r"-o|--output|--lock-image"),
+    "docker-compose": re.compile(r"-o|--output|--lock-image"),
+    "podman": re.compile(r"-o|--output"),
+    "sar": re.compile(r"-[a-zA-Z]*o"),
+    "sensors": re.compile(r"-[a-zA-Z]*s|--set"),
+    "lastlog": re.compile(r"-[a-zA-Z]*[CS]|--(?:c|s)"),
+    "blkid": re.compile(r"-[a-zA-Z]*g|--garbage"),
+    "ping": re.compile(r"-[a-zA-Z]*f"),
+    "nft": re.compile(r"-[a-zA-Z]*[fiDI]|--(?:file|inter|define|include)"),
+    "zpool": re.compile(r"-[a-zA-Z]*c"),
+    "apt": re.compile(r"-[oc]|--(?:option|config)"),
+    "apt-cache": re.compile(r"-[oc]|--(?:option|config)"),
+    "pip": re.compile(r"--(?:log|python|config)"),
+    "pip3": re.compile(r"--(?:log|python|config)"),
+    **dict.fromkeys(
+        ("pvs", "vgs", "lvs", "pvdisplay", "vgdisplay", "lvdisplay"),
+        re.compile(r"--(?:config|profile|command|metadata)"),
+    ),
     "diff": re.compile(r"--output"),
     "man": re.compile(r"-P|--pager|-H|--html"),
     "ss": re.compile(r"-K|--kill|-D|--diag"),
@@ -317,10 +362,14 @@ SAFE_ENV = re.compile(
     r"(?:LC_\w+|LANG|TZ|NO_COLOR|COLUMNS|TERM|KUBECONFIG|DOCKER_HOST|RESTIC_REPOSITORY|"
     r"ANSIBLE_(?:NOCOLOR|FORCE_COLOR|STDOUT_CALLBACK|LOAD_CALLBACK_PLUGINS)|SYSTEMD_(?:COLORS|PAGER))"
 )
+# A connection test sends nothing.
+PORT_TEST = re.compile(
+    r"(?:echo(?:\s+-n)?|:|cat\s*<\s*/dev/null)?\s*>\s*/dev/(?:tcp|udp)/[\w.:-]+/\d+(?:\s*2>\s*(?:/dev/null|&1))?"
+)
 ASSIGNMENT = re.compile(r"([A-Za-z_]\w*)\+?=(.*)", re.DOTALL)
 REDIRECT = re.compile(r"(?:\d*|&)>{1,2}\|?\s*(&\d|&-|[^\s;|&<>()]+)")
 SAFE_TARGET = re.compile(
-    r"&\d|&-|/dev/(?:null|stdout|stderr|tcp/[\w.:-]+/\d+|udp/[\w.:-]+/\d+)|/tmp/[\w.-]+"
+    r"&\d|&-|/dev/(?:null|stdout|stderr|tcp/[\w.:-]+/\d+|udp/[\w.:-]+/\d+)"
 )
 READ_FROM = re.compile(r"\d*<(?:<<)?\s*(?:&\d|\S+)?")
 
@@ -489,8 +538,11 @@ def _closing(text: str, start: int) -> int | None:
 def _segment(segment: str, ctx: Ctx) -> bool:
     """One simple command, between the separators."""
     bare = _blank_quotes(segment)
-    if any(not SAFE_TARGET.fullmatch(m) for m in REDIRECT.findall(bare)):
+    targets = REDIRECT.findall(bare)
+    if any(not SAFE_TARGET.fullmatch(m) for m in targets):
         return False
+    if any(m.startswith(("/dev/tcp", "/dev/udp")) for m in targets):
+        return bool(PORT_TEST.fullmatch(bare.strip()))
     if ">" in REDIRECT.sub(" ", bare):
         return False
     grouped = (
@@ -622,17 +674,22 @@ def _guest(name: str, args: list[str]) -> list[str]:
     if name == "kubectl":
         after = _skip(after, EXEC_WITH_VALUE) if after[:1] != ["--"] else after[1:]
         return after
+    if name in ("qm", "pct"):  # their options may follow the id, up to `--`
+        return after[after.index("--") + 1 :] if "--" in after else []
     return after[1:] if after[:1] == ["--"] else after
 
 
 def _subcommand(name: str, rest: list[str]) -> bool:
     """Whether what follows the options is a looking subcommand."""
-    if name == "git" and rest[:1] in (["branch"], ["tag"], ["remote"]):
-        return _git_names(rest[0], rest[1:])
     if not rest:
         return name in BARE
+    special = SPECIAL.get((name, rest[0]))
+    if special is not None:
+        return special(rest[1:])
+    if name == "gh" and any(re.match(r"-t|--show-t", a) for a in rest):
+        return False
     singles, *phrases = SUBCOMMANDS[name].split("|")
-    if " " in singles.strip() and name in PHRASES_ONLY:
+    if name in PHRASES_ONLY:
         phrases, singles = [singles, *phrases], ""
     if rest[0] in singles.split():
         return True
@@ -654,6 +711,26 @@ def _git_names(what: str, args: list[str]) -> bool:
     return all(
         re.fullmatch(shown, a) if a.startswith("-") else bool(listing) for a in args
     )
+
+
+def _git_fetch(args: list[str]) -> bool:
+    """A fetch that moves no local branch: no refspec with `:` or `+`."""
+    return not any(
+        a.startswith("+") or (":" in a and not re.match(r"\w+://|git@", a))
+        for a in args
+    )
+
+
+# Subcommands judged by their arguments.
+SPECIAL: dict[tuple[str, str], Callable[[list[str]], bool]] = {
+    ("git", "branch"): lambda a: _git_names("branch", a),
+    ("git", "tag"): lambda a: _git_names("tag", a),
+    ("git", "remote"): lambda a: _git_names("remote", a),
+    ("git", "fetch"): _git_fetch,
+    ("git", "reflog"): lambda a: a[:1] in ([], ["show"]),
+    ("resolvectl", "dns"): lambda a: len(a) <= 1,
+    ("resolvectl", "domain"): lambda a: len(a) <= 1,
+}
 
 
 # ---- commands that run another ------------------------------------------------------------------
@@ -774,7 +851,9 @@ CURL_LONG = re.compile(
 
 
 def _curl(args: list[str]) -> bool:
-    """A GET or HEAD whose answer goes to the output, /dev/null or /tmp."""
+    """A GET or HEAD whose answer goes to the output or /dev/null."""
+    if any("%output" in a or "%{stderr}%" in a for a in args):
+        return False
     asks = any(re.fullmatch(r"-[a-zA-Z]*G[a-zA-Z]*|--get", a) for a in args)
     return all(
         _curl_option(word, args[i + 1] if i + 1 < len(args) else "", asks)
@@ -802,9 +881,7 @@ def _curl_option(word: str, after: str, asks: bool) -> bool:
 def _curl_value(option: str, value: str) -> bool:
     if option in ("X", "request"):
         return value in ("GET", "HEAD", "OPTIONS")
-    return option in ("o", "output") and bool(
-        re.fullmatch(r"-|/dev/null|/tmp/\w[\w.-]*", value)
-    )
+    return option in ("o", "output") and bool(re.fullmatch(r"-|/dev/null", value))
 
 
 SED_PLAIN = re.compile(
@@ -903,8 +980,48 @@ def _gh_api(args: list[str]) -> bool:
     )
 
 
+WG_SHOWN = frozenset(
+    {"latest-handshakes", "transfer", "endpoints", "peers", "allowed-ips"}
+)
+NVIDIA_SHOWS = re.compile(
+    r"-q|-L|-x|-i|-d|-l|-lms|-l=\d+|--(?:query|format|id|display|loop)(?:-[a-z-]+)?(?:=[\w.,-]+)?|"
+    r"--list-gpus|dmon|pmon|topo|-m|-s|-c|-o|\d+|[A-Z][A-Z_,]*|[a-z]{1,8}"
+)
+
+
+def _smartctl(args: list[str]) -> bool:
+    """Reading a disk's state, not setting anything on it or starting a test."""
+    index = 0
+    while index < len(args):
+        word, after = args[index], args[index + 1] if index + 1 < len(args) else ""
+        if word in ("-n", "-d", "-l", "-f", "-T"):
+            if not re.fullmatch(r"[\w+,]+", after) or (
+                word == "-l" and re.search(r",\d", after)
+            ):
+                return False
+            index += 1
+        elif not re.fullmatch(
+            r"-[aiHxAcj]+|--(?:all|info|health|xall|attributes|capabilities|json(?:=\w+)?|scan|scan-open)|/dev/[\w./-]+",
+            word,
+        ):
+            return False
+        index += 1
+    return True
+
+
+def _tar(args: list[str]) -> bool:
+    """Listing an archive."""
+    first = "".join(args[:1])
+    return bool(re.fullmatch(r"-?[tvfzjJa]*t[tvfzjJa]*|--list", first)) and all(
+        re.fullmatch(r"-[fvzjJa]+|--(?:verbose|gzip|xz|zstd|bzip2|wildcards)|[^-].*", a)
+        for a in args[1:]
+    )
+
+
 CHECKS: dict[str, Callable[[list[str]], bool]] = {
-    "journalctl": _without(r"--(?:v(?!er)|ro|re|se|u(?!nit|ser)|sy(?!stem)|sm|fl)"),
+    "journalctl": _without(
+        r"--(?:v(?!er)|ro|re(?!verse)|se|u(?!nit|ser)|sy(?!stem)|sm|fl)"
+    ),
     "sort": _without(r"-[a-zA-Z]*[oTS]", r"--(?:o|co|t|b|files)"),
     "uniq": lambda a: len([x for x in a if not x.startswith("-")]) <= 1,
     "tree": _without(r"-[a-zA-Z]*[oR]", r"--o"),
@@ -920,10 +1037,36 @@ CHECKS: dict[str, Callable[[list[str]], bool]] = {
     "sfdisk": lambda a: a[:1] in (["-l"], ["-d"]),
     "parted": lambda a: a == ["-l"],
     "wipefs": lambda a: all(x.startswith("/dev/") for x in a),
+    "sysctl": lambda a: all(re.fullmatch(r"-[aenNr]+|[a-z][\w./-]*", x) for x in a),
+    "swapon": lambda a: a[:1] in (["-s"], ["--show"], ["--summary"]),
+    "mdadm": lambda a: (
+        a[:1] in (["-D"], ["--detail"], ["-E"], ["--examine"], ["-Q"], ["--query"])
+        and all(
+            re.fullmatch(r"/dev/\S+|--(?:scan|brief|export|test)", x) for x in a[1:]
+        )
+    ),
+    "ethtool": lambda a: (
+        bool(re.fullmatch(r"-[iSkgacmTx]|[a-z][\w.@-]*", "".join(a[:1])))
+        and len(a) <= 2
+        and (a[0].startswith("-") or len(a) == 1)
+    ),
+    "dmidecode": _without(r"--dump"),
+    "lshw": _without(r"-dump", r"-X"),
+    "wg": lambda a: (
+        a[:1] in ([], ["show"])
+        and len(a) <= 3
+        and (len(a) < 3 or a[2] in WG_SHOWN)
+        and a[1:2] not in (["dump"], ["private-key"], ["preshared-keys"])
+    ),
+    "showmount": lambda a: a[:1] in (["-e"], ["-a"], ["-d"], ["--exports"]),
+    "dpkg-query": lambda a: (
+        a[:1] in (["-W"], ["-l"], ["-s"], ["-L"], ["-S"], ["--show"])
+    ),
+    "tar": _tar,
     "top": lambda a: any(re.match(r"-[a-zA-Z]*b", x) for x in a),
     "nc": lambda a: (
         any(re.fullmatch(r"-[a-zA-Z]*z[a-zA-Z]*", x) for x in a)
-        and not any(re.match(r"-[a-zA-Z]*[ec]|--", x) for x in a)
+        and not any(re.match(r"-[a-zA-Z]*[eco]|--", x) for x in a)
     ),
     "find": _find,
     "awk": _awk,
@@ -932,10 +1075,14 @@ CHECKS: dict[str, Callable[[list[str]], bool]] = {
     "sed": _sed,
     "curl": _curl,
     "wget": lambda a: (
-        any(x in ("--spider", "-O-", "-qO-") for x in a)
+        (
+            any(x in ("--spider", "-O-", "-qO-") for x in a)
+            or any(a[i : i + 2] in (["-O", "-"], ["-qO", "-"]) for i in range(len(a)))
+        )
         and all(
             re.fullmatch(
-                r"--spider|-q?O-|-q|-nv|-S|-[Tt]\d+|--(?:timeout|tries)=\d+|[^-].*", x
+                r"--spider|-|-q?O-?|-q|-nv|-S|-[Tt]\d+|--(?:timeout|tries)=\d+|[^-].*",
+                x,
             )
             for x in a
         )
@@ -956,30 +1103,25 @@ CHECKS: dict[str, Callable[[list[str]], bool]] = {
             )
         )
     ),
-    "rpm": lambda a: bool(a) and a[0].startswith("-q"),
-    "smartctl": lambda a: (
-        all(
+    "rpm": lambda a: (
+        bool(a)
+        and a[0].startswith("-q")
+        and not any(
             re.match(
-                r"-[aiHxAlcdj]|--(?:all|info|health|xall|attributes|log|json|scan|device)|/dev/|[a-z]",
-                x,
+                r"--(?:pipe|define|undefine|eval|macros|rcfile|load|root)|-[DE]", x
             )
             for x in a
         )
-        and not any(
-            re.match(r"-[stXoS]|--(?:set|test|abort|smart|offline)", x) for x in a
-        )
     ),
-    "nvidia-smi": lambda a: all(
-        re.match(
-            r"-(?:q|L|i|d|x|l|lms|f=)|--(?:query|format|list|id|display|loop)|dmon|pmon|topo|[\dA-Z]",
-            x,
-        )
-        for x in a
-    ),
+    "smartctl": _smartctl,
+    "nvidia-smi": lambda a: all(re.fullmatch(NVIDIA_SHOWS, x) for x in a),
     "openssl": lambda a: (
         a[:1] in (["s_client"], ["x509"], ["version"])
         and not any(
-            re.match(r"-(?:out|signkey|CA|key|req|engine|provider|writerand)", x)
+            re.match(
+                r"-(?:out|signkey|CA|key|req|engine|provider|writerand|keylog|sess_out|keymat)",
+                x,
+            )
             for x in a
         )
     ),

@@ -256,12 +256,19 @@ class Client:
             state = (task.get("status") or {}).get("state", COMPLETED)
             task_id = task.get("id")
             left = deadline - time.monotonic()
+            if task_id and state not in ENDED:
+                self._remember(task_id, peer.name, task.get("contextId") or context)
             if state not in (SUBMITTED, WORKING) or not task_id or left <= 0:
                 break
-            self.open_tasks[task_id] = (peer.name, task.get("contextId") or context)
             await asyncio.sleep(min(POLL_S[min(step, len(POLL_S) - 1)], left))
             task = await self.status(peer, task_id, task)
         return task
+
+    def _remember(self, task_id: str, peer: str, context: str) -> None:
+        """Keep a task that is not over, so a2a_status can ask about it (the last 500)."""
+        self.open_tasks[task_id] = (peer, context)
+        for old in list(self.open_tasks)[:-500]:
+            del self.open_tasks[old]
 
     async def status(
         self, peer: Peer, task_id: str, last: dict[str, Any]
@@ -304,7 +311,12 @@ class Client:
                 f"Do not send it again. Get the result later with {how}."
             )
         short = state.removeprefix("TASK_STATE_").replace("_", " ").lower()
-        return f"[{peer.name}, {short}, context {context}]\n{text or '(no text)'}"
+        known = (
+            f", task {task['id']}" if state == INPUT_REQUIRED and task.get("id") else ""
+        )
+        return (
+            f"[{peer.name}, {short}, context {context}{known}]\n{text or '(no text)'}"
+        )
 
     async def call(
         self, given: dict[str, Any], where: localtools.Where
@@ -463,11 +475,11 @@ class Ledger:
         with self.lock, self.db:
             return self.db.execute(sql, values).fetchall()
 
-    def add(self, task: Task, message_id: str) -> None:
-        """A job that was accepted."""
+    def add(self, task_id: str, peer: str, context: str, message_id: str) -> None:
+        """A job about to be started."""
         self._run(
             "INSERT OR REPLACE INTO tasks VALUES (?, ?, ?, ?, ?, ?, '')",
-            (task.task_id, task.peer, message_id, task.context, task.started, WORKING),
+            (task_id, peer, message_id, context, time.time(), WORKING),
         )
 
     def end(self, task_id: str, state: str, text: str) -> None:
@@ -485,6 +497,19 @@ class Ledger:
             (peer, value),
         )
         return task_doc(*rows[0]) if rows else None
+
+    def all(self, peer: str, context: str) -> list[dict[str, Any]]:
+        """The peer's jobs, newest first (in one conversation, when named)."""
+        rows = self._run(
+            "SELECT id, context, state, text FROM tasks WHERE peer = ? AND (? = '' OR "
+            "context = ?) ORDER BY at DESC LIMIT 50",
+            (peer, context, context),
+        )
+        return [task_doc(*row) for row in rows]
+
+    def drop(self, task_id: str) -> None:
+        """A job that was not started after all."""
+        self._run("DELETE FROM tasks WHERE id = ?", (task_id,))
 
     def purge(self) -> None:
         """Forget jobs older than a day."""
@@ -599,15 +624,17 @@ class Desk:
                 "session_id": f"a2a:{peer.name}:{context}",
                 "instructions": PEER_RULES.format(peer=peer.name),
             }
+            task_id = f"task-{uuid.uuid4().hex[:16]}"
+            self.ledger.add(task_id, peer.name, context, message_id)
             try:
                 _, started = self.api.start(body)
             except server.ApiError as exc:
+                self.ledger.drop(task_id)
                 raise Rejected(exc.message) from None
             run = self.api.run(started["run_id"])
-            task = Task(f"task-{uuid.uuid4().hex[:16]}", context, peer.name, run)
+            task = Task(task_id, context, peer.name, run)
             self.tasks[task.task_id] = task
             self.sent[(peer.name, message_id)] = task.task_id
-            self.ledger.add(task, message_id)
         run.when_ended(lambda: self._ended(task))
         return task
 
@@ -697,12 +724,14 @@ class Desk:
                 if t.peer == peer.name and context in ("", t.context)
             ]
         own.sort(key=lambda t: t.started, reverse=True)
-        tasks = [self.state(t) for t in own[:50]]
+        tasks = [self.state(t) for t in own]
+        here = {t["id"] for t in tasks}
+        tasks += [t for t in self.ledger.all(peer.name, context) if t["id"] not in here]
         return {
-            "tasks": tasks,
+            "tasks": tasks[:50],
             "nextPageToken": "",
             "pageSize": 50,
-            "totalSize": len(own),
+            "totalSize": len(tasks),
         }
 
     def purge(self) -> None:
@@ -829,7 +858,9 @@ class Handler(server.Handler):
 
     def _cancel(self, peer: Peer, req_id: Any, params: dict[str, Any]) -> None:
         found = self.desk.find(peer, params)
-        if found is None:
+        if found is None and self.desk.kept(peer, params) is not None:
+            self.failure(200, req_id, ERR_NOT_CANCELABLE, "it already ended")
+        elif found is None:
             self.failure(200, req_id, ERR_NO_TASK, "task not found")
         elif found.run.status in wire.TERMINAL:
             self.failure(200, req_id, ERR_NOT_CANCELABLE, "it already ended")

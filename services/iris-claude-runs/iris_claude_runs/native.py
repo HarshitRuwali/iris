@@ -31,7 +31,11 @@ _log = logging.getLogger("iris_claude_runs.native")
 
 SESSION_KEEP_S = 7 * 86400
 SESSION_ID = re.compile(r"iris-[0-9a-f]{32}")
-INTERRUPTED = "Interrupted before it finished."
+INTERRUPTED = "Interrupted before it finished; part of it may have been done. Check."
+ACTED = frozenset(
+    {localtools.PLAN_TOOL, "a2a_call", "a2a_ask_all"}
+)  # not to be done twice
+CARRIED_CALL = 1500
 GO_ON = (
     "Go on with the last request; what you had found so far has to be looked up again."
 )
@@ -39,7 +43,6 @@ SAME_MAX = 3  # an identical call with an identical result, this often in a row
 QUICK_S = 2.0  # one that took longer was waiting for something, which is not a loop
 FULL_TOKENS = 100_000  # a conversation longer than this goes on from its text alone
 CARRIED_CHARS = 24_000
-TOO_LONG = re.compile(r"too long|too large|context|maximum.{0,20}tokens", re.IGNORECASE)
 CARRIED = (
     "This conversation goes on from an earlier one that grew too long. What was said, oldest "
     "first (tool output left out; look again rather than guess):\n\n"
@@ -280,11 +283,7 @@ class NativeClient:
                 return
             except models.ModelError as exc:
                 asked = self.doc["messages"][-1]
-                if (
-                    exc.status in (400, 413)
-                    and TOO_LONG.search(str(exc))
-                    and not self.shrunk
-                ):
+                if exc.too_long and not self.shrunk:
                     self.shrunk = True
                     if isinstance(asked["content"], str):
                         self.doc["messages"].pop()
@@ -293,6 +292,7 @@ class NativeClient:
                         self.doc["messages"].append(asked)
                     else:
                         self.doc["messages"].append({"role": "user", "content": GO_ON})
+                    self.sdk.sessions.save(self.doc)
                     continue
                 yield self._failed("model_error", str(exc), exc.status)
                 return
@@ -382,7 +382,11 @@ class NativeClient:
     async def _run_tools(self, uses: list[ToolUseBlock]) -> list[ToolResultBlock]:
         """Run one message's calls side by side; a stop ends those still running. There is
         one result for every call, in order."""
-        tasks = [asyncio.create_task(self._tool(use)) for use in uses]
+        notes: list[list[str]] = [[] for _ in uses]
+        tasks = [
+            asyncio.create_task(self._tool(use, note))
+            for use, note in zip(uses, notes, strict=True)
+        ]
         stopper = asyncio.create_task(self.stop.wait())
         every = asyncio.gather(*tasks, return_exceptions=True)
         try:
@@ -395,11 +399,11 @@ class NativeClient:
         return [
             d
             if isinstance(d, ToolResultBlock)
-            else ToolResultBlock(use.id, INTERRUPTED, True)
-            for use, d in zip(uses, done, strict=True)
+            else ToolResultBlock(use.id, "\n\n".join([*note, INTERRUPTED]), True)
+            for use, d, note in zip(uses, done, notes, strict=True)
         ]
 
-    async def _tool(self, use: ToolUseBlock) -> ToolResultBlock:
+    async def _tool(self, use: ToolUseBlock, notes: list[str]) -> ToolResultBlock:
         """One call: check its arguments, ask permission, run it."""
         problem = localtools.bad_input(self.doc["tools"], use.name, use.input)
         if problem:
@@ -414,7 +418,9 @@ class NativeClient:
             return ToolResultBlock(use.id, refusal, True)
         began = time.monotonic()
         try:
-            where = localtools.Where(self.options.cwd, self.doc["id"], self.sdk.wrap)
+            where = localtools.Where(
+                self.options.cwd, self.doc["id"], self.sdk.wrap, notes
+            )
             text, failed = await self.sdk.tools.run(use.name, use.input, where)
         except Exception as exc:  # noqa: BLE001  # the model is told, the turn goes on
             _log.warning("tool %s failed: %s", use.name, type(exc).__name__)
@@ -458,13 +464,22 @@ def after_fallback(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def carried_text(messages: list[dict[str, Any]]) -> str:
-    """What was said in a conversation, without tool calls and their output; the end of it
-    when it is long."""
-    lines = []
+    """What was said in a conversation, and what was already done in it (plans that ran, jobs
+    given to other agents); without other tool calls. The end of it when it is long."""
+    lines: list[str] = []
+    acted: set[str] = set()
     for message in messages:
         content = message["content"]
         if isinstance(content, list):
             texts = [b.get("text", "") for b in content if b.get("type") == "text"]
+            for block in content:
+                if block.get("type") == "tool_use" and block["name"] in ACTED:
+                    acted.add(block["id"])
+                    given = json.dumps(block["input"])[:CARRIED_CALL]
+                    texts.append(f"\n[called {block['name']}: {given}]")
+                elif block.get("tool_use_id") in acted:
+                    result = str(block.get("content"))[-CARRIED_CALL:]
+                    texts.append(f"\n[its result: {result}]")
             content = "".join(texts)
         if content.strip():
             lines.append(f"{message['role']}: {content.strip()}")
@@ -499,6 +514,11 @@ class NativeSDK:
         self.tools = tools
         self.sessions = sessions
         self.wrap = wrap
+
+    async def close(self) -> None:
+        """End what outlives a turn."""
+        if self.tools.mcp is not None:
+            await self.tools.mcp.close()
 
     def ClaudeSDKClient(self, options: Any) -> NativeClient:  # the SDK's name
         """A client for one turn."""

@@ -9,6 +9,7 @@ threads and the engine's loop thread both touch it, so every change goes through
 from __future__ import annotations
 
 import json
+import logging
 import os
 import pathlib
 import threading
@@ -19,6 +20,16 @@ from typing import Any
 
 from . import wire
 
+_log = logging.getLogger("iris_claude_runs.store")
+
+
+def _tell(call: Callable[[], None]) -> None:
+    """Run a callback; its failure must not keep a run from ending."""
+    try:
+        call()
+    except Exception as exc:  # noqa: BLE001
+        _log.warning("after a run: %s", type(exc).__name__)
+
 
 class Run:
     """One run. `events` holds (seq, event) pairs; the last pair of a finished run is
@@ -27,7 +38,7 @@ class Run:
     def __init__(self, session_id: str, model: str) -> None:
         now = time.time()
         self.run_id = f"run_{uuid.uuid4().hex}"
-        self.cond = threading.Condition()  # nosafe: SAFE401
+        self.cond = threading.Condition()
         self.events: list[tuple[int, dict[str, Any] | None]] = []
         self.doc: dict[str, Any] = {
             "run_id": self.run_id,
@@ -39,6 +50,7 @@ class Run:
         }
         self.pending: dict[str, Any] | None = None  # the approval being waited on
         self.stop_requested = False
+        self.refused: set[str] = set()  # the questions the owner said no to
         self.at_end: list[Callable[[], None]] = []
         self.work_marked = False
 
@@ -73,7 +85,7 @@ class Run:
             self.cond.notify_all()
             waiting, self.at_end = self.at_end, []
         for call in waiting:
-            call()
+            _tell(call)
 
     def when_ended(self, call: Callable[[], None]) -> None:
         """Call `call` once the run has ended (now, if it has)."""
@@ -82,7 +94,7 @@ class Run:
             if not ended:
                 self.at_end.append(call)
         if ended:
-            call()
+            _tell(call)
 
     def snapshot(self) -> dict[str, Any]:
         with self.cond:

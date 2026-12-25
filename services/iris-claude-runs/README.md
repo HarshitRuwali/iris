@@ -28,9 +28,12 @@ asked about; your own scripts are added with `IRIS_RUNS_SAFE_COMMANDS`.
 
 A job that changes something is asked about once. With `IRIS_RUNS_PLANS=1` the model has
 `ProposePlan`: it lists every command, the run waits with an `approval.request` that shows
-them, and after a yes exactly those commands run once, in order, up to the first that fails. A
-script the agent wrote itself is shown whole. The answer must carry the question's
-`request_id`. A deny glob and a secret file are refused even in a plan. With `0` (the default, for voice, where
+them, and after a yes exactly those commands run once, in order, up to the first that fails.
+They start in an empty folder that holds only the files the plan carries, which the question
+shows whole, so nothing runs that was not shown. A yes must carry the question's `request_id`
+(the relay does not send one, so it can only say no to a plan); a no counts without, and the
+same plan is not asked again in that run. A deny glob and a secret file are refused even in a
+plan. With `0` (the default, for voice, where
 a spoken yes cannot show who said it) such work is refused with a pointer to Matrix.
 `IRIS_RUNS_PLANS=1` needs something that shows the question: the relay reads it aloud, and any
 client of the runs API can answer it. Nothing here posts it to Matrix.

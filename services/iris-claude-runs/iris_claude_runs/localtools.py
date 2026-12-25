@@ -17,7 +17,9 @@ import logging
 import os
 import pathlib
 import re
+import shutil
 import signal
+import tempfile
 import urllib.request
 import uuid
 from collections.abc import Awaitable, Callable
@@ -61,6 +63,7 @@ class Where(NamedTuple):
     cwd: str
     session: str
     wrap: tuple[str, ...] = ()
+    notes: list[str] | None = None  # what the call did so far, for one that is stopped
 
 
 Handler = Callable[[dict[str, Any], Where], Awaitable[Result]]
@@ -194,7 +197,7 @@ async def _start(
     still holds the pipe."""
     reading, writing = os.pipe()
     out = asyncio.StreamReader()
-    pipe = os.fdopen(reading, "rb", buffering=0)  # nosafe: SAFE401
+    pipe = os.fdopen(reading, "rb", buffering=0)
     transport, _ = await asyncio.get_running_loop().connect_read_pipe(
         lambda: asyncio.StreamReaderProtocol(out), pipe
     )
@@ -389,19 +392,38 @@ async def fetch(given: dict[str, Any], where: Where) -> Result:
 
 async def run_plan(given: dict[str, Any], where: Where) -> Result:
     """Run an approved plan: exactly the commands the owner was shown, in order, up to the
-    first that fails. (Reached only after the yes.)"""
+    first that fails, in a new folder that holds only the files shown with them. (Reached
+    only after the yes.) What each step did is noted as it ends, so a stop halfway does not
+    leave the model guessing."""
     commands = [c.strip() for c in given["commands"] if str(c).strip()]
-    done: list[str] = []
-    for number, command in enumerate(commands, 1):
-        step = {"command": command, "timeout": SHELL_TIMEOUT_MAX_S}
-        text, failed = await shell(step, where)
-        done.append(f"$ {command}\n{clip(text, OUTPUT_MAX // len(commands))}")
-        if failed:
-            left = len(commands) - number
-            done.append(f"Step {number} failed; the {left} after it were not run.")
-            return "\n\n".join(done), True
-    done.append("The owner approved the plan and every step ran.")
-    return "\n\n".join(done), False
+    folder = tempfile.mkdtemp(prefix="plan-", dir=_plans(where))
+    inside = (*where.wrap, "--bind", folder, where.cwd) if where.wrap else ()
+    notes = where.notes if where.notes is not None else []
+    place = where._replace(cwd=where.cwd if where.wrap else folder, wrap=inside)
+    try:
+        for entry in given.get("files") or []:
+            path = pathlib.Path(folder) / entry["name"]
+            path.write_text(entry["content"], encoding="utf-8")
+        for number, command in enumerate(commands, 1):
+            notes.append(f"Step {number} was started: $ {command}")
+            step = {"command": command, "timeout": SHELL_TIMEOUT_MAX_S}
+            text, failed = await shell(step, place)
+            notes[-1] = f"$ {command}\n{clip(text, OUTPUT_MAX // len(commands))}"
+            if failed:
+                left = len(commands) - number
+                note = f"Step {number} failed; the {left} after it were not run."
+                return "\n\n".join([*notes, note]), True
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    done = "The owner approved the plan and every step ran."
+    return "\n\n".join([*notes, done]), False
+
+
+def _plans(where: Where) -> str:
+    """The folder plans get theirs in: beside the work directory, out of a command's reach."""
+    parent = pathlib.Path(where.cwd).parent / "plans"
+    parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return str(parent)
 
 
 BUILT_IN: list[tuple[dict[str, Any], Handler]] = [
@@ -470,8 +492,9 @@ PLAN = definition(
     PLAN_TOOL,
     "Do a job that changes something: the owner is asked once, and after a yes the listed "
     "commands are run for you, in order, each in its own shell, stopping at the first that "
-    "fails. Do every read-only check first, list every command the job needs, and do not "
-    "run them again afterwards. Never use it for commands that only look.",
+    "fails. They start in an empty folder that holds only the plan's own files, and it is "
+    "removed afterwards. Do every read-only check first, list every command the job needs, "
+    "and do not run them again afterwards. Never use it for commands that only look.",
     {
         "type": "object",
         "properties": {
@@ -483,6 +506,18 @@ PLAN = definition(
                 "type": "array",
                 "items": {"type": "string"},
                 "description": "The exact commands, in order",
+            },
+            "files": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "name": {"type": "string"},
+                        "content": {"type": "string"},
+                    },
+                    "required": ["name", "content"],
+                },
+                "description": "Scripts or files the commands use, by name. The owner reads them",
             },
         },
         "required": ["summary", "commands"],

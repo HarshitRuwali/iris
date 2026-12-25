@@ -110,16 +110,21 @@ not waiting. A `request_id`, when sent, must match the pending request.
 
 ## Approvals
 
-iris-claude-runs never asks: its unit sets `NoNewPrivileges=yes`, so `sudo` cannot work, and
-a command that elevates (sudo, pkexec, doas, su) is refused outright (the model is told it
+By default (`IRIS_RUNS_PLANS=0`) iris-claude-runs never asks: its unit sets
+`NoNewPrivileges=yes`, so `sudo` cannot work, and a command that elevates (sudo, pkexec, doas, su) is refused outright (the model is told it
 needs approval in Matrix) whether or not a deny rule matches. The endpoint and event below
-are served for the relay's sake and are reached only by the server's test-only `ask` mode
-(`Policy(elevation="ask")`), where a command that no deny rule refuses waits for an answer.
+are then reached only by the server's test-only `ask` mode (`Policy(elevation="ask")`), where
+a command that no deny rule refuses waits for an answer. With `IRIS_RUNS_PLANS=1` a job that
+changes something is asked about as a plan: `command` holds every command and file, one after
+the other, `description` a summary followed by the same, and `pattern_key` starts with
+`plan:`. A yes to a plan must carry its `request_id` (else `409`); a no need not. The relay
+sends no `request_id`, so by voice a plan can only be declined.
 The run emits `approval.request`, with the fields Hermes's event has: `command` and
 `description` (the gate's text: "Iris wants to run this with sudo: ..."), `pattern_key` and
 `pattern_keys` (a hash of the exact command), `allow_permanent` and `allow_session` (both
 `false`), `choices` (`["once", "deny"]`) and `request_id`; its status becomes
-`waiting_for_approval`. No answer within `IRIS_CLAUDE_APPROVAL_TIMEOUT_S` (default 300 s) is a
+`waiting_for_approval`. No answer within `IRIS_CLAUDE_APPROVAL_TIMEOUT_S` (default 300 s,
+or 3600 s with plans on) is a
 deny, as in Hermes; the relay lapses the question after 120 s and sends the deny itself.
 
 A run asks one question at a time: a second one waits until the first is answered.

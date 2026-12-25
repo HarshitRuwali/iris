@@ -317,8 +317,15 @@ def serve(
         threading.Thread(target=agents.serve_forever, daemon=True).start()
         _log.info("agents may call on %s:%d", settings.a2a_host, settings.a2a_port)
     done = threading.Event()
+
+    def tidy() -> None:
+        """What goes stale with the finished runs."""
+        desk.purge()
+        if settings.engine == "native":
+            sdk.sessions.purge()
+
     threading.Thread(
-        target=server.janitor, args=(runs, done, 60.0, desk.purge), daemon=True
+        target=server.janitor, args=(runs, done, 60.0, tidy), daemon=True
     ).start()
     eng.start()
     for sig in (signal.SIGTERM, signal.SIGINT):

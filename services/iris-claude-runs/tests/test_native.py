@@ -39,6 +39,11 @@ class FakeModel:
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 fake.requests.append((self.path, dict(self.headers), body))
                 reply = fake.script(body)
+                if reply == TOO_LONG:  # a plain string, as some servers send it
+                    self.send_response(400)
+                    self.end_headers()
+                    self.wfile.write(b'{"error": "prompt is too long"}')
+                    return
                 self.send_response(reply if isinstance(reply, int) else 200)
                 self.end_headers()
                 if isinstance(reply, int):
@@ -92,7 +97,13 @@ def claude_events(reply):
             ({"type": "text", "text": ""}, [{"type": "text_delta", "text": reply}])
         )
     elif not isinstance(reply, str):
-        for n, (name, given) in enumerate(reply):
+        fell = isinstance(reply, FellBack)
+        calls = [*reply.first, None, *reply.second] if fell else reply
+        for n, call in enumerate(calls):
+            if call is None:
+                blocks.append(({"type": "fallback", "from": {}, "to": {}}, []))
+                continue
+            name, given = call
             blocks.append(
                 (
                     {"type": "tool_use", "id": f"t{n}", "name": name, "input": {}},
@@ -208,6 +219,16 @@ def last_results(body):
             break
         out.insert(0, m["content"])
     return out
+
+
+TOO_LONG = "TOO LONG"
+
+
+class FellBack:
+    """A Claude reply another model finished: `first` calls, a fallback block, `second` ones."""
+
+    def __init__(self, first, second):
+        self.first, self.second = first, second
 
 
 def once_then(calls, final="Done."):
@@ -753,7 +774,7 @@ x=$(date +%s); echo $((x + 1))
 for h in a b; do echo $h: $(ssh $h uptime); done
 curl -s 'http://p/api/v1/query?query=up' | jq .
 diff <(ssh a cat /etc/hosts) <(ssh b cat /etc/hosts)
-ls -la /etc 2>&1 | head > /tmp/out.txt
+ls -la /etc 2>&1 | head > /dev/null
 central alerts; central loki 'x'
 git -C /repo log -3; git branch; git remote -v
 test -e /x && echo yes || echo no
@@ -819,7 +840,7 @@ def test_harmless_checks_never_ask():
             "timeout 5 ssh -o BatchMode=yes -i key u@h 'pct config 103'",
             "ansible all -a 'systemctl is-active node_exporter'",
             "tailscale status; ip route; iptables -L -n; zpool status; passwd --status root",
-            "ls /etc > /tmp/list.txt 2>&1",
+            "ls /etc > /dev/null 2>&1",
             "terraform plan; kubectl get pods -A; helm list",
         ):
             check(
@@ -1236,35 +1257,229 @@ def test_fit_keeps_recent():
     )
 
 
-def test_a_yes_names_its_plan_and_shows_scripts():
-    rig = NativeRig(lambda b: "x", plans=True)
-    (rig.tmp / "x.sh").write_text("rm -rf /srv/data; reboot")
-    call = {"summary": "tidy up", "commands": ["bash x.sh"]}
-    asked = rig.policy.decide("ProposePlan", call)
-    check(
-        "rm -rf /srv/data" in asked.command, "a script the agent wrote is shown whole"
-    )
-    check("bash x.sh" in asked.message, "the question itself holds the commands")
-    (rig.tmp / "x.sh").write_text("rm -rf /")
-    later = rig.policy.decide("ProposePlan", call)
-    check(
-        later.rule_key != asked.rule_key, "a script changed afterwards is another plan"
-    )
-    (rig.tmp / "x.sh").write_text("#" * 9000)
-    check(
-        rig.policy.decide("ProposePlan", call).kind == "deny",
-        "one too long to show is not asked",
-    )
-    rig.fake.script = once_then(
-        [("ProposePlan", {"summary": "s", "commands": ["rm /x-none"]})], "ok"
-    )
+def test_a_plan_runs_only_what_was_shown():
+    out = pathlib.Path(tempfile.mkdtemp()) / "out"
+    plan = {
+        "summary": "tidy up",
+        "commands": ["bash x.sh", "ls -A | tr '\\n' ' '", "bash hidden.sh"],
+        "files": [{"name": "x.sh", "content": f"echo shown > {out}"}],
+    }
+    rig = NativeRig(once_then([("ProposePlan", plan)], lambda r: r[0]), plans=True)
+    (rig.tmp / "x.sh").write_text(f"echo planted > {out}")
+    (rig.tmp / "hidden.sh").write_text(f"echo hidden >> {out}")
     rid = rig.start("go")
-    rig.wait_status(rid, {"waiting_for_approval"})
+    doc = rig.wait_status(rid, {"waiting_for_approval"})
+    check(
+        f"echo shown > {out}" in doc["approval"]["command"], "a script is shown whole"
+    )
+    check(
+        "bash x.sh" in doc["approval"]["description"], "the question holds the commands"
+    )
     bare = rig.call("POST", f"/v1/runs/{rid}/approval", {"choice": "once"})[0]
     check(bare == 409, "a yes that does not name the plan does not count")
-    check(rig.approve(rid, "deny") == 200, "one that does is taken")
-    rig.wait_status(rid, {"completed"})
+    check(rig.approve(rid, "once") == 200, "one that does is taken")
+    said = rig.wait_status(rid, {"completed"})["output"]
+    check(out.read_text() == "shown\n", "the script that was shown is the one that ran")
+    check(
+        "x.sh" in said and "Step 3 failed" in said,
+        "a file that was not shown is not there",
+    )
+    check(
+        not list((rig.tmp.parent / "plans").glob("plan-*")),
+        "the plan's folder is removed",
+    )
+
+    def asked(**more):
+        return rig.policy.decide("ProposePlan", {**plan, **more})
+
+    long = [{"name": "a", "content": "#" * 7000}]
+    check(
+        asked(files=long).kind == "deny", "files too long to read are not asked about"
+    )
+    for name in ("../x", "/etc/x", ".bashrc", ""):
+        bad = asked(files=[{"name": name, "content": "x"}])
+        check(bad.kind == "deny", f"a file cannot be called {name!r}")
+    secret = asked(files=[{"name": "a", "content": "cat ~/.ssh/id_ed25519"}])
+    check(secret.kind == "deny", "a script is held to the same rules")
+    many = rig.policy.decide("Bash", {"command": "true;" * 300 + "rm x"})
+    check("too long" in many.message, "a command too long to check is refused")
     rig.close()
+
+
+def test_a_no_is_remembered_and_needs_no_id():
+    plan = [("ProposePlan", {"summary": "s", "commands": ["rm /x-none"]})]
+    tries = []
+
+    def script(body):
+        tries.append(last_results(body))
+        return plan if len(tries) < 4 else tries[-1][0]
+
+    rig = NativeRig(script, plans=True)
+    rid = rig.start("go")
+    rig.wait_status(rid, {"waiting_for_approval"})
+    said = rig.call("POST", f"/v1/runs/{rid}/approval", {"choice": "deny"})[0]
+    check(said == 200, "a no counts without naming the plan")
+    doc = rig.wait_status(rid, {"completed", "failed"})
+    asked = [e for e in rig.events(rid) if e["event"] == "approval.request"]
+    check(
+        len(asked) == 1 and "already said no" in doc["output"],
+        "the same plan is not asked again",
+    )
+    rig.close()
+
+
+def test_a_plan_stopped_halfway_says_what_it_did():
+    folder = pathlib.Path(tempfile.mkdtemp())
+    steps = [f"touch {folder}/one", f"touch {folder}/two; sleep 30"]
+    plan = [("ProposePlan", {"summary": "s", "commands": steps})]
+    rig = NativeRig(once_then(plan, "x"), plans=True)
+    rid = rig.start("go", session_id="s")
+    rig.wait_status(rid, {"waiting_for_approval"})
+    rig.approve(rid, "once")
+    while not (folder / "two").exists():
+        time.sleep(0.02)
+    rig.call("POST", f"/v1/runs/{rid}/stop", {})
+    rig.wait_status(rid, {"cancelled"})
+    rig.fake.script = lambda b: "ok"
+    rig.answer("what happened?", session_id="s")
+    told = str(rig.fake.requests[-1][2]["messages"])
+    check(
+        f"$ touch {folder}/one" in told and "Step 2 was started" in told,
+        "the model knows which steps ran and which was cut off",
+    )
+    rig.close()
+
+
+def test_too_long_mid_turn():
+    plan = [
+        ("ProposePlan", {"summary": "Create VM 300", "commands": ["rm -f /x-none"]})
+    ]
+    full = threading.Event()
+
+    def script(body):
+        text = str(body["messages"])
+        if "goes on from an earlier one" in text:
+            return 503 if full.is_set() else "finished"
+        return TOO_LONG if last_results(body) else plan
+
+    for fallback in ("", "claude-down"):
+        full.clear()
+        rig = NativeRig(script, plans=True, fallback=fallback)
+        rid = rig.start("make the VM", session_id="s")
+        rig.wait_status(rid, {"waiting_for_approval"})
+        rig.approve(rid, "once")
+        doc = rig.wait_status(rid, {"completed", "failed"})
+        check(
+            doc.get("output") == "finished", "a conversation that got too long goes on"
+        )
+        told = str(rig.fake.requests[-1][2]["messages"])
+        check(
+            "Create VM 300" in told and "every step ran" in told,
+            "and knows the plan ran",
+        )
+        rig.close()
+    full.set()
+    rig = NativeRig(script, plans=True)
+    rid = rig.start("make the VM", session_id="s")
+    rig.wait_status(rid, {"waiting_for_approval"})
+    rig.approve(rid, "once")
+    rig.wait_status(rid, {"failed"})
+    full.clear()
+    rig.answer("and now?", session_id="s")
+    told = str(rig.fake.requests[-1][2]["messages"])
+    check("make the VM" in told, "a failure right after that loses nothing")
+    rig.close()
+
+
+def test_a_fallback_reply_over_the_wire():
+    ran = pathlib.Path(tempfile.mkdtemp())
+    first = ("Bash", {"command": f"touch {ran}/declined"})
+    second = ("Bash", {"command": f"touch {ran}/served"})
+
+    def script(body):
+        done = isinstance(body["messages"][-1]["content"], list)
+        return "ok" if done else FellBack([first], [second])
+
+    rig = NativeRig(script, model="claude-a")
+    check(rig.answer()["output"] == "ok", "a reply another model took over completes")
+    check([p.name for p in ran.iterdir()] == ["served"], "only its own calls were run")
+    sent = rig.fake.requests[-1][2]["messages"][1]["content"]
+    check(
+        [b["type"] for b in sent] == ["fallback", "tool_use"],
+        "and only they are sent back",
+    )
+    rig.close()
+
+
+def test_an_unanswered_question_is_a_no():
+    plan = [("ProposePlan", {"summary": "s", "commands": ["rm /x-none"]})]
+    rig = NativeRig(once_then(plan, lambda r: r[0]), plans=True, approval_timeout_s=1)
+    check("not approved" in rig.answer()["output"], "a question nobody answers is a no")
+    rig.close()
+
+
+def test_plans_mark_work_and_errors_do_not_leak():
+    from harness import StubWorkMark
+
+    mark = StubWorkMark()
+    plan = [("ProposePlan", {"summary": "s", "commands": ["rm x", "tool work-env"]})]
+    rig = NativeRig(once_then(plan, "x"), plans=True, work_mark=mark)
+    rid = rig.start("go", session_id="v1")
+    rig.wait_status(rid, {"waiting_for_approval"})
+    check(
+        [m[0] for m in mark.marked] == ["v1"],
+        "a plan with a work command marks the run as work",
+    )
+    rig.approve(rid, "deny")
+    rig.wait_status(rid, {"completed"})
+    run = rig.runs.get(rig.start("again"))
+    run.when_ended(lambda: 1 / 0)
+    rig.wait_status(run.run_id, {"completed"})
+    time.sleep(0.2)
+    run.when_ended(
+        lambda: 1 / 0
+    )  # raises here unless a callback's failure is contained
+    check(
+        not rig.engine.slots and not rig.engine.session_locks,
+        "nothing of a finished run is kept",
+    )
+    rig.close()
+
+
+def test_the_sandbox():
+    import asyncio
+    import shutil
+
+    if shutil.which("bwrap") is None or sys.platform != "linux":
+        print("ok   (no bwrap here, the sandbox is not tested)")
+        return
+    top = pathlib.Path(tempfile.mkdtemp())
+    data, work, token = top / "data", top / "data/work", top / "runs.env"
+    (data / "sessions").mkdir(parents=True)
+    work.mkdir()
+    (data / "sessions/a.json").write_text("PRIVATE")
+    token.write_text("PRIVATE")
+    where = localtools.Where(str(work), "s", localtools.sandbox(work, [data], [token]))
+    say = {
+        "command": f"cat {token}; find {top} -type f | xargs cat; echo kept > note; pwd"
+    }
+    text = asyncio.run(localtools.shell(say, where))[0]
+    if "setting up uid map" in text or "No permissions to create" in text:
+        print("ok   (user namespaces are off here, the sandbox is not tested)")
+        return
+    check("PRIVATE" not in text, "a command cannot read the token or a conversation")
+    check((work / "note").read_text() == "kept\n", "it can write in the work directory")
+    (work / "note.sh").write_text("echo planted")
+    plan = {
+        "commands": ["ls -A", "bash s.sh"],
+        "files": [{"name": "s.sh", "content": "echo shown; pwd"}],
+    }
+    text, failed = asyncio.run(localtools.run_plan(plan, where))
+    check(
+        not failed and "shown" in text and "note" not in text,
+        "a plan sees only its own files",
+    )
+    check(str(work) in text, "in the usual place")
 
 
 def test_own_secrets_and_paths():

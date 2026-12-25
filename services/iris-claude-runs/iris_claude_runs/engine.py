@@ -179,12 +179,13 @@ class Slot:
             return "deny", decision.message
         if decision.kind != "approve":
             return None
+        if self.run is not None and decision.rule_key in self.run.refused:
+            return "deny", "The owner already said no to this. Do not ask again."
         choice = await self.engine.ask_approval(self.run, decision)
         if choice == "once":
-            now = self.engine.policy.decide(name, tool_input)
-            if now.rule_key != decision.rule_key:
-                return "deny", "What it would run changed while it waited. Ask again."
             return "allow", "approved"
+        if self.run is not None:
+            self.run.refused.add(decision.rule_key)
         return "deny", "It was not approved. Do not retry or rephrase it."
 
 
@@ -221,6 +222,7 @@ class Engine:
         self.slots: dict[str, Slot] = {}
         self.approvals: dict[str, tuple[str, asyncio.Future]] = {}
         self.session_locks: dict[str, asyncio.Lock] = {}
+        self.waiting_for: list[str] = []  # the session of every run not yet ended
         self.question_locks: dict[
             str, asyncio.Lock
         ] = {}  # run -> one question at a time
@@ -256,7 +258,7 @@ class Engine:
         run = self.runs.get(run_id)
         shown = run.snapshot().get("approval") if run is not None else None
         plan = str((shown or {}).get("pattern_key", "")).startswith("plan:")
-        if plan and not request_id:  # a yes must name the plan it was said to
+        if plan and choice != "deny" and not request_id:  # a yes must name its plan
             return 0
         self.loop.call_soon_threadsafe(self._set_choice, pending[1], choice)
         return 1
@@ -278,8 +280,13 @@ class Engine:
         if run is None or self.work_mark is None:
             return
         try:
-            plugin_tool = policy.PLUGIN_TOOL if tool in policy.SHELL_TOOLS else tool
-            why = self.work_mark.is_work_call(plugin_tool, tool_input)
+            shell = tool in policy.SHELL_TOOLS or tool == policy.PLAN_TOOL
+            calls = [tool_input]
+            if tool == policy.PLAN_TOOL:
+                calls = [{"command": c} for c in policy.plan_commands(tool_input)]
+            plugin_tool = policy.PLUGIN_TOOL if shell else tool
+            found = (self.work_mark.is_work_call(plugin_tool, c) for c in calls)
+            why = next((w for w in found if w), "")
             if why:
                 self.work_mark.mark(run.doc["session_id"], why)
                 run.work_marked = True
@@ -417,6 +424,9 @@ class Engine:
         for slot in [*self.spares, *self.slots.values()]:
             await self.release(slot)
         self.spares.clear()
+        close = getattr(self.sdk, "close", None)  # the native engine's servers
+        if close is not None:
+            await close()
 
     async def _interrupt(self, run: store.Run) -> None:
         pending = self.approvals.get(run.run_id)
@@ -474,6 +484,7 @@ class Engine:
     async def _execute(self, run: store.Run, req: RunRequest) -> None:
         """The whole life of a run: its turn (once its session is free), then its end."""
         self.tasks[run.run_id] = asyncio.current_task()  # type: ignore[assignment]
+        self.waiting_for.append(run.doc["session_id"])
         try:
             async with self._session_lock(run.doc["session_id"]):
                 await self._turn(run, req)
@@ -492,10 +503,15 @@ class Engine:
                 error=f"{type(exc).__name__}: {exc}"[:500],
             )
         finally:
+            self.waiting_for.remove(run.doc["session_id"])
             self.approvals.pop(run.run_id, None)
             self.question_locks.pop(run.run_id, None)
             self.tasks.pop(run.run_id, None)
             slot = self.slots.pop(run.run_id, None)
+            lock = self.session_locks.get(run.doc["session_id"])
+            others = [t for t in self.waiting_for if t == run.doc["session_id"]]
+            if lock is not None and not others:
+                self.session_locks.pop(run.doc["session_id"], None)
             run.close()
             if slot is not None:
                 await self.release(slot)

@@ -27,8 +27,8 @@ The rules, in order:
 6. Plans (off unless `plans`) turn 2 and 3 round: a shell command runs without asking only
    when it is known to just look (`readonly.py`), and everything else, root included, needs a
    yes. `ProposePlan` asks the owner once for a whole job, and
-   after the yes runs exactly the commands it listed, once. A script the agent wrote itself is
-   shown whole. A deny glob or a secret file is refused even then. A command that only looks is never asked about.
+   after the yes runs exactly the commands it listed, once, in an empty folder that holds only
+   the files the plan carries, which the owner is shown whole. A deny glob or a secret file is refused even then. A command that only looks is never asked about.
 7. MCP tools are allowed by name (read-only T3 tools and memory reads, plus any glob in
    `mcp_allow`); every other MCP tool is refused, and so is an unknown tool.
 
@@ -76,7 +76,7 @@ PLAN_TOOL = "ProposePlan"
 # Claude's shell tool is the plugins' "terminal" tool.
 PLUGIN_TOOL = "terminal"
 MAX_SEGMENTS = (
-    64  # shell segments of one command that are matched against the deny globs
+    200  # shell segments of one command that are matched against the deny globs
 )
 ELEVATIONS = ("refuse", "ask")
 
@@ -272,7 +272,7 @@ TREE_READERS = frozenset(
 )
 GLOB_CHARS = "*?["
 FILE_KEYS = ("file_path", "path", "notebook_path")
-OWN_FILE_MAX = 6000  # characters of a script that are still read before a yes
+PLAN_FILES_MAX = 6000  # characters of scripts that are still read before a yes
 # MCP tools that only read, by tool name (the part after `mcp__<server>__`).
 MCP_READ_ONLY = frozenset(
     {
@@ -517,6 +517,8 @@ class Policy:
 
     def _never(self, text: str) -> Decision | None:
         """The refusal no approval lifts: a deny glob, or a secret file."""
+        if len(re.split(r"[;&|\n]+", text)) > MAX_SEGMENTS:
+            return Decision("deny", "That is too long to check. Split it up.")
         rule = self.deny_rule(text)
         if rule:
             return Decision("deny", f"BLOCKED: matches the deny rule '{rule}'.")
@@ -539,35 +541,28 @@ class Policy:
             return Decision(
                 "deny", "Nothing here needs approval. Run the commands directly."
             )
-        written, too_long = self._own_scripts(commands)
-        if too_long:
+        files = plan_files(data)
+        if files is None:
             return Decision(
                 "deny",
-                f"The plan runs {too_long}, which you wrote and is too long to show the owner. "
-                "List its commands in the plan instead.",
+                "Each file of a plan needs a plain name and a text, and all of them together "
+                f"at most {PLAN_FILES_MAX} characters.",
             )
-        shown = "\n".join([*commands, *written])
+        for name, text in files.items():
+            never = self._never(text)
+            if never is not None:
+                return Decision("deny", f"{never.message} The file: {name}")
+        shown = "\n".join(
+            [
+                *commands,
+                *(f"--- file {name} ---\n{text}" for name, text in files.items()),
+            ]
+        )
         digest = hashlib.sha256(shown.encode()).hexdigest()[:16]
         summary = str(data.get("summary") or "").strip()
         return Decision(
             "approve", f"{summary}\nCommands:\n{shown}", shown, f"plan:{digest}"
         )
-
-    def _own_scripts(self, commands: list[str]) -> tuple[list[str], str]:
-        """The files of the work directory the commands name, as text for the owner, and the
-        name of one that is too long to show ("" for none)."""
-        shown: list[str] = []
-        named = {p for c in commands for p, _ in self._operands(c)}
-        for path in sorted(p for p in named if _within(p, self.work_dir)):
-            if not os.path.isfile(path):
-                continue
-            if os.path.getsize(path) > OWN_FILE_MAX:
-                return [], os.path.basename(path)
-            text = pathlib.Path(path).read_text(encoding="utf-8", errors="replace")
-            shown.append(
-                f"--- {os.path.basename(path)}, written by the agent ---\n{text}"
-            )
-        return shown, ""
 
     def _runs_own_file(self, command: str) -> bool:
         """Whether a tool that executes what its files say is given one the agent wrote."""
@@ -595,6 +590,8 @@ class Policy:
             )
         if quiet:
             return self._never(text) or ALLOW
+        if len(re.split(r"[;&|\n]+", text)) > MAX_SEGMENTS:
+            return Decision("deny", "That is too long to check. Split it up.")
         elevated = self._elevated(data)
         if elevated is not None:
             return elevated
@@ -700,6 +697,21 @@ class Policy:
         if any(self._covers_secret_tree(p) for p in paths):
             return True
         return any(rx.search(str(data.get("glob") or "")) for rx in SECRET_NAMES)
+
+
+def plan_files(data: dict[str, Any]) -> dict[str, str] | None:
+    """The files of a ProposePlan call, name -> text; None when they are not acceptable."""
+    raw = data.get("files") or []
+    files: dict[str, str] = {}
+    for entry in raw if isinstance(raw, list) else [None]:
+        name = entry.get("name") if isinstance(entry, dict) else None
+        text = entry.get("content") if isinstance(entry, dict) else None
+        if not (isinstance(name, str) and re.fullmatch(r"\w[\w.-]{0,80}", name)):
+            return None
+        if not isinstance(text, str) or name in files:
+            return None
+        files[name] = text
+    return files if sum(map(len, files.values())) <= PLAN_FILES_MAX else None
 
 
 def plan_commands(data: dict[str, Any]) -> list[str]:
