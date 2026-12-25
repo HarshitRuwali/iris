@@ -1420,6 +1420,25 @@ def test_the_drain_stops_between_items_and_stop_joins_the_thread():
     check(box2.thread is not None and not box2.thread.is_alive(), "joined")
 
 
+def test_rooms_survive_concurrent_updates():
+    box, _queue, _ = make_box(Net(), "q-rooms")
+    errors = []
+
+    def hammer(n):
+        try:
+            for i in range(300):
+                box._backoff(f"t{n}-{i % 7}")
+                with box.state_lock:
+                    box.rooms.pop(f"t{n}-{i % 5}", None)
+        except Exception as e:  # noqa: BLE001
+            errors.append(e)
+
+    threads = [threading.Thread(target=hammer, args=(n,)) for n in range(4)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    check(not errors, "no error", errors)
+
+
 for name, fn in list(globals().items()):
     if name.startswith("test_"):
         fn()
