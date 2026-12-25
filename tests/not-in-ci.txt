@@ -7,4 +7,5 @@ deploy/fleet/hermes-autoupdate/deny_test.py     runs on the host after each Herm
 services/iris-claude-runs/tests/test_runs.py              run by the claude-runs job, needs PyYAML
 services/iris-claude-runs/tests/test_config_tools.py      run by the claude-runs job, needs PyYAML
 services/iris-claude-runs/tests/test_native.py            run by the claude-runs job, needs PyYAML
+tests/app-agent-contract-test.py                          run by the claude-runs job, needs PyYAML
 tests/claude-runs-relay-contract-test.py                  run by the claude-runs job, needs PyYAML

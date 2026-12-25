@@ -17,7 +17,7 @@ HOME = pathlib.Path.home()
 DEFAULT_PORT = 8644
 DEFAULT_MODEL = "claude-sonnet-5-5"
 DEFAULT_EFFORT = "low"
-DEFAULT_SKILLS = "iris-background,iris-mail,t3-code,iris-lamp"
+DEFAULT_SKILLS = "iris-background,iris-google,iris-mail,t3-code,iris-lamp"
 ENGINES = ("native", "sdk")
 DEFAULT_LOCAL_URL = "http://127.0.0.1:8099/v1/chat/completions"
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
@@ -143,6 +143,7 @@ class Settings:
     a2a_port: int = 9900
     a2a_peers_file: pathlib.Path = HOME / ".config/iris/a2a-peers.json"
     a2a_wait_s: int = 240
+    app_dir: pathlib.Path = HOME / ".local/share/iris/app"
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -205,4 +206,5 @@ class Settings:
             a2a_port=_number("IRIS_A2A_PORT", 9900, 1024, 65535),
             a2a_peers_file=_path("IRIS_A2A_PEERS_FILE", base.a2a_peers_file),
             a2a_wait_s=_number("IRIS_A2A_WAIT_S", 240, 1, 3600),
+            app_dir=_path("IRIS_APP_DIR", base.app_dir),
         )

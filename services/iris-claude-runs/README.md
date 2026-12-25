@@ -132,7 +132,7 @@ read once at start.
 | `HERMES_HOME` | `~/.hermes` | Where the plugins, skills, `config.yaml` and `SOUL.md` are. |
 | `IRIS_CLAUDE_MODEL` | `claude-sonnet-5-5` | The model of a run that does not name one. |
 | `IRIS_CLAUDE_EFFORT` | `low` | `low`, `medium`, `high`, `xhigh` or `max`; what a run gets unless its body asks for another. |
-| `IRIS_CLAUDE_SKILLS` | `iris-background,iris-mail,t3-code,iris-lamp` | Hermes skills (folders of `~/.hermes/skills/` with a `SKILL.md`) offered to Claude. A name that is not installed is skipped with a warning. |
+| `IRIS_CLAUDE_SKILLS` | `iris-background,iris-google,iris-mail,t3-code,iris-lamp` | Hermes skills (folders of `~/.hermes/skills/` with a `SKILL.md`) offered to Claude. A name that is not installed is skipped with a warning. |
 | `IRIS_CLAUDE_MAX_RUNS` | `4` | Runs in flight (1 to 16); more are `429`. The relay's own limit is 4. |
 | `IRIS_CLAUDE_WARM` | `1` | Idle Claude Code processes kept ready for new sessions (0 to 4). A new session takes one at once; a resumed session starts its own. Each costs memory, so 0 turns it off. |
 | `IRIS_CLAUDE_APPROVAL_TIMEOUT_S` | `300`, or `3600` with plans on | An approval nobody answers is a deny after this many seconds (at most a day). |
@@ -154,6 +154,7 @@ read once at start.
 | `IRIS_A2A_PORT` | `9900` | Its port. |
 | `IRIS_A2A_PEERS_FILE` | `~/.config/iris/a2a-peers.json` | The other agents and their tokens (see "Other agents"). |
 | `IRIS_A2A_WAIT_S` | `240` | Seconds a caller waits before a job comes back as still working. |
+| `IRIS_APP_DIR` | `~/.local/share/iris/app` | The folder of the phone app, which commands and file tools cannot look into. |
 | `IRIS_CLAUDE_MEMORY_AGENT` | `iris-claude` | The `OPEN_MEMORY_AGENT_ID` the open-memory server is started with, so memories Claude writes are told from Hermes's. |
 | `IRIS_MEMORY_BIN` | the `iris-memory` found on PATH | The `iris-memory` binary; its `mcp` command is offered as the `iris-memory` MCP server when it exists. |
 

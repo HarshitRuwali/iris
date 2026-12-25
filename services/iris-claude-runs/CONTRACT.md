@@ -122,13 +122,14 @@ sends no `request_id`, so by voice a plan can only be declined.
 The run emits `approval.request`, with the fields Hermes's event has: `command` and
 `description` (the gate's text: "Iris wants to run this with sudo: ..."), `pattern_key` and
 `pattern_keys` (a hash of the exact command), `allow_permanent` and `allow_session` (both
-`false`), `choices` (`["once", "deny"]`) and `request_id`; its status becomes
+`false`), `choices` (`["once", "deny"]`), `request_id` and `expires_at` (when it lapses, seconds
+since 1970); its status becomes
 `waiting_for_approval`. No answer within `IRIS_CLAUDE_APPROVAL_TIMEOUT_S` (default 300 s,
 or 3600 s with plans on) is a
 deny, as in Hermes; the relay lapses the question after 120 s and sends the deny itself.
 
 A run asks one question at a time: a second one waits until the first is answered.
-`GET /v1/runs?status=waiting_for_approval` (not used by the relay) returns `{"runs": [...]}`, the
+`GET /v1/runs?status=waiting_for_approval` (used by the phone app, not by the relay) returns `{"runs": [...]}`, the
 status documents of the runs that wait, newest first, each with its `approval`.
 
 ## What the relay does not use, and iris-claude-runs does not serve

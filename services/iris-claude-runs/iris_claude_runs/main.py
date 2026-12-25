@@ -57,8 +57,14 @@ def build_policy(settings: config.Settings) -> policy.Policy:
         mcp_allow=settings.mcp_allow,
         plans=settings.plans,
         safe_commands=settings.safe_commands,
-        private=tuple(str(p) for p in (settings.data_dir, *own_secrets(settings))),
+        private=tuple(str(p) for p in (*own_folders(settings), *own_secrets(settings))),
     )
+
+
+def own_folders(settings: config.Settings) -> list[pathlib.Path]:
+    """The folders no command may look into: the conversations, and what the phone app keeps
+    (a command that could pair a phone could approve itself)."""
+    return [settings.data_dir, settings.app_dir]
 
 
 def own_secrets(settings: config.Settings) -> list[pathlib.Path]:
@@ -83,7 +89,7 @@ def build_sandbox(settings: config.Settings) -> tuple[str, ...]:
         )
     work = work_dir(settings)
     work.mkdir(mode=0o700, parents=True, exist_ok=True)
-    return localtools.sandbox(work, [settings.data_dir], own_secrets(settings))
+    return localtools.sandbox(work, own_folders(settings), own_secrets(settings))
 
 
 def work_dir(settings: config.Settings) -> pathlib.Path:

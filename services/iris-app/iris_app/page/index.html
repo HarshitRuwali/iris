@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Iris">
+<meta name="theme-color" content="#f6f5f2" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#141517" media="(prefers-color-scheme: dark)">
+<title>Iris</title>
+<link rel="manifest" href="/manifest.json">
+<link rel="apple-touch-icon" href="/icon.png">
+<link rel="icon" href="/icon.png">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <h1>Iris</h1>
+  <button id="bell" class="quiet" type="button" hidden>Turn on notifications</button>
+  <button id="new" class="quiet" type="button" hidden>New chat</button>
+</header>
+<p id="banner" role="status" hidden></p>
+
+<form id="pair" hidden>
+  <h2>Pair this phone</h2>
+  <p>On Iris's box, run <code>iris-app --pair</code>. It prints a code that works once, for ten minutes.</p>
+  <label>Code <input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="12" required></label>
+  <label>Name of this phone <input id="name" value="phone" maxlength="32" pattern="[A-Za-z0-9._\-]+" autocapitalize="none" required></label>
+  <button type="submit">Pair</button>
+</form>
+
+<main id="feed" hidden></main>
+<section id="asks" aria-label="Waiting for your answer" hidden></section>
+<form id="say" hidden>
+  <textarea id="text" rows="1" maxlength="20000" placeholder="Ask Iris" aria-label="Message to Iris" enterkeyhint="send"></textarea>
+  <button type="submit" id="send">Send</button>
+</form>
+<script src="/app.js"></script>
+</body>
+</html>
