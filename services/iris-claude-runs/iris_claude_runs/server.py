@@ -4,6 +4,7 @@ Routes (the ones the voice relay uses; see CONTRACT.md):
 
     GET  /health                    no token; {"status": "ok"}
     POST /v1/runs                   start a run; 202 {"run_id", "status", "replayed"}
+    GET  /v1/runs[?status=<status>]  the runs, newest first (what waits for an approval)
     GET  /v1/runs/<id>              the run's status document
     GET  /v1/runs/<id>/events       server-sent events, replayed from the first event
     POST /v1/runs/<id>/stop         interrupt a run
@@ -31,6 +32,7 @@ MAX_BODY = 1 << 20
 KEEPALIVE_S = 15
 SESSION_ID = re.compile(r"[A-Za-z0-9_.:-]{1,200}")
 RUN_PATH = re.compile(r"^/v1/runs/([A-Za-z0-9_-]{1,80})(?:/(events|stop|approval))?$")
+STATUS = re.compile(r"(?:^|&)status=([a-z_]{1,40})(?:&|$)")
 LAST_SEQ = re.compile(r"(?:^|&)last_seq=(-?\d+)")
 
 
@@ -167,6 +169,12 @@ class Api:
             raise ApiError(404, f"Run not found: {run_id}", "run_not_found")
         return run
 
+    def list(self, query: str) -> tuple[int, dict[str, Any]]:
+        """GET /v1/runs."""
+        match = STATUS.search(query)
+        found = self.runs.list(match.group(1) if match else "")
+        return 200, {"runs": [wire.status_doc(r.snapshot()) for r in found[:100]]}
+
     def status(self, run_id: str) -> tuple[int, dict[str, Any]]:
         """GET /v1/runs/<id>."""
         return 200, wire.status_doc(self.run(run_id).snapshot())
@@ -281,6 +289,9 @@ class Handler(BaseHTTPRequestHandler):
         if method == "POST" and path == "/v1/runs":
             self.reply(*self.api.start(self.body()))
             return
+        if method == "GET" and path == "/v1/runs":
+            self.reply(*self.api.list(self.path.partition("?")[2]))
+            return
         match = RUN_PATH.match(path)
         if match is None:
             raise ApiError(404, "Not found", "not_found")
@@ -363,11 +374,16 @@ def serve(api: Api, port: int) -> ThreadingHTTPServer:
     return server
 
 
-def janitor(runs: store.RunStore, stop: Any, every_s: float = 60.0) -> None:
-    """Thread body: forget finished runs past their TTL until `stop` (an Event) is set."""
+def janitor(
+    runs: store.RunStore, stop: Any, every_s: float = 60.0, after: Any = None
+) -> None:
+    """Thread body: forget finished runs past their TTL until `stop` (an Event) is set;
+    `after` (a callable) is run each time, for what else goes stale with them."""
     while not stop.wait(every_s):
         dropped = runs.purge()
         if dropped:
             _log.debug(
                 "forgot %d finished runs at %s", dropped, time.strftime("%H:%M:%S")
             )
+        if after is not None:
+            after()

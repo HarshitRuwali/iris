@@ -4,8 +4,8 @@
 
 The relay speaks one runs API (`POST /v1/runs`, `GET /v1/runs/<id>/events`,
 `POST /v1/runs/<id>/stop`, `GET /v1/runs/<id>`, `POST /v1/runs/<id>/approval`). Hermes
-serves it, and so does `iris-claude-runs`, a second backend that runs the same requests on
-the Claude Agent SDK. Which one the relay uses is one setting, `IRIS_AGENT` (`hermes` or
+serves it, and so does `iris-claude-runs`, Iris's own agent, which runs the same requests
+without Hermes. Which one the relay uses is one setting, `IRIS_AGENT` (`hermes` or
 `claude`), put in `~/.config/iris/env` or a `systemctl --user edit iris-voice-relay`
 drop-in; unset it to go back. The wire format the relay reads, the install and the rollback
 are in [the service's README](../../services/iris-claude-runs/README.md) and

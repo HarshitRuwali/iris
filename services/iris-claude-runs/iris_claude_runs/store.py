@@ -98,6 +98,12 @@ class RunStore:
         with self.lock:
             return self.runs.get(run_id)
 
+    def list(self, status: str = "") -> list[Run]:
+        """The runs in `status` (all of them when empty), newest first."""
+        with self.lock:
+            found = [r for r in self.runs.values() if status in ("", r.status)]
+        return sorted(found, key=lambda r: r.doc["created_at"], reverse=True)
+
     def busy_count(self) -> int:
         with self.lock:
             return sum(1 for r in self.runs.values() if r.status in wire.BUSY)

@@ -24,7 +24,10 @@ The rules, in order:
    `~/.gnupg`, `~/.claude.json`, `~/.config/*/credentials*` and files named like keys, tokens
    or `.env`. Paths are resolved first (`~`, `$HOME`, relative paths after a `cd`, symlinks).
 5. Write, Edit and NotebookEdit only work inside the run's own work directory.
-6. MCP tools are allowed by name (read-only T3 tools and memory reads, plus any glob in
+6. Plans (off unless `plans`): `ProposePlan` asks the owner once for a whole job, and
+   after the yes runs exactly the commands it listed. They may be run again in the same
+   conversation (a step that failed); a deny glob or a secret file is refused even then. A command that only looks is never asked about.
+7. MCP tools are allowed by name (read-only T3 tools and memory reads, plus any glob in
    `mcp_allow`); every other MCP tool is refused, and so is an unknown tool.
 
 This is a guard inside the agent, not a sandbox: anything running outside it can still do
@@ -34,6 +37,7 @@ all of this, and a command can be written that no pattern matches.
 from __future__ import annotations
 
 import fnmatch
+import hashlib
 import importlib.util
 import logging
 import os
@@ -45,13 +49,28 @@ from typing import Any, NamedTuple
 
 import yaml
 
+from . import shellwords
+
 _log = logging.getLogger("iris_claude_runs.policy")
 
 SHELL_TOOLS = frozenset({"Bash"})
 WRITE_TOOLS = frozenset({"Write", "Edit", "NotebookEdit"})
 FILE_TOOLS = frozenset({"Read", "Grep", "Glob"}) | WRITE_TOOLS
 # Built-in tools with no file or shell argument to judge.
-OPEN_TOOLS = frozenset({"WebFetch", "WebSearch", "Skill", "Agent", "Task", "TodoWrite"})
+OPEN_TOOLS = frozenset(
+    {
+        "WebFetch",
+        "WebSearch",
+        "Skill",
+        "Agent",
+        "Task",
+        "TodoWrite",
+        "a2a_call",
+        "a2a_status",
+        "a2a_ask_all",
+    }
+)
+PLAN_TOOL = "ProposePlan"
 # Claude's shell tool is the plugins' "terminal" tool.
 PLUGIN_TOOL = "terminal"
 MAX_SEGMENTS = (
@@ -62,6 +81,11 @@ ELEVATIONS = ("refuse", "ask")
 DESTRUCTIVE_REPLY = (
     "That one needs your go-ahead in Matrix. Do not run it and do not ask about it by "
     "voice: answer 'That one needs your go-ahead in Matrix.' and stop."
+)
+PLAN_REPLY = (
+    "This changes something, so it needs the owner's yes. Finish the read-only checks, then "
+    "call ProposePlan once with every command the job needs; after a yes it runs them. "
+    "Do not look for another way to do it without asking."
 )
 INSTALL_REPLY = (
     "Installing needs approval in Matrix. Post one Matrix message (iris-matrix-send) with "
@@ -96,11 +120,15 @@ DESTRUCTIVE = [
         r"(?<![\w-])(?:shutdown|reboot|poweroff|halt)\b",
         r"\bsystemctl\b[^\n;&|]*\b(?:reboot|poweroff|halt|kexec|isolate)\b",
         r"\bsystemctl\b[^\n;&|]*\b(?:stop|disable|mask|kill|restart|reload|try-restart)\b",
+        r"\bsystemctl\b[^\n;&|]*\s(?:start|enable|unmask|edit|set-property|revert)\b",
         rf"\bservice\s+{_SERVICES}\s+(?:stop|restart)\b",
         (
-            r"\b(?:docker|podman)(?:[- ]compose)?\s+(?:(?:container|image|volume|network|system)\s+)?"
-            r"(?:rm|rmi|prune|kill|down|run|exec|create|up)\b"
+            r"\b(?:docker|podman)(?:-compose)?\s[^\n;&|]*?(?<=\s)"
+            r"(?:rm|rmi|prune|kill|down|run|exec|create|up|stop|restart|start|update|rename)(?=\s|$)"
         ),
+        # A shell handed to another host. A plain connection test (/dev/tcp, nc -z) is not one.
+        r"(?<![\w-])(?:ba|z|da|k)?sh\s+(?:-\w+\s+)*-\w*i\w*\b[^\n]*/dev/(?:tcp|udp)/",
+        r"(?<![\w-])(?:nc|ncat|netcat)\b[^\n;&|]*(?:\s-\w*[ec]\w*\s+\S*sh\b|--(?:sh-)?exec\b)",
         r"\b(?:drop\s+(?:table|database|schema)|truncate\s+table)\b",
         r"\bdelete\s+from\b",
         (
@@ -118,6 +146,55 @@ DESTRUCTIVE = [
             r"\b(?:node|perl|ruby)\s+(?:-\S+\s+)*-e\b[\s\S]*"
             r"(?:rmSync|rmdirSync|unlinkSync|child_process|unlink|rmtree|system|exec|spawn)"
         ),
+    )
+]
+# Changes to hosts, guests, storage, network and accounts. A dry run is not one.
+DRY = r"(?![^\n;&|]*\s(?:--check|-C|--syntax-check|--list-\w+|--version|--help|--dry-run)\b)"
+INFRA = [
+    re.compile(p)
+    for p in (
+        (
+            r"(?<![\w-])(?:qm|pct)\s+(?!(?:list|config|status|showcmd|pending|listsnapshot|help)\b)"
+            r"[a-z]"
+        ),
+        r"(?<![\w-])(?:pvesh\s+(?:create|set|delete)|pveum\s+\S+\s+(?:add|modify|delete))\b",
+        r"(?<![\w-])(?:vzdump|qmrestore|pct\s+restore|proxmox-backup-client\s+(?:restore|prune))\b",
+        rf"(?<![\w-])ansible-playbook\b{DRY}\s",
+        (
+            rf"(?<![\w-])ansible\s{DRY}[^\n;&|]*(?:-m|--module-name)[\s=]*(?:\w+\.)*(?:copy|file|"
+            r"lineinfile|blockinfile|replace|template|apt|dnf|yum|package|pip|service|systemd|"
+            r"systemd_service|user|group|authorized_key|cron|mount|reboot|get_url|unarchive|"
+            r"docker_\w+|community\S+)\b"
+        ),
+        r"(?<![\w-])(?:terraform|tofu)\s+(?:-\S+\s+)*(?:apply|destroy|import|taint|state\s+(?:rm|mv|push))\b",
+        (
+            r"(?<![\w-])kubectl\s+(?:-\S+\s+)*(?:delete|apply|create|patch|scale|drain|cordon|uncordon|"
+            r"taint|label|annotate|edit|replace|set|exec|cp|rollout\s+(?:restart|undo|pause|resume))\b"
+        ),
+        r"(?<![\w-])helm\s+(?:install|upgrade|uninstall|rollback)\b",
+        (
+            r"(?<![\w-])(?:zfs|zpool)\s+(?:destroy|create|set|rollback|rename|receive|promote|"
+            r"add|remove|attach|detach|replace|offline|online|clear|labelclear|import|export|upgrade)\b"
+        ),
+        r"(?<![\w-])(?:lv|vg|pv)(?:remove|create|reduce|extend|resize|change|rename|convert)\b",
+        r"(?<![\w-])(?:resize2fs|xfs_growfs|e2fsck|fsck\S*|swapoff|umount|mount\s+-)\b",
+        r"(?<![\w-])ip6?tables(?:-restore\b|\s[^\n;&|]*(?<!\S)-(?:A|D|I|R|F|X|P|N|Z)\b)",
+        r"(?<![\w-])nft\s+(?:-\S+\s+)*(?:add|delete|flush|insert|replace|create|-f)\b",
+        r"(?<![\w-])(?:ufw|firewall-cmd)\s+(?!status\b|--list|--get|--state)\S",
+        r"(?<![\w-])ip\s+(?:-\S+\s+)*(?:link|addr|address|route|rule|neigh)\s+(?:add|del|delete|set|change|replace|flush)\b",
+        r"(?<![\w-])tailscale\s+(?:up|down|set|logout|login|serve|funnel|cert|switch|update)\b(?!\s+status)",
+        r"(?<![\w-])(?:useradd|usermod|userdel|groupadd|groupdel|adduser|deluser|chpasswd|visudo|ssh-copy-id)\b",
+        r"(?<![\w-])passwd\b(?!\s+(?:-S|--status)\b)(?=\s|$)",
+        r"(?<![\w-])crontab\s+(?!-l\b|-u\s+\S+\s+-l\b)\S",
+        r"(?<![\w-])sed\s+(?:-\S+\s+)*(?:-\w*i|--in-place)",
+        r">{1,2}\s*/(?!dev/(?:null|stdout|stderr|tcp/|udp/)|tmp/)\S",
+        r"(?<![\w-])tee\s+(?:-\S+\s+)*/(?!dev/null|tmp/)",
+        r"(?<![\w-])(?:cp|install|scp|rsync)\s[^\n;&|]*\s\S*:?/(?:etc|usr|opt|root|boot|var)/\S*\s*(?:$|\n)",
+        r"\bcurl\b[^\n;&|]*\s(?:-X|--request)[\s=]*(?:POST|PUT|PATCH|DELETE)\b",
+        r"\bcurl\b(?![^\n;&|]*\s(?:-G|--get)\b)[^\n;&|]*\s(?:-d|--data\S*|--json|-F|--form|-T|--upload-file)[\s=]",
+        r"\bjournalctl\b[^\n;&|]*\s--(?:vacuum|rotate|relinquish|setup|update)",
+        r"(?<![\w-])(?:hostnamectl|timedatectl|localectl)\s+set-",
+        r"(?<![\w-])(?:update-grub|update-initramfs|grub-install|proxmox-boot-tool\s+\w*(?:init|refresh))\b",
     )
 ]
 INSTALL = [
@@ -324,18 +401,21 @@ class Policy:
         work_dir: str | os.PathLike[str] | None = None,
         elevation: str = "refuse",
         mcp_allow: tuple[str, ...] | list[str] = (),
+        plans: bool = False,
     ) -> None:
         """`sudo_gate` recognises elevating commands (required: the server refuses to start
         without the plugin, see main.build_policy). `home` and `work_dir` anchor the path
         rules (the work directory is where a run starts and the only place it may write).
         `elevation` is "refuse" (the service's mode) or "ask" (tests of the approval flow).
-        `mcp_allow` holds extra globs of MCP tool names (`mcp__server__tool`) to allow."""
+        `mcp_allow` holds extra globs of MCP tool names (`mcp__server__tool`) to allow.
+        `plans` turns on ProposePlan (someone must be there to answer it)."""
         if elevation not in ELEVATIONS:
             raise ValueError(f"elevation must be one of {', '.join(ELEVATIONS)}")
         self.sudo_gate = sudo_gate
         self.globs = [g.lower() for g in globs]
         self.elevation = elevation
         self.mcp_allow = tuple(mcp_allow)
+        self.plans = plans
         self.home = os.path.realpath(str(home or pathlib.Path.home()))
         default_work = os.path.join(self.home, ".local/share/iris/claude-runs/work")
         self.work_dir = os.path.realpath(str(work_dir or default_work))
@@ -398,18 +478,56 @@ class Policy:
         candidates = [c.lower() for c in (text, *(x.strip() for x in segments)) if c]
         return next((g for g in self.globs if _any_glob(g, candidates)), None)
 
-    def decide(self, tool: str, tool_input: dict[str, Any] | None) -> Decision:
-        """The verdict on `tool` called with `tool_input` (never raises for odd input)."""
+    def decide(
+        self,
+        tool: str,
+        tool_input: dict[str, Any] | None,
+        granted: frozenset[str] = frozenset(),
+    ) -> Decision:
+        """The verdict on `tool` called with `tool_input` (never raises for odd input).
+        `granted` holds the commands of this conversation's approved plans."""
         data = tool_input if isinstance(tool_input, dict) else {}
         if tool in SHELL_TOOLS:
-            return self._shell(data)
+            return self._shell(data, granted)
         if tool in FILE_TOOLS:
             return self._file(tool, data)
         if tool.startswith("mcp__"):
             return self._mcp(tool)
         if tool in OPEN_TOOLS:
             return ALLOW
+        if tool == PLAN_TOOL and self.plans:
+            return self._plan(data)
         return Decision("deny", DESTRUCTIVE_REPLY)
+
+    def _never(self, text: str) -> Decision | None:
+        """The refusal no approval lifts: a deny glob, or a secret file."""
+        rule = self.deny_rule(text)
+        if rule:
+            return Decision("deny", f"BLOCKED: matches the deny rule '{rule}'.")
+        if self._shell_reads_secret(text):
+            return Decision("deny", SECRET_REPLY)
+        return None
+
+    def _plan(self, data: dict[str, Any]) -> Decision:
+        """A plan becomes one question, unless it holds a command that may never run, or
+        nothing that needs asking."""
+        commands = plan_commands(data)
+        if not commands:
+            return Decision("deny", "The plan lists no commands.")
+        for command in commands:
+            never = self._never(command)
+            if never is not None:
+                return Decision("deny", f"{never.message} The step: {command[:200]}")
+        verdicts = [self._shell({"command": c}, frozenset()) for c in commands]
+        if all(v.kind == "allow" for v in verdicts):
+            return Decision(
+                "deny", "Nothing here needs approval. Run the commands directly."
+            )
+        shown = "\n".join(commands)
+        digest = hashlib.sha256(shown.encode()).hexdigest()[:16]
+        return Decision(
+            "approve", str(data.get("summary") or ""), shown, f"plan:{digest}"
+        )
 
     def _mcp(self, tool: str) -> Decision:
         name = tool.split("__", 2)[-1]
@@ -419,20 +537,23 @@ class Policy:
             return ALLOW
         return Decision("deny", DESTRUCTIVE_REPLY)
 
-    def _shell(self, data: dict[str, Any]) -> Decision:
+    def _shell(self, data: dict[str, Any], granted: frozenset[str]) -> Decision:
         text = "\n".join(strings_in(data))
-        elevated = self._elevated(data)
+        if str(data.get("command") or "").strip() in granted:
+            return self._never(text) or ALLOW
+        acts = shellwords.acting(text)
+        elevated = self._elevated({"command": acts})
         if elevated is not None:
             return elevated
         rule = self.deny_rule(text)
         if rule:
             return Decision("deny", f"BLOCKED: matches the deny rule '{rule}'.")
-        if any(p.search(text) for p in DESTRUCTIVE):
-            return Decision("deny", DESTRUCTIVE_REPLY)
-        if any(p.search(text) for p in INSTALL) or (
-            DOWNLOAD.search(text) and RUN_FILE.search(text)
+        if any(p.search(acts) for p in (*DESTRUCTIVE, *INFRA)):
+            return Decision("deny", PLAN_REPLY if self.plans else DESTRUCTIVE_REPLY)
+        if any(p.search(acts) for p in INSTALL) or (
+            DOWNLOAD.search(acts) and RUN_FILE.search(acts)
         ):
-            return Decision("deny", INSTALL_REPLY)
+            return Decision("deny", PLAN_REPLY if self.plans else INSTALL_REPLY)
         if self._shell_reads_secret(text):
             return Decision("deny", SECRET_REPLY)
         return ALLOW
@@ -482,7 +603,7 @@ class Policy:
         if verdict.get("action") == "block":
             return Decision("deny", str(verdict.get("message", "BLOCKED")))
         if self.elevation == "refuse":
-            return Decision("deny", SUDO_REPLY)
+            return Decision("deny", PLAN_REPLY if self.plans else SUDO_REPLY)
         return Decision(
             "approve",
             str(verdict.get("message", "Iris wants to run a command as root")),
@@ -518,6 +639,13 @@ class Policy:
         if any(self._covers_secret_tree(p) for p in paths):
             return True
         return any(rx.search(str(data.get("glob") or "")) for rx in SECRET_NAMES)
+
+
+def plan_commands(data: dict[str, Any]) -> list[str]:
+    """The commands of a ProposePlan call."""
+    raw = data.get("commands")
+    given = raw if isinstance(raw, list) else []
+    return [c.strip() for c in given if isinstance(c, str) and c.strip()]
 
 
 def _reads_tree(command: str, args: list[str]) -> bool:
