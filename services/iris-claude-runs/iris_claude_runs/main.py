@@ -25,6 +25,7 @@ from . import (
     config,
     engine,
     localtools,
+    locked,
     mcp,
     models,
     native,
@@ -40,7 +41,9 @@ SUDO_GATE = "sudo-approval-gate"
 WORK_MARK = "work-mark"
 
 
-def build_policy(settings: config.Settings) -> policy.Policy:
+def build_policy(
+    settings: config.Settings, locked_away: frozenset[str] = frozenset()
+) -> policy.Policy:
     """The policy: the sudo-approval-gate plugin (required, it recognises elevating
     commands, which are always refused here) and Hermes's deny globs."""
     plugins = settings.hermes_home / "plugins"
@@ -57,6 +60,7 @@ def build_policy(settings: config.Settings) -> policy.Policy:
         mcp_allow=settings.mcp_allow,
         plans=settings.plans,
         safe_commands=settings.safe_commands,
+        locked=locked_away,
         private=tuple(str(p) for p in (*own_folders(settings), *own_secrets(settings))),
     )
 
@@ -89,7 +93,18 @@ def build_sandbox(settings: config.Settings) -> tuple[str, ...]:
         )
     work = work_dir(settings)
     work.mkdir(mode=0o700, parents=True, exist_ok=True)
-    return localtools.sandbox(work, own_folders(settings), own_secrets(settings))
+    return locked.opened(work, own_folders(settings), own_secrets(settings))
+
+
+def build_looking(settings: config.Settings) -> tuple[tuple[str, ...], frozenset[str]]:
+    """What commands that only look are started with, and the programs locked away there.
+    Only with plans on: else the voice rules judge, and nothing runs on this ground."""
+    if not (settings.plans and settings.sandbox and settings.engine == "native"):
+        return (), frozenset()
+    home = pathlib.Path.home()
+    return locked.looking(
+        work_dir(settings), own_folders(settings), own_secrets(settings), home
+    )
 
 
 def work_dir(settings: config.Settings) -> pathlib.Path:
@@ -170,6 +185,7 @@ def native_sdk(
     launch: dict[str, Any],
     peers: dict[str, a2a.Peer],
     wrap: tuple[str, ...] = (),
+    looking: tuple[str, ...] = (),
 ) -> native.NativeSDK:
     """Iris's own loop, in the place of the Claude SDK."""
     box = localtools.Toolbox(
@@ -178,12 +194,15 @@ def native_sdk(
         mcp=mcp.Hub(launch["mcp_servers"]),
         allowed=lambda name: pol.decide(name, {}).kind == "allow",
         plans=settings.plans,
+        looking=looking,
+        runs_locked=pol.runs_locked,
     )
     client = models.Models(
         api_key,
         settings.local_url,
         settings.local_context,
         settings.fallback_model,
+        local_effort=settings.local_effort,
     )
     sessions = native.SessionFiles(settings.data_dir / "sessions")
     sessions.purge()
@@ -262,10 +281,11 @@ def run(argv: list[str]) -> int:
         token = config.read_token(settings.token_file)
         api_key = load_key(settings)
         peers = load_peers(settings)
-        pol = build_policy(settings)
         work_mark = build_work_mark(settings)
         scrub = check_scrub(settings) if settings.engine == "sdk" else True
         wrap = build_sandbox(settings) if settings.engine == "native" else ()
+        looking, locked_away = build_looking(settings)
+        pol = build_policy(settings, locked_away)
     except config.ConfigError as exc:
         print(f"iris-claude-runs: {exc}", file=sys.stderr)
         return EXIT_CONFIG
@@ -275,9 +295,10 @@ def run(argv: list[str]) -> int:
         launch = native_launch(settings)
     if args.check:
         print(summary(settings, launch, work_mark))
+        print(f"scripts         {'run locked away' if looking else 'need a yes'}")
         return 0
     sdk = (
-        native_sdk(settings, api_key, pol, launch, peers, wrap)
+        native_sdk(settings, api_key, pol, launch, peers, wrap, looking)
         if settings.engine == "native"
         else None
     )

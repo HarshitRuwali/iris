@@ -29,7 +29,8 @@ _log = logging.getLogger("iris_claude_runs.localtools")
 
 SHELL_TIMEOUT_S = 120
 SHELL_TIMEOUT_MAX_S = 3600
-OUTPUT_MAX = 30_000  # characters of one result the model sees
+OUTPUT_MAX = 16_000  # characters of one result the model sees
+SKILL_MAX = 60_000
 READ_MAX_BYTES = 10 << 20
 READ_LINES = 2000
 FETCH_MAX_BYTES = 5 << 20
@@ -50,6 +51,14 @@ ENV_KEPT = (
     "HERMES_HOME",
 )
 PLAN_TOOL = "ProposePlan"
+READ_ONLY = re.compile(
+    r"Read-only file system|Network is unreachable|Temporary failure in name resolution|"
+    r"Operation not permitted|EROFS|ENETUNREACH|EAI_AGAIN"
+)
+READ_ONLY_HINT = (
+    "[This ran read-only: only your working folder can be written, and scripts have no "
+    "network. Fetch with curl -o first; a real change needs ProposePlan.]"
+)
 MARK = "IRIS_CALL"  # in the environment of every process of a call
 FETCHES = asyncio.Semaphore(8)  # nosafe: SAFE401
 
@@ -170,23 +179,6 @@ def _marked(process: pathlib.Path, mark: str) -> bool:
         return mark.encode() in (process / "environ").read_bytes()
     except OSError:
         return False
-
-
-def sandbox(
-    work: pathlib.Path, folders: list[pathlib.Path], files: list[pathlib.Path]
-) -> tuple[str, ...]:
-    """The command that starts a shell in which the service's own folders and files are
-    empty: its tokens (or a command could answer its own approval), the other agents' and
-    the conversations. Everything else is as it is outside."""
-    words = ["bwrap", "--dev-bind", "/", "/", "--die-with-parent"]
-    for folder in folders:
-        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-        words += ["--tmpfs", str(folder.resolve())]
-    for path in files:
-        if path.exists():
-            words += ["--ro-bind", "/dev/null", str(path.resolve())]
-    inside = str(work.resolve())
-    return (*words, "--bind", inside, inside, "--chdir", inside)
 
 
 async def _start(
@@ -432,7 +424,8 @@ BUILT_IN: list[tuple[dict[str, Any], Handler]] = [
             "Bash",
             "Run a shell command and get its output. Use it for anything a terminal does: "
             "checking hosts and services, reading logs, git, curl, ssh. Combine related "
-            "checks in one command.",
+            "checks in one command, and print only what you need: count, filter, head. Your "
+            "working folder, where it starts, keeps files between calls.",
             schema(
                 "command",
                 command=("string", "The command, run by bash"),
@@ -545,7 +538,7 @@ def skill_tool(folders: dict[str, pathlib.Path]) -> tuple[dict[str, Any], Handle
         if folder is None:
             return f"There is no skill named {given['skill']}.", True
         text = (folder / "SKILL.md").read_text(encoding="utf-8", errors="replace")
-        return f"Folder: {folder}\n\n{clip(text, 60_000)}", False
+        return f"Folder: {folder}\n\n{clip(text, SKILL_MAX)}", False
 
     about = (
         f"Open the instructions for a kind of task before doing it. Skills:\n{listing}"
@@ -570,7 +563,13 @@ class Toolbox:
         mcp: Any = None,
         allowed: Callable[[str], bool] = lambda name: True,
         plans: bool = False,
+        looking: tuple[str, ...] = (),
+        runs_locked: Callable[[dict[str, Any]], bool] = lambda given: False,
     ) -> None:
+        """`looking` starts the read-only sandbox; the shell calls `runs_locked` says yes to
+        were let through because they run in it."""
+        self.looking = looking
+        self.runs_locked = runs_locked
         tools = [*BUILT_IN, *(extra or [])]
         if skills:
             tools.append(skill_tool(skills))
@@ -588,6 +587,12 @@ class Toolbox:
 
     async def run(self, name: str, given: dict[str, Any], where: Where) -> Result:
         """Run one call the policy has allowed."""
+        if name == "Bash" and self.runs_locked(given):
+            if not self.looking:  # never outside the sandbox it was allowed for
+                return "The read-only sandbox is not there, so this was not run.", True
+            text, failed = await shell(given, where._replace(wrap=self.looking))
+            hint = failed and READ_ONLY.search(text)
+            return f"{text}\n{READ_ONLY_HINT}" if hint else text, failed
         if name in self.tools:
             return await self.tools[name][1](given, where)
         if self.mcp:

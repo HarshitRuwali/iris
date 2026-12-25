@@ -68,7 +68,7 @@ def app(rig, folder):
     env = folder / "agent.env"
     env.write_text(f"API_SERVER_KEY={TOKEN}\n")
     rung = []
-    hub_module.POLL_S = 3600  # the test looks for approvals itself
+    hub_module.POLL_S = 3600  # only what the agent tells brings a card in time
     hub = hub_module.Hub(
         Store(folder / "app"),
         Agent(rig.url, env),
@@ -100,11 +100,10 @@ def one_plan(hub, choice, number):
         "the agent takes the app's message, and it can be looked up when the answer is lost",
     )
 
-    def card():
-        hub.look()
-        return next(iter(hub.store.find("approval", "pending")), None)
-
-    found = until(card, "the card")
+    # The agent says when something waits, so the hub does not have to look again and again.
+    found = until(
+        lambda: next(iter(hub.store.find("approval", "pending")), None), "the card"
+    )
     check(
         hub.answer(found["request_id"], choice)[0],
         f"the agent takes {choice} from the card",

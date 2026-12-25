@@ -22,7 +22,8 @@ from .store import Store
 _log = logging.getLogger("iris_app.hub")
 
 ENDED = ("completed", "failed", "cancelled", "interrupted")
-POLL_S = 2.0
+POLL_S = 2.0  # between two looks when the agent cannot say that something changed
+WAIT_S = 20  # how long it holds a question about what waits, when nothing does
 WRITE_EVERY_S = 0.4  # how often a streaming reply is written to the feed
 LONG_JOB_S = 120  # a job that took longer than this rings when it is done
 REMIND_S = 600  # and an approval rings again this long before it lapses
@@ -52,6 +53,7 @@ class Hub:
         self.up = True
         self.outbox: queue.Queue[tuple[str, bool]] = queue.Queue()
         self.answering: set[str] = set()  # the cards whose answer is under way now
+        self.seen = 0  # the version of the agent's runs at the last look, 0: unknown
 
     def start(self) -> None:
         """Pick up what a restart left, then send messages and watch for approvals."""
@@ -184,14 +186,18 @@ class Hub:
     # ---- approvals ---------------------------------------------------------------------------
 
     def _watch(self) -> None:
-        while not self.stopping.wait(POLL_S):
+        while not self.stopping.is_set():
             try:
-                self.look()
+                self.look(WAIT_S if self.seen else 0)
+                if self.seen:
+                    continue
             except Exception as exc:  # noqa: BLE001  # the watch must outlive one bad answer
                 _log.warning("looking for approvals: %s", type(exc).__name__)
+            self.stopping.wait(POLL_S)
 
-    def look(self) -> None:
-        """Bring the cards in line with what the agent waits for."""
+    def look(self, wait: int = 0) -> None:
+        """Bring the cards in line with what the agent waits for, at its next change or after
+        `wait` seconds."""
         known = [c["id"] for c in self.store.find("approval", "pending")]
         cut_off = [
             c["id"]
@@ -200,11 +206,13 @@ class Hub:
         ]
         try:
             path = "/v1/runs?status=waiting_for_approval"
-            runs = self.agent.call("GET", path).get("runs") or []
+            path += f"&seen={self.seen}&wait={wait}" if wait else ""
+            doc = self.agent.call("GET", path, wait=wait)
+            runs, self.seen = doc.get("runs") or [], int(doc.get("version") or 0)
         except AgentError as exc:
             if self.up:
                 _log.warning("the agent does not answer: %s", exc)
-            self.up = False
+            self.up, self.seen = False, 0
             return
         self.up = True
         waiting = set()

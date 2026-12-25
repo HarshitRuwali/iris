@@ -66,9 +66,11 @@ class Agent:
             unsure = not isinstance(reason, ConnectionRefusedError)
             raise AgentError(type(exc).__name__, unsure=unsure) from None
 
-    def call(self, method: str, path: str, body: Any = None) -> dict[str, Any]:
-        """One request, its JSON answer."""
-        with self._open(method, path, body, TIMEOUT_S) as reply:
+    def call(
+        self, method: str, path: str, body: Any = None, wait: float = 0
+    ) -> dict[str, Any]:
+        """One request, its JSON answer; `wait` is how long the agent may hold it."""
+        with self._open(method, path, body, TIMEOUT_S + wait) as reply:
             try:
                 doc = json.loads(reply.read())
             except (OSError, ValueError, http.client.HTTPException) as exc:

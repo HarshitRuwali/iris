@@ -372,6 +372,9 @@ async function clearNotices() {
 // ---- start ----
 
 async function start() {
+  // Both at once: most opens need both, and each is a trip to the box and back.
+  const first = loaded ? null : api("GET", "/v1/feed?after=0&wait=0");
+  first?.catch(() => {});
   try {
     me = await api("GET", "/v1/me");
   } catch (error) {
@@ -389,6 +392,9 @@ async function start() {
   offline = false;
   if (!me) { items.clear(); drawn.clear(); seq = 0; loaded = false; $("asks").replaceChildren(); $("asks").hidden = true; drawBanner(); return; }
   drawBanner();
+  try {
+    if (first) { take(await first); loaded = true; }
+  } catch { /* poll asks again */ }
   poll();
   bell();
 }
@@ -408,6 +414,14 @@ document.addEventListener("visibilitychange", () => {
   clearNotices();
   if (me) poll(); else start();
 });
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js");
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("/sw.js");
+  // A new version has taken over: start again with it, unless something is being typed or
+  // answered. The next open has it then.
+  const before = navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (before && !$("text").value && !busy.size && !document.querySelector(".held")) location.reload();
+  });
+}
 clearNotices();
 start();
