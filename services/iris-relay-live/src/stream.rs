@@ -531,12 +531,14 @@ impl ReplyStream {
         if !(asked_on || self.shared.follow.reopens()) {
             return log("follow window not reopened (follow-ups in a row, see FollowChain)");
         }
-        files::signal(&self.shared.config.files.follow);
+        // Before the signal: the listener opens the window on it, and a follow-up heard at once
+        // must already find her question.
         if question.is_empty() {
             self.shared.expecting.clear();
         } else {
             self.shared.expecting.set(question);
         }
+        files::signal(&self.shared.config.files.follow);
     }
 
     /// The request is over once nothing more is coming and every item is spoken, or was cut.

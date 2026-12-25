@@ -2318,13 +2318,15 @@ class Mark:
         ):
             self.followed = True
             if self.may_follow():
-                FOLLOW.touch()
+                # Before the touch: the listener opens the window on it, and a follow-up heard
+                # at once must already find her question.
                 self.reopened()
+                FOLLOW.touch()
             else:
                 log("follow window not reopened (follow-ups in a row, see FollowChain)")
 
     def reopened(self):
-        """FOLLOW was just touched for this reply."""
+        """FOLLOW is about to be touched for this reply."""
 
     def may_follow(self):
         """True when this reply may reopen the follow window. A model reply (ReplyStream)
@@ -3778,8 +3780,8 @@ class ReplyStream(Mark):
         return self.asked_on or self.relay.follow_chain.reopens()
 
     def reopened(self):
-        """FOLLOW was touched: a reply that ended in a question makes his next words an
-        answer to it (Relay.expecting), any other leaves no such expectation."""
+        """FOLLOW is about to be touched: a reply that ended in a question makes his next
+        words an answer to it (Relay.expecting), any other leaves no such expectation."""
         if self.question:
             self.relay.expecting.set(self.question)
         else:

@@ -1943,6 +1943,29 @@ def test_a_reply_that_asks_records_her_question_and_a_confirm_question_does_not(
     check(r2.expecting.fresh() == "", "a cut reply set an expectation")
 
 
+def test_her_question_is_recorded_before_the_follow_window_opens():
+    # The listener opens the window as soon as FOLLOW is touched, so a follow-up heard at
+    # once must already find her question: at the moment of the touch it is recorded.
+    r = new_relay()
+    real = m.FOLLOW
+    seen = []
+
+    class Probe:
+        def touch(self):
+            seen.append(r.expecting.fresh())
+            real.touch()
+
+        def __getattr__(self, name):
+            return getattr(real, name)
+
+    m.FOLLOW = Probe()
+    try:
+        question_reply(r, "w1", reply="Sure. For how many people?")
+    finally:
+        m.FOLLOW = real
+    check(seen == ["For how many people?"], f"at the touch the relay expected {seen!r}")
+
+
 def test_an_expectation_goes_stale_after_the_answer_window():
     r = new_relay()
     question_reply(r, "s1")
@@ -2154,6 +2177,7 @@ test_follow_ups_in_a_row_stop_reopening_the_window()
 test_follow_sessions_the_model_ignores_do_not_count_toward_the_chain()
 test_a_reply_that_asks_reopens_the_window_past_the_chain_limit_but_not_forever()
 test_a_reply_that_asks_records_her_question_and_a_confirm_question_does_not()
+test_her_question_is_recorded_before_the_follow_window_opens()
 test_an_expectation_goes_stale_after_the_answer_window()
 test_a_follow_up_reaches_hermes_with_the_follow_note()
 test_the_voiceprint_gate_drops_other_voices_only_in_a_busy_room()
