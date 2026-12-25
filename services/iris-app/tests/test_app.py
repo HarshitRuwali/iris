@@ -282,7 +282,7 @@ class Case(unittest.TestCase):
             time.sleep(0.01)
         return self.fail(f"never came: {what}")
 
-    def item(self, item, **want):
+    def item(self, item, limit=6, **want):
         """The item once it has these values."""
 
         def ready():
@@ -291,7 +291,7 @@ class Case(unittest.TestCase):
                 now if now and all(now.get(k) == v for k, v in want.items()) else None
             )
 
-        return self.until(ready, f"{item} {want}, is {self.store.get(item)}")
+        return self.until(ready, f"{item} {want}, is {self.store.get(item)}", limit)
 
 
 class Access(Case):
@@ -701,8 +701,7 @@ class Approvals(Case):
         with self.assertRaises(AgentError):
             self.hub.answer("req1", "once")
         self.assertEqual(self.agent.answers, [("req1", "once")])
-        self.assertEqual(self.hub.answer("req1", "once"), (False, "answering"))
-        self.hub.look()
+        self.assertEqual(self.hub.answer("req1", "once"), (False, "unsure"))
         card = self.store.get("approval-req1")
         self.assertEqual((card["state"], card["choice"]), ("unsure", "once"))
 
@@ -757,6 +756,31 @@ class Pushed(Case):
         self.agent.end(run_id)
         self.item("approval-r2", state="closed")
 
+    def test_a_card_is_never_locked_for_long(self):
+        self.until(lambda: self.agent.looks > 1, "the first looks")
+        self.agent.ask(self.agent.make("iris-voice-1"), "r1")
+        self.item("approval-r1", state="pending")
+        self.store.update("approval-r1", state="answering")  # as a restart leaves one
+        self.agent.change()
+        self.item("approval-r1", state="pending", limit=2)
+
+    def test_a_look_that_failed_is_made_again_soon(self):
+        self.until(lambda: self.agent.looks > 1, "the first looks")
+        hub_module.POLL_S, before = 0.05, hub_module.POLL_S
+        self.addCleanup(setattr, hub_module, "POLL_S", before)
+        real, failures = self.store.add, []
+
+        def add(*args):
+            if not failures:
+                failures.append(1)
+                raise sqlite3.OperationalError("database is locked")
+            return real(*args)
+
+        self.store.add = add
+        self.agent.ask(self.agent.make("iris-voice-1"), "r1")
+        self.item("approval-r1", state="pending", limit=2)
+        self.assertEqual(failures, [1])
+
     def test_it_goes_on_after_the_agent_was_away(self):
         self.until(lambda: self.agent.looks > 1, "the first looks")
         hub_module.POLL_S, before = 0.05, hub_module.POLL_S
@@ -794,6 +818,29 @@ class Light(Case):
             self.assertLess(len(raw) * 2, len(whole))
             if path == "/v1/feed":
                 self.assertEqual(json.loads(whole), plain[1])
+
+    def test_the_files_of_the_page_know_each_other(self):
+        marks = set()
+        for path in ("/", "/app.js", "/sw.js"):
+            found = re.search(
+                rb'ersion="(\w{12})"|ERSION = "(\w{12})"', self.ask("GET", path)[1]
+            )
+            marks.add(found.group(1) or found.group(2))
+        self.assertEqual(len(marks), 1)
+
+    def test_an_older_database_is_switched_while_another_program_writes(self):
+        folder = self.folder / "old"
+        folder.mkdir()
+        name = folder / "app.db"
+        other = sqlite3.connect(name, check_same_thread=False)  # nosafe: SAFE401
+        self.addCleanup(other.close)
+        other.execute("CREATE TABLE t(x)")
+        other.execute("BEGIN IMMEDIATE")
+        timer = threading.Timer(0.4, other.commit)
+        timer.start()
+        found = Store(folder)
+        self.addCleanup(found.close)
+        self.assertEqual(found.db.execute("PRAGMA journal_mode").fetchone()[0], "wal")
 
     def test_the_worker_is_a_new_one_when_a_file_is_new(self):
         first = self.ask("GET", "/sw.js")[1]

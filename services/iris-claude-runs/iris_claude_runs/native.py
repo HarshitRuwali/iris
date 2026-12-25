@@ -509,7 +509,7 @@ class NativeSDK:
         sessions: SessionFiles,
         wrap: tuple[str, ...] = (),
     ) -> None:
-        """`wrap` is put before every command: the sandbox (localtools.sandbox)."""
+        """`wrap` is put before every command: the sandbox (locked.opened)."""
         self.models = model_client
         self.tools = tools
         self.sessions = sessions

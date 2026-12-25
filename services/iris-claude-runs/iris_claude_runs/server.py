@@ -35,7 +35,7 @@ SESSION_ID = re.compile(r"[A-Za-z0-9_.:-]{1,200}")
 RUN_PATH = re.compile(r"^/v1/runs/([A-Za-z0-9_-]{1,80})(?:/(events|stop|approval))?$")
 STATUS = re.compile(r"(?:^|&)status=([a-z_]{1,40})(?:&|$)")
 SEEN = re.compile(r"(?:^|&)seen=(\d{1,18})(?:&|$)")
-WAIT = re.compile(r"(?:^|&)wait=(\d{1,2})(?:&|$)")
+WAIT = re.compile(r"(?:^|&)wait=(\d{1,6})(?:&|$)")
 MAX_WAIT_S = 25
 LAST_SEQ = re.compile(r"(?:^|&)last_seq=(-?\d+)")
 

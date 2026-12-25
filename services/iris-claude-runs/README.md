@@ -28,8 +28,9 @@ asked about, but for two kinds:
 
 - **Scripts and files in the work folder.** With plans on, a command that only looks runs with
   the whole disk read-only except the work folder (`locked.py`). In there `python3`, `perl`,
-  `node`, `git`, `tar`, `sqlite3` and the like get a second sandbox: no network, no other
-  processes, no socket to a service, and `~/.ssh`, logins and browser profiles empty. The
+  `node`, `git`, `tar`, `cp`, `rm` and the like get a second sandbox: no network, no other
+  processes, no socket to a service, no new symbolic links, and `~/.ssh`, logins and browser
+  profiles empty. The
   kernel holds this, not a reading of the script, so `python3 - <<'EOF'`, `curl -o page.html`
   and `> out.txt` run without a question and cannot change anything else. It holds on this
   machine only: `ssh host 'python3 ...'` still asks. A script that needs the network does not

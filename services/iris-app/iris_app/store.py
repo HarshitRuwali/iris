@@ -55,7 +55,14 @@ class Store:
         )
         self.db.row_factory = sqlite3.Row
         # A write need not wait for the disk: a power cut may take the last moments, no more.
-        self.db.execute("PRAGMA journal_mode=WAL")
+        for _ in range(
+            50
+        ):  # the one time it is switched, no other program may be writing
+            try:
+                self.db.execute("PRAGMA journal_mode=WAL")
+                break
+            except sqlite3.OperationalError:
+                time.sleep(0.1)
         self.db.execute("PRAGMA synchronous=NORMAL")
         self.changed = threading.Condition(threading.RLock())  # nosafe: SAFE401
         with self.change() as db:

@@ -192,6 +192,7 @@ class Hub:
                 if self.seen:
                     continue
             except Exception as exc:  # noqa: BLE001  # the watch must outlive one bad answer
+                self.seen = 0  # look again soon, not at the next change
                 _log.warning("looking for approvals: %s", type(exc).__name__)
             self.stopping.wait(POLL_S)
 
@@ -204,6 +205,7 @@ class Hub:
             for c in self.store.find("approval", "answering")
             if c["id"] not in self.answering
         ]
+        wait = 0 if cut_off else wait
         try:
             path = "/v1/runs?status=waiting_for_approval"
             path += f"&seen={self.seen}&wait={wait}" if wait else ""
@@ -272,6 +274,10 @@ class Hub:
             if not self.store.update(item, only_if="pending", **fields):
                 return False, str((self.store.get(item) or {}).get("state"))
             return self._hand_over(card, choice)
+        except AgentError:
+            self.answering.discard(item)
+            self.look()  # the owner is waiting to know whether it counted
+            raise
         finally:
             self.answering.discard(item)
 

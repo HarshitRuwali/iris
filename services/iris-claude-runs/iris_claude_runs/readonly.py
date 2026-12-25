@@ -390,23 +390,10 @@ GROUP_AFTER = re.compile(r"^\s*(?:(?:if|while|until|then|else|do|!)\s+)+(?=\()")
 HERE_DOC = re.compile(
     r"<<(-?)[ \t]*(?:'([\w.-]+)'|\"([\w.-]+)\"|([\w.]+))(?=[\s;|&)<>]|$)"
 )
-# In the read-only sandbox: a file by a plain name, and what makes, copies and removes files.
+# In the read-only sandbox a file by a plain name is one in the work folder, as long as the
+# command has not moved elsewhere. (/proc can be written there: a sandbox in it needs that.)
 PLAIN_FILE = re.compile(r"(?!.*\.\.)\w[\w./+-]*")
-FILE_WORK = frozenset(
-    [
-        "mkdir",
-        "rmdir",
-        "touch",
-        "cp",
-        "mv",
-        "rm",
-        "ln",
-        "tee",
-        "chmod",
-        "truncate",
-        "mktemp",
-    ]
-)
+MOVES = frozenset({"cd", "pushd", "popd"})
 # Tools whose configuration can run something, and which look for it where they are.
 CONFIGURED = re.compile(
     r"\b(?:ansible[\w-]*|terraform|tofu|helm|kubectl|npm|docker-compose|compose)\b"
@@ -434,6 +421,7 @@ class Ctx(NamedTuple):
     unknown: bool = False
     depth: int = 0
     locked: frozenset[str] = frozenset()
+    moved: bool = False  # it may have left the work folder
 
     def deeper(self) -> Ctx:
         """The same, one command further in."""
@@ -573,7 +561,21 @@ def _text(text: str, ctx: Ctx) -> bool:
         return False
     if any(_fills_unknown(s) for s in segments):
         ctx = ctx._replace(unknown=True)
+    if any(_moves(s) for s in segments):
+        ctx = ctx._replace(moved=True)
     return all(_segment(s.strip(), ctx) for s in segments)
+
+
+def _moves(segment: str) -> bool:
+    """Whether a segment may go to a folder that is not in the one it is in."""
+    try:
+        words = shlex.split(segment.replace("(", " ").replace(")", " "))
+    except ValueError:
+        return True
+    return any(
+        w in MOVES and not PLAIN_FILE.fullmatch("".join(words[i + 1 : i + 2]))
+        for i, w in enumerate(words)
+    )
 
 
 def _fills_unknown(segment: str) -> bool:
@@ -707,9 +709,13 @@ def _segment(segment: str, ctx: Ctx) -> bool:
     segment = GROUP_AFTER.sub("", segment)
     bare = _blank_quotes(segment)
     targets = REDIRECT.findall(bare)
-    if ctx.locked and all(
-        SAFE_TARGET.fullmatch(m) or PLAIN_FILE.fullmatch(m)
-        for m in REDIRECT.findall(_blank_quotes(segment, "?"))
+    if (
+        ctx.locked
+        and not ctx.moved
+        and all(
+            SAFE_TARGET.fullmatch(m) or PLAIN_FILE.fullmatch(m)
+            for m in REDIRECT.findall(_blank_quotes(segment, "?"))
+        )
     ):
         targets = [m for m in targets if SAFE_TARGET.fullmatch(m)]
     if any(not SAFE_TARGET.fullmatch(m) for m in targets):
@@ -785,7 +791,7 @@ def _words(given: list[str], ctx: Ctx) -> bool:
 def _in_sandbox(name: str, args: list[str], ctx: Ctx) -> bool | None:
     """The verdict on what the read-only sandbox makes harmless; None for the rest."""
     if name not in ctx.locked:
-        return True if name in FILE_WORK else None
+        return None
     if name != "git":
         return True
     asked = _leading(name, args)  # what changes or needs the network would only fail
@@ -797,7 +803,7 @@ def _command(name: str, args: list[str], ctx: Ctx) -> bool:
         found = _in_sandbox(name, args, ctx)
         if found is not None:
             return found
-        args = _curl_saves(args) if name == "curl" else args
+        args = _curl_saves(name, args, ctx)
     if name in EVALUATES and any("$(" in a or "`" in a for a in args):
         return False
     if any(re.match(NEVER[name], a) for a in args if name in NEVER):
@@ -823,10 +829,9 @@ def _wrapper(name: str, args: list[str], ctx: Ctx) -> bool:
     found = WRAPPERS[name](args)
     if found is None:
         return False
-    login = (
-        name in ("bash", "sh", "zsh", "dash") and "l" in args[0]
-    )  # it sets PATH anew
-    far = login or name in ("ssh", "sudo", "ansible")
+    # These set PATH anew, so the locked programs would not be the ones that run.
+    login = name in ("bash", "sh", "dash") and "l" in args[0]
+    far = login or name in ("zsh", "ssh", "sudo", "ansible")
     inside = ctx.elsewhere() if far else ctx.deeper()
     return _text(found, inside) if isinstance(found, str) else _words(found, inside)
 
@@ -1056,8 +1061,10 @@ def _curl(args: list[str]) -> bool:
     )
 
 
-def _curl_saves(args: list[str]) -> list[str]:
-    """`args` without the options that save the answer in a file by a plain name."""
+def _curl_saves(name: str, args: list[str], ctx: Ctx) -> list[str]:
+    """The arguments of a curl without the options that save the answer in the work folder."""
+    if name != "curl" or ctx.moved:
+        return args
     out: list[str] = []
     index = 0
     while index < len(args):

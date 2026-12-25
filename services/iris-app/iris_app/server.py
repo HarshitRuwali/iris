@@ -68,10 +68,10 @@ def _packed(data: bytes) -> bytes:
 
 
 def _page_file(name: str) -> bytes:
-    """A file of the page. The service worker carries a mark of all of them, so a phone gets
-    new ones when any has changed, and else opens from its own copy."""
+    """A file of the page. The worker, the page and its script carry a mark of all the files:
+    a phone gets new ones when any has changed, and never keeps some old beside some new."""
     data = (PAGE / name).read_bytes()
-    if name != "sw.js":
+    if b"@VERSION@" not in data:
         return data
     every = b"".join((PAGE / n).read_bytes() for n, _ in sorted(FILES.values()))
     return data.replace(b"@VERSION@", hashlib.sha256(every).hexdigest()[:12].encode())

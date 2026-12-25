@@ -39,6 +39,8 @@ timeout 5 python3 x.py
 bash -c "python3 x.py; echo done > out"
 timeout 2 bash -c 'exec 3<>/dev/tcp/192.0.2.1/22' 2>/dev/null && echo open || echo closed
 if (exec 3<>/dev/tcp/192.0.2.1/22) 2>/dev/null; then echo open; else echo closed; fi
+mkdir -p a; cd a && echo x > f; pushd b; curl -o f http://192.0.2.1/x
+cd /opt && git log | head -3; python3 -c "print(1)"
 for h in a b; do timeout 2 bash -c "echo > /dev/tcp/$h/22" && echo $h; done
 nmap -sT -p 22,80 192.0.2.0/28
 """
@@ -79,6 +81,14 @@ curl -X POST -o x http://h
 curl -o ../x http://h
 curl -o /etc/x http://h
 git push
+cd /proc/1 && echo x > oom_score_adj
+c\d /proc/1; echo x > oom_score_adj
+cd "$d"; echo x > f
+cd; echo x > f
+cd /proc/1; bash -c "echo x > f"
+bash -c "cd /proc/1; echo x > f"
+cd /opt && curl -o f http://192.0.2.1/x
+zsh -c "python3 x.py"
 python3 x; ansible all -m ping
 python3 x; kubectl get pods
 env python3 -c 1; git fetch
@@ -237,6 +247,9 @@ def test_filter():
         check(not verdict(arm, 198, family, 0xC00000B7), f"nor on arm: {family}")
     check(verdict(arm, 198, 2, 0xC00000B7), "arm's own numbers")
     check(not verdict(intel, 425), "no ring that opens sockets")
+    links = (intel, 88, 0xC000003E), (intel, 266, 0xC000003E), (arm, 36, 0xC00000B7)
+    for program, number, machine in links:
+        check(not verdict(program, number, 0, machine), f"no symbolic link: {number}")
     check(not verdict(intel, 0x40000029, 1), "no second set of numbers")
     check(not verdict(intel, 0, 0, 0x40000003), "no other architecture")
     check(
@@ -314,11 +327,20 @@ def test_in_the_kernel(folder):
         (f"os.kill({os.getpid()}, 0)", "another process"),
     ):
         check(script(line).startswith("stopped"), f"a script cannot reach {what}")
-    script(f"os.symlink('{home}/notes.txt', 'link')")
+    check(script("os.symlink('/etc', 'link')").startswith("stopped"), "nor make a link")
+    os.symlink(home / "notes.txt", work / "link")  # one that is there all the same
     note = run("echo changed > link")
-    check(
-        "Read-only" in note and "ProposePlan" in note, "nor a command through its link"
-    )
+    check("Read-only" in note and "ProposePlan" in note, "it would lead nowhere anyway")
+    os.symlink(f"/proc/{os.getpid()}/root{home}", work / "root")
+    run("echo changed > root/notes.txt")
+    check("DONE" not in script("open('root/notes.txt', 'w')"), "nor through a process")
+    victim = subprocess.Popen(["sleep", "30"])
+    score = pathlib.Path(f"/proc/{victim.pid}/oom_score_adj")
+    before = score.read_text()
+    run(f"echo 900 | tee {score}")
+    check(score.read_text() == before, "nor change a setting of another process")
+    victim.kill()
+    victim.wait()
     check(
         (home / "notes.txt").read_text() == "a note", "so nothing outside has changed"
     )
@@ -397,6 +419,25 @@ def test_connections_are_kept():
     server.held.set()
     busy.join(5)
     check(len(got) == 1, "a run that ended does not cut the connection of the next")
+    link = client.links.take(server.url)
+    timeout = link.sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_USER_TIMEOUT)
+    check(
+        timeout == 15000, "a kept one whose server is gone fails as fast as a new one"
+    )
+    link.close()
+    late = models.StopHandle()  # a stop that comes while the connection is given up
+    ours, theirs = socket.socketpair()
+    late.watch(ours)
+    with late._lock:
+        stopping = threading.Thread(target=late.stop)
+        stopping.start()
+        time.sleep(0.05)
+        late.watch(None)
+    stopping.join(5)
+    ours.sendall(b"x")
+    check(theirs.recv(1) == b"x" and late.stopped.is_set(), "a late stop cuts nothing")
+    ours.close()
+    theirs.close()
     rude = Counting(hang_up=True)
     client = models.Models(local_url=rude.url, waits=())
     for _ in range(3):

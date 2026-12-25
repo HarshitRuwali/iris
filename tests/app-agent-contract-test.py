@@ -13,6 +13,7 @@ import itertools
 import pathlib
 import sys
 import tempfile
+import threading
 import time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -131,6 +132,12 @@ def test_plans(folder):
         (answer["text"], seen) == ("Left alone.", [True, False]), "a no does not run it"
     )
     check(rung == ["Iris needs a yes"] * 2, "each card rings once")
+    seen = hub.agent.call("GET", "/v1/runs")["version"]
+    threading.Timer(0.4, rig.runs._changed).start()
+    began = time.monotonic()
+    hub.agent.call("GET", f"/v1/runs?seen={seen}&wait=100")
+    held = time.monotonic() - began
+    check(0.3 < held < 5, "a long wait is held until something changes, not dropped")
     hub.stopping.set()
     rig.close()
 

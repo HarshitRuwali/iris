@@ -21,7 +21,11 @@ self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET" || !SHELL.includes(path)) return;
   event.respondWith((async () => {
     const cache = await caches.open(VERSION);
-    return await cache.match(path) || fetch(event.request);
+    const kept = await cache.match(path);
+    if (kept) return kept;
+    const reply = await fetch(event.request);
+    if (reply.ok) event.waitUntil(cache.put(path, reply.clone()));
+    return reply;
   })());
 });
 

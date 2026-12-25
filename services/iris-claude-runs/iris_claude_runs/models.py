@@ -37,6 +37,15 @@ FALLBACK_BETA = "server-side-fallback-2026-07-01"
 CLAUDE_MAX_TOKENS = 32000
 LOCAL_MAX_TOKENS = 8192
 CONNECT_TIMEOUT_S = 15
+# A kept connection whose other end is gone without a word must fail as soon as a new one
+# would: what was sent is confirmed in this time, and a silent end is asked for a sign.
+LINK_OPTIONS = (
+    ((socket.IPPROTO_TCP, socket.TCP_NODELAY), 1),
+    ((socket.IPPROTO_TCP, socket.TCP_USER_TIMEOUT), CONNECT_TIMEOUT_S * 1000),
+    ((socket.SOL_SOCKET, socket.SO_KEEPALIVE), 1),
+    ((socket.IPPROTO_TCP, socket.TCP_KEEPIDLE), CONNECT_TIMEOUT_S),
+    ((socket.IPPROTO_TCP, socket.TCP_KEEPINTVL), 5),
+)
 IDLE_S = 60  # an open connection unused for longer is not used again
 READ_TIMEOUT_S = 300  # no byte for this long: the reply is lost
 RETRY_WAITS_S = (1.0, 4.0)  # a failed call is tried again after each of these
@@ -93,17 +102,22 @@ class StopHandle:
     def __init__(self) -> None:
         self.stopped = threading.Event()
         self._socket: socket.socket | None = None
+        # So that a stop is either before the connection is given up or finds none.
+        self._lock = threading.RLock()  # nosafe: SAFE401
 
     def watch(self, connected: socket.socket | None) -> None:
         """The connection now in use, None when there is none any more."""
-        self._socket = connected
-        if self.stopped.is_set():
-            self.stop()
+        with self._lock:
+            self._socket = connected
+            if self.stopped.is_set():
+                self.stop()
 
     def stop(self) -> None:
         """End the call: whoever reads the connection sees it close and raises Stopped."""
-        self.stopped.set()
-        if self._socket is not None:
+        with self._lock:
+            self.stopped.set()
+            if self._socket is None:
+                return
             try:
                 self._socket.shutdown(socket.SHUT_RDWR)
             except OSError:
@@ -182,7 +196,8 @@ class Links:
         else:
             link = http.client.HTTPConnection(host, parts.port, timeout=wait)
         link.connect()  # nosafe: SAFE401
-        link.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        for option, value in LINK_OPTIONS:
+            link.sock.setsockopt(*option, value)
         link.sock.settimeout(READ_TIMEOUT_S)
         return link
 

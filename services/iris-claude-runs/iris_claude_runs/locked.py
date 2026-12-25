@@ -28,8 +28,11 @@ import subprocess
 
 _log = logging.getLogger("iris_claude_runs.locked")
 
-# Programs that run code or have options that do. Each works on local files only.
+# Programs that run code or have options that do, and those that write files. Each works on
+# local files only.
 PROGRAMS = (
+    *("mkdir", "rmdir", "touch", "cp", "mv", "rm", "ln", "tee", "chmod", "truncate"),
+    "mktemp",
     *("python3", "python", "perl", "ruby", "node", "awk", "gawk", "mawk", "sed"),
     *("git", "sqlite3", "tar", "gzip", "gunzip", "bzip2", "xz", "zstd", "zip", "unzip"),
     *("7z", "pdftotext", "ffprobe"),
@@ -192,28 +195,32 @@ def _works(words: tuple[str, ...]) -> bool:
 
 LOAD, EQUAL, AT_LEAST, RETURN = 0x20, 0x15, 0x35, 0x06
 ALLOW, REFUSE = 0x7FFF0000, 0x00050001  # the second is "operation not permitted"
-MACHINES = {  # name -> (audit architecture, number of the call `socket`)
-    "x86_64": (0xC000003E, 41),
-    "aarch64": (0xC00000B7, 198),
+# name -> (audit architecture, the call `socket`, `symlinkat`, `symlink` where there is one)
+MACHINES = {
+    "x86_64": (0xC000003E, 41, 266, 88),
+    "aarch64": (0xC00000B7, 198, 36, 36),
 }
 IO_URING_SETUP = 425  # it can open sockets without calling `socket`
 FAMILIES = (2, 10, 16)  # IPv4, IPv6 and netlink, which end inside the sandbox
 
 
 def call_filter(machine: str) -> bytes:
-    """A seccomp filter: no socket but of FAMILIES. A Unix socket is a file, so without this a
-    program could talk to the session bus, a container engine or any other service."""
-    arch, socket_call = MACHINES.get(machine, (0, 0))
-    allow, refuse = 10, 11  # the numbers of the last two steps
+    """A seccomp filter: no socket but of FAMILIES, and no symbolic link. A Unix socket is a
+    file, so without this a program could talk to the session bus, a container engine or any
+    other service. A link in the work folder would lead what is written there elsewhere."""
+    arch, socket_call, link, old_link = MACHINES.get(machine, (0, 0, 0, 0))
+    allow, refuse = 12, 13  # the numbers of the last two steps
     steps = [  # (what, value, the step after a yes, the step after a no)
         (LOAD, 4, 0, 0),
         (EQUAL, arch, 2, refuse),  # another architecture's calls
         (LOAD, 0, 0, 0),
         (AT_LEAST, 0x40000000, refuse, 4),  # the x32 numbers
         (EQUAL, IO_URING_SETUP, refuse, 5),
-        (EQUAL, socket_call, 6, allow),
+        (EQUAL, link, refuse, 6),
+        (EQUAL, old_link, refuse, 7),
+        (EQUAL, socket_call, 8, allow),
         (LOAD, 16, 0, 0),
-        *((EQUAL, f, allow, 8 + i) for i, f in enumerate(FAMILIES[:-1])),
+        *((EQUAL, f, allow, 10 + i) for i, f in enumerate(FAMILIES[:-1])),
         (EQUAL, FAMILIES[-1], allow, refuse),
         (RETURN, ALLOW, 0, 0),
         (RETURN, REFUSE, 0, 0),
