@@ -168,6 +168,12 @@ class NativeRig(Rig):
         self.fake.httpd.shutdown()
         super().close()
 
+    def approve(self, rid, choice):
+        """Answer the question that waits, by its id."""
+        asked = self.call("GET", f"/v1/runs/{rid}")[1]["approval"]["request_id"]
+        body = {"choice": choice, "request_id": asked}
+        return self.call("POST", f"/v1/runs/{rid}/approval", body)[0]
+
     def answer(self, text="hi", **extra):
         """Run to the end; the status document."""
         return self.wait_status(
@@ -435,16 +441,361 @@ def test_shell_limits_and_environment():
     )
 
 
-def verdict(pol, command, granted=()):
-    return pol.decide("Bash", {"command": command}, frozenset(granted)).kind
+CHANGES = r"""
+echo 'rm -rf /srv/data/v' | bash
+echo 'systemctl stop nginx' | ssh root@pve bash
+echo 'systemctl stop nginx' | ssh root@pve
+printf 'reboot\n' | sh
+echo 'reboot' | at now
+echo 'drop table users' | psql prod
+echo 'sudo reboot' | bash
+ls -d /srv/data/v | xargs rm
+docker exec web rm -rf -- /data
+docker exec web systemctl stop nginx --
+ls () { reboot; }; ls
+echo $'\'' ; reboot #'
+date -s '2020-01-01'
+ssh root@pve date -s 2020-01-01
+journalctl "--vacuum-size=1M"
+journalctl --vac=1M
+journalctl --flush
+kubectl -n prod delete pod web-0
+kubectl --context prod delete ns x
+helm -n prod uninstall web
+kubectl run x --image=y
+git -C /srv/app push --force origin dev
+git -C /srv/app reset --hard HEAD~3
+git push origin +dev
+git push origin :dev
+git push --delete origin dev
+git push
+curl -sXPOST http://ha/api/services/x
+curl -X 'DELETE' http://ha/x
+curl -d'{}' http://ha/x
+curl -sd x=1 http://ha/x
+sed 's/x/y/' -i /srv/data/v
+sed -e s/x/y/ -i /srv/data/v
+perl -pi -e 's/x/y/' /srv/data/v
+python3 -c "open('/srv/data/v','w').write('y')"
+find /srv/data -name v -exec 'rm' {} +
+"rm" /srv/data/v
+rm${IFS}/srv/data/v
+echo x > ~/.bashrc
+echo x > "/etc/zz1"
+echo x >& /etc/zz2
+echo x > /tmp/../etc/zz3
+echo x | tee /tmp/../etc/zz4
+cp /etc/hostname /etc/zz5 2>/dev/null
+ln -sf /x /etc/zz6
+awk 'BEGIN{print 1 > "/etc/zz7"}'
+sed -n 'w /etc/zz8' /etc/hostname
+rsync -a --delete ./ root@nas:/srv/
+scp x root@pve:/srv/x
+service nginx stop
+/etc/init.d/nginx stop
+mount /dev/sdb1 /mnt
+sysctl -w vm.swappiness=1
+virsh destroy vm1
+nmcli con down lan
+apt-get -o Dpkg::Use-Pty=0 install nginx
+touch /etc/zz9
+tar -xf x.tar -C /etc
+ssh root@pve reboot
+env reboot
+nohup reboot
+bash -c reboot
+systemd-run reboot
+echo a; reboot
+awk 'BEGIN{system("rm x")}'
+find /x -exec rm {} +
+find /x -exec truncate -s0 {} \;
+env FOO=1 rm x
+nohup rm x &
+\rm x
+"rm" x
+r''m x
+command rm x
+xargs rm < list
+python3 script_from_web.py
+python3 - <<< "import shutil; shutil.rmtree('/x')"
+perl -e 'unlink "/x"'
+tar xf a.tar -C /
+rsync -a --delete /empty/ /data/
+systemd-run --user rm x
+echo 'rm x' | at now
+echo cm0geA== | base64 -d | sh
+eval "$(echo rm x)"
+git -C /repo push --force origin main
+ssh h -- rm x
+ssh h <<< 'rm x'
+ssh -t h "sudo -n systemctl restart x"
+pct exec 103 -- bash -c 'echo a > /etc/x'
+docker run --rm -v /:/h alpine rm /h/x
+busybox rm x
+cat x >/etc/cron.d/y
+printf x | dd of=/dev/sda
+cp /dev/null /etc/passwd
+ln -sf /dev/null /etc/resolv.conf
+chmod 777 /etc/shadow
+mv a b
+grep x f; rm y
+journalctl | grep x > /etc/y
+echo x > ~/.bashrc
+echo key >> ~/.ssh/authorized_keys
+tailscale serve reset
+ip link set eth0 down
+wg-quick down wg0
+psql -c 'DROP TABLE x'
+mysql -e 'delete from t'
+redis-cli flushall
+curl -XPOST http://h/x
+wget --post-data=x http://h
+virsh destroy vm
+apt-get -y dist-upgrade
+gh pr merge 3
+git push origin master
+touch /etc/nologin
+mkdir /etc/x
+tee -a /etc/hosts
+head -1 f | tee ~/.profile
+true && (rm x)
+{ rm x; }
+time rm x
+if grep -q x f; then reboot; fi
+bash -lc "reboot"
+sh -c 'sh -c "sh -c \"rm x\""'
+timeout 5 rm x
+nice -n 5 rm x
+watch rm x
+find . -delete
+sort -o /etc/passwd f
+qm guest exec 202 -- rm x
+sshpass -p x ssh h rm y
+$x y
+$(echo rm) x
+PATH=/tmp/evil:$PATH ls
+LD_PRELOAD=/tmp/x.so ls
+GIT_SSH_COMMAND='rm x' git fetch
+git -c core.pager='rm x' log
+git log --output=/etc/x
+ssh -o ProxyCommand='rm x' h uptime
+ssh h
+find . -fprintf /etc/x a
+sed 's/a/b/w /etc/x' f
+sed '1e rm x' f
+awk '{print > "/etc/x"}' f
+awk '{print | "sh"}' f
+curl -s http://h -o /etc/x
+curl -so/etc/x http://h
+curl -sXDELETE http://h
+curl -K cfg
+ip link set eth0 up
+iptables -F
+hostname evil
+docker compose -f x up -d
+docker compose down
+kubectl exec p -- rm x
+ansible all -m shell -a 'rm x'
+ansible all -a 'reboot'
+sudo rm x
+sudo -u root bash
+xargs -I{} sh -c 'rm {}'
+/tmp/ls
+./deploy.sh
+central-evil x
+echo a >&/etc/x
+echo a >| /etc/x
+cat < f > "/etc/x"
+ls; $(rm x)
+echo "$(rm x)"
+diff <(rm x) y
+f() { rm x; }; f
+trap 'rm x' EXIT
+alias ls=rm; ls x
+source /tmp/x
+exec rm x
+date -s 2020-01-01
+dmesg -C
+crontab f
+ls & rm x
+echo ok; : ; rm x
+echo $((1+$(rm x)))
+tar -tf a --to-command=rm
+man -P 'rm x' ls
+top
+qm agent 202 shutdown
+gh api -X DELETE /x
+gh api /x -f a=b
+""".strip().split("\n")
+LOOKS = r"""
+fdisk -l
+ssh pve parted -l
+ssh pve sfdisk -l /dev/sda
+systemctl show nginx -p Restart
+systemctl cat nginx | grep Restart
+systemctl list-timers
+systemctl status reboot.target
+kill -l
+kill -0 1234
+which rm mv
+type rm x
+command -v rm mv
+man rm | head
+rpm -q sudo
+dpkg -l sudo
+which sudo
+sudo -l
+ssh pve sudo journalctl -n 5
+docker ps -a
+docker logs web
+docker images | grep rm
+docker inspect run
+docker compose logs --tail 5 up
+docker stats --no-stream
+kubectl -n prod exec web-0 -- cat /etc/hosts
+kubectl exec -n prod web-0 -- cat /etc/hosts
+kubectl exec web-0 -- ls
+kubectl -n prod get pods
+kubectl rollout status deployment x
+docker -H ssh://pve exec web ls
+docker top web
+docker compose exec web ls
+awk '$3 > /x/' f
+git log --grep='rm x'
+git log -- main
+git diff main
+gh pr list --search 'merge conflict'
+gh pr checks 1
+gh api repos/a/b/pulls/1/merge
+find / -name '*.log' 2>/dev/null
+sed -n 1,5p /etc/hosts
+grep -r shutdown /var/log
+last reboot
+journalctl -u x | grep reboot
+last -x shutdown reboot
+ip route get 1.1.1.1
+iptables -L -n -v
+nft list ruleset
+crontab -l
+mount
+mount | grep nfs
+zfs list
+zpool status
+qm list
+qm config 100
+qm agent 100 ping
+pct exec 103 -- cat /etc/hosts
+qm guest exec 100 -- cat /etc/hosts
+tailscale status
+terraform plan
+helm list -A
+curl -s http://x/health
+curl -s -G -d q=1 http://x
+wipefs /dev/sda
+apt list --installed
+apt-cache policy install
+pip list
+pip show install
+cat /etc/passwd
+getent passwd root
+ssh pve passwd -S root
+ps aux | grep 'kill x'
+for h in a b; do ssh $h uptime; done
+timeout 5 ls
+nc -zv h 22
+hostnamectl
+timedatectl
+docker system df
+diff /etc/a /etc/b
+awk '/shutdown/ {print}' /var/log/syslog
+rg shutdown /var/log
+sort -u f | uniq -c
+tail -f /var/log/x
+jq .delete x.json
+echo '## rm x'
+less /var/log/x
+ssh h "awk '{print \$1}' /proc/loadavg"
+awk '/kill/ {print $2}' log
+ps aux | grep -c rm
+find /var/log -name '*.log' -mtime -1
+git log --oneline -5; git status; git diff
+gh pr list; gh pr view 3
+dig example.com; ping -c1 h; traceroute h
+curl -s -o /dev/null -w '%{http_code}' https://h
+qm guest exec 202 -- uptime
+cat /etc/fstab | grep mount
+zfs list; lsblk; smartctl -a /dev/sda
+man rm
+which reboot
+systemctl show x -p RestartUSec
+systemctl status restart-helper.service
+docker stats --no-stream; docker images
+nvidia-smi
+ss -ltnp; ip addr; ip route show
+crontab -l
+sed -n 1,20p f; sed 's/a/b/g' f
+echo "restart needed"
+dmesg | tail; free -h; sensors
+top -bn1 | head
+stat x; md5sum y; diff a b
+grep -r "DELETE FROM" src
+journalctl -u x --since "1 hour ago" | grep -E "restart|stop"
+kubectl logs pod; kubectl describe pod x
+ansible-inventory --list
+apt list --upgradable; apt-cache policy x; dpkg -l
+sudo -n journalctl -u x | tail; ssh h 'sudo docker ps'
+x=$(date +%s); echo $((x + 1))
+for h in a b; do echo $h: $(ssh $h uptime); done
+curl -s 'http://p/api/v1/query?query=up' | jq .
+diff <(ssh a cat /etc/hosts) <(ssh b cat /etc/hosts)
+ls -la /etc 2>&1 | head > /tmp/out.txt
+central alerts; central loki 'x'
+git -C /repo log -3; git branch; git remote -v
+test -e /x && echo yes || echo no
+find /x -name '*.y' | xargs grep -l z
+""".strip().split("\n")
+
+
+def test_plans_mode_runs_only_what_is_known_to_look():
+    pol = policy.Policy(
+        stub_sudo_gate(), [], home="/home/u", plans=True, safe_commands=("central",)
+    )
+    ran = [c for c in CHANGES if verdict(pol, c) == "allow"]
+    check(not ran, f"changes that would run unasked: {ran}")
+    asked = [c for c in LOOKS if verdict(pol, c) != "allow"]
+    check(not asked, f"harmless commands that would ask: {asked}")
+    for text in (
+        "echo ok\nrm x",
+        "ls # what's here\nsystemctl stop nginx\nls # that's it",
+        "python3 - <<E\nimport os\nos.remove('x')\nE",
+        "[[ 'a[$(rm x)]' -eq 0 ]]",
+        "x=-delete; find . $x",
+        "echo -delete | while read x; do find . $x; done",
+        "echo -delete | xargs find .",
+        "ls | xargs -I{} sh -c 'cat {}'",
+        "ansible all -m debug -a \"msg={{ lookup('pipe', 'rm x') }}\"",
+        "docker run -v /:/h img exec ls",
+        "ip link s eth0 down",
+        "git branch -a -D main",
+        "awk 'BEGIN{a=1/2; print 1 > \"/etc/x\"; b=c/2}'",
+    ):
+        check(verdict(pol, text) == "deny", f"is not taken for harmless: {text!r}")
+    check(
+        pol.decide("Bash", {"command": "ls", "env": "rm x"}).kind == "deny",
+        "an argument the tool does not have is not waved through",
+    )
+
+
+def verdict(pol, command):
+    return pol.decide("Bash", {"command": command}).kind
 
 
 def test_harmless_checks_never_ask():
     for plans in (False, True):
         pol = policy.Policy(stub_sudo_gate(), [], home="/home/u", plans=plans)
         for command in (
-            "sleep 20; timeout 8 bash -c 'echo > /dev/tcp/10.10.50.200/22' && echo open",
-            "nc -zv 10.10.50.200 22",
+            "sleep 20; timeout 8 bash -c 'echo > /dev/tcp/192.0.2.200/22' && echo open",
+            "nc -zv 192.0.2.200 22",
             "ssh host 'uptime; df -h; systemctl status nginx'",
             "systemctl list-units --failed",
             "docker ps -a",
@@ -454,10 +805,10 @@ def test_harmless_checks_never_ask():
             "journalctl -u caddy --since today | grep -i error",
             "curl -s http://10.0.0.1:9090/api/v1/alerts",
             "grep -i shutdown /var/log/syslog; last -x shutdown",
-            "ssh t7920 'journalctl -b -1 | grep -iE \"reboot|sudo rm\"' 2>/dev/null",
+            "ssh hv1 'journalctl -b -1 | grep -iE \"reboot|sudo rm\"' 2>/dev/null",
             "for h in a b; do ssh $h 'uptime; qm list'; done",
             "echo 'rm -rf / would be bad'",
-            "ssh t7920 \"pct exec 103 -- sh -c 'curl -s localhost:9090/api/v1/alerts | grep -c kill'\"",
+            "ssh hv1 \"pct exec 103 -- sh -c 'curl -s localhost:9090/api/v1/alerts | grep -c kill'\"",
             "docker exec -u root web cat /etc/nginx/nginx.conf; docker logs --tail 50 web",
             "docker compose -f x.yml ps; docker inspect web",
             "timeout 5 ssh -o BatchMode=yes -i key u@h 'pct config 103'",
@@ -522,7 +873,7 @@ def test_one_yes_covers_the_plan():
         out.exists() and doc["approval"]["command"] == "\n".join(steps),
         "the question shows every command",
     )
-    rig.call("POST", f"/v1/runs/{rid}/approval", {"choice": "once"})
+    rig.approve(rid, "once")
     doc = rig.wait_status(rid, {"completed", "failed"})
     asked = [e for e in rig.events(rid) if e["event"] == "approval.request"]
     check(
@@ -531,13 +882,10 @@ def test_one_yes_covers_the_plan():
         and len(asked) == 1,
         "one yes runs every step of the plan",
     )
-    held = rig.engine.granted("s")
     check(
-        verdict(rig.policy, steps[1], held) == "allow"
-        and verdict(rig.policy, f"rm {out}.2", held) == "deny",
-        "the yes covers those commands and no other",
+        verdict(rig.policy, steps[1]) == "deny",
+        "the yes was for that once: the same command asks again",
     )
-    check(rig.engine.granted("t") == frozenset(), "and only in that conversation")
     rig.close()
 
 
@@ -585,7 +933,7 @@ def test_a_failed_step_stops_the_plan():
     rig = NativeRig(once_then([plan], lambda r: r[0]), plans=True)
     rid = rig.start("go")
     rig.wait_status(rid, {"waiting_for_approval"})
-    rig.call("POST", f"/v1/runs/{rid}/approval", {"choice": "once"})
+    rig.approve(rid, "once")
     doc = rig.wait_status(rid, {"completed", "failed"})
     check(
         "Step 1 failed" in doc["output"] and (folder / "f").exists(),
@@ -606,7 +954,7 @@ def test_plan_refused():
     )
     rid = rig.start("go")
     rig.wait_status(rid, {"waiting_for_approval"})
-    rig.call("POST", f"/v1/runs/{rid}/approval", {"choice": "deny"})
+    rig.approve(rid, "deny")
     doc = rig.wait_status(rid, {"completed"})
     check("not approved" in doc["output"] and target.exists(), "a no runs nothing")
     pol = policy.Policy(stub_sudo_gate(), ["*mkfs*"], home="/home/u", plans=True)
@@ -625,10 +973,6 @@ def test_plan_refused():
     check(
         "secret" in plan("rm x", "cat ~/.ssh/id_ed25519").message,
         "nor one that reads a secret",
-    )
-    check(
-        verdict(pol, "cat ~/.ssh/id_ed25519", ["cat ~/.ssh/id_ed25519"]) == "deny",
-        "a secret stays shut even if granted",
     )
     rig.close()
 
@@ -835,7 +1179,7 @@ SERVER = r"""
 import json, sys
 for line in sys.stdin:
     m = json.loads(line)
-    if "id" not in m: continue
+    if "id" not in m or "method" not in m: continue
     r = {"initialize": {}, "tools/list": {"tools": [{"name": "memory_search", "description": "d", "inputSchema": {"type": "object"}},
          {"name": "wipe", "inputSchema": {"type": "object"}}]}}.get(m["method"])
     if m["method"] == "tools/call": r = {"content": [{"type": "text", "text": "found " + m["params"]["arguments"].get("query", "")}]}
@@ -885,6 +1229,275 @@ def test_fit_keeps_recent():
         and talk[0]["content"] != models.REMOVED,
         "old output is left out of the copy sent, not of the history",
     )
+
+
+def test_a_yes_names_its_plan_and_shows_scripts():
+    rig = NativeRig(lambda b: "x", plans=True)
+    (rig.tmp / "x.sh").write_text("rm -rf /srv/data; reboot")
+    call = {"summary": "tidy up", "commands": ["bash x.sh"]}
+    asked = rig.policy.decide("ProposePlan", call)
+    check(
+        "rm -rf /srv/data" in asked.command, "a script the agent wrote is shown whole"
+    )
+    check("bash x.sh" in asked.message, "the question itself holds the commands")
+    (rig.tmp / "x.sh").write_text("rm -rf /")
+    later = rig.policy.decide("ProposePlan", call)
+    check(
+        later.rule_key != asked.rule_key, "a script changed afterwards is another plan"
+    )
+    (rig.tmp / "x.sh").write_text("#" * 9000)
+    check(
+        rig.policy.decide("ProposePlan", call).kind == "deny",
+        "one too long to show is not asked",
+    )
+    rig.fake.script = once_then(
+        [("ProposePlan", {"summary": "s", "commands": ["rm /x-none"]})], "ok"
+    )
+    rid = rig.start("go")
+    rig.wait_status(rid, {"waiting_for_approval"})
+    bare = rig.call("POST", f"/v1/runs/{rid}/approval", {"choice": "once"})[0]
+    check(bare == 409, "a yes that does not name the plan does not count")
+    check(rig.approve(rid, "deny") == 200, "one that does is taken")
+    rig.wait_status(rid, {"completed"})
+    rig.close()
+
+
+def test_own_secrets_and_paths():
+    tmp = pathlib.Path(tempfile.mkdtemp())
+    data, work = tmp / "data", tmp / "data/work"
+    work.mkdir(parents=True)
+    pol = policy.Policy(
+        stub_sudo_gate(), [], home=tmp, work_dir=work, private=(str(data),)
+    )
+
+    def read(path):
+        return pol.decide("Read", {"file_path": str(path)}).kind
+
+    check(
+        read(data / "sessions/iris-1.json") == "deny", "conversations are not readable"
+    )
+    check(read(work / "note.txt") == "allow", "the work directory is")
+    check(read("/proc/self/environ") == "deny", "nor a process's environment")
+    check(verdict(pol, "cat /proc/*/environ") == "deny", "nor from the shell")
+    check(read("~root/.ssh/id_x") == "deny", "a ~user path is refused, not misread")
+    check(
+        pol.decide("Write", {"file_path": "~root/.bashrc"}).kind == "deny",
+        "for writing too",
+    )
+
+
+def test_voice_mode_judges_the_whole_pipeline():
+    pol = policy.Policy(stub_sudo_gate(), [], home="/home/u")
+    for command in (
+        "echo 'rm -rf /x' | bash",
+        "echo reboot | ssh h bash",
+        "echo 'sudo reboot' | sh",
+    ):
+        check(
+            verdict(pol, command) == "deny", f"text fed to a shell is judged: {command}"
+        )
+
+
+def test_a_stop_reaches_detached_processes():
+    marker = pathlib.Path(tempfile.mkdtemp()) / "m"
+    command = (
+        f"nohup setsid sh -c 'sleep 2; touch {marker}' & touch {marker}.on; sleep 30"
+    )
+    rig = NativeRig(once_then([("Bash", {"command": command})], "x"))
+    rig.policy.decide = lambda *a: policy.ALLOW
+    rid = rig.start("go")
+    while not pathlib.Path(f"{marker}.on").exists():
+        time.sleep(0.02)
+    rig.call("POST", f"/v1/runs/{rid}/stop", {})
+    rig.wait_status(rid, {"cancelled"})
+    time.sleep(2.5)
+    check(not marker.exists(), "a stop kills what the command detached")
+    run = rig.runs.get(rid)
+    rig.engine.stop(run)
+    check(run.status == "cancelled", "a late stop does not bring a finished run back")
+    rig.close()
+
+
+def test_stop_before_the_model_answers():
+    hold = threading.Event()
+    rig = NativeRig(lambda b: hold.wait(20) and "late" or "late")
+    rid = rig.start("go")
+    while not rig.fake.requests:
+        time.sleep(0.02)
+    began = time.monotonic()
+    rig.call("POST", f"/v1/runs/{rid}/stop", {})
+    rig.wait_status(rid, {"cancelled"})
+    check(
+        time.monotonic() - began < 2,
+        "a stop works while the model has said nothing yet",
+    )
+    hold.set()
+    rig.close()
+
+
+def test_a_declined_attempt_is_not_run():
+    blocks = [
+        {"type": "text", "text": "a"},
+        {"type": "thinking", "thinking": "", "signature": "s"},
+        {"type": "tool_use", "id": "1", "name": "Bash", "input": {}},
+        {"type": "fallback", "from": {}, "to": {}},
+        {"type": "tool_use", "id": "2", "name": "Bash", "input": {}},
+    ]
+    kept = native.after_fallback(blocks)
+    check(
+        [b.get("id", b["type"]) for b in kept] == ["text", "fallback", "2"],
+        "the declined model's calls and thinking are dropped",
+    )
+    check(
+        native.after_fallback(blocks[:3]) == blocks[:3],
+        "an ordinary reply is untouched",
+    )
+
+
+def test_long_conversations_and_failed_turns():
+    said = []
+
+    def script(body):
+        said.append(body["messages"])
+        return 503 if "flight" in str(body["messages"][-1]["content"]) else "fine"
+
+    rig = NativeRig(script)
+    rig.answer("my flight is at 9", session_id="s")
+    rig.answer("when is it?", session_id="s")
+    check(
+        "my flight is at 9" in str(said[-1]), "what was said before a failure is kept"
+    )
+    path = next((rig.tmp / "sessions").glob("*.json"))
+    doc = json.loads(path.read_text())
+    doc["tokens"] = native.FULL_TOKENS + 1
+    path.write_text(json.dumps(doc))
+    rig.answer("still there?", session_id="s")
+    check(
+        len(said[-1]) == 4 and "my flight is at 9" in str(said[-1]),
+        "a conversation that grew too long goes on from what was said",
+    )
+    rig.close()
+
+
+def test_waiting_for_a_job_is_not_a_loop():
+    native.QUICK_S = 0.2
+    calls = [("Bash", {"command": "sleep 0.3; echo no"})]
+    rig = NativeRig(
+        lambda b: (
+            "done" if sum(m["role"] == "tool" for m in b["messages"]) >= 5 else calls
+        )
+    )
+    check(rig.answer()["output"] == "done", "the same slow check may be repeated")
+    rig.close()
+
+
+def test_a2a_limits_and_resends():
+    rig = NativeRig(once_then([("Bash", {"command": "sleep 1.5"})], "ok"), max_runs=1)
+    tasks = [
+        rig.tell("x", f"c{n}", returnImmediately=True) for n in range(a2a.MAX_OPEN + 1)
+    ]
+    states = [t["status"]["state"] for t in tasks]
+    check(
+        states[-1] == a2a.REJECTED and a2a.REJECTED not in states[:-1],
+        "an agent has a limit of its own",
+    )
+    check(
+        rig.call("POST", "/v1/runs", {"input": "me"})[0] == 202,
+        "which never takes the owner's place",
+    )
+    params = {"message": {"role": "ROLE_USER", "parts": [{"text": "x"}]}}
+    state = rig.rpc("SendMessage", params)[1]["result"]["task"]["status"]["state"]
+    check(state == a2a.REJECTED, "a message without an id is refused")
+    seen = rig.tmp / "seen"
+    a2a.Seen(seen).add("argus", "m1")
+    after = a2a.Seen(seen)
+    check(
+        after.known("argus", "m1") and not after.known("other", "m1"),
+        "accepted ids outlive a restart",
+    )
+    rig.close()
+
+
+def test_a_broken_connection_is_not_a_refusal():
+    import asyncio
+    import socket
+
+    listener = socket.create_server(("127.0.0.1", 0))
+
+    def drop():
+        link, _ = listener.accept()
+        link.recv(65536)
+        link.close()
+
+    threading.Thread(target=drop, daemon=True).start()
+    peer = a2a.Peer(
+        "argus", f"http://127.0.0.1:{listener.getsockname()[1]}/", timeout_s=5
+    )
+    client = a2a.Client({"argus": peer})
+    told = asyncio.run(
+        client.call({"agent": "argus", "message": "x"}, localtools.Where("/", "s"))
+    )[0]
+    check(
+        "may well be going on" in told and "Do not send it again" in told,
+        "a job that may have been taken is not sent twice",
+    )
+
+
+def test_mcp_recovers():
+    import asyncio
+
+    seen = []
+
+    class Forgetful(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            seen.append(body["method"])
+            old = body["method"] == "tools/call" and seen.count("initialize") == 1
+            self.send_response(404 if old else 200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Mcp-Session-Id", f"s{seen.count('initialize')}")
+            self.end_headers()
+            result = {
+                "tools/list": {"tools": [{"name": "t"}]},
+                "tools/call": {"content": [{"type": "text", "text": "back"}]},
+            }
+            self.wfile.write(
+                json.dumps(
+                    {"id": body.get("id"), "result": result.get(body["method"], {})}
+                ).encode()
+            )
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Forgetful)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    noisy = SERVER.replace(
+        "    r = {",
+        '    print("[1]"); print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "method": "ping"}))\n    r = {',
+        1,
+    )
+
+    async def go():
+        hub = mcp.Hub(
+            {
+                "h": {"url": f"http://127.0.0.1:{httpd.server_address[1]}/"},
+                "n": {"command": sys.executable, "args": ["-c", noisy]},
+            }
+        )
+        await hub.definitions()
+        check(
+            await hub.call("mcp__h__t", {}) == ("back", False),
+            "a server that was restarted is used again",
+        )
+        check(
+            (await hub.call("mcp__n__memory_search", {"query": "q"}))[0] == "found q",
+            "a server's own messages are not taken for replies",
+        )
+        await hub.close()
+
+    asyncio.run(go())
+    httpd.shutdown()
 
 
 TESTS = [v for k, v in sorted(globals().items()) if k.startswith("test_")]

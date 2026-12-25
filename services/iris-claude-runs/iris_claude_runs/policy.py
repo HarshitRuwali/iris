@@ -24,9 +24,11 @@ The rules, in order:
    `~/.gnupg`, `~/.claude.json`, `~/.config/*/credentials*` and files named like keys, tokens
    or `.env`. Paths are resolved first (`~`, `$HOME`, relative paths after a `cd`, symlinks).
 5. Write, Edit and NotebookEdit only work inside the run's own work directory.
-6. Plans (off unless `plans`): `ProposePlan` asks the owner once for a whole job, and
-   after the yes runs exactly the commands it listed. They may be run again in the same
-   conversation (a step that failed); a deny glob or a secret file is refused even then. A command that only looks is never asked about.
+6. Plans (off unless `plans`) turn 2 and 3 round: a shell command runs without asking only
+   when it is known to just look (`readonly.py`), and everything else, root included, needs a
+   yes. `ProposePlan` asks the owner once for a whole job, and
+   after the yes runs exactly the commands it listed, once. A script the agent wrote itself is
+   shown whole. A deny glob or a secret file is refused even then. A command that only looks is never asked about.
 7. MCP tools are allowed by name (read-only T3 tools and memory reads, plus any glob in
    `mcp_allow`); every other MCP tool is refused, and so is an unknown tool.
 
@@ -49,7 +51,7 @@ from typing import Any, NamedTuple
 
 import yaml
 
-from . import shellwords
+from . import readonly
 
 _log = logging.getLogger("iris_claude_runs.policy")
 
@@ -83,7 +85,9 @@ DESTRUCTIVE_REPLY = (
     "voice: answer 'That one needs your go-ahead in Matrix.' and stop."
 )
 PLAN_REPLY = (
-    "This changes something, so it needs the owner's yes. Finish the read-only checks, then "
+    "This is not known to only look. If it does only look, do it with plain commands (grep, "
+    "jq, awk, curl without -X or -d) and no script. If it changes something, it needs the "
+    "owner's yes: finish the read-only checks, then "
     "call ProposePlan once with every command the job needs; after a yes it runs them. "
     "Do not look for another way to do it without asking."
 )
@@ -233,6 +237,7 @@ SECRET_NAMES = [
     for p in (
         r"recovery-key",
         r"(?:^|/)auth\.json$",
+        r"^/proc/[^/]+/(?:task/[^/]+/)?(?:environ|mem|root|cwd|fd)(?:/|$)",
         r"(?:^|/)mcp-tokens(?:/|$)",
         r"(?:^|/)\.env(?:\.(?!example$|sample$|template$)[^/]*|[*?][^/]*)?$",
         r"(?:^|/)[^/]*token[^/]*\.json$",
@@ -247,6 +252,9 @@ SECRET_TEXT = [
     for p in (
         r"recovery-key",
         r"(?<![\w.-])auth\.json\b",
+        r"/proc/\S*(?:environ|/mem\b|/root\b|/cwd\b|/fd\b)",
+        r"claude-runs[\w.-]*(?:\.env|\.token)",
+        r"a2a-peers",
         r"mcp-tokens",
         r"(?:^|[\s/'\"=:<>])\.env(?!\.(?:example|sample|template)\b)(?!\w)",
         r"token[\w.-]*\.json\b",
@@ -263,6 +271,8 @@ TREE_READERS = frozenset(
     {"grep", "egrep", "fgrep", "rg", "ag", "ack", "tar", "cp", "rsync", "zip", "scp"}
 )
 GLOB_CHARS = "*?["
+FILE_KEYS = ("file_path", "path", "notebook_path")
+OWN_FILE_MAX = 6000  # characters of a script that are still read before a yes
 # MCP tools that only read, by tool name (the part after `mcp__<server>__`).
 MCP_READ_ONLY = frozenset(
     {
@@ -392,7 +402,7 @@ def _glob_covers(pattern: str, root: str) -> bool:
 class Policy:
     """The decision function and what it was built from (plugins, deny globs, paths)."""
 
-    def __init__(
+    def __init__(  # nosafe: SAFE103
         self,
         sudo_gate: types.ModuleType,
         globs: list[str],
@@ -402,13 +412,17 @@ class Policy:
         elevation: str = "refuse",
         mcp_allow: tuple[str, ...] | list[str] = (),
         plans: bool = False,
+        safe_commands: tuple[str, ...] = (),
+        private: tuple[str, ...] = (),
     ) -> None:
         """`sudo_gate` recognises elevating commands (required: the server refuses to start
         without the plugin, see main.build_policy). `home` and `work_dir` anchor the path
         rules (the work directory is where a run starts and the only place it may write).
         `elevation` is "refuse" (the service's mode) or "ask" (tests of the approval flow).
         `mcp_allow` holds extra globs of MCP tool names (`mcp__server__tool`) to allow.
-        `plans` turns on ProposePlan (someone must be there to answer it)."""
+        `plans` turns on ProposePlan (someone must be there to answer it). `safe_commands`
+        are the owner's own commands that only look, each as its first words. `private` holds
+        the service's own files and folders (its tokens, the conversations)."""
         if elevation not in ELEVATIONS:
             raise ValueError(f"elevation must be one of {', '.join(ELEVATIONS)}")
         self.sudo_gate = sudo_gate
@@ -416,6 +430,7 @@ class Policy:
         self.elevation = elevation
         self.mcp_allow = tuple(mcp_allow)
         self.plans = plans
+        self.safe_commands = tuple(safe_commands)
         self.home = os.path.realpath(str(home or pathlib.Path.home()))
         default_work = os.path.join(self.home, ".local/share/iris/claude-runs/work")
         self.work_dir = os.path.realpath(str(work_dir or default_work))
@@ -426,6 +441,7 @@ class Policy:
             os.path.join(self.home, ".ssh"),
             os.path.join(self.home, ".gnupg"),
             os.path.join(self.home, ".claude.json"),
+            *(os.path.realpath(p) for p in private),
         ]
         self.allowed_in_roots = [
             os.path.join(hermes, "skills"),
@@ -462,6 +478,8 @@ class Policy:
         """Whether `path` is, or (as a glob) may reach, a secret root's contents."""
         if not _within(path, root):
             return _has_glob(path) and _glob_covers(path, root)
+        if _within(self.work_dir, root) and _within(path, self.work_dir):
+            return False  # the work directory lies in the service's own folder
         return not any(_within(path, ok) for ok in self.allowed_in_roots)
 
     def _covers_secret_tree(self, path: str) -> bool:
@@ -482,13 +500,11 @@ class Policy:
         self,
         tool: str,
         tool_input: dict[str, Any] | None,
-        granted: frozenset[str] = frozenset(),
     ) -> Decision:
-        """The verdict on `tool` called with `tool_input` (never raises for odd input).
-        `granted` holds the commands of this conversation's approved plans."""
+        """The verdict on `tool` called with `tool_input` (never raises for odd input)."""
         data = tool_input if isinstance(tool_input, dict) else {}
         if tool in SHELL_TOOLS:
-            return self._shell(data, granted)
+            return self._shell(data)
         if tool in FILE_TOOLS:
             return self._file(tool, data)
         if tool.startswith("mcp__"):
@@ -518,15 +534,48 @@ class Policy:
             never = self._never(command)
             if never is not None:
                 return Decision("deny", f"{never.message} The step: {command[:200]}")
-        verdicts = [self._shell({"command": c}, frozenset()) for c in commands]
+        verdicts = [self._shell({"command": c}) for c in commands]
         if all(v.kind == "allow" for v in verdicts):
             return Decision(
                 "deny", "Nothing here needs approval. Run the commands directly."
             )
-        shown = "\n".join(commands)
+        written, too_long = self._own_scripts(commands)
+        if too_long:
+            return Decision(
+                "deny",
+                f"The plan runs {too_long}, which you wrote and is too long to show the owner. "
+                "List its commands in the plan instead.",
+            )
+        shown = "\n".join([*commands, *written])
         digest = hashlib.sha256(shown.encode()).hexdigest()[:16]
+        summary = str(data.get("summary") or "").strip()
         return Decision(
-            "approve", str(data.get("summary") or ""), shown, f"plan:{digest}"
+            "approve", f"{summary}\nCommands:\n{shown}", shown, f"plan:{digest}"
+        )
+
+    def _own_scripts(self, commands: list[str]) -> tuple[list[str], str]:
+        """The files of the work directory the commands name, as text for the owner, and the
+        name of one that is too long to show ("" for none)."""
+        shown: list[str] = []
+        named = {p for c in commands for p, _ in self._operands(c)}
+        for path in sorted(p for p in named if _within(p, self.work_dir)):
+            if not os.path.isfile(path):
+                continue
+            if os.path.getsize(path) > OWN_FILE_MAX:
+                return [], os.path.basename(path)
+            text = pathlib.Path(path).read_text(encoding="utf-8", errors="replace")
+            shown.append(
+                f"--- {os.path.basename(path)}, written by the agent ---\n{text}"
+            )
+        return shown, ""
+
+    def _runs_own_file(self, command: str) -> bool:
+        """Whether a tool that executes what its files say is given one the agent wrote."""
+        if not re.search(r"\b(?:ansible|terraform|tofu|helm)", command):
+            return False
+        return any(
+            _within(p, self.work_dir) and os.path.exists(p)
+            for p, _ in self._operands(command)
         )
 
     def _mcp(self, tool: str) -> Decision:
@@ -537,26 +586,39 @@ class Policy:
             return ALLOW
         return Decision("deny", DESTRUCTIVE_REPLY)
 
-    def _shell(self, data: dict[str, Any], granted: frozenset[str]) -> Decision:
+    def _shell(self, data: dict[str, Any]) -> Decision:
         text = "\n".join(strings_in(data))
-        if str(data.get("command") or "").strip() in granted:
+        quiet = self._only_looks(data)
+        if self.plans:
+            return self._never(text) or (
+                ALLOW if quiet else Decision("deny", PLAN_REPLY)
+            )
+        if quiet:
             return self._never(text) or ALLOW
-        acts = shellwords.acting(text)
-        elevated = self._elevated({"command": acts})
+        elevated = self._elevated(data)
         if elevated is not None:
             return elevated
         rule = self.deny_rule(text)
         if rule:
             return Decision("deny", f"BLOCKED: matches the deny rule '{rule}'.")
-        if any(p.search(acts) for p in (*DESTRUCTIVE, *INFRA)):
-            return Decision("deny", PLAN_REPLY if self.plans else DESTRUCTIVE_REPLY)
-        if any(p.search(acts) for p in INSTALL) or (
-            DOWNLOAD.search(acts) and RUN_FILE.search(acts)
+        if any(p.search(text) for p in (*DESTRUCTIVE, *INFRA)):
+            return Decision("deny", DESTRUCTIVE_REPLY)
+        if any(p.search(text) for p in INSTALL) or (
+            DOWNLOAD.search(text) and RUN_FILE.search(text)
         ):
-            return Decision("deny", PLAN_REPLY if self.plans else INSTALL_REPLY)
+            return Decision("deny", INSTALL_REPLY)
         if self._shell_reads_secret(text):
             return Decision("deny", SECRET_REPLY)
         return ALLOW
+
+    def _only_looks(self, data: dict[str, Any]) -> bool:
+        """Whether a shell call is known to change nothing."""
+        command = str(data.get("command") or "")
+        return (
+            set(data) <= {"command", "timeout", "description"}
+            and readonly.looks_only(command, self.safe_commands, root=self.plans)
+            and not self._runs_own_file(command)
+        )
 
     def _shell_reads_secret(self, text: str) -> bool:
         """Whether a shell command names a secret: by file name, by a path (resolved from
@@ -603,7 +665,7 @@ class Policy:
         if verdict.get("action") == "block":
             return Decision("deny", str(verdict.get("message", "BLOCKED")))
         if self.elevation == "refuse":
-            return Decision("deny", PLAN_REPLY if self.plans else SUDO_REPLY)
+            return Decision("deny", SUDO_REPLY)
         return Decision(
             "approve",
             str(verdict.get("message", "Iris wants to run a command as root")),
@@ -612,11 +674,10 @@ class Policy:
         )
 
     def _file(self, tool: str, data: dict[str, Any]) -> Decision:
-        paths = [
-            self.resolve(str(data[k]))
-            for k in ("file_path", "path", "notebook_path")
-            if data.get(k)
-        ]
+        named = [str(data[k]).strip() for k in FILE_KEYS if data.get(k)]
+        if any(n.startswith("~") and n != "~" and n[:2] != "~/" for n in named):
+            return Decision("deny", "Write the path out in full.")
+        paths = [self.resolve(str(data[k])) for k in FILE_KEYS if data.get(k)]
         if tool == "Glob" and data.get("pattern"):
             paths.append(
                 self.resolve(str(data["pattern"]), paths[0] if paths else None)

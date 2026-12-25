@@ -10,6 +10,7 @@ import asyncio
 import json
 import logging
 import time
+import urllib.error
 import urllib.request
 from typing import Any
 
@@ -26,6 +27,10 @@ LINE_MAX = 16 << 20
 
 class McpError(Exception):
     """A server could not be reached or refused a request."""
+
+
+class Forgotten(McpError):
+    """The server was restarted: the call was not run, and works on a new connection."""
 
 
 class Stdio:
@@ -60,6 +65,13 @@ class Stdio:
                 except ValueError:  # a line the server logged, not a message
                     _log.debug("a line that is not JSON")
                     continue
+                if not isinstance(message, dict):
+                    continue
+                if (
+                    "method" in message
+                ):  # the server's own request or notice, not a reply
+                    await self._answer(message)
+                    continue
                 future = self.waiting.pop(message.get("id"), None)
                 if future is not None and not future.done():
                     future.set_result(message)
@@ -69,9 +81,22 @@ class Stdio:
                     future.set_exception(McpError("the server ended"))
             self.waiting.clear()
 
+    async def _answer(self, message: dict[str, Any]) -> None:
+        """A ping is answered; nothing else is offered to servers."""
+        if "id" not in message or self.process is None or self.process.stdin is None:
+            return
+        reply: dict[str, Any] = {"jsonrpc": "2.0", "id": message["id"]}
+        if message["method"] == "ping":
+            reply["result"] = {}
+        else:
+            reply["error"] = {"code": -32601, "message": "not supported"}
+        self.process.stdin.write(json.dumps(reply).encode() + b"\n")
+        await self.process.stdin.drain()
+
     @property
     def alive(self) -> bool:
-        return self.process is not None and self.process.returncode is None
+        reading = self.reader is not None and not self.reader.done()
+        return self.process is not None and self.process.returncode is None and reading
 
     async def send(self, message: dict[str, Any]) -> Any:
         """Send a message; the reply when it is a request, else None."""
@@ -97,11 +122,10 @@ class Stdio:
 class Http:
     """A server reached by POST (streamable HTTP)."""
 
-    alive = True
-
     def __init__(self, spec: dict[str, Any]) -> None:
         self.spec = spec
         self.session = ""
+        self.alive = True
 
     async def open(self) -> None:
         """Nothing to start."""
@@ -132,6 +156,13 @@ class Http:
                 if reply.headers.get_content_type() != "text/event-stream":
                     return json.loads(reply.read(LINE_MAX))
                 return _event_reply(reply, message["id"])
+        except urllib.error.HTTPError as exc:
+            if (
+                exc.code in (400, 404) and self.session
+            ):  # it no longer knows the session
+                self.alive = False
+                raise Forgotten("the server forgot the session") from None
+            raise McpError(f"HTTP {exc.code}") from None
         except (OSError, ValueError) as exc:
             raise McpError(type(exc).__name__) from None
 
@@ -142,7 +173,7 @@ def _event_reply(stream: Any, wanted: int) -> Any:
         line = raw.decode("utf-8", "replace").strip()
         if line.startswith("data:"):
             message = json.loads(line[5:])
-            if message.get("id") == wanted:
+            if message.get("id") == wanted and "method" not in message:
                 return message
     raise McpError("the stream ended without a reply")
 
@@ -249,10 +280,19 @@ class Hub:
         link = await server.ready() if server else None
         if server is None or link is None:
             return f"The {server_name} server is not available now.", True
+        params = {"name": tool, "arguments": given}
         try:
-            result = await server.request(
-                link, "tools/call", {"name": tool, "arguments": given}, CALL_TIMEOUT_S
-            )
+            try:
+                result = await server.request(
+                    link, "tools/call", params, CALL_TIMEOUT_S
+                )
+            except Forgotten:
+                link = await server.ready()
+                if link is None:
+                    raise
+                result = await server.request(
+                    link, "tools/call", params, CALL_TIMEOUT_S
+                )
         except McpError as exc:
             return f"The {server_name} server failed: {exc}", True
         texts = [

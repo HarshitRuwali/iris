@@ -135,6 +135,8 @@ class Settings:
     local_context: int = 60000
     fallback_model: str = ""
     plans: bool = False
+    sandbox: bool = True
+    safe_commands: tuple[str, ...] = field(default_factory=tuple)
     agent_name: str = "iris"
     agent_description: str = "Iris, the owner's assistant."
     a2a_host: str = ""
@@ -190,6 +192,12 @@ class Settings:
             local_context=_number("IRIS_RUNS_LOCAL_CONTEXT", 60000, 4000, 1000000),
             fallback_model=os.environ.get("IRIS_RUNS_FALLBACK_MODEL", "").strip(),
             plans=plans,
+            sandbox=_choice("IRIS_RUNS_SANDBOX", "1", ("0", "1")) == "1",
+            safe_commands=tuple(
+                c.strip()
+                for c in os.environ.get("IRIS_RUNS_SAFE_COMMANDS", "").split(",")
+                if c.strip()
+            ),
             agent_name=os.environ.get("IRIS_AGENT_NAME", "").strip() or "iris",
             agent_description=os.environ.get("IRIS_AGENT_DESCRIPTION", "").strip()
             or base.agent_description,

@@ -151,7 +151,8 @@ class Api:
     def start(self, body: Any) -> tuple[int, dict[str, Any]]:
         """POST /v1/runs."""
         req, session = parse_request(body)
-        if self.runs.busy_count() >= self.engine.settings.max_runs:
+        ours = not session.startswith("a2a:")
+        if ours and self.runs.busy_count() >= self.engine.settings.max_runs:
             raise ApiError(
                 429, "Too many runs in flight", "too_many_runs", "rate_limit_error"
             )
@@ -210,7 +211,9 @@ class Api:
         resolved = self.engine.resolve_approval(run.run_id, choice, request_id)
         if resolved <= 0:
             raise ApiError(
-                409, f"Run has no pending approval: {run_id}", "approval_not_pending"
+                409,
+                f"Run has no pending approval like that: {run_id} (a plan needs its request_id)",
+                "approval_not_pending",
             )
         doc = {
             "object": "hermes.run.approval_response",

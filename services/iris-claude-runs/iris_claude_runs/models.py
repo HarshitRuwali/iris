@@ -14,12 +14,12 @@ Everything here blocks; the engine runs it on a thread.
 
 from __future__ import annotations
 
+import http.client
 import json
 import logging
 import socket
 import threading
-import urllib.error
-import urllib.request
+import urllib.parse
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from typing import Any
@@ -31,6 +31,7 @@ ANTHROPIC_VERSION = "2026-10-21"
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 CLAUDE_MAX_TOKENS = 32000
 LOCAL_MAX_TOKENS = 8192
+CONNECT_TIMEOUT_S = 15
 READ_TIMEOUT_S = 300  # no byte for this long: the reply is lost
 RETRY_WAITS_S = (1.0, 4.0)  # a failed call is tried again after each of these
 RETRY_AFTER_MAX_S = 30.0
@@ -77,26 +78,24 @@ class Call:
 
 
 class StopHandle:
-    """Lets another thread end a call: `stop` closes the connection being read."""
+    """Lets another thread end a call at any point: `stop` cuts the connection in use."""
 
     def __init__(self) -> None:
         self.stopped = threading.Event()
-        self._reply: Any = None
+        self._socket: socket.socket | None = None
 
-    def watch(self, reply: Any) -> None:
-        """The response now being read."""
-        self._reply = reply
+    def watch(self, connected: socket.socket) -> None:
+        """The connection now in use."""
+        self._socket = connected
         if self.stopped.is_set():
             self.stop()
 
     def stop(self) -> None:
-        """End the call: the reader sees the end of its stream and raises Stopped."""
+        """End the call: whoever reads the connection sees it close and raises Stopped."""
         self.stopped.set()
-        raw = getattr(getattr(self._reply, "fp", None), "raw", None)
-        sock = getattr(raw, "_sock", None)
-        if sock is not None:
+        if self._socket is not None:
             try:
-                sock.shutdown(socket.SHUT_RDWR)
+                self._socket.shutdown(socket.SHUT_RDWR)
             except OSError:
                 _log.debug("the connection was already closed")
 
@@ -109,10 +108,10 @@ def is_claude(model: str) -> bool:
 # ---- HTTP -------------------------------------------------------------------------------
 
 
-def _http_error(exc: urllib.error.HTTPError) -> ModelError:
+def _http_error(reply: http.client.HTTPResponse) -> ModelError:
     """The failure of a refused request: its status and the server's error type."""
     try:
-        doc = json.loads(exc.read(4096) or b"{}")
+        doc = json.loads(reply.read(4096) or b"{}")
         error = doc.get("error") if isinstance(doc, dict) else None
         kind = str(error.get("type") or "") if isinstance(error, dict) else ""
         detail = (
@@ -121,38 +120,55 @@ def _http_error(exc: urllib.error.HTTPError) -> ModelError:
     except (OSError, ValueError):
         kind = detail = ""
     try:
-        wait = min(float(exc.headers.get("retry-after") or 0), RETRY_AFTER_MAX_S)
+        wait = min(float(reply.headers.get("retry-after") or 0), RETRY_AFTER_MAX_S)
     except ValueError:
         wait = 0.0
-    text = " ".join(x for x in (f"HTTP {exc.code}", kind, detail) if x)
-    return ModelError(text, exc.code in RETRY_STATUS, wait, exc.code)
+    text = " ".join(x for x in (f"HTTP {reply.status}", kind, detail) if x)
+    return ModelError(text, reply.status in RETRY_STATUS, wait, reply.status)
+
+
+def _connection(url: str) -> tuple[http.client.HTTPConnection, str]:
+    """An open connection to the url's host, and the path to ask for."""
+    parts = urllib.parse.urlsplit(url)
+    kind = (
+        http.client.HTTPSConnection
+        if parts.scheme == "https"
+        else http.client.HTTPConnection
+    )
+    link = kind(parts.hostname or "", parts.port, timeout=CONNECT_TIMEOUT_S)
+    link.connect()  # nosafe: SAFE401
+    link.sock.settimeout(READ_TIMEOUT_S)
+    return link, parts.path or "/"
 
 
 def sse_events(
     url: str, headers: dict[str, str], body: dict[str, Any], stop: StopHandle
 ) -> Iterator[dict[str, Any]]:
     """POST `body` and yield each `data:` object of the event stream that comes back."""
-    request = urllib.request.Request(
-        url,
-        data=json.dumps(body).encode(),
-        headers={"Content-Type": "application/json", **headers},
-        method="POST",
-    )
+    link = None
     try:
-        with urllib.request.urlopen(request, timeout=READ_TIMEOUT_S) as reply:
-            stop.watch(reply)
-            for raw in reply:
-                if stop.stopped.is_set():
-                    raise Stopped
-                line = raw.decode("utf-8", "replace").strip()
-                if line.startswith("data:") and line != "data: [DONE]":
-                    yield json.loads(line[5:])
-    except urllib.error.HTTPError as exc:
-        raise _http_error(exc) from None
-    except (OSError, ValueError) as exc:  # URLError, timeouts, a cut or garbled stream
+        link, path = _connection(url)
+        stop.watch(link.sock)
+        data = json.dumps(body).encode()
+        link.request(
+            "POST", path, data, {"Content-Type": "application/json", **headers}
+        )
+        reply = link.getresponse()
+        if reply.status != 200:
+            raise _http_error(reply)
+        for raw in reply:
+            if stop.stopped.is_set():
+                raise Stopped
+            line = raw.decode("utf-8", "replace").strip()
+            if line.startswith("data:") and line != "data: [DONE]":
+                yield json.loads(line[5:])
+    except (OSError, ValueError, http.client.HTTPException) as exc:
         if stop.stopped.is_set():
             raise Stopped from None
         raise ModelError(f"no reply ({type(exc).__name__})", retry=True) from None
+    finally:
+        if link is not None:
+            link.close()
     if stop.stopped.is_set():
         raise Stopped
 

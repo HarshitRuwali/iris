@@ -1,0 +1,987 @@
+"""Whether a shell command only looks.
+
+Where the agent may change things after a yes (plans on), this decides what runs without one.
+It is a list of what is known to be harmless, not of what is known to be harmful: a command,
+an option or a construction that is not recognised here is asked about. It reads through
+`ssh host '...'`, `docker exec`, `pct exec`, `sudo`, `timeout`, `xargs`, loops, pipes and
+`$(...)`, so a check on another machine is as free as one here.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shlex
+from collections.abc import Callable
+from typing import NamedTuple
+
+MAX_DEPTH = 6
+SSH_WITH_VALUE = frozenset(
+    [
+        "-B",
+        "-b",
+        "-c",
+        "-D",
+        "-E",
+        "-e",
+        "-F",
+        "-I",
+        "-i",
+        "-J",
+        "-L",
+        "-l",
+        "-m",
+        "-O",
+        "-o",
+        "-p",
+        "-Q",
+        "-R",
+        "-S",
+        "-W",
+        "-w",
+    ]
+)
+SSH_OPTION = re.compile(
+    r"(?i)(?:BatchMode|ConnectTimeout|ConnectionAttempts|StrictHostKeyChecking|UserKnownHostsFile=/dev/null|"
+    r"LogLevel|IdentitiesOnly|ServerAlive\w+|PasswordAuthentication|NumberOfPasswordPrompts)\b"
+)
+EXEC_WITH_VALUE = frozenset(
+    [
+        "-e",
+        "--env",
+        "-u",
+        "--user",
+        "-w",
+        "--workdir",
+        "--env-file",
+        "--timeout",
+        "-c",
+        "--container",
+        "-n",
+        "--namespace",
+    ]
+)
+GUESTS = frozenset({"docker", "podman", "docker-compose", "pct", "qm", "kubectl"})
+# Bash works out the arguments of these again, `$(...)` in single quotes included.
+EVALUATES = frozenset({"[[", "[", "test", "printf", "read", "local", "wait"})
+PHRASES_ONLY = frozenset({"pveum"})
+HELD = "HELD_OUTPUT"  # stands for the output of a substitution that only looks
+
+# Harmless whatever their arguments; what they write goes only to their output.
+ANY = frozenset(
+    [
+        "[",
+        "[[",
+        "apt-cache",
+        "arch",
+        "base64",
+        "basename",
+        "blkid",
+        "break",
+        "cal",
+        "cat",
+        "cd",
+        "cksum",
+        "cmp",
+        "comm",
+        "continue",
+        "cut",
+        "date",
+        "df",
+        "diff",
+        "dig",
+        "dir",
+        "dirname",
+        "du",
+        "echo",
+        "egrep",
+        "exit",
+        "expr",
+        "false",
+        "fgrep",
+        "file",
+        "findmnt",
+        "fold",
+        "free",
+        "getent",
+        "grep",
+        "groups",
+        "head",
+        "hexdump",
+        "host",
+        "htop",
+        "id",
+        "iostat",
+        "jq",
+        "last",
+        "lastlog",
+        "locale",
+        "logname",
+        "ls",
+        "lsblk",
+        "lscpu",
+        "lsmod",
+        "lsof",
+        "lspci",
+        "lsusb",
+        "man",
+        "md5sum",
+        "mpstat",
+        "mtr",
+        "netstat",
+        "nl",
+        "nproc",
+        "nslookup",
+        "numfmt",
+        "od",
+        "paste",
+        "pgrep",
+        "pidof",
+        "ping",
+        "popd",
+        "printf",
+        "ps",
+        "pstree",
+        "pushd",
+        "pveversion",
+        "pwd",
+        "readlink",
+        "realpath",
+        "return",
+        "rev",
+        "sar",
+        "sensors",
+        "seq",
+        "sha1sum",
+        "sha256sum",
+        "sha512sum",
+        "shift",
+        "sleep",
+        "ss",
+        "stat",
+        "strings",
+        "tac",
+        "tail",
+        "test",
+        "tracepath",
+        "traceroute",
+        "tr",
+        "true",
+        "tty",
+        "type",
+        "uname",
+        "uptime",
+        "vmstat",
+        "w",
+        "wait",
+        "wc",
+        "whatis",
+        "whereis",
+        "which",
+        "who",
+        "whoami",
+        "zcat",
+        "zgrep",
+        "pvs",
+        "vgs",
+        "lvs",
+        "pvdisplay",
+        "vgdisplay",
+        "lvdisplay",
+        "ansible-inventory",
+        "ansible-doc",
+        "column",
+        "read",
+        "local",
+    ]
+)
+ALONE = frozenset({"done", "fi", "esac", "}", ")", ";;", ""})
+KEYWORDS = frozenset(
+    {"do", "then", "else", "elif", "if", "while", "until", "!", "time", "{"}
+)
+
+# command -> the subcommands that only look ("a b" is `a` followed by `b`).
+SUBCOMMANDS = {
+    "git": """status log diff show rev-parse describe blame ls-files ls-remote ls-tree cat-file
+        shortlog reflog rev-list merge-base name-rev for-each-ref fetch grep count-objects|stash list|
+        worktree list|config --get|config --list|config -l|remote -v|remote show|remote get-url""",
+    "systemctl": """status show cat list-units list-unit-files list-timers list-sockets list-jobs
+        list-dependencies list-machines is-active is-enabled is-failed is-system-running get-default
+        --failed help""",
+    "docker": """ps images inspect logs stats top port version info diff history search|
+        compose ps|compose logs|compose config|compose images|compose ls|compose top|compose version|
+        container ls|container list|container inspect|container logs|container stats|container top|
+        image ls|image inspect|image history|network ls|network inspect|volume ls|volume inspect|
+        system df|system info|service ls|service ps|service logs|service inspect|node ls|node inspect|
+        context ls|buildx ls""",
+    "kubectl": """get describe logs top version explain api-resources api-versions cluster-info events
+        diff|config view|config get-contexts|config current-context|auth can-i|rollout status|
+        rollout history""",
+    "helm": "list ls status get history show search version template",
+    "qm": """list config status showcmd pending listsnapshot help|agent * ping|agent * info|
+        agent * network-get-interfaces|guest cmd * ping|guest cmd * info|
+        guest cmd * network-get-interfaces|guest exec-status""",
+    "pct": "list config status pending listsnapshot df help",
+    "pvesh": "get ls usage help",
+    "pvesm": "status list path help",
+    "pvecm": "status nodes",
+    "pveum": "user list|group list|role list|acl list|realm list|user permissions",
+    "ha-manager": "status config",
+    "pvesr": "status list",
+    "zfs": "list get version",
+    "zpool": "list status iostat history get version",
+    "tailscale": "status ip ping netcheck version whois|serve status|funnel status|dns status",
+    "ufw": "status version",
+    "nft": "list",
+    "terraform": "plan show output validate version providers graph|state list|state show",
+    "apt": "list show search policy",
+    "snap": "list info find version",
+    "pip": "list show freeze check",
+    "npm": "ls list view outdated",
+    "gh": """status search|pr list|pr view|pr status|pr checks|pr diff|issue list|issue view|
+        issue status|run list|run view|repo view|repo list|release list|release view|workflow list|
+        workflow view|auth status|label list|cache list""",
+    "loginctl": """list-sessions list-users list-seats show-session show-user show-seat
+        session-status user-status seat-status""",
+    "hostnamectl": "status",
+    "timedatectl": "status show list-timezones timesync-status show-timesync",
+    "resolvectl": "status query statistics dns domain",
+    "networkctl": "status list lldp",
+    "ansible-config": "dump list view",
+    "ansible-galaxy": "list|collection list|role list",
+    "restic": "snapshots stats ls find diff check version",
+    "rclone": "ls lsl lsd lsf size about version check listremotes",
+    "proxmox-backup-client": "list snapshots status version",
+}
+SUBCOMMANDS["podman"] = SUBCOMMANDS["docker"]
+SUBCOMMANDS["docker-compose"] = "ps logs config images ls top version"
+SUBCOMMANDS["tofu"] = SUBCOMMANDS["terraform"]
+SUBCOMMANDS["pip3"] = SUBCOMMANDS["pip"]
+BARE = frozenset(
+    {"systemctl", "timedatectl", "hostnamectl", "resolvectl", "networkctl", "loginctl"}
+)
+# Options before the subcommand that take a value.
+VALUED = {
+    "git": {"-C", "--git-dir", "--work-tree"},
+    "docker": {
+        "--context",
+        "-H",
+        "--host",
+        "-f",
+        "--file",
+        "-p",
+        "--project-name",
+        "--profile",
+    },
+    "docker-compose": {"-f", "--file", "-p", "--project-name", "--profile"},
+    "kubectl": {"-n", "--namespace", "--context", "--kubeconfig"},
+    "helm": {"-n", "--namespace", "--kube-context"},
+    "systemctl": {
+        "-H",
+        "--host",
+        "-M",
+        "--machine",
+        "-n",
+        "-o",
+        "-p",
+        "-t",
+        "--type",
+        "--state",
+    },
+    "restic": {"-r", "--repo", "-p", "--password-file"},
+    "gh": {"-R", "--repo"},
+}
+VALUED["podman"] = VALUED["docker"]
+# Options that make a looking subcommand write, run something, or ask for a change.
+NEVER = {
+    "git": re.compile(
+        r"-c$|--(?:config-e|exec|o(?!neline|nly|rder)|ext|upl|text|open)|-O"
+    ),
+    "terraform": re.compile(r"-out"),
+    "tofu": re.compile(r"-out"),
+    "ansible-inventory": re.compile(r"--output|-i.*,$|--playbook-dir"),
+    "restic": re.compile(r"--password-command"),
+    "helm": re.compile(r"--post-renderer|--output-dir"),
+    "kubectl": re.compile(r"--output-directory"),
+    "file": re.compile(r"-C$|--compile"),
+    "date": re.compile(r"-[a-zA-Z]*s|--s|\d{6}"),
+    "lsof": re.compile(r"-[a-zA-Z]*D"),
+    "rclone": re.compile(r"--(?:log-file|rc|dump|password-command|\w+-command)"),
+    "diff": re.compile(r"--output"),
+    "man": re.compile(r"-P|--pager|-H|--html"),
+    "ss": re.compile(r"-K|--kill|-D|--diag"),
+}
+PURE_NAME = re.compile(r"[a-z_][a-z0-9_]*")
+SAFE_ENV = re.compile(
+    r"(?:LC_\w+|LANG|TZ|NO_COLOR|COLUMNS|TERM|KUBECONFIG|DOCKER_HOST|RESTIC_REPOSITORY|"
+    r"ANSIBLE_(?:NOCOLOR|FORCE_COLOR|STDOUT_CALLBACK|LOAD_CALLBACK_PLUGINS)|SYSTEMD_(?:COLORS|PAGER))"
+)
+ASSIGNMENT = re.compile(r"([A-Za-z_]\w*)\+?=(.*)", re.DOTALL)
+REDIRECT = re.compile(r"(?:\d*|&)>{1,2}\|?\s*(&\d|&-|[^\s;|&<>()]+)")
+SAFE_TARGET = re.compile(
+    r"&\d|&-|/dev/(?:null|stdout|stderr|tcp/[\w.:-]+/\d+|udp/[\w.:-]+/\d+)|/tmp/[\w.-]+"
+)
+READ_FROM = re.compile(r"\d*<(?:<<)?\s*(?:&\d|\S+)?")
+
+
+class Ctx(NamedTuple):
+    """What a command is judged with. `extra`: the owner's own harmless commands.
+    `root`: whether looking as root (`sudo cat ...`) counts.
+    `unknown`: a variable may hold something that is not in the text (read from input, or
+    looking like an option), so a variable given to a command that has harmful options is
+    not taken on trust."""
+
+    extra: tuple[str, ...] = ()
+    root: bool = True
+    unknown: bool = False
+    depth: int = 0
+
+    def deeper(self) -> Ctx:
+        """The same, one command further in."""
+        return self._replace(depth=self.depth + 1)
+
+
+def looks_only(text: str, extra: tuple[str, ...] = (), root: bool = True) -> bool:
+    """Whether running `text` with bash can only look. `extra` holds the owner's own commands
+    known to be harmless, each as its first words ("central", "iris-lamp status")."""
+    return _text(text, Ctx(extra, root))
+
+
+def _text(text: str, ctx: Ctx) -> bool:
+    if ctx.depth > MAX_DEPTH or "`" in text or re.search(r"(?<!<)<<(?!<)", text):
+        return False
+    flat = _Flat(text.replace("\\\n", " "), ctx)
+    segments = None if flat.bad else split(flat.out)
+    if segments is None:
+        return False
+    if any(_fills_unknown(s) for s in segments):
+        ctx = ctx._replace(unknown=True)
+    return all(_segment(s.strip(), ctx) for s in segments)
+
+
+def _fills_unknown(segment: str) -> bool:
+    """Whether a segment gives a variable a value that is not plain text."""
+    words = segment.split()
+    while words and words[0] in KEYWORDS:
+        words.pop(0)
+    if not words:
+        return False
+    if words[0] in ("read", "mapfile", "readarray"):
+        return True
+    if words[0] == "for":
+        return any(w.startswith("-") or HELD in w or "*" in w for w in words[3:])
+    value = ASSIGNMENT.fullmatch(segment.strip())
+    return bool(value) and bool(re.search(rf"^[\"']?-|\s-|{HELD}|\$", value.group(2)))
+
+
+def split(text: str) -> list[str] | None:
+    """The segments of a command line, cut at `;`, `&`, `|` and line ends outside quotes;
+    None when a quote is left open."""
+    out, start, quote, index = [], 0, "", 0
+    while index < len(text):
+        char = text[index]
+        if char == "\\" and quote != "'":
+            index += 2
+            continue
+        if quote:
+            quote = "" if char == quote else quote
+        elif char in "'\"":
+            quote = char
+        elif char in ";|\n" or (char == "&" and not _redirects(text, index)):
+            out.append(text[start:index])
+            start = index + 1
+        index += 1
+    return None if quote else [*out, text[start:]]
+
+
+def _redirects(text: str, index: int) -> bool:
+    """Whether the `&` or `|` at `index` belongs to a redirect (`2>&1`, `&>`)."""
+    return text[index - 1 : index] in (">", "<") or text[index + 1 : index + 2] == ">"
+
+
+class _Flat:
+    """Reads a command line once, left to right. `out` is the line without comments and with
+    every `$(...)` and `<(...)` that only looks replaced by HELD; `bad` is set when one does
+    more, or when the line cannot be read with certainty."""
+
+    def __init__(self, text: str, ctx: Ctx) -> None:
+        self.text = text
+        self.ctx = ctx
+        self.out = ""
+        self.quote = ""
+        self.index = 0
+        self.bad = False
+        self.commented = self.held = False
+        while self.index < len(text) and not self.bad:
+            self._step()
+        self.bad = self.bad or (self.commented and self.held)
+
+    def _step(self) -> None:
+        char, pair = self.text[self.index], self.text[self.index : self.index + 2]
+        if char == "\\" and self.quote != "'":
+            self._take(pair)
+        elif not self.quote and pair in ("$'", '$"'):
+            self.bad = True
+        elif not self.quote and char == "#" and self._starts_word():
+            self._comment()
+        elif self.quote != "'" and (pair == "$(" or (not self.quote and pair == "<(")):
+            self._substitution()
+        else:
+            if char == self.quote:
+                self.quote = ""
+            elif char in "'\"" and not self.quote:
+                self.quote = char
+            self._take(char)
+
+    def _take(self, part: str) -> None:
+        self.out += part
+        self.index += len(part)
+
+    def _starts_word(self) -> bool:
+        return not self.out or self.out[-1] in " \t\n;|&("
+
+    def _comment(self) -> None:
+        self.commented = True
+        end = self.text.find("\n", self.index)
+        self.index = len(self.text) if end < 0 else end
+
+    def _substitution(self) -> None:
+        start = self.index + 2
+        end = _closing(self.text, start)
+        if end is None or not _inner_looks(self.text[start:end], self.ctx):
+            self.bad = True
+            return
+        self.held = True
+        self.out += HELD
+        self.index = end + 1
+
+
+def _inner_looks(inner: str, ctx: Ctx) -> bool:
+    if inner.startswith("("):  # arithmetic: numbers, names and operators only
+        return (
+            re.fullmatch(r"\([\w\s+*/%<>=!&|?:()-]*\)", inner) is not None
+            and not ctx.unknown
+        )
+    return "#" not in inner and _text(inner, ctx.deeper())
+
+
+def _closing(text: str, start: int) -> int | None:
+    """The index of the parenthesis that closes the one just before `start`."""
+    depth, quote, index = 1, "", start
+    while index < len(text):
+        char = text[index]
+        if char == "\\" and quote != "'":
+            index += 2
+            continue
+        if quote:
+            quote = "" if char == quote else quote
+        elif char in "'\"":
+            quote = char
+        elif char in "()":
+            depth += 1 if char == "(" else -1
+            if depth == 0:
+                return index
+        index += 1
+    return None
+
+
+def _segment(segment: str, ctx: Ctx) -> bool:
+    """One simple command, between the separators."""
+    bare = _blank_quotes(segment)
+    if any(not SAFE_TARGET.fullmatch(m) for m in REDIRECT.findall(bare)):
+        return False
+    if ">" in REDIRECT.sub(" ", bare):
+        return False
+    grouped = (
+        segment.strip().lstrip("(").rstrip(")")
+        if "(" in bare or ")" in bare
+        else segment
+    )
+    if re.search(r"[()]", _blank_quotes(grouped)):
+        return False
+    try:
+        words = shlex.split(grouped)
+    except ValueError:
+        return False
+    return _words(_drop_redirects(words), ctx)
+
+
+def _blank_quotes(text: str) -> str:
+    """`text` with quoted parts emptied, so what is left is syntax."""
+    return re.sub(r"\\.|'[^']*'|\"(?:\\.|[^\"\\])*\"", "", text, flags=re.DOTALL)
+
+
+def _drop_redirects(words: list[str]) -> list[str]:
+    out, skip = [], False
+    for word in words:
+        if skip:
+            skip = False
+        elif re.fullmatch(r"(?:\d*|&)>{1,2}\|?|\d*<(?:<<)?", word):
+            skip = True
+        elif not re.match(r"(?:\d*|&)>{1,2}|\d*<", word):
+            out.append(word)
+    return out
+
+
+def _bare_words(words: list[str]) -> list[str] | None:
+    """`words` without the keywords and assignments in front; None when an assignment could
+    change what the command does."""
+    while words and (words[0] in KEYWORDS or ASSIGNMENT.fullmatch(words[0])):
+        match = ASSIGNMENT.fullmatch(words[0])
+        if match and not (
+            (SAFE_ENV.fullmatch(match.group(1)) or PURE_NAME.fullmatch(match.group(1)))
+            and not re.search(r"\$\(|`|\[", match.group(2))
+        ):
+            return None
+        words = words[1:]
+    return words
+
+
+def _words(given: list[str], ctx: Ctx) -> bool:
+    """A command as its words: past keywords and assignments, then by name."""
+    words = _bare_words(given)
+    if words and words[0] in ALONE:  # `done | sort`: the pipe already cut it off
+        return len(words) == 1
+    if words is None or not words:
+        return words is not None
+    if words[0] in ("for", "case", "select"):
+        return True  # `for x in ...`: only names things; the body is its own segments
+    if any(words[: len(e.split())] == e.split() for e in ctx.extra if e.strip()):
+        return True
+    name = os.path.basename(words[0])
+    if name != words[0] and not re.match(r"/(?:usr/)?(?:local/)?s?bin/", words[0]):
+        return False
+    return _command(name, words[1:], ctx)
+
+
+def _command(name: str, args: list[str], ctx: Ctx) -> bool:
+    if name in EVALUATES and any("$(" in a or "`" in a for a in args):
+        return False
+    if any(re.match(NEVER[name], a) for a in args if name in NEVER):
+        return False
+    if name in ANY:
+        return True
+    if any(HELD in a or (ctx.unknown and "$" in a) for a in _trusted(name, args)):
+        return False
+    if name in CHECKS:
+        return CHECKS[name](args)
+    if name in SUBCOMMANDS:
+        return _with_subcommand(name, _leading(name, args), ctx)
+    return _wrapper(name, args, ctx)
+
+
+def _wrapper(name: str, args: list[str], ctx: Ctx) -> bool:
+    """A command that runs another, judged by that one."""
+    if name == "xargs":  # what it adds to the command is not in the text
+        inner = _skip(args, {"-I", "-n", "-P", "-d", "-L", "-s"}) or ["echo"]
+        return inner[0] in ANY - EVALUATES and inner[0] not in NEVER
+    if name not in WRAPPERS or (name == "sudo" and not ctx.root):
+        return False
+    found = WRAPPERS[name](args)
+    if found is None:
+        return False
+    inside = ctx.deeper()
+    return _text(found, inside) if isinstance(found, str) else _words(found, inside)
+
+
+def _with_subcommand(name: str, rest: list[str], ctx: Ctx) -> bool:
+    """`docker ps`, or `docker exec c <command>` judged by the command."""
+    if name in GUESTS and _is_exec(rest):
+        guest = _guest(name, rest[rest.index("exec") + 1 :])
+        return bool(guest) and _words(guest, ctx.deeper())
+    return _subcommand(name, rest)
+
+
+def _trusted(name: str, args: list[str]) -> list[str]:
+    """The arguments that must be plain text: all of them, but the command given to `ssh`
+    and the like is judged by itself."""
+    if name == "ssh":
+        return args[: len(args) - len(_after_ssh_options(args)) + 1]
+    return [] if name in WRAPPERS else args
+
+
+def _leading(name: str, args: list[str]) -> list[str]:
+    """`args` from the subcommand on (options before it, and their values, dropped)."""
+    valued = VALUED.get(name, set())
+    rest = _skip(args, valued)
+    if name in ("docker", "podman") and rest[:1] == ["compose"]:
+        rest = ["compose", *_skip(rest[1:], valued)]
+    return rest
+
+
+def _is_exec(rest: list[str]) -> bool:
+    return rest[:1] == ["exec"] or (
+        rest[1:2] == ["exec"] and rest[0] in ("compose", "container", "guest")
+    )
+
+
+def _guest(name: str, args: list[str]) -> list[str]:
+    """The command of `docker exec c cmd`, `pct exec 103 -- cmd`, `kubectl exec p -c c -- cmd`."""
+    after = _skip(args, EXEC_WITH_VALUE, 1)
+    if name == "kubectl":
+        after = _skip(after, EXEC_WITH_VALUE) if after[:1] != ["--"] else after[1:]
+        return after
+    return after[1:] if after[:1] == ["--"] else after
+
+
+def _subcommand(name: str, rest: list[str]) -> bool:
+    """Whether what follows the options is a looking subcommand."""
+    if name == "git" and rest[:1] in (["branch"], ["tag"], ["remote"]):
+        return _git_names(rest[0], rest[1:])
+    if not rest:
+        return name in BARE
+    singles, *phrases = SUBCOMMANDS[name].split("|")
+    if " " in singles.strip() and name in PHRASES_ONLY:
+        phrases, singles = [singles, *phrases], ""
+    if rest[0] in singles.split():
+        return True
+    return any(_starts(rest, phrase.split()) for phrase in phrases)
+
+
+def _starts(rest: list[str], words: list[str]) -> bool:
+    return len(rest) >= len(words) and all(
+        w in ("*", r) for w, r in zip(words, rest, strict=False)
+    )
+
+
+def _git_names(what: str, args: list[str]) -> bool:
+    """`git branch`, `git tag` and `git remote` when they list."""
+    if what == "remote":
+        return args[:1] in ([], ["-v"], ["show"], ["get-url"])
+    listing = {"-l", "--list"} & set(args)
+    shown = r"-(?:a|r|v|vv|l|n\d*)|--(?:all|remotes|list|show-current|no-color|sort=[\w:-]+|contains|merged|no-merged)"
+    return all(
+        re.fullmatch(shown, a) if a.startswith("-") else bool(listing) for a in args
+    )
+
+
+# ---- commands that run another ------------------------------------------------------------------
+
+
+def _skip(
+    args: list[str], valued: set[str] | frozenset[str], positional: int = 0
+) -> list[str]:
+    """`args` past the leading options (and their values) and `positional` more words."""
+    index = 0
+    while index < len(args) and args[index].startswith("-") and args[index] != "--":
+        index += 2 if args[index] in valued else 1
+    index += args[index : index + 1] == ["--"]
+    return args[index + positional :]
+
+
+def _after_ssh_options(args: list[str]) -> list[str]:
+    """From the host on."""
+    return _skip(args, SSH_WITH_VALUE)
+
+
+def _ssh(args: list[str]) -> str | None:
+    """The remote command, None when there is none or an option does more than connect."""
+    after = _after_ssh_options(args)
+    options = args[: len(args) - len(after)]
+    for index, option in enumerate(options):
+        if (
+            not option.startswith("-")
+            and options[index - 1] == "-o"
+            and not SSH_OPTION.match(option)
+        ):
+            return None
+        if (
+            option.startswith("-o")
+            and option != "-o"
+            and not SSH_OPTION.match(option[2:])
+        ):
+            return None
+        if (
+            option.startswith("-")
+            and re.match(r"-[a-zA-Z]*[LRDwFESOWfNMQ]", option)
+            and option[:2] != "-o"
+        ):
+            return None
+    return " ".join(after[1:]) or None
+
+
+def _shell(args: list[str]) -> str | None:
+    return args[1] if len(args) == 2 and re.fullmatch(r"-[lec]*c", args[0]) else None
+
+
+def _env(args: list[str]) -> list[str] | None:
+    return None if args[:1] and args[0].startswith("-") else args
+
+
+def _ansible(args: list[str]) -> str | list[str] | None:
+    """An ad-hoc run: a looking module, or a command that only looks."""
+    module, given, index = "command", "", 0
+    while index < len(args):
+        word = args[index]
+        if word in ("-m", "--module-name", "-a", "--args") and index + 1 < len(args):
+            module, given = (
+                (args[index + 1], given)
+                if word in ("-m", "--module-name")
+                else (module, args[index + 1])
+            )
+            index += 1
+        index += 1
+    module = module.removeprefix("ansible.builtin.")
+    if "{{" in " ".join(args):  # a template can run anything
+        return None
+    if module in (
+        "ping",
+        "setup",
+        "stat",
+        "debug",
+        "service_facts",
+        "package_facts",
+        "getent",
+    ):
+        return ["true"]
+    return given if module in ("command", "shell") and given else None
+
+
+WRAPPERS: dict[str, Callable[[list[str]], str | list[str] | None]] = {
+    "ssh": _ssh,
+    "bash": _shell,
+    "sh": _shell,
+    "zsh": _shell,
+    "dash": _shell,
+    "timeout": lambda a: _skip(a, {"-k", "-s", "--kill-after", "--signal"}, 1) or None,
+    "nice": lambda a: _skip(a, {"-n"}) or None,
+    "ionice": lambda a: _skip(a, {"-c", "-n"}) or None,
+    "stdbuf": lambda a: _skip(a, {"-i", "-o", "-e"}) or None,
+    "command": lambda a: ["true"] if a[:1] in (["-v"], ["-V"]) else a or None,
+    "sudo": lambda a: (
+        ["true"] if a == ["-l"] else _skip(a, {"-u", "-g", "--user", "--group"}) or None
+    ),
+    "env": _env,
+    "ansible": _ansible,
+}
+
+
+# ---- commands judged by their arguments ----------------------------------------------------------
+
+
+def _without(*patterns: str) -> Callable[[list[str]], bool]:
+    """No argument starts with a match of any pattern."""
+    regexes = [re.compile(p) for p in patterns]
+    return lambda args: not any(r.match(a) for r in regexes for a in args)
+
+
+CURL_LONG = re.compile(
+    r"--(?:silent|show-error|fail|fail-with-body|location|head|get|max-time|connect-timeout|insecure|"
+    r"header|user-agent|write-out|include|verbose|compressed|resolve|cacert|retry|retry-delay|url|"
+    r"http1\.1|http2|user|ipv4|ipv6|noproxy|referer|range|tlsv1\.[23]|no-progress-meter)(?:=.*)?"
+)
+
+
+def _curl(args: list[str]) -> bool:
+    """A GET or HEAD whose answer goes to the output, /dev/null or /tmp."""
+    asks = any(re.fullmatch(r"-[a-zA-Z]*G[a-zA-Z]*|--get", a) for a in args)
+    return all(
+        _curl_option(word, args[i + 1] if i + 1 < len(args) else "", asks)
+        for i, word in enumerate(args)
+        if word.startswith("-")
+    )
+
+
+def _curl_option(word: str, after: str, asks: bool) -> bool:
+    """One option with the word after it; `asks`: the data goes into the address (-G)."""
+    if word.startswith("--"):
+        if word in ("--request", "--output"):
+            return _curl_value(word[2:], after)
+        data = re.fullmatch(r"--data(?:-urlencode|-raw)?", word)
+        return bool(CURL_LONG.fullmatch(word) or (asks and data and "@" not in after))
+    found = re.match(r"-([a-zA-Z#0-9]*?)([XodFTKcODQ:])(.*)", word)
+    if not found:
+        return True
+    value = found.group(3) or after
+    if found.group(2) == "d":
+        return asks and "@" not in value
+    return _curl_value(found.group(2), value)
+
+
+def _curl_value(option: str, value: str) -> bool:
+    if option in ("X", "request"):
+        return value in ("GET", "HEAD", "OPTIONS")
+    return option in ("o", "output") and bool(
+        re.fullmatch(r"-|/dev/null|/tmp/\w[\w.-]*", value)
+    )
+
+
+SED_PLAIN = re.compile(
+    r"\s*(?:[\d,$~+ ]*|/[^/\n]*/(?:,(?:/[^/\n]*/|\d+|\$))?)\s*[pdq=]\s*"
+)
+SED_CHANGE = re.compile(
+    r"\s*(?:[\d,$]*|/[^/\n]*/)s([/|#,])(?:(?!\1)[^\n])*\1(?:(?!\1)[^\n])*\1[gIp\d]*\s*"
+)
+
+
+def _sed(args: list[str]) -> bool:
+    """Printing lines or a plain substitution, to the output."""
+    if any(
+        re.match(
+            r"-[a-zA-Z]*[if]|-[a-zA-Z]*e.|--(?!quiet$|silent$|regexp-extended$)", a
+        )
+        for a in args
+    ):
+        return False
+    scripts = [a for a in args if not a.startswith("-")][:1]
+    scripts += [
+        args[i + 1] for i, a in enumerate(args[:-1]) if re.fullmatch(r"-[a-zA-Z]*e", a)
+    ]
+    return all(
+        SED_PLAIN.fullmatch(part) or SED_CHANGE.fullmatch(part)
+        for script in scripts
+        for part in ([script] if SED_CHANGE.fullmatch(script) else script.split(";"))
+    )
+
+
+def _awk(args: list[str]) -> bool:
+    """A program that prints: no command run, no file written."""
+    index = 0
+    while index < len(args) and args[index].startswith("-"):
+        if not re.match(r"-[vF]", args[index]):
+            return False
+        index += 2 if len(args[index]) == 2 else 1
+    program = args[index] if index < len(args) else ""
+    if re.search(
+        r"system|getline|close|fflush|@|\bprintf?\b[^;{}\n]*\|(?!\|)", program
+    ):
+        return False
+    code = re.sub(r'"(?:\\.|[^"\\])*"', "S", program)
+    code = re.sub(r"(^|[{;(,!~&\n])\s*/(?:\\.|[^/\\\n])+/", r"\1R", code).replace(
+        "||", " "
+    )
+    return "|" not in code and not re.search(r"print[^;{}\n]*>", code)
+
+
+def _find(args: list[str]) -> bool:
+    if any(re.match(r"-(?:ok|delete|fprint|fls)", a) for a in args):
+        return False
+    runs = [args[i + 1 : i + 2] for i, a in enumerate(args) if a.startswith("-exec")]
+    return all(r and r[0] in ANY - EVALUATES and r[0] not in NEVER for r in runs)
+
+
+def _playbook(args: list[str]) -> bool:
+    dry = {
+        "--check",
+        "-C",
+        "--syntax-check",
+        "--list-tasks",
+        "--list-hosts",
+        "--list-tags",
+    }
+    return args == ["--version"] or (
+        bool(dry & set(args)) and "{{" not in " ".join(args)
+    )
+
+
+def _ip(args: list[str]) -> bool:
+    if any(re.match(r"-b(?!r)|-batch|-force", a) for a in args):
+        return False
+    words = _skip(args, {"-n", "-netns", "-f", "-family"})
+    return len(words) < 2 or words[1] in ("show", "list", "ls", "get")
+
+
+def _iptables(args: list[str]) -> bool:
+    return (
+        bool(args)
+        and all(
+            re.fullmatch(
+                r"-[LSnvx]+|--line-numbers|--list|--list-rules|-t|[a-zA-Z_][\w-]*", a
+            )
+            for a in args
+        )
+        and args != ["-t"]
+    )
+
+
+def _gh_api(args: list[str]) -> bool:
+    if args[:1] != ["api"]:
+        return _subcommand("gh", _leading("gh", args))
+    return not any(
+        re.match(r"-(?:X|f|F)|--(?:method|field|raw-field|input)", a) for a in args
+    )
+
+
+CHECKS: dict[str, Callable[[list[str]], bool]] = {
+    "journalctl": _without(r"--(?:v(?!er)|ro|re|se|u(?!nit|ser)|sy(?!stem)|sm|fl)"),
+    "sort": _without(r"-[a-zA-Z]*[oTS]", r"--(?:o|co|t|b|files)"),
+    "uniq": lambda a: len([x for x in a if not x.startswith("-")]) <= 1,
+    "tree": _without(r"-[a-zA-Z]*[oR]", r"--o"),
+    "yq": _without(r"-[a-zA-Z]*i", r"--in-?place", r"-s"),
+    "dmesg": _without(r"-[a-zA-Z]*[cCDEn]", r"--(?:c|console|read)"),
+    "less": _without(r"-[a-zA-Z]*[oOkP]", r"--(?:log|LOG|lesskey)", r"\+"),
+    "rg": _without(r"--(?:pre|hostname-bin|search-zip)"),
+    "kill": lambda a: a[:1] in (["-0"], ["-l"]),
+    "mount": lambda a: a in ([], ["-l"]),
+    "hostname": lambda a: all(re.fullmatch(r"-[fsdiIAy]", x) for x in a),
+    "set": lambda a: all(re.fullmatch(r"[-+][euxo]+|pipefail", x) for x in a),
+    "fdisk": lambda a: a[:1] == ["-l"],
+    "sfdisk": lambda a: a[:1] in (["-l"], ["-d"]),
+    "parted": lambda a: a == ["-l"],
+    "wipefs": lambda a: all(x.startswith("/dev/") for x in a),
+    "top": lambda a: any(re.match(r"-[a-zA-Z]*b", x) for x in a),
+    "nc": lambda a: (
+        any(re.fullmatch(r"-[a-zA-Z]*z[a-zA-Z]*", x) for x in a)
+        and not any(re.match(r"-[a-zA-Z]*[ec]|--", x) for x in a)
+    ),
+    "find": _find,
+    "awk": _awk,
+    "gawk": _awk,
+    "mawk": _awk,
+    "sed": _sed,
+    "curl": _curl,
+    "wget": lambda a: (
+        any(x in ("--spider", "-O-", "-qO-") for x in a)
+        and all(
+            re.fullmatch(
+                r"--spider|-q?O-|-q|-nv|-S|-[Tt]\d+|--(?:timeout|tries)=\d+|[^-].*", x
+            )
+            for x in a
+        )
+    ),
+    "ip": _ip,
+    "iptables": _iptables,
+    "ip6tables": _iptables,
+    "crontab": lambda a: "-l" in a and not {"-r", "-e", "-i"} & set(a),
+    "passwd": lambda a: a[:1] in (["-S"], ["--status"]),
+    "service": lambda a: a[1:] == ["status"] or a == ["--status-all"],
+    "ansible-playbook": _playbook,
+    "dpkg": lambda a: (
+        bool(a)
+        and bool(
+            re.match(
+                r"-[lLsSpV]|--(?:list|status|search|get-selections|print|verify|compare)",
+                a[0],
+            )
+        )
+    ),
+    "rpm": lambda a: bool(a) and a[0].startswith("-q"),
+    "smartctl": lambda a: (
+        all(
+            re.match(
+                r"-[aiHxAlcdj]|--(?:all|info|health|xall|attributes|log|json|scan|device)|/dev/|[a-z]",
+                x,
+            )
+            for x in a
+        )
+        and not any(
+            re.match(r"-[stXoS]|--(?:set|test|abort|smart|offline)", x) for x in a
+        )
+    ),
+    "nvidia-smi": lambda a: all(
+        re.match(
+            r"-(?:q|L|i|d|x|l|lms|f=)|--(?:query|format|list|id|display|loop)|dmon|pmon|topo|[\dA-Z]",
+            x,
+        )
+        for x in a
+    ),
+    "openssl": lambda a: (
+        a[:1] in (["s_client"], ["x509"], ["version"])
+        and not any(
+            re.match(r"-(?:out|signkey|CA|key|req|engine|provider|writerand)", x)
+            for x in a
+        )
+    ),
+    "python3": lambda a: a == ["-m", "json.tool"] or a == ["--version"],
+    "gh": _gh_api,
+}

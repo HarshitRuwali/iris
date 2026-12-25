@@ -19,6 +19,7 @@ import pathlib
 import re
 import signal
 import urllib.request
+import uuid
 from collections.abc import Awaitable, Callable
 from typing import Any, NamedTuple
 
@@ -47,15 +48,18 @@ ENV_KEPT = (
     "HERMES_HOME",
 )
 PLAN_TOOL = "ProposePlan"
+FETCHES = asyncio.Semaphore(8)  # nosafe: SAFE401
 
 Result = tuple[str, bool]  # the text the model gets, and whether the call failed
 
 
 class Where(NamedTuple):
-    """The directory a call runs in and the session it belongs to."""
+    """The directory a call runs in, the session it belongs to, and the sandbox command its
+    shell is started with."""
 
     cwd: str
     session: str
+    wrap: tuple[str, ...] = ()
 
 
 Handler = Callable[[dict[str, Any], Where], Awaitable[Result]]
@@ -139,21 +143,59 @@ async def _drain(stream: asyncio.StreamReader, kept: bytearray) -> int:
     return dropped
 
 
-def _kill(process: asyncio.subprocess.Process) -> None:
-    """Kill the command and everything it started."""
+def _kill(process: asyncio.subprocess.Process, mark: str) -> None:
+    """Kill the command and everything it started, also what left its process group: every
+    process of a call has the call's mark in its environment."""
     with contextlib.suppress(ProcessLookupError, PermissionError):
         os.killpg(process.pid, signal.SIGKILL)
+    for _ in range(3):  # one that was starting another is found on the next pass
+        found = [
+            int(p.name)
+            for p in pathlib.Path("/proc").glob("[0-9]*")
+            if _marked(p, mark)
+        ]
+        for pid in found:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.kill(pid, signal.SIGKILL)
+        if not found:
+            break
+
+
+def _marked(process: pathlib.Path, mark: str) -> bool:
+    try:
+        return mark.encode() in (process / "environ").read_bytes()
+    except OSError:
+        return False
+
+
+def sandbox(
+    work: pathlib.Path, folders: list[pathlib.Path], files: list[pathlib.Path]
+) -> tuple[str, ...]:
+    """The command that starts a shell in which the service's own folders and files are
+    empty: its tokens (or a command could answer its own approval), the other agents' and
+    the conversations. Everything else is as it is outside."""
+    words = ["bwrap", "--dev-bind", "/", "/", "--die-with-parent"]
+    for folder in folders:
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        words += ["--tmpfs", str(folder.resolve())]
+    for path in files:
+        if path.exists():
+            words += ["--ro-bind", "/dev/null", str(path.resolve())]
+    inside = str(work.resolve())
+    return (*words, "--bind", inside, inside, "--chdir", inside)
 
 
 async def shell(given: dict[str, Any], where: Where) -> Result:
     """Run a command with bash; its output and, when not 0, its exit status."""
     limit = min(int(given.get("timeout") or SHELL_TIMEOUT_S), SHELL_TIMEOUT_MAX_S)
+    mark = f"IRIS_CALL={uuid.uuid4().hex}"
     process = await asyncio.create_subprocess_exec(
+        *where.wrap,
         "bash",
         "-c",
         given["command"],
         cwd=where.cwd,
-        env=shell_env(),
+        env={**shell_env(), "IRIS_CALL": mark.partition("=")[2]},
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,
@@ -171,10 +213,11 @@ async def shell(given: dict[str, Any], where: Where) -> Result:
         late = True
     finally:
         if process.returncode is None:
-            _kill(process)
+            _kill(process, mark)
             await process.wait()
         if not reader.done():
             reader.cancel()
+        process._transport.close()  # type: ignore[attr-defined]  # what is left running has no pipe
     dropped = reader.result() if reader.done() and not reader.cancelled() else 0
     text = clip(kept.decode("utf-8", "replace").rstrip())
     if dropped:
@@ -191,7 +234,10 @@ async def shell(given: dict[str, Any], where: Where) -> Result:
 
 def _file(given: dict[str, Any], where: Where) -> pathlib.Path:
     """The file a call names, resolved the way the policy resolved it."""
-    path = pathlib.Path(given["file_path"].strip()).expanduser()
+    name = given["file_path"].strip()
+    if name.startswith("~/"):
+        name = f"{pathlib.Path.home()}{name[1:]}"
+    path = pathlib.Path(name)
     return path if path.is_absolute() else pathlib.Path(where.cwd) / path
 
 
@@ -312,7 +358,8 @@ async def fetch(given: dict[str, Any], where: Where) -> Result:
     """A web page as text."""
     if not re.match(r"https?://", given["url"]):
         return "Only http and https addresses can be fetched.", True
-    return await asyncio.to_thread(_fetch, given["url"])
+    async with FETCHES:
+        return await asyncio.to_thread(_fetch, given["url"])
 
 
 # ---- plans ----------------------------------------------------------------------------------

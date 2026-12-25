@@ -32,7 +32,18 @@ _log = logging.getLogger("iris_claude_runs.native")
 SESSION_KEEP_S = 7 * 86400
 SESSION_ID = re.compile(r"iris-[0-9a-f]{32}")
 INTERRUPTED = "Interrupted before it finished."
-SAME_MAX = 3  # an identical call with an identical result, this often in one turn
+GO_ON = (
+    "Go on with the last request; what you had found so far has to be looked up again."
+)
+SAME_MAX = 3  # an identical call with an identical result, this often in a row
+QUICK_S = 2.0  # one that took longer was waiting for something, which is not a loop
+FULL_TOKENS = 100_000  # a conversation longer than this goes on from its text alone
+CARRIED_CHARS = 24_000
+TOO_LONG = re.compile(r"too long|too large|context|maximum.{0,20}tokens", re.IGNORECASE)
+CARRIED = (
+    "This conversation goes on from an earlier one that grew too long. What was said, oldest "
+    "first (tool output left out; look again rather than guess):\n\n"
+)
 
 
 # ---- the SDK's shapes (the engine tells messages apart by class name) -----------------------
@@ -195,6 +206,7 @@ class NativeClient:
         self.usage: dict[str, int] = {}
         self.doc: dict[str, Any] = {}
         self.seen: dict[str, tuple[str, int]] = {}  # call -> (last result, times)
+        self.shrunk = False
 
     async def connect(self, prompt: Any = None) -> None:
         """Open the session: the stored one to continue, else a new one."""
@@ -228,7 +240,28 @@ class NativeClient:
         ]
         if open_calls:
             messages.append(results_message(open_calls))
+        if self.doc.get("tokens", 0) > FULL_TOKENS:
+            await self._start_over()
+            messages = self.doc["messages"]
         messages.append({"role": "user", "content": prompt})
+        self.sdk.sessions.save(self.doc)
+
+    async def _start_over(self) -> None:
+        """Go on in a new session that opens with what was said so far. Claude does not
+        accept a conversation whose beginning was edited, so the old one is left as it is."""
+        said = carried_text(self.doc["messages"])
+        self.doc = {
+            "id": f"iris-{uuid.uuid4().hex}",
+            "system": self.options.system_prompt,
+            "tools": await self.sdk.tools.definitions(),
+            "messages": [
+                {"role": "user", "content": CARRIED + said},
+                {
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": "Understood."}],
+                },
+            ],
+        }
 
     async def receive_response(self) -> AsyncIterator[Any]:
         """The turn as SDK messages, ending with one ResultMessage."""
@@ -246,6 +279,21 @@ class NativeClient:
                 yield self._failed("interrupted", "stopped")
                 return
             except models.ModelError as exc:
+                asked = self.doc["messages"][-1]
+                if (
+                    exc.status in (400, 413)
+                    and TOO_LONG.search(str(exc))
+                    and not self.shrunk
+                ):
+                    self.shrunk = True
+                    if isinstance(asked["content"], str):
+                        self.doc["messages"].pop()
+                    await self._start_over()
+                    if isinstance(asked["content"], str):
+                        self.doc["messages"].append(asked)
+                    else:
+                        self.doc["messages"].append({"role": "user", "content": GO_ON})
+                    continue
                 yield self._failed("model_error", str(exc), exc.status)
                 return
             text = self._keep(reply)
@@ -288,7 +336,18 @@ class NativeClient:
 
     def _keep(self, reply: models.Reply) -> str:
         """Add the reply to the session exactly as it came; returns its text."""
-        for key, value in reply.usage.items():
+        reply.blocks = after_fallback(reply.blocks)
+        used = reply.usage
+        self.doc["tokens"] = sum(
+            used.get(k, 0)
+            for k in (
+                "input_tokens",
+                "cache_read_input_tokens",
+                "cache_creation_input_tokens",
+                "output_tokens",
+            )
+        )
+        for key, value in used.items():
             self.usage[key] = self.usage.get(key, 0) + value
         if reply.blocks:
             self.doc["messages"].append({"role": "assistant", "content": reply.blocks})
@@ -353,8 +412,9 @@ class NativeClient:
         refusal = await self._refusal(use)
         if refusal is not None:
             return ToolResultBlock(use.id, refusal, True)
+        began = time.monotonic()
         try:
-            where = localtools.Where(self.options.cwd, self.doc["id"])
+            where = localtools.Where(self.options.cwd, self.doc["id"], self.sdk.wrap)
             text, failed = await self.sdk.tools.run(use.name, use.input, where)
         except Exception as exc:  # noqa: BLE001  # the model is told, the turn goes on
             _log.warning("tool %s failed: %s", use.name, type(exc).__name__)
@@ -362,7 +422,9 @@ class NativeClient:
         for matcher in self.options.hooks.get("PostToolUse", []):
             data = {"tool_name": use.name, "tool_response": text}
             await matcher.hooks[0](data, use.id, {})
-        self.seen[key] = (text, times + 1 if text == last else 1)
+        quick = time.monotonic() - began < QUICK_S
+        again = times + 1 if text == last else 1
+        self.seen = {key: (text, again)} if quick else {}
         return ToolResultBlock(use.id, text, failed)
 
     async def _refusal(self, use: ToolUseBlock) -> str | None:
@@ -381,6 +443,32 @@ class NativeClient:
             _log.warning("permission check failed: %s", type(exc).__name__)
             return "The permission check failed, so this was not run."
         return None if result.behavior == "allow" else result.message
+
+
+def after_fallback(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """A reply that another model finished after the first declined: the first one's thinking
+    and tool calls are dropped (they must be neither run nor sent back)."""
+    marks = [i for i, b in enumerate(blocks) if b.get("type") == "fallback"]
+    last = marks[-1] if marks else 0
+    return [
+        b
+        for i, b in enumerate(blocks)
+        if i >= last or b.get("type") in ("text", "fallback")
+    ]
+
+
+def carried_text(messages: list[dict[str, Any]]) -> str:
+    """What was said in a conversation, without tool calls and their output; the end of it
+    when it is long."""
+    lines = []
+    for message in messages:
+        content = message["content"]
+        if isinstance(content, list):
+            texts = [b.get("text", "") for b in content if b.get("type") == "text"]
+            content = "".join(texts)
+        if content.strip():
+            lines.append(f"{message['role']}: {content.strip()}")
+    return "\n\n".join(lines)[-CARRIED_CHARS:]
 
 
 def _tool_uses(reply: models.Reply) -> list[ToolUseBlock]:
@@ -404,10 +492,13 @@ class NativeSDK:
         model_client: models.Models,
         tools: localtools.Toolbox,
         sessions: SessionFiles,
+        wrap: tuple[str, ...] = (),
     ) -> None:
+        """`wrap` is put before every command: the sandbox (localtools.sandbox)."""
         self.models = model_client
         self.tools = tools
         self.sessions = sessions
+        self.wrap = wrap
 
     def ClaudeSDKClient(self, options: Any) -> NativeClient:  # the SDK's name
         """A client for one turn."""

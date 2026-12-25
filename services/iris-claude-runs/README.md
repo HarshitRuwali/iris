@@ -21,17 +21,25 @@ Two engines sit behind the same API, sessions, approvals and policy (`IRIS_RUNS_
 
 ## Approvals
 
-A command that only looks never asks: `shellwords.py` takes the parts of a command that only
-read out before the rules are applied, also inside `ssh host '...'`, `bash -c` and
-`docker exec`. So `grep shutdown syslog` and a `/dev/tcp` port check just run.
+A command that only looks never asks, also inside `ssh host '...'`, `bash -c`, `sudo`, loops
+and `docker exec`: `grep shutdown syslog` and a `/dev/tcp` port check just run. With plans on
+that is a list of what is known to be harmless (`readonly.py`), and whatever is not on it is
+asked about; your own scripts are added with `IRIS_RUNS_SAFE_COMMANDS`.
 
 A job that changes something is asked about once. With `IRIS_RUNS_PLANS=1` the model has
 `ProposePlan`: it lists every command, the run waits with an `approval.request` that shows
-them, and after a yes exactly those commands run, in order, up to the first that fails. A
-deny glob and a secret file are refused even in a plan. With `0` (the default, for voice, where
+them, and after a yes exactly those commands run once, in order, up to the first that fails. A
+script the agent wrote itself is shown whole. The answer must carry the question's
+`request_id`. A deny glob and a secret file are refused even in a plan. With `0` (the default, for voice, where
 a spoken yes cannot show who said it) such work is refused with a pointer to Matrix.
 `IRIS_RUNS_PLANS=1` needs something that shows the question: the relay reads it aloud, and any
 client of the runs API can answer it. Nothing here posts it to Matrix.
+
+Commands of the native engine run in a `bwrap` sandbox (`IRIS_RUNS_SANDBOX`) in which this
+service's token, key and peers files and its data folder (but for `work/`) are empty, so a
+command cannot answer its own question or read another conversation. The rest of the machine is
+as it is outside, with two limits: `sudo` on this host does not work in it, and another process
+of the same user is not held back by it.
 
 ## Other agents
 
@@ -50,8 +58,9 @@ file (`IRIS_A2A_PEERS_FILE`, mode 0600) names every agent and holds a token per 
 - A job that waits for the owner comes back at once as `TASK_STATE_INPUT_REQUIRED` with the
   question. An agent can never answer it. `GET /v1/runs?status=waiting_for_approval` lists every
   waiting question.
-- Tasks and conversations belong to the agent that started them. A resend of one message does
-  not run it twice, a task is not handed back to its sender, and a conversation is closed after
+- Tasks and conversations belong to the agent that started them, at most four open at a time,
+  and they never take the owner's place. A resend of one message does not run it twice, also
+  after a restart, a task is not handed back to its sender, and a conversation is closed after
   30 messages in an hour.
 - Tasks are held in memory: a restart loses the ones in flight. Streaming and push
   notifications are not offered.
@@ -66,7 +75,8 @@ agent continues the same conversation.
   from `requirements-native.txt`, or `requirements.txt` with `--with-sdk` (exact versions, every
   file's sha256, installed with `--require-hashes --no-deps`). Nothing is installed
   system-wide. The SDK wheel bundles the Claude Code program it drives (about 400 MB unpacked).
-- `sdk` engine only: `bubblewrap` (`bwrap`) on PATH: by default (`IRIS_CLAUDE_ENV_SCRUB=1`) the commands Claude
+- `bubblewrap` (`bwrap`) on PATH, for the native engine's sandbox and, with the `sdk` engine,
+  because by default (`IRIS_CLAUDE_ENV_SCRUB=1`) the commands Claude
   runs must not see the API key, which needs it, and the server refuses to start without it.
   It is installed on the box.
 - An Anthropic API key in `~/.config/iris/anthropic.key` (mode 0600, one line). The install
@@ -132,6 +142,8 @@ read once at start.
 | `IRIS_RUNS_LOCAL_CONTEXT` | `60000` | Tokens of conversation sent to that model; older tool output is left out of the copy sent. |
 | `IRIS_RUNS_FALLBACK_MODEL` | empty | The model that takes over when the first cannot be reached. |
 | `IRIS_RUNS_PLANS` | `0` | `1`: work that changes something is asked about once (see "Approvals"). |
+| `IRIS_RUNS_SANDBOX` | `1` | Native engine: commands run in the sandbox (see "Approvals"); needs `bwrap`, and the server refuses to start without it. `0`: no sandbox. |
+| `IRIS_RUNS_SAFE_COMMANDS` | empty | With plans on: your own commands that only look, comma-separated, each as its first words (`central,iris-lamp status`). |
 | `IRIS_AGENT_NAME` | `iris` | This agent's name, to the model and on its Agent Card. |
 | `IRIS_AGENT_DESCRIPTION` | `Iris, the owner's assistant.` | The description on its Agent Card. |
 | `IRIS_A2A_HOST` | empty (off) | The one address other agents may call. |

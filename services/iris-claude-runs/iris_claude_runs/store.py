@@ -47,6 +47,8 @@ class Run:
     def set_status(self, status: str, **fields: Any) -> None:
         """Update the status document (the approval field is dropped unless given)."""
         with self.cond:
+            if self.doc["status"] in wire.TERMINAL and status not in wire.TERMINAL:
+                return  # it has ended; a late stop does not bring it back
             self.doc.update(status=status, updated_at=time.time(), **fields)
             if status != "waiting_for_approval":
                 self.doc.pop("approval", None)
@@ -105,8 +107,13 @@ class RunStore:
         return sorted(found, key=lambda r: r.doc["created_at"], reverse=True)
 
     def busy_count(self) -> int:
+        """The owner's runs in flight (other agents have limits of their own)."""
         with self.lock:
-            return sum(1 for r in self.runs.values() if r.status in wire.BUSY)
+            return sum(
+                1
+                for r in self.runs.values()
+                if r.status in wire.BUSY and not r.doc["session_id"].startswith("a2a:")
+            )
 
     def purge(self) -> int:
         """Forget runs that ended more than the TTL ago; returns how many."""

@@ -56,7 +56,34 @@ def build_policy(settings: config.Settings) -> policy.Policy:
         work_dir=work_dir(settings),
         mcp_allow=settings.mcp_allow,
         plans=settings.plans,
+        safe_commands=settings.safe_commands,
+        private=tuple(str(p) for p in (settings.data_dir, *own_secrets(settings))),
     )
+
+
+def own_secrets(settings: config.Settings) -> list[pathlib.Path]:
+    """The files that hold this service's tokens and keys."""
+    return [
+        settings.token_file,
+        settings.key_file,
+        settings.t3_token_file,
+        settings.a2a_peers_file,
+    ]
+
+
+def build_sandbox(settings: config.Settings) -> tuple[str, ...]:
+    """What commands of the native engine are started with. It needs bubblewrap; without it
+    the server refuses to start rather than let a command read the token that approves."""
+    if not settings.sandbox:
+        return ()
+    if shutil.which("bwrap") is None:
+        raise config.ConfigError(
+            "IRIS_RUNS_SANDBOX=1 needs bubblewrap (bwrap) on PATH; install it, or set "
+            "IRIS_RUNS_SANDBOX=0 to let commands read this service's own tokens."
+        )
+    work = work_dir(settings)
+    work.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return localtools.sandbox(work, [settings.data_dir], own_secrets(settings))
 
 
 def work_dir(settings: config.Settings) -> pathlib.Path:
@@ -136,6 +163,7 @@ def native_sdk(
     pol: policy.Policy,
     launch: dict[str, Any],
     peers: dict[str, a2a.Peer],
+    wrap: tuple[str, ...] = (),
 ) -> native.NativeSDK:
     """Iris's own loop, in the place of the Claude SDK."""
     box = localtools.Toolbox(
@@ -153,7 +181,7 @@ def native_sdk(
     )
     sessions = native.SessionFiles(settings.data_dir / "sessions")
     sessions.purge()
-    return native.NativeSDK(client, box, sessions)
+    return native.NativeSDK(client, box, sessions, wrap)
 
 
 def build_launch(
@@ -231,6 +259,7 @@ def run(argv: list[str]) -> int:
         pol = build_policy(settings)
         work_mark = build_work_mark(settings)
         scrub = check_scrub(settings) if settings.engine == "sdk" else True
+        wrap = build_sandbox(settings) if settings.engine == "native" else ()
     except config.ConfigError as exc:
         print(f"iris-claude-runs: {exc}", file=sys.stderr)
         return EXIT_CONFIG
@@ -242,7 +271,7 @@ def run(argv: list[str]) -> int:
         print(summary(settings, launch, work_mark))
         return 0
     sdk = (
-        native_sdk(settings, api_key, pol, launch, peers)
+        native_sdk(settings, api_key, pol, launch, peers, wrap)
         if settings.engine == "native"
         else None
     )
@@ -280,6 +309,7 @@ def serve(
         settings.agent_name,
         settings.agent_description,
         settings.a2a_wait_s,
+        settings.data_dir / "a2a-seen",
     )
     agents = None
     if settings.a2a_host:

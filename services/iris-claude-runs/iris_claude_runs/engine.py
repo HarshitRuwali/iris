@@ -18,6 +18,7 @@ import logging
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -39,7 +40,7 @@ BUILTIN_TOOLS = [
 ]
 STOP_GRACE_S = 8  # after an interrupt, a run that has not ended is cancelled
 MAX_TURNS = 100
-GRANT_S = 4 * 3600  # how long an approved plan's commands may be run
+MODEL_THREADS = 64  # calls that wait on something: models, pages, other agents
 # Effort words a run may ask for (model_options.reasoning.effort); "none" and "minimal"
 # mean the lowest level Claude has.
 EFFORT_MAP = {
@@ -173,17 +174,16 @@ class Slot:
         session = self.run.doc["session_id"] if self.run is not None else ""
         if name in PEER_TOOLS and asks_back(session, name, tool_input):
             return "deny", "That agent sent this task. Answer it in your reply."
-        decision = self.engine.policy.decide(
-            name, tool_input, self.engine.granted(session)
-        )
+        decision = self.engine.policy.decide(name, tool_input)
         if decision.kind == "deny":
             return "deny", decision.message
         if decision.kind != "approve":
             return None
         choice = await self.engine.ask_approval(self.run, decision)
         if choice == "once":
-            if name == policy.PLAN_TOOL:
-                self.engine.grant(session, policy.plan_commands(tool_input))
+            now = self.engine.policy.decide(name, tool_input)
+            if now.rule_key != decision.rule_key:
+                return "deny", "What it would run changed while it waited. Ask again."
             return "allow", "approved"
         return "deny", "It was not approved. Do not retry or rephrase it."
 
@@ -211,6 +211,8 @@ class Engine:
         self.work_mark = work_mark
         self.launch = launch
         self.loop = asyncio.new_event_loop()
+        workers = ThreadPoolExecutor(MODEL_THREADS)  # nosafe: SAFE401
+        self.loop.set_default_executor(workers)
         self.thread = threading.Thread(
             target=self.loop.run_forever, name="engine", daemon=True
         )
@@ -223,20 +225,6 @@ class Engine:
             str, asyncio.Lock
         ] = {}  # run -> one question at a time
         self.closing = False
-        self.grants: dict[str, dict[str, float]] = {}  # session -> command -> until
-
-    # ---- approved plans ----------------------------------------------------------------
-
-    def grant(self, session: str, commands: list[str]) -> None:
-        """Remember the commands of a plan the owner said yes to."""
-        until = time.monotonic() + GRANT_S
-        self.grants.setdefault(session, {}).update(dict.fromkeys(commands, until))
-
-    def granted(self, session: str) -> frozenset[str]:
-        """The commands this conversation may run because their plan was approved."""
-        now = time.monotonic()
-        held = self.grants.get(session, {})
-        return frozenset(c for c, until in held.items() if until > now)
 
     # ---- called from other threads ----------------------------------------------------
 
@@ -264,6 +252,11 @@ class Engine:
         given, matched), else 0."""
         pending = self.approvals.get(run_id)
         if pending is None or (request_id and request_id != pending[0]):
+            return 0
+        run = self.runs.get(run_id)
+        shown = run.snapshot().get("approval") if run is not None else None
+        plan = str((shown or {}).get("pattern_key", "")).startswith("plan:")
+        if plan and not request_id:  # a yes must name the plan it was said to
             return 0
         self.loop.call_soon_threadsafe(self._set_choice, pending[1], choice)
         return 1
