@@ -65,6 +65,7 @@ class Vapid:
     def __init__(self, folder: pathlib.Path, contact: str) -> None:
         self.path = folder / "vapid.pem"
         self.contact = contact
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         if not self.path.exists():
             pem = _openssl("ecparam", "-name", "prime256v1", "-genkey", "-noout")
             fd = os.open(  # nosafe: SAFE401
@@ -94,7 +95,7 @@ class Vapid:
 def acceptable(subscription: Any) -> bool:
     """Whether a browser's subscription names a push service."""
     endpoint = subscription.get("endpoint") if isinstance(subscription, dict) else None
-    if not isinstance(endpoint, str) or len(endpoint) > 2000:
+    if not (isinstance(endpoint, str) and re.fullmatch(r"[!-~]{1,2000}", endpoint)):
         return False
     try:
         parts = urlsplit(endpoint)
@@ -118,9 +119,10 @@ class Pusher:
     def start(self) -> None:
         self.thread.start()
 
-    def notify(self, title: str) -> None:
-        """Wake every phone; `title` is what a phone shows once it has asked."""
-        self.store.set_meta("notice", title)
+    def notify(self, title: str, tag: str) -> None:
+        """Wake every phone; `title` is what a phone shows once it has asked, in the place
+        of the last notification with the same `tag`."""
+        self.store.set_meta("notice", json.dumps({"title": title, "tag": tag}))
         try:
             self.queue.put_nowait(title)
         except queue.Full:
@@ -128,9 +130,16 @@ class Pusher:
 
     def _work(self) -> None:
         while self.queue.get() is not None:
-            for device in self.store.devices():
-                if device["push"]:
+            try:
+                devices = [d for d in self.store.devices() if d["push"]]
+            except Exception as exc:  # noqa: BLE001  # this thread must outlive any error
+                _log.warning("no notification went out: %s", type(exc).__name__)
+                continue
+            for device in devices:
+                try:
                     self._try(device["name"], json.loads(device["push"])["endpoint"])
+                except Exception as exc:  # noqa: BLE001
+                    _log.warning("push to %s: %s", device["name"], type(exc).__name__)
 
     def _try(self, name: str, endpoint: str) -> None:
         """Send to one device, three times at most. A subscription its service has ended is

@@ -16,11 +16,13 @@ TOKEN_KEY = "API_SERVER_KEY="
 
 
 class AgentError(Exception):
-    """The agent could not be reached (`status` 0) or answered with an error."""
+    """The agent answered with an error (`status`), or not at all (0). `unsure`: the request
+    may have arrived all the same, only its answer did not."""
 
-    def __init__(self, message: str, status: int = 0) -> None:
+    def __init__(self, message: str, status: int = 0, unsure: bool = False) -> None:
         super().__init__(message)
         self.status = status
+        self.unsure = unsure
 
 
 class Agent:
@@ -60,7 +62,9 @@ class Agent:
             with exc:
                 raise AgentError(f"HTTP {exc.code}", exc.code) from None
         except (OSError, http.client.HTTPException) as exc:
-            raise AgentError(type(exc).__name__) from None
+            reason = getattr(exc, "reason", exc)
+            unsure = not isinstance(reason, ConnectionRefusedError)
+            raise AgentError(type(exc).__name__, unsure=unsure) from None
 
     def call(self, method: str, path: str, body: Any = None) -> dict[str, Any]:
         """One request, its JSON answer."""
@@ -68,7 +72,7 @@ class Agent:
             try:
                 doc = json.loads(reply.read())
             except (OSError, ValueError, http.client.HTTPException) as exc:
-                raise AgentError(type(exc).__name__) from None
+                raise AgentError(type(exc).__name__, unsure=True) from None
         if not isinstance(doc, dict):
             raise AgentError("not a JSON object")
         return doc

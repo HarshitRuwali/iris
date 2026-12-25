@@ -11,6 +11,8 @@ import base64
 import http.client
 import json
 import pathlib
+import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -20,14 +22,17 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
+from iris_app import agent as agent_module
 from iris_app import hub as hub_module
 from iris_app import push, server
-from iris_app.agent import Agent
+from iris_app.agent import Agent, AgentError
 from iris_app.hub import Hub
-from iris_app.store import CODE_TRIES, Store
+from iris_app.store import CODE_TRIES, NameTaken, Store
 
 LOGIN = "owner@example.com"
 HOST = "box.example.ts.net:8443"
+hub_module.RETRY_S = 0.05
+hub_module.POLL_S = 3600  # the tests look for approvals themselves
 
 
 class FakeAgent:
@@ -38,6 +43,7 @@ class FakeAgent:
         self.started = []
         self.answers = []
         self.refuse = 0
+        self.swallow = False  # do what is asked, but give no answer
         self.lock = threading.Condition()
         fake = self
 
@@ -69,6 +75,8 @@ class FakeAgent:
     def get(self, h):
         if h.headers.get("Authorization") != "Bearer agent-token":
             return h.reply(401, {})
+        if h.path == "/v1/runs":
+            return h.reply(200, {"runs": [r["doc"] for r in self.runs.values()][::-1]})
         if h.path.startswith("/v1/runs?"):
             waiting = [
                 r["doc"]
@@ -108,9 +116,13 @@ class FakeAgent:
         parts = h.path.split("/")
         if self.refuse:
             return h.reply(self.refuse, {})
+        if len(parts) == 3 and self.swallow == "before":
+            return self.hang_up(h)
         if len(parts) == 3:
             self.started.append(body)
             run_id = self.make(body["session_id"])
+            if self.swallow:
+                return self.hang_up(h)
             return h.reply(202, {"run_id": run_id})
         run = self.runs.get(parts[3])
         if parts[4] == "stop":
@@ -122,7 +134,11 @@ class FakeAgent:
         self.answers.append((body["request_id"], body["choice"]))
         run["doc"].pop("approval")
         run["doc"]["status"] = "running"
-        return h.reply(200, {})
+        return self.hang_up(h) if self.swallow else h.reply(200, {})
+
+    @staticmethod
+    def hang_up(h):
+        h.close_connection = True
 
     def make(self, session, age=0):
         run_id = f"run_{len(self.runs)}"
@@ -185,12 +201,13 @@ class Case(unittest.TestCase):
         self.hub = Hub(
             self.store,
             Agent(self.agent.url, self.folder / "agent.env"),
-            self.rung.append,
+            lambda title, tag: self.rung.append(title),
         )
         self.httpd = server.serve(server.App(self.store, self.hub, self.pusher), 0)
         threading.Thread(
             target=self.httpd.serve_forever, args=(0.02,), daemon=True
         ).start()
+        self.hub.start()
 
     def close(self):
         self.hub.stopping.set()
@@ -225,6 +242,11 @@ class Case(unittest.TestCase):
     def say(self, token, text="hello", client_id="message-0001", **more):
         body = {"client_id": client_id, "text": text, **more}
         return self.ask("POST", "/v1/messages", body, token)
+
+    def said(self, token, text="hello", client_id="message-0001", state="sent", **more):
+        """Send a message and wait until it has been handed over."""
+        self.assertEqual(self.say(token, text, client_id, **more)[0], 202)
+        return self.item(f"me-{client_id}", state=state)
 
     def until(self, check, what, limit=6):
         end = time.monotonic() + limit
@@ -309,6 +331,42 @@ class Access(Case):
             self.ask("POST", "/v1/pair", {"code": code, "name": "b"})[0], 403
         )
 
+    def test_a_second_phone_does_not_push_out_the_first(self):
+        first = self.pair("phone")
+        body = {"code": self.store.new_code(), "name": "phone"}
+        self.assertEqual(self.ask("POST", "/v1/pair", body)[0], 409)
+        self.assertEqual(self.ask("GET", "/v1/me", token=first)[0], 200)
+        self.assertEqual(self.ask("POST", "/v1/pair", {**body, "name": "two"})[0], 200)
+        with self.assertRaises(NameTaken):
+            self.store.pair(self.store.new_code(), "two", LOGIN)
+
+    def test_a_malformed_cookie_of_another_service_does_no_harm(self):
+        cookie = 'other="a;b c@=1; {x; iris_app=' + self.pair() + "; z"
+        self.assertEqual(self.ask("GET", "/v1/me", Cookie=cookie)[0], 200)
+
+    def test_what_is_left_of_a_refused_request_is_not_the_next_one(self):
+        token = self.pair()
+        hidden = b"GET /v1/notice HTTP/1.1\r\nHost: x\r\n\r\n"
+        for method, extra in (
+            ("POST", f"Origin: https://evil.example\r\nContent-Length: {len(hidden)}"),
+            ("POST", "Transfer-Encoding: chunked"),
+            ("GET", "Transfer-Encoding: chunked"),
+            ("GET", f"Content-Length: {len(hidden)}"),
+        ):
+            head = f"{method} /v1/me HTTP/1.1\r\nHost: {HOST}\r\n"
+            head += f"Tailscale-User-Login: {LOGIN}\r\nCookie: iris_app={token}\r\n"
+            got = b""
+            with socket.create_connection(
+                self.httpd.server_address, timeout=10
+            ) as conn:
+                conn.sendall(f"{head}{extra}\r\n\r\n".encode() + hidden)
+                try:
+                    while chunk := conn.recv(65536):
+                        got += chunk
+                except ConnectionResetError:
+                    pass  # closed with something unread: that is what is wanted
+            self.assertEqual(got.count(b"HTTP/1.1 "), 1, extra)
+
     def test_a_code_is_void_after_a_few_guesses(self):
         code = self.store.new_code()
         for _ in range(CODE_TRIES):
@@ -346,8 +404,7 @@ class Access(Case):
 class Chat(Case):
     def test_a_reply_grows_and_ends_with_the_agents_own_text(self):
         token = self.pair()
-        status, item, _ = self.say(token, "how full is the disk?")
-        self.assertEqual((status, item["state"]), (202, "sent"))
+        self.said(token, "how full is the disk?")
         self.assertEqual(self.agent.started[0]["input"], "how full is the disk?")
         self.agent.emit("run_0", "message.delta", delta="Let me ")
         self.agent.emit("run_0", "message.delta", delta="look.")
@@ -360,25 +417,25 @@ class Chat(Case):
 
     def test_the_same_message_never_starts_two_jobs(self):
         token = self.pair()
-        ids = {self.say(token)[1]["seq"] for _ in range(3)}
-        self.assertEqual((len(self.agent.started), len(ids)), (1, 1))
+        for _ in range(3):
+            self.said(token)
+        self.assertEqual(len(self.agent.started), 1)
 
     def test_one_conversation_until_a_new_chat(self):
         token = self.pair()
-        self.say(token, client_id="message-0001")
-        self.say(token, client_id="message-0002")
-        self.say(token, client_id="message-0003", new_chat=True)
-        self.say(token, client_id="message-0004")
+        self.said(token, client_id="message-0001")
+        self.said(token, client_id="message-0002")
+        self.said(token, client_id="message-0003", new_chat=True)
+        self.said(token, client_id="message-0004")
         one, two, three, four = (s["session_id"] for s in self.agent.started)
         self.assertEqual((one, three), (two, four))
         self.assertNotEqual(one, three)
 
     def test_a_dropped_stream_goes_on_where_it_was(self):
-        self.say(self.pair())
+        self.said(self.pair())
         self.agent.emit("run_0", "message.delta", delta="One ")
         self.agent.emit("run_0", "tool.started", tool="t", preview="x")
         self.item("iris-run_0", text="One ")
-        hub_module.RETRY_S = 0.05
         self.agent.cut("run_0")
         self.until(lambda: self.agent.runs["run_0"]["readers"] > 1, "a new connection")
         self.agent.emit("run_0", "tool.started", tool="t", preview="y")
@@ -389,33 +446,91 @@ class Chat(Case):
     def test_failures_are_said(self):
         token = self.pair()
         self.agent.refuse = 429
-        self.assertEqual(
-            self.say(token, client_id="message-0001")[1]["error"], hub_module.BUSY
-        )
+        item = self.said(token, client_id="message-0001", state="failed")
+        self.assertEqual(item["error"], hub_module.BUSY)
         self.agent.refuse = 500
-        item = self.say(token, client_id="message-0002")[1]
-        self.assertEqual(
-            (item["state"], item["error"]), ("failed", hub_module.UNREACHABLE)
-        )
+        item = self.said(token, client_id="message-0002", state="failed")
+        self.assertEqual(item["error"], hub_module.UNREACHABLE)
         self.agent.refuse = 0
-        self.say(token, client_id="message-0003")
+        self.said(token, client_id="message-0003")
         self.agent.end("run_0", "failed")
         self.item("iris-run_0", state="failed", error="This job failed.")
 
     def test_stop(self):
         token = self.pair()
-        self.say(token)
+        self.said(token)
         self.assertEqual(self.ask("POST", "/v1/runs/run_0/stop", {}, token)[0], 200)
         self.item("iris-run_0", state="stopped")
         self.agent.make("iris-voice-1")
         self.assertEqual(self.ask("POST", "/v1/runs/run_1/stop", {}, token)[0], 404)
 
     def test_a_long_job_rings_when_it_is_done(self):
-        self.say(self.pair())
-        self.agent.runs["run_0"]["doc"]["created_at"] -= hub_module.LONG_JOB_S + 5
+        self.said(self.pair())
+        with self.store.change() as db:
+            db.execute("UPDATE items SET at = at - ?", (hub_module.LONG_JOB_S + 5,))
         self.agent.end("run_0", output="Done.")
         self.item("iris-run_0", state="done")
         self.until(lambda: self.rung == ["Iris has finished a job"], "the ring")
+
+    def test_a_lost_answer_does_not_start_the_job_twice(self):
+        token = self.pair()
+        self.said(token, "first")
+        self.agent.swallow = True
+        self.said(token, "second", "message-0002")
+        self.agent.end("run_1", output="Once.")
+        self.item("iris-run_1", state="done", text="Once.")
+        self.assertEqual(len(self.agent.started), 2)
+
+    def test_a_lost_message_is_not_taken_for_an_earlier_job(self):
+        token = self.pair()
+        session = self.said(token)["session"]
+        self.agent.make(
+            session, age=60
+        )  # one of this conversation the app never showed
+        self.agent.swallow = "before"
+        item = self.said(token, "second", "message-0002", state="failed")
+        self.assertEqual(item["error"], hub_module.UNSURE)
+        self.assertIsNone(self.store.get("iris-run_1"))
+
+    def test_not_sure_is_said(self):
+        token = self.pair()
+        self.agent.httpd.shutdown()  # it takes connections and never answers
+        self.addCleanup(setattr, agent_module, "TIMEOUT_S", agent_module.TIMEOUT_S)
+        agent_module.TIMEOUT_S = 0.2
+        item = self.said(token, state="failed")
+        self.assertEqual(item["error"], hub_module.UNSURE)
+
+    def test_the_end_counts_also_when_the_agent_is_gone_right_after(self):
+        self.said(self.pair())
+        self.until(lambda: self.agent.runs["run_0"].get("readers"), "a reader")
+        self.agent.emit("run_0", "run.completed", output="Done it.")
+        with self.agent.lock:
+            run = self.agent.runs.pop("run_0")
+            run["closed"] = True
+            self.agent.lock.notify_all()
+        self.item("iris-run_0", state="done", text="Done it.")
+
+    def test_a_database_that_is_busy_for_a_while(self):
+        self.said(self.pair())
+        real, left = self.store.update, [3]
+
+        def update(*args, **fields):
+            if left[0] and fields.get("state") == "done":
+                left[0] -= 1
+                raise sqlite3.OperationalError("database is locked")
+            return real(*args, **fields)
+
+        self.store.update = update
+        self.agent.end("run_0", output="Done.")
+        self.item("iris-run_0", state="done")
+        self.assertEqual(left, [0])
+
+    def test_waiting_for_a_yes_ends_with_the_answer(self):
+        self.said(self.pair())
+        self.agent.emit("run_0", "approval.request")
+        self.item("iris-run_0", doing="Waiting for your yes")
+        self.agent.emit("run_0", "approval.responded", choice="once")
+        self.item("iris-run_0", doing="")
 
 
 class Feed(Case):
@@ -540,8 +655,9 @@ class Approvals(Case):
         self.agent.runs["run_0"]["doc"].pop("approval")
         reply = self.ask("POST", "/v1/approvals/req1", {"choice": "once"}, token)
         self.assertEqual((reply[0], reply[1]["state"]), (409, "closed"))
+        self.assertEqual(self.store.get("approval-req1")["state"], "closed")
 
-    def test_an_answer_that_did_not_arrive_can_be_given_again(self):
+    def test_an_answer_the_agent_refused_can_be_given_again(self):
         token = self.pair()
         self.card()
         self.agent.refuse = 500
@@ -553,6 +669,27 @@ class Approvals(Case):
         self.agent.refuse = 0
         reply = self.ask("POST", "/v1/approvals/req1", {"choice": "once"}, token)
         self.assertEqual(reply[1]["state"], "approved")
+
+    def test_an_answer_that_was_not_confirmed_is_not_called_missed(self):
+        self.card()
+        self.agent.swallow = True
+        with self.assertRaises(AgentError):
+            self.hub.answer("req1", "once")
+        self.assertEqual(self.agent.answers, [("req1", "once")])
+        self.assertEqual(self.hub.answer("req1", "once"), (False, "answering"))
+        self.hub.look()
+        card = self.store.get("approval-req1")
+        self.assertEqual((card["state"], card["choice"]), ("unsure", "once"))
+
+    def test_a_card_under_way_is_left_alone(self):
+        self.card()
+        self.store.update("approval-req1", state="answering")
+        self.hub.answering.add("approval-req1")
+        self.hub.look()
+        self.assertEqual(self.store.get("approval-req1")["state"], "answering")
+        self.hub.answering.clear()
+        self.hub.look()
+        self.assertEqual(self.store.get("approval-req1")["state"], "pending")
 
     def test_who_asks(self):
         self.assertEqual(self.card("iris-voice-5", "r1")["from"], "desk")
@@ -574,18 +711,23 @@ class Approvals(Case):
 class Restart(Case):
     def test_nothing_is_lost(self):
         token = self.pair()
-        self.say(token)
+        self.said(token)
         self.agent.emit("run_0", "message.delta", delta="Half")
         self.agent.ask("run_0", "req1")
         self.hub.look()
         self.store.update("approval-req1", state="answering")
-        self.store.add("me-lost", "me", {"text": "x", "state": "sending"})
         self.close()
+        body = {"text": "x", "state": "sending", "session": "iris-app-lost"}
+        self.store.add("me-lost", "me", body)
+        self.store.add("me-had", "me", {**body, "session": "iris-app-had"})
+        self.agent.make("iris-app-had")
         self.store.close()
         self.start()
-        self.hub.start()
         self.assertEqual(self.ask("GET", "/v1/me", token=token)[0], 200)
+        self.item("me-had", state="sent")
+        self.item("iris-run_1", state="running")
         self.item("me-lost", state="failed", error=hub_module.UNSURE)
+        self.hub.look()
         self.item("approval-req1", state="pending")
         self.assertEqual(self.hub.answer("req1", "once"), (True, "approved"))
         self.agent.end("run_0", output="Half full.")
@@ -593,11 +735,10 @@ class Restart(Case):
         self.assertEqual(len(self.agent.started), 1)
 
     def test_a_job_the_agent_forgot(self):
-        self.say(self.pair())
+        self.said(self.pair())
         self.close()
         self.agent.runs.clear()
         self.start()
-        self.hub.start()
         self.item("iris-run_0", state="failed", error=hub_module.LOST)
 
 
@@ -652,7 +793,7 @@ class Push(Case):
         self.pair()
         self.store.set_push("phone", {"endpoint": f"{url}/abc"})
         self.pusher.start()
-        self.pusher.notify("Iris needs a yes")
+        self.pusher.notify("Iris needs a yes", "ask")
         self.until(lambda: self.store.devices()[0]["push_ok"], "the push")
         headers, body = got[0]
         self.assertEqual(body, b"")
@@ -663,10 +804,11 @@ class Push(Case):
         self.assertLess(claims["exp"], time.time() + 24 * 3600)
         self.assertTrue(self.verify(token, key))
         self.assertFalse(self.verify("x" + token, key))
-        self.assertEqual(
-            self.ask("GET", "/v1/notice", token=self.pair("b"))[1]["title"],
-            "Iris needs a yes",
-        )
+        self.store.add("approval-x", "approval", {"state": "pending"})
+        self.store.add("approval-y", "approval", {"state": "denied"})
+        notice = self.ask("GET", "/v1/notice", token=self.pair("b"))[1]
+        want = {"title": "Iris needs a yes", "tag": "ask", "waiting": 1}
+        self.assertEqual(notice, want)
 
     def test_signatures_with_short_numbers(self):
         der = bytes([0x30, 8, 2, 1, 5, 2, 3, 0, 0x80, 1])
@@ -680,6 +822,26 @@ class Push(Case):
         self.store.set_push("phone", {"endpoint": url})
         self.pusher._try("phone", url)
         self.assertIsNone(self.store.devices()[0]["push"])
+
+    def test_an_error_does_not_end_the_notifications(self):
+        got, url = self.service([201])
+        for name in ("a", "b"):
+            self.pair(name)
+            self.store.set_push(name, {"endpoint": f"{url}/{name}"})
+        real, failures = self.store.push_worked, []
+
+        def broken(name):
+            if name == "a":
+                failures.append(name)
+                raise sqlite3.OperationalError("disk full")
+            real(name)
+
+        self.store.push_worked = broken
+        self.pusher.start()
+        self.pusher.notify("one", "ask")
+        self.pusher.notify("two", "ask")
+        self.until(lambda: len(got) == 4, "both to both phones")
+        self.assertEqual(failures, ["a", "a"])
 
     def test_no_redirect_is_followed(self):
         got, url = self.service([302])
@@ -699,6 +861,7 @@ class Push(Case):
             "https://evil.example/web.push.apple.com",
             "https://a.b.notify.windows.com/",
             "https://[/",
+            "https://web.push.apple.com/\u00e9",
             None,
         ):
             reply = self.ask("PUT", "/v1/push", {"endpoint": bad}, token)
@@ -711,6 +874,9 @@ class Push(Case):
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
         self.assertEqual((self.folder / "app").stat().st_mode & 0o777, 0o700)
         self.assertEqual(push.Vapid(self.folder / "app", "").public, self.vapid.public)
+        self.assertTrue(
+            push.Vapid(self.folder / "new/one", "").public, "makes its folder"
+        )
 
 
 if __name__ == "__main__":

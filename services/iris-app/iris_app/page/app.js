@@ -4,6 +4,7 @@
 
 const $ = (id) => document.getElementById(id);
 const items = new Map(); // id -> the item, as the feed last gave it
+const drawn = new Map(); // id -> {seq, nodes}: what is on the screen for it
 const busy = new Set(); // approvals being answered
 const HOLD_MS = 700;
 let seq = 0;
@@ -11,10 +12,14 @@ let me = null;
 let newChat = false;
 let agentUp = true;
 let polling = false;
-let problem = "";
+let loaded = false; // the feed has come once
+let problem = ""; // what the owner should know, until the next thing they do
+let offline = false;
 
-async function api(method, path, body, signal) {
-  const options = { method, signal };
+// iOS can leave a request of a sleeping page hanging for good: every one has an end, later than
+// the 15 s the server itself waits for the agent.
+async function api(method, path, body) {
+  const options = { method, signal: AbortSignal.timeout(28000) };
   if (body !== undefined || method !== "GET") {
     options.headers = { "Content-Type": "application/json" };
     options.body = JSON.stringify(body || {});
@@ -43,7 +48,39 @@ function clock(seconds) {
   return new Date(seconds * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
+// Characters that do not show, or that turn the text around them: written out, so that what is
+// read is what would run.
+function plain(text) {
+  return text.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g,
+    (c) => `<U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}>`);
+}
+
 // ---- drawing ----
+
+// The nodes of an item. They stay the same while they can, so that an update of the feed does
+// not take a button from under a finger.
+function nodesOf(item) {
+  const old = drawn.get(item.id);
+  if (old && old.seq === item.seq) return old.nodes;
+  let nodes;
+  const row = old?.nodes.at(-1);
+  if (item.kind === "iris" && item.state === "running" && row?.className === "doing") {
+    row.firstChild.textContent = item.doing || "Working";
+    nodes = item.text ? [el("div", "msg iris", item.text), row] : [row];
+  } else nodes = drawItem(item);
+  drawn.set(item.id, { seq: item.seq, nodes });
+  return nodes;
+}
+
+function put(parent, nodes) {
+  nodes.forEach((node, i) => {
+    if (parent.childNodes[i] === node) return;
+    // A node that moves up because the ones before it went stays in place: they are removed.
+    while (parent.childNodes[i] && !nodes.includes(parent.childNodes[i])) parent.childNodes[i].remove();
+    if (parent.childNodes[i] !== node) parent.insertBefore(node, parent.childNodes[i] || null);
+  });
+  while (parent.childNodes.length > nodes.length) parent.lastChild.remove();
+}
 
 function drawItem(item) {
   if (item.kind === "me") {
@@ -58,8 +95,12 @@ function drawItem(item) {
   }
   if (item.kind === "note") return [el("div", "msg note", item.text)];
   if (item.kind === "approval") {
-    const word = { approved: "You said yes", denied: "You said no", closed: "No longer needed, or answered elsewhere" }[item.state];
-    return word ? [el("div", "small", `${word}: ${item.summary || item.commands}`)] : [];
+    const said = item.choice === "once" ? "yes" : "no";
+    const word = {
+      approved: "You said yes", denied: "You said no", closed: "No longer open",
+      unsure: `Your ${said} was sent, but Iris did not confirm it. Ask her`,
+    }[item.state];
+    return word ? [el("div", "small", `${word}: ${plain(item.summary || item.commands)}`)] : [];
   }
   const out = [];
   if (item.text) out.push(el("div", "msg iris", item.text));
@@ -83,11 +124,11 @@ function drawFeed() {
       if (session) nodes.push(el("div", "small break", "New chat"));
       session = item.session;
     }
-    nodes.push(...drawItem(item));
+    nodes.push(...nodesOf(item));
   }
   if (newChat && session) nodes.push(el("div", "small break", "New chat: your next message starts it"));
   if (!nodes.length) nodes.push(el("p", "empty", "Ask Iris anything, or hand her a job. She asks here before she changes something."));
-  feed.replaceChildren(...nodes);
+  put(feed, nodes);
   if (atEnd) feed.scrollTop = feed.scrollHeight;
 }
 
@@ -100,9 +141,32 @@ function drawAsks() {
   for (const [id, node] of shown) if (!open.some((i) => i.id === id)) node.remove();
   for (const item of open.sort((a, b) => a.at - b.at)) {
     const card = shown.get(item.id) || box.appendChild(ask(item));
-    for (const b of card.querySelectorAll("button")) b.disabled = busy.has(item.id) || item.state === "answering";
+    card.update(busy.has(item.id) || item.state === "answering");
   }
   box.hidden = !open.length;
+}
+
+// Yes can be pressed only once the end of the commands has been on the screen.
+function readFirst(card, end, yes, no) {
+  let read = !("IntersectionObserver" in window);
+  let waits = false;
+  const show = () => {
+    yes.disabled = waits || !read;
+    no.disabled = waits;
+    yes.textContent = read ? "Hold to approve" : "Scroll to the end first";
+  };
+  card.update = (now) => { waits = now; show(); };
+  if (!read) {
+    // The answers row covers the last 70 px of the list.
+    const watch = new IntersectionObserver((seen) => {
+      if (!seen.some((s) => s.isIntersecting)) return;
+      read = true;
+      watch.disconnect();
+      show();
+    }, { root: $("asks"), rootMargin: "0px 0px -70px 0px" });
+    watch.observe(end);
+  }
+  show();
 }
 
 function ask(item) {
@@ -117,12 +181,13 @@ function ask(item) {
   });
   holdable(yes, () => answer(item, "once"));
   const row = el("div", "answers");
-  row.append(button("No", "no", () => answer(item, "deny")), yes);
+  const no = button("No", "no", () => answer(item, "deny"));
+  row.append(no, yes);
   card.append(el("strong", "", who));
-  if (item.summary && item.summary !== item.commands) card.append(el("p", "", item.summary));
-  const lines = item.commands.split("\n").length;
-  if (lines > 6) card.append(el("p", "small", `${lines} lines. Scroll to read them all.`));
-  card.append(el("pre", "", item.commands), el("p", "small", `A yes runs exactly this, once.${until}`), row);
+  if (item.summary && item.summary !== item.commands) card.append(el("p", "", plain(item.summary)));
+  const end = el("p", "small", `A yes runs exactly this, once.${until}`);
+  card.append(el("pre", "", plain(item.commands)), end, row);
+  readFirst(card, end, yes, no);
   return card;
 }
 
@@ -130,7 +195,11 @@ function holdable(node, done) {
   let timer = 0;
   const end = () => { clearTimeout(timer); node.classList.remove("held"); };
   node.addEventListener("pointerdown", (event) => {
-    if (event.button || node.disabled) return;
+    end();
+    // One finger, and it stays on the button: a second one, or sliding off, is no yes. A touch
+    // belongs to where it began until it is let go, or leaving would not be noticed.
+    if (!event.isPrimary || event.button || node.disabled) return;
+    if (node.hasPointerCapture(event.pointerId)) node.releasePointerCapture(event.pointerId);
     node.classList.add("held");
     timer = setTimeout(() => { end(); done(); }, HOLD_MS);
   });
@@ -139,7 +208,7 @@ function holdable(node, done) {
 }
 
 function drawBanner() {
-  const text = problem || (agentUp ? "" : "Iris is not answering. Her box is reachable, her agent is not.");
+  const text = problem || (offline ? "Can't reach Iris's box. Is Tailscale on?" : "") || (agentUp ? "" : "Iris is not answering. Her box is reachable, her agent is not.");
   $("banner").textContent = text;
   $("banner").hidden = !text;
 }
@@ -164,17 +233,16 @@ async function poll() {
   if (polling) return;
   polling = true;
   while (!document.hidden && me) {
-    // iOS can leave a request of a sleeping page hanging: none is waited for longer than this.
-    const limit = AbortSignal.timeout(30000);
     try {
-      const doc = await api("GET", `/v1/feed?after=${seq}&wait=${seq ? 20 : 0}`, undefined, limit);
-      problem = "";
-      if (doc.items.length || doc.agent_up !== agentUp || !seq) take(doc);
+      const doc = await api("GET", `/v1/feed?after=${seq}&wait=${loaded ? 20 : 0}`);
+      offline = false;
+      if (doc.items.length || doc.agent_up !== agentUp || !loaded) take(doc);
       else drawBanner();
-      seq = doc.seq;
+      loaded = true;
     } catch (error) {
       if (error.status === 401) { me = null; start(); break; }
-      say("Can't reach Iris's box. Is Tailscale on?");
+      offline = true;
+      drawBanner();
       await new Promise((r) => setTimeout(r, 2000));
     }
   }
@@ -189,7 +257,7 @@ async function answer(item, choice) {
     await api("POST", `/v1/approvals/${item.request_id}`, { choice });
     say("");
   } catch (error) {
-    say(error.status === 409 ? "That one is no longer open." : "Your answer did not get through. Try again.");
+    say(error.status === 409 ? "That one is no longer open." : "Your answer was not confirmed. The card will show whether it counted.");
   }
   busy.delete(item.id);
   drawAsks();
@@ -260,9 +328,17 @@ function bytes(text) {
 
 async function subscribe() {
   const worker = await navigator.serviceWorker.ready;
-  const old = await worker.pushManager.getSubscription();
+  let old = await worker.pushManager.getSubscription();
+  // The box forgets a subscription its push service has ended, and one of another key is no
+  // use to it: a new one is made then.
+  const key = old?.options?.applicationServerKey;
+  if (old && (!me.push || (key && String(new Uint8Array(key)) !== String(bytes(me.push_key))))) {
+    await old.unsubscribe();
+    old = null;
+  }
   const sub = old || await worker.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: bytes(me.push_key) });
   await api("PUT", "/v1/push", { endpoint: sub.endpoint });
+  me.push = true;
 }
 
 async function bell() {
@@ -301,18 +377,30 @@ async function start() {
   } catch (error) {
     me = null;
     if (error.status !== 401) {
-      say(error.status === 403 ? "Open this page by its tailnet address." : "Can't reach Iris's box. Is Tailscale on?");
-      if (!error.status) setTimeout(start, 3000);
+      if (error.status === 403) return say("Open this page by its tailnet address.");
+      offline = true;
+      drawBanner();
+      setTimeout(start, 3000);
       return;
     }
   }
   for (const id of ["feed", "say", "new"]) $(id).hidden = !me;
   $("pair").hidden = Boolean(me);
-  if (!me) { items.clear(); seq = 0; $("asks").hidden = true; return; }
-  problem = "";
+  offline = false;
+  if (!me) { items.clear(); drawn.clear(); seq = 0; loaded = false; $("asks").replaceChildren(); $("asks").hidden = true; drawBanner(); return; }
   drawBanner();
   poll();
   bell();
+}
+
+// iOS lays the keyboard over the page: the page is made as high as what is left.
+function fit() {
+  document.body.style.height = `${window.visualViewport.height}px`;
+  window.scrollTo(0, 0);
+}
+if (window.visualViewport) {
+  window.visualViewport.addEventListener("resize", fit);
+  window.visualViewport.addEventListener("scroll", fit);
 }
 
 document.addEventListener("visibilitychange", () => {

@@ -68,7 +68,14 @@ def app(rig, folder):
     env = folder / "agent.env"
     env.write_text(f"API_SERVER_KEY={TOKEN}\n")
     rung = []
-    return hub_module.Hub(Store(folder / "app"), Agent(rig.url, env), rung.append), rung
+    hub_module.POLL_S = 3600  # the test looks for approvals itself
+    hub = hub_module.Hub(
+        Store(folder / "app"),
+        Agent(rig.url, env),
+        lambda title, tag: rung.append(title),
+    )
+    hub.start()
+    return hub, rung
 
 
 def reply(hub, message, state):
@@ -85,7 +92,13 @@ def reply(hub, message, state):
 def one_plan(hub, choice, number):
     """Send a message that leads to a plan, answer its card; (the card, the reply)."""
     message = hub.send(f"message-{number:04d}", "restart it", True)
-    check(message["state"] == "sent", "the agent takes the app's message")
+    until(lambda: hub.store.get(message["id"])["state"] == "sent", "the handing over")
+    runs = hub.agent.call("GET", "/v1/runs")["runs"]
+    mine = [r for r in runs if r["session_id"] == message["session"]]
+    check(
+        len(mine) == 1 and mine[0]["created_at"] >= message["at"] - 1,
+        "the agent takes the app's message, and it can be looked up when the answer is lost",
+    )
 
     def card():
         hub.look()

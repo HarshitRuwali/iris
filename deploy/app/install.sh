@@ -66,9 +66,12 @@ if [ "$restart" -eq 1 ]; then
   run systemctl --user restart iris-app
 fi
 
+[ "$restart" -eq 1 ] && exit 0
+
 cat <<'NEXT'
 
-Installed. Not started, not enabled. Next:
+Installed. If iris-app is running already, restart it now (systemctl --user restart iris-app):
+until then the old program serves the new page. The first time:
   1. iris-app --check                              the agent (iris-claude-runs) must answer
   2. systemctl --user enable --now iris-app
   3. tailscale serve --bg --https=8443 http://127.0.0.1:8664

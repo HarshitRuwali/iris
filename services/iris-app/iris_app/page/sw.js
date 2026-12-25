@@ -18,7 +18,8 @@ self.addEventListener("fetch", (event) => {
     try {
       const reply = await fetch(event.request, { signal: AbortSignal.timeout(4000) });
       if (reply.ok) await cache.put(path, reply.clone());
-      return reply;
+      if (reply.status < 500) return reply;
+      return await cache.match(path) || reply;
     } catch {
       return await cache.match(path) || Response.error();
     }
@@ -27,11 +28,18 @@ self.addEventListener("fetch", (event) => {
 
 self.addEventListener("push", (event) => event.waitUntil((async () => {
   let title = "Iris has something for you";
+  let tag = "iris"; // one notification of each kind: a finished job does not hide a question
+  let body = "";
   try {
     const reply = await fetch("/v1/notice", { signal: AbortSignal.timeout(5000) });
-    if (reply.ok) title = (await reply.json()).title || title;
+    if (reply.ok) {
+      const notice = await reply.json();
+      title = notice.title || title;
+      tag = notice.tag || tag;
+      if (notice.waiting && tag !== "ask") body = `${notice.waiting} waiting for your yes`;
+    }
   } catch { /* off the tailnet: the general words do */ }
-  await self.registration.showNotification(title, { tag: "iris", renotify: true, icon: "/icon.png" });
+  await self.registration.showNotification(title, { body, tag, renotify: true, icon: "/icon.png" });
 })()));
 
 self.addEventListener("notificationclick", (event) => {

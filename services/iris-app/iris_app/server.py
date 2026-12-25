@@ -21,7 +21,6 @@ import json
 import logging
 import pathlib
 import re
-from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -29,7 +28,7 @@ from urllib.parse import parse_qs, urlsplit
 from . import push
 from .agent import AgentError
 from .hub import Hub
-from .store import Store
+from .store import NameTaken, Store
 
 _log = logging.getLogger("iris_app.server")
 
@@ -99,6 +98,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Cache-Control", "no-store")
+        if self.close_connection:
+            self.send_header("Connection", "close")
         for name, value in headers.items():
             self.send_header(name.replace("_", "-"), value)
         self.end_headers()
@@ -112,7 +113,6 @@ class Handler(BaseHTTPRequestHandler):
         """The request's JSON object."""
         length = self.headers.get("Content-Length") or "0"
         if not length.isdecimal() or int(length) > MAX_BODY:
-            self.close_connection = True
             raise Refused(413, "too large")
         raw = self.rfile.read(int(length))
         if not (self.headers.get("Content-Type") or "").startswith("application/json"):
@@ -139,11 +139,13 @@ class Handler(BaseHTTPRequestHandler):
         header = self.headers.get("Authorization") or ""
         token = header[7:].strip() if header.startswith("Bearer ") else ""
         if not token:
-            try:
-                cookie = SimpleCookie(self.headers.get("Cookie") or "").get(COOKIE)
-            except CookieError:
-                cookie = None
-            token = cookie.value if cookie else ""
+            # Read by hand: a cookie another service on this host set may be malformed, and
+            # the standard parser gives up on all of them then.
+            pairs = (c.split("=", 1) for c in self.headers.get("Cookie", "").split(";"))
+            found = [
+                p[1].strip() for p in pairs if len(p) == 2 and p[0].strip() == COOKIE
+            ]
+            token = found[0] if found else ""
         name = self.app.store.device(token, self.login()) if token else None
         if name is None:
             raise Refused(401, "this device is not paired")
@@ -158,6 +160,13 @@ class Handler(BaseHTTPRequestHandler):
     # ---- routes ------------------------------------------------------------------------------
 
     def dispatch(self) -> None:
+        # What is left unread of a body would be taken for the next request, and serve hands
+        # the connection to the next one who asks: so it is closed then.
+        reading = self.command in ("GET", "HEAD")
+        if "Transfer-Encoding" in self.headers or (
+            reading and self.headers.get("Content-Length", "0") != "0"
+        ):
+            self.close_connection = True
         try:
             self.login()
             url = urlsplit(self.path)
@@ -171,6 +180,7 @@ class Handler(BaseHTTPRequestHandler):
             self.same_origin()
             self.change(url.path, self.body())
         except Refused as exc:
+            self.close_connection = True
             self.reply(exc.status, exc.doc)
         except AgentError:
             self.reply(502, {"error": "Iris is not reachable"})
@@ -203,7 +213,9 @@ class Handler(BaseHTTPRequestHandler):
                 },
             )
         elif path == "/v1/notice":
-            self.reply(200, {"title": app.store.meta("notice")})
+            waiting = len(app.store.find("approval", "pending"))
+            notice = json.loads(app.store.meta("notice") or "{}")
+            self.reply(200, {"title": "", "tag": "", **notice, "waiting": waiting})
         else:
             raise Refused(404, "not found")
 
@@ -227,7 +239,7 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/v1/messages":
             self.message(body)
         elif path == "/v1/push/test":
-            self.app.pusher.notify("Notifications work")
+            self.app.pusher.notify("Notifications work", "test")
             self.reply(202, {})
         elif approval:
             self.approve(approval.group(1), body)
@@ -243,7 +255,12 @@ class Handler(BaseHTTPRequestHandler):
         if not (isinstance(name, str) and DEVICE.fullmatch(name)):
             raise Refused(400, "the name may hold letters, digits, dot, dash")
         code = re.sub(r"\s", "", code) if isinstance(code, str) else ""
-        token = self.app.store.pair(code, name, self.login())
+        try:
+            token = self.app.store.pair(code, name, self.login())
+        except NameTaken:
+            raise Refused(
+                409, "a phone with that name is paired; use another"
+            ) from None
         if token is None:
             raise Refused(403, "that code is wrong or too old")
         _log.info("paired %s", name)

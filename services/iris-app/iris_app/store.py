@@ -34,6 +34,10 @@ CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
 """
 
 
+class NameTaken(Exception):
+    """A phone with that name is paired already."""
+
+
 def digest(text: str) -> str:
     """How a token or a code is stored."""
     return hashlib.sha256(text.encode()).hexdigest()
@@ -117,11 +121,13 @@ class Store:
 
     def find(self, kind: str, state: str) -> list[dict[str, Any]]:
         """The items of a kind in a state, oldest first."""
+        query = (
+            "SELECT * FROM items WHERE kind=? AND json_extract(body,'$.state')=? "
+            "ORDER BY at"
+        )
         with self.changed:
-            rows = self.db.execute(
-                "SELECT * FROM items WHERE kind=? ORDER BY at", (kind,)
-            ).fetchall()
-        return [i for i in map(_item, rows) if i.get("state") == state]
+            rows = self.db.execute(query, (kind, state)).fetchall()
+        return list(map(_item, rows))
 
     def feed(self, after: int, wait: float) -> tuple[int, list[dict[str, Any]]]:
         """The items changed after `after` (0: the newest ones), waiting up to `wait` seconds
@@ -137,9 +143,8 @@ class Store:
                 if rows or left <= 0:
                     break
                 self.changed.wait(min(left, LOOK_S))  # `iris-app --post` cannot wake us
-            last = int(self.meta("seq") or 0)
         items = sorted(map(_item, rows), key=lambda i: i["at"])
-        return max(after, last), items
+        return max([after, *(i["seq"] for i in items)]), items
 
     # ---- small values --------------------------------------------------------------------
 
@@ -165,7 +170,8 @@ class Store:
 
     def pair(self, code: str, name: str, login: str) -> str | None:
         """The new device's token, or None when the code is wrong, used or too old. A code
-        is void after a few wrong tries. A device with the same name is replaced."""
+        is void after a few wrong tries. NameTaken, and the code stays good, when a device
+        has that name."""
         with self.change() as db:
             row = db.execute("SELECT value FROM meta WHERE key='code'").fetchone()
             now = json.loads(row["value"]) if row else {}
@@ -177,10 +183,12 @@ class Store:
                     "UPDATE meta SET value=? WHERE key='code'", (json.dumps(now),)
                 )
                 return None
+            if db.execute("SELECT 1 FROM devices WHERE name=?", (name,)).fetchone():
+                raise NameTaken
             db.execute("DELETE FROM meta WHERE key='code'")
             token = secrets.token_urlsafe(32)
             db.execute(
-                "INSERT OR REPLACE INTO devices VALUES(?,?,?,?,NULL,NULL)",
+                "INSERT INTO devices VALUES(?,?,?,?,NULL,NULL)",
                 (name, digest(token), login, time.time()),
             )
         return token
