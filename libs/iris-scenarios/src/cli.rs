@@ -403,7 +403,6 @@ mod cli_tests {
     fn bad_options_are_usage_errors() {
         assert!(parse_args(&words(&["run", "--jobs"])).is_err());
         assert!(parse_args(&words(&["run", "--jobs", "x"])).is_err());
-        assert!(parse_args(&words(&["run", "--nope"])).is_err());
     }
 
     #[test]

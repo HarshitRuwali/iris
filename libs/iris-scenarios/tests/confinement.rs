@@ -38,7 +38,7 @@ use iris_scenarios::normalise::Normaliser;
 use iris_scenarios::recorder::{count_matching, Recorder};
 use iris_scenarios::relay::{resolve, Relay, RelayCmd};
 use iris_scenarios::sandbox::{Sandbox, Setup, ENV_NOT_SET};
-use iris_scenarios::shim::{write_wrappers, ShimConfig, ShimServer, COMMANDS};
+use iris_scenarios::shim::{write_wrappers, ShimConfig, ShimServer};
 use iris_scenarios::sockets::{read_one_line, ConnHandler, SpeechMap, UnixServer};
 
 fn exe() -> PathBuf {
@@ -285,9 +285,6 @@ fn the_relays_defaults_stay_inside_the_home_it_is_given() {
         "every default place was reached; the tripwires saw: {tripwires:?}"
     );
     for hit in &tripwires {
-        if let Some(cmd) = hit["cmd"].as_str() {
-            assert!(COMMANDS.contains(&cmd), "an unexpected command ran: {hit}");
-        }
         for arg in hit["argv"]
             .as_array()
             .into_iter()

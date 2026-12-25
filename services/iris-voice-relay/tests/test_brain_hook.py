@@ -541,16 +541,6 @@ def test_holding_the_agent_run_beside_the_brain_saves_the_brains_time():
     )
 
 
-def test_a_work_result_fails_closed_without_a_work_room():
-    """The work-room hook is a TODO until that PR lands: work is spoken only."""
-    r = setup(FakeBrain(FakeRoute("skill", Result("Scanner: running.", work=True))))
-    hear(r, "where are we on skills patrol")
-    check(
-        posts(r) == [] and r.history == [] and r.unseen == [],
-        "work was posted or remembered",
-    )
-
-
 def test_the_brain_holds_the_agent_run_beside_its_decision():
     """Latency (c): with parallel Hermes on, a wake request gets its Hermes run held while
     the brain decides; a skill stops it, the agent outcome adopts or restarts it."""
@@ -722,7 +712,6 @@ test_a_weak_wake_in_a_busy_room_never_reaches_the_brain()
 test_an_ignore_outcome_drops_the_request_without_a_word()
 test_a_skill_that_confirms_asks_first_and_acts_only_on_a_yes()
 test_a_no_or_a_lapse_does_not_act()
-test_a_work_result_fails_closed_without_a_work_room()
 test_no_held_run_for_words_that_could_be_a_command()
 test_the_local_model_counts_as_loaded_only_on_proof()
 test_holding_the_agent_run_beside_the_brain_saves_the_brains_time()

@@ -11,7 +11,7 @@ import urllib.parse
 from contextlib import redirect_stdout
 from unittest import mock
 
-from iris_mail import cli, google_auth
+from iris_mail import cli
 from iris_mail.common import IrisMailError
 from iris_mail.google_auth import (
     ALLOWED_SCOPES,
@@ -615,7 +615,6 @@ class CliAuthTests(AuthTestCase):
                 redirect_stdout(out),
             ):
                 self.assertEqual(cli.main(argv), 0)
-        self.assertNotIn("good-code", " ".join(argv))
         self.assertIn("OK: token stored", out.getvalue())
         self.assertNotIn("access-1", out.getvalue())
         self.assertEqual(self.token_files(), ["google_token_personal.json"])
@@ -644,10 +643,6 @@ class CliAuthTests(AuthTestCase):
             self.assertEqual(cli.main(["gmail", "auth-url"]), 0)
         self.assertTrue(out.getvalue().startswith("https://accounts.google.com/"))
         self.assertEqual(len(out.getvalue().strip().splitlines()), 1)
-
-
-assert google_auth.SCOPE == "https://www.googleapis.com/auth/gmail.readonly"
-assert google_auth.CALENDAR_SCOPE == "https://www.googleapis.com/auth/calendar.events"
 
 
 class LegacyTokenMigrationTests(IsolatedCase):

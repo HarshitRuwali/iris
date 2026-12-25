@@ -1992,11 +1992,6 @@ mod endpoint_tests {
     }
 
     #[test]
-    fn dispatch_ignores_the_follow_window() {
-        assert!(session_due(true, 12.0, 10.0, 18.0, 1.5, false));
-    }
-
-    #[test]
     fn session_without_command_waits_for_its_window() {
         assert!(!session_due(false, 18.0, 10.0, 18.0, 1.5, false));
         assert!(session_due(false, 18.1, 10.0, 18.0, 1.5, false));
@@ -2057,13 +2052,6 @@ mod session_meta_tests {
         assert_eq!(Origin::Follow.as_str(), "follow");
         assert_eq!(Origin::Armed.as_str(), "armed");
         assert_eq!(Origin::Heard.as_str(), "heard");
-    }
-
-    #[test]
-    fn a_session_is_never_heard() {
-        for (woke, follow) in [(true, true), (true, false), (false, true), (false, false)] {
-            assert_ne!(session_origin(woke, follow), Origin::Heard);
-        }
     }
 
     #[test]

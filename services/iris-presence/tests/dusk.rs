@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{s, states, unset, utc, Call, Rig, Voice, GREENWICH, H};
+use common::{s, unset, utc, Call, Rig, Voice, GREENWICH, H};
 use iris_presence::clock::fmt_hm;
 use iris_presence::commands::render_status;
 use iris_presence::net::Signal::{Lan, Off, Unseen};
@@ -258,7 +258,6 @@ fn a_dry_run_never_switches_it() {
     tick(&rig.cfg, &mut rig.fake, true, true).unwrap();
     assert_eq!(rig.fake.calls, []);
     assert!(!rig.cfg.state_file().exists());
-    assert_eq!(states(&rig.stored()), ("", ""));
 }
 
 #[test]

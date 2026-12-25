@@ -152,7 +152,6 @@ for result in (links, json.dumps(links), json.dumps({"result": json.dumps(links)
     expect(learned == [WORK_ID], f"learned {learned} from {type(result).__name__}")
     expect(call("t3_thread_list", {"environmentId": WORK_ID}), "and then it marks")
 w._post_tool_call(tool_name="terminal", result=json.dumps(links))
-expect(True, "another tool's result is ignored")
 
 # ---- iris-mail on the work account ---------------------------------------------------------
 reset()
@@ -207,7 +206,6 @@ expect(
     "no session, no marker, no error",
 )
 w._pre_tool_call(tool_name="terminal", args={"command": object()}, session_id=SESSION)
-expect(True, "odd arguments never raise")
 os.environ["IRIS_DATA_DIR"] = "/proc/nonexistent/iris"
 logging.disable(logging.CRITICAL)  # the plugin logs the failure it swallows
 w._pre_tool_call(
@@ -215,7 +213,6 @@ w._pre_tool_call(
     args={"command": "iris-mail --account work"},
     session_id=SESSION,
 )
-expect(True, "an unwritable data dir never raises")
 logging.disable(logging.NOTSET)
 os.environ["IRIS_DATA_DIR"] = str(DATA)
 # the owner's always-work labels: a made-up organisation in a file outside the data dir

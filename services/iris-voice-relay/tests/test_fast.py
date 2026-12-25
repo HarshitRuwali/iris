@@ -871,7 +871,6 @@ def test_a_drop_is_refused_unless_it_hits_a_long_follow_up_without_her_name():
     said = "we should book the flight for tuesday"
     # the listener strips the wake phrase, so a wake session has no name in its text:
     # whatever the model thinks, it was addressed to her
-    refused(said, "wake session")
     r = refused(said, "wake session")
     ((_, run),) = r.runs.items()
     check(run["text"] == said and run["you"].text == said, f"{run}")

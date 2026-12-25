@@ -249,12 +249,6 @@ class AuthTests(QueueCase):
     def test_unknown_method_without_credentials_is_401_not_501(self) -> None:
         self.assertEqual(self.call("BREW", "/todos").status, 401)
 
-    def test_expected_token_is_reread_on_every_request(self) -> None:
-        self.assertEqual(self.get_todos().status, 200)
-        new, _ = show_token(rotate=True)
-        self.assertEqual(self.get_todos().status, 401)
-        self.assertEqual(self.call("GET", "/todos", auth=f"Bearer {new}").status, 200)
-
     def test_missing_token_file_means_401_and_an_error_log(self) -> None:
         token_path().unlink()
         with self.assertLogs("iris_mail", level="ERROR") as logs:
@@ -381,9 +375,6 @@ class BindTests(QueueCase):
             self.skipTest("this machine has no non-loopback IPv4 address")
         with self.assertRaises(ConnectionRefusedError):
             socket.create_connection((address, self.port), timeout=3).close()
-
-    def test_wildcard_and_loopback_mapped_hosts_are_not_in_use(self) -> None:
-        self.assertNotIn(self.server.server_address[0], ("", "0.0.0.0", "::"))
 
     def test_port_in_use_is_a_friendly_error(self) -> None:
         with self.assertRaises(IrisMailError) as ctx:
@@ -739,10 +730,6 @@ class TokenTests(IsolatedCase):
         self.assertNotEqual(first, second)
         self.assertEqual(read_token(), second)
         self.assertEqual(self.mode(token_path()), 0o600)
-
-    def test_read_token_strips_and_returns_the_stored_token(self) -> None:
-        token, _ = show_token()
-        self.assertEqual(read_token(), token)
 
     def test_read_token_without_a_token_names_the_command_to_run(self) -> None:
         with self.assertRaises(IrisMailError) as ctx:

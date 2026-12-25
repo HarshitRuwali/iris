@@ -106,7 +106,6 @@ class MediaTagTests(unittest.TestCase):
         for tag, template in itertools.product(MEDIA_TAGS, templates):
             with self.subTest(tag=tag, template=template):
                 out = strip_media_tags(template.format(tag))
-                self.assertNotIn("media:", out.lower())
                 self.assertNotRegex(out, r"(?i)media\s*:")
 
     def test_text_around_a_tag_stays(self) -> None:
