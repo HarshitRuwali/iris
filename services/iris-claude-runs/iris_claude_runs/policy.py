@@ -24,7 +24,13 @@ The rules, in order:
    `~/.gnupg`, `~/.claude.json`, `~/.config/*/credentials*` and files named like keys, tokens
    or `.env`. Paths are resolved first (`~`, `$HOME`, relative paths after a `cd`, symlinks).
 5. Write, Edit and NotebookEdit only work inside the run's own work directory.
-6. MCP tools are allowed by name (read-only T3 tools and memory reads, plus any glob in
+6. Plans (off unless `plans`) turn 2 and 3 round: a shell command runs without asking only
+   when it is known to just look (`readonly.py`), and everything else, root included, needs a
+   yes. Where there is a read-only sandbox (`locked.py`) scripts and files in the work folder
+   run without asking too: they cannot reach anything else. `ProposePlan` asks the owner once for a whole job, and
+   after the yes runs exactly the commands it listed, once, in an empty folder that holds only
+   the files the plan carries, which the owner is shown whole. A deny glob or a secret file is refused even then. A command that only looks is never asked about.
+7. MCP tools are allowed by name (read-only T3 tools and memory reads, plus any glob in
    `mcp_allow`); every other MCP tool is refused, and so is an unknown tool.
 
 This is a guard inside the agent, not a sandbox: anything running outside it can still do
@@ -34,6 +40,7 @@ all of this, and a command can be written that no pattern matches.
 from __future__ import annotations
 
 import fnmatch
+import hashlib
 import importlib.util
 import logging
 import os
@@ -45,23 +52,53 @@ from typing import Any, NamedTuple
 
 import yaml
 
+from . import readonly
+
 _log = logging.getLogger("iris_claude_runs.policy")
 
 SHELL_TOOLS = frozenset({"Bash"})
 WRITE_TOOLS = frozenset({"Write", "Edit", "NotebookEdit"})
 FILE_TOOLS = frozenset({"Read", "Grep", "Glob"}) | WRITE_TOOLS
 # Built-in tools with no file or shell argument to judge.
-OPEN_TOOLS = frozenset({"WebFetch", "WebSearch", "Skill", "Agent", "Task", "TodoWrite"})
+OPEN_TOOLS = frozenset(
+    {
+        "WebFetch",
+        "WebSearch",
+        "Skill",
+        "Agent",
+        "Task",
+        "TodoWrite",
+        "a2a_call",
+        "a2a_status",
+        "a2a_ask_all",
+    }
+)
+PLAN_TOOL = "ProposePlan"
 # Claude's shell tool is the plugins' "terminal" tool.
 PLUGIN_TOOL = "terminal"
 MAX_SEGMENTS = (
-    64  # shell segments of one command that are matched against the deny globs
+    200  # shell segments of one command that are matched against the deny globs
 )
 ELEVATIONS = ("refuse", "ask")
 
 DESTRUCTIVE_REPLY = (
     "That one needs your go-ahead in Matrix. Do not run it and do not ask about it by "
     "voice: answer 'That one needs your go-ahead in Matrix.' and stop."
+)
+PLAN_REPLY = (
+    "This is not known to only look. If it does only look, do it with plain commands (grep, "
+    "jq, awk, curl without -X or -d) and no script. If it changes something, it needs the "
+    "owner's yes: finish the read-only checks, then "
+    "call ProposePlan once with every command the job needs; after a yes it runs them. "
+    "Do not look for another way to do it without asking."
+)
+PLAN_REPLY_LOCKED = (
+    "This was not run: it is not known to only look. Looking is free, also through ssh, and "
+    "so are scripts (python3, perl, node) on this machine and files in your working folder, "
+    "by relative names; a script has no network, so save what it needs with curl -o first. "
+    "If this changes something else, it needs the owner's yes: finish the read-only checks, "
+    "then call ProposePlan once with every command the job needs. "
+    "Do not look for another way to do it without asking."
 )
 INSTALL_REPLY = (
     "Installing needs approval in Matrix. Post one Matrix message (iris-matrix-send) with "
@@ -96,11 +133,15 @@ DESTRUCTIVE = [
         r"(?<![\w-])(?:shutdown|reboot|poweroff|halt)\b",
         r"\bsystemctl\b[^\n;&|]*\b(?:reboot|poweroff|halt|kexec|isolate)\b",
         r"\bsystemctl\b[^\n;&|]*\b(?:stop|disable|mask|kill|restart|reload|try-restart)\b",
+        r"\bsystemctl\b[^\n;&|]*\s(?:start|enable|unmask|edit|set-property|revert)\b",
         rf"\bservice\s+{_SERVICES}\s+(?:stop|restart)\b",
         (
-            r"\b(?:docker|podman)(?:[- ]compose)?\s+(?:(?:container|image|volume|network|system)\s+)?"
-            r"(?:rm|rmi|prune|kill|down|run|exec|create|up)\b"
+            r"\b(?:docker|podman)(?:-compose)?\s[^\n;&|]*?(?<=\s)"
+            r"(?:rm|rmi|prune|kill|down|run|exec|create|up|stop|restart|start|update|rename)(?=\s|$)"
         ),
+        # A shell handed to another host. A plain connection test (/dev/tcp, nc -z) is not one.
+        r"(?<![\w-])(?:ba|z|da|k)?sh\s+(?:-\w+\s+)*-\w*i\w*\b[^\n]*/dev/(?:tcp|udp)/",
+        r"(?<![\w-])(?:nc|ncat|netcat)\b[^\n;&|]*(?:\s-\w*[ec]\w*\s+\S*sh\b|--(?:sh-)?exec\b)",
         r"\b(?:drop\s+(?:table|database|schema)|truncate\s+table)\b",
         r"\bdelete\s+from\b",
         (
@@ -118,6 +159,55 @@ DESTRUCTIVE = [
             r"\b(?:node|perl|ruby)\s+(?:-\S+\s+)*-e\b[\s\S]*"
             r"(?:rmSync|rmdirSync|unlinkSync|child_process|unlink|rmtree|system|exec|spawn)"
         ),
+    )
+]
+# Changes to hosts, guests, storage, network and accounts. A dry run is not one.
+DRY = r"(?![^\n;&|]*\s(?:--check|-C|--syntax-check|--list-\w+|--version|--help|--dry-run)\b)"
+INFRA = [
+    re.compile(p)
+    for p in (
+        (
+            r"(?<![\w-])(?:qm|pct)\s+(?!(?:list|config|status|showcmd|pending|listsnapshot|help)\b)"
+            r"[a-z]"
+        ),
+        r"(?<![\w-])(?:pvesh\s+(?:create|set|delete)|pveum\s+\S+\s+(?:add|modify|delete))\b",
+        r"(?<![\w-])(?:vzdump|qmrestore|pct\s+restore|proxmox-backup-client\s+(?:restore|prune))\b",
+        rf"(?<![\w-])ansible-playbook\b{DRY}\s",
+        (
+            rf"(?<![\w-])ansible\s{DRY}[^\n;&|]*(?:-m|--module-name)[\s=]*(?:\w+\.)*(?:copy|file|"
+            r"lineinfile|blockinfile|replace|template|apt|dnf|yum|package|pip|service|systemd|"
+            r"systemd_service|user|group|authorized_key|cron|mount|reboot|get_url|unarchive|"
+            r"docker_\w+|community\S+)\b"
+        ),
+        r"(?<![\w-])(?:terraform|tofu)\s+(?:-\S+\s+)*(?:apply|destroy|import|taint|state\s+(?:rm|mv|push))\b",
+        (
+            r"(?<![\w-])kubectl\s+(?:-\S+\s+)*(?:delete|apply|create|patch|scale|drain|cordon|uncordon|"
+            r"taint|label|annotate|edit|replace|set|exec|cp|rollout\s+(?:restart|undo|pause|resume))\b"
+        ),
+        r"(?<![\w-])helm\s+(?:install|upgrade|uninstall|rollback)\b",
+        (
+            r"(?<![\w-])(?:zfs|zpool)\s+(?:destroy|create|set|rollback|rename|receive|promote|"
+            r"add|remove|attach|detach|replace|offline|online|clear|labelclear|import|export|upgrade)\b"
+        ),
+        r"(?<![\w-])(?:lv|vg|pv)(?:remove|create|reduce|extend|resize|change|rename|convert)\b",
+        r"(?<![\w-])(?:resize2fs|xfs_growfs|e2fsck|fsck\S*|swapoff|umount|mount\s+-)\b",
+        r"(?<![\w-])ip6?tables(?:-restore\b|\s[^\n;&|]*(?<!\S)-(?:A|D|I|R|F|X|P|N|Z)\b)",
+        r"(?<![\w-])nft\s+(?:-\S+\s+)*(?:add|delete|flush|insert|replace|create|-f)\b",
+        r"(?<![\w-])(?:ufw|firewall-cmd)\s+(?!status\b|--list|--get|--state)\S",
+        r"(?<![\w-])ip\s+(?:-\S+\s+)*(?:link|addr|address|route|rule|neigh)\s+(?:add|del|delete|set|change|replace|flush)\b",
+        r"(?<![\w-])tailscale\s+(?:up|down|set|logout|login|serve|funnel|cert|switch|update)\b(?!\s+status)",
+        r"(?<![\w-])(?:useradd|usermod|userdel|groupadd|groupdel|adduser|deluser|chpasswd|visudo|ssh-copy-id)\b",
+        r"(?<![\w-])passwd\b(?!\s+(?:-S|--status)\b)(?=\s|$)",
+        r"(?<![\w-])crontab\s+(?!-l\b|-u\s+\S+\s+-l\b)\S",
+        r"(?<![\w-])sed\s+(?:-\S+\s+)*(?:-\w*i|--in-place)",
+        r">{1,2}\s*/(?!dev/(?:null|stdout|stderr|tcp/|udp/)|tmp/)\S",
+        r"(?<![\w-])tee\s+(?:-\S+\s+)*/(?!dev/null|tmp/)",
+        r"(?<![\w-])(?:cp|install|scp|rsync)\s[^\n;&|]*\s\S*:?/(?:etc|usr|opt|root|boot|var)/\S*\s*(?:$|\n)",
+        r"\bcurl\b[^\n;&|]*\s(?:-X|--request)[\s=]*(?:POST|PUT|PATCH|DELETE)\b",
+        r"\bcurl\b(?![^\n;&|]*\s(?:-G|--get)\b)[^\n;&|]*\s(?:-d|--data\S*|--json|-F|--form|-T|--upload-file)[\s=]",
+        r"\bjournalctl\b[^\n;&|]*\s--(?:vacuum|rotate|relinquish|setup|update)",
+        r"(?<![\w-])(?:hostnamectl|timedatectl|localectl)\s+set-",
+        r"(?<![\w-])(?:update-grub|update-initramfs|grub-install|proxmox-boot-tool\s+\w*(?:init|refresh))\b",
     )
 ]
 INSTALL = [
@@ -156,11 +246,15 @@ SECRET_NAMES = [
     for p in (
         r"recovery-key",
         r"(?:^|/)auth\.json$",
+        r"^/proc/[^/]+/(?:task/[^/]+/)?(?:environ|mem|root|cwd|fd)(?:/|$)",
         r"(?:^|/)mcp-tokens(?:/|$)",
         r"(?:^|/)\.env(?:\.(?!example$|sample$|template$)[^/]*|[*?][^/]*)?$",
         r"(?:^|/)[^/]*token[^/]*\.json$",
         r"\.(?:key|pem|p12)$",
         r"(?:^|/)\.netrc$",
+        r"(?:^|/)\.git-credentials$",
+        r"(?:^|/)\.credentials\.json$",
+        r"(?:^|/)\.config/gh/hosts\.yml$",
         r"(?:^|/)\.(?:aws|kube|docker)/(?:credentials|config)(?:/|$)",
     )
 ]
@@ -170,22 +264,35 @@ SECRET_TEXT = [
     for p in (
         r"recovery-key",
         r"(?<![\w.-])auth\.json\b",
+        r"/proc/\S*(?:environ|/mem\b|/root\b|/cwd\b|/fd\b)",
+        r"claude-runs[\w.-]*(?:\.env|\.token)",
+        r"a2a-peers",
         r"mcp-tokens",
         r"(?:^|[\s/'\"=:<>])\.env(?!\.(?:example|sample|template)\b)(?!\w)",
         r"token[\w.-]*\.json\b",
         r"[\w.-]+\.(?:key|pem|p12)\b",
         r"(?:^|[\s/'\"=:<>])\.netrc\b",
         r"\.claude\.json\b",
+        r"\.git-credentials\b",
+        r"\.credentials\.json\b",
+        r"gh/hosts\.yml\b",
         r"\.config/[^/\s]+/credentials",
     )
 ]
 # Paths inside a command's text (python code, here-docs, quoted strings).
 PATH_IN_TEXT = re.compile(r"(?:~|\$\{?HOME\}?|/)[^\s'\"`;|&<>()=,]*")
+# Tools that run what their configuration says. (`python3 -m json.tool` loads a json.py that
+# lies where it is started.)
+RUNS_ITS_FILES = re.compile(
+    r"\b(?:ansible|terraform|tofu|helm|kubectl|npm|git|gh)\b|\bansible-|\bjson\.tool\b"
+)
 # Commands that read everything below a directory they are given.
 TREE_READERS = frozenset(
     {"grep", "egrep", "fgrep", "rg", "ag", "ack", "tar", "cp", "rsync", "zip", "scp"}
 )
 GLOB_CHARS = "*?["
+FILE_KEYS = ("file_path", "path", "notebook_path")
+PLAN_FILES_MAX = 6000  # characters of scripts that are still read before a yes
 # MCP tools that only read, by tool name (the part after `mcp__<server>__`).
 MCP_READ_ONLY = frozenset(
     {
@@ -315,7 +422,7 @@ def _glob_covers(pattern: str, root: str) -> bool:
 class Policy:
     """The decision function and what it was built from (plugins, deny globs, paths)."""
 
-    def __init__(
+    def __init__(  # nosafe: SAFE103
         self,
         sudo_gate: types.ModuleType,
         globs: list[str],
@@ -324,18 +431,29 @@ class Policy:
         work_dir: str | os.PathLike[str] | None = None,
         elevation: str = "refuse",
         mcp_allow: tuple[str, ...] | list[str] = (),
+        plans: bool = False,
+        safe_commands: tuple[str, ...] = (),
+        private: tuple[str, ...] = (),
+        locked: frozenset[str] = frozenset(),
     ) -> None:
         """`sudo_gate` recognises elevating commands (required: the server refuses to start
         without the plugin, see main.build_policy). `home` and `work_dir` anchor the path
         rules (the work directory is where a run starts and the only place it may write).
         `elevation` is "refuse" (the service's mode) or "ask" (tests of the approval flow).
-        `mcp_allow` holds extra globs of MCP tool names (`mcp__server__tool`) to allow."""
+        `mcp_allow` holds extra globs of MCP tool names (`mcp__server__tool`) to allow.
+        `plans` turns on ProposePlan (someone must be there to answer it). `safe_commands`
+        are the owner's own commands that only look, each as its first words. `private` holds
+        the service's own files and folders (its tokens, the conversations). `locked` names
+        the programs that are locked away in the read-only sandbox, empty without one."""
         if elevation not in ELEVATIONS:
             raise ValueError(f"elevation must be one of {', '.join(ELEVATIONS)}")
         self.sudo_gate = sudo_gate
         self.globs = [g.lower() for g in globs]
         self.elevation = elevation
         self.mcp_allow = tuple(mcp_allow)
+        self.plans = plans
+        self.safe_commands = tuple(safe_commands)
+        self.locked = locked
         self.home = os.path.realpath(str(home or pathlib.Path.home()))
         default_work = os.path.join(self.home, ".local/share/iris/claude-runs/work")
         self.work_dir = os.path.realpath(str(work_dir or default_work))
@@ -346,6 +464,7 @@ class Policy:
             os.path.join(self.home, ".ssh"),
             os.path.join(self.home, ".gnupg"),
             os.path.join(self.home, ".claude.json"),
+            *(os.path.realpath(p) for p in private),
         ]
         self.allowed_in_roots = [
             os.path.join(hermes, "skills"),
@@ -382,6 +501,8 @@ class Policy:
         """Whether `path` is, or (as a glob) may reach, a secret root's contents."""
         if not _within(path, root):
             return _has_glob(path) and _glob_covers(path, root)
+        if _within(self.work_dir, root) and _within(path, self.work_dir):
+            return False  # the work directory lies in the service's own folder
         return not any(_within(path, ok) for ok in self.allowed_in_roots)
 
     def _covers_secret_tree(self, path: str) -> bool:
@@ -398,7 +519,11 @@ class Policy:
         candidates = [c.lower() for c in (text, *(x.strip() for x in segments)) if c]
         return next((g for g in self.globs if _any_glob(g, candidates)), None)
 
-    def decide(self, tool: str, tool_input: dict[str, Any] | None) -> Decision:
+    def decide(
+        self,
+        tool: str,
+        tool_input: dict[str, Any] | None,
+    ) -> Decision:
         """The verdict on `tool` called with `tool_input` (never raises for odd input)."""
         data = tool_input if isinstance(tool_input, dict) else {}
         if tool in SHELL_TOOLS:
@@ -409,7 +534,96 @@ class Policy:
             return self._mcp(tool)
         if tool in OPEN_TOOLS:
             return ALLOW
+        if tool == PLAN_TOOL and self.plans:
+            return self._plan(data)
         return Decision("deny", DESTRUCTIVE_REPLY)
+
+    def _never(self, text: str) -> Decision | None:
+        """The refusal no approval lifts: a deny glob, or a secret file."""
+        plain = readonly.without_here_docs(text) or text
+        if len(re.split(r"[;&|\n]+", plain)) > MAX_SEGMENTS:
+            return Decision("deny", "That is too long to check. Split it up.")
+        rule = self.deny_rule(text)
+        if rule:
+            return Decision("deny", f"BLOCKED: matches the deny rule '{rule}'.")
+        if self._shell_reads_secret(text):
+            return Decision("deny", SECRET_REPLY)
+        return None
+
+    def _plan(self, data: dict[str, Any]) -> Decision:
+        """A plan becomes one question, unless it holds a command that may never run, or
+        nothing that needs asking."""
+        commands = plan_commands(data)
+        if not commands:
+            return Decision("deny", "The plan lists no commands.")
+        for command in commands:
+            never = self._never(command)
+            if never is not None:
+                return Decision("deny", f"{never.message} The step: {command[:200]}")
+        # A command that is free only because the sandbox holds it may need a yes to work.
+        if all(self._only_looks({"command": c}) for c in commands):
+            return Decision(
+                "deny", "Nothing here needs approval. Run the commands directly."
+            )
+        files = plan_files(data)
+        if files is None:
+            return Decision(
+                "deny",
+                "Each file of a plan needs a plain name and a text, and all of them together "
+                f"at most {PLAN_FILES_MAX} characters.",
+            )
+        for name, text in files.items():
+            never = self._never(text)
+            if never is not None:
+                return Decision("deny", f"{never.message} The file: {name}")
+        shown = "\n".join(
+            [
+                *commands,
+                *(f"--- file {name} ---\n{text}" for name, text in files.items()),
+            ]
+        )
+        digest = hashlib.sha256(shown.encode()).hexdigest()[:16]
+        summary = str(data.get("summary") or "").strip()
+        return Decision(
+            "approve", f"{summary}\nCommands:\n{shown}", shown, f"plan:{digest}"
+        )
+
+    def _runs_own_file(self, command: str) -> bool:
+        """Whether a tool that executes what its files say is given one the agent wrote, by
+        name or by being started in the work folder while something is in it."""
+        found = RUNS_ITS_FILES.search(command)
+        if found is None:
+            return False
+        named = [p for p, _ in self._operands(command)]
+        named += [self.resolve(p) for p in re.findall(r"\bKUBECONFIG=(\S+)", command)]
+        if any(_within(p, self.work_dir) and os.path.exists(p) for p in named):
+            return True
+        gone = re.match(r"\s*(?:cd\s+|git\s+-C\s+)([^\s;&|]+)", command)
+        if gone and not _within(
+            self.resolve(gone.group(1).strip("'\"")), self.work_dir
+        ):
+            return False
+        if found.group(0) == "kubectl":  # it does not look where it is started
+            return False
+        try:
+            return any(os.scandir(self.work_dir))
+        except OSError:
+            return False
+
+    def runs_locked(self, data: dict[str, Any]) -> bool:
+        """Whether a shell call is one for the read-only sandbox. The policy lets it through
+        on that ground, so it must be run there (`localtools.Toolbox`). One of the owner's own
+        commands is not: it may need what the sandbox takes away."""
+        command = str(data.get("command") or "")
+        return (
+            self.plans
+            and set(data) <= {"command", "timeout", "description"}
+            and readonly.looks_locked(command, self.locked)
+            and (
+                readonly.looks_only(command)
+                or not readonly.looks_only(command, self.safe_commands)
+            )
+        )
 
     def _mcp(self, tool: str) -> Decision:
         name = tool.split("__", 2)[-1]
@@ -421,13 +635,20 @@ class Policy:
 
     def _shell(self, data: dict[str, Any]) -> Decision:
         text = "\n".join(strings_in(data))
+        if self.plans:
+            return self._never(text) or self._free(data)
+        quiet = self._only_looks(data)
+        if quiet:
+            return self._never(text) or ALLOW
+        if len(re.split(r"[;&|\n]+", text)) > MAX_SEGMENTS:
+            return Decision("deny", "That is too long to check. Split it up.")
         elevated = self._elevated(data)
         if elevated is not None:
             return elevated
         rule = self.deny_rule(text)
         if rule:
             return Decision("deny", f"BLOCKED: matches the deny rule '{rule}'.")
-        if any(p.search(text) for p in DESTRUCTIVE):
+        if any(p.search(text) for p in (*DESTRUCTIVE, *INFRA)):
             return Decision("deny", DESTRUCTIVE_REPLY)
         if any(p.search(text) for p in INSTALL) or (
             DOWNLOAD.search(text) and RUN_FILE.search(text)
@@ -436,6 +657,21 @@ class Policy:
         if self._shell_reads_secret(text):
             return Decision("deny", SECRET_REPLY)
         return ALLOW
+
+    def _free(self, data: dict[str, Any]) -> Decision:
+        """With plans on: run it, or say that it needs a yes."""
+        if self.runs_locked(data) or self._only_looks(data):
+            return ALLOW
+        return Decision("deny", PLAN_REPLY_LOCKED if self.locked else PLAN_REPLY)
+
+    def _only_looks(self, data: dict[str, Any]) -> bool:
+        """Whether a shell call is known to change nothing."""
+        command = str(data.get("command") or "")
+        return (
+            set(data) <= {"command", "timeout", "description"}
+            and readonly.looks_only(command, self.safe_commands, root=self.plans)
+            and not self._runs_own_file(command)
+        )
 
     def _shell_reads_secret(self, text: str) -> bool:
         """Whether a shell command names a secret: by file name, by a path (resolved from
@@ -491,11 +727,10 @@ class Policy:
         )
 
     def _file(self, tool: str, data: dict[str, Any]) -> Decision:
-        paths = [
-            self.resolve(str(data[k]))
-            for k in ("file_path", "path", "notebook_path")
-            if data.get(k)
-        ]
+        named = [str(data[k]).strip() for k in FILE_KEYS if data.get(k)]
+        if any(n.startswith("~") and n != "~" and n[:2] != "~/" for n in named):
+            return Decision("deny", "Write the path out in full.")
+        paths = [self.resolve(str(data[k])) for k in FILE_KEYS if data.get(k)]
         if tool == "Glob" and data.get("pattern"):
             paths.append(
                 self.resolve(str(data["pattern"]), paths[0] if paths else None)
@@ -518,6 +753,28 @@ class Policy:
         if any(self._covers_secret_tree(p) for p in paths):
             return True
         return any(rx.search(str(data.get("glob") or "")) for rx in SECRET_NAMES)
+
+
+def plan_files(data: dict[str, Any]) -> dict[str, str] | None:
+    """The files of a ProposePlan call, name -> text; None when they are not acceptable."""
+    raw = data.get("files") or []
+    files: dict[str, str] = {}
+    for entry in raw if isinstance(raw, list) else [None]:
+        name = entry.get("name") if isinstance(entry, dict) else None
+        text = entry.get("content") if isinstance(entry, dict) else None
+        if not (isinstance(name, str) and re.fullmatch(r"\w[\w.-]{0,80}", name)):
+            return None
+        if not isinstance(text, str) or name in files:
+            return None
+        files[name] = text
+    return files if sum(map(len, files.values())) <= PLAN_FILES_MAX else None
+
+
+def plan_commands(data: dict[str, Any]) -> list[str]:
+    """The commands of a ProposePlan call."""
+    raw = data.get("commands")
+    given = raw if isinstance(raw, list) else []
+    return [c.strip() for c in given if isinstance(c, str) and c.strip()]
 
 
 def _reads_tree(command: str, args: list[str]) -> bool:

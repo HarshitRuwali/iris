@@ -18,6 +18,7 @@ import logging
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -38,7 +39,8 @@ BUILTIN_TOOLS = [
     "Agent",
 ]
 STOP_GRACE_S = 8  # after an interrupt, a run that has not ended is cancelled
-MAX_TURNS = 40
+MAX_TURNS = 100
+MODEL_THREADS = 64  # calls that wait on something: models, pages, other agents
 # Effort words a run may ask for (model_options.reasoning.effort); "none" and "minimal"
 # mean the lowest level Claude has.
 EFFORT_MAP = {
@@ -95,6 +97,19 @@ def usage_doc(result: Any) -> dict[str, int]:
         "cache_read_tokens": count("cache_read_input_tokens"),
         "cache_write_tokens": count("cache_creation_input_tokens"),
     }
+
+
+PEER_TOOLS = frozenset({"a2a_call", "a2a_ask_all"})
+
+
+def asks_back(session: str, tool: str, tool_input: dict[str, Any]) -> bool:
+    """Whether a task another agent sent is about to be handed back to that agent (or to
+    everyone), which is how two agents end up talking in circles."""
+    if not session.startswith("a2a:"):
+        return False
+    sender = session.split(":", 2)[1]
+    named = str(tool_input.get("agent") or "").strip().lower()
+    return tool == "a2a_ask_all" or named == sender
 
 
 class Slot:
@@ -156,14 +171,21 @@ class Slot:
     ) -> tuple[str, str] | None:
         """("allow"|"deny", reason) when the policy has an opinion, None to leave the call
         to the normal flow. An approval decision waits for the answer here."""
+        session = self.run.doc["session_id"] if self.run is not None else ""
+        if name in PEER_TOOLS and asks_back(session, name, tool_input):
+            return "deny", "That agent sent this task. Answer it in your reply."
         decision = self.engine.policy.decide(name, tool_input)
         if decision.kind == "deny":
             return "deny", decision.message
         if decision.kind != "approve":
             return None
+        if self.run is not None and decision.rule_key in self.run.refused:
+            return "deny", "The owner already said no to this. Do not ask again."
         choice = await self.engine.ask_approval(self.run, decision)
         if choice == "once":
-            return "allow", "approved for this one command"
+            return "allow", "approved"
+        if self.run is not None:
+            self.run.refused.add(decision.rule_key)
         return "deny", "It was not approved. Do not retry or rephrase it."
 
 
@@ -190,6 +212,8 @@ class Engine:
         self.work_mark = work_mark
         self.launch = launch
         self.loop = asyncio.new_event_loop()
+        workers = ThreadPoolExecutor(MODEL_THREADS)  # nosafe: SAFE401
+        self.loop.set_default_executor(workers)
         self.thread = threading.Thread(
             target=self.loop.run_forever, name="engine", daemon=True
         )
@@ -198,6 +222,10 @@ class Engine:
         self.slots: dict[str, Slot] = {}
         self.approvals: dict[str, tuple[str, asyncio.Future]] = {}
         self.session_locks: dict[str, asyncio.Lock] = {}
+        self.waiting_for: list[str] = []  # the session of every run not yet ended
+        self.question_locks: dict[
+            str, asyncio.Lock
+        ] = {}  # run -> one question at a time
         self.closing = False
 
     # ---- called from other threads ----------------------------------------------------
@@ -227,6 +255,11 @@ class Engine:
         pending = self.approvals.get(run_id)
         if pending is None or (request_id and request_id != pending[0]):
             return 0
+        run = self.runs.get(run_id)
+        shown = run.snapshot().get("approval") if run is not None else None
+        plan = str((shown or {}).get("pattern_key", "")).startswith("plan:")
+        if plan and choice != "deny" and not request_id:  # a yes must name its plan
+            return 0
         self.loop.call_soon_threadsafe(self._set_choice, pending[1], choice)
         return 1
 
@@ -247,8 +280,13 @@ class Engine:
         if run is None or self.work_mark is None:
             return
         try:
-            plugin_tool = policy.PLUGIN_TOOL if tool in policy.SHELL_TOOLS else tool
-            why = self.work_mark.is_work_call(plugin_tool, tool_input)
+            shell = tool in policy.SHELL_TOOLS or tool == policy.PLAN_TOOL
+            calls = [tool_input]
+            if tool == policy.PLAN_TOOL:
+                calls = [{"command": c} for c in policy.plan_commands(tool_input)]
+            plugin_tool = policy.PLUGIN_TOOL if shell else tool
+            found = (self.work_mark.is_work_call(plugin_tool, c) for c in calls)
+            why = next((w for w in found if w), "")
             if why:
                 self.work_mark.mark(run.doc["session_id"], why)
                 run.work_marked = True
@@ -279,6 +317,13 @@ class Engine:
         is a "deny". Returns "once" or "deny"."""
         if run is None:
             return "deny"
+        if run.run_id not in self.question_locks:
+            self.question_locks[run.run_id] = asyncio.Lock()  # nosafe: SAFE401
+        async with self.question_locks[run.run_id]:
+            return "deny" if run.stop_requested else await self._ask(run, decision)
+
+    async def _ask(self, run: store.Run, decision: policy.Decision) -> str:
+        """One question, with no other of its run waiting."""
         request_id = uuid.uuid4().hex
         future: asyncio.Future = self.loop.create_future()
         self.approvals[run.run_id] = (request_id, future)
@@ -291,6 +336,7 @@ class Engine:
             "allow_session": False,
             "choices": list(wire.APPROVAL_CHOICES),
             "request_id": request_id,
+            "expires_at": time.time() + self.settings.approval_timeout_s,
         }
         event = run.emit("approval.request", **payload)
         run.set_status("waiting_for_approval", approval=event)
@@ -373,9 +419,15 @@ class Engine:
             _log.debug("disconnect: %s", type(exc).__name__)
 
     async def _close_all(self) -> None:
+        for task in list(self.tasks.values()):  # a running command must not outlive us
+            task.cancel()
+        await asyncio.gather(*self.tasks.values(), return_exceptions=True)
         for slot in [*self.spares, *self.slots.values()]:
             await self.release(slot)
         self.spares.clear()
+        close = getattr(self.sdk, "close", None)  # the native engine's servers
+        if close is not None:
+            await close()
 
     async def _interrupt(self, run: store.Run) -> None:
         pending = self.approvals.get(run.run_id)
@@ -433,6 +485,7 @@ class Engine:
     async def _execute(self, run: store.Run, req: RunRequest) -> None:
         """The whole life of a run: its turn (once its session is free), then its end."""
         self.tasks[run.run_id] = asyncio.current_task()  # type: ignore[assignment]
+        self.waiting_for.append(run.doc["session_id"])
         try:
             async with self._session_lock(run.doc["session_id"]):
                 await self._turn(run, req)
@@ -451,9 +504,15 @@ class Engine:
                 error=f"{type(exc).__name__}: {exc}"[:500],
             )
         finally:
+            self.waiting_for.remove(run.doc["session_id"])
             self.approvals.pop(run.run_id, None)
+            self.question_locks.pop(run.run_id, None)
             self.tasks.pop(run.run_id, None)
             slot = self.slots.pop(run.run_id, None)
+            lock = self.session_locks.get(run.doc["session_id"])
+            others = [t for t in self.waiting_for if t == run.doc["session_id"]]
+            if lock is not None and not others:
+                self.session_locks.pop(run.doc["session_id"], None)
             run.close()
             if slot is not None:
                 await self.release(slot)

@@ -10,14 +10,15 @@ set -euo pipefail
 
 usage() {
   cat <<'USAGE'
-usage: deploy/claude-runs/install.sh [--dry-run] [--restart] [--help]
+usage: deploy/claude-runs/install.sh [--dry-run] [--with-sdk] [--restart] [--help]
 
   --dry-run   print every command instead of running it
+  --with-sdk  also install the Claude Agent SDK, for IRIS_RUNS_ENGINE=sdk
   --restart   restart iris-claude-runs after installing (it must be enabled or running)
   --help      show this text
 
 Installs, for the current user:
-  ~/.local/share/iris/claude-runs/venv/        (a virtual environment, requirements.txt with hashes)
+  ~/.local/share/iris/claude-runs/venv/        (a virtual environment, the requirements with hashes)
   ~/.local/share/iris/claude-runs/lib/         (services/iris-claude-runs/iris_claude_runs/)
   ~/.local/bin/iris-claude-runs                (deploy/claude-runs/iris-claude-runs, the launcher)
   ~/.config/systemd/user/iris-claude-runs.service
@@ -27,10 +28,12 @@ USAGE
 
 dry=0
 restart=0
+requirements="requirements-native.txt"
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) dry=1 ;;
     --restart) restart=1 ;;
+    --with-sdk) requirements="requirements.txt" ;;
     -h | --help)
       usage
       exit 0
@@ -70,14 +73,14 @@ need install
 need python3
 
 # The environment: uv when it is on PATH (a user tool, nothing system-wide), else venv + pip.
-# Either way the install refuses a package whose hash is not in requirements.txt.
+# Either way the install refuses a package whose hash is not in the requirements file.
 run mkdir -p "$base"
 if command -v uv >/dev/null 2>&1; then
-  run uv venv --quiet --python python3 "$base/venv"
-  run uv pip install --quiet --python "$base/venv/bin/python" --require-hashes --no-deps -r "$src/requirements.txt"
+  run uv venv --quiet --allow-existing --python python3 "$base/venv"
+  run uv pip install --quiet --python "$base/venv/bin/python" --require-hashes --no-deps -r "$src/$requirements"
 else
   run python3 -m venv "$base/venv"
-  run "$base/venv/bin/python" -m pip install --quiet --require-hashes --no-deps -r "$src/requirements.txt"
+  run "$base/venv/bin/python" -m pip install --quiet --require-hashes --no-deps -r "$src/$requirements"
 fi
 
 run rm -rf "$base/lib"

@@ -17,7 +17,16 @@ HOME = pathlib.Path.home()
 DEFAULT_PORT = 8644
 DEFAULT_MODEL = "claude-sonnet-5-5"
 DEFAULT_EFFORT = "low"
-DEFAULT_SKILLS = "iris-background,iris-mail,t3-code,iris-lamp"
+DEFAULT_SKILLS = "iris-background,iris-google,iris-mail,t3-code,iris-lamp"
+ENGINES = ("native", "sdk")
+# Iris's own tools for the house, the calendar and the mail: what they change is what they are
+# asked for, and a question about each lamp switch would be one too many.
+OWN_COMMANDS = (
+    *("iris-lamp", "iris-presence", "playerctl", "iris-mail fetch", "iris-mail digest"),
+    *("iris-google check", "iris-google calendar", "iris-google tasks"),
+)
+LOCAL_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "off")
+DEFAULT_LOCAL_URL = "http://127.0.0.1:8099/v1/chat/completions"
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 TOKEN_KEY = "API_SERVER_KEY"  # the line the relay reads from its env file
 
@@ -128,6 +137,21 @@ class Settings:
     work_mark_required: bool = True
     mcp_allow: tuple[str, ...] = field(default_factory=tuple)
     memory_agent: str = "iris-claude"
+    engine: str = "native"
+    local_url: str = DEFAULT_LOCAL_URL
+    local_context: int = 60000
+    local_effort: str = "none"
+    fallback_model: str = ""
+    plans: bool = False
+    sandbox: bool = True
+    safe_commands: tuple[str, ...] = OWN_COMMANDS
+    agent_name: str = "iris"
+    agent_description: str = "Iris, the owner's assistant."
+    a2a_host: str = ""
+    a2a_port: int = 9900
+    a2a_peers_file: pathlib.Path = HOME / ".config/iris/a2a-peers.json"
+    a2a_wait_s: int = 240
+    app_dir: pathlib.Path = HOME / ".local/share/iris/app"
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -138,6 +162,7 @@ class Settings:
         skills = os.environ.get("IRIS_CLAUDE_SKILLS", DEFAULT_SKILLS)
         base = cls()
         hermes_home = _path("HERMES_HOME", base.hermes_home)
+        plans = _choice("IRIS_RUNS_PLANS", "0", ("0", "1")) == "1"
         return cls(
             port=_number("IRIS_CLAUDE_RUNS_PORT", DEFAULT_PORT, 1024, 65535),
             token_file=_path("IRIS_CLAUDE_RUNS_TOKEN_FILE", base.token_file),
@@ -151,7 +176,9 @@ class Settings:
             skills=tuple(s.strip() for s in skills.split(",") if s.strip()),
             max_runs=_number("IRIS_CLAUDE_MAX_RUNS", 4, 1, 16),
             warm_clients=_number("IRIS_CLAUDE_WARM", 1, 0, 4),
-            approval_timeout_s=_number("IRIS_CLAUDE_APPROVAL_TIMEOUT_S", 300, 5, 3600),
+            approval_timeout_s=_number(
+                "IRIS_CLAUDE_APPROVAL_TIMEOUT_S", 3600 if plans else 300, 5, 86400
+            ),
             run_ttl_s=_number("IRIS_CLAUDE_RUN_TTL_S", 3600, 60, 86400),
             memory_bin=os.environ.get("IRIS_MEMORY_BIN", "").strip(),
             env_scrub=_choice("IRIS_CLAUDE_ENV_SCRUB", "1", ("0", "1")),
@@ -167,4 +194,27 @@ class Settings:
             memory_agent=os.environ.get(
                 "IRIS_CLAUDE_MEMORY_AGENT", "iris-claude"
             ).strip(),
+            engine=_choice("IRIS_RUNS_ENGINE", "native", ENGINES),
+            local_url=(
+                os.environ.get("IRIS_RUNS_LOCAL_URL", "").strip() or DEFAULT_LOCAL_URL
+            ),
+            local_context=_number("IRIS_RUNS_LOCAL_CONTEXT", 60000, 4000, 1000000),
+            local_effort=_choice("IRIS_RUNS_LOCAL_EFFORT", "none", LOCAL_EFFORTS),
+            fallback_model=os.environ.get("IRIS_RUNS_FALLBACK_MODEL", "").strip(),
+            plans=plans,
+            sandbox=_choice("IRIS_RUNS_SANDBOX", "1", ("0", "1")) == "1",
+            safe_commands=OWN_COMMANDS
+            + tuple(
+                c.strip()
+                for c in os.environ.get("IRIS_RUNS_SAFE_COMMANDS", "").split(",")
+                if c.strip()
+            ),
+            agent_name=os.environ.get("IRIS_AGENT_NAME", "").strip() or "iris",
+            agent_description=os.environ.get("IRIS_AGENT_DESCRIPTION", "").strip()
+            or base.agent_description,
+            a2a_host=os.environ.get("IRIS_A2A_HOST", "").strip(),
+            a2a_port=_number("IRIS_A2A_PORT", 9900, 1024, 65535),
+            a2a_peers_file=_path("IRIS_A2A_PEERS_FILE", base.a2a_peers_file),
+            a2a_wait_s=_number("IRIS_A2A_WAIT_S", 240, 1, 3600),
+            app_dir=_path("IRIS_APP_DIR", base.app_dir),
         )

@@ -351,6 +351,21 @@ rm -rf "$cr_home"
 grep -qF 'IRIS_AGENT' services/iris-voice-relay/iris_voice_relay.py || { echo "the relay does not name IRIS_AGENT"; fail=1; }
 grep -qF 'IRIS_AGENT=claude' "$cr/README.md" || { echo "MISSING from $cr/README.md: IRIS_AGENT=claude"; fail=1; }
 
+# iris-app: its README names every setting and option, its unit every setting, and the README and
+# the installer publish it the same way.
+ap=services/iris-app
+for v in $(grep -ohE '"IRIS_APP_[A-Z_]+"' "$ap"/iris_app/*.py | tr -d '"' | sort -u); do
+  grep -qF "| \`$v\` |" "$ap/README.md" || { echo "MISSING from $ap/README.md: $v"; fail=1; }
+  grep -qw -- "$v" deploy/app/iris-app.service || { echo "MISSING from deploy/app/iris-app.service: $v"; fail=1; }
+done
+for flag in $(grep -oE '"--[a-z]+"' "$ap/iris_app/main.py" | tr -d '"' | sort -u); do
+  grep -qF "| \`iris-app $flag" "$ap/README.md" || { echo "MISSING from $ap/README.md: iris-app $flag"; fail=1; }
+done
+ap_serve="$(grep -oE 'tailscale serve --bg [^`]*:[0-9]+' deploy/app/install.sh)"
+grep -qF -- "${ap_serve:-none}" "$ap/README.md" || { echo "$ap/README.md and deploy/app/install.sh publish differently"; fail=1; }
+ap_port="$(sed -n 's/^DEFAULT_PORT = //p' "$ap/iris_app/main.py")"
+grep -qF "127.0.0.1:$ap_port" <<<"$ap_serve" || { echo "deploy/app/install.sh does not publish port $ap_port"; fail=1; }
+
 # hermes-autoupdate: the README, the units, the installer and the script agree.
 ha=deploy/fleet/hermes-autoupdate
 ha_script=$ha/hermes-autoupdate

@@ -82,6 +82,7 @@ class Rig:
         self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="iris-claude-runs-test-"))
         base = {
             "data_dir": self.tmp,
+            "app_dir": self.tmp / "app",
             "warm_clients": 0,
             "approval_timeout_s": 5,
             "token_file": self.tmp / "t.env",

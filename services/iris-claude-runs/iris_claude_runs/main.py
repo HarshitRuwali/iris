@@ -20,7 +20,20 @@ import sys
 import threading
 from typing import Any
 
-from . import config, engine, policy, server, store, tools
+from . import (
+    a2a,
+    config,
+    engine,
+    localtools,
+    locked,
+    mcp,
+    models,
+    native,
+    policy,
+    server,
+    store,
+    tools,
+)
 
 EXIT_CONFIG = 78  # sysexits EX_CONFIG: the unit's Restart=on-failure keeps retrying
 _log = logging.getLogger("iris_claude_runs")
@@ -28,7 +41,9 @@ SUDO_GATE = "sudo-approval-gate"
 WORK_MARK = "work-mark"
 
 
-def build_policy(settings: config.Settings) -> policy.Policy:
+def build_policy(
+    settings: config.Settings, locked_away: frozenset[str] = frozenset()
+) -> policy.Policy:
     """The policy: the sudo-approval-gate plugin (required, it recognises elevating
     commands, which are always refused here) and Hermes's deny globs."""
     plugins = settings.hermes_home / "plugins"
@@ -43,6 +58,52 @@ def build_policy(settings: config.Settings) -> policy.Policy:
         policy.deny_globs(settings.hermes_home / "config.yaml"),
         work_dir=work_dir(settings),
         mcp_allow=settings.mcp_allow,
+        plans=settings.plans,
+        safe_commands=settings.safe_commands,
+        locked=locked_away,
+        private=tuple(str(p) for p in (*own_folders(settings), *own_secrets(settings))),
+    )
+
+
+def own_folders(settings: config.Settings) -> list[pathlib.Path]:
+    """The folders no command may look into: the conversations, and what the phone app keeps
+    (a command that could pair a phone could approve itself)."""
+    return [settings.data_dir, settings.app_dir]
+
+
+def own_secrets(settings: config.Settings) -> list[pathlib.Path]:
+    """The files that hold this service's tokens and keys."""
+    return [
+        settings.token_file,
+        settings.key_file,
+        settings.t3_token_file,
+        settings.a2a_peers_file,
+    ]
+
+
+def build_sandbox(settings: config.Settings) -> tuple[str, ...]:
+    """What commands of the native engine are started with. It needs bubblewrap; without it
+    the server refuses to start rather than let a command read the token that approves."""
+    if not settings.sandbox:
+        return ()
+    if shutil.which("bwrap") is None:
+        raise config.ConfigError(
+            "IRIS_RUNS_SANDBOX=1 needs bubblewrap (bwrap) on PATH; install it, or set "
+            "IRIS_RUNS_SANDBOX=0 to let commands read this service's own tokens."
+        )
+    work = work_dir(settings)
+    work.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return locked.opened(work, own_folders(settings), own_secrets(settings))
+
+
+def build_looking(settings: config.Settings) -> tuple[tuple[str, ...], frozenset[str]]:
+    """What commands that only look are started with, and the programs locked away there.
+    Only with plans on: else the voice rules judge, and nothing runs on this ground."""
+    if not (settings.plans and settings.sandbox and settings.engine == "native"):
+        return (), frozenset()
+    home = pathlib.Path.home()
+    return locked.looking(
+        work_dir(settings), own_folders(settings), own_secrets(settings), home
     )
 
 
@@ -80,6 +141,74 @@ def check_scrub(settings: config.Settings) -> bool:
     return scrub
 
 
+def load_key(settings: config.Settings) -> str:
+    """The Anthropic key. It may be missing only when no configured model needs it."""
+    used = [settings.model, settings.fallback_model]
+    if settings.engine == "sdk" or any(map(models.is_claude, used)):
+        return config.read_api_key(settings.key_file)
+    if settings.key_file.exists():  # a request may still name a Claude model
+        return config.read_api_key(settings.key_file)
+    return ""
+
+
+def load_peers(settings: config.Settings) -> dict[str, a2a.Peer]:
+    """The other agents; none when there is no peers file. Listening without anyone who may
+    call is a mistake, so that is refused."""
+    if settings.a2a_peers_file.exists():
+        peers = a2a.load_peers(settings.a2a_peers_file)
+    else:
+        peers = {}
+    if settings.a2a_host and not any(p.token_in for p in peers.values()):
+        raise config.ConfigError(
+            f"IRIS_A2A_HOST is set but no peer in {settings.a2a_peers_file} has a token_in"
+        )
+    return peers
+
+
+def native_launch(settings: config.Settings) -> dict[str, Any]:
+    """What every client of the native engine is started with."""
+    workdir = work_dir(settings)
+    workdir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return {
+        "system_prompt": tools.native_prompt(settings.soul_file, settings.agent_name),
+        "mcp_servers": tools.mcp_servers(settings),
+        "skills": sorted(tools.skill_folders(settings)),
+        "cwd": str(workdir),
+        "env": {},
+    }
+
+
+def native_sdk(
+    settings: config.Settings,
+    api_key: str,
+    pol: policy.Policy,
+    launch: dict[str, Any],
+    peers: dict[str, a2a.Peer],
+    wrap: tuple[str, ...] = (),
+    looking: tuple[str, ...] = (),
+) -> native.NativeSDK:
+    """Iris's own loop, in the place of the Claude SDK."""
+    box = localtools.Toolbox(
+        skills=tools.skill_folders(settings),
+        extra=a2a.Client(peers, settings.agent_name).tools(),
+        mcp=mcp.Hub(launch["mcp_servers"]),
+        allowed=lambda name: pol.decide(name, {}).kind == "allow",
+        plans=settings.plans,
+        looking=looking,
+        runs_locked=pol.runs_locked,
+    )
+    client = models.Models(
+        api_key,
+        settings.local_url,
+        settings.local_context,
+        settings.fallback_model,
+        local_effort=settings.local_effort,
+    )
+    sessions = native.SessionFiles(settings.data_dir / "sessions")
+    sessions.purge()
+    return native.NativeSDK(client, box, sessions, wrap)
+
+
 def build_launch(
     settings: config.Settings, api_key: str, scrub: bool = True
 ) -> dict[str, Any]:
@@ -115,7 +244,10 @@ def summary(settings: config.Settings, launch: dict[str, Any], work_mark: Any) -
             f"skills          {', '.join(launch['skills']) or 'none'}",
             f"work marking    {'on' if work_mark is not None else 'off (not required by setting)'}",
             f"warm clients    {settings.warm_clients}",
-            f"env scrub       {launch['env']['CLAUDE_CODE_SUBPROCESS_ENV_SCRUB'] == '1'}",
+            f"env scrub       {launch['env'].get('CLAUDE_CODE_SUBPROCESS_ENV_SCRUB', '1') == '1'}",
+            f"engine          {settings.engine}",
+            f"plans           {'on' if settings.plans else 'off'}",
+            f"a2a             {settings.a2a_host or 'off'}",
         ]
     )
 
@@ -147,18 +279,37 @@ def run(argv: list[str]) -> int:
             )
             return 0
         token = config.read_token(settings.token_file)
-        api_key = config.read_api_key(settings.key_file)
-        pol = build_policy(settings)
+        api_key = load_key(settings)
+        peers = load_peers(settings)
         work_mark = build_work_mark(settings)
-        scrub = check_scrub(settings)
+        scrub = check_scrub(settings) if settings.engine == "sdk" else True
+        wrap = build_sandbox(settings) if settings.engine == "native" else ()
+        looking, locked_away = build_looking(settings)
+        pol = build_policy(settings, locked_away)
     except config.ConfigError as exc:
         print(f"iris-claude-runs: {exc}", file=sys.stderr)
         return EXIT_CONFIG
-    launch = build_launch(settings, api_key, scrub)
+    if settings.engine == "sdk":
+        launch = build_launch(settings, api_key, scrub)
+    else:
+        launch = native_launch(settings)
     if args.check:
         print(summary(settings, launch, work_mark))
+        print(f"scripts         {'run locked away' if looking else 'need a yes'}")
         return 0
-    return serve(settings, token, pol, launch, work_mark)
+    sdk = (
+        native_sdk(settings, api_key, pol, launch, peers, wrap, looking)
+        if settings.engine == "native"
+        else None
+    )
+    try:
+        return serve(settings, token, pol, launch, work_mark, sdk, peers)
+    except (
+        OSError,
+        config.ConfigError,
+    ) as exc:  # a port in use, an address not here yet
+        print(f"iris-claude-runs: cannot listen: {exc}", file=sys.stderr)
+        return EXIT_CONFIG
 
 
 def serve(
@@ -167,19 +318,42 @@ def serve(
     pol: policy.Policy,
     launch: dict[str, Any],
     work_mark: Any,
+    sdk: Any = None,
+    peers: dict[str, a2a.Peer] | None = None,
 ) -> int:
-    """Run until SIGTERM or SIGINT."""
-    import claude_agent_sdk  # imported here: --check and the tests do not need the SDK
+    """Run until SIGTERM or SIGINT. Without `sdk`, on the Claude Agent SDK."""
+    if sdk is None:
+        import claude_agent_sdk as sdk  # not needed (or installed) for the native engine
 
     runs = store.RunStore(settings.run_ttl_s)
     sessions = store.SessionMap(settings.data_dir / "sessions.json")
-    eng = engine.Engine(
-        settings, claude_agent_sdk, runs, sessions, pol, work_mark, launch
-    )
+    eng = engine.Engine(settings, sdk, runs, sessions, pol, work_mark, launch)
     api = server.Api(eng, runs, token, settings.model)
     httpd = server.serve(api, settings.port)
+    desk = a2a.Desk(
+        api,
+        peers or {},
+        settings.agent_name,
+        settings.agent_description,
+        settings.a2a_wait_s,
+        settings.data_dir / "a2a-tasks.db",
+    )
+    agents = None
+    if settings.a2a_host:
+        agents = a2a.serve(desk, settings.a2a_host, settings.a2a_port)
+        threading.Thread(target=agents.serve_forever, daemon=True).start()
+        _log.info("agents may call on %s:%d", settings.a2a_host, settings.a2a_port)
     done = threading.Event()
-    threading.Thread(target=server.janitor, args=(runs, done), daemon=True).start()
+
+    def tidy() -> None:
+        """What goes stale with the finished runs."""
+        desk.purge()
+        if settings.engine == "native":
+            sdk.sessions.purge()
+
+    threading.Thread(
+        target=server.janitor, args=(runs, done, 60.0, tidy), daemon=True
+    ).start()
     eng.start()
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(
@@ -190,6 +364,8 @@ def serve(
         httpd.serve_forever()
     finally:
         done.set()
+        if agents is not None:
+            agents.shutdown()
         eng.shutdown()
         httpd.server_close()
     return 0

@@ -122,7 +122,7 @@ jobs:
       # These tests need PyYAML, which the python job does not install, so tests/not-in-ci.txt
       # lists them and this job runs them from the hash-pinned requirements.
       - name: Install the test requirements (hash-checked)
-        run: uv pip install --require-hashes -r services/iris-claude-runs/requirements-test.txt
+        run: uv pip install --require-hashes -r services/iris-claude-runs/requirements-native.txt
       - name: Unit and API tests against a fake SDK
         run: |
           for t in services/iris-claude-runs/tests/test_*.py; do
@@ -130,6 +130,8 @@ jobs:
           done
       - name: Relay contract test
         run: python3 -I tests/claude-runs-relay-contract-test.py
+      - name: Phone app contract test
+        run: python3 -I tests/app-agent-contract-test.py
   rust:
     name: rust
     needs: [changes]

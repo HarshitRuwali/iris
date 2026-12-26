@@ -31,6 +31,39 @@ PREAMBLE = (
 )
 
 
+NATIVE_PREAMBLE = (
+    "You are {name}, running on Iris's own agent loop (not on Hermes). Where the text below "
+    "names a Hermes command or tool, use the tools you have. A request may carry its own "
+    "instructions in an <instructions> block (they say when a reply is spoken aloud) and "
+    "recent conversation in <conversation_history>; the words to answer are in <request>.\n\n"
+    "How to work: look before you act, and check the result after. Commands that only look "
+    "need no permission, so never ask about one. Do the whole job, then report what you did "
+    "and what you found; never end with a promise to do something. If you are stopped by "
+    "something only the owner can do, say exactly what it is. Never say a thing worked "
+    "unless you saw it work."
+)
+
+
+def native_prompt(soul_file: pathlib.Path, name: str) -> str:
+    """The system prompt of the native engine: how it works, then the persona."""
+    preamble = NATIVE_PREAMBLE.format(name=name.capitalize())
+    try:
+        soul = soul_file.read_text(encoding="utf-8").strip()
+    except OSError:
+        _log.warning("persona file %s not readable; going on without it", soul_file)
+        return preamble
+    return f"{preamble}\n\n{soul}"
+
+
+def skill_folders(settings: config.Settings) -> dict[str, pathlib.Path]:
+    """The configured skills that are installed, name -> folder."""
+    root = settings.hermes_home / "skills"
+    found = {n: root / n for n in settings.skills if (root / n / "SKILL.md").is_file()}
+    for name in set(settings.skills) - set(found):
+        _log.warning("skill %s not found under %s", name, root)
+    return found
+
+
 def system_prompt(soul_file: pathlib.Path) -> str:
     """The persona: PREAMBLE, then SOUL.md when it can be read (it is read every start,
     never stored)."""

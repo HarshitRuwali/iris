@@ -4,6 +4,8 @@ Routes (the ones the voice relay uses; see CONTRACT.md):
 
     GET  /health                    no token; {"status": "ok"}
     POST /v1/runs                   start a run; 202 {"run_id", "status", "replayed"}
+    GET  /v1/runs[?status=<status>]  the runs, newest first (what waits for an approval);
+                                    &seen=<version>&wait=<s> answers at the next change
     GET  /v1/runs/<id>              the run's status document
     GET  /v1/runs/<id>/events       server-sent events, replayed from the first event
     POST /v1/runs/<id>/stop         interrupt a run
@@ -31,6 +33,10 @@ MAX_BODY = 1 << 20
 KEEPALIVE_S = 15
 SESSION_ID = re.compile(r"[A-Za-z0-9_.:-]{1,200}")
 RUN_PATH = re.compile(r"^/v1/runs/([A-Za-z0-9_-]{1,80})(?:/(events|stop|approval))?$")
+STATUS = re.compile(r"(?:^|&)status=([a-z_]{1,40})(?:&|$)")
+SEEN = re.compile(r"(?:^|&)seen=(\d{1,18})(?:&|$)")
+WAIT = re.compile(r"(?:^|&)wait=(\d{1,6})(?:&|$)")
+MAX_WAIT_S = 25
 LAST_SEQ = re.compile(r"(?:^|&)last_seq=(-?\d+)")
 
 
@@ -149,7 +155,8 @@ class Api:
     def start(self, body: Any) -> tuple[int, dict[str, Any]]:
         """POST /v1/runs."""
         req, session = parse_request(body)
-        if self.runs.busy_count() >= self.engine.settings.max_runs:
+        ours = not session.startswith("a2a:")
+        if ours and self.runs.busy_count() >= self.engine.settings.max_runs:
             raise ApiError(
                 429, "Too many runs in flight", "too_many_runs", "rate_limit_error"
             )
@@ -166,6 +173,16 @@ class Api:
         if run is None:
             raise ApiError(404, f"Run not found: {run_id}", "run_not_found")
         return run
+
+    def list(self, query: str) -> tuple[int, dict[str, Any]]:
+        """GET /v1/runs."""
+        seen, wait = SEEN.search(query), WAIT.search(query)
+        seconds = min(int(wait.group(1)), MAX_WAIT_S) if seen and wait else 0
+        version = self.runs.wait_change(int(seen.group(1)) if seen else 0, seconds)
+        match = STATUS.search(query)
+        found = self.runs.list(match.group(1) if match else "")
+        docs = [wire.status_doc(r.snapshot()) for r in found[:100]]
+        return 200, {"runs": docs, "version": version}
 
     def status(self, run_id: str) -> tuple[int, dict[str, Any]]:
         """GET /v1/runs/<id>."""
@@ -202,7 +219,9 @@ class Api:
         resolved = self.engine.resolve_approval(run.run_id, choice, request_id)
         if resolved <= 0:
             raise ApiError(
-                409, f"Run has no pending approval: {run_id}", "approval_not_pending"
+                409,
+                f"Run has no pending approval like that: {run_id} (a plan needs its request_id)",
+                "approval_not_pending",
             )
         doc = {
             "object": "hermes.run.approval_response",
@@ -280,6 +299,9 @@ class Handler(BaseHTTPRequestHandler):
             )
         if method == "POST" and path == "/v1/runs":
             self.reply(*self.api.start(self.body()))
+            return
+        if method == "GET" and path == "/v1/runs":
+            self.reply(*self.api.list(self.path.partition("?")[2]))
             return
         match = RUN_PATH.match(path)
         if match is None:
@@ -363,11 +385,16 @@ def serve(api: Api, port: int) -> ThreadingHTTPServer:
     return server
 
 
-def janitor(runs: store.RunStore, stop: Any, every_s: float = 60.0) -> None:
-    """Thread body: forget finished runs past their TTL until `stop` (an Event) is set."""
+def janitor(
+    runs: store.RunStore, stop: Any, every_s: float = 60.0, after: Any = None
+) -> None:
+    """Thread body: forget finished runs past their TTL until `stop` (an Event) is set;
+    `after` (a callable) is run each time, for what else goes stale with them."""
     while not stop.wait(every_s):
         dropped = runs.purge()
         if dropped:
             _log.debug(
                 "forgot %d finished runs at %s", dropped, time.strftime("%H:%M:%S")
             )
+        if after is not None:
+            after()

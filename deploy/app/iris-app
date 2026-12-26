@@ -1,0 +1,4 @@
+#!/bin/sh
+# Launcher installed as ~/.local/bin/iris-app by deploy/app/install.sh. All arguments go to
+# the service, which needs nothing but Python's standard library.
+PYTHONPATH="$HOME/.local/share/iris/app-lib" exec python3 -m iris_app "$@"
