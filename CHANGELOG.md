@@ -1,5 +1,59 @@
 # Changelog
 
+## [0.3.0](https://github.com/HarshitRuwali/iris/compare/v0.2.0...v0.3.0) (2026-12-26)
+
+
+### Features
+
+* **agent:** ask only about what changes something, and keep the agent's own secrets out of its reach ([3b51aa0](https://github.com/HarshitRuwali/iris/commit/3b51aa05cb682b37664be0e4c372423e6e4faf96))
+* **agent:** Iris's own agent loop, agent-to-agent calls and one approval per job ([ed7d039](https://github.com/HarshitRuwali/iris/commit/ed7d039056bfeb5ea72e8983e932f7935e31e08f))
+* **agent:** Iris's own agent loop, with agent-to-agent calls and one approval per job ([c00d41e](https://github.com/HarshitRuwali/iris/commit/c00d41e97d2e9da85c2ac4fa15cecf0c78d0d3f5))
+* **agent:** keep how agents' jobs ended across restarts, and never wait for a background process ([7287b97](https://github.com/HarshitRuwali/iris/commit/7287b976108d9b31d5c33ebadeb6b5af4132af56))
+* **app:** add iris-app, a phone page with chat, approvals and notifications ([b5128f8](https://github.com/HarshitRuwali/iris/commit/b5128f854ecabe7f339fcdd4b2fbefcee4b03bed))
+* **app:** add iris-app, a phone page with chat, approvals and notifications ([240e45f](https://github.com/HarshitRuwali/iris/commit/240e45fd64a2f1730e7e89ac7881f201e3fd8d3b))
+* **intents:** add barge phrases, the usual commands and difflib for the relay port ([8e3e4d0](https://github.com/HarshitRuwali/iris/commit/8e3e4d0867d6c4820e0eea0ee8a4add5ced2ab6b))
+* **relay:** add iris-relay-live, the relay that acts, behind --serve ([a0a87a6](https://github.com/HarshitRuwali/iris/commit/a0a87a687d67bfb32d0f58fb6bc535de73af4a97))
+* **relay:** add the effect layer of the acting relay ([b8e05a7](https://github.com/HarshitRuwali/iris/commit/b8e05a7946e7003a9148f68e136d185b7f728df3))
+* **relay:** add the voice relay in Rust, installed off ([84416e7](https://github.com/HarshitRuwali/iris/commit/84416e79a8e486c2336f8d9c60ee3f17a2efab1f))
+* **relay:** one relay per spool, scenarios for both relays, and the switch, off ([a0a82da](https://github.com/HarshitRuwali/iris/commit/a0a82da7ed3b9899220c66caeb8715d2b7a73da3))
+* **relay:** return to the Python relay when the Rust one keeps failing ([7169873](https://github.com/HarshitRuwali/iris/commit/7169873bbe4f594433e48061f3036206364f3acd))
+* **relay:** run the fast tier on a Claude model when IRIS_FAST_MODEL names one ([0184c95](https://github.com/HarshitRuwali/iris/commit/0184c955d3141808b67f889868dda623ce7cd0d7))
+* **relay:** run the fast tier on a Claude model when IRIS_FAST_MODEL names one ([05bade6](https://github.com/HarshitRuwali/iris/commit/05bade638d81f170374326ea7d52ce46293cafb5))
+* **relay:** serve the phone endpoint from the Rust relay ([20e36aa](https://github.com/HarshitRuwali/iris/commit/20e36aaaa6e335c45c96aa50250b08fcd87a9de2))
+* **relay:** serve the phone endpoint from the Rust relay ([5cfeeab](https://github.com/HarshitRuwali/iris/commit/5cfeeab1f121e8cf73bf74e5a8e6e5e8e15267ef))
+* **relay:** support a Claude fast tier, keep a retried repair, and cover the speaker ([00f8f86](https://github.com/HarshitRuwali/iris/commit/00f8f86c903383a5988544dc997d794f79ca459b))
+* **voice:** add Rust iris-memory and iris-notify beside the Python ones ([5b0c1da](https://github.com/HarshitRuwali/iris/commit/5b0c1dab583a9eb4a1209365a5b90b678c865706))
+* **voice:** add Rust iris-memory and iris-notify beside the Python ones ([dcf9736](https://github.com/HarshitRuwali/iris/commit/dcf9736231d0e562ef700a9fd27dc41c2f4a98c4))
+
+
+### Bug Fixes
+
+* **agent:** ask about a change the read-only sandbox cannot make ([7326aaf](https://github.com/HarshitRuwali/iris/commit/7326aafdd0326693150218662bc6d465d08c8224))
+* **agent:** close the last ways out of the read-only sandbox, and settle unconfirmed answers at once ([17db67d](https://github.com/HarshitRuwali/iris/commit/17db67d5ae5573ce5e48eed6720753483611169f))
+* **agent:** let the installer update an existing install ([3334bc5](https://github.com/HarshitRuwali/iris/commit/3334bc56d6f6e7589575b907294df06076cf7c70))
+* **agent:** run a plan only from what was shown, and lose nothing when a conversation or a run is cut off ([d2fa140](https://github.com/HarshitRuwali/iris/commit/d2fa14027dda5f618dea689f10bc41ad3a15b749))
+* **app:** no message runs twice, no accidental yes, and notifications that survive an error ([468ebae](https://github.com/HarshitRuwali/iris/commit/468ebae7f014d42412bfde96e7be225026c1fe2c))
+* **judge:** list a day directory only when it changed ([425e49c](https://github.com/HarshitRuwali/iris/commit/425e49cef9f4e7bc85bfc0df02a0561dde9692b0))
+* **judge:** list a day directory only when it changed ([f72e74d](https://github.com/HarshitRuwali/iris/commit/f72e74d7cf130ddd1506961dbbad018712563058))
+* **matrix-outbox:** listen before the socket path appears ([6cc48a2](https://github.com/HarshitRuwali/iris/commit/6cc48a256ea6c43dabba1e94c85556d9b4142fc1))
+* **matrix-outbox:** listen before the socket path appears ([eff4fb1](https://github.com/HarshitRuwali/iris/commit/eff4fb1a1d04d537ec6298995a2ff5feadb8ed50))
+* **phone:** start nothing for a yes without a press, and bound what a client can hold ([b0e20bc](https://github.com/HarshitRuwali/iris/commit/b0e20bc2a12321b928019f39a5a0384a6f6bb2ca))
+* **probe:** do not count an earlier case's answer that a stale sync replays ([06f6d60](https://github.com/HarshitRuwali/iris/commit/06f6d6002f09458f4ccb299b8c3e93d614acb584))
+* **probe:** do not count an earlier case's answer that a stale sync replays ([902a17d](https://github.com/HarshitRuwali/iris/commit/902a17dcdd14e1db58d2a41782a56d0af6658f6d))
+* **relay:** run the Python relay when failures cannot be counted, and bound the fast tier's headers ([1dfa0d9](https://github.com/HarshitRuwali/iris/commit/1dfa0d9cf3e8e10c2d1d7f8c4034e26d5b184425))
+* **relay:** try a broken spool file once, report a refused retry, and bound clips, commands and the fast tier ([1417825](https://github.com/HarshitRuwali/iris/commit/1417825843183d5bf5a3db73b4f144ca5baf82bc))
+* **tts:** keep the speech server in memory between replies ([ce4f154](https://github.com/HarshitRuwali/iris/commit/ce4f154de414f475e23b179638dbd9651aebfb5b))
+* **tts:** keep the speech server in memory between replies ([5358b51](https://github.com/HarshitRuwali/iris/commit/5358b5144205332bf149da5abb084fd6a5ddab52))
+* **voice:** keep the microphone units alive past 37 hours and restart them after a crash ([ed0e465](https://github.com/HarshitRuwali/iris/commit/ed0e465646d6529ce7facee71ab90f047fdbb922))
+* **voice:** keep the microphone units alive past 37 hours and restart them after a crash ([355aa97](https://github.com/HarshitRuwali/iris/commit/355aa973e32f0f1c2bffe9fd682bb84e74d32ce9))
+* **voice:** match Python on settings, secrets and time limits in the Rust pair ([3bb12c5](https://github.com/HarshitRuwali/iris/commit/3bb12c532c45b5e80c9581790fe5cca853e09dfd))
+
+
+### Performance
+
+* **agent:** let the kernel hold what only looks, keep connections, and push approvals to the phone ([75a7850](https://github.com/HarshitRuwali/iris/commit/75a78506d4e7664e58982a1931cd04142c9887f2))
+* **agent:** let the kernel hold what only looks, keep connections, and push approvals to the phone ([fcb6a01](https://github.com/HarshitRuwali/iris/commit/fcb6a01a5493245f079bb5ce4c3aa6dc68dd57d9))
+
 ## [0.2.0](https://github.com/HarshitRuwali/iris/compare/v0.1.0...v0.2.0) (2026-12-21)
 
 
