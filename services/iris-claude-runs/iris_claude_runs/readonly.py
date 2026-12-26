@@ -3,8 +3,13 @@
 Where the agent may change things after a yes (plans on), this decides what runs without one.
 It is a list of what is known to be harmless, not of what is known to be harmful: a command,
 an option or a construction that is not recognised here is asked about. It reads through
-`ssh host '...'`, `docker exec`, `pct exec`, `sudo`, `timeout`, `xargs`, loops, pipes and
-`$(...)`, so a check on another machine is as free as one here.
+`ssh host '...'`, `docker exec`, `pct exec`, `sudo`, `timeout`, `xargs`, loops, pipes,
+here-documents and `$(...)`, so a check on another machine is as free as one here.
+
+Two questions are answered. `looks_only`: does it only look, wherever it is run?
+`looks_locked`: does it when it is run in the read-only sandbox (`locked.py`)? There the disk
+cannot be written but for the work folder and scripts are locked away, so scripts and files
+in the work folder are fine as well. That holds on this machine only: not past an `ssh`.
 """
 
 from __future__ import annotations
@@ -138,6 +143,7 @@ ANY = frozenset(
         "pidof",
         "ping",
         "popd",
+        "printenv",
         "printf",
         "ps",
         "pstree",
@@ -330,7 +336,7 @@ NEVER = {
     "helm": re.compile(r"--post-renderer|--output-dir"),
     "kubectl": re.compile(r"--output-directory"),
     "file": re.compile(r"-C$|--compile"),
-    "date": re.compile(r"-[a-zA-Z]*s|--s|\d{6}"),
+    "date": re.compile(r"-(?!I)[a-zA-Z]*s|--s|\d{6}"),
     "lsof": re.compile(r"-[a-zA-Z]*D"),
     "rclone": re.compile(
         r"--(?:log-file|rc|dump|config|\w[\w-]*-(?:command|ssh))|:|.*,\s*\w+="
@@ -357,19 +363,46 @@ NEVER = {
     "man": re.compile(r"-P|--pager|-H|--html"),
     "ss": re.compile(r"-K|--kill|-D|--diag"),
 }
-PURE_NAME = re.compile(r"[a-z_][a-z0-9_]*")
+# Names that no program reads from its environment.
+PURE_NAME = re.compile(r"[a-z_][a-z0-9_]*|(?!IFS|ENV|PWD|PS\d)[A-Z][A-Z0-9]{0,2}")
+# Giving one of these a new value would change what the commands after it do.
+RESET = re.compile(
+    r"\b(?:read|for|select|local|printf|mapfile|readarray)\b[^;|&\n]*"
+    r"(?<![$\w{])(?:PATH|HOME|TMPDIR|SHELL|IFS|ENV|BASH_\w+|LD_\w+|XDG_\w+|DBUS_\w+|\w*PAGER|"
+    r"GIT_\w+|HERMES_\w+|USER|LOGNAME)\b"
+)
 SAFE_ENV = re.compile(
     r"(?:LC_\w+|LANG|TZ|NO_COLOR|COLUMNS|TERM|KUBECONFIG|DOCKER_HOST|RESTIC_REPOSITORY|"
     r"ANSIBLE_(?:NOCOLOR|FORCE_COLOR|STDOUT_CALLBACK|LOAD_CALLBACK_PLUGINS)|SYSTEMD_(?:COLORS|PAGER))"
 )
 # A connection test sends nothing.
 PORT_TEST = re.compile(
-    r"(?:echo(?:\s+-n)?|:|cat\s*<\s*/dev/null)?\s*>\s*/dev/(?:tcp|udp)/[\w.:-]+/\d+(?:\s*2>\s*(?:/dev/null|&1))?"
+    r"(?:echo(?:\s+-n)?|:|cat\s*<\s*/dev/null)?\s*>\s*/dev/(?:tcp|udp)/[\w.:${}-]+/[\w${}]+(?:\s*2>\s*(?:/dev/null|&1))?"
 )
+# So is one that opens a port as a file and does nothing with it: `exec 3<>/dev/tcp/host/22`.
+# What may stand beside it can send nothing either.
+OPENED = r"(?:exec\s+\d+<>?|<)\s*/dev/(?:tcp|udp)/[\w.:${}-]+/[\w${}]+"
+OPEN_TEST = re.compile(
+    rf"\(\s*{OPENED}\s*\)|{OPENED}|exec\s+\d+[<>]&-|(?:echo|exit|true|false)\b[^<>`(]*"
+)
+QUIET = re.compile(r"\s*(?:2>\s*/dev/null|>\s*/dev/null|2>\s*&1|&>\s*/dev/null)")
+GROUP_AFTER = re.compile(r"^\s*(?:(?:if|while|until|then|else|do|!)\s+)+(?=\()")
+HERE_DOC = re.compile(
+    r"<<(-?)[ \t]*(?:'([\w.-]+)'|\"([\w.-]+)\"|([\w.]+))(?=[\s;|&)<>]|$)"
+)
+# In the read-only sandbox a file by a plain name is one in the work folder, as long as the
+# command has not moved elsewhere. (/proc can be written there: a sandbox in it needs that.)
+PLAIN_FILE = re.compile(r"(?!.*\.\.)\w[\w./+-]*")
+MOVES = frozenset({"cd", "pushd", "popd"})
+# Tools whose configuration can run something, and which look for it where they are.
+CONFIGURED = re.compile(
+    r"\b(?:ansible[\w-]*|terraform|tofu|helm|kubectl|npm|docker-compose|compose)\b"
+)
+GIT_FAR = frozenset({"fetch", "ls-remote", "remote"})
 ASSIGNMENT = re.compile(r"([A-Za-z_]\w*)\+?=(.*)", re.DOTALL)
 REDIRECT = re.compile(r"(?:\d*|&)>{1,2}\|?\s*(&\d|&-|[^\s;|&<>()]+)")
 SAFE_TARGET = re.compile(
-    r"&\d|&-|/dev/(?:null|stdout|stderr|tcp/[\w.:-]+/\d+|udp/[\w.:-]+/\d+)"
+    r"&\d|&-|/dev/(?:null|stdout|stderr|(?:tcp|udp)/[\w.:${}-]+/[\w${}]+)"
 )
 READ_FROM = re.compile(r"\d*<(?:<<)?\s*(?:&\d|\S+)?")
 
@@ -379,16 +412,24 @@ class Ctx(NamedTuple):
     `root`: whether looking as root (`sudo cat ...`) counts.
     `unknown`: a variable may hold something that is not in the text (read from input, or
     looking like an option), so a variable given to a command that has harmful options is
-    not taken on trust."""
+    not taken on trust.
+    `locked`: the programs that are locked away where this is run; empty where the disk can be
+    written (outside the read-only sandbox, or on another machine)."""
 
     extra: tuple[str, ...] = ()
     root: bool = True
     unknown: bool = False
     depth: int = 0
+    locked: frozenset[str] = frozenset()
+    moved: bool = False  # it may have left the work folder
 
     def deeper(self) -> Ctx:
         """The same, one command further in."""
         return self._replace(depth=self.depth + 1)
+
+    def elsewhere(self) -> Ctx:
+        """One command further in, and out of the read-only sandbox."""
+        return self._replace(depth=self.depth + 1, locked=frozenset())
 
 
 def looks_only(text: str, extra: tuple[str, ...] = (), root: bool = True) -> bool:
@@ -397,16 +438,144 @@ def looks_only(text: str, extra: tuple[str, ...] = (), root: bool = True) -> boo
     return _text(text, Ctx(extra, root))
 
 
-def _text(text: str, ctx: Ctx) -> bool:
-    if ctx.depth > MAX_DEPTH or "`" in text or re.search(r"(?<!<)<<(?!<)", text):
+def looks_locked(text: str, locked: frozenset[str], root: bool = True) -> bool:
+    """Whether running `text` with bash in the read-only sandbox, where the programs `locked`
+    are locked away, can only look or write in the work folder."""
+    plain = without_here_docs(text)
+    if not locked or plain is None or CONFIGURED.search(plain):
+        return False  # a script beside such a tool could write its configuration
+    return _text(text, Ctx(root=root, locked=locked))
+
+
+def without_here_docs(text: str) -> str | None:
+    """`text` without its here-documents, None when it is not certain where one ends or when
+    bash would run something in one."""
+    if "<<" not in text:
+        return text
+    read = _HereDocs(text)
+    return None if read.bad else read.out
+
+
+class _HereDocs:
+    """Reads a command line once, left to right, as bash does to find its here-documents.
+    `out` is the line without them and without comments."""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.out = ""
+        self.index = 0
+        self.quote = ""
+        self.waiting: list[tuple[str, bool, bool]] = []  # word, tabs dropped, literal
+        self.bad = "\r" in text
+        while self.index < len(text) and not self.bad:
+            self._step()
+        # Inside a substitution the rules for where a here-document starts are others.
+        unclear = re.search(r"\$\(|`|\(\(|\$['\"]|\[\[", self.out)
+        self.bad = bool(self.bad or self.quote or self.waiting or unclear)
+
+    def _take(self, length: int = 1) -> None:
+        self.out += self.text[self.index : self.index + length]
+        self.index += length
+
+    def _step(self) -> None:
+        char = self.text[self.index]
+        if char == "\\" and self.quote != "'":
+            self._take(2)
+        elif self.quote or char in "'\"":
+            self.quote = "" if char == self.quote else self.quote or char
+            self._take()
+        elif char == "#" and (not self.out or self.out[-1] in " \t\n;|&("):
+            end = self.text.find("\n", self.index)
+            self.index = len(self.text) if end < 0 else end
+        elif char == "\n" and self.waiting:
+            self._bodies()
+        elif self.text.startswith("<<<", self.index):
+            self._take(3)
+        elif self.text.startswith("<<", self.index):
+            self._starts()
+        else:
+            self._take()
+
+    def _starts(self) -> None:
+        found = HERE_DOC.match(self.text, self.index)
+        if found is None:
+            self.bad = True
+            return
+        word = found.group(2) or found.group(3) or found.group(4)
+        self.waiting.append((word, bool(found.group(1)), found.group(4) is None))
+        self.out += " "
+        self.index = found.end()
+
+    def _bodies(self) -> None:
+        after = _past_bodies(self.text, self.index + 1, self.waiting)
+        self.bad = after is None
+        self.index = after or self.index
+        self.out += "\n"
+        self.waiting = []
+
+
+def _past_bodies(
+    text: str, index: int, waiting: list[tuple[str, bool, bool]]
+) -> int | None:
+    """Where the text goes on after the here-documents that start at `index`."""
+    for number, (word, tabs, literal) in enumerate(waiting, 1):
+        start = index
+        while True:
+            if index >= len(text):
+                return None
+            end = text.find("\n", index)
+            end = len(text) if end < 0 else end
+            line = text[index:end]
+            if (line.lstrip("\t") if tabs else line) == word:
+                break
+            index = end + 1
+        # bash works out what is in one whose word has no quotes
+        if not literal and re.search(r"[`\\]|\$[(\[{]", text[start:index]):
+            return None
+        index = end if number == len(waiting) else end + 1
+    return index
+
+
+def _opens_port(text: str) -> bool:
+    """A connection test that opens the port as a file and sends nothing: no other command
+    may be there, as it would have the open connection too."""
+    if "/dev/tcp/" not in text and "/dev/udp/" not in text:
         return False
+    parts = [QUIET.sub("", p).strip() for p in split(text) or [">"]]
+    parts = [re.sub(r"^(?:(?:if|then|else|do|!|\{)\s+)+", "", p) for p in parts]
+    return all(p in ("", "fi", "done") or OPEN_TEST.fullmatch(p) for p in parts)
+
+
+def _text(text: str, ctx: Ctx) -> bool:
+    if _opens_port(text):
+        return True
+    plain = without_here_docs(text)
+    if plain is None or ctx.depth > MAX_DEPTH or "`" in plain or RESET.search(plain):
+        return False
+    if re.search(r"(?<!<)<<(?!<)", plain):
+        return False
+    text = plain
     flat = _Flat(text.replace("\\\n", " "), ctx)
     segments = None if flat.bad else split(flat.out)
     if segments is None:
         return False
     if any(_fills_unknown(s) for s in segments):
         ctx = ctx._replace(unknown=True)
+    if any(_moves(s) for s in segments):
+        ctx = ctx._replace(moved=True)
     return all(_segment(s.strip(), ctx) for s in segments)
+
+
+def _moves(segment: str) -> bool:
+    """Whether a segment may go to a folder that is not in the one it is in."""
+    try:
+        words = shlex.split(segment.replace("(", " ").replace(")", " "))
+    except ValueError:
+        return True
+    return any(
+        w in MOVES and not PLAIN_FILE.fullmatch("".join(words[i + 1 : i + 2]))
+        for i, w in enumerate(words)
+    )
 
 
 def _fills_unknown(segment: str) -> bool:
@@ -537,8 +706,18 @@ def _closing(text: str, start: int) -> int | None:
 
 def _segment(segment: str, ctx: Ctx) -> bool:
     """One simple command, between the separators."""
+    segment = GROUP_AFTER.sub("", segment)
     bare = _blank_quotes(segment)
     targets = REDIRECT.findall(bare)
+    if (
+        ctx.locked
+        and not ctx.moved
+        and all(
+            SAFE_TARGET.fullmatch(m) or PLAIN_FILE.fullmatch(m)
+            for m in REDIRECT.findall(_blank_quotes(segment, "?"))
+        )
+    ):
+        targets = [m for m in targets if SAFE_TARGET.fullmatch(m)]
     if any(not SAFE_TARGET.fullmatch(m) for m in targets):
         return False
     if any(m.startswith(("/dev/tcp", "/dev/udp")) for m in targets):
@@ -559,9 +738,9 @@ def _segment(segment: str, ctx: Ctx) -> bool:
     return _words(_drop_redirects(words), ctx)
 
 
-def _blank_quotes(text: str) -> str:
+def _blank_quotes(text: str, instead: str = "") -> str:
     """`text` with quoted parts emptied, so what is left is syntax."""
-    return re.sub(r"\\.|'[^']*'|\"(?:\\.|[^\"\\])*\"", "", text, flags=re.DOTALL)
+    return re.sub(r"\\.|'[^']*'|\"(?:\\.|[^\"\\])*\"", instead, text, flags=re.DOTALL)
 
 
 def _drop_redirects(words: list[str]) -> list[str]:
@@ -604,10 +783,27 @@ def _words(given: list[str], ctx: Ctx) -> bool:
     name = os.path.basename(words[0])
     if name != words[0] and not re.match(r"/(?:usr/)?(?:local/)?s?bin/", words[0]):
         return False
+    if name != words[0]:  # by its path, a program is not the one that is locked away
+        ctx = ctx.elsewhere()
     return _command(name, words[1:], ctx)
 
 
+def _in_sandbox(name: str, args: list[str], ctx: Ctx) -> bool | None:
+    """The verdict on what the read-only sandbox makes harmless; None for the rest."""
+    if name not in ctx.locked:
+        return None
+    if name != "git":
+        return True
+    asked = _leading(name, args)  # what changes or needs the network would only fail
+    return asked[:1] not in ([f] for f in GIT_FAR) and _subcommand(name, asked)
+
+
 def _command(name: str, args: list[str], ctx: Ctx) -> bool:
+    if ctx.locked:
+        found = _in_sandbox(name, args, ctx)
+        if found is not None:
+            return found
+        args = _curl_saves(name, args, ctx)
     if name in EVALUATES and any("$(" in a or "`" in a for a in args):
         return False
     if any(re.match(NEVER[name], a) for a in args if name in NEVER):
@@ -633,7 +829,10 @@ def _wrapper(name: str, args: list[str], ctx: Ctx) -> bool:
     found = WRAPPERS[name](args)
     if found is None:
         return False
-    inside = ctx.deeper()
+    # These set PATH anew, so the locked programs would not be the ones that run.
+    login = name in ("bash", "sh", "dash") and "l" in args[0]
+    far = login or name in ("zsh", "ssh", "sudo", "ansible")
+    inside = ctx.elsewhere() if far else ctx.deeper()
     return _text(found, inside) if isinstance(found, str) else _words(found, inside)
 
 
@@ -641,7 +840,7 @@ def _with_subcommand(name: str, rest: list[str], ctx: Ctx) -> bool:
     """`docker ps`, or `docker exec c <command>` judged by the command."""
     if name in GUESTS and _is_exec(rest):
         guest = _guest(name, rest[rest.index("exec") + 1 :])
-        return bool(guest) and _words(guest, ctx.deeper())
+        return bool(guest) and _words(guest, ctx.elsewhere())
     return _subcommand(name, rest)
 
 
@@ -862,6 +1061,28 @@ def _curl(args: list[str]) -> bool:
     )
 
 
+def _curl_saves(name: str, args: list[str], ctx: Ctx) -> list[str]:
+    """The arguments of a curl without the options that save the answer in the work folder."""
+    if name != "curl" or ctx.moved:
+        return args
+    out: list[str] = []
+    index = 0
+    while index < len(args):
+        word, after = args[index], args[index + 1 : index + 2]
+        short = re.fullmatch(r"-([a-zA-Z#]*)o", word)
+        if (short or word == "--output") and after and PLAIN_FILE.fullmatch(after[0]):
+            out += [f"-{short.group(1)}"] if short and short.group(1) else []
+            index += 2
+            continue
+        named = re.fullmatch(r"-([sSfLkgiIv#46]*)O([sSfLkgiIv#46]*)", word)
+        if named:
+            word = f"-{named.group(1)}{named.group(2)}"
+        if word not in ("-", "--remote-name"):
+            out.append(word)
+        index += 1
+    return out
+
+
 def _curl_option(word: str, after: str, asks: bool) -> bool:
     """One option with the word after it; `asks`: the data goes into the address (-G)."""
     if word.startswith("--"):
@@ -1064,6 +1285,14 @@ CHECKS: dict[str, Callable[[list[str]], bool]] = {
     ),
     "tar": _tar,
     "top": lambda a: any(re.match(r"-[a-zA-Z]*b", x) for x in a),
+    "nmap": lambda a: all(
+        re.fullmatch(
+            r"-s[TSVnLP]|-P[nE]|-n|-p[\d,-]*|-T[0-5]|-F|-v|--(?:top-ports|open|reason|"
+            r"host-timeout|max-retries)(?:=\w+)?|--version|[\w$][\w.,:/$-]*",
+            x,
+        )
+        for x in a
+    ),
     "nc": lambda a: (
         any(re.fullmatch(r"-[a-zA-Z]*z[a-zA-Z]*", x) for x in a)
         and not any(re.match(r"-[a-zA-Z]*[eco]|--", x) for x in a)

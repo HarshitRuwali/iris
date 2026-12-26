@@ -17,7 +17,16 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from harness import Rig, check, stub_sudo_gate
-from iris_claude_runs import a2a, config, localtools, mcp, models, native, policy
+from iris_claude_runs import (
+    a2a,
+    config,
+    localtools,
+    locked,
+    mcp,
+    models,
+    native,
+    policy,
+)
 
 IN_A, IN_B = "a" * 32, "b" * 32
 
@@ -1459,7 +1468,7 @@ def test_the_sandbox():
     work.mkdir()
     (data / "sessions/a.json").write_text("PRIVATE")
     token.write_text("PRIVATE")
-    where = localtools.Where(str(work), "s", localtools.sandbox(work, [data], [token]))
+    where = localtools.Where(str(work), "s", locked.opened(work, [data], [token]))
     say = {
         "command": f"cat {token}; find {top} -type f | xargs cat; echo kept > note; pwd"
     }

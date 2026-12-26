@@ -24,7 +24,22 @@ Two engines sit behind the same API, sessions, approvals and policy (`IRIS_RUNS_
 A command that only looks never asks, also inside `ssh host '...'`, `bash -c`, `sudo`, loops
 and `docker exec`: `grep shutdown syslog` and a `/dev/tcp` port check just run. With plans on
 that is a list of what is known to be harmless (`readonly.py`), and whatever is not on it is
-asked about; your own scripts are added with `IRIS_RUNS_SAFE_COMMANDS`.
+asked about, but for two kinds:
+
+- **Scripts and files in the work folder.** With plans on, a command that only looks runs with
+  the whole disk read-only except the work folder (`locked.py`). In there `python3`, `perl`,
+  `node`, `git`, `tar`, `cp`, `rm` and the like get a second sandbox: no network, no other
+  processes, no socket to a service, no new symbolic links, and `~/.ssh`, logins and browser
+  profiles empty. The
+  kernel holds this, not a reading of the script, so `python3 - <<'EOF'`, `curl -o page.html`
+  and `> out.txt` run without a question and cannot change anything else. It holds on this
+  machine only: `ssh host 'python3 ...'` still asks. A script that needs the network does not
+  work there; it is asked about, or named as one of your own. `--check` says whether this
+  machine can do it (`bwrap` and user namespaces); if not, scripts are asked about.
+- **Your own commands**, `IRIS_RUNS_SAFE_COMMANDS`, each by its first words. They run with the
+  disk writable and the network. Iris's own are always among them: `iris-lamp`,
+  `iris-presence`, `playerctl`, `iris-mail fetch` and `digest`, `iris-google check`, `calendar`
+  and `tasks` (which can add an event or a task).
 
 A job that changes something is asked about once. With `IRIS_RUNS_PLANS=1` the model has
 `ProposePlan`: it lists every command, the run waits with an `approval.request` that shows
@@ -42,7 +57,8 @@ Commands of the native engine run in a `bwrap` sandbox (`IRIS_RUNS_SANDBOX`) in 
 service's token, key and peers files and its data folder (but for `work/`) are empty, so a
 command cannot answer its own question or read another conversation. The rest of the machine is
 as it is outside, with two limits: `sudo` on this host does not work in it, and another process
-of the same user is not held back by it.
+of the same user is not held back by it. `ssh` in it reads copies of `/etc/ssh/ssh_config.d`
+made at the start, as it would refuse the originals there.
 
 ## Other agents
 
@@ -132,7 +148,7 @@ read once at start.
 | `HERMES_HOME` | `~/.hermes` | Where the plugins, skills, `config.yaml` and `SOUL.md` are. |
 | `IRIS_CLAUDE_MODEL` | `claude-sonnet-5-5` | The model of a run that does not name one. |
 | `IRIS_CLAUDE_EFFORT` | `low` | `low`, `medium`, `high`, `xhigh` or `max`; what a run gets unless its body asks for another. |
-| `IRIS_CLAUDE_SKILLS` | `iris-background,iris-mail,t3-code,iris-lamp` | Hermes skills (folders of `~/.hermes/skills/` with a `SKILL.md`) offered to Claude. A name that is not installed is skipped with a warning. |
+| `IRIS_CLAUDE_SKILLS` | `iris-background,iris-google,iris-mail,t3-code,iris-lamp` | Hermes skills (folders of `~/.hermes/skills/` with a `SKILL.md`) offered to Claude. A name that is not installed is skipped with a warning. |
 | `IRIS_CLAUDE_MAX_RUNS` | `4` | Runs in flight (1 to 16); more are `429`. The relay's own limit is 4. |
 | `IRIS_CLAUDE_WARM` | `1` | Idle Claude Code processes kept ready for new sessions (0 to 4). A new session takes one at once; a resumed session starts its own. Each costs memory, so 0 turns it off. |
 | `IRIS_CLAUDE_APPROVAL_TIMEOUT_S` | `300`, or `3600` with plans on | An approval nobody answers is a deny after this many seconds (at most a day). |
@@ -143,17 +159,19 @@ read once at start.
 | `IRIS_CLAUDE_MCP_ALLOW` | empty | Comma-separated globs of MCP tool names (`mcp__server__tool`) allowed in addition to the built-in read-only list (see "Voice rules"). |
 | `IRIS_RUNS_ENGINE` | `native` | `native` or `sdk` (needs an install with `--with-sdk`). |
 | `IRIS_RUNS_LOCAL_URL` | `http://127.0.0.1:8099/v1/chat/completions` | The endpoint of a model whose name does not start with `claude-`. |
-| `IRIS_RUNS_LOCAL_CONTEXT` | `60000` | Tokens of conversation sent to that model; older tool output is left out of the copy sent. |
+| `IRIS_RUNS_LOCAL_CONTEXT` | `60000` | Tokens of conversation sent to that model; older tool output is left out of the copy sent, a quarter of this at a time. |
+| `IRIS_RUNS_LOCAL_EFFORT` | `none` | How much that model thinks, as `reasoning_effort`: `none` to `xhigh`, or `off` to send nothing. A model that does not know the value may think at its highest: use one its chat template names (`low` for Muse Glimmer). |
 | `IRIS_RUNS_FALLBACK_MODEL` | empty | The model that takes over when the first cannot be reached. |
 | `IRIS_RUNS_PLANS` | `0` | `1`: work that changes something is asked about once (see "Approvals"). |
 | `IRIS_RUNS_SANDBOX` | `1` | Native engine: commands run in the sandbox (see "Approvals"); needs `bwrap`, and the server refuses to start without it. `0`: no sandbox. |
-| `IRIS_RUNS_SAFE_COMMANDS` | empty | With plans on: your own commands that only look, comma-separated, each as its first words (`central,iris-lamp status`). |
+| `IRIS_RUNS_SAFE_COMMANDS` | empty | With plans on: your own commands that need no yes, comma-separated, each as its first words (`central,vault ls`), added to Iris's own (see "Approvals"). |
 | `IRIS_AGENT_NAME` | `iris` | This agent's name, to the model and on its Agent Card. |
 | `IRIS_AGENT_DESCRIPTION` | `Iris, the owner's assistant.` | The description on its Agent Card. |
 | `IRIS_A2A_HOST` | empty (off) | The one address other agents may call. |
 | `IRIS_A2A_PORT` | `9900` | Its port. |
 | `IRIS_A2A_PEERS_FILE` | `~/.config/iris/a2a-peers.json` | The other agents and their tokens (see "Other agents"). |
 | `IRIS_A2A_WAIT_S` | `240` | Seconds a caller waits before a job comes back as still working. |
+| `IRIS_APP_DIR` | `~/.local/share/iris/app` | The folder of the phone app, which commands and file tools cannot look into. |
 | `IRIS_CLAUDE_MEMORY_AGENT` | `iris-claude` | The `OPEN_MEMORY_AGENT_ID` the open-memory server is started with, so memories Claude writes are told from Hermes's. |
 | `IRIS_MEMORY_BIN` | the `iris-memory` found on PATH | The `iris-memory` binary; its `mcp` command is offered as the `iris-memory` MCP server when it exists. |
 

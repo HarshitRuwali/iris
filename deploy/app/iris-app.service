@@ -1,0 +1,21 @@
+[Unit]
+Description=Iris on the phone (chat, approvals and notifications, inside the tailnet)
+After=network-online.target
+
+[Service]
+# Installed by deploy/app/install.sh from services/iris-app; see services/iris-app/README.md.
+# It listens on 127.0.0.1 only; `tailscale serve` publishes it inside the tailnet.
+# Settings can be overridden with Environment= lines (systemctl --user edit iris-app):
+# IRIS_APP_PORT, IRIS_APP_DIR, IRIS_APP_AGENT_URL, IRIS_APP_AGENT_TOKEN_FILE and
+# IRIS_APP_PUSH_CONTACT. Set IRIS_APP_DIR for iris-claude-runs too: it hides that folder from
+# the commands Iris runs.
+ExecStart=%h/.local/bin/iris-app
+Restart=on-failure
+RestartSec=5
+# The voice loop shares this CPU: stay below it.
+CPUWeight=50
+IOWeight=50
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

@@ -336,6 +336,7 @@ class Engine:
             "allow_session": False,
             "choices": list(wire.APPROVAL_CHOICES),
             "request_id": request_id,
+            "expires_at": time.time() + self.settings.approval_timeout_s,
         }
         event = run.emit("approval.request", **payload)
         run.set_status("waiting_for_approval", approval=event)

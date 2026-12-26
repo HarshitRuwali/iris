@@ -6,5 +6,7 @@ deploy/voice/smoke-test.sh                      needs the real speech models and
 deploy/fleet/hermes-autoupdate/deny_test.py     runs on the host after each Hermes update
 services/iris-claude-runs/tests/test_runs.py              run by the claude-runs job, needs PyYAML
 services/iris-claude-runs/tests/test_config_tools.py      run by the claude-runs job, needs PyYAML
+services/iris-claude-runs/tests/test_locked.py            run by the claude-runs job, needs PyYAML
 services/iris-claude-runs/tests/test_native.py            run by the claude-runs job, needs PyYAML
+tests/app-agent-contract-test.py                          run by the claude-runs job, needs PyYAML
 tests/claude-runs-relay-contract-test.py                  run by the claude-runs job, needs PyYAML

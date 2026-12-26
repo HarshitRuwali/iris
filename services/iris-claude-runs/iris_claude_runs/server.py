@@ -4,7 +4,8 @@ Routes (the ones the voice relay uses; see CONTRACT.md):
 
     GET  /health                    no token; {"status": "ok"}
     POST /v1/runs                   start a run; 202 {"run_id", "status", "replayed"}
-    GET  /v1/runs[?status=<status>]  the runs, newest first (what waits for an approval)
+    GET  /v1/runs[?status=<status>]  the runs, newest first (what waits for an approval);
+                                    &seen=<version>&wait=<s> answers at the next change
     GET  /v1/runs/<id>              the run's status document
     GET  /v1/runs/<id>/events       server-sent events, replayed from the first event
     POST /v1/runs/<id>/stop         interrupt a run
@@ -33,6 +34,9 @@ KEEPALIVE_S = 15
 SESSION_ID = re.compile(r"[A-Za-z0-9_.:-]{1,200}")
 RUN_PATH = re.compile(r"^/v1/runs/([A-Za-z0-9_-]{1,80})(?:/(events|stop|approval))?$")
 STATUS = re.compile(r"(?:^|&)status=([a-z_]{1,40})(?:&|$)")
+SEEN = re.compile(r"(?:^|&)seen=(\d{1,18})(?:&|$)")
+WAIT = re.compile(r"(?:^|&)wait=(\d{1,6})(?:&|$)")
+MAX_WAIT_S = 25
 LAST_SEQ = re.compile(r"(?:^|&)last_seq=(-?\d+)")
 
 
@@ -172,9 +176,13 @@ class Api:
 
     def list(self, query: str) -> tuple[int, dict[str, Any]]:
         """GET /v1/runs."""
+        seen, wait = SEEN.search(query), WAIT.search(query)
+        seconds = min(int(wait.group(1)), MAX_WAIT_S) if seen and wait else 0
+        version = self.runs.wait_change(int(seen.group(1)) if seen else 0, seconds)
         match = STATUS.search(query)
         found = self.runs.list(match.group(1) if match else "")
-        return 200, {"runs": [wire.status_doc(r.snapshot()) for r in found[:100]]}
+        docs = [wire.status_doc(r.snapshot()) for r in found[:100]]
+        return 200, {"runs": docs, "version": version}
 
     def status(self, run_id: str) -> tuple[int, dict[str, Any]]:
         """GET /v1/runs/<id>."""

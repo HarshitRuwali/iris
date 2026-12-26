@@ -52,6 +52,7 @@ class Run:
         self.stop_requested = False
         self.refused: set[str] = set()  # the questions the owner said no to
         self.at_end: list[Callable[[], None]] = []
+        self.changed: Callable[[], None] = lambda: None  # told of every new status
         self.work_marked = False
 
     @property
@@ -66,6 +67,7 @@ class Run:
             self.doc.update(status=status, updated_at=time.time(), **fields)
             if status != "waiting_for_approval":
                 self.doc.pop("approval", None)
+        self.changed()
 
     def emit(self, name: str, **fields: Any) -> dict[str, Any]:
         """Append an event and wake the streams; returns it with its seq."""
@@ -117,10 +119,27 @@ class RunStore:
         self.ttl_s = ttl_s
         self.lock = threading.Lock()  # nosafe: SAFE401
         self.runs: dict[str, Run] = {}
+        self.news = threading.Condition()
+        # Goes up with every change. It starts at the time, so one from before a restart is
+        # never the current one.
+        self.version = int(time.time() * 1000)
 
     def add(self, run: Run) -> None:
         with self.lock:
             self.runs[run.run_id] = run
+        run.changed = self._changed
+        self._changed()
+
+    def _changed(self) -> None:
+        with self.news:
+            self.version += 1
+            self.news.notify_all()
+
+    def wait_change(self, seen: int, seconds: float) -> int:
+        """The version, once it is another than `seen` or `seconds` have passed."""
+        with self.news:
+            self.news.wait_for(lambda: self.version != seen, seconds)
+            return self.version
 
     def get(self, run_id: str) -> Run | None:
         with self.lock:

@@ -141,7 +141,8 @@ The setup skills say these where they apply. None is something the setup can fix
 
 The desk voice loop runs as `services/iris-listen`, `services/iris-tts` and
 `services/iris-voice-relay` (see [docs/voice/index.md](docs/voice/index.md)). Iris's own
-memory, shared by every agent behind her, is `services/iris-memory`.
+memory, shared by every agent behind her, is `services/iris-memory`. The page to talk to her
+and answer her questions from a phone is `services/iris-app`.
 
 ## Documentation
 
