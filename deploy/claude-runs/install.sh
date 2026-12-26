@@ -76,7 +76,7 @@ need python3
 # Either way the install refuses a package whose hash is not in the requirements file.
 run mkdir -p "$base"
 if command -v uv >/dev/null 2>&1; then
-  run uv venv --quiet --python python3 "$base/venv"
+  run uv venv --quiet --allow-existing --python python3 "$base/venv"
   run uv pip install --quiet --python "$base/venv/bin/python" --require-hashes --no-deps -r "$src/$requirements"
 else
   run python3 -m venv "$base/venv"
