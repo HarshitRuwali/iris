@@ -340,6 +340,21 @@ mod tests {
     }
 
     #[test]
+    fn a_lamp_and_her_name_run_together_are_the_lamp() {
+        let table = Aliases::builtin();
+        for (said, meant) in [
+            ("turn off the vampiris", "turn off the lamp"),
+            ("turn off the lamp cyrus", "turn off the lamp"),
+            ("turn off the ram service", "turn off the lamp"),
+            ("turn on the fucking labs", "turn on the lamp"),
+            ("turn of the damn", "turn off the lamp"),
+            ("here is one of the lamps", "turn off the lamp"),
+        ] {
+            assert_eq!(table.apply(said), meant, "{said}");
+        }
+    }
+
+    #[test]
     fn the_table_is_applied_twice_so_two_mishearings_in_one_phrase_are_repaired() {
         let table = Aliases::builtin();
         for said in ["chilly more", "shill more", "chilled more"] {

@@ -27,6 +27,8 @@ files=(
 )
 unset r
 restart=(iris-voice-relay.service)
+# iris-judge matches commands with the same iris_intents.py and aliases.json.
+restart_if_active=(iris-judge.service)
 
 # iris-brain: a package the relay loads by path only when IRIS_BRAIN=1 (off by default), so it
 # goes to its own folder (IRIS_BRAIN_DIR) and is not a plain `files` copy. A file is copied only

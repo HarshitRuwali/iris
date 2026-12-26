@@ -202,10 +202,161 @@ class Helpers(Base):
         return ij.read_jsonl(os.path.join(jdir, "log.jsonl"))
 
 
+class PlainRequest(Base):
+    """The rule that needs no model. The first list is how the recogniser wrote real requests."""
+
+    def test_a_command_whose_name_was_misheard_or_lost(self):
+        for text, request in (
+            ("Turn off the lamp, Cyrus.", "lamp_off"),
+            ("Turn off the ram service.", "lamp_off"),
+            ("Turn off the vampiris.", "lamp_off"),
+            ("Turn off lamp service.", "lamp_off"),
+            ("Turn off the lamp virus", "lamp_off"),
+            ("Turn off the lamps.", "lamp_off"),
+            ("Here is one of the lamps.", "lamp_off"),
+            ("turn on the damp virus", "lamp_on"),
+            ("turn off the damp virus", "lamp_off"),
+            ("switch on the clamp service", "lamp_on"),
+            ("Turn on the fucking labs.", "lamp_on"),
+            ("set a timer for ten minutes", "timer_set"),
+        ):
+            found = ij.plain_request(text)
+            self.assertIsNotNone(found, text)
+            self.assertFalse(found[1], text)
+            self.assertEqual(ij.INTENTS.match(found[0]).name, request, text)
+
+    def test_a_request_straight_after_her_name(self):
+        for text, request in (
+            ("so the rating is fine Iris turn of the damn.", "turn of the damn"),
+            ("Turn off the lamp Iris. Turn on the lamps.", "Turn on the lamps"),
+            ("I was thinking Iris can you play some jazz", "can you play some jazz"),
+            ("right, Iris what's the weather", "what's the weather"),
+            ("it is too loud Iris stop", "stop"),
+        ):
+            self.assertEqual(ij.plain_request(text), (request, True), text)
+
+    def test_talk_that_is_not_a_request(self):
+        for text in (
+            "I asked Iris what time it is",
+            "she told Iris to play the song",
+            "that is how Iris will be ruminating right now",
+            "the port for Iris will pass",
+            "Iris would be",
+            "did you see Iris play yesterday",
+            "hello Iris please",
+            "Turn off the TV service",
+            "turn on the web server service",
+            "turn off the music service",
+            "turn on the really very old lamp service",
+            "I turned off the lamp service yesterday",
+            "pause the song",  # the relay takes these without her name already
+            "what time is it",
+            "it is going to rain",
+            "",
+        ):
+            self.assertIsNone(ij.plain_request(text), text)
+
+    def test_the_invented_cases_that_are_not_for_her_never_match(self):
+        with open(HERE / "judge-cases.jsonl", encoding="utf-8") as fh:
+            cases = [json.loads(line) for line in fh if line.strip()]
+        wrong = [
+            c["text"]
+            for c in cases
+            if not c["for_iris"]
+            and not c["text"].startswith("Iris")  # the wake rule takes those itself
+            and ij.plain_request(c["text"])
+        ]
+        self.assertEqual(wrong, [])
+
+    def test_without_the_matcher_only_her_name_counts(self):
+        saved, ij.INTENTS = ij.INTENTS, None
+        self.addCleanup(setattr, ij, "INTENTS", saved)
+        self.assertIsNone(ij.plain_request("Turn off the lamp, Cyrus."))
+        self.assertEqual(
+            ij.plain_request("so, Iris turn on the lamp"), ("turn on the lamp", True)
+        )
+
+
+class PlainStep(Helpers):
+    def run_one(self, text, age_ms=300, **extra):
+        asked = []
+        judge, room, spool, jdir = self.make(
+            ask=lambda *a, **k: asked.append(a) or "NO"
+        )
+        room_files(room, ij.now_ms() - age_ms, text, **extra)
+        judge.poll_once()
+        sessions = []
+        if os.path.isdir(spool):
+            for name in sorted(os.listdir(spool)):
+                if name.endswith(".json"):
+                    with open(os.path.join(spool, name)) as fh:
+                        sessions.append(json.load(fh))
+        return judge, asked, sessions, self.log(jdir)
+
+    def test_it_is_spooled_at_once_and_only_his_voice_may_run_it(self):
+        judge, asked, sessions, rows = self.run_one(
+            "so the rating is fine Iris turn on the lamp"
+        )
+        self.assertFalse(judge.work_one())
+        self.assertEqual(asked, [])
+        ((session),) = sessions
+        self.assertEqual(session["text"], "turn on the lamp")
+        self.assertIs(session["judged"], True)  # the relay fails these closed
+        self.assertEqual(session["judge_reason"], "rule")
+        self.assertEqual(session["name_at"], "first")
+        self.assertEqual(
+            [(r["verdict"], r["sent"], r["spooled"]) for r in rows],
+            [("rule", False, True)],
+        )
+        self.assertNotIn("text", rows[0])
+
+    def test_a_command_without_her_name_does_not_claim_one(self):
+        _judge, _asked, sessions, _rows = self.run_one("Turn off the lamp, Cyrus.")
+        self.assertEqual(len(sessions), 1)
+        self.assertNotIn("name_at", sessions[0])
+
+    def test_what_the_listener_took_or_she_said_herself_is_left_alone(self):
+        for extra in ({"route": "wake"}, {"route": "follow"}, {"speaking": True}):
+            self.home = self.tmp()
+            _judge, _asked, sessions, rows = self.run_one("Turn off the lamp.", **extra)
+            self.assertEqual((sessions, rows), ([], []), extra)
+
+    def test_an_old_line_is_not_run(self):
+        _judge, _asked, sessions, rows = self.run_one("Turn off the lamp.", 20000)
+        self.assertEqual(sessions, [])
+        self.assertEqual([r["verdict"] for r in rows], ["late"])
+
+    def test_a_model_that_never_answers_yes_or_no_is_left_alone_for_a_while(self):
+        asked = []
+        judge, room, _spool, jdir = self.make(ask=lambda *a, **k: asked.append(a) or "")
+        now = ij.now_ms()
+        for i in range(ij.UNPARSED_MAX + 2):
+            room_files(room, now - 900 + i, f"hello Iris number {i}")
+            judge.poll_once()
+            judge.work_one()
+        self.assertEqual(len(asked), ij.UNPARSED_MAX)
+        verdicts = [r["verdict"] for r in self.log(jdir)]
+        self.assertEqual(verdicts, ["unparsed"] * ij.UNPARSED_MAX + ["error"] * 2)
+        # the rule still works meanwhile
+        room_files(room, ij.now_ms(), "Turn off the lamp.")
+        judge.poll_once()
+        self.assertEqual(self.log(jdir)[-1]["verdict"], "rule")
+
+    def test_one_good_answer_starts_the_count_again(self):
+        replies = [""] * (ij.UNPARSED_MAX - 1) + ["NO"] + [""] * (ij.UNPARSED_MAX - 1)
+        judge, room, _spool, jdir = self.make(ask=lambda *a, **k: replies.pop(0))
+        now = ij.now_ms()
+        for i in range(2 * ij.UNPARSED_MAX - 1):
+            room_files(room, now - 900 + i, f"hello Iris number {i}")
+            judge.poll_once()
+            judge.work_one()
+        self.assertNotIn("error", [r["verdict"] for r in self.log(jdir)])
+
+
 class DaemonStep(Helpers):
     def test_end_to_end_against_a_fake_model(self):
         model = FakeModel(
-            lambda prompt: "YES" if "turn on the lamp" in prompt else "NO"
+            lambda prompt: "YES" if "it is getting dark" in prompt else "NO"
         )
         self.addCleanup(model.close)
         os.environ["IRIS_JUDGE_URL"] = model.url
@@ -213,7 +364,7 @@ class DaemonStep(Helpers):
         now = ij.now_ms()
         room_files(room, now - 2000, "the pasta needs ten minutes", route="ignored")
         room_files(
-            room, now - 1000, "good morning Iris turn on the lamp", route="ignored"
+            room, now - 1000, "good morning Iris it is getting dark", route="ignored"
         )
         self.assertEqual(judge.poll_once(), 2)
         while judge.work_one():
@@ -226,7 +377,7 @@ class DaemonStep(Helpers):
         self.assertEqual(len(sessions), 1)
         with open(os.path.join(spool, sessions[0])) as fh:
             session = json.load(fh)
-        self.assertEqual(session["text"], "good morning Iris turn on the lamp")
+        self.assertEqual(session["text"], "good morning Iris it is getting dark")
         self.assertTrue(session["judged"])
         self.assertEqual(session["origin"], "wake")
         self.assertEqual(session["judge_mode"], "all")
@@ -696,7 +847,7 @@ class Superseded(Helpers):
         judge, room, spool, jdir = self.make(ask=lambda *a, **k: "YES")
         now = ij.now_ms()
         room_files(room, now - 1500, "hello Iris please")
-        room_files(room, now - 1500 + offset_ms, "Iris stop", route=route)
+        room_files(room, now - 1500 + offset_ms, "Iris thanks", route=route)
         judge.poll_once()
         judge.work_one()
         return self.log(jdir)[0], os.path.exists(spool) and os.listdir(spool)
@@ -930,9 +1081,7 @@ class Conversation(Helpers):
         rows = self.log(jdir)
         self.assertEqual([r["verdict"] for r in rows], ["shed", "shed"])
         self.assertTrue(rows[1]["convo"])
-        room_files(
-            room, now - 700, "hey Iris turn it down"
-        )  # name-like keeps its priority
+        room_files(room, now - 700, "hey Iris lovely")  # name-like keeps its priority
         judge.poll_once()
         self.assertEqual(len(judge.jobs), 1)
 

@@ -1284,8 +1284,9 @@ def tts_socket_path():
 # quiet room, which the gate leaves alone).
 VERIFIED_KEEP = 20  # recordings the voiceprint gate remembers as his (his_voice)
 # An [IGNORE] to an addressed request (her name first, last or alone, his voice) is answered
-# with NOT_CAUGHT unless the text is shorter than this (Relay.addressed_ignore).
+# with NOT_CAUGHT unless the text is shorter (Relay.addressed_ignore), once in this time.
 NOT_CAUGHT_MIN_WORDS = 2
+NOT_CAUGHT_GAP_S = 60.0
 VOICEPRINT_MIN_DEFAULT = (
     0.12  # IRIS_VOICEPRINT_MIN: below this the recording is not his
 )
@@ -7913,6 +7914,7 @@ class Relay:
     def __init__(self):
         self.follow_chain = FollowChain()  # follow-ups in a row, see FollowChain
         self.expecting = Expecting()  # the question she waits for an answer to
+        self.not_caught_at = -math.inf
         self.voiceprint = (
             VoiceprintGate()
         )  # drops a request in a busy room not in his voice
@@ -8970,7 +8972,13 @@ class Relay:
             return "an answer"
         if req.confirmed:
             return "a confirmed guess"
-        return "an addressed request" if self.addressed_ignore(req) else ""
+        now = time.monotonic()
+        if now - self.not_caught_at < NOT_CAUGHT_GAP_S or not self.addressed_ignore(
+            req
+        ):
+            return ""
+        self.not_caught_at = now
+        return "an addressed request"
 
     def addressed_ignore(self, req):
         """True when an [IGNORE] to `req` must not be silent: a wake session in which her

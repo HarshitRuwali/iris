@@ -120,6 +120,10 @@ the same threshold, and more of the TV may get through. These read the score:
 | [presence](presence.md), from the relay's log lines | `IRIS_PRESENCE_VOICE_MIN` (0.30) |
 | the repairs store's `voice_score`, and `tools/wake-model/dataset.py vp` | none: they keep the number, so scores from before and after a switch must not be mixed |
 
+Set `IRIS_VOICEPRINT_MIN` in `~/.config/iris/env` for the set in use, and restart the relay with the
+scorer. Choose it on recordings `build.py` did not get: the lowest mark at which the set lets
+through fewer clips of others than the default voiceprint does at 0.12.
+
 The collector's `CORPUS_THRESHOLD` always reads the default voiceprint's score.
 
 ## The repairs store
