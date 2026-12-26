@@ -648,8 +648,10 @@ def test_the_keepalive_loop_starts_only_when_the_setting_is_positive():
         r.start()
         check(len(spawned) == 1 + started, f"Relay.start with {setting}: {spawned}")
     os.environ.pop("FAST_KEEPALIVE_S", None)
+    # a writer thread of an earlier relay may still be ending
+    before = set(threading.enumerate())
     r = m.Relay()  # building a relay starts no thread: tests would post for real
-    check(threading.active_count() == 1, f"{threading.enumerate()}")
+    check(set(threading.enumerate()) <= before, f"{threading.enumerate()}")
 
 
 def test_an_escalated_request_that_hermes_ignores_is_answered_once_if_she_spoke():

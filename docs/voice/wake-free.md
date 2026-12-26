@@ -7,6 +7,10 @@ makes sense with the line before it ("the pasta needs ten minutes ... Iris, remi
 `iris-judge` covers those. It reads what the rule ignored, asks a local model whether the last
 utterance was meant for her, and on a yes hands it to the relay as a wake session.
 
+Many such lines need no judging: "Turn off the lamp, Cyrus" is a whole command whose last word is
+a misheard "Iris". A plain rule takes those first, at once and with no model
+([The rule](#the-rule)).
+
 ## How it works
 
 1. `iris-listen` writes every decoded utterance to a day directory of `ROOM_DIR`,
@@ -20,7 +24,8 @@ utterance was meant for her, and on a yes hands it to the relay as a wake sessio
    never judged. Of the others, only an utterance with route `ignored` and a text is a
    candidate. Every utterance with a text, whatever its route, is kept as context: the last
    `IRIS_JUDGE_CONTEXT_N` of them inside `IRIS_JUDGE_CONTEXT_S` seconds.
-3. The mode (below) decides which candidates go to the model, except that a candidate said while he
+3. A candidate that plainly holds a request ([The rule](#the-rule)) is spooled at once and goes no
+   further. For the others, the mode (below) decides which candidates go to the model, except that a candidate said while he
    is in a conversation with her always goes (see "A conversation with Iris" below), whatever the
    mode, unless it is `off`. The model gets the context lines with their age and the last
    utterance, and answers `YES` or `NO`. Anything else counts as no.
@@ -41,6 +46,27 @@ utterance was meant for her, and on a yes hands it to the relay as a wake sessio
 
 Candidates are judged one at a time in a worker thread, so the poller never waits for the model.
 When more than three candidates are waiting, the oldest is dropped (`shed`).
+
+### The rule
+
+`plain_request` reads a candidate's text before anything is asked of the model. It takes, in this
+order:
+
+- **A whole lamp or timer command**, by the relay's own matcher with its table of misheard words
+  (`aliases.json`): "Turn off the lamps", "Turn off the vampiris", "Turn off the ram service".
+  The relay runs music commands without her name by itself.
+- **A request straight after her name**, wherever the name stands: "that was fine, Iris turn on
+  the lamp" gives "turn on the lamp". The words after her name must start like a request ("turn",
+  "what", "can you"), and the word before it must not make it talk about her ("I asked Iris what
+  time it is").
+- **A switch whose object ends in something that sounds like her name**: "Turn off the lamp,
+  Cyrus" and "turn off the damp virus" are the lamp, the one thing she switches. An object with a name of its own ("the TV
+  service", "the web server") is left alone.
+
+The request is spooled like a yes of the model, with `"judge_reason": "rule"`, and with
+`"name_at": "first"` when her name stood in front of it. It is `judged`, so the relay scores the
+voice and drops it when it is not his or when there is no score. The rule works in every mode but
+`off`, with the model server down too, and does not count toward the rate cap.
 
 ### A conversation with Iris
 
@@ -126,7 +152,7 @@ All under `~/.local/share/iris/judge/` (mode 0700).
 
 | File | Written by | Holds |
 |---|---|---|
-| `log.jsonl` | `iris-judge` | One line per candidate: `heard_ms`, `mode`, `sent`, `verdict` (`yes`, `no`, `late`, `error`, `unparsed`, `shed`, `superseded`, `skipped`), `latency_s`, `words`, `name_like`, `spooled`, `convo` (true when he was in a conversation with her; absent otherwise), and the `text` for a candidate that was sent to the model (not for `skipped` or rate-capped `shed` ones). The text stays on this machine only. Trimmed to `IRIS_JUDGE_LOG_DAYS` days. |
+| `log.jsonl` | `iris-judge` | One line per candidate: `heard_ms`, `mode`, `sent`, `verdict` (`rule`, `yes`, `no`, `late`, `error`, `unparsed`, `shed`, `superseded`, `skipped`), `latency_s`, `words`, `name_like`, `spooled`, `convo` (true when he was in a conversation with her; absent otherwise), and the `text` for a candidate that was sent to the model (not for `skipped` or rate-capped `shed` ones). The text stays on this machine only. Trimmed to `IRIS_JUDGE_LOG_DAYS` days. |
 | `outcomes.jsonl` | the relay | `{"heard_ms", "mode", "outcome", "at"}` per judged session; `outcome` is `voiceprint-dropped`, `ignored` or `handled`. Trimmed like the log. |
 | `dialog.json` | the relay | `{"updated", "exchanges": [{"at", "said", "reply"}]}`: the relay's wake and follow exchanges (not work ones) of the last `HISTORY_TTL_S`, newest last, each text cut to 300 characters, rewritten after every such exchange by a thread after the relay lock is released (mode 0600, replaced atomically). It holds what he and she said, so it stays on this machine. |
 | `report.md` | `iris-judge-report.service` | The daily report, with no transcripts. |
@@ -135,7 +161,7 @@ The journal line of `iris-judge.service` for each candidate that was sent has th
 latency and word count, and never the text.
 
 `late` is a yes that came after `IRIS_JUDGE_MAX_AGE_S`, or a candidate that had already waited
-that long before it was sent. `skipped` is a candidate the mode did not send. `shed` is a candidate over the rate cap or
+that long before it was sent. `skipped` is a candidate the mode did not send. `rule` is a candidate [the rule](#the-rule) took. `shed` is a candidate over the rate cap or
 pushed out of the queue. `superseded` is a yes that the relay no longer needed (see step 4).
 
 ## Retention
@@ -160,7 +186,7 @@ iris-judge report --days 14 --out report.md
 
 `iris-judge-report.timer` runs it every day at 23:55 local time (after `iris-judge prune`, see
 Retention) and writes `~/.local/share/iris/judge/report.md`. Per local day and mode it counts
-candidates, sent, yes, spooled, late, errors, shed, superseded and convo, gives the p50 and p95 model latency, and joins the spooled ones
+candidates, rule, sent, yes, spooled, late, errors, shed, superseded and convo, gives the p50 and p95 model latency, and joins the spooled ones
 to the relay's outcomes on `heard_ms` (`no outcome yet` is a spooled session the relay has not
 reported on). A second table totals each mode. Without `--out` it prints to the terminal.
 
@@ -184,10 +210,13 @@ change to the prompt or the model.
 
 ## Limits
 
-- Every judged request waits for the model: about 0.6 s on an idle GPU, longer when the model
+- Every request the model judges waits for it: about 0.6 s on an idle GPU, longer when the model
   server is busy. A request the rule takes is not slowed.
 - When the model server is down, the judge logs the candidates as `error` and backs off for 30 s
-  after a connection error. Nothing is spooled, so only what the rule takes wakes her.
+  after a connection error. Only what the wake rule and [the rule](#the-rule) here take wakes her.
+- A server that runs another model may answer neither YES nor NO (one that thinks first runs out of
+  its few tokens). After five such answers in a row the judge says so in its journal and asks
+  nothing for ten minutes.
 - A mention is not a request. The model is told that talk about her, TV, lyrics and talk to
   another person are not for her, and to answer no when unsure; it is not perfect, so every judged
   session is voiceprint-checked by the relay, and a voice that is not his is dropped.

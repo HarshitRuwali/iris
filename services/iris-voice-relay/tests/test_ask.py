@@ -725,6 +725,17 @@ def test_an_ignored_addressed_request_says_not_caught():
         check(not any("puzzle" in l for l in LOGS), f"his words were logged: {LOGS}")
 
 
+def test_she_says_not_caught_once_when_he_keeps_trying():
+    r, rid, run = with_hermes_run("puzzle songs please", "first")
+    finish_ignored(r, rid, run)
+    check(queued(r) == [m.NOT_CAUGHT], f"first: {queued(r)}")
+    req = run["req"]
+    check(r.not_caught_why(req, False) == "", "said again at once")
+    check(r.not_caught_why(req, True) == "a clip", "a clip must still be answered")
+    r.not_caught_at -= m.NOT_CAUGHT_GAP_S
+    check(r.not_caught_why(req, False) != "", "silent for good")
+
+
 def test_an_ignored_request_stays_silent_when_she_was_not_addressed_or_he_was_not_heard():
     silent = (
         ("name not said", {"name_at": "", "score": HIS}),
@@ -811,6 +822,7 @@ test_the_most_recent_question_owns_a_short_yes_or_no()
 test_a_repeated_request_is_not_asked_about()
 test_an_expired_or_refused_guess_is_noted_in_the_history()
 test_an_ignored_addressed_request_says_not_caught()
+test_she_says_not_caught_once_when_he_keeps_trying()
 test_an_ignored_request_stays_silent_when_she_was_not_addressed_or_he_was_not_heard()
 test_an_ignored_confirmed_guess_says_not_caught()
 test_the_gate_remembers_the_recordings_it_scored_as_his()
