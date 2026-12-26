@@ -2,6 +2,7 @@
 server started on 127.0.0.1 inside the test). Run: python3 -I hermes/jobs/t3-digest/tests/test_t3_digest.py
 """
 
+import concurrent.futures
 import contextlib
 import datetime as dt
 import importlib.util
@@ -14,7 +15,7 @@ import sys
 import tempfile
 import threading
 import unittest
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from typing import ClassVar
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -260,6 +261,116 @@ class CollectEnvironment(unittest.TestCase):
         self.assertEqual(len(lists), 2)
 
 
+class Reuse(unittest.TestCase):
+    """A thread that did not change since the last digest is not read again."""
+
+    def collect(self, previous=None, answers=None, **over):
+        client = FakeClient(answers or local_answers())
+        opts = dict(OPTS, known=t3.known_threads(previous), **over)
+        env = t3.collect_environment(client, None, "deskbox", False, {}, opts, NOW)
+        reads = [a["threadId"] for tl, a in client.calls if tl == "t3_thread_read"]
+        return env, reads
+
+    def threads(self, env):
+        return {t["id"]: t for p in env["projects"] for t in p["threads"]}
+
+    def test_an_unchanged_thread_keeps_its_branch_and_summary_without_a_read(self):
+        first, _ = self.collect()
+        again, reads = self.collect({"environments": [first]})
+        # t1 is running and t2 has no summary: both are read again, t4 is not
+        self.assertEqual(sorted(reads), ["t1", "t2"])
+        self.assertEqual(again["reads"], 2)
+        self.assertEqual(again["projects"], first["projects"])
+        self.assertEqual(
+            self.threads(again)["t4"]["summary"], "Build failed: linker error"
+        )
+
+    def test_any_change_in_the_list_is_read(self):
+        first, _ = self.collect()
+        for change in (
+            {"updatedAt": "2026-11-26T11:59:00.000Z"},
+            {"status": "completed"},
+            {"itemCount": 5},
+            {"updatedAt": None},
+        ):
+            answers = local_answers()
+            row = next(
+                r
+                for r in answers[("t3_thread_list", None)]["threads"]
+                if r["threadId"] == "t4"
+            )
+            row.update(change)
+            answers[("t3_thread_read", "t4")] = reading(
+                "fix/linker", ("assistant_message", "Fixed")
+            )
+            env, reads = self.collect({"environments": [first]}, answers)
+            self.assertIn("t4", reads, change)
+            t = self.threads(env)["t4"]
+            self.assertEqual((t["branch"], t["summary"]), ("fix/linker", "Fixed"))
+
+    def test_a_thread_without_an_update_time_is_always_read(self):
+        answers = local_answers()
+        for row in answers[("t3_thread_list", None)]["threads"]:
+            if row["threadId"] == "t4":
+                row["updatedAt"] = None
+        first, _ = self.collect(None, answers)
+        self.assertTrue(self.threads(first)["t4"]["summary"])
+        _, reads = self.collect({"environments": [first]}, answers)
+        self.assertIn("t4", reads)
+
+    def test_a_failed_read_is_tried_again(self):
+        answers = local_answers()
+        answers[("t3_thread_read", "t4")] = t3.DigestError("boom")
+        first, _ = self.collect(None, answers)
+        self.assertTrue(self.threads(first)["t4"]["read_error"])
+        again, reads = self.collect({"environments": [first]})
+        self.assertIn("t4", reads)
+        self.assertFalse(self.threads(again)["t4"]["read_error"])
+
+    def many(self, n):
+        rows = [
+            thread(f"m{i}", f"p{i % 40}", "T", "idle", f"2026-11-26T10:{i % 60:02}:00Z")
+            for i in range(n)
+        ]
+        answers = {
+            ("t3_project_list", None): {
+                "projects": [project(f"p{i}", f"p{i}") for i in range(40)]
+            },
+            ("t3_thread_list", None): {"threads": rows},
+        }
+        for i in range(n):
+            answers[("t3_thread_read", f"m{i}")] = reading(
+                "b", ("assistant_message", f"said {i}")
+            )
+        return answers
+
+    def test_the_read_budget_moves_on_to_the_threads_never_read(self):
+        answers = self.many(200)
+        first, reads = self.collect(None, answers)
+        self.assertEqual(len(reads), 80)
+        second, more = self.collect({"environments": [first]}, answers)
+        self.assertEqual(len(more), 80)
+        self.assertFalse(set(reads) & set(more))
+        third, last = self.collect({"environments": [second]}, answers)
+        self.assertEqual(len(last), 40)
+        _, none = self.collect({"environments": [third]}, answers)
+        self.assertEqual(none, [])
+
+    def test_kept_summaries_count_for_the_threads_of_a_project(self):
+        answers = self.many(200)
+        first, reads = self.collect(None, answers, reads_per_project=1)
+        self.assertEqual(len(reads), 40)
+        _, more = self.collect({"environments": [first]}, answers, reads_per_project=1)
+        self.assertEqual(more, [])
+
+    def test_kept_summaries_stay_when_the_time_is_up(self):
+        first, _ = self.collect()
+        env, reads = self.collect({"environments": [first]}, deadline=-1)
+        self.assertEqual(reads, [])
+        self.assertEqual(self.threads(env)["t4"]["branch"], None)
+        self.assertTrue(self.threads(env)["t4"]["summary"])
+
+
 class CollectAll(unittest.TestCase):
     def setUp(self):
         self.answers = local_answers()
@@ -326,6 +437,43 @@ class CollectAll(unittest.TestCase):
         self.assertEqual(
             by["acmecorp"]["projects"][0]["threads"][0]["branch"], "fix/inv"
         )
+
+    def test_linked_environments_are_collected_side_by_side(self):
+        client = FakeClient(self.answers)
+        both = threading.Barrier(2)
+        plain = client.call
+
+        def call(tool, args=None):
+            if tool == "t3_thread_list" and "environmentId" in (args or {}):
+                both.wait(timeout=10)  # broken unless the other one is asked meanwhile
+            return plain(tool, args)
+
+        client.call = call
+        envs, ok = t3.collect_all(
+            client, "deskbox", {"acmecorp"}, {}, dict(OPTS), None, NOW
+        )
+        self.assertTrue(ok)
+        self.assertEqual(
+            [e["label"] for e in envs], ["deskbox", "devbox", "acmecorp", "offline-box"]
+        )
+
+    def test_an_environment_that_comes_back_is_not_read_again(self):
+        envs, _ = self.run_all()
+        answers = dict(self.answers)
+        answers[("t3_thread_list", "e-dev")] = t3.DigestError("T3 tool failed")
+        client = FakeClient(answers)
+        down, _ = t3.collect_all(
+            client, "deskbox", {"acmecorp"}, {}, OPTS, {"environments": envs}, NOW
+        )
+        self.assertFalse(down[1]["reachable"])
+        client = FakeClient(self.answers)
+        back, _ = t3.collect_all(
+            client, "deskbox", {"acmecorp"}, {}, OPTS, {"environments": down}, NOW
+        )
+        self.assertTrue(back[1]["reachable"])
+        self.assertEqual(back[1]["projects"][0]["threads"][0]["summary"], "deployed")
+        reads = [a["threadId"] for tl, a in client.calls if tl == "t3_thread_read"]
+        self.assertNotIn("dt1", reads)
 
     def test_unreachable_link_without_history(self):
         envs, _ = self.run_all()
@@ -984,6 +1132,41 @@ class Client(unittest.TestCase):
                     ("DELETE", "sess-1"),
                 ],
             )
+
+    def test_calls_from_several_threads_each_get_their_own_answer(self):
+        n = 8
+        together = threading.Barrier(n)
+
+        class Echo(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                size = int(self.headers["Content-Length"])
+                body = json.loads(self.rfile.read(size))
+                together.wait(
+                    timeout=10
+                )  # every request is in before any answer is out
+                want = body["params"]["arguments"]["n"]
+                result = {"structuredContent": {"n": want}}
+                data = json.dumps(
+                    {"jsonrpc": "2.0", "id": body["id"], "result": result}
+                ).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Echo)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_address[1]}/mcp"
+        client = t3.McpClient(url, TOKEN, timeout=20)
+        with concurrent.futures.ThreadPoolExecutor(n) as pool:
+            got = list(pool.map(lambda i: client.call("x", {"n": i})["n"], range(n)))
+        self.assertEqual(got, list(range(n)))
 
     def test_tool_error_and_http_401_never_carry_the_token_or_body(self):
         FakeT3.tools["t3_project_list"] = lambda a: RuntimeError("x")

@@ -106,9 +106,17 @@ default is the local server, `http://127.0.0.1:3773/mcp`.
 - The token is sent only to a loopback, private, tailnet or `*.ts.net` host (`--allow-remote`
   lifts that) and is never printed, logged or written anywhere. Errors name the failure, never
   a body or a header.
+- A thread is read only when it changed. The thread list gives every thread's update time, status
+  and item count; when all three are as in the last `t3-digest.json`, the branch and summary are
+  taken from there. A running thread is always read (its latest message may still be growing), and
+  so is one whose last read failed or gave no summary. The first run, and one after a deleted
+  `t3-digest.json`, reads every thread.
+- Linked environments are collected side by side, up to four at a time, so a slow one does not
+  hold up the others.
 - Thread reads are budgeted: the newest six threads per project (`--reads-per-project`), 80 per
-  environment (`--max-reads`), stopping after 120 seconds (`--deadline`). A run on the box
-  takes a few seconds.
+  environment (`--max-reads`), stopping after 120 seconds (`--deadline`). A summary that was kept
+  counts for its project's six but not for the 80, so an account with more threads than that is
+  filled in over the next runs.
 
 ## Spoken names
 
