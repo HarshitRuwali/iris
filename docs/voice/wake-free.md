@@ -53,14 +53,14 @@ When more than three candidates are waiting, the oldest is dropped (`shed`).
 order:
 
 - **A whole lamp or timer command**, by the relay's own matcher with its table of misheard words
-  (`aliases.json`): "Turn off the lamps", "Turn off the lamp, Cyrus", "Turn off the ram service".
+  (`aliases.json`): "Turn off the lamps", "Turn off the vampiris", "Turn off the ram service".
   The relay runs music commands without her name by itself.
 - **A request straight after her name**, wherever the name stands: "that was fine, Iris turn on
   the lamp" gives "turn on the lamp". The words after her name must start like a request ("turn",
   "what", "can you"), and the word before it must not make it talk about her ("I asked Iris what
   time it is").
-- **A switch whose object ends in something that sounds like her name**: "turn off the damp
-  virus" is the lamp, the one thing she switches. An object with a name of its own ("the TV
+- **A switch whose object ends in something that sounds like her name**: "Turn off the lamp,
+  Cyrus" and "turn off the damp virus" are the lamp, the one thing she switches. An object with a name of its own ("the TV
   service", "the web server") is left alone.
 
 The request is spooled like a yes of the model, with `"judge_reason": "rule"`, and with

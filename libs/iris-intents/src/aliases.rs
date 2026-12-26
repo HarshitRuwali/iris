@@ -344,7 +344,6 @@ mod tests {
         let table = Aliases::builtin();
         for (said, meant) in [
             ("turn off the vampiris", "turn off the lamp"),
-            ("turn off the lamp cyrus", "turn off the lamp"),
             ("turn off the ram service", "turn off the lamp"),
             ("turn on the fucking labs", "turn on the lamp"),
             ("turn of the damn", "turn off the lamp"),
