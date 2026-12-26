@@ -641,7 +641,7 @@ mod tests {
     use iris_intents::LearnedAliases;
 
     struct Desk {
-        dir: Scratch,
+        _dir: Scratch,
         fakes: Fakes,
         shared: Arc<Shared>,
         voice: Arc<Voice>,
@@ -659,7 +659,7 @@ mod tests {
         let voice = Voice::new(Arc::clone(&shared));
         voice.start(std::sync::Weak::<Quiet>::new());
         Desk {
-            dir,
+            _dir: dir,
             fakes,
             shared,
             voice,
@@ -720,7 +720,6 @@ mod tests {
         );
         assert!(s.pend.as_ref().is_some_and(|t| t.closed()));
         assert!(!d.shared.config.files.pending.exists());
-        assert!(d.dir.path().exists());
     }
 
     #[test]

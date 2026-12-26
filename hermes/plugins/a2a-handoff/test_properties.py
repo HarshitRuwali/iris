@@ -227,7 +227,6 @@ def check_send_text(case):
         "-",
     ], seen["argv"]
     assert seen["kw"]["input"] == text, "the text must travel on stdin, not in argv"
-    assert text not in seen["argv"] or text == "--text-only"
     assert raised == (code != 0)
 
 

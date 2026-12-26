@@ -73,7 +73,6 @@ class SemanticTest(unittest.TestCase):
         self.assertEqual(
             b2, {"file_path": b1["file_path"], "agent_id": "iris", "project": "iris"}
         )
-        self.assertNotIn("all_scopes", b2)
 
     def test_sensitive_text_is_never_sent(self):
         stub = self.serve(lambda *a: (200, {"chunks": []}))

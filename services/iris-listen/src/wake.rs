@@ -859,20 +859,6 @@ pub fn partial_barge(partial: &str) -> Option<BargeKind> {
 #[cfg(test)]
 mod wake_tests {
     use super::{friday_wake, name_position, wake_command, NamePos};
-    #[test]
-    fn yeah_it_is_wakes_alone_or_before_a_comma() {
-        assert_eq!(wake_command("Yeah it is."), Some(String::new()));
-        assert_eq!(wake_command("Yeah, it is"), Some(String::new()));
-        assert_eq!(
-            wake_command("Yeah it is, play some music."),
-            Some("play some music.".to_string())
-        );
-        assert_eq!(
-            wake_command("Yeah, it is, what time is it?"),
-            Some("what time is it?".to_string())
-        );
-        assert_eq!(wake_command("Yeah it is the same."), None);
-    }
 
     #[test]
     fn bare_variants_wake() {
@@ -1226,103 +1212,7 @@ mod barge_tests {
 
 #[cfg(test)]
 mod strength_tests {
-    use super::{match_wake, wake_command, wake_strength, NamePos, WakeStrength};
-
-    /// Every transcript the wake tests above expect to wake, with the strength it should have.
-    const NAME: &[&str] = &[
-        "Iris.",
-        "Iris?",
-        "Hey Iris.",
-        "Hi Iris",
-        "Hey, Iris?",
-        "Okay, Iris.",
-        "Iris, play some music.",
-        "Okay Iris, set a timer for 10 minutes.",
-        "Well, Iris is kind of difficult for you to catch on.",
-        "Can you hear me, Iris?",
-        "Iris's turn",
-        "See you Friday, Iris.",
-        "Iris, what is on for Friday?",
-        "Here it is, Iris.",
-        "Friday, pause the music.",
-        "Hey Friday pause the music",
-        "Okay Friday what time is it?",
-        "Friday what time is it?",
-        "Friday.",
-        "Hey Friday",
-    ];
-
-    const WEAK: &[&str] = &[
-        "It is.",
-        "It is, what time is it?",
-        "Yeah it is.",
-        "Yeah, it is.",
-        "Yeah it is",
-        "Yeah it is, play some music.",
-        "Aires",
-        "Alice.",
-        "Alice, play some songs for a moment, will you?",
-        "Hey Alice, stop the music.",
-        "Ires.",
-        "Eris.",
-        "Iras",
-        "Here it is.",
-        "Hey it is.",
-        "Uh it is.",
-        "Irish.",
-        "Hey Irish, what time is it?",
-        "I ris",
-        "Eyeris",
-        "Irus.",
-        "Airis?",
-        "Hey Irus.",
-        "Iriss",
-        "Ayris",
-    ];
-
-    #[test]
-    fn her_name_and_the_friday_start_are_name_wakes() {
-        for t in NAME {
-            let m = match_wake(t).unwrap_or_else(|| panic!("{t:?} should wake"));
-            assert_eq!(m.strength, WakeStrength::Name, "{t:?}");
-            assert_eq!(wake_strength(t), WakeStrength::Name, "{t:?}");
-        }
-    }
-
-    #[test]
-    fn the_sound_alikes_the_loose_match_and_it_is_are_weak_wakes() {
-        for t in WEAK {
-            let m = match_wake(t).unwrap_or_else(|| panic!("{t:?} should wake"));
-            assert_eq!(m.strength, WakeStrength::Weak, "{t:?}");
-            assert_eq!(wake_strength(t), WakeStrength::Weak, "{t:?}");
-        }
-    }
-
-    #[test]
-    fn the_command_is_what_wake_command_returns() {
-        for t in NAME.iter().chain(WEAK) {
-            assert_eq!(match_wake(t).map(|m| m.command), wake_command(t), "{t:?}");
-        }
-    }
-
-    #[test]
-    fn what_does_not_wake_has_no_match() {
-        for t in [
-            "What time is it?",
-            "Yeah it is the same.",
-            "I mean, yeah, it is saying that.",
-            "Yeah it is what it is.",
-            "It is raining outside today.",
-            "See you Friday.",
-            "Friday is the deadline for the report.",
-            "Travis",
-            "Play some music.",
-            "",
-        ] {
-            assert_eq!(match_wake(t), None, "{t:?}");
-            assert_eq!(wake_command(t), None, "{t:?}");
-        }
-    }
+    use super::{match_wake, wake_strength, NamePos, WakeStrength};
 
     #[test]
     fn a_name_last_outranks_a_sound_alike_at_the_start_and_a_name_mid_sentence_is_no_wake() {
@@ -1575,6 +1465,12 @@ mod table_tests {
         ("IRIS!", by_name("", LooseBare, Alone)),
         ("iris", by_name("", LooseBare, Alone)),
         ("Hey Iris", by_name("", LooseBare, Alone)),
+        ("Hey Iris.", by_name("", LooseBare, Alone)),
+        ("Iris's turn", by_name("turn", NameAnywhere, First)),
+        (
+            "Iris, what is on for Friday?",
+            by_name("what is on for Friday?", Phrase, First),
+        ),
         ("Hey, Iris?", by_name("", LooseBare, Alone)),
         ("Hi Iris", by_name("", LooseBare, Alone)),
         ("Okay, Iris.", by_name("", LooseBare, Alone)),
@@ -1639,6 +1535,7 @@ mod table_tests {
         ("The iris, play music.", None),
         ("Is Iris playing music?", None),
         ("I ris.", wakes("", WEAK, LooseBare)),
+        ("I ris", wakes("", WEAK, LooseBare)),
         ("Irus.", wakes("", WEAK, LooseBare)),
         ("Airis?", wakes("", WEAK, LooseBare)),
         ("Hey Irus.", wakes("", WEAK, LooseBare)),
@@ -1651,6 +1548,8 @@ mod table_tests {
         ),
         ("Yeah it is.", wakes("", WEAK, SlowItIs)),
         ("Yeah, it is.", wakes("", WEAK, SlowItIs)),
+        ("Yeah it is", wakes("", WEAK, SlowItIs)),
+        ("Yeah, it is", wakes("", WEAK, SlowItIs)),
         (
             "Yeah it is, play some music.",
             wakes("play some music.", WEAK, SlowItIs),

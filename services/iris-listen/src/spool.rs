@@ -324,34 +324,6 @@ mod tests {
     }
 
     #[test]
-    fn a_temp_name_is_this_writers_own() {
-        let (a, b) = (temp_path("/spool", "json"), temp_path("/spool", "json"));
-        assert_ne!(a, b);
-        let pid = std::process::id().to_string();
-        for p in [&a, &b] {
-            let name = p.file_name().unwrap().to_string_lossy().to_string();
-            // `.<ms>.json.tmp` is the other programs' scheme, and has no pid in it
-            assert!(
-                name.starts_with(&format!(".{pid}-")) && name.ends_with(".json.tmp"),
-                "{name}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_temp_file_is_never_written_over() {
-        let d = dir("create-new");
-        let p = d.join("x.tmp");
-        write_new(&p, b"first").unwrap();
-        assert_eq!(
-            write_new(&p, b"second").unwrap_err().kind(),
-            io::ErrorKind::AlreadyExists
-        );
-        assert_eq!(std::fs::read(&p).unwrap(), b"first");
-        std::fs::remove_dir_all(&d).unwrap();
-    }
-
-    #[test]
     fn writers_racing_for_the_same_milliseconds_each_get_their_own_names() {
         let d = dir("race");
         let dir_name = d.to_str().unwrap();

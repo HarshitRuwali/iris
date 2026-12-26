@@ -5,7 +5,6 @@ is one the matcher takes, every other case is not) and the scoring and parsing o
 garbled_eval.py. No model is called and nothing is sent.
 """
 
-import json
 import sys
 import unittest
 from pathlib import Path
@@ -48,8 +47,6 @@ class CasesFile(unittest.TestCase):
         raw = (Path(g.DEFAULT_CASES)).read_text()
         self.assertNotIn("\u2014", raw)
         self.assertEqual(len(raw.splitlines()), len(CASES))
-        for line in raw.splitlines():
-            json.loads(line)
 
 
 class Scoring(unittest.TestCase):

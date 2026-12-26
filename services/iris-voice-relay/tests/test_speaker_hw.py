@@ -423,9 +423,7 @@ def test_the_reader_never_calls_a_setter():
     used = {w for w in src.replace("(", " ").split() if w.startswith("lib.snd_")}
     bad = [w for w in used if any(x in w for x in ("set_", "_set", "write", "mute"))]
     check(not bad, f"setters used: {bad}")
-    wpctl_verbs = {"status", "get-volume", "inspect"}
     check(not any(f'"{v}"' in src for v in ("set-volume", "set-mute")), "wpctl setters")
-    check(wpctl_verbs, "read verbs only")
 
 
 def speaker(**kw):

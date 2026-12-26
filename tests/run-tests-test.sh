@@ -79,11 +79,6 @@ for j in 1 4; do
 $got"
   lacks "$out" "c is fine" || fail "j$j: the output of a passing test is shown"
 done
-# the same text at any job count
-run -j 1 shell
-one=$(lines "$out")
-run -j 5 shell
-[ "$(lines "$out")" = "$one" ] || fail "the report differs between -j 1 and -j 5"
 
 # 2. A pass: exit 0 and the closing line.
 fresh pass

@@ -1403,7 +1403,7 @@ def test_history_only_grows_at_its_end_until_it_is_cut_back():
 def test_the_resident_synthesiser_is_used_when_it_is_there():
     v = m.Voice(list)
     with TtsServer("ok") as server, Audio():
-        wav, took = v.synthesize("Hello from the socket.")
+        wav, _ = v.synthesize("Hello from the socket.")
         check(SPAWNED == [], f"spawned a process with the socket up: {SPAWNED}")
         check(
             wav and wav.startswith("/") and wav.endswith(".wav"),
@@ -1421,7 +1421,6 @@ def test_the_resident_synthesiser_is_used_when_it_is_there():
         check(SPAWNED == [], f"spawned: {SPAWNED}")
         played = [e[1] for e in EVENTS if e[0] == "play"]
         check(played == ["Another sentence to say."], f"{EVENTS}")
-    check(took >= 0, "no time reported")
     pathlib.Path(wav).unlink(missing_ok=True)
     with TtsServer("ok") as server, Audio():  # a Path for the output works too
         out = pathlib.Path(tempfile.mkdtemp()) / "path.wav"

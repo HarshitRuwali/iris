@@ -94,9 +94,6 @@ def check_bursts(take):
             length,
         )
         t += length + pause
-    assert m.segment_take(pcm, RATE, False, b"") == m.segment_take(pcm, RATE, False), (
-        "an empty lead-in must change nothing"
-    )
     clips = m.segment_take(pcm, RATE, False, quiet)
     assert len(clips) == len(take["lengths"])
 

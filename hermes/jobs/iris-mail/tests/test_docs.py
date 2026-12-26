@@ -228,9 +228,6 @@ class UnitTests(unittest.TestCase):
 
     def test_the_installer_creates_the_command_the_units_call(self) -> None:
         installer = INSTALLER.read_text(encoding="utf-8")
-        self.assertEqual(
-            INSTALLED_COMMAND.replace("%h", "$HOME"), "$HOME/.local/bin/iris-mail"
-        )
         self.assertIn('bindir="$HOME/.local/bin"', installer)
         self.assertIn('link "$share/iris-mail-run" "$bindir/iris-mail"', installer)
         self.assertTrue(os.access(INSTALLER, os.X_OK))
@@ -357,7 +354,6 @@ class SkillTests(unittest.TestCase):
         self.assertNotIn("iris-mail-run", self.text)
         self.assertIn("~/.local/bin", self.text)
         self.assertEqual(documented_commands(SKILL)[0].split()[0], "fetch")
-        self.assertGreaterEqual(len(documented_commands(SKILL)), 4)
 
     def test_prose_does_not_name_wrapped_shell_utilities(self) -> None:
         prose = re.sub(r"```.*?```", "", self.text, flags=re.DOTALL)

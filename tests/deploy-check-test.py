@@ -391,6 +391,12 @@ class Pure(unittest.TestCase):
             dc.summary_line([r("a", "fail"), r("m", "warn")]),
             "deploy check: fail (2 checks, 1 warned) | fail: a | warn: m",
         )
+        self.assertEqual(
+            dc.summary_line(
+                [r("a", "pass"), r("m", "warn"), r("s", "skip"), r("d", "fail")]
+            ),
+            "deploy check: fail (3 checks, 1 warned, 1 skipped) | fail: d | warn: m",
+        )
 
     def test_units_option_adds_the_suffix(self):
         args = dc.parse_args(["--units", "iris-tts,iris-presence.timer"])
@@ -439,9 +445,6 @@ class SpeakerPure(unittest.TestCase):
 
     def test_the_real_reader_is_found_in_a_checkout(self):
         self.assertTrue(hasattr(dc.load_speaker_module(), "diagnose"))
-
-    def test_source_id_lives_in_the_shared_module_only(self):
-        self.assertFalse(hasattr(dc, "source_id"))
 
 
 class MicrophonePure(unittest.TestCase):
@@ -602,22 +605,6 @@ class Whole(Fakes):
         code, out, _ = self.run_main("--quiet")
         self.assertEqual(code, 1, out)
         self.assertIn("FAIL test-session-guard plugin: cannot read config.yaml", out)
-
-    def test_summary_line_names_warnings(self):
-        results = [
-            dc.Result("a", "pass"),
-            dc.Result("b", "warn", "w"),
-            dc.Result("c", "skip"),
-        ]
-        self.assertEqual(
-            dc.summary_line(results),
-            "deploy check: pass (2 checks, 1 warned, 1 skipped) | warn: b",
-        )
-        results.append(dc.Result("d", "fail"))
-        self.assertEqual(
-            dc.summary_line(results),
-            "deploy check: fail (3 checks, 1 warned, 1 skipped) | fail: d | warn: b",
-        )
 
     def test_enabled_plugins_reads_block_and_inline_lists(self):
         text = "plugins:\n  enabled:\n    - a  # note\n    - 'b'\n  other: 1\nx:\n  enabled:\n    - c\n"

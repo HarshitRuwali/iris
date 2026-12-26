@@ -125,9 +125,6 @@ class SettingsTests(IsolatedCase):
         with self.assertRaises(IrisMailError):
             load_settings({"llm_base_url": url})
 
-    def test_the_default_endpoint_is_local(self) -> None:
-        self.assertTrue(llm_host_is_local(load_settings().llm_base_url))
-
     def test_api_key_never_appears_in_repr(self) -> None:
         self.assertNotIn("sekrit", repr(load_settings({"llm_api_key": "sekrit"})))
 

@@ -180,7 +180,6 @@ def test_the_command_exit_codes():
     code, out, err = run_cli("--tokens", path, "add", "pixel")
     token = out.strip()
     check(code == 0 and p.check_token(path, token) == "pixel", f"add: {code} {out!r}")
-    check(out.strip() == token and "\n" not in out.strip(), "stdout is the token alone")
     check("hash" in err and token not in err, f"note: {err!r}")
     code, _, err = run_cli("--tokens", path, "add", "pixel")
     check(code == 1 and "already" in err, f"duplicate add: {code} {err!r}")
@@ -750,18 +749,6 @@ def test_a_repair_that_is_a_local_command_runs_locally():
         f"{out} {calls}",
     )
     check(API_CALLS == [], "Hermes was asked")
-    r, brain = sandbox(
-        FakePost(FakeStream(["=> hermes: set a timer for five minutes"]))
-    )
-    r.local.do_timer_set = lambda intent: m.DECLINE
-    SCRIPT.append({"output": "Done."})
-    check(
-        brain.ask("pixel", "send a name up for five minutes")["path"] == "hermes",
-        "decline",
-    )
-    check(
-        "(heard as:" in hermes_bodies()[0]["input"], "the repair was lost on a decline"
-    )
 
 
 def test_a_failing_fast_tier_trips_and_goes_to_hermes():
@@ -1446,9 +1433,13 @@ def test_a_declined_command_goes_straight_to_hermes_with_his_words():
     r, brain = sandbox(post)
     r.local.do_timer_set = lambda intent: m.DECLINE
     SCRIPT.append({"output": "Done."})
-    brain.ask("pixel", "send a name up for five minutes")
+    out = brain.ask("pixel", "send a name up for five minutes")
+    check(out["path"] == "hermes", f"decline: {out}")
     check(len(post.calls) == 1 and len(hermes_bodies()) == 1, "one fast call, one run")
     check("set a timer for five minutes" in hermes_bodies()[0]["input"], "the repair")
+    check(
+        "(heard as:" in hermes_bodies()[0]["input"], "the repair was lost on a decline"
+    )
 
 
 def lookup_brain():

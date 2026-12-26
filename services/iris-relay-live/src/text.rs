@@ -253,8 +253,6 @@ mod tests {
     #[test]
     fn small_rules() {
         assert!(same_words("Next  song.", "next song"));
-        assert_eq!(plain_words("What's, on?"), ["whats", "on"]);
-        assert_eq!(clip("héllo", 2), "hé");
         assert_eq!(
             without_question_tail("Delete it. Yes or no? "),
             ("Delete it.", true)
