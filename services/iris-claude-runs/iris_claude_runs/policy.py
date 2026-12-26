@@ -560,8 +560,8 @@ class Policy:
             never = self._never(command)
             if never is not None:
                 return Decision("deny", f"{never.message} The step: {command[:200]}")
-        verdicts = [self._shell({"command": c}) for c in commands]
-        if all(v.kind == "allow" for v in verdicts):
+        # A command that is free only because the sandbox holds it may need a yes to work.
+        if all(self._only_looks({"command": c}) for c in commands):
             return Decision(
                 "deny", "Nothing here needs approval. Run the commands directly."
             )

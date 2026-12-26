@@ -181,6 +181,13 @@ def test_which_sandbox(folder):
     check(pol.decide("Bash", secret).kind == "deny", "a secret's name is still refused")
     long = {"command": "python3 - <<'E'\n" + "x = 1\n" * 400 + "E"}
     check(pol.decide("Bash", long).kind == "allow", "a long script is one command")
+    for commands, kind in (
+        (["touch /x/new"], "approve"),  # free to try, but it changes nothing there
+        (["uptime", "mkdir -p /x/new"], "approve"),
+        (["uptime", "ls /x"], "deny"),
+    ):
+        plan = pol.decide("ProposePlan", {"summary": "s", "commands": commands})
+        check(plan.kind == kind, f"a plan of {commands} is {kind}")
     box = localtools.Toolbox(plans=True, runs_locked=pol.runs_locked)
     where = localtools.Where(str(folder / "work"), "s")
     _, failed = asyncio.run(box.run("Bash", {"command": "echo x > made"}, where))
@@ -345,6 +352,11 @@ def test_in_the_kernel(folder):
         (home / "notes.txt").read_text() == "a note", "so nothing outside has changed"
     )
     check("ProposePlan" in run(f"touch {home}/new"), "and the model is told what to do")
+    plan = {"summary": "a new file", "commands": [f"touch {home}/new"]}
+    check(pol.decide("ProposePlan", plan).kind == "approve", "which asks the owner")
+    asyncio.run(box.run("ProposePlan", plan, where))
+    check((home / "new").exists(), "and does it after the yes")
+    (home / "new").unlink()
     opened = asyncio.run(localtools.shell({"command": f"touch {home}/new"}, where))
     check(opened == ("(no output)", False), "what was approved can write")
     if locked.SSH_CONFIG.is_dir():
