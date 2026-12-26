@@ -22,9 +22,11 @@ Two roles, one file:
   The path is the relay's own brain, run synchronously for one request: local intents, the
   fast tier, then Hermes (PhoneBrain), reusing the relay's functions, the shared
   conversation history and the Matrix room posts, but returning the reply over HTTP
-  instead of playing it on the desk speaker. Speech to text is Parakeet in one warm
-  `iris-listen --transcribe` child (Transcriber). Recordings are never written to disk, and
-  neither the transcript nor the reply is ever logged.
+  instead of playing it on the desk speaker. Speech to text is Parakeet in one
+  `iris-listen --transcribe` child (Transcriber), which can be unloaded while no recording
+  comes (IRIS_PHONE_IDLE_S).
+  Recordings are never written to disk, and neither the transcript nor the reply is ever
+  logged.
 
   The command. `iris-phone add NAME` makes a device token and prints it once (only its
   SHA-256 is kept), `iris-phone list` shows the device names, `iris-phone revoke NAME`
@@ -35,6 +37,8 @@ Settings (environment, read when the relay starts):
   IRIS_PHONE_PORT      default 8651; 0 or empty turns the endpoint off
   IRIS_PHONE_TOKENS    default ~/.config/iris/phone-tokens
   IRIS_PHONE_RUN_S     seconds a request waits for Hermes, default 120
+  IRIS_PHONE_IDLE_S    seconds without a recording after which the transcriber is unloaded;
+                       unset or 0 (the default) keeps it loaded
   IRIS_LISTEN_BIN      default ~/.local/bin/iris-listen
   IRIS_PHONE_PARAKEET  the Parakeet directory; default: the one the desk listener runs
   HOTWORDS_FILE, BPE_VOCAB, HOTWORDS_SCORE  the transcriber's; default: the listener's
@@ -50,6 +54,7 @@ Usage: iris-phone [--tokens PATH] add NAME | list | revoke NAME
 
 import argparse
 import base64
+import contextlib
 import hashlib
 import hmac
 import http.client
@@ -141,6 +146,16 @@ def run_setting():
     except ValueError:
         return PHONE_RUN_S
     return seconds if 0 < seconds < float("inf") else PHONE_RUN_S
+
+
+def idle_setting():
+    """The seconds without a recording after which the transcriber is unloaded: env
+    IRIS_PHONE_IDLE_S. 0, which keeps it loaded, when that is unset or no number above zero."""
+    try:
+        seconds = float(os.environ.get("IRIS_PHONE_IDLE_S", ""))
+    except ValueError:
+        return 0
+    return seconds if 0 < seconds < float("inf") else 0
 
 
 def tokens_setting():
@@ -498,15 +513,17 @@ class TranscribeError(Exception):
 
 
 class Transcriber:
-    """One warm `iris-listen --transcribe <parakeet-dir>` child. Protocol: it prints
+    """One `iris-listen --transcribe <parakeet-dir>` child. Protocol: it prints
     "READY <hotwords>" once loaded; then per request a line with the byte count and exactly
     that many PCM bytes go in, and one line "TEXT <words>" comes out. Requests run one at a
     time. A child that dies, hangs or breaks the protocol is killed and the request fails
     with TranscribeError; the next request starts a new child. `settings`, when set, returns
     the (command, environment) wanted now: it is asked before every request, and when they are
     others than those of a child that works, a second child is loaded beside it and takes its
-    place once it is ready (replace). Its stderr is ours, so its messages land in the
-    relay's journal. `popen` can be replaced in tests."""
+    place once it is ready (replace). The child holds a whole speech model, so it is ended
+    once nothing was asked of it for `idle_s` seconds (0, unless it is set: never), and the
+    next request starts it again. Its stderr is ours, so its messages land in the relay's
+    journal. `popen` can be replaced in tests."""
 
     def __init__(
         self,
@@ -527,6 +544,8 @@ class Transcriber:
         self.write_s = (
             write_s  # the longest the audio may take to go into the child's pipe
         )
+        self.idle_s = 0
+        self.used = 0.0  # time.monotonic() when the child was last ready or answered
         self.child = None
         self.lines = None
         # Process-lifetime lock owned by this object: nothing to release.
@@ -536,6 +555,32 @@ class Transcriber:
         """Start the child if there is none (or it died) and wait for READY."""
         with self.lock:
             self.guarded(self.ensure)
+
+    def loaded(self):
+        """Whether there is a child, ready or still loading. Takes no lock: a request that is
+        being answered holds it."""
+        child = self.child
+        return child is not None and child.poll() is None
+
+    def watch(self):
+        """The child has just become ready (caller holds the lock): end it when it is idle."""
+        self.used = time.monotonic()
+        if self.idle_s:
+            threading.Thread(
+                target=self.unload_idle, args=(self.child,), daemon=True
+            ).start()
+
+    def unload_idle(self, child):
+        """Thread body: wait until `child` has had nothing to do for idle_s seconds and end
+        it. Another child in its place has a thread of its own."""
+        while self.child is child:
+            left = self.used + self.idle_s - time.monotonic()
+            time.sleep(min(max(0.0, left), 3600))  # sleep() refuses a very long time
+            with self.lock:
+                idle = time.monotonic() - self.used >= self.idle_s
+                if self.child is child and idle:
+                    self.kill()
+                    self.log("phone: transcriber unloaded, no recording for a while")
 
     def guarded(self, action, *args):
         """Run `action`; any failure kills the child and becomes a TranscribeError."""
@@ -560,6 +605,7 @@ class Transcriber:
         self.ensure()
         self.write_bounded(f"{len(pcm)}\n".encode() + pcm)
         line = self.read_line(self.reply_s)
+        self.used = time.monotonic()
         if line == "TEXT":
             return ""
         if not line.startswith("TEXT "):
@@ -621,6 +667,7 @@ class Transcriber:
                 self.kill()
                 self.cmd, self.env = wanted
                 self.child, self.lines = other.child, other.lines
+                self.watch()
             else:
                 self.failed = (wanted, time.monotonic())
         if why is not None:
@@ -649,6 +696,7 @@ class Transcriber:
         if not self.read_line(self.ready_s).startswith("READY"):
             raise TranscribeError("no READY line")
         self.proven = True
+        self.watch()
         self.log("phone: transcriber ready")
 
     @staticmethod
@@ -1449,6 +1497,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.refuse(503, {"error": "busy"})
             return
         try:
+            if self.headers.get_content_type() in WAV_TYPES:
+                self.phone.load_ahead()
             body = self.read_body()
             if body is None:
                 return
@@ -1577,6 +1627,18 @@ class PhoneServer:
         self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
         self.thread.start()
 
+    def load_ahead(self):
+        """A recording is about to come in: load the transcriber while it does, when it was
+        unloaded (IRIS_PHONE_IDLE_S). The request itself waits for it, tries again and
+        reports when it fails."""
+
+        def load():
+            with contextlib.suppress(TranscribeError):
+                self.transcriber.start()
+
+        if self.transcriber.idle_s and not self.transcriber.loaded():
+            threading.Thread(target=load, daemon=True).start()
+
     def close(self):
         """Stop serving and stop the transcriber (tests; the relay never stops it)."""
         self.httpd.shutdown()
@@ -1609,6 +1671,7 @@ def make_transcriber(m):
             "phone: no recogniser settings, speech to text is off (text requests work)"
         )
     transcriber = Transcriber(cmd, env, log=m.log)
+    transcriber.idle_s = idle_setting()
     transcriber.settings = wanted
     return transcriber
 

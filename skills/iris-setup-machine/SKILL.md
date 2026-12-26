@@ -197,7 +197,7 @@ measurements; the repo states no minimum.
 | Models installed | about 1.1 GB (measured: recogniser 633 MB, keyword spotter 39 MB, Kokoro 384 MB, VAD about 2 MB) | measured |
 | sherpa-onnx static library | about 160 MB inside the checkout's `target/` (157 MB measured) | measured |
 | Build output of `iris-listen` and `iris-tts` | not measured for these two; the whole workspace with tests was 5.9 GB. Keep at least 4 GB free in the filesystem of the checkout | assumption |
-| Memory while running | measured: the listener about 1.0 GB, the speech server about 0.44 GB, the relay about 1.0 GB (it also loads a second Parakeet for the phone endpoint, which `IRIS_PHONE_PORT=0` turns off). Keep at least 4 GB total, more if other things run | measured, floor is an assumption |
+| Memory while running | measured: the listener about 1.0 GB, the speech server about 0.44 GB, the relay about 1.0 GB (it also loads a second Parakeet for the phone endpoint, which `IRIS_PHONE_PORT=0` turns off and `IRIS_PHONE_IDLE_S=600` unloads while the phone is not used). Keep at least 4 GB total, more if other things run | measured, floor is an assumption |
 
 The deploy check loads one more copy of the recogniser for a few seconds.
 
@@ -347,4 +347,5 @@ microphone is not muted.
   person which version they have.
 - **Not enough memory**: turn off the relay's phone recogniser later with `IRIS_PHONE_PORT=0`
   in `~/.config/iris/env` (`docs/voice/config/iris-voice-relay.md`; set with the helper of
-  `iris-setup-site`, then one relay restart), which saves about one recogniser.
+  `iris-setup-site`, then one relay restart), which saves about one recogniser. For a person who
+  uses the phone now and then, `IRIS_PHONE_IDLE_S=600` instead saves it while the phone is quiet.

@@ -19,10 +19,11 @@ terminates TLS. No setting widens the address.
    `127.0.0.1:8651`.
 2. The token is checked before anything else, for every path and for GET, POST, PUT, PATCH,
    DELETE, HEAD and OPTIONS (any other method gets a 501 and nothing runs).
-3. A recording is transcribed by one warm `iris-listen --transcribe <dir>` child the relay
-   keeps (see [iris-listen](config/iris-listen.md#iris-listen): no microphone, no wake
+3. A recording is transcribed by one `iris-listen --transcribe <dir>` child of the relay
+   (see [iris-listen](config/iris-listen.md#iris-listen): no microphone, no wake
    detection). It is started when the relay starts if at least one device token exists, and
-   otherwise on the first recording. The model directory, hotwords file, vocabulary and
+   otherwise on the first recording. It stays loaded, unless `IRIS_PHONE_IDLE_S` says to
+   unload it while no recording comes ([Recogniser](#recogniser)). The model directory, hotwords file, vocabulary and
    score come from the desk listener's own unit (see [Recogniser](#recogniser)). A text
    request skips this step.
 4. The request goes through the relay's own order, once and synchronously, in the request's
@@ -205,8 +206,16 @@ again after a minute or when they change. For the time of a load both models are
 listener itself takes a changed unit up only when it is restarted. Two things are not read: the
 unit's `EnvironmentFile`, and drop-ins outside `~/.config/systemd/user`.
 
-The recogniser is a second copy of the model, so it costs memory next to the desk
-listener's, and it runs at `nice 10`, below `iris-listen` and `iris-tts` (`Nice=5`), so the
+The recogniser is a second copy of the model, about 1 GB next to the desk listener's, and it stays
+in memory whether or not the phone is used. On a machine that is short of memory, or that seldom
+hears from the phone, set `IRIS_PHONE_IDLE_S` (off by default; `600` is a good value): when no
+recording came for that many seconds the child is ended, and the journal says `phone: transcriber
+unloaded, no recording for a while`. The next recording starts it again as soon as its headers
+have arrived and the token is checked, so the model loads while the recording uploads; that
+request takes longer by what is left of the load (about 3 seconds on a 16-thread desktop CPU, more
+on a slower one). The ones after it find it loaded. A text request never loads it.
+
+It runs at `nice 10`, below `iris-listen` and `iris-tts` (`Nice=5`), so the
 desk loop gets the CPU first.
 
 ## Limits and bounds
