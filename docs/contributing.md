@@ -37,7 +37,9 @@ each job.
   use `pull_request_target`.
 - **Jobs** run side by side: `changed paths` (decides what to skip), `repo checks` (gitleaks, the
   shell tests and the duplicate-code check as steps of one job), `pre-commit hooks`, `python`,
-  `iris-claude-runs tests` (the tests that need PyYAML, from hash-pinned requirements) and `rust`.
+  `iris-claude-runs tests` (the tests that need PyYAML, from hash-pinned requirements) and `rust`
+  (`cargo nextest run`, so the test binaries run side by side; locally `cargo test --workspace`
+  runs the same tests, one binary after another).
   On a pull request the `rust` job is skipped when no Rust-relevant file changed and the
   Python jobs when only `Cargo.lock` changed (`.github/scripts/changed-paths.sh` lists the paths);
   a push to `master` always runs everything. A new push to a pull request cancels its run in
