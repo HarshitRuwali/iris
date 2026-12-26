@@ -26,7 +26,8 @@ The rules, in order:
 5. Write, Edit and NotebookEdit only work inside the run's own work directory.
 6. Plans (off unless `plans`) turn 2 and 3 round: a shell command runs without asking only
    when it is known to just look (`readonly.py`), and everything else, root included, needs a
-   yes. `ProposePlan` asks the owner once for a whole job, and
+   yes. Where there is a read-only sandbox (`locked.py`) scripts and files in the work folder
+   run without asking too: they cannot reach anything else. `ProposePlan` asks the owner once for a whole job, and
    after the yes runs exactly the commands it listed, once, in an empty folder that holds only
    the files the plan carries, which the owner is shown whole. A deny glob or a secret file is refused even then. A command that only looks is never asked about.
 7. MCP tools are allowed by name (read-only T3 tools and memory reads, plus any glob in
@@ -89,6 +90,14 @@ PLAN_REPLY = (
     "jq, awk, curl without -X or -d) and no script. If it changes something, it needs the "
     "owner's yes: finish the read-only checks, then "
     "call ProposePlan once with every command the job needs; after a yes it runs them. "
+    "Do not look for another way to do it without asking."
+)
+PLAN_REPLY_LOCKED = (
+    "This was not run: it is not known to only look. Looking is free, also through ssh, and "
+    "so are scripts (python3, perl, node) on this machine and files in your working folder, "
+    "by relative names; a script has no network, so save what it needs with curl -o first. "
+    "If this changes something else, it needs the owner's yes: finish the read-only checks, "
+    "then call ProposePlan once with every command the job needs. "
     "Do not look for another way to do it without asking."
 )
 INSTALL_REPLY = (
@@ -243,6 +252,9 @@ SECRET_NAMES = [
         r"(?:^|/)[^/]*token[^/]*\.json$",
         r"\.(?:key|pem|p12)$",
         r"(?:^|/)\.netrc$",
+        r"(?:^|/)\.git-credentials$",
+        r"(?:^|/)\.credentials\.json$",
+        r"(?:^|/)\.config/gh/hosts\.yml$",
         r"(?:^|/)\.(?:aws|kube|docker)/(?:credentials|config)(?:/|$)",
     )
 ]
@@ -261,11 +273,19 @@ SECRET_TEXT = [
         r"[\w.-]+\.(?:key|pem|p12)\b",
         r"(?:^|[\s/'\"=:<>])\.netrc\b",
         r"\.claude\.json\b",
+        r"\.git-credentials\b",
+        r"\.credentials\.json\b",
+        r"gh/hosts\.yml\b",
         r"\.config/[^/\s]+/credentials",
     )
 ]
 # Paths inside a command's text (python code, here-docs, quoted strings).
 PATH_IN_TEXT = re.compile(r"(?:~|\$\{?HOME\}?|/)[^\s'\"`;|&<>()=,]*")
+# Tools that run what their configuration says. (`python3 -m json.tool` loads a json.py that
+# lies where it is started.)
+RUNS_ITS_FILES = re.compile(
+    r"\b(?:ansible|terraform|tofu|helm|kubectl|npm|git|gh)\b|\bansible-|\bjson\.tool\b"
+)
 # Commands that read everything below a directory they are given.
 TREE_READERS = frozenset(
     {"grep", "egrep", "fgrep", "rg", "ag", "ack", "tar", "cp", "rsync", "zip", "scp"}
@@ -414,6 +434,7 @@ class Policy:
         plans: bool = False,
         safe_commands: tuple[str, ...] = (),
         private: tuple[str, ...] = (),
+        locked: frozenset[str] = frozenset(),
     ) -> None:
         """`sudo_gate` recognises elevating commands (required: the server refuses to start
         without the plugin, see main.build_policy). `home` and `work_dir` anchor the path
@@ -422,7 +443,8 @@ class Policy:
         `mcp_allow` holds extra globs of MCP tool names (`mcp__server__tool`) to allow.
         `plans` turns on ProposePlan (someone must be there to answer it). `safe_commands`
         are the owner's own commands that only look, each as its first words. `private` holds
-        the service's own files and folders (its tokens, the conversations)."""
+        the service's own files and folders (its tokens, the conversations). `locked` names
+        the programs that are locked away in the read-only sandbox, empty without one."""
         if elevation not in ELEVATIONS:
             raise ValueError(f"elevation must be one of {', '.join(ELEVATIONS)}")
         self.sudo_gate = sudo_gate
@@ -431,6 +453,7 @@ class Policy:
         self.mcp_allow = tuple(mcp_allow)
         self.plans = plans
         self.safe_commands = tuple(safe_commands)
+        self.locked = locked
         self.home = os.path.realpath(str(home or pathlib.Path.home()))
         default_work = os.path.join(self.home, ".local/share/iris/claude-runs/work")
         self.work_dir = os.path.realpath(str(work_dir or default_work))
@@ -517,7 +540,8 @@ class Policy:
 
     def _never(self, text: str) -> Decision | None:
         """The refusal no approval lifts: a deny glob, or a secret file."""
-        if len(re.split(r"[;&|\n]+", text)) > MAX_SEGMENTS:
+        plain = readonly.without_here_docs(text) or text
+        if len(re.split(r"[;&|\n]+", plain)) > MAX_SEGMENTS:
             return Decision("deny", "That is too long to check. Split it up.")
         rule = self.deny_rule(text)
         if rule:
@@ -565,12 +589,40 @@ class Policy:
         )
 
     def _runs_own_file(self, command: str) -> bool:
-        """Whether a tool that executes what its files say is given one the agent wrote."""
-        if not re.search(r"\b(?:ansible|terraform|tofu|helm)", command):
+        """Whether a tool that executes what its files say is given one the agent wrote, by
+        name or by being started in the work folder while something is in it."""
+        found = RUNS_ITS_FILES.search(command)
+        if found is None:
             return False
-        return any(
-            _within(p, self.work_dir) and os.path.exists(p)
-            for p, _ in self._operands(command)
+        named = [p for p, _ in self._operands(command)]
+        named += [self.resolve(p) for p in re.findall(r"\bKUBECONFIG=(\S+)", command)]
+        if any(_within(p, self.work_dir) and os.path.exists(p) for p in named):
+            return True
+        gone = re.match(r"\s*(?:cd\s+|git\s+-C\s+)([^\s;&|]+)", command)
+        if gone and not _within(
+            self.resolve(gone.group(1).strip("'\"")), self.work_dir
+        ):
+            return False
+        if found.group(0) == "kubectl":  # it does not look where it is started
+            return False
+        try:
+            return any(os.scandir(self.work_dir))
+        except OSError:
+            return False
+
+    def runs_locked(self, data: dict[str, Any]) -> bool:
+        """Whether a shell call is one for the read-only sandbox. The policy lets it through
+        on that ground, so it must be run there (`localtools.Toolbox`). One of the owner's own
+        commands is not: it may need what the sandbox takes away."""
+        command = str(data.get("command") or "")
+        return (
+            self.plans
+            and set(data) <= {"command", "timeout", "description"}
+            and readonly.looks_locked(command, self.locked)
+            and (
+                readonly.looks_only(command)
+                or not readonly.looks_only(command, self.safe_commands)
+            )
         )
 
     def _mcp(self, tool: str) -> Decision:
@@ -583,11 +635,9 @@ class Policy:
 
     def _shell(self, data: dict[str, Any]) -> Decision:
         text = "\n".join(strings_in(data))
-        quiet = self._only_looks(data)
         if self.plans:
-            return self._never(text) or (
-                ALLOW if quiet else Decision("deny", PLAN_REPLY)
-            )
+            return self._never(text) or self._free(data)
+        quiet = self._only_looks(data)
         if quiet:
             return self._never(text) or ALLOW
         if len(re.split(r"[;&|\n]+", text)) > MAX_SEGMENTS:
@@ -607,6 +657,12 @@ class Policy:
         if self._shell_reads_secret(text):
             return Decision("deny", SECRET_REPLY)
         return ALLOW
+
+    def _free(self, data: dict[str, Any]) -> Decision:
+        """With plans on: run it, or say that it needs a yes."""
+        if self.runs_locked(data) or self._only_looks(data):
+            return ALLOW
+        return Decision("deny", PLAN_REPLY_LOCKED if self.locked else PLAN_REPLY)
 
     def _only_looks(self, data: dict[str, Any]) -> bool:
         """Whether a shell call is known to change nothing."""

@@ -19,6 +19,13 @@ DEFAULT_MODEL = "claude-sonnet-5-5"
 DEFAULT_EFFORT = "low"
 DEFAULT_SKILLS = "iris-background,iris-google,iris-mail,t3-code,iris-lamp"
 ENGINES = ("native", "sdk")
+# Iris's own tools for the house, the calendar and the mail: what they change is what they are
+# asked for, and a question about each lamp switch would be one too many.
+OWN_COMMANDS = (
+    *("iris-lamp", "iris-presence", "playerctl", "iris-mail fetch", "iris-mail digest"),
+    *("iris-google check", "iris-google calendar", "iris-google tasks"),
+)
+LOCAL_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "off")
 DEFAULT_LOCAL_URL = "http://127.0.0.1:8099/v1/chat/completions"
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 TOKEN_KEY = "API_SERVER_KEY"  # the line the relay reads from its env file
@@ -133,10 +140,11 @@ class Settings:
     engine: str = "native"
     local_url: str = DEFAULT_LOCAL_URL
     local_context: int = 60000
+    local_effort: str = "none"
     fallback_model: str = ""
     plans: bool = False
     sandbox: bool = True
-    safe_commands: tuple[str, ...] = field(default_factory=tuple)
+    safe_commands: tuple[str, ...] = OWN_COMMANDS
     agent_name: str = "iris"
     agent_description: str = "Iris, the owner's assistant."
     a2a_host: str = ""
@@ -191,10 +199,12 @@ class Settings:
                 os.environ.get("IRIS_RUNS_LOCAL_URL", "").strip() or DEFAULT_LOCAL_URL
             ),
             local_context=_number("IRIS_RUNS_LOCAL_CONTEXT", 60000, 4000, 1000000),
+            local_effort=_choice("IRIS_RUNS_LOCAL_EFFORT", "none", LOCAL_EFFORTS),
             fallback_model=os.environ.get("IRIS_RUNS_FALLBACK_MODEL", "").strip(),
             plans=plans,
             sandbox=_choice("IRIS_RUNS_SANDBOX", "1", ("0", "1")) == "1",
-            safe_commands=tuple(
+            safe_commands=OWN_COMMANDS
+            + tuple(
                 c.strip()
                 for c in os.environ.get("IRIS_RUNS_SAFE_COMMANDS", "").split(",")
                 if c.strip()

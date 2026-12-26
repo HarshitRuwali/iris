@@ -17,6 +17,9 @@ token of a device that login has paired (a cookie, or `Authorization: Bearer`).
 
 from __future__ import annotations
 
+import functools
+import gzip
+import hashlib
 import json
 import logging
 import pathlib
@@ -38,6 +41,7 @@ COOKIE_LIFE_S = 400 * 86400  # the longest a browser keeps one
 MAX_BODY = 1 << 16
 MAX_TEXT = 20000
 MAX_WAIT_S = 25
+SMALL = 1000  # bytes not worth compressing
 PAGE = pathlib.Path(__file__).resolve().parent / "page"
 FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
@@ -56,6 +60,21 @@ CLIENT_ID = re.compile(r"[A-Za-z0-9-]{8,64}")
 DEVICE = re.compile(r"[A-Za-z0-9._-]{1,32}")
 APPROVAL = re.compile(r"/v1/approvals/([A-Za-z0-9_-]{1,80})")
 STOP = re.compile(r"/v1/runs/([A-Za-z0-9_-]{1,80})/stop")
+
+
+@functools.lru_cache(16)
+def _packed(data: bytes) -> bytes:
+    return gzip.compress(data, 9)
+
+
+def _page_file(name: str) -> bytes:
+    """A file of the page. The worker, the page and its script carry a mark of all the files:
+    a phone gets new ones when any has changed, and never keeps some old beside some new."""
+    data = (PAGE / name).read_bytes()
+    if b"@VERSION@" not in data:
+        return data
+    every = b"".join((PAGE / n).read_bytes() for n, _ in sorted(FILES.values()))
+    return data.replace(b"@VERSION@", hashlib.sha256(every).hexdigest()[:12].encode())
 
 
 class Refused(Exception):
@@ -91,6 +110,10 @@ class Handler(BaseHTTPRequestHandler):
     # ---- in and out ------------------------------------------------------------------------
 
     def send(self, status: int, data: bytes, kind: str, **headers: str) -> None:
+        packed = kind != "image/png" and len(data) > SMALL
+        if packed and "gzip" in self.headers.get("Accept-Encoding", ""):
+            data = _packed(data) if self.path in FILES else gzip.compress(data, 5)
+            headers["Content_Encoding"] = "gzip"
         self.send_response(status)
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(data)))
@@ -172,7 +195,7 @@ class Handler(BaseHTTPRequestHandler):
             url = urlsplit(self.path)
             if self.command in ("GET", "HEAD") and url.path in FILES:
                 name, kind = FILES[url.path]
-                self.send(200, (PAGE / name).read_bytes(), kind)
+                self.send(200, _page_file(name), kind)
                 return
             if self.command == "GET":
                 self.read(url.path, parse_qs(url.query))

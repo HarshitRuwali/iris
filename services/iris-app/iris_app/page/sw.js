@@ -2,27 +2,30 @@
 // Rings for iris-app. A push carries no text (its service must not learn any), so the words
 // are asked for over the tailnet; without the tailnet the notification just says to look.
 
+const VERSION = "@VERSION@"; // changes with any file of the page
 const SHELL = ["/", "/app.js", "/style.css", "/manifest.json", "/icon.png"];
 
 self.addEventListener("install", (event) => {
-  event.waitUntil(caches.open("shell").then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  const files = SHELL.map((path) => new Request(path, { cache: "reload" }));
+  event.waitUntil(caches.open(VERSION).then((c) => c.addAll(files)).then(() => self.skipWaiting()));
 });
-self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
+self.addEventListener("activate", (event) => event.waitUntil((async () => {
+  for (const name of await caches.keys()) if (name !== VERSION) await caches.delete(name);
+  await self.clients.claim();
+})()));
 
-// The page itself, so that opening it off the tailnet says so instead of failing to load.
+// The page opens from the phone's own copy, at once and also off the tailnet (it then says
+// so). A new version comes with a new worker; the page starts again when it has taken over.
 self.addEventListener("fetch", (event) => {
   const path = new URL(event.request.url).pathname;
   if (event.request.method !== "GET" || !SHELL.includes(path)) return;
   event.respondWith((async () => {
-    const cache = await caches.open("shell");
-    try {
-      const reply = await fetch(event.request, { signal: AbortSignal.timeout(4000) });
-      if (reply.ok) await cache.put(path, reply.clone());
-      if (reply.status < 500) return reply;
-      return await cache.match(path) || reply;
-    } catch {
-      return await cache.match(path) || Response.error();
-    }
+    const cache = await caches.open(VERSION);
+    const kept = await cache.match(path);
+    if (kept) return kept;
+    const reply = await fetch(event.request);
+    if (reply.ok) event.waitUntil(cache.put(path, reply.clone()));
+    return reply;
   })());
 });
 

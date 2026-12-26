@@ -8,9 +8,12 @@ restart keeps, and when the phone rings.
 """
 
 import base64
+import gzip
 import http.client
 import json
 import pathlib
+import re
+import shutil
 import socket
 import sqlite3
 import subprocess
@@ -45,6 +48,9 @@ class FakeAgent:
         self.refuse = 0
         self.swallow = False  # do what is asked, but give no answer
         self.lock = threading.Condition()
+        self.version = 1
+        self.versions = False  # an older agent has none; most tests look by themselves
+        self.looks = 0
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -72,18 +78,29 @@ class FakeAgent:
         ).start()
         self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}"
 
+    def waiting(self, h):
+        self.looks += 1
+        held = re.search(r"&seen=(\d+)&wait=(\d+)", h.path)
+        with self.lock:
+            if held and self.versions:
+                self.lock.wait_for(
+                    lambda: self.version != int(held.group(1)), int(held.group(2))
+                )
+            more = {"version": self.version} if self.versions else {}
+        waiting = [
+            r["doc"]
+            for r in self.runs.values()
+            if r["doc"]["status"] == "waiting_for_approval"
+        ]
+        return h.reply(self.refuse or 200, {"runs": waiting, **more})
+
     def get(self, h):
         if h.headers.get("Authorization") != "Bearer agent-token":
             return h.reply(401, {})
         if h.path == "/v1/runs":
             return h.reply(200, {"runs": [r["doc"] for r in self.runs.values()][::-1]})
         if h.path.startswith("/v1/runs?"):
-            waiting = [
-                r["doc"]
-                for r in self.runs.values()
-                if r["doc"]["status"] == "waiting_for_approval"
-            ]
-            return h.reply(self.refuse or 200, {"runs": waiting})
+            return self.waiting(h)
         run = self.runs.get(h.path.split("/")[3])
         if run is None:
             return h.reply(404, {})
@@ -134,6 +151,7 @@ class FakeAgent:
         self.answers.append((body["request_id"], body["choice"]))
         run["doc"].pop("approval")
         run["doc"]["status"] = "running"
+        self.change()
         return self.hang_up(h) if self.swallow else h.reply(200, {})
 
     @staticmethod
@@ -172,9 +190,16 @@ class FakeAgent:
                 "expires_at": time.time() + life,
             },
         )
+        self.change()
+
+    def change(self):
+        with self.lock:
+            self.version += 1
+            self.lock.notify_all()
 
     def end(self, run_id, status="completed", **fields):
         with self.lock:
+            self.version += 1
             self.runs[run_id]["doc"].update(status=status, **fields)
             self.runs[run_id]["closed"] = True
             self.lock.notify_all()
@@ -257,7 +282,7 @@ class Case(unittest.TestCase):
             time.sleep(0.01)
         return self.fail(f"never came: {what}")
 
-    def item(self, item, **want):
+    def item(self, item, limit=6, **want):
         """The item once it has these values."""
 
         def ready():
@@ -266,7 +291,7 @@ class Case(unittest.TestCase):
                 now if now and all(now.get(k) == v for k, v in want.items()) else None
             )
 
-        return self.until(ready, f"{item} {want}, is {self.store.get(item)}")
+        return self.until(ready, f"{item} {want}, is {self.store.get(item)}", limit)
 
 
 class Access(Case):
@@ -676,8 +701,7 @@ class Approvals(Case):
         with self.assertRaises(AgentError):
             self.hub.answer("req1", "once")
         self.assertEqual(self.agent.answers, [("req1", "once")])
-        self.assertEqual(self.hub.answer("req1", "once"), (False, "answering"))
-        self.hub.look()
+        self.assertEqual(self.hub.answer("req1", "once"), (False, "unsure"))
         card = self.store.get("approval-req1")
         self.assertEqual((card["state"], card["choice"]), ("unsure", "once"))
 
@@ -706,6 +730,134 @@ class Approvals(Case):
         for _ in range(3):
             self.hub.look()
         self.assertEqual(self.rung[1:], ["Iris is still waiting for a yes"])
+
+
+class Pushed(Case):
+    """With an agent that says when something changed."""
+
+    def setUp(self):
+        super().setUp()
+        self.close()
+        self.agent.versions = True
+        self.start()
+
+    def test_a_card_comes_at_once_and_goes_at_once(self):
+        self.until(lambda: self.agent.looks > 1, "the first looks")
+        before = self.agent.looks
+        time.sleep(0.6)
+        self.assertEqual(self.agent.looks, before, "quiet while nothing changes")
+        run_id = self.agent.make("a2a:argus:x")
+        for request_id in ("r1", "r2"):
+            began = time.monotonic()
+            self.agent.ask(run_id, request_id)
+            self.item(f"approval-{request_id}", state="pending")
+            self.assertLess(time.monotonic() - began, 0.4)
+        self.item("approval-r1", state="closed")
+        self.agent.end(run_id)
+        self.item("approval-r2", state="closed")
+
+    def test_a_card_is_never_locked_for_long(self):
+        self.until(lambda: self.agent.looks > 1, "the first looks")
+        self.agent.ask(self.agent.make("iris-voice-1"), "r1")
+        self.item("approval-r1", state="pending")
+        self.store.update("approval-r1", state="answering")  # as a restart leaves one
+        self.agent.change()
+        self.item("approval-r1", state="pending", limit=2)
+
+    def test_a_look_that_failed_is_made_again_soon(self):
+        self.until(lambda: self.agent.looks > 1, "the first looks")
+        hub_module.POLL_S, before = 0.05, hub_module.POLL_S
+        self.addCleanup(setattr, hub_module, "POLL_S", before)
+        real, failures = self.store.add, []
+
+        def add(*args):
+            if not failures:
+                failures.append(1)
+                raise sqlite3.OperationalError("database is locked")
+            return real(*args)
+
+        self.store.add = add
+        self.agent.ask(self.agent.make("iris-voice-1"), "r1")
+        self.item("approval-r1", state="pending", limit=2)
+        self.assertEqual(failures, [1])
+
+    def test_it_goes_on_after_the_agent_was_away(self):
+        self.until(lambda: self.agent.looks > 1, "the first looks")
+        hub_module.POLL_S, before = 0.05, hub_module.POLL_S
+        self.addCleanup(setattr, hub_module, "POLL_S", before)
+        self.agent.refuse = 500
+        self.agent.change()
+        self.until(lambda: not self.hub.up, "it notices")
+        self.agent.refuse = 0
+        self.agent.ask(self.agent.make("iris-voice-1"), "r1")
+        self.item("approval-r1", state="pending")
+        self.assertTrue(self.hub.up)
+
+
+class Light(Case):
+    def test_answers_are_packed_when_the_phone_can(self):
+        token = self.pair()
+        for n in range(50):
+            self.store.add(f"n{n}", "note", {"text": "The disk is half full. " * 10})
+        plain = self.ask("GET", "/v1/feed", token=token)
+        self.assertIsNone(plain[2]["Content-Encoding"])
+        for path in ("/v1/feed", "/app.js"):
+            conn = http.client.HTTPConnection("127.0.0.1", self.httpd.server_address[1])
+            head = {
+                "Host": HOST,
+                "Tailscale-User-Login": LOGIN,
+                "Accept-Encoding": "gzip",
+            }
+            conn.request("GET", path, headers={**head, "Cookie": f"iris_app={token}"})
+            reply = conn.getresponse()
+            raw = reply.read()
+            conn.close()
+            self.assertEqual(reply.headers["Content-Encoding"], "gzip")
+            self.assertEqual(int(reply.headers["Content-Length"]), len(raw))
+            whole = gzip.decompress(raw)
+            self.assertLess(len(raw) * 2, len(whole))
+            if path == "/v1/feed":
+                self.assertEqual(json.loads(whole), plain[1])
+
+    def test_the_files_of_the_page_know_each_other(self):
+        marks = set()
+        for path in ("/", "/app.js", "/sw.js"):
+            found = re.search(
+                rb'ersion="(\w{12})"|ERSION = "(\w{12})"', self.ask("GET", path)[1]
+            )
+            marks.add(found.group(1) or found.group(2))
+        self.assertEqual(len(marks), 1)
+
+    def test_an_older_database_is_switched_while_another_program_writes(self):
+        folder = self.folder / "old"
+        folder.mkdir()
+        name = folder / "app.db"
+        other = sqlite3.connect(name, check_same_thread=False)  # nosafe: SAFE401
+        self.addCleanup(other.close)
+        other.execute("CREATE TABLE t(x)")
+        other.execute("BEGIN IMMEDIATE")
+        timer = threading.Timer(0.4, other.commit)
+        timer.start()
+        found = Store(folder)
+        self.addCleanup(found.close)
+        self.assertEqual(found.db.execute("PRAGMA journal_mode").fetchone()[0], "wal")
+
+    def test_the_worker_is_a_new_one_when_a_file_is_new(self):
+        first = self.ask("GET", "/sw.js")[1]
+        self.assertNotIn(b"@VERSION@", first)
+        self.assertEqual(self.ask("GET", "/sw.js")[1], first)
+        page = pathlib.Path(self.tmp.name) / "page"
+        shutil.copytree(server.PAGE, page)
+        self.addCleanup(setattr, server, "PAGE", server.PAGE)
+        server.PAGE = page
+        self.assertEqual(self.ask("GET", "/sw.js")[1], first)
+        (page / "style.css").write_text("body{}")
+        self.assertNotEqual(self.ask("GET", "/sw.js")[1], first)
+
+    def test_a_write_does_not_wait_for_the_disk(self):
+        mode = self.store.db.execute("PRAGMA journal_mode").fetchone()[0]
+        level = self.store.db.execute("PRAGMA synchronous").fetchone()[0]
+        self.assertEqual((mode, level), ("wal", 1))
 
 
 class Restart(Case):

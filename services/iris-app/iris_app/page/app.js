@@ -7,6 +7,7 @@ const items = new Map(); // id -> the item, as the feed last gave it
 const drawn = new Map(); // id -> {seq, nodes}: what is on the screen for it
 const busy = new Set(); // approvals being answered
 const HOLD_MS = 700;
+const VERSION = "@VERSION@"; // the same in the page, or one of them is an old one
 let seq = 0;
 let me = null;
 let newChat = false;
@@ -222,9 +223,14 @@ function say(text) {
 
 // ---- doing ----
 
+// An answer that was long on its way must not undo a newer one.
+function keep(item) {
+  if (!(items.get(item.id)?.seq > item.seq)) items.set(item.id, item);
+}
+
 function take(doc) {
-  for (const item of doc.items) items.set(item.id, item);
-  seq = doc.seq ?? seq;
+  doc.items.forEach(keep);
+  seq = Math.max(seq, doc.seq ?? 0);
   agentUp = doc.agent_up ?? agentUp;
   draw();
 }
@@ -284,7 +290,7 @@ $("say").addEventListener("submit", async (event) => {
   $("send").disabled = true;
   try {
     const item = await api("POST", "/v1/messages", { client_id: pending.id, text, new_chat: newChat });
-    items.set(item.id, item);
+    keep(item);
     pending = null;
     newChat = false;
     $("text").value = "";
@@ -372,6 +378,9 @@ async function clearNotices() {
 // ---- start ----
 
 async function start() {
+  // Both at once: most opens need both, and each is a trip to the box and back.
+  const first = loaded ? null : api("GET", "/v1/feed?after=0&wait=0");
+  first?.catch(() => {});
   try {
     me = await api("GET", "/v1/me");
   } catch (error) {
@@ -389,6 +398,9 @@ async function start() {
   offline = false;
   if (!me) { items.clear(); drawn.clear(); seq = 0; loaded = false; $("asks").replaceChildren(); $("asks").hidden = true; drawBanner(); return; }
   drawBanner();
+  try {
+    if (first) { take(await first); loaded = true; }
+  } catch { /* poll asks again */ }
   poll();
   bell();
 }
@@ -407,7 +419,26 @@ document.addEventListener("visibilitychange", () => {
   if (document.hidden) return;
   clearNotices();
   if (me) poll(); else start();
+  // iOS keeps the page for days without loading it: ask for a new version here.
+  navigator.serviceWorker?.getRegistration().then((r) => r?.update()).catch(() => {});
 });
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js");
+
+// Whether starting again would lose something the owner has begun.
+function begun() {
+  return Boolean($("text").value || $("code").value || newChat || busy.size || document.querySelector(".held"));
+}
+
+if (document.documentElement.dataset.version !== VERSION && sessionStorage.getItem("mixed") !== VERSION) {
+  sessionStorage.setItem("mixed", VERSION); // once: it must not go round in circles
+  location.reload();
+}
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("/sw.js");
+  // A new version has taken over: start again with it. If not now, the next open has it.
+  const before = navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (before && !begun()) location.reload();
+  });
+}
 clearNotices();
 start();

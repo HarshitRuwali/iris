@@ -129,8 +129,10 @@ or 3600 s with plans on) is a
 deny, as in Hermes; the relay lapses the question after 120 s and sends the deny itself.
 
 A run asks one question at a time: a second one waits until the first is answered.
-`GET /v1/runs?status=waiting_for_approval` (used by the phone app, not by the relay) returns `{"runs": [...]}`, the
-status documents of the runs that wait, newest first, each with its `approval`.
+`GET /v1/runs?status=waiting_for_approval` (used by the phone app, not by the relay) returns `{"runs": [...], "version"}`, the
+status documents of the runs that wait, newest first, each with its `approval`. With
+`&seen=<version>&wait=<seconds>` (25 at most) the answer comes when any run's status has changed
+since that version, so a client need not ask again and again.
 
 ## What the relay does not use, and iris-claude-runs does not serve
 

@@ -52,6 +52,9 @@ publishes nothing. After an update, `--restart` restarts the running service. It
   covers exactly the commands on the card, once; an answered or lapsed card cannot be answered.
 - **Notifications.** The phone rings when an approval is asked, once more ten minutes before a
   long one lapses, and when a job from the phone that took over two minutes is done.
+- **Quick.** The agent tells the app when something waits, so a card is there at once and nothing
+  is asked for in vain. The page opens from the phone's own copy; a new version replaces it by
+  itself.
 - **Off the tailnet** the page still opens and says that the box cannot be reached. A yes is
   never kept for later: it goes out now or not at all.
 

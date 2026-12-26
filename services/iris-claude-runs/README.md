@@ -24,7 +24,22 @@ Two engines sit behind the same API, sessions, approvals and policy (`IRIS_RUNS_
 A command that only looks never asks, also inside `ssh host '...'`, `bash -c`, `sudo`, loops
 and `docker exec`: `grep shutdown syslog` and a `/dev/tcp` port check just run. With plans on
 that is a list of what is known to be harmless (`readonly.py`), and whatever is not on it is
-asked about; your own scripts are added with `IRIS_RUNS_SAFE_COMMANDS`.
+asked about, but for two kinds:
+
+- **Scripts and files in the work folder.** With plans on, a command that only looks runs with
+  the whole disk read-only except the work folder (`locked.py`). In there `python3`, `perl`,
+  `node`, `git`, `tar`, `cp`, `rm` and the like get a second sandbox: no network, no other
+  processes, no socket to a service, no new symbolic links, and `~/.ssh`, logins and browser
+  profiles empty. The
+  kernel holds this, not a reading of the script, so `python3 - <<'EOF'`, `curl -o page.html`
+  and `> out.txt` run without a question and cannot change anything else. It holds on this
+  machine only: `ssh host 'python3 ...'` still asks. A script that needs the network does not
+  work there; it is asked about, or named as one of your own. `--check` says whether this
+  machine can do it (`bwrap` and user namespaces); if not, scripts are asked about.
+- **Your own commands**, `IRIS_RUNS_SAFE_COMMANDS`, each by its first words. They run with the
+  disk writable and the network. Iris's own are always among them: `iris-lamp`,
+  `iris-presence`, `playerctl`, `iris-mail fetch` and `digest`, `iris-google check`, `calendar`
+  and `tasks` (which can add an event or a task).
 
 A job that changes something is asked about once. With `IRIS_RUNS_PLANS=1` the model has
 `ProposePlan`: it lists every command, the run waits with an `approval.request` that shows
@@ -42,7 +57,8 @@ Commands of the native engine run in a `bwrap` sandbox (`IRIS_RUNS_SANDBOX`) in 
 service's token, key and peers files and its data folder (but for `work/`) are empty, so a
 command cannot answer its own question or read another conversation. The rest of the machine is
 as it is outside, with two limits: `sudo` on this host does not work in it, and another process
-of the same user is not held back by it.
+of the same user is not held back by it. `ssh` in it reads copies of `/etc/ssh/ssh_config.d`
+made at the start, as it would refuse the originals there.
 
 ## Other agents
 
@@ -143,11 +159,12 @@ read once at start.
 | `IRIS_CLAUDE_MCP_ALLOW` | empty | Comma-separated globs of MCP tool names (`mcp__server__tool`) allowed in addition to the built-in read-only list (see "Voice rules"). |
 | `IRIS_RUNS_ENGINE` | `native` | `native` or `sdk` (needs an install with `--with-sdk`). |
 | `IRIS_RUNS_LOCAL_URL` | `http://127.0.0.1:8099/v1/chat/completions` | The endpoint of a model whose name does not start with `claude-`. |
-| `IRIS_RUNS_LOCAL_CONTEXT` | `60000` | Tokens of conversation sent to that model; older tool output is left out of the copy sent. |
+| `IRIS_RUNS_LOCAL_CONTEXT` | `60000` | Tokens of conversation sent to that model; older tool output is left out of the copy sent, a quarter of this at a time. |
+| `IRIS_RUNS_LOCAL_EFFORT` | `none` | How much that model thinks, as `reasoning_effort`: `none` to `xhigh`, or `off` to send nothing. A model that does not know the value may think at its highest: use one its chat template names (`low` for Muse Glimmer). |
 | `IRIS_RUNS_FALLBACK_MODEL` | empty | The model that takes over when the first cannot be reached. |
 | `IRIS_RUNS_PLANS` | `0` | `1`: work that changes something is asked about once (see "Approvals"). |
 | `IRIS_RUNS_SANDBOX` | `1` | Native engine: commands run in the sandbox (see "Approvals"); needs `bwrap`, and the server refuses to start without it. `0`: no sandbox. |
-| `IRIS_RUNS_SAFE_COMMANDS` | empty | With plans on: your own commands that only look, comma-separated, each as its first words (`central,iris-lamp status`). |
+| `IRIS_RUNS_SAFE_COMMANDS` | empty | With plans on: your own commands that need no yes, comma-separated, each as its first words (`central,vault ls`), added to Iris's own (see "Approvals"). |
 | `IRIS_AGENT_NAME` | `iris` | This agent's name, to the model and on its Agent Card. |
 | `IRIS_AGENT_DESCRIPTION` | `Iris, the owner's assistant.` | The description on its Agent Card. |
 | `IRIS_A2A_HOST` | empty (off) | The one address other agents may call. |
