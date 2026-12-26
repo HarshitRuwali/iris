@@ -648,7 +648,8 @@ def test_the_keepalive_loop_starts_only_when_the_setting_is_positive():
         r.start()
         check(len(spawned) == 1 + started, f"Relay.start with {setting}: {spawned}")
     os.environ.pop("FAST_KEEPALIVE_S", None)
-    before = set(threading.enumerate())  # a writer of an earlier relay may still be ending
+    # a writer thread of an earlier relay may still be ending
+    before = set(threading.enumerate())
     r = m.Relay()  # building a relay starts no thread: tests would post for real
     check(set(threading.enumerate()) <= before, f"{threading.enumerate()}")
 
