@@ -335,8 +335,16 @@ def start_run(r, said=SAID, origin="wake"):
     return H.posts[-1][0]
 
 
+def barge_file(content):
+    """Write .barge in one move, as the listener does. A speaker thread may be looking for it: between the
+    creation of a file and its content it would read an empty one, which means a plain barge-in."""
+    whole = m.BARGE.with_name(".barge-new")
+    whole.write_text(content)
+    os.replace(whole, m.BARGE)
+
+
 def stop_file(word="stop"):
-    m.BARGE.write_text(word + "\n")
+    barge_file(word + "\n")
 
 
 def speak_one(r, proc, spoken=None):
@@ -815,7 +823,7 @@ def test_a_go_on_with_nothing_held_is_an_ordinary_request():
 def name_barge(r, rid, content="name"):
     """Hermes streams, the speaker starts, and the listener writes a plain barge-in."""
     t, proc, _ = speaking_reply(r, rid)
-    m.BARGE.write_text(content)
+    barge_file(content)
     t.join(5)
     check(proc.terminated and not t.is_alive(), "the audio stopped")
     return proc

@@ -293,6 +293,20 @@ deliver() {
     if [[ -n $LOGFILE ]]; then printf '%s\n' "$block" >>"$LOGFILE"; fi
     return 0
   fi
+  if [[ -n ${HERMES_AUTOUPDATE_SAY:-} ]]; then
+    # A command of one's own that posts stdin. It gets the kind of room as its last argument:
+    # `urgent` for a failure, `alerts` for the rest. When it fails, the usual way is used.
+    local kind=alerts
+    local -a say
+    if ((${FAILED:-0})); then kind=urgent; fi
+    read -r -a say <<<"$HERMES_AUTOUPDATE_SAY"
+    if out="$(printf '%s\n' "$text" | timeout 120 "${say[@]}" "$kind" 2>&1)"; then
+      log "report sent ($kind)"
+      ((SEND_TEST)) || flush_unsent_note
+      return 0
+    fi
+    log "HERMES_AUTOUPDATE_SAY failed, using iris-matrix-send: $(printf '%s' "$out" | oneline 200)"
+  fi
   if ! wait_for_outbox; then
     save_unsent "$text" "the matrix outbox is not ready: $PING_REASON"
     return "$EXIT_UNSENT"
