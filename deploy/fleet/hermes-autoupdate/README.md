@@ -154,6 +154,7 @@ checks can be broken on purpose.
 | `HERMES_AUTOUPDATE_RETRY_SLEEP` | `20` | seconds between update-check attempts |
 | `HERMES_AUTOUPDATE_UPDATE_TIMEOUT` | `3600` | seconds before `hermes update` is stopped |
 | `HERMES_AUTOUPDATE_PING_WAIT` | `60` | seconds to keep retrying `iris-matrix-send --ping` before the report is treated as unsent |
+| `HERMES_AUTOUPDATE_SAY` | empty | a command that posts the report from stdin instead of `iris-matrix-send`; it gets `urgent` (a failure) or `alerts` as its last argument. When it fails, `iris-matrix-send` is used |
 | `HERMES_AUTOUPDATE_PING_INTERVAL` | `5` | seconds between pings (at least 1) |
 | `HERMES_AUTOUPDATE_STATE_DIR` | `~/.local/state/hermes-autoupdate` | where `unsent-report.txt` is kept |
 | `HERMES_AUTOUPDATE_CHANNEL` | empty | passed as `--channel` to `hermes update --check` and `hermes update`; empty uses the channel recorded for the install |

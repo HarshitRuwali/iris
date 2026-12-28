@@ -569,6 +569,33 @@ assert_nofile "notify none: nothing sent" "$STUB/sent.txt"
 assert_has "notify none: report printed" "$OUT" "all checks pass"
 assert_file "notify none: update ran" "$STUB/update.args"
 
+# a sender of one's own: the kind of room follows the outcome, and a broken one falls back
+cat >"$T/say" <<'SAY'
+#!/usr/bin/env bash
+{ echo "=== $*"; cat; } >>"$SAID"
+exit "${SAY_RC:-0}"
+SAY
+chmod +x "$T/say"
+export SAID="$T/said.txt"
+fresh say-ok
+available
+HERMES_AUTOUPDATE_SAY="$T/say to" run worker
+assert_eq "own sender: exit" "$RC" 0
+assert_has "own sender: a good report is routine" "$SAID" "=== to alerts"
+assert_has "own sender: has the report" "$SAID" "all checks pass"
+assert_nofile "own sender: nothing else is sent" "$STUB/sent.txt"
+rm -f "$SAID"
+fresh say-failed-update
+echo 'something unexpected' >"$STUB/check.txt"
+HERMES_AUTOUPDATE_SAY="$T/say to" run worker
+assert_eq "own sender: a failure keeps its exit" "$RC" 1
+assert_has "own sender: a failure is urgent" "$SAID" "=== to urgent"
+rm -f "$SAID"
+fresh say-broken
+available
+SAY_RC=1 HERMES_AUTOUPDATE_SAY="$T/say to" run worker
+assert_has "own sender broken: iris-matrix-send takes over" "$STUB/sent.txt" "all checks pass"
+
 fresh check-garbage
 echo 'something unexpected' >"$STUB/check.txt"
 run worker
