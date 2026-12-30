@@ -22,6 +22,8 @@ another) to set the project up. It follows the setup skills under `skills/`:
 [skills/iris-setup/SKILL.md](../skills/iris-setup/SKILL.md) is the entry, with one skill per
 part beside it and the ground rules in [skills/iris-setup/RULES.md](../skills/iris-setup/RULES.md).
 `AGENTS.md` points agents there, and `.claude/skills` is a link to `skills/`.
+The other two folders there, `iris-dev` and `iris-voice-debug`, are for working on the code,
+not for setup.
 
 What the agent asks of you, once, at the start: the model provider and its key, the Matrix
 homeserver with Iris's account and your own id, your nearest city for the weather, which
