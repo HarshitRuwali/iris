@@ -72,7 +72,7 @@
 //! | `DISPATCH_S` | `1.0` | Seconds after the end of a session's last utterance at which it is written to the spool (an early close skips it, see `EARLY`), never while he is still talking. Until then, speech without a wake phrase joins a wake or follow session even after its window has ended (see `SESSION_MAX_S`). |
 //! | `DISPATCH_FINAL_S` | `0.4` | Seconds after the end of a session's last utterance at which it is written to the spool when its text ends a sentence (the last character is `.`, `?` or `!`, not an ellipsis), instead of `DISPATCH_S`; the shorter of the two applies. Parakeet writes the punctuation, so a request still being built has none and keeps the longer wait. A pause between two sentences longer than this splits them into two sessions: the first goes out alone, and the second is a follow-up only while the `FOLLOW_S` window is open (it is not joined to the first, which is gone), and is ignored after it. An `armed` session and a bare yes or no ("Yes.", "No.") keep the full `DISPATCH_S`, so a correction still joins them. Set it to the `DISPATCH_S` value (or higher) to turn it off. |
 //! | `FOLLOW_S` | `8.0` | Seconds after a wake phrase (bare or with a command), or after a reply the relay has finished speaking (its `.follow`), in which speech needs no wake word; speech in that window after a dispatch starts a new session. Only a wake phrase, `.follow` or `.arm` opens or extends the window; a follow-up does not, so background speech cannot keep it open. `.follow` never touches an open answer window. Nothing is a follow-up before the first wake, follow or arm. |
-//! | `SESSION_MAX_S` | `30.0` | Most seconds of audio a wake or follow session may hold and still take more speech without a wake phrase after its window has ended, so the end of a long request is not cut off while the session waits for `DISPATCH_S`. A session that holds this much stops joining (further speech is routed as if no session were open) and is written out as usual; a session opened only by the answer window never joins this way. `0` turns it off. |
+//! | `SESSION_MAX_S` | `30.0` | Most seconds of audio a wake or follow session may hold and still take more speech without a wake phrase after its window has ended, so the end of a long request is not cut off while the session waits for `DISPATCH_S`. A session that holds this much stops joining (further speech is routed as if no session were open) and is written out as usual, without waiting for speech that began after the window; a session opened only by the answer window never joins this way. `0` turns it off. |
 //! | `HEARD_MAX_WORDS` | `6` | Most words in a lone media command that needs no wake word, four more when it names a playlist (see `heard` below). |
 //! | `HEARD_MAX_S` | `4.0` | Longest audio in seconds of such a media command. |
 //! | `WAKE_BUSY_S` | `15.0` | The `"busy"` of a wake session counts the utterances without a wake phrase (ignored, lone media commands and empty transcripts; nothing routed as a follow-up counts, which covers speech in a follow or answer window and the next phrase of an open wake or follow session, and neither do captures the VAD heard no speech in) that ended within this many seconds before the start of the wake's capture. The listener also counts the non-empty ones: a weak wake with 2 or more of them keeps no missed captures and does not duck (see `MISS_DIR`, `DUCK`); `busy` in the json still counts the empty ones. A number above 0; anything else stops the listener at start. |
@@ -317,24 +317,29 @@ struct Config {
 
 /// Take the open session out of `slot` when it is due: `waits` is `(DISPATCH_S,
 /// DISPATCH_FINAL_S)`, and [`dispatch_wait`] picks the one that applies to the session (an
-/// armed session keeps the full `DISPATCH_S`). Kept apart from [`Listener::close_idle_session`]
-/// so a test can drive it without a recogniser.
+/// armed session keeps the full `DISPATCH_S`). `talking` is the audio time at which the open
+/// capture began, when it has heard speech: the session waits for it only while what he is
+/// saying can still join it ([`iris_listen::can_join_session`]; `session_max_s` is `SESSION_MAX_S`). Kept
+/// apart from [`Listener::close_idle_session`] so a test can drive it without a recogniser.
 fn take_due_session(
     slot: &mut Option<Session>,
     now: f64,
-    window_end: f64,
-    talking: bool,
+    window: &Window,
+    talking: Option<f64>,
+    session_max_s: f64,
     waits: (f64, f64),
 ) -> Option<Session> {
     // take_if_due checks before taking: a session not yet due must stay in its slot
     take_if_due(slot, |ss| {
+        let joins =
+            |start| iris_listen::can_join_session(start, window, Some(ss.view()), session_max_s);
         session_due(
             ss.has_text(),
             now,
             ss.last_end,
-            window_end,
+            window.end(),
             dispatch_wait(&ss.text(), ss.origin() == Origin::Armed, waits.0, waits.1),
-            talking,
+            talking.is_some_and(joins),
         )
     })
 }
@@ -2284,27 +2289,25 @@ impl Listener {
     }
 
     /// Spool the open session DISPATCH_S (DISPATCH_FINAL_S when its text ends a sentence, see
-    /// [`take_due_session`]) after its last utterance, so a command goes out at once, but never while a capture that has heard speech is open: he is still talking
-    /// and the utterance joins the session. Until the dispatch, speech without a wake phrase
-    /// joins a wake or follow session even after its window ended (SESSION_MAX_S bounds
-    /// that); speech inside the FOLLOW_S window after the dispatch starts a new session, and
-    /// after that window it is ignored, so the rest of a request split by a pause longer
-    /// than the wait is lost. A
-    /// session with no command (a bare wake or an answer window) closes when that window ends.
+    /// [`take_due_session`]) after its last utterance, so a command goes out at once, but never
+    /// while a capture that has heard speech is open and can join it: he is still talking and the
+    /// utterance joins the session. A session that holds `SESSION_MAX_S` takes no more speech, so
+    /// it does not wait for a capture that began after the window. Until the dispatch, speech
+    /// without a wake phrase joins a wake or follow session even after its window ended
+    /// (SESSION_MAX_S bounds that); speech inside the FOLLOW_S window after the dispatch starts a
+    /// new session, and after that window it is ignored, so the rest of a request split by a pause
+    /// longer than the wait is lost. A session with no command (a bare wake or an answer window)
+    /// closes when that window ends.
     fn close_idle_session(&mut self) {
         let now = self.now_s();
         let talking = self.capture.is_some() && self.end.heard();
-        let (window_end, dispatch_s, final_s) = (
-            self.window.end(),
-            self.cfg.dispatch_s,
-            self.cfg.dispatch_final_s,
-        );
         let due = take_due_session(
             &mut self.session,
             now,
-            window_end,
-            talking,
-            (dispatch_s, final_s),
+            &self.window,
+            talking.then_some(self.capture_start),
+            self.cfg.limits.session_max_s,
+            (self.cfg.dispatch_s, self.cfg.dispatch_final_s),
         );
         if let Some(sess) = due {
             self.dispatch(sess, now);
@@ -3005,12 +3008,48 @@ mod tests {
         assert!(others.is_empty(), "left behind: {others:?}");
     }
 
+    /// The follow window of a wake phrase at `at`.
+    fn follow_window(at: f64) -> Window {
+        let mut window = Window::closed();
+        window.wake(at, 8.0);
+        window
+    }
+
+    /// Whether a session of `audio_s` seconds goes out although a capture that has heard speech
+    /// is open, a second after its last utterance ended (at 100 s) and long after its waits.
+    /// `woke_at` is when its window was opened, `began` when the capture did.
+    fn goes_out(origin: Origin, audio_s: f64, max_s: f64, woke_at: f64, began: f64) -> bool {
+        let mut sess = origin_session(origin, "Turn the lights off");
+        sess.audio = vec![0.1; (audio_s * SR as f64) as usize];
+        sess.last_end = 100.0;
+        let window = follow_window(woke_at);
+        let mut slot = Some(sess);
+        take_due_session(&mut slot, 101.0, &window, Some(began), max_s, (0.6, 0.4)).is_some()
+    }
+
+    #[test]
+    fn a_full_session_does_not_wait_for_speech_that_cannot_join_it() {
+        // the window of the wake at 60 s ended at 68 s; the capture began at 100.1 s
+        assert!(goes_out(Origin::Wake, 30.0, 30.0, 60.0, 100.1));
+        assert!(goes_out(Origin::Follow, 40.0, 30.0, 60.0, 100.1));
+        // a session with room waits: he is still talking and it joins
+        assert!(!goes_out(Origin::Wake, 29.9, 30.0, 60.0, 100.1));
+        assert!(!goes_out(Origin::Follow, 5.0, 30.0, 60.0, 100.1));
+        // a full one waits too while the capture began inside the window: that speech joins
+        assert!(!goes_out(Origin::Wake, 40.0, 30.0, 93.0, 100.1));
+        // SESSION_MAX_S=0 and an answer-window session: nothing joins after the window
+        assert!(goes_out(Origin::Wake, 5.0, 0.0, 60.0, 100.1));
+        assert!(goes_out(Origin::Armed, 5.0, 30.0, 60.0, 100.1));
+        assert!(!goes_out(Origin::Armed, 5.0, 30.0, 93.0, 100.1));
+    }
+
     /// Whether the session in `slot` is taken `after` seconds past its last utterance, with the
     /// waits the unit sets (DISPATCH_S 0.6, DISPATCH_FINAL_S 0.4).
     fn taken_after(origin: Origin, text: &str, after: f64) -> bool {
         let mut slot = Some(origin_session(origin, text));
         let end = slot.as_ref().unwrap().last_end;
-        let due = take_due_session(&mut slot, end + after, end + 8.0, false, (0.6, 0.4));
+        let window = follow_window(end);
+        let due = take_due_session(&mut slot, end + after, &window, None, 30.0, (0.6, 0.4));
         assert_eq!(
             due.is_some(),
             slot.is_none(),
@@ -3038,7 +3077,8 @@ mod tests {
         // joined text is one session
         let mut slot = Some(origin_session(Origin::Wake, "Yes."));
         let end = slot.as_ref().unwrap().last_end;
-        assert!(take_due_session(&mut slot, end + 0.5, end + 8.0, false, (0.6, 0.4)).is_none());
+        let window = follow_window(end);
+        assert!(take_due_session(&mut slot, end + 0.5, &window, None, 30.0, (0.6, 0.4)).is_none());
         slot.as_mut().unwrap().push(
             "No wait, don't restart it.".into(),
             &[0.1f32; 1600],
