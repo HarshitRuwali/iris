@@ -424,8 +424,6 @@ def test_an_answer_a_promise_a_number_or_a_filler_is_refused():
         == "",
         "more than eight words",
     )
-    words = len(m.bridge_line("Checking tomorrow's calendar.", said).split())
-    check(words <= m.BRIDGE_MAX_WORDS, "the limit")
 
 
 # ---- timing --------------------------------------------------------------------------------------

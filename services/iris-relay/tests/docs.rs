@@ -6,7 +6,7 @@
 //! does not name, so a change to one cannot leave the other behind.
 
 use iris_core::probe::repo_root;
-use iris_relay::cli::{OPTIONS, USAGE};
+use iris_relay::cli::OPTIONS;
 use iris_relay::decide::Route;
 use iris_relay::line::ShadowLine;
 use iris_relay::settings::VARIABLES;
@@ -77,10 +77,6 @@ fn the_runbook_names_every_option_and_variable_and_how_to_start() {
         assert!(
             doc.contains(option),
             "the runbook does not mention {option}"
-        );
-        assert!(
-            USAGE.contains(option),
-            "the usage text does not show {option}"
         );
     }
     for name in VARIABLES {

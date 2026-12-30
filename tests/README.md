@@ -169,8 +169,8 @@ problem and `install ok` when there is none.
 
 Runs `tests/run-tests.sh` from a copy in a throwaway tree of small tests that pass, fail or wait
 for each other. It checks that the result lines and a failure's output come in the order of the
-tests at `-j 1` and at `-j 4` (the first test is the slowest), that the report is the same text
-at any job count, the exit codes (0, 1 for a failure or no tests, 2 for a usage error), `--list`
+tests at `-j 1` and at `-j 4` (the first test is the slowest), so the report is the same text
+at both, the exit codes (0, 1 for a failure or no tests, 2 for a usage error), `--list`
 and `--help`, that a listed `tests/not-in-ci.txt` entry is skipped, and the job count: `-j N`,
 `--jobs N`, `--jobs=N` and `-jN`, then `IRIS_TEST_JOBS`, then the default. That tests really run
 at the same time is shown by tests that each wait for the other's marker file, so they can only

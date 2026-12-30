@@ -22,7 +22,6 @@ import iris_notify_t3 as t3
 import iris_notify_weekly as weekly
 import iris_notify_wrap as wrap
 from fakes import FakeDeps, Sandbox, digest, meeting_json
-from iris_notify_core import MATRIX, SPEAK
 
 
 class Base(unittest.TestCase):
@@ -822,8 +821,6 @@ class Helpers(unittest.TestCase):
         self.assertEqual(wrap.next_due(cfg, local), fakes.at("2026-11-28 21:30"))
         self.assertEqual(weekly.next_due(cfg, local), fakes.at("2026-11-29 20:00"))
         self.assertEqual(meetings.classify(0, "{}", "")[0], "error")
-        self.assertIn(MATRIX, ("matrix",))
-        self.assertIn(SPEAK, ("speak",))
 
 
 if __name__ == "__main__":

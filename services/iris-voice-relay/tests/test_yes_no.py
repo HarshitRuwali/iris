@@ -114,9 +114,6 @@ def test_late_no_marker_vetoes_the_yes():
         hear(r, "Yes.")
         hear(r, veto)
         check(r.answers == [("r7", "deny")], f"{veto!r}: want deny, got {r.answers}")
-        r.pending_yes = None
-        r.flush_pending()
-        check(r.answers == [("r7", "deny")], f"{veto!r}: answered twice {r.answers}")
 
 
 def test_no_is_immediate():

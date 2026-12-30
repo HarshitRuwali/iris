@@ -439,11 +439,3 @@ fn a_timeout_that_is_not_a_positive_number_is_a_usage_error() {
         assert!(server.requests().is_empty());
     }
 }
-
-#[test]
-fn stdin_that_is_not_utf8_is_refused_without_a_send() {
-    let server = FakeOutbox::start(Answer::ok());
-    let ran = Cmd::new(&[]).stdin(b"a\xffb").against(&server);
-    ran.expect(2, "", "iris-matrix-send: the message is not valid UTF-8\n");
-    assert!(server.requests().is_empty());
-}

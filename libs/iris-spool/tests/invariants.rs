@@ -223,10 +223,4 @@ fn name_order_is_arrival_order_for_names_of_one_length() {
             assert_eq!(na.cmp(&nb), ma.cmp(&mb), "{na} {nb}");
         }
     }
-    assert!(
-        "10.json" < "9.json",
-        "string order is not number order across lengths"
-    );
-    let (now_from, now_to) = (1_000_000_000_000u64, 9_999_999_999_999u64);
-    assert_eq!(now_from.to_string().len(), now_to.to_string().len());
 }

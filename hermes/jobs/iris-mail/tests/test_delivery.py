@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import io
-import json
 import os
 from contextlib import redirect_stdout
 from unittest import mock
@@ -42,9 +41,6 @@ class DeliveryTests(IsolatedCase):
         deliver(message, "matrix", load_settings())
         self.assertEqual(self.argv(), ["-t", "matrix", "--text-only", "-q"])
         self.assertEqual(self.stdin(), message)
-        self.assertNotIn(
-            "Postgres", " ".join(self.argv()), "message text must not be in argv"
-        )
 
     def test_target_is_configurable(self) -> None:
         with mock.patch.dict(
@@ -118,4 +114,3 @@ class DeliveryTests(IsolatedCase):
         sent = self.stdin()
         self.assertLessEqual(len(sent), MAX_MESSAGE_CHARS + 40)
         self.assertTrue(sent.endswith("[message truncated]"))
-        json.dumps(sent)

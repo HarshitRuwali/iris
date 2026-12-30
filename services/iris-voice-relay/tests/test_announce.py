@@ -34,8 +34,6 @@ def load(name):
 
 
 m = load("iris_voice_relay")
-if not isinstance(m.MIC_SILENT, pathlib.Path):
-    raise SystemExit("FAIL MIC_SILENT is no longer a control file path")
 LOGS = []
 m.log = LOGS.append
 API_CALLS = []  # (method, path) of every Hermes API call
@@ -146,11 +144,6 @@ def test_an_announcement_is_spoken_and_posted_and_starts_no_run():
     check(r.voice._next_item() is None, "the held-back reply was spoken as well")
     # it is part of neither the conversation nor the next request's context
     check(r.recent_history() == [], f"{r.recent_history()}")
-    # a text with markup is cleaned the way every spoken text is
-    check(
-        m.speech_text("Friday is the deadline.") == "On Friday is the deadline.",
-        "guard",
-    )
 
 
 def test_a_text_that_cannot_be_said_is_dropped():

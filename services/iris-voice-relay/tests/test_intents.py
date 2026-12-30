@@ -1456,15 +1456,9 @@ def test_a_context_row_is_no_intent_the_listener_can_send():
 
 
 def test_friday_is_a_wake_word_at_the_start():
-    """The fixture's `friday` rows: "Friday" is a wake word at the start of an utterance, and a
-    trailing one is an everyday word that keeps the sentence from being a whole command."""
-    for row in case_rows("friday"):
-        got = run_case(row)
-        want = row["want"]
-        check(
-            (got.name if got else None) == (want["name"] if want else None),
-            f"{row['text']!r}: want {want}, got {got}",
-        )
+    """ "Friday" is a wake word at the start of an utterance, and a trailing one is an everyday
+    word that keeps the sentence from being a whole command (the fixture's `friday` rows, run
+    by test_matching)."""
     check("friday" not in intents.TRAIL, "friday must not be a trailing wake word")
     check("friday" in intents.LEAD, "friday must be a leading wake word")
 
@@ -1656,8 +1650,8 @@ def test_iris_does_not_trigger_herself():
 def test_aliases_fix_the_words_the_recogniser_gets_wrong():
     """aliases.json: each "replace" entry turns a misheard word into the one said, whole
     words only and in any case, before the patterns run. The fixture's `aliases` rows give
-    what `alias` makes of each phrase (the one function that applies the table), `alias-play`
-    rows what `match` reads from a play request."""
+    what `alias` makes of each phrase (the one function that applies the table); test_matching
+    runs the `alias-play` rows, what `match` reads from a play request."""
     table = intents.ALIASES.table
     check(len(table) > 0, "the alias table did not load")
     for row in CASES["aliases"]:
@@ -1667,10 +1661,6 @@ def test_aliases_fix_the_words_the_recogniser_gets_wrong():
     said = " ".join(f" {intents.normalize(r['text'])} " for r in CASES["aliases"])
     untested = sorted(k for k in table if f" {k} " not in said)
     check(not untested, f"an alias without a test: {untested}")
-    for row in case_rows("alias-play"):
-        if row["want"]["name"] == "play_music":
-            got = run_case(row)
-            check(got is not None and got.name == "play_music", f"{row['text']}: {got}")
 
 
 def test_aliases_never_rewrite_a_play_request():
@@ -1727,16 +1717,9 @@ def test_aliases_never_rewrite_the_text_of_a_reminder():
     feed the lamb" is a reminder to feed the lamb, never the lamp. And every slot of every
     intent is either free text, listed in FREE_TEXT, or a fixed alternation the aliases may
     repair (a number, a unit, a look, a party mode): a free slot added without an entry in
-    FREE_TEXT fails here. The `reminder` rows of the fixture hold the phrases."""
-    rows = case_rows("reminder")
-    check(len(rows) >= 5, "the reminder rows were not read")
-    for row in rows:
-        said, what = row["text"], row["want"]["args"]["what"]
-        got = run_case(row)
-        check(got is not None and got.name == "timer_set", f"{said!r}: {got}")
-        check(
-            got.args.get("what") == what, f"{said!r}: stored {got.args.get('what')!r}"
-        )
+    FREE_TEXT fails here. The `reminder` rows of the fixture hold the phrases, and
+    test_matching runs them."""
+    check(len(case_rows("reminder")) >= 5, "the reminder rows were not read")
     got = intents.match(
         "remind me in 5 minutes to feed the lamb", aliases=intents.NO_ALIASES
     )
@@ -1800,16 +1783,10 @@ def test_aliases_json_holds_every_lamp_mishearing():
         check(
             table.get(said) == meant, f"{said!r}: {table.get(said)!r}, want {meant!r}"
         )
-    # the phrases are the fixture's `lamp-alias` rows (the lamp's plural included: a lamp name
-    # already, no mishearing) and its `context` rows, the follow-ups in a focus
-    rows = case_rows("lamp-alias")
-    check(len(rows) >= 10, "the lamp-alias rows were not read")
-    for row in rows:
-        text, want = row["text"], row["want"]
-        got = run_case(row)
-        check(
-            (got.name if got else None) == (want or {}).get("name"), f"{text!r}: {got}"
-        )
+    # the phrases are the fixture's `lamp-alias` rows (run by test_matching; the lamp's plural
+    # included: a lamp name already, no mishearing) and its `context` rows, the follow-ups in a
+    # focus
+    check(len(case_rows("lamp-alias")) >= 10, "the lamp-alias rows were not read")
     check(len(CASES["context"]) >= 5, "the context rows were not read")
     for row in CASES["context"]:
         got = run_context(row)
@@ -2007,31 +1984,17 @@ def test_the_lamp_answers_wake_and_follow_but_never_the_tv():
 
 def test_the_lamp_takes_a_verb_and_a_mode_without_a_repair():
     """The relay-only phrasings (LAMP_EXTRA) need no mishearing to be repaired first: a verb
-    and a party mode, or music mode, with the lamp's name. Only wake and follow sessions."""
+    and a party mode, or music mode, with the lamp's name. Only wake and follow sessions:
+    test_matching runs the `lamp-extra` rows, and here the ones without a wake phrase are also
+    refused on every other way in."""
     for row in case_rows("lamp-extra"):
-        text, origin, want = row["text"], row.get("origin", "wake"), row["want"]
-        if want is None:
-            got = intents.match(text, "wake")
-            check(got is None or not got.name.startswith("lamp_"), f"{text!r}: {got}")
-        elif origin in ("wake", "follow"):
-            got = run_case(row)
-            check(
-                got is not None and got.name == want["name"],
-                f"{text!r} {origin}: {got}",
-            )
-            check(got.args == want["args"], f"{text!r}: {got.args}")
-        else:
-            refused_for_the_tv(text, origin)
+        origin = row.get("origin", "wake")
+        if row["want"] is not None and origin not in ("wake", "follow"):
+            refused_for_the_tv(row["text"], origin)
 
 
 def test_lamp_words_do_not_collide_with_the_music_commands():
-    for row in case_rows("lamp-vs-music"):
-        got = run_case(row)
-        want = row["want"]
-        check(
-            (got.name if got else None) == (want["name"] if want else None),
-            f"{row['text']!r}: want {want}, got {got}",
-        )
+    # test_matching runs the fixture's `lamp-vs-music` rows
     for text in ("party", "party mode", "start the party", "disco mode"):
         got = intents.match(text)
         check(got.handler == "lamp_party", f"{text!r} is not a music command: {got}")

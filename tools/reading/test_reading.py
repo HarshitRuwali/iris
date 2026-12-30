@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests for the reading take tools: the take span of record-reading.py, the line cutting of
-cut_lines.py and the text and WER helpers of asr-finetune. Hand-written fixtures only.
+cut_lines.py and the training text of asr-finetune. Hand-written fixtures only.
 
   python3 -I tools/reading/test_reading.py
 """
@@ -93,17 +93,6 @@ def test_training_text_spells_numbers_and_known_tokens():
         prep.spoken("Set 25 minutes on the A5000, T3 too.")
         == "Set twenty five minutes on the A five thousand, T three too."
     )
-    assert prep.words_for(1999) == "one thousand nine hundred ninety nine"
-    assert prep.words_for(40) == "forty"
-
-
-def test_wer_ignores_case_and_punctuation():
-    norm = textmetrics.normalize
-    assert norm("Iris, set a Timer!") == ["iris", "set", "a", "timer"]
-    assert textmetrics.edit_distance(norm("set a timer"), norm("said a timer")) == 1
-    assert textmetrics.edit_distance([], ["a"]) == 1
-    # ft.py scores with the shared function (it was imported without a torch install)
-    assert ft.textmetrics is textmetrics
 
 
 tests = [

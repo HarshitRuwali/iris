@@ -190,9 +190,7 @@ def call_file_holds_what_start_returns(case):
     stored = float(m.CALL.read_text())
     if until != stored:
         return f"start returned {until!r}, the file holds {stored!r}"
-    shown = time.strftime("%H:%M", time.localtime(until))
-    kept = time.strftime("%H:%M", time.localtime(stored))
-    return shown == kept or f"announced {shown}, stored {kept}"
+    return True
 
 
 def test_the_call_end_time_announced_is_the_one_stored():

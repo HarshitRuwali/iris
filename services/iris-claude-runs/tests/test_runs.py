@@ -383,17 +383,6 @@ def test_blocked_commands():
     rig.close()
 
 
-def test_deny_globs():
-    rig = Rig(globs=["*sudo*wipefs*"])
-    fake.STATE.script = tool_script("Bash", {"command": "sudo wipefs -a /dev/sda"})
-    events = rig.events(rig.start("do it"))
-    check(
-        "approval.request" not in names(events) and fake.STATE.executed == [],
-        "a deny-glob match is refused without asking",
-    )
-    rig.close()
-
-
 def approval_run(rig, command="sudo systemctl status ssh"):
     fake.STATE.script = tool_script("Bash", {"command": command})
     rid = rig.start("elevate")

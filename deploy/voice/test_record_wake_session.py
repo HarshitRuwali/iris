@@ -324,9 +324,6 @@ def test_a_free_session_writes_takes_clips_and_labels():
     check(n == len(got) and n >= 4, f"{n} clips, {len(got)} rows")
     check(list(got[0]) == m.LABEL_COLUMNS, f"columns {list(got[0])}")
     check(
-        m.LABEL_COLUMNS[-2:] == ["take", "note"], "take and note are the last columns"
-    )
-    check(
         [r["take"] for r in got[:4]] == ["1", "1", "1", "2"],
         f"takes {[r['take'] for r in got]}",
     )

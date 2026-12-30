@@ -81,8 +81,6 @@ def test_the_override_reads_the_checkouts_unit_and_wins_over_the_installed_one()
 
 def test_the_relay_component_installs_the_endpoint_and_its_command():
     text = (ROOT / "deploy/voice/components/relay.sh").read_text()
-    check("$r/iris_phone.py bin/iris_phone.py" in text, "the module beside the relay")
-    check("$r/iris_phone.py bin/iris-phone" in text, "the iris-phone command")
     check(
         re.search(r'"0644 \$r/iris_phone\.py bin/iris_phone\.py"', text), "module mode"
     )

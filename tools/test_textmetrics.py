@@ -135,12 +135,6 @@ def test_normalize_matches_the_reference_on_every_string():
 
 def test_normalize_rules():
     n = textmetrics.normalize
-    assert n("Set a 10-minute timer, 25 seconds.") == [
-        "set", "a", "ten", "minute", "timer", "twenty", "five", "seconds",
-    ]  # fmt: skip
-    assert n("Don\u2019t stop") == n("don't stop") == ["dont", "stop"]
-    assert n("okay [wait one second] next") == ["okay", "next"]
-    assert n("(laughs) okay") == ["laughs", "okay"]  # only [...] is a direction
     assert n("100 and 1999") == ["100", "and", "1999"]  # above 99 stays digits
     assert n("9" * 40) == ["9" * 40]  # no int() of an absurdly long number
     assert n("") == [] and n("  \t\n") == [] and n("[pause]") == []

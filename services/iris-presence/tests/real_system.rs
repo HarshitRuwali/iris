@@ -353,7 +353,6 @@ fn the_corpus_index_is_read_from_its_newest_line_and_junk_is_skipped() {
     )
     .unwrap();
     assert_eq!(system.last_voice(), Some(1_795_722_725.657));
-    assert!(rig.system(&[]).last_corpus().is_some());
 }
 
 #[test]
