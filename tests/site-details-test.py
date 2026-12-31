@@ -123,6 +123,36 @@ SHAPES = (
 )
 WORD = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 
+# A shape that starts with a run of one class (`[a-z0-9-]+...`) is tried again at every
+# character of a long run of that class, which takes time quadratic in the run's length:
+# a 70,000 letter token in a scenario file took over a minute. The same shape with
+# `(?<![class])` in front only starts where a run starts.
+BOUNDED = {}
+for _what, _shape, _allowed in SHAPES:
+    _lead = re.match(r"\[[^\]]+\]\+", _shape.pattern)
+    if _lead:
+        BOUNDED[_shape] = re.compile(f"(?<!{_lead.group()[:-1]})" + _shape.pattern)
+
+
+def scan(shape, line):
+    """The matches of `shape.finditer(line)`, in linear time for a shape in BOUNDED.
+
+    finditer's next match starts at the end of the last one or at a character not preceded
+    by one of the leading class (else it would have started one character earlier), so a
+    match tried at that end and then a search of the bounded shape find the same matches.
+    """
+    bounded = BOUNDED.get(shape)
+    if bounded is None:
+        yield from shape.finditer(line)
+        return
+    pos = 0
+    while pos < len(line):
+        match = shape.match(line, pos) or bounded.search(line, pos + 1)
+        if match is None:
+            return
+        yield match
+        pos = match.end()
+
 
 def files(root):
     """The files to read: git's tracked files of this repo, or every file under `root`."""
@@ -151,7 +181,7 @@ def findings(path):
     for number, raw in enumerate(text.splitlines(), 1):
         line = raw.lower()
         for what, shape, allowed in SHAPES:
-            for match in shape.finditer(line):
+            for match in scan(shape, line):
                 if not allowed(match):
                     yield number, f"{what}: {match.group()}"
         for word in set(words(line)):

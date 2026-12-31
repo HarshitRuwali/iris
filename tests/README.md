@@ -108,6 +108,11 @@ how it was seen failing: one planted value of each shape and one listed name eac
 file of placeholders passes, and an empty directory fails. Where a site value belongs is
 [docs/site-settings.md](../docs/site-settings.md).
 
+The two shapes that start with a run of one character class (the tailnet name and the mail
+address) only start a match where such a run starts, so a long token is read in linear time
+instead of quadratic. `site-details-prop-test.py` checks over generated lines that this finds
+the same matches as plain `finditer`, and that a 70,000 letter token takes under a second.
+
 ## workflow-safety-test.sh
 
 Keeps the workflows safe for a public repository: every file under `.github/workflows/` sets
