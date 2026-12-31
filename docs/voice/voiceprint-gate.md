@@ -140,6 +140,9 @@ names it (`reason=`). When more than one applies, the first in this list is the 
 
 ## The numbers
 
+These are the default voiceprint's. A
+[voiceprint set](corpus-and-eval.md#voiceprint-sets-off-by-default) (off by default) has its own.
+
 Measured on 2026-11-27: five minutes of TV alone, in 2.5 s pieces, scored at most 0.10; the
 TV sessions that woke her scored at most 0.06; his own short commands from the desk scored
 0.16 and up. Said from far away his voice can score lower (his "Good morning." from across

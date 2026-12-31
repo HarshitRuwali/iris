@@ -7,6 +7,10 @@ The listener writes every decoded utterance to ROOM_DIR/YYYY-MM-DD/ (UTC day of 
 spools it as a judged wake session for the relay (`origin` wake, `judged` true), which checks the
 voice before anything runs.
 
+Before the model is asked, a plain rule looks for a request that needs no judging (`plain_request`):
+a whole lamp or timer command whose name was lost or misheard ("Turn off the lamp, Cyrus"), or a
+request straight after her name inside a longer line. It works with no model at all.
+
   iris-judge run                      the daemon
   iris-judge bench --cases FILE       score the prompt on a case file, optionally beside the rule
   iris-judge report [--days N]        a markdown report of the judge's log and the relay's outcomes
@@ -23,6 +27,7 @@ import argparse
 import collections
 import contextlib
 import datetime
+import importlib.util
 import itertools
 import json
 import math
@@ -50,6 +55,10 @@ DIALOG_SLACK_MS = 5000  # an exchange may end this long after the candidate was 
 DIALOG_REPLY_CHARS = 200  # characters of her reply shown
 QUEUE_MAX = 3  # candidates waiting for the model; the oldest is shed beyond this
 BACKOFF_S = 30.0  # quiet period after a connection error
+UNPARSED_MAX = (
+    5  # answers in a row that are neither YES nor NO before the model is left alone
+)
+UNPARSED_BACKOFF_S = 600.0  # and for how long
 DIR_SETTLE_NS = 100_000_000  # a day directory changed this recently is listed again
 DEFAULT_URL = "http://127.0.0.1:8099/v1/chat/completions"
 DEFAULT_MODEL = "qwen3.8-27b"
@@ -285,6 +294,133 @@ def squash(text, limit):
     return " ".join(str(text).split())[:limit]
 
 
+# ---------------------------------------------------------------- the rule
+
+
+def load_intents():
+    """The relay's command matcher (iris_intents.py): beside this file when installed, in the
+    relay's folder in a checkout. None, with a line in the journal, when there is none: the rule
+    then finds nothing."""
+    here = os.path.dirname(os.path.realpath(__file__))
+    for folder in (here, os.path.join(here, "..", "iris-voice-relay")):
+        path = os.path.join(folder, "iris_intents.py")
+        if os.path.exists(path):
+            spec = importlib.util.spec_from_file_location("iris_intents", path)
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[spec.name] = module  # its NamedTuples look their module up
+            spec.loader.exec_module(module)
+            return module
+    warn("no iris_intents.py: commands without her name are not looked for")
+    return None
+
+
+INTENTS = load_intents()
+HER_NAME = re.compile(r"\biris(?:'s)?\b", re.IGNORECASE)
+# Words that open a request when they come straight after her name.
+REQUEST_STARTS = frozenset(
+    [
+        "what",
+        "what's",
+        "whats",
+        "when",
+        "where",
+        "who",
+        "how",
+        "why",
+        "which",
+        "play",
+        "pause",
+        "stop",
+        "resume",
+        "skip",
+        "turn",
+        "switch",
+        "set",
+        "tell",
+        "remind",
+        "add",
+        "send",
+        "give",
+        "find",
+        "search",
+        "put",
+        "mute",
+        "unmute",
+        "volume",
+        "please",
+        "lamp",
+        "brighten",
+        "make",
+        "open",
+        "start",
+        "check",
+        "show",
+    ]
+)
+ONE_WORD_REQUESTS = frozenset({"stop", "pause", "resume", "skip", "mute", "unmute"})
+# A word straight before her name that makes it talk about her ("I asked Iris what time it is").
+ABOUT_HER = re.compile(
+    r"\b(?:ask|asks|asked|asking|tell|tells|told|telling|let|lets|make|makes|made|have|had|got"
+    r"|see|saw|hear|heard|show|showed|with|for|about|that|if|when|how|why|what|the|an?|my|your"
+    r"|this|like|called|named|and)\W*$",
+    re.IGNORECASE,
+)
+ASKS_YOU = re.compile(r"(?:can|could|will|would) you\b", re.IGNORECASE)
+# "Turn off the lamp, Iris" loses its last two words together ("the ram service", "the vampire
+# iris"). What is left is a switch and a name-like ending, and the lamp is all she can switch.
+SWITCH = re.compile(r"(?:turn|switch|put) (on|off|of) (?:the |my )?([a-z ]+)")
+SWITCHED_MAX_WORDS = 3
+NAME_SOUND = re.compile(r"\b(?:irish|service|iras|eris|ires)$|(?:iris|irus|yrus)$")
+# Things of their own that may stand before "service" and the like: never read as the lamp.
+NOT_THE_LAMP = re.compile(
+    r"\b(?:tv|television|music|songs?|volume|timers?|alarms?|fan|ac|wi ?fi|internet|computer"
+    r"|laptop|pc|phone|screen|monitors?|mic|microphone|speakers?|camera|heater|geyser|servers?"
+    r"|notifications?|bluetooth|vpn|proxy|engine|car|water|gas|oven|heating|customer|web)\b"
+)
+
+
+def own_command(text):
+    """Whether `text` is, as a whole, a lamp or timer command of the relay: harmless, undone in a
+    word, and not something said to another person. The relay runs music commands without her
+    name by itself."""
+    found = INTENTS.match(text) if INTENTS else None
+    return found is not None and found.name.startswith(("lamp_", "timer_"))
+
+
+def opens_request(text):
+    """Whether `text`, what follows her name, starts like a request to her."""
+    said = [w.strip(",.!?") for w in text.lower().replace("\u2019", "'").split()]
+    if len(said) < 2:
+        return bool(said) and said[0] in ONE_WORD_REQUESTS
+    return said[0] in REQUEST_STARTS or ASKS_YOU.match(text) is not None
+
+
+def misheard_switch(text):
+    """ "turn on the lamp" or "turn off the lamp" when `text` is a switch whose object ends in
+    something that sounds like her name, else None."""
+    found = SWITCH.fullmatch(INTENTS.normalize(text)) if INTENTS else None
+    if not found or len(found[2].split()) > SWITCHED_MAX_WORDS:
+        return None
+    if not NAME_SOUND.search(found[2]) or NOT_THE_LAMP.search(found[2]):
+        return None
+    return f"turn {'on' if found[1] == 'on' else 'off'} the lamp"
+
+
+def plain_request(text):
+    """(request, named) when `text`, a line the wake rule ignored, plainly holds a request to her,
+    else None. `named` says her name stands right before it. Only his voice may run it: the
+    relay scores every judged session and drops one without a score."""
+    if own_command(text):
+        return text, False
+    names = list(HER_NAME.finditer(text))
+    if names and not ABOUT_HER.search(text[: names[-1].start()]):
+        after = text[names[-1].end() :].strip(" ,.!?;:-")
+        if opens_request(after):
+            return after, True
+    switch = misheard_switch(text)
+    return (switch, False) if switch else None
+
+
 # ---------------------------------------------------------------- the model
 
 
@@ -416,11 +552,12 @@ def _link_new(tmp, dest):
     return True
 
 
-def publish_session(spool, wav_src, text, heard_ms, mode, spooled_ms=None, reason=None):
+def publish_session(spool, wav_src, text, heard_ms, mode, spooled_ms=None, extra=None):
     """Put one judged session into `spool`: `<ms>.wav`, then `<ms>.json`, each made under a temp
     name and linked to its final name, so a name that is taken moves the session to the next
-    millisecond and nothing is replaced. The json comes last. `reason` (`conversation`) is added
-    as "judge_reason" when given. Returns the ms used."""
+    millisecond and nothing is replaced. The json comes last. `extra` holds more keys for it:
+    "judge_reason" (`conversation` or `rule`) and "name_at" (where her name stood, as the listener
+    writes it). Returns the ms used."""
     os.makedirs(spool, exist_ok=True)
     with open(wav_src, "rb") as fh:
         wav = fh.read()
@@ -439,7 +576,7 @@ def publish_session(spool, wav_src, text, heard_ms, mode, spooled_ms=None, reaso
                     "origin": "wake",
                     "judged": True,
                     "judge_mode": mode,
-                    **({"judge_reason": reason} if reason else {}),
+                    **(extra or {}),
                     "heard_ms": heard_ms,
                     "spooled_ms": spooled,
                 }
@@ -545,6 +682,7 @@ class Judge:
         self.jobs = collections.deque()
         self.cond = threading.Condition()
         self.backoff_until = 0.0
+        self.unparsed = 0  # answers in a row that were neither YES nor NO
         self.first_failure = {}
         self.listed = {}  # day directory -> its mtime when it was last listed
 
@@ -674,6 +812,10 @@ class Judge:
         mode = load_mode()
         if mode == "off":
             return
+        request = plain_request(text)
+        if request is not None:
+            self.take_plain(entry, mode, *request)
+            return
         dialog = self.conversation(heard_ms)
         convo = dialog is not None
         context = self.context_for(heard_ms, mark=convo)
@@ -685,6 +827,18 @@ class Judge:
             self.record(entry, mode, sent=False, verdict="shed", convo=convo)
             return
         self.enqueue(Job(entry, mode, context, dialog))
+
+    def take_plain(self, entry, mode, request, named):
+        """Spool `request`, found by the rule in `entry`, without asking the model."""
+        verdict, spooled = "rule", False
+        if is_late(entry["heard_ms"], now_ms(), self.config.max_age_s):
+            verdict = "late"
+        else:
+            spooled = self.spool_yes(
+                entry, mode, "rule", request, "first" if named else None
+            )
+        self.record(entry, mode, sent=False, verdict=verdict, spooled=spooled)
+        print(f"judge rule verdict={verdict} spooled={int(spooled)}", flush=True)
 
     def over_cap(self, like):
         """Whether a candidate goes over the rate cap (IRIS_JUDGE_MAX_PER_MIN accepted in the last
@@ -802,6 +956,7 @@ class Judge:
             return
         latency = time.monotonic() - started
         verdict = parse_verdict(reply)
+        self.count_unparsed(verdict)
         if verdict == "yes" and is_late(entry["heard_ms"], now_ms(), cfg.max_age_s):
             verdict = "late"
         if verdict == "yes" and self.superseded(entry):
@@ -819,16 +974,40 @@ class Judge:
             convo=convo,
         )
 
-    def spool_yes(self, entry, mode, reason=None):
-        """Spool a yes (`reason`: "conversation" for one said in a conversation with Iris); False
-        (and a line on stderr) when the recording or the spool is not usable."""
+    def count_unparsed(self, verdict):
+        """Leave the model alone for UNPARSED_BACKOFF_S, with a line in the journal, after
+        UNPARSED_MAX answers in a row that were neither YES nor NO: the server runs a model that
+        cannot do this job (one that thinks first, say), and asking on only loads it."""
+        self.unparsed = self.unparsed + 1 if verdict == "unparsed" else 0
+        if self.unparsed >= UNPARSED_MAX:
+            self.unparsed = 0
+            self.backoff_until = time.monotonic() + UNPARSED_BACKOFF_S
+            warn(
+                f"{UNPARSED_MAX} answers in a row were neither YES nor NO: is "
+                f"{self.config.model} what the server runs? Not asking for "
+                f"{UNPARSED_BACKOFF_S:.0f} s"
+            )
+
+    def spool_yes(self, entry, mode, reason=None, text=None, name_at=None):
+        """Spool a yes (`reason`: "conversation" for one said in a conversation with Iris, "rule"
+        for one of plain_request, whose request is `text`); False (and a line on stderr) when
+        the recording or the spool is not usable."""
+        extra = {
+            **({"judge_reason": reason} if reason else {}),
+            **({"name_at": name_at} if name_at else {}),
+        }
         wav = os.path.join(
             entry.get("_dir") or self.room,
             str(entry.get("wav") or f"{entry['_ms']}.wav"),
         )
         try:
             publish_session(
-                self.spool, wav, entry["text"], entry["heard_ms"], mode, reason=reason
+                self.spool,
+                wav,
+                text or entry["text"],
+                entry["heard_ms"],
+                mode,
+                extra=extra,
             )
         except OSError as exc:
             warn(f"cannot spool: {exc}")
@@ -1105,6 +1284,7 @@ REPORT_HEADER = [
     "day",
     "mode",
     "candidates",
+    "rule",
     "sent",
     "yes",
     "spooled",
@@ -1129,6 +1309,7 @@ def report_row(label_a, label_b, s):
         label_a,
         label_b,
         str(s["candidates"]),
+        str(s["rule"]),
         str(s["sent"]),
         str(s["yes"]),
         str(s["spooled"]),
@@ -1163,7 +1344,7 @@ def build_report(rows, outcomes, days=14, today=None):
                 total[name] += value
     out = [f"# iris-judge report, {oldest} to {today.isoformat()}", ""]
     out += [
-        "`candidates` are utterances the rule ignored; `sent` went to the model; `late` is a yes that came too late; `shed` was over the rate cap or the queue; `superseded` was a yes the relay no longer needed; `convo` counts the candidates said while he was talking with Iris (they are sent in every mode but `off`);"
+        "`candidates` are utterances the wake rule ignored; `rule` held a plain request and were spooled without the model; `sent` went to the model; `late` is a yes that came too late; `shed` was over the rate cap or the queue; `superseded` was a yes the relay no longer needed; `convo` counts the candidates said while he was talking with Iris (they are sent in every mode but `off`);"
     ]
     out += ["the outcomes are what the relay did with the spooled ones.", ""]
     out += ["## By day", ""]

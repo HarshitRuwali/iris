@@ -92,29 +92,12 @@ out drops it in silence.
 The room gets "You: heard: <raw> -> asked: <guess>"; the history, his raw words and her
 question.
 
-Parallel Hermes. The fast tier needs 1.4 s (median) to decide, and only then did a Hermes run
-start. With IRIS_PARALLEL_HERMES on (the default), a request the fast tier takes also starts
-a Hermes run at once, held (HeldRun): the session (the warm desk session when it is free, else
-one of its own) and his raw transcript, the body a normal run for the request gets. While it is held its events are only buffered:
-nothing is spoken, no clip played, nothing posted or remembered, no approval asked, no follow
-window opened. Then the fast tier decides. It answers (its reply is spoken), or the route is
-drop, or a repair is a local command that runs: the run is stopped (POST /v1/runs/<id>/stop,
-a failure logged by exception name only) and its buffer thrown away, so its completion is
-never posted, spoken or recorded. It routes to Hermes with no repair, a repair that only
-leaves words out, or to a lookup, or it fails or is too slow: the run is adopted. A
-RunWatcher replays the buffer in order (text, tool starts, an approval request, the end)
-and the run goes on as one started by hand_to_hermes: same speech, posting, history,
-approvals and latency line. It routes to Hermes with a repair that changes words: the held
-run (which had the raw words) is stopped and a normal run starts with the repair. A lookup
-adopts the held run, which runs on Hermes's default model, not the lookup one, so its
-latency line says path=hermes. The latency line gains spec=adopted, spec=stopped or
-spec=restarted when a held run existed (none when its start had failed; a local repair
-that a handler declines is restarted). A held run whose start takes longer than
-HELD_START_S is given up (a normal run starts) and stops itself when its start lands. Only an
-explicit wake gets one (origin "wake"; not a follow-up, an answer, a test session or a weak
-wake in a busy room), not with IRIS_MEMORY_URL set, and only when a
-MAX_PARALLEL slot is free (a held run holds one). Known risk: a held run may start a tool
-(a command, a message) before it is stopped, which is why only explicit wakes get one.
+Parallel Hermes (docs/voice/fast-tier.md "Parallel Hermes"). With IRIS_PARALLEL_HERMES on (the
+default), an explicit wake the fast tier takes also starts a Hermes run at once, held
+(HeldRun): its events are only buffered until the fast tier decides. Then the run is stopped
+and its buffer thrown away, or adopted: a RunWatcher replays the buffer in order and the run
+goes on as one started by hand_to_hermes. Known risk: a held run may start a tool (a command,
+a message) before it is stopped, which is why only explicit wakes get one.
 
 Music duck and pending requests. While music plays, the listener lowers Soloist's volume on
 a wake and writes SPOOL/.duck holding the volume it started from (integer percent); it
@@ -1284,8 +1267,9 @@ def tts_socket_path():
 # quiet room, which the gate leaves alone).
 VERIFIED_KEEP = 20  # recordings the voiceprint gate remembers as his (his_voice)
 # An [IGNORE] to an addressed request (her name first, last or alone, his voice) is answered
-# with NOT_CAUGHT unless the text is shorter than this (Relay.addressed_ignore).
+# with NOT_CAUGHT unless the text is shorter (Relay.addressed_ignore), once in this time.
 NOT_CAUGHT_MIN_WORDS = 2
+NOT_CAUGHT_GAP_S = 60.0
 VOICEPRINT_MIN_DEFAULT = (
     0.12  # IRIS_VOICEPRINT_MIN: below this the recording is not his
 )
@@ -7913,6 +7897,7 @@ class Relay:
     def __init__(self):
         self.follow_chain = FollowChain()  # follow-ups in a row, see FollowChain
         self.expecting = Expecting()  # the question she waits for an answer to
+        self.not_caught_at = -math.inf
         self.voiceprint = (
             VoiceprintGate()
         )  # drops a request in a busy room not in his voice
@@ -8970,7 +8955,13 @@ class Relay:
             return "an answer"
         if req.confirmed:
             return "a confirmed guess"
-        return "an addressed request" if self.addressed_ignore(req) else ""
+        now = time.monotonic()
+        if now - self.not_caught_at < NOT_CAUGHT_GAP_S or not self.addressed_ignore(
+            req
+        ):
+            return ""
+        self.not_caught_at = now
+        return "an addressed request"
 
     def addressed_ignore(self, req):
         """True when an [IGNORE] to `req` must not be silent: a wake session in which her
