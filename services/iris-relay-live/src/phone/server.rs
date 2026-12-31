@@ -453,6 +453,9 @@ impl<'a> Request<'a> {
 
     fn ask(&mut self) -> io::Result<()> {
         let started = Instant::now();
+        if WAV_TYPES.contains(&self.kind().as_str()) {
+            self.phone.ear.load_ahead();
+        }
         let body = match self.body() {
             Ok(body) => body,
             Err((status, why)) => return self.refuse(status, why),
@@ -465,10 +468,15 @@ impl<'a> Request<'a> {
         self.send_json(status, &reply)
     }
 
+    /// The content type of the request, without its parameters.
+    fn kind(&self) -> String {
+        let kind = self.header("content-type").unwrap_or("");
+        trim(kind.split(';').next().unwrap_or("")).to_ascii_lowercase()
+    }
+
     /// What is asked in `body`, or the answer that refuses it.
     fn read_ask(&self, body: &[u8]) -> Result<Ask, (u16, Value)> {
-        let kind = self.header("content-type").unwrap_or("");
-        let kind = trim(kind.split(';').next().unwrap_or("")).to_ascii_lowercase();
+        let kind = self.kind();
         if kind == "application/json" {
             return json_ask(body).map_err(|why| (400, error(&why)));
         }

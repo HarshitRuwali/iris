@@ -42,7 +42,7 @@ One lock guards the relay's state and nothing that waits runs under it: such wor
 - `services/iris-relay-live/tests/scenarios.rs`: every scenario of `libs/iris-scenarios`, recorded from the Python relay.
 - `services/iris-relay-live/tests/one_relay.rs`: two relays, in any combination, never act on the same spool file.
 - `services/iris-relay-live/tests/broken_spool.rs`: a session file that cannot be moved or read is tried once.
-- `services/iris-relay-live/tests/phone_address.rs`: the phone endpoint is on the loopback address only, and a taken port costs only the phone.
+- `services/iris-relay-live/tests/phone_address.rs`: the phone endpoint is on the loopback address only, a taken port costs only the phone, and an unloaded recogniser loads while a recording uploads.
 - `services/iris-relay-live/tests/rules_parity.rs`: the text rules and the fixed prompts against the Python originals over
   generated texts (skipped, with a message, without `python3`).
 - the unit tests beside the code, over fake effects.

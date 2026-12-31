@@ -630,6 +630,7 @@ fn settings_env(p: &Paths, plan: &EnvPlan) -> Vec<(&'static str, String)> {
             path(&p.home.join(".config/iris/phone-tokens")),
         ),
         ("IRIS_PHONE_RUN_S", "120".to_string()),
+        ("IRIS_PHONE_IDLE_S", "0".to_string()),
         ("IRIS_LISTEN_BIN", bin("iris-listen")),
         ("IRIS_PHONE_PARAKEET", String::new()),
         ("IRIS_LISTEN_UNIT", path(&p.data.join(crate::phone::UNIT))),
