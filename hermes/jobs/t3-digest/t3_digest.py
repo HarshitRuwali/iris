@@ -14,6 +14,9 @@ branch, pull requests, the latest assistant message) and writes, in
                    list; `--print-hotwords` shows what the live hotword file lacks, and
                    nothing here ever edits the live file)
 
+A thread is read (one call each, a quarter of a second for a linked machine) only when it
+changed since the last digest: see `unchanged`. The environments are collected side by side.
+
 T3 is reached through its MCP endpoint (`t3_environment_links`, `t3_project_list`,
 `t3_thread_list`, `t3_thread_read`), the only interface that covers linked environments.
 The calls are small JSON-RPC requests over streamable HTTP, made here with the standard
@@ -30,6 +33,7 @@ starting with # ignored; none when it is missing). --work-env replaces that list
 """
 
 import argparse
+import concurrent.futures
 import datetime as dt
 import ipaddress
 import itertools
@@ -58,6 +62,7 @@ SUMMARY_CHARS = 600
 MD_CAP = 6144
 PAGE = 100
 MAX_PAGES = 20
+MAX_LINKS = 4  # linked environments collected at a time
 STATE = {
     "idle": "idle",
     "preparing": "running",
@@ -178,14 +183,17 @@ def default_url(token_file):
 
 
 class McpClient:
-    """Just enough streamable-HTTP MCP: initialize, tools/call, close."""
+    """Just enough streamable-HTTP MCP: initialize, tools/call, close. Once `start` has
+    returned, `call` may be used from several threads at a time."""
 
     def __init__(self, url, token, timeout=20):
         self.url = url
         self.token = token
         self.timeout = timeout
         self.session = None
-        self.next_id = 0
+        self.ids = itertools.count(
+            1
+        )  # next() on it is atomic: every call gets its own id
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
     def _request(self, body, method="POST"):
@@ -227,12 +235,12 @@ class McpClient:
         raise DigestError("T3 MCP sent no answer to the request")
 
     def _rpc(self, method, params=None):
-        self.next_id += 1
-        body = {"jsonrpc": "2.0", "id": self.next_id, "method": method}
+        rid = next(self.ids)
+        body = {"jsonrpc": "2.0", "id": rid, "method": method}
         if params is not None:
             body["params"] = params
         ctype, raw = self._request(body)
-        msg = self._message(ctype, raw, self.next_id)
+        msg = self._message(ctype, raw, rid)
         if "error" in msg:
             raise DigestError(f"T3 MCP error on {method}")
         return msg.get("result") or {}
@@ -415,17 +423,47 @@ def thread_record(raw):
     }
 
 
+def known_threads(previous):
+    """The thread records of the previous digest by thread id, of every environment."""
+    return {
+        t.get("id"): t
+        for env in (previous or {}).get("environments", [])
+        for project in env.get("projects", [])
+        for t in project.get("threads", [])
+    }
+
+
+def unchanged(t, before):
+    """Whether the record `before` of the last digest still holds the branch and summary of
+    the thread `t`: T3 lists it with the same update time, status and item count, and it was
+    read then. A thread that is running is never taken as unchanged (its latest message may
+    still be growing), nor is one without a summary (it may not have been read at all)."""
+    return (
+        before is not None
+        and bool(before.get("summary"))
+        and bool(t["updated_at"])
+        and t["state"] != "running"
+        and all(t[k] == before.get(k) for k in ("updated_at", "status", "item_count"))
+    )
+
+
 def read_threads(client, env_id, threads, opts, started):
-    """Fill branch and summary for the newest threads of each project, within the budget."""
+    """Fill branch and summary for the newest threads of each project: from the last digest
+    (`opts["known"]`) for a thread that did not change, else by reading it, within the budget.
+    Returns the number of reads."""
+    known = opts.get("known") or {}
     per_project = {}
     reads = 0
     for t in threads:  # newest first
-        if t["no_messages"] or reads >= opts["max_reads"]:
-            continue
-        if time.monotonic() - started > opts["deadline"]:
-            break
         seen = per_project.get(t["project_id"], 0)
-        if seen >= opts["reads_per_project"]:
+        if t["no_messages"] or seen >= opts["reads_per_project"]:
+            continue
+        before = known.get(t["id"])
+        if unchanged(t, before):
+            per_project[t["project_id"]] = seen + 1
+            t["branch"], t["summary"] = before.get("branch"), before["summary"]
+            continue
+        if reads >= opts["max_reads"] or time.monotonic() - started > opts["deadline"]:
             continue
         per_project[t["project_id"]] = seen + 1
         args = {"threadId": t["id"], "limit": 8, "maxCharsPerItem": SUMMARY_CHARS}
@@ -445,15 +483,26 @@ def collect_environment(client, env_id, label, work, manual, opts, now):
     """One environment's projects with their recent threads. `env_id` None is the local server."""
     scope = {"environmentId": env_id} if env_id else {}
     cutoff = now - dt.timedelta(days=opts["days"])
-    projects = paged(client, "t3_project_list", scope, "projects", max_pages=5)
     list_args = dict(scope, allProjects=True, includeSubagents=False, limit=PAGE)
-    raw_threads = paged(
-        client,
-        "t3_thread_list",
-        list_args,
-        "threads",
-        stop=lambda r: bool(r.get("updatedAt")) and parse_time(r["updatedAt"]) < cutoff,
-    )
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        listed = pool.submit(
+            paged,
+            client,
+            "t3_project_list",
+            dict(scope, limit=PAGE),
+            "projects",
+            max_pages=5,
+        )
+        raw_threads = paged(
+            client,
+            "t3_thread_list",
+            list_args,
+            "threads",
+            stop=lambda r: (
+                bool(r.get("updatedAt")) and parse_time(r["updatedAt"]) < cutoff
+            ),
+        )
+        projects = listed.result()
     threads = []
     for raw in raw_threads:
         if raw.get("relationshipToParent") == "subagent":
@@ -527,9 +576,12 @@ def all_unreachable(previous, local_label, work_labels, error):
 
 
 def collect_all(client, local_label, work_labels, manual, opts, previous, now):
-    """Local first, then every linked environment. Returns (environments, local_ok).
-    An environment that is no longer linked drops out of the digest."""
+    """The local environment, then every linked one, in that order in the result. Returns
+    (environments, local_ok). The linked ones are collected side by side (MAX_LINKS at a
+    time), so a slow or distant machine costs its own time only. An environment that is no
+    longer linked drops out of the digest."""
     prev = previous_by_label(previous)
+    opts = dict(opts, known=known_threads(previous))
 
     def is_work(label):
         return label.lower() in work_labels
@@ -543,12 +595,13 @@ def collect_all(client, local_label, work_labels, manual, opts, previous, now):
         links = client.call("t3_environment_links").get("links") or []
     except DigestError as e:
         return all_unreachable(previous, local_label, work_labels, str(e)), False
-    for link in links:
-        envs.append(
-            with_environment_id(
-                collect_link(client, link, work_labels, manual, opts, now, prev), link
-            )
-        )
+
+    def collect(link):
+        env = collect_link(client, link, work_labels, manual, opts, now, prev)
+        return with_environment_id(env, link)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_LINKS) as pool:
+        envs.extend(pool.map(collect, links))
     return envs, True
 
 
